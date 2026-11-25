@@ -516,7 +516,10 @@ func (i *Instance) restartRecorded(env map[string]string, sf telemetry.Surface) 
 	// The old process's exit and the resumed one's boot are not turns: leave
 	// a token first, so the parent gets no false completion (#2792,
 	// restart_resume.go).
-	noteRestartToken(i, time.Now())
+	// The pane pid before the restart and when it began, for the process
+	// swap recorded on success (#3264).
+	swapFrom, swapAt := instancePanePID(i), time.Now()
+	noteRestartToken(i, swapAt)
 	queued := i.leftQueue()
 	fresh, hadFresh := readFreshStartToken(i.ID)
 	err := i.restart(env)
@@ -529,6 +532,7 @@ func (i *Instance) restartRecorded(env map[string]string, sf telemetry.Surface) 
 		clearRestartToken(i.ID)
 	} else {
 		markRestartSpawned(i, time.Now())
+		recordRestartSwap(i, swapFrom, swapAt)
 		// A resuming restart leaves no fresh-start token (#2954,
 		// fresh_start.go): its boot is the restart's to judge. Nor does what
 		// the resume builder noted. (RestartFresh, a new conversation, gets

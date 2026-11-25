@@ -237,6 +237,12 @@ func markRestartSpawned(i *Instance, now time.Time) {
 	if _, ok := readRestartToken(i.ID); !ok {
 		return
 	}
+	writeRestartFile(i.ID, ".spawned.json", restartSpawned{NewPID: restartedPanePID(i), At: now})
+}
+
+// restartedPanePID reads the pane pid a restart just started, retrying a
+// tmux call that fails, or restartPIDUnknown (-1) when it cannot be read.
+func restartedPanePID(i *Instance) int {
 	pid := 0
 	for attempt := 0; attempt < 3 && pid <= 0; attempt++ {
 		if attempt > 0 {
@@ -245,11 +251,25 @@ func markRestartSpawned(i *Instance, now time.Time) {
 		pid = instancePanePID(i)
 	}
 	if pid <= 0 {
-		pid = restartPIDUnknown
+		return restartPIDUnknown
 	}
-	writeRestartFile(i.ID, ".spawned.json", restartSpawned{NewPID: pid, At: now})
-	if tok, ok := readRestartToken(i.ID); ok && tok.OldPID > 0 && pid > 0 && pid != tok.OldPID {
-		writeRestartFile(i.ID, ".swap.json", restartSwap{OldPID: tok.OldPID, NewPID: pid, At: tok.At})
+	return pid
+}
+
+// recordRestartSwap records the process swap of a restart that succeeded:
+// oldPID is the pane pid read before the restart began at at, and the pane
+// pid now is the process it started. It is written for every restart,
+// whatever the status before it: unlike the token (a waiting or idle child
+// only), it is what keeps the old process's late SessionEnd from reading as
+// an error of the resumed one, and a restart of a session that reads error
+// or is busy has the same race (issue #3264). Nothing is written when either
+// pid is unknown or the pane process did not change.
+func recordRestartSwap(i *Instance, oldPID int, at time.Time) {
+	if i == nil || oldPID <= 0 {
+		return
+	}
+	if pid := restartedPanePID(i); pid > 0 && pid != oldPID {
+		writeRestartFile(i.ID, ".swap.json", restartSwap{OldPID: oldPID, NewPID: pid, At: at})
 	}
 }
 

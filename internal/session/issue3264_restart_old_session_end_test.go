@@ -64,10 +64,12 @@ func TestIssue3264_RestartOldSessionEndDoesNotReadError(t *testing.T) {
 	// The restart of the child idle at its prompt: the token names the pane
 	// pid it kills (gone by now), the spawn began under the lock, the resumed
 	// process runs in the pane, and the restart records its pid.
-	writeRestartFile(inst.ID, ".json", restartToken{At: tokAt, Tool: "claude", OldPID: deadPID(t), Signal: "turn-before-restart"})
+	oldPID := deadPID(t)
+	writeRestartFile(inst.ID, ".json", restartToken{At: tokAt, Tool: "claude", OldPID: oldPID, Signal: "turn-before-restart"})
 	require.NoError(t, inst.tmuxSession.Start(stubPane))
 	MarkInstanceSpawnedForTest(inst.ID, tokAt.Add(time.Second))
 	markRestartSpawned(inst, tokAt.Add(2*time.Second))
+	recordRestartSwap(inst, oldPID, tokAt)
 	tok, ok := readRestartToken(inst.ID)
 	require.True(t, ok)
 	require.Greater(t, tok.NewPID, 0, "the restart recorded the resumed process")
