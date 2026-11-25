@@ -123,10 +123,15 @@ type TransitionDaemon struct {
 	// twice (#2813).
 	idleExitPending map[string]map[string]idleExitEntry
 	idleExitAlive   func(inst *Instance) bool
+	idleExitTold    map[string]map[string]bool
 
-	// idleTimeoutEvery is the idle-timeout tick cadence (#3271, test seam).
+	// idleTimeouts enforces per-session idle timeouts (#1143) while no TUI
+	// runs (#3271), one watcher per profile, ticked at most every
+	// idleTimeoutEvery (transition_daemon_idle_timeout.go). Accessed only
+	// from the single-threaded Run loop.
+	idleTimeouts     map[string]*daemonIdleTimeouts
 	idleTimeoutEvery time.Duration
-	idleExitTold     map[string]map[string]bool
+	idleStopPass     idleStopPass
 
 	// lastDoneScan tracks, per (profile, instance), the hook-status timestamp
 	// whose pending transcript rescan (issue #1186 flush race) reached a
@@ -247,6 +252,9 @@ func NewTransitionDaemon() *TransitionDaemon {
 		lastJournaled:  map[string]map[string]string{},
 
 		lastDesktopNotify: map[string]string{},
+
+		idleTimeouts:     map[string]*daemonIdleTimeouts{},
+		idleTimeoutEvery: daemonIdleTimeoutTickEvery,
 	}
 }
 
@@ -633,6 +641,9 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// The TUI owns the verdicts while it is alive; a prior carried from an
 		// earlier no-TUI pass would be hours old by the time the TUI exits.
 		delete(d.livePrior, profile)
+		// The TUI enforces idle timeouts too (#1143). Drop this daemon's pane
+		// baselines so a TUI that closes later never leaves a stale one.
+		delete(d.idleTimeouts, profile)
 		if db != nil {
 			if rows, err := db.ReadAllStatuses(); err == nil {
 				for id, row := range rows {
@@ -659,6 +670,9 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		passBudgetSpent := false
 		priors := d.livePrior[profile]
 		nextPriors := make(map[string]liveStatusPrior, len(instances))
+		// probed holds the instances this pass sampled itself. A timed-out
+		// probe may still hold its instance's lock, so it is left out.
+		var probed []*Instance
 		for _, inst := range instances {
 			previousStatus := normalizeStatusString(string(inst.Status))
 			// Persisted stop and queue decisions supersede older live samples.
@@ -708,12 +722,15 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 				}
 			}
 			statuses[inst.ID] = status
+			probed = append(probed, inst)
 			substates[inst.ID] = string(inst.CachedSubstate())
 			if st, pending, sampled := inst.LiveStatusPrior(); sampled {
 				nextPriors[inst.ID] = liveStatusPrior{status: st, flipPending: pending}
 			}
 		}
 		d.livePrior[profile] = nextPriors
+		// Issue #3271: with no TUI, nothing else enforces idle timeouts.
+		d.enforceIdleTimeouts(profile, storage, probed, statuses)
 	}
 
 	// Self-heal Stage 1 (observe-only): evaluate every instance through the
