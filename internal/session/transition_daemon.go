@@ -123,7 +123,10 @@ type TransitionDaemon struct {
 	// twice (#2813).
 	idleExitPending map[string]map[string]idleExitEntry
 	idleExitAlive   func(inst *Instance) bool
-	idleExitTold    map[string]map[string]bool
+
+	// idleTimeoutEvery is the idle-timeout tick cadence (#3271, test seam).
+	idleTimeoutEvery time.Duration
+	idleExitTold     map[string]map[string]bool
 
 	// lastDoneScan tracks, per (profile, instance), the hook-status timestamp
 	// whose pending transcript rescan (issue #1186 flush race) reached a
