@@ -22,6 +22,13 @@ var menuStatusPassSeq atomic.Int64
 // default for the test. Only that private server is killed afterwards.
 func seedMenuStatusPassFleet(t *testing.T, n int) string {
 	t.Helper()
+	return seedMenuStatusPassFleetOf(t, n, []string{"shell", "claude", "codex"}, []string{"idle", "waiting", "running", "error"})
+}
+
+// seedMenuStatusPassFleetOf is seedMenuStatusPassFleet with the tool and
+// stored status of row i taken from tools[i%len] and statuses[i%len].
+func seedMenuStatusPassFleetOf(t *testing.T, n int, tools, statuses []string) string {
+	t.Helper()
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux not installed")
 	}
@@ -50,8 +57,6 @@ func seedMenuStatusPassFleet(t *testing.T, n int) string {
 		t.Fatal(err)
 	}
 
-	tools := []string{"shell", "claude", "codex"}
-	statuses := []string{"idle", "waiting", "running", "error"}
 	home, _ := os.UserHomeDir()
 	rows := make([]*statedb.InstanceRow, n)
 	args := []string{"-L", socket}
@@ -59,7 +64,7 @@ func seedMenuStatusPassFleet(t *testing.T, n int) string {
 		id := fmt.Sprintf("mp-%04d", i)
 		rows[i] = &statedb.InstanceRow{
 			ID: id, Title: "pass " + id, ProjectPath: home, GroupPath: fmt.Sprintf("work/team-%d", i%4),
-			Order: i, Tool: tools[i%3], Status: statuses[i%4], TmuxSession: "agentdeck_" + id,
+			Order: i, Tool: tools[i%len(tools)], Status: statuses[i%len(statuses)], TmuxSession: "agentdeck_" + id,
 			TmuxSocketName: socket, CreatedAt: time.Now().Add(-time.Hour), ToolData: json.RawMessage(`{}`),
 		}
 		if i > 0 {
