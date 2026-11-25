@@ -76,10 +76,11 @@ type Input struct {
 	// freshness. When false, stale hooks fall through. See package doc.
 	AllowStaleWaiting bool
 
-	// InstanceID, when set, lets a fresh "dead" hook from a process older
-	// than the instance's newest spawn be ignored, as Instance.UpdateStatus
-	// does (session.HookDeadFromEarlierSpawn, issue #2853). Empty: the dead
-	// hook is taken at face value.
+	// InstanceID, when set, lets a fresh "dead" hook that is not the live
+	// process's own exit be ignored, as Instance.UpdateStatus does
+	// (session.HookDeadNotOwnProcess): one from a process older than the
+	// newest spawn (issue #2853), or the one a restart killed after its spawn
+	// began (issue #3264). Empty: the dead hook is taken at face value.
 	InstanceID string
 }
 
@@ -155,7 +156,7 @@ func Derive(in Input) Decision {
 		return Decision{Status: session.StatusWaiting, Applied: true}
 
 	case "dead":
-		if !fresh || session.HookDeadFromEarlierSpawn(in.InstanceID, in.Hook.Status, in.Hook.UpdatedAt) {
+		if !fresh || session.HookDeadNotOwnProcess(in.InstanceID, in.Hook.Status, in.Hook.UpdatedAt) {
 			return keep
 		}
 		return Decision{Status: session.StatusError, Applied: true}

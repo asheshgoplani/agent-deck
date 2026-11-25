@@ -2694,7 +2694,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// above keeps it. While the process the restart started is still alive,
 	// the "dead" record is the old one's: the pane decides instead. The
 	// record itself is kept, so a later death of the pane still reads it.
-	deadFromRestartedAway := hookDeadFromRestartedAwayProcess(i.ID, i.hookStatus, i.hookLastUpdate)
+	// HookDeadNotOwnProcess is the same question the web read path asks
+	// (sessionstatus.Derive); the #2853 case is already cleared above.
+	deadFromRestartedAway := HookDeadNotOwnProcess(i.ID, i.hookStatus, i.hookLastUpdate)
 
 	// HOOK FAST PATH: hook-based status for tools that emit lifecycle events.
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).

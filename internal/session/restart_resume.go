@@ -285,6 +285,17 @@ type restartSwap struct {
 	At     time.Time `json:"at"`
 }
 
+// HookDeadNotOwnProcess reports whether a "dead" hook record (SessionEnd)
+// belongs to a process other than the instance's live one: one from before
+// its newest spawn (HookDeadFromEarlierSpawn, #2853), or the one a restart
+// killed after its spawn began (hookDeadFromRestartedAwayProcess, #3264).
+// Every status path that maps "dead" to error asks this one question:
+// Instance.updateStatus and sessionstatus.Derive (the web read path).
+func HookDeadNotOwnProcess(instanceID, hookStatus string, hookAt time.Time) bool {
+	return HookDeadFromEarlierSpawn(instanceID, hookStatus, hookAt) ||
+		hookDeadFromRestartedAwayProcess(instanceID, hookStatus, hookAt)
+}
+
 // hookDeadFromRestartedAwayProcess reports whether a "dead" hook record
 // (SessionEnd) dated at or after the last restart began belongs to the
 // process that restart killed rather than to the one it started (issue
