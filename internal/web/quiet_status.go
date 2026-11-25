@@ -112,7 +112,9 @@ func (m *quietStatusMemo) record(inst *session.Instance, key quietStatusKey, now
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	status := inst.GetStatusThreadSafe()
-	if status != session.StatusWaiting && status != session.StatusIdle {
+	// Background work (a watcher) lives on the Instance, not in tmux; a reused
+	// verdict would drop it, so such sessions keep the full check every reload.
+	if status != session.StatusWaiting && status != session.StatusIdle || inst.BackgroundWork().InFlight() {
 		delete(m.entries, inst.ID)
 		return
 	}
