@@ -248,6 +248,52 @@ func markRestartSpawned(i *Instance, now time.Time) {
 		pid = restartPIDUnknown
 	}
 	writeRestartFile(i.ID, ".spawned.json", restartSpawned{NewPID: pid, At: now})
+	if tok, ok := readRestartToken(i.ID); ok && tok.OldPID > 0 && pid > 0 && pid != tok.OldPID {
+		writeRestartFile(i.ID, ".swap.json", restartSwap{OldPID: tok.OldPID, NewPID: pid, At: tok.At})
+	}
+}
+
+// restartSwap is the process swap of the last restart that recorded one: the
+// pane pid it killed, the pane pid it started and when the restart began.
+// Unlike the token it outlives the daemon's judgement of the restart, because
+// the old process's SessionEnd can land after that (issue #3264). The next
+// restart that records a swap overwrites it; a later spawn of any kind ends
+// the process it names, which retires it.
+type restartSwap struct {
+	OldPID int       `json:"old_pid"`
+	NewPID int       `json:"new_pid"`
+	At     time.Time `json:"at"`
+}
+
+// hookDeadFromRestartedAwayProcess reports whether a "dead" hook record
+// (SessionEnd) dated at or after the last restart began belongs to the
+// process that restart killed rather than to the one it started (issue
+// #3264). restart() takes the spawn lock before it kills the old process, so
+// the old SessionEnd is always dated after the spawn began and
+// HookDeadFromEarlierSpawn keeps it; it can even land over the new process's
+// SessionStart. It is the old one's while the process the restart started is
+// still alive: Claude runs as the pane's command, so its own exit ends that
+// process. Once it is gone the record decides again, as before.
+func hookDeadFromRestartedAwayProcess(instanceID, hookStatus string, hookAt time.Time) bool {
+	if hookStatus != "dead" || hookAt.IsZero() || instanceID == "" {
+		return false
+	}
+	path, err := restartTokenPath(instanceID, ".swap.json")
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var sw restartSwap
+	if json.Unmarshal(data, &sw) != nil || sw.OldPID <= 0 || sw.NewPID <= 0 || sw.OldPID == sw.NewPID {
+		return false
+	}
+	if hookAt.Before(sw.At.Truncate(time.Second)) {
+		return false // older than the restart: HookDeadFromEarlierSpawn's case
+	}
+	return restartPIDAlive(sw.NewPID)
 }
 
 var restartPIDRetryDelay = 200 * time.Millisecond
@@ -947,6 +993,15 @@ func (d *TransitionDaemon) sweepRestartTokens(profile string, byID map[string]*I
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok || strings.HasSuffix(id, ".spawned") {
+			continue
+		}
+		if strings.HasSuffix(id, ".swap") {
+			// Not a token: the restart's process swap (#3264), kept past the
+			// token's judgement. The old SessionEnd it explains lands within
+			// seconds of the restart, so a day-old one explains nothing.
+			if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > restartTokenOrphanAge {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
 			continue
 		}
 		tok, ok := readRestartToken(id)
