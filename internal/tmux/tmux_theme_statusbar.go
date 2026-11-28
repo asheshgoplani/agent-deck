@@ -164,15 +164,30 @@ func (s *Session) projectDisplayName() string {
 	return folderName
 }
 
+// windowStyleArgs returns the tmux args that apply (or, with an empty style,
+// clear) the window styles for a live session. Clearing matters when the theme
+// key is removed after an explicit light theme already painted the window.
+func (s *Session) windowStyleArgs(themeStyle tmuxThemeStyle) []string {
+	var args []string
+	for _, o := range []struct{ key, val string }{
+		{"window-style", themeStyle.windowStyle},
+		{"window-active-style", themeStyle.windowActiveStyle},
+	} {
+		if _, ok := s.OptionOverrides[o.key]; ok {
+			continue
+		}
+		if o.val == "" {
+			args = append(args, "set-option", "-t", s.Name, "-u", o.key, ";")
+		} else {
+			args = append(args, "set-option", "-t", s.Name, o.key, o.val, ";")
+		}
+	}
+	return args
+}
+
 func (s *Session) ApplyThemeOptions() error {
 	themeStyle := currentTmuxThemeStyle()
-	var args []string
-	if _, ok := s.OptionOverrides["window-style"]; !ok && themeStyle.windowStyle != "" {
-		args = append(args, "set-option", "-t", s.Name, "window-style", themeStyle.windowStyle, ";")
-	}
-	if _, ok := s.OptionOverrides["window-active-style"]; !ok && themeStyle.windowActiveStyle != "" {
-		args = append(args, "set-option", "-t", s.Name, "window-active-style", themeStyle.windowActiveStyle, ";")
-	}
+	args := s.windowStyleArgs(themeStyle)
 	args = append(args, "set-option", "-t", s.Name, "status-style", themeStyle.statusStyle)
 	if s.injectStatusLine {
 		args = append(args,

@@ -3460,6 +3460,16 @@ func TestCurrentTmuxThemeStyle_UnsetThemeSetsNoWindowBackground(t *testing.T) {
 	}
 }
 
+func TestWindowStyleArgs_UnsetClearsAndOverridesWin(t *testing.T) {
+	s := &Session{Name: "x", OptionOverrides: map[string]string{}}
+	got := s.windowStyleArgs(tmuxThemeStyle{})
+	assert.Equal(t, []string{"set-option", "-t", "x", "-u", "window-style", ";", "set-option", "-t", "x", "-u", "window-active-style", ";"}, got)
+
+	s.OptionOverrides["window-style"] = "bg=red"
+	got = s.windowStyleArgs(tmuxThemeStyle{})
+	assert.Equal(t, []string{"set-option", "-t", "x", "-u", "window-active-style", ";"}, got)
+}
+
 func TestCurrentTmuxThemeStyle_ExplicitThemesUnchanged(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
