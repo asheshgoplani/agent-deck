@@ -23,6 +23,7 @@ import contextlib
 import asyncio
 import functools
 import hashlib
+import io
 import json
 import logging
 import os
@@ -179,8 +180,13 @@ DISCORD_MAX_LENGTH = 2000
 # Mattermost post length limit (the server's default MaxPostSize is 16383)
 MM_MAX_LENGTH = 16000
 
-# Marker for uploading local images through the Discord bridge.
+# Marker for uploading local images through the Discord bridge. The marker is
+# plain reply text that prompt injection can steer the conductor into
+# printing, so only real images (checked by magic bytes, at most
+# IMAGE_UPLOAD_MAX_BYTES) that resolve, after symlinks, inside CONDUCTOR_DIR
+# are uploaded, and NEED alerts and the human outbox never upload at all.
 IMAGE_MARKER_RE = re.compile(r"\[IMAGE:(?P<path>[^\]]+)\]")
+IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
 
 # How long to wait for conductor to respond (seconds)
 RESPONSE_TIMEOUT = 300
@@ -217,10 +223,23 @@ def _stdout_is_log_file() -> bool:
     return (out.st_dev, out.st_ino) == (log_file.st_dev, log_file.st_ino)
 
 
+def _make_log_private() -> None:
+    """Create bridge.log 0600, or tighten one an older version (or a daemon
+    started with the default umask) left readable by other users. It holds
+    chat text and replies."""
+    try:
+        os.close(os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+        os.chmod(LOG_PATH, 0o600)
+    except OSError:
+        pass
+
+
 _log_handlers = [logging.StreamHandler(sys.stdout)]
 try:
-    if CONDUCTOR_DIR.exists() and not _stdout_is_log_file():
-        _log_handlers.append(logging.FileHandler(LOG_PATH, encoding="utf-8"))
+    if CONDUCTOR_DIR.exists():
+        _make_log_private()
+        if not _stdout_is_log_file():
+            _log_handlers.append(logging.FileHandler(LOG_PATH, encoding="utf-8"))
 except OSError:
     pass
 
@@ -2648,12 +2667,62 @@ def parse_discord_message_parts(text: str) -> list[tuple[str, str]]:
     return parts
 
 
-async def send_discord_output(channel, text: str, name_tag: str = ""):
+def _is_image_bytes(head: bytes) -> bool:
+    """True when head starts with a PNG, JPEG, GIF or WebP signature."""
+    return (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or head.startswith((b"GIF87a", b"GIF89a"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    )
+
+
+def load_marker_image(payload: str) -> tuple[Path | None, bytes | None, str]:
+    """Resolve and read the file an [IMAGE:] marker names.
+
+    Returns (path, data, "") for an image the bridge may upload, or
+    (None, None, notice) with the text to post instead. The bytes are read
+    here, once, so the upload is the file that was checked.
+    """
+    image_path = Path(payload).expanduser()
+    if not image_path.is_absolute():
+        return None, None, f"[Image path must be absolute: {payload}]"
+    # Check the root before existence so the notice does not say whether a
+    # path outside the conductor dir exists.
+    try:
+        resolved = image_path.resolve()
+        root = CONDUCTOR_DIR.resolve()
+    except (OSError, RuntimeError):
+        resolved = root = None
+    if root is None or root not in resolved.parents:
+        return None, None, f"[Image not uploaded: only images in the conductor dir can be sent: {image_path}]"
+    if not resolved.is_file():
+        return None, None, f"[Image not found: {image_path}]"
+    try:
+        with open(resolved, "rb") as f:
+            data = f.read(IMAGE_UPLOAD_MAX_BYTES + 1)
+    except OSError:
+        return None, None, f"[Image not found: {image_path}]"
+    if len(data) > IMAGE_UPLOAD_MAX_BYTES:
+        return None, None, f"[Image not uploaded: larger than {IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)} MB: {image_path}]"
+    if not _is_image_bytes(data[:12]):
+        return None, None, f"[Image not uploaded: not a PNG, JPEG, GIF or WebP file: {image_path}]"
+    return resolved, data, ""
+
+
+async def send_discord_output(channel, text: str, name_tag: str = "", allow_images: bool = True):
     """Send Discord output, uploading [IMAGE:/path] markers as attachments.
 
     The optional name_tag prefix is applied to the FIRST emitted segment only
     (matching the Telegram/Slack handlers), not repeated on every chunk.
+    With allow_images=False (NEED alerts, human outbox) markers are sent as
+    plain text and nothing is uploaded.
     """
+    if not allow_images:
+        for chunk in split_message(text, max_len=DISCORD_MAX_LENGTH):
+            await channel.send(f"{name_tag}{chunk}" if name_tag else chunk)
+            name_tag = ""
+        return
     prefix = name_tag if name_tag else ""
     prefix_applied = False
 
@@ -2672,12 +2741,9 @@ async def send_discord_output(channel, text: str, name_tag: str = ""):
                 await channel.send(_apply_prefix(chunk))
             continue
 
-        image_path = Path(payload).expanduser()
-        if not image_path.is_absolute():
-            await channel.send(_apply_prefix(f"[Image path must be absolute: {payload}]"))
-            continue
-        if not image_path.is_file():
-            await channel.send(_apply_prefix(f"[Image not found: {image_path}]"))
+        image_path, image_data, notice = load_marker_image(payload)
+        if notice:
+            await channel.send(_apply_prefix(notice))
             continue
 
         try:
@@ -2688,7 +2754,7 @@ async def send_discord_output(channel, text: str, name_tag: str = ""):
                 prefix_applied = True
             await channel.send(
                 content=content,
-                file=discord.File(str(image_path)),
+                file=discord.File(io.BytesIO(image_data), filename=image_path.name),
             )
         except Exception as e:
             log.error("Failed to upload Discord image %s: %s", image_path, e)
@@ -5037,7 +5103,7 @@ async def _deliver_need_alert(
         try:
             channel = discord_bot.get_channel(discord_channel_id)
             if channel:
-                await send_discord_output(channel, alert_msg)
+                await send_discord_output(channel, alert_msg, allow_images=False)
                 delivered = True
         except Exception as e:
             log.error("Failed to send Discord notification: %s", e)

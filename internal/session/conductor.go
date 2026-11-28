@@ -683,6 +683,11 @@ func normalizeConductorProfile(profile string) string {
 	return profile
 }
 
+// conductorDirPerm is the mode for the conductor base dir, each conductor's
+// dir and any missing parents (on a first run that includes the data root).
+// They hold bridge.log with chat text and replies, so they are owner-only.
+const conductorDirPerm os.FileMode = 0o700
+
 // ConductorDir returns the base conductor directory. When [conductor].dir is
 // set in config.toml it takes precedence (tilde and $VAR expanded); empty
 // falls through to the default <data-dir>/conductor resolution (XDG with
@@ -836,7 +841,7 @@ func saveConductorMetaLocked(meta *ConductorMeta) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
 		return fmt.Errorf("failed to create conductor dir: %w", err)
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
@@ -1140,7 +1145,7 @@ func SetupConductorWithAgent(name, profile, agent string, heartbeatEnabled bool,
 		return fmt.Errorf("failed to get conductor dir: %w", err)
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
 		return fmt.Errorf("failed to create conductor dir: %w", err)
 	}
 
@@ -1932,7 +1937,7 @@ func InstallSharedConductorInstructions(agent, customPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 	targetPath := filepath.Join(dir, spec.InstructionsFileName)
@@ -1966,7 +1971,7 @@ func InstallLearningsMD() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 	targetPath := filepath.Join(dir, "LEARNINGS.md")
@@ -1985,7 +1990,7 @@ func InstallPolicyMD(customPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 	targetPath := filepath.Join(dir, "POLICY.md")
@@ -2286,7 +2291,7 @@ func InstallBridgeScript() error {
 		return err
 	}
 
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
 		return fmt.Errorf("failed to create conductor dir: %w", err)
 	}
 
@@ -2457,6 +2462,9 @@ const conductorPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
     <key>KeepAlive</key>
     <true/>
 
+    <key>Umask</key>
+    <integer>63</integer>
+
     <key>StandardOutPath</key>
     <string>__LOG_PATH__</string>
 
@@ -2531,6 +2539,20 @@ const transitionNotifierPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `
 
+// ensurePrivateLogFile creates path 0600 if missing and tightens an existing
+// file to 0600, so a log an older version created world-readable is fixed too.
+func ensurePrivateLogFile(path string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to create bridge log: %w", err)
+	}
+	_ = f.Close()
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("failed to restrict bridge log permissions: %w", err)
+	}
+	return nil
+}
+
 // --- Systemd unit templates ---
 
 const systemdBridgeServiceTemplate = `[Unit]
@@ -2543,6 +2565,7 @@ ExecStart="__PYTHON3__" "__BRIDGE_PATH__"
 Restart=always
 RestartSec=10
 WorkingDirectory=__HOME__
+UMask=0077
 StandardOutput=append:__LOG_PATH__
 StandardError=append:__LOG_PATH__
 Environment="PATH=__PATH__"
@@ -2880,6 +2903,9 @@ func installBridgeDaemonSystemd() (string, error) {
 	// systemd opens append output before ExecStartPre, so prepare it here.
 	if err := os.MkdirAll(logDir, 0o700); err != nil {
 		return "", fmt.Errorf("failed to create bridge log dir: %w", err)
+	}
+	if err := ensurePrivateLogFile(filepath.Join(logDir, "bridge.log")); err != nil {
+		return "", err
 	}
 	if err := os.WriteFile(unitPath, []byte(unitContent), 0o644); err != nil {
 		return "", fmt.Errorf("failed to write systemd unit: %w", err)

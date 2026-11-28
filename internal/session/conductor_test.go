@@ -2600,7 +2600,7 @@ func TestBridgeTemplate_DiscordHeartbeatNotification(t *testing.T) {
 	if !strings.Contains(template, "Failed to send Discord notification") {
 		t.Error("heartbeat should handle Discord notification errors")
 	}
-	if !strings.Contains(template, "await send_discord_output(channel, alert_msg)") {
+	if !strings.Contains(template, "await send_discord_output(channel, alert_msg, allow_images=False)") {
 		t.Error("heartbeat should route Discord notifications through send_discord_output")
 	}
 }
@@ -2635,9 +2635,9 @@ func TestBridgeTemplate_DiscordImageUploadSupport(t *testing.T) {
 	patterns := []string{
 		`IMAGE_MARKER_RE = re.compile(r"\[IMAGE:(?P<path>[^\]]+)\]")`,
 		`def parse_discord_message_parts(text: str) -> list[tuple[str, str]]:`,
-		`async def send_discord_output(channel, text: str, name_tag: str = ""):`,
+		`async def send_discord_output(channel, text: str, name_tag: str = "", allow_images: bool = True):`,
 		`await channel.send(`,
-		`file=discord.File(str(image_path)),`,
+		`file=discord.File(io.BytesIO(image_data), filename=image_path.name),`,
 		`[Image path must be absolute:`,
 		`[Image not found:`,
 		`await send_discord_output(message.channel, response, name_tag=name_tag)`,
