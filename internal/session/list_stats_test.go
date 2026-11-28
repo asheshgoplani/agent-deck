@@ -108,17 +108,20 @@ func TestSSHRunner_FetchSessions_StatsBestEffort(t *testing.T) {
 
 // TestSSHRunner_FetchSessions_RealPath_RoutesViaListStatsFlag pins that the
 // real (non-test-hook) path always asks for stats, so the flag is not
-// forgotten on some future refactor of FetchSessions.
+// forgotten on some future refactor of FetchSessions. The first request is
+// the sync one (scope all, paged); --stats rides it.
 func TestSSHRunner_FetchSessions_RealPath_RoutesViaListStatsFlag(t *testing.T) {
 	var gotArgs []string
 	runner := &SSHRunner{runFn: func(ctx context.Context, args ...string) ([]byte, error) {
-		gotArgs = args
+		if gotArgs == nil {
+			gotArgs = args
+		}
 		return []byte("[]"), nil
 	}}
 	if _, _, err := runner.FetchSessions(context.Background()); err != nil {
 		t.Fatalf("FetchSessions: %v", err)
 	}
-	want := []string{"list", "--json", ListStatsFlag}
+	want := []string{"list", "--json", RemoteSyncFlag, "--scope", RemoteSyncScopeAll, "--limit", "10000", ListStatsFlag}
 	if len(gotArgs) != len(want) {
 		t.Fatalf("args = %v, want %v", gotArgs, want)
 	}

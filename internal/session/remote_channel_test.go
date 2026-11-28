@@ -45,6 +45,11 @@ type fakeAgentT struct {
 	pushDataStamped func(sessions, groups string, stamp int64)
 	// cancelled receives the id of every cancel line.
 	cancelled chan int64
+	// feedBare makes the agent acknowledge {"feed":"bare"} like a build
+	// with the bare feed; unset it refuses it like an older one.
+	// feedRequests counts feed requests either way.
+	feedBare     atomic.Bool
+	feedRequests atomic.Int64
 }
 
 // fakeAgent answers requests like the remote agent would, over pipes.
@@ -92,6 +97,13 @@ func newFakeAgent(t *testing.T, ready, refuseWatch bool) *fakeAgentT {
 				a.pings.Add(1)
 				write(remoteChannelReply{ID: req.ID, Code: 2, Error: "verb not allowed over the channel"})
 				continue
+			}
+			if req.Feed != "" {
+				a.feedRequests.Add(1)
+				if a.feedBare.Load() {
+					write(remoteChannelReply{ID: req.ID})
+					continue
+				}
 			}
 			if req.Watch != "" || req.Unwatch {
 				if a.refuseWatch {

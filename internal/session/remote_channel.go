@@ -59,6 +59,12 @@ type RemoteChannel struct {
 	// pane watching): the caller then polls the preview as before.
 	watching         string
 	watchUnsupported bool
+	// bare is set while the agent of the current transport acknowledged
+	// {"feed":"bare"}: its "changed" events carry no listings, and the
+	// receiver answers each with a fetch, which SyncSessions makes a delta.
+	// An agent that predates the feed refuses it and keeps pushing listings.
+	// Reset when the transport drops: the next agent is asked again.
+	bare bool
 	// timeouts counts requests in a row that got no reply before their
 	// deadline; lastRead is when the agent last said anything. Together
 	// they detect a half-open link (#5): writes into a dead ssh session
@@ -112,7 +118,14 @@ type remoteChannelRequest struct {
 	// Cancel tells the agent to kill request ID's subprocess (no reply
 	// follows); sent when a request's context ends before its reply.
 	Cancel bool `json:"cancel,omitempty"`
+	// Feed "bare" asks the agent to send later "changed" events without
+	// the listings (remoteChannelFeedBare).
+	Feed string `json:"feed,omitempty"`
 }
+
+// remoteChannelFeedBare is the feed a new client asks for right after the
+// agent's ready line.
+const remoteChannelFeedBare = "bare"
 
 type remoteChannelReply struct {
 	ID       int64  `json:"id,omitempty"`
@@ -628,6 +641,35 @@ func (c *RemoteChannel) ensureConnected() {
 	c.mu.Unlock()
 	go c.readLoop(reader, gen, maxFrame)
 	go c.pingLoop(ctx, gen)
+	c.requestBareFeed(ctx, gen, helloTimeout)
+}
+
+// requestBareFeed asks the agent of transport gen for the bare feed and
+// records whether it agreed. Any failure (an old agent's refusal, a timeout,
+// a dropped link) leaves the feed as it was: listings keep coming with each
+// "changed" event and are applied as before.
+func (c *RemoteChannel) requestBareFeed(ctx context.Context, gen uint64, timeout time.Duration) {
+	fctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	_, err := c.roundTrip(fctx, remoteChannelRequest{Feed: remoteChannelFeedBare})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		sessionLog.Debug("remote_channel_feed_bare_refused", slog.String("remote", c.name), slog.String("error", err.Error()))
+		return
+	}
+	if c.gen == gen && c.up.Load() {
+		c.bare = true
+	}
+}
+
+// Bare reports whether the agent sends this channel's "changed" events
+// without listings (it acknowledged {"feed":"bare"}). A receiver then has
+// RemoteChange.HasData false for every change and fetches.
+func (c *RemoteChannel) Bare() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.bare
 }
 
 // readFrame reads one newline-terminated line, refusing to buffer more than
@@ -853,6 +895,7 @@ func (c *RemoteChannel) markDownGen(gen uint64) {
 	c.closeFn = nil
 	c.stdin = nil
 	c.watching = ""
+	c.bare = false
 	c.timeouts = 0
 	pending := c.pending
 	c.pending = map[int64]chan remoteChannelReply{}

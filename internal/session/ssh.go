@@ -200,6 +200,11 @@ type SSHRunner struct {
 	// carry). nil = real SSH via run(), reading lastStderr.
 	fetchSessionsFn func(ctx context.Context, args ...string) (stdout, stderr []byte, err error)
 
+	// syncPageLimit and syncMaxPages override remoteSyncPageLimit and
+	// remoteSyncMaxPages for SyncSessions (tests); zero for the defaults.
+	syncPageLimit int
+	syncMaxPages  int
+
 	// lastStderr holds the most recent successful run()'s stderr (#2331):
 	// FetchSessions reads it right after its own Run call returns, before
 	// any concurrent call on this runner can overwrite it (fetchOneRemote
@@ -1223,9 +1228,24 @@ func (r *SSHRunner) remoteArgv(args ...string) []string {
 }
 
 // FetchSessions retrieves the session list from the remote agent-deck
-// instance, along with the remote's own status-pass timing when it answered
-// with one (#2331: an older remote, or a malformed line, simply yields a nil
-// *ListStats — this is best-effort observability, never a fetch failure).
+// instance (every session, archived included), along with the remote's own
+// status-pass timing when it answered with one (#2331: an older remote, or a
+// malformed line, simply yields a nil *ListStats; this is best-effort
+// observability, never a fetch failure).
+//
+// It is SyncSessions for scope all, so after the first call only what
+// changed crosses the link; the rows are the ones a plain `list --json`
+// decode gives. A remote that predates --sync answers the plain call.
+func (r *SSHRunner) FetchSessions(ctx context.Context) ([]RemoteSessionInfo, *ListStats, error) {
+	res, err := r.SyncSessions(ctx, RemoteSyncScopeAll)
+	if err != nil {
+		return nil, nil, err
+	}
+	return res.Sessions, res.Stats, nil
+}
+
+// fetchLegacySessions is the plain `list --json [--stats]` poll, also its
+// stdout size.
 //
 // #2333: every real remote at the time --stats shipped was still on
 // v1.16.13, which rejects an unrecognized flag outright (Go's flag package,
@@ -1236,7 +1256,7 @@ func (r *SSHRunner) remoteArgv(args ...string) []string {
 // forces one fresh probe); an unknown remote is still asked optimistically,
 // but a rejection is detected, remembered, and retried without the flag in
 // the same call instead of surfacing as a fetch failure.
-func (r *SSHRunner) FetchSessions(ctx context.Context) ([]RemoteSessionInfo, *ListStats, error) {
+func (r *SSHRunner) fetchLegacySessions(ctx context.Context) ([]RemoteSessionInfo, *ListStats, int, error) {
 	sentStats := r.remoteSupportsStats()
 	stdout, stderr, err := r.fetchSessionsOnce(ctx, sentStats)
 	switch {
@@ -1248,16 +1268,16 @@ func (r *SSHRunner) FetchSessions(ctx context.Context) ([]RemoteSessionInfo, *Li
 		r.recordStatsSupport(true)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	sessions, err := parseRemoteSessions(stdout)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if !sentStats {
-		return sessions, nil, nil
+		return sessions, nil, len(stdout), nil
 	}
-	return sessions, parseListStats(stderr), nil
+	return sessions, parseListStats(stderr), len(stdout), nil
 }
 
 // fetchSessionsOnce runs one `list --json[--stats]` against the remote,
@@ -1267,14 +1287,7 @@ func (r *SSHRunner) fetchSessionsOnce(ctx context.Context, withStats bool) (stdo
 	if withStats {
 		args = append(args, ListStatsFlag)
 	}
-	if r.fetchSessionsFn != nil {
-		return r.fetchSessionsFn(ctx, args...)
-	}
-	out, runErr := r.Run(ctx, args...)
-	if runErr != nil {
-		return out, nil, runErr
-	}
-	return out, r.consumeLastStderr(), nil
+	return r.fetchListOnce(ctx, args)
 }
 
 // isStatsFlagRejected reports whether err is Go's flag package refusing
