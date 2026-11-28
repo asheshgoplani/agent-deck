@@ -225,7 +225,12 @@ running rows out):
 |---|---|---|
 | poll ok, fetched < 30 s ago | live colour | — |
 | poll ok, fetched ≥ 30 s ago | dimmed | `· status 47s old` |
-| poll failed / timed out / auth failed, or rows from the on-disk startup cache | grey `?` | `· last known`, header `unreachable: reason` |
+| poll timed out while the latency probe answered in the last 2 min | dimmed | `· updating, last good 1m`, header the same |
+| poll failed / timed out with the link down / auth failed, or rows from the on-disk startup cache | grey `?` | `· last known`, header `unreachable: reason` |
+| row refreshed by a focus request in the last 30 s | live colour | — |
+
+A poll that has run for more than 3 s adds `· updating` to the host header
+(see [remote-polling-contract.md](remote-polling-contract.md)).
 
 ## Known blind spots
 

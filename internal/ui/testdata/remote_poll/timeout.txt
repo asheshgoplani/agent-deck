@@ -1,4 +1,4 @@
-  ▾ remotes/dev (1) · unreachable: timeout · poll 13570ms
-    └─ ? Remote work claude · last known
-▶ ▾ remotes/dev (1) · unreachable: timeout · poll 13570ms (R retry)
-▶   └─ ? Remote work claude · last known
+  ▾ remotes/dev (1) ● 1 · network 42ms · updating, last good 1m · poll 13570ms
+    └─ ● Remote work claude · updating, last good 1m
+▶ ▾ remotes/dev (1) ● 1 · network 42ms · updating, last good 1m · poll 13570ms (R retry)
+▶   └─ ● Remote work claude · updating, last good 1m

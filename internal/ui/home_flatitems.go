@@ -478,6 +478,9 @@ func (h *Home) rebuildFlatItems() {
 }
 
 func (h *Home) rebuildFlatItemsAt(now time.Time) {
+	// Tell poll goroutines which view is open and what is selected
+	// (remote_sync.go), once this rebuild has settled the filters.
+	defer h.noteRemoteHotTargets()
 	h.nextTimeFilterExpiry = time.Time{}
 	h.jumpMode = false
 	h.jumpBuffer = ""

@@ -176,22 +176,38 @@ func (h *Home) countSessionStatuses() (running, waiting, idle, stopped, errored 
 	// internal/session/discovery.go for the canonical mapping). The counter
 	// previously only iterated the local-instance snapshot, so the header
 	// pill read 0 for users with only remote sessions.
+	linkUp := make(map[string]bool)
+	h.remoteSessionsMu.RLock()
+	names := make([]string, 0, len(h.remoteSessions))
+	for name := range h.remoteSessions {
+		names = append(names, name)
+	}
+	h.remoteSessionsMu.RUnlock()
+	for _, name := range names {
+		linkUp[name] = h.remoteLinkUp(name)
+	}
 	h.remoteSessionsMu.RLock()
 	for name, sessions := range h.remoteSessions {
-		if state, known := h.remotePolls[name]; h.remoteFromCache[name] || (known && state.LastPollStatus != "ok") {
-			continue
-		}
+		// An unavailable host contributes only the rows a focus pass just
+		// refreshed; a slow host with its link up counts as stale.
+		unavailable := h.remotePollUnavailableLocked(name, linkUp[name])
 		// A snapshot older than remoteRowStaleAge renders dimmed; its
 		// running rows must not feed the green pill either.
 		age, known := h.remoteRowAgeLocked(name)
-		stale := known && age >= remoteRowStaleAge
+		stale := (known && age >= remoteRowStaleAge) || (linkUp[name] && h.remotePollTimedOutLocked(name))
 		for _, rs := range sessions {
 			if rs.Archived {
 				continue
 			}
+			rowStale := stale
+			if h.remoteRowFreshLocked(name, rs.ID) {
+				rowStale = false
+			} else if unavailable {
+				continue
+			}
 			switch statusBucket(session.Status(rs.Status)) {
 			case session.StatusRunning:
-				if stale {
+				if rowStale {
 					continue
 				}
 				running++

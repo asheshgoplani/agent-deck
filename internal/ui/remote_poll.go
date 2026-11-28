@@ -30,6 +30,9 @@ func (h *Home) seedRemotePolls(remotes map[string]session.RemoteConfig) {
 			delete(h.remoteGroups, name)
 			delete(h.remoteFromCache, name)
 			delete(h.remotePollBackoffs, name)
+			delete(h.remoteFocusPrimed, name)
+			delete(h.remoteFocusFresh, name)
+			delete(h.remoteSyncCounts, name)
 		}
 		state := states[name]
 		if !state.Matches(rc) {
@@ -89,7 +92,20 @@ func (h *Home) beginRemotePoll(name string, rc session.RemoteConfig) bool {
 		h.remotePollActive = make(map[string]bool)
 	}
 	h.remotePollActive[name] = true
+	if h.remotePollStarted == nil {
+		h.remotePollStarted = make(map[string]time.Time)
+	}
+	h.remotePollStarted[name] = h.remoteClock()
 	return true
+}
+
+// releaseRemotePoll frees name's poll slot without recording anything about
+// the host (a selection focus refresh is not one of the polls backoff counts).
+func (h *Home) releaseRemotePoll(name string) {
+	h.remoteSessionsMu.Lock()
+	delete(h.remotePollActive, name)
+	delete(h.remotePollStarted, name)
+	h.remoteSessionsMu.Unlock()
 }
 
 func (h *Home) finishRemotePoll(name string, rc session.RemoteConfig, started time.Time, err error) {
@@ -114,12 +130,26 @@ func (h *Home) finishRemotePoll(name string, rc session.RemoteConfig, started ti
 		h.recordRemotePollBackoffLocked(name, elapsed, err, saved)
 	}
 	delete(h.remotePollActive, name)
+	delete(h.remotePollStarted, name)
 	h.remoteSessionsMu.Unlock()
 }
 
+// remotePollUnavailable reports whether name's rows are not live: the startup
+// snapshot, or a failed poll. A poll that timed out while the link answers is
+// not that (remotePollSlowLinkUp): its rows render as last good, dimmed.
 func (h *Home) remotePollUnavailable(name string) bool {
+	linkUp := h.remoteLinkUp(name)
 	h.remoteSessionsMu.RLock()
 	defer h.remoteSessionsMu.RUnlock()
+	return h.remotePollUnavailableLocked(name, linkUp)
+}
+
+// remotePollUnavailableLocked is remotePollUnavailable with the link state
+// already read. Caller holds remoteSessionsMu.
+func (h *Home) remotePollUnavailableLocked(name string, linkUp bool) bool {
+	if linkUp && h.remotePollTimedOutLocked(name) {
+		return false
+	}
 	state, known := h.remotePolls[name]
 	return h.remoteFromCache[name] || (known && state.LastPollStatus != "ok")
 }
@@ -178,6 +208,10 @@ func formatRemoteAge(d time.Duration) string {
 // land — falls back to the plain "last known" wording callers already use).
 func (h *Home) remoteRowStale(name string) (time.Duration, bool) {
 	age, known := h.remoteRowAge(name)
+	if h.remotePollSlowLinkUp(name) {
+		// A timed-out poll with the link up: last good rows, dimmed.
+		return age, true
+	}
 	if known && age >= remoteRowStaleAge {
 		return age, true
 	}

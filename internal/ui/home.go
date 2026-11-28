@@ -954,6 +954,35 @@ type Home struct {
 	remotePollMu     sync.Mutex                         // serializes poll cache reads/writes without holding the render lock
 	remotePollConfig map[string]session.RemoteConfig
 	remotePollActive map[string]bool // one session poll per remote, across overlapping rounds
+	// remotePollStarted is when each running poll of a host began (on
+	// remoteClock), for the "· updating" marker. Guarded by remoteSessionsMu.
+	remotePollStarted map[string]time.Time
+	// remoteSyncCounts is each remote's active/archived totals from its
+	// last sync reply (remote_sync.go). Guarded by remoteSessionsMu.
+	remoteSyncCounts map[string]session.RemoteSyncCounts
+	// remoteFocusPrimed marks hosts whose first poll in this process has
+	// had its focus pass. Guarded by remoteSessionsMu.
+	remoteFocusPrimed map[string]bool
+	// remoteFocusFresh lists, per remote, the rows a focus pass refreshed
+	// since the host's last full poll, and when: for remoteRowStaleAge they
+	// render live while the other rows are still the startup snapshot or a
+	// failed poll's. Guarded by remoteSessionsMu.
+	remoteFocusFresh map[string]map[string]time.Time
+	// remoteHot is the selected row and voice target the UI loop last saw,
+	// for the focus pass. Guarded by remoteSessionsMu.
+	remoteHot remoteHotTargets
+	// remoteRowFocusAt is when each remote row was last focus-refreshed on
+	// selection (UI loop only).
+	remoteRowFocusAt map[string]time.Time
+	// remotePushWanted marks hosts that pushed a bare "changed" while their
+	// poll ran: one more poll follows it. Guarded by remoteSessionsMu.
+	remotePushWanted map[string]bool
+	// remoteArchivedView mirrors statusFilter == FilterModeArchived for
+	// poll goroutines: only then does a poll ask for archived rows.
+	remoteArchivedView atomic.Bool
+	// remoteFeedBare reports whether a remote's channel runs the bare feed;
+	// nil means ask the channel. Tests inject a stub.
+	remoteFeedBare func(name string) bool
 	// remotePollBackoffs holds a host whose last poll was slow or failed out
 	// of automatic polling for an exponentially growing while
 	// (remote_poll_backoff.go). Guarded by remoteSessionsMu.
@@ -3582,6 +3611,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, tea.Batch(msg.fetches...)
 
 	case remoteSessionsFetchedMsg:
+		if msg.focus {
+			// A focus pass: paint its rows, then go on with the poll
+			// that ran it (it holds that host's poll slot).
+			h.applyRemoteFocusPass(msg)
+			return h, msg.then
+		}
 		return h.applyRemoteFetch(msg)
 
 	case remoteChangedMsg:
@@ -3618,6 +3653,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// this remote: applying it would bring the removed row back.
 			// Drop it and let a fetch settle the truth instead.
 			uiLog.Debug("remote_changed", slog.String("remote", msg.remoteName), slog.Bool("stale_push_dropped", true))
+		}
+		if !msg.change.HasData && h.remoteFeedIsBare(msg.remoteName) {
+			// A bare feed sends no rows by design: a delta poll of this
+			// host alone brings what changed (single flight kept).
+			uiLog.Debug("remote_changed", slog.String("remote", msg.remoteName), slog.Bool("bare_delta", true))
+			return h, tea.Batch(h.remoteBarePushCmd(msg.remoteName), h.waitRemoteChange)
 		}
 		// A pushed change without data: refetch at once unless a fetch is
 		// already in flight (then one more runs after it).
@@ -4444,6 +4485,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if msg.remoteName != "" {
 			var cmds []tea.Cmd
+			// The selection settled on a remote row: refresh that row
+			// first (single flight and backoff respected).
+			h.noteRemoteHotTargets()
+			if cmd := h.remoteRowFocusCmd(msg.remoteName, msg.sessionID); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
 
 			// Over a live channel the agent pushes this pane (the first
 			// capture arrives as soon as the watch is set), so no fetch.

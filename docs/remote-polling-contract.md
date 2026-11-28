@@ -14,13 +14,16 @@ about 105 concurrent `list --json --stats` processes, started roughly every
 running on the host. The host only recovered after the stuck listings were
 cleared by hand.
 
-A poller must follow these four rules.
+A poller must follow these four rules. A new client asks for less on each
+poll as well (see "What a poll asks for" below), but the rules hold for every
+request it sends.
 
 ## 1. Single flight per host
 
 Never start a poll of a host while an earlier poll of the same host is still
 running, whatever triggered the new one (timer, push notification, user
-refresh, focus retry). Skip it and keep showing the last good rows. Different
+refresh, focus retry, a focus refresh of the selected row). Skip it and keep
+showing the last good rows. Different
 hosts are independent: a slow host must not delay a fast one.
 
 The TUI keys this on the remote name (`beginRemotePoll` / `remotePollActive`
@@ -82,11 +85,56 @@ the next one. It must also apply rule 3 to the child's outcome: a non-zero
 exit counts as a strike, and a duration over half the interval rests the host
 one interval.
 
+## What a poll asks for
+
+A client that speaks the sync protocol (`list --json --sync`, see
+`internal/session/remote_sync_client.go`) keeps a cursor per host and scope
+and asks only for what changed. The TUI applies it this way:
+
+- **Active scope by default.** A poll asks for the sessions that are not
+  archived (`--scope active`). Archived rows are asked for (`--scope
+  archived`, paged) only while the archived view is open; opening that view
+  polls at once. Leaving it keeps the archived rows already held, but polls
+  stop asking for them. Every reply carries the remote's active and archived
+  totals, so the host preview can say "N archived" without the rows. A
+  remote known not to speak `--sync` is asked for everything in one plain
+  listing, as before.
+- **Focus first.** The first poll of a host in a TUI process starts with a
+  focus request (`--focus`) for the rows that matter most, taken from the
+  cached rows: the selected row, the voice mic target, and every row that
+  was running, waiting or starting, a conductor or a favourite (the remote
+  adds its own hot set). Those rows are painted, and drawn as live, before
+  the active sync of the same poll runs. Moving the selection onto a remote
+  row sends a focus request for that row, at most once per 5 s per row. Both
+  hold the host's poll slot (rule 1): a focus refresh is skipped while a
+  poll of the host runs or the host is held by backoff (rule 3). A selection
+  focus refresh does not count as a poll for the backoff, and a remote not
+  known to speak `--sync` gets none (it would be a whole listing).
+- **Bare push.** Over the persistent channel the TUI asks the agent for the
+  bare feed. Its `changed` events then carry no rows, and each one starts a
+  delta poll of that host alone. A push that arrives while that host's poll
+  runs is answered by one more poll once it lands. An agent that refuses the
+  bare feed keeps pushing listings, which are applied as before.
+
+## What the header says while a poll runs or fails
+
+| state | header | rows |
+|---|---|---|
+| poll running ≤ 3 s | `· refreshing…` | as last fetched |
+| poll running > 3 s | `· updating` | as last fetched |
+| last poll timed out, latency probe answered in the last 2 min | `· updating, last good 1m` | last good rows, glyphs dimmed, `· updating, last good 1m` |
+| last poll failed otherwise, or timed out with the link down or unmeasured | `· unreachable: <reason>` | `?` and `· last known` |
+
+A row refreshed by a focus request in the last 30 s renders live whatever
+the host's state.
+
 ## Where this lives
 
-- TUI: `internal/ui/remote_poll.go` (single flight) and
-  `internal/ui/remote_poll_backoff.go` (backoff), tested by
-  `internal/ui/remote_poll_backoff_test.go` with a fake slow fetcher.
+- TUI: `internal/ui/remote_poll.go` (single flight),
+  `internal/ui/remote_poll_backoff.go` (backoff) and
+  `internal/ui/remote_sync.go` (scopes, focus, bare push, updating state),
+  tested by `internal/ui/remote_poll_backoff_test.go` with a fake slow
+  fetcher and `internal/ui/remote_sync_tui_test.go` with a fake sync runner.
 - Host side: the companion change to `list --json` (perf/list-json-stats)
   captures all live panes with one batched tmux call per socket, so the
   cost of one listing no longer includes one subprocess per live session.
