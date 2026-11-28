@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.42] - 2026-11-29
+
+### Highlights
+
+- Remotes with thousands of sessions poll fast again: the TUI and `remote sessions --json` now fetch only what changed since the last poll, and a live remote no longer shows as offline while a slow poll runs (see New features).
+- Voice: the voice desk (`agent-deck voice do`) turns a spoken sentence into a deck action, with safety rules, and the voice state is streamed live (see New features).
+- A queued send no longer leaks a database handle on every status poll, so a long-running send worker stays small (thanks @filip-ad for the report) (see Fixes).
+- With no `theme` set, agent-deck no longer forces a light window background in tmux (see Fixes).
+
+### New features
+
+- Remote sync: `list --json --sync` sends only the changes since a saved cursor, and the remote client uses it with saved cursors and a bare channel feed. A remote on an older version falls back to the full list (#3297, #3302).
+- TUI: remotes are polled by scope with the focused one first, changes are pushed, and a remote that is still updating says so instead of showing its sessions as unknown (#3303).
+- Voice: `agent-deck voice do "<sentence>"` maps a heard sentence to a deck action (who is waiting, read, tell, find, status) with safety rules (#3171). Desk actions add launch, stop, restart, archive, search, workers, next, to-dos, open page and voice home (#3176).
+- Voice: the voice state is a live stream (`voice.state`, `voice.result`), relayed to stream hosts and served at `GET /events/state` (#3172).
+- Web: `agent-deck web --stream-remotes <remote>` (or `[web] stream_remotes`) adds the remotes' session status to `/events/state` (#3174).
+- Claude: opt-in `[claude] keep_history = true` keeps Claude Code transcripts forever by setting `cleanupPeriodDays` to at least 36500. Off by default (#3304).
+
+### Fixes
+
+- Send: the state store is closed after every status poll, so a send worker waiting on a busy session no longer piles up open files and memory; a send that left no result is reported as uncertain, not typed (#3305, reported by @filip-ad).
+- tmux: with no `theme` key, no window background is set, so the terminal keeps its own background. `light`, `dark` and `system` are unchanged (#3307).
+- Workers: a worker's reports go to the sub-session that launched it, not to nobody or to the root (#3166, reported by @tarekrached).
+- Web: quiet sessions are no longer probed again on every menu reload, which cut tmux processes and CPU with many sessions (#3299, reported by @bautrey); a remote session removed while the link is up leaves the stream's remote list (#3301).
+- tmux: after a reboot or a dead tmux server, `list` answers session checks from one probe instead of hundreds of tmux calls (#3296).
+- Status: `config.toml` is read once per status pass, not once per session (#3300).
+- Voice: the final stop frame is offered for up to 2 s, and a refusal is logged (#3298).
+
+Thanks to everyone who reported issues for this release: @filip-ad, @bautrey, @tarekrached.
+
 ## [1.16.41] - 2026-11-28
 
 ### Highlights
