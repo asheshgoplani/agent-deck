@@ -468,7 +468,7 @@ func resolveInboxDrainSessionInProfiles(identifier, effectiveProfile string, exp
 	var exactIDs, titleMatches []candidate
 	var loadFailures []profileLoadError
 	for _, profile := range profiles {
-		_, profileInstances, _, loadErr := loadSessionData(profile)
+		profileInstances, loadErr := loadSessionInstances(profile)
 		if loadErr != nil {
 			// Keep scanning readable stores: a provable ambiguity takes precedence
 			// over an unreadable store, independent of profile directory order.
@@ -537,7 +537,8 @@ func resolveInboxDrainSessionInProfiles(identifier, effectiveProfile string, exp
 }
 
 func resolveInboxDrainSessionLocally(identifier, profile string) (string, error) {
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		return "", newInboxProfileCorruptError(profile, err)
 	}

@@ -49,7 +49,7 @@ var conductorTitleLookup = func(id, profile string) string {
 		profiles = append([]string{p}, profiles...)
 	}
 	for _, p := range profiles {
-		_, instances, _, err := loadSessionData(p)
+		instances, err := loadSessionInstances(p)
 		if err != nil {
 			continue
 		}

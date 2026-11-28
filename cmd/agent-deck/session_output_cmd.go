@@ -428,7 +428,8 @@ func handleSessionPrimer(profileArg string, args []string) {
 		identifier = fs.Arg(0)
 	}
 
-	_, instances, _, err := loadSessionData(profileArg)
+	instances, releaseStore, err := openSessionInstances(profileArg)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)

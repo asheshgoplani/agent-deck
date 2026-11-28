@@ -403,14 +403,7 @@ func adoptHandedOff(profile, dir, target string) bool {
 // loadSessions reads the profile's sessions and closes the storage it opened
 // for that: a worker polls it for as long as a routed event waits. Tests
 // replace it.
-var loadSessions = func(profile string) ([]*session.Instance, error) {
-	storage, instances, _, err := loadSessionData(profile)
-	if err != nil {
-		return nil, err
-	}
-	_ = storage.Close()
-	return instances, nil
-}
+var loadSessions = loadSessionInstances
 
 // handOff readdresses a queued routed event to the session that replaced
 // its target.

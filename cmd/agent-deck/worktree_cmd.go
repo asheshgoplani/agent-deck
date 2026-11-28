@@ -265,7 +265,8 @@ func handleWorktreeList(profile string, args []string) {
 	}
 
 	// Load sessions
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to load sessions: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
@@ -382,7 +383,8 @@ func handleWorktreeInfo(profile string, args []string) {
 	}
 
 	// Load sessions
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to load sessions: %v", err), ErrCodeNotFound)
 		exitCLI(1)

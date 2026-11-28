@@ -32,8 +32,15 @@ import (
 // reload each poll is deliberate: a fresh OS process has no StatusFileWatcher,
 // so the only way to observe the target's newest hook edge is to re-read it
 // from disk.
+//
+// The store each poll opens is closed when the lookup returns, on every path:
+// a queued send polls this for as long as its target stays busy, and an
+// unclosed store per poll left a worker holding thousands of state.db
+// descriptors (#3294). It stays open until then because the status pipeline
+// can write hook-lag evidence back through the instance's store.
 func fetchHookDrivenStatus(profile, sessionRef string) (string, error) {
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		return "", err
 	}
@@ -989,7 +996,9 @@ func handleSessionSend(profile string, args []string) {
 		if responseErr != nil {
 			// Fallback: reload session from DB in case tmux env was also stale
 			// (e.g., /clear created a new session that TUI or hooks detected)
-			if _, freshInstances, _, loadErr := loadSessionData(profile); loadErr == nil {
+			freshInstances, releaseFresh, loadErr := openSessionInstances(profile)
+			defer releaseFresh()
+			if loadErr == nil {
 				if freshInst, _, _ := ResolveSession(sessionRef, freshInstances); freshInst != nil {
 					if structuredCodexWait {
 						response, responseErr = waitForCodexTurnOutput(freshInst, acceptedTurn.TurnGeneration, waitDeadline)
@@ -1157,7 +1166,7 @@ func awaitTranscriptPath(inst *session.Instance, sessionRef, profile string, pee
 		if !time.Now().Before(deadline) {
 			return "", fmt.Errorf("session transcript not found before the --timeout deadline (session id=%q)", resolved.ClaudeSessionID)
 		}
-		if _, freshInstances, _, loadErr := loadSessionData(profile); loadErr == nil {
+		if freshInstances, loadErr := loadSessionInstances(profile); loadErr == nil {
 			peers = freshInstances
 			if fi, _, _ := ResolveSession(sessionRef, freshInstances); fi != nil {
 				resolved = fi
@@ -2032,7 +2041,7 @@ func streamSessionSend(inst *session.Instance, sessionRef, profile string, turnI
 	// (issue #1349 defense-in-depth #2): streaming the wrong transcript is one
 	// of the corruption symptoms the rebind bug caused.
 	var peers []*session.Instance
-	if _, initial, _, loadErr := loadSessionData(profile); loadErr == nil {
+	if initial, loadErr := loadSessionInstances(profile); loadErr == nil {
 		peers = initial
 	}
 	deadline := time.Now().Add(opts.timeout)
@@ -2048,7 +2057,7 @@ func streamSessionSend(inst *session.Instance, sessionRef, profile string, turnI
 			break
 		}
 		// Refresh from DB in case the session was just created.
-		if _, freshInstances, _, loadErr := loadSessionData(profile); loadErr == nil {
+		if freshInstances, loadErr := loadSessionInstances(profile); loadErr == nil {
 			peers = freshInstances
 			if fi, _, _ := ResolveSession(sessionRef, freshInstances); fi != nil {
 				resolvedInst = fi

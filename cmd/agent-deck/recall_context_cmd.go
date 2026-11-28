@@ -108,7 +108,8 @@ the brief tier.`)
 // an --ssh target is refused with the setting named. A target that does
 // not resolve is left to session send, which reports it.
 func refuseRemoteIntoTarget(profile, target string) error {
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		return nil
 	}

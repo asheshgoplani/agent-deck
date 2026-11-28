@@ -761,6 +761,30 @@ func loadSessionData(profile string) (*session.Storage, []*session.Instance, []*
 	return storage, instances, groupsData, nil
 }
 
+// openSessionInstances loads a profile's sessions for a caller that needs no
+// other part of the store. Call release, usually deferred, once done with the
+// instances: until then the store stays open, because a loaded instance can
+// still write evidence (hook lag, restart records) through the handle it was
+// loaded from. release is never nil. A store left open leaks its SQLite
+// descriptors for the life of the process (#3294).
+func openSessionInstances(profile string) (instances []*session.Instance, release func(), err error) {
+	storage, instances, _, err := loadSessionData(profile)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return instances, func() { _ = storage.Close() }, nil
+}
+
+// loadSessionInstances loads a profile's sessions and closes the store at
+// once. For lookups that only read the loaded rows (ids, titles, paths),
+// above all in loops and polls, where an unclosed store per pass adds up to
+// thousands of descriptors (#3294).
+func loadSessionInstances(profile string) ([]*session.Instance, error) {
+	instances, release, err := openSessionInstances(profile)
+	release()
+	return instances, err
+}
+
 // saveSessionData saves session data with groups, preserving stored group metadata (sort_order).
 func saveSessionData(storage *session.Storage, instances []*session.Instance, groups []*session.GroupData) error {
 	groupTree := session.NewGroupTreeWithGroups(instances, groups)
@@ -1048,7 +1072,8 @@ func handleSessionChildren(profile string, args []string) {
 	quietMode := *quiet || *quietShort
 	out := NewCLIOutput(*jsonOutput, quietMode)
 
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)

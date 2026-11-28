@@ -97,15 +97,19 @@ func lookupSessionAnyProfile(id string) (*session.Instance, string) {
 
 func lookupSessionInProfiles(id string, profiles []string) (*session.Instance, string) {
 	for _, profile := range profiles {
-		_, instances, _, err := loadSessionData(profile)
+		instances, releaseStore, err := openSessionInstances(profile)
 		if err != nil {
 			continue
 		}
 		for _, inst := range instances {
 			if inst.ID == id {
+				// The matching profile's store stays open with the instance
+				// it returns: the caller reads its status, which can write
+				// evidence back through it.
 				return inst, profile
 			}
 		}
+		releaseStore()
 	}
 	return nil, ""
 }

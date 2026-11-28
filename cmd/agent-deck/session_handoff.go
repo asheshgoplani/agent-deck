@@ -38,7 +38,8 @@ func handleSessionHandoff(profile string, args []string) {
 	identifier := fs.Arg(0)
 	out := NewCLIOutput(*jsonOutput, false)
 
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)

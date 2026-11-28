@@ -107,7 +107,8 @@ func handleSessionSendKeys(profile string, args []string) {
 
 	sessionRef := remaining[0]
 
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)

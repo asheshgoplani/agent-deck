@@ -236,7 +236,8 @@ func handleSessionMoveToProfile(sourceProfile, targetProfile, identifier string,
 	// this in the CLI layer (not in MigrateSessionsToProfile) because
 	// ResolveSession lives in cmd/agent-deck and supports title/path lookup
 	// that the storage layer does not.
-	_, srcInstances, _, err := loadSessionData(sourceProfile)
+	srcInstances, releaseStore, err := openSessionInstances(sourceProfile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)
@@ -251,7 +252,7 @@ func handleSessionMoveToProfile(sourceProfile, targetProfile, identifier string,
 		// MigrateSessionsToProfile.
 		if dstDir, derr := session.GetProfileDir(targetProfile); derr == nil {
 			if _, statErr := os.Stat(filepath.Join(dstDir, "state.db")); statErr == nil {
-				if _, dstInstances, _, lerr := loadSessionData(targetProfile); lerr == nil {
+				if dstInstances, lerr := loadSessionInstances(targetProfile); lerr == nil {
 					if dstInst, _, _ := ResolveSession(identifier, dstInstances); dstInst != nil {
 						inst = dstInst
 					}
