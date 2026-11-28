@@ -20,6 +20,12 @@ type tmuxThemeStyle struct {
 	hintColor         string
 }
 
+// themeUnset is returned by resolvedAgentDeckTheme when config.toml carries no
+// theme key. In that state agent-deck must not paint a window background: the
+// host's OS appearance says nothing about the terminal attached to the session
+// (e.g. a dark terminal attached over ssh to a macOS host in light mode).
+const themeUnset = ""
+
 func resolvedAgentDeckTheme() string {
 	type cfg struct {
 		Theme string `toml:"theme"`
@@ -30,12 +36,17 @@ func resolvedAgentDeckTheme() string {
 			switch c.Theme {
 			case "light", "dark":
 				return c.Theme
-			case "system", "":
-				// fall through to OS detection
+			case "system":
+				// explicit opt-in: fall through to detection
+			case "":
+				return themeUnset
 			default:
 				return "dark"
 			}
 		}
+	}
+	if !themeExplicitSystem() {
+		return themeUnset
 	}
 	// Check the terminal's own declaration before asking the OS.
 	// COLORFGBG is set by iTerm2 and other terminals; format is "fg;bg"
@@ -63,8 +74,33 @@ func resolvedAgentDeckTheme() string {
 	return "light"
 }
 
+// themeExplicitSystem reports whether config.toml has theme = "system".
+func themeExplicitSystem() bool {
+	type cfg struct {
+		Theme string `toml:"theme"`
+	}
+	configPath, err := agentpaths.EffectiveConfigPath("config.toml")
+	if err != nil {
+		return false
+	}
+	var c cfg
+	if _, err := toml.DecodeFile(configPath, &c); err != nil {
+		return false
+	}
+	return c.Theme == "system"
+}
+
 func currentTmuxThemeStyle() tmuxThemeStyle {
-	if resolvedAgentDeckTheme() == "light" {
+	theme := resolvedAgentDeckTheme()
+	if theme == themeUnset {
+		// No theme key: leave the terminal's own background alone. Empty
+		// window styles mean "do not set the option at all".
+		return tmuxThemeStyle{
+			statusStyle: "bg=#1a1b26,fg=#a9b1d6",
+			hintColor:   "#565f89",
+		}
+	}
+	if theme == "light" {
 		return tmuxThemeStyle{
 			// Light terminals can still inherit a dark-looking tmux window background
 			// when we leave window-style at "default". Use an explicit neutral light
@@ -128,15 +164,30 @@ func (s *Session) projectDisplayName() string {
 	return folderName
 }
 
+// windowStyleArgs returns the tmux args that apply (or, with an empty style,
+// clear) the window styles for a live session. Clearing matters when the theme
+// key is removed after an explicit light theme already painted the window.
+func (s *Session) windowStyleArgs(themeStyle tmuxThemeStyle) []string {
+	var args []string
+	for _, o := range []struct{ key, val string }{
+		{"window-style", themeStyle.windowStyle},
+		{"window-active-style", themeStyle.windowActiveStyle},
+	} {
+		if _, ok := s.OptionOverrides[o.key]; ok {
+			continue
+		}
+		if o.val == "" {
+			args = append(args, "set-option", "-t", s.Name, "-u", o.key, ";")
+		} else {
+			args = append(args, "set-option", "-t", s.Name, o.key, o.val, ";")
+		}
+	}
+	return args
+}
+
 func (s *Session) ApplyThemeOptions() error {
 	themeStyle := currentTmuxThemeStyle()
-	var args []string
-	if _, ok := s.OptionOverrides["window-style"]; !ok {
-		args = append(args, "set-option", "-t", s.Name, "window-style", themeStyle.windowStyle, ";")
-	}
-	if _, ok := s.OptionOverrides["window-active-style"]; !ok {
-		args = append(args, "set-option", "-t", s.Name, "window-active-style", themeStyle.windowActiveStyle, ";")
-	}
+	args := s.windowStyleArgs(themeStyle)
 	args = append(args, "set-option", "-t", s.Name, "status-style", themeStyle.statusStyle)
 	if s.injectStatusLine {
 		args = append(args,
