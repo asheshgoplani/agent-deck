@@ -67,10 +67,32 @@ func (r fakeSyncRunner) SyncSessions(_ context.Context, scope string) (session.R
 	return session.RemoteSyncResult{Sessions: rows, Counts: r.counts, Wire: session.RemoteSyncWire{Upserts: len(rows)}}, nil
 }
 
+// FocusSessions follows SSHRunner.FocusSessions: Sessions is every row the
+// client holds for the scope (the active rows here, as if saved by an
+// earlier process) with the focus rows merged in, and Refreshed names only
+// the rows the remote sent.
 func (r fakeSyncRunner) FocusSessions(_ context.Context, scope string, ids []string) (session.RemoteSyncResult, error) {
 	r.record("focus:" + scope + ":" + strings.Join(ids, ","))
-	rows := append([]session.RemoteSessionInfo(nil), *r.focus...)
-	return session.RemoteSyncResult{Sessions: rows, Counts: r.counts, Wire: session.RemoteSyncWire{Upserts: len(rows)}}, nil
+	sent := make(map[string]session.RemoteSessionInfo, len(*r.focus))
+	refreshed := make([]string, 0, len(*r.focus))
+	for _, rs := range *r.focus {
+		sent[rs.ID] = rs
+		refreshed = append(refreshed, rs.ID)
+	}
+	var rows []session.RemoteSessionInfo
+	for _, rs := range *r.active {
+		if f, ok := sent[rs.ID]; ok {
+			rs = f
+			delete(sent, rs.ID)
+		}
+		rows = append(rows, rs)
+	}
+	for _, rs := range *r.focus {
+		if _, ok := sent[rs.ID]; ok {
+			rows = append(rows, rs)
+		}
+	}
+	return session.RemoteSyncResult{Sessions: rows, Counts: r.counts, Wire: session.RemoteSyncWire{Upserts: len(refreshed)}, Refreshed: refreshed}, nil
 }
 
 func (r fakeSyncRunner) SyncCapability() (bool, bool) { return r.known, r.known }
@@ -417,5 +439,115 @@ func TestRemoteSyncTUI_SelectionFocusRespectsSingleFlight(t *testing.T) {
 	}
 	if got := runner.Calls(); len(got) != 1 {
 		t.Fatalf("calls = %q, want no request during the poll", got)
+	}
+}
+
+// Review of #3303 (F1): FocusSessions hands back every row the client holds,
+// saved state from an earlier process included. Only the rows the remote
+// just sent may be upserted and marked fresh; the held rest keeps the
+// startup snapshot's values and its stale marker.
+func TestRemoteSyncTUI_FocusMarksOnlyRefreshedRowsFresh(t *testing.T) {
+	hot := session.RemoteSessionInfo{ID: "hot", Title: "conductor", Status: "waiting"}
+	runner := newFakeSyncRunner(
+		// What the client held from saved state: "old" looked running
+		// when an earlier process last synced.
+		[]session.RemoteSessionInfo{hot, {ID: "old", Title: "old", Status: "running"}},
+		nil,
+		[]session.RemoteSessionInfo{hot},
+	)
+	h := newSyncHome(t, runner)
+	delete(h.remoteSessions, "dev")
+	h.applyRemoteSessionsSnapshot(remoteSessionsCache{
+		SavedAt: time.Now().Add(-time.Minute),
+		Sessions: map[string][]session.RemoteSessionInfo{"dev": {
+			{ID: "hot", Title: "conductor", Status: "running"},
+			{ID: "old", Title: "old", Status: "idle"},
+		}},
+	})
+
+	msg := pollDev(h)
+	if !msg.focus {
+		t.Fatalf("first poll must run the focus pass, got %#v", msg)
+	}
+	if got := remoteIDs(msg.sessions["dev"]); got != "hot" {
+		t.Fatalf("focus result rows = %q, want only the refreshed row", got)
+	}
+	h.Update(msg)
+	h.remoteSessionsMu.RLock()
+	rows := append([]session.RemoteSessionInfo(nil), h.remoteSessions["dev"]...)
+	hotFresh := h.remoteRowFreshLocked("dev", "hot")
+	oldFresh := h.remoteRowFreshLocked("dev", "old")
+	h.remoteSessionsMu.RUnlock()
+	if !hotFresh || oldFresh {
+		t.Fatalf("fresh: hot=%v old=%v, want only the refreshed row fresh", hotFresh, oldFresh)
+	}
+	var old session.RemoteSessionInfo
+	for _, rs := range rows {
+		if rs.ID == "old" {
+			old = rs
+		}
+	}
+	if old.Status != "idle" {
+		t.Fatalf("a row the remote did not send must keep the snapshot status, got %q", old.Status)
+	}
+	if got := stripAnsi(remoteRowText(h, old)); !strings.Contains(got, "last known") {
+		t.Fatalf("a held row the focus did not refresh must stay marked stale, got %q", got)
+	}
+}
+
+// Review of #3303 (F2): a bare push that lands while a selection focus holds
+// the host's poll slot is answered once the focus result is applied, not
+// left for the next periodic poll. While a regular poll runs, that poll
+// answers it instead.
+func TestRemoteSyncTUI_BarePushDuringSelectionFocusIsAnswered(t *testing.T) {
+	row := session.RemoteSessionInfo{ID: "s1", Title: "picked", Status: "idle"}
+	runner := newFakeSyncRunner([]session.RemoteSessionInfo{row}, nil, []session.RemoteSessionInfo{row})
+	h := newSyncHome(t, runner)
+	h.remoteFocusPrimed = map[string]bool{"dev": true}
+	h.remoteFeedBare = func(name string) bool { return name == "dev" }
+
+	focus, ok := h.remoteRowFocusCmd("dev", "s1")().(remoteSessionsFetchedMsg)
+	if !ok || !focus.focus || focus.then != nil {
+		t.Fatalf("selection focus result = %#v", focus)
+	}
+	// The push came while the focus held the slot.
+	h.remoteSessionsMu.Lock()
+	h.remotePollActive["dev"] = true
+	h.remoteSessionsMu.Unlock()
+	if cmd := h.remoteBarePushCmd("dev"); cmd != nil {
+		t.Fatal("no poll while the slot is held")
+	}
+	h.remoteSessionsMu.Lock()
+	delete(h.remotePollActive, "dev")
+	h.remoteSessionsMu.Unlock()
+
+	_, cmd := h.Update(focus)
+	if cmd == nil {
+		t.Fatal("the push held back by the selection focus must start a poll of the host")
+	}
+	round, ok := cmd().(remoteFetchRoundMsg)
+	if !ok || len(round.fetches) != 1 {
+		t.Fatalf("want a one-host round, got %#v", round)
+	}
+	h.remoteSessionsMu.RLock()
+	wanted := h.remotePushWanted["dev"]
+	h.remoteSessionsMu.RUnlock()
+	if wanted {
+		t.Fatal("the answered push must be cleared")
+	}
+
+	// A regular poll running when the focus lands keeps the push for itself.
+	h.remoteSessionsMu.Lock()
+	h.remotePollActive["dev"] = true
+	h.remotePushWanted = map[string]bool{"dev": true}
+	h.remoteSessionsMu.Unlock()
+	if _, cmd := h.Update(focus); cmd != nil {
+		t.Fatal("while a poll runs, that poll answers the push")
+	}
+	h.remoteSessionsMu.RLock()
+	wanted = h.remotePushWanted["dev"]
+	h.remoteSessionsMu.RUnlock()
+	if !wanted {
+		t.Fatal("the push must stay wanted for the running poll")
 	}
 }

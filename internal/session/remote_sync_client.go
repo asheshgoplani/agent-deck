@@ -84,6 +84,11 @@ type RemoteSyncResult struct {
 	// Stats is the remote's status-pass timing of the last page (nil when
 	// the remote did not send it).
 	Stats *ListStats
+	// Refreshed names the rows in Sessions that the remote sent in this
+	// call, as opposed to rows held from earlier calls or saved state. For
+	// FocusSessions it is the focused ids plus the hot set; a legacy reply
+	// is a whole listing, so it names every row.
+	Refreshed []string
 }
 
 // remoteSyncState is one remote identity and scope: the saved file and the
@@ -473,6 +478,7 @@ func (r *SSHRunner) legacySyncResult(ctx context.Context, scope string, reply sy
 		}
 		if RemoteSyncScopeHas(scope, s.Archived) {
 			res.Sessions = append(res.Sessions, s)
+			res.Refreshed = append(res.Refreshed, s.ID)
 		}
 	}
 	return res, nil
@@ -642,10 +648,12 @@ func (r *SSHRunner) FocusSessions(ctx context.Context, scope string, ids []strin
 		slot.counts = env.Counts
 		slot.dirty = true
 	}
+	var refreshed []string
 	for _, row := range env.Sessions {
 		if RemoteSyncScopeHas(scope, row.Archived) {
 			slot.upsert(row)
 			wire.Upserts++
+			refreshed = append(refreshed, row.ID)
 		}
 	}
 	for _, id := range env.Removed {
@@ -653,7 +661,7 @@ func (r *SSHRunner) FocusSessions(ctx context.Context, scope string, ids []strin
 			wire.Removed++
 		}
 	}
-	return RemoteSyncResult{Sessions: remoteSyncInfos(slot.sorted()), Counts: slot.counts, Wire: wire, Stats: stats}, nil
+	return RemoteSyncResult{Sessions: remoteSyncInfos(slot.sorted()), Counts: slot.counts, Wire: wire, Stats: stats, Refreshed: refreshed}, nil
 }
 
 // CachedSyncSessions returns what this process (or the saved state of an

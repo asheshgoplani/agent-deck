@@ -249,18 +249,27 @@ func (h *Home) runRemoteFocus(gen uint64, name string, rc session.RemoteConfig, 
 		return remoteSessionsFetchedMsg{}, false
 	}
 	uiLog.Debug("remote_focus", slog.String("remote", name), slog.Int("ids", len(ids)), slog.Int("rows", res.Wire.Upserts), slog.Int("bytes", res.Wire.Bytes), slog.Duration("took", time.Since(started)))
+	// res.Sessions is every row the client holds for the scope, saved state
+	// from an earlier process included. Only the rows the remote just sent
+	// are fresh; the rest must keep their stale markers.
+	got := make(map[string]bool, len(res.Refreshed))
+	for _, id := range res.Refreshed {
+		got[id] = true
+	}
+	rows := make([]session.RemoteSessionInfo, 0, len(got))
+	for _, rs := range res.Sessions {
+		if got[rs.ID] {
+			rs.RemoteName = name
+			rows = append(rows, rs)
+		}
+	}
 	msg := remoteSessionsFetchedMsg{
 		gen:        gen,
 		pollName:   name,
 		pollConfig: rc,
 		focus:      true,
-		sessions:   map[string][]session.RemoteSessionInfo{name: res.Sessions},
+		sessions:   map[string][]session.RemoteSessionInfo{name: rows},
 		syncCounts: map[string]session.RemoteSyncCounts{name: res.Counts},
-	}
-	got := make(map[string]bool, len(res.Sessions))
-	for i := range res.Sessions {
-		res.Sessions[i].RemoteName = name
-		got[res.Sessions[i].ID] = true
 	}
 	for _, id := range ids {
 		if !got[id] {
@@ -453,6 +462,21 @@ func (h *Home) remoteBarePushCmd(name string) tea.Cmd {
 		h.remoteSessionsMu.Unlock()
 		return nil
 	}
+	h.remoteSessionsMu.Unlock()
+	return h.remoteHostRoundCmd(name)
+}
+
+// remotePushAfterFocusCmd answers a bare push that came while a selection
+// focus held name's poll slot: that push only set remotePushWanted, and no
+// poll result will read it. When a regular poll is running now, the flag is
+// left for that poll to pick up. Called on the UI loop.
+func (h *Home) remotePushAfterFocusCmd(name string) tea.Cmd {
+	h.remoteSessionsMu.Lock()
+	if !h.remotePushWanted[name] || h.remotePollActive[name] {
+		h.remoteSessionsMu.Unlock()
+		return nil
+	}
+	delete(h.remotePushWanted, name)
 	h.remoteSessionsMu.Unlock()
 	return h.remoteHostRoundCmd(name)
 }
