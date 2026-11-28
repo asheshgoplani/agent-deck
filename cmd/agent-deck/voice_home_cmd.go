@@ -95,8 +95,20 @@ func resolveVoiceHomeFor(cfg voicedesk.Config, configured, profile string, rows 
 	if want == "" {
 		return defaultVoiceHome(cfg, profile, live)
 	}
-	var hits []voiceHomeRow
+	// a configured home is matched only among his sessions (the same owner
+	// rules as the default): voice never defaults to someone else's
+	mine := live[:0:0]
 	for _, r := range live {
+		p := r.Profile
+		if p == "" {
+			p = profile
+		}
+		if cfg.Mine(voicedesk.Session{ID: r.ID, Title: r.Title, Group: r.Group, Profile: p}) {
+			mine = append(mine, r)
+		}
+	}
+	var hits []voiceHomeRow
+	for _, r := range mine {
 		if r.ID == want {
 			return VoiceHome{ID: r.ID, Title: r.Title, Source: "config"}
 		}
@@ -105,7 +117,7 @@ func resolveVoiceHomeFor(cfg voicedesk.Config, configured, profile string, rows 
 		}
 	}
 	if len(hits) == 0 && len(want) >= 6 && !strings.ContainsAny(want, " \t") {
-		for _, r := range live {
+		for _, r := range mine {
 			if strings.HasPrefix(r.ID, want) {
 				hits = append(hits, r)
 			}
