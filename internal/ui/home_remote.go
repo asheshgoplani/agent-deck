@@ -309,7 +309,7 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 		h.remoteSessionsMu.Lock()
 		h.remoteFetchLanded(msg)
 		h.remoteSessionsMu.Unlock()
-		return h, nil
+		return h, h.remotePendingPushCmd(msg.pollName)
 	}
 	if msg.configErr != nil || h.remoteFetchIsStale(msg) {
 		// Config unreadable, or a fetch that started before one already
@@ -344,7 +344,9 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 		} else {
 			h.setError(fmt.Errorf("remote refresh skipped, config could not be read: %v", msg.configErr))
 		}
-		return h, nil
+		// A push that came while this dropped poll ran still needs its
+		// own poll.
+		return h, h.remotePendingPushCmd(msg.pollName)
 	}
 	h.remoteSessionsMu.Lock()
 	prevSessions := h.remoteSessions
@@ -361,8 +363,12 @@ func (h *Home) applyRemoteFetch(msg remoteSessionsFetchedMsg) (tea.Model, tea.Cm
 	h.storeRemoteSyncCountsLocked(msg.syncCounts)
 	for name := range msg.sessions {
 		if !msg.failed[name] {
-			// A full listing landed: no row is fresher than the rest.
+			// A full listing landed: no row is fresher than the rest, and
+			// the host needs no focus-first pass any more.
 			delete(h.remoteFocusFresh, name)
+			if !msg.pushed {
+				h.markRemoteFocusPrimedLocked(name)
+			}
 		}
 	}
 	var pushAgain tea.Cmd

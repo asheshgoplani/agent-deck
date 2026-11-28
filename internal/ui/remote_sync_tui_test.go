@@ -551,3 +551,73 @@ func TestRemoteSyncTUI_BarePushDuringSelectionFocusIsAnswered(t *testing.T) {
 		t.Fatal("the push must stay wanted for the running poll")
 	}
 }
+
+// Codex review of #3303 (major): while the remote's --sync verdict is
+// unknown (first contact, or its version changed) the first poll cannot run
+// the focus pass. That must not use up the host's focus-first: until a poll
+// of the host lands, a later poll with the verdict known still paints the
+// hot rows first. Once a poll has landed, no focus-first pass runs.
+func TestRemoteSyncTUI_UnknownCapabilityDoesNotUseUpFocusFirst(t *testing.T) {
+	hot := session.RemoteSessionInfo{ID: "hot", Title: "conductor", Status: "waiting"}
+	runner := newFakeSyncRunner([]session.RemoteSessionInfo{hot}, nil, []session.RemoteSessionInfo{hot})
+	runner.known = false
+	h := newSyncHome(t, runner)
+	h.newRemoteFetchRunner = func(string, session.RemoteConfig) remoteFetchRunner { return runner }
+
+	// First poll: verdict unknown, no focus pass; its result never lands
+	// (it timed out, say).
+	if msg := pollDev(h); msg.focus {
+		t.Fatal("no focus pass while the --sync verdict is unknown")
+	}
+	known := runner
+	known.known = true
+	h.newRemoteFetchRunner = func(string, session.RemoteConfig) remoteFetchRunner { return known }
+	msg := pollDev(h)
+	if !msg.focus {
+		t.Fatal("with the verdict now known and no poll landed yet, the next poll must paint the hot rows first")
+	}
+	final, ok := msg.then().(remoteSessionsFetchedMsg)
+	if !ok {
+		t.Fatalf("continuation = %#v", final)
+	}
+	h.Update(msg)
+	h.Update(final)
+	if msg := pollDev(h); msg.focus {
+		t.Fatal("once a poll landed, the host needs no focus-first pass")
+	}
+
+	// A poll that lands while the verdict is unknown also primes the host.
+	h2 := newSyncHome(t, runner)
+	h2.newRemoteFetchRunner = func(string, session.RemoteConfig) remoteFetchRunner { return runner }
+	h2.Update(pollDev(h2))
+	h2.newRemoteFetchRunner = func(string, session.RemoteConfig) remoteFetchRunner { return known }
+	if msg := pollDev(h2); msg.focus {
+		t.Fatal("a landed poll made the rows fresh; no focus pass after it")
+	}
+}
+
+// Codex review of #3303 (minor): a bare push that came while a poll ran is
+// answered even when that poll's result is dropped as stale.
+func TestRemoteSyncTUI_BarePushDuringDroppedPollIsAnswered(t *testing.T) {
+	runner := newFakeSyncRunner([]session.RemoteSessionInfo{{ID: "a1"}}, nil, nil)
+	h := newSyncHome(t, runner)
+	h.remoteFocusPrimed = map[string]bool{"dev": true}
+	h.remoteFeedBare = func(name string) bool { return name == "dev" }
+
+	stale := pollDev(h) // gen 1
+	h.remoteSessionsMu.Lock()
+	if h.remoteFetchApplied == nil {
+		h.remoteFetchApplied = make(map[string]uint64)
+	}
+	h.remoteFetchApplied["dev"] = 5 // a newer result already applied
+	h.remotePushWanted = map[string]bool{"dev": true}
+	h.remoteSessionsMu.Unlock()
+
+	_, cmd := h.Update(stale)
+	if cmd == nil {
+		t.Fatal("the push held back by a poll whose result was dropped must start a poll")
+	}
+	if round, ok := cmd().(remoteFetchRoundMsg); !ok || len(round.fetches) != 1 {
+		t.Fatalf("want a one-host round, got %#v", round)
+	}
+}

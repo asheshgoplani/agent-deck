@@ -220,21 +220,33 @@ func (h *Home) remoteFocusFirst(gen uint64, name string, rc session.RemoteConfig
 	if !isSync {
 		return remoteSessionsFetchedMsg{}, false
 	}
+	supported, known := sr.SyncCapability()
 	h.remoteSessionsMu.Lock()
 	primed := h.remoteFocusPrimed[name]
+	if !primed && known {
+		// Only a known verdict primes the host. While it is unknown (first
+		// contact, or the remote's version changed) the poll learns it, and
+		// until one poll of the host lands the next one may still run the
+		// focus pass (markRemoteFocusPrimedLocked).
+		h.markRemoteFocusPrimedLocked(name)
+	}
+	ids := h.remoteHotIDsLocked(name)
+	h.remoteSessionsMu.Unlock()
+	if primed || !known || !supported {
+		return remoteSessionsFetchedMsg{}, false
+	}
+	return h.runRemoteFocus(gen, name, rc, configured, sr, ids)
+}
+
+// markRemoteFocusPrimedLocked records that name needs no focus-first pass
+// any more in this process: one ran, or a poll of the host landed (its rows
+// are then as fresh as a focus pass would make them). Caller holds
+// remoteSessionsMu.
+func (h *Home) markRemoteFocusPrimedLocked(name string) {
 	if h.remoteFocusPrimed == nil {
 		h.remoteFocusPrimed = make(map[string]bool)
 	}
 	h.remoteFocusPrimed[name] = true
-	ids := h.remoteHotIDsLocked(name)
-	h.remoteSessionsMu.Unlock()
-	if primed {
-		return remoteSessionsFetchedMsg{}, false
-	}
-	if supported, known := sr.SyncCapability(); !known || !supported {
-		return remoteSessionsFetchedMsg{}, false
-	}
-	return h.runRemoteFocus(gen, name, rc, configured, sr, ids)
 }
 
 // runRemoteFocus asks name for ids plus its hot set and shapes the answer
@@ -466,11 +478,15 @@ func (h *Home) remoteBarePushCmd(name string) tea.Cmd {
 	return h.remoteHostRoundCmd(name)
 }
 
-// remotePushAfterFocusCmd answers a bare push that came while a selection
-// focus held name's poll slot: that push only set remotePushWanted, and no
-// poll result will read it. When a regular poll is running now, the flag is
-// left for that poll to pick up. Called on the UI loop.
-func (h *Home) remotePushAfterFocusCmd(name string) tea.Cmd {
+// remotePendingPushCmd answers a bare push that came while name's poll slot
+// was held by something whose result does not read remotePushWanted: a
+// selection focus, or a poll whose result is dropped as stale or for a
+// changed config. When a regular poll is running now, the flag is left for
+// that poll to pick up. Called on the UI loop.
+func (h *Home) remotePendingPushCmd(name string) tea.Cmd {
+	if name == "" {
+		return nil
+	}
 	h.remoteSessionsMu.Lock()
 	if !h.remotePushWanted[name] || h.remotePollActive[name] {
 		h.remoteSessionsMu.Unlock()

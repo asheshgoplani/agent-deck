@@ -3618,7 +3618,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.then == nil {
 				// A selection focus: its slot is free again, so a
 				// bare push it held back gets its own round now.
-				return h, h.remotePushAfterFocusCmd(msg.pollName)
+				return h, h.remotePendingPushCmd(msg.pollName)
 			}
 			return h, msg.then
 		}
