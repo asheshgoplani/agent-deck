@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // issue3294StateUncertain is the queue state of an attempt that ended with no
@@ -173,6 +174,59 @@ func TestIssue3294UncertainSendIsReconciledFromTheTranscript(t *testing.T) {
 			}
 			if !tc.landed && got.Verdict != "unknown" {
 				t.Fatalf("settled verdict %q, want unknown", got.Verdict)
+			}
+		})
+	}
+}
+
+// TestIssue3294ChildThatExitsWithoutAResultIsUncertain: the child always
+// prints a --json result, so one that exits, cleanly or not, without a
+// readable result left no evidence of what it typed. The send is uncertain,
+// not typed, and is never typed again (#3294 review).
+func TestIssue3294ChildThatExitsWithoutAResultIsUncertain(t *testing.T) {
+	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
+	for _, tc := range []struct {
+		name   string
+		result string // "" writes no result at all
+		code   int
+	}{
+		{name: "exit 0, no result", code: 0},
+		{name: "exit 0, partial result", result: `{"success":tr`, code: 0},
+		{name: "crash, no result", code: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			now := time.Now()
+			rec := &sendqueue.Record{SendID: sendqueue.NewID(now), State: sendqueue.StateQueued, SessionID: "target-3294b", Tool: "shell", Message: "echo hi",
+				CreatedAt: now.UTC().Format(time.RFC3339Nano), Deadline: now.Add(time.Hour).UTC().Format(time.RFC3339Nano)}
+			if err := sendqueue.Save(dir, rec); err != nil {
+				t.Fatal(err)
+			}
+			prev := sendChild
+			t.Cleanup(func() { sendChild = prev })
+			starts := 0
+			sendChild = func(_, _, _, resultPath string) (int, func() int, error) {
+				starts++
+				if tc.result != "" {
+					_ = os.WriteFile(resultPath, []byte(tc.result), 0o600)
+				}
+				return 4242, func() int { return tc.code }, nil
+			}
+			set := func(fn func(*sendqueue.Record)) error {
+				r, err := sendqueue.Update(dir, rec.SendID, time.Now(), fn)
+				if err == nil {
+					*rec = *r
+				}
+				return err
+			}
+			if !typeQueued("", dir, rec, &session.Instance{ID: rec.SessionID}, nil, "waiting", "", 0, set) {
+				t.Fatal("typeQueued reported a failed write")
+			}
+			if rec.State != issue3294StateUncertain || rec.Verdict != "unknown" || rec.ChildPID != 0 || starts != 1 {
+				t.Fatalf("after the child exited without a result: state %q verdict %q (%+v), %d starts; want uncertain/unknown", rec.State, rec.Verdict, rec, starts)
+			}
+			if p := nextPending(dir, rec.SessionID); p != nil {
+				t.Fatalf("uncertain send still pending, would be retyped: %+v", p)
 			}
 		})
 	}
