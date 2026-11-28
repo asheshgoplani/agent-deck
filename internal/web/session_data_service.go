@@ -49,6 +49,10 @@ type SessionDataService struct {
 	// (refreshMenuTmuxCaches, menuCacheRefreshAge).
 	refreshTmuxCaches func()
 	cacheRefreshAge   time.Duration
+	// quietStatus lets a reload skip the tmux probes of a session whose hook
+	// says waiting/idle (or a non-Claude session with no hook record) and
+	// whose pane has not moved (#3273).
+	quietStatus quietStatusMemo
 }
 
 // NewSessionDataService creates a SessionDataService for a profile.
@@ -371,6 +375,7 @@ func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
 	var statusPass session.StatusUpdatePass
 	var g errgroup.Group
 	g.SetLimit(menuStatusWorkers)
+	seen := make(map[string]bool, len(instances))
 	for _, inst := range instances {
 		if inst == nil {
 			continue
@@ -379,13 +384,18 @@ func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
 			refreshCaches()
 			cachesAt = time.Now()
 		}
+		seen[inst.ID] = true
 		g.Go(func() error {
-			haveHookStatus := false
+			var hs *session.HookStatus
 			if hooksByInstance != nil {
-				if hs := hooksByInstance[inst.ID]; hs != nil {
-					inst.UpdateHookStatus(hs)
-					haveHookStatus = true
-				}
+				hs = hooksByInstance[inst.ID]
+			}
+			// Read before the hook and the check below change inst.
+			quietKey, quiet := quietStatusKeyFor(inst, hs, time.Now())
+			haveHookStatus := false
+			if hs != nil {
+				inst.UpdateHookStatus(hs)
+				haveHookStatus = true
 			}
 
 			// Without fresh hook data, force a full tmux status check for Claude
@@ -396,11 +406,21 @@ func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
 			}
 
 			if inst.GetTmuxSession() == nil {
+				s.quietStatus.forget(inst.ID)
+				return nil
+			}
+			if quiet && s.quietStatus.reuse(inst, quietKey, time.Now()) {
 				return nil
 			}
 			_ = statusPass.UpdateStatus(inst)
+			if quiet {
+				s.quietStatus.record(inst, quietKey, time.Now())
+			} else {
+				s.quietStatus.forget(inst.ID)
+			}
 			return nil
 		})
 	}
 	_ = g.Wait()
+	s.quietStatus.keepOnly(seen)
 }
