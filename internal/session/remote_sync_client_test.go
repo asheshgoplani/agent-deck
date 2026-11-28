@@ -570,6 +570,11 @@ func TestRemoteSync_FocusMerges(t *testing.T) {
 	if res.Wire.Upserts != 2 || res.Wire.Removed != 1 {
 		t.Fatalf("focus wire = %+v", res.Wire)
 	}
+	// Sessions holds every row of the scope; Refreshed names only the rows
+	// the remote sent, so a caller can tell fresh from held.
+	if got := strings.Join(slices.Sorted(slices.Values(res.Refreshed)), ","); got != "f1,f3" {
+		t.Fatalf("focus refreshed = %q, want f1,f3", got)
+	}
 	// The next sync still sends the pre-focus cursor and brings the rest.
 	res = mustSync(t, r, RemoteSyncScopeActive)
 	if res.Wire.Full {

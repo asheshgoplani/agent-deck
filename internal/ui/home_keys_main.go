@@ -723,6 +723,11 @@ func (h *Home) changeStatusFilter(filter session.Status) tea.Cmd {
 	default:
 		h.statusFilter = filter
 	}
+	wasArchived := h.remoteArchivedView.Load()
 	h.rebuildFlatItemsPreservingSelection(selectedBefore)
+	if !wasArchived && h.remoteArchivedView.Load() {
+		// Remote archived rows are fetched only while this view is open.
+		return tea.Batch(h.fetchSelectedPreview(), h.remoteArchivedViewOpenedCmd())
+	}
 	return h.fetchSelectedPreview()
 }

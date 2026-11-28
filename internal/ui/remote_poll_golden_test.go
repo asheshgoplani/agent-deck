@@ -18,13 +18,18 @@ func TestRemotePollGoldenFrames(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, reason string
 		active, cached       bool
+		offline              bool
 	}{
-		{"unknown", "unknown", "", true, false},
-		{"cached", "ok", "", true, true},
-		{"auth-failed", "auth_failed", "auth failed", false, true},
-		{"timeout", "timeout", "timeout", false, false},
-		{"host-down", "host_down", "host down", false, false},
-		{"recovered", "ok", "", false, false},
+		{"unknown", "unknown", "", true, false, false},
+		{"cached", "ok", "", true, true, false},
+		{"auth-failed", "auth_failed", "auth failed", false, true, false},
+		// A timeout while the latency probe answers is a slow host: last
+		// good rows, dimmed, "updating, last good" (DESIGN decision 8).
+		{"timeout", "timeout", "timeout", false, false, false},
+		// With the link down it is unreachable, as before.
+		{"timeout-offline", "timeout", "timeout", false, false, true},
+		{"host-down", "host_down", "host down", false, false, false},
+		{"recovered", "ok", "", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTestHomeWithItems(120, 30, nil)
@@ -40,15 +45,22 @@ func TestRemotePollGoldenFrames(t *testing.T) {
 			h.remoteFromCache = map[string]bool{"dev": tc.cached}
 			rs := session.RemoteSessionInfo{ID: "s1", Title: "Remote work", Tool: "claude", Status: "running", RemoteName: "dev"}
 			h.remoteSessions = map[string][]session.RemoteSessionInfo{"dev": {rs}}
-			h.remoteLatency = map[string]session.RemoteLatency{"dev": {MS: 42, MeasuredAt: time.Now()}}
+			h.remoteLatency = map[string]session.RemoteLatency{"dev": {MS: 42, Offline: tc.offline, MeasuredAt: time.Now()}}
+			if tc.status == "timeout" {
+				h.remoteFetchedAt = map[string]time.Time{"dev": time.Now().Add(-90 * time.Second)}
+			}
 			var frame strings.Builder
 			for _, selected := range []bool{false, true} {
 				h.renderRemoteGroupItem(&frame, session.Item{Type: session.ItemTypeRemoteGroup, Path: "remotes/dev", RemoteName: "dev"}, selected, 0)
 				h.renderRemoteSessionItem(&frame, session.Item{Type: session.ItemTypeRemoteSession, RemoteName: "dev", RemoteSession: &rs, Level: 1, IsLastInGroup: true}, selected)
 			}
 			got := stripAnsi(frame.String())
-			if (tc.status != "ok" || tc.cached) && strings.Contains(got, "●") {
+			slowLinkUp := tc.status == "timeout" && !tc.offline
+			if (tc.status != "ok" || tc.cached) && !slowLinkUp && strings.Contains(got, "●") {
 				t.Fatal("unreachable/unknown remote must not claim a live session")
+			}
+			if slowLinkUp && (strings.Contains(frame.String(), liveRunningGlyph()) || !strings.Contains(got, "updating, last good 1m")) {
+				t.Fatal("a slow remote with its link up keeps last good rows, dimmed")
 			}
 			path := filepath.Join("testdata", "remote_poll", tc.name+".txt")
 			if os.Getenv("UPDATE_GOLDEN") != "" {

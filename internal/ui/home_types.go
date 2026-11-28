@@ -253,6 +253,19 @@ type remoteSessionsFetchedMsg struct {
 	// without the `system stats` subcommand or an unreachable one is simply
 	// absent, and the preview panel renders "stats unknown".
 	stats map[string]remoteHostStatsResult
+	// focus marks a focus pass result (remote_sync.go): sessions holds fresh
+	// rows to upsert into the host's rows, not its full list, and focusGone
+	// the ids asked for that the remote no longer lists as active.
+	focus     bool
+	focusGone []string
+	// then goes on with the poll that produced a focus result; it holds that
+	// host's poll slot, so the handler always runs it.
+	then tea.Cmd
+	// activeOnly marks remotes whose rows this poll asked for in the active
+	// scope only: the handler keeps the archived rows it holds for them.
+	activeOnly map[string]bool
+	// syncCounts is each remote's per-scope totals from its sync reply.
+	syncCounts map[string]session.RemoteSyncCounts
 }
 
 // remoteHostStatsResult is one remote's stats poll outcome: the snapshot

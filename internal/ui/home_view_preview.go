@@ -274,8 +274,17 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 			Subtitle: fmt.Sprintf("Host: %s — %d sessions", host, count),
 			Hints:    hints,
 		}
+		// Archived rows are fetched only in the archived view; the
+		// remote's own total says how many wait there.
+		if archived, known := h.remoteArchivedCount(item.RemoteName); known && archived > 0 && h.statusFilter != FilterModeArchived {
+			state.Subtitle += fmt.Sprintf(" · %d archived", archived)
+		}
 		state.Body = remotePreviewFieldLines(versionState, Version, sessions, statsResult, hasStats, fields, time.Now(), emptyStateBodyLayout(state, width, height))
-		if poll.LastPollError != "" {
+		if poll.LastPollError != "" && h.remotePollSlowLinkUp(item.RemoteName) {
+			state.Body = append([]string{
+				DimStyle.Render("Slow: " + strings.TrimPrefix(h.remoteUpdatingNote(item.RemoteName), "· ")),
+			}, state.Body...)
+		} else if poll.LastPollError != "" {
 			state.Subtitle = ""
 			state.Body = append([]string{
 				ErrorStyle.Render("Unreachable: " + poll.LastPollError),
@@ -306,12 +315,13 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 	// The preview mirrors the list row's freshness rule: it must never show
 	// a green "● running" for a remote whose poll failed or whose snapshot
 	// is stale (status-detection audit 2026-09-23).
-	if h.remotePollUnavailable(item.RemoteName) {
+	switch view := h.remoteRowViewFor(item.RemoteName, rs.ID); {
+	case view.unavailable:
 		statusIcon, statusStyle = "?", DimStyle
 		statusLabel += " (last known)"
-	} else if age, stale := h.remoteRowStale(item.RemoteName); stale {
+	case view.stale:
 		statusStyle = DimStyle
-		statusLabel += " (status " + formatRemoteAge(age) + " old)"
+		statusLabel += " (" + strings.TrimPrefix(view.note(), "· ") + ")"
 	}
 	b.WriteString(statusStyle.Render(statusIcon + " " + statusLabel))
 	b.WriteString("\n\n")
