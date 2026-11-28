@@ -40,6 +40,12 @@ type Record struct {
 	TokenSHA256 string    `json:"token_sha256"`
 	Profile     string    `json:"profile,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+	// NoOwnerAuth marks a token minted over the web API while the web
+	// server ran without an owner token, so no owner credential stood
+	// behind the request. A web server that has an owner token refuses
+	// such tokens (Service.RefuseNoOwnerAuth); re-issue them with
+	// `agent-deck connect` or from the authenticated /connect page.
+	NoOwnerAuth bool `json:"no_owner_auth,omitempty"`
 }
 
 type storeFile struct {
@@ -207,6 +213,10 @@ func (s *Store) lockForWrite() (*session.ConfigFileLock, error) {
 // It writes the raw token to TokenFile(name) (0600, directory 0700) and
 // returns it; only its hash is stored.
 func (s *Store) Create(name, assistant string, scopes []Scope, profile string) (string, Record, error) {
+	return s.create(name, assistant, scopes, profile, false)
+}
+
+func (s *Store) create(name, assistant string, scopes []Scope, profile string, noOwnerAuth bool) (string, Record, error) {
 	if err := ValidateName(name); err != nil {
 		return "", Record{}, err
 	}
@@ -224,6 +234,7 @@ func (s *Store) Create(name, assistant string, scopes []Scope, profile string) (
 		TokenSHA256: HashToken(token),
 		Profile:     profile,
 		CreatedAt:   time.Now().UTC().Truncate(time.Second),
+		NoOwnerAuth: noOwnerAuth,
 	}
 
 	lock, err := s.lockForWrite()

@@ -50,6 +50,9 @@ func (s pushSubscription) validate() error {
 	if sub.Endpoint == "" {
 		return fmt.Errorf("endpoint is required")
 	}
+	if err := validatePushEndpoint(sub.Endpoint); err != nil {
+		return err
+	}
 	if sub.Keys.P256DH == "" {
 		return fmt.Errorf("keys.p256dh is required")
 	}
@@ -275,7 +278,9 @@ type webPushSender interface {
 // gateway that never answers would block every later subscriber.
 const pushSendTimeout = 10 * time.Second
 
-var pushHTTPClient = &http.Client{Timeout: pushSendTimeout}
+// pushHTTPClient refuses non-public addresses at dial time
+// (push_endpoint_guard.go).
+var pushHTTPClient = newPushHTTPClient()
 
 type vapidPushSender struct {
 	subject    string
@@ -628,11 +633,11 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 		}
 
 		pushLog.Error("push_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
 			slog.String("session", tr.Session.ID),
 			slog.String("status_change", tr.Status),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -689,9 +694,9 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 		}
 
 		pushLog.Error("push_test_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}

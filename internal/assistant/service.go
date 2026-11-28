@@ -69,6 +69,10 @@ type Service struct {
 	ReadOnly bool
 	// Version is reported in MCP initialize.
 	Version string
+	// RefuseNoOwnerAuth refuses tokens whose record has NoOwnerAuth set.
+	// The web server sets it when it runs with an owner token, so a token
+	// minted during an earlier no-token run stops working there.
+	RefuseNoOwnerAuth bool
 
 	limiter *rateLimiter
 	audit   *auditLog
@@ -112,7 +116,11 @@ func NewServiceWithLimits(store *Store, exec Executor, version string, limits Li
 
 // Authenticate maps a raw token to its record.
 func (s *Service) Authenticate(token string) (Record, error) {
-	return s.Store.Authenticate(token)
+	rec, err := s.Store.Authenticate(token)
+	if err == nil && rec.NoOwnerAuth && s.RefuseNoOwnerAuth {
+		return Record{}, ErrUnknownToken
+	}
+	return rec, err
 }
 
 // RaiseScopeCommand is the command that re-issues name's token with scopes

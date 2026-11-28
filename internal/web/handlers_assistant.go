@@ -34,6 +34,9 @@ func (s *Server) SetAssistantService(svc *assistant.Service, command string) {
 	if s.cfg.ReadOnly || !s.cfg.WebMutations {
 		svc.ReadOnly = true
 	}
+	// Tokens minted over the web API while no owner token was configured
+	// stop working once one is.
+	svc.RefuseNoOwnerAuth = s.cfg.Token != ""
 	s.assistant = &assistantWiring{svc: svc, http: assistant.NewHTTPHandler(svc), command: command}
 }
 
@@ -143,6 +146,15 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAssistantOwner(w, r) {
 		return
 	}
+	// Without an owner token nothing authenticates the caller, so demand a
+	// same-origin browser request (Origin or Referer matching Host): a bare
+	// local POST cannot mint here. The CLI `agent-deck connect` is the path
+	// for scripts. The token is marked so an owner-token server refuses it.
+	noOwnerAuth := s.cfg.Token == ""
+	if noOwnerAuth && !validateOrigin(r, true) {
+		writeAPIError(w, http.StatusForbidden, ErrCodeCSRF, "without an owner token, tokens can be created only from the /connect page or with `agent-deck connect`")
+		return
+	}
 	var req connectTokenRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid JSON body")
@@ -167,12 +179,13 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 		base = requestBaseURL(r)
 	}
 	conn, err := assistant.Issue(s.assistant.svc.Store, assistant.ConnectOptions{
-		Kind:    req.Assistant,
-		Name:    strings.TrimSpace(req.Name),
-		Scopes:  scopes,
-		Profile: s.cfg.Profile,
-		URL:     base,
-		Command: s.assistant.command,
+		Kind:        req.Assistant,
+		Name:        strings.TrimSpace(req.Name),
+		Scopes:      scopes,
+		Profile:     s.cfg.Profile,
+		URL:         base,
+		Command:     s.assistant.command,
+		NoOwnerAuth: noOwnerAuth,
 	})
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
