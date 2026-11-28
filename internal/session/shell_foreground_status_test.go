@@ -114,7 +114,7 @@ func TestShellForegroundRunning(t *testing.T) {
 			tmux.SeedPaneInfoCacheForTest(t, map[string]tmux.PaneInfo{
 				inst.tmuxSession.Name: {CurrentCommand: tc.command},
 			})
-			assert.Equal(t, tc.want, inst.shellForegroundRunning())
+			assert.Equal(t, tc.want, inst.shellForegroundRunning(nil))
 		})
 	}
 }
@@ -139,7 +139,7 @@ func TestShellForegroundRunning_OptInDefaultOff(t *testing.T) {
 			tmux.SeedPaneInfoCacheForTest(t, map[string]tmux.PaneInfo{
 				inst.tmuxSession.Name: {CurrentCommand: "node"},
 			})
-			assert.False(t, inst.shellForegroundRunning(),
+			assert.False(t, inst.shellForegroundRunning(nil),
 				"foreground process must not promote status unless shell_running_indicator is opted in")
 		})
 	}
@@ -156,7 +156,7 @@ func TestShellForegroundRunning_ColdCacheReturnsFalse(t *testing.T) {
 	inst.tmuxSession = tmux.NewSession("cold-test", "/tmp")
 	// Intentionally no SeedPaneInfoCacheForTest: the cache holds no entry for
 	// this session's unique name, so the lookup misses.
-	assert.False(t, inst.shellForegroundRunning())
+	assert.False(t, inst.shellForegroundRunning(nil))
 }
 
 // A warm-but-stale cache must not promote idle→running: a snapshot past the
@@ -170,10 +170,10 @@ func TestShellForegroundRunning_StaleCacheReturnsFalse(t *testing.T) {
 	tmux.SeedPaneInfoCacheForTest(t, map[string]tmux.PaneInfo{
 		inst.tmuxSession.Name: {CurrentCommand: "node"},
 	})
-	require.True(t, inst.shellForegroundRunning(), "fresh seed should promote")
+	require.True(t, inst.shellForegroundRunning(nil), "fresh seed should promote")
 
 	tmux.ExpirePaneInfoCacheForTest(t)
-	assert.False(t, inst.shellForegroundRunning(),
+	assert.False(t, inst.shellForegroundRunning(nil),
 		"stale pane info must not drive the idle→running transition")
 }
 
@@ -188,7 +188,7 @@ func TestShellForegroundRunning_DeadPaneReturnsFalse(t *testing.T) {
 	tmux.SeedPaneInfoCacheForTest(t, map[string]tmux.PaneInfo{
 		inst.tmuxSession.Name: {CurrentCommand: "node", Dead: true},
 	})
-	assert.False(t, inst.shellForegroundRunning())
+	assert.False(t, inst.shellForegroundRunning(nil))
 }
 
 // A snapshot taken BEFORE the instance's last start describes a previous
@@ -206,11 +206,11 @@ func TestShellForegroundRunning_SnapshotPredatingStartReturnsFalse(t *testing.T)
 
 	// Control: snapshot taken after the last start may promote.
 	inst.lastStartTime = time.Now().Add(-time.Minute)
-	require.True(t, inst.shellForegroundRunning())
+	require.True(t, inst.shellForegroundRunning(nil))
 
 	// The session was (re)started after the snapshot was taken: reject.
 	inst.lastStartTime = time.Now().Add(time.Minute)
-	assert.False(t, inst.shellForegroundRunning(),
+	assert.False(t, inst.shellForegroundRunning(nil),
 		"pane snapshot predating the session start belongs to the previous same-name session")
 }
 
@@ -221,7 +221,7 @@ func TestShellForegroundRunning_NilSession(t *testing.T) {
 	inst := NewInstance("nil-test", "/tmp")
 	inst.Tool = "shell"
 	inst.tmuxSession = nil
-	assert.False(t, inst.shellForegroundRunning())
+	assert.False(t, inst.shellForegroundRunning(nil))
 }
 
 // End-to-end coverage of the changed UpdateStatus path (not just the

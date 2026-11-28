@@ -33,8 +33,9 @@ var codexOwnershipCache = struct {
 	bySocket map[string]codexOwnershipSnapshot
 }{bySocket: make(map[string]codexOwnershipSnapshot)}
 
-// StatusUpdatePass pins lazy Codex ownership evidence and one process-table
-// snapshot for an entire sweep, even if that sweep outlives the TTL. Its zero
+// StatusUpdatePass pins lazy Codex ownership evidence, one process-table
+// snapshot and one read of the user config for an entire sweep, even if that
+// sweep outlives the TTL. Its zero
 // value is ready for concurrent workers. New bindings and refreshes by other
 // passes remain visible. Create a new pass for each sweep; do not retain it
 // between sweeps.
@@ -48,6 +49,8 @@ type StatusUpdatePass struct {
 
 	procsOnce sync.Once
 	procs     processSnapshot // read on first use; see processes
+
+	config passConfig // config.toml read on first use; see UserConfig
 }
 
 // UpdateStatus refreshes one instance using this pass's shared evidence.
