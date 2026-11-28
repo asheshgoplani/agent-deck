@@ -174,7 +174,9 @@ func TestIssue1112_RemoteFetchSessions_StatusChangeObserved(t *testing.T) {
 // the remote status RPC must be `agent-deck list --json`. If we ever
 // regress this argv (e.g., introduce a `list -o json` flavor that the
 // older remote binary doesn't grok), every status read silently fails and
-// the icon stays stuck.
+// the icon stays stuck. Since the sync client the first request is
+// `list --json --sync ...`; an old binary rejects --sync and gets the plain
+// `list --json` in the same call (TestRemoteSync_OldRemoteFallsBackInSameCall).
 func TestIssue1112_RemoteFetchSessions_RoutesViaListJSON(t *testing.T) {
 	payload := jsonListResponse([]struct{ ID, Title, Status string }{
 		{ID: "x", Title: "x", Status: "waiting"},
@@ -184,7 +186,7 @@ func TestIssue1112_RemoteFetchSessions_RoutesViaListJSON(t *testing.T) {
 		t.Fatalf("FetchSessions: %v", err)
 	}
 	got := strings.Join(*lastArgs, " ")
-	want := "list --json " + ListStatsFlag
+	want := "list --json " + RemoteSyncFlag + " --scope all --limit 10000 " + ListStatsFlag
 	if got != want {
 		t.Errorf("ssh argv = %q, want %q — the status RPC must use the list --json wire form", got, want)
 	}

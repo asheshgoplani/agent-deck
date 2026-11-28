@@ -91,8 +91,11 @@ running the same binary and pushes `{"event":"changed"}` when the remote's
 state.db changes (without the listings once the client sends
 `{"feed":"bare"}`; it then polls `list --json --sync` for the delta).
 Local side: `internal/session/ssh.go` and `internal/session/remote_*.go`
-(`remote_channel.go` is the channel). When the channel is down, each
-command falls back to one `ssh host agent-deck ...` exec. See docs/REMOTE-COMMANDS.md and docs/remote-cli-contract.md.
+(`remote_channel.go` is the channel; `remote_sync_client.go` keeps the
+sync cursor and rows per remote and scope, also on disk in the cache dir as
+`remote-sync/<name>-<scope>.json`, so `remote sessions --json` sends a delta
+too, and falls back to the plain `list --json` for a remote that predates
+`--sync`). When the channel is down, each command falls back to one `ssh host agent-deck ...` exec. See docs/REMOTE-COMMANDS.md and docs/remote-cli-contract.md.
 
 **Mac app.** Lives outside this repo. It drives the CLI with `--json` and
 follows the per-profile event bus (`agent-deck events follow`).

@@ -41,6 +41,13 @@ type RemoteVersionState struct {
 	// answer. Keyed to Version (see RecordRemoteVersions) so an upgrade
 	// forces one fresh probe instead of inheriting a stale verdict.
 	StatsSupported *bool `json:"stats_supported,omitempty"`
+	// SyncSupported is the same verdict for `list --json --sync`, learned by
+	// SSHRunner.SyncSessions; SyncCheckedAt is when. Keyed to Version the
+	// same way. A false verdict is also re-probed after
+	// remoteSyncReprobeAfter, since a one-shot CLI caller never learns the
+	// remote's version.
+	SyncSupported *bool     `json:"sync_supported,omitempty"`
+	SyncCheckedAt time.Time `json:"sync_checked_at,omitzero"`
 	// Timer is the remote's own update timer as it last reported it
 	// (`update --timer-status --json`, #2472); nil when never asked.
 	// TimerCheckedAt is when. A version-only observation keeps both (see
@@ -427,6 +434,9 @@ func RecordRemoteVersions(states map[string]RemoteVersionState) error {
 			if state.StatsSupported == nil && previous.Version == state.Version {
 				state.StatsSupported = previous.StatsSupported
 			}
+			if state.SyncSupported == nil && previous.Version == state.Version {
+				state.SyncSupported, state.SyncCheckedAt = previous.SyncSupported, previous.SyncCheckedAt
+			}
 			if state.Timer == nil {
 				state.Timer, state.TimerCheckedAt = previous.Timer, previous.TimerCheckedAt
 			}
@@ -452,6 +462,23 @@ func RecordRemoteStatsSupport(name, version string, supported bool) error {
 			return
 		}
 		state.StatsSupported = &supported
+		cache.Remotes[name] = state
+	})
+}
+
+// RecordRemoteSyncSupport remembers whether name's `list --json` accepts
+// --sync, keyed to version exactly like RecordRemoteStatsSupport.
+func RecordRemoteSyncSupport(name, version string, supported bool) error {
+	return updateRemoteVersionCache(func(cache *remoteVersionCache) {
+		state, ok := cache.Remotes[name]
+		if !ok {
+			state = RemoteVersionState{Version: version, CheckedAt: time.Now()}
+		}
+		if state.Version != version {
+			return
+		}
+		state.SyncSupported = &supported
+		state.SyncCheckedAt = time.Now()
 		cache.Remotes[name] = state
 	})
 }
