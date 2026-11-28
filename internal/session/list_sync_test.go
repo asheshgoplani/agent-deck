@@ -161,3 +161,28 @@ func TestRemoteSyncAnswer_FullPagingEndsWhileRowsChange(t *testing.T) {
 		t.Fatalf("delta after the resync: full=%v rows=%d err=%v", d.Full, len(d.Sessions), err)
 	}
 }
+
+// A page token whose after is above its base was never issued (pages end at
+// a seq at most base). Taken as is it would end the resync at once, with a
+// final cursor and no rows, so the client would hold nothing yet believe it
+// is in sync. It must restart the full listing instead.
+func TestRemoteSyncAnswer_PageTokenAfterAboveBaseRestarts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), RemoteSyncJournalName)
+	rows := remoteSyncTestRows(3)
+	first, err := RemoteSyncAnswer(path, rows, RemoteSyncRequest{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Next == "" {
+		t.Fatal("first page must be paged")
+	}
+	// The journal has seq 3 after the first pass: base 1, after 3.
+	bad := first.Epoch + ".1.3"
+	env, err := RemoteSyncAnswer(path, rows, RemoteSyncRequest{Page: bad})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !env.Full || len(env.Sessions) != len(rows) || env.Cursor != formatRemoteSyncCursor(first.Epoch, 3) {
+		t.Fatalf("bad token: full=%v rows=%d cursor=%q, want a restarted resync of all %d rows ending at seq 3", env.Full, len(env.Sessions), env.Cursor, len(rows))
+	}
+}

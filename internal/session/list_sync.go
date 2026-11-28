@@ -378,9 +378,11 @@ func RemoteSyncAnswer(journalPath string, rows []RemoteSyncRow, req RemoteSyncRe
 		byID[rows[i].ID] = &rows[i]
 	}
 
-	// Continue a full resync.
+	// Continue a full resync. A token's after is at most its base (a page
+	// ends at a seq at most base); one that is not was never issued and
+	// restarts the listing, or it would end the resync with rows missing.
 	if req.Page != "" {
-		if epoch, n, ok := parseRemoteSyncToken(req.Page, 2); ok && epoch == j.Epoch && n[0] >= j.Floor && n[0] <= j.Seq && n[1] <= j.Seq {
+		if epoch, n, ok := parseRemoteSyncToken(req.Page, 2); ok && epoch == j.Epoch && n[0] >= j.Floor && n[0] <= j.Seq && n[1] <= n[0] {
 			remoteSyncFullPage(&env, &j, byID, scope, n[0], n[1], req.Limit)
 			return env, nil
 		}
