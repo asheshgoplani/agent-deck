@@ -1005,14 +1005,16 @@ func processAlive(pid int) bool {
 }
 
 // parseChildResult reads a child's complete JSON result; a partial write
-// does not parse.
+// does not parse. An empty object is no result either: a `session send
+// --json` result always has fields, so {} says nothing about what was
+// typed (#3294).
 func parseChildResult(path string) (map[string]interface{}, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false
 	}
 	result := map[string]interface{}{}
-	if json.Unmarshal(bytes.TrimSpace(b), &result) != nil {
+	if json.Unmarshal(bytes.TrimSpace(b), &result) != nil || len(result) == 0 {
 		return nil, false
 	}
 	return result, true
