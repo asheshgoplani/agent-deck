@@ -2529,6 +2529,13 @@ type ClaudeSettings struct {
 	// Code falls back to its own default (#1172).
 	DefaultModel string `toml:"default_model,omitempty"`
 
+	// KeepHistory makes agent-deck raise cleanupPeriodDays to 36500 in the
+	// settings.json of every Claude config dir it launches a session into, so
+	// Claude Code never deletes old transcripts (its default is 30 days). A
+	// larger existing value is never lowered. Opt-in.
+	// Default: false (agent-deck writes nothing to settings.json for this)
+	KeepHistory bool `toml:"keep_history,omitempty"`
+
 	// DefaultAccount is the named account slot (a [profiles.<name>.claude]
 	// block with a config_dir) new Claude sessions start on when no slot is
 	// picked: the New Session dialog preselects it and `add`/`launch` without

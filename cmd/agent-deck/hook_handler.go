@@ -1400,6 +1400,7 @@ func printClaudeHooksUsage(w io.Writer) {
 
 func handleHooksInstall() {
 	configDir := getClaudeConfigDirForHooks()
+	session.EnsureClaudeKeepsHistory(configDir) // no-op unless [claude] keep_history = true
 	installed, err := session.InjectClaudeHooks(configDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error installing hooks: %v\n", err)
