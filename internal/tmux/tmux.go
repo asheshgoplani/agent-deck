@@ -1262,10 +1262,10 @@ func (s *Session) Start(command string) error {
 	themeStyle := currentTmuxThemeStyle()
 
 	startArgs := make([]string, 0, 40)
-	if _, ok := s.OptionOverrides["window-style"]; !ok {
+	if _, ok := s.OptionOverrides["window-style"]; !ok && themeStyle.windowStyle != "" {
 		startArgs = append(startArgs, "set-option", "-t", s.Name, "window-style", themeStyle.windowStyle, ";")
 	}
-	if _, ok := s.OptionOverrides["window-active-style"]; !ok {
+	if _, ok := s.OptionOverrides["window-active-style"]; !ok && themeStyle.windowActiveStyle != "" {
 		startArgs = append(startArgs, "set-option", "-t", s.Name, "window-active-style", themeStyle.windowActiveStyle, ";")
 	}
 	// #730: users opt out of mouse capture via [tmux].mouse = false so
