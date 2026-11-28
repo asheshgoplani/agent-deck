@@ -576,7 +576,6 @@ func (r *SSHRunner) SyncSessions(ctx context.Context, scope string) (RemoteSyncR
 			}
 			slot.epoch, slot.cursor, slot.dirty = env.Epoch, env.Cursor, true
 			wire.Full = true
-			full, next = nil, ""
 			break
 		}
 		full, next = nil, ""
