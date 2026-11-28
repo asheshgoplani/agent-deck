@@ -38,13 +38,12 @@ type quietStatusKey struct {
 	storedStatus   session.Status
 	acknowledgedAt time.Time
 	hasHook        bool
-	hookStatus     string
-	hookEvent      string
-	hookSessionID  string
-	hookAt         time.Time
-	paneActivity   int64
-	paneTitle      string
-	paneCommand    string
+	// hook is the whole record, so any field UpdateHookStatus reads (Codex
+	// generations, sequences, pi run identity) invalidates the verdict.
+	hook         session.HookStatus
+	paneActivity int64
+	paneTitle    string
+	paneCommand  string
 }
 
 type quietStatusEntry struct {
@@ -97,7 +96,7 @@ func quietStatusKeyFor(inst *session.Instance, hs *session.HookStatus, now time.
 	}
 	if hs != nil {
 		key.hasHook = true
-		key.hookStatus, key.hookEvent, key.hookSessionID, key.hookAt = hs.Status, hs.Event, hs.SessionID, hs.UpdatedAt
+		key.hook = *hs
 	}
 	return key, true
 }
