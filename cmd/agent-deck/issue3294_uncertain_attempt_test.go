@@ -192,6 +192,7 @@ func TestIssue3294ChildThatExitsWithoutAResultIsUncertain(t *testing.T) {
 	}{
 		{name: "exit 0, no result", code: 0},
 		{name: "exit 0, partial result", result: `{"success":tr`, code: 0},
+		{name: "exit 0, empty result object", result: `{}`, code: 0},
 		{name: "crash, no result", code: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
