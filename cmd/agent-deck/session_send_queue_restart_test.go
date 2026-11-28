@@ -97,8 +97,9 @@ func TestSendWorkerRestartWhileChildRunsDoesNotRetype(t *testing.T) {
 
 // TestSendWorkerRestartAfterChildVanishedSettlesUnknown: the worker and its
 // child are both gone and no result was written. The outcome is unknown:
-// the record settles typed with that reason — never failed (a client that
-// resends on failed would double it) and never typed again.
+// the record settles uncertain with that reason (#3294: not typed, which
+// needs the child's evidence) — never failed (a client that resends on
+// failed would double it) and never typed again.
 func TestSendWorkerRestartAfterChildVanishedSettlesUnknown(t *testing.T) {
 	t.Setenv("AGENTDECK_SEND_LAND_WINDOW", "300ms")
 	calls := forbidSendChild(t)
@@ -119,8 +120,8 @@ func TestSendWorkerRestartAfterChildVanishedSettlesUnknown(t *testing.T) {
 	if *calls != 0 || got.Attempts != 1 {
 		t.Fatalf("retyped: %d child starts, attempts %d", *calls, got.Attempts)
 	}
-	if got.State != sendqueue.StateTyped || !got.Settled || !got.Final() || !strings.Contains(got.Reason, "outcome unknown") {
-		t.Fatalf("record = %+v, want settled typed with an unknown outcome", got)
+	if got.State != "uncertain" || got.Verdict != "unknown" || !got.Settled || !got.Final() || !strings.Contains(got.Reason, "outcome unknown") {
+		t.Fatalf("record = %+v, want settled uncertain with an unknown outcome", got)
 	}
 	// A later worker has nothing left to do for this target.
 	if next := nextPending(dir, "target-1"); next != nil {

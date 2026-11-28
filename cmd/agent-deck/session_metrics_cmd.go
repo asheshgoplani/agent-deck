@@ -145,7 +145,7 @@ func handleSessionMetrics(profile string, args []string) {
 	sessionID, title := identifier, ""
 	// The registry is only consulted for the title and id resolution: a
 	// removed session still has a journal history worth reading.
-	if _, instances, _, loadErr := loadSessionData(profile); loadErr == nil {
+	if instances, loadErr := loadSessionInstances(profile); loadErr == nil {
 		if inst, _, _ := ResolveSession(identifier, instances); inst != nil {
 			sessionID, title = inst.ID, inst.Title
 		}

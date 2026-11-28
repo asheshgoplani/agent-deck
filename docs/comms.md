@@ -752,7 +752,9 @@ is a duplicate. The transport outcome follows as a `delivery` record
 (`state` `landed` when the submission was confirmed, `typed` when it was
 sent but landing was not observed, `failed` only for a failed send; a
 settled queued `submitted` maps to `landed`, and settled `typed` stays
-`typed`, both retaining the reason `settled: ...`;
+`typed`, as does settled `uncertain` (an attempt that left no evidence;
+the ledger has no state of its own for it), all retaining the reason
+`settled: ...`;
 `ref` the send record's id, `err` the reason). The sender of a
 synchronous send already has the outcome on its own stdout, so that
 record is addressed to no one; a queued send's final state is addressed

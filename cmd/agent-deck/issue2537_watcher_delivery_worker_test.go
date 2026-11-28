@@ -512,8 +512,9 @@ func TestIssue2537_AHungChildSendIsKilledAndTheQueueMovesOn(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if got.State != sendqueue.StateTyped || starts != 1 || len(killed) != 1 || killed[0] != 4242 {
-		t.Fatalf("after the child wait: record %+v, %d child starts, killed %v; want it typed once and the child killed", got, starts, killed)
+	// The killed child left no result: uncertain, not typed (#3294).
+	if got.State != "uncertain" || starts != 1 || len(killed) != 1 || killed[0] != 4242 {
+		t.Fatalf("after the child wait: record %+v, %d child starts, killed %v; want it uncertain after one start and the child killed", got, starts, killed)
 	}
 }
 
@@ -594,9 +595,9 @@ func TestIssue2537_AHandoffWhoseSuccessorWorkerCannotStartIsTriedAgain(t *testin
 
 // TestIssue2537_AWorkerThatDiedMidDeliveryNeverTypesTheEventAgain: the
 // worker died after the routed event's record moved to typing, and its child
-// left no result. The next worker settles it as typed with an unknown
-// outcome, even once the conductor is back: it never pastes it a second
-// time.
+// left no result. The next worker settles it as uncertain with an unknown
+// outcome (#3294), even once the conductor is back: it never pastes it a
+// second time.
 func TestIssue2537_AWorkerThatDiedMidDeliveryNeverTypesTheEventAgain(t *testing.T) {
 	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
 	t.Setenv("AGENTDECK_SEND_WORKER_POLL", "40ms")
@@ -625,8 +626,8 @@ func TestIssue2537_AWorkerThatDiedMidDeliveryNeverTypesTheEventAgain(t *testing.
 	if *calls != 0 || got.Attempts != 1 {
 		t.Fatalf("typed again: %d child starts, attempts %d", *calls, got.Attempts)
 	}
-	if got.State != sendqueue.StateTyped || !got.Settled || !strings.Contains(got.Reason, "outcome unknown") {
-		t.Fatalf("record = %+v, want settled typed with an unknown outcome", got)
+	if got.State != "uncertain" || !got.Settled || !strings.Contains(got.Reason, "outcome unknown") {
+		t.Fatalf("record = %+v, want settled uncertain with an unknown outcome", got)
 	}
 	if next := nextPending(f.dir, f.target.ID); next != nil {
 		t.Fatalf("the settled event is still pending: %+v", next)

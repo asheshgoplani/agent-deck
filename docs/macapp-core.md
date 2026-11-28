@@ -58,11 +58,17 @@ file) takes it from there:
 3. The child's result decides the next state: `submitted` when the harness
    confirmed it, `typed` otherwise. Only refusals that guarantee nothing was
    typed (`target_busy`, `composer_blocked`, Codex `acceptance_refused`)
-   go back to `queued` and are retried. Anything else (`menu_open`, a
-   readiness timeout, `no_evidence`, a crash) may have typed the text: the
-   record stays `typed` with `reason: "outcome unknown (…)"` and the
-   transcript decides. It is never `failed`, because a client that resends
-   on `failed` would double the message.
+   go back to `queued` and are retried. Anything else the child reports
+   (`menu_open`, a readiness timeout, `no_evidence`, a failure it printed)
+   may have typed the text: the record stays `typed` with
+   `reason: "outcome unknown (…)"` and the transcript decides. It is never
+   `failed`, because a client that resends on `failed` would double the
+   message. An attempt that left no result at all (the worker restarted or
+   a hung child was killed before the child wrote one, or the child exited
+   or crashed without one) is `uncertain` with verdict `unknown`: nothing
+   shows whether it was typed. It is never typed again, the transcript
+   watch still lands it on a matching row, and later sends for the target
+   go ahead.
 4. A separate watcher checks the native transcript from the byte offset before the
    send until the text lands: state `landed` with `landed_row_id`, the same
    id `recall timeline`/`follow` give that row. Only delivery counts: a user
@@ -85,7 +91,7 @@ file) takes it from there:
 
 Delivery is at most once. A worker that finds a `typing` record (its
 predecessor died mid-send) waits for the child, takes its result file, and
-without one settles the record `typed` with an unknown outcome. No worker
+without one settles the record `uncertain` with an unknown outcome. No worker
 ever types a record that has left `queued`.
 
 Send ids sort in send order, also for callers in the same millisecond.

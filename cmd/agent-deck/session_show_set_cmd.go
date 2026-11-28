@@ -786,13 +786,17 @@ func findSessionByTmuxAcrossProfiles() (*session.Instance, string) {
 	}
 
 	for _, p := range profiles {
-		_, instances, _, err := loadSessionData(p)
+		instances, releaseStore, err := openSessionInstances(p)
 		if err != nil {
 			continue
 		}
 		if inst := findSessionByTmux(instances); inst != nil {
+			// The matching profile's store stays open with the instance it
+			// returns: the caller reads its status, which can write evidence
+			// back through it.
 			return inst, p
 		}
+		releaseStore()
 	}
 	return nil, ""
 }

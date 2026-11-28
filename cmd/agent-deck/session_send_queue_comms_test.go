@@ -16,6 +16,7 @@ func TestSessionSendQueuedSettledKeepsRealState(t *testing.T) {
 	}{
 		{sendqueue.StateSubmitted, comms.StateLanded, true},
 		{sendqueue.StateTyped, comms.StateTyped, true},
+		{"uncertain", comms.StateTyped, true},
 		{sendqueue.StateFailed, comms.StateFailed, false},
 		{sendqueue.StateLanded, comms.StateLanded, false},
 		{sendqueue.StateSubmitted, "", false},

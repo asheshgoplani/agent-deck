@@ -189,7 +189,8 @@ func hooksFacts(name string) *bool {
 // many sessions exist, from the profile's store.
 func harnessUsage(profile string) (map[string]time.Time, map[string]int) {
 	last, count := map[string]time.Time{}, map[string]int{}
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		return last, count
 	}

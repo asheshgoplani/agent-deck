@@ -263,7 +263,8 @@ func limitsTextNotes(a limitAccountJSON) []string {
 // and resolved config dir. It never calls Substate: that captures panes and
 // persists hook-lag samples, neither of which a report may do.
 func liveClaudeSessionRows(profile string) []limitSessionRow {
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		return nil
 	}

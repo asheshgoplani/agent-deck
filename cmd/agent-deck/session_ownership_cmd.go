@@ -65,7 +65,8 @@ func resolveOwnershipTarget(profile, identifier string, out *CLIOutput) *session
 		out.Error("session identifier is required", ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)

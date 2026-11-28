@@ -174,7 +174,8 @@ func handleSessionContext(profile string, args []string) {
 	reg := registry.Default()
 	host := sessionhost.New()
 
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(contextExitError)

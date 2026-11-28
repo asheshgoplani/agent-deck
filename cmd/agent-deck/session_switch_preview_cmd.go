@@ -73,7 +73,8 @@ func handleSessionSwitchPreview(profile string, args []string) {
 
 	cfg, _ := session.LoadUserConfig()
 
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)

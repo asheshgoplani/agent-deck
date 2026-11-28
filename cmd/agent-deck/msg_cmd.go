@@ -118,7 +118,7 @@ func resolveMsgConsumer(value, explicitProfile string) (string, error) {
 
 // msgNames maps session ids to titles for the text forms (best effort).
 func msgNames() comms.Names {
-	_, instances, _, err := loadSessionData(events.CurrentProfile())
+	instances, err := loadSessionInstances(events.CurrentProfile())
 	if err != nil {
 		return nil
 	}

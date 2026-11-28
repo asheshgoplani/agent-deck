@@ -4,7 +4,7 @@
 // idle, delivers through the normal `session send` path, and watches the
 // native transcript until the message lands. A queued send is never
 // dropped silently: it ends as landed, failed with a reason, or settled
-// typed/submitted when its outcome could not be proven.
+// typed/submitted/uncertain when its outcome could not be proven.
 //
 // Delivery is at most once. The record moves to typing, durably, before
 // anything is typed; a worker that finds a typing record (the previous one
@@ -30,6 +30,7 @@ const (
 	StateQueued    = "queued"    // waiting for the target to be idle
 	StateTyping    = "typing"    // handed to `session send`; outcome not known yet
 	StateTyped     = "typed"     // typed into the composer, submission not confirmed
+	StateUncertain = "uncertain" // the child left no result, so no evidence of what was typed; never typed again (#3294)
 	StateSubmitted = "submitted" // submission confirmed by the harness
 	StateLanded    = "landed"    // the text is in the transcript (landed_row_id)
 	StateFailed    = "failed"    // gave up; reason says why
@@ -98,8 +99,9 @@ type Record struct {
 	// target's at queue time, then the delivering child's, then the
 	// transcript the row landed in (#2397). Empty for other tools.
 	ClaudeSessionID string `json:"claude_session_id,omitempty"`
-	// Settled marks a typed/submitted send whose text was not found in the
-	// transcript within the watch window: it is never typed again.
+	// Settled marks a typed/submitted/uncertain send whose text was not
+	// found in the transcript within the watch window: it is never typed
+	// again.
 	Settled bool `json:"settled,omitempty"`
 	// UnavailableRefusals counts consecutive refusals that said the target's
 	// Codex identity is provably unavailable; the worker fails the send once

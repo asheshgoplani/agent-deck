@@ -197,7 +197,8 @@ func reviveOnStartup(profile string, delay time.Duration) {
 		reviveCmdLog.Info("reviver_paused_after_restart", slog.Duration("delay", delay))
 		time.Sleep(delay)
 	}
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil {
 		return
 	}

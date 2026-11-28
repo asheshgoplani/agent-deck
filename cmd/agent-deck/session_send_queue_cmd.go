@@ -132,7 +132,9 @@ func ledgerQueuedSend(r *sendqueue.Record, inboxOwned bool) {
 	switch r.State {
 	case sendqueue.StateLanded, sendqueue.StateSubmitted:
 		state = comms.StateLanded
-	case sendqueue.StateTyped:
+	case sendqueue.StateTyped, sendqueue.StateUncertain:
+		// The ledger has no uncertain state; its typed already means "sent,
+		// landing not observed", and the reason says no evidence was left.
 		state = comms.StateTyped
 	case sendqueue.StateFailed, sendqueue.StateCancelled:
 		// Cancelled is not delivered: nothing was typed.
@@ -224,13 +226,16 @@ func handleSessionSendStatus(profile string, args []string) {
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck session send-status <send-id> [--json]")
 		fmt.Println()
-		fmt.Println("State of a `session send --queue` message: queued, typing, typed, submitted, landed or failed,")
+		fmt.Println("State of a `session send --queue` message: queued, typing, typed, uncertain, submitted, landed or failed,")
 		fmt.Println("with reason, target_status, attempts, and landed_row_id/landed_at once the text is")
 		fmt.Println("in the transcript (the row id recall timeline/follow use). Exit 0 when found, 2 for an unknown id.")
 		fmt.Println()
 		fmt.Println("landed is reported only on transcript evidence (a user row, or a queued message absorbed")
 		fmt.Println("into the turn). failed means nothing was typed, so resending is safe. A send whose outcome")
 		fmt.Println("could not be proven settles as typed/submitted (settled: true) and is never typed again.")
+		fmt.Println("uncertain means the attempt left no evidence (the delivering child left no result, as when the")
+		fmt.Println("worker restarted mid-send): it may or may not have been typed, is never typed again, and lands")
+		fmt.Println("only on transcript evidence.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(normalizeArgs(fs, args)); err != nil {
@@ -403,14 +408,7 @@ func adoptHandedOff(profile, dir, target string) bool {
 // loadSessions reads the profile's sessions and closes the storage it opened
 // for that: a worker polls it for as long as a routed event waits. Tests
 // replace it.
-var loadSessions = func(profile string) ([]*session.Instance, error) {
-	storage, instances, _, err := loadSessionData(profile)
-	if err != nil {
-		return nil, err
-	}
-	_ = storage.Close()
-	return instances, nil
-}
+var loadSessions = loadSessionInstances
 
 // handOff readdresses a queued routed event to the session that replaced
 // its target.
@@ -433,12 +431,19 @@ func nextPending(dir, target string) *sendqueue.Record {
 func startPendingWatchers(profile, dir, target string) {
 	recs, _ := sendqueue.List(dir, target)
 	for _, r := range recs {
-		if !r.Final() && (r.State == sendqueue.StateTyped || r.State == sendqueue.StateSubmitted) {
+		if !r.Final() && awaitsTranscript(r.State) {
 			if err := spawnSendWatcher(profile, r.SendID); err != nil {
 				watchQueuedSend(profile, dir, r.SendID)
 			}
 		}
 	}
+}
+
+// awaitsTranscript reports whether a record in state has left the typing
+// boundary without a final outcome, so only the transcript watch can settle
+// it. An uncertain send is watched too: its text may have landed (#3294).
+func awaitsTranscript(state string) bool {
+	return state == sendqueue.StateTyped || state == sendqueue.StateSubmitted || state == sendqueue.StateUncertain
 }
 
 func spawnSendWatcher(profile, sendID string) error {
@@ -472,7 +477,7 @@ func watchQueuedSend(profile, dir, sendID string) {
 	}
 	defer releaseQueueLock(lock)
 	rec, err := sendqueue.Load(dir, sendID)
-	if err != nil || rec.Final() || (rec.State != sendqueue.StateTyped && rec.State != sendqueue.StateSubmitted) {
+	if err != nil || rec.Final() || !awaitsTranscript(rec.State) {
 		return
 	}
 	set := func(fn func(*sendqueue.Record)) error {
@@ -787,9 +792,9 @@ func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instan
 	code, exited := waitChild(pid, wait, sendChildWaitMax())
 	if !exited {
 		// A child still running after the longest wait the queue allows
-		// is killed, and the send settles as typed with an unknown
-		// outcome, as a restarted worker settles it: never typed again,
-		// and the target's queue moves on.
+		// is killed. With no result the send is uncertain, as a restarted
+		// worker settles it: never typed again, and the target's queue
+		// moves on.
 		if res, ok := parseChildResult(result); ok {
 			applyChildResult(rec, res, 0, true, set)
 		} else {
@@ -797,7 +802,10 @@ func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instan
 		}
 		return true
 	}
-	applyChildResult(rec, readChildResult(result), code, true, set)
+	// The child always prints a --json result: an exit without a readable
+	// one (clean or a crash) is no evidence of what it typed (#3294).
+	res, ok := parseChildResult(result)
+	applyChildResult(rec, res, code, ok, set)
 	return true
 }
 
@@ -840,14 +848,23 @@ func waitChild(pid int, wait func() int, max time.Duration) (code int, exited bo
 }
 
 // applyChildResult moves a typing record on from its child's result.
+// Without a readable result (haveResult false: the worker restarted, the
+// child was killed, or it exited without one) there is no evidence of what
+// the attempt typed: the record becomes uncertain, not typed (#3294), and
+// is left for the transcript watch. It is never typed again either way.
 func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code int, haveResult bool, set func(func(*sendqueue.Record)) error) {
-	outcome, reason := childUnknown, "worker restarted mid-send and the child left no result"
-	if haveResult {
-		outcome, reason = classifyChild(result, code)
+	if !haveResult {
+		_ = set(func(r *sendqueue.Record) {
+			r.ChildPID = 0
+			r.State, r.Verdict = sendqueue.StateUncertain, "unknown"
+			r.Reason = "outcome unknown (the child left no result); not retyped, watching the transcript"
+		})
+		return
 	}
+	outcome, reason := classifyChild(result, code)
 	_ = set(func(r *sendqueue.Record) {
 		r.ChildPID = 0
-		if haveResult && len(result) > 0 {
+		if len(result) > 0 {
 			r.DeliveryEvidence = result
 		}
 		if id, _ := result["claude_session_id"].(string); id != "" {
@@ -884,8 +901,8 @@ func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code
 
 // reconcileTyping settles a record a dead worker left in typing. The
 // child may still be running (it outlives the worker): wait for it, then
-// use its result file. Without a result the outcome is unknown and the
-// record goes to the transcript watch; it is never typed again.
+// use its result file. Without a result the record is uncertain and goes
+// to the transcript watch; it is never typed again.
 func reconcileTyping(dir string, rec *sendqueue.Record, set func(func(*sendqueue.Record)) error) {
 	resultPath := sendqueue.ResultPath(dir, rec.SendID)
 	end := time.Now().Add(sendChildWaitMax())
@@ -906,10 +923,11 @@ func reconcileTyping(dir string, rec *sendqueue.Record, set func(func(*sendqueue
 	}
 }
 
-// watchLanded waits for a typed or submitted record's text to land in the
-// transcript, then for the target to take the turn up, so the next queued
-// message is not typed into this one's turn. Without evidence it settles
-// typed/submitted with a reason: never landed, and never typed again.
+// watchLanded waits for a typed, submitted or uncertain record's text to
+// land in the transcript, then for the target to take the turn up, so the
+// next queued message is not typed into this one's turn. Without evidence
+// it settles in its state with a reason: never landed, and never typed
+// again.
 func watchLanded(profile string, rec *sendqueue.Record, set func(func(*sendqueue.Record)) error) {
 	harness := session.RowsHarness(rec.Tool)
 	if !query.SupportsDirectRows(harness) {
@@ -987,25 +1005,19 @@ func processAlive(pid int) bool {
 }
 
 // parseChildResult reads a child's complete JSON result; a partial write
-// does not parse.
+// does not parse. An empty object is no result either: a `session send
+// --json` result always has fields, so {} says nothing about what was
+// typed (#3294).
 func parseChildResult(path string) (map[string]interface{}, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false
 	}
 	result := map[string]interface{}{}
-	if json.Unmarshal(bytes.TrimSpace(b), &result) != nil {
+	if json.Unmarshal(bytes.TrimSpace(b), &result) != nil || len(result) == 0 {
 		return nil, false
 	}
 	return result, true
-}
-
-func readChildResult(path string) map[string]interface{} {
-	result, _ := parseChildResult(path)
-	if result == nil {
-		result = map[string]interface{}{}
-	}
-	return result
 }
 
 func instanceByID(instances []*session.Instance, id string) *session.Instance {

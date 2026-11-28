@@ -204,7 +204,8 @@ func notifySenderOfFailedSend(profile string, r *sendqueue.Record) bool {
 	if r.Sender == "" || r.Sender == sendSenderCLI {
 		return false
 	}
-	_, instances, _, err := loadSessionData(profile)
+	instances, releaseStore, err := openSessionInstances(profile)
+	defer releaseStore()
 	if err != nil || instanceByID(instances, r.Sender) == nil {
 		return false
 	}
