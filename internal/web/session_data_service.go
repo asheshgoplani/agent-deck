@@ -50,7 +50,8 @@ type SessionDataService struct {
 	refreshTmuxCaches func()
 	cacheRefreshAge   time.Duration
 	// quietStatus lets a reload skip the tmux probes of a session whose hook
-	// says waiting/idle and whose pane has not moved (#3273).
+	// says waiting/idle (or a non-Claude session with no hook record) and
+	// whose pane has not moved (#3273).
 	quietStatus quietStatusMemo
 }
 

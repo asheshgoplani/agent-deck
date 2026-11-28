@@ -15,9 +15,11 @@ import (
 // reload: ~1.25 processes per live session per second.
 //
 // quietStatusMemo keeps, per session, the verdict of the last real check of a
-// session whose hook reported waiting or idle. A later reload reuses it only
-// while nothing that could change the verdict has moved: the same hook record,
-// the same stored status and visit time, and no new pane activity. A reused
+// session whose hook reported waiting or idle, or of a non-Claude session with
+// no hook record (a shell). A later reload reuses it only while nothing that
+// could change the verdict has moved: the same hook record (or still none),
+// the same stored status and visit time, and no new pane activity, title or
+// foreground command. A reused
 // verdict is re-checked at least every quietStatusMaxAge.
 
 const (
@@ -35,11 +37,14 @@ type quietStatusKey struct {
 	tmuxName       string
 	storedStatus   session.Status
 	acknowledgedAt time.Time
+	hasHook        bool
 	hookStatus     string
 	hookEvent      string
 	hookSessionID  string
 	hookAt         time.Time
 	paneActivity   int64
+	paneTitle      string
+	paneCommand    string
 }
 
 type quietStatusEntry struct {
@@ -56,33 +61,45 @@ type quietStatusMemo struct {
 }
 
 // quietStatusKeyFor returns the key for inst before its status check, and
-// false when inst is not a candidate: no waiting/idle hook record, a session
-// missing from the tmux listing, a dead pane, or recent pane activity.
+// false when inst is not a candidate: a hook record that is not waiting/idle,
+// a Claude session with no hook record (refreshStatuses forces those to a full
+// check), a session missing from the tmux listing, a dead pane, or recent pane
+// activity. A session of another tool with no hook record (a shell, a tool
+// without hooks) is a candidate: its verdict comes from the pane alone, and
+// the pane's activity, title and command are in the key.
 func quietStatusKeyFor(inst *session.Instance, hs *session.HookStatus, now time.Time) (quietStatusKey, bool) {
-	if hs == nil || (hs.Status != "waiting" && hs.Status != "idle") {
+	if hs == nil {
+		if inst.GetToolThreadSafe() == "claude" {
+			return quietStatusKey{}, false
+		}
+	} else if hs.Status != "waiting" && hs.Status != "idle" {
 		return quietStatusKey{}, false
 	}
 	ts := inst.GetTmuxSession()
 	if ts == nil || !ts.ExistsCached() {
 		return quietStatusKey{}, false
 	}
-	if info, ok := tmux.GetCachedPaneInfo(ts.TmuxName()); !ok || info.Dead {
+	info, ok := tmux.GetCachedPaneInfo(ts.TmuxName())
+	if !ok || info.Dead {
 		return quietStatusKey{}, false
 	}
 	activity := ts.GetCachedWindowActivity()
 	if activity <= 0 || now.Sub(time.Unix(activity, 0)) < quietPaneAge {
 		return quietStatusKey{}, false
 	}
-	return quietStatusKey{
+	key := quietStatusKey{
 		tmuxName:       ts.TmuxName(),
 		storedStatus:   inst.GetStatusThreadSafe(),
 		acknowledgedAt: inst.AcknowledgedAt(),
-		hookStatus:     hs.Status,
-		hookEvent:      hs.Event,
-		hookSessionID:  hs.SessionID,
-		hookAt:         hs.UpdatedAt,
 		paneActivity:   activity,
-	}, true
+		paneTitle:      info.Title,
+		paneCommand:    info.CurrentCommand,
+	}
+	if hs != nil {
+		key.hasHook = true
+		key.hookStatus, key.hookEvent, key.hookSessionID, key.hookAt = hs.Status, hs.Event, hs.SessionID, hs.UpdatedAt
+	}
+	return key, true
 }
 
 // reuse applies the remembered verdict to inst when key still matches and the
