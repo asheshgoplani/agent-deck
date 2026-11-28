@@ -14,8 +14,9 @@ import (
 )
 
 // issue3294StateUncertain is the queue state of an attempt that ended with no
-// evidence of what it typed.
-const issue3294StateUncertain = sendqueue.StateUncertain
+// evidence of what it typed. Spelled as the public send-status value, so
+// these tests also build, and fail, on code that predates the state.
+const issue3294StateUncertain = "uncertain"
 
 // deadChildPID is the pid of a process that has already exited.
 func deadChildPID(t *testing.T) int {

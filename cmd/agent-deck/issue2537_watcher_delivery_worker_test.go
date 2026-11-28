@@ -513,7 +513,7 @@ func TestIssue2537_AHungChildSendIsKilledAndTheQueueMovesOn(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	// The killed child left no result: uncertain, not typed (#3294).
-	if got.State != sendqueue.StateUncertain || starts != 1 || len(killed) != 1 || killed[0] != 4242 {
+	if got.State != "uncertain" || starts != 1 || len(killed) != 1 || killed[0] != 4242 {
 		t.Fatalf("after the child wait: record %+v, %d child starts, killed %v; want it uncertain after one start and the child killed", got, starts, killed)
 	}
 }
@@ -626,7 +626,7 @@ func TestIssue2537_AWorkerThatDiedMidDeliveryNeverTypesTheEventAgain(t *testing.
 	if *calls != 0 || got.Attempts != 1 {
 		t.Fatalf("typed again: %d child starts, attempts %d", *calls, got.Attempts)
 	}
-	if got.State != sendqueue.StateUncertain || !got.Settled || !strings.Contains(got.Reason, "outcome unknown") {
+	if got.State != "uncertain" || !got.Settled || !strings.Contains(got.Reason, "outcome unknown") {
 		t.Fatalf("record = %+v, want settled uncertain with an unknown outcome", got)
 	}
 	if next := nextPending(f.dir, f.target.ID); next != nil {

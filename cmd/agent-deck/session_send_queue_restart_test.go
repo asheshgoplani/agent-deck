@@ -120,7 +120,7 @@ func TestSendWorkerRestartAfterChildVanishedSettlesUnknown(t *testing.T) {
 	if *calls != 0 || got.Attempts != 1 {
 		t.Fatalf("retyped: %d child starts, attempts %d", *calls, got.Attempts)
 	}
-	if got.State != sendqueue.StateUncertain || got.Verdict != "unknown" || !got.Settled || !got.Final() || !strings.Contains(got.Reason, "outcome unknown") {
+	if got.State != "uncertain" || got.Verdict != "unknown" || !got.Settled || !got.Final() || !strings.Contains(got.Reason, "outcome unknown") {
 		t.Fatalf("record = %+v, want settled uncertain with an unknown outcome", got)
 	}
 	// A later worker has nothing left to do for this target.
