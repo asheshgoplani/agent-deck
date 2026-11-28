@@ -66,6 +66,8 @@ func (f *listSyncFlags) options(fs *flag.FlagSet, jsonOutput, allProfiles, noArc
 		return listSyncOptions{}, false, fmt.Errorf("--sync cannot be combined with --all or --no-archived (use --scope)")
 	case *f.limit < 0:
 		return listSyncOptions{}, false, fmt.Errorf("invalid limit %d", *f.limit)
+	case focusGiven && (*f.limit != 0 || *f.page != ""):
+		return listSyncOptions{}, false, fmt.Errorf("--focus cannot be combined with --limit or --page")
 	}
 	scope, err := session.ParseRemoteSyncScope(*f.scope)
 	if err != nil {

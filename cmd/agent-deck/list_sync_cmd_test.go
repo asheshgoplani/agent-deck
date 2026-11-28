@@ -586,6 +586,7 @@ func TestListSync_FlagMisuse(t *testing.T) {
 		{"list", "--json", "--sync", "--scope", "bogus"},
 		{"list", "--json", "--sync", "--limit", "-1"},
 		{"list", "--json", "--sync", "--no-archived"},
+		{"list", "--json", "--sync", "--focus", "s1", "--limit", "1"},
 	} {
 		stdout, _, code, err := execAgentDeckEnv(f.sb.BinPath, f.sb.Home, "", f.env, args...)
 		if err != nil {

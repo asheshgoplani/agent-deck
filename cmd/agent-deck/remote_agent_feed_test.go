@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -51,8 +52,13 @@ func TestRemoteAgent_FeedBare(t *testing.T) {
 			inR, inW := io.Pipe()
 			outR, outW := io.Pipe()
 			run := func(context.Context, []string) (string, string, int) { return "", "", 0 }
+			// The watcher seeds its hash with a first probe; the fixture
+			// changes only after that, or the change would be the seed.
+			seeded := make(chan struct{})
+			var seedOnce sync.Once
 			probe := func() (string, string, error) {
 				content, _ := os.ReadFile(db)
+				seedOnce.Do(func() { close(seeded) })
 				return `["` + string(content) + `"]`, "{}", nil
 			}
 			done := make(chan struct{})
@@ -102,7 +108,11 @@ func TestRemoteAgent_FeedBare(t *testing.T) {
 					t.Fatalf("reply to %s: error %q, want %q", line, r.Error, tc.errContain[i])
 				}
 			}
-			time.Sleep(40 * time.Millisecond)
+			select {
+			case <-seeded:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the change feed never probed")
+			}
 			if err := writeFileAtomic(db, "v2-longer"); err != nil {
 				t.Fatal(err)
 			}

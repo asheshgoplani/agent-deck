@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/core"
@@ -572,7 +571,7 @@ func serveRemoteAgent(ctx context.Context, in io.Reader, out io.Writer, cfg remo
 	write(remoteAgentReply{Event: "ready"})
 
 	// bareFeed is set by {"feed":"bare"}; the change feed reads it per event.
-	var bareFeed atomic.Bool
+	var bareFeed remoteAgentFeed
 	var wg sync.WaitGroup
 	if cfg.WatchPath != "" && cfg.WatchEvery > 0 && cfg.Probe != nil {
 		wg.Add(1)
@@ -745,8 +744,7 @@ loop:
 				write(remoteAgentReply{ID: req.ID, Code: 2, Error: fmt.Sprintf("unknown feed %q", req.Feed)})
 				continue
 			}
-			bareFeed.Store(true)
-			write(remoteAgentReply{ID: req.ID})
+			bareFeed.setBare(func() { write(remoteAgentReply{ID: req.ID}) })
 			continue
 		case req.Watch != "" || req.Unwatch:
 			switch {
@@ -800,8 +798,8 @@ loop:
 // With a Fingerprint, a stamp move that left the instances and groups rows
 // unchanged (a status line or cost event write, several a second on a busy
 // host) is probed at most every ActivityEvery instead of every ProbeQuiet.
-// While bare is set, a "changed" event carries no listings.
-func watchRemoteState(ctx context.Context, cfg remoteAgentConfig, bare *atomic.Bool, write func(remoteAgentReply)) {
+// While the feed is bare, a "changed" event carries no listings.
+func watchRemoteState(ctx context.Context, cfg remoteAgentConfig, feed *remoteAgentFeed, write func(remoteAgentReply)) {
 	last := remoteAgentStamp(cfg.WatchPath)
 	// Seed with the current content so the first stamp change is judged
 	// against what the TUI already fetched at startup.
@@ -866,16 +864,18 @@ func watchRemoteState(ctx context.Context, cfg remoteAgentConfig, bare *atomic.B
 		default:
 			if h := remoteAgentContentHash(l, g); h != lastHash {
 				lastHash = h
-				if bare.Load() {
-					write(remoteAgentReply{Event: "changed", ProbeMS: elapsed, Stamp: stamp})
-					break
-				}
-				cl, cg, fits := remoteAgentCompactListings(l, g, cfg.MaxPushBytes)
-				if fits {
-					write(remoteAgentReply{Event: "changed", Sessions: cl, Groups: cg, ProbeMS: elapsed, Stamp: stamp})
-				} else {
-					write(remoteAgentReply{Event: "changed", ProbeMS: elapsed, Stamp: stamp})
-				}
+				feed.push(func(bare bool) {
+					if bare {
+						write(remoteAgentReply{Event: "changed", ProbeMS: elapsed, Stamp: stamp})
+						return
+					}
+					cl, cg, fits := remoteAgentCompactListings(l, g, cfg.MaxPushBytes)
+					if fits {
+						write(remoteAgentReply{Event: "changed", Sessions: cl, Groups: cg, ProbeMS: elapsed, Stamp: stamp})
+					} else {
+						write(remoteAgentReply{Event: "changed", ProbeMS: elapsed, Stamp: stamp})
+					}
+				})
 			}
 		}
 		// A write that landed while the probe ran may or may not be in
@@ -884,6 +884,29 @@ func watchRemoteState(ctx context.Context, cfg remoteAgentConfig, bare *atomic.B
 			last, pending = after, true
 		}
 	}
+}
+
+// remoteAgentFeed is a connection's feed mode. The switch to bare and its
+// acknowledgement, and each change event with the mode it was built for,
+// are queued under one lock, so no event with listings follows the ack.
+type remoteAgentFeed struct {
+	mu   sync.Mutex
+	bare bool
+}
+
+// setBare switches the feed to bare and queues the acknowledgement.
+func (f *remoteAgentFeed) setBare(ack func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bare = true
+	ack()
+}
+
+// push queues one change event for the current mode.
+func (f *remoteAgentFeed) push(send func(bare bool)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	send(f.bare)
 }
 
 // remoteAgentListingsLookValid is the shape check a pushed listing must

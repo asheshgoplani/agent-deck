@@ -242,7 +242,10 @@ func (j *remoteSyncJournal) upsert(id, hash string, archived bool) {
 	}
 	j.Seq++
 	moved := e.T
-	if ok && e.A != archived {
+	_, wasGone := j.Gone[id]
+	if (ok && e.A != archived) || (!ok && wasGone) {
+		// A row back after a deletion may be back in the other scope: a
+		// client of its old scope must still get a removal.
 		moved = j.Seq
 	}
 	j.Rows[id] = remoteSyncEntry{H: hash, S: j.Seq, A: archived, T: moved}
@@ -393,7 +396,9 @@ func RemoteSyncAnswer(journalPath string, rows []RemoteSyncRow, req RemoteSyncRe
 }
 
 // remoteSyncFullPage fills env with the in-scope rows whose seq is above
-// after, in seq order, at most limit of them.
+// after and at most base, in seq order, at most limit of them. A row that
+// changed after base is left to the delta from the final cursor, so rows
+// that keep changing cannot keep the resync from ending.
 func remoteSyncFullPage(env *RemoteSyncEnvelope, j *remoteSyncJournal, byID map[string]*RemoteSyncRow, scope string, base, after uint64, limit int) {
 	env.Full = true
 	type item struct {
@@ -403,7 +408,7 @@ func remoteSyncFullPage(env *RemoteSyncEnvelope, j *remoteSyncJournal, byID map[
 	items := make([]item, 0, len(byID))
 	for id, row := range byID {
 		e := j.Rows[id]
-		if e.S > after && RemoteSyncScopeHas(scope, row.Archived) {
+		if after < e.S && e.S <= base && RemoteSyncScopeHas(scope, row.Archived) {
 			items = append(items, item{e.S, row})
 		}
 	}

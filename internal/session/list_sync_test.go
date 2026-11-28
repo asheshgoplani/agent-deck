@@ -89,3 +89,75 @@ func TestParseRemoteSyncToken(t *testing.T) {
 		}
 	}
 }
+
+// A row deleted and recreated in the other scope still leaves its old
+// scope: a cursor from before the deletion gets its removal there and an
+// upsert in the new scope.
+func TestRemoteSyncAnswer_RecreatedInOtherScopeIsRemoved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), RemoteSyncJournalName)
+	rows := remoteSyncTestRows(2)
+	active, err := RemoteSyncAnswer(path, rows, RemoteSyncRequest{Scope: RemoteSyncScopeActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RemoteSyncAnswer(path, rows[:1], RemoteSyncRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	back := rows[1]
+	back.Archived = true
+	if _, err := RemoteSyncAnswer(path, []RemoteSyncRow{rows[0], back}, RemoteSyncRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		scope       string
+		wantRemoved bool
+	}{{RemoteSyncScopeActive, true}, {RemoteSyncScopeArchived, false}} {
+		env, err := RemoteSyncAnswer(path, []RemoteSyncRow{rows[0], back}, RemoteSyncRequest{Scope: tc.scope, Cursor: active.Cursor})
+		if err != nil || env.Full {
+			t.Fatalf("%s: %+v %v", tc.scope, env, err)
+		}
+		removed := len(env.Removed) == 1 && env.Removed[0] == back.ID
+		upserted := len(env.Sessions) == 1 && env.Sessions[0].ID == back.ID
+		if removed != tc.wantRemoved || upserted == tc.wantRemoved {
+			t.Fatalf("%s: removed %v sessions %d, want removed=%v", tc.scope, env.Removed, len(env.Sessions), tc.wantRemoved)
+		}
+	}
+}
+
+// A paged full resync ends even when every row changes between pages: rows
+// changed after the base come in the delta from the final cursor.
+func TestRemoteSyncAnswer_FullPagingEndsWhileRowsChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), RemoteSyncJournalName)
+	rows := remoteSyncTestRows(4)
+	pass := 0
+	changed := func() []RemoteSyncRow {
+		pass++
+		out := make([]RemoteSyncRow, len(rows))
+		for i, r := range rows {
+			r.Title = fmt.Sprintf("pass %d", pass)
+			out[i] = r
+		}
+		return out
+	}
+	env, err := RemoteSyncAnswer(path, changed(), RemoteSyncRequest{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages := 1
+	for env.Next != "" {
+		if pages > len(rows) {
+			t.Fatalf("resync still paging after %d pages", pages)
+		}
+		if env, err = RemoteSyncAnswer(path, changed(), RemoteSyncRequest{Limit: 1, Page: env.Next}); err != nil {
+			t.Fatal(err)
+		}
+		pages++
+	}
+	if env.Cursor == "" {
+		t.Fatal("last page has no cursor")
+	}
+	d, err := RemoteSyncAnswer(path, changed(), RemoteSyncRequest{Cursor: env.Cursor})
+	if err != nil || d.Full || len(d.Sessions) != len(rows) {
+		t.Fatalf("delta after the resync: full=%v rows=%d err=%v", d.Full, len(d.Sessions), err)
+	}
+}
