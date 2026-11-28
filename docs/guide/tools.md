@@ -114,6 +114,17 @@ claude setup-token
 env_file = "~/.config/agent-deck/claude-token.env"
 ```
 
+### Keep Claude session history forever (opt-in)
+
+Claude Code deletes transcripts older than `cleanupPeriodDays` (default 30) from its config dir. To make agent-deck raise that for you, set
+
+```toml
+[claude]
+keep_history = true
+```
+
+Default is `false`: agent-deck never touches `settings.json` for this. When on, before launching or restarting a local Claude session, and on `hooks install`, agent-deck sets `cleanupPeriodDays` to `36500` in that session's Claude config dir only if the key is missing or lower. A larger value is never lowered, other keys are kept, the write is atomic, and an unchanged file is not rewritten. A `settings.json` that is not valid JSON is left alone with a warning. Transcripts are never touched. Remote (SSH) and sandboxed sessions are not changed.
+
 ## Cost Tracking Dashboard
 
 Track token usage and costs across all your AI agent sessions in real-time.

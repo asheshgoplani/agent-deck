@@ -864,6 +864,9 @@ func (i *Instance) applyWorkerScratchOverride(resolvedConfigDir string) string {
 // claude would start with enabledPlugins[<id>]=true but without the
 // plugin code reachable, until the next restart rebuilt scratch.
 func (i *Instance) prepareWorkerScratchConfigDirForSpawn() {
+	// [claude] keep_history (opt-in): raise cleanupPeriodDays in the source
+	// profile dir first, so a scratch settings.json seeded from it inherits it.
+	i.ensureClaudeKeepsHistoryForSpawn()
 	// Heal lost channel wiring BEFORE evaluating the scratch gates: a
 	// conductor whose persisted Channels lost the telegram entry must
 	// re-arm needsScratchForTelegramChannelOwner on this very spawn
