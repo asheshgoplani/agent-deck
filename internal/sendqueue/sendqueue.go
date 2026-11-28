@@ -30,7 +30,7 @@ const (
 	StateQueued    = "queued"    // waiting for the target to be idle
 	StateTyping    = "typing"    // handed to `session send`; outcome not known yet
 	StateTyped     = "typed"     // typed into the composer, submission not confirmed
-	StateUncertain = "uncertain" // the attempt left no evidence of what it typed; never typed again (#3294)
+	StateUncertain = "uncertain" // the child left no result, so no evidence of what was typed; never typed again (#3294)
 	StateSubmitted = "submitted" // submission confirmed by the harness
 	StateLanded    = "landed"    // the text is in the transcript (landed_row_id)
 	StateFailed    = "failed"    // gave up; reason says why

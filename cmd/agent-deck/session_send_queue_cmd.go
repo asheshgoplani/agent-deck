@@ -233,9 +233,9 @@ func handleSessionSendStatus(profile string, args []string) {
 		fmt.Println("landed is reported only on transcript evidence (a user row, or a queued message absorbed")
 		fmt.Println("into the turn). failed means nothing was typed, so resending is safe. A send whose outcome")
 		fmt.Println("could not be proven settles as typed/submitted (settled: true) and is never typed again.")
-		fmt.Println("uncertain means the attempt left no evidence (the worker restarted before the delivering child")
-		fmt.Println("wrote a result): it may or may not have been typed, is never typed again, and lands only on")
-		fmt.Println("transcript evidence.")
+		fmt.Println("uncertain means the attempt left no evidence (the delivering child left no result, as when the")
+		fmt.Println("worker restarted mid-send): it may or may not have been typed, is never typed again, and lands")
+		fmt.Println("only on transcript evidence.")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(normalizeArgs(fs, args)); err != nil {
@@ -802,7 +802,10 @@ func typeQueued(profile, dir string, rec *sendqueue.Record, inst *session.Instan
 		}
 		return true
 	}
-	applyChildResult(rec, readChildResult(result), code, true, set)
+	// The child always prints a --json result: an exit without a readable
+	// one (clean or a crash) is no evidence of what it typed (#3294).
+	res, ok := parseChildResult(result)
+	applyChildResult(rec, res, code, ok, set)
 	return true
 }
 
@@ -845,15 +848,16 @@ func waitChild(pid int, wait func() int, max time.Duration) (code int, exited bo
 }
 
 // applyChildResult moves a typing record on from its child's result.
-// Without a result (haveResult false) there is no evidence of what the
-// attempt typed: the record becomes uncertain, not typed (#3294), and is
-// left for the transcript watch. It is never typed again either way.
+// Without a readable result (haveResult false: the worker restarted, the
+// child was killed, or it exited without one) there is no evidence of what
+// the attempt typed: the record becomes uncertain, not typed (#3294), and
+// is left for the transcript watch. It is never typed again either way.
 func applyChildResult(rec *sendqueue.Record, result map[string]interface{}, code int, haveResult bool, set func(func(*sendqueue.Record)) error) {
 	if !haveResult {
 		_ = set(func(r *sendqueue.Record) {
 			r.ChildPID = 0
 			r.State, r.Verdict = sendqueue.StateUncertain, "unknown"
-			r.Reason = "outcome unknown (the attempt was interrupted before the child left a result); not retyped, watching the transcript"
+			r.Reason = "outcome unknown (the child left no result); not retyped, watching the transcript"
 		})
 		return
 	}
@@ -1012,14 +1016,6 @@ func parseChildResult(path string) (map[string]interface{}, bool) {
 		return nil, false
 	}
 	return result, true
-}
-
-func readChildResult(path string) map[string]interface{} {
-	result, _ := parseChildResult(path)
-	if result == nil {
-		result = map[string]interface{}{}
-	}
-	return result
 }
 
 func instanceByID(instances []*session.Instance, id string) *session.Instance {
