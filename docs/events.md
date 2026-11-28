@@ -149,7 +149,11 @@ bus frame (an older remote's "unsupported" line does not count) or stays up for 
 remote bus does not flap the link). Each connect publishes `session.link`
 `{host, up: true, sessions: [{id, status, title}]}` with the remote's
 current statuses (a resync: a change made while this server or the link
-was down is not lost), and each drop publishes `session.link {host, up:
+was down is not lost). A remote session removed (or moved out of the
+remote's profile) while the link is up publishes the host's `session.link`
+again, without it (the follow also takes the remote's
+`macapp.session.closed`); a client replaces that host's rows on every
+`session.link`. Each drop publishes `session.link {host, up:
 false}` (until the next up, that host's status may be stale). The follow
 uses 2 s keepalives (3 missed = gone), so a dead link is said within about
 10 s. The SSE `hello` carries `remotes`, the newest link per remote with

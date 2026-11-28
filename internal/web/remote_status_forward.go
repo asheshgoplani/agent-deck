@@ -78,6 +78,9 @@ type remoteStatusForwarder struct {
 	// or before it (a replay after a reconnect) is older than that listing.
 	snapCursor uint64
 	up         bool
+	// removed is told about a remote session that left the remote's
+	// profile (removed or moved) after the last listing; nil = ignore.
+	removed func(id string, cursor uint64)
 	// healthy: the last follow delivered a bus frame or stayed up for
 	// remoteForwardHealthyAfter; only then does the next retry start fast.
 	healthy bool
@@ -209,7 +212,10 @@ func (f *remoteStatusForwarder) once(ctx context.Context) error {
 	// --read-only: a status mirror is an observer; it must not start the
 	// remote's send-worker recovery or open a writer there. A remote too old
 	// for the flag fails the follow, which backs off like any failure.
-	args := []string{"events", "follow", "--jsonl", "--read-only", "--kind", "session.status", "--since", strconv.FormatUint(f.since, 10)}
+	// session.status for the statuses; macapp.session.closed for a session
+	// removed (or moved out of the profile) while the link is up, so it
+	// leaves hello.remotes at once and not only at the next resync.
+	args := []string{"events", "follow", "--jsonl", "--read-only", "--kind", "session.status," + events.KindMacappSessionClosed, "--since", strconv.FormatUint(f.since, 10)}
 	done := make(chan error, 1)
 	go func() {
 		err := f.runner.RunReadIO(cctx, stdinR, outW, &stderr, []byte("unsupported\n"), true, args...)
@@ -274,6 +280,12 @@ func (f *remoteStatusForwarder) forward(line []byte) bool {
 	}
 	// Every frame read moves the resume point, whatever its kind.
 	f.since = uint64(fr.Cursor)
+	if fr.Kind == events.KindMacappSessionClosed {
+		if uint64(fr.Cursor) > f.snapCursor && fr.SessionID != "" && f.removed != nil {
+			f.removed(fr.SessionID, uint64(fr.Cursor))
+		}
+		return true
+	}
 	if fr.Kind != "session.status" || uint64(fr.Cursor) <= f.snapCursor {
 		return true // a replay the session.link up already covers
 	}
@@ -333,6 +345,13 @@ func (s *Server) startRemoteStatusForward(names []string, runnerFor RemoteStatus
 					}
 				}
 				events.PublishProfile(profile, kind, sid, data)
+			},
+			removed: func(id string, cursor uint64) {
+				// the host's snapshot without it: a client replaces its
+				// remote rows on every session.link, as on a reconnect
+				if l, ok := s.dropRemoteSession(name, id, cursor); ok {
+					events.PublishProfile(profile, KindSessionLink, "", l)
+				}
 			}}
 		s.remoteFwdWG.Add(1)
 		go func() {
@@ -357,6 +376,31 @@ func (s *Server) noteRemoteLink(l SessionLinkEvent) {
 		s.remoteLinksByHost = map[string]SessionLinkEvent{}
 	}
 	s.remoteLinksByHost[l.Host] = l
+}
+
+// dropRemoteSession removes one remote session from the stored snapshot
+// (it was removed on the remote after the listing) and returns the new
+// snapshot; ok=false when the link is down or the session is not in it.
+func (s *Server) dropRemoteSession(host, id string, cursor uint64) (SessionLinkEvent, bool) {
+	s.remoteLinksMu.Lock()
+	defer s.remoteLinksMu.Unlock()
+	l, ok := s.remoteLinksByHost[host]
+	if !ok || !l.Up || id == "" || cursor <= l.Cursor {
+		return SessionLinkEvent{}, false
+	}
+	kept := make([]SessionLinkStatus, 0, len(l.Sessions))
+	found := false
+	for _, st := range l.Sessions {
+		if st.ID == id {
+			found = true
+			continue
+		}
+		kept = append(kept, st)
+	}
+	l.Cursor = cursor // a removal moves the snapshot's cursor like a status does
+	l.Sessions = kept
+	s.remoteLinksByHost[host] = l
+	return l, found
 }
 
 // noteRemoteStatus applies one forwarded status to the stored snapshot, so
