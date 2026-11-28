@@ -841,12 +841,13 @@ func (h *Home) sweepPriorityRows(instances []*session.Instance) (map[int]sweepRo
 // Instance.UpdateStatus. The gate is session.HookStatusTool, the single
 // registry: #2222 was a hand-written allowlist here that missed pi, so a pi
 // instance's hookStatus was set once at cold load and never refreshed.
-func (h *Home) feedHookStatuses(instances []*session.Instance) {
+// pass answers it from the sweep's single config read (nil: read per call).
+func (h *Home) feedHookStatuses(instances []*session.Instance, pass *session.StatusUpdatePass) {
 	if h.hookWatcher == nil {
 		return
 	}
 	for _, inst := range instances {
-		if !session.HookStatusTool(inst.Tool) {
+		if !pass.HookStatusTool(inst.Tool) {
 			continue
 		}
 		if hs := h.hookWatcher.GetHookStatus(inst.ID); hs != nil {

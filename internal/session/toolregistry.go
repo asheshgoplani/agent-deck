@@ -478,7 +478,13 @@ var (
 // the user config pointer changes.
 func currentRegistry() *Registry {
 	cfg, _ := LoadUserConfig()
+	return registryFor(cfg)
+}
 
+// registryFor returns the process registry built for cfg, rebuilding the
+// cached one when cfg is not the config it was built from. A status pass
+// calls it once with the config it resolved (StatusUpdatePass.toolDef).
+func registryFor(cfg *UserConfig) *Registry {
 	registryMu.Lock()
 	defer registryMu.Unlock()
 

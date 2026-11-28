@@ -4647,7 +4647,19 @@ var (
 	userConfigCacheMtime time.Time
 	userConfigCacheErr   error
 	userConfigCacheMu    sync.RWMutex
+
+	// userConfigLoads counts LoadUserConfig calls. Each call stats
+	// config.toml (and resolves its path), so tests use it to pin that a
+	// status pass reads the config once, not once per session.
+	userConfigLoads atomic.Uint64
 )
+
+// UserConfigLoadCount returns how many times LoadUserConfig has been called
+// in this process. It is a diagnostic counter for tests that pin how often a
+// hot path reads config.toml.
+func UserConfigLoadCount() uint64 {
+	return userConfigLoads.Load()
+}
 
 // GetUserConfigPath returns the path to the user config file
 func GetUserConfigPath() (string, error) {
@@ -4660,6 +4672,7 @@ func GetUserConfigPath() (string, error) {
 // editing ~/.agent-deck/config.toml by hand while the TUI is running) are
 // picked up on the next call without a manual ClearUserConfigCache.
 func LoadUserConfig() (*UserConfig, error) {
+	userConfigLoads.Add(1)
 	configPath, pathErr := GetUserConfigPath()
 
 	// Stat the file once up front so both the fast-path and the slow-path
@@ -5001,10 +5014,16 @@ func ClearUserConfigCache() {
 // (session tracking, MCP, skills, hooks, etc.) where custom tools wrapping
 // Claude should get full Claude functionality.
 func IsClaudeCompatible(toolName string) bool {
+	return claudeCompatible(toolName, GetToolDef)
+}
+
+// claudeCompatible is IsClaudeCompatible with the custom-tool lookup passed
+// in, so a status pass can answer from the config it resolved once.
+func claudeCompatible(toolName string, toolDef func(string) *ToolDef) bool {
 	if toolName == "claude" {
 		return true
 	}
-	if def := GetToolDef(toolName); def != nil {
+	if def := toolDef(toolName); def != nil {
 		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "claude") || isClaudeCommand(def.Command)
 	}
 	return false
@@ -5027,10 +5046,16 @@ func UsesClaudeDeliveryVerify(toolName string) bool {
 // where custom tools wrapping Codex should get full Codex functionality
 // without losing their configured tool identity.
 func IsCodexCompatible(toolName string) bool {
+	return codexCompatible(toolName, GetToolDef)
+}
+
+// codexCompatible is IsCodexCompatible with the custom-tool lookup passed in
+// (see claudeCompatible).
+func codexCompatible(toolName string, toolDef func(string) *ToolDef) bool {
 	if toolName == "codex" {
 		return true
 	}
-	if def := GetToolDef(toolName); def != nil {
+	if def := toolDef(toolName); def != nil {
 		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "codex") || isCodexCommand(def.Command)
 	}
 	return false

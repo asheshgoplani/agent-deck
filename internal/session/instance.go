@@ -2529,7 +2529,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// not an error, just not-yet-running. Keep it idle (✕ → ○).
 			i.Status = StatusIdle
 		} else if i.Status != StatusStopped {
-			i.Status = i.terminatedPaneStatus()
+			i.Status = i.terminatedPaneStatusFor(pass)
 			// Was this death a credential failure? If so the status stays error
 			// but the substate now says auth-401, and the automatic boot paths
 			// hold off (see auth_hold.go).
@@ -2594,9 +2594,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// stopped-state guard on write. A session the pass listing proved
 			// gone has no pane to ask.
 			if listedAbsent {
-				i.applyTerminatedPaneStatusOf(nil)
+				i.applyTerminatedPaneStatusOf(pass, nil)
 			} else {
-				i.applyTerminatedPaneStatus()
+				i.applyTerminatedPaneStatusOf(pass, i.tmuxSession)
 			}
 			// Attribute the death to authentication when the pane's last live
 			// sample showed a credential banner: the fleet-death case, which no
@@ -2644,8 +2644,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 
 	// COLD LOAD: CLI doesn't run StatusFileWatcher, so hookStatus is always empty.
 	// Read the hook file from disk once to give CLI the same fast path as the TUI.
-	if i.hookStatus == "" && HookStatusTool(i.Tool) {
-		if hs := readHookStatusForPass(i.ID); hs != nil && !i.codexHookFromForeignThread(hs) {
+	if i.hookStatus == "" && pass.HookStatusTool(i.Tool) {
+		if hs := readHookStatusForPass(i.ID); hs != nil && !(pass.IsCodexCompatible(i.Tool) && i.codexHookFromForeignThread(hs)) {
 			i.hookStatus = hs.Status
 			i.hookEvent = hs.Event
 			i.hookLastUpdate = hs.UpdatedAt
@@ -2653,7 +2653,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// #1846: a disk-read hook sample is activity evidence too.
 			// Flushed by this function's persistLastActivity defer.
 			i.noteAgentActivityLocked(hs.UpdatedAt)
-			i.setCodexGenerationEvidence(hs)
+			if pass.IsCodexCompatible(i.Tool) {
+				i.setCodexGenerationEvidence(hs)
+			}
 			// Reset stale acknowledged flag from ReconnectSessionLazy.
 			// Without this, sessions loaded from SQLite with previousStatus="idle"
 			// would report idle even when the hook file says waiting/running.
@@ -2672,7 +2674,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// Recheck cached evidence too: a rollout may acquire its subagent metadata
 	// after the hook was first read, or an older reader may have cached a
 	// foreign turn-end from a thread without a rollout.
-	if IsCodexCompatible(i.Tool) && i.hookSessionID != "" &&
+	if pass.IsCodexCompatible(i.Tool) && i.hookSessionID != "" &&
 		(i.shouldRejectCodexSubagentRebind(i.hookSessionID) ||
 			i.shouldRejectCodexUnbackedTurnEnd(i.hookSessionID, i.hookEvent)) {
 		i.hookStatus, i.hookEvent, i.hookSessionID = "", "", ""
@@ -2692,8 +2694,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
 	// When this path is stale/missing, control naturally falls through to tmux
 	// polling and tool-specific session sync (tmux env/process-files/disk).
-	if HookStatusTool(i.Tool) && i.hookStatus != "" &&
-		(time.Since(i.hookLastUpdate) < hookFastPathFreshnessForTool(i.Tool, i.hookStatus) ||
+	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" &&
+		(time.Since(i.hookLastUpdate) < hookFastPathFreshness(pass.IsCodexCompatible(i.Tool), i.hookStatus) ||
 			i.hookHeldByTerminalEventLocked()) {
 		i.hookLagFlipped = false
 		i.bgWorkActive = false
@@ -2730,7 +2732,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// hook must not read waiting where a delivered one reads
 			// running / background-work. The scan reads disk, so i.mu is
 			// released around it, then re-checked for a concurrent Kill().
-			if IsClaudeCompatible(i.Tool) && i.noteHookLagSampleLocked() {
+			if pass.IsClaudeCompatible(i.Tool) && i.noteHookLagSampleLocked() {
 				i.mu.Unlock()
 				work, holds := i.shellHoldsTurn()
 				i.mu.Lock()
@@ -2746,7 +2748,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 				}
 			}
 		case "waiting":
-			if IsCodexCompatible(i.Tool) {
+			if pass.IsCodexCompatible(i.Tool) {
 				// Codex completion should surface as attention-needed.
 				// Keep this as waiting and let tmux settle to idle if the user
 				// has acknowledged and no new activity appears. A completion
@@ -2788,7 +2790,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 				// event must not hold a running workflow at waiting.
 				var work tmux.BackgroundWork
 				var foregroundBusy bool
-				if i.tmuxSession != nil && IsClaudeCompatible(i.Tool) &&
+				if i.tmuxSession != nil && pass.IsClaudeCompatible(i.Tool) &&
 					!blockingHookInGrace(i.hookEvent, i.hookLastUpdate, time.Now()) {
 					hookAt := i.hookLastUpdate
 					i.mu.Unlock()
@@ -2952,7 +2954,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// process may still be running (e.g. "yarn dev", "mvn spring-boot:run").
 		// shellForegroundRunning() inspects the cached pane command to tell them apart.
 		if i.Tool == "shell" {
-			if i.shellForegroundRunning() {
+			if i.shellForegroundRunning(pass) {
 				i.Status = StatusRunning
 			} else {
 				i.Status = StatusIdle
@@ -2963,7 +2965,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	case "idle":
 		// Acknowledged shell sessions can still have a foreground process running
 		// even after the user has attached; keep surfacing that as running.
-		if i.Tool == "shell" && i.shellForegroundRunning() {
+		if i.Tool == "shell" && i.shellForegroundRunning(pass) {
 			i.Status = StatusRunning
 		} else {
 			i.Status = StatusIdle
@@ -2983,11 +2985,11 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		// per-tool heuristic (crash → ✕ for hook tools, clean `/exit` → ■ for
 		// OpenCode). #1617, and clean one-shot completions. The probe can block,
 		// so applyTerminatedPaneStatus runs it without holding i.mu.
-		i.applyTerminatedPaneStatus()
+		i.applyTerminatedPaneStatusOf(pass, i.tmuxSession)
 	default:
 		i.Status = StatusError
 	}
-	if i.Status == StatusRunning {
+	if i.Status == StatusRunning && pass.IsCodexCompatible(i.Tool) {
 		i.invalidateCodexCompletionOnRunning()
 	}
 
@@ -3002,7 +3004,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// blocks the turn on the operator (#2185) and the error means no progress.
 	i.bgWorkActive = false
 	i.bgWork = tmux.BackgroundWork{}
-	if IsClaudeCompatible(i.Tool) && (status == "active" || status == "waiting" || status == "idle") &&
+	if pass.IsClaudeCompatible(i.Tool) && (status == "active" || status == "waiting" || status == "idle") &&
 		!backgroundWorkOutrankedBySubstate(i.tmuxSession) {
 		pane := i.tmuxSession.CachedBackgroundWork()
 		fromBackground := status != "active" ||
@@ -3053,8 +3055,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// statusSampledLive): a one-pass process (e.g. `agent-deck list --json`)
 	// cannot take the confirming sample, so holding there is a guess it never
 	// checks.
-	bypassWaitingDebounce := i.shouldBypassCodexWaitingDebounce(i.Status)
-	if shouldDebounceTmuxFlipForTool(i.Tool) && !bypassWaitingDebounce {
+	bypassWaitingDebounce := i.Status == StatusWaiting && pass.IsCodexCompatible(i.Tool) &&
+		i.shouldBypassCodexWaitingDebounce(i.Status)
+	if shouldDebounceTmuxFlipForPass(pass, i.Tool) && !bypassWaitingDebounce {
 		if apply, nextPending, held := debounceFlipFromRunning(livePrevStatus, i.Status, status, i.hookStatus, i.tmuxFlipFromRunningPending); held {
 			i.tmuxFlipFromRunningPending = nextPending
 			i.Status = apply
@@ -3110,7 +3113,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		interval := 2 * time.Second
 		// Bootstrap unknown IDs faster for newly-started sessions.
 		switch {
-		case IsClaudeCompatible(i.Tool):
+		case pass.IsClaudeCompatible(i.Tool):
 			if i.ClaudeSessionID == "" {
 				interval = 500 * time.Millisecond
 			}
@@ -3122,7 +3125,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			if i.AntigravitySessionID == "" {
 				interval = 500 * time.Millisecond
 			}
-		case IsCodexCompatible(i.Tool):
+		case pass.IsCodexCompatible(i.Tool):
 			if i.CodexSessionID == "" {
 				interval = 500 * time.Millisecond
 			}
@@ -3131,7 +3134,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.lastSessionMetaSync = time.Now()
 
 			// Update Claude session tracking (non-blocking, best-effort)
-			i.UpdateClaudeSession(nil)
+			if pass.IsClaudeCompatible(i.Tool) {
+				i.updateClaudeSession(nil)
+			}
 
 			// Update Gemini session tracking (non-blocking, best-effort)
 			if i.Tool == "gemini" {
@@ -3139,7 +3144,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			}
 
 			// Update Codex session tracking (non-blocking, best-effort)
-			if IsCodexCompatible(i.Tool) {
+			if pass.IsCodexCompatible(i.Tool) {
 				i.updateCodexSessionForPass(nil, false, pass, true)
 			}
 

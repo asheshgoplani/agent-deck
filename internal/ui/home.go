@@ -1817,8 +1817,13 @@ func (h *Home) backgroundStatusUpdate() {
 		}
 	}
 
+	// One pass for the whole sweep: it reads config.toml once and the tool
+	// checks below and in UpdateStatus answer from that read, instead of
+	// each re-reading it for every session.
+	var statusPass session.StatusUpdatePass
+
 	// Feed hook statuses from watcher to instances (enables hook fast path in UpdateStatus)
-	h.feedHookStatuses(instances)
+	h.feedHookStatuses(instances, &statusPass)
 
 	// Reconcile OpenCode SSE connections and feed derived statuses to
 	// instances (enables the SSE fast path in UpdateStatus, issue #1614).
@@ -1845,7 +1850,7 @@ func (h *Home) backgroundStatusUpdate() {
 	// Proactive context-% monitoring: send /clear before auto-compact triggers
 	// For conductor sessions with clear_on_compact enabled, check cached analytics
 	for _, inst := range instances {
-		if !session.IsClaudeCompatible(inst.Tool) || inst.GroupPath != "conductor" {
+		if !statusPass.IsClaudeCompatible(inst.Tool) || inst.GroupPath != "conductor" {
 			continue
 		}
 		if !inst.ConductorClearOnCompact() {
@@ -1901,7 +1906,6 @@ func (h *Home) backgroundStatusUpdate() {
 
 	tracker := h.getTransitionTracker()
 
-	var statusPass session.StatusUpdatePass
 	g := new(errgroup.Group)
 	g.SetLimit(10) // Pool of 10 workers (tmux server serializes, more doesn't help)
 

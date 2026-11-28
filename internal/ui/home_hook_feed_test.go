@@ -58,7 +58,7 @@ func TestFeedHookStatuses_PiInstanceReceivesSamples(t *testing.T) {
 	h := &Home{hookWatcher: watcher}
 	inst := &session.Instance{ID: instanceID, Title: "demo-pi", Tool: "pi", Status: session.StatusWaiting}
 
-	h.feedHookStatuses([]*session.Instance{inst})
+	h.feedHookStatuses([]*session.Instance{inst}, nil)
 
 	gotStatus, fresh := inst.GetHookStatus()
 	if gotStatus != "running" {
