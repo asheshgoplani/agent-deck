@@ -25,13 +25,16 @@ Off by default. Nothing changes for anyone who does not turn it on.
 - Config key `[web] phone_view = true|false` (default `false`), a `UserConfig`
   field documented in `skills/agent-deck/references/config-reference.md`.
 - Flag `agent-deck web --phone-view[=false]` overrides the key for one run.
-- The server reports the effective value in the existing settings payload. The
-  frontend reads it once at load. Names are open to change in review.
+- The server reports the effective value as `phoneView` in `GET /api/settings`.
+  The frontend reads it once, and only on a phone-sized viewport. Until it
+  answers, a phone shows a one-line loading status. A desktop renders at once.
+  Names are open to change in review.
 
 With the switch on, the phone layout is used when the viewport matches
 `(max-width: 720px), (max-height: 500px) and (pointer: coarse)`, so a phone in
 landscape counts too. A "desktop layout" toggle in the phone view lets a user
-fall back for that browser (stored in `localStorage`).
+fall back for that browser (stored in `localStorage`). The desktop layout then
+shows a "Phone layout" button that switches back.
 
 ## Layout
 
@@ -46,6 +49,10 @@ Two screens instead of the desktop panes:
 The Terminal tab is the existing xterm view, attached as a watcher
 (`ignore-size`, #3158), so opening it on a phone never resizes the shared tmux
 window for anyone else.
+It mounts the first time the tab is chosen and stays mounted, hidden, while
+Chat shows, so switching tabs does not reopen the WebSocket. A `shell` session
+has no chat and opens straight in Terminal with no tabs. The list shows local
+sessions only.
 
 ## Chat
 
@@ -78,9 +85,10 @@ window for anyone else.
 |---|---|---|
 | 1 | Markdown renderer for chat | `miniMarkdown.js`, `codeHighlight.js`, unit tests, this spec |
 | 2 | Chat tab next to Terminal | rows-to-bubbles mapping, chat view on the timeline routes, polling, paging. Desktop shows the tab too, with Terminal as the default there |
-| 3 | Phone mode | the switch, the two-screen layout, the desktop-layout fallback |
+| 3a | Phone mode | the switch, the two-screen layout, the desktop-layout fallback |
+| 3b | Phone list extras | search, status filters and remote sessions in the phone list |
 
-Each PR comes with vitest units, and PR 2 and 3 with Playwright e2e and
+Each PR comes with vitest units, and PR 2, 3a and 3b with Playwright e2e and
 screenshot baselines regenerated in the pinned Playwright image.
 
 ## Out of scope
