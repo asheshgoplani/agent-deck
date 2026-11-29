@@ -12,13 +12,13 @@
 //     key `agentdeck_toast_history`).
 //   - aria-live="assertive" for errors, "polite" otherwise.
 import { html } from 'htm/preact'
-import { toastsSignal, removeToast } from './toasts.js'
+import { toastsSignal, dismissToast, runToastAction } from './toasts.js'
 
 // addToast/removeToast moved to toasts.js (leaf module) so api.js can call
 // them without importing this component; re-exported for existing callers.
-export { addToast, removeToast } from './toasts.js'
+export { addToast, removeToast, dismissToast } from './toasts.js'
 
-function ToastItem({ id, message, type }) {
+function ToastItem({ id, message, type, action }) {
   const borderColor =
     type === 'error'   ? 'var(--tn-red)'
     : type === 'info'  ? 'var(--accent)'
@@ -31,8 +31,13 @@ function ToastItem({ id, message, type }) {
     <div class="toast" data-testid="toast" style=${{ borderColor, position: 'relative', pointerEvents: 'auto' }}>
       <span class="t" style=${{ color: borderColor }}>${sigil}</span>
       <span style="margin-left: 6px;">${message}</span>
+      ${action && html`<button type="button"
+        onClick=${() => runToastAction(id)}
+        data-testid="toast-action"
+        style="background: transparent; border: 0; color: var(--accent); cursor: pointer;
+               padding: 0 0 0 4px; font: inherit; text-decoration: underline;">${action.label}</button>`}
       <button type="button"
-        onClick=${() => removeToast(id)}
+        onClick=${() => dismissToast(id)}
         aria-label="Dismiss"
         data-testid="toast-dismiss"
         style="background: transparent; border: 0; color: var(--muted); cursor: pointer;
