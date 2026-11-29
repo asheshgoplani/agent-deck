@@ -5257,7 +5257,7 @@ func printHelp() {
 	fmt.Println("  agent-deck web                        # TUI + web server on 127.0.0.1:8420")
 	fmt.Println("  agent-deck web --listen 127.0.0.1:9000  # TUI + web on a custom loopback port")
 	fmt.Println("  agent-deck web --read-only            # TUI + web in read-only mode")
-	fmt.Println("  agent-deck web --token-file FILE      # auth token (REQUIRED to bind a non-loopback address)")
+	fmt.Println("  agent-deck web --token secret         # auth token (REQUIRED to bind a non-loopback address)")
 	fmt.Println("  agent-deck web --help                 # Show web command flags")
 	fmt.Println()
 	fmt.Println("Shell Completion:")

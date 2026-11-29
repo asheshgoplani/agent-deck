@@ -69,12 +69,6 @@ type Service struct {
 	ReadOnly bool
 	// Version is reported in MCP initialize.
 	Version string
-	// RefuseNoOwnerAuth refuses tokens whose record has NoOwnerAuth set or
-	// no MintedVia (Record.RefusedUnderOwnerToken). The web server sets it
-	// when it runs with an owner token, so a token minted during an earlier
-	// no-token run, or by an older release that did not record where a
-	// token came from, stops working there until it is re-issued.
-	RefuseNoOwnerAuth bool
 
 	limiter *rateLimiter
 	audit   *auditLog
@@ -118,26 +112,13 @@ func NewServiceWithLimits(store *Store, exec Executor, version string, limits Li
 
 // Authenticate maps a raw token to its record.
 func (s *Service) Authenticate(token string) (Record, error) {
-	rec, err := s.Store.Authenticate(token)
-	if err == nil && s.RefuseNoOwnerAuth && rec.RefusedUnderOwnerToken() {
-		return Record{}, ErrUnknownToken
-	}
-	return rec, err
+	return s.Store.Authenticate(token)
 }
 
 // RaiseScopeCommand is the command that re-issues name's token with scopes
 // plus want. Running it rotates the token.
 func RaiseScopeCommand(rec Record, want Scope) string {
-	return reissueCommand(rec, withScope(rec.Scopes, want))
-}
-
-// ReissueCommand is the command that re-issues (rotates) name's token with
-// its current scopes, recording where it was minted.
-func ReissueCommand(rec Record) string {
-	return reissueCommand(rec, rec.Scopes)
-}
-
-func reissueCommand(rec Record, scopes []Scope) string {
+	scopes := withScope(rec.Scopes, want)
 	cmd := deckCommand(rec.Profile)
 	kind := rec.Assistant
 	if kind == "" {

@@ -34,9 +34,6 @@ func (s *Server) SetAssistantService(svc *assistant.Service, command string) {
 	if s.cfg.ReadOnly || !s.cfg.WebMutations {
 		svc.ReadOnly = true
 	}
-	// Tokens minted over the web API while no owner token was configured
-	// stop working once one is.
-	svc.RefuseNoOwnerAuth = s.cfg.Token != ""
 	s.assistant = &assistantWiring{svc: svc, http: assistant.NewHTTPHandler(svc), command: command}
 }
 
@@ -146,18 +143,6 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAssistantOwner(w, r) {
 		return
 	}
-	// Without an owner token nothing authenticates the caller. The token is
-	// marked no_owner_auth, and that mark is the real protection: a server
-	// started with an owner token refuses it. The same-origin check
-	// (Origin or Referer matching Host) only stops a cross-site page or a
-	// careless script from minting here; a local non-browser caller can
-	// forge those headers, so it is not authentication. Scripts should use
-	// `agent-deck connect`.
-	noOwnerAuth := s.cfg.Token == ""
-	if noOwnerAuth && !validateOrigin(r, true) {
-		writeAPIError(w, http.StatusForbidden, ErrCodeCSRF, "without an owner token, tokens can be created only from the /connect page or with `agent-deck connect`")
-		return
-	}
 	var req connectTokenRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid JSON body")
@@ -182,14 +167,12 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 		base = requestBaseURL(r)
 	}
 	conn, err := assistant.Issue(s.assistant.svc.Store, assistant.ConnectOptions{
-		Kind:        req.Assistant,
-		Name:        strings.TrimSpace(req.Name),
-		Scopes:      scopes,
-		Profile:     s.cfg.Profile,
-		URL:         base,
-		Command:     s.assistant.command,
-		NoOwnerAuth: noOwnerAuth,
-		MintedVia:   assistant.MintedViaWeb,
+		Kind:    req.Assistant,
+		Name:    strings.TrimSpace(req.Name),
+		Scopes:  scopes,
+		Profile: s.cfg.Profile,
+		URL:     base,
+		Command: s.assistant.command,
 	})
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
