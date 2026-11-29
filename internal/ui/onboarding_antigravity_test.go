@@ -56,11 +56,8 @@ func TestOnboarding_AntigravityInstallHintWhenMissing(t *testing.T) {
 	if a.Found {
 		t.Fatal("agy reported found with an empty PATH")
 	}
-	hint := a.Install
-	if len(hint) > 40 {
-		hint = hint[:40]
-	}
-	if hint == "" || !strings.Contains(onboardingScreen(h), hint) {
+	// The whole command fits on its own line at the default test size.
+	if a.Install == "" || !strings.Contains(onboardingScreen(h), a.Install) {
 		t.Fatalf("Welcome does not show the agy install command %q", a.Install)
 	}
 }
