@@ -150,3 +150,26 @@ func TestSubstateRecorder_UnchangedClassificationIsNotRefreshed(t *testing.T) {
 		t.Fatalf("observed_at = %v, want the classification time %v", r.SubstateObservedAt, t0)
 	}
 }
+
+// Second review, F1: when an instance-level verdict (stamped with the pass
+// time) clears, the pane verdict can be older and the database drops it. The
+// recorder must not remember the dropped write, or the next classification
+// of the same value within 30 s would be skipped and the cleared verdict
+// would linger in the feed.
+func TestSubstateRecorder_DroppedWriteDoesNotSuppressTheNext(t *testing.T) {
+	db := newRecorderTestDB(t, "a")
+	var rec SubstateRecorder
+	t0 := time.UnixMilli(1_800_000_000_000)
+	for _, o := range []statedb.SubstateObservation{
+		{ID: "a", Substate: string(SubstateAuth401), At: t0.Add(10 * time.Second)}, // auth hold, pass time
+		{ID: "a", Substate: "", At: t0},                                            // hold cleared, older pane verdict: dropped
+		{ID: "a", Substate: "", At: t0.Add(15 * time.Second)},                      // pane classified again
+	} {
+		if err := rec.Record(db, []statedb.SubstateObservation{o}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := recordedSubstates(t, db)["a"]; r.Substate != "" || !r.SubstateObservedAt.Equal(t0.Add(15*time.Second)) {
+		t.Fatalf("row = %+v, want the cleared verdict replaced by the re-classified pane", r)
+	}
+}

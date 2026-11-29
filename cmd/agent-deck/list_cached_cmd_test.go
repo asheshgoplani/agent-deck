@@ -43,7 +43,7 @@ func newCachedFeedFixture(t *testing.T, rows []*statedb.InstanceRow, subs []stat
 	if err := db.SaveInstances(rows); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.WriteSubstates(subs); err != nil {
+	if _, err := db.WriteSubstates(subs); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

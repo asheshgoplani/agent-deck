@@ -38,7 +38,7 @@ func TestWriteSubstates_ChangedAtMovesOnlyOnChange(t *testing.T) {
 
 	write := func(sub, detail string, at time.Time) {
 		t.Helper()
-		if err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: sub, Detail: detail, At: at}}); err != nil {
+		if _, err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: sub, Detail: detail, At: at}}); err != nil {
 			t.Fatalf("WriteSubstates: %v", err)
 		}
 	}
@@ -66,7 +66,7 @@ func TestWriteSubstates_SkipsUnknownAndDeleteDropsRow(t *testing.T) {
 	db := newTestDB(t)
 	seedFeedInstance(t, db, "a", 1)
 	now := time.Now()
-	if err := db.WriteSubstates([]SubstateObservation{
+	if _, err := db.WriteSubstates([]SubstateObservation{
 		{ID: "a", Substate: "idle-at-empty-prompt", At: now},
 		{ID: "gone", Substate: "idle-at-empty-prompt", At: now},
 	}); err != nil {
@@ -126,14 +126,31 @@ func TestWriteSubstates_OlderObservationDoesNotOverwrite(t *testing.T) {
 	db := newTestDB(t)
 	seedFeedInstance(t, db, "a", 1)
 	t0 := time.UnixMilli(1_800_000_000_000)
-	if err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "idle-at-empty-prompt", At: t0.Add(10 * time.Second)}}); err != nil {
+	if _, err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "idle-at-empty-prompt", At: t0.Add(10 * time.Second)}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "interactive-menu", At: t0}}); err != nil {
+	if _, err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "interactive-menu", At: t0}}); err != nil {
 		t.Fatal(err)
 	}
 	r := feedByID(t, db)["a"]
 	if r.Substate != "idle-at-empty-prompt" || !r.SubstateObservedAt.Equal(t0.Add(10*time.Second)) || !r.SubstateChangedAt.Equal(t0.Add(10*time.Second)) {
 		t.Fatalf("row = %+v, want the newer observation kept", r)
+	}
+}
+
+func TestWriteSubstates_ReportsWhatItStored(t *testing.T) {
+	db := newTestDB(t)
+	seedFeedInstance(t, db, "a", 1)
+	t0 := time.UnixMilli(1_800_000_000_000)
+	applied, err := db.WriteSubstates([]SubstateObservation{
+		{ID: "a", Substate: "interactive-menu", At: t0},
+		{ID: "gone", Substate: "interactive-menu", At: t0},
+	})
+	if err != nil || !applied["a"] || applied["gone"] {
+		t.Fatalf("applied = %v (%v), want only a", applied, err)
+	}
+	applied, err = db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "", At: t0.Add(-time.Second)}})
+	if err != nil || applied["a"] {
+		t.Fatalf("older observation applied = %v (%v), want dropped", applied, err)
 	}
 }

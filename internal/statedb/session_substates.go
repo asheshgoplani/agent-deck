@@ -68,13 +68,16 @@ const writeSubstateSQL = `INSERT INTO session_substates (id, substate, detail, c
 		observed_at = excluded.observed_at
 	WHERE excluded.observed_at >= session_substates.observed_at`
 
-// WriteSubstates records a batch of observations in one transaction.
-// Observations for sessions that no longer exist are skipped.
-func (s *StateDB) WriteSubstates(obs []SubstateObservation) error {
+// WriteSubstates records a batch of observations in one transaction and
+// returns the ids it stored. Observations for sessions that no longer exist,
+// and ones older than the stored observation, are skipped.
+func (s *StateDB) WriteSubstates(obs []SubstateObservation) (map[string]bool, error) {
 	if len(obs) == 0 {
-		return nil
+		return nil, nil
 	}
-	return withBusyRetry(func() error {
+	var applied map[string]bool
+	err := withBusyRetry(func() error {
+		applied = make(map[string]bool, len(obs))
 		tx, err := s.db.Begin()
 		if err != nil {
 			return err
@@ -86,12 +89,20 @@ func (s *StateDB) WriteSubstates(obs []SubstateObservation) error {
 		}
 		defer stmt.Close()
 		for _, o := range obs {
-			if _, err := stmt.Exec(o.ID, o.Substate, o.Detail, o.At.UnixMilli()); err != nil {
+			res, err := stmt.Exec(o.ID, o.Substate, o.Detail, o.At.UnixMilli())
+			if err != nil {
 				return err
+			}
+			if n, err := res.RowsAffected(); err == nil && n > 0 {
+				applied[o.ID] = true
 			}
 		}
 		return tx.Commit()
 	})
+	if err != nil {
+		return nil, err
+	}
+	return applied, nil
 }
 
 // SessionStatusRow is one row of the cached status feed (ReadSessionStatusFeed).

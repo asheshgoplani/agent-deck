@@ -59,3 +59,21 @@ func TestPersistPolledStatusesSkipsSubstateOfUnownedSession(t *testing.T) {
 		t.Fatalf("rows = %+v, want no substate for an unowned session", rows)
 	}
 }
+
+// Second review, F3: a non-empty substate goes through to the row.
+func TestPersistPolledStatusesRecordsNonEmptySubstate(t *testing.T) {
+	db, h := statusWriteFixture(t, "error", "")
+	inst := &session.Instance{ID: "worker", Tool: "claude", Status: session.StatusError}
+	inst.SetTmuxSessionForTest(tmux.NewSession("worker-pane", t.TempDir()))
+	inst.SetTerminatedPaneSubstateForTest(session.SubstateProcessExited)
+
+	h.persistPolledStatuses(db, []*session.Instance{inst})
+
+	rows, err := db.ReadSessionStatusFeed()
+	if err != nil {
+		t.Fatalf("ReadSessionStatusFeed: %v", err)
+	}
+	if len(rows) != 1 || rows[0].Substate != string(session.SubstateProcessExited) {
+		t.Fatalf("rows = %+v, want process-exited recorded", rows)
+	}
+}

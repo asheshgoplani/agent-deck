@@ -38,10 +38,18 @@ type recordedSubstate struct {
 // terminated pane) or a session with no tmux session, now. ok is false for a
 // pane never classified in this process: there is nothing to report yet.
 func ObserveSubstate(inst *Instance, now time.Time) (statedb.SubstateObservation, bool) {
+	// The pane time is read before the substate: a classification landing
+	// between the two reads then pairs a newer value with an older time,
+	// never an old value with a fresh-looking one.
+	var paneAt time.Time
+	tmuxSess := inst.GetTmuxSession()
+	if tmuxSess != nil {
+		paneAt = tmuxSess.CachedSubstateAt()
+	}
 	sub := string(inst.CachedSubstate())
 	at := now
-	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && !inst.AuthHeldCached() && inst.getTerminatedPaneSubstate() == SubstateNone {
-		at = tmuxSess.CachedSubstateAt()
+	if tmuxSess != nil && !inst.AuthHeldCached() && inst.getTerminatedPaneSubstate() == SubstateNone {
+		at = paneAt
 		if at.IsZero() {
 			return statedb.SubstateObservation{}, false
 		}
@@ -72,11 +80,18 @@ func (r *SubstateRecorder) Record(db *statedb.StateDB, obs []statedb.SubstateObs
 	if len(due) == 0 {
 		return nil
 	}
-	if err := db.WriteSubstates(due); err != nil {
+	applied, err := db.WriteSubstates(due)
+	if err != nil {
 		return err
 	}
 	for _, o := range due {
-		r.last[o.ID] = recordedSubstate{substate: o.Substate, detail: o.Detail, at: o.At}
+		// Only what the database kept: an observation the older-than guard
+		// dropped must not suppress the next one as a duplicate.
+		if applied[o.ID] {
+			r.last[o.ID] = recordedSubstate{substate: o.Substate, detail: o.Detail, at: o.At}
+		} else {
+			delete(r.last, o.ID)
+		}
 	}
 	return nil
 }
