@@ -136,12 +136,14 @@ func findInstanceByID(instances []*session.Instance, id string) *session.Instanc
 }
 
 // reportsToLauncher is the launcher a new session reports to (issue #3165):
-// launchedBy when it is a Claude-compatible session, else nil. Only those
-// drain an inbox at prompt time and can be woken; a shell sub-session is a
-// person at a prompt, and another harness would hold records nobody reads,
-// so those launches keep the old routing (tree parent or none).
+// launchedBy when something reads and acts on its records
+// (session.IsReportTargetCapable): a Claude-compatible session, or a Codex
+// one that is woken for them (a conductor, or [inbox] wake_parents on). A
+// shell sub-session is a person at a prompt, and another harness would hold
+// records nobody reads, so those launches keep the old routing (tree parent
+// or none).
 func reportsToLauncher(launchedBy *session.Instance) *session.Instance {
-	if launchedBy == nil || !session.IsClaudeCompatible(launchedBy.Tool) {
+	if !session.IsReportTargetCapable(launchedBy) {
 		return nil
 	}
 	return launchedBy

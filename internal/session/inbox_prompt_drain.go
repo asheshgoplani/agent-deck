@@ -201,8 +201,13 @@ func NudgeHeadline(ev TransitionNotificationEvent) string {
 	// The headline is TYPED into the parent's pane. Child text (and, for a
 	// pulled record, text a remote host chose) must never carry a newline or
 	// a control sequence that could submit or alter more than this one line.
-	return printableOneLine(head) + " · details are in this turn's context"
+	return printableOneLine(head) + nudgeContextSuffix
 }
+
+// nudgeContextSuffix ends a wake line for a parent whose prompt-time drain
+// injects the records into the turn the line starts (wakeLineFor replaces it
+// for a Codex parent, which drains by command).
+const nudgeContextSuffix = " · details are in this turn's context"
 
 // printableOneLine replaces every control character (including CR/LF, tab,
 // escape and DEL) with a space and collapses runs of spaces.
@@ -228,7 +233,7 @@ func printableOneLine(s string) string {
 
 // DigestNudgeMessage is the wake for info that waited past the digest window.
 func DigestNudgeMessage(records, children int) string {
-	return fmt.Sprintf("[INBOX] digest · %d progress note(s) from %d child(ren) · details are in this turn's context", records, children)
+	return fmt.Sprintf("[INBOX] digest · %d progress note(s) from %d child(ren)"+nudgeContextSuffix, records, children)
 }
 
 func firstLine(text string) string {

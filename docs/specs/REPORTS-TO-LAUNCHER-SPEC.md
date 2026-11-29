@@ -36,8 +36,19 @@ sub-session that cannot be the parent, on both paths:
 | sub-session, `--no-parent` | any | none | none |
 | any, `--parent X` | any | X (or the single-level error) | none |
 
-Only a Claude-compatible launcher is recorded as `reports_to`
-(`reportsToLauncher`): those drain an inbox at prompt time and can be woken.
+A launcher is recorded as `reports_to` (`reportsToLauncher`,
+`session.IsReportTargetCapable`) when something reads and acts on its
+records: a Claude-compatible launcher (it drains an inbox at prompt time and
+can be woken), or, since the second-ask follow-up, the `codex` tool when it
+is a wake target (a conductor, or `[inbox] wake_parents = true`). A custom
+`compatible_with = "codex"` tool is not: the composer-draft guard reads only
+the `codex` tool's input box, so a wake into it could be submitted over a
+half-written message. Its wake line names
+`agent-deck inbox drain --json <id>` and always runs the input-prompt guard.
+This is decided once, at launch: turning `wake_parents` off later leaves the
+recorded `reports_to` in place, and those records wait in the Codex inbox for
+a manual drain. A Codex kickoff is not tagged with the envelope (the reply
+rule stays Claude-only).
 A shell sub-session is a person at a prompt (the "no change for a human
 shell" rule), and another harness would hold records nobody reads, so those
 launches keep the old routing. The `launched-by` hint is still written.
@@ -64,9 +75,11 @@ instead:
   lines, the comms ledger's observer (`parentOf`), dead-letter retry, and the
   inbox export's local-parent check.
 
-The wake gate (`isWakeTarget`, `parentIsNudgeableIdle`) is unchanged: idle
-only, debounced, never over composer text, never into a non-Claude pane, and
-`wake_parents` stays opt-in. Only the target it is asked about changes.
+The wake gate (`isWakeTarget`, `parentIsNudgeableIdle`) is unchanged by the
+routing: idle only, debounced, never over composer text, and `wake_parents`
+stays opt-in. Only the target it is asked about changes. (The Codex follow-up
+below extends `wake_parents` to an idle parent running the `codex` tool, always through the
+input-prompt guard; a shell or other harness is still never woken.)
 
 With `nest_under_parent` on, the root gets no copy: it launched the
 coordinator, not the worker, and cannot act on the result (the reporter's
@@ -143,16 +156,19 @@ but no records are sent, exactly as for a muted tree child.
 ## Not in scope
 
 - Multi-level parent links (tree view, `set-parent`, cascade remove).
-- The Codex-parent wake (the issue's second ask): a typed wake into a non-Claude
-  pane remains off. That is a separate wake-policy decision.
-- Non-Claude launchers (Codex, other harnesses, shell sub-sessions) record no
-  `reports_to`; supporting them is a follow-up, together with the Codex wake.
+- The Codex-parent wake (the issue's second ask) shipped as a follow-up: with
+  `wake_parents` on, an idle `codex` parent (not a custom `compatible_with =
+  "codex"` tool) is woken with a line that names its
+  drain, through `--require-input-prompt` (an open approval is never answered).
+  Other harnesses and shell sub-sessions are still never woken and record no
+  `reports_to`.
 - The web UI and TUI tree still show tree links only.
 
 ## Tests
 
 `cmd/agent-deck/issue3165_reports_to_test.go`,
-`internal/session/issue3165_reports_to_test.go`, and the updated
+`internal/session/issue3165_reports_to_test.go`,
+`internal/session/issue3165_codex_wake_test.go` (the Codex follow-up), and the updated
 `TestLaunchParent_DefaultOffKeepsTheOldRule`,
 `TestLaunchParent_DanglingParentStartsTopLevelWithNote`,
 `TestLaunchParent_AddDefaultOffSubsessionCallerIsTopLevel`.

@@ -288,8 +288,9 @@ type InboxConfig struct {
 	// JournalKeep bounds each child's turn journal (default 256 lines).
 	JournalKeep int `toml:"journal_keep,omitzero"`
 	// WakeParents lets a record whose tier is in wake_on wake an idle
-	// Claude-compatible parent that is not a conductor (issue #3131).
-	// Default false: only a conductor, or a parent whose own tagged send the
+	// Claude-compatible parent that is not a conductor (issue #3131), or an
+	// idle parent running the codex tool, whose wake line names its inbox drain
+	// (issue #3165). Default false: only a conductor, or a parent whose own tagged send the
 	// child answered, is woken. The info digest stays conductor-only.
 	WakeParents *bool `toml:"wake_parents,omitempty"`
 }
@@ -360,7 +361,7 @@ func (c InboxConfig) GetQuestionWakes() bool {
 	return c.QuestionWakes == nil || *c.QuestionWakes
 }
 
-// GetWakeParents reports whether an idle non-conductor Claude parent is
+// GetWakeParents reports whether an idle non-conductor Claude or Codex parent is
 // woken for a record that wakes (default false).
 func (c InboxConfig) GetWakeParents() bool {
 	return c.WakeParents != nil && *c.WakeParents
@@ -447,4 +448,12 @@ func fileEndsWithNewline(path string) bool {
 		return true
 	}
 	return b[0] == '\n'
+}
+
+// SetInboxConfigForTest replaces the resolved [inbox] config for every
+// session, for tests outside this package. It returns the restore.
+func SetInboxConfigForTest(cfg InboxConfig) func() {
+	prev := inboxConfigOverride
+	inboxConfigOverride = &cfg
+	return func() { inboxConfigOverride = prev }
 }
