@@ -2319,6 +2319,11 @@ func (r *SSHRunner) remoteResolvedPath(ctx context.Context, cmd string) (string,
 	if !strings.HasPrefix(resolved, "/") || strings.ContainsAny(resolved, "\n") {
 		return "", fmt.Errorf("ambiguous answer %q", resolved)
 	}
+	// The path is deployed to and printed in the install report: one with
+	// controls is refused, not rewritten into another path.
+	if !termtext.Safe(resolved) {
+		return "", fmt.Errorf("remote path has control characters: %q", resolved)
+	}
 	return resolved, nil
 }
 
