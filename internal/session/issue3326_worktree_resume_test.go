@@ -479,7 +479,7 @@ func TestIssue3326_NewlineInWorktreeNameDoesNotForgeLogLines(t *testing.T) {
 	if !strings.Contains(cmd, "could not be read safely") {
 		t.Fatalf("the start must name the unreadable copy, got %q", cmd)
 	}
-	logged := false
+	logged, named := false, false
 	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
 		if !strings.Contains(line, "worktree") {
 			continue
@@ -494,6 +494,17 @@ func TestIssue3326_NewlineInWorktreeNameDoesNotForgeLogLines(t *testing.T) {
 				t.Fatalf("log attribute %q carries a raw newline: %q", k, sv)
 			}
 		}
+		// The value is kept, only its newline is gone: the worktree is
+		// still identifiable in the record.
+		if wtAttr, _ := rec["worktree"].(string); wtAttr != "" {
+			if !strings.Contains(wtAttr, "feat") || !strings.Contains(wtAttr, "forged") {
+				t.Fatalf("worktree attribute must keep the folder name, got %q", wtAttr)
+			}
+			named = true
+		}
+	}
+	if !named {
+		t.Fatalf("expected a lookup record with a worktree attribute, got:\n%s", buf.String())
 	}
 	if !logged {
 		t.Fatalf("expected a lookup log record naming the worktree, got:\n%s", buf.String())
