@@ -381,8 +381,10 @@ func GenerateWorktreePath(repoDir, branchName, location string) string {
 	sanitized := branchName
 	sanitized = strings.ReplaceAll(sanitized, "/", "-")
 	sanitized = strings.ReplaceAll(sanitized, " ", "-")
-	// tmux format-expands a start directory, so '#' is never kept in a path
-	// (the template path's branchSanitizer maps it too).
+	// Defense in depth: tmux format-expands a start directory (every -c now
+	// goes through tmux.FormatLiteral), so the branch part of a new worktree
+	// path maps '#' like the template path's branchSanitizer does. repoDir
+	// and location are kept as given and may still contain '#'.
 	sanitized = strings.ReplaceAll(sanitized, "#", "-")
 
 	// Custom path: contains "/" or starts with "~"

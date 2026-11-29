@@ -55,3 +55,74 @@ func isBidiControl(r rune) bool {
 	}
 	return false
 }
+
+// SkipEscape returns where the escape sequence whose ESC ends just before
+// pos ends. next(at) reads the character at at (and its width in the
+// caller's encoding), ok false at the end of the text. It knows:
+//
+//   - CSI: "[" parameters/intermediates (0x20-0x3f) and a final 0x40-0x7e;
+//   - OSC, DCS, SOS, PM, APC ("]" "P" "X" "^" "_"): up to BEL, ST (ESC \ or
+//     U+009C), or before a newline or the end, so an unterminated one does
+//     not swallow the lines after it;
+//   - nF (intermediates 0x20-0x2f then a final 0x30-0x7e) and two-character
+//     escapes (ESC 0x30-0x7e).
+//
+// Anything else ends at pos: only the ESC goes.
+func SkipEscape(next func(at int) (r rune, size int, ok bool), pos int) int {
+	r, n, ok := next(pos)
+	if !ok {
+		return pos
+	}
+	switch {
+	case r == '[':
+		pos += n
+		for {
+			r, n, ok = next(pos)
+			switch {
+			case !ok:
+				return pos
+			case r >= 0x20 && r <= 0x3f:
+				pos += n
+			case r >= 0x40 && r <= 0x7e:
+				return pos + n
+			default:
+				return pos
+			}
+		}
+	case r == ']' || r == 'P' || r == 'X' || r == '^' || r == '_':
+		pos += n
+		for {
+			r, n, ok = next(pos)
+			switch {
+			case !ok, r == '\n':
+				return pos
+			case r == 0x07 || r == 0x9c:
+				return pos + n
+			case r == 0x1b:
+				if r2, n2, ok2 := next(pos + n); ok2 && r2 == '\\' {
+					return pos + n + n2
+				}
+				return pos
+			}
+			pos += n
+		}
+	case r >= 0x20 && r <= 0x2f:
+		pos += n
+		for {
+			r, n, ok = next(pos)
+			switch {
+			case !ok:
+				return pos
+			case r >= 0x20 && r <= 0x2f:
+				pos += n
+			case r >= 0x30 && r <= 0x7e:
+				return pos + n
+			default:
+				return pos
+			}
+		}
+	case r >= 0x30 && r <= 0x7e:
+		return pos + n
+	}
+	return pos
+}

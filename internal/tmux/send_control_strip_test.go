@@ -63,7 +63,7 @@ func TestStripMessageControls(t *testing.T) {
 	for in, want := range map[string]string{
 		"plain text, ünïcödé ✓": "plain text, ünïcödé ✓",
 		"tab\tand\nnewline":     "tab\tand\nnewline",
-		"\x1b\x1b[201~ab\x1b":   "[201~ab",
+		"\x1b\x1b[201~ab\x1b":   "ab",
 		"x\x9b201~y":            "x201~y", // stray 8-bit CSI byte
 		"x\u009b201~y":          "x201~y", // encoded C1 CSI
 		"keep\xffstray":         "keep\xffstray",
@@ -92,7 +92,7 @@ func TestInsertTextToPrimaryWindow_StripsControlBytes(t *testing.T) {
 			}
 		}
 	}
-	if got := deliveredBytes(*calls); !strings.Contains(got, "ref[201~]52;c;eA== tail") {
+	if got := deliveredBytes(*calls); !strings.Contains(got, "ref tail") || strings.Contains(got, "52;") {
 		t.Fatalf("text around the control bytes was not kept: %q", got)
 	}
 }
@@ -107,5 +107,36 @@ func TestSendKeys_KeepsInsertModeKeystrokes(t *testing.T) {
 	}
 	if len(*calls) != 1 || !strings.Contains(strings.Join((*calls)[0].argv, " "), "\x1b[C") {
 		t.Fatalf("arrow key not forwarded as is: %q", argvs(*calls))
+	}
+}
+
+// An escape sequence is dropped whole, not only its ESC: "send output to
+// session" pastes a pane captured with colours (capture-pane -e), and the
+// target must get the text, not "[1;32mok[0m". Claude review 2026-11-29 v2-F2.
+func TestStripMessageControls_DropsWholeSequences(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[1;32mok\x1b[0m done":                           "ok done",
+		"a\x1b[?25lb\x1b[3;1Hc":                              "abc",
+		"a\x1b]52;c;eA==\x07b":                               "ab",
+		"\x1b]8;;file:///tmp/x\x1b\\link\x1b]8;;\x1b\\ tail": "link tail",
+		"a\x1b7b\x1b(Bc":                                     "abc",
+		"a\x1b]0;unterminated\nnext line":                    "a\nnext line",
+		"ünï \x1b[31m✓\x1b[0m\tok":                           "ünï ✓\tok",
+	} {
+		if got := stripMessageControls(in); got != want {
+			t.Errorf("stripMessageControls(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSendKeysAndEnter_DeliversCapturedColoursAsText(t *testing.T) {
+	calls := recordTransport(t)
+	s := &Session{Name: "ctl-strip-sgr"}
+	if err := s.SendKeysAndEnter("\x1b[1;32mok\x1b[0m line one\n\x1b[31mtwo\x1b[39m"); err != nil {
+		t.Fatalf("SendKeysAndEnter: %v", err)
+	}
+	got := deliveredBytes(*calls)
+	if !strings.Contains(got, "ok line one") || !strings.Contains(got, "two") || strings.Contains(got, "[1;32m") || strings.Contains(got, "[0m") {
+		t.Fatalf("delivered %q, want the text without escape bodies", got)
 	}
 }

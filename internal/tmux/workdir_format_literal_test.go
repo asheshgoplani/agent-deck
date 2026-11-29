@@ -70,10 +70,20 @@ func TestWorkDirFormatJobDoesNotRun(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	// Positive half: tmux took each -c as written. The session's pane, the
-	// shell window and the split pane all run in the literal directory, so
-	// each of the three -c sites reached tmux escaped (an unescaped one
-	// would expand to a different path and fail the cwd assertion).
+	// Positive half: tmux took new-session's -c as written. session_path is
+	// tmux's own record of that -c; an unescaped one would hold the
+	// expansion (".../p" plus the job's output), not the folder. The pane
+	// cwd check below cannot show this on its own: every pane's shell cds
+	// into the literal folder itself (cwdAssertCommand). The new-window and
+	// split-window -c values are pinned at argv level by
+	// TestShellWindowAndSplit_EscapeFormatInWorkDir.
+	sp, err := exec.Command("tmux", "-L", socket, "display-message", "-p", "-t", "rs1", "#{session_path}").Output()
+	if err != nil {
+		t.Fatalf("display-message: %v", err)
+	}
+	if got := strings.TrimRight(string(sp), "\n"); got != dir {
+		t.Errorf("session_path = %q, want the literal -c %q", got, dir)
+	}
 	want, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatalf("EvalSymlinks: %v", err)
@@ -90,5 +100,66 @@ func TestWorkDirFormatJobDoesNotRun(t *testing.T) {
 		if p != want {
 			t.Errorf("pane cwd = %q, want the literal %q", p, want)
 		}
+	}
+}
+
+// TestShellWindowAndSplit_EscapeFormatInWorkDir pins the -c argument
+// new-window and split-window get: the folder with every '#' doubled, so
+// tmux takes it literally. A fake tmux records each call's argv.
+func TestShellWindowAndSplit_EscapeFormatInWorkDir(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "argv.log")
+	bin := filepath.Join(t.TempDir(), "tmux")
+	script := "#!/bin/sh\n" +
+		"for a in \"$@\"; do printf '%s\\0' \"$a\" >> \"$RS_ARGV_LOG\"; done\n" +
+		"printf 'END\\0' >> \"$RS_ARGV_LOG\"\n" +
+		"case \" $* \" in *' -V '*) echo 'tmux 3.6a';; *' new-window '*) echo '@7';; esac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { // #nosec G306 -- test helper must be executable
+		t.Fatal(err)
+	}
+	t.Setenv("RS_ARGV_LOG", logPath)
+	setSocketBinariesForTest(t, map[string]string{"rsargv": bin})
+
+	const dir = "/tmp/p#(touch x)#{session_name}"
+	const want = "/tmp/p##(touch x)##{session_name}"
+	s := &Session{Name: "rs1", SocketName: "rsargv"}
+	if err := s.NewShellWindow(dir); err != nil {
+		t.Fatalf("NewShellWindow: %v", err)
+	}
+	if err := s.SplitShellPane(dir); err != nil {
+		t.Fatalf("SplitShellPane: %v", err)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	var call []string
+	for _, a := range strings.Split(string(raw), "\x00") {
+		if a != "END" {
+			call = append(call, a)
+			continue
+		}
+		for i, verb := range call {
+			if verb != "new-window" && verb != "split-window" {
+				continue
+			}
+			got := ""
+			for j := i + 1; j+1 < len(call); j++ {
+				if call[j] == "-c" {
+					got = call[j+1]
+					break
+				}
+			}
+			if got != want {
+				t.Errorf("%s -c = %q, want %q (argv %q)", verb, got, want, call)
+			}
+			seen[verb] = true
+			break
+		}
+		call = nil
+	}
+	if !seen["new-window"] || !seen["split-window"] {
+		t.Fatalf("fake tmux did not see both calls: %v\n%q", seen, raw)
 	}
 }

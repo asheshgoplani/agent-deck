@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // keySenderExec is a swappable seam for the tmux subprocesses spawned by the
@@ -428,14 +429,32 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 	return err
 }
 
-// stripMessageControls drops ESC, the C0 controls other than TAB and LF, DEL
-// and the C1 controls from a message body. The body is text: an embedded
-// ESC[201~ would end the bracketed paste early and turn the rest of the body
-// into keystrokes (one send, several submissions), and other escapes would
-// drive the receiving TUI. CR is normalized to LF before this runs.
+// stripMessageControls drops escape sequences whole (termtext.SkipEscape),
+// the C0 controls other than TAB and LF, DEL and the C1 controls from a
+// message body. The body is text: an embedded ESC[201~ would end the
+// bracketed paste early and turn the rest of the body into keystrokes (one
+// send, several submissions), and other escapes would drive the receiving
+// TUI. A whole sequence goes, not only its ESC, so a pane captured with
+// colours (send output to session) arrives as its text, not "[1;32m...".
+// CR is normalized to LF before this runs.
 func stripMessageControls(content string) string {
 	var b strings.Builder
+	next := func(at int) (rune, int, bool) {
+		if at >= len(content) {
+			return 0, 0, false
+		}
+		r, size := utf8.DecodeRuneInString(content[at:])
+		return r, size, true
+	}
 	for i := 0; i < len(content); {
+		if content[i] == 0x1b {
+			if b.Cap() == 0 {
+				b.Grow(len(content))
+				b.WriteString(content[:i])
+			}
+			i = termtext.SkipEscape(next, i+1)
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(content[i:])
 		if r == utf8.RuneError && size == 1 {
 			// A stray byte is kept as is, except 0x80-0x9f, which an 8-bit
