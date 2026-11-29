@@ -2,6 +2,7 @@ package session
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -142,6 +143,10 @@ func TestIssue3326_UnchangedWhenTranscriptIsInRepo(t *testing.T) {
 	if !strings.Contains(cmd, "exec claude --resume "+issue3326ID) || strings.Contains(cmd, " && exec") {
 		t.Fatalf("a transcript under the repo key must resume as before, got %q", cmd)
 	}
+	// Review round 1 (F1): the worktree copy is not silently ignored.
+	if !strings.Contains(cmd, "another copy is in a Claude worktree") {
+		t.Fatalf("resuming the repo copy while a worktree holds the id must print a notice, got %q", cmd)
+	}
 }
 
 func TestIssue3326_NeverUsedSessionStartsFreshWithoutNotice(t *testing.T) {
@@ -152,5 +157,78 @@ func TestIssue3326_NeverUsedSessionStartsFreshWithoutNotice(t *testing.T) {
 	}
 	if strings.Contains(cmd, "agent-deck:") {
 		t.Fatalf("no notice when there is nothing to lose, got %q", cmd)
+	}
+}
+
+// TestIssue3326_BuiltCommandRunsClaudeInTheWorktree runs the built command
+// through bash with a stand-in `claude` that records its cwd and argv, so the
+// proof is what the shell does, not what the string looks like.
+func TestIssue3326_BuiltCommandRunsClaudeInTheWorktree(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not available")
+	}
+	repo, projectsRoot := setupIssue3326Repo(t)
+	wt := moveIntoWorktree(t, repo, projectsRoot, "feature-x", "hello", true)
+
+	binDir := t.TempDir()
+	record := filepath.Join(t.TempDir(), "claude-call.txt")
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$*\" > " + shellescape.Quote(record) + "\n"
+	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	run := exec.Command(bash, "-c", cmd)
+	run.Dir = repo
+	run.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin", "HOME=" + os.Getenv("HOME")}
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("built command failed: %v\n%s\ncommand: %s", err, out, cmd)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatalf("stand-in claude never ran: %v\ncommand: %s", err, cmd)
+	}
+	lines := strings.SplitN(strings.TrimSpace(string(got)), "\n", 2)
+	if len(lines) != 2 {
+		t.Fatalf("unexpected record %q", got)
+	}
+	gotDir, _ := filepath.EvalSymlinks(lines[0])
+	wantDir, _ := filepath.EvalSymlinks(wt)
+	if gotDir != wantDir {
+		t.Fatalf("claude must run in the worktree %q, ran in %q", wantDir, gotDir)
+	}
+	if !strings.HasPrefix(lines[1], "--resume "+issue3326ID) {
+		t.Fatalf("claude must get --resume %s, got args %q", issue3326ID, lines[1])
+	}
+}
+
+// Codex review round 1: a copy the lookup cannot inspect safely (here a
+// symlinked transcript) must not read as "no conversation": the fallback
+// names it in a notice and never resumes through the symlink.
+func TestIssue3326_UnreadableWorktreeCopyGivesNotice(t *testing.T) {
+	repo, projectsRoot := setupIssue3326Repo(t)
+	wt := filepath.Join(repo, ".claude", "worktrees", "linked")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keyDir := filepath.Join(projectsRoot, ConvertToClaudeDirName(wt))
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "elsewhere.jsonl")
+	if err := os.WriteFile(target, []byte(`{"type":"user","sessionId":"`+issue3326ID+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(keyDir, issue3326ID+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if strings.Contains(cmd, "--resume") {
+		t.Fatalf("a symlinked transcript must not be resumed, got %q", cmd)
+	}
+	if !strings.Contains(cmd, "could not be read safely") {
+		t.Fatalf("an uninspectable copy must be named in a notice, got %q", cmd)
 	}
 }

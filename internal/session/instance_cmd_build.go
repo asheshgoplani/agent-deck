@@ -1721,8 +1721,26 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// after the tmux session is restarted. No inline tmux set-environment in the shell string
 	// (which silently fails inside Docker sandbox containers).
 	if useResume {
-		return fmt.Sprintf("%s%sexec %s --resume %s%s",
-			envPrefix, bashExportPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		// #3326 review: a copy under the session's own folder wins exactly as
+		// before, but when a worktree also holds this id (an earlier blank
+		// --session-id restart leaves exactly that), say so in the pane.
+		resumeNotice := ""
+		if i.TranscriptIsResolvableLocally() {
+			if other := i.locateMovedClaudeConversation(i.ClaudeSessionID); other.Dir != "" || other.Notice != "" {
+				where := other.Dir
+				if where == "" {
+					where = other.Notice
+				}
+				sessionLog.Warn("resume_conversation_also_in_worktree",
+					slog.String("instance_id", safeInstID),
+					slog.String("claude_session_id", safeSID),
+					slog.String("other_copy", logging.SanitizeValue(where)))
+				resumeNotice = fmt.Sprintf("printf '%%s\\n' %s >&2; ", shellescape.Quote(
+					"agent-deck: resuming the copy of this conversation in the session folder; another copy is in a Claude worktree: "+where))
+			}
+		}
+		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",
+			envPrefix, bashExportPrefix, resumeNotice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	if moved.Dir != "" {
 		// `claude --resume` reads the project dir of its own cwd (#3326).

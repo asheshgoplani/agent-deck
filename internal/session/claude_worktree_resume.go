@@ -43,9 +43,10 @@ type movedClaudeConversation struct {
 // directory. It only reads: nothing is copied, moved or deleted.
 //
 // Exactly one existing worktree directory holding the id with conversation
-// data is a match. Copies of the id in two different worktrees, or a copy
-// under the key of a worktree whose directory no longer exists, are never
-// guessed between: they produce a Notice instead.
+// data is a match. Copies of the id in two different worktrees, a copy under
+// the key of a worktree whose directory no longer exists, or a copy that
+// cannot be inspected safely are never guessed between: they produce a
+// Notice instead.
 func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeConversation {
 	if i == nil || !i.TranscriptIsResolvableLocally() || i.IsSandboxed() {
 		return movedClaudeConversation{}
@@ -62,7 +63,7 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 		return movedClaudeConversation{}
 	}
 
-	var hits []string
+	var hits, unreadable []string
 	covered := map[string]bool{}
 	worktreesRoot := filepath.Join(base, claudeWorktreesSubdir)
 	if entries, err := os.ReadDir(worktreesRoot); err == nil {
@@ -78,10 +79,14 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 			}
 			copies, err := claudeExactTranscriptCopiesIn(i, wtDir)
 			if err != nil {
+				// A copy that cannot be inspected safely (a symlink, not a
+				// regular file, unreadable) is still evidence the
+				// conversation may be there: never let it read as "nothing".
 				sessionLog.Warn("resume_worktree_transcript_lookup_failed",
 					slog.String("instance_id", logging.SanitizeValue(i.ID)),
 					slog.String("worktree", logging.SanitizeValue(wtDir)),
 					slog.String("error", logging.SanitizeValue(err.Error())))
+				unreadable = append(unreadable, wtDir)
 				continue
 			}
 			for _, c := range copies {
@@ -96,6 +101,11 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	orphans := i.orphanedWorktreeTranscriptKeys(base, sessionID, covered)
 
 	switch {
+	case len(unreadable) > 0:
+		sort.Strings(unreadable)
+		return movedClaudeConversation{Notice: fmt.Sprintf(
+			"conversation %s may be in Claude worktree folder(s) %s, but the transcript there could not be read safely",
+			sessionID, strings.Join(unreadable, ", "))}
 	case len(hits) == 1 && len(orphans) == 0:
 		return movedClaudeConversation{Dir: hits[0]}
 	case len(hits)+len(orphans) > 1:
