@@ -3136,6 +3136,7 @@ func parseRemoteStartSpawnFailure(output []byte, id, title string) *RemoteSessio
 type RemoteSessionQueuedError struct {
 	ID    string
 	Title string
+	Group string
 }
 
 func (e *RemoteSessionQueuedError) Error() string {
