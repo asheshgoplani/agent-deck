@@ -8,6 +8,8 @@ JSON always includes the raw "account" string, including "" when no slot is stor
 Options:
   -all
     	List sessions from all profiles
+  -cached
+    	With --json: stored status and last recorded substate of every session, no tmux calls (versioned status feed)
   -cursor string
     	With --sync: the cursor of the previous reply (none: a full listing)
   -focus string
@@ -34,3 +36,4 @@ Examples:
   agent-deck -p work list            # List from 'work' profile
   agent-deck list --all              # List from all profiles
   agent-deck list --json --no-archived  # Live listing without archived sessions
+  agent-deck list --cached --json    # Stored status + last substate, no tmux (status feed v1)

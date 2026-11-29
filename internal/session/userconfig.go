@@ -1141,6 +1141,12 @@ type WebSettings struct {
 	// `~` and $VARS expand. Empty (the default) keeps file links off: a click
 	// only copies the path.
 	FileLinkRoots []string `toml:"file_link_roots,omitempty"`
+
+	// PhoneView turns on the phone layout of the web UI: on a phone-sized
+	// screen the browser shows a session list and a Chat or Terminal screen
+	// instead of the desktop panes. nil (omitted) defaults to false. The
+	// --phone-view flag, when given, overrides it for one run.
+	PhoneView *bool `toml:"phone_view,omitempty"`
 }
 
 // SecuritySettings is the [security] table.
@@ -2178,6 +2184,19 @@ type InstanceSettings struct {
 	// after returning from attach, and persists the new path.
 	// Default: false
 	FollowCwdOnAttach *bool `toml:"follow_cwd_on_attach,omitempty"`
+
+	// DashboardInTmux runs the dashboard inside its own small tmux server
+	// (tmux -L agent-deck-ui), so typing agent-deck again from any plain
+	// shell reattaches to the running dashboard, for example after a dropped
+	// ssh connection (#3253). The newest terminal takes the dashboard over.
+	// Default: false
+	DashboardInTmux *bool `toml:"dashboard_in_tmux,omitempty"`
+}
+
+// GetDashboardInTmux returns whether the dashboard is hosted in tmux,
+// defaulting to false.
+func (i *InstanceSettings) GetDashboardInTmux() bool {
+	return i.DashboardInTmux != nil && *i.DashboardInTmux
 }
 
 // GetAllowMultiple returns whether multiple instances are allowed, defaulting to false.
@@ -5496,6 +5515,12 @@ func GetWebAllowedHosts() []string {
 	return config.Web.AllowedHosts
 }
 
+// GetWebPhoneView returns [web] phone_view, false when unset.
+func GetWebPhoneView() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.PhoneView != nil && *config.Web.PhoneView
+}
+
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before
 // opening a link whose host is not on `[web].trusted_domains`. Defaults to
 // true when `[web].confirm_link_open` is omitted.
@@ -6084,6 +6109,9 @@ func CreateExampleConfig() error {
                            # sessions (issue #1246). Set true to opt in to multiple
                            # instances (e.g. PC + phone-over-SSH); the first instance
                            # (primary) owns the notification bar.
+# dashboard_in_tmux = false  # Opt-in: run the dashboard in its own tmux server so
+                             # typing agent-deck again (e.g. after a dropped ssh
+                             # connection) reattaches to the running dashboard.
 # follow_cwd_on_attach = true
 
 # Preview settings (optional)

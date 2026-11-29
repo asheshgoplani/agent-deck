@@ -82,6 +82,7 @@ A `.schema` dump from a freshly initialised database contains these objects:
 | `watchers` | table | v5 | Background watcher definitions (Gmail, Telegram, …) |
 | `watcher_events` | table | v5 | Per-watcher event log with dedup + routing |
 | `status_changes` | table | additive (no version bump) | When each session's status last changed and to what (needs-me `waiting_since`) |
+| `session_substates` | table | additive (no version bump) | Last substate a status pass recorded per session (`list --cached --json`) |
 | `sqlite_sequence` | table | auto | Created by SQLite for the `AUTOINCREMENT` on `watcher_events.id` |
 | `idx_cost_events_session` | index | v3 | Lookup cost events by session |
 | `idx_cost_events_timestamp` | index | v3 | Sort/scan cost events by time |
@@ -89,6 +90,7 @@ A `.schema` dump from a freshly initialised database contains these objects:
 | `status_changes_after_update` | trigger | additive | Stamps `status_changes` when `instances.status` changes |
 | `status_changes_after_insert` | trigger | additive | Stamps `status_changes` when an inserted row's status differs from its stamp |
 | `status_changes_after_delete` | trigger | additive | Drops the stamp of a deleted `instances` row |
+| `session_substates_after_delete` | trigger | additive | Drops the substate of a deleted `instances` row |
 
 The remaining sections document each user-managed table.
 
@@ -528,6 +530,49 @@ them too. A write that keeps the status keeps the stamp.
 `INSERT OR REPLACE`'s implicit delete fires no delete trigger
 (`recursive_triggers` is off), so the insert trigger's comparison is what
 keeps a full save of an unchanged row from restamping it.
+
+---
+
+### `session_substates`
+
+The last substate a status pass recorded for each session (issue #3220), so
+`list --cached --json` can report it without capturing a pane. Defined in
+`internal/statedb/session_substates.go`, created by `migrateSessionSubstates`
+with `CREATE ... IF NOT EXISTS` (additive, `SchemaVersion` does not move).
+
+```sql
+CREATE TABLE session_substates (
+    id          TEXT PRIMARY KEY,
+    substate    TEXT NOT NULL DEFAULT '',
+    detail      TEXT NOT NULL DEFAULT '',
+    changed_at  INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL
+);
+CREATE TRIGGER session_substates_after_delete
+    AFTER DELETE ON instances
+    BEGIN
+        DELETE FROM session_substates WHERE id = OLD.id;
+    END;
+```
+
+| Column | Type | Constraints | Meaning | Example |
+|---|---|---|---|---|
+| `id` | TEXT | PRIMARY KEY | `instances.id` | `e88abcdb-...` |
+| `substate` | TEXT | NOT NULL | Last substate seen, `''` = none | `interactive-menu` |
+| `detail` | TEXT | NOT NULL | Its free-text detail | `weekly limit · resets 12pm` |
+| `changed_at` | INTEGER | NOT NULL | Unix **milliseconds** when substate or detail last changed | `1794966197932` |
+| `observed_at` | INTEGER | NOT NULL | Unix **milliseconds** when the pane was last classified (tmux `CachedSubstateAt`), or of the pass for an instance-level verdict | `1794966227932` |
+
+Written by `StateDB.WriteSubstates` through `session.SubstateRecorder`: the
+TUI (`persistPolledStatuses`, for the sessions it polls) and the notify
+daemon's no-TUI pass, from the cached classification (no extra capture). A
+change is written on the pass that sees it; an unchanged substate is
+re-written at most every `SubstateRefreshInterval` (30 s), and only when the
+pane was classified again, so `observed_at` never claims a look that did not
+happen. A pane never classified in the writing process is not recorded. A
+write for an id with no `instances` row, or older than the stored
+observation, is skipped. The read path is `ReadSessionStatusFeed`; the
+stable contract for tools is `list --cached --json`, not this table.
 
 Rows that existed before the table have no stamp until their next status
 change. `list --json` (`core.ListedWaitingSince`) then gives a waiting row

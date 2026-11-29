@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // The last nudge outcome per remote (#2472). The controller's
@@ -89,6 +91,8 @@ func LoadRemoteNudges() []RemoteNudgeRecord {
 	f := readRemoteNudgeFile(RemoteNudgesPath())
 	out := make([]RemoteNudgeRecord, 0, len(f.Remotes))
 	for _, rec := range f.Remotes {
+		// Error may quote a remote's own output; it is printed as is.
+		rec.Error = termtext.CleanLines(rec.Error)
 		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Remote < out[j].Remote })

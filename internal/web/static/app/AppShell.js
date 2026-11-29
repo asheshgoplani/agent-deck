@@ -25,9 +25,7 @@ import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup, createSessionDialogSignal, confirmDialogSignal,
   groupNameDialogSignal, mutationsEnabledSignal, infoDrawerOpenSignal, editSessionDialogSignal, toastHistoryOpenSignal,
   profilesSignal, systemStatsSignal, sessionsLoadedSignal, settingsSignal,
-  toolFilterSignal, visibleToolsSignal, toolFilterFallbackSignal,
-  hiddenToolsSignal, pickerToolsSignal, modelCatalogSignal,
-  trustedDomainsSignal, confirmLinkOpenSignal, fileLinkRootsSignal, fileLinkHostSignal,
+  applySettings,
 } from './state.js'
 import {
   activeTabSignal, paletteOpenSignal, tweaksOpenSignal,
@@ -232,9 +230,8 @@ export function AppShell() {
     return () => { if (vanillaApp) vanillaApp.style.display = '' }
   }, [])
 
-  // WEB-P0-4 prevention layer: hydrate webMutations gate from /api/settings.
-  // Also hydrates the show_only_installed_tools filter (issue #1259) so the
-  // new-session dialog can hide tools whose command is not on PATH.
+  // WEB-P0-4 prevention layer: hydrate the settings signals (applySettings in
+  // state.js) from /api/settings.
   useEffect(() => {
     fetch('/api/settings', { headers: authHeaders() })
       .then(r => r.ok ? r.json() : null)
@@ -244,40 +241,7 @@ export function AppShell() {
         // once per load (version.js).
         settingsSignal.value = data
         checkWhatsNewOnLoad(data)
-        if (typeof data.webMutations === 'boolean') {
-          mutationsEnabledSignal.value = data.webMutations
-        }
-        if (typeof data.toolFilter === 'boolean') {
-          toolFilterSignal.value = data.toolFilter
-        }
-        if (Array.isArray(data.visibleTools)) {
-          visibleToolsSignal.value = data.visibleTools
-        }
-        if (typeof data.toolFilterFallback === 'boolean') {
-          toolFilterFallbackSignal.value = data.toolFilterFallback
-        }
-        if (Array.isArray(data.hiddenTools)) {
-          hiddenToolsSignal.value = data.hiddenTools
-        }
-        if (Array.isArray(data.pickerTools) && data.pickerTools.length > 0) {
-          pickerToolsSignal.value = data.pickerTools
-        }
-        if (data.modelCatalog && typeof data.modelCatalog === 'object' && !Array.isArray(data.modelCatalog)) {
-          modelCatalogSignal.value = data.modelCatalog
-        }
-        // Terminal link-open policy (issue #1682).
-        if (Array.isArray(data.trustedDomains)) {
-          trustedDomainsSignal.value = data.trustedDomains
-        }
-        if (typeof data.confirmLinkOpen === 'boolean') {
-          confirmLinkOpenSignal.value = data.confirmLinkOpen
-        }
-        if (Array.isArray(data.fileLinkRoots)) {
-          fileLinkRootsSignal.value = data.fileLinkRoots
-        }
-        if (typeof data.fileLinkHost === 'string') {
-          fileLinkHostSignal.value = data.fileLinkHost
-        }
+        applySettings(data)
       })
       .catch(() => {})
   }, [])

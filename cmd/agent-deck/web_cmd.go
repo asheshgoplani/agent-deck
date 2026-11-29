@@ -45,6 +45,8 @@ type webCommandOptions struct {
 	pushTestEvery    time.Duration
 	noTUI            bool
 	streamRemotes    string
+	phoneView        bool
+	phoneViewSet     bool
 }
 
 type stringValues []string
@@ -68,6 +70,7 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 	fs.StringVar(&options.pushVAPIDSubject, "push-vapid-subject", "mailto:agentdeck@localhost", "VAPID subject used for web push notifications")
 	fs.DurationVar(&options.pushTestEvery, "push-test-every", 0, "Send periodic push test notifications at this interval (e.g. 10s, 1m); 0 disables")
 	fs.BoolVar(&options.noTUI, "no-tui", false, "Run in headless mode (HTTP server only, no bubbletea TUI)")
+	fs.BoolVar(&options.phoneView, "phone-view", false, "Use the phone layout on phone-sized screens for this run (overrides [web] phone_view)")
 	fs.StringVar(&options.streamRemotes, "stream-remotes", "", "Comma-separated remotes whose session.status frames GET /events/state also carries, with data.host (followed over ssh)")
 
 	fs.Usage = func() {
@@ -83,18 +86,16 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 		fmt.Println("  agent-deck web --read-only")
 		fmt.Println("  agent-deck web --push")
 		fmt.Println("  agent-deck web --push --push-test-every 10s")
+		fmt.Println("  agent-deck web --phone-view             # phone layout on phone-sized screens")
 		fmt.Println("  agent-deck web --no-tui                 # headless, perf win")
 		fmt.Println("  agent-deck web --no-tui --listen 127.0.0.1:9000")
-		fmt.Println("  (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)")
-		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token  # expose to LAN (token REQUIRED)")
+		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token secret  # expose to LAN (token REQUIRED)")
+		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token")
 		fmt.Println()
 		fmt.Println("Security: the server binds loopback (127.0.0.1) by default. Binding a")
 		fmt.Println("non-loopback address without --token or --token-file is refused — it would")
 		fmt.Println("expose an unauthenticated remote-code-execution surface. Override with")
 		fmt.Println("--insecure-bind (unsafe) only when you understand the risk.")
-		fmt.Println("A token on a non-loopback bind must have at least 32 characters, at least")
-		fmt.Println("8 of them different (openssl rand -hex 32 qualifies). Repeated failed")
-		fmt.Println("sign-ins from one address are answered 429 for a minute.")
 		fmt.Println("--token-file must be a regular file that is not group- or world-accessible")
 		fmt.Println("(chmod 600); it keeps the secret out of argv, where any local user can read")
 		fmt.Println("it from /proc. MCP administration over HTTP is only wired when a token is")
@@ -108,6 +109,7 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 	if fs.NArg() > 0 {
 		return webCommandOptions{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
+	fs.Visit(func(f *flag.Flag) { options.phoneViewSet = options.phoneViewSet || f.Name == "phone-view" })
 	if options.pushTestEvery < 0 {
 		return webCommandOptions{}, fmt.Errorf("--push-test-every must be >= 0")
 	}
@@ -174,6 +176,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		InsecureBind:        options.insecureBind,
 		TrustedDomains:      session.GetWebTrustedDomains(),
 		ConfirmLinkOpen:     &confirmLinkOpen,
+		PhoneView:           resolvePhoneView(options),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
 		PushVAPIDPublicKey:  resolvedPushPublic,
@@ -212,34 +215,9 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		fmt.Fprintf(os.Stderr, "Warning: assistant connections disabled: locating agent-deck binary: %v\n", err)
 	} else {
 		server.SetAssistantService(assistant.NewService(store, assistant.BinaryExecutor{Path: self}, Version), connectBinaryPath())
-		if resolvedToken != "" {
-			warnNoOwnerAuthTokens(os.Stderr, store)
-		}
-	}
-	if resolvedToken == "" {
-		fmt.Fprintln(os.Stderr, "Warning: web server runs without an owner token: any local process or user on this machine can drive your sessions. Use --token-file to require one.")
 	}
 
 	return server, nil
-}
-
-// warnNoOwnerAuthTokens names assistant tokens this owner-token server
-// refuses: ones minted over the web API while it had no owner token, and
-// ones from an older release that did not record where they were minted.
-// The warning says how to re-issue or revoke them.
-func warnNoOwnerAuthTokens(w io.Writer, store *assistant.Store) {
-	recs, err := store.List()
-	if err != nil {
-		return
-	}
-	for _, rec := range recs {
-		switch {
-		case rec.NoOwnerAuth:
-			fmt.Fprintf(w, "Warning: assistant token %q was created while the web server had no owner token; it is refused here. Re-issue it with `%s` or revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
-		case rec.RefusedUnderOwnerToken():
-			fmt.Fprintf(w, "Warning: assistant token %q was created by an older agent-deck that did not record whether an owner token authorized it; it is refused here. If you created it, re-issue it with `%s`; otherwise revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
-		}
-	}
 }
 
 // maxWebTokenFileSize bounds a --token-file read. A bearer token is a short
@@ -371,6 +349,14 @@ func extractNoTuiFlag(args []string) (bool, []string) {
 		}
 	}
 	return noTui, remaining
+}
+
+// resolvePhoneView is --phone-view when given, else [web] phone_view.
+func resolvePhoneView(options webCommandOptions) bool {
+	if options.phoneViewSet {
+		return options.phoneView
+	}
+	return session.GetWebPhoneView()
 }
 
 // streamRemoteNames is --stream-remotes, else [web] stream_remotes, each

@@ -83,6 +83,7 @@ func (s *Session) GetStatus() (string, error) {
 		// for a stopped session.
 		s.lastSubstate = SubstateNone
 		s.lastSubstateDetail = ""
+		s.lastSubstateAt = time.Now()
 		s.mu.Unlock()
 		statusLog.Debug("session_inactive", slog.String("session", shortName))
 		return "inactive", nil
@@ -94,6 +95,7 @@ func (s *Session) GetStatus() (string, error) {
 		s.lastStableStatus = "inactive"
 		s.lastSubstate = SubstateNone
 		s.lastSubstateDetail = ""
+		s.lastSubstateAt = time.Now()
 		s.mu.Unlock()
 		statusLog.Debug("pane_dead", slog.String("session", shortName))
 		return "inactive", nil
@@ -1502,6 +1504,7 @@ func (s *Session) getSubstate() (Substate, bool, error) {
 		s.mu.Lock()
 		s.lastSubstate = SubstateNone
 		s.lastSubstateDetail = ""
+		s.lastSubstateAt = time.Now()
 		s.mu.Unlock()
 		return SubstateNone, false, nil
 	}
@@ -1531,6 +1534,7 @@ func (s *Session) getSubstate() (Substate, bool, error) {
 func (s *Session) classifyFrameLocked(content string) Substate {
 	s.lastSubstate = s.classifySubstate(content)
 	s.lastSubstateDetail = s.substateDetailLocked(content)
+	s.lastSubstateAt = time.Now()
 	// Background work in flight (issue #2473) refines a frame that is
 	// otherwise at the prompt. prepareFrame read it from the untrimmed frame,
 	// which still carries the workflow row the roster trim removes. A live
@@ -1568,13 +1572,21 @@ func (s *Session) InheritCachedSubstate(prev *Session) {
 	// cannot mix frames. Write s under its own lock: holding both would risk
 	// a lock-order inversion with any caller that inherits the other way round.
 	prev.mu.Lock()
-	sub, detail := prev.lastSubstate, prev.lastSubstateDetail
+	sub, detail, at := prev.lastSubstate, prev.lastSubstateDetail, prev.lastSubstateAt
 	prev.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lastSubstate == SubstateNone {
-		s.lastSubstate, s.lastSubstateDetail = sub, detail
+		s.lastSubstate, s.lastSubstateDetail, s.lastSubstateAt = sub, detail, at
 	}
+}
+
+// CachedSubstateAt is when the cached substate was last set from the pane
+// (see lastSubstateAt); zero when it never was.
+func (s *Session) CachedSubstateAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastSubstateAt
 }
 
 // CachedSubstate returns the last substate computed by GetStatus/GetSubstate

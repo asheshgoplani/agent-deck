@@ -173,6 +173,9 @@ type SettingsResponse struct {
 	// (what `ls --hyperlink` emits) is this machine's file only when the
 	// host matches.
 	FileLinkHost string `json:"fileLinkHost"`
+	// PhoneView is the effective [web] phone_view (or --phone-view). The
+	// page itself carries it too, in index.html's agentdeck-phone-view meta.
+	PhoneView bool `json:"phoneView"`
 
 	// ModelCatalog carries the same model and effort lists the TUI dialog
 	// uses, keyed by picker tool name, so the web dialog shows models the

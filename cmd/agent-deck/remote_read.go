@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -93,10 +92,6 @@ func isRemoteReadCapability(args []string) bool {
 
 type remoteReadRunner interface {
 	RunReadIO(context.Context, io.Reader, io.Writer, io.Writer, []byte, bool, ...string) error
-}
-
-func runRemoteRead(ctx context.Context, runner remoteReadRunner, name string, input io.Reader, args []string) (int, error) {
-	return runRemoteReadIO(ctx, runner, name, input, os.Stdout, os.Stderr, args)
 }
 
 func runRemoteReadIO(ctx context.Context, runner remoteReadRunner, name string, input io.Reader, stdout, stderr io.Writer, args []string) (int, error) {

@@ -39,6 +39,7 @@ const MAX_POLL_MS = 30000
 export function SessionChat({ sessionId, remoteName, active }) {
   const [rows, setRows] = useState([])
   const [notice, setNotice] = useState('')
+  const [waiting, setWaiting] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
   const list = useRef(null)
   const scrollAfterRender = useRef(null)
@@ -92,6 +93,12 @@ export function SessionChat({ sessionId, remoteName, active }) {
         }
         const data = await res.json()
         if (controller.signal.aborted) return
+        // A new session has no transcript yet. Keep the regular pace until it does.
+        if (res.status === 404 && tail) {
+          failed = false
+          setWaiting(true)
+          return
+        }
         if (!res.ok) {
           if (res.status === 409 && data.error?.code === 'RESYNC_REQUIRED' && !tail) {
             cursor.through = cursor.before = ''
@@ -105,6 +112,7 @@ export function SessionChat({ sessionId, remoteName, active }) {
           return
         }
         failed = false
+        setWaiting(false)
         if (tail || paging) cursor.before = data.before_cursor || ''
         if (!paging) cursor.through = data.through_cursor
         const turns = data.turns || []
@@ -124,9 +132,9 @@ export function SessionChat({ sessionId, remoteName, active }) {
         // Keep the current page and cursor. The next poll retries this read.
       } finally {
         busy = false
-        delay = failed && !resync ? Math.min(delay * 2, MAX_POLL_MS) : POLL_MS
-        // A failed page of older rows must not hold back the since polls.
-        if (failed && paging) older = false
+        // A page of older rows leaves the poll delay alone. A failed one must not hold back the since polls.
+        if (!paging) delay = failed && !resync ? Math.min(delay * 2, MAX_POLL_MS) : POLL_MS
+        else if (failed) older = false
         if (resync) void read()
       }
     }
@@ -161,6 +169,7 @@ export function SessionChat({ sessionId, remoteName, active }) {
 
   return html`<section ref=${list} class="session-chat" aria-label="Chat history">
     ${notice && html`<p role="status">${notice}</p>`}
+    ${!notice && waiting && !rows.length && html`<p role="status">No messages yet.</p>`}
     ${chatRows(rows).map(row => html`<${Bubble} key=${row.id} row=${row}/>`)}
   </section>`
 }

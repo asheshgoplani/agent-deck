@@ -826,7 +826,10 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		}
 		if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil && h.embeddedLayout &&
 			item.RemoteSession.Status != string(session.StatusStopped) &&
-			item.RemoteSession.Status != string(session.StatusError) {
+			item.RemoteSession.Status != string(session.StatusError) &&
+			!remoteSessionIsQueued(item.RemoteSession) {
+			// A queued session has no pane yet; the details card below says
+			// it is queued and names its group (#3274).
 			key := remotePreviewCacheKey(item.RemoteName, item.RemoteSession.ID)
 			h.previewCacheMu.RLock()
 			preview := h.previewCache[key]

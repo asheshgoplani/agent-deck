@@ -250,3 +250,43 @@ export async function loadArchivedSessions() {
     archivedSessionsSignal.value = []
   }
 }
+
+// applySettings copies GET /api/settings into the signals above. AppShell and
+// the phone shell both call it, so a phone gets the same mutation gate, tool
+// lists and terminal link policy (issue #1682) as the desktop.
+export function applySettings(data) {
+  if (typeof data.webMutations === 'boolean') {
+    mutationsEnabledSignal.value = data.webMutations
+  }
+  if (typeof data.toolFilter === 'boolean') {
+    toolFilterSignal.value = data.toolFilter
+  }
+  if (Array.isArray(data.visibleTools)) {
+    visibleToolsSignal.value = data.visibleTools
+  }
+  if (typeof data.toolFilterFallback === 'boolean') {
+    toolFilterFallbackSignal.value = data.toolFilterFallback
+  }
+  if (Array.isArray(data.hiddenTools)) {
+    hiddenToolsSignal.value = data.hiddenTools
+  }
+  if (Array.isArray(data.pickerTools) && data.pickerTools.length > 0) {
+    pickerToolsSignal.value = data.pickerTools
+  }
+  if (data.modelCatalog && typeof data.modelCatalog === 'object' && !Array.isArray(data.modelCatalog)) {
+    modelCatalogSignal.value = data.modelCatalog
+  }
+  // Terminal link-open policy (issue #1682).
+  if (Array.isArray(data.trustedDomains)) {
+    trustedDomainsSignal.value = data.trustedDomains
+  }
+  if (typeof data.confirmLinkOpen === 'boolean') {
+    confirmLinkOpenSignal.value = data.confirmLinkOpen
+  }
+  if (Array.isArray(data.fileLinkRoots)) {
+    fileLinkRootsSignal.value = data.fileLinkRoots
+  }
+  if (typeof data.fileLinkHost === 'string') {
+    fileLinkHostSignal.value = data.fileLinkHost
+  }
+}

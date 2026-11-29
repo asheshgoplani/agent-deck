@@ -49,7 +49,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.41" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.42" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
@@ -466,6 +466,9 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 
 func main() {
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
+	// The hosted dashboard (#3253) drops the host server's $TMUX before
+	// anything reads it. A no-op everywhere else.
+	enterDashboardHostChild()
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 
@@ -1035,6 +1038,21 @@ func main() {
 		exitCLI(1)
 	}
 
+	// [instances] dashboard_in_tmux (#3253): attach to the profile's running
+	// hosted dashboard, or start one, and hand this terminal to tmux. Does
+	// not return when it does; past here a plain dashboard boots.
+	hostConds := hostConditions{
+		tmuxEnv:     os.Getenv("TMUX"),
+		webHeadless: webHeadless,
+		hostChild:   dashboardHosted,
+	}
+	if !webHeadless {
+		settings := session.GetInstanceSettings()
+		hostConds.enabled = settings.DashboardInTmux
+		hostConds.allowMultiple = settings.GetAllowMultiple()
+		hostDashboardOrContinue(profile, os.Args[1:], hostConds)
+	}
+
 	// Ask the terminal for its background colour now, before the TUI owns
 	// the terminal. Only the TUI renders adaptive colours; every other
 	// command skips the query (#3105, see internal/termbg).
@@ -1093,6 +1111,7 @@ func main() {
 	}
 	stopHealth := startRuntimeHealth(profile, healthRole)
 	defer stopHealth()
+	hostConds.beforeExec = stopHealth
 
 	// Create storage early to register instance via SQLite. A headless web
 	// server polls no session status, so it does not register: the
@@ -1118,9 +1137,9 @@ func main() {
 		if db := statedb.GetGlobal(); db != nil {
 			isFirst, electErr := db.ElectPrimary(30 * time.Second)
 			if electErr == nil && !isFirst {
-				fmt.Println("Error: agent-deck is already running for this profile")
-				fmt.Println("Set [instances] allow_multiple = true in config.toml to allow multiple instances")
-				exitCLI(1)
+				// Names the running dashboard and offers to take it over
+				// (#3253); returns only once this process is the primary.
+				handlePrimaryTaken(db, profile, os.Args[1:], hostConds)
 			}
 		}
 	}
@@ -3276,6 +3295,8 @@ func handleList(profile string, args []string) {
 	statsFlag := fs.Bool(strings.TrimLeft(session.ListStatsFlag, "-"), false, "")
 	// `list --json --sync` (remote pollers): see list_sync_cmd.go.
 	syncFlags := registerListSyncFlags(fs)
+	// `list --cached --json` (#3220): versioned status feed, no tmux.
+	cachedFlag := fs.Bool("cached", false, listCachedFlagUsage)
 
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck list [options]")
@@ -3293,10 +3314,18 @@ func handleList(profile string, args []string) {
 		fmt.Println("  agent-deck -p work list            # List from 'work' profile")
 		fmt.Println("  agent-deck list --all              # List from all profiles")
 		fmt.Println("  agent-deck list --json --no-archived  # Live listing without archived sessions")
+		fmt.Println("  agent-deck list --cached --json    # Stored status + last substate, no tmux (status feed v1)")
 	}
 
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
+	}
+	if ok, err := listCachedOptions(fs, *cachedFlag, *jsonOutput, *allProfiles, *syncFlags.sync, *statsFlag); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		exitCLI(1)
+	} else if ok {
+		handleListCached(profile, *includeSuperseded, *noArchived)
+		return
 	}
 	if opts, ok, err := syncFlags.options(fs, *jsonOutput, *allProfiles, *noArchived, *statsFlag); err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -5254,7 +5283,7 @@ func printHelp() {
 	fmt.Println("  agent-deck web                        # TUI + web server on 127.0.0.1:8420")
 	fmt.Println("  agent-deck web --listen 127.0.0.1:9000  # TUI + web on a custom loopback port")
 	fmt.Println("  agent-deck web --read-only            # TUI + web in read-only mode")
-	fmt.Println("  agent-deck web --token-file FILE      # auth token (REQUIRED to bind a non-loopback address)")
+	fmt.Println("  agent-deck web --token secret         # auth token (REQUIRED to bind a non-loopback address)")
 	fmt.Println("  agent-deck web --help                 # Show web command flags")
 	fmt.Println()
 	fmt.Println("Shell Completion:")

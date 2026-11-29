@@ -12,6 +12,7 @@ Common issues and solutions for agent-deck.
 | Flag not working | Flags work before or after arguments; anything after `--` is not a flag |
 | Fork fails | Check Claude session has a valid session ID, or Pi session has JSONL history under Agent Deck's Pi session dir |
 | Status stuck | Wait 2 seconds or press `u` to mark unread |
+| "already running" after an ssh drop | Answer `y` to take it over, or set `[instances] dashboard_in_tmux = true` to reattach |
 
 ## Common Issues
 
@@ -231,6 +232,23 @@ agent-deck's default entirely:
 [tmux.options]
 terminal-features = "*:hyperlinks:extkeys"
 ```
+
+### "Already Running" After a Dropped ssh Connection
+
+**Symptom:** the network dropped while the dashboard was open. After logging in again, `agent-deck` says `agent-deck is already running for this profile (pid N, ...)`.
+
+**Cause:** the server has not noticed the old connection is gone, so the old dashboard is still running on a terminal nobody can see. Your sessions are fine: they live in tmux.
+
+**Fix:** answer `y` to **Stop it and open the dashboard here?**. The old dashboard shuts down normally and the dashboard opens in your new terminal. Without a terminal, or if you answered no, run `kill N` and start `agent-deck` again.
+
+**To reattach instead next time:** set
+
+```toml
+[instances]
+dashboard_in_tmux = true
+```
+
+The dashboard then runs in its own tmux server, and `agent-deck` from any new login attaches to the same running dashboard (the old terminal is detached). See `[instances]` in config-reference.md.
 
 ### One tmux Window Stuck at 80x24 While Its Siblings Are Full Width
 
