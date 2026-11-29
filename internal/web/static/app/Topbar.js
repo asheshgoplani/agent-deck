@@ -7,7 +7,8 @@
 import { html } from 'htm/preact'
 import { Logo, Icon, ICONS } from './icons.js'
 import { menuModelSignal } from './dataModel.js'
-import { connectionSignal, profilesSignal, commandCenterSignal, openTab } from './state.js'
+import { connectionSignal, profilesSignal, commandCenterSignal, openTab, settingsSignal } from './state.js'
+import { openWhatsNew, shownVersion } from './version.js'
 import {
   activeTabSignal, paletteOpenSignal, tweaksOpenSignal,
   railSignal, profileSignal,
@@ -17,6 +18,20 @@ import { tabStrip } from './paneRegistry.js'
 
 // Tab order and labels come from the pane registry (issue #2137).
 const TABS = tabStrip()
+
+// TopbarVersion: the one always-visible version (the footer is hidden on
+// phones). Releases, pre-releases and +local builds; tapping it opens What's new. A newer
+// release adds a small calm arrow; the full "update available: X" is in the
+// title (the footer and Settings spell it out where there is room).
+function TopbarVersion() {
+  const s = settingsSignal.value
+  const version = s ? shownVersion(s.version) : ''
+  if (!version) return null
+  const update = s.updateAvailable === true && s.latestVersion ? s.latestVersion : ''
+  const title = update ? `agent-deck ${version} · update available: ${update} · What's new` : `agent-deck ${version} · What's new`
+  return html`<button type="button" class="top-version" data-testid="topbar-version"
+      title=${title} aria-label=${title} onClick=${() => openWhatsNew()}>${version}${update && html`<span class="top-version-update" data-testid="topbar-version-update" aria-hidden="true"> ↑</span>`}</button>`
+}
 
 export function Topbar() {
   const activeTab = activeTabSignal.value
@@ -28,16 +43,22 @@ export function Topbar() {
   const cc = commandCenterSignal.value
   const decisionsBadge = cc && Array.isArray(cc.decisionsWaiting) ? cc.decisionsWaiting.length : 0
 
+  // With a release version under the brand the bar needs a little more room
+  // on phones (app.css .topbar.has-version); dev builds keep the old layout.
+  const hasVersion = !!shownVersion(settingsSignal.value?.version)
   const connClass = conn === 'connected' ? '' : 'off'
   const connDotStyle = conn === 'connected'
     ? {}
     : { background: 'var(--tn-red)', boxShadow: '0 0 6px var(--tn-red)' }
 
   return html`
-    <header class="topbar">
+    <header class=${`topbar ${hasVersion ? 'has-version' : ''}`}>
       <div class="top-brand">
         <${Logo}/>
-        <div class="brand-text">agent-deck<span class="dim">web</span></div>
+        <div class="brand-stack">
+          <div class="brand-text">agent-deck<span class="dim">web</span></div>
+          <${TopbarVersion}/>
+        </div>
       </div>
       <div class="top-mid">
         <button class="top-search" onClick=${() => (paletteOpenSignal.value = true)}>
@@ -59,7 +80,7 @@ export function Topbar() {
         </div>
       </div>
       <div class="top-right">
-        <div class=${`conn-pill ${connClass}`}>
+        <div class=${`conn-pill ${connClass}`} title=${`ws · ${conn === 'connected' ? 'live' : conn}`}>
           <span class="dot" style=${connDotStyle}/>ws · ${conn === 'connected' ? 'live' : conn}
         </div>
         ${(() => {

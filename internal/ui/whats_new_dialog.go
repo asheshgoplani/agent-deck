@@ -152,7 +152,7 @@ func NewWhatsNewDialog() *WhatsNewDialog {
 	return &WhatsNewDialog{
 		comment:   ti,
 		openStore: reportloop.Default,
-		fetch:     reportloop.FetchChangelog,
+		fetch:     defaultWhatsNewFetch(),
 		exe:       os.Executable,
 		run:       runWhatsNewCLI,
 		now:       time.Now,
@@ -804,6 +804,12 @@ func (d *WhatsNewDialog) bodyLines() []styledLine {
 				}
 				add(cyan, "v"+v.Version, "")
 				for _, h := range v.Highlights {
+					// Display only: the same plain text the web/API shows
+					// (no markdown, credits or refs). The CLI JSON keeps the raw line.
+					h = update.StripChangelogMarkdown(h)
+					if h == "" {
+						continue
+					}
 					for i, l := range wrapTo(h, w, "    ") {
 						if i == 0 {
 							l = "  • " + strings.TrimPrefix(l, "    ")

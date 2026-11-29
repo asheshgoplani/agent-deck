@@ -16,6 +16,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 	"golang.org/x/time/rate"
 )
 
@@ -114,6 +115,16 @@ type Server struct {
 	// streams (see trackInFlight). It is what Idle reports for the
 	// headless self-restart.
 	inFlight atomic.Int64
+
+	// updateInfoLoader reads the local update-check cache for
+	// /api/settings (update.CachedUpdateInfo; never the network).
+	// remoteVersionLoader reads the cached remote versions for
+	// /api/remotes (session.LoadRemoteVersions; never SSH). changelog
+	// overrides the embedded CHANGELOG.md for /api/whats-new. Tests inject
+	// all three.
+	updateInfoLoader    func(current string) (*update.UpdateInfo, error)
+	remoteVersionLoader func() map[string]session.RemoteVersionState
+	changelog           func() string
 }
 
 // NewServer creates a new web server with base routes and middleware.
@@ -142,6 +153,9 @@ func NewServer(cfg Config) *Server {
 		hookStatusLoader: defaultLoadHookStatuses,
 		annotationReader: &stateDBAnnotationReader{},
 		systemStats:      &systemStatsCache{},
+
+		updateInfoLoader:    update.CachedUpdateInfo,
+		remoteVersionLoader: session.LoadRemoteVersions,
 	}
 	s.annotationLoader = s.annotationReader.load
 	if s.remoteFleet == nil {
@@ -199,6 +213,7 @@ func NewServer(cfg Config) *Server {
 	mux.HandleFunc("/api/groups", s.handleGroupsCollection)
 	mux.HandleFunc("/api/groups/", s.handleGroupByPath)
 	mux.HandleFunc("/api/settings", s.handleSettings)
+	mux.HandleFunc("/api/whats-new", s.handleWhatsNew)
 	mux.HandleFunc("/api/path-suggestions", s.handlePathSuggestions)
 	mux.HandleFunc("/api/profiles", s.handleProfiles)
 	mux.HandleFunc("/api/push/config", s.handlePushConfig)
