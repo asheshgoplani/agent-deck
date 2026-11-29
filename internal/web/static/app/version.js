@@ -15,7 +15,7 @@
 import { html } from 'htm/preact'
 import { signal } from '@preact/signals'
 import { apiFetch } from './api.js'
-import { addToast } from './toasts.js'
+import { addToast, removeToast } from './toasts.js'
 
 export const WHATS_NEW_SEEN_KEY = 'agentdeck.whatsNew.seen'
 
@@ -86,6 +86,19 @@ function writeSeen(v) {
   try { localStorage.setItem(WHATS_NEW_SEEN_KEY, v) } catch (_) { /* private mode */ }
 }
 
+// pendingToast is the "Updated to X" toast still on screen: { id, version }.
+// Opening What's new any way (toast, Settings, top bar, footer) counts as
+// seen: it stores the version and closes that toast (CONTRACT: open -> store).
+let pendingToast = null
+
+function markPendingSeen() {
+  if (!pendingToast) return
+  const { id, version } = pendingToast
+  pendingToast = null
+  writeSeen(version)
+  removeToast(id)
+}
+
 async function fetchWhatsNew(since) {
   const path = since ? '/api/whats-new?since=' + encodeURIComponent(since) : '/api/whats-new'
   const data = await apiFetch('GET', path)
@@ -96,6 +109,7 @@ async function fetchWhatsNew(since) {
 // that version; without, the running version's notes. `entries` may be
 // passed when already fetched.
 export async function openWhatsNew(since, entries) {
+  markPendingSeen()
   if (Array.isArray(entries)) {
     whatsNewSignal.value = { open: true, loading: false, entries }
     return
@@ -129,15 +143,16 @@ export async function checkWhatsNewOnLoad(settings) {
     return // older server: try again next load, show nothing now
   }
   if (entries.length === 0) { writeSeen(version); return }
-  addToast(`Updated to ${version} · `, 'info', {
+  const id = addToast(`Updated to ${version} · `, 'info', {
     key: 'whats-new',
     sticky: true,
     action: {
       label: "What's new",
-      onClick: () => { writeSeen(version); openWhatsNew(seen, entries) },
+      onClick: () => { pendingToast = null; writeSeen(version); openWhatsNew(seen, entries) },
     },
-    onDismiss: () => writeSeen(version),
+    onDismiss: () => { pendingToast = null; writeSeen(version) },
   })
+  pendingToast = { id, version }
 }
 
 export function WhatsNewPanel() {

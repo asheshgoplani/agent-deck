@@ -134,6 +134,25 @@ describe('one-time what\'s-new toast', () => {
     expect(c.querySelector('[data-testid="toast"]')).toBeNull()
   })
 
+  it('opening What\'s new any other way (Settings, top bar, footer) also stores and closes the pending toast (review: Codex r2)', async () => {
+    localStorage.setItem(KEY, '1.16.40')
+    const { checkWhatsNewOnLoad, openWhatsNew, whatsNewSignal } = await import(V)
+    const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
+    await checkWhatsNewOnLoad({ version: '1.16.41' })
+    expect(toastsSignal.value).toHaveLength(1)
+    await openWhatsNew()
+    expect(whatsNewSignal.value.open).toBe(true)
+    expect(localStorage.getItem(KEY)).toBe('1.16.41')
+    expect(toastsSignal.value).toHaveLength(0)
+  })
+
+  it('opening What\'s new with no pending toast leaves the stored version alone', async () => {
+    localStorage.setItem(KEY, '1.16.41')
+    const { openWhatsNew } = await import(V)
+    await openWhatsNew()
+    expect(localStorage.getItem(KEY)).toBe('1.16.41')
+  })
+
   it('no entries for the new version stores silently', async () => {
     localStorage.setItem(KEY, '1.16.40')
     const { apiFetch } = await import('../../../internal/web/static/app/api.js')
