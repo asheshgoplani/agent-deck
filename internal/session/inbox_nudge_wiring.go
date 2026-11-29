@@ -45,7 +45,7 @@ type wakeNudgeWiring struct {
 	now    func() time.Time
 	isIdle func(target *Instance, targetKind string) bool
 	send   func(parent *Instance, profile, message string) error
-	// legs counts the pi doorbells this wiring's dispatch has in flight.
+	// legs counts the wake doorbells (pi and typed) this wiring's dispatch has in flight.
 	legs legTracker
 }
 
@@ -229,7 +229,7 @@ func sendWakeNudge(parent *Instance, profile, message string) error {
 	return wakeDispatch(&strayLegs, parent, profile, message)
 }
 
-// dispatch is the wiring's own sendWakeNudge: its pi doorbells are counted on
+// dispatch is the wiring's own sendWakeNudge: its doorbells are counted on
 // this wiring, so its notifier's Flush waits for them and for no one else's.
 func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) error {
 	return wakeDispatch(&w.legs, parent, profile, message)
