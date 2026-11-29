@@ -122,8 +122,8 @@ func (n *TransitionNotifier) fireWakeNudge(parent *Instance, event TransitionNot
 }
 
 // parentIsNudgeableIdle reports whether parent is safe to wake with a send-keys
-// nudge: it must be a wake target (a conductor, or a Claude parent that opted
-// in with [inbox] wake_parents; see isWakeTarget) AND currently idle/waiting,
+// nudge: it must be a wake target (a conductor, or a Claude or Codex parent that
+// opted in with [inbox] wake_parents; see isWakeTarget) AND currently idle/waiting,
 // NOT mid-turn. A "reply" target (comms redesign PR5) is the session whose
 // tagged send the child just answered (a sibling sender, or the child's own
 // parent when it asked; see parentWakeEvent): it asked, so it is woken
@@ -196,15 +196,17 @@ func wakeNeedsDrainHint(target *Instance) bool {
 }
 
 // wakeLineFor is the line typed into target's pane for message. A Codex
-// session has no prompt-time drain, so its line ends with the drain command
-// for its own inbox (full id: it resolves across profiles). The records reach
-// it only through that drain, which consumes them, so a repeated wake or a
-// second drain never delivers a record twice.
+// session has no prompt-time drain, so the headline's "details are in this
+// turn's context" would be false: its line ends with the drain command for
+// its own inbox instead (full id: it resolves across profiles). The records
+// reach it only through that drain, which consumes them, so a repeated wake
+// or a second drain never delivers a record twice.
 func wakeLineFor(target *Instance, message string) string {
 	if !wakeNeedsDrainHint(target) {
 		return message
 	}
-	return strings.TrimSpace(message) + " Run: agent-deck inbox drain --json " + target.ID
+	line := strings.TrimSuffix(strings.TrimSpace(message), nudgeContextSuffix)
+	return line + " · run `agent-deck inbox drain --json " + target.ID + "` for the details"
 }
 
 // sendWakeNudge fires one best-effort wake into the parent conductor's pane and

@@ -72,9 +72,11 @@ instead:
   lines, the comms ledger's observer (`parentOf`), dead-letter retry, and the
   inbox export's local-parent check.
 
-The wake gate (`isWakeTarget`, `parentIsNudgeableIdle`) is unchanged: idle
-only, debounced, never over composer text, never into a non-Claude pane, and
-`wake_parents` stays opt-in. Only the target it is asked about changes.
+The wake gate (`isWakeTarget`, `parentIsNudgeableIdle`) is unchanged by the
+routing: idle only, debounced, never over composer text, and `wake_parents`
+stays opt-in. Only the target it is asked about changes. (The Codex follow-up
+below extends `wake_parents` to an idle Codex parent, always through the
+input-prompt guard; a shell or other harness is still never woken.)
 
 With `nest_under_parent` on, the root gets no copy: it launched the
 coordinator, not the worker, and cannot act on the result (the reporter's

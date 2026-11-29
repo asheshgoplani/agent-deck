@@ -62,7 +62,8 @@ func TestIssue3165_CodexWakeIsGuardedAndNamesTheDrain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			execs := wakeExecSpy(t)
-			if err := sendWakeNudgeTyped(tc.inst, "work", "[INBOX] urgent · w (w-1): done (ok)"); err != nil {
+			headline := NudgeHeadline(TransitionNotificationEvent{ChildSessionID: "w-1", ChildTitle: "w", ToStatus: "waiting", Tier: TurnTierUrgent})
+			if err := sendWakeNudgeTyped(tc.inst, "work", headline); err != nil {
 				t.Fatalf("send: %v", err)
 			}
 			args := <-execs
@@ -80,6 +81,9 @@ func TestIssue3165_CodexWakeIsGuardedAndNamesTheDrain(t *testing.T) {
 			want := "agent-deck inbox drain --json " + tc.inst.ID
 			if !strings.Contains(line, want) {
 				t.Fatalf("a Codex wake line names %q: %q", want, line)
+			}
+			if strings.Contains(line, "this turn's context") {
+				t.Fatalf("a Codex turn gets no injected records, so the line must not say so: %q", line)
 			}
 			if strings.Contains(line, "\n") {
 				t.Fatalf("the wake line is one line: %q", line)
