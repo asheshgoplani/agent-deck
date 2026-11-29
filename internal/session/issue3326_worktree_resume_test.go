@@ -343,3 +343,45 @@ func TestIssue3326_SymlinkedOrphanCopyGivesNotice(t *testing.T) {
 		})
 	}
 }
+
+// Review round 4 (Claude R4-1, Codex): a stranded copy that is a regular
+// file but cannot be opened must not read as "no conversation": the start
+// prints the unreadable notice, never a silent blank --session-id.
+func TestIssue3326_UnopenableOrphanCopyGivesNotice(t *testing.T) {
+	repo, projectsRoot := setupIssue3326Repo(t)
+	moveIntoWorktree(t, repo, projectsRoot, "gone", "kept", false)
+	path := filepath.Join(projectsRoot, ConvertToClaudeDirName(filepath.Join(repo, ".claude", "worktrees", "gone")), issue3326ID+".jsonl")
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skipf("running as uid %d: a mode-000 file is still readable here", os.Getuid())
+	}
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if strings.Contains(cmd, "--resume") {
+		t.Fatalf("an unopenable copy must not be resumed, got %q", cmd)
+	}
+	if !strings.Contains(cmd, "could not be read safely") {
+		t.Fatalf("an unopenable stranded copy must be named in a notice, got %q", cmd)
+	}
+}
+
+// The chunked scan finds "sessionId" past a line longer than the old 1 MiB
+// scanner limit, so a big pasted record is not mistaken for unreadable.
+func TestIssue3326_ConversationDataScanHandlesLongLines(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "long.jsonl")
+	body := `{"type":"summary","x":"` + strings.Repeat("a", 2<<20) + `"}` + "\n" + `{"sessionId":"` + issue3326ID + `"}` + "\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	has, err := transcriptFileHasConversationData(p)
+	if err != nil || !has {
+		t.Fatalf("want conversation data, got has=%v err=%v", has, err)
+	}
+	if has, err := transcriptFileHasConversationData(filepath.Join(t.TempDir(), "missing.jsonl")); err == nil || has {
+		t.Fatalf("a missing file is an error, got has=%v err=%v", has, err)
+	}
+}

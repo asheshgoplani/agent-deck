@@ -765,7 +765,7 @@ func importConversationForResume(inst *Instance, sessionID string) {
 			if err != nil || !info.Mode().IsRegular() || info.Size() <= srcSize {
 				continue
 			}
-			if !transcriptFileHasConversationData(path) {
+			if has, err := transcriptFileHasConversationData(path); err != nil || !has {
 				continue
 			}
 			srcDir, srcSize = dir, info.Size()
@@ -792,22 +792,40 @@ func importConversationForResume(inst *Instance, sessionID string) {
 }
 
 // transcriptFileHasConversationData is the file-level form of the
-// sessionHasConversationData scan: true when any line carries a "sessionId"
-// field, which a system-prompt-only stub never does.
-func transcriptFileHasConversationData(path string) bool {
+// sessionHasConversationData scan: true when the file carries a "sessionId"
+// field, which a system-prompt-only stub never does. An open or read error is
+// returned, never folded into false, so a caller can tell "no conversation"
+// from "could not look" (#3326). The scan reads in chunks, so no line length
+// limit can end it early.
+func transcriptFileHasConversationData(path string) (bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		if strings.Contains(scanner.Text(), `"sessionId"`) {
-			return true
+	needle := []byte(`"sessionId"`)
+	buf := make([]byte, 64*1024)
+	var carry []byte
+	for {
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			window := append(carry, buf[:n]...)
+			if bytes.Contains(window, needle) {
+				return true, nil
+			}
+			keep := len(needle) - 1
+			if len(window) < keep {
+				keep = len(window)
+			}
+			carry = append(carry[:0], window[len(window)-keep:]...)
+		}
+		if readErr == io.EOF {
+			return false, nil
+		}
+		if readErr != nil {
+			return false, readErr
 		}
 	}
-	return false
 }
 
 // TranscriptIsResolvableLocally reports whether this instance's conversation

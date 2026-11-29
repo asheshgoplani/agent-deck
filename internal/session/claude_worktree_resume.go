@@ -95,11 +95,22 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 				unreadable = append(unreadable, wtDir)
 				continue
 			}
+			hit, readFailed := false, false
 			for _, c := range copies {
-				if transcriptFileHasConversationData(c.Path) {
-					hits = append(hits, wtDir)
-					break
+				has, err := transcriptFileHasConversationData(c.Path)
+				if err != nil {
+					readFailed = true
+					continue
 				}
+				if has {
+					hit = true
+				}
+			}
+			switch {
+			case readFailed:
+				unreadable = append(unreadable, wtDir)
+			case hit:
+				hits = append(hits, wtDir)
 			}
 		}
 	}
@@ -219,7 +230,13 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 			unreadable = append(unreadable, path)
 			continue
 		}
-		if transcriptFileHasConversationData(readPath) {
+		has, err := transcriptFileHasConversationData(readPath)
+		if err != nil {
+			// Could not look is not "no conversation" (#3326 review round 4).
+			unreadable = append(unreadable, path)
+			continue
+		}
+		if has {
 			orphans = append(orphans, name)
 		}
 	}
