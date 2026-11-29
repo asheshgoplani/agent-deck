@@ -1,0 +1,202 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+)
+
+// Issue #3253: after a dropped ssh connection the old dashboard keeps
+// running on a dead terminal, and typing agent-deck again only said
+// "already running". These tests pin the two ways back in: the takeover
+// prompt (everyone) and the opt-in tmux-hosted dashboard (real reattach).
+
+type fakeTakeover struct {
+	isDeck   bool
+	alive    map[int]bool
+	signals  []syscall.Signal
+	dieOn    syscall.Signal // the signal that makes the pid exit
+	waitStep time.Duration
+}
+
+func (f *fakeTakeover) ops() takeoverOps {
+	return takeoverOps{
+		isAgentDeck: func(pid int) bool { return f.isDeck },
+		alive:       func(pid int) bool { return f.alive[pid] },
+		signal: func(pid int, sig syscall.Signal) error {
+			f.signals = append(f.signals, sig)
+			if sig == f.dieOn {
+				f.alive[pid] = false
+			}
+			return nil
+		},
+		sleep:    func(time.Duration) {},
+		waitFor:  time.Second,
+		waitStep: 100 * time.Millisecond,
+	}
+}
+
+var testOwner = statedb.PrimaryInfo{PID: 4242, Started: time.Date(2026, 11, 29, 5, 10, 0, 0, time.Local)}
+
+func TestOfferTakeover_YesStopsOldDashboardWithSIGTERM(t *testing.T) {
+	f := &fakeTakeover{isDeck: true, alive: map[int]bool{4242: true}, dieOn: syscall.SIGTERM}
+	var out bytes.Buffer
+	ok := offerTakeover(strings.NewReader("y\n"), &out, testOwner, f.ops())
+	if !ok {
+		t.Fatalf("offerTakeover = false, want true; output:\n%s", out.String())
+	}
+	if len(f.signals) != 1 || f.signals[0] != syscall.SIGTERM {
+		t.Fatalf("signals = %v, want exactly [SIGTERM]", f.signals)
+	}
+	s := out.String()
+	for _, want := range []string{"4242", "[y/N]", "Sessions keep running"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("prompt missing %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestOfferTakeover_NoOrEmptyLeavesItRunning(t *testing.T) {
+	for _, answer := range []string{"n\n", "\n", ""} {
+		f := &fakeTakeover{isDeck: true, alive: map[int]bool{4242: true}, dieOn: syscall.SIGTERM}
+		var out bytes.Buffer
+		if offerTakeover(strings.NewReader(answer), &out, testOwner, f.ops()) {
+			t.Errorf("answer %q: offerTakeover = true, want false", answer)
+		}
+		if len(f.signals) != 0 {
+			t.Errorf("answer %q: sent %v, want no signal", answer, f.signals)
+		}
+		if !strings.Contains(out.String(), "kill 4242") {
+			t.Errorf("answer %q: no manual hint:\n%s", answer, out.String())
+		}
+	}
+}
+
+// A pid that is not provably an agent-deck process (pid reuse) is never
+// signalled and never offered.
+func TestOfferTakeover_UnverifiedPidIsNotOffered(t *testing.T) {
+	f := &fakeTakeover{isDeck: false, alive: map[int]bool{4242: true}, dieOn: syscall.SIGTERM}
+	var out bytes.Buffer
+	if offerTakeover(strings.NewReader("y\n"), &out, testOwner, f.ops()) {
+		t.Fatal("offerTakeover = true for an unverified pid")
+	}
+	if len(f.signals) != 0 {
+		t.Fatalf("signalled an unverified pid: %v", f.signals)
+	}
+	if strings.Contains(out.String(), "[y/N]") {
+		t.Errorf("offered takeover of an unverified pid:\n%s", out.String())
+	}
+}
+
+// An old dashboard wedged on its dead terminal ignores SIGTERM; the user
+// is asked before it is force-stopped.
+func TestOfferTakeover_WedgedOldDashboardAsksBeforeSIGKILL(t *testing.T) {
+	f := &fakeTakeover{isDeck: true, alive: map[int]bool{4242: true}, dieOn: syscall.SIGKILL}
+	var out bytes.Buffer
+	if !offerTakeover(strings.NewReader("y\ny\n"), &out, testOwner, f.ops()) {
+		t.Fatalf("offerTakeover = false, want true:\n%s", out.String())
+	}
+	if len(f.signals) != 2 || f.signals[0] != syscall.SIGTERM || f.signals[1] != syscall.SIGKILL {
+		t.Fatalf("signals = %v, want [SIGTERM SIGKILL]", f.signals)
+	}
+
+	f = &fakeTakeover{isDeck: true, alive: map[int]bool{4242: true}, dieOn: syscall.SIGKILL}
+	out.Reset()
+	if offerTakeover(strings.NewReader("y\nn\n"), &out, testOwner, f.ops()) {
+		t.Fatal("offerTakeover = true after declining the force stop")
+	}
+	if len(f.signals) != 1 {
+		t.Fatalf("signals = %v, want only SIGTERM", f.signals)
+	}
+}
+
+func TestAlreadyRunningText_NamesPidAndWayBack(t *testing.T) {
+	s := alreadyRunningText(testOwner, false)
+	for _, want := range []string{"already running for this profile", "4242", "kill 4242", "dashboard_in_tmux"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("message missing %q:\n%s", want, s)
+		}
+	}
+	if s2 := alreadyRunningText(statedb.PrimaryInfo{}, false); !strings.Contains(s2, "already running") {
+		t.Errorf("unknown-owner message lost the headline:\n%s", s2)
+	}
+}
+
+func TestDashboardHostSessionName(t *testing.T) {
+	cases := map[string]string{
+		"":            "deck-default",
+		"default":     "deck-default",
+		"work":        "deck-work",
+		"my.team:one": "deck-my_team_one",
+	}
+	for in, want := range cases {
+		if got := dashboardHostSessionName(in); got != want {
+			t.Errorf("dashboardHostSessionName(%q) = %q, want %q", in, got, want)
+		}
+		if strings.HasPrefix(dashboardHostSessionName(in), "agentdeck_") {
+			t.Errorf("host name %q uses the managed-session prefix", dashboardHostSessionName(in))
+		}
+	}
+}
+
+func TestShouldHostDashboard(t *testing.T) {
+	on, off := true, false
+	base := hostConditions{enabled: &on, tmuxEnv: "", webHeadless: false, allowMultiple: false}
+	if !shouldHostDashboard(base) {
+		t.Fatal("opt-in from a plain shell must host")
+	}
+	for name, c := range map[string]hostConditions{
+		"default off":       {enabled: nil},
+		"explicit off":      {enabled: &off},
+		"inside tmux":       {enabled: &on, tmuxEnv: "/tmp/tmux-1/default,1,0"},
+		"headless web":      {enabled: &on, webHeadless: true},
+		"allow multiple":    {enabled: &on, allowMultiple: true},
+		"already the child": {enabled: &on, hostChild: true},
+	} {
+		if shouldHostDashboard(c) {
+			t.Errorf("%s: shouldHostDashboard = true", name)
+		}
+	}
+}
+
+// The host server must not steal the user's tmux keys (prefix off, no
+// status line, no user tmux.conf) and the newest terminal takes the
+// dashboard so two terminals never fight over it.
+func TestDashboardHostCommands(t *testing.T) {
+	create := dashboardHostCreateArgs("deck-work", "/usr/local/bin/agent-deck", []string{"-p", "work"}, 120, 40)
+	joined := strings.Join(create, " ")
+	for _, want := range []string{
+		"-L " + dashboardHostSocket, "-f /dev/null",
+		"set-option -g prefix None", "set-option -g prefix2 None", "set-option -g status off",
+		"new-session -d -s deck-work -x 120 -y 40",
+		"/usr/local/bin/agent-deck -p work",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("create args missing %q:\n%s", want, joined)
+		}
+	}
+	attach := strings.Join(dashboardHostAttachArgs("deck-work"), " ")
+	if attach != "-L "+dashboardHostSocket+" attach-session -d -t =deck-work" {
+		t.Errorf("attach args = %q", attach)
+	}
+}
+
+func TestIsDashboardHostChild(t *testing.T) {
+	env := map[string]string{"TMUX": "/tmp/tmux-1000/" + dashboardHostSocket + ",123,0"}
+	get := func(k string) string { return env[k] }
+	if !isDashboardHostChild(get) {
+		t.Fatal("child inside the host server not recognised")
+	}
+	env["TMUX"] = "/tmp/tmux-1000/default,123,0"
+	if isDashboardHostChild(get) {
+		t.Fatal("the user's own tmux must not count as the host")
+	}
+	env["TMUX"] = ""
+	if isDashboardHostChild(get) {
+		t.Fatal("no TMUX: not a host child")
+	}
+}

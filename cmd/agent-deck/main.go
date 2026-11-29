@@ -441,6 +441,9 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 
 func main() {
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
+	// The hosted dashboard (#3253) drops the host server's $TMUX before
+	// anything reads it. A no-op everywhere else.
+	enterDashboardHostChild()
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 
@@ -1009,6 +1012,21 @@ func main() {
 		exitCLI(1)
 	}
 
+	// [instances] dashboard_in_tmux (#3253): attach to the profile's running
+	// hosted dashboard, or start one, and hand this terminal to tmux. Does
+	// not return when it does; past here a plain dashboard boots.
+	hostConds := hostConditions{
+		tmuxEnv:     os.Getenv("TMUX"),
+		webHeadless: webHeadless,
+		hostChild:   dashboardHosted,
+	}
+	if !webHeadless {
+		settings := session.GetInstanceSettings()
+		hostConds.enabled = settings.DashboardInTmux
+		hostConds.allowMultiple = settings.GetAllowMultiple()
+		hostDashboardOrContinue(profile, os.Args[1:], hostConds)
+	}
+
 	// Ask the terminal for its background colour now, before the TUI owns
 	// the terminal. Only the TUI renders adaptive colours; every other
 	// command skips the query (#3105, see internal/termbg).
@@ -1067,6 +1085,7 @@ func main() {
 	}
 	stopHealth := startRuntimeHealth(profile, healthRole)
 	defer stopHealth()
+	hostConds.beforeExec = stopHealth
 
 	// Create storage early to register instance via SQLite. A headless web
 	// server polls no session status, so it does not register: the
@@ -1092,9 +1111,9 @@ func main() {
 		if db := statedb.GetGlobal(); db != nil {
 			isFirst, electErr := db.ElectPrimary(30 * time.Second)
 			if electErr == nil && !isFirst {
-				fmt.Println("Error: agent-deck is already running for this profile")
-				fmt.Println("Set [instances] allow_multiple = true in config.toml to allow multiple instances")
-				exitCLI(1)
+				// Names the running dashboard and offers to take it over
+				// (#3253); returns only once this process is the primary.
+				handlePrimaryTaken(db, profile, os.Args[1:], hostConds)
 			}
 		}
 	}

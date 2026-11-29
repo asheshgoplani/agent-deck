@@ -27,6 +27,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[logs] Section](#logs-section)
 - [[updates] Section](#updates-section)
 - [[sessions] Section](#sessions-section)
+- [[instances] Section](#instances-section)
 - [[interval_hooks.*] Section](#interval_hooks-section)
 - [[display] Section](#display-section)
 - [[ui] Section](#ui-section)
@@ -925,6 +926,23 @@ The key is `[sessions] wait_timeout` (the existing `[sessions]` section, next to
 **Where it runs.** In the TUI's status sweep, only in the primary TUI (one process per host answers, so a prompt never gets two keys); a headless `web --no-tui` does not run it, so close-the-laptop setups need a TUI open.
 
 **Log.** Every choice writes one line to `<data dir>/logs/session-lifecycle.jsonl` with action `wait-timeout-default-chosen` and a reason such as `kind=recommended-option option="1. SQLite (Recommended)" question="Which storage backend?" waited=5m2s timeout=5m0s`, and a `wait_timer_chose_default` record (instance id, title, prompt kind, question, option, waited, timeout) to the debug log.
+
+## [instances] Section
+
+How many dashboards a profile runs, and how you get back to one.
+
+```toml
+[instances]
+allow_multiple = false       # One dashboard per profile (default)
+dashboard_in_tmux = false    # Opt-in: run the dashboard in tmux so agent-deck reattaches to it
+follow_cwd_on_attach = false
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `allow_multiple` | bool | `false` | `false`: one dashboard per profile. Starting a second one stops at "agent-deck is already running for this profile", with the running dashboard's pid, start time and terminal. On a terminal it asks **Stop it and open the dashboard here? [y/N]**: yes stops the old dashboard with its normal shutdown (SIGTERM; sessions keep running in tmux) and opens the dashboard here; if it has not stopped after 10 seconds you are asked again before it is force-stopped. Only a process that is agent-deck is offered. `true`: several dashboards can run; only the first manages the notification bar. |
+| `dashboard_in_tmux` | bool | `false` | Run the dashboard inside its own small tmux server (`tmux -L agent-deck-ui`, session `deck-<profile>`), started without your `~/.tmux.conf`, with no prefix key and no status line. Typing `agent-deck` again from any plain shell attaches to that same running dashboard, for example after a dropped ssh connection. The newest terminal takes it over: the previous terminal is detached, so two terminals never share or fight over one dashboard. Quitting the dashboard ends the host session. Applies only when `agent-deck` is started outside tmux and `allow_multiple` is off. A dashboard already running from before you turned this on is offered for takeover, and the next one starts in tmux. |
+| `follow_cwd_on_attach` | bool | `false` | After returning from an attached session, update its project path from tmux's `pane_current_path`. |
 
 ## [interval_hooks.*] Section
 

@@ -1,0 +1,446 @@
+package main
+
+// Getting the dashboard back after its terminal went away (#3253).
+//
+// A dropped ssh connection often leaves the old dashboard running: sshd has
+// not noticed the client is gone, so no SIGHUP arrives, and the process
+// keeps the profile's primary role on a terminal nobody can see. Typing
+// agent-deck again used to stop at "already running for this profile" and
+// the user had to find and kill the old pid by hand.
+//
+// Two ways back, both keeping the one-dashboard-per-profile guard:
+//
+//   - Everyone: the "already running" exit names the running dashboard
+//     (pid, start time, terminal) and, on a terminal, offers to stop it and
+//     open the dashboard here. Yes sends SIGTERM (the normal shutdown path:
+//     sessions keep running in tmux), waits, and asks again before a
+//     SIGKILL. Only a pid that is provably an agent-deck process is offered.
+//
+//   - Opt-in [instances] dashboard_in_tmux = true: the dashboard runs inside
+//     its own small tmux server (-L agent-deck-ui, no user tmux.conf, prefix
+//     and status line off). Typing agent-deck from any plain shell attaches
+//     to that same running dashboard. attach -d detaches the previous
+//     terminal, so the newest terminal owns the dashboard and two terminals
+//     never fight over it. Quitting the dashboard ends the host session.
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/term"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+)
+
+// dashboardHostSocket is the tmux server (-L) that hosts the opt-in
+// dashboard. A dedicated server keeps the user's own tmux config, prefix and
+// sessions out of it, and its socket name is how the hosted dashboard knows
+// it is the hosted one (see isDashboardHostChild).
+const dashboardHostSocket = "agent-deck-ui"
+
+// primaryFreshness matches the ElectPrimary timeout used by the guard.
+const primaryFreshness = 30 * time.Second
+
+// dashboardHosted is true in the dashboard process that runs inside the
+// host server. Set once at startup by enterDashboardHostChild.
+var dashboardHosted bool
+
+// dashboardHostSessionName is the host session for a profile. It must not
+// start with agentdeck_: that prefix marks a managed session.
+func dashboardHostSessionName(profile string) string {
+	p := strings.TrimSpace(profile)
+	if p == "" {
+		p = session.DefaultProfile
+	}
+	var b strings.Builder
+	for _, r := range p {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return "deck-" + b.String()
+}
+
+type hostConditions struct {
+	enabled       *bool  // [instances] dashboard_in_tmux
+	tmuxEnv       string // $TMUX of the launching shell
+	webHeadless   bool
+	allowMultiple bool
+	hostChild     bool
+	// beforeExec runs just before this process becomes the tmux client
+	// (stops what this process already started, e.g. runtime health, when
+	// it hosts after a takeover). May be nil.
+	beforeExec func()
+}
+
+// shouldHostDashboard: only on opt-in, only from a plain shell (inside the
+// user's own tmux the outer-tmux rules apply), never for headless web, and
+// not with allow_multiple (those users want separate dashboards, and an
+// attach would hand them the existing one).
+func shouldHostDashboard(c hostConditions) bool {
+	return c.enabled != nil && *c.enabled &&
+		c.tmuxEnv == "" && !c.webHeadless && !c.allowMultiple && !c.hostChild
+}
+
+// dashboardHostCreateArgs starts the host server (if needed) with neutral
+// options and a detached session running this dashboard. One tmux
+// invocation, so the options are in place before the dashboard draws.
+func dashboardHostCreateArgs(name, exe string, args []string, width, height int) []string {
+	out := []string{"-L", dashboardHostSocket, "-f", "/dev/null", "start-server"}
+	for _, opt := range [][]string{
+		{"-g", "default-terminal", "screen-256color"},
+		{"-g", "prefix", "None"},
+		{"-g", "prefix2", "None"},
+		{"-g", "status", "off"},
+		{"-g", "escape-time", "10"},
+		{"-g", "set-clipboard", "on"},
+		{"-g", "mouse", "on"},
+		{"-ga", "terminal-overrides", ",*:Tc"},
+	} {
+		out = append(out, ";", "set-option")
+		out = append(out, opt...)
+	}
+	out = append(out, ";", "new-session", "-d", "-s", name)
+	if width > 0 && height > 0 {
+		out = append(out, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
+	}
+	out = append(out, exe)
+	return append(out, args...)
+}
+
+// dashboardHostAttachArgs attaches this terminal and detaches any other
+// client (-d): the newest terminal gets the dashboard.
+func dashboardHostAttachArgs(name string) []string {
+	return []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
+}
+
+// isDashboardHostChild reports whether this process runs in a pane of the
+// host server: $TMUX names the agent-deck-ui socket.
+func isDashboardHostChild(getenv func(string) string) bool {
+	raw := getenv("TMUX")
+	if raw == "" {
+		return false
+	}
+	path := raw
+	if i := strings.IndexByte(raw, ','); i >= 0 {
+		path = raw[:i]
+	}
+	return filepath.Base(path) == dashboardHostSocket
+}
+
+// enterDashboardHostChild runs first in main. In the hosted dashboard it
+// drops $TMUX/$TMUX_PANE so the dashboard behaves exactly as when started
+// from a plain shell: its tmux calls reach the user's server, not the host
+// server, attaching to a session works, and the nested/outer-tmux guards
+// do not fire.
+func enterDashboardHostChild() {
+	if !isDashboardHostChild(os.Getenv) {
+		return
+	}
+	dashboardHosted = true
+	_ = os.Unsetenv("TMUX")
+	_ = os.Unsetenv("TMUX_PANE")
+}
+
+func dashboardHostEnabled(settings session.InstanceSettings) bool {
+	return settings.GetDashboardInTmux()
+}
+
+// hostDashboardOrContinue attaches to (or starts) the hosted dashboard and
+// does not return when it does. It returns, and the caller boots a plain
+// dashboard, when hosting does not apply or tmux failed. A live dashboard
+// that is not hosted (started before the opt-in) is left to the
+// single-instance guard, which offers to take it over.
+func hostDashboardOrContinue(profile string, args []string, c hostConditions) {
+	if !shouldHostDashboard(c) {
+		return
+	}
+	tmuxBin, err := exec.LookPath("tmux")
+	if err != nil {
+		return
+	}
+	name := dashboardHostSessionName(resolvedProfileName(profile))
+	if !dashboardHostExists(tmuxBin, name) {
+		if _, live := primaryOwnerForProfile(profile); live {
+			return
+		}
+		if err := createDashboardHost(tmuxBin, name, args); err != nil && !dashboardHostExists(tmuxBin, name) {
+			fmt.Fprintf(os.Stderr, "Could not start the dashboard inside tmux (%v); starting it here instead.\n", err)
+			return
+		}
+	}
+	execDashboardHostAttach(tmuxBin, name, c.beforeExec)
+}
+
+func resolvedProfileName(profile string) string {
+	if p, err := session.ResolveProfileForStorageQuiet(profile); err == nil && p != "" {
+		return p
+	}
+	return session.GetEffectiveProfile(profile)
+}
+
+func dashboardHostExists(tmuxBin, name string) bool {
+	cmd := exec.Command(tmuxBin, "-L", dashboardHostSocket, "has-session", "-t", "="+name)
+	cmd.Env = inheritedEnviron()
+	return runBounded(cmd, 5*time.Second) == nil
+}
+
+func createDashboardHost(tmuxBin, name string, args []string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	w, h, _ := term.GetSize(int(os.Stdout.Fd()))
+	cmd := exec.Command(tmuxBin, dashboardHostCreateArgs(name, exe, args, w, h)...)
+	// The new server and session take this environment, as inherited (the
+	// -p flag travels in args, not in AGENTDECK_PROFILE).
+	cmd.Env = inheritedEnviron()
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := runBounded(cmd, 10*time.Second); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+		return err
+	}
+	return nil
+}
+
+func execDashboardHostAttach(tmuxBin, name string, beforeExec func()) {
+	if beforeExec != nil {
+		beforeExec()
+	}
+	argv := append([]string{"tmux"}, dashboardHostAttachArgs(name)...)
+	err := syscall.Exec(tmuxBin, argv, inheritedEnviron()) //nolint:forbidigo // the user's own terminal client
+	fmt.Fprintf(os.Stderr, "Could not attach to the dashboard in tmux (%v).\n", err)
+	fmt.Fprintf(os.Stderr, "Attach by hand: tmux -L %s attach -t %s\n", dashboardHostSocket, name)
+	exitCLI(1)
+}
+
+func runBounded(cmd *exec.Cmd, d time.Duration) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(d):
+		_ = cmd.Process.Kill()
+		<-done
+		return fmt.Errorf("tmux timed out after %s", d)
+	}
+}
+
+// primaryOwnerForProfile reads the profile's live dashboard without
+// creating or writing anything (read-only, no schema init).
+func primaryOwnerForProfile(profile string) (statedb.PrimaryInfo, bool) {
+	p, err := session.ResolveProfileForStorageQuiet(profile)
+	if err != nil {
+		return statedb.PrimaryInfo{}, false
+	}
+	dir, err := session.GetProfileDir(p)
+	if err != nil {
+		return statedb.PrimaryInfo{}, false
+	}
+	db, err := statedb.OpenReadOnlyLive(filepath.Join(dir, "state.db"))
+	if err != nil {
+		return statedb.PrimaryInfo{}, false
+	}
+	defer func() { _ = db.Close() }()
+	owner, ok, err := db.PrimaryOwner(primaryFreshness)
+	if err != nil {
+		return statedb.PrimaryInfo{}, false
+	}
+	return owner, ok
+}
+
+// --- the "already running" exit ---
+
+type takeoverOps struct {
+	isAgentDeck func(pid int) bool
+	alive       func(pid int) bool
+	signal      func(pid int, sig syscall.Signal) error
+	tty         func(pid int) string
+	sleep       func(time.Duration)
+	waitFor     time.Duration
+	waitStep    time.Duration
+	hostEnabled bool
+}
+
+func realTakeoverOps(hostEnabled bool) takeoverOps {
+	return takeoverOps{
+		isAgentDeck: func(pid int) bool {
+			return strings.HasPrefix(filepath.Base(psField(pid, "comm=")), "agent-deck")
+		},
+		alive: func(pid int) bool {
+			p, err := os.FindProcess(pid)
+			return err == nil && p.Signal(syscall.Signal(0)) == nil
+		},
+		signal: func(pid int, sig syscall.Signal) error { return syscall.Kill(pid, sig) },
+		tty: func(pid int) string {
+			t := psField(pid, "tty=")
+			if t == "?" || t == "??" {
+				return ""
+			}
+			return t
+		},
+		sleep:       time.Sleep,
+		waitFor:     10 * time.Second,
+		waitStep:    200 * time.Millisecond,
+		hostEnabled: hostEnabled,
+	}
+}
+
+func psField(pid int, field string) string {
+	cmd := exec.Command("ps", "-o", field, "-p", strconv.Itoa(pid))
+	var out strings.Builder
+	cmd.Stdout = &out
+	if runBounded(cmd, 3*time.Second) != nil {
+		return ""
+	}
+	return strings.TrimSpace(out.String())
+}
+
+// alreadyRunningText is the "already running" message. It names the
+// running dashboard and the way back.
+func alreadyRunningText(owner statedb.PrimaryInfo, hostEnabled bool) string {
+	return alreadyRunningTextTTY(owner, "", hostEnabled)
+}
+
+func alreadyRunningTextTTY(owner statedb.PrimaryInfo, tty string, hostEnabled bool) string {
+	var b strings.Builder
+	if owner.PID <= 0 {
+		b.WriteString("Error: agent-deck is already running for this profile\n")
+		b.WriteString("Set [instances] allow_multiple = true in config.toml to allow multiple instances\n")
+		return b.String()
+	}
+	where := ""
+	if !owner.Started.IsZero() {
+		where = ", started " + owner.Started.Format("Mon 2 Jan 15:04")
+	}
+	if tty != "" {
+		where += ", on " + tty
+	}
+	fmt.Fprintf(&b, "Error: agent-deck is already running for this profile (pid %d%s).\n\n", owner.PID, where)
+	b.WriteString("If its terminal is gone (a dropped ssh connection, a closed window),\n")
+	b.WriteString("stop it and run agent-deck again:\n\n")
+	fmt.Fprintf(&b, "  kill %d\n\n", owner.PID)
+	b.WriteString("Sessions keep running in tmux; nothing is lost.\n")
+	if hostEnabled {
+		b.WriteString("That dashboard was started outside tmux, so it cannot be reattached.\n")
+		b.WriteString("Once it is stopped, agent-deck starts in tmux and reattaches from then on.\n")
+	} else {
+		b.WriteString("To reattach to the running dashboard next time instead, set\n")
+		b.WriteString("  [instances] dashboard_in_tmux = true\n")
+		b.WriteString("in config.toml.\n")
+	}
+	b.WriteString("Set [instances] allow_multiple = true in config.toml to allow multiple instances\n")
+	return b.String()
+}
+
+// offerTakeover prints the "already running" message and, when the owner
+// is provably an agent-deck process, asks to stop it. It returns true once
+// the old dashboard is gone, so the caller can take the primary role.
+func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops takeoverOps) bool {
+	tty := ""
+	if ops.tty != nil && owner.PID > 0 {
+		tty = ops.tty(owner.PID)
+	}
+	fmt.Fprint(out, alreadyRunningTextTTY(owner, tty, ops.hostEnabled))
+	if owner.PID <= 0 || !ops.isAgentDeck(owner.PID) {
+		return false
+	}
+	r := bufio.NewReader(in)
+	ask := func(q string) bool {
+		fmt.Fprintf(out, "\n%s [y/N] ", q)
+		line, _ := r.ReadString('\n')
+		a := strings.ToLower(strings.TrimSpace(line))
+		return a == "y" || a == "yes"
+	}
+	waitGone := func() bool {
+		for waited := time.Duration(0); waited < ops.waitFor; waited += ops.waitStep {
+			if !ops.alive(owner.PID) {
+				return true
+			}
+			ops.sleep(ops.waitStep)
+		}
+		return !ops.alive(owner.PID)
+	}
+	if !ask("Stop it and open the dashboard here?") {
+		fmt.Fprintln(out, "Left it running.")
+		return false
+	}
+	if err := ops.signal(owner.PID, syscall.SIGTERM); err != nil {
+		fmt.Fprintf(out, "Could not stop pid %d: %v\n", owner.PID, err)
+		return false
+	}
+	if waitGone() {
+		fmt.Fprintln(out, "Stopped. Opening the dashboard here.")
+		return true
+	}
+	if !ask(fmt.Sprintf("It did not stop within %s (its terminal may be stuck). Force-stop it?", ops.waitFor)) {
+		fmt.Fprintln(out, "Left it running.")
+		return false
+	}
+	if err := ops.signal(owner.PID, syscall.SIGKILL); err != nil {
+		fmt.Fprintf(out, "Could not stop pid %d: %v\n", owner.PID, err)
+		return false
+	}
+	if waitGone() {
+		fmt.Fprintln(out, "Stopped. Opening the dashboard here.")
+		return true
+	}
+	fmt.Fprintf(out, "pid %d is still running.\n", owner.PID)
+	return false
+}
+
+// handlePrimaryTaken runs when ElectPrimary says another dashboard holds
+// the profile. It returns only when this process became the primary.
+func handlePrimaryTaken(db *statedb.StateDB, profile string, args []string, c hostConditions) {
+	hostEnabled := c.enabled != nil && *c.enabled
+	owner, ok, _ := db.PrimaryOwner(primaryFreshness)
+	if !ok {
+		owner = statedb.PrimaryInfo{}
+	}
+	if ok && term.IsTerminal(int(os.Stdin.Fd())) {
+		if offerTakeover(os.Stdin, os.Stdout, owner, realTakeoverOps(hostEnabled)) {
+			if isFirst, err := db.ElectPrimary(primaryFreshness); err == nil && isFirst {
+				if shouldHostDashboard(c) {
+					// Hand the role to the hosted dashboard we are about to start.
+					_ = db.ResignPrimary()
+					_ = db.UnregisterInstance()
+					hostDashboardOrContinue(profile, args, c)
+					// Hosting failed: carry on here as the primary.
+					if again, err := db.ElectPrimary(primaryFreshness); err == nil && again {
+						_ = db.RegisterInstance(true)
+						return
+					}
+				} else {
+					return
+				}
+			}
+			fmt.Println("Another dashboard took over first; not starting a second one.")
+		}
+	} else {
+		fmt.Print(alreadyRunningText(owner, hostEnabled))
+	}
+	if dashboardHosted {
+		// The host pane closes when this exits; keep the message readable.
+		fmt.Print("\nPress Enter to close.")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+	exitCLI(1)
+}

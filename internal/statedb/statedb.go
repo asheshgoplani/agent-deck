@@ -2099,6 +2099,41 @@ func pidAlive(pid int) bool {
 	return proc.Signal(syscall.Signal(0)) == nil
 }
 
+// PrimaryInfo identifies the instance that holds the primary role.
+type PrimaryInfo struct {
+	PID     int
+	Started time.Time
+}
+
+// PrimaryOwner returns the live primary instance other than this process:
+// fresh heartbeat (within timeout), is_primary set, pid alive. ok is false
+// when there is none. Read-only; ElectPrimary stays the only writer. The
+// "already running" exit uses it to name the dashboard it refuses to
+// duplicate, so the user can take it over instead of hunting a pid (#3253).
+func (s *StateDB) PrimaryOwner(timeout time.Duration) (PrimaryInfo, bool, error) {
+	cutoff := time.Now().Add(-timeout).Unix()
+	rows, err := s.db.Query(
+		"SELECT pid, started FROM instance_heartbeats WHERE is_primary = 1 AND heartbeat >= ? ORDER BY heartbeat DESC",
+		cutoff,
+	)
+	if err != nil {
+		return PrimaryInfo{}, false, fmt.Errorf("statedb: primary owner: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pid int
+		var started int64
+		if err := rows.Scan(&pid, &started); err != nil {
+			return PrimaryInfo{}, false, fmt.Errorf("statedb: primary owner: %w", err)
+		}
+		if pid == s.pid || !pidAlive(pid) {
+			continue
+		}
+		return PrimaryInfo{PID: pid, Started: time.Unix(started, 0)}, true, nil
+	}
+	return PrimaryInfo{}, false, rows.Err()
+}
+
 // ResignPrimary clears the is_primary flag for this process.
 func (s *StateDB) ResignPrimary() error {
 	_, err := s.db.Exec(
