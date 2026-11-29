@@ -192,9 +192,18 @@ func (h *Home) applyRemoteSessionsSnapshot(snap remoteSessionsCache) {
 		// live fetch path does. Without this, every cached session renders
 		// and routes with an empty remote name until live data lands, which
 		// is exactly the startup window this cache exists to cover.
+		// A snapshot written by an older build holds rows as the remote
+		// sent them: they pass the same gate as a live fetch (malformed
+		// IDs dropped, text cleaned).
+		kept := sessions[:0]
 		for i := range sessions {
+			if !session.SanitizeRemoteSession(name, &sessions[i]) {
+				continue
+			}
 			sessions[i].RemoteName = name
+			kept = append(kept, sessions[i])
 		}
+		sessions = kept
 		h.remoteSessions[name] = sessions
 		h.remoteFromCache[name] = true
 		h.remoteFetchedAt[name] = fetched

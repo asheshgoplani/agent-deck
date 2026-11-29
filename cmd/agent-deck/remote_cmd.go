@@ -22,6 +22,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/provider"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
@@ -879,12 +880,12 @@ func handleRemoteSessions(args []string) {
 		sessions, _, err := runner.FetchSessions(ctx)
 		if !addRemoteSessionFetch(&output, name, rc.Host, sessions, err) {
 			if !jsonOutput {
-				fmt.Printf("  [%s] Error: %v\n", name, err)
+				fmt.Printf("  [%s] Error: %s\n", name, termtext.CleanLines(err.Error()))
 			} else if !envelope {
 				// #3107: the bare array has no room for errors. Keep stdout a
 				// valid array and say it on stderr, so `[]` is never read as
 				// "reachable, no sessions".
-				fmt.Fprintf(os.Stderr, "[%s] Error: %v\n", name, err)
+				fmt.Fprintf(os.Stderr, "[%s] Error: %s\n", name, termtext.CleanLines(err.Error()))
 			}
 			continue
 		}

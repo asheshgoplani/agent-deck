@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
@@ -92,7 +93,7 @@ func runRemoteTimerInstall(ctx context.Context, remotes map[string]session.Remot
 		inst, err := mgr.InstallUpdateTimer(ctx, false)
 		row.Action, row.Migrated, row.Summary = inst.Action, inst.Migrated, inst.Summary()
 		if err != nil {
-			row.Error = err.Error()
+			row.Error = termtext.CleanLines(err.Error())
 			row.Summary = ""
 		} else {
 			row.OK = true

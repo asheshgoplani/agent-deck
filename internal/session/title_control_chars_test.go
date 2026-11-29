@@ -59,12 +59,13 @@ func TestSetTitleThreadSafe_CleansControlCharacters(t *testing.T) {
 }
 
 // A remote host's `list --json` titles and groups are rendered in the TUI.
+// Escape sequences go whole (RS-3), so no "]52;" or "[2J" body is left.
 func TestParseRemoteSessions_CleansTitleAndGroup(t *testing.T) {
 	rows, err := parseRemoteSessions([]byte(`[{"id":"a","title":"t\u001b]52;c;aGk=\u0007x","group":"g\u001b[2Jy","tool":"claude","status":"idle"}]`))
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("parse: rows=%d err=%v", len(rows), err)
 	}
-	if rows[0].Title != "t]52;c;aGk=x" || rows[0].Group != "g[2Jy" {
+	if rows[0].Title != "tx" || rows[0].Group != "gy" {
 		t.Fatalf("title=%q group=%q", rows[0].Title, rows[0].Group)
 	}
 }

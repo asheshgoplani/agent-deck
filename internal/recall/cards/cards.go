@@ -20,6 +20,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // FormatVersion is the export format; an import refuses a newer one.
@@ -259,6 +260,7 @@ var (
 	ErrOwnCards       = errors.New("recall import: the stream was exported by this machine; refused")
 	ErrVersion        = errors.New("recall import: the stream is a newer format than this agent-deck reads")
 	ErrHostUIDChanged = errors.New("recall import: host_uid mismatch")
+	ErrUnsafeHostUID  = errors.New("recall import: the stream's host_uid has control characters; refused")
 	ErrAliasTaken     = errors.New("recall import: host_uid already known under another alias")
 )
 
@@ -299,6 +301,13 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 	if h.Version > FormatVersion {
 		return res, ErrVersion
 	}
+	// The stream comes from another machine, possibly compromised. Keys
+	// (host_uid, harness, profile, native ids, kinds) are refused when they
+	// carry controls; display text is cleaned before it is stored, since
+	// recall pull, search, show and list print it (termtext).
+	if !termtext.Safe(h.HostUID) {
+		return res, ErrUnsafeHostUID
+	}
 	own, err := st.HostUID()
 	if err != nil {
 		return res, err
@@ -336,10 +345,11 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 		switch probe.Kind {
 		case KindSession:
 			var s Session
-			if err := json.Unmarshal(line, &s); err != nil || s.NativeID == "" || s.Harness == "" {
+			if err := json.Unmarshal(line, &s); err != nil || s.NativeID == "" || s.Harness == "" || !safeKeys(s.Harness, s.Profile, s.NativeID, s.DeckID) {
 				res.Skipped++
 				continue
 			}
+			cleanFields(&s.Repo, &s.Branch, &s.Title, &s.TitleSrc, &s.Model)
 			if _, err := tx.Exec(`INSERT INTO session(host_uid, harness, profile, native_id, deck_id, repo, branch, title, title_src, started_at, ended_at,
 				turns, tool_calls, errors, interrupts, compacts, model, is_sidechain, text_tier, digest_only, derived_rev)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'none', 1, ?)
@@ -354,10 +364,12 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			res.Sessions++
 		case KindCard:
 			var c Card
-			if err := json.Unmarshal(line, &c); err != nil {
+			if err := json.Unmarshal(line, &c); err != nil || !safeKeys(c.Harness, c.Profile, c.NativeID) {
 				res.Skipped++
 				continue
 			}
+			cleanFields(&c.Title, &c.Hints, &c.Tags)
+			c.Summary, c.Preview = termtext.CleanText(c.Summary), termtext.CleanText(c.Preview)
 			id, err := sessID(c.Harness, c.Profile, c.NativeID)
 			if err != nil {
 				res.Skipped++
@@ -371,10 +383,13 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			res.Cards++
 		case KindArtifact:
 			var a Artifact
-			if err := json.Unmarshal(line, &a); err != nil || a.ArtKind == "" || a.Producer == "" {
+			if err := json.Unmarshal(line, &a); err != nil || a.ArtKind == "" || a.Producer == "" ||
+				!safeKeys(a.Harness, a.Profile, a.NativeID, a.ArtKind, a.Producer, a.ProducerVer) {
 				res.Skipped++
 				continue
 			}
+			a.Body = termtext.CleanText(a.Body)
+			a.BodyJSON = cleanJSONText(a.BodyJSON)
 			id, err := sessID(a.Harness, a.Profile, a.NativeID)
 			if err != nil {
 				res.Skipped++
@@ -390,7 +405,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			res.Artifacts++
 		case KindEdge:
 			var e Edge
-			if err := json.Unmarshal(line, &e); err != nil {
+			if err := json.Unmarshal(line, &e); err != nil || !safeKeys(e.Harness, e.Profile, e.FromNative, e.ToNative, e.EdgeKind) {
 				res.Skipped++
 				continue
 			}
@@ -450,6 +465,61 @@ func Cursor(st *store.Store, alias string) (int64, error) {
 	var ts int64
 	_, _ = fmt.Sscan(cursor, &ts)
 	return ts, nil
+}
+
+// cleanJSONText returns doc with every string in it cleaned (CleanText),
+// re-encoded; "" when doc is not JSON. recall show and context print it.
+func cleanJSONText(doc string) string {
+	if strings.TrimSpace(doc) == "" {
+		return doc
+	}
+	var v any
+	if json.Unmarshal([]byte(doc), &v) != nil {
+		return ""
+	}
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(cleanJSONValue(v)) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+func cleanJSONValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		return termtext.CleanText(t)
+	case []any:
+		for i := range t {
+			t[i] = cleanJSONValue(t[i])
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[termtext.CleanField(k)] = cleanJSONValue(val)
+		}
+		return out
+	}
+	return v
+}
+
+// safeKeys reports whether every key of an imported line needs no cleaning.
+func safeKeys(keys ...string) bool {
+	for _, k := range keys {
+		if !termtext.Safe(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanFields cleans imported one-line display fields in place.
+func cleanFields(fields ...*string) {
+	for _, f := range fields {
+		*f = termtext.CleanField(*f)
+	}
 }
 
 func boolInt(b bool) int {

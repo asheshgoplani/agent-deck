@@ -135,7 +135,7 @@ func TestOpenCode2RemoteDisplayIdentity(t *testing.T) {
 		{"opencode", "", "opencode"},
 		{"claude", "opencode2", "claude"},
 	} {
-		payload, err := json.Marshal(map[string]string{"tool": tc.tool, "command": tc.command})
+		payload, err := json.Marshal(map[string]string{"id": "oc2-1", "tool": tc.tool, "command": tc.command})
 		if err != nil {
 			t.Fatal(err)
 		}

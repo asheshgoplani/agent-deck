@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/sshcontrol"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // RemoteChannel is the local end of one persistent ssh session per remote
@@ -781,7 +782,13 @@ func (c *RemoteChannel) readLoop(r *bufio.Reader, gen uint64, maxFrame int) {
 			continue
 		}
 		if reply.Event == "pane" {
-			c.publish(RemoteChange{Remote: c.name, Pane: &RemotePaneEvent{Session: reply.Session, Content: reply.Stdout, Err: reply.Error}})
+			// The pane is drawn in the TUI preview: colours stay, every
+			// other sequence goes whole. A malformed session ID is refused.
+			if !ValidRemoteSessionID(reply.Session) {
+				sessionLog.Warn("remote_channel_pane_refused", slog.String("remote", c.name), slog.String("reason", "malformed session id"))
+				continue
+			}
+			c.publish(RemoteChange{Remote: c.name, Pane: &RemotePaneEvent{Session: reply.Session, Content: termtext.CleanKeepSGR(reply.Stdout), Err: termtext.CleanLines(reply.Error)}})
 			continue
 		}
 		if reply.ID == 0 {
@@ -1051,14 +1058,14 @@ func (c *RemoteChannel) roundTrip(ctx context.Context, req remoteChannelRequest)
 		}
 		c.noteReplyStamp(req.Args, r.Stamp)
 		if r.Error != "" {
-			return r, fmt.Errorf("ssh command failed: %s", r.Error)
+			return r, fmt.Errorf("ssh command failed: %s", termtext.CleanLines(r.Error))
 		}
 		if r.Code != 0 {
 			detail := r.Stderr
 			if strings.TrimSpace(detail) == "" {
 				detail = strings.TrimSpace(r.Stdout)
 			}
-			return r, fmt.Errorf("ssh command failed: exit status %d: %s", r.Code, detail)
+			return r, fmt.Errorf("ssh command failed: exit status %d: %s", r.Code, termtext.CleanLines(detail))
 		}
 		return r, nil
 	case <-ctx.Done():
