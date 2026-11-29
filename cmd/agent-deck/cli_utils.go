@@ -92,9 +92,12 @@ func tmuxProbeBounded(args ...string) ([]byte, error) {
 	// These probes reach the server named by $TMUX, so they run that socket's
 	// binary ([tmux.binaries]); a tmux client only talks to a server of its
 	// own version.
-	// #nosec G204 -- "tmux" or the user's configured path, and args are passed
-	// as an argv slice, never through a shell; callers supply only internal tmux probes.
-	cmd := exec.CommandContext(ctx, tmuxBinaryForEnv(), tmuxutf8.Prepend(args)...)
+	//
+	// Trust: $TMUX only picks a key. Its socket base name is looked up in the
+	// user's own [tmux.binaries] (config.toml); the binary run is that
+	// configured path, or "tmux" resolved through the user's own PATH. Every
+	// caller passes literal display-message argv, there is no shell.
+	cmd := exec.CommandContext(ctx, tmuxBinaryForEnv(), tmuxutf8.Prepend(args)...) //nolint:gosec // G204/G702: binary is "tmux" or the user's own [tmux.binaries] path ($TMUX only selects the key), argv is literal probes, no shell
 	cmd.WaitDelay = 2 * time.Second
 	return cmd.Output()
 }
