@@ -263,13 +263,16 @@ func restartedPanePID(i *Instance) int {
 // only), it is what keeps the old process's late SessionEnd from reading as
 // an error of the resumed one, and a restart of a session that reads error
 // or is busy has the same race (issue #3264). Nothing is written when either
-// pid is unknown or the pane process did not change.
+// pid is unknown or the pane process did not change. The new process's start
+// time is recorded with its pid, so a later process that reuses the pid is
+// not taken for it; when it cannot be read the record is still written (it
+// replaces an older one) without it, and then it suppresses nothing.
 func recordRestartSwap(i *Instance, oldPID int, at time.Time) {
 	if i == nil || oldPID <= 0 {
 		return
 	}
 	if pid := restartedPanePID(i); pid > 0 && pid != oldPID {
-		writeRestartFile(i.ID, ".swap.json", restartSwap{OldPID: oldPID, NewPID: pid, At: at})
+		writeRestartFile(i.ID, ".swap.json", restartSwap{OldPID: oldPID, NewPID: pid, NewStart: restartProcessStart(pid), At: at})
 	}
 }
 
@@ -280,9 +283,14 @@ func recordRestartSwap(i *Instance, oldPID int, at time.Time) {
 // restart that records a swap overwrites it; a later spawn of any kind ends
 // the process it names, which retires it.
 type restartSwap struct {
-	OldPID int       `json:"old_pid"`
-	NewPID int       `json:"new_pid"`
-	At     time.Time `json:"at"`
+	OldPID int `json:"old_pid"`
+	NewPID int `json:"new_pid"`
+	// NewStart is the start time of the process NewPID named when the record
+	// was written (restartProcessStart), so a later process that reuses the
+	// pid within the record's lifetime is not taken for it. Empty when it
+	// could not be read, or in a record an older build wrote.
+	NewStart string    `json:"new_start,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // HookDeadNotOwnProcess reports whether a "dead" hook record (SessionEnd)
@@ -304,7 +312,12 @@ func HookDeadNotOwnProcess(instanceID, hookStatus string, hookAt time.Time) bool
 // HookDeadFromEarlierSpawn keeps it; it can even land over the new process's
 // SessionStart. It is the old one's while the process the restart started is
 // still alive: Claude runs as the pane's command, so its own exit ends that
-// process. Once it is gone the record decides again, as before.
+// process. Once it is gone the record decides again, as before. "Alive" means
+// that exact process: the pid is alive and its start time is the recorded
+// one. A pid alone does not name it, since the record lives up to a day and
+// the OS reuses pids. A record without a start time (an older build, or one
+// that could not be read) or a start time that cannot be read now does not
+// prove that process is alive, so the dead hook is honoured as before.
 func hookDeadFromRestartedAwayProcess(instanceID, hookStatus string, hookAt time.Time) bool {
 	if hookStatus != "dead" || hookAt.IsZero() || instanceID == "" {
 		return false
@@ -324,7 +337,17 @@ func hookDeadFromRestartedAwayProcess(instanceID, hookStatus string, hookAt time
 	if hookAt.Before(sw.At.Truncate(time.Second)) {
 		return false // older than the restart: HookDeadFromEarlierSpawn's case
 	}
-	return restartPIDAlive(sw.NewPID)
+	if sw.NewStart == "" || !restartPIDAlive(sw.NewPID) {
+		return false
+	}
+	// A SessionEnd the new process itself writes while it is still alive for
+	// a moment during its shutdown is also ignored here. That is acceptable:
+	// the pane/tmux check runs before the hook record (and, with the record
+	// set aside, the pane decides the status), so it reports the real exit
+	// once the process is gone; and this suppression lasts only while that
+	// exact process (pid and start time) is alive.
+	start := restartProcessStart(sw.NewPID)
+	return start != "" && start == sw.NewStart
 }
 
 var restartPIDRetryDelay = 200 * time.Millisecond
@@ -355,6 +378,17 @@ var instancePanePID = func(i *Instance) int {
 		return 0
 	}
 	return pid
+}
+
+// restartProcessStart is the start time of the process holding pid now, or ""
+// when it cannot be read (a seam for tests). It tells the process a restart
+// started from a later one that reuses its pid.
+var restartProcessStart = func(pid int) string {
+	start, err := tmux.ProcessStartTime(pid)
+	if err != nil {
+		return ""
+	}
+	return start
 }
 
 var restartPIDAlive = func(pid int) bool {

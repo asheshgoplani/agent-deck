@@ -10,6 +10,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Issue #3264 parity (review F2): a restart kills the old Claude after its
@@ -46,7 +47,10 @@ func TestRefreshSnapshotHookStatuses_Issue3264RestartOldSessionEndNotError(t *te
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			body, _ := json.Marshal(map[string]any{"old_pid": gone, "new_pid": tc.newPID, "at": began})
+			// new_start is the start time the restart reads when it writes
+			// the record; a pid that is gone has none.
+			start, _ := tmux.ProcessStartTime(tc.newPID)
+			body, _ := json.Marshal(map[string]any{"old_pid": gone, "new_pid": tc.newPID, "new_start": start, "at": began})
 			if err := os.WriteFile(path, body, 0o600); err != nil {
 				t.Fatal(err)
 			}

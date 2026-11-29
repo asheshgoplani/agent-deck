@@ -1941,6 +1941,18 @@ func readProcessIdentity(budget context.Context, pid int) (string, error) {
 	return identity, nil
 }
 
+// ProcessStartTime returns the start time of the process that holds pid now,
+// as readProcessIdentity reads it (Linux /proc/<pid>/stat starttime, macOS
+// `ps -o lstart=`): an opaque token that tells one process holding a pid from
+// a later one that reuses it. Only equality between two reads is meaningful.
+// An error means it could not be read, never that the process changed.
+func ProcessStartTime(pid int) (string, error) {
+	if pid <= 0 {
+		return "", fmt.Errorf("invalid pid %d", pid)
+	}
+	return readProcessIdentity(context.Background(), pid)
+}
+
 // processIdentityOf is the seam the PID-reuse tests swap to make a pid appear
 // to change hands mid-grace. Forcing a real reuse would take a full pid_max
 // wrap inside a 100ms window.
