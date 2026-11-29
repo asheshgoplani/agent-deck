@@ -864,7 +864,7 @@ func (h *Home) renderFrame() string {
 		versionStyle := lipgloss.NewStyle().
 			Foreground(ColorComment).
 			Faint(true)
-		versionBadge = versionStyle.Render("v" + Version)
+		versionBadge = versionStyle.Render(headerVersionBadgeText(Version, h.updateInfo))
 	}
 
 	// Width-aware assembly (issue: optional fields rendering at the far

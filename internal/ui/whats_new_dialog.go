@@ -152,7 +152,7 @@ func NewWhatsNewDialog() *WhatsNewDialog {
 	return &WhatsNewDialog{
 		comment:   ti,
 		openStore: reportloop.Default,
-		fetch:     reportloop.FetchChangelog,
+		fetch:     defaultWhatsNewFetch(),
 		exe:       os.Executable,
 		run:       runWhatsNewCLI,
 		now:       time.Now,
