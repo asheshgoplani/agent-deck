@@ -64,6 +64,18 @@ body[data-rail="hidden"] .rightrail { display: none; }
   color: var(--text-hi);
   letter-spacing: -0.01em;
 }
+.top-brand .brand-stack { display: flex; flex-direction: column; justify-content: center; }
+.top-brand .brand-stack.has-version { line-height: 1.15; }
+/* Only with a version under it: keeps the fixture/dev layout (and its baselines) unchanged. */
+.top-brand .brand-stack.has-version .brand-text { white-space: nowrap; }
+.top-brand .top-version {
+  align-self: flex-start;
+  background: transparent; border: 0; padding: 0; margin: 0;
+  font-family: var(--mono); font-size: 10px; line-height: 1.2;
+  color: var(--muted); cursor: pointer;
+}
+.top-brand .top-version:hover, .top-brand .top-version:focus-visible { color: var(--text); }
+.top-brand .top-version .top-version-update { color: var(--tn-yellow); }
 .top-brand .brand-text .dim {
   color: var(--muted);
   font-weight: 500;
@@ -602,7 +614,10 @@ body[data-rail="hidden"] .rightrail { display: none; }
 .whats-new .wn-muted { font-family: var(--mono); font-size: 12px; color: var(--muted); }
 .whats-new .wn-head { font-family: var(--mono); font-size: 12px; color: var(--text-hi); margin-bottom: 4px; }
 .whats-new .wn-date { color: var(--muted); }
-.whats-new .wn-items { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); display: flex; flex-direction: column; gap: 4px; }
+.whats-new .wn-items { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.45; color: var(--text); list-style: disc outside; }
+.whats-new .wn-items li { display: list-item; margin-bottom: 8px; }
+.whats-new .wn-items li:last-child { margin-bottom: 0; }
+.whats-new .wn-items li::marker { color: var(--muted); }
 
 /* attach list (mcps, skills, children) */
 .attach-list { display: flex; flex-direction: column; gap: 4px; }

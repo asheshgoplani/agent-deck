@@ -52,4 +52,14 @@ describe('Settings version block', () => {
     fireEvent.click(q(c, 'settings-whats-new'))
     await waitFor(() => expect(whatsNewSignal.value.open).toBe(true))
   })
+
+  it("What's new replaces Settings instead of stacking on it", async () => {
+    const c = await mount({ version: '1.16.41' })
+    const { infoDrawerOpenSignal } = await import('../../../internal/web/static/app/state.js')
+    const { whatsNewSignal } = await import('../../../internal/web/static/app/version.js')
+    infoDrawerOpenSignal.value = true
+    fireEvent.click(q(c, 'settings-whats-new'))
+    await waitFor(() => expect(whatsNewSignal.value.open).toBe(true))
+    expect(infoDrawerOpenSignal.value).toBe(false)
+  })
 })

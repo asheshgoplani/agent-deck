@@ -7,7 +7,8 @@
 import { html } from 'htm/preact'
 import { Logo, Icon, ICONS } from './icons.js'
 import { menuModelSignal } from './dataModel.js'
-import { connectionSignal, profilesSignal, commandCenterSignal, openTab } from './state.js'
+import { connectionSignal, profilesSignal, commandCenterSignal, openTab, settingsSignal } from './state.js'
+import { isReleaseVersion, openWhatsNew } from './version.js'
 import {
   activeTabSignal, paletteOpenSignal, tweaksOpenSignal,
   railSignal, profileSignal,
@@ -17,6 +18,20 @@ import { tabStrip } from './paneRegistry.js'
 
 // Tab order and labels come from the pane registry (issue #2137).
 const TABS = tabStrip()
+
+// TopbarVersion: the one always-visible version (the footer is hidden on
+// phones). Release versions only; tapping it opens What's new. A newer
+// release adds a small calm arrow; the full "update available: X" is in the
+// title (the footer and Settings spell it out where there is room).
+function TopbarVersion() {
+  const s = settingsSignal.value
+  if (!s || !isReleaseVersion(s.version)) return null
+  const version = String(s.version).trim().replace(/^v/i, '')
+  const update = s.updateAvailable === true && s.latestVersion ? s.latestVersion : ''
+  const title = update ? `agent-deck ${version} · update available: ${update} · What's new` : `agent-deck ${version} · What's new`
+  return html`<button type="button" class="top-version" data-testid="topbar-version"
+      title=${title} aria-label=${title} onClick=${() => openWhatsNew()}>${version}${update && html`<span class="top-version-update" data-testid="topbar-version-update" aria-hidden="true"> ↑</span>`}</button>`
+}
 
 export function Topbar() {
   const activeTab = activeTabSignal.value
@@ -37,7 +52,10 @@ export function Topbar() {
     <header class="topbar">
       <div class="top-brand">
         <${Logo}/>
-        <div class="brand-text">agent-deck<span class="dim">web</span></div>
+        <div class=${`brand-stack ${isReleaseVersion(settingsSignal.value?.version) ? 'has-version' : ''}`}>
+          <div class="brand-text">agent-deck<span class="dim">web</span></div>
+          <${TopbarVersion}/>
+        </div>
       </div>
       <div class="top-mid">
         <button class="top-search" onClick=${() => (paletteOpenSignal.value = true)}>
