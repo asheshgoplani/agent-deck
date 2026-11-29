@@ -8,8 +8,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // keySenderExec is a swappable seam for the tmux subprocesses spawned by the
@@ -372,6 +374,7 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 		content = strings.ReplaceAll(content, "\r\n", "\n")
 		content = strings.ReplaceAll(content, "\r", "\n")
 	}
+	content = stripMessageControls(content)
 	if len(content) <= canonicalSafeBytes && !strings.Contains(content, "\n") && !s.framesPastesForSend() {
 		if err := beforeKeyBatch(before); err != nil {
 			return err
@@ -424,6 +427,54 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 		return s.sendKeysChunkedFallbackChecked(target, content, before)
 	}
 	return err
+}
+
+// stripMessageControls drops escape sequences whole (termtext.SkipEscape),
+// the C0 controls other than TAB and LF, DEL and the C1 controls from a
+// message body. The body is text: an embedded ESC[201~ would end the
+// bracketed paste early and turn the rest of the body into keystrokes (one
+// send, several submissions), and other escapes would drive the receiving
+// TUI. A whole sequence goes, not only its ESC, so a pane captured with
+// colours (send output to session) arrives as its text, not "[1;32m...".
+// CR is normalized to LF before this runs.
+func stripMessageControls(content string) string {
+	var b strings.Builder
+	next := func(at int) (rune, int, bool) {
+		if at >= len(content) {
+			return 0, 0, false
+		}
+		r, size := utf8.DecodeRuneInString(content[at:])
+		return r, size, true
+	}
+	for i := 0; i < len(content); {
+		if content[i] == 0x1b {
+			if b.Cap() == 0 {
+				b.Grow(len(content))
+				b.WriteString(content[:i])
+			}
+			i = termtext.SkipEscape(next, i+1)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(content[i:])
+		if r == utf8.RuneError && size == 1 {
+			// A stray byte is kept as is, except 0x80-0x9f, which an 8-bit
+			// terminal reads as C1 (0x9b is CSI).
+			r = rune(content[i])
+		}
+		if r != '\t' && r != '\n' && (r < 0x20 || (r >= 0x7f && r <= 0x9f)) {
+			if b.Cap() == 0 {
+				b.Grow(len(content))
+				b.WriteString(content[:i])
+			}
+		} else if b.Cap() > 0 {
+			b.WriteString(content[i : i+size])
+		}
+		i += size
+	}
+	if b.Cap() == 0 {
+		return content
+	}
+	return b.String()
 }
 
 // resolvePaneID returns the immutable `#{pane_id}` (e.g. "%17") currently
@@ -795,6 +846,9 @@ func (s *Session) InsertTextToPrimaryWindowChecked(text string, before func() er
 	if strings.ContainsAny(text, "\r\n") {
 		return ErrInsertHasLineBreak
 	}
+	// The text is composer text, never keystrokes: an ESC sequence in it
+	// would drive the composer the way a pasted ESC[201~ would.
+	text = stripMessageControls(text)
 	if text == "" {
 		return nil
 	}

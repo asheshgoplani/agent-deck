@@ -167,7 +167,9 @@ func (s *Session) startCommandSpec(workDir, command string) (string, []string) {
 	// systemd-run execs — a global flag placed before "tmux" would be
 	// systemd-run's, not tmux's.
 	cols, rows := InitialWindowSize()
-	tmuxArgs := buildInnerTmuxArgs(s.SocketName, "new-session", "-d", "-s", s.Name, "-c", workDir,
+	// tmux format-expands -c, so a "#(cmd)" in the folder would run cmd:
+	// FormatLiteral makes tmux take the path as written.
+	tmuxArgs := buildInnerTmuxArgs(s.SocketName, "new-session", "-d", "-s", s.Name, "-c", FormatLiteral(workDir),
 		"-x", strconv.Itoa(cols), "-y", strconv.Itoa(rows))
 	tmuxArgs = append(tmuxArgs, launchEnvArgs(s.LaunchEnv)...)
 	if startWithInitialProcess {

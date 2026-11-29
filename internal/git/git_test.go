@@ -1443,3 +1443,14 @@ func TestCreateWorktreeAtStartPoint_RejectsExistingBranch(t *testing.T) {
 		t.Fatalf("expected already-exists error, got %v", err)
 	}
 }
+
+// A '#' kept in a worktree path reaches tmux's -c, which format-expands it,
+// so a branch named "fix#(cmd)" ran cmd when its session started.
+func TestGenerateWorktreePath_MapsHash(t *testing.T) {
+	for _, location := range []string{"sibling", "subdirectory", "/custom/root"} {
+		path := GenerateWorktreePath("/repo", "fix#(touch x)", location)
+		if strings.Contains(path, "#") {
+			t.Errorf("location %q: worktree path keeps '#': %s", location, path)
+		}
+	}
+}
