@@ -25,6 +25,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -55,21 +57,30 @@ const primaryFreshness = 30 * time.Second
 var dashboardHosted bool
 
 // dashboardHostSessionName is the host session for a profile. It must not
-// start with agentdeck_: that prefix marks a managed session.
+// start with agentdeck_: that prefix marks a managed session. Profile names
+// are free-form, so a name with characters tmux or a shell would trip on is
+// sanitized and suffixed with a hash of the real name: "my.team" and
+// "my:team" must never share (and attach to) one dashboard.
 func dashboardHostSessionName(profile string) string {
 	p := strings.TrimSpace(profile)
 	if p == "" {
 		p = session.DefaultProfile
 	}
 	var b strings.Builder
+	plain := true
 	for _, r := range p {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
 			b.WriteRune(r)
 		} else {
 			b.WriteByte('_')
+			plain = false
 		}
 	}
-	return "deck-" + b.String()
+	if plain {
+		return "deck-" + b.String()
+	}
+	sum := sha256.Sum256([]byte(p))
+	return "deck-" + b.String() + "-" + hex.EncodeToString(sum[:4])
 }
 
 type hostConditions struct {
@@ -175,7 +186,13 @@ func hostDashboardOrContinue(profile string, args []string, c hostConditions) {
 		if _, live := primaryOwnerForProfile(profile); live {
 			return
 		}
-		if err := createDashboardHost(tmuxBin, name, args); err != nil && !dashboardHostExists(tmuxBin, name) {
+		exe, err := os.Executable()
+		if err != nil {
+			return
+		}
+		// Two terminals racing here both try to create; the loser's create
+		// fails as a duplicate and it attaches to the winner's dashboard.
+		if err := createDashboardHost(tmuxBin, name, exe, args); err != nil && !dashboardHostExists(tmuxBin, name) {
 			fmt.Fprintf(os.Stderr, "Could not start the dashboard inside tmux (%v); starting it here instead.\n", err)
 			return
 		}
@@ -196,11 +213,7 @@ func dashboardHostExists(tmuxBin, name string) bool {
 	return runBounded(cmd, 5*time.Second) == nil
 }
 
-func createDashboardHost(tmuxBin, name string, args []string) error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
+func createDashboardHost(tmuxBin, name, exe string, args []string) error {
 	w, h, _ := term.GetSize(int(os.Stdout.Fd()))
 	cmd := exec.Command(tmuxBin, dashboardHostCreateArgs(name, exe, args, w, h)...)
 	// The new server and session take this environment, as inherited (the
@@ -270,7 +283,11 @@ func primaryOwnerForProfile(profile string) (statedb.PrimaryInfo, bool) {
 // --- the "already running" exit ---
 
 type takeoverOps struct {
-	isAgentDeck func(pid int) bool
+	// isOwner reports whether pid is still the dashboard recorded in the
+	// heartbeat row: an agent-deck process that started no later than the
+	// row says. A pid reused by a newer process fails the start-time check.
+	// Checked before the prompt and again right before every signal.
+	isOwner     func(owner statedb.PrimaryInfo) bool
 	alive       func(pid int) bool
 	signal      func(pid int, sig syscall.Signal) error
 	tty         func(pid int) string
@@ -282,8 +299,12 @@ type takeoverOps struct {
 
 func realTakeoverOps(hostEnabled bool) takeoverOps {
 	return takeoverOps{
-		isAgentDeck: func(pid int) bool {
-			return strings.HasPrefix(filepath.Base(psField(pid, "comm=")), "agent-deck")
+		isOwner: func(owner statedb.PrimaryInfo) bool {
+			if !strings.HasPrefix(filepath.Base(psField(owner.PID, "comm=")), "agent-deck") {
+				return false
+			}
+			start, ok := processStart(owner.PID)
+			return ok && !start.After(owner.Started.Add(ownerStartSlack))
 		},
 		alive: func(pid int) bool {
 			p, err := os.FindProcess(pid)
@@ -304,8 +325,27 @@ func realTakeoverOps(hostEnabled bool) takeoverOps {
 	}
 }
 
+// ownerStartSlack: RegisterInstance runs a moment after the process starts,
+// lstart has one-second resolution and can drift slightly from wall time.
+const ownerStartSlack = 10 * time.Second
+
+// processStart is when pid started (ps lstart, same format on Linux and
+// macOS under the C locale).
+func processStart(pid int) (time.Time, bool) {
+	v := psField(pid, "lstart=")
+	if v == "" {
+		return time.Time{}, false
+	}
+	t, err := time.ParseInLocation("Mon Jan _2 15:04:05 2006", strings.Join(strings.Fields(v), " "), time.Local)
+	if err != nil {
+		t, err = time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(v), " "), time.Local)
+	}
+	return t, err == nil
+}
+
 func psField(pid int, field string) string {
 	cmd := exec.Command("ps", "-o", field, "-p", strconv.Itoa(pid))
+	cmd.Env = append(childEnvForPS(), "LC_ALL=C")
 	var out strings.Builder
 	cmd.Stdout = &out
 	if runBounded(cmd, 3*time.Second) != nil {
@@ -360,7 +400,20 @@ func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops t
 		tty = ops.tty(owner.PID)
 	}
 	fmt.Fprint(out, alreadyRunningTextTTY(owner, tty, ops.hostEnabled))
-	if owner.PID <= 0 || !ops.isAgentDeck(owner.PID) {
+	if owner.PID <= 0 || !ops.isOwner(owner) {
+		return false
+	}
+	// stillOwner re-checks identity right before a signal: the user may
+	// take a while to answer, and the dashboard may exit and its pid be
+	// reused meanwhile.
+	stillOwner := func() bool {
+		if ops.isOwner(owner) {
+			return true
+		}
+		if !ops.alive(owner.PID) {
+			return true // gone already; nothing to signal
+		}
+		fmt.Fprintf(out, "pid %d is no longer that dashboard; not stopping it.\n", owner.PID)
 		return false
 	}
 	r := bufio.NewReader(in)
@@ -383,6 +436,13 @@ func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops t
 		fmt.Fprintln(out, "Left it running.")
 		return false
 	}
+	if !ops.alive(owner.PID) {
+		fmt.Fprintln(out, "It has already stopped. Opening the dashboard here.")
+		return true
+	}
+	if !stillOwner() {
+		return false
+	}
 	if err := ops.signal(owner.PID, syscall.SIGTERM); err != nil {
 		fmt.Fprintf(out, "Could not stop pid %d: %v\n", owner.PID, err)
 		return false
@@ -393,6 +453,13 @@ func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops t
 	}
 	if !ask(fmt.Sprintf("It did not stop within %s (its terminal may be stuck). Force-stop it?", ops.waitFor)) {
 		fmt.Fprintln(out, "Left it running.")
+		return false
+	}
+	if !ops.alive(owner.PID) {
+		fmt.Fprintln(out, "Stopped. Opening the dashboard here.")
+		return true
+	}
+	if !stillOwner() {
 		return false
 	}
 	if err := ops.signal(owner.PID, syscall.SIGKILL); err != nil {
@@ -443,4 +510,9 @@ func handlePrimaryTaken(db *statedb.StateDB, profile string, args []string, c ho
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 	}
 	exitCLI(1)
+}
+
+// childEnvForPS is the environment for the ps probes.
+func childEnvForPS() []string {
+	return os.Environ() //nolint:forbidigo // ps reads no secrets; LC_ALL is pinned by the caller
 }

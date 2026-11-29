@@ -16,17 +16,27 @@ import (
 // prompt (everyone) and the opt-in tmux-hosted dashboard (real reattach).
 
 type fakeTakeover struct {
-	isDeck   bool
-	alive    map[int]bool
-	signals  []syscall.Signal
-	dieOn    syscall.Signal // the signal that makes the pid exit
-	waitStep time.Duration
+	isDeck bool
+	// reusedAfter flips identity to false after this many isOwner calls
+	// (0 = never): the old dashboard exited and its pid was reused.
+	reusedAfter int
+	ownerCalls  int
+	alive       map[int]bool
+	signals     []syscall.Signal
+	dieOn       syscall.Signal // the signal that makes the pid exit
+	waitStep    time.Duration
 }
 
 func (f *fakeTakeover) ops() takeoverOps {
 	return takeoverOps{
-		isAgentDeck: func(pid int) bool { return f.isDeck },
-		alive:       func(pid int) bool { return f.alive[pid] },
+		isOwner: func(statedb.PrimaryInfo) bool {
+			f.ownerCalls++
+			if f.reusedAfter > 0 && f.ownerCalls > f.reusedAfter {
+				return false
+			}
+			return f.isDeck
+		},
+		alive: func(pid int) bool { return f.alive[pid] },
 		signal: func(pid int, sig syscall.Signal) error {
 			f.signals = append(f.signals, sig)
 			if sig == f.dieOn {
@@ -92,6 +102,32 @@ func TestOfferTakeover_UnverifiedPidIsNotOffered(t *testing.T) {
 	}
 }
 
+// The user takes a while to answer; meanwhile the old dashboard exits and
+// its pid is reused by another process. Nothing may be signalled.
+func TestOfferTakeover_PidReusedBeforeAnswerIsNotSignalled(t *testing.T) {
+	f := &fakeTakeover{isDeck: true, reusedAfter: 1, alive: map[int]bool{4242: true}, dieOn: syscall.SIGTERM}
+	var out bytes.Buffer
+	if offerTakeover(strings.NewReader("y\n"), &out, testOwner, f.ops()) {
+		t.Fatal("offerTakeover = true although the pid is no longer the dashboard")
+	}
+	if len(f.signals) != 0 {
+		t.Fatalf("signalled a reused pid: %v", f.signals)
+	}
+	if !strings.Contains(out.String(), "no longer that dashboard") {
+		t.Errorf("no explanation:\n%s", out.String())
+	}
+
+	// Same before the force stop.
+	f = &fakeTakeover{isDeck: true, reusedAfter: 2, alive: map[int]bool{4242: true}, dieOn: syscall.SIGKILL}
+	out.Reset()
+	if offerTakeover(strings.NewReader("y\ny\n"), &out, testOwner, f.ops()) {
+		t.Fatal("offerTakeover = true although the pid was reused before SIGKILL")
+	}
+	if len(f.signals) != 1 || f.signals[0] != syscall.SIGTERM {
+		t.Fatalf("signals = %v, want only the first SIGTERM", f.signals)
+	}
+}
+
 // An old dashboard wedged on its dead terminal ignores SIGTERM; the user
 // is asked before it is force-stopped.
 func TestOfferTakeover_WedgedOldDashboardAsksBeforeSIGKILL(t *testing.T) {
@@ -128,10 +164,9 @@ func TestAlreadyRunningText_NamesPidAndWayBack(t *testing.T) {
 
 func TestDashboardHostSessionName(t *testing.T) {
 	cases := map[string]string{
-		"":            "deck-default",
-		"default":     "deck-default",
-		"work":        "deck-work",
-		"my.team:one": "deck-my_team_one",
+		"":        "deck-default",
+		"default": "deck-default",
+		"work":    "deck-work",
 	}
 	for in, want := range cases {
 		if got := dashboardHostSessionName(in); got != want {
@@ -139,6 +174,20 @@ func TestDashboardHostSessionName(t *testing.T) {
 		}
 		if strings.HasPrefix(dashboardHostSessionName(in), "agentdeck_") {
 			t.Errorf("host name %q uses the managed-session prefix", dashboardHostSessionName(in))
+		}
+	}
+	// Free-form profile names must never share one host session.
+	seen := map[string]string{}
+	for _, p := range []string{"my.team", "my:team", "my_team", "my team", "my/team"} {
+		n := dashboardHostSessionName(p)
+		if other, dup := seen[n]; dup {
+			t.Errorf("profiles %q and %q share host session %q", other, p, n)
+		}
+		seen[n] = p
+		for _, bad := range []string{".", ":", " ", "/"} {
+			if strings.Contains(n, bad) {
+				t.Errorf("host session %q (profile %q) contains %q", n, p, bad)
+			}
 		}
 	}
 }
