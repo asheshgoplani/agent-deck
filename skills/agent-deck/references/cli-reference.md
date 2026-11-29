@@ -1410,6 +1410,8 @@ agent-deck remote attach [--shell tmux|window] <remote-name> <session-title-or-i
 
 Attaches interactively to a session running on a remote instance. Accepts either a full session title or an ID prefix. `--shell` opens a shell on the remote before attaching and requires the remote to support `session attach --shell`.
 
+Remote attach passes the remote terminal's clipboard codes (OSC 52) through on purpose, so only attach to remotes you trust.
+
 ### remote rename
 
 ```bash
