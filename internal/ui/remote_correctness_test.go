@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -143,8 +144,10 @@ func TestRemoteCreate_ConfirmedRowIsDrawnAtOnce(t *testing.T) {
 	}
 }
 
-// A double-click, `session focus --remote --attach`, open-shell-here (H) and
-// insert mode route through other code than the Enter key; a queued row must not attach on any of them (#3274).
+// A double-click, open-shell-here (H), insert mode and the shared open-row
+// helper (also used by `session focus --remote --attach`, see
+// TestRemoteFocus_AttachOnQueuedExplainsQueue) route through other code than
+// the Enter key; a queued row must not attach on any of them (#3274).
 func TestRemoteQueuedRowDoesNotAttach_ClickAndFocus(t *testing.T) {
 	newHome := func(embedded bool) *Home {
 		rs := session.RemoteSessionInfo{ID: "x", Title: "job", Group: "misc", Status: string(session.StatusQueued)}
@@ -185,10 +188,23 @@ func TestRemoteQueuedRowDoesNotAttach_ClickAndFocus(t *testing.T) {
 			}
 			assertNoAttach(t, home, nil)
 		})
-		t.Run(name+" focus attach", func(t *testing.T) {
+		t.Run(name+" open-row helper", func(t *testing.T) {
 			home := newHome(embedded)
 			item := home.flatItems[0]
 			assertNoAttach(t, home, home.openRemoteSessionRow(item.RemoteName, item.RemoteSession))
 		})
+	}
+}
+
+// In the embedded layout the preview of a queued remote row is the details
+// card (status queued, its group), not a blank terminal (#3274).
+func TestRemoteQueuedRowPreviewShowsQueue(t *testing.T) {
+	rs := session.RemoteSessionInfo{ID: "x", Title: "job", Group: "misc", Status: string(session.StatusQueued), Path: "/w"}
+	home := newTestHomeWithItems(100, 30, []session.Item{{Type: session.ItemTypeRemoteSession, RemoteName: "box", RemoteSession: &rs, Level: 1}})
+	home.embeddedLayout = true
+	home.cursor = 0
+	out := ansi.Strip(home.renderPreviewPane(80, 24))
+	if !strings.Contains(out, "queued") || !strings.Contains(out, "misc") {
+		t.Fatalf("queued remote preview should name its status and group, got:\n%s", out)
 	}
 }

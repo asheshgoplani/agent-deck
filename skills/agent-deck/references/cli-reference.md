@@ -364,7 +364,7 @@ In the TUI, quick fork (`f`) is comprehensive by default: it creates a new git w
 agent-deck session attach [--shell tmux|window] <id|title>
 ```
 
-Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching. A session queued behind a group's `--max-concurrent` cap has no pane yet: attach exits 1 with `session '<title>' is queued until group '<group>' has a free slot` (other stopped sessions: `is not running`).
+Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching. A session queued behind a group's `--max-concurrent` cap has no pane yet: attach exits 1 with `Error: session '<title>' is queued until group '<group>' has a free slot` (other stopped sessions: `is not running`).
 
 ### session show
 
