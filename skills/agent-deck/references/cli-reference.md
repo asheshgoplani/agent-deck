@@ -326,9 +326,9 @@ agent-deck session unarchive <id|title>
 Archive stops the session and hides it from active lists; the row, transcript and data stay, and `session unarchive` restores it. The guarded form is for a parent cleaning up its own Claude or Codex worker: pass the parent's id and the `content_version` it read from `session output --json`. It archives only when the worker's parent (or report target) matches and the exact transcript version is unchanged, and the worker is either:
 
 - `waiting` with a completed, flushed terminal turn (`"outcome": "completed"`), or
-- definitely gone: its tmux session is proven absent on its own socket, every process its ownership receipt records is proven dead, it is not pinned, not inside the 5-minute start grace, and it was not created, attached or sent to in the last minute. Nothing is killed; the row is archived with a compare-and-set, so a restart, send or re-parent that lands meanwhile makes it refuse. `"outcome"` is `gone`, or `gone_unfinished` when the worker died mid-turn (no completed terminal report).
+- definitely gone: its tmux session is proven absent on its own socket, every process its ownership receipt records is proven dead, it is not pinned, not queued, not inside the 5-minute start grace, and it was not created, attached or sent to in the last minute. Nothing is killed. The archive is written under the per-instance spawn lock with a compare-and-set on the row, so a start or restart since the worker was judged, or a send, attach, pin or re-parent before the write, makes it refuse. `"outcome"` is `gone`, or `gone_unfinished` when the worker died mid-turn (no completed terminal report).
 
-A worker whose tmux probe or ownership check is inconclusive counts as not gone. Every refusal exits 1 and changes nothing.
+A worker whose tmux probe or ownership check is inconclusive counts as not gone, and a transcript or Codex submission marker that cannot be checked refuses rather than reporting `gone_unfinished`. A refusal exits 1 and changes nothing (an unknown id exits 2).
 
 ### session restart
 

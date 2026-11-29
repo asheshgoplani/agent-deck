@@ -26,6 +26,16 @@ func TestArchiveIfUnchanged(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{name: "identity rewritten meanwhile", change: func(t *testing.T, db *StateDB, id string) {
+			row, err := db.LoadInstanceByID(id)
+			if err != nil || row == nil {
+				t.Fatalf("load: %v", err)
+			}
+			row.ToolData = json.RawMessage(`{"claude_session_id":"other"}`)
+			if err := db.SaveInstance(row); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{name: "archived meanwhile", change: func(t *testing.T, db *StateDB, id string) {
 			if err := db.SetArchived(id, time.Now()); err != nil {
 				t.Fatal(err)

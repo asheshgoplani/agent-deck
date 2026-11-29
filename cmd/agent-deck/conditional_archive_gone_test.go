@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -55,6 +56,7 @@ func TestDefinitelyGoneReason(t *testing.T) {
 		{name: "no recorded tmux session", status: session.StatusError, touched: old, noTmux: true},
 		{name: "starting in grace", status: session.StatusStarting, touched: now},
 		{name: "queued in grace", status: session.StatusQueued, touched: now},
+		{name: "queued past grace", status: session.StatusQueued, touched: old},
 		{name: "recorded process alive", status: session.StatusError, touched: old,
 			ownership: session.OwnershipStatus{Receipt: receipt, Report: procowner.Report{Verdict: procowner.VerdictOwned}}},
 		{name: "recorded process unverifiable", status: session.StatusError, touched: old,
@@ -90,7 +92,7 @@ func goneClaudeWorker(t *testing.T, body string) (*session.Instance, statedb.Arc
 	inst := &session.Instance{ID: "worker", Tool: "claude", ParentSessionID: "p",
 		ProjectPath: project, ClaudeSessionID: id, Status: session.StatusError, CreatedAt: created}
 	goneTmux(inst)
-	guard := statedb.ArchiveGuard{ID: inst.ID, Status: "error", TmuxSession: inst.GetTmuxSession().Name,
+	guard := statedb.ArchiveGuard{ID: inst.ID, Tool: "claude", Status: "error", TmuxSession: inst.GetTmuxSession().Name,
 		ParentSessionID: "p", CreatedAt: created.Unix()}
 	return inst, guard
 }
@@ -135,6 +137,8 @@ func TestValidateGoneArchiveClaude(t *testing.T) {
 			alter: func(_ *session.Instance, g *statedb.ArchiveGuard, _ *string) { g.ParentSessionID = "other" }},
 		{name: "row already archived", parent: "p", want: "row changed",
 			alter: func(_ *session.Instance, g *statedb.ArchiveGuard, _ *string) { g.ArchivedAt = time.Now().Unix() }},
+		{name: "row has another tool", parent: "p", want: "row changed",
+			alter: func(_ *session.Instance, g *statedb.ArchiveGuard, _ *string) { g.Tool = "codex" }},
 		{name: "row has another tmux session", parent: "p", want: "row changed",
 			alter: func(_ *session.Instance, g *statedb.ArchiveGuard, _ *string) { g.TmuxSession = "agentdeck_new" }},
 	} {
@@ -181,7 +185,7 @@ func TestValidateGoneArchiveCodex(t *testing.T) {
 	inst := &session.Instance{ID: "c", Tool: "codex", ParentSessionID: "p",
 		CodexSessionID: "thread-gone", Status: session.StatusError, CreatedAt: created}
 	goneTmux(inst)
-	guard := statedb.ArchiveGuard{ID: "c", Status: "error", TmuxSession: inst.GetTmuxSession().Name,
+	guard := statedb.ArchiveGuard{ID: "c", Tool: "codex", Status: "error", TmuxSession: inst.GetTmuxSession().Name,
 		ParentSessionID: "p", CreatedAt: created.Unix()}
 	stubGoneProbes(t, false, nil, session.OwnershipStatus{})
 
@@ -203,6 +207,122 @@ func TestValidateGoneArchiveCodex(t *testing.T) {
 			}
 			if _, err := validateGoneArchive(inst, nil, guard, "p", "stale", time.Now()); err == nil {
 				t.Fatal("stale version accepted for a gone Codex worker")
+			}
+		})
+	}
+	// An unresolved no-wait submission cannot be confirmed either way: that
+	// is an inspection failure, refused, never reported as gone_unfinished.
+	t.Run("unreconciled submission marker", func(t *testing.T) {
+		if err := os.WriteFile(path, []byte(completed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		generation, err := inst.LatestCodexTurnGeneration()
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker, err := session.PrepareCodexSubmissionMarker(inst.ID, inst.CodexSessionID, generation, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.ClearCodexSubmissionMarker(marker) })
+		outcome, err := validateGoneArchive(inst, nil, guard, "p", inst.ResponseContentVersion(nil), time.Now())
+		if err == nil {
+			t.Fatalf("unreconciled submission accepted as %q", outcome)
+		}
+	})
+}
+
+// archiveGoneWorker is the write: under the spawn lock, refusing a spawn
+// since the worker was judged, a worker that came back, and a row that
+// changed after its guard was read.
+func TestArchiveGoneWorker(t *testing.T) {
+	storage, err := session.NewStorageWithProfile("_test_gone_archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := storage.GetDB()
+	seed := func(t *testing.T, id string) (*session.Instance, statedb.ArchiveGuard) {
+		t.Helper()
+		inst := &session.Instance{ID: id, Title: id, Tool: "claude", ParentSessionID: "p",
+			Status: session.StatusError, CreatedAt: time.Now().Add(-time.Hour)}
+		goneTmux(inst)
+		if err := db.SaveInstance(&statedb.InstanceRow{
+			ID: id, Title: id, ProjectPath: "/tmp/project", GroupPath: "grp", Tool: "claude",
+			Status: "error", TmuxSession: inst.GetTmuxSession().Name, ParentSessionID: "p",
+			CreatedAt: inst.CreatedAt, ToolData: json.RawMessage("{}"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		guard, found, err := db.ReadArchiveGuard(id)
+		if err != nil || !found {
+			t.Fatalf("guard: %v %v", found, err)
+		}
+		return inst, guard
+	}
+	stubSpawn := func(t *testing.T, lockErr error, spawned bool) *int {
+		t.Helper()
+		prevLock, prevSince := goneArchiveSpawnLock, goneArchiveSpawnedSince
+		held := new(int)
+		goneArchiveSpawnLock = func(string) (func(), error) {
+			if lockErr != nil {
+				return nil, lockErr
+			}
+			*held = 1
+			return func() { *held = 2 }, nil
+		}
+		goneArchiveSpawnedSince = func(string, uint64) bool { return spawned }
+		t.Cleanup(func() { goneArchiveSpawnLock, goneArchiveSpawnedSince = prevLock, prevSince })
+		return held
+	}
+	archivedAt := func(t *testing.T, id string) int64 {
+		t.Helper()
+		guard, _, err := db.ReadArchiveGuard(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return guard.ArchivedAt
+	}
+
+	t.Run("archives under the spawn lock", func(t *testing.T) {
+		stubGoneProbes(t, false, nil, session.OwnershipStatus{})
+		held := stubSpawn(t, nil, false)
+		inst, guard := seed(t, "gone-ok")
+		if err := archiveGoneWorker(storage, inst, guard, 0, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if archivedAt(t, "gone-ok") == 0 || *held != 2 {
+			t.Fatalf("archive not written under a released spawn lock (held=%d)", *held)
+		}
+	})
+	for _, tc := range []struct {
+		name    string
+		lockErr error
+		spawned bool
+		exists  bool
+		change  func(t *testing.T, id string)
+	}{
+		{name: "spawn lock unavailable", lockErr: errors.New("held by live process")},
+		{name: "started since judged", spawned: true},
+		{name: "came back under the lock", exists: true},
+		{name: "row changed after the guard was read", change: func(t *testing.T, id string) {
+			if err := db.WriteLastSentAt(id, time.Now().Unix()); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubGoneProbes(t, tc.exists, nil, session.OwnershipStatus{})
+			stubSpawn(t, tc.lockErr, tc.spawned)
+			id := "gone-" + strings.ReplaceAll(tc.name, " ", "-")
+			inst, guard := seed(t, id)
+			if tc.change != nil {
+				tc.change(t, id)
+			}
+			if err := archiveGoneWorker(storage, inst, guard, 0, time.Now()); err == nil {
+				t.Fatal("unsafe gone archive was written")
+			}
+			if archivedAt(t, id) != 0 || inst.IsArchived() {
+				t.Fatal("refused gone archive changed the row or the instance")
 			}
 		})
 	}

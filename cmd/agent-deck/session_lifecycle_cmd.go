@@ -475,6 +475,9 @@ func handleSessionArchive(profile string, args []string) {
 			}
 			defer lock.Release()
 		}
+		// Taken before the worker is judged: a gone archive refuses when any
+		// spawn completes after this point (archiveGoneWorker).
+		spawnGeneration := session.SpawnGeneration(inst.ID)
 		if err := inst.UpdateStatus(); err != nil {
 			out.Error(fmt.Sprintf("cannot refresh archive guard: %v", err), ErrCodeInvalidOperation)
 			exitCLI(1)
@@ -497,8 +500,12 @@ func handleSessionArchive(profile string, args []string) {
 				exitCLI(1)
 			}
 			guard, found, err := db.ReadArchiveGuard(inst.ID)
-			if err != nil || !found {
+			if err != nil {
 				out.Error(fmt.Sprintf("cannot read archive guard: %v", err), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			if !found {
+				out.Error("conditional archive refused: session row not found", ErrCodeInvalidOperation)
 				exitCLI(1)
 			}
 			outcome, err := validateGoneArchive(inst, instances, guard, *expectedParent, *expectedVersion, time.Now())
@@ -506,7 +513,7 @@ func handleSessionArchive(profile string, args []string) {
 				out.Error(err.Error(), ErrCodeInvalidOperation)
 				exitCLI(1)
 			}
-			if err := archiveGoneWorker(storage, inst, guard); err != nil {
+			if err := archiveGoneWorker(storage, inst, guard, spawnGeneration, time.Now()); err != nil {
 				out.Error(err.Error(), ErrCodeInvalidOperation)
 				exitCLI(1)
 			}
@@ -626,14 +633,18 @@ func conditionalArchiveExactVersion(inst *session.Instance, peers []*session.Ins
 }
 
 // conditionalArchiveTurnComplete reports (nil) whether the latest turn at
-// currentVersion is the completed, flushed terminal response.
+// currentVersion is the completed, flushed terminal response. A
+// *turnIncompleteError means the transcript was read and positively shows an
+// incomplete latest turn; any other error means it could not be inspected.
 func conditionalArchiveTurnComplete(inst *session.Instance, peers []*session.Instance, currentVersion string) error {
 	if session.IsCodexCompatible(inst.Tool) {
 		response, versioned, err := inst.GetLastResponseAtVersion(peers, currentVersion)
 		latestTurn, turnErr := inst.LatestCodexTurnGeneration()
-		if err != nil || turnErr != nil || !versioned || latestTurn == "" ||
-			response.CodexTurnGeneration != latestTurn {
+		if err != nil || turnErr != nil || !versioned || latestTurn == "" {
 			return fmt.Errorf("conditional archive refused: latest Codex turn is not the completed response")
+		}
+		if response.CodexTurnGeneration != latestTurn {
+			return &turnIncompleteError{"conditional archive refused: latest Codex turn is not the completed response"}
 		}
 		if _, err := session.ReconcileCodexSubmissionMarker(inst.ID, inst.CodexSessionID, latestTurn, inst.CodexTurnTookInputSince); err != nil {
 			return fmt.Errorf("conditional archive refused: %w", err)
@@ -645,11 +656,16 @@ func conditionalArchiveTurnComplete(inst *session.Instance, peers []*session.Ins
 		}
 		_, found, pending := session.ScanTranscriptTailForDone(path)
 		if !found || pending {
-			return fmt.Errorf("conditional archive refused: latest Claude turn has no flushed terminal report")
+			return &turnIncompleteError{"conditional archive refused: latest Claude turn has no flushed terminal report"}
 		}
 	}
 	return nil
 }
+
+// turnIncompleteError is a latest turn that was read and is not complete.
+type turnIncompleteError struct{ msg string }
+
+func (e *turnIncompleteError) Error() string { return e.msg }
 
 // handleSessionUnarchive clears the archive flag without restarting tmux.
 // Mirrors the TUI unarchiveSession and WebMutator.UnarchiveSession.

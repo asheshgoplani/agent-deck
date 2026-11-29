@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/procowner"
@@ -41,8 +43,20 @@ var (
 	// ProbeExists is the exact, uncached has-session whose false is proven
 	// absence and whose error is indeterminate (#2265); Exists would answer
 	// "alive" on a timeout, which is right there and useless here.
-	goneArchiveProbeSession = func(s *tmux.Session) (bool, error) { return s.ProbeExists() }
-	goneArchiveOwnership    = func(inst *session.Instance) session.OwnershipStatus { return inst.OwnershipStatus() }
+	goneArchiveProbeSession = func(s *tmux.Session) (bool, error) {
+		exists, err := s.ProbeExists()
+		if err == nil && !exists && s.AbsenceIsForeignServer() {
+			// A socket-less probe followed this process's $TMUX to another
+			// server; the default server has the session.
+			return false, fmt.Errorf("absence was seen from a foreign tmux server")
+		}
+		return exists, err
+	}
+	goneArchiveOwnership = func(inst *session.Instance) session.OwnershipStatus { return inst.OwnershipStatus() }
+	// The spawn exclusion: Start, StartWithMessage and restart spawn under
+	// this lock and bump the generation before releasing it.
+	goneArchiveSpawnLock    = session.AcquireInstanceSpawnLock
+	goneArchiveSpawnedSince = session.SpawnedSince
 )
 
 // definitelyGoneReason returns "" when inst is definitely gone, otherwise why
@@ -50,10 +64,13 @@ var (
 // indeterminate tmux probe, an unreadable receipt or pane, a recorded process
 // that is alive or unverifiable, a worker still inside its start grace.
 func definitelyGoneReason(inst *session.Instance, now time.Time) string {
-	if inst.Status == session.StatusStarting || inst.Status == session.StatusQueued {
-		if now.Sub(cleanupLastTouched(inst)) <= cleanupStartupGrace {
-			return "worker is still starting or queued"
-		}
+	// A queued worker has no tmux session on purpose: it waits for a group
+	// slot, it is not dead.
+	if inst.Status == session.StatusQueued {
+		return "worker is queued for a group slot"
+	}
+	if inst.Status == session.StatusStarting && now.Sub(cleanupLastTouched(inst)) <= cleanupStartupGrace {
+		return "worker is still starting"
 	}
 	ts := inst.GetTmuxSession()
 	if ts == nil || ts.Name == "" {
@@ -89,7 +106,7 @@ func validateGoneArchive(inst *session.Instance, peers []*session.Instance, guar
 	if ts := inst.GetTmuxSession(); ts != nil {
 		tmuxName = ts.Name
 	}
-	if guard.ArchivedAt != 0 || guard.ParentSessionID != inst.ParentSessionID ||
+	if guard.ArchivedAt != 0 || guard.ParentSessionID != inst.ParentSessionID || guard.Tool != inst.Tool ||
 		guard.Pin != string(inst.Pin) || guard.TmuxSession != tmuxName ||
 		guard.TmuxSocketName != inst.TmuxSocketName {
 		return "", fmt.Errorf("conditional archive refused: session row changed since it was read")
@@ -109,26 +126,56 @@ func validateGoneArchive(inst *session.Instance, peers []*session.Instance, guar
 	if err != nil {
 		return "", err
 	}
-	if conditionalArchiveTurnComplete(inst, peers, currentVersion) != nil {
-		return archiveOutcomeGoneUnfinished, nil
+	// Only a turn read and positively seen incomplete is "unfinished". A
+	// transcript that cannot be inspected, or a Codex submission marker that
+	// cannot be reconciled, refuses like the waiting path does.
+	if err := conditionalArchiveTurnComplete(inst, peers, currentVersion); err != nil {
+		var incomplete *turnIncompleteError
+		if errors.As(err, &incomplete) {
+			return archiveOutcomeGoneUnfinished, nil
+		}
+		return "", err
 	}
 	return archiveOutcomeGone, nil
 }
 
 // archiveGoneWorker persists the archive of a worker validateGoneArchive
 // accepted. Nothing is killed: there is nothing left to kill.
-func archiveGoneWorker(storage *session.Storage, inst *session.Instance, guard statedb.ArchiveGuard) error {
+//
+// The row compare-and-set cannot see a start or restart, which writes the row
+// only after it has spawned. So the archive is written under the per-instance
+// spawn lock: a spawn that completed since spawnGeneration was taken (before
+// the worker was judged) refuses, and the gone proof is taken again under the
+// lock, where no new spawn can begin until the write is done.
+func archiveGoneWorker(storage *session.Storage, inst *session.Instance, guard statedb.ArchiveGuard, spawnGeneration uint64, now time.Time) error {
 	db := storage.GetDB()
 	if db == nil {
 		return fmt.Errorf("state database unavailable")
 	}
+	release, err := goneArchiveSpawnLock(inst.ID)
+	if err != nil {
+		return fmt.Errorf("conditional archive refused: cannot exclude a concurrent start: %w", err)
+	}
+	defer release()
+	if goneArchiveSpawnedSince(inst.ID, spawnGeneration) {
+		return fmt.Errorf("conditional archive refused: worker was started or restarted during the archive")
+	}
+	if reason := definitelyGoneReason(inst, now); reason != "" {
+		return fmt.Errorf("conditional archive refused: %s", reason)
+	}
 	at := time.Now().UTC()
 	archived, err := db.ArchiveIfUnchanged(guard, at, string(session.StatusStopped))
-	if err != nil {
-		return fmt.Errorf("failed to persist archive: %w", err)
-	}
 	if !archived {
+		if err != nil {
+			return fmt.Errorf("failed to persist archive: %w", err)
+		}
 		return fmt.Errorf("conditional archive refused: session row changed during the archive")
+	}
+	if err != nil {
+		// The archive is committed; only the change signal for running TUIs
+		// failed. Reporting failure here would make a retry read "already
+		// archived" for an archive that succeeded.
+		fmt.Fprintf(os.Stderr, "Warning: archived, but could not signal the change: %v\n", err)
 	}
 	inst.MarkStopped()
 	inst.SetArchivedAtThreadSafe(at)
