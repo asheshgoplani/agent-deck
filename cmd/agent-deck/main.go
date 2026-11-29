@@ -3250,6 +3250,8 @@ func handleList(profile string, args []string) {
 	statsFlag := fs.Bool(strings.TrimLeft(session.ListStatsFlag, "-"), false, "")
 	// `list --json --sync` (remote pollers): see list_sync_cmd.go.
 	syncFlags := registerListSyncFlags(fs)
+	// `list --cached --json` (#3220): versioned status feed, no tmux.
+	cachedFlag := fs.Bool("cached", false, listCachedFlagUsage)
 
 	fs.Usage = func() {
 		fmt.Println("Usage: agent-deck list [options]")
@@ -3267,10 +3269,18 @@ func handleList(profile string, args []string) {
 		fmt.Println("  agent-deck -p work list            # List from 'work' profile")
 		fmt.Println("  agent-deck list --all              # List from all profiles")
 		fmt.Println("  agent-deck list --json --no-archived  # Live listing without archived sessions")
+		fmt.Println("  agent-deck list --cached --json    # Stored status + last substate, no tmux (status feed v1)")
 	}
 
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(1)
+	}
+	if ok, err := listCachedOptions(fs, *cachedFlag, *jsonOutput, *allProfiles, *syncFlags.sync, *statsFlag); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		exitCLI(1)
+	} else if ok {
+		handleListCached(profile, *includeSuperseded, *noArchived)
+		return
 	}
 	if opts, ok, err := syncFlags.options(fs, *jsonOutput, *allProfiles, *noArchived, *statsFlag); err != nil {
 		fmt.Printf("Error: %v\n", err)

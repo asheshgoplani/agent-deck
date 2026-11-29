@@ -1126,12 +1126,29 @@ func (h *Home) persistPolledStatuses(db *statedb.StateDB, instances []*session.I
 		}
 		h.lastPersistedStatus[inst.ID] = status
 	}
+	h.recordPolledSubstates(db, instances)
 	if adoptedCommitted {
 		h.cachedStatusCounts.valid.Store(false)
 		h.publishWebSessionStates(instances)
 		h.refreshSessionRenderSnapshot(instances)
 	}
 	return currentIDs
+}
+
+// recordPolledSubstates persists the cached substate of every session this
+// process polls (#3220), so `list --cached --json` reads the last substate
+// without capturing a pane. CachedSubstate is the classification this pass
+// already made; nothing here captures or touches the filesystem.
+func (h *Home) recordPolledSubstates(db *statedb.StateDB, instances []*session.Instance) {
+	now := time.Now()
+	obs := make([]statedb.SubstateObservation, 0, len(instances))
+	for _, inst := range instances {
+		if inst == nil || !h.isPolledByMe(inst.ID) {
+			continue
+		}
+		obs = append(obs, session.ObserveSubstate(inst, now))
+	}
+	_ = h.substates.Record(db, obs)
 }
 
 // writeStatusIfCurrent persists status only while the shared row still holds
