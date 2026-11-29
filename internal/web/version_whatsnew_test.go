@@ -302,6 +302,8 @@ func TestPseudoVersionsAreNotReleases(t *testing.T) {
 		"v1.16.42-0.20261129094136-b0321b21547d",
 		"0.0.0-20261129094136-abcdef123456",
 		"1.16.41+dirty",
+		"1.16.41-5-gabc1234-dirty",
+		"v1.16.41-12-g0123abcd",
 	} {
 		if isComparableVersion(v) {
 			t.Errorf("isComparableVersion(%q) = true, want false (pseudo/dirty build)", v)

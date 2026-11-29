@@ -82,16 +82,17 @@ func normalizeBuildDate(d string) string {
 var releaseVersionRe = regexp.MustCompile(`^v?\d+\.\d+\.\d+([.\-+][0-9A-Za-z.\-+]*)?$`)
 
 // pseudoVersionRe matches the Go pseudo version a build without ldflags
-// gets from its VCS stamp ("…-0.20261129094136-b0321b21547d", "…-20261129094136-abcdef123456").
-var pseudoVersionRe = regexp.MustCompile(`(^|[.\-])\d{14}-[0-9a-f]{12}`)
+// gets from its VCS stamp ("…-0.20261129094136-b0321b21547d", "…-20261129094136-abcdef123456"),
+// and a git describe name ("1.16.41-5-gabc1234").
+var pseudoVersionRe = regexp.MustCompile(`(^|[.\-])\d{14}-[0-9a-f]{12}|-\d+-g[0-9a-f]{4,}`)
 
 // isComparableVersion reports whether v is a real version, not "dev", a
 // "development build" string (CompareVersions would read it as 0.0.0), a
-// Go pseudo version or a "+dirty" build: those are local builds, never
+// Go pseudo or git describe version, or a dirty build: those are local builds, never
 // marked outdated and never offered an update.
 func isComparableVersion(v string) bool {
 	v = strings.TrimSpace(v)
-	if pseudoVersionRe.MatchString(v) || strings.Contains(v, "+dirty") {
+	if pseudoVersionRe.MatchString(v) || strings.Contains(v, "+dirty") || strings.HasSuffix(v, "-dirty") {
 		return false
 	}
 	return releaseVersionRe.MatchString(v)
