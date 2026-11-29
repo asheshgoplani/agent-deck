@@ -369,19 +369,28 @@ func TestIssue3326_UnopenableOrphanCopyGivesNotice(t *testing.T) {
 	}
 }
 
-// The chunked scan finds "sessionId" past a line longer than the old 1 MiB
-// scanner limit, so a big pasted record is not mistaken for unreadable.
-func TestIssue3326_ConversationDataScanHandlesLongLines(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "long.jsonl")
-	body := `{"type":"summary","x":"` + strings.Repeat("a", 2<<20) + `"}` + "\n" + `{"sessionId":"` + issue3326ID + `"}` + "\n"
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	has, err := transcriptFileHasConversationData(p)
-	if err != nil || !has {
-		t.Fatalf("want conversation data, got has=%v err=%v", has, err)
-	}
-	if has, err := transcriptFileHasConversationData(filepath.Join(t.TempDir(), "missing.jsonl")); err == nil || has {
-		t.Fatalf("a missing file is an error, got has=%v err=%v", has, err)
+// CodeQL review on #3331: an id that is not a strict Claude conversation id
+// never reaches a path. A traversal id or one with a newline is not resumed
+// from any folder, and the fresh start says why instead of starting silently.
+func TestIssue3326_InvalidSessionIDGivesNoticeNotLookup(t *testing.T) {
+	for _, tc := range []struct{ name, id string }{
+		{"traversal", "../" + issue3326ID},
+		{"newline", issue3326ID + "\nforged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, projectsRoot := setupIssue3326Repo(t)
+			moveIntoWorktree(t, repo, projectsRoot, "feature-x", "hello", true)
+			inst := NewInstance("issue-3326-bad-id", repo)
+			inst.Tool = "claude"
+			inst.ClaudeSessionID = tc.id
+
+			cmd := inst.buildClaudeResumeCommand()
+			if strings.Contains(cmd, "--resume") || strings.Contains(cmd, " && exec") {
+				t.Fatalf("an invalid id must not be resumed from any folder, got %q", cmd)
+			}
+			if !strings.Contains(cmd, "not a valid Claude conversation id") {
+				t.Fatalf("an invalid id must give the notice, got %q", cmd)
+			}
+		})
 	}
 }

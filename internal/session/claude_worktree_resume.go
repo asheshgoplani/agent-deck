@@ -55,8 +55,11 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	if sessionID == "" || sessionID != strings.TrimSpace(i.ClaudeSessionID) {
 		return movedClaudeConversation{}
 	}
-	if validateExactSessionID(sessionID) != nil {
-		return movedClaudeConversation{}
+	// The id becomes a file name below: only a strict Claude conversation id
+	// (a bare lowercase UUID) may touch a path. Anything else is not looked
+	// up, and the fresh start says why instead of starting silently.
+	if !IsBareClaudeSessionUUID(sessionID) || validateExactSessionID(sessionID) != nil {
+		return movedClaudeConversation{Notice: "the recorded conversation id is not a valid Claude conversation id, so the Claude worktree folders were not checked"}
 	}
 	base := strings.TrimSpace(i.EffectiveWorkingDir())
 	if base == "" {
@@ -65,8 +68,14 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 
 	var hits, unreadable []string
 	covered := map[string]bool{}
-	worktreesRoot := filepath.Join(base, claudeWorktreesSubdir)
 	var scanErrs []string
+	worktreesRoot, ok := containedPath(base, claudeWorktreesSubdir)
+	if !ok {
+		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
+	}
+	if strings.Contains(worktreesRoot, "..") {
+		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
+	}
 	entries, err := os.ReadDir(worktreesRoot)
 	if err != nil && !os.IsNotExist(err) {
 		// Not being able to list the worktrees is not "no worktrees".
@@ -79,7 +88,11 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 			if !entry.IsDir() {
 				continue
 			}
-			wtDir := filepath.Join(worktreesRoot, entry.Name())
+			wtDir, ok := containedPath(worktreesRoot, entry.Name())
+			if !ok || strings.Contains(wtDir, "..") {
+				unreadable = append(unreadable, filepath.Join(worktreesRoot, entry.Name()))
+				continue
+			}
 			for _, key := range claudeProjectKeyCandidates(wtDir) {
 				covered[key] = true
 			}
@@ -89,9 +102,9 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 				// regular file, unreadable) is still evidence the
 				// conversation may be there: never let it read as "nothing".
 				sessionLog.Warn("resume_worktree_transcript_lookup_failed",
-					slog.String("instance_id", logging.SanitizeValue(i.ID)),
-					slog.String("worktree", logging.SanitizeValue(wtDir)),
-					slog.String("error", logging.SanitizeValue(err.Error())))
+					slog.String("instance_id", logValue(i.ID)),
+					slog.String("worktree", logValue(wtDir)),
+					slog.String("error", logValue(err.Error())))
 				unreadable = append(unreadable, wtDir)
 				continue
 			}
@@ -122,8 +135,8 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	}
 	if len(scanErrs) > 0 {
 		sessionLog.Warn("resume_worktree_scan_failed",
-			slog.String("instance_id", logging.SanitizeValue(i.ID)),
-			slog.String("error", logging.SanitizeValue(strings.Join(scanErrs, "; "))))
+			slog.String("instance_id", logValue(i.ID)),
+			slog.String("error", logValue(strings.Join(scanErrs, "; "))))
 	}
 
 	switch {
@@ -199,13 +212,17 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 		if !matched {
 			continue
 		}
-		path := filepath.Join(projectsRoot, name, sessionID+".jsonl")
+		path, ok := containedPath(projectsRoot, name, sessionID+".jsonl")
+		if !ok || strings.Contains(path, "..") {
+			unreadable = append(unreadable, filepath.Join(projectsRoot, name))
+			continue
+		}
 		if !entry.IsDir() {
 			// Only a symlinked key can still hold the id; a plain file
 			// cannot. Not followed, but reported when the id is behind it.
 			if entry.Type()&os.ModeSymlink != 0 {
 				if _, statErr := os.Stat(path); statErr == nil || !os.IsNotExist(statErr) {
-					unreadable = append(unreadable, filepath.Join(projectsRoot, name))
+					unreadable = append(unreadable, filepath.Dir(path))
 				}
 			}
 			continue
@@ -221,7 +238,7 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 		readPath := path
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, ok := regularFileInside(path, projectsRoot)
-			if !ok {
+			if !ok || strings.Contains(target, "..") {
 				unreadable = append(unreadable, path)
 				continue
 			}
@@ -262,4 +279,34 @@ func regularFileInside(path, root string) (string, bool) {
 		return "", false
 	}
 	return target, true
+}
+
+// containedPath joins elem below root and returns the cleaned result only
+// when root is absolute and the result stays strictly inside it. Every path
+// this file reads is built through it (#3326 review: CodeQL go/path-injection).
+func containedPath(root string, elem ...string) (string, bool) {
+	if !filepath.IsAbs(root) {
+		return "", false
+	}
+	cleanRoot := filepath.Clean(root)
+	for _, e := range elem {
+		if e == "" || e == "." || e == ".." || strings.ContainsRune(e, 0) {
+			return "", false
+		}
+	}
+	p := filepath.Clean(filepath.Join(append([]string{cleanRoot}, elem...)...))
+	if !strings.HasPrefix(p, cleanRoot+string(filepath.Separator)) {
+		return "", false
+	}
+	return p, true
+}
+
+// logValue makes a session- or disk-supplied value safe for a log attribute:
+// SanitizeValue escapes control characters, and newlines and carriage
+// returns are then removed outright so no value can start a forged record.
+func logValue(s string) string {
+	s = logging.SanitizeValue(s)
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return s
 }

@@ -1688,18 +1688,19 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.String("path", safePath),
 			slog.String("reason", "conversation_data_present"))
 	case moved.Dir != "":
-		sessionLog.Info("resume: id="+safeSID+" reason=conversation_moved_to_worktree",
-			slog.String("instance_id", safeInstID),
-			slog.String("claude_session_id", safeSID),
-			slog.String("path", safePath),
-			slog.String("resume_dir", logging.SanitizeValue(moved.Dir)),
+		// #3326: logValue (claude_worktree_resume.go) on every value here.
+		sessionLog.Info("resume: reason=conversation_moved_to_worktree",
+			slog.String("instance_id", logValue(i.ID)),
+			slog.String("claude_session_id", logValue(i.ClaudeSessionID)),
+			slog.String("path", logValue(i.ProjectPath)),
+			slog.String("resume_dir", logValue(moved.Dir)),
 			slog.String("reason", "conversation_moved_to_worktree"))
 	case moved.Notice != "":
-		sessionLog.Warn("resume: id="+safeSID+" reason=conversation_elsewhere_not_resumable",
-			slog.String("instance_id", safeInstID),
-			slog.String("claude_session_id", safeSID),
-			slog.String("path", safePath),
-			slog.String("notice", logging.SanitizeValue(moved.Notice)),
+		sessionLog.Warn("resume: reason=conversation_elsewhere_not_resumable",
+			slog.String("instance_id", logValue(i.ID)),
+			slog.String("claude_session_id", logValue(i.ClaudeSessionID)),
+			slog.String("path", logValue(i.ProjectPath)),
+			slog.String("notice", logValue(moved.Notice)),
 			slog.String("reason", "conversation_elsewhere_not_resumable"))
 	default:
 		sessionLog.Info("resume: id="+safeSID+" reason=session_id_flag_no_jsonl",
@@ -1725,16 +1726,16 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		// before, but when a worktree also holds this id (an earlier blank
 		// --session-id restart leaves exactly that), say so in the pane.
 		resumeNotice := ""
-		if i.TranscriptIsResolvableLocally() {
+		if i.TranscriptIsResolvableLocally() && IsBareClaudeSessionUUID(i.ClaudeSessionID) {
 			if other := i.locateMovedClaudeConversation(i.ClaudeSessionID); other.Dir != "" || other.Notice != "" {
 				where := other.Dir
 				if where == "" {
 					where = other.Notice
 				}
 				sessionLog.Warn("resume_conversation_also_in_worktree",
-					slog.String("instance_id", safeInstID),
-					slog.String("claude_session_id", safeSID),
-					slog.String("other_copy", logging.SanitizeValue(where)))
+					slog.String("instance_id", logValue(i.ID)),
+					slog.String("claude_session_id", logValue(i.ClaudeSessionID)),
+					slog.String("other_copy", logValue(where)))
 				resumeNotice = fmt.Sprintf("printf '%%s\\n' %s >&2; ", shellescape.Quote(
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
