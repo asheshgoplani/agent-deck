@@ -146,10 +146,13 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAssistantOwner(w, r) {
 		return
 	}
-	// Without an owner token nothing authenticates the caller, so demand a
-	// same-origin browser request (Origin or Referer matching Host): a bare
-	// local POST cannot mint here. The CLI `agent-deck connect` is the path
-	// for scripts. The token is marked so an owner-token server refuses it.
+	// Without an owner token nothing authenticates the caller. The token is
+	// marked no_owner_auth, and that mark is the real protection: a server
+	// started with an owner token refuses it. The same-origin check
+	// (Origin or Referer matching Host) only stops a cross-site page or a
+	// careless script from minting here; a local non-browser caller can
+	// forge those headers, so it is not authentication. Scripts should use
+	// `agent-deck connect`.
 	noOwnerAuth := s.cfg.Token == ""
 	if noOwnerAuth && !validateOrigin(r, true) {
 		writeAPIError(w, http.StatusForbidden, ErrCodeCSRF, "without an owner token, tokens can be created only from the /connect page or with `agent-deck connect`")
@@ -186,6 +189,7 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 		URL:         base,
 		Command:     s.assistant.command,
 		NoOwnerAuth: noOwnerAuth,
+		MintedVia:   assistant.MintedViaWeb,
 	})
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())

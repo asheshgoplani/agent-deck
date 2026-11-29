@@ -46,6 +46,25 @@ type Record struct {
 	// such tokens (Service.RefuseNoOwnerAuth); re-issue them with
 	// `agent-deck connect` or from the authenticated /connect page.
 	NoOwnerAuth bool `json:"no_owner_auth,omitempty"`
+	// MintedVia records where the token was minted (MintedViaCLI or
+	// MintedViaWeb). Records written by releases before it existed have
+	// none, so whether an owner credential stood behind them is unknown:
+	// an owner-token web server refuses them too (see
+	// RefusedUnderOwnerToken) until they are re-issued.
+	MintedVia string `json:"minted_via,omitempty"`
+}
+
+// Values of Record.MintedVia.
+const (
+	MintedViaCLI = "cli" // `agent-deck connect`
+	MintedViaWeb = "web" // POST /api/connect/tokens
+)
+
+// RefusedUnderOwnerToken reports whether a web server running with an
+// owner token refuses this record: one minted over the web API with no
+// owner token, or a legacy record without provenance.
+func (r Record) RefusedUnderOwnerToken() bool {
+	return r.NoOwnerAuth || r.MintedVia == ""
 }
 
 type storeFile struct {
@@ -213,10 +232,13 @@ func (s *Store) lockForWrite() (*session.ConfigFileLock, error) {
 // It writes the raw token to TokenFile(name) (0600, directory 0700) and
 // returns it; only its hash is stored.
 func (s *Store) Create(name, assistant string, scopes []Scope, profile string) (string, Record, error) {
-	return s.create(name, assistant, scopes, profile, false)
+	return s.create(name, assistant, scopes, profile, MintedViaCLI, false)
 }
 
-func (s *Store) create(name, assistant string, scopes []Scope, profile string, noOwnerAuth bool) (string, Record, error) {
+func (s *Store) create(name, assistant string, scopes []Scope, profile, mintedVia string, noOwnerAuth bool) (string, Record, error) {
+	if mintedVia == "" {
+		mintedVia = MintedViaCLI
+	}
 	if err := ValidateName(name); err != nil {
 		return "", Record{}, err
 	}
@@ -235,6 +257,7 @@ func (s *Store) create(name, assistant string, scopes []Scope, profile string, n
 		Profile:     profile,
 		CreatedAt:   time.Now().UTC().Truncate(time.Second),
 		NoOwnerAuth: noOwnerAuth,
+		MintedVia:   mintedVia,
 	}
 
 	lock, err := s.lockForWrite()

@@ -109,6 +109,8 @@ type ConnectOptions struct {
 	// NoOwnerAuth records that no owner credential authorized this mint
 	// (the web API on a server without an owner token); see Record.
 	NoOwnerAuth bool
+	// MintedVia is the record's provenance; "" means MintedViaCLI.
+	MintedVia string
 }
 
 // cloudNote explains the public HTTPS address a cloud-side client needs.
@@ -220,7 +222,7 @@ func Issue(store *Store, opts ConnectOptions) (*Connection, error) {
 	if len(scopes) == 0 {
 		scopes = DefaultScopes
 	}
-	token, rec, err := store.create(name, kind.ID, scopes, opts.Profile, opts.NoOwnerAuth)
+	token, rec, err := store.create(name, kind.ID, scopes, opts.Profile, opts.MintedVia, opts.NoOwnerAuth)
 	if err != nil {
 		return nil, err
 	}

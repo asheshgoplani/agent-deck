@@ -223,17 +223,21 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 	return server, nil
 }
 
-// warnNoOwnerAuthTokens names assistant tokens that were minted over the web
-// API while it had no owner token. This server refuses them; the warning
-// says how to re-issue or revoke them.
+// warnNoOwnerAuthTokens names assistant tokens this owner-token server
+// refuses: ones minted over the web API while it had no owner token, and
+// ones from an older release that did not record where they were minted.
+// The warning says how to re-issue or revoke them.
 func warnNoOwnerAuthTokens(w io.Writer, store *assistant.Store) {
 	recs, err := store.List()
 	if err != nil {
 		return
 	}
 	for _, rec := range recs {
-		if rec.NoOwnerAuth {
-			fmt.Fprintf(w, "Warning: assistant token %q was created while the web server had no owner token; it is refused here. Re-issue it with `agent-deck connect` or revoke it with `agent-deck connect revoke %s`.\n", rec.Name, rec.Name)
+		switch {
+		case rec.NoOwnerAuth:
+			fmt.Fprintf(w, "Warning: assistant token %q was created while the web server had no owner token; it is refused here. Re-issue it with `%s` or revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
+		case rec.RefusedUnderOwnerToken():
+			fmt.Fprintf(w, "Warning: assistant token %q was created by an older agent-deck that did not record whether an owner token authorized it; it is refused here. If you created it, re-issue it with `%s`; otherwise revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
 		}
 	}
 }

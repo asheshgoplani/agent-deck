@@ -86,8 +86,8 @@ func TestAuthFailures_BoundedMemory(t *testing.T) {
 	srv.authThrottle.mu.Lock()
 	n := len(srv.authThrottle.clients)
 	srv.authThrottle.mu.Unlock()
-	if n > authFailureMaxClients+1 {
-		t.Fatalf("failure table holds %d clients, want <= %d", n, authFailureMaxClients+1)
+	if n > authFailureMaxClients {
+		t.Fatalf("failure table holds %d clients, want <= %d", n, authFailureMaxClients)
 	}
 }
 
@@ -104,5 +104,67 @@ func TestAuthFailures_StaleCookieCleared(t *testing.T) {
 	}
 	if sc := rr.Header().Get("Set-Cookie"); !strings.Contains(sc, tokenCookieName+"=;") || !strings.Contains(sc, "Max-Age=0") {
 		t.Fatalf("stale cookie not cleared: Set-Cookie %q", sc)
+	}
+}
+
+// W-3 (review round 1): the assistant routes skip the bearer check (their
+// tokens are not owner tokens), but an owner ?token= on them must still be
+// counted, and they must never answer with the owner cookie. Otherwise
+// GET /mcp?token=<guess> is an unthrottled oracle: Set-Cookie appears only
+// for the right guess.
+func TestAuthFailures_AssistantPathQueryTokenThrottled(t *testing.T) {
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Token: strongTestToken, MenuData: &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}})
+	now := time.Unix(1_700_000_000, 0)
+	srv.authThrottle.now = func() time.Time { return now }
+	get := func(remote, path string) *httptest.ResponseRecorder {
+		req := newLocalRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = remote
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+	const attacker = "192.0.2.20:5000"
+	for i := 0; i < 3*authFailureLimit; i++ {
+		get(attacker, fmt.Sprintf("/mcp?token=guess-%d", i))
+	}
+	if rr := get(attacker, "/mcp?token="+strongTestToken); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("right ?token= on /mcp after %d failures = %d, want 429", 3*authFailureLimit, rr.Code)
+	}
+	for _, path := range []string{"/mcp", "/api/assistant/v1/sessions"} {
+		rr := get("192.0.2.21:5000", path+"?token="+strongTestToken)
+		if sc := rr.Header().Get("Set-Cookie"); strings.Contains(sc, strongTestToken) {
+			t.Fatalf("right ?token= on %s set the owner cookie: %q", path, sc)
+		}
+	}
+}
+
+// W-3 (review round 1): filling the failure table from many addresses must
+// not lock out a client that never failed.
+func TestAuthFailures_TableFloodDoesNotLockOutOthers(t *testing.T) {
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Token: strongTestToken, MenuData: &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}})
+	now := time.Unix(1_700_000_000, 0)
+	srv.authThrottle.now = func() time.Time { return now }
+	for i := 0; i < authFailureMaxClients+authFailureLimit*4; i++ {
+		throttleReq(srv, fmt.Sprintf("10.%d.%d.%d:1", (i>>16)&0xff, (i>>8)&0xff, i&0xff), "Bearer nope")
+	}
+	if rr := throttleReq(srv, "192.0.2.30:5000", "Bearer "+strongTestToken); rr.Code != http.StatusOK {
+		t.Fatalf("innocent client after a table flood = %d, want 200", rr.Code)
+	}
+}
+
+// W-3 (review round 1): IPv6 clients are counted per /64, so rotating the
+// low 64 bits does not give an attacker a fresh budget.
+func TestAuthFailures_IPv6CountedPer64(t *testing.T) {
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Token: strongTestToken, MenuData: &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}})
+	now := time.Unix(1_700_000_000, 0)
+	srv.authThrottle.now = func() time.Time { return now }
+	for i := 0; i < authFailureLimit; i++ {
+		throttleReq(srv, fmt.Sprintf("[2001:db8:1:2::%x]:5000", i+1), "Bearer nope")
+	}
+	if rr := throttleReq(srv, "[2001:db8:1:2:ffff::1]:5000", "Bearer nope"); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("same /64 after %d failures = %d, want 429", authFailureLimit, rr.Code)
+	}
+	if rr := throttleReq(srv, "[2001:db8:1:3::1]:5000", "Bearer "+strongTestToken); rr.Code != http.StatusOK {
+		t.Fatalf("other /64 = %d, want 200", rr.Code)
 	}
 }

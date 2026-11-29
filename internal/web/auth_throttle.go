@@ -3,6 +3,7 @@ package web
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,23 +13,29 @@ import (
 )
 
 // Failed owner-auth throttling (W-3). When an owner token is configured,
-// a client (by remote IP) that presents a wrong credential authFailureLimit
-// times within authFailureWindow gets 429 + Retry-After on every request
-// that carries a credential until the window ends, the right token
+// a client that presents a wrong owner credential authFailureLimit times
+// within authFailureWindow gets 429 + Retry-After on every request that
+// carries an owner credential until the window ends, the right token
 // included, so the lockout is not an oracle. Requests without any
-// credential and the assistant routes (their own 256-bit tokens) are not
-// counted. X-Forwarded-For is not trusted: behind a local reverse proxy all
-// clients share the proxy's address, which favours lockout over guessing.
+// credential are not counted. On the assistant routes the bearer header
+// carries an assistant token (256 bits, checked by the assistant handler),
+// so only an owner ?token= or token cookie counts there.
+//
+// A client is its remote IP; IPv6 addresses are grouped by /64, the
+// smallest block one host is usually given. X-Forwarded-For is not
+// trusted: behind a local reverse proxy all clients share the proxy's
+// address, which favours lockout over guessing.
+//
+// Memory is bounded at authFailureMaxClients entries. When the table is
+// full the entry whose window started first is evicted, so a flood from
+// many addresses never locks out a client that has not failed. The
+// throttle is defence in depth: a non-loopback bind also requires a long
+// random owner token (CheckBindSecurity).
 const (
 	authFailureLimit      = 20
 	authFailureWindow     = time.Minute
 	authFailureMaxClients = 4096
 )
-
-// authFailureOverflowKey collects failures once the table is full, so a
-// flood of source addresses still ends up throttled instead of growing the
-// map.
-const authFailureOverflowKey = "overflow"
 
 type authFailureWindowState struct {
 	start time.Time
@@ -69,25 +76,17 @@ func (t *authThrottle) fail(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
-	st, ok := t.clients[key]
-	if ok && now.Sub(st.start) >= authFailureWindow {
-		ok = false
-	}
-	if !ok {
-		if _, exists := t.clients[key]; !exists && len(t.clients) >= authFailureMaxClients {
-			t.pruneLocked(now)
-			if len(t.clients) >= authFailureMaxClients {
-				key = authFailureOverflowKey
-				if st, ok = t.clients[key]; ok && now.Sub(st.start) < authFailureWindow {
-					st.count++
-					return
-				}
-			}
-		}
-		t.clients[key] = &authFailureWindowState{start: now, count: 1}
+	if st, ok := t.clients[key]; ok && now.Sub(st.start) < authFailureWindow {
+		st.count++
 		return
 	}
-	st.count++
+	if _, exists := t.clients[key]; !exists && len(t.clients) >= authFailureMaxClients {
+		t.pruneLocked(now)
+		if len(t.clients) >= authFailureMaxClients {
+			t.evictOldestLocked()
+		}
+	}
+	t.clients[key] = &authFailureWindowState{start: now, count: 1}
 }
 
 func (t *authThrottle) pruneLocked(now time.Time) {
@@ -98,34 +97,55 @@ func (t *authThrottle) pruneLocked(now time.Time) {
 	}
 }
 
-// lockedFor is how long r's client stays locked out. Once the table has
-// overflowed, the shared overflow bucket applies too; the longer wins.
-func (t *authThrottle) lockedFor(r *http.Request) time.Duration {
-	d := t.retryAfter(clientIP(r))
-	if o := t.retryAfter(authFailureOverflowKey); o > d {
-		d = o
+func (t *authThrottle) evictOldestLocked() {
+	var oldestKey string
+	var oldest time.Time
+	for k, st := range t.clients {
+		if oldestKey == "" || st.start.Before(oldest) {
+			oldestKey, oldest = k, st.start
+		}
 	}
-	return d
+	delete(t.clients, oldestKey)
 }
 
-func clientIP(r *http.Request) string {
+// lockedFor is how long r's client stays locked out.
+func (t *authThrottle) lockedFor(r *http.Request) time.Duration {
+	return t.retryAfter(clientKey(r))
+}
+
+// clientKey is the throttle key for r: its remote IP, with IPv6 addresses
+// reduced to their /64.
+func clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return host
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		if p, err := addr.WithZone("").Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return addr.String()
 }
 
 // ownerCredentialStatus reports whether r presents any owner credential
-// (bearer header, ?token= or the token cookie) and whether one matches.
-func (s *Server) ownerCredentialStatus(r *http.Request) (presented, valid bool) {
-	tok, ok := assistant.RequestBearerToken(r.Header)
-	if !ok {
-		return true, false // several Authorization headers: a refused credential
-	}
-	if tok != "" {
-		presented = true
-		valid = valid || secureEqual(tok, s.cfg.Token)
+// (bearer header when withBearer, ?token= or the token cookie) and whether
+// one matches.
+func (s *Server) ownerCredentialStatus(r *http.Request, withBearer bool) (presented, valid bool) {
+	if withBearer {
+		tok, ok := assistant.RequestBearerToken(r.Header)
+		if !ok {
+			return true, false // several Authorization headers: a refused credential
+		}
+		if tok != "" {
+			presented = true
+			valid = valid || secureEqual(tok, s.cfg.Token)
+		}
 	}
 	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
 		presented = true
@@ -145,11 +165,9 @@ func (s *Server) throttleAuth(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if assistant.IsAssistantPath(r.URL.Path) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		presented, valid := s.ownerCredentialStatus(r)
+		// The assistant routes' bearer is an assistant token, not an owner
+		// credential; an owner ?token= or cookie there still counts.
+		presented, valid := s.ownerCredentialStatus(r, !assistant.IsAssistantPath(r.URL.Path))
 		if !presented {
 			next.ServeHTTP(w, r)
 			return
@@ -161,7 +179,7 @@ func (s *Server) throttleAuth(next http.Handler) http.Handler {
 			return
 		}
 		if !valid {
-			s.authThrottle.fail(clientIP(r))
+			s.authThrottle.fail(clientKey(r))
 			// A stale cookie (the token was rotated) would otherwise be
 			// resent by every app request and keep the browser locked out.
 			if len(r.CookiesNamed(tokenCookieName)) > 0 {

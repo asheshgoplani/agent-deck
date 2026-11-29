@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -257,5 +258,53 @@ func TestAssistantToken_MintedWithoutOwnerAuthRefusedUnderOwnerToken(t *testing.
 	owned := mint(locked, "Bearer owner-secret", "owned")
 	if rr := serve(locked, http.MethodGet, "/api/assistant/v1/sessions", "Bearer "+owned, ""); rr.Code != http.StatusOK {
 		t.Fatalf("token minted under owner auth = %d, want 200", rr.Code)
+	}
+}
+
+// W-2 (review round 1): a record written before tokens carried their
+// provenance (no minted_via) cannot prove an owner credential stood behind
+// it; it may come from the open web API of an older release. An owner-token
+// server refuses it until it is re-issued; a tokenless server keeps it.
+func TestAssistantToken_LegacyRecordWithoutProvenanceRefusedUnderOwnerToken(t *testing.T) {
+	dir := t.TempDir()
+	store := assistant.NewStore(dir)
+	legacy, _, err := store.Create("legacy", "mcp", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file map[string]any
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range file["tokens"].([]any) {
+		delete(r.(map[string]any), "minted_via")
+	}
+	raw, _ = json.Marshal(file)
+	if err := os.WriteFile(store.Path(), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newSrv := func(cfg Config) *Server {
+		cfg.ListenAddr = "127.0.0.1:0"
+		srv := NewServer(cfg)
+		srv.SetAssistantService(assistant.NewService(assistant.NewStore(dir), &fakeAssistantExec{}, "test"), "/usr/local/bin/agent-deck")
+		return srv
+	}
+	if rr := serve(newSrv(Config{}), http.MethodGet, "/api/assistant/v1/sessions", "Bearer "+legacy, ""); rr.Code != http.StatusOK {
+		t.Fatalf("legacy token on a tokenless server = %d, want 200", rr.Code)
+	}
+	if rr := serve(newSrv(Config{Token: "owner-secret"}), http.MethodGet, "/api/assistant/v1/sessions", "Bearer "+legacy, ""); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("legacy token without provenance on an owner-token server = %d, want 401", rr.Code)
+	}
+	// Re-issuing from the CLI records the provenance and works again.
+	reissued, _, err := assistant.NewStore(dir).Create("legacy", "mcp", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr := serve(newSrv(Config{Token: "owner-secret"}), http.MethodGet, "/api/assistant/v1/sessions", "Bearer "+reissued, ""); rr.Code != http.StatusOK {
+		t.Fatalf("re-issued CLI token on an owner-token server = %d, want 200", rr.Code)
 	}
 }
