@@ -49,7 +49,7 @@ import (
 const onboardingSeenName = ".onboarding-welcome-seen"
 
 // onboardingAgentNames are the agents the Welcome looks for, in order.
-var onboardingAgentNames = []string{"claude", "codex", "gemini", "pi"}
+var onboardingAgentNames = []string{"claude", "codex", "gemini", "antigravity", "pi"}
 
 // Seams for tests. Production code never reassigns them.
 var (
@@ -900,7 +900,12 @@ func (o *OnboardingOverlay) checkSections(width int) dialogSections {
 	bad := lipgloss.NewStyle().Foreground(ColorRed)
 	help := lipgloss.NewStyle().Foreground(ColorComment)
 
-	const nameW = 13
+	// The name column fits the widest agent name ("Antigravity CLI"), so
+	// every detail starts in the same column.
+	nameW := 13
+	for _, a := range o.agents {
+		nameW = max(nameW, lipgloss.Width(a.Display))
+	}
 	row := func(mark string, n lipgloss.Style, label, detail string, detailStyle lipgloss.Style) string {
 		avail := width - 2 - nameW - 1
 		return mark + " " + n.Render(padRight(label, nameW)) + " " + detailStyle.Render(truncateDisplay(detail, avail, "…"))

@@ -59,7 +59,7 @@ var table = []Entry{
 		LoginCommand:   "hermes setup",
 		DocsURL:        "https://github.com/NousResearch/hermes-agent"},
 	{Name: "antigravity", DisplayName: "Antigravity CLI", Binary: "agy", VersionArgs: []string{"--version"},
-		InstallCommand: "brew install --cask antigravity-cli",
+		InstallCommand: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
 		LoginCommand:   "agy",
 		DocsURL:        "https://antigravity.google/docs/cli/overview/"},
 	{Name: "kimi", DisplayName: "Kimi Code", Binary: "kimi", VersionArgs: []string{"--version"},
