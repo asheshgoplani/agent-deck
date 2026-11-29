@@ -1,6 +1,7 @@
 // e2e/phone-mode.spec.js -- the opt-in phone layout ([web] phone_view).
-// The switch is forced through a route on GET /api/settings, so the fixture
-// server needs no config. Phone project only.
+// The switch is the phone_view meta tag the server writes into index.html.
+// It is forced by rewriting the page, so the fixture server needs no config.
+// Phone project only.
 import { expect, test } from '@playwright/test'
 
 test.use({ serviceWorkers: 'block' })
@@ -9,11 +10,12 @@ test.describe('phone mode', () => {
   test.skip(({ viewport }) => (viewport?.width || 1280) > 720, 'phone project only')
 
   async function setPhoneView(page, on) {
-    await page.route('**/api/settings', async route => {
+    await page.route(url => url.pathname === '/' || url.pathname.startsWith('/s/'), async route => {
+      if (route.request().resourceType() !== 'document') return route.fallback()
       const response = await route.fetch()
-      const body = await response.json()
-      body.phoneView = on
-      await route.fulfill({ response, json: body })
+      const body = (await response.text()).replace(
+        '<meta name="agentdeck-phone-view" content="false"', `<meta name="agentdeck-phone-view" content="${on}"`)
+      await route.fulfill({ response, body })
     })
   }
 

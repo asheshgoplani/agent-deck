@@ -1,6 +1,6 @@
 // phoneLayout.js -- decides whether the opt-in phone layout replaces AppShell.
-// The server switch is `[web] phone_view` (GET /api/settings phoneView), read
-// once. A browser can still choose the desktop layout, kept in localStorage.
+// The server switch is `[web] phone_view`, written into index.html as a meta
+// tag. A browser can still choose the desktop layout, kept in localStorage.
 import { signal, computed } from '@preact/signals'
 import { apiFetch } from './api.js'
 import { mutationsEnabledSignal } from './state.js'
@@ -13,16 +13,19 @@ function matchesPhone() {
   return typeof window.matchMedia === 'function' && window.matchMedia(PHONE_QUERY).matches
 }
 
+function servedPhoneView() {
+  return document.querySelector('meta[name="agentdeck-phone-view"]')?.content === 'true'
+}
+
 function storedDesktop() {
   try { return localStorage.getItem(DESKTOP_KEY) === 'true' } catch (_) { return false }
 }
 
 export const phoneViewportSignal = signal(matchesPhone())
-// null until /api/settings answers.
-export const phoneViewSignal = signal(null)
+export const phoneViewSignal = signal(servedPhoneView())
 export const phoneDesktopSignal = signal(storedDesktop())
 export const phoneShellSignal = computed(() =>
-  phoneViewSignal.value === true && phoneViewportSignal.value && !phoneDesktopSignal.value)
+  phoneViewSignal.value && phoneViewportSignal.value && !phoneDesktopSignal.value)
 
 export function useDesktopLayout(value) {
   phoneDesktopSignal.value = value
@@ -42,10 +45,10 @@ let settingsPromise = null
 
 // AppShell reads /api/settings on its own. The phone shell does not mount
 // AppShell, so the one mutation gate group toggles need is hydrated here.
-export function loadPhoneView() {
+// A failed request is not kept, so the next phone shell mount asks again.
+export function loadPhoneSettings() {
   settingsPromise ||= apiFetch('GET', '/api/settings').then(data => {
     if (typeof data?.webMutations === 'boolean') mutationsEnabledSignal.value = data.webMutations
-    phoneViewSignal.value = data?.phoneView === true
-  }, () => { phoneViewSignal.value = false })
+  }, () => { settingsPromise = null })
   return settingsPromise
 }

@@ -11,7 +11,7 @@ import { selectedIdSignal, selectedGroupSignal, selectSession, selectGroup, auth
 import { activeTabSignal } from './uiState.js'
 import { PANES } from './paneRegistry.js'
 import { phoneViewportSignal, phoneViewSignal, phoneDesktopSignal, phoneShellSignal,
-  observePhoneViewport, loadPhoneView, useDesktopLayout } from './phoneLayout.js'
+  observePhoneViewport, loadPhoneSettings, useDesktopLayout } from './phoneLayout.js'
 import { useLazyComponent } from './lazyModule.js'
 
 // Map a pathname onto the selection. encodeURIComponent turns a nested group
@@ -58,7 +58,7 @@ export function App() {
   // A failed PhoneShell import falls back to AppShell. Phone layout retries it.
   const [phoneFailed, setPhoneFailed] = useState(false)
   const phone = phoneShellSignal.value && !phoneFailed
-  useEffect(() => { if (phoneViewport) loadPhoneView() }, [phoneViewport])
+  useEffect(() => { if (phone) loadPhoneSettings() }, [phone])
   const PhoneShell = useLazyComponent(phone, () => import('./PhoneShell.js'), 'phoneShell', m => m.PhoneShell, () => setPhoneFailed(true))
   // Route sync: update the selection when the browser navigates back/forward.
   useEffect(() => {
@@ -82,7 +82,6 @@ export function App() {
   }, [selectedIdSignal.value, selectedGroupSignal.value])
 
   if (authRequiredSignal.value) return html`<${AuthRequired} reason=${authRequiredSignal.value}/>`
-  if (phoneViewport && phoneView === null) return html`<p class="phone-loading" role="status">Loading…</p>`
   if (phone) return PhoneShell ? html`<${PhoneShell}/>` : html`<p class="phone-loading" role="status">Loading…</p>`
   return html`
     <${AppShell} />

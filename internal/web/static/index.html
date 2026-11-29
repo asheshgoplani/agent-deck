@@ -11,6 +11,8 @@
     <link rel="icon" href="/static/icons/logo.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/static/icons/logo.svg" />
     <title>Agent Deck</title>
+    <!-- [web] phone_view, filled in by handleIndex so a phone knows it at first paint. -->
+    <meta name="agentdeck-phone-view" content="{{PHONE_VIEW}}" />
 
     <!-- 1. Theme init (synchronous, prevents flash of wrong theme).
          This script drives the @variant dark (&:where(.dark, .dark *))

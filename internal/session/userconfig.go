@@ -5502,14 +5502,15 @@ func GetWebAllowedHosts() []string {
 	return config.Web.AllowedHosts
 }
 
-// GetWebConfirmLinkOpen reports whether the web terminal confirms before
-// opening a link whose host is not on `[web].trusted_domains`. Defaults to
-// true when `[web].confirm_link_open` is omitted.
 // GetWebPhoneView returns [web] phone_view, false when unset.
 func GetWebPhoneView() bool {
 	config, err := LoadUserConfig()
 	return err == nil && config != nil && config.Web.PhoneView != nil && *config.Web.PhoneView
 }
+
+// GetWebConfirmLinkOpen reports whether the web terminal confirms before
+// opening a link whose host is not on `[web].trusted_domains`. Defaults to
+// true when `[web].confirm_link_open` is omitted.
 
 func GetWebConfirmLinkOpen() bool {
 	config, err := LoadUserConfig()

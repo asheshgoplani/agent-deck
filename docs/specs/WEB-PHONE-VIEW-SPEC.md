@@ -25,9 +25,10 @@ Off by default. Nothing changes for anyone who does not turn it on.
 - Config key `[web] phone_view = true|false` (default `false`), a `UserConfig`
   field documented in `skills/agent-deck/references/config-reference.md`.
 - Flag `agent-deck web --phone-view[=false]` overrides the key for one run.
-- The server reports the effective value as `phoneView` in `GET /api/settings`.
-  The frontend reads it once, and only on a phone-sized viewport. Until it
-  answers, a phone shows a one-line loading status. A desktop renders at once.
+- The server writes the effective value into `index.html` as
+  `<meta name="agentdeck-phone-view">`, so the page knows it at first paint
+  with no extra request. `GET /api/settings` also reports it as `phoneView`.
+  With the switch off, every viewport renders the desktop layout as before.
   Names are open to change in review.
 
 With the switch on, the phone layout is used when the viewport matches
