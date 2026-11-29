@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### New features
+
+- Getting the dashboard back after a dropped connection: the "already running for this profile" exit names the running dashboard (pid, start time, terminal) and offers to stop it and open the dashboard here. Opt-in `[instances] dashboard_in_tmux = true` runs the dashboard in its own tmux server, so typing `agent-deck` again reattaches to the running one; the newest terminal takes it over (#3253, reported by @pochenai).
+
 ## [1.16.41] - 2026-11-28
 
 ### Highlights

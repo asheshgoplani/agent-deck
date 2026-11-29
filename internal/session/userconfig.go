@@ -2184,6 +2184,19 @@ type InstanceSettings struct {
 	// after returning from attach, and persists the new path.
 	// Default: false
 	FollowCwdOnAttach *bool `toml:"follow_cwd_on_attach,omitempty"`
+
+	// DashboardInTmux runs the dashboard inside its own small tmux server
+	// (tmux -L agent-deck-ui), so typing agent-deck again from any plain
+	// shell reattaches to the running dashboard, for example after a dropped
+	// ssh connection (#3253). The newest terminal takes the dashboard over.
+	// Default: false
+	DashboardInTmux *bool `toml:"dashboard_in_tmux,omitempty"`
+}
+
+// GetDashboardInTmux returns whether the dashboard is hosted in tmux,
+// defaulting to false.
+func (i *InstanceSettings) GetDashboardInTmux() bool {
+	return i.DashboardInTmux != nil && *i.DashboardInTmux
 }
 
 // GetAllowMultiple returns whether multiple instances are allowed, defaulting to false.
@@ -6096,6 +6109,9 @@ func CreateExampleConfig() error {
                            # sessions (issue #1246). Set true to opt in to multiple
                            # instances (e.g. PC + phone-over-SSH); the first instance
                            # (primary) owns the notification bar.
+# dashboard_in_tmux = false  # Opt-in: run the dashboard in its own tmux server so
+                             # typing agent-deck again (e.g. after a dropped ssh
+                             # connection) reattaches to the running dashboard.
 # follow_cwd_on_attach = true
 
 # Preview settings (optional)
