@@ -66,7 +66,13 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	var hits, unreadable []string
 	covered := map[string]bool{}
 	worktreesRoot := filepath.Join(base, claudeWorktreesSubdir)
-	if entries, err := os.ReadDir(worktreesRoot); err == nil {
+	var scanErrs []string
+	entries, err := os.ReadDir(worktreesRoot)
+	if err != nil && !os.IsNotExist(err) {
+		// Not being able to list the worktrees is not "no worktrees".
+		scanErrs = append(scanErrs, err.Error())
+	}
+	if err == nil {
 		for _, entry := range entries {
 			// DirEntry.IsDir does not follow symlinks: a symlinked entry is not
 			// a worktree EnterWorktree made, and is not followed.
@@ -98,16 +104,32 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 		}
 	}
 
-	orphans := i.orphanedWorktreeTranscriptKeys(base, sessionID, covered)
+	orphans, orphanErr := i.orphanedWorktreeTranscriptKeys(base, sessionID, covered)
+	if orphanErr != nil {
+		scanErrs = append(scanErrs, orphanErr.Error())
+	}
+	if len(scanErrs) > 0 {
+		sessionLog.Warn("resume_worktree_scan_failed",
+			slog.String("instance_id", logging.SanitizeValue(i.ID)),
+			slog.String("error", logging.SanitizeValue(strings.Join(scanErrs, "; "))))
+	}
 
 	switch {
+	case len(scanErrs) > 0 && len(hits) == 0:
+		return movedClaudeConversation{Notice: fmt.Sprintf(
+			"could not check the Claude worktree folders for conversation %s (%s)",
+			sessionID, strings.Join(scanErrs, "; "))}
 	case len(unreadable) > 0:
 		sort.Strings(unreadable)
 		return movedClaudeConversation{Notice: fmt.Sprintf(
 			"conversation %s may be in Claude worktree folder(s) %s, but the transcript there could not be read safely",
 			sessionID, strings.Join(unreadable, ", "))}
-	case len(hits) == 1 && len(orphans) == 0:
+	case len(hits) == 1 && len(orphans) == 0 && len(scanErrs) == 0:
 		return movedClaudeConversation{Dir: hits[0]}
+	case len(scanErrs) > 0:
+		return movedClaudeConversation{Notice: fmt.Sprintf(
+			"conversation %s is in Claude worktree folder %s, but the other worktree folders could not be checked (%s)",
+			sessionID, hits[0], strings.Join(scanErrs, "; "))}
 	case len(hits)+len(orphans) > 1:
 		where := append(append([]string{}, hits...), orphans...)
 		sort.Strings(where)
@@ -126,15 +148,20 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 // Claude config dir that look like a worktree of base (encode(base) followed
 // by the encoded "/.claude/worktrees/") and hold <sessionID>.jsonl, minus the
 // keys of worktree directories that still exist (covered).
-func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covered map[string]bool) []string {
+// A missing projects folder is "none"; any other failure to list it is an
+// error, so the caller does not mistake it for "no copies".
+func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covered map[string]bool) ([]string, error) {
 	configDir, err := switchSourceClaudeDir(nil, i)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	projectsRoot := filepath.Join(configDir, "projects")
 	entries, err := os.ReadDir(projectsRoot)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("list Claude projects folder: %w", err)
 	}
 	var prefixes []string
 	for _, key := range claudeProjectKeyCandidates(base) {
@@ -163,5 +190,5 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 		}
 		orphans = append(orphans, name)
 	}
-	return orphans
+	return orphans, nil
 }

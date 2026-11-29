@@ -232,3 +232,47 @@ func TestIssue3326_UnreadableWorktreeCopyGivesNotice(t *testing.T) {
 		t.Fatalf("an uninspectable copy must be named in a notice, got %q", cmd)
 	}
 }
+
+// Codex review round 2: failing to list the worktrees folder (or the Claude
+// projects folder) is not "no worktrees": the fallback must say it could not
+// check, never start blank silently.
+func TestIssue3326_UnlistableWorktreesFolderGivesNotice(t *testing.T) {
+	repo, _ := setupIssue3326Repo(t)
+	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A regular file where the worktrees folder belongs: ReadDir fails.
+	if err := os.WriteFile(filepath.Join(repo, ".claude", "worktrees"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if strings.Contains(cmd, "--resume") {
+		t.Fatalf("nothing to resume, got %q", cmd)
+	}
+	if !strings.Contains(cmd, "could not check the Claude worktree folders") {
+		t.Fatalf("an unlistable worktrees folder must be named in a notice, got %q", cmd)
+	}
+}
+
+func TestIssue3326_UnlistableProjectsFolderGivesNotice(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	repo := filepath.Join(tmpHome, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmpHome, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A regular file where the projects folder belongs: listing it fails.
+	if err := os.WriteFile(filepath.Join(tmpHome, ".claude", "projects"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if !strings.Contains(cmd, "could not check the Claude worktree folders") {
+		t.Fatalf("an unlistable projects folder must be named in a notice, got %q", cmd)
+	}
+}
