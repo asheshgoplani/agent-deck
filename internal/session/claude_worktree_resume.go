@@ -76,6 +76,12 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	if strings.Contains(worktreesRoot, "..") {
 		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
 	}
+	// A symlinked .claude or worktrees folder must not send the listing
+	// outside the session folder. Entries below it are listed without
+	// following symlinks (DirEntry.IsDir).
+	if _, statErr := os.Lstat(worktreesRoot); statErr == nil && !resolvesInside(worktreesRoot, base) {
+		return movedClaudeConversation{Notice: "the Claude worktrees folder resolves outside the session folder, so it was not checked"}
+	}
 	entries, err := os.ReadDir(worktreesRoot)
 	if err != nil && !os.IsNotExist(err) {
 		// Not being able to list the worktrees is not "no worktrees".
@@ -271,7 +277,7 @@ func regularFileInside(path, root string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	if !strings.HasPrefix(target, realRoot+string(filepath.Separator)) {
+	if _, ok := containedPath(realRoot, mustRel(realRoot, target)...); !ok {
 		return "", false
 	}
 	info, err := os.Stat(target)
@@ -295,10 +301,37 @@ func containedPath(root string, elem ...string) (string, bool) {
 		}
 	}
 	p := filepath.Clean(filepath.Join(append([]string{cleanRoot}, elem...)...))
-	if !strings.HasPrefix(p, cleanRoot+string(filepath.Separator)) {
+	rel, err := filepath.Rel(cleanRoot, p)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", false
 	}
 	return p, true
+}
+
+// resolvesInside reports whether path, with every symlink resolved, still
+// lies strictly inside root (also resolved). A path that does not exist
+// yet is not inside anything.
+func resolvesInside(path, root string) bool {
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	_, ok := containedPath(realRoot, mustRel(realRoot, realPath)...)
+	return ok
+}
+
+// mustRel splits path relative to root into elements for containedPath; an
+// unrelated path yields "..", which containedPath rejects.
+func mustRel(root, path string) []string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return []string{".."}
+	}
+	return []string{rel}
 }
 
 // logValue makes a session- or disk-supplied value safe for a log attribute:
