@@ -237,8 +237,10 @@ func hexRGB(s string) (r, g, b uint8, ok bool) {
 	if !isHexColor(s) {
 		return 0, 0, 0, false
 	}
-	v, _ := strconv.ParseUint(s[1:], 16, 32)
-	return uint8(v >> 16), uint8(v >> 8), uint8(v), true
+	rv, _ := strconv.ParseUint(s[1:3], 16, 8)
+	gv, _ := strconv.ParseUint(s[3:5], 16, 8)
+	bv, _ := strconv.ParseUint(s[5:7], 16, 8)
+	return uint8(rv), uint8(gv), uint8(bv), true // #nosec G115 -- ParseUint bitSize 8 bounds each to 0..255
 }
 
 // paletteIsLight reports whether the active background is light. Light
