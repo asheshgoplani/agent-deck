@@ -350,17 +350,16 @@ type takeoverOps struct {
 	sleep       func(time.Duration)
 	waitFor     time.Duration
 	waitStep    time.Duration
-	hostEnabled bool
+	hostEnabled bool // dashboard_in_tmux is on
+	hostApplies bool // and this launch would host (plain shell, single instance)
 }
 
-func realTakeoverOps(hostEnabled bool) takeoverOps {
+func realTakeoverOps(hostEnabled, hostApplies bool) takeoverOps {
 	return takeoverOps{
 		isOwner: func(owner statedb.PrimaryInfo) bool {
-			if !strings.HasPrefix(filepath.Base(psField(owner.PID, "comm=")), "agent-deck") {
-				return false
-			}
+			comm := psField(owner.PID, "comm=")
 			start, ok := processStart(owner.PID)
-			return ok && !start.After(owner.Started.Add(ownerStartSlack))
+			return ownerIdentityOK(comm, start, ok, owner)
 		},
 		alive: func(pid int) bool {
 			p, err := os.FindProcess(pid)
@@ -378,12 +377,25 @@ func realTakeoverOps(hostEnabled bool) takeoverOps {
 		waitFor:     10 * time.Second,
 		waitStep:    200 * time.Millisecond,
 		hostEnabled: hostEnabled,
+		hostApplies: hostApplies,
 	}
 }
 
-// ownerStartSlack: RegisterInstance runs a moment after the process starts,
-// lstart has one-second resolution and can drift slightly from wall time.
-const ownerStartSlack = 10 * time.Second
+// ownerStartSlack covers only the probe's precision: lstart has one-second
+// resolution and is derived from boot time, so it can read a second off.
+// The dashboard always starts before it writes its heartbeat row, and a
+// process that reuses its pid starts after it exited, i.e. after the row
+// was written; any real slack would let such a process pass.
+const ownerStartSlack = 2 * time.Second
+
+// ownerIdentityOK decides whether the process now at owner.PID (its ps comm
+// and start time) is still the dashboard in the heartbeat row.
+func ownerIdentityOK(comm string, start time.Time, startOK bool, owner statedb.PrimaryInfo) bool {
+	if !strings.HasPrefix(filepath.Base(comm), "agent-deck") || !startOK {
+		return false
+	}
+	return !start.After(owner.Started.Add(ownerStartSlack))
+}
 
 // processStart is when pid started (ps lstart, same format on Linux and
 // macOS under the C locale).
@@ -412,11 +424,14 @@ func psField(pid int, field string) string {
 
 // alreadyRunningText is the "already running" message. It names the
 // running dashboard and the way back.
-func alreadyRunningText(owner statedb.PrimaryInfo, hostEnabled bool) string {
-	return alreadyRunningTextTTY(owner, "", hostEnabled)
+func alreadyRunningText(owner statedb.PrimaryInfo, hostEnabled, hostApplies bool) string {
+	return alreadyRunningTextTTY(owner, "", hostEnabled, hostApplies)
 }
 
-func alreadyRunningTextTTY(owner statedb.PrimaryInfo, tty string, hostEnabled bool) string {
+// hostEnabled: dashboard_in_tmux is on. hostApplies: this launch would host
+// (it does not inside the user's own tmux or with allow_multiple), so only
+// then is the running one known to be a non-hosted dashboard.
+func alreadyRunningTextTTY(owner statedb.PrimaryInfo, tty string, hostEnabled, hostApplies bool) string {
 	var b strings.Builder
 	if owner.PID <= 0 {
 		b.WriteString("Error: agent-deck is already running for this profile\n")
@@ -435,10 +450,14 @@ func alreadyRunningTextTTY(owner statedb.PrimaryInfo, tty string, hostEnabled bo
 	b.WriteString("stop it and run agent-deck again:\n\n")
 	fmt.Fprintf(&b, "  kill %d\n\n", owner.PID)
 	b.WriteString("Sessions keep running in tmux; nothing is lost.\n")
-	if hostEnabled {
+	switch {
+	case hostEnabled && hostApplies:
 		b.WriteString("That dashboard was started outside tmux, so it cannot be reattached.\n")
 		b.WriteString("Once it is stopped, agent-deck starts in tmux and reattaches from then on.\n")
-	} else {
+	case hostEnabled:
+		// dashboard_in_tmux is on but does not apply to this launch; the
+		// tip would only repeat the setting.
+	default:
 		b.WriteString("To reattach to the running dashboard next time instead, set\n")
 		b.WriteString("  [instances] dashboard_in_tmux = true\n")
 		b.WriteString("in config.toml.\n")
@@ -455,7 +474,7 @@ func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops t
 	if ops.tty != nil && owner.PID > 0 {
 		tty = ops.tty(owner.PID)
 	}
-	fmt.Fprint(out, alreadyRunningTextTTY(owner, tty, ops.hostEnabled))
+	fmt.Fprint(out, alreadyRunningTextTTY(owner, tty, ops.hostEnabled, ops.hostApplies))
 	if owner.PID <= 0 || !ops.isOwner(owner) {
 		return false
 	}
@@ -499,7 +518,7 @@ func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops t
 	if !stillOwner() {
 		return false
 	}
-	if err := ops.signal(owner.PID, syscall.SIGTERM); err != nil {
+	if err := ops.signal(owner.PID, syscall.SIGTERM); err != nil && ops.alive(owner.PID) {
 		fmt.Fprintf(out, "Could not stop pid %d: %v\n", owner.PID, err)
 		return false
 	}
@@ -518,7 +537,7 @@ func offerTakeover(in io.Reader, out io.Writer, owner statedb.PrimaryInfo, ops t
 	if !stillOwner() {
 		return false
 	}
-	if err := ops.signal(owner.PID, syscall.SIGKILL); err != nil {
+	if err := ops.signal(owner.PID, syscall.SIGKILL); err != nil && ops.alive(owner.PID) {
 		fmt.Fprintf(out, "Could not stop pid %d: %v\n", owner.PID, err)
 		return false
 	}
@@ -539,7 +558,7 @@ func handlePrimaryTaken(db *statedb.StateDB, profile string, args []string, c ho
 		owner = statedb.PrimaryInfo{}
 	}
 	if ok && term.IsTerminal(int(os.Stdin.Fd())) {
-		if offerTakeover(os.Stdin, os.Stdout, owner, realTakeoverOps(hostEnabled)) {
+		if offerTakeover(os.Stdin, os.Stdout, owner, realTakeoverOps(hostEnabled, shouldHostDashboard(c))) {
 			if isFirst, err := db.ElectPrimary(primaryFreshness); err == nil && isFirst {
 				if shouldHostDashboard(c) {
 					// Hand the role to the hosted dashboard we are about to start.
@@ -558,7 +577,7 @@ func handlePrimaryTaken(db *statedb.StateDB, profile string, args []string, c ho
 			fmt.Println("Another dashboard took over first; not starting a second one.")
 		}
 	} else {
-		fmt.Print(alreadyRunningText(owner, hostEnabled))
+		fmt.Print(alreadyRunningText(owner, hostEnabled, shouldHostDashboard(c)))
 	}
 	if dashboardHosted {
 		// The host pane closes when this exits; keep the message readable.

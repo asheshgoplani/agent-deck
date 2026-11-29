@@ -151,14 +151,25 @@ func TestOfferTakeover_WedgedOldDashboardAsksBeforeSIGKILL(t *testing.T) {
 }
 
 func TestAlreadyRunningText_NamesPidAndWayBack(t *testing.T) {
-	s := alreadyRunningText(testOwner, false)
+	s := alreadyRunningText(testOwner, false, false)
 	for _, want := range []string{"already running for this profile", "4242", "kill 4242", "dashboard_in_tmux"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("message missing %q:\n%s", want, s)
 		}
 	}
-	if s2 := alreadyRunningText(statedb.PrimaryInfo{}, false); !strings.Contains(s2, "already running") {
+	if s2 := alreadyRunningText(statedb.PrimaryInfo{}, false, false); !strings.Contains(s2, "already running") {
 		t.Errorf("unknown-owner message lost the headline:\n%s", s2)
+	}
+	// Opt-in on and this launch would host: the running one is a plain
+	// dashboard that cannot be reattached.
+	if s3 := alreadyRunningText(testOwner, true, true); !strings.Contains(s3, "started outside tmux") {
+		t.Errorf("hosting launch does not explain the plain dashboard:\n%s", s3)
+	}
+	// Opt-in on but not applicable here (inside the user's own tmux): no
+	// claim about how the running one was started, no tip to set it again.
+	s4 := alreadyRunningText(testOwner, true, false)
+	if strings.Contains(s4, "started outside tmux") || strings.Contains(s4, "dashboard_in_tmux = true") {
+		t.Errorf("non-hosting launch with the opt-in on says too much:\n%s", s4)
 	}
 }
 
@@ -299,5 +310,31 @@ func TestDashboardHostCreateArgs_PassesThisLaunchEnv(t *testing.T) {
 	firstAssign := strings.Index(cmdline, "AGENTDECK_PROFILE=")
 	if lastU > firstAssign {
 		t.Errorf("-u after an assignment:\n%s", cmdline)
+	}
+}
+
+// The real identity check: an agent-deck process that started before its
+// heartbeat row was written is the owner; one that started later reuses
+// the pid, and only the probe's one-second precision is tolerated.
+func TestOwnerIdentityOK(t *testing.T) {
+	row := testOwner.Started
+	cases := []struct {
+		name    string
+		comm    string
+		start   time.Time
+		startOK bool
+		want    bool
+	}{
+		{"started long before its row (slow startup)", "agent-deck", row.Add(-10 * time.Minute), true, true},
+		{"lstart rounding", "/usr/local/bin/agent-deck", row.Add(time.Second), true, true},
+		{"started after the row: pid reused", "agent-deck", row.Add(3 * time.Second), true, false},
+		{"started much later: pid reused", "agent-deck", row.Add(time.Hour), true, false},
+		{"not agent-deck", "bash", row.Add(-time.Minute), true, false},
+		{"start time unknown", "agent-deck", time.Time{}, false, false},
+	}
+	for _, c := range cases {
+		if got := ownerIdentityOK(c.comm, c.start, c.startOK, testOwner); got != c.want {
+			t.Errorf("%s: ownerIdentityOK = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
