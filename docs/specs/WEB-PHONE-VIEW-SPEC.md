@@ -86,7 +86,7 @@ sessions only.
 | 1 | Markdown renderer for chat | `miniMarkdown.js`, `codeHighlight.js`, unit tests, this spec |
 | 2 | Chat tab next to Terminal | rows-to-bubbles mapping, chat view on the timeline routes, polling, paging. Desktop shows the tab too, with Terminal as the default there |
 | 3a | Phone mode | the switch, the two-screen layout, the desktop-layout fallback |
-| 3b | Phone list extras | search, status filters and remote sessions in the phone list |
+| 3b | Phone list extras | search, status filters, remote sessions, and new sessions with a group picker |
 
 Each PR comes with vitest units, and PR 2, 3a and 3b with Playwright e2e and
 screenshot baselines regenerated in the pinned Playwright image.
