@@ -268,12 +268,18 @@ func queryOneRemote(ctx context.Context, name string, runner remoteSearchRunner,
 		return res
 	}
 	res.Hits, res.Candidates = reply.Result.Hits, reply.Result.Candidates
-	// Decoded unchanged, cleaned here: the hits are printed by
+	// Decoded unchanged, checked and cleaned here: the hits are printed by
 	// recall search --remote.
-	for i := range res.Hits {
-		cleanRemoteHit(&res.Hits[i])
-		res.Hits[i].Remote = name
+	hits := res.Hits[:0]
+	for _, h := range res.Hits {
+		if !remoteHitKeysSafe(h) {
+			continue
+		}
+		cleanRemoteHit(&h)
+		h.Remote = name
+		hits = append(hits, h)
 	}
+	res.Hits = hits
 	return res
 }
 
@@ -481,10 +487,24 @@ stops at the brief tier.`)
 		res.Alias, res.HostUID, res.Sessions, res.Cards, res.Artifacts, res.Edges)
 }
 
-// cleanRemoteHit makes the printable fields of a hit a remote returned safe
-// to print (termtext.CleanField; the snippet keeps its lines).
+// remoteHitKeysSafe reports whether a hit's key fields (harness, profile,
+// native and deck IDs, host uid) hold no control or invisible character. A
+// hit that fails is dropped, not cleaned: a cleaned ID could name a
+// different session (cards.Import drops such rows the same way).
+func remoteHitKeysSafe(h query.Hit) bool {
+	for _, k := range []string{h.Harness, h.Profile, h.NativeID, h.DeckID, h.HostUID} {
+		if !termtext.Safe(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanRemoteHit makes the printable display fields of a hit a remote
+// returned safe to print (termtext.CleanField; the snippet keeps its lines).
+// Its keys were checked by remoteHitKeysSafe.
 func cleanRemoteHit(h *query.Hit) {
-	for _, f := range []*string{&h.Harness, &h.Profile, &h.NativeID, &h.DeckID, &h.Title, &h.CWD, &h.HostUID} {
+	for _, f := range []*string{&h.Title, &h.CWD} {
 		*f = termtext.CleanField(*f)
 	}
 	h.Snippet = termtext.CleanText(h.Snippet)

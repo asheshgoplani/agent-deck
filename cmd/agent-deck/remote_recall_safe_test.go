@@ -58,3 +58,28 @@ func TestFederatedRecallSearch_RemoteFieldsCleaned(t *testing.T) {
 		t.Fatalf("federated search output = %q", out)
 	}
 }
+
+// Review codex r1 (review-sec-remote-20261129): a hit's IDs were cleaned
+// and then shown, so "abc\x1b[2J" came out as "abc", naming a different
+// session. A hit whose key fields are not safe is dropped, as cards.Import
+// drops such rows; good hits stay unchanged.
+func TestFederatedRecallSearch_MalformedHitIDsDroppedNotRewritten(t *testing.T) {
+	reply := `{"success":true,"result":{"hits":[` +
+		`{"harness":"claude","native_id":"abc\u001b[2J","title":"esc-native"},` +
+		`{"harness":"claude","native_id":"def","deck_id":"d1​","title":"bidi-deck"},` +
+		`{"harness":"cla\u009bude","native_id":"ghi","title":"c1-harness"},` +
+		`{"harness":"claude","profile":"p\u0007","native_id":"jkl","title":"bel-profile"},` +
+		`{"harness":"claude","native_id":"0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0","deck_id":"abc12345-1700000000","title":"good"}` +
+		`],"candidates":5}}`
+	res := queryOneRemote(context.Background(), "dev", recallSearchStub{out: []byte(reply)}, nil)
+	if res.Error != "" {
+		t.Fatalf("error = %q", res.Error)
+	}
+	if len(res.Hits) != 1 {
+		t.Fatalf("hits = %+v, want only the good one", res.Hits)
+	}
+	h := res.Hits[0]
+	if h.Title != "good" || h.NativeID != "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" || h.DeckID != "abc12345-1700000000" || h.Remote != "dev" {
+		t.Fatalf("good hit changed: %+v", h)
+	}
+}
