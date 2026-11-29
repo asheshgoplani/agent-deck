@@ -78,7 +78,7 @@ instead:
 The wake gate (`isWakeTarget`, `parentIsNudgeableIdle`) is unchanged by the
 routing: idle only, debounced, never over composer text, and `wake_parents`
 stays opt-in. Only the target it is asked about changes. (The Codex follow-up
-below extends `wake_parents` to an idle Codex parent, always through the
+below extends `wake_parents` to an idle parent running the `codex` tool, always through the
 input-prompt guard; a shell or other harness is still never woken.)
 
 With `nest_under_parent` on, the root gets no copy: it launched the
@@ -157,7 +157,8 @@ but no records are sent, exactly as for a muted tree child.
 
 - Multi-level parent links (tree view, `set-parent`, cascade remove).
 - The Codex-parent wake (the issue's second ask) shipped as a follow-up: with
-  `wake_parents` on, an idle Codex parent is woken with a line that names its
+  `wake_parents` on, an idle `codex` parent (not a custom `compatible_with =
+  "codex"` tool) is woken with a line that names its
   drain, through `--require-input-prompt` (an open approval is never answered).
   Other harnesses and shell sub-sessions are still never woken and record no
   `reports_to`.

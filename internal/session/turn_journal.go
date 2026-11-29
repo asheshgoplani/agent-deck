@@ -289,7 +289,7 @@ type InboxConfig struct {
 	JournalKeep int `toml:"journal_keep,omitzero"`
 	// WakeParents lets a record whose tier is in wake_on wake an idle
 	// Claude-compatible parent that is not a conductor (issue #3131), or an
-	// idle Codex-compatible one, whose wake line names its inbox drain
+	// idle parent running the codex tool, whose wake line names its inbox drain
 	// (issue #3165). Default false: only a conductor, or a parent whose own tagged send the
 	// child answered, is woken. The info digest stays conductor-only.
 	WakeParents *bool `toml:"wake_parents,omitempty"`

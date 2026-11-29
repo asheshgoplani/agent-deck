@@ -165,7 +165,8 @@ const inboxWakeKindDigest = "digest"
 // would execute it. Any other record wakes a conductor, and (issue #3131)
 // an idle Claude-compatible parent whose [inbox] wake_parents is on (off by
 // default). The digest wakes only a conductor. Issue #3165 (second ask):
-// wake_parents also covers an idle Codex-compatible parent; its wake line
+// wake_parents also covers an idle parent running the codex tool itself
+// (isWakeableCodexTool, not a custom compatible_with = "codex" tool); its wake line
 // names the drain (wakeLineFor) and is always typed through the input-prompt
 // guard (wakeNeedsInputPrompt), so an open Codex approval is never answered.
 func isWakeTarget(target *Instance, targetKind string) bool {
@@ -245,7 +246,11 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 // carries the guard (issue #3165): it refuses an open Codex approval and a
 // pane without an idle prompt, so a wake line never answers an approval.
 // It is deliberately wider than isWakeableCodexTool: a custom Codex-compatible
-// conductor is woken as a conductor, and the guard only makes that safer.
+// conductor is woken as a conductor (as before this change), and the guard
+// refuses an open menu or approval there. It does not protect a half-written
+// message in that conductor's input box: the composer-draft guard reads only
+// the codex tool. That gap predates the Codex-parent wake and is not widened
+// by it.
 // Claude conductor wakes, and the typed fallback for other harnesses (a pi
 // doorbell with no extension listening), keep the send they always had.
 func wakeNeedsInputPrompt(target *Instance) bool {
