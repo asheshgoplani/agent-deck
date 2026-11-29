@@ -164,6 +164,7 @@ func archiveGoneWorker(storage *session.Storage, inst *session.Instance, guard s
 		return fmt.Errorf("conditional archive refused: %s", reason)
 	}
 	at := time.Now().UTC()
+	// Known limit: a start already waiting on the spawn lock with a copy loaded before this write still spawns after it, so the worker runs while archived; `session unarchive` restores it and nothing is deleted.
 	archived, err := db.ArchiveIfUnchanged(guard, at, string(session.StatusStopped))
 	if !archived {
 		if err != nil {
