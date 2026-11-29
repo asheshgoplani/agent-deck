@@ -181,3 +181,21 @@ func archiveGoneWorker(storage *session.Storage, inst *session.Instance, guard s
 	inst.SetArchivedAtThreadSafe(at)
 	return nil
 }
+
+// reloadArchiveTarget loads the instances again and returns the one with id,
+// with its peers.
+func reloadArchiveTarget(storage *session.Storage, id string) (*session.Instance, []*session.Instance, error) {
+	instances, _, err := storage.LoadWithGroups()
+	if err != nil {
+		return nil, nil, fmt.Errorf("conditional archive refused: cannot reload the session: %w", err)
+	}
+	for _, inst := range instances {
+		if inst != nil && inst.ID == id {
+			if inst.IsArchived() {
+				return nil, nil, fmt.Errorf("conditional archive refused: session was archived meanwhile")
+			}
+			return inst, instances, nil
+		}
+	}
+	return nil, nil, fmt.Errorf("conditional archive refused: session row not found")
+}

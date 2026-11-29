@@ -412,7 +412,8 @@ func handleSessionArchive(profile string, args []string) {
 		fmt.Println("Stop a session and hide it from active lists (retained in storage).")
 		fmt.Println("For conditional archival, provide both --expected-parent and --expected-content-version.")
 		fmt.Println("A conditional archive accepts a waiting worker whose latest turn completed, or a worker")
-		fmt.Println("that is definitely gone (tmux session and recorded processes gone, not pinned, idle for 1m).")
+		fmt.Println("that is definitely gone (tmux session and recorded processes gone, not pinned or queued,")
+		fmt.Println("not starting within 5m, and not created, attached or sent to in the last minute).")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -508,6 +509,20 @@ func handleSessionArchive(profile string, args []string) {
 				out.Error("conditional archive refused: session row not found", ErrCodeInvalidOperation)
 				exitCLI(1)
 			}
+			// Judge a copy loaded after the guard was read: a change before
+			// the read is then visible to the validation, and one after it
+			// fails the compare-and-set. The copy loaded at startup may
+			// predate the guard (another identity, another transcript).
+			fresh, freshPeers, err := reloadArchiveTarget(storage, inst.ID)
+			if err != nil {
+				out.Error(err.Error(), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			if session.IsCodexCompatible(fresh.Tool) && fresh.CodexSessionID != lockedCodexID {
+				out.Error("conditional archive refused: Codex identity changed while locked", ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			inst, instances = fresh, freshPeers
 			outcome, err := validateGoneArchive(inst, instances, guard, *expectedParent, *expectedVersion, time.Now())
 			if err != nil {
 				out.Error(err.Error(), ErrCodeInvalidOperation)
@@ -653,6 +668,11 @@ func conditionalArchiveTurnComplete(inst *session.Instance, peers []*session.Ins
 		path, err := inst.ExactClaudeTranscriptPath(peers)
 		if err != nil {
 			return fmt.Errorf("conditional archive refused: cannot resolve exact Claude transcript: %w", err)
+		}
+		// The scan reads an unreadable file as "no report"; that is an
+		// inspection failure, not an incomplete turn.
+		if _, err := session.TranscriptTailLines(path, 1); err != nil {
+			return fmt.Errorf("conditional archive refused: cannot read exact Claude transcript: %w", err)
 		}
 		_, found, pending := session.ScanTranscriptTailForDone(path)
 		if !found || pending {

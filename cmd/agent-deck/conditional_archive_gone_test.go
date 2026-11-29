@@ -155,6 +155,30 @@ func TestValidateGoneArchiveClaude(t *testing.T) {
 			}
 		})
 	}
+	t.Run("transcript unreadable after the version check", func(t *testing.T) {
+		stubGoneProbes(t, false, nil, session.OwnershipStatus{})
+		inst, _ := goneClaudeWorker(t, exactFenceDone)
+		version := inst.ResponseContentVersion(nil)
+		path, err := inst.ExactClaudeTranscriptPath(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		if _, err := os.ReadFile(path); err == nil {
+			t.Skip("file still readable (running as root)")
+		}
+		if err := conditionalArchiveTurnComplete(inst, nil, version); err == nil {
+			t.Fatal("unreadable transcript read as complete")
+		} else {
+			var incomplete *turnIncompleteError
+			if errors.As(err, &incomplete) {
+				t.Fatalf("unreadable transcript classified as an incomplete turn: %v", err)
+			}
+		}
+	})
 	t.Run("pane still alive", func(t *testing.T) {
 		stubGoneProbes(t, true, nil, session.OwnershipStatus{})
 		inst, guard := goneClaudeWorker(t, exactFenceDone)
@@ -286,12 +310,47 @@ func TestArchiveGoneWorker(t *testing.T) {
 	t.Run("archives under the spawn lock", func(t *testing.T) {
 		stubGoneProbes(t, false, nil, session.OwnershipStatus{})
 		held := stubSpawn(t, nil, false)
+		probedUnderLock := false
+		goneArchiveProbeSession = func(*tmux.Session) (bool, error) {
+			probedUnderLock = probedUnderLock || *held == 1
+			return false, nil
+		}
 		inst, guard := seed(t, "gone-ok")
 		if err := archiveGoneWorker(storage, inst, guard, 0, time.Now()); err != nil {
 			t.Fatal(err)
 		}
+		if !probedUnderLock {
+			t.Fatal("the gone proof was not taken again under the spawn lock")
+		}
 		if archivedAt(t, "gone-ok") == 0 || *held != 2 {
 			t.Fatalf("archive not written under a released spawn lock (held=%d)", *held)
+		}
+	})
+	t.Run("reload sees a row changed before the guard was read", func(t *testing.T) {
+		inst, _ := seed(t, "gone-reload")
+		row, err := db.LoadInstanceByID(inst.ID)
+		if err != nil || row == nil {
+			t.Fatalf("load: %v", err)
+		}
+		row.ToolData = json.RawMessage(`{"claude_session_id":"3135bbbb-0000-4000-8000-000000000009"}`)
+		if err := db.SaveInstance(row); err != nil {
+			t.Fatal(err)
+		}
+		fresh, peers, err := reloadArchiveTarget(storage, inst.ID)
+		if err != nil || len(peers) == 0 {
+			t.Fatal(err)
+		}
+		if fresh.ClaudeSessionID != "3135bbbb-0000-4000-8000-000000000009" {
+			t.Fatalf("reloaded identity %q, want the stored one", fresh.ClaudeSessionID)
+		}
+		if err := db.SetArchived(inst.ID, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := reloadArchiveTarget(storage, inst.ID); err == nil {
+			t.Fatal("reload accepted a session archived meanwhile")
+		}
+		if _, _, err := reloadArchiveTarget(storage, "no-such-session"); err == nil {
+			t.Fatal("reload accepted a missing session")
 		}
 	})
 	for _, tc := range []struct {
