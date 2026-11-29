@@ -298,10 +298,16 @@ func fetchRemoteTriggers(ctx context.Context, runner triggersRemoteRunner, name 
 	if json.Unmarshal(out, &doc) != nil || doc.Triggers == nil {
 		return nil, triggers.HealthUnknown
 	}
-	rows := *doc.Triggers
-	for i := range rows {
+	rows := make([]triggers.View, 0, len(*doc.Triggers))
+	for _, row := range *doc.Triggers {
+		// The remote's rows are printed (table and --json): decoded
+		// unchanged, cleaned here; a row with a malformed key is dropped.
+		if !row.CleanRemote() {
+			continue
+		}
 		// Rows are keyed by the remote's name here, so --host and "hosts" agree.
-		rows[i].Host = name
+		row.Host = name
+		rows = append(rows, row)
 	}
 	return rows, "ok"
 }

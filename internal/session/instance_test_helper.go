@@ -12,3 +12,12 @@ import "github.com/asheshgoplani/agent-deck/internal/tmux"
 func (i *Instance) SetTmuxSessionForTest(s *tmux.Session) {
 	i.tmuxSession = s
 }
+
+// SetTerminatedPaneSubstateForTest records a terminated-pane verdict (as
+// classifyTerminatedPane does) so tests in other packages can drive a
+// non-empty substate without a real pane. Test-only, like the helper above.
+func (i *Instance) SetTerminatedPaneSubstateForTest(sub Substate) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.terminatedPaneSubstate = sub
+}

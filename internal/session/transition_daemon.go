@@ -17,6 +17,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/desknotify"
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/optiming"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -125,6 +126,14 @@ type TransitionDaemon struct {
 	idleExitAlive   func(inst *Instance) bool
 	idleExitTold    map[string]map[string]bool
 
+	// idleTimeouts enforces per-session idle timeouts (#1143) while no TUI
+	// runs (#3271), one watcher per profile, ticked at most every
+	// idleTimeoutEvery (transition_daemon_idle_timeout.go). Accessed only
+	// from the single-threaded Run loop.
+	idleTimeouts     map[string]*daemonIdleTimeouts
+	idleTimeoutEvery time.Duration
+	idleStopPass     idleStopPass
+
 	// lastDoneScan tracks, per (profile, instance), the hook-status timestamp
 	// whose pending transcript rescan (issue #1186 flush race) reached a
 	// conclusive answer — assistant record flushed, sentinel present or not.
@@ -197,6 +206,9 @@ type TransitionDaemon struct {
 	// single-threaded Run loop.
 	journalWriters map[string]*health.AsyncWriter
 	lastJournaled  map[string]map[string]string
+	// substateRecorders persist, per profile, the substates the no-TUI
+	// branch of syncProfile probed (#3220, session_substates). Run loop only.
+	substateRecorders map[string]*SubstateRecorder
 
 	// desktopWG tracks in-flight desktop notifications, which are dispatched
 	// off the poll loop so a wedged notifier binary cannot stall session
@@ -243,7 +255,12 @@ func NewTransitionDaemon() *TransitionDaemon {
 		journalWriters: map[string]*health.AsyncWriter{},
 		lastJournaled:  map[string]map[string]string{},
 
+		substateRecorders: map[string]*SubstateRecorder{},
+
 		lastDesktopNotify: map[string]string{},
+
+		idleTimeouts:     map[string]*daemonIdleTimeouts{},
+		idleTimeoutEvery: daemonIdleTimeoutTickEvery,
 	}
 }
 
@@ -630,6 +647,9 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// The TUI owns the verdicts while it is alive; a prior carried from an
 		// earlier no-TUI pass would be hours old by the time the TUI exits.
 		delete(d.livePrior, profile)
+		// The TUI enforces idle timeouts too (#1143). Drop this daemon's pane
+		// baselines so a TUI that closes later never leaves a stale one.
+		delete(d.idleTimeouts, profile)
 		if db != nil {
 			if rows, err := db.ReadAllStatuses(); err == nil {
 				for id, row := range rows {
@@ -656,6 +676,9 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		passBudgetSpent := false
 		priors := d.livePrior[profile]
 		nextPriors := make(map[string]liveStatusPrior, len(instances))
+		// probed holds the instances this pass sampled itself. A timed-out
+		// probe may still hold its instance's lock, so it is left out.
+		var probed []*Instance
 		for _, inst := range instances {
 			previousStatus := normalizeStatusString(string(inst.Status))
 			// Persisted stop and queue decisions supersede older live samples.
@@ -705,12 +728,15 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 				}
 			}
 			statuses[inst.ID] = status
+			probed = append(probed, inst)
 			substates[inst.ID] = string(inst.CachedSubstate())
 			if st, pending, sampled := inst.LiveStatusPrior(); sampled {
 				nextPriors[inst.ID] = liveStatusPrior{status: st, flipPending: pending}
 			}
 		}
 		d.livePrior[profile] = nextPriors
+		// Issue #3271: with no TUI, nothing else enforces idle timeouts.
+		d.enforceIdleTimeouts(profile, storage, probed, statuses)
 	}
 
 	// Self-heal Stage 1 (observe-only): evaluate every instance through the
@@ -744,6 +770,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 	// wakes and feeds the listed parents.
 	d.deliverCommsLedger(profile, byID, statuses)
 	d.journalStatusChanges(profile, byID, statuses, substates)
+	d.recordSubstates(profile, db, byID, substates)
 	if cfg, _ := LoadUserConfig(); cfg != nil && cfg.Macapp.TranscriptEvents {
 		transcriptGrowth.publish(profile, instances)
 	}
@@ -898,6 +925,39 @@ func (d *TransitionDaemon) journalStatusChanges(profile string, byID map[string]
 			delete(d.orphansEmitted, id)
 		}
 	}
+}
+
+// recordSubstates persists the substates this pass probed itself (the no-TUI
+// branch; while a TUI is alive it records its own) so `list --cached --json`
+// can report them without a pane capture (#3220). It reuses the cached
+// classification the probe just left; it never captures.
+func (d *TransitionDaemon) recordSubstates(profile string, db *statedb.StateDB, byID map[string]*Instance, substates map[string]string) {
+	if db == nil || len(substates) == 0 {
+		return
+	}
+	rec := d.substateRecorders[profile]
+	if rec == nil {
+		if d.substateRecorders == nil {
+			d.substateRecorders = map[string]*SubstateRecorder{}
+		}
+		rec = &SubstateRecorder{}
+		d.substateRecorders[profile] = rec
+	}
+	now := time.Now()
+	obs := make([]statedb.SubstateObservation, 0, len(substates))
+	keep := make(map[string]struct{}, len(substates))
+	for id := range substates {
+		inst := byID[id]
+		if inst == nil {
+			continue
+		}
+		keep[id] = struct{}{}
+		if o, ok := ObserveSubstate(inst, now); ok {
+			obs = append(obs, o)
+		}
+	}
+	rec.Retain(keep)
+	_ = rec.Record(db, obs)
 }
 
 // journalWriter resolves the profile's async journal writer, creating it (and

@@ -23,11 +23,13 @@ import contextlib
 import asyncio
 import functools
 import hashlib
+import io
 import json
 import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import contextvars
@@ -179,8 +181,14 @@ DISCORD_MAX_LENGTH = 2000
 # Mattermost post length limit (the server's default MaxPostSize is 16383)
 MM_MAX_LENGTH = 16000
 
-# Marker for uploading local images through the Discord bridge.
+# Marker for uploading local images through the Discord bridge. The marker is
+# plain reply text that prompt injection can steer the conductor into
+# printing, so only real images (checked by magic bytes, at most
+# IMAGE_UPLOAD_MAX_BYTES) that resolve, after symlinks, inside the replying
+# conductor's own dir (CONDUCTOR_DIR/<name>) are uploaded, and NEED alerts
+# and the human outbox never upload at all.
 IMAGE_MARKER_RE = re.compile(r"\[IMAGE:(?P<path>[^\]]+)\]")
+IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
 
 # How long to wait for conductor to respond (seconds)
 RESPONSE_TIMEOUT = 300
@@ -217,10 +225,39 @@ def _stdout_is_log_file() -> bool:
     return (out.st_dev, out.st_ino) == (log_file.st_dev, log_file.st_ino)
 
 
+def _make_log_private() -> bool:
+    """Create bridge.log 0600, or tighten one an older version (or a daemon
+    started with the default umask) left readable by other users. It holds
+    chat text and replies, so it returns False (and the bridge then does not
+    log to the file) when the log cannot be made owner-only."""
+    if not hasattr(os, "O_NOFOLLOW"):
+        # Without a no-follow open a symlinked bridge.log would be followed.
+        return False
+    try:
+        fd = os.open(
+            LOG_PATH,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+            0o600,
+        )
+        try:
+            os.fchmod(fd, 0o600)
+            return (os.fstat(fd).st_mode & 0o077) == 0
+        finally:
+            os.close(fd)
+    except (AttributeError, OSError):
+        return False
+
+
 _log_handlers = [logging.StreamHandler(sys.stdout)]
+_log_private_warning = ""
 try:
-    if CONDUCTOR_DIR.exists() and not _stdout_is_log_file():
-        _log_handlers.append(logging.FileHandler(LOG_PATH, encoding="utf-8"))
+    if CONDUCTOR_DIR.exists():
+        if not _make_log_private():
+            _log_private_warning = (
+                f"could not make {LOG_PATH} owner-only (0600); not logging to it"
+            )
+        elif not _stdout_is_log_file():
+            _log_handlers.append(logging.FileHandler(LOG_PATH, encoding="utf-8"))
 except OSError:
     pass
 
@@ -230,6 +267,8 @@ logging.basicConfig(
     handlers=_log_handlers,
 )
 log = logging.getLogger("conductor-bridge")
+if _log_private_warning:
+    log.warning(_log_private_warning)
 
 
 # ---------------------------------------------------------------------------
@@ -2648,12 +2687,110 @@ def parse_discord_message_parts(text: str) -> list[tuple[str, str]]:
     return parts
 
 
-async def send_discord_output(channel, text: str, name_tag: str = ""):
+def _is_image_bytes(head: bytes) -> bool:
+    """True when head starts with a PNG, JPEG, GIF or WebP signature."""
+    return (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or head.startswith((b"GIF87a", b"GIF89a"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    )
+
+
+def conductor_image_root(name: str) -> Path | None:
+    """The dir a conductor's [IMAGE:] markers may upload from: its own
+    <CONDUCTOR_DIR>/<name>, or None when name is not a single dir name."""
+    if not name or name in (".", "..") or "/" in name or "\\" in name or "\0" in name:
+        return None
+    return CONDUCTOR_DIR / name
+
+
+def _open_image_nofollow(root: Path, parts: tuple[str, ...]) -> int:
+    """Open root/parts... for reading without following any symlink.
+
+    root must be absolute. The walk starts at "/" and opens every component
+    of root and of parts relative to the descriptor of its parent with
+    O_NOFOLLOW, so a component (the conductor dir itself included) swapped
+    for a symlink after the path check makes the open fail (ELOOP/ENOTDIR)
+    instead of leaving the dir."""
+    if not parts or not root.is_absolute() or os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        raise OSError("no-follow open is not available")
+    dir_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(root.anchor, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for part in root.parts[1:] + parts[:-1]:
+            next_fd = os.open(part, dir_flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return os.open(
+            parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=fd,
+        )
+    finally:
+        os.close(fd)
+
+
+def load_marker_image(payload: str, image_root: Path | None) -> tuple[Path | None, bytes | None, str]:
+    """Resolve and read the file an [IMAGE:] marker names.
+
+    Returns (path, data, "") for an image the bridge may upload, or
+    (None, None, notice) with the text to post instead. image_root is the
+    replying conductor's own dir; nothing is uploaded without one. The file
+    is opened without following symlinks and read here, once, so the upload
+    is the file that was checked.
+    """
+    image_path = Path(payload).expanduser()
+    if not image_path.is_absolute():
+        return None, None, f"[Image path must be absolute: {payload}]"
+    refused = f"[Image not uploaded: only images in the conductor dir can be sent: {image_path}]"
+    # Check the root before existence so the notice does not say whether a
+    # path outside the conductor dir exists.
+    if image_root is None:
+        return None, None, refused
+    try:
+        resolved = image_path.resolve()
+        # Resolve only the parent: a conductor dir that is itself a symlink
+        # is not an upload root (its target is outside the conductor dir),
+        # and the no-follow walk below refuses it.
+        root = image_root.parent.resolve() / image_root.name
+    except (OSError, RuntimeError):
+        return None, None, refused
+    if root not in resolved.parents:
+        return None, None, refused
+    not_found = f"[Image not found: {image_path}]"
+    try:
+        fd = _open_image_nofollow(root, resolved.relative_to(root).parts)
+    except (OSError, ValueError):
+        return None, None, not_found
+    with os.fdopen(fd, "rb") as f:
+        try:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None, None, not_found
+            data = f.read(IMAGE_UPLOAD_MAX_BYTES + 1)
+        except OSError:
+            return None, None, not_found
+    if len(data) > IMAGE_UPLOAD_MAX_BYTES:
+        return None, None, f"[Image not uploaded: larger than {IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)} MB: {image_path}]"
+    if not _is_image_bytes(data[:12]):
+        return None, None, f"[Image not uploaded: not a PNG, JPEG, GIF or WebP file: {image_path}]"
+    return resolved, data, ""
+
+
+async def send_discord_output(channel, text: str, name_tag: str = "", image_root: Path | None = None):
     """Send Discord output, uploading [IMAGE:/path] markers as attachments.
 
     The optional name_tag prefix is applied to the FIRST emitted segment only
     (matching the Telegram/Slack handlers), not repeated on every chunk.
+    image_root is the replying conductor's own dir (conductor_image_root);
+    only images inside it are uploaded. Without one (NEED alerts, human
+    outbox) markers are sent as plain text and nothing is uploaded.
     """
+    if image_root is None:
+        for chunk in split_message(text, max_len=DISCORD_MAX_LENGTH):
+            await channel.send(f"{name_tag}{chunk}" if name_tag else chunk)
+            name_tag = ""
+        return
     prefix = name_tag if name_tag else ""
     prefix_applied = False
 
@@ -2672,12 +2809,9 @@ async def send_discord_output(channel, text: str, name_tag: str = ""):
                 await channel.send(_apply_prefix(chunk))
             continue
 
-        image_path = Path(payload).expanduser()
-        if not image_path.is_absolute():
-            await channel.send(_apply_prefix(f"[Image path must be absolute: {payload}]"))
-            continue
-        if not image_path.is_file():
-            await channel.send(_apply_prefix(f"[Image not found: {image_path}]"))
+        image_path, image_data, notice = load_marker_image(payload, image_root)
+        if notice:
+            await channel.send(_apply_prefix(notice))
             continue
 
         try:
@@ -2688,7 +2822,7 @@ async def send_discord_output(channel, text: str, name_tag: str = ""):
                 prefix_applied = True
             await channel.send(
                 content=content,
-                file=discord.File(str(image_path)),
+                file=discord.File(io.BytesIO(image_data), filename=image_path.name),
             )
         except Exception as e:
             log.error("Failed to upload Discord image %s: %s", image_path, e)
@@ -4137,10 +4271,12 @@ def create_discord_bot(config: dict):
                 dc_name_tag = (
                     f"[{target['name']}] " if len(conductors) > 1 else ""
                 )
+                dc_image_root = conductor_image_root(target["name"])
 
                 async def _dc_late_reply(response_text: str):
                     await send_discord_output(
                         dc_channel, response_text, name_tag=dc_name_tag,
+                        image_root=dc_image_root,
                     )
 
                 if still_running == _WAIT_SEND_QUEUE_REQUIRED:
@@ -4179,7 +4315,10 @@ def create_discord_bot(config: dict):
         )
         if not response.strip():
             response = NO_OUTPUT_REPLY
-        await send_discord_output(message.channel, response, name_tag=name_tag)
+        await send_discord_output(
+            message.channel, response, name_tag=name_tag,
+            image_root=conductor_image_root(target["name"]),
+        )
 
     log.info(
         "Discord bot initialized (guild=%d, channel=%d)",

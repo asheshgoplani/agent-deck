@@ -231,6 +231,10 @@ func (h *Home) selectedInsertTarget() (insertTargetRef, bool) {
 			h.setError(fmt.Errorf("insert mode: remote session row is malformed"))
 			return insertTargetRef{}, false
 		}
+		// A queued remote session has no pane yet to type into (#3274).
+		if h.showRemoteQueueNotice(item.RemoteName, item.RemoteSession) {
+			return insertTargetRef{}, false
+		}
 		return insertTargetRef{
 			remoteName: item.RemoteName,
 			remoteID:   item.RemoteSession.ID,

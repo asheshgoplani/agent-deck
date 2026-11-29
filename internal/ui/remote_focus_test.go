@@ -450,3 +450,36 @@ func TestRemoteFocus_WaitingRequestRetriesFetch(t *testing.T) {
 		t.Fatal("the tick did not start a fetch for the waiting request")
 	}
 }
+
+// `session focus --remote --attach` on a queued remote session selects the
+// row but explains the queue instead of attaching to a pane that does not
+// exist yet (#3274), in both layouts.
+func TestRemoteFocus_AttachOnQueuedExplainsQueue(t *testing.T) {
+	for _, embedded := range []bool{false, true} {
+		t.Run(map[bool]string{false: "classic", true: "embedded"}[embedded], func(t *testing.T) {
+			home, _ := buildRemoteFocusHome(t)
+			home.embeddedLayout = embedded
+			home.insertOpenKeySender = func(insertTargetRef) (insertKeySender, error) {
+				return &fakeInsertKeySender{}, nil
+			}
+			home.remoteSessions["dev"] = append(home.remoteSessions["dev"],
+				session.RemoteSessionInfo{ID: "q-1", Title: "q-1", Group: "work", Status: "queued", Tool: "claude",
+					LastActivityAt: time.Now().Format(time.RFC3339Nano)})
+			home.rebuildFlatItems()
+			db := newUITempStateDB(t)
+			writeRemoteFocus(t, db, "dev", "q-1", true, time.Now())
+			if cmd := home.consumeFocusRequest(db); cmd != nil {
+				t.Fatalf("focus --attach on a queued row produced %s, want no attach", cmdOutcome(cmd))
+			}
+			if got := cursorRemoteID(home); got != "dev/q-1" {
+				t.Fatalf("cursor on %q, want dev/q-1", got)
+			}
+			if home.embeddedMode || home.insertMode || home.isAttaching.Load() {
+				t.Fatal("queued row tried to attach before it had a pane")
+			}
+			if !isFooterNotice(home.err) || !strings.Contains(home.err.Error(), "group 'work'") {
+				t.Fatalf("expected a queue notice naming the group, got %v", home.err)
+			}
+		})
+	}
+}

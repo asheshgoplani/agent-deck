@@ -260,3 +260,19 @@ func TestSettingsFileLinkRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsReportsPhoneView(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Profile: "default", PhoneView: on})
+		srv.menuData = &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/api/settings", nil))
+		var got SettingsResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || rr.Code != http.StatusOK {
+			t.Fatalf("settings: %d %v", rr.Code, err)
+		}
+		if got.PhoneView != on {
+			t.Errorf("phoneView = %v, want %v", got.PhoneView, on)
+		}
+	}
+}

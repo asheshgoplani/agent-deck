@@ -16,6 +16,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/voicestate"
 	"github.com/asheshgoplani/agent-deck/internal/voicestream"
 )
@@ -219,7 +220,7 @@ func (l *relayLink) run(ctx context.Context) {
 		if time.Since(started) > 10*time.Second {
 			backoff = 250 * time.Millisecond // it was up: start over fast
 		}
-		fmt.Fprintf(l.stderr, "voice relay: %s: link ended (%v), reconnecting in %s\n", l.name, err, backoff)
+		fmt.Fprintf(l.stderr, "voice relay: %s: link ended (%s), reconnecting in %s\n", l.name, termtext.CleanLines(fmt.Sprint(err)), backoff)
 		select {
 		case <-ctx.Done():
 			return
@@ -238,7 +239,11 @@ func (l *relayLink) session(ctx context.Context) error {
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		done <- l.runner.RunStdinStreamIO(sctx, pr, io.Discard, l.stderr, "voice", "mirror-in")
+		// The remote's stderr is its text: escape sequences go whole
+		// before it reaches ours, whatever ours is (termtext.Writer).
+		remoteErr := termtext.NewWriter(l.stderr)
+		done <- l.runner.RunStdinStreamIO(sctx, pr, io.Discard, remoteErr, "voice", "mirror-in")
+		_ = remoteErr.Close()
 		_ = pr.Close()
 	}()
 	// write sends one mirror and records it as written; the offer number is

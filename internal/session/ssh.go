@@ -490,7 +490,9 @@ func (r *SSHRunner) runExec(ctx context.Context, remoteCmd string, stdin []byte,
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return stdout, fmt.Errorf("ssh command failed: %w: %s", err, detail)
+		// detail is the remote's text: whole escape sequences go, line
+		// breaks stay (termtext.CleanLines), so the error is safe to print.
+		return stdout, fmt.Errorf("ssh command failed: %w: %s", err, termtext.CleanLines(string(detail)))
 	}
 
 	r.setLastStderr(stderr)
@@ -1171,7 +1173,7 @@ func (r *SSHRunner) NudgeCheckNow(ctx context.Context) error {
 	err := runSSHCommand(cmd)
 	out := combined.Bytes()
 	if err != nil {
-		return fmt.Errorf("nudge failed: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("nudge failed: %w: %s", err, termtext.CleanLines(string(out)))
 	}
 	return nil
 }
@@ -1341,13 +1343,10 @@ func parseRemoteSessions(output []byte) ([]RemoteSessionInfo, error) {
 	if err := json.Unmarshal(trimmed, &sessions); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrRemoteSessionsParse, err)
 	}
-	// The remote's titles and groups are rendered in the TUI; an older or
-	// compromised remote may send them with control characters.
-	for i := range sessions {
-		sessions[i].Title = termtext.Clean(sessions[i].Title)
-		sessions[i].Group = termtext.Clean(sessions[i].Group)
-	}
-	return sessions, nil
+	// The rows are rendered in the TUI and printed by the CLI; an older or
+	// compromised remote may send them with control characters. A row with
+	// a missing or malformed ID is dropped, the others cleaned (remote_safe.go).
+	return sanitizeRemoteSessions("", sessions), nil
 }
 
 // RemoteHostStats is one remote's `system stats --json` snapshot: the same
@@ -1500,7 +1499,7 @@ func parseRemoteHostStats(output []byte) (RemoteHostStats, error) {
 		stats.AccountsAvailable = true
 		stats.Accounts = make([]AccountUsage, 0, len(*wire.Accounts))
 		for _, a := range *wire.Accounts {
-			usage := AccountUsage{Name: a.Name, Known: a.Known, UnknownReason: a.UnknownReason}
+			usage := AccountUsage{Name: termtext.CleanField(a.Name), Known: a.Known, UnknownReason: termtext.CleanField(a.UnknownReason)}
 			if a.UpdatedAt > 0 {
 				usage.UpdatedAt = time.Unix(a.UpdatedAt, 0)
 				usage.HasUpdatedAt = true
@@ -1514,12 +1513,12 @@ func parseRemoteHostStats(output []byte) (RemoteHostStats, error) {
 			stats.Accounts = append(stats.Accounts, usage)
 		}
 	}
-	stats.SSHError = wire.SSHError
+	stats.SSHError = termtext.CleanField(wire.SSHError)
 	if wire.SSHSessions != nil {
 		stats.SSHAvailable = true
 		stats.SSHSessions = make([]RemoteSSHSession, 0, len(*wire.SSHSessions))
 		for _, s := range *wire.SSHSessions {
-			entry := RemoteSSHSession{User: s.User, Count: s.Count, From: s.From}
+			entry := RemoteSSHSession{User: termtext.CleanField(s.User), Count: s.Count, From: termtext.CleanField(s.From)}
 			if s.Since > 0 {
 				entry.Since, entry.HasSince = time.Unix(s.Since, 0), true
 			}
@@ -1559,7 +1558,9 @@ func parseRemoteAccountNames(output []byte) ([]string, error) {
 	}
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
-		if name := strings.TrimSpace(e.Name); name != "" {
+		// A slot name is passed back to the remote (--account): one with
+		// controls is refused, not rewritten into another slot's name.
+		if name := strings.TrimSpace(e.Name); name != "" && termtext.Safe(name) {
 			names = append(names, name)
 		}
 	}
@@ -1590,7 +1591,9 @@ func (r *SSHRunner) FetchMCPs(ctx context.Context) ([]string, error) {
 func parseRemoteMCPNames(output []byte) []string {
 	names := make([]string, 0)
 	for _, line := range strings.Split(string(output), "\n") {
-		if name := strings.TrimSpace(line); name != "" {
+		// A name is passed back to the remote: refused, not rewritten,
+		// when it carries controls.
+		if name := strings.TrimSpace(line); name != "" && termtext.Safe(name) {
 			names = append(names, name)
 		}
 	}
@@ -1642,7 +1645,7 @@ func (r *SSHRunner) FetchPendingRecords(ctx context.Context) ([]TransitionNotifi
 	if err := json.Unmarshal(trimmed, &records); err != nil {
 		return nil, fmt.Errorf("failed to parse remote records: %w", err)
 	}
-	return records, nil
+	return sanitizeRemoteRecords(r.name, records), nil
 }
 
 // FetchRecordsAfter is the incremental talkback read: one round trip returns
@@ -1678,6 +1681,10 @@ func (r *SSHRunner) FetchRecordsAfter(ctx context.Context, cursor RemoteCursor) 
 	var exp RemoteExport
 	if err := json.Unmarshal(trimmed, &exp); err != nil {
 		return RemoteExport{}, fmt.Errorf("failed to parse remote export: %w", err)
+	}
+	exp.Records = sanitizeRemoteRecords(r.name, exp.Records)
+	if exp.Writer != nil {
+		exp.Writer.Detail = termtext.CleanText(exp.Writer.Detail)
 	}
 	if exp.CursorNext.Seqs == nil {
 		exp.CursorNext.Seqs = map[string]int64{}
@@ -1730,19 +1737,20 @@ func (r *SSHRunner) FetchWriterStatus(ctx context.Context) (WriterStatus, error)
 	if err := json.Unmarshal(trimmed, &status); err != nil {
 		return WriterStatus{}, fmt.Errorf("writer-status command returned corrupt JSON: %w", err)
 	}
+	status.Detail = termtext.CleanText(status.Detail) // printed verbatim by the CLI
 	return status, nil
 }
 
 // firstLineOf trims a remote reply to its first line, bounded, so an error
 // message quotes the remote's complaint without pasting a whole usage screen.
 func firstLineOf(b []byte) string {
-	s := strings.TrimSpace(string(b))
+	s := strings.TrimSpace(termtext.CleanText(string(b)))
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		s = s[:i]
 	}
 	const max = 200
 	if len(s) > max {
-		s = s[:max] + "…"
+		s = strings.ToValidUTF8(s[:max], "") + "…"
 	}
 	return s
 }
@@ -1765,14 +1773,16 @@ func parseRemoteSessionOutput(output []byte) (string, error) {
 	return parsed.Content, nil
 }
 
-// FetchSessionOutput retrieves the last response content for a remote session.
+// FetchSessionOutput retrieves the last response content for a remote
+// session, as plain text safe to print (termtext.CleanText).
 func (r *SSHRunner) FetchSessionOutput(ctx context.Context, sessionID string) (string, error) {
 	output, err := r.Run(ctx, "session", "output", sessionID, "--json")
 	if err != nil {
 		return "", err
 	}
 
-	return parseRemoteSessionOutput(output)
+	content, err := parseRemoteSessionOutput(output)
+	return termtext.CleanText(content), err
 }
 
 // FetchSessionPane retrieves the tmux capture-pane content for a remote session.
@@ -1787,7 +1797,10 @@ func (r *SSHRunner) FetchSessionPane(ctx context.Context, sessionID string) (str
 		return "", err
 	}
 
-	return parseRemoteSessionOutput(output)
+	// The preview keeps the pane's colours and nothing else: every other
+	// sequence (cursor moves, OSC 52, OSC 8 links) goes whole.
+	content, err := parseRemoteSessionOutput(output)
+	return termtext.CleanKeepSGR(content), err
 }
 
 // groupListJSON mirrors the subset of `agent-deck group list --json` output
@@ -1846,7 +1859,9 @@ func parseGroupListPaths(parsed groupListJSON) []string {
 	walk = func(entries []groupListEntryJSON) {
 		for _, e := range entries {
 			p := strings.Trim(strings.TrimSpace(e.Path), "/")
-			if p != "" && !seen[p] {
+			// A group path is passed back to the remote (move, reorder):
+			// one with controls is refused, not rewritten.
+			if p != "" && !seen[p] && termtext.Safe(p) {
 				seen[p] = true
 				paths = append(paths, p)
 			}
@@ -1953,12 +1968,12 @@ func (r *SSHRunner) DetectPlatform(ctx context.Context) (goos, goarch string, er
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := runSSHCommand(cmd); err != nil {
-		return "", "", fmt.Errorf("failed to detect remote platform: %w: %s", err, stderr.String())
+		return "", "", fmt.Errorf("failed to detect remote platform: %w: %s", err, termtext.CleanLines(stderr.String()))
 	}
 
 	parts := strings.Fields(strings.TrimSpace(stdout.String()))
 	if len(parts) != 2 {
-		return "", "", fmt.Errorf("unexpected uname output: %s", stdout.String())
+		return "", "", fmt.Errorf("unexpected uname output: %q", stdout.String())
 	}
 
 	// Map uname output to Go's GOOS/GOARCH naming
@@ -1968,7 +1983,7 @@ func (r *SSHRunner) DetectPlatform(ctx context.Context) (goos, goarch string, er
 	case "darwin":
 		goos = "darwin"
 	default:
-		return "", "", fmt.Errorf("unsupported remote OS: %s", parts[0])
+		return "", "", fmt.Errorf("unsupported remote OS: %q", parts[0])
 	}
 
 	switch parts[1] {
@@ -1977,7 +1992,7 @@ func (r *SSHRunner) DetectPlatform(ctx context.Context) (goos, goarch string, er
 	case "aarch64", "arm64":
 		goarch = "arm64"
 	default:
-		return "", "", fmt.Errorf("unsupported remote arch: %s", parts[1])
+		return "", "", fmt.Errorf("unsupported remote arch: %q", parts[1])
 	}
 
 	return goos, goarch, nil
@@ -2019,7 +2034,7 @@ func (r *SSHRunner) remoteExec(ctx context.Context, remoteCmd string, stdin []by
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return nil, fmt.Errorf("remote command failed: %w: %s", err, stderr.String())
+		return nil, fmt.Errorf("remote command failed: %w: %s", err, termtext.CleanLines(stderr.String()))
 	}
 	return stdout.Bytes(), nil
 }
@@ -2083,7 +2098,7 @@ func parseRemoteVersion(raw string) string {
 	if m := remoteVersionRe.FindStringSubmatch(out); m != nil {
 		return m[1]
 	}
-	return out
+	return termtext.CleanField(out)
 }
 
 // versionAt runs `<path> version` on the remote and parses the reported
@@ -2113,7 +2128,12 @@ func (r *SSHRunner) remoteHome(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	// A home with controls is not used: cleaning it would name another path.
+	home := strings.TrimSpace(string(out))
+	if !termtext.Safe(home) {
+		return ""
+	}
+	return home
 }
 
 // expandHome replaces a leading ~ / $HOME in path with the remote user's home,
@@ -2155,7 +2175,7 @@ func (r *SSHRunner) ResolveRemotePath(ctx context.Context) string {
 	if out, err := r.remoteExec(probeCtx, "command -v agent-deck 2>/dev/null", nil); err == nil {
 		// command -v can emit multiple lines; take the first absolute path.
 		for _, line := range strings.Split(string(out), "\n") {
-			if p := strings.TrimSpace(line); strings.HasPrefix(p, "/") {
+			if p := strings.TrimSpace(line); strings.HasPrefix(p, "/") && termtext.Safe(p) {
 				return p
 			}
 		}
@@ -2298,6 +2318,11 @@ func (r *SSHRunner) remoteResolvedPath(ctx context.Context, cmd string) (string,
 	}
 	if !strings.HasPrefix(resolved, "/") || strings.ContainsAny(resolved, "\n") {
 		return "", fmt.Errorf("ambiguous answer %q", resolved)
+	}
+	// The path is deployed to and printed in the install report: one with
+	// controls is refused, not rewritten into another path.
+	if !termtext.Safe(resolved) {
+		return "", fmt.Errorf("remote path has control characters: %q", resolved)
 	}
 	return resolved, nil
 }
@@ -2988,6 +3013,7 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 		ID     string `json:"id"`
 		Title  string `json:"title"`
 		Status string `json:"status"`
+		Group  string `json:"group"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
 		return "", fmt.Errorf("failed to parse remote add output: %w", err)
@@ -2995,10 +3021,14 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 	if result.ID == "" {
 		return "", fmt.Errorf("remote add returned empty session ID")
 	}
+	if err := checkRemoteID("session id", result.ID); err != nil {
+		return "", fmt.Errorf("remote add: %w", err)
+	}
+	result.Title = termtext.CleanField(result.Title)
 
 	if addArgs[0] == "launch" {
 		if result.Status == string(StatusQueued) {
-			return "", &RemoteSessionQueuedError{ID: result.ID, Title: result.Title}
+			return "", &RemoteSessionQueuedError{ID: result.ID, Title: result.Title, Group: result.Group}
 		}
 		return result.ID, nil
 	}
@@ -3036,9 +3066,14 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 	}
 	var startResult struct {
 		Status string `json:"status"`
+		Group  string `json:"group"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(startOutput), &startResult); err == nil && startResult.Status == string(StatusQueued) {
-		return "", &RemoteSessionQueuedError{ID: result.ID, Title: result.Title}
+		group := startResult.Group
+		if group == "" {
+			group = result.Group
+		}
+		return "", &RemoteSessionQueuedError{ID: result.ID, Title: result.Title, Group: group}
 	}
 
 	return result.ID, nil
@@ -3122,12 +3157,13 @@ func parseRemoteStartSpawnFailure(output []byte, id, title string) *RemoteSessio
 		return nil
 	}
 	if payload.Title != "" {
-		title = payload.Title
+		title = termtext.CleanField(payload.Title)
 	}
 	if payload.SpawnFailure != nil {
 		payload.SpawnFailure.InstanceID = id
+		payload.SpawnFailure.CleanRemoteText()
 	}
-	return &RemoteSessionSpawnFailedError{ID: id, Title: title, Reason: payload.Reason, Message: payload.Error, Record: payload.SpawnFailure}
+	return &RemoteSessionSpawnFailedError{ID: id, Title: title, Reason: termtext.CleanText(payload.Reason), Message: termtext.CleanText(payload.Error), Record: payload.SpawnFailure}
 }
 
 // RemoteSessionQueuedError reports that `add` succeeded but `session start`
@@ -3136,6 +3172,7 @@ func parseRemoteStartSpawnFailure(output []byte, id, title string) *RemoteSessio
 type RemoteSessionQueuedError struct {
 	ID    string
 	Title string
+	Group string
 }
 
 func (e *RemoteSessionQueuedError) Error() string {
@@ -3208,6 +3245,9 @@ func (r *SSHRunner) ForkSession(ctx context.Context, sessionID string) (string, 
 	}
 	if result.NewID == "" {
 		return "", fmt.Errorf("remote fork returned empty session ID")
+	}
+	if err := checkRemoteID("session id", result.NewID); err != nil {
+		return "", fmt.Errorf("remote fork: %w", err)
 	}
 	return result.NewID, nil
 }
