@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -380,6 +381,10 @@ func TestIssue3326_InvalidSessionIDGivesNoticeNotLookup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, projectsRoot := setupIssue3326Repo(t)
 			moveIntoWorktree(t, repo, projectsRoot, "feature-x", "hello", true)
+			// Decoy where "<key>/../<uuid>.jsonl" would land: never used.
+			if err := os.WriteFile(filepath.Join(projectsRoot, issue3326ID+".jsonl"), []byte(`{"sessionId":"`+issue3326ID+`"}`+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			inst := NewInstance("issue-3326-bad-id", repo)
 			inst.Tool = "claude"
 			inst.ClaudeSessionID = tc.id
@@ -444,5 +449,66 @@ func TestIssue3326_WorktreesFolderLinkedOutsideIsNotListed(t *testing.T) {
 	}
 	if !strings.Contains(cmd, "resolves outside the session folder") {
 		t.Fatalf("the start must say why it did not look, got %q", cmd)
+	}
+}
+
+// CodeQL review on #3331 (go/log-injection): a worktree folder whose name
+// carries a newline reaches the lookup's log records; every decoded value
+// must be on one line, and the start still prints its notice.
+func TestIssue3326_NewlineInWorktreeNameDoesNotForgeLogLines(t *testing.T) {
+	repo, projectsRoot := setupIssue3326Repo(t)
+	wt := filepath.Join(repo, ".claude", "worktrees", "feat\nforged")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keyDir := filepath.Join(projectsRoot, ConvertToClaudeDirName(wt))
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A symlinked copy makes the lookup log the worktree path.
+	target := filepath.Join(t.TempDir(), "x.jsonl")
+	if err := os.WriteFile(target, []byte(`{"sessionId":"`+issue3326ID+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(keyDir, issue3326ID+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	buf := captureSessionLogJSON(t)
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if !strings.Contains(cmd, "could not be read safely") {
+		t.Fatalf("the start must name the unreadable copy, got %q", cmd)
+	}
+	logged := false
+	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		if !strings.Contains(line, "worktree") {
+			continue
+		}
+		logged = true
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line is not one JSON record: %v\n%s", err, line)
+		}
+		for k, v := range rec {
+			if sv, ok := v.(string); ok && strings.ContainsAny(sv, "\n\r") {
+				t.Fatalf("log attribute %q carries a raw newline: %q", k, sv)
+			}
+		}
+	}
+	if !logged {
+		t.Fatalf("expected a lookup log record naming the worktree, got:\n%s", buf.String())
+	}
+}
+
+// A worktree folder with no transcript anywhere changes nothing: the start
+// is the plain fresh --session-id, with no notice.
+func TestIssue3326_EmptyWorktreeStartsFreshWithoutNotice(t *testing.T) {
+	repo, _ := setupIssue3326Repo(t)
+	if err := os.MkdirAll(filepath.Join(repo, ".claude", "worktrees", "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if !strings.Contains(cmd, "exec claude --session-id "+issue3326ID) || strings.Contains(cmd, "agent-deck:") {
+		t.Fatalf("an empty worktree must not change the fresh start, got %q", cmd)
 	}
 }
