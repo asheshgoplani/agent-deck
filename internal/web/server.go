@@ -111,6 +111,10 @@ type Server struct {
 	// streams (see trackInFlight). It is what Idle reports for the
 	// headless self-restart.
 	inFlight atomic.Int64
+
+	// authThrottle locks out clients after repeated failed owner auth
+	// (auth_throttle.go).
+	authThrottle *authThrottle
 }
 
 // NewServer creates a new web server with base routes and middleware.
@@ -138,6 +142,7 @@ func NewServer(cfg Config) *Server {
 		mutationLimiter:  mutationLimiter,
 		hookStatusLoader: defaultLoadHookStatuses,
 		annotationReader: &stateDBAnnotationReader{},
+		authThrottle:     newAuthThrottle(),
 		systemStats:      &systemStatsCache{},
 	}
 	s.annotationLoader = s.annotationReader.load
@@ -210,7 +215,7 @@ func NewServer(cfg Config) *Server {
 	// themselves from their handlers_<feature>.go files; see routes.go.
 	s.mountFeatureRoutes(mux)
 
-	handler := frameProtect(s.allowHosts(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))
+	handler := frameProtect(s.allowHosts(s.throttleAuth(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux)))))))
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,
