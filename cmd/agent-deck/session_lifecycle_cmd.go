@@ -403,7 +403,7 @@ func handleSessionArchive(profile string, args []string) {
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
 	quiet := fs.Bool("quiet", false, "Minimal output")
 	quietShort := fs.Bool("q", false, "Minimal output (short)")
-	expectedVersion := fs.String("expected-content-version", "", "Archive only a waiting child with this exact transcript version (requires --expected-parent)")
+	expectedVersion := fs.String("expected-content-version", "", "Archive only a waiting (or definitely gone) child with this exact transcript version (requires --expected-parent)")
 	expectedParent := fs.String("expected-parent", "", "Archive only if the session has this parent (requires --expected-content-version)")
 
 	fs.Usage = func() {
@@ -411,6 +411,9 @@ func handleSessionArchive(profile string, args []string) {
 		fmt.Println()
 		fmt.Println("Stop a session and hide it from active lists (retained in storage).")
 		fmt.Println("For conditional archival, provide both --expected-parent and --expected-content-version.")
+		fmt.Println("A conditional archive accepts a waiting worker whose latest turn completed, or a worker")
+		fmt.Println("that is definitely gone (tmux session and recorded processes gone, not pinned or queued,")
+		fmt.Println("not starting within 5m, and not created, attached or sent to in the last minute).")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()
@@ -473,6 +476,9 @@ func handleSessionArchive(profile string, args []string) {
 			}
 			defer lock.Release()
 		}
+		// Taken before the worker is judged: a gone archive refuses when any
+		// spawn completes after this point (archiveGoneWorker).
+		spawnGeneration := session.SpawnGeneration(inst.ID)
 		if err := inst.UpdateStatus(); err != nil {
 			out.Error(fmt.Sprintf("cannot refresh archive guard: %v", err), ErrCodeInvalidOperation)
 			exitCLI(1)
@@ -481,9 +487,63 @@ func handleSessionArchive(profile string, args []string) {
 			out.Error("conditional archive refused: Codex identity changed while locked", ErrCodeInvalidOperation)
 			exitCLI(1)
 		}
-		if err := validateConditionalArchive(inst, instances, *expectedParent, *expectedVersion); err != nil {
-			out.Error(err.Error(), ErrCodeInvalidOperation)
-			exitCLI(1)
+		if inst.Status == session.StatusWaiting {
+			if err := validateConditionalArchive(inst, instances, *expectedParent, *expectedVersion); err != nil {
+				out.Error(err.Error(), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+		} else {
+			// Not waiting: archive only a worker that is definitely gone (#3135),
+			// with a compare-and-set on the row it was judged from.
+			db := storage.GetDB()
+			if db == nil {
+				out.Error("state database unavailable", ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			guard, found, err := db.ReadArchiveGuard(inst.ID)
+			if err != nil {
+				out.Error(fmt.Sprintf("cannot read archive guard: %v", err), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			if !found {
+				out.Error("conditional archive refused: session row not found", ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			// Judge a copy loaded after the guard was read: a change before
+			// the read is then visible to the validation, and one after it
+			// fails the compare-and-set. The copy loaded at startup may
+			// predate the guard (another identity, another transcript).
+			fresh, freshPeers, err := reloadArchiveTarget(storage, inst.ID)
+			if err != nil {
+				out.Error(err.Error(), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			if session.IsCodexCompatible(fresh.Tool) && fresh.CodexSessionID != lockedCodexID {
+				out.Error("conditional archive refused: Codex identity changed while locked", ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			inst, instances = fresh, freshPeers
+			outcome, err := validateGoneArchive(inst, instances, guard, *expectedParent, *expectedVersion, time.Now())
+			if err != nil {
+				out.Error(err.Error(), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			if err := archiveGoneWorker(storage, inst, guard, spawnGeneration, time.Now()); err != nil {
+				out.Error(err.Error(), ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			message := fmt.Sprintf("Archived session: %s (worker was gone)", inst.Title)
+			if outcome == archiveOutcomeGoneUnfinished {
+				message = fmt.Sprintf("Archived session: %s (worker was gone; its latest turn has no terminal report)", inst.Title)
+			}
+			out.Success(message, map[string]interface{}{
+				"success":  true,
+				"id":       inst.ID,
+				"title":    inst.Title,
+				"archived": true,
+				"outcome":  outcome,
+			})
+			return
 		}
 	}
 
@@ -521,12 +581,16 @@ func handleSessionArchive(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	out.Success(fmt.Sprintf("Archived session: %s", inst.Title), map[string]interface{}{
+	result := map[string]interface{}{
 		"success":  true,
 		"id":       inst.ID,
 		"title":    inst.Title,
 		"archived": true,
-	})
+	}
+	if conditionalArchiveRequested(fs) {
+		result["outcome"] = archiveOutcomeCompleted
+	}
+	out.Success(fmt.Sprintf("Archived session: %s", inst.Title), result)
 }
 
 // conditionalArchiveRequested reports whether either guard flag was passed,
@@ -544,6 +608,22 @@ func conditionalArchiveRequested(fs *flag.FlagSet) bool {
 }
 
 func validateConditionalArchive(inst *session.Instance, peers []*session.Instance, parent, version string) error {
+	if err := conditionalArchiveOwnerAndTool(inst, parent, version); err != nil {
+		return err
+	}
+	if inst.Status != session.StatusWaiting {
+		return fmt.Errorf("conditional archive requires a waiting terminal worker")
+	}
+	currentVersion, err := conditionalArchiveExactVersion(inst, peers, version)
+	if err != nil {
+		return err
+	}
+	return conditionalArchiveTurnComplete(inst, peers, currentVersion)
+}
+
+// conditionalArchiveOwnerAndTool is the ownership half of the fence, shared
+// by the waiting and the gone (#3135) paths.
+func conditionalArchiveOwnerAndTool(inst *session.Instance, parent, version string) error {
 	// The fence accepts the tree parent or the launcher the worker reports
 	// to (issue #3165): a coordinator under a root archives its own workers.
 	if parent == "" || version == "" || (inst.ParentSessionID != parent && inst.ReportTargetID() != parent) {
@@ -552,21 +632,34 @@ func validateConditionalArchive(inst *session.Instance, peers []*session.Instanc
 	if !session.IsCodexCompatible(inst.Tool) && !session.IsClaudeCompatible(inst.Tool) {
 		return fmt.Errorf("conditional archive supports only Codex and Claude terminal-turn fences")
 	}
-	if inst.Status != session.StatusWaiting {
-		return fmt.Errorf("conditional archive requires a waiting terminal worker")
-	}
+	return nil
+}
+
+// conditionalArchiveExactVersion returns the exact transcript version when it
+// still equals the version the parent read.
+func conditionalArchiveExactVersion(inst *session.Instance, peers []*session.Instance, version string) (string, error) {
 	// Exact resolution only (#3030): the loose GetJSONLPath may glob a same-id
 	// transcript from a neighbouring project or the process-wide config dir.
 	currentVersion := inst.ExactResponseContentVersion(peers)
 	if currentVersion == "" || currentVersion != version {
-		return fmt.Errorf("conditional archive refused: transcript changed or exact version unavailable")
+		return "", fmt.Errorf("conditional archive refused: transcript changed or exact version unavailable")
 	}
+	return currentVersion, nil
+}
+
+// conditionalArchiveTurnComplete reports (nil) whether the latest turn at
+// currentVersion is the completed, flushed terminal response. A
+// *turnIncompleteError means the transcript was read and positively shows an
+// incomplete latest turn; any other error means it could not be inspected.
+func conditionalArchiveTurnComplete(inst *session.Instance, peers []*session.Instance, currentVersion string) error {
 	if session.IsCodexCompatible(inst.Tool) {
 		response, versioned, err := inst.GetLastResponseAtVersion(peers, currentVersion)
 		latestTurn, turnErr := inst.LatestCodexTurnGeneration()
-		if err != nil || turnErr != nil || !versioned || latestTurn == "" ||
-			response.CodexTurnGeneration != latestTurn {
+		if err != nil || turnErr != nil || !versioned || latestTurn == "" {
 			return fmt.Errorf("conditional archive refused: latest Codex turn is not the completed response")
+		}
+		if response.CodexTurnGeneration != latestTurn {
+			return &turnIncompleteError{"conditional archive refused: latest Codex turn is not the completed response"}
 		}
 		if _, err := session.ReconcileCodexSubmissionMarker(inst.ID, inst.CodexSessionID, latestTurn, inst.CodexTurnTookInputSince); err != nil {
 			return fmt.Errorf("conditional archive refused: %w", err)
@@ -576,13 +669,23 @@ func validateConditionalArchive(inst *session.Instance, peers []*session.Instanc
 		if err != nil {
 			return fmt.Errorf("conditional archive refused: cannot resolve exact Claude transcript: %w", err)
 		}
+		// The scan reads an unreadable file as "no report"; that is an
+		// inspection failure, not an incomplete turn.
+		if _, err := session.TranscriptTailLines(path, 1); err != nil {
+			return fmt.Errorf("conditional archive refused: cannot read exact Claude transcript: %w", err)
+		}
 		_, found, pending := session.ScanTranscriptTailForDone(path)
 		if !found || pending {
-			return fmt.Errorf("conditional archive refused: latest Claude turn has no flushed terminal report")
+			return &turnIncompleteError{"conditional archive refused: latest Claude turn has no flushed terminal report"}
 		}
 	}
 	return nil
 }
+
+// turnIncompleteError is a latest turn that was read and is not complete.
+type turnIncompleteError struct{ msg string }
+
+func (e *turnIncompleteError) Error() string { return e.msg }
 
 // handleSessionUnarchive clears the archive flag without restarting tmux.
 // Mirrors the TUI unarchiveSession and WebMutator.UnarchiveSession.
