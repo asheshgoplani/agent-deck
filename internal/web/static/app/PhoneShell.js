@@ -47,7 +47,8 @@ function useRemotes(active) {
       if (!document.hidden) {
         try {
           const res = await fetch('/api/remotes', { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
-          const data = await res.json().catch(() => null)
+          // A bad body on a 200 throws, so the last good list stays.
+          const data = res.ok ? await res.json() : await res.json().catch(() => null)
           if (controller.signal.aborted) return
           if (!res.ok) throw new Error(data?.error?.message || 'Could not read remotes')
           setState({ remotes: Array.isArray(data?.remotes) ? data.remotes : [], error: '' })

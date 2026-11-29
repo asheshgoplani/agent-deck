@@ -34,15 +34,20 @@ const session = (id, groupPath, fields = {}, level = groupPath.split('/').length
 
 const remotes = vi.hoisted(() => ({ body: { remotes: [] }, ok: true, calls: 0, signals: [] }))
 const posts = vi.hoisted(() => [])
+const create = vi.hoisted(() => ({ gate: null }))
 const fetchRemotes = vi.fn(async (url, opts = {}) => {
   if (opts.method === 'POST' && url === '/api/sessions') {
     posts.push(JSON.parse(opts.body))
+    if (create.gate) await create.gate
     return { ok: true, json: async () => ({ sessionId: 'Fresh' }) }
   }
   if (url !== '/api/remotes') return { ok: true, json: async () => ({}) }
   remotes.calls++
   remotes.signals.push(opts.signal)
-  return { ok: remotes.ok, json: async () => remotes.body }
+  return { ok: remotes.ok, json: async () => {
+    if (remotes.body instanceof Error) throw remotes.body
+    return remotes.body
+  } }
 })
 
 let container
@@ -56,6 +61,7 @@ beforeEach(() => {
   remotes.calls = 0
   remotes.signals = []
   posts.length = 0
+  create.gate = null
   createSessionDialogSignal.value = null
   vi.stubGlobal('fetch', fetchRemotes)
   terminal.mounts = 0
@@ -363,6 +369,18 @@ it('polls remotes only while the list shows and stops on unmount', async () => {
   expect(remotes.calls).toBe(3)
 })
 
+it('keeps the last good remote list when a 200 has a bad body', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  remotes.body = { remotes: [{ name: 'gpu', online: true, sessions: [{ id: 'r-1', title: 'Trainer', status: 'running', tool: 'claude' }] }] }
+  mount()
+  expect(await screen.findByRole('button', { name: /^Trainer/ })).toBeInTheDocument()
+  remotes.body = new SyntaxError('Unexpected token')
+  await vi.advanceTimersByTimeAsync(15000)
+  await waitFor(() => expect(remotes.calls).toBe(2))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Remote sessions: Unexpected token')
+  expect(screen.getByRole('button', { name: /^Trainer/ })).toBeInTheDocument()
+})
+
 it('shows New session only while mutations are on', async () => {
   mount()
   expect(screen.queryByRole('button', { name: 'New session' })).toBeNull()
@@ -390,6 +408,61 @@ it('creates a session in the group chosen in the picker and opens it', async () 
   expect(await screen.findByTestId('chat')).toHaveTextContent('chat Fresh')
   expect(createSessionDialogSignal.value).toBeNull()
   expect(groupExpandedSignal.value.work).toBe(true)
+})
+
+it('sends no group for "(from folder)", as the desktop does', async () => {
+  mutationsEnabledSignal.value = true
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+  const picker = await screen.findByTestId('create-session-group-picker')
+  expect(picker.selectedOptions[0].textContent).toBe('(from folder)')
+  fireEvent.input(screen.getByPlaceholderText('session-name'), { target: { value: 'fresh' } })
+  fireEvent.input(screen.getByRole('combobox', { name: /working dir/i }), { target: { value: '/srv/fresh' } })
+  fireEvent.click(screen.getByRole('button', { name: /Create session/ }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).not.toHaveProperty('groupPath')
+})
+
+it('does not open the new session when the dialog was closed while creating', async () => {
+  mutationsEnabledSignal.value = true
+  let release
+  create.gate = new Promise(r => { release = r })
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+  fireEvent.input(await screen.findByPlaceholderText('session-name'), { target: { value: 'fresh' } })
+  fireEvent.input(screen.getByRole('combobox', { name: /working dir/i }), { target: { value: '/srv/fresh' } })
+  fireEvent.click(screen.getByRole('button', { name: /Create session/ }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  createSessionDialogSignal.value = null
+  fireEvent.click(row('Builder'))
+  release()
+  await new Promise(r => setTimeout(r, 20))
+  expect(selectedIdSignal.value).toBe('Builder')
+})
+
+it('follows the new group\'s folder only while the folder was not typed, even after a list update', async () => {
+  mutationsEnabledSignal.value = true
+  sessionsSignal.value = [
+    group('work'), session('Builder', 'work', { projectPath: '/srv/work' }),
+    group('ops'), session('Box', 'ops', { projectPath: '/srv/ops' }),
+  ]
+  selectGroup('work')
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+  const dir = await screen.findByRole('combobox', { name: /working dir/i })
+  expect(dir.value).toBe('/srv/work')
+  sessionsSignal.value = [
+    group('work'), session('Builder', 'work', { projectPath: '/srv/work' }),
+    session('Newer', 'work', { projectPath: '/srv/work2', createdAt: '2030-01-01T00:00:00Z' }),
+    group('ops'), session('Box', 'ops', { projectPath: '/srv/ops' }),
+  ]
+  await new Promise(r => setTimeout(r, 0))
+  fireEvent.change(screen.getByTestId('create-session-group-picker'), { target: { value: 'ops' } })
+  await waitFor(() => expect(dir.value).toBe('/srv/ops'))
+  fireEvent.input(dir, { target: { value: '/mine' } })
+  fireEvent.change(screen.getByTestId('create-session-group-picker'), { target: { value: 'work' } })
+  await new Promise(r => setTimeout(r, 0))
+  expect(dir.value).toBe('/mine')
 })
 
 it('starts the group picker on the selected group', async () => {

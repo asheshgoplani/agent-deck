@@ -64,8 +64,9 @@ not while a session is open. A remote session opens as Chat only, at
 list.
 
 A New session button opens the create dialog with a group picker first. It
-starts on the selected group, or no group. The session opens once it is
-created. The button is hidden when web mutations are off.
+starts on the selected group. Its "(from folder)" choice sends no group, so
+the server picks it from the folder, as on the desktop. The session opens once
+it is created, unless the dialog was closed while the request ran. The button is hidden when web mutations are off.
 
 ## Chat
 

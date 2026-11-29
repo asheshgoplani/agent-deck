@@ -42,6 +42,9 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
   const [submitting, setSubmitting] = useState(false)
   const [seededFor, setSeededFor] = useState(null)
   const [groupPath, setGroupPath] = useState('')
+  // The folder last filled in from a group's default, so a group change only
+  // replaces a folder the user did not type.
+  const [autoPath, setAutoPath] = useState('')
 
   // Tools actually offered by the picker (operator-filtered via hidden_tools /
   // show_only_installed_tools). Computed before the seeding effect below so
@@ -59,6 +62,7 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
     const seedTool = shownTools.includes(ctx.tool) ? ctx.tool : shownTools[0]
     setTool(seedTool)
     setPath(ctx.defaultPath || '')
+    setAutoPath(ctx.defaultPath || '')
     setDirectoryCreation(null)
     // A known id selects its option; an unknown one (newer than this build's
     // list) is carried as a custom id instead of silently dropped (#2388).
@@ -94,6 +98,9 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
       if (effectiveEffort) payload.reasoningEffort = effectiveEffort
       if (tool === 'kimi' && kimiPermissionMode) payload.kimiPermissionMode = kimiPermissionMode
       const created = await apiFetch('POST', '/api/sessions', payload)
+      // Closed or reopened while the request ran: the session exists, but the
+      // user has moved on, so do not navigate to it.
+      if (createSessionDialogSignal.value !== open) return
       createSessionDialogSignal.value = null
       if (created?.sessionId) onCreated?.(created.sessionId, groupPath)
     } catch (err) {
@@ -144,10 +151,14 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
                 onChange=${e => {
                   const next = e.target.value
                   // Follow the new group's default folder unless the user typed one.
-                  if (path === (groupCreateDefaults(groupPath).defaultPath || '')) setPath(groupCreateDefaults(next).defaultPath || '')
+                  if (path === autoPath) {
+                    const nextPath = groupCreateDefaults(next).defaultPath || ''
+                    setPath(nextPath)
+                    setAutoPath(nextPath)
+                  }
                   setGroupPath(next)
                 }}>
-                <option value="">(no group)</option>
+                <option value="">(from folder)</option>
                 ${menuModelSignal.value.groups.filter(g => !g.derived).map(g => html`<option key=${g.path} value=${g.path}>${g.path}</option>`)}
               </select>
             </div>
