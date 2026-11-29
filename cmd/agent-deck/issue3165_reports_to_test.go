@@ -206,8 +206,8 @@ func TestIssue3165_OnlyAClaudeLauncherIsReportedTo(t *testing.T) {
 }
 
 // Issue #3165, second ask: a Codex coordinator that something wakes (a
-// conductor, or [inbox] wake_parents on) is reported to, and its workers'
-// kickoffs carry its envelope; without the opt-in the routing is unchanged.
+// conductor, or [inbox] wake_parents on) is reported to; without the opt-in
+// the routing is unchanged.
 func TestIssue3165_WakeableCodexLauncherIsReportedTo(t *testing.T) {
 	root := &session.Instance{ID: "root-1", Tool: "claude"}
 	by := &session.Instance{ID: "coord-1", Title: "coordinator", Tool: "codex", ParentSessionID: "root-1"}

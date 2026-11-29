@@ -42,6 +42,10 @@ Second ask (follow-up): a Codex-compatible launcher is recorded too when it is
 a wake target (a conductor, or `[inbox] wake_parents = true`;
 `session.IsReportTargetCapable`); its wake line names
 `agent-deck inbox drain --json <id>` and always runs the input-prompt guard.
+This is decided once, at launch: turning `wake_parents` off later leaves the
+recorded `reports_to` in place, and those records wait in the Codex inbox for
+a manual drain. A Codex kickoff is not tagged with the envelope (the reply
+rule stays Claude-only).
 A shell sub-session is a person at a prompt (the "no change for a human
 shell" rule), and another harness would hold records nobody reads, so those
 launches keep the old routing. The `launched-by` hint is still written.
@@ -157,7 +161,8 @@ but no records are sent, exactly as for a muted tree child.
 ## Tests
 
 `cmd/agent-deck/issue3165_reports_to_test.go`,
-`internal/session/issue3165_reports_to_test.go`, and the updated
+`internal/session/issue3165_reports_to_test.go`,
+`internal/session/issue3165_codex_wake_test.go` (the Codex follow-up), and the updated
 `TestLaunchParent_DefaultOffKeepsTheOldRule`,
 `TestLaunchParent_DanglingParentStartsTopLevelWithNote`,
 `TestLaunchParent_AddDefaultOffSubsessionCallerIsTopLevel`.
