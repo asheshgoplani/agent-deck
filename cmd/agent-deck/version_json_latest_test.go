@@ -44,3 +44,19 @@ func TestVersionJSONNoCacheOmitsLatest(t *testing.T) {
 		t.Fatalf("update_available = %v, want false", got["update_available"])
 	}
 }
+
+// TestVersionJSONDevBuildNoUpdate: a `make` build named by git describe is
+// a local build; version --json never says update_available for it.
+func TestVersionJSONDevBuildNoUpdate(t *testing.T) {
+	var buf bytes.Buffer
+	writeVersionJSONWith(&buf, "1.16.41-5-gabc1234-dirty", func(string) (*update.UpdateInfo, error) {
+		return &update.UpdateInfo{LatestVersion: "1.16.41", Available: true}, nil
+	})
+	var got map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("not JSON: %v", err)
+	}
+	if got["update_available"] != false {
+		t.Fatalf("update_available = %v for a dev build, want false", got["update_available"])
+	}
+}

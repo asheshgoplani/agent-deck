@@ -203,7 +203,7 @@ func writeVersionJSONWith(w io.Writer, currentVersion string, cached func(string
 	var available bool
 	if info, err := cached(currentVersion); err == nil && info != nil {
 		latest = strings.TrimPrefix(info.LatestVersion, "v")
-		available = info.Available
+		available = info.Available && !update.IsDevBuild(currentVersion)
 	}
 	out, _ := json.MarshalIndent(struct {
 		Version         string   `json:"version"`

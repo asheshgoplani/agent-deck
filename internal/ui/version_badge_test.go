@@ -28,6 +28,11 @@ func TestHeaderVersionBadgeText(t *testing.T) {
 			t.Errorf("%s: headerVersionBadgeText = %q, want %q", c.name, got, c.want)
 		}
 	}
+	// A `make` build (git describe, dirty) is a local build: no update mark.
+	dev := &update.UpdateInfo{LatestVersion: "1.16.41", Available: true}
+	if got := headerVersionBadgeText("1.16.41-5-gabc1234-dirty", dev); got != "v1.16.41-5-gabc1234-dirty" {
+		t.Errorf("dev build: headerVersionBadgeText = %q, want no update mark", got)
+	}
 }
 
 // The main screen's header shows the version, and a calm "update X" next

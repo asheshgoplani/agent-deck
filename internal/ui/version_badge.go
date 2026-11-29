@@ -16,7 +16,7 @@ import (
 // rules (nudge, installed, orphaned).
 func headerVersionBadgeText(version string, info *update.UpdateInfo) string {
 	text := "v" + strings.TrimPrefix(version, "v")
-	if info != nil && info.Available {
+	if info != nil && info.Available && !update.IsDevBuild(version) {
 		if latest := strings.TrimPrefix(strings.TrimSpace(info.LatestVersion), "v"); latest != "" {
 			text += " · update " + latest
 		}
