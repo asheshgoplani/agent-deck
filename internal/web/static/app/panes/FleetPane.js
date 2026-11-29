@@ -7,7 +7,8 @@ import { html } from 'htm/preact'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import { apiFetch } from '../api.js'
 import { menuModelSignal } from '../dataModel.js'
-import { selectSession } from '../state.js'
+import { selectSession, settingsSignal } from '../state.js'
+import { newestKnownVersion, remoteVersionMark, displayVersion } from '../version.js'
 import { activeTabSignal, fleetViewSignal } from '../uiState.js'
 import { AnnotationLine } from '../annotations.js'
 import { useLazyComponent } from '../lazyModule.js'
@@ -41,7 +42,9 @@ function remoteAge(remote) {
   return `${Math.floor(seconds / 3600)}h ago`
 }
 
-function RemoteCard({ remote }) {
+function RemoteCard({ remote, newest }) {
+  const version = displayVersion(remote.version)
+  const mark = remoteVersionMark(remote, newest)
   const sessions = remoteSessions(remote)
   const health = remoteHealth(remote)
   const running = sessions.filter(s => s.status === 'running' || s.status === 'starting').length
@@ -54,6 +57,8 @@ function RemoteCard({ remote }) {
         <span class="t">${remote.name}</span>
         ${remote.kind ? html`<span class="fleet-remote-kind" data-testid="fleet-remote-kind">${remote.kind}</span>` : null}
         ${remote.owner ? html`<span class="fleet-remote-kind fleet-remote-owner" data-testid="fleet-remote-owner">owner: ${remote.owner}</span>` : null}
+        ${version ? html`<span class="fleet-remote-kind fleet-remote-version" data-testid="fleet-remote-version">${version}</span>` : null}
+        ${mark ? html`<span class="fleet-remote-outdated" data-testid="fleet-remote-outdated">${mark}</span>` : null}
         <span class="health"><span class=${`d ${health}`}/></span>
         <span class=${`fleet-remote-state ${remote.online ? 'online' : 'offline'}`}>
           ${remote.stale ? 'stale' : remote.online ? (remote.latencyMs ? `${remote.latencyMs}ms` : 'online') : 'offline'}
@@ -170,6 +175,7 @@ export function FleetPane() {
   const remoteCounts = remoteFleet?.counts || EMPTY_REMOTE_COUNTS
   const remotes = Array.isArray(remoteFleet?.remotes) ? remoteFleet.remotes : []
   const remoteTotal = remoteCounts.remotesOnline + remoteCounts.remotesOffline
+  const newestVersion = newestKnownVersion(settingsSignal.value, remotes)
   const counts = {
     running: localCounts.running + remoteCounts.running,
     waiting: localCounts.waiting + remoteCounts.waiting,
@@ -226,7 +232,7 @@ export function FleetPane() {
           ${remoteError
             ? html`<div class="fleet-remote-error">${remoteError}</div>`
             : html`<div class="fleet-grid">
-                ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote}/>`)}
+                ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote} newest=${newestVersion}/>`)}
               </div>`}
         </div>
       `}

@@ -24,7 +24,7 @@ import {
 import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup, createSessionDialogSignal, confirmDialogSignal,
   groupNameDialogSignal, mutationsEnabledSignal, infoDrawerOpenSignal, editSessionDialogSignal, toastHistoryOpenSignal,
-  profilesSignal, systemStatsSignal, sessionsLoadedSignal,
+  profilesSignal, systemStatsSignal, sessionsLoadedSignal, settingsSignal,
   toolFilterSignal, visibleToolsSignal, toolFilterFallbackSignal,
   hiddenToolsSignal, pickerToolsSignal, modelCatalogSignal,
   trustedDomainsSignal, confirmLinkOpenSignal, fileLinkRootsSignal, fileLinkHostSignal,
@@ -38,6 +38,7 @@ import { GroupNameDialog } from './GroupNameDialog.js'
 import { ToastContainer, addToast } from './Toast.js'
 import { ToastHistoryDrawer } from './ToastHistoryDrawer.js'
 import { SettingsPanel } from './SettingsPanel.js'
+import { WhatsNewPanel, checkWhatsNewOnLoad } from './version.js'
 import { KeyboardShortcuts } from './KeyboardShortcuts.js'
 import { apiFetch, authHeaders } from './api.js'
 import { shortcutsOverlaySignal } from './state.js'
@@ -239,6 +240,10 @@ export function AppShell() {
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (!data) return
+        // Footer version + Settings read this; the what's-new check runs
+        // once per load (version.js).
+        settingsSignal.value = data
+        checkWhatsNewOnLoad(data)
         if (typeof data.webMutations === 'boolean') {
           mutationsEnabledSignal.value = data.webMutations
         }
@@ -569,6 +574,7 @@ export function AppShell() {
       <${CommandPalette}/>
       <${TweaksPanel}/>
       <${KeyboardShortcuts}/>
+      <${WhatsNewPanel}/>
       <${ToastContainer}/>
       <${ToastHistoryDrawer}/>
     </div>

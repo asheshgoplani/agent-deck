@@ -51,9 +51,27 @@ function pushToHistory(toast) {
   } catch (_) { /* incognito */ }
 }
 
-export function addToast(message, type) {
+// opts (all optional):
+//   sticky    -- never auto-dismiss (the one-time "Updated to X" toast).
+//   action    -- { label, onClick }: a small inline button; clicking it runs
+//                onClick and closes the toast.
+//   onDismiss -- called when the viewer closes it (✕ or the action), not on
+//                eviction.
+//   key       -- dedupe: a toast with the same key already visible is kept and
+//                no second one is added.
+// Returns the toast id (or the existing one's id for a duplicate key).
+export function addToast(message, type, opts) {
   const resolvedType = type || 'error'
+  const o = opts || {}
+  if (o.key) {
+    const dup = toastsSignal.value.find(t => t.key === o.key)
+    if (dup) return dup.id
+  }
   const newToast = { id: ++nextId, message, type: resolvedType, createdAt: Date.now() }
+  if (o.key) newToast.key = o.key
+  if (o.sticky) newToast.sticky = true
+  if (o.action && o.action.label && typeof o.action.onClick === 'function') newToast.action = o.action
+  if (typeof o.onDismiss === 'function') newToast.onDismiss = o.onDismiss
   let next = [...toastsSignal.value, newToast]
   if (next.length > 3) {
     const nonErrorIdx = next.findIndex(t => t.type !== 'error')
@@ -66,13 +84,39 @@ export function addToast(message, type) {
     }
   }
   toastsSignal.value = next
-  if (newToast.type !== 'error') {
+  if (newToast.type !== 'error' && !newToast.sticky) {
     setTimeout(() => removeToast(newToast.id), AUTO_DISMISS_MS)
   }
+  return newToast.id
+}
+
+// History keeps only the plain fields: callbacks don't survive JSON and the
+// drawer shows message/type/time.
+function historyEntry(t) {
+  return { id: t.id, message: t.message, type: t.type, createdAt: t.createdAt }
 }
 
 export function removeToast(id) {
   const removed = toastsSignal.value.find(t => t.id === id)
-  if (removed) pushToHistory(removed)
+  if (removed) pushToHistory(historyEntry(removed))
   toastsSignal.value = toastsSignal.value.filter(t => t.id !== id)
+}
+
+// dismissToast is the viewer closing a toast (✕): runs its onDismiss, then
+// removes it.
+export function dismissToast(id) {
+  const t = toastsSignal.value.find(x => x.id === id)
+  removeToast(id)
+  if (t && t.onDismiss) {
+    try { t.onDismiss() } catch (_) { /* a callback must not break the stack */ }
+  }
+}
+
+// runToastAction runs the toast's inline action and closes it.
+export function runToastAction(id) {
+  const t = toastsSignal.value.find(x => x.id === id)
+  removeToast(id)
+  if (t && t.action) {
+    try { t.action.onClick() } catch (_) { /* ignore */ }
+  }
 }
