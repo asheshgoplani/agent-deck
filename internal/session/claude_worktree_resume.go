@@ -1,0 +1,157 @@
+package session
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/logging"
+)
+
+// Issue #3326: Claude Code's built-in EnterWorktree tool moves a running
+// conversation into <dir>/.claude/worktrees/<name> and from then on files the
+// transcript under projects/encode(<dir>/.claude/worktrees/<name>)/<id>.jsonl.
+// The session keeps its declared path <dir>, so the resume lookup (keyed on
+// encode(<dir>)) finds nothing and the restart used to launch
+// `claude --session-id <id>`: a blank conversation over the old id.
+//
+// `claude --resume` only reads the project dir of its own cwd, so the fix runs
+// the resume from the worktree dir that holds the exact transcript. The
+// session's ProjectPath is not rewritten (it is the user's declared path;
+// #1729 keeps it immutable to hook-reported cwd); every launch re-resolves.
+
+// claudeWorktreesSubdir is where EnterWorktree creates its worktrees, relative
+// to the session's working directory.
+var claudeWorktreesSubdir = filepath.Join(".claude", "worktrees")
+
+// movedClaudeConversation is the answer of locateMovedClaudeConversation.
+type movedClaudeConversation struct {
+	// Dir is the worktree directory to run `claude --resume` from. Empty when
+	// no single worktree holds the conversation.
+	Dir string
+	// Notice is set when copies of the exact conversation exist under a
+	// worktree key but none can be resumed safely (ambiguous, or the worktree
+	// directory is gone). The caller must not start fresh silently then.
+	Notice string
+}
+
+// locateMovedClaudeConversation looks for inst's exact conversation id under
+// the project keys of the worktrees EnterWorktree creates below inst's working
+// directory. It only reads: nothing is copied, moved or deleted.
+//
+// Exactly one existing worktree directory holding the id with conversation
+// data is a match. Copies of the id in two different worktrees, or a copy
+// under the key of a worktree whose directory no longer exists, are never
+// guessed between: they produce a Notice instead.
+func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeConversation {
+	if i == nil || !i.TranscriptIsResolvableLocally() || i.IsSandboxed() {
+		return movedClaudeConversation{}
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" || sessionID != strings.TrimSpace(i.ClaudeSessionID) {
+		return movedClaudeConversation{}
+	}
+	if validateExactSessionID(sessionID) != nil {
+		return movedClaudeConversation{}
+	}
+	base := strings.TrimSpace(i.EffectiveWorkingDir())
+	if base == "" {
+		return movedClaudeConversation{}
+	}
+
+	var hits []string
+	covered := map[string]bool{}
+	worktreesRoot := filepath.Join(base, claudeWorktreesSubdir)
+	if entries, err := os.ReadDir(worktreesRoot); err == nil {
+		for _, entry := range entries {
+			// DirEntry.IsDir does not follow symlinks: a symlinked entry is not
+			// a worktree EnterWorktree made, and is not followed.
+			if !entry.IsDir() {
+				continue
+			}
+			wtDir := filepath.Join(worktreesRoot, entry.Name())
+			for _, key := range claudeProjectKeyCandidates(wtDir) {
+				covered[key] = true
+			}
+			copies, err := claudeExactTranscriptCopiesIn(i, wtDir)
+			if err != nil {
+				sessionLog.Warn("resume_worktree_transcript_lookup_failed",
+					slog.String("instance_id", logging.SanitizeValue(i.ID)),
+					slog.String("worktree", logging.SanitizeValue(wtDir)),
+					slog.String("error", logging.SanitizeValue(err.Error())))
+				continue
+			}
+			for _, c := range copies {
+				if transcriptFileHasConversationData(c.Path) {
+					hits = append(hits, wtDir)
+					break
+				}
+			}
+		}
+	}
+
+	orphans := i.orphanedWorktreeTranscriptKeys(base, sessionID, covered)
+
+	switch {
+	case len(hits) == 1 && len(orphans) == 0:
+		return movedClaudeConversation{Dir: hits[0]}
+	case len(hits)+len(orphans) > 1:
+		where := append(append([]string{}, hits...), orphans...)
+		sort.Strings(where)
+		return movedClaudeConversation{Notice: fmt.Sprintf(
+			"conversation %s has copies in %d Claude worktree folders (%s); not guessing which one to resume",
+			sessionID, len(where), strings.Join(where, ", "))}
+	case len(orphans) == 1:
+		return movedClaudeConversation{Notice: fmt.Sprintf(
+			"conversation %s was moved into a Claude worktree whose folder no longer exists (transcript kept under projects/%s)",
+			sessionID, orphans[0])}
+	}
+	return movedClaudeConversation{}
+}
+
+// orphanedWorktreeTranscriptKeys lists the project keys under inst's own
+// Claude config dir that look like a worktree of base (encode(base) followed
+// by the encoded "/.claude/worktrees/") and hold <sessionID>.jsonl, minus the
+// keys of worktree directories that still exist (covered).
+func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covered map[string]bool) []string {
+	configDir, err := switchSourceClaudeDir(nil, i)
+	if err != nil {
+		return nil
+	}
+	projectsRoot := filepath.Join(configDir, "projects")
+	entries, err := os.ReadDir(projectsRoot)
+	if err != nil {
+		return nil
+	}
+	var prefixes []string
+	for _, key := range claudeProjectKeyCandidates(base) {
+		prefixes = append(prefixes, key+ConvertToClaudeDirName(string(filepath.Separator)+claudeWorktreesSubdir+string(filepath.Separator)))
+	}
+	var orphans []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || covered[name] {
+			continue
+		}
+		matched := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(name, prefix) && len(name) > len(prefix) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		path := filepath.Join(projectsRoot, name, sessionID+".jsonl")
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || !transcriptFileHasConversationData(path) {
+			continue
+		}
+		orphans = append(orphans, name)
+	}
+	return orphans
+}

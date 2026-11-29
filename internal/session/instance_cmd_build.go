@@ -1648,7 +1648,15 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	safePath := logging.SanitizeValue(i.ProjectPath)
 
 	useResume := canResumeClaudeSession(i, i.ClaudeSessionID)
+	// #3326: EnterWorktree may have moved the conversation into a worktree
+	// below the working dir. Exactly one worktree holding the exact id is
+	// resumed from that dir; anything less certain leaves moved.Dir empty
+	// and, when copies exist, sets moved.Notice for the fallback below.
+	var moved movedClaudeConversation
 	if !useResume && i.ClaudeSessionID != "" && i.TranscriptIsResolvableLocally() {
+		moved = i.locateMovedClaudeConversation(i.ClaudeSessionID)
+	}
+	if !useResume && moved.Dir == "" && i.ClaudeSessionID != "" && i.TranscriptIsResolvableLocally() {
 		time.Sleep(resumeCheckRetryDelay)
 		useResume = canResumeClaudeSession(i, i.ClaudeSessionID)
 		sessionLog.Debug(
@@ -1657,6 +1665,9 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.Duration("wait", resumeCheckRetryDelay),
 			slog.Bool("use_resume_after_retry", useResume),
 		)
+		if useResume {
+			moved = movedClaudeConversation{}
+		}
 	}
 	sessionLog.Debug(
 		"session_data_build_resume",
@@ -1669,13 +1680,28 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// buildClaudeResumeCommand call — NOT sync.Once'd. See CONTEXT Decision 2.
 	// Every Start / StartWithMessage / Restart dispatch that routes through
 	// this helper produces exactly one "resume: id=<id> reason=<why>" line.
-	if useResume {
+	switch {
+	case useResume:
 		sessionLog.Info("resume: id="+safeSID+" reason=conversation_data_present",
 			slog.String("instance_id", safeInstID),
 			slog.String("claude_session_id", safeSID),
 			slog.String("path", safePath),
 			slog.String("reason", "conversation_data_present"))
-	} else {
+	case moved.Dir != "":
+		sessionLog.Info("resume: id="+safeSID+" reason=conversation_moved_to_worktree",
+			slog.String("instance_id", safeInstID),
+			slog.String("claude_session_id", safeSID),
+			slog.String("path", safePath),
+			slog.String("resume_dir", logging.SanitizeValue(moved.Dir)),
+			slog.String("reason", "conversation_moved_to_worktree"))
+	case moved.Notice != "":
+		sessionLog.Warn("resume: id="+safeSID+" reason=conversation_elsewhere_not_resumable",
+			slog.String("instance_id", safeInstID),
+			slog.String("claude_session_id", safeSID),
+			slog.String("path", safePath),
+			slog.String("notice", logging.SanitizeValue(moved.Notice)),
+			slog.String("reason", "conversation_elsewhere_not_resumable"))
+	default:
 		sessionLog.Info("resume: id="+safeSID+" reason=session_id_flag_no_jsonl",
 			slog.String("instance_id", safeInstID),
 			slog.String("claude_session_id", safeSID),
@@ -1698,8 +1724,20 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		return fmt.Sprintf("%s%sexec %s --resume %s%s",
 			envPrefix, bashExportPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
+	if moved.Dir != "" {
+		// `claude --resume` reads the project dir of its own cwd (#3326).
+		return fmt.Sprintf("%s%scd %s && exec %s --resume %s%s",
+			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+	}
 	// Session was never interacted with - use --session-id to create fresh session.
 	i.launchesFresh.Store(freshStartObservable(claudeCmd))
-	return fmt.Sprintf("%s%sexec %s --session-id %s%s",
-		envPrefix, bashExportPrefix, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+	notice := ""
+	if moved.Notice != "" {
+		// #3326: a copy of this conversation exists that cannot be resumed
+		// safely. Start as before, but say so in the pane: never silently.
+		notice = fmt.Sprintf("printf '%%s\\n' %s >&2; ",
+			shellescape.Quote("agent-deck: starting a new conversation: "+moved.Notice))
+	}
+	return fmt.Sprintf("%s%s%sexec %s --session-id %s%s",
+		envPrefix, bashExportPrefix, notice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 }
