@@ -191,12 +191,26 @@ func writeVersionOutput(w io.Writer, currentVersion string) {
 //     `--skip-empty-body`, filtered on this host, with next_cursor
 var coreFeatures = []string{"recall_timeline_batch", "recall_timeline_kinds"}
 
-// writeVersionJSON prints {"version": "...", "features": [...]}.
+// writeVersionJSON prints {"version": "...", "features": [...], "latest":
+// "...", "update_available": bool}. latest comes only from the local
+// update-check cache (no network), so a client can mark this core outdated.
 func writeVersionJSON(w io.Writer, currentVersion string) {
+	writeVersionJSONWith(w, currentVersion, update.CachedUpdateInfo)
+}
+
+func writeVersionJSONWith(w io.Writer, currentVersion string, cached func(string) (*update.UpdateInfo, error)) {
+	var latest string
+	var available bool
+	if info, err := cached(currentVersion); err == nil && info != nil {
+		latest = strings.TrimPrefix(info.LatestVersion, "v")
+		available = info.Available
+	}
 	out, _ := json.MarshalIndent(struct {
-		Version  string   `json:"version"`
-		Features []string `json:"features"`
-	}{currentVersion, coreFeatures}, "", "  ")
+		Version         string   `json:"version"`
+		Features        []string `json:"features"`
+		Latest          string   `json:"latest,omitempty"`
+		UpdateAvailable bool     `json:"update_available"`
+	}{currentVersion, coreFeatures, latest, available}, "", "  ")
 	fmt.Fprintln(w, string(out))
 }
 
