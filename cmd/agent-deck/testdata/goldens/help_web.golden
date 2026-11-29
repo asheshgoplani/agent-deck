@@ -11,6 +11,8 @@ Options:
     	Listen address for web server (default "127.0.0.1:8420")
   -no-tui
     	Run in headless mode (HTTP server only, no bubbletea TUI)
+  -phone-view
+    	Use the phone layout on phone-sized screens for this run (overrides [web] phone_view)
   -push
     	Enable web push notifications (auto-generates VAPID keys per profile)
   -push-test-every duration
@@ -31,6 +33,7 @@ Examples:
   agent-deck web --read-only
   agent-deck web --push
   agent-deck web --push --push-test-every 10s
+  agent-deck web --phone-view             # phone layout on phone-sized screens
   agent-deck web --no-tui                 # headless, perf win
   agent-deck web --no-tui --listen 127.0.0.1:9000
   agent-deck web --listen 0.0.0.0:8420 --token secret  # expose to LAN (token REQUIRED)

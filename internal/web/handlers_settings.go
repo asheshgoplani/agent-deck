@@ -50,6 +50,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		ConfirmLinkOpen:    s.cfg.confirmLinkOpen(),
 		FileLinkRoots:      fileLinkRoots,
 		FileLinkHost:       strings.ToLower(fileLinkHost),
+		PhoneView:          s.cfg.PhoneView,
 		ModelCatalog:       modelCatalogForPicker(session.PickerToolNames()),
 	})
 }

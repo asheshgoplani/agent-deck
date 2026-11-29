@@ -1141,6 +1141,12 @@ type WebSettings struct {
 	// `~` and $VARS expand. Empty (the default) keeps file links off: a click
 	// only copies the path.
 	FileLinkRoots []string `toml:"file_link_roots,omitempty"`
+
+	// PhoneView turns on the phone layout of the web UI: on a phone-sized
+	// screen the browser shows a session list and a Chat or Terminal screen
+	// instead of the desktop panes. nil (omitted) defaults to false. The
+	// --phone-view flag, when given, overrides it for one run.
+	PhoneView *bool `toml:"phone_view,omitempty"`
 }
 
 // SecuritySettings is the [security] table.
@@ -5499,6 +5505,12 @@ func GetWebAllowedHosts() []string {
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before
 // opening a link whose host is not on `[web].trusted_domains`. Defaults to
 // true when `[web].confirm_link_open` is omitted.
+// GetWebPhoneView returns [web] phone_view, false when unset.
+func GetWebPhoneView() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.PhoneView != nil && *config.Web.PhoneView
+}
+
 func GetWebConfirmLinkOpen() bool {
 	config, err := LoadUserConfig()
 	if err != nil || config == nil || config.Web.ConfirmLinkOpen == nil {
