@@ -20,5 +20,8 @@ func newTextarea() textarea.Model {
 	ta := textarea.New()
 	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
+	// New points the active style at its own blurred copy, so re-point it at
+	// the styles set here. New starts blurred, so Blur changes nothing else.
+	ta.Blur()
 	return ta
 }

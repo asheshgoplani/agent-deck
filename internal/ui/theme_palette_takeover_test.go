@@ -27,19 +27,22 @@ func withThemeOverrides(t *testing.T, theme Theme, overrides map[string]string) 
 	})
 }
 
-// fgSeq and bgSeq are the truecolor SGR fragments lipgloss emits for hex.
+// fgSeq and bgSeq are the SGR fragments the active color profile emits for
+// hex, which may round a channel by one, so tests compare what lipgloss writes.
 func fgSeq(t *testing.T, hex string) string {
 	t.Helper()
-	r, g, b, ok := hexRGB(hex)
-	if !ok {
+	if !isHexColor(hex) {
 		t.Fatalf("bad hex %q", hex)
 	}
-	return "38;2;" + itoa(int(r)) + ";" + itoa(int(g)) + ";" + itoa(int(b))
+	return lipgloss.ColorProfile().Color(hex).Sequence(false)
 }
 
 func bgSeq(t *testing.T, hex string) string {
 	t.Helper()
-	return "4" + strings.TrimPrefix(fgSeq(t, hex), "3")
+	if !isHexColor(hex) {
+		t.Fatalf("bad hex %q", hex)
+	}
+	return lipgloss.ColorProfile().Color(hex).Sequence(true)
 }
 
 func TestThemeOverride_DropdownBgDerivesFromSurface(t *testing.T) {
