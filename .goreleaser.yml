@@ -27,7 +27,7 @@ builds:
       - amd64
       - arm64
     ldflags:
-      - -s -w -X main.Version={{.Version}}
+      - -s -w -X main.Version={{.Version}} -X main.BuildDate={{.Date}}
       # Release builds carry the PostHog project key from the
       # AGENTDECK_POSTHOG_KEY secret (release.yml); local and snapshot
       # builds without it get no key and never upload (TELEMETRY.md).

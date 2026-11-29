@@ -51,6 +51,17 @@ import (
 
 var Version = "1.16.41" // overridden at build time via -ldflags "-X main.Version=..."
 
+// BuildDate is the build day, set by release and make builds with
+// -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
+// toolchain stamps (see web.SetBuildInfo).
+var BuildDate = ""
+
+// initWebBuildInfo hands the release version and build date to the web
+// server, the way ui.SetVersion does for the TUI.
+func initWebBuildInfo() {
+	web.SetBuildInfo(Version, BuildDate)
+}
+
 // Table column widths for list command output
 const (
 	tableColTitle     = 20
@@ -455,6 +466,7 @@ func main() {
 	initUpdateSettings()
 	initTelemetrySettings()
 	telemetry.SetProcess(Version, telemetry.SurfaceCLI)
+	initWebBuildInfo()
 	// Off (a no-op) unless a crash DSN is configured; see managed_settings.go.
 	initCrashReporting()
 	defer crashreport.Recover()
