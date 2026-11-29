@@ -34,7 +34,32 @@ func (s *Server) SetAssistantService(svc *assistant.Service, command string) {
 	if s.cfg.ReadOnly || !s.cfg.WebMutations {
 		svc.ReadOnly = true
 	}
+	// Tokens minted over the web API while no owner token was configured
+	// stop working once one is. Legacy tokens without provenance keep
+	// working for now, with a one-time warning (Service.OnLegacyToken).
+	svc.RefuseNoOwnerAuth = s.cfg.Token != ""
 	s.assistant = &assistantWiring{svc: svc, http: assistant.NewHTTPHandler(svc), command: command}
+}
+
+// LegacyAssistantTokens names the assistant tokens from an older release
+// (no provenance) that this owner-token server accepts for now and that
+// should be re-issued. It is empty without an owner token or without
+// assistant routes.
+func (s *Server) LegacyAssistantTokens() []string {
+	if s.cfg.Token == "" || s.assistant == nil {
+		return nil
+	}
+	recs, err := s.assistant.svc.Store.List()
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, rec := range recs {
+		if rec.NeedsReissue() {
+			names = append(names, rec.Name)
+		}
+	}
+	return names
 }
 
 func init() {
@@ -109,10 +134,18 @@ func (s *Server) handleConnectAssistants(w http.ResponseWriter, r *http.Request)
 		Assistant string            `json:"assistant"`
 		Scopes    []assistant.Scope `json:"scopes"`
 		CreatedAt time.Time         `json:"created_at"`
+		// NeedsReissue marks a legacy token without provenance: still
+		// accepted, to be re-issued before a later release refuses it.
+		NeedsReissue   bool   `json:"needs_reissue,omitempty"`
+		ReissueCommand string `json:"reissue_command,omitempty"`
 	}
 	tokens := make([]tokenInfo, 0, len(recs))
 	for _, rec := range recs {
-		tokens = append(tokens, tokenInfo{rec.Name, rec.Assistant, rec.Scopes, rec.CreatedAt})
+		info := tokenInfo{Name: rec.Name, Assistant: rec.Assistant, Scopes: rec.Scopes, CreatedAt: rec.CreatedAt}
+		if rec.NeedsReissue() {
+			info.NeedsReissue, info.ReissueCommand = true, assistant.ReissueCommand(rec)
+		}
+		tokens = append(tokens, info)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"assistants":   assistant.Kinds(),
@@ -123,6 +156,8 @@ func (s *Server) handleConnectAssistants(w http.ResponseWriter, r *http.Request)
 		"read_only":    s.cfg.ReadOnly,
 		"setup_prompt": assistant.SetupPromptURL,
 		"write_scopes": s.cfg.WebMutations && !s.cfg.ReadOnly,
+		// A weak owner token used through a proxy: the page warns.
+		"weak_owner_token_proxied": s.WeakOwnerTokenProxied(),
 	})
 }
 
@@ -141,6 +176,18 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.requireAssistantOwner(w, r) {
+		return
+	}
+	// Without an owner token nothing authenticates the caller. The token is
+	// marked no_owner_auth, and that mark is the real protection: a server
+	// started with an owner token refuses it. The same-origin check
+	// (Origin or Referer matching Host) only stops a cross-site page or a
+	// careless script from minting here; a local non-browser caller can
+	// forge those headers, so it is not authentication. Scripts should use
+	// `agent-deck connect`.
+	noOwnerAuth := s.cfg.Token == ""
+	if noOwnerAuth && !validateOrigin(r, true) {
+		writeAPIError(w, http.StatusForbidden, ErrCodeCSRF, "without an owner token, tokens can be created only from the /connect page or with `agent-deck connect`")
 		return
 	}
 	var req connectTokenRequest
@@ -167,12 +214,14 @@ func (s *Server) handleConnectTokens(w http.ResponseWriter, r *http.Request) {
 		base = requestBaseURL(r)
 	}
 	conn, err := assistant.Issue(s.assistant.svc.Store, assistant.ConnectOptions{
-		Kind:    req.Assistant,
-		Name:    strings.TrimSpace(req.Name),
-		Scopes:  scopes,
-		Profile: s.cfg.Profile,
-		URL:     base,
-		Command: s.assistant.command,
+		Kind:        req.Assistant,
+		Name:        strings.TrimSpace(req.Name),
+		Scopes:      scopes,
+		Profile:     s.cfg.Profile,
+		URL:         base,
+		Command:     s.assistant.command,
+		NoOwnerAuth: noOwnerAuth,
+		MintedVia:   assistant.MintedViaWeb,
 	})
 	if err != nil {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, err.Error())

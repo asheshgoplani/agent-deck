@@ -207,10 +207,13 @@ func handleConnectList(args []string) {
 			Profile   string            `json:"profile,omitempty"`
 			CreatedAt time.Time         `json:"created_at"`
 			TokenFile string            `json:"token_file"`
+			// NeedsReissue: a legacy token without provenance, still
+			// accepted; a later release refuses it on an owner-token server.
+			NeedsReissue bool `json:"needs_reissue,omitempty"`
 		}
 		rows := make([]row, 0, len(recs))
 		for _, r := range recs {
-			rows = append(rows, row{r.Name, r.Assistant, r.Scopes, r.Profile, r.CreatedAt, store.TokenFile(r.Name)})
+			rows = append(rows, row{r.Name, r.Assistant, r.Scopes, r.Profile, r.CreatedAt, store.TokenFile(r.Name), r.NeedsReissue()})
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -227,6 +230,11 @@ func handleConnectList(args []string) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Assistant, assistant.ScopeList(r.Scopes), r.Profile, r.CreatedAt.Local().Format("2006-01-02 15:04"))
 	}
 	_ = tw.Flush()
+	for _, r := range recs {
+		if r.NeedsReissue() {
+			fmt.Printf("Re-issue this token: %q is from an older agent-deck and a later release will refuse it under an owner token: %s\n", r.Name, assistant.ReissueCommand(r))
+		}
+	}
 }
 
 func handleConnectRevoke(args []string) {
