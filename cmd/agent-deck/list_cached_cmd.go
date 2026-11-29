@@ -54,7 +54,9 @@ type statusFeedRow struct {
 	Status          string     `json:"status"`
 	StatusChangedAt *time.Time `json:"status_changed_at,omitempty"`
 	// Substate is the last substate a status pass recorded ("" = none seen).
-	// The substate_* timestamps are absent when no pass ever recorded one.
+	// SubstateObservedAt is when the pane was last classified; it can be
+	// older than StatusChangedAt for hook-driven sessions. The substate_*
+	// timestamps are absent when no pass ever recorded one.
 	Substate           string     `json:"substate"`
 	SubstateDetail     string     `json:"substate_detail,omitempty"`
 	SubstateChangedAt  *time.Time `json:"substate_changed_at,omitempty"`

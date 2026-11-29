@@ -7,19 +7,19 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
-// SubstateRefreshInterval is how often a recorder re-confirms an unchanged
-// substate (moves its observed_at), so a reader of the cached status feed
-// (`list --cached --json`, #3220) can tell a substate that is still true from
-// one no process has looked at lately. A change is written on the pass that
-// sees it.
+// SubstateRefreshInterval is the most often a recorder re-writes an unchanged
+// substate whose pane was classified again (moving its observed_at), so a
+// reader of the cached status feed (`list --cached --json`, #3220) can tell a
+// recently classified substate from one no pass has re-read lately. A change
+// is written on the pass that sees it.
 const SubstateRefreshInterval = 30 * time.Second
 
 // SubstateRecorder persists the substates a status pass already computed
 // (statedb session_substates) without any extra pane capture. It writes a
-// session when its substate or detail changed or when its last write is
-// older than SubstateRefreshInterval, all in one transaction per pass. The
-// TUI (persistPolledStatuses) and the notify daemon (no-TUI branch of
-// syncProfile) each own one. Safe for concurrent use.
+// session when its substate or detail changed, or when its observation is at
+// least SubstateRefreshInterval newer than the last one written, all in one
+// transaction per pass. The TUI (persistPolledStatuses) and the notify
+// daemon (no-TUI branch of syncProfile) each own one. Safe for concurrent use.
 type SubstateRecorder struct {
 	mu   sync.Mutex
 	last map[string]recordedSubstate
@@ -30,11 +30,23 @@ type recordedSubstate struct {
 	at               time.Time
 }
 
-// ObserveSubstate is an instance's substate as the last status pass left it,
-// read from the cached classification: no pane capture, no filesystem.
-func ObserveSubstate(inst *Instance, now time.Time) statedb.SubstateObservation {
+// ObserveSubstate is an instance's substate as the status passes left it,
+// read from the cached classification: no pane capture, no filesystem. At is
+// when that value was established: for a pane verdict, the time tmux last
+// classified the pane (a pass that took the hook fast path does not move
+// it), so the feed's age is honest; for an instance-level verdict (auth hold,
+// terminated pane) or a session with no tmux session, now. ok is false for a
+// pane never classified in this process: there is nothing to report yet.
+func ObserveSubstate(inst *Instance, now time.Time) (statedb.SubstateObservation, bool) {
 	sub := string(inst.CachedSubstate())
-	return statedb.SubstateObservation{ID: inst.ID, Substate: sub, Detail: inst.SubstateDetail(), At: now}
+	at := now
+	if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil && !inst.AuthHeldCached() && inst.getTerminatedPaneSubstate() == SubstateNone {
+		at = tmuxSess.CachedSubstateAt()
+		if at.IsZero() {
+			return statedb.SubstateObservation{}, false
+		}
+	}
+	return statedb.SubstateObservation{ID: inst.ID, Substate: sub, Detail: inst.SubstateDetail(), At: at}, true
 }
 
 // Record writes the observations that are due. A failed write is retried on
@@ -52,6 +64,7 @@ func (r *SubstateRecorder) Record(db *statedb.StateDB, obs []statedb.SubstateObs
 	for _, o := range obs {
 		prev, ok := r.last[o.ID]
 		if ok && prev.substate == o.Substate && prev.detail == o.Detail && o.At.Sub(prev.at) < SubstateRefreshInterval {
+			// Unchanged and not re-classified for long enough to be worth a write.
 			continue
 		}
 		due = append(due, o)

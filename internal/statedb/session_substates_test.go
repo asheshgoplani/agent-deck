@@ -119,3 +119,21 @@ func TestReadSessionStatusFeed_OldSchemaReadOnly(t *testing.T) {
 		t.Fatalf("old-schema row = %+v", r)
 	}
 }
+
+// Two writers (TUI, notify daemon) can overlap: an older observation that
+// lands after a newer one is dropped instead of moving the row back in time.
+func TestWriteSubstates_OlderObservationDoesNotOverwrite(t *testing.T) {
+	db := newTestDB(t)
+	seedFeedInstance(t, db, "a", 1)
+	t0 := time.UnixMilli(1_800_000_000_000)
+	if err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "idle-at-empty-prompt", At: t0.Add(10 * time.Second)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WriteSubstates([]SubstateObservation{{ID: "a", Substate: "interactive-menu", At: t0}}); err != nil {
+		t.Fatal(err)
+	}
+	r := feedByID(t, db)["a"]
+	if r.Substate != "idle-at-empty-prompt" || !r.SubstateObservedAt.Equal(t0.Add(10*time.Second)) || !r.SubstateChangedAt.Equal(t0.Add(10*time.Second)) {
+		t.Fatalf("row = %+v, want the newer observation kept", r)
+	}
+}

@@ -13,7 +13,8 @@ import (
 // session.SubstateRecorder instead of dropping it.
 //
 // changed_at is when the substate (or its detail) last changed; observed_at
-// is the last pass that confirmed it. Both are Unix milliseconds. A delete
+// is when the pane was last classified (or, for an instance-level verdict,
+// the pass that recorded it). Both are Unix milliseconds. A delete
 // trigger drops the row with its session; like status_changes, the implicit
 // delete of an INSERT OR REPLACE full save fires no trigger, so a save keeps
 // the row. Additive (CREATE ... IF NOT EXISTS), so SchemaVersion does not
@@ -53,7 +54,9 @@ type SubstateObservation struct {
 
 // writeSubstateSQL upserts an observation for a session that still exists.
 // changed_at moves only when the substate or detail differs from the stored
-// one; observed_at always moves.
+// one. An observation older than the stored one is dropped: the TUI and the
+// notify daemon each record, and a slow pass that finishes after a newer one
+// must not move the row back in time.
 const writeSubstateSQL = `INSERT INTO session_substates (id, substate, detail, changed_at, observed_at)
 	SELECT ?1, ?2, ?3, ?4, ?4 WHERE EXISTS (SELECT 1 FROM instances WHERE id = ?1)
 	ON CONFLICT(id) DO UPDATE SET
@@ -62,7 +65,8 @@ const writeSubstateSQL = `INSERT INTO session_substates (id, substate, detail, c
 			THEN session_substates.changed_at ELSE excluded.changed_at END,
 		substate = excluded.substate,
 		detail = excluded.detail,
-		observed_at = excluded.observed_at`
+		observed_at = excluded.observed_at
+	WHERE excluded.observed_at >= session_substates.observed_at`
 
 // WriteSubstates records a batch of observations in one transaction.
 // Observations for sessions that no longer exist are skipped.

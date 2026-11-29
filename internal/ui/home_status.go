@@ -1146,7 +1146,9 @@ func (h *Home) recordPolledSubstates(db *statedb.StateDB, instances []*session.I
 		if inst == nil || !h.isPolledByMe(inst.ID) {
 			continue
 		}
-		obs = append(obs, session.ObserveSubstate(inst, now))
+		if o, ok := session.ObserveSubstate(inst, now); ok {
+			obs = append(obs, o)
+		}
 	}
 	_ = h.substates.Record(db, obs)
 }

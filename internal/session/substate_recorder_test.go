@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 func newRecorderTestDB(t *testing.T, ids ...string) *statedb.StateDB {
@@ -107,5 +108,45 @@ func TestTransitionDaemon_RecordSubstates(t *testing.T) {
 	}
 	if _, ok := got["unprobed"]; ok {
 		t.Fatal("recorded a session this pass did not probe")
+	}
+}
+
+// F1 of the first review: a pane this process never classified has no
+// substate to report, and an instance-level verdict is current as of the pass.
+func TestObserveSubstate_TimeComesFromTheVerdict(t *testing.T) {
+	now := time.Now()
+	paned := &Instance{ID: "paned", Tool: "claude", Status: StatusWaiting}
+	paned.SetTmuxSessionForTest(tmux.NewSession("observe-paned", t.TempDir()))
+	if o, ok := ObserveSubstate(paned, now); ok {
+		t.Fatalf("never-classified pane observed as %+v, want nothing to report", o)
+	}
+
+	dead := &Instance{ID: "dead", Tool: "claude", Status: StatusError}
+	dead.SetTmuxSessionForTest(tmux.NewSession("observe-dead", t.TempDir()))
+	dead.terminatedPaneSubstate = SubstateProcessExited
+	if o, ok := ObserveSubstate(dead, now); !ok || o.Substate != string(SubstateProcessExited) || !o.At.Equal(now) {
+		t.Fatalf("terminated pane = %+v ok=%v, want process-exited at now", o, ok)
+	}
+
+	bare := &Instance{ID: "bare", Tool: "shell", Status: StatusStopped}
+	if o, ok := ObserveSubstate(bare, now); !ok || o.Substate != "" || !o.At.Equal(now) {
+		t.Fatalf("no tmux session = %+v ok=%v, want none at now", o, ok)
+	}
+}
+
+// An unchanged substate whose pane was not classified again is not
+// re-written: observed_at keeps the classification time, so the feed's age
+// grows instead of claiming a fresh look.
+func TestSubstateRecorder_UnchangedClassificationIsNotRefreshed(t *testing.T) {
+	db := newRecorderTestDB(t, "a")
+	var rec SubstateRecorder
+	t0 := time.UnixMilli(1_800_000_000_000)
+	for range 3 {
+		if err := rec.Record(db, []statedb.SubstateObservation{{ID: "a", Substate: "interactive-menu", At: t0}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r := recordedSubstates(t, db)["a"]; !r.SubstateObservedAt.Equal(t0) {
+		t.Fatalf("observed_at = %v, want the classification time %v", r.SubstateObservedAt, t0)
 	}
 }

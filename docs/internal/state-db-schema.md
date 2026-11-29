@@ -561,14 +561,17 @@ CREATE TRIGGER session_substates_after_delete
 | `substate` | TEXT | NOT NULL | Last substate seen, `''` = none | `interactive-menu` |
 | `detail` | TEXT | NOT NULL | Its free-text detail | `weekly limit · resets 12pm` |
 | `changed_at` | INTEGER | NOT NULL | Unix **milliseconds** when substate or detail last changed | `1794966197932` |
-| `observed_at` | INTEGER | NOT NULL | Unix **milliseconds** of the last pass that confirmed it | `1794966227932` |
+| `observed_at` | INTEGER | NOT NULL | Unix **milliseconds** when the pane was last classified (tmux `CachedSubstateAt`), or of the pass for an instance-level verdict | `1794966227932` |
 
 Written by `StateDB.WriteSubstates` through `session.SubstateRecorder`: the
 TUI (`persistPolledStatuses`, for the sessions it polls) and the notify
 daemon's no-TUI pass, from the cached classification (no extra capture). A
 change is written on the pass that sees it; an unchanged substate is
-re-confirmed every `SubstateRefreshInterval` (30 s). A write for an id with no
-`instances` row is skipped. The read path is `ReadSessionStatusFeed`; the
+re-written at most every `SubstateRefreshInterval` (30 s), and only when the
+pane was classified again, so `observed_at` never claims a look that did not
+happen. A pane never classified in the writing process is not recorded. A
+write for an id with no `instances` row, or older than the stored
+observation, is skipped. The read path is `ReadSessionStatusFeed`; the
 stable contract for tools is `list --cached --json`, not this table.
 
 Rows that existed before the table have no stamp until their next status

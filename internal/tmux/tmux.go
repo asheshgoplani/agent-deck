@@ -611,6 +611,10 @@ type Session struct {
 	// lastSubstateDetail is free-text detail for lastSubstate when the
 	// classifier captured one (the codex usage-limit retry time); "" otherwise.
 	lastSubstateDetail string
+	// lastSubstateAt is when lastSubstate was last set from the pane (a
+	// classified frame, or a pane found absent or dead); zero until then.
+	// The cached status feed reports it as substate_observed_at (#3220).
+	lastSubstateAt time.Time
 
 	// completedTurnIdle / completedTurnSampledAt: the completed-turn verdict
 	// (finished Claude turn at an idle prompt) of the last classified pane

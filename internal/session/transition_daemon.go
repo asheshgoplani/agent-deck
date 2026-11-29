@@ -932,7 +932,9 @@ func (d *TransitionDaemon) recordSubstates(profile string, db *statedb.StateDB, 
 			continue
 		}
 		keep[id] = struct{}{}
-		obs = append(obs, ObserveSubstate(inst, now))
+		if o, ok := ObserveSubstate(inst, now); ok {
+			obs = append(obs, o)
+		}
 	}
 	rec.Retain(keep)
 	_ = rec.Record(db, obs)
