@@ -394,3 +394,55 @@ func TestIssue3326_InvalidSessionIDGivesNoticeNotLookup(t *testing.T) {
 		})
 	}
 }
+
+// A transcript whose first record is longer than the old 1 MiB scanner limit
+// is still recognised as a conversation, and resumed from its worktree.
+func TestIssue3326_LongFirstLineStillResumesFromWorktree(t *testing.T) {
+	repo, projectsRoot := setupIssue3326Repo(t)
+	wt := filepath.Join(repo, ".claude", "worktrees", "big")
+	if err := os.MkdirAll(wt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	keyDir := filepath.Join(projectsRoot, ConvertToClaudeDirName(wt))
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"type":"summary","x":"` + strings.Repeat("a", 2<<20) + `"}` + "\n" + `{"sessionId":"` + issue3326ID + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(keyDir, issue3326ID+".jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if !strings.Contains(cmd, "cd "+shellescape.Quote(wt)+" && exec claude --resume "+issue3326ID) {
+		t.Fatalf("a long first record must not hide the conversation, got %q", cmd)
+	}
+}
+
+// A .claude/worktrees folder that is a symlink pointing outside the session
+// folder is not listed: nothing is resumed through it, and the start says so.
+func TestIssue3326_WorktreesFolderLinkedOutsideIsNotListed(t *testing.T) {
+	repo, projectsRoot := setupIssue3326Repo(t)
+	outside := filepath.Join(t.TempDir(), "worktrees")
+	if err := os.MkdirAll(filepath.Join(outside, "feature-x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, ".claude", "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	keyDir := filepath.Join(projectsRoot, ConvertToClaudeDirName(filepath.Join(repo, ".claude", "worktrees", "feature-x")))
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keyDir, issue3326ID+".jsonl"), []byte(`{"sessionId":"`+issue3326ID+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if strings.Contains(cmd, "--resume") {
+		t.Fatalf("a worktrees folder linked outside the session must not be resumed through, got %q", cmd)
+	}
+	if !strings.Contains(cmd, "resolves outside the session folder") {
+		t.Fatalf("the start must say why it did not look, got %q", cmd)
+	}
+}
