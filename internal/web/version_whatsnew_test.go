@@ -291,3 +291,36 @@ func TestRemotesCarryCachedVersionAndOutdated(t *testing.T) {
 		t.Errorf("devbox (unparseable version) marked outdated: %v", r)
 	}
 }
+
+// TestPseudoVersionsAreNotReleases: a local build reports a Go pseudo
+// version ("1.16.42-0.20261129094136-b0321b21547d+dirty"). It is a dev
+// build: never "update available", and never a comparable version for
+// /api/whats-new or the cache's latestVersion (review: Codex r1).
+func TestPseudoVersionsAreNotReleases(t *testing.T) {
+	for _, v := range []string{
+		"1.16.42-0.20261129094136-b0321b21547d+dirty",
+		"v1.16.42-0.20261129094136-b0321b21547d",
+		"0.0.0-20261129094136-abcdef123456",
+		"1.16.41+dirty",
+	} {
+		if isComparableVersion(v) {
+			t.Errorf("isComparableVersion(%q) = true, want false (pseudo/dirty build)", v)
+		}
+	}
+	for _, v := range []string{"1.16.41", "v1.16.41", "1.17.0-rc1"} {
+		if !isComparableVersion(v) {
+			t.Errorf("isComparableVersion(%q) = false, want true", v)
+		}
+	}
+
+	withBuildInfo(t, "1.16.42-0.20261129094136-b0321b21547d+dirty", "")
+	srv := newVersionTestServer(t)
+	srv.updateInfoLoader = func(current string) (*update.UpdateInfo, error) {
+		return &update.UpdateInfo{CurrentVersion: current, LatestVersion: "1.16.42", Available: true}, nil
+	}
+	var got SettingsResponse
+	getJSON(t, srv, "/api/settings", &got)
+	if got.UpdateAvailable {
+		t.Errorf("a pseudo-version build says updateAvailable (latest %q)", got.LatestVersion)
+	}
+}
