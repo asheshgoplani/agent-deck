@@ -1,0 +1,136 @@
+package main
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/procowner"
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
+
+// Conditional archive of a worker that is definitely gone (#3135).
+//
+// The waiting path archives a worker whose last turn completed. A worker that
+// crashed, exited or lost its pane is never `waiting`, so before this its
+// parent could not archive it through the guarded path at all. The gone path
+// keeps the same ownership and exact-version fence and adds: proof that the
+// tmux session and every recorded process are gone, a quiet window, a pin
+// refusal and a compare-and-set on the row. Archive only: no transcript, row or
+// receipt is deleted, and `session unarchive` restores it.
+
+// goneArchiveQuietWindow is how long after the row's last creation, attach or
+// send a gone worker stays protected. A send to a dead session may be
+// restarting it, and an attach means a person is looking at it right now.
+const goneArchiveQuietWindow = time.Minute
+
+// Conditional archive outcomes reported in --json output.
+const (
+	archiveOutcomeCompleted = "completed" // waiting worker, latest turn completed
+	archiveOutcomeGone      = "gone"      // gone worker, latest turn completed
+	// archiveOutcomeGoneUnfinished is a gone worker whose latest turn has no
+	// completed terminal response (it died mid-turn). The parent fenced the
+	// exact transcript version it read, so it saw that state.
+	archiveOutcomeGoneUnfinished = "gone_unfinished"
+)
+
+// The gone probes, as variables so tests need no tmux server or process
+// table. Production never replaces them.
+var (
+	// ProbeExists is the exact, uncached has-session whose false is proven
+	// absence and whose error is indeterminate (#2265); Exists would answer
+	// "alive" on a timeout, which is right there and useless here.
+	goneArchiveProbeSession = func(s *tmux.Session) (bool, error) { return s.ProbeExists() }
+	goneArchiveOwnership    = func(inst *session.Instance) session.OwnershipStatus { return inst.OwnershipStatus() }
+)
+
+// definitelyGoneReason returns "" when inst is definitely gone, otherwise why
+// it does not count as gone. Anything short of proof counts as not gone: an
+// indeterminate tmux probe, an unreadable receipt or pane, a recorded process
+// that is alive or unverifiable, a worker still inside its start grace.
+func definitelyGoneReason(inst *session.Instance, now time.Time) string {
+	if inst.Status == session.StatusStarting || inst.Status == session.StatusQueued {
+		if now.Sub(cleanupLastTouched(inst)) <= cleanupStartupGrace {
+			return "worker is still starting or queued"
+		}
+	}
+	ts := inst.GetTmuxSession()
+	if ts == nil || ts.Name == "" {
+		return "worker has no recorded tmux session"
+	}
+	exists, err := goneArchiveProbeSession(ts)
+	if err != nil {
+		return "tmux probe was indeterminate: " + err.Error()
+	}
+	if exists {
+		return "tmux session still exists"
+	}
+	ownership := goneArchiveOwnership(inst)
+	switch {
+	case ownership.LoadErr != nil, ownership.PaneCheckErr != nil:
+		return "ownership could not be verified: " + ownership.Reason()
+	case ownership.Receipt != nil &&
+		(ownership.Report.Verdict != procowner.VerdictClear || len(ownership.Survivors) > 0):
+		return "recorded processes are alive or unverifiable: " + ownership.Reason()
+	}
+	return ""
+}
+
+// validateGoneArchive is the fence for a worker that is not waiting. guard is
+// the stored row, read after the archive lock was taken; the caller archives
+// with ArchiveIfUnchanged(guard) so the row must still match at the write.
+// It returns the outcome to report.
+func validateGoneArchive(inst *session.Instance, peers []*session.Instance, guard statedb.ArchiveGuard, parent, version string, now time.Time) (string, error) {
+	if err := conditionalArchiveOwnerAndTool(inst, parent, version); err != nil {
+		return "", err
+	}
+	tmuxName := ""
+	if ts := inst.GetTmuxSession(); ts != nil {
+		tmuxName = ts.Name
+	}
+	if guard.ArchivedAt != 0 || guard.ParentSessionID != inst.ParentSessionID ||
+		guard.Pin != string(inst.Pin) || guard.TmuxSession != tmuxName ||
+		guard.TmuxSocketName != inst.TmuxSocketName {
+		return "", fmt.Errorf("conditional archive refused: session row changed since it was read")
+	}
+	if inst.Pin != session.PinNone {
+		return "", fmt.Errorf("conditional archive refused: worker is pinned")
+	}
+	last := max(guard.CreatedAt, guard.LastAccessed, guard.LastSentAt)
+	if quiet := now.Sub(time.Unix(last, 0)); quiet < goneArchiveQuietWindow {
+		return "", fmt.Errorf("conditional archive refused: worker was created, attached or sent to %s ago; retry after %s",
+			quiet.Round(time.Second), goneArchiveQuietWindow)
+	}
+	if reason := definitelyGoneReason(inst, now); reason != "" {
+		return "", fmt.Errorf("conditional archive requires a waiting or definitely gone worker: %s", reason)
+	}
+	currentVersion, err := conditionalArchiveExactVersion(inst, peers, version)
+	if err != nil {
+		return "", err
+	}
+	if conditionalArchiveTurnComplete(inst, peers, currentVersion) != nil {
+		return archiveOutcomeGoneUnfinished, nil
+	}
+	return archiveOutcomeGone, nil
+}
+
+// archiveGoneWorker persists the archive of a worker validateGoneArchive
+// accepted. Nothing is killed: there is nothing left to kill.
+func archiveGoneWorker(storage *session.Storage, inst *session.Instance, guard statedb.ArchiveGuard) error {
+	db := storage.GetDB()
+	if db == nil {
+		return fmt.Errorf("state database unavailable")
+	}
+	at := time.Now().UTC()
+	archived, err := db.ArchiveIfUnchanged(guard, at, string(session.StatusStopped))
+	if err != nil {
+		return fmt.Errorf("failed to persist archive: %w", err)
+	}
+	if !archived {
+		return fmt.Errorf("conditional archive refused: session row changed during the archive")
+	}
+	inst.MarkStopped()
+	inst.SetArchivedAtThreadSafe(at)
+	return nil
+}

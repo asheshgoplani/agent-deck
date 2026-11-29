@@ -315,6 +315,21 @@ Flags can be placed before or after the session identifier.
 agent-deck session stop <id|title>
 ```
 
+### session archive / unarchive
+
+```bash
+agent-deck session archive <id|title> [--json]
+agent-deck session archive <id|title> --expected-parent <parent-id> --expected-content-version <v> [--json]
+agent-deck session unarchive <id|title>
+```
+
+Archive stops the session and hides it from active lists; the row, transcript and data stay, and `session unarchive` restores it. The guarded form is for a parent cleaning up its own Claude or Codex worker: pass the parent's id and the `content_version` it read from `session output --json`. It archives only when the worker's parent (or report target) matches and the exact transcript version is unchanged, and the worker is either:
+
+- `waiting` with a completed, flushed terminal turn (`"outcome": "completed"`), or
+- definitely gone: its tmux session is proven absent on its own socket, every process its ownership receipt records is proven dead, it is not pinned, not inside the 5-minute start grace, and it was not created, attached or sent to in the last minute. Nothing is killed; the row is archived with a compare-and-set, so a restart, send or re-parent that lands meanwhile makes it refuse. `"outcome"` is `gone`, or `gone_unfinished` when the worker died mid-turn (no completed terminal report).
+
+A worker whose tmux probe or ownership check is inconclusive counts as not gone. Every refusal exits 1 and changes nothing.
+
 ### session restart
 
 ```bash
