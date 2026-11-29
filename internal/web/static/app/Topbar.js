@@ -8,7 +8,7 @@ import { html } from 'htm/preact'
 import { Logo, Icon, ICONS } from './icons.js'
 import { menuModelSignal } from './dataModel.js'
 import { connectionSignal, profilesSignal, commandCenterSignal, openTab, settingsSignal } from './state.js'
-import { isReleaseVersion, openWhatsNew } from './version.js'
+import { openWhatsNew, shownVersion } from './version.js'
 import {
   activeTabSignal, paletteOpenSignal, tweaksOpenSignal,
   railSignal, profileSignal,
@@ -20,13 +20,13 @@ import { tabStrip } from './paneRegistry.js'
 const TABS = tabStrip()
 
 // TopbarVersion: the one always-visible version (the footer is hidden on
-// phones). Release versions only; tapping it opens What's new. A newer
+// phones). Releases, pre-releases and +local builds; tapping it opens What's new. A newer
 // release adds a small calm arrow; the full "update available: X" is in the
 // title (the footer and Settings spell it out where there is room).
 function TopbarVersion() {
   const s = settingsSignal.value
-  if (!s || !isReleaseVersion(s.version)) return null
-  const version = String(s.version).trim().replace(/^v/i, '')
+  const version = s ? shownVersion(s.version) : ''
+  if (!version) return null
   const update = s.updateAvailable === true && s.latestVersion ? s.latestVersion : ''
   const title = update ? `agent-deck ${version} · update available: ${update} · What's new` : `agent-deck ${version} · What's new`
   return html`<button type="button" class="top-version" data-testid="topbar-version"
@@ -45,7 +45,7 @@ export function Topbar() {
 
   // With a release version under the brand the bar needs a little more room
   // on phones (app.css .topbar.has-version); dev builds keep the old layout.
-  const hasVersion = isReleaseVersion(settingsSignal.value?.version)
+  const hasVersion = !!shownVersion(settingsSignal.value?.version)
   const connClass = conn === 'connected' ? '' : 'off'
   const connDotStyle = conn === 'connected'
     ? {}

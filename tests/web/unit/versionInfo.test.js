@@ -62,8 +62,9 @@ describe('one-time what\'s-new toast', () => {
     localStorage.removeItem(KEY)
     const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
     toastsSignal.value = []
-    const { whatsNewSignal } = await import(V)
+    const { whatsNewSignal, __resetWhatsNewForTests } = await import(V)
     whatsNewSignal.value = { open: false }
+    __resetWhatsNewForTests()
   })
 
   it('first ever visit stores the version silently', async () => {
@@ -150,6 +151,17 @@ describe('one-time what\'s-new toast', () => {
     localStorage.setItem(KEY, '1.16.41')
     const { openWhatsNew } = await import(V)
     await openWhatsNew()
+    expect(localStorage.getItem(KEY)).toBe('1.16.41')
+  })
+
+  it('opening What\'s new while the load check is still fetching: no toast afterwards, version stored (review: Codex r3)', async () => {
+    localStorage.setItem(KEY, '1.16.40')
+    const { checkWhatsNewOnLoad, openWhatsNew } = await import(V)
+    const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
+    const pending = checkWhatsNewOnLoad({ version: '1.16.41' }) // fetch in flight
+    await openWhatsNew()
+    await pending
+    expect(toastsSignal.value).toHaveLength(0)
     expect(localStorage.getItem(KEY)).toBe('1.16.41')
   })
 

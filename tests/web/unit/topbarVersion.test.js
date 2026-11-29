@@ -74,4 +74,13 @@ describe('Top bar version', () => {
     }
     expect(css).toMatch(/\.top-brand \.top-version\s*\{/)
   })
+
+  it('labels pre-release and +local builds instead of hiding them (review: Claude r3 F1)', async () => {
+    let c = await mount({ version: '1.17.0-rc1' })
+    expect(q(c).textContent.trim()).toBe('1.17.0-rc1')
+    c = await mount({ version: '1.16.41+local.20261129.abc12345' })
+    expect(q(c).textContent.trim()).toBe('1.16.41+local.20261129.abc12345')
+    c = await mount({ version: '1.16.42-0.20261129094136-b0321b21547d+dirty' })
+    expect(q(c)).toBeNull()
+  })
 })

@@ -34,4 +34,10 @@ describe('Footer version', () => {
       expect(c.querySelector('[data-testid="footer-version"]')).toBeNull()
     }
   })
+  it('shows the cleaned version (no leading v) and labels rc and +local builds (review: Codex r3, Claude r3 F1)', async () => {
+    const t = async (v) => (await mount({ version: v })).querySelector('[data-testid="footer-version"]').textContent.trim()
+    expect(await t('v1.16.41')).toBe('agent-deck 1.16.41')
+    expect(await t('1.17.0-rc1')).toBe('agent-deck 1.17.0-rc1')
+    expect(await t('1.16.41+local.20261129.abc12345')).toBe('agent-deck 1.16.41+local.20261129.abc12345')
+  })
 })

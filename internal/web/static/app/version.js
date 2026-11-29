@@ -29,6 +29,18 @@ export function isReleaseVersion(v) {
   return /^\d+(\.\d+)*$/.test(clean(v))
 }
 
+// shownVersion: the version to label the top bar and footer with, without a
+// leading "v": a release, a pre-release ("1.17.0-rc1") or a "+local" release
+// build. '' for "dev", free text and local builds (Go pseudo, git describe,
+// dirty), which stay out of the always-visible spots (Settings shows the raw
+// string).
+export function shownVersion(v) {
+  const c = clean(v)
+  if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?(\+local[0-9A-Za-z.]*)?$/.test(c)) return ''
+  if (/\d{14}-[0-9a-f]{12}|-\d+-g[0-9a-f]{4,}|dirty/.test(c)) return ''
+  return c
+}
+
 // compareVersions: <0, 0, >0 like a sort comparator, numeric per part.
 export function compareVersions(a, b) {
   const pa = clean(a).split('.').map(n => parseInt(n, 10) || 0)
@@ -90,6 +102,15 @@ function writeSeen(v) {
 // Opening What's new any way (toast, Settings, top bar, footer) counts as
 // seen: it stores the version and closes that toast (CONTRACT: open -> store).
 let pendingToast = null
+// openedSinceLoad: What's new was opened while the load check was still
+// fetching; the check then stores the version and shows no toast.
+let openedSinceLoad = false
+
+// __resetWhatsNewForTests clears the module state between unit tests.
+export function __resetWhatsNewForTests() {
+  pendingToast = null
+  openedSinceLoad = false
+}
 
 function markPendingSeen() {
   if (!pendingToast) return
@@ -110,6 +131,7 @@ async function fetchWhatsNew(since) {
 // passed when already fetched.
 export async function openWhatsNew(since, entries) {
   markPendingSeen()
+  openedSinceLoad = true
   if (Array.isArray(entries)) {
     whatsNewSignal.value = { open: true, loading: false, entries }
     return
@@ -136,12 +158,14 @@ export async function checkWhatsNewOnLoad(settings) {
   const seen = readSeen()
   if (!seen) { writeSeen(version); return }
   if (clean(seen) === version) return
+  openedSinceLoad = false
   let entries
   try {
     entries = await fetchWhatsNew(isReleaseVersion(seen) ? clean(seen) : '')
   } catch (_) {
     return // older server: try again next load, show nothing now
   }
+  if (openedSinceLoad) { writeSeen(version); return } // opened while fetching: seen
   if (entries.length === 0) { writeSeen(version); return }
   const id = addToast(`Updated to ${version} · `, 'info', {
     key: 'whats-new',
