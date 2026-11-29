@@ -364,7 +364,7 @@ In the TUI, quick fork (`f`) is comprehensive by default: it creates a new git w
 agent-deck session attach [--shell tmux|window] <id|title>
 ```
 
-Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching.
+Interactive PTY mode. Press `Ctrl+Q` to detach. `--shell tmux` opens a split pane, and `--shell window` opens a new tmux window, in the session's worktree (or project directory) before attaching. A session queued behind a group's `--max-concurrent` cap has no pane yet: attach exits 1 with `session '<title>' is queued until group '<group>' has a free slot` (other stopped sessions: `is not running`).
 
 ### session show
 
@@ -1408,7 +1408,7 @@ Narrowing a drain to one conductor's children (`--parent <conductor-id>@<host>`)
 agent-deck remote attach [--shell tmux|window] <remote-name> <session-title-or-id>
 ```
 
-Attaches interactively to a session running on a remote instance. Accepts either a full session title or an ID prefix. `--shell` opens a shell on the remote before attaching and requires the remote to support `session attach --shell`.
+Attaches interactively to a session running on a remote instance. Accepts either a full session title or an ID prefix. `--shell` opens a shell on the remote before attaching and requires the remote to support `session attach --shell`. In the TUI, opening a queued remote row (Enter, Alt+Enter, Shift+Enter, double-click) shows `'<title>' on <remote> is queued until group '<group>' has a free slot` and does not attach.
 
 ### remote rename
 
