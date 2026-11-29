@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -163,7 +164,10 @@ const inboxWakeKindDigest = "digest"
 // text: only a Claude-compatible pane drains it at prompt time, and a shell
 // would execute it. Any other record wakes a conductor, and (issue #3131)
 // an idle Claude-compatible parent whose [inbox] wake_parents is on (off by
-// default). The digest wakes only a conductor.
+// default). The digest wakes only a conductor. Issue #3165 (second ask):
+// wake_parents also covers an idle Codex-compatible parent; its wake line
+// names the drain (wakeLineFor) and is always typed through the input-prompt
+// guard (wakeNeedsInputPrompt), so an open Codex approval is never answered.
 func isWakeTarget(target *Instance, targetKind string) bool {
 	switch targetKind {
 	case InboxTargetKindReply:
@@ -174,7 +178,33 @@ func isWakeTarget(target *Instance, targetKind string) bool {
 	if isConductorSession(target) {
 		return true
 	}
-	return IsClaudeCompatible(target.Tool) && ResolveInboxConfigForInstance(target).GetWakeParents()
+	return wakeParentsHarness(target.Tool) && ResolveInboxConfigForInstance(target).GetWakeParents()
+}
+
+// wakeParentsHarness reports whether [inbox] wake_parents may wake a parent
+// running tool: a Claude-compatible one (its prompt-time drain injects the
+// records) or a Codex-compatible one (the wake line tells it to drain). A
+// shell or an unknown harness could run a typed line as a command.
+func wakeParentsHarness(tool string) bool {
+	return IsClaudeCompatible(tool) || IsCodexCompatible(tool)
+}
+
+// wakeNeedsDrainHint reports whether target has no prompt-time inbox drain
+// and is a harness that can run one when told: a Codex-compatible session.
+func wakeNeedsDrainHint(target *Instance) bool {
+	return target != nil && !IsClaudeCompatible(target.Tool) && IsCodexCompatible(target.Tool)
+}
+
+// wakeLineFor is the line typed into target's pane for message. A Codex
+// session has no prompt-time drain, so its line ends with the drain command
+// for its own inbox (full id: it resolves across profiles). The records reach
+// it only through that drain, which consumes them, so a repeated wake or a
+// second drain never delivers a record twice.
+func wakeLineFor(target *Instance, message string) string {
+	if !wakeNeedsDrainHint(target) {
+		return message
+	}
+	return strings.TrimSpace(message) + " Run: agent-deck inbox drain --json " + target.ID
 }
 
 // sendWakeNudge fires one best-effort wake into the parent conductor's pane and
@@ -199,10 +229,19 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 // is working in, and the idle gate admits StatusWaiting, which also covers a
 // pane sitting at a permission dialog or a picker. The guard refuses an open
 // menu before any key is typed; the record still drains at the next turn.
-// Conductor wakes, and the typed fallback for other harnesses (a pi doorbell
-// with no extension listening), keep the send they always had.
+// Every wake into a Codex-compatible pane, a conductor's included, also
+// carries the guard (issue #3165): it refuses an open Codex approval and a
+// pane without an idle prompt, so a wake line never answers an approval.
+// Claude conductor wakes, and the typed fallback for other harnesses (a pi
+// doorbell with no extension listening), keep the send they always had.
 func wakeNeedsInputPrompt(target *Instance) bool {
-	return target != nil && IsClaudeCompatible(target.Tool) && !isConductorSession(target)
+	if target == nil {
+		return false
+	}
+	if IsCodexCompatible(target.Tool) && !IsClaudeCompatible(target.Tool) {
+		return true
+	}
+	return IsClaudeCompatible(target.Tool) && !isConductorSession(target)
 }
 
 // sendWakeNudgeTyped types one wake line into target's pane through the
@@ -210,7 +249,7 @@ func wakeNeedsInputPrompt(target *Instance) bool {
 // wakeNeedsInputPrompt says so. Every typed wake leg goes through here
 // (wake_send.go), so the guard holds whichever route reaches the pane.
 func sendWakeNudgeTyped(target *Instance, profile, message string) error {
-	return sendWakeNudgeCmd(profile, target.ID, message, wakeNeedsInputPrompt(target))
+	return sendWakeNudgeCmd(profile, target.ID, wakeLineFor(target, message), wakeNeedsInputPrompt(target))
 }
 
 // fireDigestNudge wakes an idle parent once for info that waited past the

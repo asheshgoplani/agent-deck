@@ -204,3 +204,31 @@ func TestIssue3165_OnlyAClaudeLauncherIsReportedTo(t *testing.T) {
 		t.Fatal("no launcher reported to")
 	}
 }
+
+// Issue #3165, second ask: a Codex coordinator that something wakes (a
+// conductor, or [inbox] wake_parents on) is reported to, and its workers'
+// kickoffs carry its envelope; without the opt-in the routing is unchanged.
+func TestIssue3165_WakeableCodexLauncherIsReportedTo(t *testing.T) {
+	root := &session.Instance{ID: "root-1", Tool: "claude"}
+	by := &session.Instance{ID: "coord-1", Title: "coordinator", Tool: "codex", ParentSessionID: "root-1"}
+
+	restore := session.SetInboxConfigForTest(session.InboxConfig{})
+	if reportsToLauncher(by) != nil || launchReportTarget(root, by) != root {
+		restore()
+		t.Fatal("default: a Codex launcher keeps the old routing")
+	}
+	restore()
+
+	on := true
+	restore = session.SetInboxConfigForTest(session.InboxConfig{WakeParents: &on})
+	defer restore()
+	if reportsToLauncher(by) != by {
+		t.Fatal("wake_parents: a Codex launcher is reported to")
+	}
+	if launchReportTarget(root, by) != by {
+		t.Fatal("wake_parents: the Codex launcher is the report target")
+	}
+	if reportsToLauncher(&session.Instance{ID: "sh-1", Tool: "shell"}) != nil {
+		t.Fatal("a shell launcher is never reported to")
+	}
+}

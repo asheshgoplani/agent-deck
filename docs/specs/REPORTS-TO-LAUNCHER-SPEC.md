@@ -38,6 +38,10 @@ sub-session that cannot be the parent, on both paths:
 
 Only a Claude-compatible launcher is recorded as `reports_to`
 (`reportsToLauncher`): those drain an inbox at prompt time and can be woken.
+Second ask (follow-up): a Codex-compatible launcher is recorded too when it is
+a wake target (a conductor, or `[inbox] wake_parents = true`;
+`session.IsReportTargetCapable`); its wake line names
+`agent-deck inbox drain --json <id>` and always runs the input-prompt guard.
 A shell sub-session is a person at a prompt (the "no change for a human
 shell" rule), and another harness would hold records nobody reads, so those
 launches keep the old routing. The `launched-by` hint is still written.
@@ -143,10 +147,11 @@ but no records are sent, exactly as for a muted tree child.
 ## Not in scope
 
 - Multi-level parent links (tree view, `set-parent`, cascade remove).
-- The Codex-parent wake (the issue's second ask): a typed wake into a non-Claude
-  pane remains off. That is a separate wake-policy decision.
-- Non-Claude launchers (Codex, other harnesses, shell sub-sessions) record no
-  `reports_to`; supporting them is a follow-up, together with the Codex wake.
+- The Codex-parent wake (the issue's second ask) shipped as a follow-up: with
+  `wake_parents` on, an idle Codex parent is woken with a line that names its
+  drain, through `--require-input-prompt` (an open approval is never answered).
+  Other harnesses and shell sub-sessions are still never woken and record no
+  `reports_to`.
 - The web UI and TUI tree still show tree links only.
 
 ## Tests
