@@ -63,6 +63,10 @@ not while a session is open. A remote session opens as Chat only, at
 `/s/remote:<name>:<id>` with each part URI-encoded, so Back returns to the
 list.
 
+A New session button opens the create dialog with a group picker first. It
+starts on the selected group, or no group. The session opens once it is
+created. The button is hidden when web mutations are off.
+
 ## Chat
 
 - Data: `GET /api/sessions/{id}/timeline?tail=60` for local sessions and the

@@ -3,6 +3,9 @@
 // It is forced by rewriting the page, so the fixture server needs no config.
 // Phone project only.
 import { expect, test } from '@playwright/test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -151,6 +154,34 @@ test.describe('phone mode', () => {
     await shell.getByRole('button', { name: 'Back to sessions' }).click()
     await expect(page).toHaveURL(/\/$/)
     await expect(gpu.locator('[data-session-id="r-1"]')).toBeVisible()
+  })
+
+  test('creates a session in the chosen group and opens it', async ({ page }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'web-phone-create-'))
+    try {
+      await setPhoneView(page, true)
+      await page.route('**/api/sessions/*/timeline?*', route => route.fulfill({ json: {
+        schema: 'agent-deck.recall.rows/v2', through_cursor: 'cursor', turns: [],
+      } }))
+      await page.goto('/')
+      const shell = page.getByTestId('phone-shell')
+      await shell.getByRole('button', { name: 'New session' }).click()
+      const dialog = shell.locator('.dialog')
+      await expect(dialog).toBeVisible()
+      await dialog.getByTestId('create-session-group-picker').selectOption('work/innotrade')
+      await dialog.getByPlaceholder('session-name').fill('phone-made')
+      await dialog.getByRole('combobox', { name: 'Working dir' }).fill(dir)
+      const post = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/sessions')
+      await dialog.getByRole('button', { name: /Create session/ }).click()
+      expect((await post).postDataJSON()).toMatchObject({ title: 'phone-made', groupPath: 'work/innotrade' })
+      await expect(page).toHaveURL(/\/s\/sess-\d+$/)
+      await expect(shell.getByRole('heading', { name: 'phone-made' })).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await shell.getByRole('button', { name: 'Back to sessions' }).click()
+      await expect(shell.locator('[data-group-path="work/innotrade"]').getByText('phone-made')).toBeVisible()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('keeps the desktop layout when the switch is off', async ({ page }) => {

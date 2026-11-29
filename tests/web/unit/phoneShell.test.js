@@ -7,7 +7,7 @@ import { html } from 'htm/preact'
 import { useEffect } from 'preact/hooks'
 import { fireEvent, screen, waitFor, within } from '@testing-library/preact'
 import { PhoneShell } from '../../../internal/web/static/app/PhoneShell.js'
-import { sessionsSignal, sessionsLoadedSignal, selectedIdSignal, selectSession, mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
+import { sessionsSignal, sessionsLoadedSignal, selectedIdSignal, selectSession, selectGroup, mutationsEnabledSignal, createSessionDialogSignal } from '../../../internal/web/static/app/state.js'
 import { groupExpandedSignal } from '../../../internal/web/static/app/uiState.js'
 import { phoneDesktopSignal } from '../../../internal/web/static/app/phoneLayout.js'
 import { addToast, toastsSignal } from '../../../internal/web/static/app/toasts.js'
@@ -33,8 +33,13 @@ const session = (id, groupPath, fields = {}, level = groupPath.split('/').length
   session: { id, title: id, groupPath, status: 'idle', tool: 'claude', ...fields } })
 
 const remotes = vi.hoisted(() => ({ body: { remotes: [] }, ok: true, calls: 0, signals: [] }))
+const posts = vi.hoisted(() => [])
 const fetchRemotes = vi.fn(async (url, opts = {}) => {
-  if (url !== '/api/remotes') throw new Error('unexpected fetch ' + url)
+  if (opts.method === 'POST' && url === '/api/sessions') {
+    posts.push(JSON.parse(opts.body))
+    return { ok: true, json: async () => ({ sessionId: 'Fresh' }) }
+  }
+  if (url !== '/api/remotes') return { ok: true, json: async () => ({}) }
   remotes.calls++
   remotes.signals.push(opts.signal)
   return { ok: remotes.ok, json: async () => remotes.body }
@@ -50,6 +55,8 @@ beforeEach(() => {
   remotes.ok = true
   remotes.calls = 0
   remotes.signals = []
+  posts.length = 0
+  createSessionDialogSignal.value = null
   vi.stubGlobal('fetch', fetchRemotes)
   terminal.mounts = 0
   terminal.unmounts = 0
@@ -354,4 +361,41 @@ it('polls remotes only while the list shows and stops on unmount', async () => {
   expect(remotes.signals[2].aborted).toBe(true)
   await vi.advanceTimersByTimeAsync(60000)
   expect(remotes.calls).toBe(3)
+})
+
+it('shows New session only while mutations are on', async () => {
+  mount()
+  expect(screen.queryByRole('button', { name: 'New session' })).toBeNull()
+  mutationsEnabledSignal.value = true
+  expect(await screen.findByRole('button', { name: 'New session' })).toBeInTheDocument()
+  mutationsEnabledSignal.value = false
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'New session' })).toBeNull())
+})
+
+it('creates a session in the group chosen in the picker and opens it', async () => {
+  mutationsEnabledSignal.value = true
+  groupExpandedSignal.value = { work: false }
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+  const picker = await screen.findByTestId('create-session-group-picker')
+  expect(picker.value).toBe('')
+  expect([...picker.options].map(o => o.value)).toEqual(['', 'work', 'work/api', 'ops'])
+  fireEvent.change(picker, { target: { value: 'work/api' } })
+  fireEvent.input(screen.getByPlaceholderText('session-name'), { target: { value: 'fresh' } })
+  fireEvent.input(screen.getByRole('combobox', { name: /working dir/i }), { target: { value: '/srv/fresh' } })
+  fireEvent.click(screen.getByRole('button', { name: /Create session/ }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).toMatchObject({ title: 'fresh', projectPath: '/srv/fresh', groupPath: 'work/api' })
+  await waitFor(() => expect(selectedIdSignal.value).toBe('Fresh'))
+  expect(await screen.findByTestId('chat')).toHaveTextContent('chat Fresh')
+  expect(createSessionDialogSignal.value).toBeNull()
+  expect(groupExpandedSignal.value.work).toBe(true)
+})
+
+it('starts the group picker on the selected group', async () => {
+  mutationsEnabledSignal.value = true
+  selectGroup('ops')
+  mount()
+  fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+  expect((await screen.findByTestId('create-session-group-picker')).value).toBe('ops')
 })

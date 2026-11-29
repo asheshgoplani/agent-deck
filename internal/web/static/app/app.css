@@ -1645,5 +1645,16 @@ div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow:
 .phone-remote-error { color: var(--status-error); }
 .phone-remote-label { margin: 0; padding: 6px 12px 0; }
 .phone-shell .phone-clear { display: block; margin-top: 8px; }
+.phone-shell .phone-new { flex-shrink: 0; }
+.phone-shell .overlay {
+  align-items: flex-start;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.phone-shell .dialog { width: 100%; max-width: none; }
+.phone-shell .dialog .db { overflow-x: hidden; }
+.phone-shell .dialog .dh .t { font-size: 16px; }
+.phone-shell .field input, .phone-shell .field select { min-height: 44px; font-size: 16px; min-width: 0; max-width: 100%; }
+.phone-shell .seg-row { width: auto; flex-wrap: wrap; }
+.phone-shell .dialog .df { flex-wrap: wrap; }
 /* Above the mobile tab bar (40), below the tweaks panel (55), dialog overlays (60) and toasts (70). */
 .phone-return { position: fixed; z-index: 50; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }

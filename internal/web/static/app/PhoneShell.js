@@ -2,8 +2,10 @@
 // as Chat or Terminal. Loaded on demand by App.js, never on first paint.
 import { html } from 'htm/preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { sessionsLoadedSignal, selectedIdSignal, selectSession } from './state.js'
-import { menuModelSignal, toggleGroupOpen, isGroupOpen, isGroupVisible } from './dataModel.js'
+import { sessionsLoadedSignal, selectedIdSignal, selectedGroupSignal, selectSession,
+  mutationsEnabledSignal, createSessionDialogSignal } from './state.js'
+import { menuModelSignal, toggleGroupOpen, isGroupOpen, isGroupVisible, parentGroupPath,
+  openCreateSessionForGroup } from './dataModel.js'
 import { groupExpandedSignal } from './uiState.js'
 import { authHeaders } from './api.js'
 import { useDesktopLayout } from './phoneLayout.js'
@@ -134,6 +136,8 @@ function SessionList({ onOpen, remotes, remoteError }) {
   return html`<main class="phone-sessions">
     <header class="phone-header phone-list-header">
       <h1>Sessions</h1>
+      ${mutationsEnabledSignal.value && html`<button type="button" class="phone-new" aria-label="New session"
+        onClick=${() => openCreateSessionForGroup(selectedGroupSignal.value || '')}>+ New</button>`}
       <button type="button" onClick=${() => useDesktopLayout(true)}>Use desktop layout</button>
       <div class="phone-toolbar">
         <input type="search" class="phone-search" aria-label="Search sessions" placeholder="Search sessions"
@@ -233,6 +237,14 @@ export function PhoneShell() {
     openedHere.current = true
     selectSession(sessionId)
   }
+  // Open a session made here and unfold its group, so Back lands next to it.
+  const openCreated = (sessionId, group) => {
+    for (let path = group; path; path = parentGroupPath(path)) {
+      if (!isGroupOpen(groupExpandedSignal.value, path)) toggleGroupOpen(path)
+    }
+    open(sessionId)
+  }
+  const Create = useLazyComponent(!!createSessionDialogSignal.value, () => import('./CreateSessionDialog.js'), 'createDialog', m => m.CreateSessionDialog)
   // A session opened from the list pushed /s/{id}, so Back pops it. A cold
   // load of /s/{id} has nothing to pop, so it replaces the entry instead.
   const back = () => {
@@ -248,6 +260,7 @@ export function PhoneShell() {
   return html`<div class="phone-shell" data-testid="phone-shell">
     <div hidden=${!!id} class="phone-screen"><${SessionList} onOpen=${open} remotes=${remotes} remoteError=${remoteError}/></div>
     ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} remotes=${remotes} onBack=${back}/></div>`}
+    ${createSessionDialogSignal.value && Create && html`<${Create} groupPicker=${true} onCreated=${openCreated}/>`}
     <${ToastContainer}/>
   </div>`
 }
