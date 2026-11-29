@@ -594,6 +594,15 @@ body[data-rail="hidden"] .rightrail { display: none; }
 .kv .v.ok   { color: var(--tn-green); }
 .kv .v.warn { color: var(--tn-yellow); }
 .kv .v.err  { color: var(--tn-red); }
+.kv .v.calm { color: var(--tn-yellow); }
+.kv .link-btn { background: transparent; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
+
+/* What's new panel (version.js) */
+.dialog.whats-new { max-width: 520px; }
+.whats-new .wn-muted { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.whats-new .wn-head { font-family: var(--mono); font-size: 12px; color: var(--text-hi); margin-bottom: 4px; }
+.whats-new .wn-date { color: var(--muted); }
+.whats-new .wn-items { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); display: flex; flex-direction: column; gap: 4px; }
 
 /* attach list (mcps, skills, children) */
 .attach-list { display: flex; flex-direction: column; gap: 4px; }
@@ -716,6 +725,11 @@ body[data-rail="hidden"] .rightrail { display: none; }
   padding: 0 4px; border: 1px solid var(--border); border-radius: 3px;
   color: var(--text); background: var(--panel-2);
 }
+
+/* version + update hint: secondary, never alarming */
+.footer .fversion { background: transparent; border: 0; padding: 0; font: inherit; color: var(--muted); cursor: pointer; }
+.footer .fversion:hover { color: var(--text); }
+.footer .fversion .fupdate { color: var(--tn-yellow); }
 
 /* ---------- dialogs ---------- */
 .overlay {
@@ -970,6 +984,8 @@ body[data-rail="hidden"] .rightrail { display: none; }
 .group-card.error::before   { background: var(--tn-red); }
 .fleet-remote-state { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--tn-green); }
 .fleet-remote-state.offline { color: var(--tn-red); }
+.fleet-remote-version { font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.fleet-remote-outdated { font-family: var(--mono); font-size: 10px; color: var(--tn-yellow); }
 .fleet-remote-age { padding: 0 12px 10px; font-family: var(--mono); font-size: 9.5px; color: var(--tn-amber); }
 .fleet-remote-empty, .fleet-remote-error {
   padding: 10px; border: 1px dashed var(--border); border-radius: 4px;
