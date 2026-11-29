@@ -3,7 +3,7 @@
 // tag. A browser can still choose the desktop layout, kept in localStorage.
 import { signal, computed } from '@preact/signals'
 import { apiFetch } from './api.js'
-import { mutationsEnabledSignal } from './state.js'
+import { applySettings } from './state.js'
 
 // A phone in landscape is wider than 720px, so a short touch screen counts too.
 export const PHONE_QUERY = '(max-width: 720px), (max-height: 500px) and (pointer: coarse)'
@@ -44,11 +44,11 @@ export function observePhoneViewport() {
 let settingsPromise = null
 
 // AppShell reads /api/settings on its own. The phone shell does not mount
-// AppShell, so the one mutation gate group toggles need is hydrated here.
+// AppShell, so it hydrates the same settings signals here.
 // A failed request is not kept, so the next phone shell mount asks again.
 export function loadPhoneSettings() {
   settingsPromise ||= apiFetch('GET', '/api/settings').then(data => {
-    if (typeof data?.webMutations === 'boolean') mutationsEnabledSignal.value = data.webMutations
+    if (data) applySettings(data)
   }, () => { settingsPromise = null })
   return settingsPromise
 }

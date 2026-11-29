@@ -167,7 +167,7 @@ type SettingsResponse struct {
 	// host matches.
 	FileLinkHost string `json:"fileLinkHost"`
 	// PhoneView is the effective [web] phone_view (or --phone-view). The
-	// browser reads it once at load.
+	// page itself carries it too, in index.html's agentdeck-phone-view meta.
 	PhoneView bool `json:"phoneView"`
 
 	// ModelCatalog carries the same model and effort lists the TUI dialog

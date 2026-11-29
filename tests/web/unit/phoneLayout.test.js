@@ -21,6 +21,10 @@ const setViewport = phone => vi.stubGlobal('matchMedia', query => ({
   matches: phone && query.includes('max-width: 720px'), media: query,
   addEventListener() {}, removeEventListener() {},
 }))
+const settings = {
+  webMutations: false, trustedDomains: ['gitlab.corp.example'], confirmLinkOpen: false,
+  fileLinkRoots: ['/srv/reports'], fileLinkHost: 'deck-host',
+}
 // The server writes [web] phone_view into index.html. The phone shell still
 // reads /api/settings for the mutation gate.
 const serve = phoneView => {
@@ -28,7 +32,7 @@ const serve = phoneView => {
   const meta = document.head.appendChild(document.createElement('meta'))
   meta.name = 'agentdeck-phone-view'
   meta.content = String(phoneView)
-  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ webMutations: true }) })))
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => settings })))
 }
 const mount = async () => {
   const { App } = await import(app + 'App.js')
@@ -70,9 +74,10 @@ it('keeps the same AppShell when a desktop window narrows with the switch off', 
   await waitFor(() => expect(globalThis.appShellMounts).toBe(1))
   const { phoneViewportSignal } = await import(app + 'phoneLayout.js')
   phoneViewportSignal.value = true
-  await new Promise(r => setTimeout(r, 20))
-  expect(screen.getByTestId('app-shell')).toBeInTheDocument()
+  await Promise.resolve()
   expect(screen.queryByText('Loading…')).toBeNull()
+  expect(screen.getByTestId('app-shell')).toBeInTheDocument()
+  await new Promise(r => setTimeout(r, 100))
   expect(globalThis.appShellMounts).toBe(1)
 })
 
@@ -83,6 +88,19 @@ it('shows the phone shell on a phone viewport when the switch is on', async () =
   await screen.findByTestId('phone-shell')
   expect(screen.queryByTestId('app-shell')).toBeNull()
   await waitFor(() => expect(settingsCalls()).toBe(1))
+})
+
+it('gives the phone shell the same settings as the desktop, link policy included', async () => {
+  setViewport(true)
+  serve(true)
+  await mount()
+  await screen.findByTestId('phone-shell')
+  const state = await import(app + 'state.js')
+  await waitFor(() => expect(state.confirmLinkOpenSignal.value).toBe(false))
+  expect(state.trustedDomainsSignal.value).toEqual(['gitlab.corp.example'])
+  expect(state.fileLinkRootsSignal.value).toEqual(['/srv/reports'])
+  expect(state.fileLinkHostSignal.value).toBe('deck-host')
+  expect(state.mutationsEnabledSignal.value).toBe(false)
 })
 
 it('renders AppShell on a desktop viewport and switches when it becomes a phone viewport', async () => {

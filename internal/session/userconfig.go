@@ -5511,7 +5511,6 @@ func GetWebPhoneView() bool {
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before
 // opening a link whose host is not on `[web].trusted_domains`. Defaults to
 // true when `[web].confirm_link_open` is omitted.
-
 func GetWebConfirmLinkOpen() bool {
 	config, err := LoadUserConfig()
 	if err != nil || config == nil || config.Web.ConfirmLinkOpen == nil {
