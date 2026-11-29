@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // ErrRemoteSessionNotFound is ResolveSession's answer when the remote says
@@ -42,11 +44,16 @@ func (r *SSHRunner) ResolveSession(ctx context.Context, ref string) (RemoteSessi
 		if json.Unmarshal(bytes.TrimSpace(out), &answer) == nil {
 			switch {
 			case err == nil && answer.ID != "":
-				return RemoteSessionInfo{ID: answer.ID, Title: answer.Title}, nil
+				// The ID is checked as sent and refused when malformed:
+				// attach and rename act on it.
+				if idErr := checkRemoteID("session id", answer.ID); idErr != nil {
+					return RemoteSessionInfo{}, idErr
+				}
+				return RemoteSessionInfo{ID: answer.ID, Title: termtext.CleanField(answer.Title)}, nil
 			case answer.Success != nil && !*answer.Success && answer.Code == "NOT_FOUND":
-				return RemoteSessionInfo{}, fmt.Errorf("%w: %s", ErrRemoteSessionNotFound, answer.Error)
+				return RemoteSessionInfo{}, fmt.Errorf("%w: %s", ErrRemoteSessionNotFound, termtext.CleanField(answer.Error))
 			case answer.Success != nil && !*answer.Success && answer.Code == "AMBIGUOUS":
-				return RemoteSessionInfo{}, errors.New(answer.Error)
+				return RemoteSessionInfo{}, errors.New(termtext.CleanLines(answer.Error))
 			}
 		}
 		var exitErr *exec.ExitError

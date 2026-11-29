@@ -180,6 +180,8 @@ func (h *Home) recordRemoteVersions(states map[string]session.RemoteVersionState
 		h.remoteVersions = make(map[string]session.RemoteVersionState)
 	}
 	for name, state := range states {
+		state.Clean() // remote-reported version and timer text, drawn in the header and preview
+		states[name] = state
 		// A version-only observation keeps the timer last read (it does
 		// not change with the version); RecordRemoteVersions does the same
 		// on disk.

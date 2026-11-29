@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
@@ -71,6 +72,10 @@ func ParseRemoteTimerStatus(out []byte, err error) update.TimerStatus {
 	if !decodeFirstJSONObject(out, &st) || st.Kind == "" {
 		return UnknownTimerStatus("remote agent-deck does not report its update timer (older than --timer-status --json)")
 	}
+	st.Clean() // decoded unchanged, cleaned here: printed by remote list and the TUI
+	if st.Kind == "" {
+		return UnknownTimerStatus("remote agent-deck sent an unreadable timer kind")
+	}
 	return st
 }
 
@@ -101,10 +106,11 @@ func parseRemoteTimerInstall(out []byte, err error) (RemoteTimerInstall, error) 
 		Error string `json:"error"`
 	}
 	if decodeFirstJSONObject(out, &doc) && doc.Action != "" {
+		doc.TimerEnsureResult.Clean()
 		res := RemoteTimerInstall{TimerEnsureResult: doc.TimerEnsureResult}
 		switch {
 		case doc.Error != "":
-			return res, fmt.Errorf("%s", doc.Error)
+			return res, fmt.Errorf("%s", termtext.CleanField(doc.Error))
 		case err != nil:
 			return res, err
 		}
@@ -127,13 +133,15 @@ func decodeFirstJSONObject(out []byte, v any) bool {
 	return json.NewDecoder(bytes.NewReader(out[i:])).Decode(v) == nil
 }
 
+// firstNonEmptyLine is the first line of a remote's text answer with text
+// in it, cleaned (termtext.CleanField), or fallback.
 func firstNonEmptyLine(text, fallback string) string {
-	for _, line := range strings.Split(text, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+	for _, line := range strings.Split(termtext.CleanText(text), "\n") {
+		if line = strings.TrimSpace(termtext.CleanField(line)); line != "" {
 			return line
 		}
 	}
-	return fallback
+	return termtext.CleanField(fallback)
 }
 
 // RecordRemoteTimers stores freshly read timer states in the shared remote

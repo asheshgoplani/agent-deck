@@ -451,8 +451,14 @@ func runRemoteExec(name string, args []string) (int, error) {
 	runner := session.NewSSHRunner(name, rc)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Everything the remote prints reaches the terminal through
+	// terminalSafe (pipes and files get it unchanged).
+	safeOut, flushOut := terminalSafe(os.Stdout)
+	safeErr, flushErr := terminalSafe(os.Stderr)
+	defer flushErr()
+	defer flushOut()
 	if publish {
-		return runRemotePublishIO(ctx, runner, name, publishPayload, os.Stdout, os.Stderr, args)
+		return runRemotePublishIO(ctx, runner, name, publishPayload, safeOut, safeErr, args)
 	}
 	if remoteGuardedSend(args) {
 		if err := requireRemoteGuardSupport(ctx, runner, name); err != nil {
@@ -460,7 +466,7 @@ func runRemoteExec(name string, args []string) (int, error) {
 		}
 	}
 	if isRemoteReadCapability(args) {
-		return runRemoteRead(ctx, runner, name, input, args)
+		return runRemoteReadIO(ctx, runner, name, input, safeOut, safeErr, args)
 	}
 	interactive, err := preflightRemoteCreationMode(ctx, runner, args)
 	if err != nil {
@@ -477,8 +483,8 @@ func runRemoteExec(name string, args []string) (int, error) {
 	// clear line instead of raw remote output. annotate also buffers stdout:
 	// the older remote prints its session usage there, which must not reach
 	// a --json caller.
-	var stdout io.Writer = os.Stdout
-	var stderr io.Writer = os.Stderr
+	var stdout = safeOut
+	var stderr = safeErr
 	var capturedOut, capturedErr bytes.Buffer
 	if isSessionMetricsArgs(args) || isSessionPrimerArgs(args) || isSessionAnnotateArgs(args) || isRecallArgs(args) || isRemoteLimitsArgs(args) || isSessionQueueArgs(args) {
 		stderr = &capturedErr
@@ -543,8 +549,8 @@ func runRemoteExec(name string, args []string) (int, error) {
 	if remoteFailed {
 		outBytes, errBytes = relabelRemotePluginsOff(name, rc.Host, args, exitErr.ExitCode(), outBytes, errBytes)
 	}
-	_, _ = os.Stdout.Write(outBytes)
-	_, _ = os.Stderr.Write(errBytes)
+	_, _ = safeOut.Write(outBytes)
+	_, _ = safeErr.Write(errBytes)
 	if remoteFailed {
 		return exitErr.ExitCode(), nil // SSH already forwarded the diagnostic.
 	}

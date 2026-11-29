@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -54,6 +55,18 @@ type RemoteVersionState struct {
 	// RecordRemoteVersions): the timer does not change with the version.
 	Timer          *update.TimerStatus `json:"timer,omitempty"`
 	TimerCheckedAt time.Time           `json:"timer_checked_at,omitzero"`
+}
+
+// Clean makes the remote-reported text of a version state safe to print
+// (termtext.CleanField): the version strings and the timer status.
+func (s *RemoteVersionState) Clean() {
+	s.Version = termtext.CleanField(s.Version)
+	s.InstalledFrom = termtext.CleanField(s.InstalledFrom)
+	if s.Timer != nil {
+		t := *s.Timer
+		t.Clean()
+		s.Timer = &t
+	}
 }
 
 // Outdated reports whether the remote runs something older than controller.
@@ -284,6 +297,17 @@ func loadRemoteVersionCache() remoteVersionCache {
 	_ = json.Unmarshal(data, &cache)
 	if cache.Remotes == nil {
 		cache.Remotes = map[string]RemoteVersionState{}
+	}
+	// What remotes reported is printed by remote list and the TUI; a cache
+	// written by an older build holds it uncleaned, so clean it on load.
+	for name, state := range cache.Remotes {
+		state.Clean()
+		cache.Remotes[name] = state
+	}
+	for name, poll := range cache.Polls {
+		poll.LastPollError = termtext.CleanLines(poll.LastPollError)
+		poll.LastPollStatus = termtext.CleanField(poll.LastPollStatus)
+		cache.Polls[name] = poll
 	}
 	return cache
 }

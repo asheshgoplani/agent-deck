@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // The client half of `list --json --sync` (wire contract v1, list_sync.go).
@@ -216,7 +215,11 @@ func (s *remoteSyncSlot) acquire(ctx context.Context, ident remoteSyncIdentity) 
 	}
 	s.epoch, s.cursor, s.counts = st.Epoch, st.Cursor, st.Counts
 	for _, row := range st.Rows {
-		s.rows[row.ID] = row
+		// A file saved by an older build holds rows as received: they pass
+		// the same gate as a fresh reply.
+		if SanitizeRemoteSession(ident.name, &row.RemoteSessionInfo) {
+			s.rows[row.ID] = row
+		}
 	}
 	return nil
 }
@@ -265,14 +268,17 @@ func (s *remoteSyncSlot) save() {
 	s.dirty = false
 }
 
-// upsert stores a received row, its display text cleaned like a legacy
-// listing's (the remote's titles and groups are rendered in the TUI).
-func (s *remoteSyncSlot) upsert(row RemoteSyncRow) {
-	row.Title = termtext.Clean(row.Title)
-	row.Group = termtext.Clean(row.Group)
+// upsert stores a received row through the same gate as a legacy listing
+// (SanitizeRemoteSession): a row with a malformed ID is dropped, any row the
+// slot held under that ID stays as it was.
+func (s *remoteSyncSlot) upsert(row RemoteSyncRow) bool {
+	if !SanitizeRemoteSession(s.ident.name, &row.RemoteSessionInfo) {
+		return false
+	}
 	row.RemoteName = ""
 	s.rows[row.ID] = row
 	s.dirty = true
+	return true
 }
 
 func (s *remoteSyncSlot) remove(id string) bool {
@@ -586,8 +592,9 @@ func (r *SSHRunner) SyncSessions(ctx context.Context, scope string) (RemoteSyncR
 		}
 		full, next = nil, ""
 		for _, row := range env.Sessions {
-			slot.upsert(row)
-			wire.Upserts++
+			if slot.upsert(row) {
+				wire.Upserts++
+			}
 		}
 		for _, id := range env.Removed {
 			if slot.remove(id) {
@@ -650,8 +657,7 @@ func (r *SSHRunner) FocusSessions(ctx context.Context, scope string, ids []strin
 	}
 	var refreshed []string
 	for _, row := range env.Sessions {
-		if RemoteSyncScopeHas(scope, row.Archived) {
-			slot.upsert(row)
+		if RemoteSyncScopeHas(scope, row.Archived) && slot.upsert(row) {
 			wire.Upserts++
 			refreshed = append(refreshed, row.ID)
 		}

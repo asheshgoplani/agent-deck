@@ -155,6 +155,9 @@ func (r *SSHRunner) SwitchPreview(ctx context.Context, sessionID, harness, accou
 		}
 		return nil, fmt.Errorf("remote switch-preview: %w", err)
 	}
+	if err := preview.sanitize(); err != nil {
+		return nil, fmt.Errorf("remote switch-preview: %w", err)
+	}
 	if runErr != nil && preview.Refusal == nil {
 		return nil, runErr
 	}
@@ -183,6 +186,9 @@ func (r *SSHRunner) SwitchSession(ctx context.Context, sessionID, harness, accou
 		if runErr != nil {
 			return nil, runErr
 		}
+		return nil, fmt.Errorf("remote switch: %w", err)
+	}
+	if err := result.sanitize(); err != nil {
 		return nil, fmt.Errorf("remote switch: %w", err)
 	}
 	if runErr != nil {
@@ -241,7 +247,7 @@ func decodeRemoteJSON(output []byte, v any) error {
 
 func truncateRemoteOutput(s string) string {
 	if len(s) > 200 {
-		return s[:200] + "…"
+		return strings.ToValidUTF8(s[:200], "") + "…"
 	}
 	return s
 }

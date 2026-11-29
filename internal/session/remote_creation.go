@@ -75,6 +75,7 @@ func (r *SSHRunner) FetchCreationCatalog(ctx context.Context) (*RemoteCreationCa
 		sessionLog.Warn("unsupported remote creation catalog", "output", string(data))
 		return nil, fmt.Errorf("unsupported remote creation catalog version %d; update the remote", catalog.Version)
 	}
+	catalog.sanitize()
 	return &catalog, nil
 }
 
