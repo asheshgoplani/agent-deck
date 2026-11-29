@@ -83,7 +83,7 @@ send_transport = "tmux"     # `session send` delivery: "tmux" (default) or "auto
 | `theme` | string | `"dark"` | Color scheme: `"dark"`, `"light"`, or `"system"` (follows `COLORFGBG`, then the OS appearance). Any other value falls back to `"dark"`. |
 | `theme_colors.<theme>` | table | none | Per-color overrides for the resolved theme (`dark` or `light`), applied on top of the built-in palette at startup and on config reload. Keys: `bg`, `surface`, `border`, `text`, `text_dim`, `accent`, `purple`, `cyan`, `green`, `yellow`, `orange`, `red`, `comment`. Values must be `#rrggbb`; unknown keys and malformed values are skipped and logged as `theme_color_ignored`. |
 
-```toml
+```
 [theme_colors.dark]
 text  = "#f0f0f0"   # neutral session titles instead of the blue-tinted default
 green = "#85ff00"
