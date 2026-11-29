@@ -3,7 +3,6 @@ package web
 import (
 	"net/http"
 	"os"
-	"runtime/debug"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -36,11 +35,16 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	// Tool-visibility filter (issue #1259) is read from the process registry at
 	// request time, so it reflects the current config (re-probed only when config
 	// changes — see currentRegistry). It is a display filter only.
+	version := buildVersion()
+	latest, updateAvailable := latestFromCache(s.updateInfoLoader, version)
 	writeJSON(w, http.StatusOK, SettingsResponse{
 		Profile:            s.cfg.Profile,
 		ReadOnly:           s.cfg.ReadOnly,
 		WebMutations:       s.cfg.WebMutations,
-		Version:            buildVersion(),
+		Version:            version,
+		BuildDate:          buildDate(),
+		LatestVersion:      latest,
+		UpdateAvailable:    updateAvailable,
 		ToolFilter:         session.ToolFilterActive(),
 		VisibleTools:       session.VisibleToolNames(),
 		ToolFilterFallback: session.ToolFilterFallbackActive(),
@@ -110,14 +114,4 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 		Current:  current,
 		Profiles: profiles,
 	})
-}
-
-// buildVersion returns the binary version from embedded build info.
-// Falls back to "dev" when build info is unavailable (e.g. during tests).
-func buildVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
-		return "dev"
-	}
-	return info.Main.Version
 }

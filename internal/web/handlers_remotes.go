@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/provider"
@@ -29,7 +30,11 @@ func (s *Server) handleRemotes(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusServiceUnavailable, ErrCodeNotImplemented, "remote fleet is unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, labelRemoteFleet(s.remoteFleet.Snapshot(), loadRemoteLabels()))
+	view := labelRemoteFleet(s.remoteFleet.Snapshot(), loadRemoteLabels())
+	if s.remoteVersionLoader != nil {
+		addRemoteVersions(&view, s.remoteVersionLoader(), buildVersion())
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // remoteLabels is what the config says about one remote beyond the fleet
@@ -47,6 +52,30 @@ type remoteFleetRemoteView struct {
 	session.RemoteFleetRemote
 	Kind  string `json:"kind,omitempty"`
 	Owner string `json:"owner,omitempty"`
+	// Version is the agent-deck version the remote last reported, from
+	// the cache the TUI's remote poll keeps (session.LoadRemoteVersions;
+	// "" unknown). VersionCheckedAt is when it was read. Outdated is true
+	// when that version is older than this server's release.
+	Version          string     `json:"version"`
+	VersionCheckedAt *time.Time `json:"versionCheckedAt,omitempty"`
+	Outdated         bool       `json:"outdated"`
+}
+
+// addRemoteVersions fills each remote's cached version fields. It reads
+// only the cache: no SSH from a request handler.
+func addRemoteVersions(view *remoteFleetView, versions map[string]session.RemoteVersionState, server string) {
+	for i := range view.Remotes {
+		state, ok := versions[view.Remotes[i].Name]
+		if !ok || !state.Found {
+			continue
+		}
+		view.Remotes[i].Version = strings.TrimPrefix(strings.TrimSpace(state.Version), "v")
+		if !state.CheckedAt.IsZero() {
+			at := state.CheckedAt.UTC()
+			view.Remotes[i].VersionCheckedAt = &at
+		}
+		view.Remotes[i].Outdated = state.Outdated(server)
+	}
 }
 
 // remoteFleetView is the /api/remotes body: the fleet snapshot with each
