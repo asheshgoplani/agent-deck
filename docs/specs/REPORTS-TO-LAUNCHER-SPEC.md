@@ -36,11 +36,14 @@ sub-session that cannot be the parent, on both paths:
 | sub-session, `--no-parent` | any | none | none |
 | any, `--parent X` | any | X (or the single-level error) | none |
 
-Only a Claude-compatible launcher is recorded as `reports_to`
-(`reportsToLauncher`): those drain an inbox at prompt time and can be woken.
-Second ask (follow-up): a Codex-compatible launcher is recorded too when it is
-a wake target (a conductor, or `[inbox] wake_parents = true`;
-`session.IsReportTargetCapable`); its wake line names
+A launcher is recorded as `reports_to` (`reportsToLauncher`,
+`session.IsReportTargetCapable`) when something reads and acts on its
+records: a Claude-compatible launcher (it drains an inbox at prompt time and
+can be woken), or, since the second-ask follow-up, the `codex` tool when it
+is a wake target (a conductor, or `[inbox] wake_parents = true`). A custom
+`compatible_with = "codex"` tool is not: the composer-draft guard reads only
+the `codex` tool's input box, so a wake into it could be submitted over a
+half-written message. Its wake line names
 `agent-deck inbox drain --json <id>` and always runs the input-prompt guard.
 This is decided once, at launch: turning `wake_parents` off later leaves the
 recorded `reports_to` in place, and those records wait in the Codex inbox for

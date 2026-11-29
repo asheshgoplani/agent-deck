@@ -183,16 +183,26 @@ func isWakeTarget(target *Instance, targetKind string) bool {
 
 // wakeParentsHarness reports whether [inbox] wake_parents may wake a parent
 // running tool: a Claude-compatible one (its prompt-time drain injects the
-// records) or a Codex-compatible one (the wake line tells it to drain). A
+// records) or the codex tool itself (the wake line tells it to drain). A
 // shell or an unknown harness could run a typed line as a command.
 func wakeParentsHarness(tool string) bool {
-	return IsClaudeCompatible(tool) || IsCodexCompatible(tool)
+	return IsClaudeCompatible(tool) || isWakeableCodexTool(tool)
+}
+
+// isWakeableCodexTool reports whether tool is the Codex harness this wake
+// path types into: exactly "codex", the one Codex tool whose input box the
+// composer-draft guard reads (composerDraftReaderFor in cmd/agent-deck). A
+// custom compatible_with = "codex" tool has no draft guard, and a Codex
+// prompt line with text in it still reads as a prompt, so a wake could be
+// submitted over a half-written message: it is not woken by wake_parents.
+func isWakeableCodexTool(tool string) bool {
+	return tool == "codex"
 }
 
 // wakeNeedsDrainHint reports whether target has no prompt-time inbox drain
-// and is a harness that can run one when told: a Codex-compatible session.
+// and is a harness that can run one when told: the codex tool.
 func wakeNeedsDrainHint(target *Instance) bool {
-	return target != nil && !IsClaudeCompatible(target.Tool) && IsCodexCompatible(target.Tool)
+	return target != nil && isWakeableCodexTool(target.Tool)
 }
 
 // wakeLineFor is the line typed into target's pane for message. A Codex
@@ -234,6 +244,8 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 // Every wake into a Codex-compatible pane, a conductor's included, also
 // carries the guard (issue #3165): it refuses an open Codex approval and a
 // pane without an idle prompt, so a wake line never answers an approval.
+// It is deliberately wider than isWakeableCodexTool: a custom Codex-compatible
+// conductor is woken as a conductor, and the guard only makes that safer.
 // Claude conductor wakes, and the typed fallback for other harnesses (a pi
 // doorbell with no extension listening), keep the send they always had.
 func wakeNeedsInputPrompt(target *Instance) bool {

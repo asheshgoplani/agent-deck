@@ -165,3 +165,37 @@ func TestIssue3165_CodexLauncherReportedToOnlyWhenWakeable(t *testing.T) {
 		t.Fatal("a shell or no launcher is never a report target")
 	}
 }
+
+// Review round 3: the composer-draft guard reads only the exact "codex" tool
+// (composerDraftReaderFor), and a Codex prompt line with text in it still
+// reads as a prompt, so a wake into a custom compatible_with = "codex" tool
+// could be submitted over a half-written message. Such a tool is therefore
+// not woken by wake_parents, not given the drain line, and not recorded as a
+// report target; only the exact "codex" tool is.
+func TestIssue3165_CustomCodexCompatibleToolIsNotWoken(t *testing.T) {
+	withNoopStatusProbe(t)
+	restoreCfg := resetUserConfigCache(t, &UserConfig{
+		Tools: map[string]ToolDef{"my-codex": {Command: "codex-wrapper", CompatibleWith: "codex"}},
+	})
+	t.Cleanup(restoreCfg)
+	t.Cleanup(func() { inboxConfigOverride = nil })
+	if !IsCodexCompatible("my-codex") {
+		t.Fatal("fixture: my-codex must be Codex-compatible")
+	}
+	custom := &Instance{ID: "mc", Title: "coordinator", Tool: "my-codex", Status: StatusIdle}
+	codex := &Instance{ID: "x", Title: "coordinator", Tool: "codex", Status: StatusIdle}
+
+	inboxConfigOverride = &InboxConfig{WakeParents: boolPtr(true)}
+	if parentIsNudgeableIdle(custom, "parent") {
+		t.Fatal("a custom Codex-compatible tool has no draft guard, so wake_parents must not wake it")
+	}
+	if !parentIsNudgeableIdle(codex, "parent") {
+		t.Fatal("the exact codex tool is still woken")
+	}
+	if IsReportTargetCapable(custom) {
+		t.Fatal("a custom Codex-compatible launcher is not a report target")
+	}
+	if got := wakeLineFor(custom, "[INBOX] x"); got != "[INBOX] x" {
+		t.Fatalf("no drain line for a tool this path does not wake: %q", got)
+	}
+}
