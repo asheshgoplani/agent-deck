@@ -65,9 +65,9 @@ body[data-rail="hidden"] .rightrail { display: none; }
   letter-spacing: -0.01em;
 }
 .top-brand .brand-stack { display: flex; flex-direction: column; justify-content: center; }
-.top-brand .brand-stack.has-version { line-height: 1.15; }
+.topbar.has-version .brand-stack { line-height: 1.15; }
 /* Only with a version under it: keeps the fixture/dev layout (and its baselines) unchanged. */
-.top-brand .brand-stack.has-version .brand-text { white-space: nowrap; }
+.topbar.has-version .brand-text { white-space: nowrap; }
 .top-brand .top-version {
   align-self: flex-start;
   background: transparent; border: 0; padding: 0; margin: 0;
@@ -1124,6 +1124,12 @@ body[data-rail="hidden"] .rightrail { display: none; }
   .top-search { display: none; }
   .top-right { padding: 0 8px; gap: 4px; }
   .top-right select { display: none; }
+  /* Room for the version under the brand (only when one is shown): the
+     brand keeps its width, the empty middle gives up its padding and the
+     connection pill shows just its dot (state is in the dot colour and title). */
+  .topbar.has-version .top-brand { flex-shrink: 0; padding: 0 8px; gap: 6px; }
+  .topbar.has-version .top-mid { padding: 0; }
+  .topbar.has-version .conn-pill { font-size: 0; gap: 0; padding-left: 8px; padding-right: 8px; }
 
   .work-head {
     flex-wrap: wrap; gap: 6px; padding: 8px 10px; min-height: 0;
@@ -1562,3 +1568,9 @@ body[data-rail="hidden"] .rightrail { display: none; }
 div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-note { color: var(--muted); }
 .session-chat pre { overflow-x: auto; }
+
+/* Narrow phones (<=380px, e.g. 360px): with the version under the brand, drop
+   the small logo so the right-side buttons still fit. */
+@media (max-width: 380px) {
+  .topbar.has-version .top-brand > svg { display: none; }
+}

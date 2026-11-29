@@ -60,6 +60,12 @@ describe('Top bar version', () => {
     expect(q(await mount({ version: 'dev' }))).toBeNull()
   })
 
+  it('marks the bar has-version only when a release version shows (dev layout unchanged)', async () => {
+    expect((await mount({ version: '1.16.41' })).querySelector('header.topbar').classList.contains('has-version')).toBe(true)
+    expect((await mount({ version: 'dev' })).querySelector('header.topbar').classList.contains('has-version')).toBe(false)
+    expect((await mount(null)).querySelector('header.topbar').classList.contains('has-version')).toBe(false)
+  })
+
   it('is not hidden at phone width', () => {
     const css = readFileSync(resolve(import.meta.dirname, '../../../internal/web/static/app/app.css'), 'utf8')
     // Every rule that sets display:none must leave the top-bar version alone.

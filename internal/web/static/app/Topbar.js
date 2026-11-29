@@ -43,16 +43,19 @@ export function Topbar() {
   const cc = commandCenterSignal.value
   const decisionsBadge = cc && Array.isArray(cc.decisionsWaiting) ? cc.decisionsWaiting.length : 0
 
+  // With a release version under the brand the bar needs a little more room
+  // on phones (app.css .topbar.has-version); dev builds keep the old layout.
+  const hasVersion = isReleaseVersion(settingsSignal.value?.version)
   const connClass = conn === 'connected' ? '' : 'off'
   const connDotStyle = conn === 'connected'
     ? {}
     : { background: 'var(--tn-red)', boxShadow: '0 0 6px var(--tn-red)' }
 
   return html`
-    <header class="topbar">
+    <header class=${`topbar ${hasVersion ? 'has-version' : ''}`}>
       <div class="top-brand">
         <${Logo}/>
-        <div class=${`brand-stack ${isReleaseVersion(settingsSignal.value?.version) ? 'has-version' : ''}`}>
+        <div class="brand-stack">
           <div class="brand-text">agent-deck<span class="dim">web</span></div>
           <${TopbarVersion}/>
         </div>
@@ -77,7 +80,7 @@ export function Topbar() {
         </div>
       </div>
       <div class="top-right">
-        <div class=${`conn-pill ${connClass}`}>
+        <div class=${`conn-pill ${connClass}`} title=${`ws · ${conn === 'connected' ? 'live' : conn}`}>
           <span class="dot" style=${connDotStyle}/>ws · ${conn === 'connected' ? 'live' : conn}
         </div>
         ${(() => {
