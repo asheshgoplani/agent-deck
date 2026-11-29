@@ -137,3 +137,99 @@ bridge.log.info("bridge log perms check")
 		assertMode(t, logPath, 0o600)
 	}
 }
+
+// TestConductorSetupTightensExistingDirs: MkdirAll only sets the mode on dirs
+// it creates, so an install an older version laid out 0755 must have its
+// data root and conductor dirs tightened to 0700 on the next setup. A
+// symlinked conductor dir is not followed: its target keeps its mode.
+func TestConductorSetupTightensExistingDirs(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	xdgData := filepath.Join(home, "xdg-data")
+	t.Setenv("XDG_DATA_HOME", xdgData)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-config"))
+	withUmask022(t)
+
+	root := filepath.Join(xdgData, "agent-deck")
+	base := filepath.Join(root, "conductor")
+	demo := filepath.Join(base, "demo")
+	if err := os.MkdirAll(demo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{xdgData, root, base, demo} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := filepath.Join(home, "shared-target")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(shared, filepath.Join(base, "linked")); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := ConductorDir(); err != nil || got != base {
+		t.Fatalf("ConductorDir() = %q, %v; want %q", got, err, base)
+	}
+	if err := SetupConductor("demo", "default", false, true, "", "", "", "", nil, ""); err != nil {
+		t.Fatalf("SetupConductor: %v", err)
+	}
+	if err := InstallBridgeScript(); err != nil {
+		t.Fatalf("InstallBridgeScript: %v", err)
+	}
+	if err := ensureConductorDir(filepath.Join(base, "linked")); err != nil {
+		t.Fatalf("ensureConductorDir(linked): %v", err)
+	}
+
+	assertMode(t, root, 0o700)
+	assertMode(t, base, 0o700)
+	assertMode(t, demo, 0o700)
+	assertMode(t, shared, 0o755)
+}
+
+// TestEmbeddedBridgeSkipsLogItCannotSecure: when bridge.log cannot be made
+// owner-only (here it is a symlink, which the bridge must not follow), the
+// bridge must not write chat text into it, and must say so on stdout.
+func TestEmbeddedBridgeSkipsLogItCannotSecure(t *testing.T) {
+	py := findPython3()
+	if py == "" {
+		t.Skip("python3 not found; cannot exercise the embedded bridge")
+	}
+	withUmask022(t)
+	modDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modDir, "bridge.py"), []byte(conductorBridgePy), 0o600); err != nil {
+		t.Fatalf("write temp bridge.py: %v", err)
+	}
+	condDir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere.log")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(condDir, "bridge.log")); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import sys, types
+sys.modules.setdefault("toml", types.SimpleNamespace(load=lambda *a, **k: {}))
+sys.path.insert(0, sys.argv[1])
+import bridge
+bridge.log.info("secret chat line")
+`
+	cmd := exec.Command(py, "-I", "-c", script, modDir)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "AGENT_DECK_CONDUCTOR_DIR="+condDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bridge import failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "secret chat line") {
+		t.Errorf("bridge logged chat text through a bridge.log it could not secure:\n%s", data)
+	}
+	if !strings.Contains(string(out), "not logging to it") {
+		t.Errorf("bridge did not report that file logging is off:\n%s", out)
+	}
+}

@@ -841,7 +841,7 @@ func saveConductorMetaLocked(meta *ConductorMeta) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
+	if err := ensureConductorDir(dir); err != nil {
 		return fmt.Errorf("failed to create conductor dir: %w", err)
 	}
 	data, err := json.MarshalIndent(meta, "", "  ")
@@ -1145,7 +1145,7 @@ func SetupConductorWithAgent(name, profile, agent string, heartbeatEnabled bool,
 		return fmt.Errorf("failed to get conductor dir: %w", err)
 	}
 
-	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
+	if err := ensureConductorDir(dir); err != nil {
 		return fmt.Errorf("failed to create conductor dir: %w", err)
 	}
 
@@ -1937,7 +1937,7 @@ func InstallSharedConductorInstructions(agent, customPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
+	if err := ensureConductorDir(dir); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 	targetPath := filepath.Join(dir, spec.InstructionsFileName)
@@ -1971,7 +1971,7 @@ func InstallLearningsMD() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
+	if err := ensureConductorDir(dir); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 	targetPath := filepath.Join(dir, "LEARNINGS.md")
@@ -1990,7 +1990,7 @@ func InstallPolicyMD(customPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
+	if err := ensureConductorDir(dir); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 	targetPath := filepath.Join(dir, "POLICY.md")
@@ -2291,7 +2291,7 @@ func InstallBridgeScript() error {
 		return err
 	}
 
-	if err := os.MkdirAll(dir, conductorDirPerm); err != nil {
+	if err := ensureConductorDir(dir); err != nil {
 		return fmt.Errorf("failed to create conductor dir: %w", err)
 	}
 
@@ -2551,6 +2551,20 @@ func ensurePrivateLogFile(path string) error {
 		return fmt.Errorf("failed to restrict bridge log permissions: %w", err)
 	}
 	return nil
+}
+
+// prepareBridgeLog creates the conductor dir and <conductor>/bridge.log
+// owner-only (tightening existing ones) before a service manager opens the
+// log for the bridge's stdout.
+func prepareBridgeLog() error {
+	logDir, err := ConductorDir()
+	if err != nil {
+		return fmt.Errorf("failed to get bridge log dir: %w", err)
+	}
+	if err := ensureConductorDir(logDir); err != nil {
+		return fmt.Errorf("failed to create bridge log dir: %w", err)
+	}
+	return ensurePrivateLogFile(filepath.Join(logDir, "bridge.log"))
 }
 
 // --- Systemd unit templates ---
@@ -2870,6 +2884,11 @@ func installBridgeDaemonLaunchd() (string, error) {
 	if err := os.MkdirAll(filepath.Join(homeDir, "Library", "LaunchAgents"), 0o755); err != nil {
 		return "", fmt.Errorf("failed to create LaunchAgents dir: %w", err)
 	}
+	// launchd opens StandardOutPath itself; make sure an existing log an
+	// older version left 0644 is private before the daemon writes to it.
+	if err := prepareBridgeLog(); err != nil {
+		return "", err
+	}
 	_ = exec.Command("launchctl", "unload", plistPath).Run()
 	if err := os.WriteFile(plistPath, []byte(plistContent), 0o644); err != nil {
 		return "", fmt.Errorf("failed to write plist: %w", err)
@@ -2896,15 +2915,8 @@ func installBridgeDaemonSystemd() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("failed to create systemd user dir: %w", err)
 	}
-	logDir, err := ConductorDir()
-	if err != nil {
-		return "", fmt.Errorf("failed to get bridge log dir: %w", err)
-	}
 	// systemd opens append output before ExecStartPre, so prepare it here.
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		return "", fmt.Errorf("failed to create bridge log dir: %w", err)
-	}
-	if err := ensurePrivateLogFile(filepath.Join(logDir, "bridge.log")); err != nil {
+	if err := prepareBridgeLog(); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(unitPath, []byte(unitContent), 0o644); err != nil {

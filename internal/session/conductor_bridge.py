@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import contextvars
@@ -183,8 +184,9 @@ MM_MAX_LENGTH = 16000
 # Marker for uploading local images through the Discord bridge. The marker is
 # plain reply text that prompt injection can steer the conductor into
 # printing, so only real images (checked by magic bytes, at most
-# IMAGE_UPLOAD_MAX_BYTES) that resolve, after symlinks, inside CONDUCTOR_DIR
-# are uploaded, and NEED alerts and the human outbox never upload at all.
+# IMAGE_UPLOAD_MAX_BYTES) that resolve, after symlinks, inside the replying
+# conductor's own dir (CONDUCTOR_DIR/<name>) are uploaded, and NEED alerts
+# and the human outbox never upload at all.
 IMAGE_MARKER_RE = re.compile(r"\[IMAGE:(?P<path>[^\]]+)\]")
 IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
 
@@ -223,22 +225,35 @@ def _stdout_is_log_file() -> bool:
     return (out.st_dev, out.st_ino) == (log_file.st_dev, log_file.st_ino)
 
 
-def _make_log_private() -> None:
+def _make_log_private() -> bool:
     """Create bridge.log 0600, or tighten one an older version (or a daemon
     started with the default umask) left readable by other users. It holds
-    chat text and replies."""
+    chat text and replies, so it returns False (and the bridge then does not
+    log to the file) when the log cannot be made owner-only."""
     try:
-        os.close(os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
-        os.chmod(LOG_PATH, 0o600)
-    except OSError:
-        pass
+        fd = os.open(
+            LOG_PATH,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+        try:
+            os.fchmod(fd, 0o600)
+            return (os.fstat(fd).st_mode & 0o077) == 0
+        finally:
+            os.close(fd)
+    except (AttributeError, OSError):
+        return False
 
 
 _log_handlers = [logging.StreamHandler(sys.stdout)]
+_log_private_warning = ""
 try:
     if CONDUCTOR_DIR.exists():
-        _make_log_private()
-        if not _stdout_is_log_file():
+        if not _make_log_private():
+            _log_private_warning = (
+                f"could not make {LOG_PATH} owner-only (0600); not logging to it"
+            )
+        elif not _stdout_is_log_file():
             _log_handlers.append(logging.FileHandler(LOG_PATH, encoding="utf-8"))
 except OSError:
     pass
@@ -249,6 +264,8 @@ logging.basicConfig(
     handlers=_log_handlers,
 )
 log = logging.getLogger("conductor-bridge")
+if _log_private_warning:
+    log.warning(_log_private_warning)
 
 
 # ---------------------------------------------------------------------------
@@ -2677,32 +2694,74 @@ def _is_image_bytes(head: bytes) -> bool:
     )
 
 
-def load_marker_image(payload: str) -> tuple[Path | None, bytes | None, str]:
+def conductor_image_root(name: str) -> Path | None:
+    """The dir a conductor's [IMAGE:] markers may upload from: its own
+    <CONDUCTOR_DIR>/<name>, or None when name is not a single dir name."""
+    if not name or name in (".", "..") or "/" in name or "\\" in name or "\0" in name:
+        return None
+    return CONDUCTOR_DIR / name
+
+
+def _open_image_nofollow(root: Path, parts: tuple[str, ...]) -> int:
+    """Open root/parts... for reading without following any symlink.
+
+    Each component is opened relative to the descriptor of its parent with
+    O_NOFOLLOW, so a component swapped for a symlink after the path check
+    makes the open fail (ELOOP/ENOTDIR) instead of leaving the dir."""
+    if not parts or os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        raise OSError("no-follow open is not available")
+    dir_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
+    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for part in parts[:-1]:
+            next_fd = os.open(part, dir_flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return os.open(
+            parts[-1],
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0),
+            dir_fd=fd,
+        )
+    finally:
+        os.close(fd)
+
+
+def load_marker_image(payload: str, image_root: Path | None) -> tuple[Path | None, bytes | None, str]:
     """Resolve and read the file an [IMAGE:] marker names.
 
     Returns (path, data, "") for an image the bridge may upload, or
-    (None, None, notice) with the text to post instead. The bytes are read
-    here, once, so the upload is the file that was checked.
+    (None, None, notice) with the text to post instead. image_root is the
+    replying conductor's own dir; nothing is uploaded without one. The file
+    is opened without following symlinks and read here, once, so the upload
+    is the file that was checked.
     """
     image_path = Path(payload).expanduser()
     if not image_path.is_absolute():
         return None, None, f"[Image path must be absolute: {payload}]"
+    refused = f"[Image not uploaded: only images in the conductor dir can be sent: {image_path}]"
     # Check the root before existence so the notice does not say whether a
     # path outside the conductor dir exists.
+    if image_root is None:
+        return None, None, refused
     try:
         resolved = image_path.resolve()
-        root = CONDUCTOR_DIR.resolve()
+        root = image_root.resolve()
     except (OSError, RuntimeError):
-        resolved = root = None
-    if root is None or root not in resolved.parents:
-        return None, None, f"[Image not uploaded: only images in the conductor dir can be sent: {image_path}]"
-    if not resolved.is_file():
-        return None, None, f"[Image not found: {image_path}]"
+        return None, None, refused
+    if root not in resolved.parents:
+        return None, None, refused
+    not_found = f"[Image not found: {image_path}]"
     try:
-        with open(resolved, "rb") as f:
+        fd = _open_image_nofollow(root, resolved.relative_to(root).parts)
+    except (OSError, ValueError):
+        return None, None, not_found
+    with os.fdopen(fd, "rb") as f:
+        try:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None, None, not_found
             data = f.read(IMAGE_UPLOAD_MAX_BYTES + 1)
-    except OSError:
-        return None, None, f"[Image not found: {image_path}]"
+        except OSError:
+            return None, None, not_found
     if len(data) > IMAGE_UPLOAD_MAX_BYTES:
         return None, None, f"[Image not uploaded: larger than {IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)} MB: {image_path}]"
     if not _is_image_bytes(data[:12]):
@@ -2710,15 +2769,16 @@ def load_marker_image(payload: str) -> tuple[Path | None, bytes | None, str]:
     return resolved, data, ""
 
 
-async def send_discord_output(channel, text: str, name_tag: str = "", allow_images: bool = True):
+async def send_discord_output(channel, text: str, name_tag: str = "", image_root: Path | None = None):
     """Send Discord output, uploading [IMAGE:/path] markers as attachments.
 
     The optional name_tag prefix is applied to the FIRST emitted segment only
     (matching the Telegram/Slack handlers), not repeated on every chunk.
-    With allow_images=False (NEED alerts, human outbox) markers are sent as
-    plain text and nothing is uploaded.
+    image_root is the replying conductor's own dir (conductor_image_root);
+    only images inside it are uploaded. Without one (NEED alerts, human
+    outbox) markers are sent as plain text and nothing is uploaded.
     """
-    if not allow_images:
+    if image_root is None:
         for chunk in split_message(text, max_len=DISCORD_MAX_LENGTH):
             await channel.send(f"{name_tag}{chunk}" if name_tag else chunk)
             name_tag = ""
@@ -2741,7 +2801,7 @@ async def send_discord_output(channel, text: str, name_tag: str = "", allow_imag
                 await channel.send(_apply_prefix(chunk))
             continue
 
-        image_path, image_data, notice = load_marker_image(payload)
+        image_path, image_data, notice = load_marker_image(payload, image_root)
         if notice:
             await channel.send(_apply_prefix(notice))
             continue
@@ -4203,10 +4263,12 @@ def create_discord_bot(config: dict):
                 dc_name_tag = (
                     f"[{target['name']}] " if len(conductors) > 1 else ""
                 )
+                dc_image_root = conductor_image_root(target["name"])
 
                 async def _dc_late_reply(response_text: str):
                     await send_discord_output(
                         dc_channel, response_text, name_tag=dc_name_tag,
+                        image_root=dc_image_root,
                     )
 
                 if still_running == _WAIT_SEND_QUEUE_REQUIRED:
@@ -4245,7 +4307,10 @@ def create_discord_bot(config: dict):
         )
         if not response.strip():
             response = NO_OUTPUT_REPLY
-        await send_discord_output(message.channel, response, name_tag=name_tag)
+        await send_discord_output(
+            message.channel, response, name_tag=name_tag,
+            image_root=conductor_image_root(target["name"]),
+        )
 
     log.info(
         "Discord bot initialized (guild=%d, channel=%d)",
@@ -5103,7 +5168,7 @@ async def _deliver_need_alert(
         try:
             channel = discord_bot.get_channel(discord_channel_id)
             if channel:
-                await send_discord_output(channel, alert_msg, allow_images=False)
+                await send_discord_output(channel, alert_msg)
                 delivered = True
         except Exception as e:
             log.error("Failed to send Discord notification: %s", e)
