@@ -2689,12 +2689,20 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		i.hookStatus, i.hookEvent, i.hookSessionID = "", "", ""
 		i.hookLastUpdate = time.Time{}
 	}
+	// Issue #3264: a restart kills the old process inside its own spawn, so
+	// that process's SessionEnd is dated after the spawn began and the rule
+	// above keeps it. While the process the restart started is still alive,
+	// the "dead" record is the old one's: the pane decides instead. The
+	// record itself is kept, so a later death of the pane still reads it.
+	// HookDeadNotOwnProcess is the same question the web read path asks
+	// (sessionstatus.Derive); the #2853 case is already cleared above.
+	deadFromRestartedAway := HookDeadNotOwnProcess(i.ID, i.hookStatus, i.hookLastUpdate)
 
 	// HOOK FAST PATH: hook-based status for tools that emit lifecycle events.
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
 	// When this path is stale/missing, control naturally falls through to tmux
 	// polling and tool-specific session sync (tmux env/process-files/disk).
-	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" &&
+	if pass.HookStatusTool(i.Tool) && i.hookStatus != "" && !deadFromRestartedAway &&
 		(time.Since(i.hookLastUpdate) < hookFastPathFreshness(pass.IsCodexCompatible(i.Tool), i.hookStatus) ||
 			i.hookHeldByTerminalEventLocked()) {
 		i.hookLagFlipped = false

@@ -237,6 +237,12 @@ func markRestartSpawned(i *Instance, now time.Time) {
 	if _, ok := readRestartToken(i.ID); !ok {
 		return
 	}
+	writeRestartFile(i.ID, ".spawned.json", restartSpawned{NewPID: restartedPanePID(i), At: now})
+}
+
+// restartedPanePID reads the pane pid a restart just started, retrying a
+// tmux call that fails, or restartPIDUnknown (-1) when it cannot be read.
+func restartedPanePID(i *Instance) int {
 	pid := 0
 	for attempt := 0; attempt < 3 && pid <= 0; attempt++ {
 		if attempt > 0 {
@@ -245,9 +251,103 @@ func markRestartSpawned(i *Instance, now time.Time) {
 		pid = instancePanePID(i)
 	}
 	if pid <= 0 {
-		pid = restartPIDUnknown
+		return restartPIDUnknown
 	}
-	writeRestartFile(i.ID, ".spawned.json", restartSpawned{NewPID: pid, At: now})
+	return pid
+}
+
+// recordRestartSwap records the process swap of a restart that succeeded:
+// oldPID is the pane pid read before the restart began at at, and the pane
+// pid now is the process it started. It is written for every restart,
+// whatever the status before it: unlike the token (a waiting or idle child
+// only), it is what keeps the old process's late SessionEnd from reading as
+// an error of the resumed one, and a restart of a session that reads error
+// or is busy has the same race (issue #3264). Nothing is written when either
+// pid is unknown or the pane process did not change. The new process's start
+// time is recorded with its pid, so a later process that reuses the pid is
+// not taken for it; when it cannot be read the record is still written (it
+// replaces an older one) without it, and then it suppresses nothing.
+func recordRestartSwap(i *Instance, oldPID int, at time.Time) {
+	if i == nil || oldPID <= 0 {
+		return
+	}
+	if pid := restartedPanePID(i); pid > 0 && pid != oldPID {
+		writeRestartFile(i.ID, ".swap.json", restartSwap{OldPID: oldPID, NewPID: pid, NewStart: restartProcessStart(pid), At: at})
+	}
+}
+
+// restartSwap is the process swap of the last restart that recorded one: the
+// pane pid it killed, the pane pid it started and when the restart began.
+// Unlike the token it outlives the daemon's judgement of the restart, because
+// the old process's SessionEnd can land after that (issue #3264). The next
+// restart that records a swap overwrites it; a later spawn of any kind ends
+// the process it names, which retires it.
+type restartSwap struct {
+	OldPID int `json:"old_pid"`
+	NewPID int `json:"new_pid"`
+	// NewStart is the start time of the process NewPID named when the record
+	// was written (restartProcessStart), so a later process that reuses the
+	// pid within the record's lifetime is not taken for it. Empty when it
+	// could not be read, or in a record an older build wrote.
+	NewStart string    `json:"new_start,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+// HookDeadNotOwnProcess reports whether a "dead" hook record (SessionEnd)
+// belongs to a process other than the instance's live one: one from before
+// its newest spawn (HookDeadFromEarlierSpawn, #2853), or the one a restart
+// killed after its spawn began (hookDeadFromRestartedAwayProcess, #3264).
+// Every status path that maps "dead" to error asks this one question:
+// Instance.updateStatus and sessionstatus.Derive (the web read path).
+func HookDeadNotOwnProcess(instanceID, hookStatus string, hookAt time.Time) bool {
+	return HookDeadFromEarlierSpawn(instanceID, hookStatus, hookAt) ||
+		hookDeadFromRestartedAwayProcess(instanceID, hookStatus, hookAt)
+}
+
+// hookDeadFromRestartedAwayProcess reports whether a "dead" hook record
+// (SessionEnd) dated at or after the last restart began belongs to the
+// process that restart killed rather than to the one it started (issue
+// #3264). restart() takes the spawn lock before it kills the old process, so
+// the old SessionEnd is always dated after the spawn began and
+// HookDeadFromEarlierSpawn keeps it; it can even land over the new process's
+// SessionStart. It is the old one's while the process the restart started is
+// still alive: Claude runs as the pane's command, so its own exit ends that
+// process. Once it is gone the record decides again, as before. "Alive" means
+// that exact process: the pid is alive and its start time is the recorded
+// one. A pid alone does not name it, since the record lives up to a day and
+// the OS reuses pids. A record without a start time (an older build, or one
+// that could not be read) or a start time that cannot be read now does not
+// prove that process is alive, so the dead hook is honoured as before.
+func hookDeadFromRestartedAwayProcess(instanceID, hookStatus string, hookAt time.Time) bool {
+	if hookStatus != "dead" || hookAt.IsZero() || instanceID == "" {
+		return false
+	}
+	path, err := restartTokenPath(instanceID, ".swap.json")
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var sw restartSwap
+	if json.Unmarshal(data, &sw) != nil || sw.OldPID <= 0 || sw.NewPID <= 0 || sw.OldPID == sw.NewPID {
+		return false
+	}
+	if hookAt.Before(sw.At.Truncate(time.Second)) {
+		return false // older than the restart: HookDeadFromEarlierSpawn's case
+	}
+	if sw.NewStart == "" || !restartPIDAlive(sw.NewPID) {
+		return false
+	}
+	// A SessionEnd the new process itself writes while it is still alive for
+	// a moment during its shutdown is also ignored here. That is acceptable:
+	// the pane/tmux check runs before the hook record (and, with the record
+	// set aside, the pane decides the status), so it reports the real exit
+	// once the process is gone; and this suppression lasts only while that
+	// exact process (pid and start time) is alive.
+	start := restartProcessStart(sw.NewPID)
+	return start != "" && start == sw.NewStart
 }
 
 var restartPIDRetryDelay = 200 * time.Millisecond
@@ -278,6 +378,17 @@ var instancePanePID = func(i *Instance) int {
 		return 0
 	}
 	return pid
+}
+
+// restartProcessStart is the start time of the process holding pid now, or ""
+// when it cannot be read (a seam for tests). It tells the process a restart
+// started from a later one that reuses its pid.
+var restartProcessStart = func(pid int) string {
+	start, err := tmux.ProcessStartTime(pid)
+	if err != nil {
+		return ""
+	}
+	return start
 }
 
 var restartPIDAlive = func(pid int) bool {
@@ -947,6 +1058,15 @@ func (d *TransitionDaemon) sweepRestartTokens(profile string, byID map[string]*I
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok || strings.HasSuffix(id, ".spawned") {
+			continue
+		}
+		if strings.HasSuffix(id, ".swap") {
+			// Not a token: the restart's process swap (#3264), kept past the
+			// token's judgement. The old SessionEnd it explains lands within
+			// seconds of the restart, so a day-old one explains nothing.
+			if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > restartTokenOrphanAge {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
 			continue
 		}
 		tok, ok := readRestartToken(id)
