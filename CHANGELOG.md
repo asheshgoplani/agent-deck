@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes
 
 - `agent-deck web` on a non-loopback address now needs an owner token of at least 32 characters with at least 8 different characters. `--insecure-bind` still allows no token, but no longer a weak one (#3313).
-- With an owner token set, the web server refuses assistant tokens that were minted over the web API without owner auth, and older tokens with no record of how they were minted. At startup it names each one with the command to re-issue or revoke it. Tokens from `agent-deck connect` keep working (#3313).
+- With an owner token set, the web server refuses every assistant token made before this release, including ones from `agent-deck connect`, because older releases did not record how a token was made. It also refuses tokens minted over the web API without owner auth. At startup it prints a warning for each one with the command to re-issue or revoke it. Re-issue your assistant tokens with `agent-deck connect` after upgrading (#3313).
+- Repeated wrong owner credentials from one address get 429 for the rest of the minute. Behind a local proxy or tunnel (for example Tailscale Funnel), every client shares one address (#3313).
 
 ### New features
 
