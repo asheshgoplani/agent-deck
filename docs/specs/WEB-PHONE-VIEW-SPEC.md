@@ -52,8 +52,16 @@ The Terminal tab is the existing xterm view, attached as a watcher
 window for anyone else.
 It mounts the first time the tab is chosen and stays mounted, hidden, while
 Chat shows, so switching tabs does not reopen the WebSocket. A `shell` session
-has no chat and opens straight in Terminal with no tabs. The list shows local
-sessions only.
+has no chat and opens straight in Terminal with no tabs.
+
+The list has a search field (session title, group path, remote name) and a
+status filter: All, Running, Waiting for input or Needs attention. Groups with
+no match hide. Below the local groups, each remote from `GET /api/remotes` is
+one collapsible section. An offline or stale remote shows its state and no
+sessions. The list refreshes remotes every 15 seconds while it is on screen,
+not while a session is open. A remote session opens as Chat only, at
+`/s/remote:<name>:<id>` with each part URI-encoded, so Back returns to the
+list.
 
 ## Chat
 

@@ -101,6 +101,58 @@ test.describe('phone mode', () => {
     expect(onTop).toBe(false)
   })
 
+  test('searches and filters the session list', async ({ page }) => {
+    await setPhoneView(page, true)
+    await page.goto('/')
+    const shell = page.getByTestId('phone-shell')
+    await expect(shell.locator('[data-session-id="sess-003"]')).toBeVisible()
+    await shell.getByRole('searchbox', { name: 'Search sessions' }).fill('innotrade')
+    await expect(shell.locator('[data-session-id="sess-003"]')).toBeVisible()
+    await expect(shell.locator('[data-session-id="sess-001"]')).toHaveCount(0)
+    await expect(shell.locator('[data-group-path="personal"]')).toHaveCount(0)
+    await shell.getByRole('searchbox', { name: 'Search sessions' }).fill('')
+    await expect(shell.locator('[data-session-id="sess-001"]')).toBeVisible()
+
+    const filter = shell.getByRole('button', { name: 'Filter: All' })
+    await filter.click()
+    await shell.getByRole('menuitemradio', { name: 'Running' }).click()
+    await expect(shell.getByRole('button', { name: 'Filter: Running' })).toBeFocused()
+    await expect(shell.locator('[data-session-id="sess-002"]')).toBeVisible()
+    await expect(shell.locator('[data-session-id="sess-001"]')).toHaveCount(0)
+    await shell.getByRole('button', { name: 'Filter: Running' }).click()
+    await page.keyboard.press('Escape')
+    await expect(shell.getByRole('menu')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+
+  test('opens a remote session in Chat only and returns to the list', async ({ page }) => {
+    await setPhoneView(page, true)
+    await page.route('**/api/remotes', route => route.fulfill({ json: { remotes: [
+      { name: 'gpu', online: true, sessions: [{ id: 'r-1', title: 'train', tool: 'claude', status: 'waiting', group: 'ml' }] },
+      { name: 'nas', online: false, sessions: [] },
+    ] } }))
+    await page.route('**/api/remotes/gpu/sessions/r-1/timeline?*', route => route.fulfill({ json: {
+      schema: 'agent-deck.recall.rows/v2',
+      through_cursor: 'cursor',
+      turns: [{ id: 'a', kind: 'assistant', body: 'Remote chat reply' }],
+    } }))
+    await page.goto('/')
+    const shell = page.getByTestId('phone-shell')
+    const gpu = shell.getByRole('region', { name: 'Remote gpu' })
+    await expect(gpu.locator('[data-session-id="r-1"]')).toContainText('Waiting for you')
+    await expect(shell.getByRole('region', { name: 'Remote nas' })).toContainText('Offline')
+
+    await gpu.locator('[data-session-id="r-1"]').click()
+    await expect(page).toHaveURL(/\/s\/remote%3Agpu%3Ar-1$/)
+    await expect(shell.getByRole('heading', { name: 'train' })).toBeVisible()
+    await expect(shell.getByRole('region', { name: 'Chat history' }).getByText('Remote chat reply')).toBeVisible()
+    await expect(shell.getByRole('button', { name: 'Terminal' })).toHaveCount(0)
+
+    await shell.getByRole('button', { name: 'Back to sessions' }).click()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(gpu.locator('[data-session-id="r-1"]')).toBeVisible()
+  })
+
   test('keeps the desktop layout when the switch is off', async ({ page }) => {
     await setPhoneView(page, false)
     await page.goto('/')

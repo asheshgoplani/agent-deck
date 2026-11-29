@@ -21,9 +21,9 @@ vi.mock('../../../internal/web/static/app/TerminalPanel.js', () => ({
   },
 }))
 vi.mock('../../../internal/web/static/app/SessionChat.js', () => ({
-  SessionChat: ({ sessionId, active }) => {
+  SessionChat: ({ sessionId, remoteName, active }) => {
     useEffect(() => { chat.mounts++ }, [])
-    return html`<div data-testid="chat" data-active=${String(active)}>chat ${sessionId}</div>`
+    return html`<div data-testid="chat" data-active=${String(active)} data-remote=${remoteName || ''}>chat ${sessionId}</div>`
   },
 }))
 
@@ -32,12 +32,25 @@ const group = (path, sessionCount = 1) => ({ type: 'group', level: path.split('/
 const session = (id, groupPath, fields = {}, level = groupPath.split('/').length) => ({ type: 'session', level,
   session: { id, title: id, groupPath, status: 'idle', tool: 'claude', ...fields } })
 
+const remotes = vi.hoisted(() => ({ body: { remotes: [] }, ok: true, calls: 0, signals: [] }))
+const fetchRemotes = vi.fn(async (url, opts = {}) => {
+  if (url !== '/api/remotes') throw new Error('unexpected fetch ' + url)
+  remotes.calls++
+  remotes.signals.push(opts.signal)
+  return { ok: remotes.ok, json: async () => remotes.body }
+})
+
 let container
 const mount = () => render(html`<${PhoneShell}/>`, container)
 const row = name => screen.getByRole('button', { name: new RegExp('^' + name) })
 
 beforeEach(() => {
   localStorage.clear()
+  remotes.body = { remotes: [] }
+  remotes.ok = true
+  remotes.calls = 0
+  remotes.signals = []
+  vi.stubGlobal('fetch', fetchRemotes)
   terminal.mounts = 0
   terminal.unmounts = 0
   chat.mounts = 0
@@ -64,7 +77,9 @@ afterEach(() => {
   render(null, container)
   container.remove()
   selectSession(null)
+  vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 it('lists groups and sessions with status and needs-you labels', () => {
@@ -183,4 +198,160 @@ it('opens Chat for a session the list does not have once the list has loaded', a
   selectSession('Gone')
   mount()
   expect(await screen.findByTestId('chat')).toHaveAttribute('data-active', 'true')
+})
+
+const search = () => screen.getByRole('searchbox', { name: 'Search sessions' })
+const filterButton = () => screen.getByRole('button', { name: /^Filter:/ })
+const chooseFilter = name => {
+  fireEvent.click(filterButton())
+  fireEvent.click(screen.getByRole('menuitemradio', { name }))
+}
+const shownIds = () => [...container.querySelectorAll('.phone-session')].map(el => el.dataset.sessionId)
+
+it('filters sessions by title or group with search and restores the tree when cleared', async () => {
+  mount()
+  fireEvent.input(search(), { target: { value: 'crash' } })
+  await waitFor(() => expect(shownIds()).toEqual(['Crashed']))
+  expect(container.querySelector('[data-group-path="ops"]')).toBeNull()
+  expect(container.querySelector('[data-group-path="work"]')).not.toBeNull()
+  fireEvent.input(search(), { target: { value: 'OPS' } })
+  await waitFor(() => expect(shownIds()).toEqual(['Box']))
+  fireEvent.input(search(), { target: { value: 'nothing-here' } })
+  expect(await screen.findByText(/No matching sessions/)).toBeInTheDocument()
+  fireEvent.keyDown(search(), { key: 'Escape' })
+  await waitFor(() => expect(shownIds()).toEqual(['Builder', 'Helper', 'Picker', 'Crashed', 'Box']))
+  expect(row('Helper')).toHaveAttribute('data-nested', 'true')
+})
+
+it.each([
+  ['Running', ['Builder']],
+  ['Waiting for input', ['Helper', 'Picker']],
+  ['Needs attention', ['Helper', 'Picker', 'Crashed']],
+  ['All', ['Builder', 'Helper', 'Picker', 'Crashed', 'Box']],
+])('shows only %s sessions with that status filter', async (name, ids) => {
+  mount()
+  if (name === 'All') chooseFilter('Running')
+  chooseFilter(name)
+  await waitFor(() => expect(shownIds()).toEqual(ids))
+  expect(filterButton()).toHaveAccessibleName('Filter: ' + name)
+  expect(filterButton()).toHaveTextContent(name)
+})
+
+it('opens the filter menu on the checked item, closes it with Escape and returns focus', async () => {
+  mount()
+  chooseFilter('Running')
+  expect(document.activeElement).toBe(filterButton())
+  fireEvent.click(filterButton())
+  expect(filterButton()).toHaveAttribute('aria-expanded', 'true')
+  const checked = screen.getByRole('menuitemradio', { name: 'Running' })
+  expect(checked).toHaveAttribute('aria-checked', 'true')
+  expect(document.activeElement).toBe(checked)
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  expect(document.activeElement).toBe(filterButton())
+  expect(filterButton()).toHaveAccessibleName('Filter: Running')
+})
+
+const fleet = () => ({ remotes: [
+  { name: 'gpu', online: true, sessions: [
+    { id: 'r1', title: 'train', tool: 'claude', status: 'running', group: 'ml' },
+    { id: 'r2', title: 'eval', tool: 'codex', status: 'waiting', group: 'ml' },
+    { id: 'r3', title: 'old', tool: 'claude', status: 'idle', archived: true },
+  ] },
+  { name: 'nas', online: false, issue: 'ssh timeout', sessions: [] },
+  { name: 'pi', online: true, stale: true, sessions: [{ id: 'p1', title: 'cached', tool: 'claude', status: 'running' }] },
+] })
+const remoteSection = name => screen.getByRole('region', { name: 'Remote ' + name })
+
+it('lists remote sessions below the local groups with offline and stale remotes', async () => {
+  remotes.body = fleet()
+  mount()
+  const gpu = await screen.findByRole('region', { name: 'Remote gpu' })
+  expect(within(gpu).getByRole('button', { name: /^train/ })).toHaveTextContent('claude · ml')
+  expect(within(gpu).getByRole('button', { name: /^eval/ })).toHaveTextContent('Waiting for you')
+  expect(within(gpu).queryByText('old')).toBeNull()
+  expect(within(gpu).getByText('1 need you')).toBeInTheDocument()
+  expect(within(remoteSection('nas')).getByText('Offline')).toBeInTheDocument()
+  expect(within(remoteSection('nas')).getByText(/Remote offline: ssh timeout/)).toBeInTheDocument()
+  expect(within(remoteSection('pi')).getByText('Stale')).toBeInTheDocument()
+  expect(within(remoteSection('pi')).queryByText('cached')).toBeNull()
+  const sections = [...container.querySelectorAll('.phone-group')]
+  expect(sections.indexOf(gpu)).toBeGreaterThan(sections.indexOf(container.querySelector('[data-group-path="ops"]')))
+  fireEvent.click(within(gpu).getByRole('button', { name: /^▾ gpu|gpu/ }))
+  await waitFor(() => expect(within(remoteSection('gpu')).queryByText('train')).toBeNull())
+  expect(within(remoteSection('gpu')).getAllByRole('button')[0]).toHaveAttribute('aria-expanded', 'false')
+  expect(within(remoteSection('nas')).getByText(/Remote offline/)).toBeInTheDocument()
+})
+
+it('shows a remotes fetch error as one line', async () => {
+  remotes.ok = false
+  remotes.body = { error: { message: 'remote fleet unavailable' } }
+  mount()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Remote sessions: remote fleet unavailable')
+  expect(row('Builder')).toBeInTheDocument()
+})
+
+it('applies search and status filters to remote sessions too', async () => {
+  remotes.body = fleet()
+  mount()
+  await screen.findByRole('region', { name: 'Remote gpu' })
+  chooseFilter('Waiting for input')
+  await waitFor(() => expect(shownIds()).toEqual(['Helper', 'Picker', 'r2']))
+  expect(screen.queryByRole('region', { name: 'Remote nas' })).toBeNull()
+  chooseFilter('All')
+  fireEvent.input(search(), { target: { value: 'gpu' } })
+  await waitFor(() => expect(shownIds()).toEqual(['r1', 'r2']))
+  fireEvent.input(search(), { target: { value: 'train' } })
+  await waitFor(() => expect(shownIds()).toEqual(['r1']))
+})
+
+it('opens a remote session in Chat only, with its remote name, and Back returns to the list', async () => {
+  const back = vi.spyOn(window.history, 'back').mockImplementation(() => selectSession(null))
+  remotes.body = { remotes: [{ name: 'gpu box', online: true, sessions: [{ id: 'r:1', title: 'train', tool: 'shell', status: 'running' }] }] }
+  mount()
+  fireEvent.click(await screen.findByRole('button', { name: /^train/ }))
+  expect(selectedIdSignal.value).toBe('remote:gpu%20box:r%3A1')
+  const view = await screen.findByTestId('chat')
+  expect(view).toHaveAttribute('data-remote', 'gpu box')
+  expect(view).toHaveTextContent('chat r:1')
+  expect(screen.getByRole('heading', { name: 'train' })).toBeInTheDocument()
+  expect(screen.getByText('Remote gpu box')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'Session view' })).toBeNull()
+  expect(terminal.mounts).toBe(0)
+  fireEvent.click(screen.getByRole('button', { name: 'Back to sessions' }))
+  expect(back).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(screen.getByRole('button', { name: /^train/ })).toBeVisible())
+  expect(screen.queryByTestId('chat')).toBeNull()
+})
+
+it('opens a remote session from a cold /s/ URL', async () => {
+  window.history.replaceState(null, '', '/s/' + encodeURIComponent('remote:gpu:r1'))
+  selectSession('remote:gpu:r1')
+  mount()
+  expect(await screen.findByTestId('chat')).toHaveAttribute('data-remote', 'gpu')
+  expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Back to sessions' }))
+  expect(window.location.pathname).toBe('/')
+})
+
+it('polls remotes only while the list shows and stops on unmount', async () => {
+  vi.useFakeTimers()
+  mount()
+  await vi.advanceTimersByTimeAsync(50)
+  expect(remotes.calls).toBe(1)
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(remotes.calls).toBe(2)
+  selectSession('Builder')
+  await vi.advanceTimersByTimeAsync(50)
+  expect(remotes.signals[1].aborted).toBe(true)
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(remotes.calls).toBe(2)
+  selectSession(null)
+  await vi.advanceTimersByTimeAsync(50)
+  expect(remotes.calls).toBe(3)
+  render(null, container)
+  expect(remotes.signals[2].aborted).toBe(true)
+  await vi.advanceTimersByTimeAsync(60000)
+  expect(remotes.calls).toBe(3)
 })

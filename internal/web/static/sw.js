@@ -1,4 +1,4 @@
-const CACHE_VERSION = "agentdeck-shell-v26"
+const CACHE_VERSION = "agentdeck-shell-v27"
 const SHELL_CACHE = CACHE_VERSION
 const APP_SHELL_URLS = [
   "/",
