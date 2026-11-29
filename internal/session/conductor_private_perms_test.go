@@ -233,3 +233,74 @@ bridge.log.info("secret chat line")
 		t.Errorf("bridge did not report that file logging is off:\n%s", out)
 	}
 }
+
+// TestEmbeddedBridgeLogFailsClosedWithoutNoFollow: where os.O_NOFOLLOW does
+// not exist the bridge cannot open bridge.log safely, so it must not log to
+// the file at all rather than open it in a way that follows a symlink.
+func TestEmbeddedBridgeLogFailsClosedWithoutNoFollow(t *testing.T) {
+	py := findPython3()
+	if py == "" {
+		t.Skip("python3 not found; cannot exercise the embedded bridge")
+	}
+	withUmask022(t)
+	modDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(modDir, "bridge.py"), []byte(conductorBridgePy), 0o600); err != nil {
+		t.Fatalf("write temp bridge.py: %v", err)
+	}
+	condDir := t.TempDir()
+	script := `
+import os, sys, types
+del os.O_NOFOLLOW
+sys.modules.setdefault("toml", types.SimpleNamespace(load=lambda *a, **k: {}))
+sys.path.insert(0, sys.argv[1])
+import bridge
+bridge.log.info("secret chat line")
+`
+	cmd := exec.Command(py, "-I", "-c", script, modDir)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "AGENT_DECK_CONDUCTOR_DIR="+condDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bridge import failed: %v\n%s", err, out)
+	}
+	if data, err := os.ReadFile(filepath.Join(condDir, "bridge.log")); err == nil && strings.Contains(string(data), "secret chat line") {
+		t.Errorf("bridge logged to bridge.log without a no-follow open:\n%s", data)
+	}
+	if !strings.Contains(string(out), "not logging to it") {
+		t.Errorf("bridge did not report that file logging is off:\n%s", out)
+	}
+}
+
+// TestPrepareBridgeLogRefusesSymlink: the service manager appends bridge
+// output to <conductor>/bridge.log, so a bridge.log that is a symlink must be
+// refused, and its target must be neither chmodded nor kept as the log.
+func TestPrepareBridgeLogRefusesSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(t.TempDir(), "elsewhere.log")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "bridge.log")
+	if err := os.Symlink(target, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateLogFile(logPath); err == nil {
+		t.Errorf("ensurePrivateLogFile accepted a symlinked bridge.log")
+	}
+	assertMode(t, target, 0o644)
+
+	// A regular world-readable log is still tightened.
+	plain := filepath.Join(dir, "plain.log")
+	if err := os.WriteFile(plain, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(plain, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateLogFile(plain); err != nil {
+		t.Fatalf("ensurePrivateLogFile(plain): %v", err)
+	}
+	assertMode(t, plain, 0o600)
+}

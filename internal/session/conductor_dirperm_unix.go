@@ -35,3 +35,10 @@ func tightenPrivateDir(path string) error {
 	}
 	return nil
 }
+
+// openPrivateLogFile opens path for appending, creating it 0600, without
+// following a symlink in its last component (ELOOP) and without blocking on
+// a FIFO.
+func openPrivateLogFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+}

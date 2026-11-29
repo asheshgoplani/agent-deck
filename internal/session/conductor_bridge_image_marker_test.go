@@ -55,8 +55,13 @@ if swap:
     _orig_resolve = pathlib.Path.resolve
     def _resolve(self, *a, **k):
         r = _orig_resolve(self, *a, **k)
-        if swap and str(r) == swap[0]:
-            os.unlink(swap[0])
+        # A dir target fires when its parent is resolved too, so the swap
+        # lands after the upload root's path was checked.
+        if swap and (str(r) == swap[0] or (os.path.isdir(swap[0]) and str(r) == os.path.dirname(swap[0]))):
+            if os.path.isdir(swap[0]) and not os.path.islink(swap[0]):
+                os.rename(swap[0], swap[0] + ".moved")
+            else:
+                os.unlink(swap[0])
             os.symlink(swap[1], swap[0])
             swap.clear()
         return r
@@ -164,6 +169,31 @@ func TestBridgeImageMarkerOnlyUploadsSafeImages(t *testing.T) {
 		out := runBridgeImageMarker(t, home, condDir, "reply:demo", "[IMAGE:"+swapped+"]", swapped, outsidePNG)
 		if strings.Contains(out, "UPLOADED ") {
 			t.Fatalf("bridge uploaded through a symlink swapped in after the check:\n%s", out)
+		}
+	})
+
+	// The conductor dir itself is swapped for a symlink to a dir outside it
+	// after the bridge resolved it: the walk must not follow it either.
+	t.Run("conductor dir swapped for a symlink after the path check", func(t *testing.T) {
+		raceDir := filepath.Join(condDir, "race")
+		if err := os.MkdirAll(raceDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out := runBridgeImageMarker(t, home, condDir, "reply:race", "[IMAGE:"+filepath.Join(raceDir, "x.png")+"]", raceDir, outside)
+		if strings.Contains(out, "UPLOADED ") {
+			t.Fatalf("bridge uploaded through a conductor dir swapped for a symlink:\n%s", out)
+		}
+	})
+
+	// A conductor dir that is itself a symlink is not an upload root: images
+	// under its target are outside the conductor dir.
+	t.Run("conductor dir that is a symlink", func(t *testing.T) {
+		if err := os.Symlink(outside, filepath.Join(condDir, "linked")); err != nil {
+			t.Fatal(err)
+		}
+		out := runBridgeImageMarker(t, home, condDir, "reply:linked", "[IMAGE:"+filepath.Join(condDir, "linked", "x.png")+"]")
+		if strings.Contains(out, "UPLOADED ") {
+			t.Fatalf("bridge uploaded from a symlinked conductor dir:\n%s", out)
 		}
 	})
 

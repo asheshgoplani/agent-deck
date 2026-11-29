@@ -2541,13 +2541,22 @@ const transitionNotifierPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 
 // ensurePrivateLogFile creates path 0600 if missing and tightens an existing
 // file to 0600, so a log an older version created world-readable is fixed too.
+// A bridge.log that is a symlink or not a regular file is refused (like the
+// bridge itself does), and the mode is changed through the opened descriptor.
 func ensurePrivateLogFile(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := openPrivateLogFile(path)
 	if err != nil {
 		return fmt.Errorf("failed to create bridge log: %w", err)
 	}
-	_ = f.Close()
-	if err := os.Chmod(path, 0o600); err != nil {
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat bridge log: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("bridge log %s is not a regular file", path)
+	}
+	if err := f.Chmod(0o600); err != nil {
 		return fmt.Errorf("failed to restrict bridge log permissions: %w", err)
 	}
 	return nil

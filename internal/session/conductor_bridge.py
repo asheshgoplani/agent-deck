@@ -230,10 +230,13 @@ def _make_log_private() -> bool:
     started with the default umask) left readable by other users. It holds
     chat text and replies, so it returns False (and the bridge then does not
     log to the file) when the log cannot be made owner-only."""
+    if not hasattr(os, "O_NOFOLLOW"):
+        # Without a no-follow open a symlinked bridge.log would be followed.
+        return False
     try:
         fd = os.open(
             LOG_PATH,
-            os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
             0o600,
         )
         try:
@@ -2705,15 +2708,17 @@ def conductor_image_root(name: str) -> Path | None:
 def _open_image_nofollow(root: Path, parts: tuple[str, ...]) -> int:
     """Open root/parts... for reading without following any symlink.
 
-    Each component is opened relative to the descriptor of its parent with
-    O_NOFOLLOW, so a component swapped for a symlink after the path check
-    makes the open fail (ELOOP/ENOTDIR) instead of leaving the dir."""
-    if not parts or os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+    root must be absolute. The walk starts at "/" and opens every component
+    of root and of parts relative to the descriptor of its parent with
+    O_NOFOLLOW, so a component (the conductor dir itself included) swapped
+    for a symlink after the path check makes the open fail (ELOOP/ENOTDIR)
+    instead of leaving the dir."""
+    if not parts or not root.is_absolute() or os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
         raise OSError("no-follow open is not available")
     dir_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_DIRECTORY", 0)
-    fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    fd = os.open(root.anchor, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     try:
-        for part in parts[:-1]:
+        for part in root.parts[1:] + parts[:-1]:
             next_fd = os.open(part, dir_flags, dir_fd=fd)
             os.close(fd)
             fd = next_fd
@@ -2745,7 +2750,10 @@ def load_marker_image(payload: str, image_root: Path | None) -> tuple[Path | Non
         return None, None, refused
     try:
         resolved = image_path.resolve()
-        root = image_root.resolve()
+        # Resolve only the parent: a conductor dir that is itself a symlink
+        # is not an upload root (its target is outside the conductor dir),
+        # and the no-follow walk below refuses it.
+        root = image_root.parent.resolve() / image_root.name
     except (OSError, RuntimeError):
         return None, None, refused
     if root not in resolved.parents:
