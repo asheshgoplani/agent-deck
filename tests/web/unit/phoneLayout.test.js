@@ -76,6 +76,17 @@ it('falls back to AppShell when the settings request fails', async () => {
   await screen.findByTestId('app-shell')
 })
 
+it('falls back to AppShell when the phone layout code fails to load, and retries from Phone layout', async () => {
+  setViewport(true)
+  serve({ phoneView: true })
+  vi.doMock(app + 'PhoneShell.js', () => { throw new Error('offline') })
+  await mount()
+  await screen.findByTestId('app-shell')
+  vi.doMock(app + 'PhoneShell.js', () => ({ PhoneShell: () => html`<div data-testid="phone-shell">phone</div>` }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Phone layout' }))
+  await screen.findByTestId('phone-shell')
+})
+
 it('remembers the desktop choice and offers a Phone layout button back', async () => {
   setViewport(true)
   serve({ phoneView: true })

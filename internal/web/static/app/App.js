@@ -55,9 +55,11 @@ export function App() {
   useEffect(observePhoneViewport, [])
   const phoneViewport = phoneViewportSignal.value
   const phoneView = phoneViewSignal.value
-  const phone = phoneShellSignal.value
+  // A failed PhoneShell import falls back to AppShell. Phone layout retries it.
+  const [phoneFailed, setPhoneFailed] = useState(false)
+  const phone = phoneShellSignal.value && !phoneFailed
   useEffect(() => { if (phoneViewport) loadPhoneView() }, [phoneViewport])
-  const PhoneShell = useLazyComponent(phone, () => import('./PhoneShell.js'), 'phoneShell', m => m.PhoneShell)
+  const PhoneShell = useLazyComponent(phone, () => import('./PhoneShell.js'), 'phoneShell', m => m.PhoneShell, () => setPhoneFailed(true))
   // Route sync: update the selection when the browser navigates back/forward.
   useEffect(() => {
     function onPopState() {
@@ -84,8 +86,8 @@ export function App() {
   if (phone) return PhoneShell ? html`<${PhoneShell}/>` : html`<p class="phone-loading" role="status">Loading…</p>`
   return html`
     <${AppShell} />
-    ${phoneViewport && phoneView && phoneDesktopSignal.value && html`
-      <button type="button" class="phone-return" onClick=${() => useDesktopLayout(false)}>Phone layout</button>`}
+    ${phoneViewport && phoneView && (phoneDesktopSignal.value || phoneFailed) && html`
+      <button type="button" class="phone-return" onClick=${() => { setPhoneFailed(false); useDesktopLayout(false) }}>Phone layout</button>`}
   `
 }
 
