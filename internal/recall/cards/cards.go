@@ -389,6 +389,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 				continue
 			}
 			a.Body = termtext.CleanText(a.Body)
+			a.BodyJSON = cleanJSONText(a.BodyJSON)
 			id, err := sessID(a.Harness, a.Profile, a.NativeID)
 			if err != nil {
 				res.Skipped++
@@ -464,6 +465,44 @@ func Cursor(st *store.Store, alias string) (int64, error) {
 	var ts int64
 	_, _ = fmt.Sscan(cursor, &ts)
 	return ts, nil
+}
+
+// cleanJSONText returns doc with every string in it cleaned (CleanText),
+// re-encoded; "" when doc is not JSON. recall show and context print it.
+func cleanJSONText(doc string) string {
+	if strings.TrimSpace(doc) == "" {
+		return doc
+	}
+	var v any
+	if json.Unmarshal([]byte(doc), &v) != nil {
+		return ""
+	}
+	var out strings.Builder
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(cleanJSONValue(v)) != nil {
+		return ""
+	}
+	return strings.TrimSuffix(out.String(), "\n")
+}
+
+func cleanJSONValue(v any) any {
+	switch t := v.(type) {
+	case string:
+		return termtext.CleanText(t)
+	case []any:
+		for i := range t {
+			t[i] = cleanJSONValue(t[i])
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[termtext.CleanField(k)] = cleanJSONValue(val)
+		}
+		return out
+	}
+	return v
 }
 
 // safeKeys reports whether every key of an imported line needs no cleaning.

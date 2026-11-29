@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // Health values. "unknown" is only ever set for a host that could not say
@@ -324,4 +325,20 @@ func NewResolver(sets []ProfileSessions) Resolver {
 		}
 		return Resolved{}, false
 	}
+}
+
+// CleanRemote makes a row another host sent (`triggers --host`) safe to
+// print: false (drop the row) when its ID or target session ID carries
+// controls, which would be rewritten into another key; otherwise every
+// display field is cleaned (termtext.CleanField).
+func (v *View) CleanRemote() bool {
+	if !termtext.Safe(v.ID) || !termtext.Safe(v.Target.SessionID) {
+		return false
+	}
+	for _, f := range []*string{&v.Host, &v.Kind, &v.Source, &v.ConfigPath, &v.Verb, &v.Schedule, &v.Origin,
+		&v.LastLine, &v.LastOutcome, &v.Health,
+		&v.Target.AsWritten, &v.Target.By, &v.Target.Title, &v.Target.Profile} {
+		*f = termtext.CleanField(*f)
+	}
+	return true
 }
