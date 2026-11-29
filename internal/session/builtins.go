@@ -101,6 +101,11 @@ func builtinTools() []builtinTool {
 		// false-match "dshell", "fdsh", and any path containing those three
 		// letters — the same reason "pi" is token-matched.
 		{Name: "deepseek", Icon: "🐋", Color: "cyan", detectSubstrings: []string{"deepseek"}, detectTokens: []string{"dsh"}},
+		// Devin CLI (`devin`). Token match only, like "pi"/"omp"/"dsh":
+		// substring "devin" would false-match paths and directory names that
+		// contain it ("devin-tool", "~/.local/share/devin/...", "devin-cli"),
+		// which are common on machines that have Devin installed.
+		{Name: "devin", Icon: "◇", Color: "purple", detectTokens: []string{"devin"}},
 		{Name: "aider", Icon: "🐚", Color: "red"},
 		{Name: "shell", Icon: "🐚"},
 		{Name: "kimi", Icon: "🌙", Color: "purple", detectTokens: []string{"kimi"}, executableOnly: true},

@@ -145,6 +145,15 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		}
 	}
 
+	if i.Tool == "devin" {
+		// Drop the recorded resume ID so the next launch starts a new devin
+		// session; its sessions.db row is captured by detection after spawn.
+		i.DevinSessionID = ""
+		i.DevinDetectedAt = time.Time{}
+		i.DevinStartedAt = 0
+		i.persistDevinSessionBinding("")
+	}
+
 	if i.Tool == "hermes" {
 		// Drop the recorded resume ID so the next launch starts a new session;
 		// its first hook event records the new id.
@@ -1105,6 +1114,18 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		} else {
 			command = i.buildMuseCommand(i.Command)
 		}
+	} else if i.Tool == "devin" {
+		// Resume the recorded devin session; with none recorded, re-discover
+		// the workspace's newest session bound since the last start, for the
+		// same self-healing reason as muse/deepseek: a pruned session yields
+		// the current newest, or "" — in which case the launch boots fresh
+		// instead of resuming a dead ID forever.
+		if sid := i.devinResumeTarget(); sid != "" {
+			command = i.buildDevinResumeCommand(sid)
+		} else {
+			command = i.buildDevinCommand(i.Command)
+			i.DevinStartedAt = time.Now().UnixMilli()
+		}
 	} else {
 		// Route to appropriate command builder based on tool
 		switch {
@@ -1242,6 +1263,12 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// Start async session ID detection for Codex (if no ID yet)
 	if IsCodexCompatible(i.Tool) && i.CodexSessionID == "" {
 		i.startCodexDetection()
+	}
+
+	// Start async session ID detection for Devin (if no ID yet — the
+	// fresh-boot branch of the devin restart arm leaves it unset)
+	if i.Tool == "devin" && i.DevinSessionID == "" {
+		i.startDevinDetection()
 	}
 
 	// Start as WAITING - will go GREEN on next tick if Claude shows busy indicator

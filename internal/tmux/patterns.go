@@ -308,6 +308,52 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 				"Type @ to search and insert workspace file paths",
 			},
 		}
+	case "devin":
+		// Devin CLI (`devin`, Cognition). PROVENANCE — the busy line was
+		// CAPTURED live from a running devin pane ("⠀⠇ Running tools · 5m 13s
+		// (esc twice to interrupt)"); the rest of the vocabulary comes from
+		// the status-line strings embedded in the binary ("Thinking",
+		// "Typing", "Compacting", "Retrying connection", "Subagent(s)
+		// running", "Answering a side question", "blocked:kind=…", "Devin is
+		// awaiting instructions", "Devin needs authentication", "Devin
+		// crashed. …", "Devin went to sleep") and its idle footer hints.
+		//
+		// "esc twice to interrupt" is the authoritative busy marker: Devin
+		// renders it only on the live status line (every status word sits
+		// next to it) and rewrites that line in place, so it never survives
+		// into scrollback. The status words are secondaries in case the hint
+		// wrapped off a narrow pane. Generic one-word statuses ("Thinking",
+		// "Typing") are deliberately NOT busy patterns: they are ordinary
+		// prose and would false-match transcript text — "esc twice to
+		// interrupt" already covers every state that shows them.
+		//
+		// "blocked:kind=" (question / permission / auth) and the auth,
+		// crash and sleep banners all end in a request for user input, so
+		// they are prompt patterns, not busy ones. The footer hint strings
+		// only render with the live idle composer.
+		return &RawPatterns{
+			BusyPatterns: []string{
+				"esc twice to interrupt",
+				"Running tools",
+				"Subagent(s) running",
+				"Answering a side question",
+				"Retrying connection",
+			},
+			PromptPatterns: []string{
+				"Type @ to mention files",
+				"Use /help to see all available slash commands",
+				"Use Shift+Tab to cycle permission modes",
+				"send a message first so the agent can start",
+				"Devin is awaiting instructions",
+				"Devin finished",
+				"Devin needs authentication",
+				"Devin went to sleep",
+				"Devin crashed. Send a message to attempt recovery",
+				"Devin encountered an error",
+				"blocked:kind=",
+			},
+			SpinnerChars: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
+		}
 	case "shell":
 		return &RawPatterns{
 			PromptPatterns: []string{"$ ", "# ", "% "},

@@ -399,6 +399,18 @@ type Instance struct {
 	PiSessionID   string `json:"pi_session_id,omitempty"`
 	PiSessionPath string `json:"pi_session_path,omitempty"`
 
+	// Devin CLI integration. DevinSessionID is the id of the devin session
+	// this instance's run created, captured from Devin's own store
+	// (~/.local/share/devin/cli/sessions.db, devin_discovery.go) and resumed
+	// with `devin --resume <id>` on restart. It lives in the tool_data
+	// extras zone (devin_session_persist.go), not through this struct's JSON.
+	DevinSessionID  string    `json:"-"`
+	DevinDetectedAt time.Time `json:"-"`
+	// DevinStartedAt is unix millis when the current devin process was
+	// spawned; it lower-bounds the sessions.db scan so detection can only
+	// bind the session this run created. Not persisted.
+	DevinStartedAt int64 `json:"-"`
+
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly
 	// that id with --resume. Persisted in the tool_data extras zone
@@ -1801,6 +1813,12 @@ func (i *Instance) Start() (startErr error) {
 			break
 		}
 		command = i.buildPiCommand(i.Command)
+	case i.Tool == "devin":
+		command = i.buildDevinCommand(i.Command)
+		// Record start time for session ID detection (Unix millis): the
+		// sessions.db scan is lower-bounded by this so detection can only
+		// bind the session this run created.
+		i.DevinStartedAt = time.Now().UnixMilli()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -2028,6 +2046,13 @@ func (i *Instance) Start() (startErr error) {
 		i.startCodexDetection()
 	}
 
+	// Start async session ID detection for Devin
+	// This runs in background and captures the session ID once Devin writes
+	// its row to sessions.db
+	if i.Tool == "devin" && i.DevinSessionID == "" {
+		i.startDevinDetection()
+	}
+
 	// Start async session ID detection for Copilot
 	// This runs in background and captures the session ID from events.jsonl
 	if i.Tool == "copilot" && i.CopilotSessionID == "" {
@@ -2235,6 +2260,12 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			break
 		}
 		command = i.buildPiCommand(i.Command)
+	case i.Tool == "devin":
+		command = i.buildDevinCommand(i.Command)
+		// Record start time for session ID detection (Unix millis), as in
+		// Start(): the sessions.db scan is lower-bounded by this so detection
+		// can only bind the session this run created.
+		i.DevinStartedAt = time.Now().UnixMilli()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -2421,6 +2452,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	if IsCodexCompatible(i.Tool) {
 		i.startCodexDetection()
+	}
+	if i.Tool == "devin" && i.DevinSessionID == "" {
+		i.startDevinDetection()
 	}
 
 	// Send message synchronously (CLI will wait). Codex may already carry the

@@ -841,6 +841,11 @@ func (i *Instance) SyncSessionIDsToTmux() {
 		_ = i.tmuxSession.SetEnvironment("COPILOT_SESSION_ID", i.CopilotSessionID)
 	}
 
+	// Sync DevinSessionID
+	if i.DevinSessionID != "" {
+		_ = i.tmuxSession.SetEnvironment("DEVIN_SESSION_ID", i.DevinSessionID)
+	}
+
 	// Custom [tools.*] resume id: re-publish so a restart that still has the
 	// old pane (or a respawn) sees the same id. The agent-deck-owned variable
 	// is written too, so a tool that exposes no env var of its own is still
@@ -894,6 +899,13 @@ func (i *Instance) SyncSessionIDsFromTmux() {
 		i.CopilotSessionID = id
 		if i.CopilotDetectedAt.IsZero() {
 			i.CopilotDetectedAt = time.Now()
+		}
+	}
+
+	if id, err := i.tmuxSession.GetEnvironment("DEVIN_SESSION_ID"); err == nil && id != "" {
+		i.DevinSessionID = id
+		if i.DevinDetectedAt.IsZero() {
+			i.DevinDetectedAt = time.Now()
 		}
 	}
 
