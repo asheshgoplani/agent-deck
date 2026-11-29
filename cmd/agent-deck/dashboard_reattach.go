@@ -214,10 +214,6 @@ func enterDashboardHostChild() {
 	_ = os.Unsetenv("TMUX_PANE")
 }
 
-func dashboardHostEnabled(settings session.InstanceSettings) bool {
-	return settings.GetDashboardInTmux()
-}
-
 // hostDashboardOrContinue attaches to (or starts) the hosted dashboard and
 // does not return when it does. It returns, and the caller boots a plain
 // dashboard, when hosting does not apply or tmux failed. A live dashboard
@@ -258,7 +254,9 @@ func resolvedProfileName(profile string) string {
 }
 
 func dashboardHostExists(tmuxBin, name string) bool {
-	cmd := exec.Command(tmuxBin, "-L", dashboardHostSocket, "has-session", "-t", "="+name)
+	// tmuxBin is exec.LookPath("tmux"); name is dashboardHostSessionName
+	// output, limited to [A-Za-z0-9_-]. Separate argv, no shell.
+	cmd := exec.Command(tmuxBin, "-L", dashboardHostSocket, "has-session", "-t", "="+name) //nolint:gosec // G204: tmux from LookPath, constant flags, sanitized session name
 	cmd.Env = inheritedEnviron()
 	return runBounded(cmd, 5*time.Second) == nil
 }
@@ -273,7 +271,17 @@ func createDashboardHost(tmuxBin, name, exe string, args []string) error {
 	// AGENTDECK_PROFILE). A new server takes all of it; an existing one gets
 	// the profile and account variables through env(1).
 	env := inheritedEnviron()
-	cmd := exec.Command(tmuxBin, dashboardHostCreateArgs(name, envBin, exe, args, env, w, h)...)
+	words := append([]string{name, envBin, exe}, args...)
+	if err := checkTmuxWords(append(words, dashboardHostEnvArgs(env)...)); err != nil {
+		return err
+	}
+	argv := dashboardHostCreateArgs(name, envBin, exe, args, env, w, h)
+	// Every argument is this user's own: tmux and env from LookPath, this
+	// binary (os.Executable), this launch's os.Args, and this user's own
+	// environment values; the session name is sanitized. They go to tmux as
+	// separate argv (no shell; new-session with several words execs them
+	// directly), and checkTmuxWords rules out tmux's own ";" splitting.
+	cmd := exec.Command(tmuxBin, argv...) //nolint:gosec // G204: tmux/env from LookPath, own binary, own argv/env, sanitized name; checked by checkTmuxWords
 	cmd.Env = env
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -282,6 +290,20 @@ func createDashboardHost(tmuxBin, name, exe string, args []string) error {
 			return fmt.Errorf("%s", msg)
 		}
 		return err
+	}
+	return nil
+}
+
+// checkTmuxWords refuses words for a tmux command line that end in ";"
+// (a lone ";" included): tmux reads such a word as the end of a command (and
+// its "\;" escape is not reliable across tmux's client and server), so an
+// argument like "a;" would split new-session and run the rest as tmux
+// commands. The caller then opens the dashboard without tmux.
+func checkTmuxWords(words []string) error {
+	for _, w := range words {
+		if strings.HasSuffix(w, ";") {
+			return fmt.Errorf("argument %q ends in \";\", which tmux would read as a command separator", w)
+		}
 	}
 	return nil
 }

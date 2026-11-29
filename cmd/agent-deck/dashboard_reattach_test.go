@@ -24,7 +24,6 @@ type fakeTakeover struct {
 	alive       map[int]bool
 	signals     []syscall.Signal
 	dieOn       syscall.Signal // the signal that makes the pid exit
-	waitStep    time.Duration
 }
 
 func (f *fakeTakeover) ops() takeoverOps {
@@ -335,6 +334,24 @@ func TestOwnerIdentityOK(t *testing.T) {
 	for _, c := range cases {
 		if got := ownerIdentityOK(c.comm, c.start, c.startOK, testOwner); got != c.want {
 			t.Errorf("%s: ownerIdentityOK = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// tmux reads a command-line word ending in ";" as a command separator, so
+// such an argument would split new-session and run the rest as tmux
+// commands. Ordinary words pass; any word ending in ";" (a lone ";", an
+// escaped "\;", an env value) is refused and the caller opens the dashboard
+// without tmux.
+func TestCheckTmuxWords(t *testing.T) {
+	ok := append([]string{"deck-work", "/usr/bin/env", "/bin/agent-deck", "-p", "work", "mid;dle"},
+		dashboardHostEnvArgs([]string{"PATH=/usr/bin"})...)
+	if err := checkTmuxWords(ok); err != nil {
+		t.Fatalf("ordinary words refused: %v", err)
+	}
+	for _, bad := range []string{"a;", `a\;`, ";", "PATH=/usr/bin;"} {
+		if err := checkTmuxWords([]string{"deck-work", "-p", bad}); err == nil {
+			t.Errorf("word %q not refused", bad)
 		}
 	}
 }
