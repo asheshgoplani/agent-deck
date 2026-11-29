@@ -497,8 +497,9 @@ func TestIssue3326_NewlineInWorktreeNameDoesNotForgeLogLines(t *testing.T) {
 		// The value is kept, only its newline is gone: the worktree is
 		// still identifiable in the record.
 		if wtAttr, _ := rec["worktree"].(string); wtAttr != "" {
-			if !strings.Contains(wtAttr, "feat") || !strings.Contains(wtAttr, "forged") {
-				t.Fatalf("worktree attribute must keep the folder name, got %q", wtAttr)
+			// SanitizeValue spells a newline as the two characters `\n`.
+			if want := strings.ReplaceAll(wt, "\n", `\n`); wtAttr != want {
+				t.Fatalf("worktree attribute = %q, want the path with its newline escaped %q", wtAttr, want)
 			}
 			named = true
 		}
