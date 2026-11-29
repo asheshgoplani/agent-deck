@@ -1576,4 +1576,6 @@ div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow:
 .phone-chat, .phone-terminal { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; padding: 0 8px 8px; }
 .phone-chat .session-chat { font-size: 16px; line-height: 1.6; }
 .phone-terminal .term-frame { flex: 1; min-height: 0; }
-.phone-return { position: fixed; z-index: 80; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
+.phone-pending { padding: 12px; color: var(--muted); }
+/* Above the mobile tab bar (40), below the tweaks panel (55), dialog overlays (60) and toasts (70). */
+.phone-return { position: fixed; z-index: 50; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
