@@ -43,6 +43,13 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"),      // 6to4 can wrap any IPv4 address
 	netip.MustParsePrefix("fec0::/10"),      // site-local (deprecated)
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001::/23"),       // IETF special purpose, Teredo (2001::/32) included
+	netip.MustParsePrefix("::/96"),           // IPv4-compatible (deprecated) wraps any IPv4 address
+	netip.MustParsePrefix("::ffff:0:0:0/96"), // IPv4-translated (SIIT)
+	netip.MustParsePrefix("100::/64"),        // discard-only
+	netip.MustParsePrefix("3fff::/20"),       // documentation
+	// fc00::/7 (IsPrivate), fe80::/10 (IsLinkLocalUnicast) and ::ffff:0:0/96
+	// (Unmap, then the IPv4 checks) are refused by publicPushAddr itself.
 }
 
 // publicPushAddr reports whether a push request may go to ip.

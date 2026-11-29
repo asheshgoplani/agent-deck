@@ -134,28 +134,38 @@ func clientKey(r *http.Request) string {
 }
 
 // ownerCredentialStatus reports whether r presents any owner credential
-// (bearer header when withBearer, ?token= or the token cookie) and whether
-// one matches.
-func (s *Server) ownerCredentialStatus(r *http.Request, withBearer bool) (presented, valid bool) {
+// (bearer header when withBearer, ?token= or the token cookie), whether any
+// presented one is wrong, and whether a presented cookie is wrong. Each slot
+// (and each token cookie) is judged on its own: a right token in one slot
+// must not hide a guess in another, or a client holding nothing but a guess
+// list could not be told apart from one holding the token, and the guess
+// slot would be unthrottled.
+func (s *Server) ownerCredentialStatus(r *http.Request, withBearer bool) (presented, wrong, wrongCookie bool) {
 	if withBearer {
 		tok, ok := assistant.RequestBearerToken(r.Header)
 		if !ok {
-			return true, false // several Authorization headers: a refused credential
+			return true, true, false // several Authorization headers: a refused credential
 		}
 		if tok != "" {
 			presented = true
-			valid = valid || secureEqual(tok, s.cfg.Token)
+			wrong = wrong || !secureEqual(tok, s.cfg.Token)
 		}
 	}
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
-		presented = true
-		valid = valid || secureEqual(q, s.cfg.Token)
+	if q := r.URL.Query()["token"]; len(q) > 0 {
+		for _, v := range q {
+			if v = strings.TrimSpace(v); v != "" {
+				presented = true
+				wrong = wrong || !secureEqual(v, s.cfg.Token)
+			}
+		}
 	}
-	if len(r.CookiesNamed(tokenCookieName)) > 0 {
+	for _, c := range r.CookiesNamed(tokenCookieName) {
 		presented = true
-		valid = valid || s.hasValidTokenCookie(r)
+		if !secureEqual(c.Value, s.cfg.Token) {
+			wrong, wrongCookie = true, true
+		}
 	}
-	return presented, valid
+	return presented, wrong, wrongCookie
 }
 
 // throttleAuth applies the failed-auth lockout. It sits in front of
@@ -167,7 +177,7 @@ func (s *Server) throttleAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The assistant routes' bearer is an assistant token, not an owner
 		// credential; an owner ?token= or cookie there still counts.
-		presented, valid := s.ownerCredentialStatus(r, !assistant.IsAssistantPath(r.URL.Path))
+		presented, wrong, wrongCookie := s.ownerCredentialStatus(r, !assistant.IsAssistantPath(r.URL.Path))
 		if !presented {
 			next.ServeHTTP(w, r)
 			return
@@ -178,11 +188,12 @@ func (s *Server) throttleAuth(next http.Handler) http.Handler {
 			writeAPIError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many failed sign-in attempts; retry later")
 			return
 		}
-		if !valid {
+		if wrong {
 			s.authThrottle.fail(clientKey(r))
 			// A stale cookie (the token was rotated) would otherwise be
 			// resent by every app request and keep the browser locked out.
-			if len(r.CookiesNamed(tokenCookieName)) > 0 {
+			// A right cookie is kept: the wrong credential was elsewhere.
+			if wrongCookie && !s.hasValidTokenCookie(r) {
 				http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: deletes the cookie; flags match the one tokenCookie sets
 					Name: tokenCookieName, Value: "", Path: "/", MaxAge: -1,
 					HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: requestCameOverHTTPS(r),
