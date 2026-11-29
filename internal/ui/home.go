@@ -475,6 +475,9 @@ type Home struct {
 	statusWorkerDone    chan struct{}            // Signals worker has stopped
 	lastFullStatusSweep atomic.Int64             // UnixNano timestamp of last periodic status batch (legacy field name)
 	lastPersistedStatus map[string]string        // instanceID -> last status written to SQLite
+	// substates persists the substate of every session this process polls
+	// (session_substates, #3220), next to its status in persistPolledStatuses.
+	substates session.SubstateRecorder
 	// lastPersistedAutoNameDesc tracks the last auto-name description written to
 	// SQLite per instance, so the background loop only issues a targeted write
 	// when the live Claude task description actually changes (mirrors
@@ -2120,6 +2123,7 @@ func (h *Home) backgroundStatusUpdate() {
 				delete(h.lastPersistedStatus, id)
 			}
 		}
+		h.substates.Retain(currentIDs)
 
 		// Persist the live Claude task description for auto-named sessions so the
 		// meaningful name survives an app reopen (it would otherwise live only in
