@@ -1645,10 +1645,7 @@ func (r *SSHRunner) FetchPendingRecords(ctx context.Context) ([]TransitionNotifi
 	if err := json.Unmarshal(trimmed, &records); err != nil {
 		return nil, fmt.Errorf("failed to parse remote records: %w", err)
 	}
-	for i := range records {
-		records[i].CleanRemoteText()
-	}
-	return records, nil
+	return sanitizeRemoteRecords(r.name, records), nil
 }
 
 // FetchRecordsAfter is the incremental talkback read: one round trip returns
@@ -1685,9 +1682,7 @@ func (r *SSHRunner) FetchRecordsAfter(ctx context.Context, cursor RemoteCursor) 
 	if err := json.Unmarshal(trimmed, &exp); err != nil {
 		return RemoteExport{}, fmt.Errorf("failed to parse remote export: %w", err)
 	}
-	for i := range exp.Records {
-		exp.Records[i].CleanRemoteText()
-	}
+	exp.Records = sanitizeRemoteRecords(r.name, exp.Records)
 	if exp.Writer != nil {
 		exp.Writer.Detail = termtext.CleanText(exp.Writer.Detail)
 	}

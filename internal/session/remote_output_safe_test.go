@@ -336,3 +336,31 @@ func TestRemoteNames_WithControlsAreRefused(t *testing.T) {
 		t.Fatalf("groups = %q", got)
 	}
 }
+
+// Review claude-r1 F2: `remote drain` prints pulled records (child id,
+// profile, kind, done status, tier, trigger, text), and only title and
+// statuses were cleaned. Every display field is cleaned now, and a record
+// whose child ID is malformed is refused.
+func TestRemoteRecords_EveryPrintedFieldCleanedAndMalformedIDRefused(t *testing.T) {
+	raw := `[{"child_session_id":"c\u001b]52;c;cHduZWQ=\u0007","child_title":"bad id"},` +
+		`{"child_session_id":"abc12345-1700000000","child_title":"t\u001b[2J","profile":"p\u001b[2J","kind":"done\u001b]0;t\u0007","done_status":"s\u001b[5n","tier":"t\u001b[?1049h","trigger":"g\u009b2J","source_remote":"r‮","target_kind":"reply\u001bc","done_summary":"sum\u001b[2J\nline","text":"line\u001b]52;c;cHduZWQ=\u0007\nnext"}]`
+	r := &SSHRunner{Host: "u@remote", lastStderr: &lastStderrBox{}, runFn: func(context.Context, ...string) ([]byte, error) {
+		return []byte(raw), nil
+	}}
+	records, err := r.FetchPendingRecords(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 || records[0].ChildSessionID != "abc12345-1700000000" {
+		t.Fatalf("records = %+v, want only the well-formed one", records)
+	}
+	e := records[0]
+	for _, f := range []string{e.ChildTitle, e.Profile, e.Kind, e.DoneStatus, e.Tier, e.Trigger, e.SourceRemote, e.TargetKind, e.DoneSummary, e.Text} {
+		if hasControl(f) || strings.Contains(f, "]52") || strings.Contains(f, "[2J") {
+			t.Errorf("record field %q keeps a control or a sequence body", f)
+		}
+	}
+	if e.Text != "line\nnext" || e.DoneSummary != "sum\nline" {
+		t.Errorf("text %q summary %q: lines must stay", e.Text, e.DoneSummary)
+	}
+}

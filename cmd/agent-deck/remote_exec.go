@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // remoteCommandArgs accepts only commands with a meaningful server-side scope.
@@ -416,7 +417,8 @@ func wantsJSON(args []string) bool {
 func handleRemoteExec(name string, args []string) {
 	code, err := runRemoteExec(name, args)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		// The error may quote the remote's own text.
+		fmt.Fprintln(os.Stderr, "Error:", termtext.CleanLines(err.Error()))
 	}
 	if code != 0 {
 		exitCLI(code)

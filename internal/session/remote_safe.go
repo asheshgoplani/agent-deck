@@ -116,14 +116,40 @@ func sanitizeRemoteSessions(remote string, rows []RemoteSessionInfo) []RemoteSes
 	return out
 }
 
-// CleanRemoteText cleans the text fields of a record received from a remote
-// (`inbox export`) that are shown to people: the child's title and the
-// statuses. IDs and hashes are left as sent; they are keys, not display text.
-func (e *TransitionNotificationEvent) CleanRemoteText() {
-	e.ChildTitle = termtext.CleanField(e.ChildTitle)
-	e.FromStatus = termtext.CleanField(e.FromStatus)
-	e.ToStatus = termtext.CleanField(e.ToStatus)
-	e.Substate = termtext.CleanField(e.Substate)
+// sanitizeRemote is the gate for a record received from a remote (`inbox
+// export`), which `remote drain` prints and the local inbox stores: false
+// (drop the record) when an ID it carries is malformed; otherwise every
+// display field is cleaned (termtext.CleanField, the record text with
+// termtext.CleanText so its lines stay). Hashes and fingerprints are keys,
+// not display text, and are left as sent, as is FromID (a parsed sender
+// matched against local sends, never printed).
+func (e *TransitionNotificationEvent) sanitizeRemote() bool {
+	if !ValidRemoteSessionID(e.ChildSessionID) {
+		return false
+	}
+	if e.TargetSessionID != "" && !ValidRemoteSessionID(e.TargetSessionID) {
+		return false
+	}
+	cleanFields(&e.ChildTitle, &e.Profile, &e.FromStatus, &e.ToStatus, &e.Substate,
+		&e.TargetKind, &e.DeliveryResult, &e.Kind, &e.DoneStatus, &e.SourceRemote,
+		&e.DeadLetterReason, &e.Tier, &e.Trigger)
+	e.DoneSummary = termtext.CleanText(e.DoneSummary)
+	e.Text = termtext.CleanText(e.Text)
+	return true
+}
+
+// sanitizeRemoteRecords drops the records sanitizeRemote refuses and cleans
+// the rest.
+func sanitizeRemoteRecords(remote string, records []TransitionNotificationEvent) []TransitionNotificationEvent {
+	out := records[:0]
+	for i := range records {
+		if records[i].sanitizeRemote() {
+			out = append(out, records[i])
+			continue
+		}
+		sessionLog.Warn("remote_record_refused", slog.String("remote", remote), slog.String("reason", "malformed id"))
+	}
+	return out
 }
 
 // CleanRemoteText cleans a spawn-failure record a remote sent: the one-line

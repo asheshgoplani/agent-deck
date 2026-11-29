@@ -15,6 +15,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/cards"
 	"github.com/asheshgoplani/agent-deck/internal/recall/query"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // Recall phase 4, remote (docs/recall.md "Remote"): the federated query is
@@ -123,7 +124,8 @@ func remoteRecallUnsupported(args []string, code int, stdout, stderr string) (re
 	}
 	const marker = "unknown recall command: "
 	if idx := strings.Index(combined, marker); idx >= 0 {
-		verb := strings.TrimSpace(strings.SplitN(combined[idx+len(marker):], "\n", 2)[0])
+		// The verb is the remote's text and ends up in a printed error.
+		verb := strings.TrimSpace(termtext.CleanField(strings.SplitN(combined[idx+len(marker):], "\n", 2)[0]))
 		if verb != "" {
 			return reasonPredatesRecall + " " + verb, true
 		}
@@ -249,7 +251,7 @@ func queryOneRemote(ctx context.Context, name string, runner remoteSearchRunner,
 			res.Error = remoteRecallUnsupportedMessage(name, version, reason)
 			return res
 		}
-		res.Error = fmt.Sprintf("remote %q: %v", name, err)
+		res.Error = fmt.Sprintf("remote %q: %s", name, termtext.CleanLines(err.Error()))
 		return res
 	}
 	var reply struct {
@@ -262,11 +264,14 @@ func queryOneRemote(ctx context.Context, name string, runner remoteSearchRunner,
 		return res
 	}
 	if !reply.Success && reply.Error != "" {
-		res.Error = fmt.Sprintf("remote %q: %s", name, reply.Error)
+		res.Error = fmt.Sprintf("remote %q: %s", name, termtext.CleanLines(reply.Error))
 		return res
 	}
 	res.Hits, res.Candidates = reply.Result.Hits, reply.Result.Candidates
+	// Decoded unchanged, cleaned here: the hits are printed by
+	// recall search --remote.
 	for i := range res.Hits {
+		cleanRemoteHit(&res.Hits[i])
 		res.Hits[i].Remote = name
 	}
 	return res
@@ -474,4 +479,13 @@ stops at the brief tier.`)
 	}
 	fmt.Printf("pulled from %s (host %s): %d session(s), %d card(s), %d artifact(s), %d edge(s)\n",
 		res.Alias, res.HostUID, res.Sessions, res.Cards, res.Artifacts, res.Edges)
+}
+
+// cleanRemoteHit makes the printable fields of a hit a remote returned safe
+// to print (termtext.CleanField; the snippet keeps its lines).
+func cleanRemoteHit(h *query.Hit) {
+	for _, f := range []*string{&h.Harness, &h.Profile, &h.NativeID, &h.DeckID, &h.Title, &h.CWD, &h.HostUID} {
+		*f = termtext.CleanField(*f)
+	}
+	h.Snippet = termtext.CleanText(h.Snippet)
 }
