@@ -1450,6 +1450,9 @@ func main() {
 		if server.WeakOwnerToken() {
 			homeModel.AddStartupNotice(weakOwnerTokenWarning)
 		}
+		if notice := refusedTokenNotice(server.RefusedAssistantTokens()); notice != "" {
+			homeModel.AddStartupNotice(notice)
+		}
 		if notice := legacyTokenNotice(server.LegacyAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
 		}

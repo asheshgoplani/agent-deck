@@ -64,3 +64,39 @@ func TestLegacyTokenNotice(t *testing.T) {
 		t.Fatalf("two legacy tokens: %q", two)
 	}
 }
+
+// The TUI footer names refused (no_owner_auth) tokens too: the startup
+// warning about them goes to stderr, which the TUI hides.
+func TestRefusedTokenNotice(t *testing.T) {
+	if got := refusedTokenNotice(nil); got != "" {
+		t.Fatalf("notice without refused tokens = %q, want none", got)
+	}
+	one := refusedTokenNotice([]string{"planted"})
+	if !strings.Contains(one, "Refused") || !strings.Contains(one, `"planted"`) || !strings.Contains(one, "agent-deck connect list") {
+		t.Fatalf("one refused token: %q", one)
+	}
+	if two := refusedTokenNotice([]string{"a", "b"}); !strings.Contains(two, "2 assistant tokens") {
+		t.Fatalf("two refused tokens: %q", two)
+	}
+}
+
+// `connect list` says which tokens an owner-token server refuses now and
+// which are legacy (accepted for now), each with the command to fix it; a
+// CLI token gets no line.
+func TestConnectListNotes(t *testing.T) {
+	recs := []assistant.Record{
+		{Name: "planted", Assistant: "any", Scopes: []assistant.Scope{assistant.ScopeRead}, MintedVia: assistant.MintedViaWeb, NoOwnerAuth: true},
+		{Name: "old-phone", Assistant: "mcp", Scopes: []assistant.Scope{assistant.ScopeRead}},
+		{Name: "cli", Assistant: "mcp", Scopes: []assistant.Scope{assistant.ScopeRead}, MintedVia: assistant.MintedViaCLI},
+	}
+	lines := connectListNotes(recs)
+	if len(lines) != 2 {
+		t.Fatalf("notes = %q, want one for planted and one for old-phone", lines)
+	}
+	if !strings.HasPrefix(lines[0], "Refused:") || !strings.Contains(lines[0], `"planted"`) || !strings.Contains(lines[0], "connect revoke planted") {
+		t.Fatalf("refused note: %q", lines[0])
+	}
+	if !strings.HasPrefix(lines[1], "Re-issue this token:") || !strings.Contains(lines[1], `"old-phone"`) {
+		t.Fatalf("legacy note: %q", lines[1])
+	}
+}

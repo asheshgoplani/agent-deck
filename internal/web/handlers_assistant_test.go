@@ -255,6 +255,12 @@ func TestAssistantToken_MintedWithoutOwnerAuthRefusedUnderOwnerToken(t *testing.
 	if rr := serve(locked, http.MethodGet, "/api/assistant/v1/sessions", "Bearer "+cliTok, ""); rr.Code != http.StatusOK {
 		t.Fatalf("CLI token on an owner-token server = %d, want 200", rr.Code)
 	}
+	if got := locked.RefusedAssistantTokens(); len(got) != 1 || got[0] != "planted" {
+		t.Fatalf("RefusedAssistantTokens = %v, want [planted] (for the TUI notice)", got)
+	}
+	if got := open.RefusedAssistantTokens(); len(got) != 0 {
+		t.Fatalf("RefusedAssistantTokens without an owner token = %v, want none", got)
+	}
 	owned := mint(locked, "Bearer owner-secret", "owned")
 	if rr := serve(locked, http.MethodGet, "/api/assistant/v1/sessions", "Bearer "+owned, ""); rr.Code != http.StatusOK {
 		t.Fatalf("token minted under owner auth = %d, want 200", rr.Code)

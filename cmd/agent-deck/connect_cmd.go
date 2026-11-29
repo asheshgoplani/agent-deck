@@ -209,11 +209,14 @@ func handleConnectList(args []string) {
 			TokenFile string            `json:"token_file"`
 			// NeedsReissue: a legacy token without provenance, still
 			// accepted; a later release refuses it on an owner-token server.
-			NeedsReissue bool `json:"needs_reissue,omitempty"`
+			NeedsReissue bool `json:"needs_reissue"`
+			// RefusedUnderOwnerToken: minted over the web API while the
+			// server had no owner token; an owner-token server refuses it.
+			RefusedUnderOwnerToken bool `json:"refused_under_owner_token"`
 		}
 		rows := make([]row, 0, len(recs))
 		for _, r := range recs {
-			rows = append(rows, row{r.Name, r.Assistant, r.Scopes, r.Profile, r.CreatedAt, store.TokenFile(r.Name), r.NeedsReissue()})
+			rows = append(rows, row{r.Name, r.Assistant, r.Scopes, r.Profile, r.CreatedAt, store.TokenFile(r.Name), r.NeedsReissue(), r.RefusedUnderOwnerToken()})
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
@@ -230,11 +233,25 @@ func handleConnectList(args []string) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Name, r.Assistant, assistant.ScopeList(r.Scopes), r.Profile, r.CreatedAt.Local().Format("2006-01-02 15:04"))
 	}
 	_ = tw.Flush()
+	for _, line := range connectListNotes(recs) {
+		fmt.Println(line)
+	}
+}
+
+// connectListNotes are the lines `connect list` prints under the table for
+// tokens that need action: refused now by an owner-token server, or legacy
+// (accepted for now, refused by a later release).
+func connectListNotes(recs []assistant.Record) []string {
+	var lines []string
 	for _, r := range recs {
-		if r.NeedsReissue() {
-			fmt.Printf("Re-issue this token: %q is from an older agent-deck and a later release will refuse it under an owner token: %s\n", r.Name, assistant.ReissueCommand(r))
+		switch {
+		case r.RefusedUnderOwnerToken():
+			lines = append(lines, fmt.Sprintf("Refused: %q was created while the web server had no owner token; a web server with an owner token refuses it. Re-issue it with `%s` or revoke it with `agent-deck connect revoke %s`.", r.Name, assistant.ReissueCommand(r), r.Name))
+		case r.NeedsReissue():
+			lines = append(lines, fmt.Sprintf("Re-issue this token: %q is from an older agent-deck and a later release will refuse it under an owner token: %s", r.Name, assistant.ReissueCommand(r)))
 		}
 	}
+	return lines
 }
 
 func handleConnectRevoke(args []string) {

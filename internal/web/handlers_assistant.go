@@ -46,6 +46,17 @@ func (s *Server) SetAssistantService(svc *assistant.Service, command string) {
 // should be re-issued. It is empty without an owner token or without
 // assistant routes.
 func (s *Server) LegacyAssistantTokens() []string {
+	return s.assistantTokensWhere(assistant.Record.NeedsReissue)
+}
+
+// RefusedAssistantTokens names the assistant tokens this owner-token server
+// refuses (minted over the web API while it had no owner token), for the
+// TUI notice. It is empty without an owner token or assistant routes.
+func (s *Server) RefusedAssistantTokens() []string {
+	return s.assistantTokensWhere(assistant.Record.RefusedUnderOwnerToken)
+}
+
+func (s *Server) assistantTokensWhere(match func(assistant.Record) bool) []string {
 	if s.cfg.Token == "" || s.assistant == nil {
 		return nil
 	}
@@ -55,7 +66,7 @@ func (s *Server) LegacyAssistantTokens() []string {
 	}
 	var names []string
 	for _, rec := range recs {
-		if rec.NeedsReissue() {
+		if match(rec) {
 			names = append(names, rec.Name)
 		}
 	}

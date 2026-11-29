@@ -269,6 +269,19 @@ func legacyTokenNotice(names []string) string {
 	}
 }
 
+// refusedTokenNotice is the TUI footer notice for assistant tokens this
+// owner-token web server refuses: minted while it had no owner token.
+func refusedTokenNotice(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Refused: assistant token %q was created while the web server had no owner token; re-issue it (see agent-deck connect list)", names[0])
+	default:
+		return fmt.Sprintf("Refused: %d assistant tokens were created while the web server had no owner token; re-issue them (see agent-deck connect list)", len(names))
+	}
+}
+
 // maxWebTokenFileSize bounds a --token-file read. A bearer token is a short
 // single-line secret; refusing to slurp an arbitrarily large file keeps a
 // mistyped path (a log, a core dump, /dev/zero) from being read into memory

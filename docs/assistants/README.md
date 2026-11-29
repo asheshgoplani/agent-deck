@@ -72,7 +72,8 @@ Tokens from agent-deck v1.16.42 and earlier do not record whether an owner token
 owner token still accepts them, but logs one warning per token, shows "Re-issue this token" on the `/connect` page, in
 `agent-deck connect list` and in the TUI footer, and prints the command to re-issue it at startup. Re-issue them (`agent-deck connect <kind>
 --name <name>`, which rotates the token: update the client) or revoke them; a later release will refuse them under an
-owner token. A token made on the `/connect` page while the server had no owner token is refused there already.
+owner token. A token made on the `/connect` page while the server had no owner token is refused there already; `agent-deck
+connect list` and the TUI footer name such tokens too (`--json`: `refused_under_owner_token`, next to `needs_reissue`).
 
 Limits per token: 120 read and 10 write calls per minute. Tokens are stored only as a hash in `assistants.json`; the token
 itself is in `assistants/<name>.token` (0600) in the agent-deck data directory.
