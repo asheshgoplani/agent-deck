@@ -23,9 +23,9 @@ panes are untouched: they receive the raw bytes exactly as typed.
 A fresh install (no `config.toml`, no sessions) opens a **Welcome** instead of
 the setup wizard. It shows once; `Esc` skips it and it does not come back.
 
-- It lists Claude Code, Codex, Gemini CLI and Pi as installed or not, with the
-  install command for each missing one, and offers a plain shell when none is
-  installed.
+- It lists Claude Code, Codex, Gemini CLI, Antigravity CLI and Pi as installed
+  or not, with the install command for each missing one, and offers a plain
+  shell when none is installed.
 - For Claude and Codex it shows whether you are signed in, from the tool's own
   status command (`claude auth status`, `codex login status`; only the exit
   code is read). `l` on a tool that is not signed in starts a session running
