@@ -3,7 +3,7 @@
 import { html } from 'htm/preact'
 import { menuModelSignal } from './dataModel.js'
 import { connectionSignal, systemStatsSignal, settingsSignal } from './state.js'
-import { openWhatsNew } from './version.js'
+import { isReleaseVersion, openWhatsNew } from './version.js'
 import { profileSignal } from './uiState.js'
 
 export function Footer() {
@@ -17,7 +17,8 @@ export function Footer() {
   const cpu = stats?.cpu?.usage_percent
   const mem = stats?.memory?.usage_percent
   const settings = settingsSignal.value
-  const version = settings && settings.version
+  // Only a release version (dev and Go pseudo versions of local builds stay out of the footer).
+  const version = settings && isReleaseVersion(settings.version) && settings.version
   const update = settings && settings.updateAvailable === true && settings.latestVersion
   return html`
     <div class="footer">

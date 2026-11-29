@@ -28,4 +28,10 @@ describe('Footer version', () => {
     const c = await mount(null)
     expect(c.querySelector('[data-testid="footer-version"]')).toBeNull()
   })
+  it('shows nothing for a dev or Go pseudo version (a build without a release version)', async () => {
+    for (const v of ['dev', '1.16.42-0.20261129094136-b0321b21547d+dirty', 'v0.0.0-20261129-abcdef']) {
+      const c = await mount({ version: v, latestVersion: '1.16.42', updateAvailable: true })
+      expect(c.querySelector('[data-testid="footer-version"]')).toBeNull()
+    }
+  })
 })
