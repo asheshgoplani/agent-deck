@@ -12,7 +12,9 @@ import "testing"
 
 const (
 	devinBusyStatusLine = "⠇ Running tools · 5m 13s (esc twice to interrupt)"
-	devinIdleComposer   = "Type @ to mention files · Use /help to see all available slash commands"
+	devinBusyComposer   = "❭ Guide Devin while it works"
+	devinIdleComposer   = "❭ Ask Devin to build features, fix bugs, or work on your code"
+	devinIdleFooterHint = "Type @ to mention files and add them as context"
 	devinBlockedLine    = "blocked:kind=question"
 	devinAwaitingBanner = "Devin is awaiting instructions"
 )
@@ -75,36 +77,48 @@ func TestDefaultRawPatterns_Devin(t *testing.T) {
 		t.Fatalf("CompilePatterns: %v", err)
 	}
 
-	// The live status line is the busy signal.
-	busyMatched := false
-	for _, s := range resolved.BusyStrings {
-		if containsFold(devinBusyStatusLine, s) {
-			busyMatched = true
+	// The live status line is the busy signal, and so is the busy-state
+	// composer placeholder.
+	for _, line := range []string{devinBusyStatusLine, devinBusyComposer} {
+		busyMatched := false
+		for _, s := range resolved.BusyStrings {
+			if containsFold(line, s) {
+				busyMatched = true
+			}
 		}
-	}
-	for _, re := range resolved.BusyRegexps {
-		if re.MatchString(devinBusyStatusLine) {
-			busyMatched = true
+		for _, re := range resolved.BusyRegexps {
+			if re.MatchString(line) {
+				busyMatched = true
+			}
 		}
-	}
-	if !busyMatched {
-		t.Errorf("no busy pattern matches the live status line %q", devinBusyStatusLine)
+		if !busyMatched {
+			t.Errorf("no busy pattern matches %q", line)
+		}
 	}
 
-	// The idle composer hint is the waiting signal.
-	promptMatched := false
-	for _, re := range resolved.PromptRegexps {
-		if re.MatchString(devinIdleComposer) {
-			promptMatched = true
+	// The idle composer placeholder and footer hint are the waiting
+	// signals. Plain patterns land in PromptStrings, not PromptRegexps.
+	for _, line := range []string{devinIdleComposer, devinIdleFooterHint} {
+		promptMatched := false
+		for _, s := range resolved.PromptStrings {
+			if containsFold(line, s) {
+				promptMatched = true
+			}
 		}
-	}
-	if !promptMatched {
-		t.Errorf("no prompt pattern matches the idle composer %q", devinIdleComposer)
-	}
-	// The composer must NOT read as busy.
-	for _, s := range resolved.BusyStrings {
-		if containsFold(devinIdleComposer, s) {
-			t.Errorf("busy pattern %q matches the idle composer", s)
+		for _, re := range resolved.PromptRegexps {
+			if re.MatchString(line) {
+				promptMatched = true
+			}
+		}
+		if !promptMatched {
+			t.Errorf("no prompt pattern matches %q", line)
+		}
+		// Idle signals must NOT read as busy, or a waiting pane would show a
+		// spinner forever (busy is checked before prompt in the detector).
+		for _, s := range resolved.BusyStrings {
+			if containsFold(line, s) {
+				t.Errorf("busy pattern %q matches idle frame %q", s, line)
+			}
 		}
 	}
 
@@ -122,6 +136,9 @@ func TestPromptDetector_Devin(t *testing.T) {
 
 	if d.HasPrompt(devinBusyStatusLine) {
 		t.Error("a live status line was reported as waiting")
+	}
+	if d.HasPrompt(devinBusyComposer) {
+		t.Error("the busy-state composer was reported as waiting")
 	}
 	if !d.HasPrompt(devinIdleComposer) {
 		t.Error("the idle composer was not detected as waiting")

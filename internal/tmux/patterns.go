@@ -327,19 +327,24 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 		// prose and would false-match transcript text — "esc twice to
 		// interrupt" already covers every state that shows them.
 		//
-		// "blocked:kind=" (question / permission / auth) and the auth,
-		// crash and sleep banners all end in a request for user input, so
-		// they are prompt patterns, not busy ones. The footer hint strings
-		// only render with the live idle composer.
+		// The composer's placeholder doubles as a state marker: idle it
+		// reads "Ask Devin to build features, fix bugs, or work on your
+		// code"; while a turn runs it reads "Guide Devin while it works"
+		// (both live captures). "blocked:kind=" (question / permission /
+		// auth) and the auth, crash and sleep banners all end in a request
+		// for user input, so they are prompt patterns, not busy ones. The
+		// footer hint strings only render with the live idle composer.
 		return &RawPatterns{
 			BusyPatterns: []string{
 				"esc twice to interrupt",
+				"Guide Devin while it works",
 				"Running tools",
 				"Subagent(s) running",
 				"Answering a side question",
 				"Retrying connection",
 			},
 			PromptPatterns: []string{
+				"Ask Devin to build features, fix bugs, or work on your code",
 				"Type @ to mention files",
 				"Use /help to see all available slash commands",
 				"Use Shift+Tab to cycle permission modes",

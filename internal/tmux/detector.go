@@ -203,6 +203,7 @@ func (d *PromptDetector) hasDevinPrompt(content string) bool {
 // BusyPatterns/PromptPatterns in patterns.go. Keep them in sync.
 var devinBusyCues = []string{
 	"esc twice to interrupt",
+	"guide devin while it works",
 	"running tools",
 	"subagent(s) running",
 	"answering a side question",
@@ -210,6 +211,7 @@ var devinBusyCues = []string{
 }
 
 var devinWaitingCues = []string{
+	"ask devin to build features, fix bugs, or work on your code",
 	"type @ to mention files",
 	"use /help to see all available slash commands",
 	"use shift+tab to cycle permission modes",
