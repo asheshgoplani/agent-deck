@@ -10,8 +10,10 @@ import { PhoneShell } from '../../../internal/web/static/app/PhoneShell.js'
 import { sessionsSignal, sessionsLoadedSignal, selectedIdSignal, selectSession, mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
 import { groupExpandedSignal } from '../../../internal/web/static/app/uiState.js'
 import { phoneDesktopSignal } from '../../../internal/web/static/app/phoneLayout.js'
+import { addToast, toastsSignal } from '../../../internal/web/static/app/toasts.js'
 
 const terminal = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }))
+const chat = vi.hoisted(() => ({ mounts: 0 }))
 vi.mock('../../../internal/web/static/app/TerminalPanel.js', () => ({
   TerminalPanel: () => {
     useEffect(() => { terminal.mounts++; return () => { terminal.unmounts++ } }, [])
@@ -19,7 +21,10 @@ vi.mock('../../../internal/web/static/app/TerminalPanel.js', () => ({
   },
 }))
 vi.mock('../../../internal/web/static/app/SessionChat.js', () => ({
-  SessionChat: ({ sessionId, active }) => html`<div data-testid="chat" data-active=${String(active)}>chat ${sessionId}</div>`,
+  SessionChat: ({ sessionId, active }) => {
+    useEffect(() => { chat.mounts++ }, [])
+    return html`<div data-testid="chat" data-active=${String(active)}>chat ${sessionId}</div>`
+  },
 }))
 
 const group = (path, sessionCount = 1) => ({ type: 'group', level: path.split('/').length - 1,
@@ -35,6 +40,8 @@ beforeEach(() => {
   localStorage.clear()
   terminal.mounts = 0
   terminal.unmounts = 0
+  chat.mounts = 0
+  toastsSignal.value = []
   container = document.body.appendChild(document.createElement('div'))
   window.history.replaceState(null, '', '/')
   mutationsEnabledSignal.value = false
@@ -148,4 +155,32 @@ it('switches this browser to the desktop layout', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Use desktop layout' }))
   expect(phoneDesktopSignal.value).toBe(true)
   expect(localStorage.getItem('agentdeck.phoneDesktop')).toBe('true')
+})
+
+it('shows toasts, such as the path a file link copied', async () => {
+  mount()
+  addToast("Local file links can't open in the browser. Path copied: /srv/reports/a.txt", 'info')
+  expect(await screen.findByText(/Path copied: \/srv\/reports\/a\.txt/)).toBeInTheDocument()
+})
+
+it('waits for the session list on a cold /s/{id} load, so a shell never asks for a chat', async () => {
+  sessionsSignal.value = []
+  sessionsLoadedSignal.value = false
+  window.history.replaceState(null, '', '/s/Box')
+  selectSession('Box')
+  mount()
+  await new Promise(r => setTimeout(r, 50))
+  expect(chat.mounts).toBe(0)
+  sessionsSignal.value = [group('ops'), session('Box', 'ops', { tool: 'shell' })]
+  sessionsLoadedSignal.value = true
+  expect(await screen.findByTestId('terminal')).toBeInTheDocument()
+  expect(chat.mounts).toBe(0)
+  expect(screen.queryByRole('group', { name: 'Session view' })).toBeNull()
+})
+
+it('opens Chat for a session the list does not have once the list has loaded', async () => {
+  window.history.replaceState(null, '', '/s/Gone')
+  selectSession('Gone')
+  mount()
+  expect(await screen.findByTestId('chat')).toHaveAttribute('data-active', 'true')
 })

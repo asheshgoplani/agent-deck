@@ -8,6 +8,7 @@ import { groupExpandedSignal } from './uiState.js'
 import { useDesktopLayout } from './phoneLayout.js'
 import { useLazyComponent } from './lazyModule.js'
 import { installViewportInsets } from './viewportInsets.js'
+import { ToastContainer } from './Toast.js'
 import { ATTENTION_LABELS, attentionCount, sessionAttention } from './sessionAttention.js'
 
 function statusLabel(session) {
@@ -63,14 +64,17 @@ function SessionList({ onOpen }) {
 
 function SessionScreen({ id, onBack }) {
   const session = menuModelSignal.value.sessions.find(s => s.id === id)
+  // On a cold /s/{id} load the tool is unknown until the first session list
+  // arrives, so wait for it instead of opening Chat for what may be a shell.
+  const pending = !session && !sessionsLoadedSignal.value
   // A shell has no chat, so it opens straight in Terminal.
   const shell = session?.tool === 'shell'
   const [tab, setTab] = useState('chat')
   const [terminalUsed, setTerminalUsed] = useState(false)
   const terminalShown = shell || tab === 'terminal'
   // Mounted on first use, then kept: unmounting would close the WebSocket.
-  const Terminal = useLazyComponent(shell || terminalUsed, () => import('./TerminalPanel.js'), 'phoneTerminal', m => m.TerminalPanel)
-  const Chat = useLazyComponent(!shell, () => import('./SessionChat.js'), 'sessionChat', m => m.SessionChat)
+  const Terminal = useLazyComponent(!pending && (shell || terminalUsed), () => import('./TerminalPanel.js'), 'phoneTerminal', m => m.TerminalPanel)
+  const Chat = useLazyComponent(!pending && !shell, () => import('./SessionChat.js'), 'sessionChat', m => m.SessionChat)
   const choose = next => {
     setTab(next)
     if (next === 'terminal') setTerminalUsed(true)
@@ -81,13 +85,14 @@ function SessionScreen({ id, onBack }) {
       <h1>${session?.title || 'Session'}</h1>
       ${session && html`<${StatusMarker} session=${session}/>`}
     </header>
-    ${!shell && html`<div class="phone-tabs" role="group" aria-label="Session view">
+    ${pending && html`<p class="phone-pending" role="status">Loading…</p>`}
+    ${!pending && !shell && html`<div class="phone-tabs" role="group" aria-label="Session view">
       ${['chat', 'terminal'].map(mode => html`
         <button key=${mode} type="button" aria-pressed=${tab === mode} onClick=${() => choose(mode)}>
           ${mode === 'chat' ? 'Chat' : 'Terminal'}
         </button>`)}
     </div>`}
-    ${!shell && html`<div class="phone-chat" hidden=${terminalShown}>
+    ${!pending && !shell && html`<div class="phone-chat" hidden=${terminalShown}>
       ${Chat ? html`<${Chat} key=${id} sessionId=${id} active=${!terminalShown}/>` : html`<p role="status">Loading chat…</p>`}
     </div>`}
     ${Terminal && html`<div class="phone-terminal" hidden=${!terminalShown}><${Terminal}/></div>`}
@@ -123,5 +128,6 @@ export function PhoneShell() {
   return html`<div class="phone-shell" data-testid="phone-shell">
     <div hidden=${!!id} class="phone-screen"><${SessionList} onOpen=${open}/></div>
     ${id && html`<div class="phone-screen"><${SessionScreen} key=${id} id=${id} onBack=${back}/></div>`}
+    <${ToastContainer}/>
   </div>`
 }

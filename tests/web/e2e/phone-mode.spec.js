@@ -86,6 +86,21 @@ test.describe('phone mode', () => {
     await expect(page.getByTestId('phone-shell')).toBeVisible()
   })
 
+  test('keeps the Phone layout button under an open dialog', async ({ page }) => {
+    await setPhoneView(page, true)
+    await page.goto('/')
+    await page.getByTestId('phone-shell').getByRole('button', { name: 'Use desktop layout' }).click()
+    const button = page.getByRole('button', { name: 'Phone layout' })
+    await expect(button).toBeVisible()
+    await page.keyboard.press('Control+k')
+    await expect(page.locator('[data-testid="command-palette"]')).toBeVisible()
+    const onTop = await button.evaluate(b => {
+      const r = b.getBoundingClientRect()
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+    })
+    expect(onTop).toBe(false)
+  })
+
   test('keeps the desktop layout when the switch is off', async ({ page }) => {
     await setPhoneView(page, false)
     await page.goto('/')
