@@ -51,7 +51,7 @@ const todosPanelRefresh = 2 * time.Second
 type todosPanelTickMsg struct{ gen int }
 
 func NewTodosPanel(profile string) *TodosPanel {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "what to do"
 	ti.CharLimit = todos.MaxTextRunes
 	return &TodosPanel{

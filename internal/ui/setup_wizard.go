@@ -50,7 +50,7 @@ const (
 // NewSetupWizard creates a new setup wizard
 func NewSetupWizard() *SetupWizard {
 	// Create config dir input
-	configInput := textinput.New()
+	configInput := newTextInput()
 	configInput.Placeholder = "~/.claude"
 	configInput.CharLimit = 256
 	configInput.Width = 40

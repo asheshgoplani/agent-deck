@@ -184,7 +184,7 @@ func (c reportCopier) copy(text string, browserHere bool) (string, error) {
 
 // NewReportDialog returns a hidden dialog wired to internal/issuereport.
 func NewReportDialog() *ReportDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.CharLimit = 200
 	ti.Placeholder = "short summary (optional)"
@@ -206,7 +206,7 @@ func NewReportDialog() *ReportDialog {
 }
 
 func newReportTextarea() textarea.Model {
-	ta := textarea.New()
+	ta := newTextarea()
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
 	ta.CharLimit = 4000

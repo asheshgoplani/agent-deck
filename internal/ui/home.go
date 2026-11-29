@@ -8873,7 +8873,7 @@ func (h *Home) renderSessionItem(
 	if inst.IsSSH() {
 		host := inst.SSHHost
 		host = truncateDisplay(host, 20, "...")
-		sshStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // yellow
+		sshStyle := lipgloss.NewStyle().Foreground(ColorYellow)
 		if selected {
 			sshStyle = SessionStatusSelStyle
 		}

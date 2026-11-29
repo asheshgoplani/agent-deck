@@ -97,6 +97,11 @@ var (
 	ColorBrandRunning lipgloss.CompleteColor
 	ColorBrandWaiting lipgloss.CompleteColor
 	ColorBrandIdle    lipgloss.CompleteColor
+
+	// colorDropdownBg is the background of floating menus and input fields:
+	// one step off Surface toward Text. The built-in palettes keep their tuned
+	// values; a [theme_colors] surface override derives it from that surface.
+	colorDropdownBg lipgloss.Color
 )
 
 // themeMu protects global color/style variables during live theme switches.
@@ -121,6 +126,10 @@ func InitTheme(theme string) {
 	initStyles()
 }
 
+// dropdownStep is how far colorDropdownBg moves from Surface toward Text when
+// it is derived from an overridden surface.
+const dropdownStep = 0.06
+
 func setPalette(theme Theme) {
 	if theme == ThemeLight {
 		currentTheme = ThemeLight
@@ -140,6 +149,7 @@ func setPalette(theme Theme) {
 		ColorBrandRunning = lightColors.BrandRunning
 		ColorBrandWaiting = lightColors.BrandWaiting
 		ColorBrandIdle = lightColors.BrandIdle
+		colorDropdownBg = lipgloss.Color("#dcdde2")
 	} else {
 		currentTheme = ThemeDark
 		ColorBg = darkColors.Bg
@@ -158,12 +168,20 @@ func setPalette(theme Theme) {
 		ColorBrandRunning = darkColors.BrandRunning
 		ColorBrandWaiting = darkColors.BrandWaiting
 		ColorBrandIdle = darkColors.BrandIdle
+		colorDropdownBg = lipgloss.Color("#292e42")
 	}
 }
 
 // applyColorOverrides replaces the palette entries named in overrides.
 // Unknown keys and values that are not #rrggbb are skipped with a warning.
+// brand_running, brand_waiting and brand_idle set the brand mark dots, and an
+// overridden surface also re-derives the floating menu background from it.
 func applyColorOverrides(overrides map[string]string) {
+	brands := map[string]*lipgloss.CompleteColor{
+		"brand_running": &ColorBrandRunning,
+		"brand_waiting": &ColorBrandWaiting,
+		"brand_idle":    &ColorBrandIdle,
+	}
 	slots := map[string]*lipgloss.Color{
 		"bg":       &ColorBg,
 		"surface":  &ColorSurface,
@@ -179,15 +197,61 @@ func applyColorOverrides(overrides map[string]string) {
 		"red":      &ColorRed,
 		"comment":  &ColorComment,
 	}
+	surfaceSet := false
 	for key, value := range overrides {
-		slot, ok := slots[strings.ToLower(strings.TrimSpace(key))]
+		name := strings.ToLower(strings.TrimSpace(key))
 		value = strings.TrimSpace(value)
-		if !ok || !isHexColor(value) {
+		slot, isSlot := slots[name]
+		brand, isBrand := brands[name]
+		if (!isSlot && !isBrand) || !isHexColor(value) {
 			uiLog.Warn("theme_color_ignored", slog.String("key", key), slog.String("value", value))
 			continue
 		}
+		if isBrand {
+			// One hex for every profile: lipgloss converts it down for
+			// 256-color and 16-color terminals.
+			*brand = lipgloss.CompleteColor{TrueColor: value, ANSI256: value, ANSI: value}
+			continue
+		}
 		*slot = lipgloss.Color(value)
+		surfaceSet = surfaceSet || name == "surface"
 	}
+	if surfaceSet {
+		colorDropdownBg = mixHex(ColorSurface, ColorText, dropdownStep)
+	}
+}
+
+// mixHex returns a moved fraction t of the way from a to b. Both must be
+// #rrggbb (applyColorOverrides validates them); otherwise a is returned.
+func mixHex(a, b lipgloss.Color, t float64) lipgloss.Color {
+	ar, ag, ab, okA := hexRGB(string(a))
+	br, bg, bb, okB := hexRGB(string(b))
+	if !okA || !okB {
+		return a
+	}
+	mix := func(x, y uint8) uint8 { return uint8(float64(x) + (float64(y)-float64(x))*t + 0.5) }
+	return lipgloss.Color(fmt.Sprintf("#%02x%02x%02x", mix(ar, br), mix(ag, bg), mix(ab, bb)))
+}
+
+func hexRGB(s string) (r, g, b uint8, ok bool) {
+	if !isHexColor(s) {
+		return 0, 0, 0, false
+	}
+	v, _ := strconv.ParseUint(s[1:], 16, 32)
+	return uint8(v >> 16), uint8(v >> 8), uint8(v), true
+}
+
+// paletteIsLight reports whether the active background is light. Light
+// backgrounds need captured dark ANSI backgrounds remapped in previews. It
+// reads the effective bg, so a light palette set through [theme_colors] gets
+// the remap whatever the theme key says; a non-hex bg falls back to the theme.
+func paletteIsLight() bool {
+	r, g, b, ok := hexRGB(string(ColorBg))
+	if !ok {
+		return currentTheme == ThemeLight
+	}
+	// Rec. 709 luma on 0..255.
+	return 0.2126*float64(r)+0.7152*float64(g)+0.0722*float64(b) > 127.5
 }
 
 func isHexColor(s string) bool {

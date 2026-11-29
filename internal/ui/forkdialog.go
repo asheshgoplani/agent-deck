@@ -62,17 +62,17 @@ type ForkDialog struct {
 
 // NewForkDialog creates a new fork dialog
 func NewForkDialog() *ForkDialog {
-	nameInput := textinput.New()
+	nameInput := newTextInput()
 	nameInput.Placeholder = "Session name"
 	nameInput.CharLimit = MaxNameLength
 	nameInput.Width = 40
 
-	groupInput := textinput.New()
+	groupInput := newTextInput()
 	groupInput.Placeholder = "Group path (optional)"
 	groupInput.CharLimit = 64
 	groupInput.Width = 40
 
-	branchInput := textinput.New()
+	branchInput := newTextInput()
 	branchInput.Placeholder = "fork/branch-name"
 	branchInput.CharLimit = 100
 	branchInput.Width = 40

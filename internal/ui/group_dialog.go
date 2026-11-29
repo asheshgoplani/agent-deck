@@ -65,13 +65,13 @@ const groupDialogInputWidth = 30
 
 // NewGroupDialog creates a new group dialog
 func NewGroupDialog() *GroupDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "Group name"
 	ti.CharLimit = 50
 	ti.Width = groupDialogInputWidth
 
 	// Issue #918: optional default working directory for new groups.
-	pi := textinput.New()
+	pi := newTextInput()
 	pi.Placeholder = "Default path (optional)"
 	pi.CharLimit = 1024
 	pi.Width = groupDialogInputWidth

@@ -38,7 +38,7 @@ type PromptInputDialog struct {
 
 // NewPromptInputDialog creates the inline prompt input (hidden).
 func NewPromptInputDialog() *PromptInputDialog {
-	ti := textarea.New()
+	ti := newTextarea()
 	ti.Placeholder = "Type a message…"
 	ti.CharLimit = 0
 	ti.ShowLineNumbers = false

@@ -56,7 +56,7 @@ func NewZoxidePicker() *ZoxidePicker {
 }
 
 func newZoxidePickerWithQueryFn(fn zoxideQueryFunc) *ZoxidePicker {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "fragment of a path you've visited"
 	ti.CharLimit = 256
 	ti.Width = 40

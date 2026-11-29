@@ -152,7 +152,7 @@ type GlobalSearch struct {
 
 // NewGlobalSearch creates the overlay without a source; SetSource wires it.
 func NewGlobalSearch() *GlobalSearch {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "Search every conversation on this machine..."
 	ti.Focus()
 	ti.CharLimit = 200

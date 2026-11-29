@@ -27,7 +27,7 @@ import (
 )
 
 func newNotesEditor() textarea.Model {
-	editor := textarea.New()
+	editor := newTextarea()
 	editor.ShowLineNumbers = false
 	editor.Placeholder = "Write notes for this session..."
 	editor.Prompt = ""

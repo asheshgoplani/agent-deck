@@ -651,7 +651,7 @@ func (h *Home) renderRemoteGroupItem(b *strings.Builder, item session.Item, sele
 // renderRemoteGroupItemSuffix is renderRemoteGroupItem with nameSuffix added
 // after a sub-group's name.
 func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item, selected bool, listWidth int, nameSuffix string) {
-	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow
+	nameStyle := lipgloss.NewStyle().Foreground(ColorYellow).Bold(true)
 	countStyle := DimStyle
 	expandIcon := "▾"
 	if h.isRemoteGroupCollapsed(item.Path) {
@@ -853,9 +853,9 @@ func remoteStatusSuffix(running, waiting int, stale bool) string {
 // been taken yet so the header doesn't jitter on first paint. See #1103.
 //
 // Color thresholds:
-//   - green:  <  50ms        (lipgloss color 2)
-//   - yellow: 50-200ms       (color 3)
-//   - red:    > 200ms or offline (color 1)
+//   - green:  <  50ms        (ColorGreen)
+//   - yellow: 50-200ms       (ColorYellow)
+//   - red:    > 200ms or offline (ColorRed)
 func (h *Home) renderRemoteLatencyMarker(remoteName string, selected bool) string {
 	h.remoteLatencyMu.RLock()
 	lat, ok := h.remoteLatency[remoteName]
@@ -869,16 +869,16 @@ func (h *Home) renderRemoteLatencyMarker(remoteName string, selected bool) strin
 	switch {
 	case lat.Offline:
 		text = " · network offline"
-		color = lipgloss.Color("1") // red
+		color = ColorRed
 	case lat.MS < 50:
 		text = fmt.Sprintf(" · network %dms", lat.MS)
-		color = lipgloss.Color("2") // green
+		color = ColorGreen
 	case lat.MS <= 200:
 		text = fmt.Sprintf(" · network %dms", lat.MS)
-		color = lipgloss.Color("3") // yellow
+		color = ColorYellow
 	default:
 		text = fmt.Sprintf(" · network %dms", lat.MS)
-		color = lipgloss.Color("1") // red
+		color = ColorRed
 	}
 
 	style := lipgloss.NewStyle().Foreground(color)

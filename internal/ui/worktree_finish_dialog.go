@@ -39,7 +39,7 @@ type WorktreeFinishDialog struct {
 
 // NewWorktreeFinishDialog creates a new worktree finish dialog
 func NewWorktreeFinishDialog() *WorktreeFinishDialog {
-	targetInput := textinput.New()
+	targetInput := newTextInput()
 	targetInput.Placeholder = "main"
 	targetInput.CharLimit = 100
 	targetInput.Width = 30

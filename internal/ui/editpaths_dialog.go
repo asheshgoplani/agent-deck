@@ -38,7 +38,7 @@ type EditPathsDialog struct {
 }
 
 func NewEditPathsDialog() *EditPathsDialog {
-	pi := textinput.New()
+	pi := newTextInput()
 	pi.Placeholder = "/path/to/repo"
 	pi.CharLimit = 512
 	return &EditPathsDialog{pathInput: pi}

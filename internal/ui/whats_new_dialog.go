@@ -145,7 +145,7 @@ const whatsNewKeyGuard = 700 * time.Millisecond
 // NewWhatsNewDialog returns a hidden dialog wired to internal/reportloop and
 // the running agent-deck binary.
 func NewWhatsNewDialog() *WhatsNewDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.CharLimit = 500
 	ti.Placeholder = "optional: anything the maintainer should know"

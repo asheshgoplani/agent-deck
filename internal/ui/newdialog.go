@@ -506,13 +506,13 @@ func buildInheritedSettings(docker session.DockerSettings) []settingDisplay {
 // NewNewDialog creates a new NewDialog instance
 func NewNewDialog() *NewDialog {
 	// Create name input
-	nameInput := textinput.New()
+	nameInput := newTextInput()
 	nameInput.Placeholder = "session-name"
 	nameInput.Focus()
 	nameInput.CharLimit = MaxNameLength
 
 	// Create path input
-	pathInput := textinput.New()
+	pathInput := newTextInput()
 	pathInput.Placeholder = "~/project/path"
 	pathInput.CharLimit = 256
 	pathInput.ShowSuggestions = false // we use our own dropdown with filtering
@@ -524,17 +524,17 @@ func NewNewDialog() *NewDialog {
 	}
 
 	// Create command input
-	commandInput := textinput.New()
+	commandInput := newTextInput()
 	commandInput.Placeholder = "custom command"
 	commandInput.CharLimit = 100
 
 	// Optional per-session model/version override for supported tools.
-	modelInput := textinput.New()
+	modelInput := newTextInput()
 	modelInput.Placeholder = "tool default"
 	modelInput.CharLimit = 128
 
 	// Create branch input for worktree
-	branchInput := textinput.New()
+	branchInput := newTextInput()
 	branchInput.Placeholder = "feature/branch-name"
 	branchInput.CharLimit = 100
 
@@ -3973,13 +3973,10 @@ func renderSurfaceBox(style lipgloss.Style, content string) string {
 
 // renderSuggestionsDropdown renders the path suggestions as a standalone block
 // for overlay positioning. Returns empty string if no suggestions to show.
-// dropdownMenuBg returns a slightly elevated background color for floating menus.
-// Dark theme: one step brighter than Surface. Light theme: one step darker.
+// dropdownMenuBg returns a slightly elevated background color for floating
+// menus and input fields: one step off Surface toward Text (see colorDropdownBg).
 func dropdownMenuBg() lipgloss.Color {
-	if currentTheme == ThemeLight {
-		return lipgloss.Color("#dcdde2")
-	}
-	return lipgloss.Color("#292e42")
+	return colorDropdownBg
 }
 
 func (d *NewDialog) renderSuggestionsDropdown() string {
