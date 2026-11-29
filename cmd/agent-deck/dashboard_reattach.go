@@ -49,6 +49,24 @@ import (
 // it is the hosted one (see isDashboardHostChild).
 const dashboardHostSocket = "agent-deck-ui"
 
+// dashboardHostedEnv marks the hosted dashboard. $TMUX is dropped at startup
+// (see enterDashboardHostChild), so without this marker a self-restart
+// (restart hotkey, auto-update), which re-execs with the current
+// environment, would no longer know it is the hosted one and would attach
+// the host session to itself.
+const dashboardHostedEnv = "AGENT_DECK_DASHBOARD_HOSTED"
+
+// dashboardHostPassEnv are re-stated on the hosted dashboard's command line:
+// a running host server hands new sessions the environment of the launch
+// that started the server, so a later AGENTDECK_PROFILE=work agent-deck
+// would otherwise run another profile. Set ones are passed, unset ones are
+// removed. Values are names and paths, safe on a command line.
+var dashboardHostPassEnv = []string{
+	"AGENTDECK_PROFILE", "AGENTDECK_ACCOUNT",
+	"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+	"PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+}
+
 // primaryFreshness matches the ElectPrimary timeout used by the guard.
 const primaryFreshness = 30 * time.Second
 
@@ -106,8 +124,10 @@ func shouldHostDashboard(c hostConditions) bool {
 
 // dashboardHostCreateArgs starts the host server (if needed) with neutral
 // options and a detached session running this dashboard. One tmux
-// invocation, so the options are in place before the dashboard draws.
-func dashboardHostCreateArgs(name, exe string, args []string, width, height int) []string {
+// invocation, so the options are in place before the dashboard draws. env
+// is the launching environment; the command runs through envBin so the
+// dashboard gets this launch's profile and account, not the server's.
+func dashboardHostCreateArgs(name, envBin, exe string, args, env []string, width, height int) []string {
 	out := []string{"-L", dashboardHostSocket, "-f", "/dev/null", "start-server"}
 	for _, opt := range [][]string{
 		{"-g", "default-terminal", "screen-256color"},
@@ -126,8 +146,31 @@ func dashboardHostCreateArgs(name, exe string, args []string, width, height int)
 	if width > 0 && height > 0 {
 		out = append(out, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
 	}
-	out = append(out, exe)
+	out = append(out, envBin)
+	out = append(out, dashboardHostEnvArgs(env)...)
+	out = append(out, dashboardHostedEnv+"=1", exe)
 	return append(out, args...)
+}
+
+// dashboardHostEnvArgs is the env(1) prefix for dashboardHostPassEnv: -u
+// for every variable unset in env, then NAME=value for every set one
+// (options before assignments, as env(1) requires).
+func dashboardHostEnvArgs(env []string) []string {
+	set := map[string]string{}
+	for _, kv := range env {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			set[kv[:i]] = kv[i+1:]
+		}
+	}
+	var unset, assign []string
+	for _, k := range dashboardHostPassEnv {
+		if v, ok := set[k]; ok {
+			assign = append(assign, k+"="+v)
+		} else {
+			unset = append(unset, "-u", k)
+		}
+	}
+	return append(unset, assign...)
 }
 
 // dashboardHostAttachArgs attaches this terminal and detaches any other
@@ -136,12 +179,15 @@ func dashboardHostAttachArgs(name string) []string {
 	return []string{"-L", dashboardHostSocket, "attach-session", "-d", "-t", "=" + name}
 }
 
-// isDashboardHostChild reports whether this process runs in a pane of the
-// host server: $TMUX names the agent-deck-ui socket.
-func isDashboardHostChild(getenv func(string) string) bool {
+// isDashboardHostChild reports whether this process is the hosted
+// dashboard: $TMUX names the agent-deck-ui socket, or (after a self-restart,
+// $TMUX already dropped) the hosted marker is set, $TMUX is empty and the
+// parent is tmux (the host server). The parent check keeps a marker leaked
+// into some other process's environment from counting.
+func isDashboardHostChild(getenv func(string) string, parentIsTmux func() bool) bool {
 	raw := getenv("TMUX")
 	if raw == "" {
-		return false
+		return getenv(dashboardHostedEnv) == "1" && parentIsTmux()
 	}
 	path := raw
 	if i := strings.IndexByte(raw, ','); i >= 0 {
@@ -156,10 +202,14 @@ func isDashboardHostChild(getenv func(string) string) bool {
 // server, attaching to a session works, and the nested/outer-tmux guards
 // do not fire.
 func enterDashboardHostChild() {
-	if !isDashboardHostChild(os.Getenv) {
+	parentIsTmux := func() bool {
+		return strings.HasPrefix(filepath.Base(psField(os.Getppid(), "comm=")), "tmux")
+	}
+	if !isDashboardHostChild(os.Getenv, parentIsTmux) {
 		return
 	}
 	dashboardHosted = true
+	_ = os.Setenv(dashboardHostedEnv, "1")
 	_ = os.Unsetenv("TMUX")
 	_ = os.Unsetenv("TMUX_PANE")
 }
@@ -214,11 +264,17 @@ func dashboardHostExists(tmuxBin, name string) bool {
 }
 
 func createDashboardHost(tmuxBin, name, exe string, args []string) error {
+	envBin, err := exec.LookPath("env")
+	if err != nil {
+		return err
+	}
 	w, h, _ := term.GetSize(int(os.Stdout.Fd()))
-	cmd := exec.Command(tmuxBin, dashboardHostCreateArgs(name, exe, args, w, h)...)
-	// The new server and session take this environment, as inherited (the
-	// -p flag travels in args, not in AGENTDECK_PROFILE).
-	cmd.Env = inheritedEnviron()
+	// The environment as inherited (the -p flag travels in args, not in
+	// AGENTDECK_PROFILE). A new server takes all of it; an existing one gets
+	// the profile and account variables through env(1).
+	env := inheritedEnviron()
+	cmd := exec.Command(tmuxBin, dashboardHostCreateArgs(name, envBin, exe, args, env, w, h)...)
+	cmd.Env = env
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	if err := runBounded(cmd, 10*time.Second); err != nil {

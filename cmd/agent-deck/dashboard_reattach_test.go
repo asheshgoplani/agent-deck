@@ -216,7 +216,7 @@ func TestShouldHostDashboard(t *testing.T) {
 // status line, no user tmux.conf) and the newest terminal takes the
 // dashboard so two terminals never fight over it.
 func TestDashboardHostCommands(t *testing.T) {
-	create := dashboardHostCreateArgs("deck-work", "/usr/local/bin/agent-deck", []string{"-p", "work"}, 120, 40)
+	create := dashboardHostCreateArgs("deck-work", "/usr/bin/env", "/usr/local/bin/agent-deck", []string{"-p", "work"}, nil, 120, 40)
 	joined := strings.Join(create, " ")
 	for _, want := range []string{
 		"-L " + dashboardHostSocket, "-f /dev/null",
@@ -237,15 +237,67 @@ func TestDashboardHostCommands(t *testing.T) {
 func TestIsDashboardHostChild(t *testing.T) {
 	env := map[string]string{"TMUX": "/tmp/tmux-1000/" + dashboardHostSocket + ",123,0"}
 	get := func(k string) string { return env[k] }
-	if !isDashboardHostChild(get) {
+	parentTmux := true
+	parent := func() bool { return parentTmux }
+	if !isDashboardHostChild(get, parent) {
 		t.Fatal("child inside the host server not recognised")
 	}
 	env["TMUX"] = "/tmp/tmux-1000/default,123,0"
-	if isDashboardHostChild(get) {
+	if isDashboardHostChild(get, parent) {
 		t.Fatal("the user's own tmux must not count as the host")
 	}
 	env["TMUX"] = ""
-	if isDashboardHostChild(get) {
-		t.Fatal("no TMUX: not a host child")
+	if isDashboardHostChild(get, parent) {
+		t.Fatal("no TMUX and no marker: not a host child")
+	}
+	// Self-restart of the hosted dashboard: $TMUX was dropped at startup,
+	// the marker survives the re-exec and the parent is still the host
+	// server. It must stay "hosted", or it would attach the host to itself.
+	env[dashboardHostedEnv] = "1"
+	if !isDashboardHostChild(get, parent) {
+		t.Fatal("restarted hosted dashboard not recognised")
+	}
+	// The same marker leaked into an ordinary shell's environment.
+	parentTmux = false
+	if isDashboardHostChild(get, parent) {
+		t.Fatal("a leaked marker without a tmux parent must not count")
+	}
+	// Inside the user's own tmux the marker never counts.
+	parentTmux = true
+	env["TMUX"] = "/tmp/tmux-1000/default,123,0"
+	if isDashboardHostChild(get, parent) {
+		t.Fatal("marker inside the user's own tmux must not count")
+	}
+}
+
+// A running host server gives new sessions the environment of the launch
+// that started it. The command line re-states this launch's profile and
+// account (and removes the ones it does not have), and marks the child.
+func TestDashboardHostCreateArgs_PassesThisLaunchEnv(t *testing.T) {
+	env := []string{"AGENTDECK_PROFILE=work", "CLAUDE_CONFIG_DIR=/home/u/.claude-work", "PATH=/usr/bin", "SECRET_TOKEN=x"}
+	args := dashboardHostCreateArgs("deck-work", "/usr/bin/env", "/bin/agent-deck", nil, env, 0, 0)
+	joined := strings.Join(args, " ")
+	i := strings.Index(joined, "/usr/bin/env ")
+	if i < 0 {
+		t.Fatalf("command does not run through env(1):\n%s", joined)
+	}
+	cmdline := joined[i:]
+	for _, want := range []string{
+		"AGENTDECK_PROFILE=work", "CLAUDE_CONFIG_DIR=/home/u/.claude-work",
+		"-u AGENTDECK_ACCOUNT", "-u CLAUDE_SECURESTORAGE_CONFIG_DIR",
+		dashboardHostedEnv + "=1 /bin/agent-deck",
+	} {
+		if !strings.Contains(cmdline, want) {
+			t.Errorf("command missing %q:\n%s", want, cmdline)
+		}
+	}
+	if strings.Contains(joined, "SECRET_TOKEN") {
+		t.Errorf("an unlisted variable reached the tmux command line:\n%s", joined)
+	}
+	// env(1) needs every -u before the first assignment.
+	lastU := strings.LastIndex(cmdline, "-u ")
+	firstAssign := strings.Index(cmdline, "AGENTDECK_PROFILE=")
+	if lastU > firstAssign {
+		t.Errorf("-u after an assignment:\n%s", cmdline)
 	}
 }
