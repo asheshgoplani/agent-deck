@@ -16,9 +16,11 @@ import (
 // error so the server refuses to start. See /tmp/sec-web-REPORT.md finding #1.
 //
 // A token on a non-loopback bind must also pass ExposedTokenStrong (W-3):
-// anyone on the network can guess at it. --insecure-bind overrides both.
+// anyone on the network can guess at it. --insecure-bind overrides only the
+// first rule, as its help says: it allows a bind with no token, never a
+// weak one.
 func CheckBindSecurity(listenAddr, token string, insecureBind bool) error {
-	if insecureBind {
+	if insecureBind && token == "" {
 		return nil
 	}
 	loopback, err := bindIsLoopback(listenAddr)
