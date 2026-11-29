@@ -2543,12 +2543,17 @@ const transitionNotifierPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 // file to 0600, so a log an older version created world-readable is fixed too.
 // A bridge.log that is a symlink or not a regular file is refused (like the
 // bridge itself does), and the mode is changed through the opened descriptor.
-func ensurePrivateLogFile(path string) error {
+func ensurePrivateLogFile(path string) (err error) {
 	f, err := openPrivateLogFile(path)
 	if err != nil {
 		return fmt.Errorf("failed to create bridge log: %w", err)
 	}
-	defer f.Close()
+	// The file is open for writing, so a failed Close is reported.
+	defer func() {
+		if cerr := closePrivateLogFile(f); cerr != nil && err == nil {
+			err = fmt.Errorf("failed to close bridge log: %w", cerr)
+		}
+	}()
 	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("failed to stat bridge log: %w", err)
@@ -2561,6 +2566,10 @@ func ensurePrivateLogFile(path string) error {
 	}
 	return nil
 }
+
+// closePrivateLogFile closes the file ensurePrivateLogFile opened; tests
+// replace it to check that a close error is returned.
+var closePrivateLogFile = func(f *os.File) error { return f.Close() }
 
 // prepareBridgeLog creates the conductor dir and <conductor>/bridge.log
 // owner-only (tightening existing ones) before a service manager opens the

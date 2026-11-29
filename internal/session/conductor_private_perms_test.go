@@ -3,6 +3,7 @@
 package session
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -303,4 +304,23 @@ func TestPrepareBridgeLogRefusesSymlink(t *testing.T) {
 		t.Fatalf("ensurePrivateLogFile(plain): %v", err)
 	}
 	assertMode(t, plain, 0o600)
+}
+
+// TestEnsurePrivateLogFile_ReturnsCloseError: the log is opened for writing,
+// so a failed Close is reported, not dropped.
+func TestEnsurePrivateLogFile_ReturnsCloseError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bridge.log")
+	closeErr := errors.New("close failed")
+	orig := closePrivateLogFile
+	closePrivateLogFile = func(f *os.File) error {
+		_ = f.Close()
+		return closeErr
+	}
+	t.Cleanup(func() { closePrivateLogFile = orig })
+
+	err := ensurePrivateLogFile(path)
+	if !errors.Is(err, closeErr) {
+		t.Fatalf("ensurePrivateLogFile = %v, want the close error", err)
+	}
+	assertMode(t, path, 0o600)
 }
