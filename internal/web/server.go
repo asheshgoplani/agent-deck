@@ -41,7 +41,10 @@ type Config struct {
 	ConfirmLinkOpen *bool
 	// FileLinkRoots are the absolute `[web] file_link_roots` directories
 	// GET /api/files may read (issue #2676). Empty turns the route off.
-	FileLinkRoots       []string
+	FileLinkRoots []string
+	// PhoneView is the effective [web] phone_view (or --phone-view): the
+	// browser switches to the phone layout on a phone-sized screen.
+	PhoneView           bool
 	MenuData            MenuDataLoader
 	PushVAPIDPublicKey  string
 	PushVAPIDPrivateKey string

@@ -45,6 +45,8 @@ type webCommandOptions struct {
 	pushTestEvery    time.Duration
 	noTUI            bool
 	streamRemotes    string
+	phoneView        bool
+	phoneViewSet     bool
 }
 
 type stringValues []string
@@ -68,6 +70,7 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 	fs.StringVar(&options.pushVAPIDSubject, "push-vapid-subject", "mailto:agentdeck@localhost", "VAPID subject used for web push notifications")
 	fs.DurationVar(&options.pushTestEvery, "push-test-every", 0, "Send periodic push test notifications at this interval (e.g. 10s, 1m); 0 disables")
 	fs.BoolVar(&options.noTUI, "no-tui", false, "Run in headless mode (HTTP server only, no bubbletea TUI)")
+	fs.BoolVar(&options.phoneView, "phone-view", false, "Use the phone layout on phone-sized screens for this run (overrides [web] phone_view)")
 	fs.StringVar(&options.streamRemotes, "stream-remotes", "", "Comma-separated remotes whose session.status frames GET /events/state also carries, with data.host (followed over ssh)")
 
 	fs.Usage = func() {
@@ -83,6 +86,7 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 		fmt.Println("  agent-deck web --read-only")
 		fmt.Println("  agent-deck web --push")
 		fmt.Println("  agent-deck web --push --push-test-every 10s")
+		fmt.Println("  agent-deck web --phone-view             # phone layout on phone-sized screens")
 		fmt.Println("  agent-deck web --no-tui                 # headless, perf win")
 		fmt.Println("  agent-deck web --no-tui --listen 127.0.0.1:9000")
 		fmt.Println("  (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)")
@@ -108,6 +112,7 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 	if fs.NArg() > 0 {
 		return webCommandOptions{}, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
+	fs.Visit(func(f *flag.Flag) { options.phoneViewSet = options.phoneViewSet || f.Name == "phone-view" })
 	if options.pushTestEvery < 0 {
 		return webCommandOptions{}, fmt.Errorf("--push-test-every must be >= 0")
 	}
@@ -174,6 +179,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		InsecureBind:        options.insecureBind,
 		TrustedDomains:      session.GetWebTrustedDomains(),
 		ConfirmLinkOpen:     &confirmLinkOpen,
+		PhoneView:           resolvePhoneView(options),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
 		PushVAPIDPublicKey:  resolvedPushPublic,
@@ -371,6 +377,14 @@ func extractNoTuiFlag(args []string) (bool, []string) {
 		}
 	}
 	return noTui, remaining
+}
+
+// resolvePhoneView is --phone-view when given, else [web] phone_view.
+func resolvePhoneView(options webCommandOptions) bool {
+	if options.phoneViewSet {
+		return options.phoneView
+	}
+	return session.GetWebPhoneView()
 }
 
 // streamRemoteNames is --stream-remotes, else [web] stream_remotes, each

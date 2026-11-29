@@ -203,3 +203,19 @@ func TestWebFileLinkRoots_RefusesWideningEntries(t *testing.T) {
 		t.Fatalf("refused = %+v, want /, ~ and the unset $VAR", refused)
 	}
 }
+
+func TestWebPhoneView(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		want bool
+	}{
+		{"[web]\nallowed_hosts = []\n", false},
+		{"[web]\nphone_view = false\n", false},
+		{"[web]\nphone_view = true\n", true},
+	} {
+		withTempHomeAndConfig(t, tc.doc)
+		if got := GetWebPhoneView(); got != tc.want {
+			t.Errorf("GetWebPhoneView() with %q = %v, want %v", tc.doc, got, tc.want)
+		}
+	}
+}

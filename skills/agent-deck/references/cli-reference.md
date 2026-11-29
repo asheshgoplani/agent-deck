@@ -277,6 +277,7 @@ agent-deck web [options]
 | `--push-test-every` | Send a test push at this interval (e.g. `10s`; `0` disables) |
 | `--no-tui` | Headless: run only the HTTP server, no TUI |
 | `--stream-remotes` | Comma-separated remotes whose `session.status` frames `GET /events/state` also carries, with `host` (followed over ssh) |
+| `--phone-view` | Use the phone layout on phone-sized screens for this run; `--phone-view=false` turns it off (overrides `[web] phone_view`) |
 
 ```bash
 agent-deck web

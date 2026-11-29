@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -504,6 +505,22 @@ func TestIndexServesGroupRoute(t *testing.T) {
 		if !strings.Contains(rr.Body.String(), "<!doctype html") &&
 			!strings.Contains(rr.Body.String(), "<!DOCTYPE html") {
 			t.Errorf("GET %s did not serve the SPA shell", path)
+		}
+	}
+}
+
+// TestIndexReportsPhoneView pins that [web] phone_view reaches the page itself,
+// so a phone knows the layout at first paint without asking /api/settings.
+func TestIndexReportsPhoneView(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		srv := NewServer(Config{ListenAddr: "127.0.0.1:0", PhoneView: on})
+		req := newLocalRequest(http.MethodGet, "/", nil)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+
+		want := fmt.Sprintf(`<meta name="agentdeck-phone-view" content="%t" />`, on)
+		if !strings.Contains(rr.Body.String(), want) {
+			t.Errorf("PhoneView %v: index does not contain %s", on, want)
 		}
 	}
 }
