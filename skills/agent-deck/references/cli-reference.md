@@ -1408,7 +1408,7 @@ Narrowing a drain to one conductor's children (`--parent <conductor-id>@<host>`)
 agent-deck remote attach [--shell tmux|window] <remote-name> <session-title-or-id>
 ```
 
-Attaches interactively to a session running on a remote instance. Accepts either a full session title or an ID prefix. `--shell` opens a shell on the remote before attaching and requires the remote to support `session attach --shell`. In the TUI, opening a queued remote row (Enter, Alt+Enter, Shift+Enter, double-click) shows `'<title>' on <remote> is queued until group '<group>' has a free slot` and does not attach.
+Attaches interactively to a session running on a remote instance. Accepts either a full session title or an ID prefix. `--shell` opens a shell on the remote before attaching and requires the remote to support `session attach --shell`. In the TUI, opening a queued remote row (Enter, Alt+Enter, Shift+Enter, double-click, open shell here, insert mode) shows `'<title>' on <remote> is queued until group '<group>' has a free slot` and does not attach.
 
 ### remote rename
 

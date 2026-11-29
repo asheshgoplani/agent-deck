@@ -435,6 +435,28 @@ func TestSSHRunnerCreateSessionWithOptions_QueuedStartIsNotAttachable(t *testing
 	}
 }
 
+// The launch path (a startup query) gets queued straight from `launch --json`
+// and must keep the id, title and group for the queued row (#3274).
+func TestSSHRunnerCreateSessionWithOptions_QueuedLaunchKeepsGroup(t *testing.T) {
+	runner := &SSHRunner{
+		runFn: func(ctx context.Context, args ...string) ([]byte, error) {
+			if reflect.DeepEqual(args, []string{"add", "--capabilities", "--json"}) {
+				return json.Marshal(creationTestCatalog())
+			}
+			if len(args) > 0 && args[0] == "launch" {
+				return []byte(`{"success":true,"id":"queued-abc","title":"queued-title","status":"queued","group":"misc","max_concurrent":1}`), nil
+			}
+			return nil, errors.New("unexpected runner call")
+		},
+	}
+
+	_, err := runner.CreateSessionWithOptions(context.Background(), RemoteAddOptions{Tool: "claude", StartQuery: "hi"})
+	var queued *RemoteSessionQueuedError
+	if !errors.As(err, &queued) || queued.ID != "queued-abc" || queued.Title != "queued-title" || queued.Group != "misc" {
+		t.Fatalf("CreateSessionWithOptions error = %#v, want queued error for queued-abc in misc", err)
+	}
+}
+
 func TestParseRemoteVersion(t *testing.T) {
 	tests := []struct {
 		name string

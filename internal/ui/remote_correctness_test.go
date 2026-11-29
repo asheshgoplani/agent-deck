@@ -142,3 +142,53 @@ func TestRemoteCreate_ConfirmedRowIsDrawnAtOnce(t *testing.T) {
 		t.Fatal("the create return must still schedule the reconciling fetch")
 	}
 }
+
+// A double-click, `session focus --remote --attach`, open-shell-here (H) and
+// insert mode route through other code than the Enter key; a queued row must not attach on any of them (#3274).
+func TestRemoteQueuedRowDoesNotAttach_ClickAndFocus(t *testing.T) {
+	newHome := func(embedded bool) *Home {
+		rs := session.RemoteSessionInfo{ID: "x", Title: "job", Group: "misc", Status: string(session.StatusQueued)}
+		home := newTestHomeWithItems(100, 30, []session.Item{{Type: session.ItemTypeRemoteSession, RemoteName: "box", RemoteSession: &rs, Level: 1}})
+		home.embeddedLayout = embedded
+		home.insertOpenKeySender = func(insertTargetRef) (insertKeySender, error) {
+			return &fakeInsertKeySender{}, nil
+		}
+		return home
+	}
+	assertNoAttach := func(t *testing.T, home *Home, cmd tea.Cmd) {
+		t.Helper()
+		if cmd != nil || home.isAttaching.Load() || home.insertMode || home.embeddedMode {
+			t.Fatal("queued row tried to attach before it had a pane")
+		}
+		if !isFooterNotice(home.err) || !strings.Contains(home.err.Error(), "group 'misc'") {
+			t.Fatalf("expected a queue notice naming the group, got %v", home.err)
+		}
+	}
+	for _, embedded := range []bool{false, true} {
+		name := map[bool]string{false: "classic", true: "embedded"}[embedded]
+		t.Run(name+" double-click", func(t *testing.T) {
+			home := newHome(embedded)
+			click := tea.MouseMsg{X: 5, Y: home.getListContentStartY(), Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+			home.Update(click)
+			_, cmd := home.Update(click)
+			assertNoAttach(t, home, cmd)
+		})
+		t.Run(name+" open shell here", func(t *testing.T) {
+			home := newHome(embedded)
+			_, cmd := home.handleMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(home.actionKey(hotkeyOpenShellHere))})
+			assertNoAttach(t, home, cmd)
+		})
+		t.Run(name+" insert mode", func(t *testing.T) {
+			home := newHome(embedded)
+			if home.enterInsertMode() {
+				t.Fatal("insert mode armed on a queued row that has no pane")
+			}
+			assertNoAttach(t, home, nil)
+		})
+		t.Run(name+" focus attach", func(t *testing.T) {
+			home := newHome(embedded)
+			item := home.flatItems[0]
+			assertNoAttach(t, home, home.openRemoteSessionRow(item.RemoteName, item.RemoteSession))
+		})
+	}
+}

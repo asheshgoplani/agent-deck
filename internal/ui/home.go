@@ -5841,6 +5841,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case item.Type == session.ItemTypeSession && item.Session != nil:
 				return h, h.openShellHere(item.Session)
 			case item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil:
+				if h.showRemoteQueueNotice(item.RemoteName, item.RemoteSession) {
+					return h, nil
+				}
 				return h, h.openRemoteShellHere(item.RemoteName, item.RemoteSession.ID)
 			}
 		}
