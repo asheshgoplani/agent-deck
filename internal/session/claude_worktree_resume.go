@@ -104,7 +104,8 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 		}
 	}
 
-	orphans, orphanErr := i.orphanedWorktreeTranscriptKeys(base, sessionID, covered)
+	orphans, orphanUnreadable, orphanErr := i.orphanedWorktreeTranscriptKeys(base, sessionID, covered)
+	unreadable = append(unreadable, orphanUnreadable...)
 	if orphanErr != nil {
 		scanErrs = append(scanErrs, orphanErr.Error())
 	}
@@ -148,29 +149,33 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 // Claude config dir that look like a worktree of base (encode(base) followed
 // by the encoded "/.claude/worktrees/") and hold <sessionID>.jsonl, minus the
 // keys of worktree directories that still exist (covered).
+//
+// A symlinked transcript there is followed only to a regular file inside the
+// projects folder; any other entry for the id that cannot be inspected safely
+// (dangling or outside link, symlinked key, not a regular file, stat error)
+// is returned in unreadable, never skipped silently.
 // A missing projects folder is "none"; any other failure to list it is an
 // error, so the caller does not mistake it for "no copies".
-func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covered map[string]bool) ([]string, error) {
+func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covered map[string]bool) (orphans, unreadable []string, err error) {
 	configDir, err := switchSourceClaudeDir(nil, i)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	projectsRoot := filepath.Join(configDir, "projects")
 	entries, err := os.ReadDir(projectsRoot)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("list Claude projects folder: %w", err)
+		return nil, nil, fmt.Errorf("list Claude projects folder: %w", err)
 	}
 	var prefixes []string
 	for _, key := range claudeProjectKeyCandidates(base) {
 		prefixes = append(prefixes, key+ConvertToClaudeDirName(string(filepath.Separator)+claudeWorktreesSubdir+string(filepath.Separator)))
 	}
-	var orphans []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.IsDir() || covered[name] {
+		if covered[name] {
 			continue
 		}
 		matched := false
@@ -184,11 +189,60 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 			continue
 		}
 		path := filepath.Join(projectsRoot, name, sessionID+".jsonl")
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || !transcriptFileHasConversationData(path) {
+		if !entry.IsDir() {
+			// Only a symlinked key can still hold the id; a plain file
+			// cannot. Not followed, but reported when the id is behind it.
+			if entry.Type()&os.ModeSymlink != 0 {
+				if _, statErr := os.Stat(path); statErr == nil || !os.IsNotExist(statErr) {
+					unreadable = append(unreadable, filepath.Join(projectsRoot, name))
+				}
+			}
 			continue
 		}
-		orphans = append(orphans, name)
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			unreadable = append(unreadable, path)
+			continue
+		}
+		readPath := path
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, ok := regularFileInside(path, projectsRoot)
+			if !ok {
+				unreadable = append(unreadable, path)
+				continue
+			}
+			readPath = target
+		} else if !info.Mode().IsRegular() {
+			unreadable = append(unreadable, path)
+			continue
+		}
+		if transcriptFileHasConversationData(readPath) {
+			orphans = append(orphans, name)
+		}
 	}
-	return orphans, nil
+	return orphans, unreadable, nil
+}
+
+// regularFileInside resolves the symlink at path and reports the target when
+// it is a regular file inside root (both sides symlink-resolved).
+func regularFileInside(path, root string) (string, bool) {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", false
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	if !strings.HasPrefix(target, realRoot+string(filepath.Separator)) {
+		return "", false
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	return target, true
 }

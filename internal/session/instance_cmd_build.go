@@ -1736,7 +1736,7 @@ func (i *Instance) buildClaudeResumeCommand() string {
 					slog.String("claude_session_id", safeSID),
 					slog.String("other_copy", logging.SanitizeValue(where)))
 				resumeNotice = fmt.Sprintf("printf '%%s\\n' %s >&2; ", shellescape.Quote(
-					"agent-deck: resuming the copy of this conversation in the session folder; another copy is in a Claude worktree: "+where))
+					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
 		}
 		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",

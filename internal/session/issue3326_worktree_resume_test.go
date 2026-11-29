@@ -144,7 +144,7 @@ func TestIssue3326_UnchangedWhenTranscriptIsInRepo(t *testing.T) {
 		t.Fatalf("a transcript under the repo key must resume as before, got %q", cmd)
 	}
 	// Review round 1 (F1): the worktree copy is not silently ignored.
-	if !strings.Contains(cmd, "another copy is in a Claude worktree") {
+	if !strings.Contains(cmd, "a Claude worktree may hold another copy") {
 		t.Fatalf("resuming the repo copy while a worktree holds the id must print a notice, got %q", cmd)
 	}
 }
@@ -274,5 +274,72 @@ func TestIssue3326_UnlistableProjectsFolderGivesNotice(t *testing.T) {
 	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
 	if !strings.Contains(cmd, "could not check the Claude worktree folders") {
 		t.Fatalf("an unlistable projects folder must be named in a notice, got %q", cmd)
+	}
+}
+
+// Codex review round 3: under the key of a removed worktree, a symlinked
+// transcript is not skipped silently. A link to a regular file inside the
+// projects folder counts as a stranded copy; any other link (dangling, or
+// pointing outside the projects folder) is named as unreadable. Both give a
+// notice, never a silent blank start.
+func TestIssue3326_SymlinkedOrphanCopyGivesNotice(t *testing.T) {
+	cases := []struct {
+		name   string
+		target func(t *testing.T, projectsRoot string) string
+		want   string
+	}{
+		{
+			name: "link to a regular file inside projects",
+			target: func(t *testing.T, projectsRoot string) string {
+				dir := filepath.Join(projectsRoot, "-archive")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				p := filepath.Join(dir, "kept.jsonl")
+				if err := os.WriteFile(p, []byte(`{"type":"user","sessionId":"`+issue3326ID+`"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			},
+			want: "no longer exists",
+		},
+		{
+			name: "dangling link",
+			target: func(t *testing.T, projectsRoot string) string {
+				return filepath.Join(projectsRoot, "-nowhere", "missing.jsonl")
+			},
+			want: "could not be read safely",
+		},
+		{
+			name: "link outside the projects folder",
+			target: func(t *testing.T, projectsRoot string) string {
+				p := filepath.Join(t.TempDir(), "outside.jsonl")
+				if err := os.WriteFile(p, []byte(`{"type":"user","sessionId":"`+issue3326ID+`"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			},
+			want: "could not be read safely",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, projectsRoot := setupIssue3326Repo(t)
+			gone := filepath.Join(repo, ".claude", "worktrees", "gone")
+			keyDir := filepath.Join(projectsRoot, ConvertToClaudeDirName(gone))
+			if err := os.MkdirAll(keyDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.target(t, projectsRoot), filepath.Join(keyDir, issue3326ID+".jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+			if strings.Contains(cmd, "--resume") {
+				t.Fatalf("a stranded copy must not be resumed, got %q", cmd)
+			}
+			if !strings.Contains(cmd, tc.want) {
+				t.Fatalf("want a notice containing %q, got %q", tc.want, cmd)
+			}
+		})
 	}
 }
