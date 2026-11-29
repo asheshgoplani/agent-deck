@@ -269,8 +269,8 @@ func (s *remoteSyncSlot) save() {
 }
 
 // upsert stores a received row through the same gate as a legacy listing
-// (SanitizeRemoteSession): a row with a malformed ID is dropped, any row the
-// slot held under that ID stays as it was.
+// (SanitizeRemoteSession): a row with a missing or malformed ID is dropped,
+// any row the slot held under that ID stays as it was.
 func (s *remoteSyncSlot) upsert(row RemoteSyncRow) bool {
 	if !SanitizeRemoteSession(s.ident.name, &row.RemoteSessionInfo) {
 		return false

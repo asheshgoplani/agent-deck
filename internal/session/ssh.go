@@ -1345,7 +1345,7 @@ func parseRemoteSessions(output []byte) ([]RemoteSessionInfo, error) {
 	}
 	// The rows are rendered in the TUI and printed by the CLI; an older or
 	// compromised remote may send them with control characters. A row with
-	// a malformed ID is dropped, the others cleaned (remote_safe.go).
+	// a missing or malformed ID is dropped, the others cleaned (remote_safe.go).
 	return sanitizeRemoteSessions("", sessions), nil
 }
 

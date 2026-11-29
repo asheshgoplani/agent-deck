@@ -39,12 +39,16 @@ func checkRemoteID(what, id string) error {
 	return nil
 }
 
-// checkIDs refuses a row whose ID, or any other ID it carries, is malformed.
-// An empty ID is not malformed (a remote too old to send one, or a field
-// that does not apply); callers that act on an ID require it separately.
+// checkIDs refuses a row whose ID is missing or malformed, or whose other
+// IDs are malformed. The row's own ID is required: rows are keyed by it (the
+// sync cache, the TUI, `remote sessions`), so rows without one would collide
+// under "". The other IDs are optional: empty is fine (a field that does not
+// apply, or a remote too old to send it), a non-empty one must be well formed.
 func (r *RemoteSessionInfo) checkIDs() error {
+	if err := checkRemoteID("session id", r.ID); err != nil {
+		return err
+	}
 	for _, opt := range []struct{ what, id string }{
-		{"session id", r.ID},
 		{"parent session id", r.ParentSessionID},
 		{"claude session id", r.ClaudeSessionID},
 		{"codex session id", r.CodexSessionID},
@@ -81,8 +85,9 @@ func (r *RemoteSessionInfo) Clean() {
 }
 
 // SanitizeRemoteSession is the one gate a decoded remote row passes: ok is
-// false (the row is dropped) when an ID is malformed; otherwise the row's
-// text is cleaned in place.
+// false (the row is dropped and remote_session_row_refused logged) when the
+// row has no ID or an ID it carries is malformed; otherwise the row's text
+// is cleaned in place.
 func SanitizeRemoteSession(remote string, r *RemoteSessionInfo) bool {
 	if err := r.checkIDs(); err != nil {
 		sessionLog.Warn("remote_session_row_refused", slog.String("remote", remote), slog.String("error", err.Error()))
