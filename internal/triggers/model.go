@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/remoteid"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
@@ -328,11 +329,19 @@ func NewResolver(sets []ProfileSessions) Resolver {
 }
 
 // CleanRemote makes a row another host sent (`triggers --host`) safe to
-// print: false (drop the row) when its ID or target session ID carries
-// controls, which would be rewritten into another key; otherwise every
-// display field is cleaned (termtext.CleanField).
+// print: false (drop the row) when its ID carries controls or invisible
+// characters, or its target session ID is not a valid session ID
+// (remoteid.ValidSessionID), since either would otherwise be shown or
+// rewritten into another key; otherwise every display field is cleaned
+// (termtext.CleanField). An empty target session ID is kept: it means the
+// target did not resolve to a session on that host. The trigger ID is a
+// free-form "<kind>:<name>" key, so it gets termtext.Safe, not the
+// session-ID charset.
 func (v *View) CleanRemote() bool {
-	if !termtext.Safe(v.ID) || !termtext.Safe(v.Target.SessionID) {
+	if !termtext.Safe(v.ID) {
+		return false
+	}
+	if v.Target.SessionID != "" && !remoteid.ValidSessionID(v.Target.SessionID) {
 		return false
 	}
 	for _, f := range []*string{&v.Host, &v.Kind, &v.Source, &v.ConfigPath, &v.Verb, &v.Schedule, &v.Origin,

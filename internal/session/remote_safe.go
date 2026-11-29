@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/asheshgoplani/agent-deck/internal/remoteid"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -21,26 +22,13 @@ import (
 //   - plain text wrapped into an error goes through termtext.CleanLines;
 //   - a pane preview goes through termtext.CleanKeepSGR (colours only).
 
-// maxRemoteSessionIDLen bounds an accepted remote session ID.
-const maxRemoteSessionIDLen = 128
-
 // ValidRemoteSessionID reports whether id, exactly as the remote sent it,
 // has the shape of an agent-deck or tool session ID: 1 to 128 of
 // [A-Za-z0-9._:-]. Anything else (a control character, an invisible one,
 // a space) is refused, not cleaned: a cleaned ID could name a different
-// session on the remote.
-func ValidRemoteSessionID(id string) bool {
-	if id == "" || len(id) > maxRemoteSessionIDLen {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == ':') {
-			return false
-		}
-	}
-	return true
-}
+// session on the remote. The check lives in internal/remoteid so that
+// internal/triggers shares it without importing this package.
+func ValidRemoteSessionID(id string) bool { return remoteid.ValidSessionID(id) }
 
 // checkRemoteID is ValidRemoteSessionID as an error naming what was refused.
 // The ID itself is quoted with %q, which escapes every control character.
