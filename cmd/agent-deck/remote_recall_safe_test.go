@@ -34,7 +34,7 @@ func TestRemoteRecallUnsupported_VerbIsCleaned(t *testing.T) {
 type recallSearchStub struct{ out []byte }
 
 func (p recallSearchStub) Run(context.Context, ...string) ([]byte, error) { return p.out, nil }
-func (p recallSearchStub) CheckBinary(context.Context) (string, bool)    { return "1.2.3", true }
+func (p recallSearchStub) CheckBinary(context.Context) (string, bool)     { return "1.2.3", true }
 
 // Review claude-r1 F3: `recall search --remote` printed the remote's hits
 // and error text as decoded.
