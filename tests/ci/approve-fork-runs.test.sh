@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # approve-fork-runs.test.sh: tests for scripts/maintainer/approve-fork-runs.sh.
 #
-# A stub `gh` is put first on PATH. It answers each call from canned fixtures
-# (already in the shape the real `gh --jq` filter would print) and appends every
+# A stub `gh` is put first on PATH. It answers each call from raw API JSON
+# fixtures filtered by the script's own --jq expression, and appends every
 # POST to a log, so the test can count exactly which runs the script approved.
 # Nothing here talks to GitHub.
 #
@@ -20,7 +20,7 @@
 #   PR 109  safe, but closed by the time of the re-read
 #   PR 110  the files API call fails: SENSITIVE
 #
-# Exit 0 on pass, 1 on any failure. Needs bash, coreutils and node (JSON check).
+# Exit 0 on pass, 1 on any failure. Needs bash, coreutils, jq and node.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -34,14 +34,19 @@ trap cleanup EXIT
 
 [ -f "$SCRIPT" ] || { echo "FAIL $SCRIPT not found"; exit 1; }
 
+command -v jq >/dev/null 2>&1 || { echo "FAIL jq is required (the stub gh applies each --jq filter with it)"; exit 1; }
 mkdir -p "$TMP/bin" "$TMP/fx"
 TAB=$'\t'
+# Fixtures are raw API JSON; the stub gh applies the script's own --jq filter
+# to them with jq, so the field selection (event, head repo, previous_filename)
+# is exercised too. tsv_to_json <jq program> turns readable TSV rows into JSON.
+tsv_to_json() { jq -R -s "split(\"\n\") | map(select(length > 0) | split(\"\t\")) | $1"; }
+
 # Runs: id, head_sha, workflow name, head repo, event. Run 12's name holds a
-# quote and a backslash (gh @tsv prints a backslash doubled) to prove the JSON
-# log escapes them.
+# quote and a backslash to prove the JSON log escapes them.
 {
   echo "11${TAB}aaa1${TAB}CI${TAB}alice/agent-deck${TAB}pull_request"
-  echo "12${TAB}aaa1${TAB}Lint \"fast\" \\\\ x${TAB}alice/agent-deck${TAB}pull_request"
+  echo "12${TAB}aaa1${TAB}Lint \"fast\" \\ x${TAB}alice/agent-deck${TAB}pull_request"
   echo "13${TAB}aaa0${TAB}CI${TAB}alice/agent-deck${TAB}pull_request"
   echo "14${TAB}aaa1${TAB}CI${TAB}mallory/agent-deck${TAB}pull_request"
   echo "15${TAB}aaa1${TAB}Intake${TAB}alice/agent-deck${TAB}pull_request_target"
@@ -54,53 +59,60 @@ TAB=$'\t'
   echo "81${TAB}hhh1${TAB}CI${TAB}heidi/agent-deck${TAB}pull_request"
   echo "91${TAB}iii1${TAB}CI${TAB}ivan/agent-deck${TAB}pull_request"
   echo "92${TAB}jjj1${TAB}CI${TAB}judy/agent-deck${TAB}pull_request"
-} > "$TMP/fx/runs.tsv"
-# Open fork PRs: number, head sha, head repo, author, title.
+} | tsv_to_json '{total_count: length, workflow_runs: map({id: (.[0] | tonumber), head_sha: .[1], name: .[2], head_repository: {full_name: .[3]}, event: .[4], status: "completed", conclusion: "action_required"})}' > "$TMP/fx/runs.json"
+# Open PRs: number, head sha, head repo, author, title, fork. PR 120 is a
+# same-repo branch (not a fork) and is never listed.
 {
-  echo "101${TAB}aaa1${TAB}alice/agent-deck${TAB}alice${TAB}fix(ui): safe change"
-  echo "102${TAB}bbb1${TAB}bob/agent-deck${TAB}bob${TAB}ci: touch a workflow"
-  echo "103${TAB}ccc1${TAB}carol/agent-deck${TAB}carol${TAB}fix(session): another safe change"
-  echo "105${TAB}eee1${TAB}erin/agent-deck${TAB}erin${TAB}refactor: huge PR"
-  echo "106${TAB}fff1${TAB}frank/agent-deck${TAB}frank${TAB}fix: count lookup fails"
-  echo "107${TAB}ggg1${TAB}grace/agent-deck${TAB}grace${TAB}docs: move a workflow"
-  echo "108${TAB}hhh1${TAB}heidi/agent-deck${TAB}heidi${TAB}test: mark my test flaky"
-  echo "109${TAB}iii1${TAB}ivan/agent-deck${TAB}ivan${TAB}fix: closed meanwhile"
-  echo "110${TAB}jjj1${TAB}judy/agent-deck${TAB}judy${TAB}fix: files call fails"
-} > "$TMP/fx/prs.tsv"
-# Files API rows: filename, previous_filename (empty unless renamed).
-printf 'internal/ui/home.go\t\n' > "$TMP/fx/files-101"
-printf '.github/workflows/go-test.yml\t\ninternal/ui/home.go\t\n' > "$TMP/fx/files-102"
-printf 'internal/session/instance.go\t\n' > "$TMP/fx/files-103"
-: > "$TMP/fx/files-105"
-for i in $(seq 1 300); do printf 'internal/f%03d.go\t\n' "$i" >> "$TMP/fx/files-105"; done
-printf 'internal/ui/home.go\t\n' > "$TMP/fx/files-106"
-printf 'docs/old-ci.yml\t.github/workflows/old-ci.yml\n' > "$TMP/fx/files-107"
-printf 'tests/known-flaky.txt\t\n' > "$TMP/fx/files-108"
-printf 'internal/ui/home.go\t\n' > "$TMP/fx/files-109"
-echo 1 > "$TMP/fx/changed-101"
-echo 2 > "$TMP/fx/changed-102"
-echo 1 > "$TMP/fx/changed-103"
-echo 350 > "$TMP/fx/changed-105"
-echo 1 > "$TMP/fx/changed-107"
-echo 1 > "$TMP/fx/changed-108"
-echo 1 > "$TMP/fx/changed-109"
-echo 1 > "$TMP/fx/changed-110"
-# Live state on re-read: state, head sha, head repo. 103 moved, 109 closed.
-for n in 101:aaa1:alice 102:bbb1:bob 105:eee1:erin 106:fff1:frank 107:ggg1:grace 108:hhh1:heidi 110:jjj1:judy; do
-  printf 'open\t%s\t%s/agent-deck\n' "$(echo "$n" | cut -d: -f2)" "$(echo "$n" | cut -d: -f3)" > "$TMP/fx/head-${n%%:*}"
-done
-printf 'open\tccc2\tcarol/agent-deck\n' > "$TMP/fx/head-103"
-printf 'closed\tiii1\tivan/agent-deck\n' > "$TMP/fx/head-109"
+  echo "101${TAB}aaa1${TAB}alice/agent-deck${TAB}alice${TAB}fix(ui): safe change${TAB}true"
+  echo "102${TAB}bbb1${TAB}bob/agent-deck${TAB}bob${TAB}ci: touch a workflow${TAB}true"
+  echo "103${TAB}ccc1${TAB}carol/agent-deck${TAB}carol${TAB}fix(session): another safe change${TAB}true"
+  echo "105${TAB}eee1${TAB}erin/agent-deck${TAB}erin${TAB}refactor: huge PR${TAB}true"
+  echo "106${TAB}fff1${TAB}frank/agent-deck${TAB}frank${TAB}fix: count lookup fails${TAB}true"
+  echo "107${TAB}ggg1${TAB}grace/agent-deck${TAB}grace${TAB}docs: move a workflow${TAB}true"
+  echo "108${TAB}hhh1${TAB}heidi/agent-deck${TAB}heidi${TAB}test: mark my test flaky${TAB}true"
+  echo "109${TAB}iii1${TAB}ivan/agent-deck${TAB}ivan${TAB}fix: closed meanwhile${TAB}true"
+  echo "110${TAB}jjj1${TAB}judy/agent-deck${TAB}judy${TAB}fix: files call fails${TAB}true"
+  echo "120${TAB}aaa1${TAB}example/agent-deck${TAB}owner${TAB}same-repo branch${TAB}false"
+} | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], repo: {full_name: .[2], fork: (.[5] == "true")}}, user: {login: .[3]}, title: .[4]})' > "$TMP/fx/prs.json"
+# Files API pages: filename, previous_filename (renames only).
+files_json() { tsv_to_json 'map({filename: .[0], status: (if (.[1] // "") != "" then "renamed" else "modified" end)} + (if (.[1] // "") != "" then {previous_filename: .[1]} else {} end))'; }
+printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-101"
+printf '.github/workflows/go-test.yml\ninternal/ui/home.go\n' | files_json > "$TMP/fx/files-102"
+printf 'internal/session/instance.go\n' | files_json > "$TMP/fx/files-103"
+for i in $(seq 1 300); do printf 'internal/f%03d.go\n' "$i"; done | files_json > "$TMP/fx/files-105"
+printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-106"
+printf 'docs/old-ci.yml\t.github/workflows/old-ci.yml\n' | files_json > "$TMP/fx/files-107"
+printf 'tests/known-flaky.txt\n' | files_json > "$TMP/fx/files-108"
+printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-109"
+# Single PR objects as GET pulls/N returns them now: number, state, live head
+# sha, head repo, changed_files. 103 moved after listing, 109 closed, 105
+# claims more files than the files API lists, 106 has no object (call fails).
+{
+  echo "101${TAB}open${TAB}aaa1${TAB}alice/agent-deck${TAB}1"
+  echo "102${TAB}open${TAB}bbb1${TAB}bob/agent-deck${TAB}2"
+  echo "103${TAB}open${TAB}ccc2${TAB}carol/agent-deck${TAB}1"
+  echo "105${TAB}open${TAB}eee1${TAB}erin/agent-deck${TAB}350"
+  echo "107${TAB}open${TAB}ggg1${TAB}grace/agent-deck${TAB}1"
+  echo "108${TAB}open${TAB}hhh1${TAB}heidi/agent-deck${TAB}1"
+  echo "109${TAB}closed${TAB}iii1${TAB}ivan/agent-deck${TAB}1"
+  echo "110${TAB}open${TAB}jjj1${TAB}judy/agent-deck${TAB}1"
+} | tsv_to_json 'map({number: (.[0] | tonumber), state: .[1], head: {sha: .[2], repo: {full_name: .[3], fork: true}}, changed_files: (.[4] | tonumber)}) | .[]' | jq -c . \
+  | while IFS= read -r obj; do printf '%s\n' "$obj" > "$TMP/fx/pull-$(printf '%s' "$obj" | jq -r .number)"; done
 
 cat > "$TMP/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-# Stub gh: canned answers by argument pattern; every POST is logged. A missing
-# fixture file makes the call fail, like an API error would.
+# Stub gh: picks a JSON fixture by endpoint and applies the caller's --jq
+# filter to it with jq; every POST is logged. A missing fixture file makes the
+# call fail, like an API error would.
 set -euo pipefail
 fx="$GH_STUB_FX"
 args="$*"
 echo "$args" >> "$GH_STUB_CALLS"
+filter=.
+prev=""
+for a in "$@"; do [ "$prev" != --jq ] || filter="$a"; prev="$a"; done
 pr_of() { local n="${1#*/pulls/}"; n="${n%%[/ ?]*}"; echo "$n"; }
+answer() { [ -f "$1" ] || exit 1; jq -r "$filter" "$1"; }
 case "$args" in
   *"-X POST"*|*"--method POST"*)
     echo "$args" >> "$GH_STUB_POSTS"
@@ -108,15 +120,13 @@ case "$args" in
     id="${args#*/actions/runs/}"; id="${id%%/*}"
     [ ! -e "$fx/fail-$id" ] || exit 1 ;;
   "api --paginate repos/"*"/actions/runs?status=action_required"*)
-    cat "$fx/runs.tsv" ;;
+    answer "$fx/runs.json" ;;
   "api --paginate repos/"*"/pulls?state=open"*)
-    cat "$fx/prs.tsv" ;;
+    answer "$fx/prs.json" ;;
   "api --paginate repos/"*"/pulls/"*"/files?"*)
-    cat "$fx/files-$(pr_of "$args")" ;;
-  "api repos/"*"/pulls/"*"changed_files"*)
-    cat "$fx/changed-$(pr_of "$args")" ;;
-  "api repos/"*"/pulls/"*"head.sha"*)
-    cat "$fx/head-$(pr_of "$args")" ;;
+    answer "$fx/files-$(pr_of "$args")" ;;
+  "api repos/"*"/pulls/"[0-9]*)
+    answer "$fx/pull-$(pr_of "$args")" ;;
   *)
     echo "gh stub: unexpected call: $args" >&2; exit 97 ;;
 esac
