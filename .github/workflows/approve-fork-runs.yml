@@ -1,7 +1,7 @@
 # Fork CI approval report: GitHub holds the CI runs of first-time fork
 # contributors at "Approve and run". Every 30 minutes this job runs
 # scripts/maintainer/approve-fork-runs.sh as a DRY RUN and writes the table of
-# held fork PRs (safe or SENSITIVE, and why) to the job summary. It never
+# held fork PRs (safe, SENSITIVE or UNCERTAIN, and why) to the job summary. It never
 # approves anything: the script is called with no arguments, so never with
 # --approve, and the token is read-only.
 #
