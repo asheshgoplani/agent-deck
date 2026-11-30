@@ -258,16 +258,83 @@ func leafName(key string) string {
 	return key
 }
 
-// undocumentedKeys returns every key whose leaf name never appears in the
-// hand-written config reference.
+// undocumentedKeys returns every key the hand-written config reference does
+// not name. When the reference has a section for the key's table (a heading
+// with "[claude]" for claude.x, "[ui.header]" for ui.header.x, the longest
+// match wins), the key must be named inside that section; otherwise anywhere.
 func undocumentedKeys(keys []configKey, reference string) []string {
+	secs := referenceSections(reference)
 	var missing []string
 	for _, k := range keys {
-		if !mentionsKey(reference, leafName(k.Key)) {
+		text := reference
+		if s, ok := sectionFor(secs, k.Key); ok {
+			text = s
+		}
+		if !mentionsKey(text, leafName(k.Key)) {
 			missing = append(missing, k.Key)
 		}
 	}
 	return missing
+}
+
+type refSection struct {
+	heading string
+	body    string
+}
+
+// referenceSections splits Markdown at its headings; each section runs to the
+// next heading of the same or a higher level.
+func referenceSections(md string) []refSection {
+	lines := strings.Split(md, "\n")
+	type head struct{ line, level int }
+	var heads []head
+	inFence := false
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			inFence = !inFence
+		}
+		if inFence || !strings.HasPrefix(l, "#") {
+			continue
+		}
+		lv := len(l) - len(strings.TrimLeft(l, "#"))
+		if lv >= 1 && lv <= 6 && strings.HasPrefix(l[lv:], " ") {
+			heads = append(heads, head{i, lv})
+		}
+	}
+	var out []refSection
+	for i, h := range heads {
+		end := len(lines)
+		for _, n := range heads[i+1:] {
+			if n.level <= h.level {
+				end = n.line
+				break
+			}
+		}
+		out = append(out, refSection{heading: lines[h.line], body: strings.Join(lines[h.line:end], "\n")})
+	}
+	return out
+}
+
+// sectionFor returns the text of the sections whose heading names the key's
+// table, using the longest table prefix any heading names.
+func sectionFor(secs []refSection, key string) (string, bool) {
+	parts := strings.Split(key, ".")
+	for n := len(parts) - 1; n >= 1; n-- {
+		table := strings.Join(parts[:n], ".")
+		if strings.Contains(table, "<name>") || strings.Contains(table, "[]") {
+			continue
+		}
+		var bodies []string
+		for _, s := range secs {
+			if strings.Contains(s.heading, "["+table+"]") {
+				bodies = append(bodies, s.body)
+			}
+		}
+		if len(bodies) > 0 {
+			return strings.Join(bodies, "\n"), true
+		}
+	}
+	return "", false
 }
 
 // mentionsKey reports whether name appears as a whole key name: not as part

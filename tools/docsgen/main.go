@@ -120,7 +120,11 @@ func run(w io.Writer, root, bin string, check bool, site string) error {
 	if err != nil {
 		return err
 	}
-	cmds, err := crawl(r, version, 3, hidden)
+	gaps, err := helpGaps(root)
+	if err != nil {
+		return err
+	}
+	cmds, err := crawl(r, version, 3, hidden, gaps)
 	if err != nil {
 		return err
 	}

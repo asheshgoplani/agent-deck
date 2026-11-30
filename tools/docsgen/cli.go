@@ -19,6 +19,8 @@ type command struct {
 	Exit  int      // exit code of `<path> --help`
 	Subs  []string // direct subcommand names listed in this command's help
 	Flags map[string]bool
+	// Skipped: on the repo's help gap list, so never run (see helpGaps).
+	Skipped bool
 }
 
 func (c *command) name() string {
@@ -60,13 +62,17 @@ func (r *helpRunner) run(args ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.bin, args...) // #nosec G204 -- the binary docsgen built or was given
+	cmd.Cancel = func() error { killProcessGroup(cmd); return nil }
 	cmd.Env = r.env
 	cmd.Dir = r.home
 	cmd.Stdin = nil
+	setProcessGroup(cmd)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	err := cmd.Run()
+	// Anything the command left running (a daemon it forked) goes too.
+	killProcessGroup(cmd)
 	if ctx.Err() != nil {
 		return out.String(), -1, fmt.Errorf("running %s %s: timed out", r.bin, strings.Join(args, " "))
 	}
@@ -234,7 +240,10 @@ func looksLikeHelp(out string) bool {
 //
 // hidden are top-level commands the dispatcher accepts that the root help
 // does not list; they are crawled too so the docs may mention them.
-func crawl(r *helpRunner, version string, maxDepth int, hidden []string) ([]*command, error) {
+//
+// skip lists paths known to run for real when given --help (the repo's help
+// gap list); they are recorded as subcommands but never run.
+func crawl(r *helpRunner, version string, maxDepth int, hidden []string, skip map[string]bool) ([]*command, error) {
 	rootOut, code, err := r.run("--help")
 	if err != nil {
 		return nil, err
@@ -265,6 +274,11 @@ func crawl(r *helpRunner, version string, maxDepth int, hidden []string) ([]*com
 				continue
 			}
 			seen[key] = true
+			if skip[key] {
+				kept = append(kept, sub)
+				all = append(all, &command{Path: path, Skipped: true})
+				continue
+			}
 			out, code, err := r.run(append(append([]string{}, path...), "--help")...)
 			if err != nil {
 				return nil, err
@@ -313,6 +327,11 @@ func renderCLI(cmds []*command) string {
 	b.WriteString("\n")
 	for _, c := range cmds {
 		fmt.Fprintf(&b, "## %s\n\n", c.name())
+		if c.Skipped {
+			b.WriteString("This subcommand does not answer `--help` with usage yet, so it is not run here; it is on the\n")
+			b.WriteString("gap list in `cmd/agent-deck/help_subcommand_readonly_test.go`. See its parent's help above.\n\n")
+			continue
+		}
 		if c.Exit != 0 {
 			fmt.Fprintf(&b, "`--help` exits %d.\n\n", c.Exit)
 		}

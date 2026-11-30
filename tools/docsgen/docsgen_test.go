@@ -219,6 +219,10 @@ func builtinTools() []builtinTool {
 	return []builtinTool{{Name: "claude"}, {Name: "shell"}}
 }
 `)
+	write("cmd/agent-deck/help_subcommand_readonly_test.go", `package main
+
+var subcommandHelpGaps = map[string]string{"session danger": "runs for real"}
+`)
 	write("cmd/agent-deck/main.go", `package main
 
 var commandRegistry = map[string]bool{"list": true, "session": true, "--version": true}
@@ -235,7 +239,8 @@ case "$*" in
   "version") echo "Agent Deck v9.9.9" ;;
   "--help") printf 'Agent Deck v9.9.9\n\nUsage: agent-deck [command]\n\nCommands:\n  list             List sessions\n  session          Manage sessions\n' ;;
   "list --help") printf 'Usage: agent-deck list\n  -json\n    \tJSON\n' ;;
-  "session --help") printf 'Usage: agent-deck session <command>\n\nCommands:\n  send <id> <msg>  Send\n' ;;
+  "session --help") printf 'Usage: agent-deck session <command>\n\nCommands:\n  send <id> <msg>  Send\n  danger           Ignores --help\n' ;;
+  "session danger --help") : > "${0%/*}/danger-ran" ;;
   "session send --help") printf 'Usage: agent-deck session send <id> <msg>\n  -json\n    \tJSON\n'
     # PATH is empty under docsgen: shell builtins only.
     if [ -f "${0%/*}/extra-help" ]; then while IFS= read -r l; do printf '%s\n' "$l"; done < "${0%/*}/extra-help"; fi ;;
@@ -315,6 +320,9 @@ func TestRunCatchesDrift(t *testing.T) {
 	if err := run(&out, root, bin, true, ""); err != nil {
 		t.Fatalf("check after regenerate: %v\n%s", err, out.String())
 	}
+	if _, err := os.Stat(filepath.Join(root, "bin/danger-ran")); err == nil {
+		t.Errorf("a command on the help gap list was run")
+	}
 	ref, _ := os.ReadFile(filepath.Join(root, cliRefPath))
 	if !strings.Contains(string(ref), "-fake") || strings.Contains(string(ref), "9.9.9") {
 		t.Errorf("reference should carry the new flag and no version:\n%s", ref)
@@ -351,7 +359,12 @@ func TestSiteLinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "docs/images/tui.png"), []byte("png"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	l := &siteLinker{root: root, assets: map[string]bool{}, byPath: map[string]string{
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	l := &siteLinker{repo: repo, root: root, assets: map[string]bool{}, byPath: map[string]string{
 		"docs/guide/install.md": "/guide/install/", "docs/guide/README.md": "/guide/", "README.md": "/",
 	}}
 	p := sitePage{src: "docs/guide/sessions.md"}
@@ -480,21 +493,31 @@ func TestSiteStagingStaysInRepo(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A linked file, and a linked parent directory (review round 2).
 	if err := os.Symlink(filepath.Join(outside, "secret.png"), filepath.Join(root, "docs", "link.png")); err != nil {
 		t.Fatal(err)
 	}
-	l := &siteLinker{root: root, assets: map[string]bool{}, byPath: map[string]string{}}
-	for _, target := range []string{"/x/../../secret.png", "../../secret.png", "link.png"} {
-		got := l.rewrite("docs/page.md", target, true)
-		if strings.HasPrefix(got, "/repo/") {
+	if err := os.Symlink(outside, filepath.Join(root, "docs", "images")); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	l := &siteLinker{repo: repo, root: root, assets: map[string]bool{}, byPath: map[string]string{}}
+	for _, target := range []string{"/x/../../secret.png", "../../secret.png", "link.png", "images/secret.png", "/docs/images/secret.png"} {
+		if got := l.rewrite("docs/page.md", target, true); strings.HasPrefix(got, "/repo/") {
 			t.Errorf("%s staged as %s", target, got)
 		}
 	}
 	if len(l.assets) != 0 {
 		t.Errorf("assets queued: %v", l.assets)
 	}
-	if err := copyFile(filepath.Join(root, "docs", "link.png"), filepath.Join(t.TempDir(), "x.png")); err == nil {
-		t.Errorf("copyFile followed a symlink")
+	for _, rel := range []string{"docs/link.png", "docs/images/secret.png"} {
+		if _, err := readRepoFile(repo, rel); err == nil {
+			t.Errorf("readRepoFile(%s) read outside the repository", rel)
+		}
 	}
 }
 
@@ -526,5 +549,17 @@ func TestBaselineMayOnlyShrink(t *testing.T) {
 	}
 	if err := checkBaselineGrowth(head, base); err == nil || !strings.Contains(err.Error(), "new.key") {
 		t.Errorf("growth not caught: %v", err)
+	}
+}
+
+func TestConfigKeySectionAware(t *testing.T) {
+	ref := "## [claude] Section\n\n| `config_dir` | x |\n\n## [codex] Section\n\n| `command` | x |\n\n## Other\n\nmodel and command\n"
+	keys := []configKey{{Key: "claude.config_dir"}, {Key: "claude.command"}, {Key: "codex.command"}, {Key: "gemini.model"}}
+	got := undocumentedKeys(keys, ref)
+	// claude.command is named only in the [codex] section and in prose
+	// elsewhere: not documented where it belongs. gemini has no section, so
+	// a mention anywhere counts.
+	if !reflect.DeepEqual(got, []string{"claude.command"}) {
+		t.Errorf("got %v", got)
 	}
 }

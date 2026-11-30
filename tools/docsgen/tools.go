@@ -223,3 +223,41 @@ func harnessDisplayNames(root string) ([]string, error) {
 	}
 	return names, nil
 }
+
+// helpGaps reads the keys of subcommandHelpGaps in
+// cmd/agent-deck/help_subcommand_readonly_test.go: subcommands known to run
+// for real instead of printing usage when given --help. TestEverySubcommand-
+// HelpIsReadOnly proves every other subcommand's --help is read-only; docsgen
+// never runs the ones on this list.
+func helpGaps(root string) (map[string]bool, error) {
+	path := filepath.Join(root, "cmd", "agent-deck", "help_subcommand_readonly_test.go")
+	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		return nil, fmt.Errorf("parsing help gap list: %w", err)
+	}
+	out := map[string]bool{}
+	found := false
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "subcommandHelpGaps" || len(vs.Values) != 1 {
+			return true
+		}
+		found = true
+		if cl, ok := vs.Values[0].(*ast.CompositeLit); ok {
+			for _, e := range cl.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					if lit, ok := kv.Key.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						if s, err := strconv.Unquote(lit.Value); err == nil {
+							out[s] = true
+						}
+					}
+				}
+			}
+		}
+		return false
+	})
+	if !found {
+		return nil, fmt.Errorf("subcommandHelpGaps not found in %s", path)
+	}
+	return out, nil
+}

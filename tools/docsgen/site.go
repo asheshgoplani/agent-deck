@@ -110,6 +110,7 @@ var (
 
 // siteLinker rewrites repo-relative links for one source file.
 type siteLinker struct {
+	repo   *os.Root // the repository; every read goes through it
 	root   string
 	byPath map[string]string // repo path -> site URL
 	assets map[string]bool   // repo paths to copy under /repo/
@@ -142,7 +143,7 @@ func (l *siteLinker) rewrite(src, target string, image bool) string {
 		return u + frag
 	}
 	if image || isImage(p) {
-		if fi, err := os.Lstat(filepath.Join(l.root, filepath.FromSlash(p))); err == nil && fi.Mode().IsRegular() {
+		if fi, err := l.repo.Lstat(filepath.FromSlash(p)); err == nil && fi.Mode().IsRegular() {
 			l.assets[p] = true
 			return "/repo/" + p
 		}
@@ -251,19 +252,24 @@ func stageSite(root, out string) error {
 	if entries, err := os.ReadDir(out); err == nil && len(entries) > 0 {
 		return fmt.Errorf("%s is not empty; stage into a new directory", out)
 	}
-	if err := copyTree(filepath.Join(root, "website"), out); err != nil {
+	repo, err := os.OpenRoot(root)
+	if err != nil {
+		return fmt.Errorf("opening repository: %w", err)
+	}
+	defer repo.Close()
+	if err := copyTree(repo, "website", out); err != nil {
 		return fmt.Errorf("copying website/: %w", err)
 	}
 	pages, err := sitePages(root)
 	if err != nil {
 		return err
 	}
-	l := &siteLinker{root: root, byPath: map[string]string{}, assets: map[string]bool{}}
+	l := &siteLinker{repo: repo, root: root, byPath: map[string]string{}, assets: map[string]bool{}}
 	for _, p := range pages {
 		l.byPath[p.src] = p.url
 	}
 	for _, p := range pages {
-		body, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p.src)))
+		body, err := readRepoFile(repo, p.src)
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", p.src, err)
 		}
@@ -293,7 +299,7 @@ func stageSite(root, out string) error {
 	}
 	sort.Strings(assets)
 	for _, a := range assets {
-		if err := copyFile(filepath.Join(root, filepath.FromSlash(a)), filepath.Join(out, "static", "repo", filepath.FromSlash(a))); err != nil {
+		if err := copyRepoFile(repo, a, filepath.Join(out, "static", "repo", filepath.FromSlash(a))); err != nil {
 			return err
 		}
 	}
@@ -313,26 +319,37 @@ func stageSite(root, out string) error {
 	}
 	// The brand files live in site/ (one copy for the README and the site).
 	for _, f := range []string{"logo.svg", "favicon.svg", "favicon.ico", "favicon-32.png", "apple-touch-icon.png", "og-image.svg", "logo-header-dark.svg", "google3f6b5033fa3a2e63.html"} {
-		if err := copyFile(filepath.Join(root, "site", f), filepath.Join(out, "static", f)); err != nil {
+		if err := copyRepoFile(repo, "site/"+f, filepath.Join(out, "static", f)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// copyFile copies one regular file. It refuses symlinks, so staging never
-// reads outside the repository through a link.
-func copyFile(src, dst string) error {
-	fi, err := os.Lstat(src)
+// readRepoFile reads one regular file through repo, an os.Root on the
+// repository: a path that leaves the repository, by ".." or through a
+// symlink anywhere along it (a linked parent directory included), is
+// refused, and so is a symlink or other non-regular file at the end.
+func readRepoFile(repo *os.Root, rel string) ([]byte, error) {
+	rel = filepath.FromSlash(rel)
+	fi, err := repo.Lstat(rel)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", src, err)
+		return nil, fmt.Errorf("reading %s: %w", rel, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("refusing %s: not a regular file", src)
+		return nil, fmt.Errorf("refusing %s: not a regular file", rel)
 	}
-	b, err := os.ReadFile(src)
+	b, err := repo.ReadFile(rel)
 	if err != nil {
-		return fmt.Errorf("reading %s: %w", src, err)
+		return nil, fmt.Errorf("reading %s: %w", rel, err)
+	}
+	return b, nil
+}
+
+func copyRepoFile(repo *os.Root, rel, dst string) error {
+	b, err := readRepoFile(repo, rel)
+	if err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
@@ -340,19 +357,20 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, b, 0o644) // #nosec G306 -- public site files
 }
 
-func copyTree(src, dst string) error {
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+// copyTree copies the repo directory dir into dst, refusing symlinks.
+func copyTree(repo *os.Root, dir, dst string) error {
+	return fs.WalkDir(repo.FS(), dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, p)
-		if d.IsDir() {
-			return os.MkdirAll(filepath.Join(dst, rel), 0o755)
-		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, dir), "/")
 		if d.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink %s in website/", rel)
+			return fmt.Errorf("refusing symlink %s", p)
 		}
-		return copyFile(p, filepath.Join(dst, rel))
+		if d.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, filepath.FromSlash(rel)), 0o755)
+		}
+		return copyRepoFile(repo, p, filepath.Join(dst, filepath.FromSlash(rel)))
 	})
 }
 

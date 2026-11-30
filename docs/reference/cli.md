@@ -125,6 +125,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`profile create`](#agent-deck-profile-create)
   - [`profile default`](#agent-deck-profile-default)
   - [`profile delete`](#agent-deck-profile-delete)
+  - [`profile list`](#agent-deck-profile-list)
 - [`provider`](#agent-deck-provider)
   - [`provider connect`](#agent-deck-provider-connect)
   - [`provider disconnect`](#agent-deck-provider-disconnect)
@@ -252,6 +253,8 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`voice state`](#agent-deck-voice-state)
 - [`watcher`](#agent-deck-watcher)
   - [`watcher create`](#agent-deck-watcher-create)
+  - [`watcher import`](#agent-deck-watcher-import)
+  - [`watcher install-skill`](#agent-deck-watcher-install-skill)
   - [`watcher list`](#agent-deck-watcher-list)
   - [`watcher reload`](#agent-deck-watcher-reload)
   - [`watcher routes`](#agent-deck-watcher-routes)
@@ -2912,6 +2915,11 @@ Delete a profile and all its sessions. Refuses while any of its sessions
 is running (stop them first). Asks for confirmation unless --yes is given;
 with --json and no --yes it returns an error instead of asking.
 ```
+
+## agent-deck profile list
+
+This subcommand does not answer `--help` with usage yet, so it is not run here; it is on the
+gap list in `cmd/agent-deck/help_subcommand_readonly_test.go`. See its parent's help above.
 
 ## agent-deck provider
 
@@ -6029,6 +6037,16 @@ Options:
     	Topic for ntfy or slack adapter
 ```
 
+## agent-deck watcher import
+
+This subcommand does not answer `--help` with usage yet, so it is not run here; it is on the
+gap list in `cmd/agent-deck/help_subcommand_readonly_test.go`. See its parent's help above.
+
+## agent-deck watcher install-skill
+
+This subcommand does not answer `--help` with usage yet, so it is not run here; it is on the
+gap list in `cmd/agent-deck/help_subcommand_readonly_test.go`. See its parent's help above.
+
 ## agent-deck watcher list
 
 ```text
@@ -6292,17 +6310,8 @@ Options:
 
 ## agent-deck worktree trust-hooks
 
-`--help` exits 2.
-
-```text
-Usage of worktree trust-hooks:
-  -hook string
-    	Only this hook: setup or destruction (default: both)
-  -revoke
-    	Remove previously stored trust instead of granting it
-  -yes
-    	Trust without asking (for scripts; the hook is still printed)
-```
+This subcommand does not answer `--help` with usage yet, so it is not run here; it is on the
+gap list in `cmd/agent-deck/help_subcommand_readonly_test.go`. See its parent's help above.
 
 ## agent-deck wt
 
@@ -6425,15 +6434,6 @@ Options:
 
 ## agent-deck wt trust-hooks
 
-`--help` exits 2.
-
-```text
-Usage of worktree trust-hooks:
-  -hook string
-    	Only this hook: setup or destruction (default: both)
-  -revoke
-    	Remove previously stored trust instead of granting it
-  -yes
-    	Trust without asking (for scripts; the hook is still printed)
-```
+This subcommand does not answer `--help` with usage yet, so it is not run here; it is on the
+gap list in `cmd/agent-deck/help_subcommand_readonly_test.go`. See its parent's help above.
 
