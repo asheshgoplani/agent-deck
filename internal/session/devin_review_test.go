@@ -554,8 +554,9 @@ func TestDevinSwap_FallbackSkipsWhileFolderIsShared(t *testing.T) {
 	}
 }
 
-// An instance that never gets a row stops scanning after devinStatusScanCap
-// status-pass scans; a new spawn starts a new budget.
+// An instance that never gets a row drops to the slow cadence after
+// devinStatusScanCap status-pass scans, so the next pass right after the
+// budget is spent does not scan; a new spawn starts a new budget.
 func TestUpdateDevinSession_ScanCap(t *testing.T) {
 	withFastDevinDetection(t)
 	dbPath := withDevinFixtureDB(t)

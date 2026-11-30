@@ -123,6 +123,27 @@ func TestIsDevinProcessArgs(t *testing.T) {
 	}
 }
 
+// After devinStatusScanCap scans, capture slows down instead of stopping, so
+// someone who types the first prompt late still gets bound. The test sets the
+// slow cadence to zero so the next status pass is due at once.
+func TestUpdateDevinSession_KeepsScanningSlowlyAfterCap(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	oldCap, oldCapped := devinStatusScanCap, devinStatusScanCapped
+	devinStatusScanCap, devinStatusScanCapped = 2, 0
+	t.Cleanup(func() { devinStatusScanCap, devinStatusScanCapped = oldCap, oldCapped })
+	ws := devinDetectWorkspace(t)
+	inst := &Instance{ID: "devin-late-typist", Tool: "devin", ProjectPath: ws, LastStartedAt: time.Now().Add(-time.Hour)}
+	for k := 0; k < 2; k++ {
+		inst.UpdateDevinSession() // the budget is spent with no row yet
+	}
+	writeDevinFixtureSession(t, dbPath, "typed-an-hour-later", ws, time.Now(), time.Now(), "")
+	inst.UpdateDevinSession()
+	if got := inst.devinBindingID(); got != "typed-an-hour-later" {
+		t.Fatalf("bound %q after the scan budget was spent, want the late row on the slow cadence", got)
+	}
+}
+
 func TestIsDevinDaemonArgs(t *testing.T) {
 	for args, want := range map[string]bool{
 		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin daemon run --for-client": true,

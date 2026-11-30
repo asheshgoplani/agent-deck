@@ -244,10 +244,12 @@ var (
 	devinStatusScanFast = 2 * time.Second
 	devinStatusScanSlow = 30 * time.Second
 	devinPostStartPoll  = 250 * time.Millisecond
-	// devinStatusScanCap bounds the status-pass scans per spawn (about 18
-	// minutes at the cadence above). A session still without a row then is
-	// left to restart rediscovery instead of being scanned for its lifetime.
-	devinStatusScanCap = 120
+	// devinStatusScanCap bounds the status-pass scans per spawn at the
+	// cadence above (about 18 minutes). A session still without a row then
+	// is scanned only every devinStatusScanCapped, which still binds someone
+	// who types the first prompt late at a cost of a few reads an hour.
+	devinStatusScanCap    = 120
+	devinStatusScanCapped = 10 * time.Minute
 )
 
 // postStartSyncDevin is PostStartSync for devin: it waits up to maxWait for
@@ -287,7 +289,10 @@ func (i *Instance) UpdateDevinSession() {
 	if bound.IsZero() || time.Since(bound) < devinDetectWindow {
 		interval = devinStatusScanFast
 	}
-	if strings.TrimSpace(i.DevinSessionID) != "" || i.devinScans >= devinStatusScanCap || (!i.lastDevinScanAt.IsZero() && time.Since(i.lastDevinScanAt) < interval) {
+	if i.devinScans >= devinStatusScanCap {
+		interval = devinStatusScanCapped
+	}
+	if strings.TrimSpace(i.DevinSessionID) != "" || (!i.lastDevinScanAt.IsZero() && time.Since(i.lastDevinScanAt) < interval) {
 		i.devinMu.Unlock()
 		return
 	}
