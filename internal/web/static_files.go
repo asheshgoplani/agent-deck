@@ -1,7 +1,10 @@
 package web
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -82,6 +85,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// token-stripping (history.replaceState) is the primary mitigation;
 	// this header ensures no Referer is sent even if the script runs late.
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", indexPageCSP())
 	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -120,17 +124,90 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := serveEmbeddedFile(
-		w,
-		"static/sw.js",
-		"application/javascript; charset=utf-8",
-		map[string]string{
-			"Cache-Control":          "no-cache",
-			"Service-Worker-Allowed": "/",
-		},
-	); err != nil {
+	body, err := embeddedStaticFiles.ReadFile("static/sw.js")
+	if err != nil {
 		http.Error(w, "service worker unavailable", http.StatusInternalServerError)
+		return
 	}
+	// The worker's cache name follows the build and every embedded asset, so
+	// any change makes the browser install a new worker, which drops the old
+	// shell cache instead of serving old app code from it.
+	treeHash, err := embeddedStaticTreeHash()
+	if err != nil {
+		http.Error(w, "service worker unavailable", http.StatusInternalServerError)
+		return
+	}
+	body = bytes.Replace(body, []byte(swCachePrefix+swBuildIDPlaceholder), []byte(serviceWorkerCacheVersion(buildVersion(), treeHash)), 1)
+
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Service-Worker-Allowed", "/")
+	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+const (
+	// swCachePrefix starts every shell cache name; sw.js holds
+	// "agentdeck-shell-{{SW_BUILD_ID}}" and handleServiceWorker fills it in.
+	swCachePrefix        = "agentdeck-shell-"
+	swBuildIDPlaceholder = "{{SW_BUILD_ID}}"
+)
+
+var (
+	staticTreeHashOnce sync.Once
+	staticTreeHashVal  string
+	staticTreeHashErr  error
+)
+
+// embeddedStaticTreeHash hashes the embedded static tree once per process.
+func embeddedStaticTreeHash() (string, error) {
+	staticTreeHashOnce.Do(func() {
+		staticTreeHashVal, staticTreeHashErr = staticTreeHash(embeddedStaticFiles, "static")
+	})
+	return staticTreeHashVal, staticTreeHashErr
+}
+
+// staticTreeHash is a hex SHA-256 over every file under root: each path and
+// its content, length-prefixed, in lexical order (fs.WalkDir order), so an
+// edit, an added file or a rename all change it.
+func staticTreeHash(fsys fs.FS, root string) (string, error) {
+	h := sha256.New()
+	err := fs.WalkDir(fsys, root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, path)
+		if err != nil {
+			return fmt.Errorf("read static file %q: %w", path, err)
+		}
+		_, _ = fmt.Fprintf(h, "%d:%s\n%d:", len(path), path, len(data))
+		_, _ = h.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("hash static tree %q: %w", root, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// serviceWorkerCacheVersion is the shell cache name for a build version and
+// static tree hash. Only [A-Za-z0-9.+_-] survive from the version, so the
+// value is always safe inside the worker's JS string literal.
+func serviceWorkerCacheVersion(version, treeHash string) string {
+	clean := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '+', r == '_', r == '-':
+			return r
+		}
+		return '_'
+	}, version)
+	if len(treeHash) > 16 {
+		treeHash = treeHash[:16]
+	}
+	return swCachePrefix + clean + "-" + treeHash
 }
 
 func serveEmbeddedFile(w http.ResponseWriter, path, contentType string, headers map[string]string) error {
