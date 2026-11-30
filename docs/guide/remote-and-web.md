@@ -100,15 +100,56 @@ printf '%s' "$(openssl rand -hex 32)" > ~/.config/agent-deck/web-token
 agent-deck web --no-tui --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token
 ```
 
-A long random token is what protects a server reachable from other
-machines: anyone who can reach it can try tokens. A non-loopback bind
-requires one (at least 32 characters, at least 8 of them different). A
-loopback bind accepts a short token, but Tailscale Serve, Funnel and other
-proxies make it reachable from other machines: with such a token the server
-warns at startup, in the TUI and, once a request comes through a proxy (a
-loopback peer that sends `X-Forwarded-For`), in its log and on the
-`/connect` page. The owner token is never accepted on the assistant routes
-(`/mcp`, `/api/assistant/v1`); they take assistant tokens only.
+Failed sign-ins lock the device that makes them. After 20 failures within
+a minute (a request counts one failure per distinct wrong token it carries,
+at most 4), every request from that device that carries a token, the right
+one included, is answered `429` with `Retry-After`. The first lock lasts a
+minute; a device that locks again right after is locked twice as long each
+time, up to 15 minutes, and starts at a minute again after 15 quiet
+minutes. Refusing the right token too is what makes the lock slow guessing
+down. Other devices are not affected, so a phone or script left with an old
+token locks only itself and recovers on its own when its lock runs out
+(1 to 15 minutes). A device that keeps guessing gets about 80 failed
+guesses an hour. A request with more than 2 token cookies, or with several
+`Authorization` headers, is refused as a failure without checking any of
+them, and a request that mixes a right token with a wrong one counts as
+failed.
+
+A device is its IP address (IPv6 grouped by /64). Behind a local reverse
+proxy (Tailscale Serve or Funnel, Caddy, nginx) every request comes from
+127.0.0.1, so for a loopback peer the device is the last `X-Forwarded-For`
+entry, the address that proxy appended. Configure your proxy to append the
+client address (Tailscale Serve, Caddy and nginx's
+`$proxy_add_x_forwarded_for` do). `X-Forwarded-For` from any other peer is
+ignored. A local forwarder that passes the client's own `X-Forwarded-For`
+through (`ssh -L`, socat) would let its clients choose their device, so all
+failed attempts over loopback, from any loopback address, also share a
+budget of 100 a minute. Past it, further failed attempts over loopback get
+`429` and still count against their device, which then locks; a right
+token from a device that is not locked still goes through.
+
+The server remembers up to 4096 devices. If that many are locked or busy at
+once (a flood from many addresses), devices it has no room for share one
+overflow budget of 20 failures a minute; past it they are all locked, the
+right token included, until the overflow lock ends or the server has room
+for them again (expired entries are dropped first). Devices it already
+remembers are not affected.
+
+A stale token cookie (the token was rotated) is cleared on the `401` it
+gets. While its device is locked the browser keeps it, and it is cleared on
+the first request after the lock ends, or replaced when the sign-in link is
+opened.
+
+The lock does not replace a long random token: a long random token is what
+protects a server reachable from other machines, because anyone who can
+reach it can try tokens. A non-loopback bind requires one (at least 32
+characters, at least 8 of them different). A loopback bind accepts a short
+token, but Tailscale Serve, Funnel and other proxies make it reachable from
+other machines: with such a token the server warns at startup, in the TUI
+and, once a request comes through a proxy (a loopback peer that sends
+`X-Forwarded-For`), in its log and on the `/connect` page. The owner token
+is never accepted on the assistant routes (`/mcp`, `/api/assistant/v1`);
+they take assistant tokens only.
 
 `--token` and `--token-file` are mutually exclusive. Binding a non-loopback
 address without one of them is refused, because it would expose an

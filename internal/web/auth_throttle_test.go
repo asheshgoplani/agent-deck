@@ -1,0 +1,648 @@
+package web
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/assistant"
+)
+
+// Acceptance tests for the failed-auth throttle. Each TestThrottle_Tnn is
+// test nn of THROTTLE-DESIGN.md (a past proof of concept or an invariant).
+
+const tsProxy = "127.0.0.1:41000" // Tailscale Serve / Funnel: a loopback peer
+
+// areq is one request to the server under test.
+type areq struct {
+	method  string
+	path    string // default /api/menu
+	remote  string // default 192.0.2.1:5000
+	xff     string
+	bearer  string
+	headers []string // several Authorization headers
+	queries []string // ?token= values
+	cookies []string // agentdeck_token cookies
+}
+
+func newThrottleTestServer(t *testing.T) (*Server, *time.Time) {
+	t.Helper()
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Token: strongTestToken, MenuData: &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}})
+	now := time.Unix(1_700_000_000, 0)
+	srv.authThrottle.now = func() time.Time { return now }
+	return srv, &now
+}
+
+func do(srv *Server, q areq) *httptest.ResponseRecorder {
+	if q.method == "" {
+		q.method = http.MethodGet
+	}
+	if q.path == "" {
+		q.path = "/api/menu"
+	}
+	path := q.path
+	for i, v := range q.queries {
+		sep := "&"
+		if i == 0 && !strings.Contains(path, "?") {
+			sep = "?"
+		}
+		path += sep + "token=" + v
+	}
+	var body *strings.Reader
+	if q.method == http.MethodPost {
+		body = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	} else {
+		body = strings.NewReader("")
+	}
+	req := newLocalRequest(q.method, path, body)
+	if q.method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.RemoteAddr = q.remote
+	if req.RemoteAddr == "" {
+		req.RemoteAddr = "192.0.2.1:5000"
+	}
+	if q.xff != "" {
+		req.Header.Set("X-Forwarded-For", q.xff)
+	}
+	if q.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+q.bearer)
+	}
+	for _, h := range q.headers {
+		req.Header.Add("Authorization", "Bearer "+h)
+	}
+	for _, c := range q.cookies {
+		req.AddCookie(&http.Cookie{Name: tokenCookieName, Value: c})
+	}
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	return rr
+}
+
+func wantCode(t *testing.T, rr *httptest.ResponseRecorder, want int, what string) {
+	t.Helper()
+	if rr.Code != want {
+		t.Fatalf("%s = %d, want %d (body %q)", what, rr.Code, want, rr.Body.String())
+	}
+}
+
+// wire is the whole response as it goes out: status line, every header
+// (sorted), body.
+func wire(rr *httptest.ResponseRecorder) string {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "%d\r\n", rr.Code)
+	_ = rr.Header().Write(&b)
+	b.WriteString("\r\n")
+	b.Write(rr.Body.Bytes())
+	return b.String()
+}
+
+func wantSame(t *testing.T, a, b *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	if wa, wb := wire(a), wire(b); wa != wb {
+		t.Fatalf("%s: responses differ\n--- right\n%s\n--- wrong\n%s", what, wa, wb)
+	}
+}
+
+// lockDevice sends authFailureLimit wrong bearers from remote/xff.
+func lockDevice(t *testing.T, srv *Server, remote, xff string) {
+	t.Helper()
+	for i := 0; i < authFailureLimit; i++ {
+		do(srv, areq{remote: remote, xff: xff, bearer: fmt.Sprintf("lock-%d", i)})
+	}
+	wantCode(t, do(srv, areq{remote: remote, xff: xff, bearer: strongTestToken}), http.StatusTooManyRequests, "right token from the device just locked")
+}
+
+// remaining is how many single failures remote/xff can still make before
+// it is refused (it uses them up).
+func remaining(srv *Server, remote, xff string) int {
+	for i := 0; i < 200; i++ {
+		if do(srv, areq{remote: remote, xff: xff, bearer: fmt.Sprintf("probe-%d", i)}).Code == http.StatusTooManyRequests {
+			return i
+		}
+	}
+	return 200
+}
+
+// spendLoopback spends the shared loopback budget with one failure from
+// each of authFailureProxyLimit new forwarded devices.
+func spendLoopback(t *testing.T, srv *Server, tag int) {
+	t.Helper()
+	for i := 0; i < authFailureProxyLimit; i++ {
+		wantCode(t, do(srv, areq{remote: tsProxy, xff: fmt.Sprintf("100.%d.%d.%d", 70+tag, i/250, i%250), bearer: "spend"}), http.StatusUnauthorized, "failure within the loopback budget")
+	}
+}
+
+// fillTable fills a small table with devices that each made failures
+// wrong attempts.
+func fillTable(srv *Server, size, failures int) {
+	srv.authThrottle.maxClients = size
+	for d := 0; d < size; d++ {
+		for i := 0; i < failures; i++ {
+			do(srv, areq{remote: fmt.Sprintf("10.1.%d.%d:5000", d/250, d%250), bearer: fmt.Sprintf("fill-%d", i)})
+		}
+	}
+}
+
+// lockOverflow makes authFailureOverflowLimit failures from new devices
+// while the table has no room for them.
+func lockOverflow(t *testing.T, srv *Server) {
+	t.Helper()
+	for i := 0; i < authFailureOverflowLimit; i++ {
+		wantCode(t, do(srv, areq{remote: fmt.Sprintf("10.9.%d.%d:5000", i/250, i%250), bearer: "of"}), http.StatusTooManyRequests, "new device on a full table")
+	}
+}
+
+func TestThrottle_T01_ProxyLockoutSparesOtherDevices(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < 3*authFailureLimit; i++ {
+		do(srv, areq{remote: tsProxy, xff: "100.64.0.5", bearer: "stale-token-from-old-phone"})
+	}
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.5", bearer: strongTestToken}), http.StatusTooManyRequests, "device A")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.6", bearer: strongTestToken}), http.StatusOK, "device B bearer")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.6", cookies: []string{strongTestToken}}), http.StatusOK, "device B cookie")
+	rr := do(srv, areq{path: "/", remote: tsProxy, xff: "100.64.0.6", queries: []string{strongTestToken}})
+	wantCode(t, rr, http.StatusOK, "device B sign-in link")
+	if !strings.Contains(rr.Header().Get("Set-Cookie"), tokenCookieName+"="+strongTestToken) {
+		t.Fatalf("sign-in link did not issue the cookie: %q", rr.Header().Get("Set-Cookie"))
+	}
+	wantCode(t, do(srv, areq{remote: "127.0.0.1:50000", bearer: strongTestToken}), http.StatusOK, "direct loopback browser")
+}
+
+func TestThrottle_T02_LockRefusesRightToken(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	for i := 0; i < authFailureLimit; i++ {
+		wantCode(t, do(srv, areq{bearer: fmt.Sprintf("g%d", i)}), http.StatusUnauthorized, "guess")
+	}
+	rr := do(srv, areq{bearer: strongTestToken})
+	wantCode(t, rr, http.StatusTooManyRequests, "right token after N wrong")
+	if got := rr.Header().Get("Retry-After"); got != "60" {
+		t.Fatalf("Retry-After = %q, want 60", got)
+	}
+	*now = now.Add(authLockBase - time.Second)
+	wantCode(t, do(srv, areq{bearer: strongTestToken}), http.StatusTooManyRequests, "right token at lock-1s")
+	*now = now.Add(2 * time.Second)
+	wantCode(t, do(srv, areq{bearer: strongTestToken}), http.StatusOK, "right token at lock+1s")
+}
+
+func TestThrottle_T03_Backoff(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	lockFor := func() string {
+		for i := 0; i < authFailureLimit; i++ {
+			do(srv, areq{bearer: fmt.Sprintf("b%d", i)})
+		}
+		return do(srv, areq{bearer: strongTestToken}).Header().Get("Retry-After")
+	}
+	for _, want := range []int{1, 2, 4, 8, 15, 15} {
+		got := lockFor()
+		if got != fmt.Sprint(want*60) {
+			t.Fatalf("lock lasts %ss, want %d min", got, want)
+		}
+		*now = now.Add(time.Duration(want)*time.Minute + time.Second)
+	}
+	*now = now.Add(authLockDecay)
+	if got := lockFor(); got != "60" {
+		t.Fatalf("after 15 quiet minutes the lock lasts %ss, want 60", got)
+	}
+}
+
+func TestThrottle_T04_ForgedXFFPrefixIgnored(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	lockDevice(t, srv, tsProxy, "203.0.113.9, 100.64.0.5")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.5", bearer: strongTestToken}), http.StatusTooManyRequests, "100.64.0.5")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "203.0.113.9", bearer: strongTestToken}), http.StatusOK, "forged prefix 203.0.113.9")
+}
+
+func TestThrottle_T05_RemoteXFFIgnored(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < authFailureLimit; i++ {
+		do(srv, areq{remote: "192.0.2.7:5000", xff: fmt.Sprintf("100.64.3.%d", i), bearer: "g"})
+	}
+	wantCode(t, do(srv, areq{remote: "192.0.2.7:5000", xff: "100.64.3.200", bearer: strongTestToken}), http.StatusTooManyRequests, "remote peer rotating XFF")
+}
+
+func TestThrottle_T06_XFFRotationOverLoopback(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	spendLoopback(t, srv, 0)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.1", bearer: "g"}), http.StatusTooManyRequests, "next guess, new XFF")
+	wantCode(t, do(srv, areq{remote: tsProxy, bearer: "g"}), http.StatusTooManyRequests, "next guess, no XFF")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.2", bearer: strongTestToken}), http.StatusOK, "right token, unlocked device")
+	wantCode(t, do(srv, areq{remote: "192.0.2.9:5000", bearer: "g"}), http.StatusUnauthorized, "direct remote guess")
+	wantCode(t, do(srv, areq{remote: "192.0.2.9:5000", bearer: strongTestToken}), http.StatusOK, "direct remote right token")
+}
+
+func TestThrottle_T07_LoopbackAliasesShareBudget(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < authFailureProxyLimit; i++ {
+		wantCode(t, do(srv, areq{remote: fmt.Sprintf("127.0.%d.%d:4000", i/200, 1+i%200), bearer: "g"}), http.StatusUnauthorized, "alias guess")
+	}
+	wantCode(t, do(srv, areq{remote: "127.9.9.9:4000", bearer: "g"}), http.StatusTooManyRequests, "127.9.9.9")
+	wantCode(t, do(srv, areq{remote: "[::1]:4000", bearer: "g"}), http.StatusTooManyRequests, "::1")
+	wantCode(t, do(srv, areq{remote: "127.0.5.5:4000", bearer: strongTestToken}), http.StatusOK, "right token from an alias")
+}
+
+func TestThrottle_T08_UnparsableRemoteAddr(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	spendLoopback(t, srv, 0)
+	wantCode(t, do(srv, areq{remote: "not-an-address", bearer: "g"}), http.StatusTooManyRequests, "unparsable RemoteAddr")
+}
+
+func TestThrottle_T09_SpentBudgetStillCharges(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	spendLoopback(t, srv, 0)
+	for i := 0; i < authFailureLimit; i++ {
+		wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.9.9", bearer: fmt.Sprintf("g%d", i)}), http.StatusTooManyRequests, "guess on a spent budget")
+	}
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.9.9", bearer: strongTestToken}), http.StatusTooManyRequests, "right token from D")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.9.10", bearer: strongTestToken}), http.StatusOK, "right token from another device")
+}
+
+func TestThrottle_T10_CookieFlood(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	flood := make([]string, 2900)
+	for i := range flood {
+		flood[i] = fmt.Sprintf("c%d", i)
+	}
+	flood[1234] = strongTestToken
+	wantCode(t, do(srv, areq{remote: "192.0.2.10:1", cookies: flood}), http.StatusUnauthorized, "2900 cookies with the right one")
+	if got := remaining(srv, "192.0.2.10:1", ""); got != authFailureLimit-1 {
+		t.Fatalf("2900 cookies were charged %d failures, want 1", authFailureLimit-got)
+	}
+	for i := 0; i < authFailureLimit; i++ {
+		do(srv, areq{remote: "192.0.2.11:1", cookies: flood})
+	}
+	wantCode(t, do(srv, areq{remote: "192.0.2.11:1", bearer: strongTestToken}), http.StatusTooManyRequests, "after N cookie floods")
+}
+
+func TestThrottle_T11_CountedCap(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	many := make([]string, 50)
+	for i := range many {
+		many[i] = fmt.Sprintf("q%d", i)
+	}
+	do(srv, areq{remote: "192.0.2.12:1", queries: many})
+	if got := remaining(srv, "192.0.2.12:1", ""); got != authFailureLimit-authFailureMaxCounted {
+		t.Fatalf("50 ?token= charged %d, want %d", authFailureLimit-got, authFailureMaxCounted)
+	}
+	do(srv, areq{remote: "192.0.2.13:1", bearer: "b", queries: []string{"q0", "q1", "q2", "q3", "q4"}, cookies: []string{"c0", "c1"}})
+	if got := remaining(srv, "192.0.2.13:1", ""); got != authFailureLimit-authFailureMaxCounted {
+		t.Fatalf("bearer+5 ?token=+2 cookies charged %d, want %d", authFailureLimit-got, authFailureMaxCounted)
+	}
+	// The checked slots (bearer, first ?token=, the cookies) come first:
+	// with them all wrong and the rest right, still 4.
+	srv2, _ := newThrottleTestServer(t)
+	do(srv2, areq{remote: "192.0.2.14:1", bearer: "b", queries: []string{"q0", strongTestToken, strongTestToken}, cookies: []string{"c0", "c1"}})
+	if got := remaining(srv2, "192.0.2.14:1", ""); got != authFailureLimit-authFailureMaxCounted {
+		t.Fatalf("checked slots charged %d, want %d", authFailureLimit-got, authFailureMaxCounted)
+	}
+}
+
+func TestThrottle_T12_MultipleAuthorizationHeaders(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < authFailureLimit/2; i++ {
+		wantCode(t, do(srv, areq{headers: []string{"stale-a", "stale-b"}}), http.StatusUnauthorized, "two Authorization headers")
+	}
+	wantCode(t, do(srv, areq{bearer: strongTestToken}), http.StatusTooManyRequests, "after N/2 double-header requests")
+}
+
+func TestThrottle_T13_FullTableBusy(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	fillTable(srv, 64, authFailureLimit/2)
+	*now = now.Add(time.Second)
+	wantCode(t, do(srv, areq{remote: "10.8.0.1:1", bearer: "g"}), http.StatusTooManyRequests, "new failure on a busy table")
+	wantCode(t, do(srv, areq{remote: "10.8.0.2:1", bearer: strongTestToken}), http.StatusOK, "right token, overflow not locked")
+	lockOverflow(t, srv)
+	wantCode(t, do(srv, areq{remote: "10.8.0.3:1", bearer: strongTestToken}), http.StatusTooManyRequests, "right token, overflow locked")
+	// Nothing busy was evicted: device 0 still has exactly half its budget.
+	for i := 0; i < authFailureLimit/2; i++ {
+		wantCode(t, do(srv, areq{remote: "10.1.0.0:5000", bearer: fmt.Sprintf("x%d", i)}), http.StatusUnauthorized, "busy device kept its window")
+	}
+	wantCode(t, do(srv, areq{remote: "10.1.0.0:5000", bearer: strongTestToken}), http.StatusTooManyRequests, "busy device locked at its own limit")
+	*now = now.Add(authFailureWindow - time.Second) // windows expired, overflow still locked
+	wantCode(t, do(srv, areq{remote: "10.8.0.4:1", bearer: "g"}), http.StatusUnauthorized, "new failure once quiet windows may go")
+}
+
+func TestThrottle_T14_FloodDoesNotUnlock(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	srv.authThrottle.maxClients = 64
+	lockDevice(t, srv, "192.0.2.66:1", "")
+	for i := 0; i < 64+500; i++ {
+		*now = now.Add(time.Millisecond)
+		do(srv, areq{remote: fmt.Sprintf("10.2.%d.%d:1", i/250, i%250), bearer: "g"})
+	}
+	wantCode(t, do(srv, areq{remote: "192.0.2.66:1", bearer: strongTestToken}), http.StatusTooManyRequests, "locked device after the flood")
+}
+
+func TestThrottle_T15_LoopbackWindowSurvivesChurn(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	srv.authThrottle.maxClients = 64
+	do(srv, areq{remote: tsProxy, xff: "100.80.0.1", bearer: "g"})
+	for i := 0; i < 200; i++ {
+		*now = now.Add(time.Millisecond)
+		do(srv, areq{remote: fmt.Sprintf("10.3.%d.%d:1", i/250, i%250), bearer: "g"})
+	}
+	for i := 0; i < authFailureProxyLimit-1; i++ {
+		do(srv, areq{remote: tsProxy, xff: fmt.Sprintf("100.81.%d.%d", i/250, i%250), bearer: "g"})
+	}
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.82.0.1", bearer: "g"}), http.StatusTooManyRequests, "loopback guess after churn")
+}
+
+func TestThrottle_T16_OverflowNoOracle(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	fillTable(srv, 64, authFailureLimit)
+	var last *httptest.ResponseRecorder
+	for i := 0; i < 1000; i++ {
+		last = do(srv, areq{remote: fmt.Sprintf("[2001:db8:77::%x]:1", i+1), bearer: fmt.Sprintf("g%d", i)})
+		wantCode(t, last, http.StatusTooManyRequests, "wrong guess from a new /64")
+	}
+	right := do(srv, areq{remote: "[2001:db8:77::ffff]:1", bearer: strongTestToken})
+	wantCode(t, right, http.StatusTooManyRequests, "right token from the new /64")
+	wantSame(t, right, last, "overflow lock")
+}
+
+func TestThrottle_T17_OverflowFreesExpired(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	fillTable(srv, 64, authFailureLimit/2)
+	*now = now.Add(30 * time.Second)
+	lockOverflow(t, srv)
+	*now = now.Add(31 * time.Second) // windows expired, overflow locked
+	wantCode(t, do(srv, areq{remote: "10.8.1.1:1", bearer: strongTestToken}), http.StatusOK, "right token from a new device")
+}
+
+func TestThrottle_T18_OverflowRetryAfter(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	srv.authThrottle.maxClients = 64
+	spendLoopback(t, srv, 0)
+	*now = now.Add(30 * time.Second)
+	fillTable(srv, 64, authFailureLimit)
+	for i := 0; i < authFailureOverflowLimit; i++ {
+		do(srv, areq{remote: tsProxy, xff: fmt.Sprintf("100.90.0.%d", i), bearer: "g"})
+	}
+	right := do(srv, areq{remote: tsProxy, xff: "100.91.0.1", bearer: strongTestToken})
+	wrong := do(srv, areq{remote: tsProxy, xff: "100.91.0.1", bearer: "g"})
+	wantCode(t, right, http.StatusTooManyRequests, "right token")
+	wantSame(t, right, wrong, "spent budget + full table")
+}
+
+// newAssistantThrottleServer has an owner token, a fake clock and the
+// assistant service wired (so /mcp answers from the real handler).
+func newAssistantThrottleServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	srv, tok, _ := newAssistantServer(t, Config{Token: strongTestToken, MenuData: &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}})
+	now := time.Unix(1_700_000_000, 0)
+	srv.authThrottle.now = func() time.Time { return now }
+	return srv, tok
+}
+
+func TestThrottle_T19_AssistantBearerNoOracle(t *testing.T) {
+	srv, botTok := newAssistantThrottleServer(t)
+	if rr := do(srv, areq{method: http.MethodPost, path: assistant.MCPPath, bearer: botTok}); rr.Code != http.StatusOK {
+		t.Fatalf("assistant token on /mcp = %d, want 200 (service wired)", rr.Code)
+	}
+	lockDevice(t, srv, "192.0.2.1:5000", "")
+	for _, path := range []string{assistant.MCPPath, assistant.APIPathPrefix + "sessions"} {
+		method := http.MethodPost
+		if path != assistant.MCPPath {
+			method = http.MethodGet
+		}
+		right := do(srv, areq{method: method, path: path, bearer: strongTestToken})
+		wrong := do(srv, areq{method: method, path: path, bearer: "wrong-owner-guess"})
+		if right.Code == http.StatusOK || right.Code == http.StatusServiceUnavailable {
+			t.Fatalf("%s owner bearer = %d, want refused by the assistant handler", path, right.Code)
+		}
+		wantSame(t, right, wrong, path)
+	}
+}
+
+func TestThrottle_T20_AssistantQueryCounted(t *testing.T) {
+	srv, _ := newAssistantThrottleServer(t)
+	for i := 0; i < authFailureLimit; i++ {
+		do(srv, areq{method: http.MethodPost, path: assistant.MCPPath, queries: []string{fmt.Sprintf("g%d", i)}})
+	}
+	wantCode(t, do(srv, areq{bearer: strongTestToken}), http.StatusTooManyRequests, "after N ?token= guesses on /mcp")
+	srv2, _ := newAssistantThrottleServer(t)
+	for _, path := range []string{assistant.MCPPath, assistant.APIPathPrefix + "sessions"} {
+		rr := do(srv2, areq{method: http.MethodPost, path: path, queries: []string{strongTestToken}})
+		if sc := rr.Header().Get("Set-Cookie"); strings.Contains(sc, tokenCookieName) {
+			t.Fatalf("%s set the owner cookie: %q", path, sc)
+		}
+	}
+}
+
+func TestThrottle_T21_LockedCookieNoOracle(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	lockDevice(t, srv, "192.0.2.1:5000", "")
+	for _, path := range []string{"/api/menu", "/"} {
+		right := do(srv, areq{path: path, cookies: []string{strongTestToken}})
+		wrong := do(srv, areq{path: path, cookies: []string{"stale-cookie"}})
+		wantCode(t, right, http.StatusTooManyRequests, path+" right cookie")
+		if right.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("refused response sets a cookie: %q", right.Header().Get("Set-Cookie"))
+		}
+		wantSame(t, right, wrong, path)
+	}
+}
+
+func TestThrottle_T22_StaleCookieRecovers(t *testing.T) {
+	srv, now := newThrottleTestServer(t)
+	stale := []string{"rotated-away-token"}
+	rr := do(srv, areq{cookies: stale})
+	wantCode(t, rr, http.StatusUnauthorized, "stale cookie")
+	if !strings.Contains(rr.Header().Get("Set-Cookie"), "Max-Age=0") {
+		t.Fatalf("401 for a stale cookie did not clear it: %q", rr.Header().Get("Set-Cookie"))
+	}
+	for i := 0; i < 3*authFailureLimit; i++ {
+		do(srv, areq{cookies: stale}) // the browser ignored the clearing (or raced it)
+	}
+	wantCode(t, do(srv, areq{path: "/", queries: []string{strongTestToken}, cookies: stale}), http.StatusTooManyRequests, "sign-in link while locked")
+	*now = now.Add(authLockBase + time.Second)
+	rr = do(srv, areq{path: "/", queries: []string{strongTestToken}, cookies: stale})
+	wantCode(t, rr, http.StatusOK, "sign-in link once the lock ends")
+	if !strings.Contains(rr.Header().Get("Set-Cookie"), tokenCookieName+"="+strongTestToken) {
+		t.Fatalf("sign-in did not issue the cookie: %q", rr.Header().Values("Set-Cookie"))
+	}
+	for i := 0; i < 3*authFailureLimit; i++ {
+		wantCode(t, do(srv, areq{cookies: []string{strongTestToken}}), http.StatusOK, "signed-in browser")
+	}
+}
+
+func TestThrottle_T23_MixedCredentialsFail(t *testing.T) {
+	for _, mix := range []areq{
+		{bearer: strongTestToken, queries: []string{"wrong"}},
+		{bearer: strongTestToken, cookies: []string{"wrong"}},
+		{queries: []string{strongTestToken}, cookies: []string{"wrong"}},
+	} {
+		srv, _ := newThrottleTestServer(t)
+		for i := 0; i < authFailureLimit; i++ {
+			do(srv, mix)
+		}
+		wantCode(t, do(srv, areq{bearer: strongTestToken}), http.StatusTooManyRequests, fmt.Sprintf("after N mixed %+v", mix))
+	}
+}
+
+func TestThrottle_T24_RightEverySlot(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < 3*authFailureLimit; i++ {
+		wantCode(t, do(srv, areq{bearer: strongTestToken, queries: []string{strongTestToken}, cookies: []string{strongTestToken}}), http.StatusOK, "right token in every slot")
+	}
+}
+
+// T25: the check and the charge are one critical section. Device X has
+// N-1 failures; request A (its Nth) is held between its check and its
+// charge while request B starts. B must wait for A's charge and be refused.
+// If the lock were released in between, B would pass the check, reach the
+// hook itself, and get 401.
+func TestThrottle_T25_CheckAndChargeAtomic(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < authFailureLimit-1; i++ {
+		do(srv, areq{bearer: fmt.Sprintf("g%d", i)})
+	}
+	var mu sync.Mutex
+	calls := 0
+	bChecked := make(chan struct{})
+	var bCode int
+	var wg sync.WaitGroup
+	srv.authThrottle.checked = func() {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		if n != 1 {
+			close(bChecked)
+			return
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			bCode = do(srv, areq{bearer: "b-guess"}).Code
+		}()
+		select {
+		case <-bChecked:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+	wantCode(t, do(srv, areq{bearer: "a-guess"}), http.StatusUnauthorized, "A, the Nth failure")
+	wg.Wait()
+	if bCode != http.StatusTooManyRequests {
+		t.Fatalf("B, checked while A was being charged = %d, want 429", bCode)
+	}
+}
+
+func TestThrottle_T26_IPv6Slash64(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	for i := 0; i < authFailureLimit; i++ {
+		do(srv, areq{remote: fmt.Sprintf("[2001:db8:1:2::%x]:1", i+1), bearer: "g"})
+	}
+	wantCode(t, do(srv, areq{remote: "[2001:db8:1:2:ffff::1]:1", bearer: strongTestToken}), http.StatusTooManyRequests, "same /64")
+	wantCode(t, do(srv, areq{remote: "[2001:db8:1:3::1]:1", bearer: strongTestToken}), http.StatusOK, "other /64")
+}
+
+// T27: for every refusal path and every credential slot, the same request
+// with the right and with a wrong credential gets byte-identical responses.
+//
+// Two paths refuse a failed attempt only after charging it (a spent
+// loopback budget, a device the full table has no room for): there the
+// right token is let through by design (I5, I7), and the oracle is bounded
+// by the charge. For those, the test checks that the refusal does not
+// depend on the wrong credential's slot and is the same response the
+// right token gets once that charge locks (the device, or the overflow).
+func TestThrottle_T27_RefusalsIdenticalForRightAndWrong(t *testing.T) {
+	slots := map[string]func(tok string) areq{
+		"bearer":       func(tok string) areq { return areq{bearer: tok} },
+		"query":        func(tok string) areq { return areq{queries: []string{tok}} },
+		"cookie":       func(tok string) areq { return areq{cookies: []string{tok}} },
+		"query on /":   func(tok string) areq { return areq{path: "/", queries: []string{tok}} },
+		"cookie on /":  func(tok string) areq { return areq{path: "/", cookies: []string{tok}} },
+		"two cookies":  func(tok string) areq { return areq{cookies: []string{"other", tok}} },
+		"many cookies": func(tok string) areq { return areq{cookies: []string{"a", "b", tok}} },
+		"two headers":  func(tok string) areq { return areq{headers: []string{"a", tok}} },
+		"mcp query": func(tok string) areq {
+			return areq{method: http.MethodPost, path: assistant.MCPPath, queries: []string{tok}}
+		},
+		"mcp bearer": func(tok string) areq { return areq{method: http.MethodPost, path: assistant.MCPPath, bearer: tok} },
+	}
+	type path struct {
+		name   string
+		remote string
+		xff    string
+		setup  func(t *testing.T, srv *Server)
+	}
+	paths := []path{
+		{"device lock", "192.0.2.1:5000", "", func(t *testing.T, srv *Server) { lockDevice(t, srv, "192.0.2.1:5000", "") }},
+		{"overflow lock", "10.200.0.1:1", "", func(t *testing.T, srv *Server) { fillTable(srv, 64, authFailureLimit); lockOverflow(t, srv) }},
+		{"spent loopback budget, device charged to its lock", tsProxy, "100.64.50.1", func(t *testing.T, srv *Server) {
+			spendLoopback(t, srv, 0)
+			for i := 0; i < authFailureLimit; i++ {
+				do(srv, areq{remote: tsProxy, xff: "100.64.50.1", bearer: fmt.Sprintf("g%d", i)})
+			}
+		}},
+		{"full table, overflow charged to its lock", "10.200.0.2:1", "", func(t *testing.T, srv *Server) { fillTable(srv, 64, authFailureLimit/2); lockOverflow(t, srv) }},
+		{"too many cookies on a locked device", "192.0.2.1:5000", "", func(t *testing.T, srv *Server) { lockDevice(t, srv, "192.0.2.1:5000", "") }},
+	}
+	for _, p := range paths {
+		for name, slot := range slots {
+			if p.name == "too many cookies on a locked device" && name != "many cookies" {
+				continue
+			}
+			t.Run(p.name+"/"+name, func(t *testing.T) {
+				srv, _ := newAssistantThrottleServer(t)
+				p.setup(t, srv)
+				r, w := slot(strongTestToken), slot("wrong-guess")
+				r.remote, r.xff, w.remote, w.xff = p.remote, p.xff, p.remote, p.xff
+				right, wrong := do(srv, r), do(srv, w)
+				if name != "mcp bearer" {
+					wantCode(t, right, http.StatusTooManyRequests, "right")
+				}
+				wantSame(t, right, wrong, p.name+"/"+name)
+			})
+		}
+	}
+	// Refusals of a charged failed attempt carry nothing from the
+	// credential: the same response for a wrong credential in any slot.
+	for _, p := range []path{
+		{"spent loopback budget", tsProxy, "", func(t *testing.T, srv *Server) { spendLoopback(t, srv, 0) }},
+		{"full table", "", "", func(t *testing.T, srv *Server) { fillTable(srv, 64, authFailureLimit/2) }},
+	} {
+		t.Run(p.name+"/charged refusal", func(t *testing.T) {
+			var first *httptest.ResponseRecorder
+			i := 0
+			for name, slot := range slots {
+				if name == "mcp bearer" {
+					continue
+				}
+				srv, _ := newAssistantThrottleServer(t)
+				p.setup(t, srv)
+				i++
+				q := slot("wrong-guess")
+				q.remote, q.xff = p.remote, fmt.Sprintf("100.65.0.%d", i)
+				if p.remote == "" {
+					q.remote = fmt.Sprintf("10.201.0.%d:1", i)
+				}
+				if p.remote != tsProxy {
+					q.xff = ""
+				}
+				rr := do(srv, q)
+				wantCode(t, rr, http.StatusTooManyRequests, name)
+				if first == nil {
+					first = rr
+				}
+				wantSame(t, first, rr, name)
+				r := slot(strongTestToken)
+				r.remote, r.xff = q.remote, q.xff
+				// The right token alone is let through (I5, I7). "two
+				// cookies" always carries a wrong one too (I12), and the
+				// other two are refused without comparing anything (I8).
+				if name != "many cookies" && name != "two headers" && name != "two cookies" {
+					if rr := do(srv, r); rr.Code == http.StatusTooManyRequests {
+						t.Fatalf("%s right token = 429, want it let through", name)
+					}
+				}
+			}
+		})
+	}
+}
