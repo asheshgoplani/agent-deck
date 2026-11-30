@@ -151,6 +151,9 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		i.DevinSessionID = ""
 		i.DevinDetectedAt = time.Time{}
 		i.DevinStartedAt = 0
+		i.devinMu.Lock()
+		i.lastDevinScanAt = time.Time{}
+		i.devinMu.Unlock()
 		i.persistDevinSessionBinding("")
 	}
 
@@ -354,6 +357,9 @@ func (i *Instance) killInternal(sync bool) error {
 	// up-to-3s KillAndWait escalation below, which used to run entirely
 	// inside the stale-gen window.
 	i.bumpSpawnGenAndBarrier()
+	// Join the devin id detector before the kill completes (AGENTS.md rule
+	// 4): it would otherwise keep polling for this spawn's session row.
+	i.stopDevinDetection()
 
 	// Issue #965 wiring (PR #1000 follow-up): claude/codex/gemini spawn
 	// stdio MCP children when they read .mcp.json — agent-deck never

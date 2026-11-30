@@ -410,6 +410,12 @@ type Instance struct {
 	// spawned; it lower-bounds the sessions.db scan so detection can only
 	// bind the session this run created. Not persisted.
 	DevinStartedAt int64 `json:"-"`
+	// devinMu guards devin id capture: the binding write in
+	// recordDevinSession, the running post-spawn detector and the status
+	// pass's scan rate limit (devin.go).
+	devinMu         sync.Mutex
+	devinDetect     *devinDetector
+	lastDevinScanAt time.Time
 
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly
@@ -3206,6 +3212,15 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			if i.Tool == "antigravity" {
 				i.mu.Unlock()
 				i.UpdateAntigravitySession()
+				i.mu.Lock()
+			}
+
+			// Devin writes its sessions row only when the first prompt is
+			// submitted, so retry id capture here until it shows up. SQLite
+			// I/O, so outside i.mu; UpdateDevinSession rate-limits itself.
+			if i.Tool == "devin" && i.DevinSessionID == "" {
+				i.mu.Unlock()
+				i.UpdateDevinSession()
 				i.mu.Lock()
 			}
 		}

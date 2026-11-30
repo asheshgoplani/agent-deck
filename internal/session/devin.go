@@ -96,13 +96,7 @@ func (i *Instance) devinResumeTarget() string {
 	if sid := strings.TrimSpace(i.DevinSessionID); sid != "" {
 		return sid
 	}
-	bound := i.LastStartedAt
-	if i.DevinStartedAt > 0 {
-		if t := time.UnixMilli(i.DevinStartedAt); t.After(bound) {
-			bound = t
-		}
-	}
-	sid := FindLatestDevinSession(i.EffectiveWorkingDir(), bound)
+	sid := FindLatestDevinSession(i.EffectiveWorkingDir(), i.devinDiscoveryBound())
 	if sid == "" {
 		return ""
 	}
@@ -115,67 +109,202 @@ func (i *Instance) devinResumeTarget() string {
 	return sid
 }
 
-// devinDetections tracks the detectDevinSessionAsync goroutines a Start or
-// Restart launches. Nothing in the product waits on them (each ends on its
-// own a few seconds after the spawn); tests that spawn devin wait on it so
-// no detection outlives them — mirrors codexDetections.
+// devinDiscoveryBound is the earliest a session row this instance's current
+// run created can be stamped: the later of the persisted LastStartedAt and
+// the in-process DevinStartedAt. Zero when neither is known (an instance
+// that never started here or in a saved row).
+func (i *Instance) devinDiscoveryBound() time.Time {
+	bound := i.LastStartedAt
+	if i.DevinStartedAt > 0 {
+		if t := time.UnixMilli(i.DevinStartedAt); t.After(bound) {
+			bound = t
+		}
+	}
+	return bound
+}
+
+// Devin writes its sessions row lazily: only when the first prompt is
+// submitted, not at spawn. A launch with --message submits it seconds after
+// the TUI becomes interactive; a plain launch waits for the user, possibly
+// for minutes. So id capture runs on three paths, each cheap and bounded:
+//
+//   - PostStartSync (postStartSyncDevin): a CLI that started the session
+//     polls up to its wait budget before saving and exiting, which catches
+//     the row a --message launch has just made devin write.
+//   - the post-spawn detector (startDevinDetection): polls with backoff for
+//     devinDetectWindow in the process that spawned the pane.
+//   - the status pass (UpdateDevinSession): any long-lived process polling
+//     status (TUI, web, daemon) retries while no id is recorded, every
+//     devinStatusScanFast for a fresh spawn and devinStatusScanSlow after.
+//
+// All three bind through recordDevinSession, so the first hit wins.
+var (
+	devinDetectFirstPoll = time.Second
+	devinDetectMaxPoll   = 15 * time.Second
+	devinDetectWindow    = 3 * time.Minute
+	devinStatusScanFast  = 2 * time.Second
+	devinStatusScanSlow  = 30 * time.Second
+	devinPostStartPoll   = 250 * time.Millisecond
+)
+
+// devinDetector is a running post-spawn detector: closing stop ends it, and
+// done is closed once it has returned.
+type devinDetector struct {
+	stop, done chan struct{}
+}
+
+// devinDetections tracks every detector goroutine, so tests that spawn devin
+// can wait for all of them — mirrors codexDetections. Production code joins
+// a detector through stopDevinDetection instead.
 var devinDetections sync.WaitGroup
 
-// startDevinDetection runs detectDevinSessionAsync in the background,
-// tracked by devinDetections.
+// startDevinDetection runs the post-spawn detector for the spawn that just
+// started. It first stops and joins the previous spawn's detector, so a
+// restart never leaves one behind and an old detector can never bind the
+// new run's session. Kill joins the last one (stopDevinDetection).
 func (i *Instance) startDevinDetection() {
+	i.stopDevinDetection()
+	d := &devinDetector{stop: make(chan struct{}), done: make(chan struct{})}
+	i.devinMu.Lock()
+	i.devinDetect = d
+	i.devinMu.Unlock()
 	devinDetections.Add(1)
 	go func() {
 		defer devinDetections.Done()
-		i.detectDevinSessionAsync()
+		defer close(d.done)
+		i.detectDevinSessionAsync(d)
 	}()
 }
 
-// detectDevinSessionAsync captures the devin session id after startup.
-// Devin writes its session row into sessions.db at launch; the row may land
-// a moment after the spawn, so this polls briefly, bounded by the recorded
-// start time (DevinStartedAt) so it can only ever bind the session this run
-// created, never an older same-directory conversation.
-func (i *Instance) detectDevinSessionAsync() {
-	// Brief wait for devin to initialize
-	time.Sleep(1 * time.Second)
-
-	delays := []time.Duration{0, 1 * time.Second, 2 * time.Second, 3 * time.Second}
-
-	var bound time.Time
-	if i.DevinStartedAt > 0 {
-		bound = time.UnixMilli(i.DevinStartedAt)
+// stopDevinDetection ends the running post-spawn detector, if any, and waits
+// for it to return. It returns after at most the store query in flight.
+// Called by killInternal (Stop/Kill) and by startDevinDetection.
+func (i *Instance) stopDevinDetection() {
+	i.devinMu.Lock()
+	d := i.devinDetect
+	i.devinDetect = nil
+	i.devinMu.Unlock()
+	if d == nil {
+		return
 	}
-	dir := i.EffectiveWorkingDir()
+	close(d.stop)
+	<-d.done
+}
 
-	for attempt, delay := range delays {
-		if delay > 0 {
-			time.Sleep(delay)
+// detectDevinSessionAsync polls for the sessions row this spawn creates,
+// backing off from devinDetectFirstPoll to devinDetectMaxPoll, until it
+// binds one, the spawn is stopped or superseded, or devinDetectWindow ends.
+// The scan is bounded by the spawn's start time, so it can only bind the
+// session this run created, never an older same-directory conversation.
+func (i *Instance) detectDevinSessionAsync(d *devinDetector) {
+	bound := i.devinDiscoveryBound()
+	dir := i.EffectiveWorkingDir()
+	deadline := time.Now().Add(devinDetectWindow)
+	delay := devinDetectFirstPoll
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	for attempt := 1; ; attempt++ {
+		select {
+		case <-d.stop:
+			return
+		case <-timer.C:
 		}
-		if strings.TrimSpace(i.DevinSessionID) != "" {
-			return // bound already (restart discovery or an earlier attempt)
+		if i.devinSessionRecorded() {
+			return // bound already (restart discovery, PostStartSync, the status pass)
 		}
 		if sessionID := FindLatestDevinSession(dir, bound); sessionID != "" {
-			i.DevinSessionID = sessionID
-			i.DevinDetectedAt = time.Now()
-			i.persistDevinSessionBinding(sessionID)
-
-			// Store in tmux environment for restart, same as the codex arm.
-			if i.tmuxSession != nil {
-				if err := i.tmuxSession.SetEnvironment("DEVIN_SESSION_ID", sessionID); err != nil {
-					sessionLog.Warn("devin_set_env_failed", slog.String("error", err.Error()))
-				}
+			if i.recordDevinSession(sessionID, d) {
+				sessionLog.Debug("devin_session_detected", slog.String("session_id", sessionID), slog.Int("attempt", attempt))
 			}
-
-			sessionLog.Debug(
-				"devin_session_detected",
-				slog.String("session_id", sessionID),
-				slog.Int("attempt", attempt+1),
-			)
 			return
 		}
-		sessionLog.Debug("devin_session_not_found", slog.Int("attempt", attempt+1), slog.Int("total", len(delays)))
+		if !time.Now().Before(deadline) {
+			sessionLog.Debug("devin_detection_no_session", slog.Int("attempts", attempt))
+			return
+		}
+		delay = min(delay*2, devinDetectMaxPoll)
+		timer.Reset(delay)
 	}
+}
 
-	sessionLog.Debug("devin_detection_no_session", slog.Int("attempts", len(delays)))
+// postStartSyncDevin is PostStartSync for devin: it waits up to maxWait for
+// this spawn's sessions row. A CLI calls it right after StartWithMessage has
+// submitted the prompt, which is what makes devin write the row, and exits
+// soon after, taking its post-spawn detector with it.
+func (i *Instance) postStartSyncDevin(maxWait time.Duration) {
+	bound := i.devinDiscoveryBound()
+	if bound.IsZero() {
+		return
+	}
+	dir := i.EffectiveWorkingDir()
+	deadline := time.Now().Add(maxWait)
+	for !i.devinSessionRecorded() {
+		if sessionID := FindLatestDevinSession(dir, bound); sessionID != "" {
+			i.recordDevinSession(sessionID, nil)
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(devinPostStartPoll)
+	}
+}
+
+// UpdateDevinSession is the status pass's id capture for a devin session
+// that has not recorded one yet (see the three paths above). It is
+// rate-limited by lastDevinScanAt and does SQLite I/O, so callers run it
+// without i.mu. An instance with no known start time is skipped: an
+// unbounded scan could bind another conversation in the same directory.
+func (i *Instance) UpdateDevinSession() {
+	if i.Tool != "devin" {
+		return
+	}
+	bound := i.devinDiscoveryBound()
+	if bound.IsZero() {
+		return
+	}
+	interval := devinStatusScanSlow
+	if time.Since(bound) < devinDetectWindow {
+		interval = devinStatusScanFast
+	}
+	i.devinMu.Lock()
+	if strings.TrimSpace(i.DevinSessionID) != "" || (!i.lastDevinScanAt.IsZero() && time.Since(i.lastDevinScanAt) < interval) {
+		i.devinMu.Unlock()
+		return
+	}
+	i.lastDevinScanAt = time.Now()
+	i.devinMu.Unlock()
+	if sessionID := FindLatestDevinSession(i.EffectiveWorkingDir(), bound); sessionID != "" {
+		if i.recordDevinSession(sessionID, nil) {
+			sessionLog.Debug("devin_session_detected_by_status_pass", slog.String("session_id", sessionID))
+		}
+	}
+}
+
+func (i *Instance) devinSessionRecorded() bool {
+	i.devinMu.Lock()
+	defer i.devinMu.Unlock()
+	return strings.TrimSpace(i.DevinSessionID) != ""
+}
+
+// recordDevinSession binds sessionID as this instance's devin session
+// unless one is already recorded, or owner (the post-spawn detector that
+// found it, nil for the other paths) has been stopped or superseded. It
+// persists the binding and publishes DEVIN_SESSION_ID for restart.
+func (i *Instance) recordDevinSession(sessionID string, owner *devinDetector) bool {
+	i.devinMu.Lock()
+	if strings.TrimSpace(i.DevinSessionID) != "" || (owner != nil && i.devinDetect != owner) {
+		i.devinMu.Unlock()
+		return false
+	}
+	i.DevinSessionID = sessionID
+	i.DevinDetectedAt = time.Now()
+	i.devinMu.Unlock()
+	i.persistDevinSessionBinding(sessionID)
+	if ts := i.tmuxSession; ts != nil {
+		if err := ts.SetEnvironment("DEVIN_SESSION_ID", sessionID); err != nil {
+			sessionLog.Warn("devin_set_env_failed", slog.String("error", err.Error()))
+		}
+	}
+	return true
 }
