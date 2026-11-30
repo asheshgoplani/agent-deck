@@ -2,10 +2,12 @@ package scripts
 
 import (
 	"encoding/base64"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,10 +15,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Workflow hardening rules for everything under .github/workflows:
+// Workflow hardening rules for everything under .github/workflows (and,
+// for the pin rule, every action.yml / action.yaml anywhere under .github):
 //   - every action is pinned to a full commit SHA (tags can be moved), with
 //     the tag it came from as a trailing comment so Dependabot and reviewers
-//     can read it;
+//     can read it; a docker:// image is pinned by @sha256 digest;
 //   - every workflow states its token permissions instead of relying on the
 //     repository default;
 //   - release.yml publishes only commits that are already on main.
@@ -87,34 +90,203 @@ var (
 	pinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
 	tagComment = regexp.MustCompile(`^#\s*v\d`)
 	localRef   = regexp.MustCompile(`^\./`)
+	// docker://<image>[:tag]@sha256:<64 hex>; the digest fixes the bytes
+	// that run, a tag alone can be repushed.
+	dockerDigest = regexp.MustCompile(`^docker://[^@\s]+@sha256:[0-9a-f]{64}$`)
 )
 
-func TestWorkflowActionsArePinnedToCommitSHA(t *testing.T) {
-	checked := 0
-	for _, f := range workflowFiles(t) {
-		root := parseWorkflowNode(t, f)
-		walkUses(root, func(key, val *yaml.Node) {
+// actionFiles returns every action definition (action.yml or action.yaml)
+// anywhere under root/.github: composite and docker actions in
+// .github/actions/** run with the caller's token just like workflow steps.
+func actionFiles(t *testing.T, root string) []string {
+	t.Helper()
+	dir := filepath.Join(root, ".github")
+	var files []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && (d.Name() == "action.yml" || d.Name() == "action.yaml") {
+			files = append(files, path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %s: %v", dir, err)
+	}
+	sort.Strings(files)
+	return files
+}
+
+// usesProblem reports why an action or image reference fails the pin rule,
+// or "" if it passes. key/val carry the trailing tag comment, if any.
+func usesProblem(ref string, key, val *yaml.Node) string {
+	if localRef.MatchString(ref) {
+		return ""
+	}
+	if strings.HasPrefix(ref, "docker://") {
+		if !dockerDigest.MatchString(ref) {
+			return "is a docker:// image not pinned by @sha256 digest"
+		}
+		return ""
+	}
+	if !pinnedUses.MatchString(ref) {
+		return "is not pinned to a 40-character commit SHA"
+	}
+	comment := strings.TrimSpace(val.LineComment)
+	if comment == "" && key != nil {
+		comment = strings.TrimSpace(key.LineComment)
+	}
+	if !tagComment.MatchString(comment) {
+		return "has no trailing '# vX' tag comment (got " + strconv.Quote(comment) + ")"
+	}
+	return ""
+}
+
+// pinProblems checks every uses: reference in files, plus runs.image in
+// action definitions, and returns one "path:line: ..." line per violation,
+// with path relative to root, and how many external references it checked.
+func pinProblems(t *testing.T, root string, files []string) (problems []string, checked int) {
+	t.Helper()
+	for _, f := range files {
+		rel, err := filepath.Rel(root, f)
+		if err != nil {
+			rel = f
+		}
+		rel = filepath.ToSlash(rel)
+		check := func(key, val *yaml.Node) {
 			ref := val.Value
-			where := filepath.Base(f) + ":" + strconv.Itoa(val.Line)
 			if localRef.MatchString(ref) {
 				return // a workflow or action in this repository
 			}
 			checked++
-			if !pinnedUses.MatchString(ref) {
-				t.Errorf("%s: uses %q is not pinned to a 40-character commit SHA", where, ref)
-				return
+			if p := usesProblem(ref, key, val); p != "" {
+				problems = append(problems, rel+":"+strconv.Itoa(val.Line)+": "+strconv.Quote(ref)+" "+p)
 			}
-			comment := strings.TrimSpace(val.LineComment)
-			if comment == "" {
-				comment = strings.TrimSpace(key.LineComment)
-			}
-			if !tagComment.MatchString(comment) {
-				t.Errorf("%s: uses %q has no trailing '# vX' tag comment (got %q)", where, ref, comment)
-			}
-		})
+		}
+		doc := parseWorkflowNode(t, f)
+		walkUses(doc, check)
+		// A docker action's image: docker://... is pulled like uses: docker://.
+		if img := mapGet(mapGet(doc, "runs"), "image"); img != nil && img.Kind == yaml.ScalarNode && strings.HasPrefix(img.Value, "docker://") {
+			check(nil, img)
+		}
+	}
+	return problems, checked
+}
+
+// repoPinnedFiles is every file the pin rule covers in this repository.
+func repoPinnedFiles(t *testing.T) []string {
+	return append(workflowFiles(t), actionFiles(t, "..")...)
+}
+
+func TestWorkflowActionsArePinnedToCommitSHA(t *testing.T) {
+	problems, checked := pinProblems(t, "..", repoPinnedFiles(t))
+	for _, p := range problems {
+		t.Error(p)
 	}
 	if checked == 0 {
 		t.Fatal("found no external uses: lines; the walker is broken")
+	}
+}
+
+const hardeningFixtures = "testdata/workflow-hardening"
+
+func fixtureFiles(t *testing.T, name string) (root string, workflows, actions []string) {
+	t.Helper()
+	root = filepath.Join(hardeningFixtures, name)
+	workflows, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml"))
+	if err != nil || len(workflows) == 0 {
+		t.Fatalf("fixture %s has no workflows (%v)", name, err)
+	}
+	return root, workflows, actionFiles(t, root)
+}
+
+// Every action.yml / action.yaml under .github is found, at any depth and
+// outside .github/actions too.
+func TestActionDefinitionsAreFound(t *testing.T) {
+	root, _, got := fixtureFiles(t, "bad")
+	var rel []string
+	for _, f := range got {
+		r, _ := filepath.Rel(root, f)
+		rel = append(rel, filepath.ToSlash(r))
+	}
+	want := []string{
+		".github/actions/composite-yml/action.yml",
+		".github/actions/docker-image/action.yml",
+		".github/actions/nested/deep/action.yaml",
+		".github/other/action.yml",
+	}
+	if strings.Join(rel, "\n") != strings.Join(want, "\n") {
+		t.Errorf("action definitions found:\n%s\nwant:\n%s", strings.Join(rel, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// assertProblems checks that problems has exactly one line per want entry
+// ("path:line" prefix plus a fragment of the message).
+func assertProblems(t *testing.T, problems []string, want [][2]string) {
+	t.Helper()
+	used := make([]bool, len(problems))
+	for _, w := range want {
+		found := false
+		for i, p := range problems {
+			if !used[i] && strings.HasPrefix(p, w[0]+": ") && strings.Contains(p, w[1]) {
+				used[i], found = true, true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("no problem reported for %s (%s); got:\n%s", w[0], w[1], strings.Join(problems, "\n"))
+		}
+	}
+	for i, p := range problems {
+		if !used[i] {
+			t.Errorf("unexpected problem: %s", p)
+		}
+	}
+}
+
+// Composite actions are held to the same pin rule as workflows.
+func TestCompositeActionPinsAreChecked(t *testing.T) {
+	root, _, actions := fixtureFiles(t, "bad")
+	problems, _ := pinProblems(t, root, actions)
+	assertProblems(t, problems, [][2]string{
+		{".github/actions/composite-yml/action.yml:6", "actions/setup-go@v7\" is not pinned"},
+		{".github/actions/nested/deep/action.yaml:6", "actions/upload-artifact@main\" is not pinned"},
+		{".github/actions/nested/deep/action.yaml:7", "tag comment"},
+		{".github/actions/docker-image/action.yml:5", "docker://alpine:3.20\" is a docker:// image not pinned"},
+		{".github/other/action.yml:6", "docker://ghcr.io/example/tool:latest\" is a docker:// image not pinned"},
+		{".github/other/action.yml:7", "some-org/some-action@v1\" is not pinned"},
+	})
+
+	goodRoot, _, goodActions := fixtureFiles(t, "good")
+	if len(goodActions) != 2 {
+		t.Fatalf("good fixture: found %d action definitions, want 2: %v", len(goodActions), goodActions)
+	}
+	if problems, checked := pinProblems(t, goodRoot, goodActions); len(problems) != 0 || checked != 4 {
+		t.Errorf("good fixture actions: checked %d refs (want 4), problems:\n%s", checked, strings.Join(problems, "\n"))
+	}
+}
+
+// docker:// references (uses: and a docker action's runs.image) must name
+// an image by @sha256 digest; a tag or a bare name can be repushed.
+func TestDockerReferencesRequireDigest(t *testing.T) {
+	root, workflows, _ := fixtureFiles(t, "bad")
+	problems, _ := pinProblems(t, root, workflows)
+	const msg = "is a docker:// image not pinned by @sha256 digest"
+	assertProblems(t, problems, [][2]string{
+		{".github/workflows/ci.yml:9", "docker://alpine\" " + msg},
+		{".github/workflows/ci.yml:10", "docker://alpine:3.20\" " + msg},
+		{".github/workflows/ci.yml:11", "docker://alpine@sha256:abc123\" " + msg},
+		{".github/workflows/ci.yml:12", "@sha512:"},
+	})
+
+	goodRoot, goodWorkflows, goodActions := fixtureFiles(t, "good")
+	problems, checked := pinProblems(t, goodRoot, append(goodWorkflows, goodActions...))
+	if len(problems) != 0 {
+		t.Errorf("digest-pinned docker:// references were rejected:\n%s", strings.Join(problems, "\n"))
+	}
+	if checked != 6 {
+		t.Errorf("good fixture: checked %d external refs, want 6 (3 docker:// digests, 1 runs.image, 2 SHA pins)", checked)
 	}
 }
 
@@ -336,7 +508,7 @@ func TestReleaseRefCheckKeepsTokenOutOfArgv(t *testing.T) {
 func TestWorkflowPinTagCommentsAreConsistent(t *testing.T) {
 	type pin struct{ sha, where string }
 	seen := map[string]pin{} // "owner/repo@tag" -> first pin
-	for _, f := range workflowFiles(t) {
+	for _, f := range repoPinnedFiles(t) {
 		root := parseWorkflowNode(t, f)
 		walkUses(root, func(key, val *yaml.Node) {
 			ref := val.Value
