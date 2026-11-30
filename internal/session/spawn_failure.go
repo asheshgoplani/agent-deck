@@ -312,6 +312,8 @@ func (i *Instance) startFastDeathWatcher(command string, gen uint64, wake <-chan
 	lifecycleLogPath := GetSessionIDLifecycleLogPath()
 	failureDir := spawnFailureDir()
 	exitReceiptPath := i.trackedCommandExitReceiptPath()
+	// Redact before the goroutine: the watcher persists this command.
+	command = i.redactSpawnPromptText(command)
 	i.goSpawnWatcher(func() {
 		i.watchForFastDeath(command, gen, wake, sess, id, tool, logger, lifecycleLogPath, failureDir, probeTool, probeMarker, exitReceiptPath)
 	})
@@ -501,7 +503,7 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error) {
 	if prepErr == nil {
 		return
 	}
-	safeCommand := redactSpawnFailureDiagnostic(command)
+	safeCommand := redactSpawnFailureDiagnostic(i.redactSpawnPromptText(command))
 	safeError := redactSpawnFailureDiagnostic(prepErr.Error())
 	rec := SpawnFailureRecord{
 		InstanceID: i.ID,
@@ -532,7 +534,7 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error) {
 // the fast-death path this has no pane to snapshot — the error string is the
 // diagnostic.
 func (i *Instance) recordTmuxStartFailure(command string, startErr error) {
-	safeCommand := redactSpawnFailureDiagnostic(command)
+	safeCommand := redactSpawnFailureDiagnostic(i.redactSpawnPromptText(command))
 	safeError := redactSpawnFailureDiagnostic(startErr.Error())
 	rec := SpawnFailureRecord{
 		InstanceID:  i.ID,

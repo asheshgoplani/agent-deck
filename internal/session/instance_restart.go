@@ -1176,7 +1176,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// call to Start(); config edits land on the next restart this way.
 	ApplyConfiguredLoadout(i)
 
-	mcpLog.Debug("restart_starting_new_session", slog.String("command", logging.RedactCommandEnv(command)))
+	mcpLog.Debug("restart_starting_new_session", slog.String("command", logging.RedactCommandEnv(i.redactSpawnPromptText(command))))
 	command, err = i.wrapTrackedCommandExit(command)
 	if err != nil {
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
