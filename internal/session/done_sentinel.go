@@ -67,17 +67,17 @@ func ParseDoneSentinel(line string) (DoneSignal, bool) {
 func ScanDoneSentinel(text string) (DoneSignal, bool) {
 	var found DoneSignal
 	var ok bool
-	fence := ""
+	var open codeFence // zero: not inside a fenced block
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimLeft(line, " \t")
-		if fence != "" {
-			if strings.HasPrefix(trimmed, fence) {
-				fence = ""
+		if open.n > 0 {
+			if open.closedBy(trimmed) {
+				open = codeFence{}
 			}
 			continue
 		}
-		if f := fenceOpener(trimmed); f != "" {
-			fence = f
+		if f, isFence := fenceOpener(trimmed); isFence {
+			open = f
 			continue
 		}
 		if sig, valid := ParseDoneSentinel(line); valid {
@@ -88,12 +88,38 @@ func ScanDoneSentinel(text string) (DoneSignal, bool) {
 	return found, ok
 }
 
-// fenceOpener returns the fence token ("```" or "~~~") a line opens, or "".
-func fenceOpener(trimmed string) string {
-	for _, f := range []string{"```", "~~~"} {
-		if strings.HasPrefix(trimmed, f) {
-			return f
-		}
+// codeFence is an open Markdown code fence: its character and run length.
+type codeFence struct {
+	ch byte
+	n  int
+}
+
+// fenceOpener reports whether a line (leading whitespace removed) opens a
+// fenced code block: a run of at least three backticks or tildes, optionally
+// followed by an info string.
+func fenceOpener(trimmed string) (codeFence, bool) {
+	if trimmed == "" || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return codeFence{}, false
 	}
-	return ""
+	ch := trimmed[0]
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return codeFence{}, false
+	}
+	return codeFence{ch: ch, n: n}, true
+}
+
+// closedBy reports whether a line closes the fence, by Markdown's rule: a run
+// of the same character at least as long as the opener with nothing but
+// whitespace after it. "```text" inside a ``` block, a shorter run or the
+// other fence character is content, not a closer.
+func (f codeFence) closedBy(trimmed string) bool {
+	n := 0
+	for n < len(trimmed) && trimmed[n] == f.ch {
+		n++
+	}
+	return n >= f.n && strings.TrimSpace(trimmed[n:]) == ""
 }

@@ -104,3 +104,28 @@ func TestIssue3338_TranscriptTailCoordinatorReply(t *testing.T) {
 		t.Fatalf("coordinator relay: found=%v pending=%v sig=%+v, want found=false pending=false", found, pending, sig)
 	}
 }
+
+// A fence closes only on a line of the same character, at least as long as
+// the opener, with nothing but whitespace after it (Markdown's rule). A
+// fence-like opener inside the block ("```text", a shorter run, the other
+// character) does not close it, so a relayed sentinel after it stays quoted.
+func TestIssue3338_FenceClosesOnlyOnAMatchingCloser(t *testing.T) {
+	texts := map[string]string{
+		"opener with info inside":   "relay:\n```\n```text\n===AGENTDECK_DONE=== status=ok summary=w done\n```\n",
+		"shorter run inside":        "relay:\n````\n```\n===AGENTDECK_DONE=== status=ok summary=w done\n````\n",
+		"other char inside":         "relay:\n```\n~~~\n===AGENTDECK_DONE=== status=ok summary=w done\n```\n",
+		"closer with trailing text": "relay:\n~~~\n~~~ not a closer\n===AGENTDECK_DONE=== status=ok summary=w done\n~~~\n",
+	}
+	for name, text := range texts {
+		t.Run(name, func(t *testing.T) {
+			if sig, ok := ScanDoneSentinel(text); ok {
+				t.Fatalf("sentinel inside a still-open fence counted: %+v", sig)
+			}
+		})
+	}
+	// A longer closer closes; the session's own line after it counts.
+	sig, ok := ScanDoneSentinel("relay:\n```\nquoted\n`````\n===AGENTDECK_DONE=== status=ok summary=own")
+	if !ok || sig.Summary != "own" {
+		t.Fatalf("own line after a valid longer closer: ok=%v %+v", ok, sig)
+	}
+}
