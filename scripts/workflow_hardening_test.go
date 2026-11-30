@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"encoding/base64"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -41,20 +42,43 @@ func workflowFiles(t *testing.T) []string {
 	return files
 }
 
-func parseWorkflowNode(t *testing.T, path string) *yaml.Node {
+// parseYAMLDocs returns the top-level mapping of every YAML document in
+// path. GitHub reads a workflow or action file as one document; callers
+// treat a second one as an error, and the pin check still walks it.
+func parseYAMLDocs(t *testing.T, path string) []*yaml.Node {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("parsing %s: %v", path, err)
+	defer f.Close()
+	dec := yaml.NewDecoder(f)
+	var docs []*yaml.Node
+	for {
+		var doc yaml.Node
+		if err := dec.Decode(&doc); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("parsing %s: %v", path, err)
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			t.Fatalf("%s: top level is not a mapping", path)
+		}
+		docs = append(docs, doc.Content[0])
 	}
-	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		t.Fatalf("%s: top level is not a mapping", path)
+	if len(docs) == 0 {
+		t.Fatalf("%s: no YAML document", path)
 	}
-	return doc.Content[0]
+	return docs
+}
+
+func parseWorkflowNode(t *testing.T, path string) *yaml.Node {
+	t.Helper()
+	docs := parseYAMLDocs(t, path)
+	if len(docs) > 1 {
+		t.Fatalf("%s:%d: more than one YAML document; GitHub reads only one", path, docs[1].Line)
+	}
+	return docs[0]
 }
 
 // resolveAlias follows a YAML alias (*name) to the node its anchor names.
@@ -83,19 +107,43 @@ func mapGet(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// mapGetFold is mapGet with a case-insensitive key match. It returns the key
-// and value nodes as written (either may be an alias).
-func mapGetFold(m *yaml.Node, key string) (k, v *yaml.Node) {
-	m = resolveAlias(m)
-	if m == nil || m.Kind != yaml.MappingNode {
-		return nil, nil
-	}
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if rk := resolveAlias(m.Content[i]); rk != nil && rk.Kind == yaml.ScalarNode && strings.EqualFold(rk.Value, key) {
-			return m.Content[i], m.Content[i+1]
+// mapEntriesFold returns every key/value pair of mapping m whose key matches
+// key in any case: duplicate keys each count, and pairs brought in through
+// a <<: merge key (a mapping or a list of mappings) are included. The nodes
+// are returned as written (either may be an alias).
+func mapEntriesFold(m *yaml.Node, key string) [][2]*yaml.Node {
+	var pairs [][2]*yaml.Node
+	seen := map[*yaml.Node]bool{}
+	var walk func(m *yaml.Node)
+	walk = func(m *yaml.Node) {
+		m = resolveAlias(m)
+		if m == nil || seen[m] {
+			return
+		}
+		seen[m] = true
+		if m.Kind == yaml.SequenceNode {
+			for _, c := range m.Content {
+				walk(c)
+			}
+			return
+		}
+		if m.Kind != yaml.MappingNode {
+			return
+		}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			k := resolveAlias(m.Content[i])
+			if k == nil || k.Kind != yaml.ScalarNode {
+				continue
+			}
+			if k.ShortTag() == "!!merge" {
+				walk(m.Content[i+1])
+			} else if strings.EqualFold(k.Value, key) {
+				pairs = append(pairs, [2]*yaml.Node{m.Content[i], m.Content[i+1]})
+			}
 		}
 	}
-	return nil, nil
+	walk(m)
+	return pairs
 }
 
 // walkMappings calls fn once for every mapping node in the document,
@@ -133,9 +181,12 @@ func walkUses(n *yaml.Node, fn func(key, val *yaml.Node)) {
 	})
 }
 
-// pinKeys are the keys the pin rule reads. Written in any other case they
-// must fail the check rather than slip past it.
-var pinKeys = []string{"uses", "runs", "image"}
+// hasDockerScheme reports whether ref names a docker:// image, with the
+// scheme in any case: a mixed-case scheme is checked (and fails), not
+// skipped.
+func hasDockerScheme(ref string) bool {
+	return len(ref) >= len("docker://") && strings.EqualFold(ref[:len("docker://")], "docker://")
+}
 
 var (
 	pinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
@@ -185,7 +236,7 @@ func usesProblem(ref string, key, val *yaml.Node) string {
 	if localRef.MatchString(ref) {
 		return ""
 	}
-	if strings.HasPrefix(ref, "docker://") {
+	if hasDockerScheme(ref) {
 		if !dockerDigest.MatchString(ref) {
 			return "is a docker:// image not pinned by @sha256 digest"
 		}
@@ -273,26 +324,33 @@ func pinProblems(t *testing.T, root string, files []string) (problems []string, 
 				add(val.Line, strconv.Quote(ref)+" "+p)
 			}
 		}
-		doc := parseWorkflowNode(t, f)
-		walkMappings(doc, func(m *yaml.Node) {
-			for i := 0; i+1 < len(m.Content); i += 2 {
-				k := resolveAlias(m.Content[i])
-				if k == nil || k.Kind != yaml.ScalarNode {
-					continue
-				}
-				for _, want := range pinKeys {
-					if k.Value != want && strings.EqualFold(k.Value, want) {
-						add(m.Content[i].Line, "key "+strconv.Quote(k.Value)+" must be written "+strconv.Quote(want))
+		// A key the rule reads, written in another case, is a violation.
+		keyCase := func(key *yaml.Node, want string) {
+			if k := resolveAlias(key); k != nil && k.Value != want {
+				add(key.Line, "key "+strconv.Quote(k.Value)+" must be written "+strconv.Quote(want))
+			}
+		}
+		docs := parseYAMLDocs(t, f)
+		if len(docs) > 1 {
+			add(docs[1].Line, "more than one YAML document; GitHub reads only one")
+		}
+		for _, doc := range docs {
+			// uses: is read in any mapping (walkUses), so its case is too.
+			walkUses(doc, func(key, val *yaml.Node) {
+				keyCase(key, "uses")
+				check(key, val)
+			})
+			// A docker action's image: docker://... is pulled like uses:
+			// docker://. Every runs and image key counts: duplicates and
+			// ones brought in through <<: merge keys too.
+			for _, runs := range mapEntriesFold(doc, "runs") {
+				keyCase(runs[0], "runs")
+				for _, img := range mapEntriesFold(runs[1], "image") {
+					keyCase(img[0], "image")
+					if r := resolveAlias(img[1]); r == nil || r.Kind != yaml.ScalarNode || hasDockerScheme(r.Value) {
+						check(img[0], img[1])
 					}
 				}
-			}
-		})
-		walkUses(doc, check)
-		// A docker action's image: docker://... is pulled like uses: docker://.
-		_, runs := mapGetFold(doc, "runs")
-		if imgKey, img := mapGetFold(runs, "image"); img != nil {
-			if r := resolveAlias(img); r == nil || r.Kind != yaml.ScalarNode || strings.HasPrefix(r.Value, "docker://") {
-				check(imgKey, img)
 			}
 		}
 	}
@@ -633,9 +691,10 @@ type pinUse struct {
 }
 
 // actionRepoKey is the key two uses: references share when they name the
-// same action repository.
+// same action repository, in any case.
 func actionRepoKey(owner, repo string) string {
-	return owner + "/" + repo
+	// GitHub resolves owner/repo in any case.
+	return strings.ToLower(owner + "/" + repo)
 }
 
 // pinnedUsesIn returns every SHA-pinned external uses: reference in files.
