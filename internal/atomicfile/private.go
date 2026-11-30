@@ -1,11 +1,8 @@
 package atomicfile
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"syscall"
 )
 
 // privateMaxPerm is the widest mode WritePrivate ever gives a file: owner read
@@ -67,55 +64,13 @@ func writePrivate(path string, data []byte, follow bool, hooks *privateHooks) er
 		hooks.afterMode(target, mode)
 	}
 
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("atomicfile: mkdir %s: %w", dir, err)
+	// Missing parent directories are created 0700 (writeAtomic uses 0755):
+	// they hold private config.
+	o := tempOpts{perm: mode, durable: true, dirPerm: 0o700}
+	if hooks != nil {
+		o.beforeRename = hooks.beforeRename
 	}
-	// os.CreateTemp opens with O_RDWR|O_CREATE|O_EXCL and mode 0600, so the
-	// temp file is private from the moment it exists.
-	tmp, err := os.CreateTemp(dir, ".atomicfile-*")
-	if err != nil {
-		return fmt.Errorf("atomicfile: create temp in %s: %w", dir, err)
-	}
-	tmpPath := tmp.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("atomicfile: chmod temp: %w", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("atomicfile: write temp: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("atomicfile: fsync temp: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("atomicfile: close temp: %w", err)
-	}
-	if hooks != nil && hooks.beforeRename != nil {
-		hooks.beforeRename(tmpPath, target)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		if errors.Is(err, syscall.EXDEV) {
-			return fmt.Errorf("atomicfile: cross-filesystem symlink not supported for %s: %w", target, err)
-		}
-		return fmt.Errorf("atomicfile: rename to %s: %w", target, err)
-	}
-	committed = true
-	// Best-effort directory fsync so the rename itself is durable.
-	if d, derr := os.Open(dir); derr == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return writeTemp(target, data, o)
 }
 
 // privateMode is the mode WritePrivate gives target: 0600 when it does not

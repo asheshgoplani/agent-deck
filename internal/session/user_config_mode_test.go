@@ -210,3 +210,82 @@ func TestWriteMultiRepoParentSettings_Is0600(t *testing.T) {
 		t.Fatalf("parent CLAUDE.md has mode %04o, want 0644", got)
 	}
 }
+
+// Round-2 Codex finding: backupConfigFile (config.toml.bak, written before an
+// in-place config.toml edit) must not copy a permissive source mode or keep a
+// permissive old .bak. It goes through safeio.Backup, which creates the temp
+// 0600 and renames it over <path>.bak; this pins that.
+func TestBackupConfigFile_BackupIs0600(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		src, existing os.FileMode // existing == 0: no previous .bak
+	}{
+		{"src0644", 0o644, 0},
+		{"src0640", 0o640, 0},
+		{"src0600", 0o600, 0},
+		{"src0644_oldBak0644", 0o644, 0o644},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.toml")
+			writeWithMode(t, path, []byte("[codex]\nyolo_mode = true\n"), tc.src)
+			if tc.existing != 0 {
+				writeWithMode(t, path+".bak", []byte("old"), tc.existing)
+			}
+			if err := backupConfigFile(path); err != nil {
+				t.Fatalf("backupConfigFile: %v", err)
+			}
+			if got := userConfigPerm(t, path+".bak"); got != 0o600 {
+				t.Fatalf("config.toml.bak of a %04o config.toml has mode %04o, want 0600", tc.src, got)
+			}
+			if got := userConfigPerm(t, path); got != tc.src {
+				t.Fatalf("backup changed the source mode to %04o, want %04o", got, tc.src)
+			}
+		})
+	}
+}
+
+// Writers that already used a fixed 0600 now also keep a stricter mode: a
+// 0400 file stays 0400 instead of being widened to 0600, and 0644 becomes
+// 0600. One case per call site so a revert of any one of them to
+// atomicfile.WriteFile(..., 0o600) is caught.
+func TestAlreadyPrivateWriters_KeepStricterMode(t *testing.T) {
+	writers := []struct {
+		name, file, seed string
+		run              func(dir string) error
+	}{
+		{"updateClaudeJSONLocked", ".claude.json", `{"projects": {}}`, func(dir string) error {
+			return updateClaudeJSONLocked(filepath.Join(dir, ".claude.json"), func(m map[string]any) { m["x"] = true })
+		}},
+		{"PreAcceptCodexTrust", "config.toml", "model = \"x\"\n", func(dir string) error {
+			return PreAcceptCodexTrust(filepath.Join(dir, "config.toml"), filepath.Join(dir, "proj"))
+		}},
+		{"WriteCodexMCPConfig", "config.toml", "model = \"x\"\n", func(dir string) error {
+			return WriteCodexMCPConfig(dir, nil)
+		}},
+		{"InjectHermesHooks", "config.yaml", "model: x\n", func(dir string) error {
+			changed, err := InjectHermesHooks(dir)
+			if err == nil && !changed {
+				t.Fatalf("InjectHermesHooks did not write")
+			}
+			return err
+		}},
+	}
+	for _, w := range writers {
+		for _, tc := range []struct{ existing, want os.FileMode }{
+			{0o400, 0o400}, {0o644, 0o600},
+		} {
+			t.Run(w.name+"/"+tc.existing.String(), func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, w.file)
+				writeWithMode(t, path, []byte(w.seed), tc.existing)
+				if err := w.run(dir); err != nil {
+					t.Fatalf("%s: %v", w.name, err)
+				}
+				if got := userConfigPerm(t, path); got != tc.want {
+					t.Fatalf("%s rewrote a %04o %s with mode %04o, want %04o", w.name, tc.existing, w.file, got, tc.want)
+				}
+			})
+		}
+	}
+}
