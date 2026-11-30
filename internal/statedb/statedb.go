@@ -1905,32 +1905,34 @@ func devinIDHeldElsewhere(id string, raw json.RawMessage, live map[string][2]jso
 
 // DevinPeers reads, in one query, what Devin's fallback discovery needs to
 // know about the instances other than exceptID: the session ids they hold,
-// and how many live (not stopped, errored or archived) devin instances in
-// projectPath hold none. With more than one unbound instance in a folder, a
-// row in it cannot be attributed by time alone.
-func (s *StateDB) DevinPeers(exceptID, projectPath string) (bound map[string]bool, unboundInDir int, err error) {
-	rows, err := s.db.Query(`SELECT tool, project_path, status, archived_at,
+// and the project paths of the unarchived devin instances that hold none,
+// whatever their status. With more than one unbound instance in a folder, a
+// row in it cannot be attributed by time alone. The caller compares the
+// paths, resolving symlinks, since one folder can be spelled more than one
+// way.
+func (s *StateDB) DevinPeers(exceptID string) (bound map[string]bool, unboundPaths []string, err error) {
+	rows, err := s.db.Query(`SELECT tool, project_path, archived_at,
 		COALESCE(CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.devin_session_id') END, '')
 		FROM instances WHERE id != ?`, exceptID)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	bound = map[string]bool{}
 	for rows.Next() {
-		var tool, path, status, sid string
+		var tool, path, sid string
 		var archivedAt int64
-		if err := rows.Scan(&tool, &path, &status, &archivedAt, &sid); err != nil {
-			return nil, 0, err
+		if err := rows.Scan(&tool, &path, &archivedAt, &sid); err != nil {
+			return nil, nil, err
 		}
 		switch {
 		case sid != "":
 			bound[sid] = true
-		case tool == "devin" && path == projectPath && archivedAt == 0 && status != "stopped" && status != "error":
-			unboundInDir++
+		case tool == "devin" && archivedAt == 0:
+			unboundPaths = append(unboundPaths, path)
 		}
 	}
-	return bound, unboundInDir, rows.Err()
+	return bound, unboundPaths, rows.Err()
 }
 
 // DevinSessionIDsBoundElsewhere returns the Devin session ids that instances

@@ -322,16 +322,17 @@ func (i *Instance) discoverDevinSession(bound time.Time) string {
 }
 
 // devinFallbackPeers reads, in one store query, the devin ids other
-// instances of this profile hold and whether another live unbound devin
-// instance shares this one's folder. known is false when the read failed:
-// binding without that knowledge could take another instance's
-// conversation, so discovery skips that attempt. Only a missing state
-// database (no profile store, so no peers to read) is known and empty.
+// instances of this profile hold and whether another unarchived unbound
+// devin instance shares this one's folder, under any spelling of it
+// (normalizeDevinWorkspace resolves symlinks on both sides). known is false
+// when the read failed: binding without that knowledge could take another
+// instance's conversation, so discovery skips that attempt. Only a missing
+// state database (no profile store, so no peers to read) is known and empty.
 func (i *Instance) devinFallbackPeers() (taken map[string]bool, crowded, known bool) {
-	var unbound int
+	var unboundPaths []string
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
 		var err error
-		taken, unbound, err = db.DevinPeers(i.ID, i.ProjectPath)
+		taken, unboundPaths, err = db.DevinPeers(i.ID)
 		return err
 	})
 	switch {
@@ -341,7 +342,13 @@ func (i *Instance) devinFallbackPeers() (taken map[string]bool, crowded, known b
 		sessionLog.Debug("devin_bound_ids_read_failed", slog.String("instance_id", i.ID), slog.String("error", err.Error()))
 		return nil, false, false
 	}
-	return taken, unbound > 0, true
+	self := normalizeDevinWorkspace(i.ProjectPath)
+	for _, path := range unboundPaths {
+		if normalizeDevinWorkspace(path) == self {
+			return taken, true, true
+		}
+	}
+	return taken, false, true
 }
 
 // devinPaneProcessTree lists the PIDs of the instance's pane processes and
