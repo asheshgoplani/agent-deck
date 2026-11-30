@@ -16,29 +16,29 @@
 #           fields that would make it look like an alice/b101 run
 #   PR 102  touches .github/workflows, head bbb1, run 21 (SENSITIVE)
 #   PR 103  safe, head ccc1, run 31; its head is already ccc2 when
-#           changed_files is read: SENSITIVE (held)
+#           changed_files is read: UNCERTAIN (held)
 #   run 41  head ddd1 belongs to no open PR (closed or superseded): stale
-#   PR 105  changed_files says 350 but the files API lists 300: SENSITIVE
-#   PR 106  the changed_files lookup fails: SENSITIVE
+#   PR 105  changed_files says 350 but the files API lists 300: UNCERTAIN
+#   PR 106  the changed_files lookup fails: UNCERTAIN
 #   PR 107  only renames a workflow out of .github/ (previous name sensitive)
 #   PR 108  touches tests/known-flaky.txt (a file the test gate reads)
 #   PR 109  safe, but closed by the time of the re-read
-#   PR 110  the files API call fails: SENSITIVE
+#   PR 110  the files API call fails: UNCERTAIN
 #   PR 111  safe, head kkk1; the head moves to kkk2 right before approval
 #   PR 112  pulls/N/files lists a harmless file, but the compare of the exact
 #           head commit lll1 touches a workflow (force-push swap): SENSITIVE
-#   PR 113  the compare call fails: SENSITIVE
+#   PR 113  the compare call fails: UNCERTAIN
 #   PR 114  and PR 115 have the same head commit nnn1 from the same fork
-#           branch, opened against two base branches: both held
+#           branch, opened against two base branches: both UNCERTAIN
 #   PR 116  touches a GNUmakefile: SENSITIVE
 #   PR 117  safe, but its base branch changes right before approval
-#   PR 118  the compare lists fewer files than changed_files: SENSITIVE
+#   PR 118  the compare lists fewer files than changed_files: UNCERTAIN
 #   PR 119  safe files, but CLOSED PR 129 came from the same fork branch on
-#           the same head commit rrr1: its held runs look the same, so held
+#           the same head commit rrr1: its held runs look the same, so UNCERTAIN
 #           (its branch name has a '&', which must be percent-encoded)
 #           (PR 101's branch also has a closed PR 130, on an older commit: no
 #           effect)
-#   PR 122  the closed-PR lookup for its branch fails: held
+#   PR 122  the closed-PR lookup for its branch fails: UNCERTAIN
 #   PR 123  safe, but its author is null (a deleted account): an empty field
 #           in the middle of a row must not shift the fields after it (head
 #           branch, base branch), so it is approved like PR 101
@@ -54,6 +54,9 @@
 #   PR 131  head repo 1e5/agent-deck; run 1311 on its head from the look-alike
 #           100000/agent-deck: ignored
 #   PR 125  its head sha "abc" is not a full 40-hex commit id: UNCERTAIN
+#   PRs 150-158 live only in a copy of this world (fx-env, section 15):
+#           each touches one built-in sensitive path: SENSITIVE whatever
+#           SENSITIVE_RE / SENSITIVE_EXTRA_RE hold
 #
 # Classes: safe; SENSITIVE (a known CI-sensitive path, released only by
 # --include <pr>); UNCERTAIN (the PR cannot be classified: file list
@@ -349,7 +352,7 @@ expect_out() {
 expect_no_out() {
   if grep -qF -- "$2" "$TMP/$1.out"; then bad "$1: output has '$2'"; else ok "$1: output lacks '$2'"; fi
 }
-# expect_class <case> <pr> <safe|SENSITIVE>: the table row of that PR.
+# expect_class <case> <pr> <safe|SENSITIVE|UNCERTAIN>: the table row of that PR.
 expect_class() {
   local row
   row="$(grep -E "^#$2 " "$TMP/$1.out" || true)"
@@ -450,8 +453,8 @@ expect_out dryrun "summary: 25 PRs with waiting runs: 9 safe, 5 SENSITIVE, 11 UN
 
 # 4. --approve: safe current-head runs only (123: the empty author field). Stale 13 and 41 never, 14 (other
 #    head repo), 15 (not pull_request), 16 (another PR) and 17 (other branch)
-#    never, SENSITIVE PRs held (112's swapped list, the 114/115 twins, 116's
-#    GNUmakefile among them), 111 skipped because its head moved, 109 because
+#    never, SENSITIVE PRs held (112's swapped list, 116's GNUmakefile among
+#    them) and UNCERTAIN PRs held (the 114/115 twins among them), 111 skipped because its head moved, 109 because
 #    it closed, 117 because its base branch changed.
 run_case approve --approve
 expect_rc approve 0
