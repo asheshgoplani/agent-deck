@@ -68,9 +68,14 @@ type devinFixture struct {
 	} `json:"tool_call_state"`
 }
 
+// devinExec writes to the test store the way Devin writes to its own: the
+// store is in WAL mode (the live sessions.db has -wal and -shm files), so a
+// follow reader polling it never blocks the writer, and a busy timeout
+// covers a checkpoint in progress. With the default rollback journal and no
+// timeout, a write that landed during a poll failed with SQLITE_BUSY.
 func devinExec(t *testing.T, path, stmt string, args ...any) {
 	t.Helper()
-	db, err := sql.Open("sqlite", "file:"+path)
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
