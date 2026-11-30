@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -130,6 +131,13 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 	if !ok {
 		return
 	}
+	key := chatSendKeyPrefix + inst.ID + ":" + req.ClientID
+	// A retry of a send the first POST queued gets that record back, even
+	// when the session has stopped since. Only a new send needs it running.
+	if record := queuedChatSend(dir, key); record != nil {
+		writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, false)
+		return
+	}
 	if !chatSessionRunning(inst) {
 		writeAPIError(w, http.StatusConflict, ErrCodeBadRequest, "session is not running")
 		return
@@ -138,7 +146,7 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 	queued := sendqueue.Send{
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: true,
 		Message: req.Text, Sender: "web", Deadline: now.Add(sendqueue.DefaultRetryBudget),
-		Key:                chatSendKeyPrefix + inst.ID + ":" + req.ClientID,
+		Key:                key,
 		RequireInputPrompt: true, IgnoreBudget: true,
 	}
 	if session.IsClaudeCompatible(inst.Tool) {
@@ -150,15 +158,36 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to queue message")
 		return
 	}
+	writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, created)
+}
+
+// queuedChatSend returns the record queued under key, or nil when there is
+// none. It reads the key file EnqueueOnce writes, without its lock: a send
+// racing this read is still queued at most once by EnqueueOnce.
+func queuedChatSend(dir, key string) *sendqueue.Record {
+	b, err := os.ReadFile(sendqueue.KeyPath(dir, key))
+	if err != nil {
+		return nil
+	}
+	record, err := sendqueue.Load(dir, strings.TrimSpace(string(b)))
+	if err != nil || record.Key != key {
+		return nil
+	}
+	return record
+}
+
+// writeChatSendAccepted answers 202 with the record and starts the target's
+// worker while the record is unfinished. A retry starts it too, since the
+// first start may have failed. A second worker for the same target exits at
+// once on its lock.
+func writeChatSendAccepted(w http.ResponseWriter, profile, sessionID, clientID string, record *sendqueue.Record, created bool) {
 	result := map[string]any{
-		"send_id": record.SendID, "client_id": req.ClientID, "state": record.State,
+		"send_id": record.SendID, "client_id": clientID, "state": record.State,
 		"final": record.Final(), "reason": record.Reason, "created": created,
 	}
 	if !record.Final() {
-		// A retry kicks the worker too: the first one may never have started.
-		// A second worker for the same target exits at once on its lock.
-		if err := chatSendWorker(profile, inst.ID); err != nil {
-			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", inst.ID), slog.String("error", err.Error()))
+		if err := chatSendWorker(profile, sessionID); err != nil {
+			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			result["warning"] = "queued, but the delivery worker could not start yet"
 		}
 	}
@@ -188,7 +217,7 @@ func (s *Server) handleSessionSendStatus(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	inst, _, dir, ok := s.chatSendDir(w, id)
+	inst, profile, dir, ok := s.chatSendDir(w, id)
 	if !ok {
 		return
 	}
@@ -201,6 +230,13 @@ func (s *Server) handleSessionSendStatus(w http.ResponseWriter, r *http.Request,
 	for _, rec := range records {
 		if rec.Final() {
 			finished++
+		}
+	}
+	if finished < len(records) {
+		// A worker that died (reboot, kill) is restarted by a status read,
+		// as `session send-status` does.
+		if err := chatSendWorker(profile, inst.ID); err != nil {
+			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", inst.ID), slog.String("error", err.Error()))
 		}
 	}
 	keyPrefix := chatSendKeyPrefix + inst.ID + ":"

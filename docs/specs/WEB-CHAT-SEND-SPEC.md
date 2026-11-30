@@ -43,7 +43,7 @@ from Chat.
 | 401 | missing or wrong token |
 | 403 | `--read-only` (`READ_ONLY`), mutations off (`MUTATIONS_DISABLED`), cross-origin or missing origin with a token (`CROSS_ORIGIN_BLOCKED`) |
 | 404 | unknown session |
-| 409 | the session is not running |
+| 409 | the session is not running and nothing is queued under this `client_id` yet |
 | 429 | the mutation rate limit |
 
 The record matches `session send --queue`: sender `web`, the default 30 minute
@@ -53,7 +53,8 @@ retry budget, `require_input_prompt` and `ignore_budget` (a person's message).
 every unfinished send of the session and its last 20 finished ones. Each has
 `send_id`, `client_id` (web sends only), `sender`, `state`, `final`,
 `settled`, `message`, `reason`, `created_at`, `updated_at`, `landed_row_id`
-and `landed_at`.
+and `landed_at`. Like `session send-status`, a read that finds an unfinished
+send starts the session's worker again.
 
 Both routes resolve the profile from the storage the server opened. Remote
 sessions are not handled here.
@@ -64,8 +65,10 @@ A text box and Send button under the chat, for local sessions while mutations
 are on. Enter sends on a desktop and Shift+Enter adds a newline. On a touch
 screen Enter adds a newline and the button sends. Unfinished and failed sends
 show below the transcript and are polled from `send-status` while one is
-unfinished. A landed send disappears. A failed one stays, with its reason,
-until the page reloads.
+unfinished. A landed send shows "Delivered" until its row reaches the
+timeline. A send that drops out of `send-status` shows "Status unknown" and is
+no longer polled. A failed one stays, with its reason, until the page reloads.
+A read-only server hides the composer.
 
 ## PRs
 

@@ -301,3 +301,69 @@ func TestSessionSendStatusListsOnlyThisSession(t *testing.T) {
 		t.Fatalf("POST send-status: status=%d", rr.Code)
 	}
 }
+
+func TestSessionSendRetryAfterStopReturnsQueuedRecord(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	first := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"})
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first send: status=%d body=%s", first.Code, first.Body.String())
+	}
+	queued := decodeSendResponse(t, first)
+
+	chatSessionRunning = func(*session.Instance) bool { return false }
+	retry := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"})
+	if retry.Code != http.StatusAccepted {
+		t.Fatalf("retry after stop: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	if got := decodeSendResponse(t, retry); got.SendID != queued.SendID || got.Created {
+		t.Fatalf("retry after stop: got %+v, want send %s with created false", got, queued.SendID)
+	}
+
+	fresh := env.do(sendTestRequest{body: sendBody("hello", "client-0002"), origin: "http://localhost"})
+	if fresh.Code != http.StatusConflict {
+		t.Fatalf("new send to a stopped session: status=%d body=%s", fresh.Code, fresh.Body.String())
+	}
+	if n := len(env.records(t)); n != 1 {
+		t.Fatalf("records=%d want 1", n)
+	}
+}
+
+func TestSessionSendStatusStartsWorkerOnlyForUnfinishedSends(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		unfinished  int
+		finished    int
+		wantWorkers int
+	}{
+		{name: "unfinished sends", unfinished: 2, finished: 1, wantWorkers: 1},
+		{name: "only final sends", finished: 2, wantWorkers: 0},
+		{name: "no sends", wantWorkers: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSendTestServer(t, Config{WebMutations: true}, true)
+			dir := sendQueueTestDir(t)
+			now := time.Now()
+			for i := 0; i < tc.unfinished+tc.finished; i++ {
+				rec, err := sendqueue.Enqueue("_test", dir, sendqueue.Send{SessionID: env.id, Running: true, Message: "m", Sender: "web"}, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i >= tc.unfinished {
+					if _, err := sendqueue.Update(dir, rec.SendID, now, func(r *sendqueue.Record) { r.State = sendqueue.StateLanded }); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"})
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			if len(env.workers) != tc.wantWorkers {
+				t.Fatalf("workers=%v want %d", env.workers, tc.wantWorkers)
+			}
+			if tc.wantWorkers > 0 && env.workers[0] != "_test/"+env.id {
+				t.Fatalf("worker=%s want _test/%s", env.workers[0], env.id)
+			}
+		})
+	}
+}

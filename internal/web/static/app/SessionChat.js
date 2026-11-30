@@ -38,7 +38,7 @@ const POLL_MS = 2000
 const MAX_POLL_MS = 30000
 const SEND_TIMEOUT_MS = 15000
 const SEND_DONE = ['landed', 'failed', 'cancelled']
-const sendUnfinished = send => !send.final && !SEND_DONE.includes(send.state)
+const sendUnfinished = send => !send.final && !send.unknown && !SEND_DONE.includes(send.state)
 // Sends made from this page, per session, so a failed one stays until a reload.
 const pageSends = new Map()
 
@@ -48,6 +48,8 @@ function newClientId() {
 }
 
 function sendLabel(send) {
+  if (send.state === 'landed') return 'Delivered'
+  if (send.unknown) return 'Status unknown, check the chat'
   if (send.state === 'failed' || send.state === 'cancelled') return 'Not sent: ' + (send.reason || send.state)
   if (send.final) return 'Sent, delivery not confirmed' + (send.reason ? ': ' + send.reason : '')
   if (send.state === 'queued') return 'Queued, sends when the session is ready'
@@ -76,9 +78,15 @@ function Composer({ sendPath, onQueued }) {
         method: 'POST', headers: authHeaders(), signal: controller.signal,
         body: JSON.stringify({ text: message, client_id: clientId }),
       })
-      const data = await res.json().catch(() => ({}))
+      const data = await res.json().catch(() => null)
       if (res.status !== 202) {
         setError(data?.error?.message || 'Send failed (HTTP ' + res.status + ').')
+        return
+      }
+      // Without a readable answer the send may or may not be queued: keep
+      // the text and its client_id so a retry gets the same record.
+      if (!data?.send_id) {
+        setError('Unreadable answer from the server. Send again to retry. It will not be sent twice.')
         return
       }
       attempt.current = null
@@ -143,7 +151,10 @@ export function SessionChat({ sessionId, remoteName, active }) {
           const data = await res.json()
           if (controller.signal.aborted) return
           const latest = new Map((data.sends || []).map(send => [send.send_id, send]))
-          setSends(old => old.map(send => latest.has(send.send_id) ? { ...send, ...latest.get(send.send_id) } : send))
+          // An unfinished send missing from the answer can no longer be
+          // followed. Its outcome is unknown, not failed.
+          setSends(old => old.map(send => latest.has(send.send_id) ? { ...send, ...latest.get(send.send_id) }
+            : sendUnfinished(send) ? { ...send, unknown: true } : send))
         }
       } catch {
         // The next poll retries.
@@ -289,8 +300,9 @@ export function SessionChat({ sessionId, remoteName, active }) {
   }, [active, visible, path, notice])
 
   const rowIds = new Set(rows.map(row => row.id))
-  // A landed send is in the transcript now, or will be on the next poll.
-  const shownSends = sends.filter(send => send.state !== 'landed' && !(send.landed_row_id && rowIds.has(send.landed_row_id)))
+  // A landed send shows as delivered until its row reaches the timeline.
+  const shownSends = sends.filter(send => !(send.landed_row_id && rowIds.has(send.landed_row_id)) &&
+    !(send.state === 'landed' && !send.landed_row_id))
 
   return html`<section ref=${list} class="session-chat" aria-label="Chat history">
     ${notice && html`<p role="status">${notice}</p>`}

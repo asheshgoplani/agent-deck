@@ -2,7 +2,7 @@ import { h, options, render } from 'preact'
 import { fireEvent, screen } from '@testing-library/preact'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SessionChat } from '../../../internal/web/static/app/SessionChat.js'
-import { mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
+import { applySettings, mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
 
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 const json = (data, status = 200) => Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => data })
@@ -13,10 +13,11 @@ let posts
 let statusCalls
 let statusSends
 let answerPost
+let timelineTurns
 const originalRAF = options.requestAnimationFrame
 
 function route(url, init = {}) {
-  if (url.includes('/timeline?')) return json({ turns: [], through_cursor: 'end', before_cursor: '' })
+  if (url.includes('/timeline?')) return json({ turns: timelineTurns, through_cursor: 'end', before_cursor: '' })
   if (url.endsWith('/send-status')) {
     statusCalls.push(init.signal)
     return json({ sends: statusSends })
@@ -45,6 +46,7 @@ beforeEach(() => {
   posts = []
   statusCalls = []
   statusSends = []
+  timelineTurns = []
   answerPost = () => json({ send_id: 'S1', state: 'queued', final: false, created: true }, 202)
   vi.stubGlobal('fetch', vi.fn(route))
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
@@ -152,10 +154,66 @@ it('polls send-status while a send is unfinished and stops once it lands', async
   statusSends = [{ send_id: 'S1', state: 'landed', final: true, message: 'hi', landed_row_id: 'r1' }]
   await tick(2000)
   expect(statusCalls).toHaveLength(2)
-  expect(root.querySelector('.chat-send')).toBeNull()
   await tick(20000)
   expect(statusCalls).toHaveLength(2)
   expect(posts).toHaveLength(1)
+})
+
+it('keeps a landed send as Delivered until its row reaches the timeline', async () => {
+  mount()
+  await tick()
+  type('hi')
+  fireEvent.click(sendButton())
+  await tick()
+  statusSends = [{ send_id: 'S1', state: 'landed', final: true, message: 'hi', landed_row_id: 'r1' }]
+  await tick(2000)
+  expect(root.querySelector('.chat-send .chat-send-status').textContent).toBe('Delivered')
+  timelineTurns = [{ id: 'r1', kind: 'user', body: 'hi' }]
+  await tick(2000)
+  expect(root.querySelector('.chat-send')).toBeNull()
+  expect(screen.getByText('hi')).toBeVisible()
+})
+
+it('marks a send that drops out of send-status as unknown and stops polling for it', async () => {
+  mount()
+  await tick()
+  type('lost')
+  fireEvent.click(sendButton())
+  await tick()
+  statusSends = [{ send_id: 'OTHER', state: 'landed', final: true, message: 'x' }]
+  await tick(2000)
+  expect(statusCalls).toHaveLength(1)
+  const label = root.querySelector('.chat-send .chat-send-status').textContent
+  expect(label).toBe('Status unknown, check the chat')
+  expect(label).not.toMatch(/Not sent/)
+  await tick(20000)
+  expect(statusCalls).toHaveLength(1)
+})
+
+it('treats an unreadable 202 as a failed request and reuses the client_id on retry', async () => {
+  mount()
+  await tick()
+  answerPost = () => Promise.resolve({ ok: true, status: 202, json: async () => { throw new SyntaxError('bad json') } })
+  type('maybe queued')
+  fireEvent.click(sendButton())
+  await tick()
+  expect(box().value).toBe('maybe queued')
+  expect(screen.getByRole('alert').textContent).toMatch(/will not be sent twice/)
+  expect(root.querySelector('.chat-send')).toBeNull()
+  answerPost = () => json({ send_id: 'S1', state: 'queued', final: false, created: false }, 202)
+  fireEvent.click(sendButton())
+  await tick()
+  expect(posts[1].body.client_id).toBe(posts[0].body.client_id)
+  expect(box().value).toBe('')
+})
+
+it('hides the composer when the settings say the server is read-only', async () => {
+  mount()
+  await tick()
+  expect(box()).toBeVisible()
+  applySettings({ webMutations: true, readOnly: true })
+  await tick()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
 })
 
 it('keeps a failed send with its reason and stops polling', async () => {
