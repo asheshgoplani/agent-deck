@@ -2,6 +2,8 @@ package session
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -49,5 +51,59 @@ func TestShouldAutoUpdateRemotes_CheckDisabled(t *testing.T) {
 	on := UpdateSettings{AutoUpdateRemotes: boolPtr(true), CheckEnabled: boolPtr(true), CheckIntervalHours: 24}
 	if !ShouldAutoUpdateRemotes(on, 3, time.Time{}, "", "1.16.42", now) {
 		t.Fatal("check_enabled = true keeps the sweep")
+	}
+}
+
+// writeGateConfig points HOME at a fresh temp dir; body == "" leaves
+// config.toml missing.
+func writeGateConfig(t *testing.T, body string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	if body != "" {
+		dir := filepath.Join(home, ".config", "agent-deck")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+}
+
+// A config.toml that does not parse may hold check_enabled = false, so the
+// gate fails closed: no automatic check or install until it parses again.
+// A missing file is the default (checks on).
+func TestAutomaticUpdatesOff_UnreadableConfigFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantOff    bool
+	}{
+		{"broken elsewhere", "[updates]\ncheck_enabled = false\n\n[ui]\nbroken = = 1\n", true},
+		{"quoted false", "[updates]\ncheck_enabled = \"false\"\n", true},
+		{"capital False", "[updates]\ncheck_enabled = False\n", true},
+		{"zero", "[updates]\ncheck_enabled = 0\n", true},
+		{"missing file", "", false},
+		{"valid true", "[updates]\ncheck_enabled = true\n", false},
+		{"valid false", "[updates]\ncheck_enabled = false\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeGateConfig(t, tc.body)
+			reason := AutomaticUpdatesOff()
+			if (reason != "") != tc.wantOff {
+				t.Fatalf("gate = %q, want off=%v", reason, tc.wantOff)
+			}
+			if got := GetUpdateSettings().AutomaticUpdatesOff(); got != reason {
+				t.Fatalf("settings gate = %q, package gate = %q; want the same", got, reason)
+			}
+			if _, err := LoadUserConfig(); err != nil && !strings.Contains(reason, "config.toml") {
+				t.Fatalf("unreadable config: reason %q should name config.toml", reason)
+			}
+		})
 	}
 }

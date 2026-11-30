@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -139,5 +140,46 @@ func TestUnattendedUpdate_CheckDisabled_DoesNothing(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A config.toml that does not parse may hold check_enabled = false: the
+// headless installer (web --no-tui, notify-daemon) must not check then.
+func TestHeadlessAutoInstaller_UnreadableConfig_NeverChecks(t *testing.T) {
+	stubHeadlessSuppression(t, "")
+	notBrew := func() bool { return false }
+	writeUpdatesConfig(t, "[updates]\ncheck_enabled = false\n\n[ui]\nbroken = = 1\n")
+	if inst := newHeadlessAutoInstaller("/bin/agent-deck", notBrew); inst != nil {
+		checks, installs := runHeadlessInstaller(t, inst, 300*time.Millisecond, 0)
+		if checks != 0 || installs != 0 {
+			t.Fatalf("unreadable config.toml: %d checks, %d installs; want none", checks, installs)
+		}
+	}
+}
+
+// `update --ensure-timer` (the automatic heal, also run on a remote by
+// `remote update`) asks the gate; the explicit --install-timer does not.
+func TestEnsureTimer_CheckDisabledSkips(t *testing.T) {
+	writeUpdatesConfig(t, "[updates]\ncheck_enabled = false\n")
+	opts := timerCommandOptions{ManageTimer: true}
+	cfg := linuxTestTimerConfig(t)
+	r := &cannedRunner{}
+	var out bytes.Buffer
+	if code := runTimerCommandOpts(cfg, r, "ensure", opts, &out); code != 0 {
+		t.Fatalf("ensure: exit %d, want 0 (output %q)", code, out.String())
+	}
+	if !strings.Contains(out.String(), update.ChecksDisabledReason) || len(r.calls) != 0 {
+		t.Fatalf("ensure with check_enabled = false: output %q, calls %v; want a skip naming check_enabled and no init-system calls", out.String(), r.calls)
+	}
+	if _, err := os.Stat(cfg.TimerPath()); err == nil {
+		t.Fatal("ensure with check_enabled = false wrote the timer unit")
+	}
+
+	writeUpdatesConfig(t, "[updates]\ncheck_enabled = true\n")
+	opts = timerCommandOptions{DryRun: true, ManageTimer: true}
+	out.Reset()
+	r = &cannedRunner{}
+	if code := runTimerCommandOpts(cfg, r, "ensure", opts, &out); code != 0 || !strings.Contains(out.String(), "Dry run") {
+		t.Fatalf("ensure with check_enabled = true: exit %d, output %q; want the timer planned", code, out.String())
 	}
 }
