@@ -228,3 +228,63 @@ func themeTmux(t *testing.T, socket string, args ...string) {
 	t.Helper()
 	tmuxCtl(t, socket)(args...)
 }
+
+// The status bar pass (ConfigureStatusBar: Start, first EnsureConfigured)
+// writes status-style from its own theme read. It is serialized with the
+// theme writes too: a stale status bar pass must not land after a newer
+// ApplyThemeOptions.
+func TestThemeRefresh_StatusBarPassSerializedWithThemeWrites(t *testing.T) {
+	requireTmux(t)
+	cfg := newThemeCfg("light")
+	s, socket := newThemeTestSession(t, "theme-status", cfg)
+
+	var stall atomic.Bool
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	s.themeResolver = func() string {
+		v := cfg.get()
+		if stall.CompareAndSwap(true, false) {
+			close(entered)
+			<-release
+		}
+		return v
+	}
+	require.NoError(t, s.Start(""))
+
+	// A status bar pass reads theme = light and stalls.
+	stall.Store(true)
+	barDone := make(chan struct{})
+	go func() { s.ConfigureStatusBar(); close(barDone) }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("ConfigureStatusBar never read the theme through the session's resolver")
+	}
+
+	// The theme key is removed and the settings save applies it.
+	cfg.set(themeUnset)
+	applyDone := make(chan error, 1)
+	go func() { applyDone <- s.ApplyThemeOptions() }()
+	var applyErr error
+	applied := false
+	select {
+	case applyErr = <-applyDone:
+		applied = true
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	<-barDone
+	if !applied {
+		select {
+		case applyErr = <-applyDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("ApplyThemeOptions did not return")
+		}
+	}
+	require.NoError(t, applyErr)
+
+	out := tmuxCtl(t, socket)("show-options", "-q", "-v", "-t", s.Name, "status-style")
+	require.Equal(t, "bg=#1a1b26,fg=#a9b1d6", out, "status-style must follow the newest config (no theme key), not the stale status bar pass")
+	requireThemeStyles(t, socket, s.Name, "", "", "window styles after the settings save")
+}
