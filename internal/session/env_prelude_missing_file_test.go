@@ -19,7 +19,7 @@ func envPreludeRun(t *testing.T, script string) (stdout, stderr string) {
 	t.Helper()
 	c := exec.Command("bash", "-c", script)
 	c.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"),
-		"TELEGRAM_STATE_DIR=/inherited/telegram", "CLAUDE_JOB_DIR=/inherited/job"}
+		"TELEGRAM_STATE_DIR=inherited-telegram", "CLAUDE_JOB_DIR=inherited-job"}
 	var o, e strings.Builder
 	c.Stdout, c.Stderr = &o, &e
 	if err := c.Run(); err != nil {
