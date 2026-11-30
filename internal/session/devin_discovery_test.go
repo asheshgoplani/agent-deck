@@ -80,6 +80,32 @@ func TestListDevinSessions(t *testing.T) {
 	}
 }
 
+func TestListDevinSessions_NullTitle(t *testing.T) {
+	// Devin leaves title NULL until it names the conversation, which is
+	// exactly when post-spawn detection scans. A NULL title must not fail
+	// the listing (and with it every detection attempt).
+	dbPath := withDevinFixtureDB(t)
+	ws := filepath.Join(t.TempDir(), "proj")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatalf("mkdir ws: %v", err)
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatalf("open fixture db: %v", err)
+	}
+	now := time.Now()
+	if _, err := db.Exec(`INSERT INTO sessions (id, working_directory, created_at, last_activity_at, title) VALUES (?, ?, ?, ?, NULL)`,
+		"sess-untitled", ws, now.Unix(), now.Unix()); err != nil {
+		db.Close()
+		t.Fatalf("insert fixture row: %v", err)
+	}
+	db.Close()
+
+	if got := FindLatestDevinSession(ws, now.Add(-time.Minute)); got != "sess-untitled" {
+		t.Errorf("FindLatestDevinSession with a NULL title = %q, want sess-untitled", got)
+	}
+}
+
 func TestListDevinSessions_MissingDB(t *testing.T) {
 	old := devinSessionsDBOverride
 	devinSessionsDBOverride = filepath.Join(t.TempDir(), "does-not-exist.db")

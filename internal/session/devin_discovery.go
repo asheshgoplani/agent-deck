@@ -103,7 +103,10 @@ func ListDevinSessions() []DevinSessionInfo {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 
-	rows, err := db.Query(`SELECT id, working_directory, created_at, last_activity_at, title FROM sessions ORDER BY created_at DESC`)
+	// title is NULL until devin names the conversation, which is exactly
+	// when post-spawn detection runs; scanning NULL into a string would fail
+	// the whole listing.
+	rows, err := db.Query(`SELECT id, working_directory, created_at, last_activity_at, COALESCE(title, '') FROM sessions ORDER BY created_at DESC`)
 	if err != nil {
 		return nil
 	}
