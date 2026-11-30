@@ -253,6 +253,13 @@ test('comment never echoes PR-provided text; only allowlisted marker values', ()
   assert.ok(ids(r).includes('junk-files') && ids(r).includes('size') && ids(r).includes('headings'));
 });
 
+test('comment: marker values are re-checked against the allowlist before rendering', () => {
+  const c = renderComment({ returns: [], holds: [], notes: [], marker: { ai: 'authored', model: 'EVIL --> <img src=x>', tool: '/home/alice/x' } }, 'advisory');
+  assert.match(c, /ai=`authored`/);
+  assert.ok(!c.includes('EVIL') && !c.includes('<img') && !c.includes('alice'), c);
+  assert.equal(c.split('-->').length - 1, 1);
+});
+
 test('comment: advisory says so, enforce does not; lists each return with fix and the one command', () => {
   const r = evaluate({ pr: mkPR({ body: body({ intent: '' }) }) });
   const adv = renderComment(r, 'advisory');
@@ -273,7 +280,7 @@ test('comment: advisory says so, enforce does not; lists each return with fix an
 const SANDBOXES = [];
 test.after(() => { for (const d of SANDBOXES) fs.rmSync(d, { recursive: true, force: true }); });
 function sandbox() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'prcheck-'));
+  const d = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), 'prcheck-'));
   SANDBOXES.push(d);
   return d;
 }
@@ -309,7 +316,11 @@ test('makeMarker: falls back to ~/.claude via home when CLAUDE_CONFIG_DIR unset;
   const h = sandbox();
   writeTranscript(path.join(h, '.claude'), 'abc', [{ type: 'assistant', message: { model: 'claude-sonnet-4-5' } }]);
   assert.match(makeMarker({ CLAUDE_SESSION_ID: 'abc' }, { home: h }), /model=claude-sonnet-4-5 model_src=session/);
-  assert.match(makeMarker({ CLAUDE_SESSION_ID: '../../abc' }, { home: h }), /model=unsure model_src=none/);
+  // a traversal target holding a valid transcript is never read
+  fs.writeFileSync(path.join(h, '.claude', 'evil.jsonl'), JSON.stringify({ type: 'assistant', message: { model: 'traversed-model' } }) + '\n');
+  for (const sid of ['../../evil', '../evil', 'a/b', '']) {
+    assert.match(makeMarker({ CLAUDE_SESSION_ID: sid }, { home: h }), /model=unsure model_src=none/, sid);
+  }
 });
 
 test('makeMarker: transcript model with uppercase/space/newline/--> injection becomes unsure', () => {
@@ -469,8 +480,14 @@ test('parity: the same verdicts as the pr-intake.yml parser on the intake cases'
 
 // ------------------------------------------------------------ workflow
 
+// PyYAML first, Ruby's YAML as a fallback (both ship on ubuntu-latest).
 function yamlToJson(file) {
-  const out = execFileSync('python3', ['-c', 'import sys,json,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))', file], { encoding: 'utf8' });
+  let out;
+  try {
+    out = execFileSync('python3', ['-c', 'import sys,json,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))', file], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    out = execFileSync('ruby', ['-ryaml', '-rjson', '-e', 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))', file], { encoding: 'utf8' });
+  }
   const y = JSON.parse(out);
   if ('true' in y && !('on' in y)) { y.on = y.true; delete y.true; }
   return y;
