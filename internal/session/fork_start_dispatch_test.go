@@ -115,7 +115,7 @@ func forkAwaitingStartTag(i *Instance) (string, bool) {
 //
 // ... appearing BEFORE buildClaudeResumeCommand(i) inside Start().
 func startDispatchHonorsForkSentinel() bool {
-	body := extractFuncBodyInstance("Start")
+	body := extractStartDispatch("Start")
 	if body == "" {
 		return false
 	}
@@ -190,7 +190,7 @@ func TestOpenCodeForkStartDispatchConsumesAwaitingStart(t *testing.T) {
 
 func requireOpenCodeForkStartGuard(t *testing.T, funcName string) {
 	t.Helper()
-	body := extractFuncBodyInstance(funcName)
+	body := extractStartDispatch(funcName)
 	if body == "" {
 		t.Fatalf("%s body not found", funcName)
 	}
@@ -215,7 +215,7 @@ func requireOpenCodeForkStartGuard(t *testing.T, funcName string) {
 
 func requireCodexForkStartGuard(t *testing.T, funcName string) {
 	t.Helper()
-	body := extractFuncBodyInstance(funcName)
+	body := extractStartDispatch(funcName)
 	if body == "" {
 		t.Fatalf("%s body not found", funcName)
 	}
@@ -256,7 +256,7 @@ func TestCodexForkStartStampsStartedAt(t *testing.T) {
 
 func requireCodexForkAwaitingStartStampsStartedAt(t *testing.T, funcName string) {
 	t.Helper()
-	body := extractFuncBodyInstance(funcName)
+	body := extractStartDispatch(funcName)
 	if body == "" {
 		t.Fatalf("%s body not found", funcName)
 	}
