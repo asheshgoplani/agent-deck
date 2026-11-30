@@ -15,59 +15,36 @@ type InstallFlip struct {
 	At   time.Time
 }
 
-// flipCapture collects the flip made during one CaptureInstallFlip call.
-type flipCapture struct {
+// FlipRecorder receives the flip of one update attempt. The attempt makes
+// one and hands it to PerformVerifiedUpdate, which hands it to the rename;
+// nothing is shared between attempts, so an install can only ever be
+// reported by the attempt that passed in its recorder. A nil recorder
+// records nothing.
+type FlipRecorder struct {
+	mu   sync.Mutex
 	flip InstallFlip
 	ok   bool
 }
 
-var (
-	// attemptMu is held for the whole of a CaptureInstallFlip call, so one
-	// captured install runs at a time and a flip can only belong to the
-	// attempt that is running.
-	attemptMu sync.Mutex
-
-	flipMu     sync.Mutex   // guards activeFlip
-	activeFlip *flipCapture // the running capture; nil outside one
-)
-
-// recordInstallFlip notes that the new binary now sits at path. It is kept
-// only by the running CaptureInstallFlip; with none running, it is dropped,
-// so no later attempt can report it as its own.
-func recordInstallFlip(path string, at time.Time) {
-	flipMu.Lock()
-	defer flipMu.Unlock()
-	if activeFlip != nil {
-		activeFlip.flip, activeFlip.ok = InstallFlip{Path: path, At: at}, true
+// Record notes that the new binary now sits at path, as of at. The
+// installer calls it right after the rename succeeds.
+func (r *FlipRecorder) Record(path string, at time.Time) {
+	if r == nil {
+		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flip, r.ok = InstallFlip{Path: path, At: at}, true
 }
 
-// CaptureInstallFlip runs install and returns the flip it made, if any,
-// with install's error: ok is false when install never renamed a new
-// binary into place (it failed before the rename, or someone else, such as
-// Homebrew, replaced the binary).
-//
-// Captures are serialized: a second concurrent call waits until the first
-// returns, so each flip is reported by the attempt that made it and by no
-// other. install must not call CaptureInstallFlip itself.
-func CaptureInstallFlip(install func() error) (flip InstallFlip, ok bool, err error) {
-	attemptMu.Lock()
-	defer attemptMu.Unlock()
-
-	c := &flipCapture{}
-	flipMu.Lock()
-	activeFlip = c
-	flipMu.Unlock()
-	defer func() {
-		flipMu.Lock()
-		activeFlip = nil
-		flipMu.Unlock()
-	}()
-
-	err = install()
-
-	flipMu.Lock()
-	flip, ok = c.flip, c.ok
-	flipMu.Unlock()
-	return flip, ok, err
+// Flip returns the recorded flip; ok is false when the install never
+// renamed a new binary into place (it failed before the rename, or someone
+// else, such as Homebrew, replaced the binary).
+func (r *FlipRecorder) Flip() (flip InstallFlip, ok bool) {
+	if r == nil {
+		return InstallFlip{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flip, r.ok
 }

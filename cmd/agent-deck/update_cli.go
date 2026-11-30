@@ -53,11 +53,16 @@ func updateTrigger(flagValue string) string {
 // unattended trigger, or the manual path), so a swapped binary always says
 // which path replaced it, whatever the telemetry consent.
 //
-// When the install renamed a new binary into place, the line is stamped
-// with that flip time and ends with the installed path (even if a later
-// step failed: the binary was still replaced).
-func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func() error) error {
-	flip, flipped, err := captureInstallFlip(install)
+// install gets this attempt's own recorder, to pass to
+// update.PerformVerifiedUpdate. When the install renamed a new binary into
+// place, the line is stamped with that flip time and ends with the
+// installed path (even if a later step failed: the binary was still
+// replaced). The recorder is per attempt, so an install made by anything
+// else, concurrent or not, is never reported as this attempt's.
+func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func(rec *update.FlipRecorder) error) error {
+	rec := &update.FlipRecorder{}
+	err := install(rec)
+	flip, flipped := rec.Flip()
 	now, binPath := time.Now(), ""
 	if flipped {
 		now, binPath = flip.At, flip.Path
@@ -71,12 +76,6 @@ func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source stri
 	telemetry.UpdateAttempted(from, to, kind, telemetry.UpdateOK, false)
 	return nil
 }
-
-// captureInstallFlip is update.CaptureInstallFlip: it runs the install and
-// returns the flip that install made (captures are serialized, so a
-// concurrent attempt's flip is never taken for this one). A seam so tests
-// can report a flip without replacing a real binary.
-var captureInstallFlip = update.CaptureInstallFlip
 
 // installLogPath is where appendInstallLogLine writes: auto-update.log in
 // the agent-deck log dir, the file the launchd timer's output already goes
@@ -258,7 +257,7 @@ type unattendedDeps struct {
 	check          func() (*update.UpdateInfo, error)
 	detectHomebrew func() (execPath, upgradeCmd string, managed bool, err error)
 	preflight      func() error
-	install        func(latest string) error
+	install        func(latest string, rec *update.FlipRecorder) error
 	updateBridge   func() error
 	hygiene        func() error
 	// drainPending re-registers launch agents an earlier run left pending
@@ -375,8 +374,8 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	}
 
 	log.Info("unattended_install_start", slog.String("latest", info.LatestVersion))
-	if err := recordUpdateAttempt(d.version, info.LatestVersion, updateKindForTrigger(d.trigger), d.trigger, func() error {
-		return d.install(info.LatestVersion)
+	if err := recordUpdateAttempt(d.version, info.LatestVersion, updateKindForTrigger(d.trigger), d.trigger, func(rec *update.FlipRecorder) error {
+		return d.install(info.LatestVersion, rec)
 	}); err != nil {
 		fmt.Fprintf(d.out, "Error installing v%s: %v\n", info.LatestVersion, err)
 		log.Error("unattended_install_failed", slog.String("err", err.Error()))
@@ -442,12 +441,12 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 		preflight: func() error {
 			return update.PreflightLaunchctl(update.RebootstrapOptions{Logger: log})
 		},
-		install: func(latest string) error {
+		install: func(latest string, rec *update.FlipRecorder) error {
 			release, err := update.FetchReleaseByTag(latest)
 			if err != nil {
 				return fmt.Errorf("failed to fetch release info: %w", err)
 			}
-			return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH)
+			return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 		},
 		updateBridge: update.UpdateBridgePy,
 		hygiene:      func() error { return rebootstrapLaunchAgentsAfterInstall(log) },

@@ -1,6 +1,7 @@
 package update
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,14 +26,14 @@ func writeOldBinary(t *testing.T) string {
 func TestInstallSelfUpdateBinary_RecordsFlipPathAndTime(t *testing.T) {
 	execPath := writeOldBinary(t)
 
+	rec := &FlipRecorder{}
 	before := time.Now()
-	flip, ok, err := CaptureInstallFlip(func() error {
-		return installSelfUpdateBinary(execPath, []byte("new"))
-	})
+	err := installSelfUpdateBinary(execPath, []byte("new"), rec)
 	after := time.Now()
 	if err != nil {
 		t.Fatal(err)
 	}
+	flip, ok := rec.Flip()
 	if !ok {
 		t.Fatal("a successful install must record its flip")
 	}
@@ -42,8 +43,8 @@ func TestInstallSelfUpdateBinary_RecordsFlipPathAndTime(t *testing.T) {
 	if flip.At.Before(before) || flip.At.After(after) {
 		t.Errorf("flip time %v outside the install [%v, %v]", flip.At, before, after)
 	}
-	if _, ok, _ := CaptureInstallFlip(func() error { return nil }); ok {
-		t.Error("a later capture must not report an earlier attempt's flip")
+	if _, ok := (&FlipRecorder{}).Flip(); ok {
+		t.Error("a later attempt's recorder must not report an earlier attempt's flip")
 	}
 }
 
@@ -55,150 +56,127 @@ func TestInstallSelfUpdateBinary_FailedInstallRecordsNoFlip(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(execPath, "keep"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	flip, ok, err := CaptureInstallFlip(func() error {
-		return installSelfUpdateBinary(execPath, []byte("new"))
-	})
-	if err == nil {
+	rec := &FlipRecorder{}
+	if err := installSelfUpdateBinary(execPath, []byte("new"), rec); err == nil {
 		t.Fatal("renaming over a non-empty directory must fail")
 	}
-	if ok {
+	if flip, ok := rec.Flip(); ok {
 		t.Errorf("failed install recorded flip %+v", flip)
 	}
 }
 
-// A flip made outside any capture belongs to no attempt: the next capture
-// must not report it.
-func TestCaptureInstallFlip_IgnoresFlipOutsideCapture(t *testing.T) {
-	if err := installSelfUpdateBinary(writeOldBinary(t), []byte("new")); err != nil {
+// An install with no recorder (nil) still installs, and its flip belongs
+// to no attempt: a recorder that was not handed to it stays empty.
+func TestInstallSelfUpdateBinary_NilRecorderFlipBelongsToNoAttempt(t *testing.T) {
+	execPath := writeOldBinary(t)
+	bystander := &FlipRecorder{}
+	if err := installSelfUpdateBinary(execPath, []byte("new"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if flip, ok, _ := CaptureInstallFlip(func() error { return nil }); ok {
-		t.Errorf("capture reported flip %+v made before it started", flip)
+	if got, _ := os.ReadFile(execPath); string(got) != "new" {
+		t.Fatalf("binary = %q, want new", got)
+	}
+	if flip, ok := bystander.Flip(); ok {
+		t.Errorf("recorder reported flip %+v it was not given", flip)
 	}
 }
 
-// Two attempts in one process: B starts while A has flipped but not yet
-// returned. Each must get its own flip, never the other's (and never
-// none): a process-wide "last flip" let B clear or take A's.
-func TestCaptureInstallFlip_ConcurrentAttemptsKeepTheirOwnFlip(t *testing.T) {
-	pathA, pathB := writeOldBinary(t), writeOldBinary(t)
+// Round 2 (codex MAJOR): an install that is not part of the attempt,
+// running while the attempt is in progress, must not be reported as the
+// attempt's flip. With a process-wide "running capture" it was: the
+// attempt reported the other install's path.
+func TestInstallSelfUpdateBinary_UnrelatedConcurrentInstallIsNotTheAttempts(t *testing.T) {
+	pathA, pathOther := writeOldBinary(t), writeOldBinary(t)
+	rec := &FlipRecorder{}
+	if err := installSelfUpdateBinary(pathA, []byte("new-a"), rec); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- installSelfUpdateBinary(pathOther, []byte("other"), nil) }()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if flip, ok := rec.Flip(); !ok || flip.Path != pathA {
+		t.Errorf("attempt got flip %+v ok=%v, want path %q", flip, ok, pathA)
+	}
+}
 
-	aFlipped := make(chan struct{})
-	bDone := make(chan struct{})
+// Two attempts in one process at the same time, with overlapping installs:
+// each recorder holds its own flip, never the other's, and neither attempt
+// waits for the other.
+func TestInstallSelfUpdateBinary_ConcurrentAttemptsKeepTheirOwnFlip(t *testing.T) {
+	const n = 8
+	paths := make([]string, n)
+	recs := make([]*FlipRecorder, n)
+	errs := make([]error, n)
+	for i := range paths {
+		paths[i], recs[i] = writeOldBinary(t), &FlipRecorder{}
+	}
+	start := make(chan struct{})
 	var wg sync.WaitGroup
-	var flipA, flipB InstallFlip
-	var okA, okB bool
-	var errA, errB error
-	var signalA sync.Once
-	markAFlipped := func() { signalA.Do(func() { close(aFlipped) }) }
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer markAFlipped() // never leave B waiting if A failed early
-		flipA, okA, errA = CaptureInstallFlip(func() error {
-			if err := installSelfUpdateBinary(pathA, []byte("new-a")); err != nil {
-				return err
-			}
-			markAFlipped()
-			// Give B the chance to run its whole attempt before A returns.
-			select {
-			case <-bDone:
-			case <-time.After(300 * time.Millisecond):
-			}
-			return nil
-		})
-	}()
-	go func() {
-		defer wg.Done()
-		defer close(bDone)
-		<-aFlipped
-		flipB, okB, errB = CaptureInstallFlip(func() error {
-			return installSelfUpdateBinary(pathB, []byte("new-b"))
-		})
-	}()
-
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs[i] = installSelfUpdateBinary(paths[i], []byte("new"), recs[i])
+		}(i)
+	}
+	close(start)
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		t.Fatal("concurrent captures did not finish")
+		t.Fatal("concurrent installs did not finish")
 	}
-
-	if errA != nil || errB != nil {
-		t.Fatalf("install errors: A=%v B=%v", errA, errB)
-	}
-	if !okA || flipA.Path != pathA {
-		t.Errorf("attempt A got flip %+v ok=%v, want path %q", flipA, okA, pathA)
-	}
-	if !okB || flipB.Path != pathB {
-		t.Errorf("attempt B got flip %+v ok=%v, want path %q", flipB, okB, pathB)
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("install %d: %v", i, errs[i])
+		}
+		if flip, ok := recs[i].Flip(); !ok || flip.Path != paths[i] {
+			t.Errorf("attempt %d got flip %+v ok=%v, want path %q", i, flip, ok, paths[i])
+		}
 	}
 }
 
-// The other interleaving: B starts before A has flipped. A's flip must
-// still be A's, so B waits for A's whole attempt instead of running beside
-// it (both would otherwise be "the running capture" at once).
-func TestCaptureInstallFlip_AttemptStartedDuringAnotherWaits(t *testing.T) {
-	pathA, pathB := writeOldBinary(t), writeOldBinary(t)
+// End to end through the public installer: PerformVerifiedUpdate downloads
+// and verifies the release, renames it over the running binary, and records
+// that flip on the recorder it was given.
+func TestPerformVerifiedUpdate_RecordsFlipOnGivenRecorder(t *testing.T) {
+	execPath := selfUpdateTestTarget(t, []byte("old-agent-deck"))
+	archive := makeTarGz(t, []byte("new-agent-deck"))
+	checksums := []byte(sha256hex(archive) + "  agent-deck_1.2.3_linux_amd64.tar.gz\n")
+	rel, cleanup := selfUpdateReleaseServer(t, archive, checksums, http.StatusOK)
+	defer cleanup()
 
-	aStarted := make(chan struct{})
-	bInside := make(chan struct{})
-	aFlipped := make(chan struct{})
-	var onceA, onceB sync.Once
-	markAFlipped := func() { onceA.Do(func() { close(aFlipped) }) }
-	markBInside := func() { onceB.Do(func() { close(bInside) }) }
-	var wg sync.WaitGroup
-	var flipA, flipB InstallFlip
-	var okA, okB bool
-	var errA, errB error
-
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer markAFlipped()
-		flipA, okA, errA = CaptureInstallFlip(func() error {
-			close(aStarted)
-			// B gets inside its own attempt here unless it has to wait.
-			select {
-			case <-bInside:
-			case <-time.After(300 * time.Millisecond):
-			}
-			err := installSelfUpdateBinary(pathA, []byte("new-a"))
-			markAFlipped()
-			return err
-		})
-	}()
-	go func() {
-		defer wg.Done()
-		defer markBInside()
-		<-aStarted
-		flipB, okB, errB = CaptureInstallFlip(func() error {
-			markBInside()
-			select {
-			case <-aFlipped:
-			case <-time.After(5 * time.Second):
-			}
-			return installSelfUpdateBinary(pathB, []byte("new-b"))
-		})
-	}()
-
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("concurrent captures did not finish")
+	rec := &FlipRecorder{}
+	before := time.Now()
+	if err := PerformVerifiedUpdate(rel, "linux", "amd64", rec); err != nil {
+		t.Fatal(err)
 	}
+	flip, ok := rec.Flip()
+	if !ok || flip.Path != execPath {
+		t.Fatalf("flip %+v ok=%v, want path %q", flip, ok, execPath)
+	}
+	if flip.At.Before(before) || flip.At.After(time.Now()) {
+		t.Errorf("flip time %v outside the update", flip.At)
+	}
+}
 
-	if errA != nil || errB != nil {
-		t.Fatalf("install errors: A=%v B=%v", errA, errB)
+// A verification failure leaves the binary untouched and records no flip.
+func TestPerformVerifiedUpdate_FailedVerifyRecordsNoFlip(t *testing.T) {
+	selfUpdateTestTarget(t, []byte("old-agent-deck"))
+	archive := makeTarGz(t, []byte("new-agent-deck"))
+	checksums := []byte(sha256hex([]byte("different archive")) + "  agent-deck_1.2.3_linux_amd64.tar.gz\n")
+	rel, cleanup := selfUpdateReleaseServer(t, archive, checksums, http.StatusOK)
+	defer cleanup()
+
+	rec := &FlipRecorder{}
+	if err := PerformVerifiedUpdate(rel, "linux", "amd64", rec); err == nil {
+		t.Fatal("mismatched checksum must fail")
 	}
-	if !okA || flipA.Path != pathA {
-		t.Errorf("attempt A got flip %+v ok=%v, want path %q", flipA, okA, pathA)
-	}
-	if !okB || flipB.Path != pathB {
-		t.Errorf("attempt B got flip %+v ok=%v, want path %q", flipB, okB, pathB)
+	if flip, ok := rec.Flip(); ok {
+		t.Errorf("failed update recorded flip %+v", flip)
 	}
 }
