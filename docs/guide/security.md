@@ -28,13 +28,16 @@ agent-deck refuses to listen on a non-loopback address without a token. The MCP 
 
 ### Set a token
 
-Keep the token in a file. Create the file with mode `0600` first, then write the token into it:
+Keep the token in a file. Create the folder (mode `0700`) and the file (mode `0600`) first, then write the token into it:
 
 ```bash
+install -d -m 700 ~/.config/agent-deck
 install -m 600 /dev/null ~/.config/agent-deck/web-token
 printf '%s' "$(openssl rand -hex 32)" > ~/.config/agent-deck/web-token
 agent-deck web --token-file ~/.config/agent-deck/web-token
 ```
+
+On older installs that keep their config in `~/.agent-deck`, use the same steps with `~/.agent-deck` in place of `~/.config/agent-deck`.
 
 agent-deck refuses a token file that is group- or world-accessible (any permission bit for group or others), empty, larger than 4 KB, or not a regular file. Use a hex token like the one above: it fits in the sign-in cookie.
 
@@ -207,11 +210,14 @@ So do not count on the mode of the `0644` files. If you keep API keys in them, k
 Check and fix modes:
 
 ```bash
+install -d -m 700 ~/.config/agent-deck
 ls -ld ~/.config/agent-deck ~/.local/share/agent-deck
 ls -l ~/.config/agent-deck/config.toml
 chmod 700 ~/.config/agent-deck ~/.local/share/agent-deck
 chmod 600 ~/.config/agent-deck/config.toml ~/.config/agent-deck/web-token
 ```
+
+On older installs that keep config and data in `~/.agent-deck`, use the same steps on that one folder: `chmod 700 ~/.agent-deck` and `chmod 600` on the files in it.
 
 On a machine other people log into:
 

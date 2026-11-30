@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -376,6 +377,150 @@ func TestSecurityGuide_BareFlagScanSeesOnlyWebFlags(t *testing.T) {
 	for _, other := range []string{"--uninstall-timer", "--timer-status", "--trust-folder", "--check"} {
 		if bare[other] {
 			t.Errorf("%s belongs to another command but appears as a bare flag span the web check would scan", other)
+		}
+	}
+}
+
+// securityGuideShellBlock returns the body of the first bash block that
+// contains marker, and the prose paragraph that follows it.
+func securityGuideShellBlock(t *testing.T, md, marker string) (body, after string) {
+	t.Helper()
+	lines := strings.Split(md, "\n")
+	for i := 0; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) != "```bash" {
+			continue
+		}
+		j := i + 1
+		for j < len(lines) && strings.TrimSpace(lines[j]) != "```" {
+			j++
+		}
+		b := strings.Join(lines[i+1:j], "\n")
+		if !strings.Contains(b, marker) {
+			i = j
+			continue
+		}
+		k := j + 1
+		for k < len(lines) && strings.TrimSpace(lines[k]) == "" {
+			k++
+		}
+		var para []string
+		for ; k < len(lines) && strings.TrimSpace(lines[k]) != ""; k++ {
+			para = append(para, strings.TrimSpace(lines[k]))
+		}
+		return b, strings.Join(para, " ")
+	}
+	t.Fatalf("no bash block in the guide contains %q", marker)
+	return "", ""
+}
+
+const (
+	securityGuideTokenMarker = "install -m 600 /dev/null ~/.config/agent-deck/web-token"
+	securityGuideChmodMarker = "chmod 700 ~/.config/agent-deck"
+	securityGuideMkdirLine   = "install -d -m 700 ~/.config/agent-deck"
+)
+
+// runGuideShellLine runs one guide line with bash in a throwaway HOME.
+func runGuideShellLine(t *testing.T, home, pathDir, line string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", "-e", "-c", line)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + pathDir + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_ALL=C"}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Errorf("%s: %v", path, err)
+		return
+	}
+	if got := fi.Mode().Perm(); got != want {
+		t.Errorf("%s has mode %#o, want %#o", path, got, want)
+	}
+}
+
+// A new user, or one on an older install that keeps everything in
+// ~/.agent-deck, has no ~/.config/agent-deck yet. The guide's token recipe and
+// its "Check and fix modes" block must still work when pasted as written, so
+// both must create the folder (0700) before they use it.
+func TestSecurityGuide_ShellRecipesWorkWithoutConfigFolder(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	md := securityGuideRepoFile(t, securityGuideRel)
+
+	// Stub openssl only when the host has none, so the recipe always runs.
+	stubDir := t.TempDir()
+	if _, err := exec.LookPath("openssl"); err != nil {
+		writeModeFixture(t, filepath.Join(stubDir, "openssl"), "#!/bin/sh\necho 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", 0o755)
+	}
+
+	t.Run("token recipe", func(t *testing.T) {
+		body, _ := securityGuideShellBlock(t, md, securityGuideTokenMarker)
+		home := t.TempDir()
+		var script []string
+		for _, l := range strings.Split(body, "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "agent-deck ") {
+				script = append(script, l)
+			}
+		}
+		if out, err := runGuideShellLine(t, home, stubDir, strings.Join(script, "\n")); err != nil {
+			t.Fatalf("token recipe fails in a HOME with no ~/.config/agent-deck: %v\n%s", err, out)
+		}
+		assertMode(t, filepath.Join(home, ".config", "agent-deck"), 0o700)
+		assertMode(t, filepath.Join(home, ".config", "agent-deck", "web-token"), 0o600)
+		if tok, err := os.ReadFile(filepath.Join(home, ".config", "agent-deck", "web-token")); err != nil || len(tok) == 0 {
+			t.Errorf("token recipe left an empty or missing web-token (%v)", err)
+		}
+	})
+
+	t.Run("chmod block", func(t *testing.T) {
+		body, _ := securityGuideShellBlock(t, md, securityGuideChmodMarker)
+		var lines []string
+		for _, l := range strings.Split(body, "\n") {
+			if l = strings.TrimSpace(l); l != "" {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) == 0 || lines[0] != securityGuideMkdirLine {
+			t.Errorf("the chmod block must start with %q", securityGuideMkdirLine)
+		}
+		home := t.TempDir()
+		data := filepath.Join(home, ".local", "share", "agent-deck")
+		if err := os.MkdirAll(data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lines {
+			out, err := runGuideShellLine(t, home, stubDir, l)
+			// Lines that name files need those files; the folder lines must
+			// work on any install.
+			if strings.Contains(l, "config.toml") || strings.Contains(l, "web-token") {
+				continue
+			}
+			if err != nil {
+				t.Errorf("%q fails in a HOME with no ~/.config/agent-deck: %v\n%s", l, err, out)
+			}
+		}
+		assertMode(t, filepath.Join(home, ".config", "agent-deck"), 0o700)
+		assertMode(t, data, 0o700)
+	})
+}
+
+// Older installs keep config in ~/.agent-deck; right after each recipe the
+// guide must say so and that the same steps apply there.
+func TestSecurityGuide_RecipesNameOlderInstallFolder(t *testing.T) {
+	md := securityGuideRepoFile(t, securityGuideRel)
+	for _, marker := range []string{securityGuideTokenMarker, securityGuideChmodMarker} {
+		body, after := securityGuideShellBlock(t, md, marker)
+		if !strings.Contains(body, securityGuideMkdirLine) {
+			t.Errorf("block with %q must create the folder with %q", marker, securityGuideMkdirLine)
+		}
+		if !strings.Contains(after, "older install") || !strings.Contains(after, "`~/.agent-deck`") || !strings.Contains(after, "same steps") {
+			t.Errorf("paragraph after the block with %q must say older installs use `~/.agent-deck` with the same steps, got %q", marker, after)
 		}
 	}
 }
