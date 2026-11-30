@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 
+	"github.com/asheshgoplani/agent-deck/internal/recall/query"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
@@ -236,6 +238,37 @@ func devinBoundFrom(lastStarted time.Time, started int64) time.Time {
 		}
 	}
 	return bound
+}
+
+// devinTranscriptSource is where a local Devin instance's conversation lives:
+// Devin's session store and the session id this instance recorded. Only the
+// recorded id is used. Discovering the newest same-directory session, as a
+// restart may, could show another instance's conversation, and in a read
+// path a wrong transcript is worse than none.
+func devinTranscriptSource(inst *Instance) (path, sessionID string, err error) {
+	switch {
+	case inst == nil || inst.Tool != "devin":
+		return "", "", fmt.Errorf("Devin transcript requires a Devin instance")
+	case !inst.TranscriptIsResolvableLocally() || inst.IsSandboxed():
+		return "", "", fmt.Errorf("the Devin session is not on this machine")
+	case strings.TrimSpace(inst.DevinSessionID) == "":
+		return "", "", fmt.Errorf("no Devin session id recorded yet")
+	}
+	if path = GetDevinSessionsDBPath(); path == "" {
+		return "", "", fmt.Errorf("cannot resolve the Devin session store")
+	}
+	return path, strings.TrimSpace(inst.DevinSessionID), nil
+}
+
+// devinRowsSource is LiveRowsSource for a Devin instance.
+func devinRowsSource(inst *Instance) (query.RowsSource, query.RowsSession, error) {
+	path, sid, err := devinTranscriptSource(inst)
+	if err != nil {
+		return query.RowsSource{}, query.RowsSession{}, fmt.Errorf("session %s has %w: %v", inst.Title, ErrNoNativeTranscript, err)
+	}
+	src := query.RowsSource{Harness: query.DevinHarness, Path: path, NativeID: sid}
+	sess := query.RowsSession{ID: inst.ID, Harness: query.DevinHarness, NativeID: sid, Path: path, Title: inst.Title, Cwd: inst.EffectiveWorkingDir()}
+	return src, sess, nil
 }
 
 // Devin writes its sessions row lazily: only when the first prompt is

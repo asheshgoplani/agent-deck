@@ -1,0 +1,431 @@
+package query
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// devinFixtureSchema is the part of Devin's sessions.db schema the rows
+// reader reads, column for column as `devin` creates it.
+const devinFixtureSchema = `
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY,
+  working_directory TEXT NOT NULL,
+  backend_type TEXT NOT NULL,
+  model TEXT NOT NULL,
+  agent_mode TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_activity_at INTEGER NOT NULL, title TEXT, main_chain_id INTEGER, shell_last_seen_index INTEGER DEFAULT 0, cogs_json TEXT, workspace_dirs TEXT, hidden INTEGER NOT NULL DEFAULT 0, metadata TEXT);
+CREATE TABLE message_nodes (
+  row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id TEXT NOT NULL,
+  node_id INTEGER NOT NULL,
+  parent_node_id INTEGER,
+  chat_message TEXT NOT NULL,
+  created_at INTEGER NOT NULL, metadata TEXT,
+  FOREIGN KEY (session_id) REFERENCES sessions(id),
+  UNIQUE(session_id, node_id));
+CREATE TABLE tool_call_state (
+  session_id TEXT NOT NULL,
+  tool_call_id TEXT NOT NULL,
+  tool_call_json TEXT,
+  tool_call_update_json TEXT, source_node_ids TEXT,
+  PRIMARY KEY (session_id, tool_call_id),
+  FOREIGN KEY (session_id) REFERENCES sessions(id));`
+
+// devinFixture is testdata/rows/devin-session.json: a trimmed real sample
+// of one Devin session (see its _comment).
+type devinFixture struct {
+	Session struct {
+		ID               string `json:"id"`
+		WorkingDirectory string `json:"working_directory"`
+		BackendType      string `json:"backend_type"`
+		Model            string `json:"model"`
+		AgentMode        string `json:"agent_mode"`
+		CreatedAt        int64  `json:"created_at"`
+		LastActivityAt   int64  `json:"last_activity_at"`
+		Title            string `json:"title"`
+		MainChainID      int64  `json:"main_chain_id"`
+	} `json:"session"`
+	MessageNodes []struct {
+		NodeID       int64           `json:"node_id"`
+		ParentNodeID *int64          `json:"parent_node_id"`
+		CreatedAt    int64           `json:"created_at"`
+		ChatMessage  json.RawMessage `json:"chat_message"`
+	} `json:"message_nodes"`
+	ToolCallState []struct {
+		ToolCallID         string          `json:"tool_call_id"`
+		ToolCallJSON       json.RawMessage `json:"tool_call_json"`
+		ToolCallUpdateJSON json.RawMessage `json:"tool_call_update_json"`
+	} `json:"tool_call_state"`
+}
+
+func devinExec(t *testing.T, path, stmt string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt, args...); err != nil {
+		t.Fatalf("%s: %v", stmt, err)
+	}
+}
+
+// devinStore builds a sessions.db from the fixture and returns its source.
+func devinStore(t *testing.T) RowsSource {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "rows", "devin-session.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx devinFixture
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "sessions.db")
+	devinExec(t, path, devinFixtureSchema)
+	s := fx.Session
+	devinExec(t, path, `INSERT INTO sessions (id, working_directory, backend_type, model, agent_mode, created_at, last_activity_at, title, main_chain_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.WorkingDirectory, s.BackendType, s.Model, s.AgentMode, s.CreatedAt, s.LastActivityAt, s.Title, s.MainChainID)
+	src := RowsSource{Harness: DevinHarness, Path: path, NativeID: s.ID}
+	for _, n := range fx.MessageNodes {
+		var parent any
+		if n.ParentNodeID != nil {
+			parent = *n.ParentNodeID
+		}
+		devinExec(t, path, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, ?)`,
+			s.ID, n.NodeID, parent, string(n.ChatMessage), n.CreatedAt)
+	}
+	for _, st := range fx.ToolCallState {
+		devinExec(t, path, `INSERT INTO tool_call_state (session_id, tool_call_id, tool_call_json, tool_call_update_json) VALUES (?, ?, ?, ?)`,
+			s.ID, st.ToolCallID, string(st.ToolCallJSON), string(st.ToolCallUpdateJSON))
+	}
+	return src
+}
+
+// addDevinNode appends a message under parent (nil for a root) and makes it
+// the chain head.
+func addDevinNode(t *testing.T, src RowsSource, node int64, parent any, msg string) {
+	t.Helper()
+	devinExec(t, src.Path, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, 1796000000)`, src.NativeID, node, parent, msg)
+	setDevinHead(t, src, node)
+}
+
+func setDevinHead(t *testing.T, src RowsSource, node int64) {
+	t.Helper()
+	devinExec(t, src.Path, `UPDATE sessions SET main_chain_id = ?, last_activity_at = last_activity_at + 1 WHERE id = ?`, node, src.NativeID)
+}
+
+const (
+	devinNewCall   = `{"message_id":"m-new","role":"assistant","content":"Running the build.","tool_calls":[{"id":"call_new","name":"exec","arguments":{"command":"go build ./..."},"index":0,"kind":"function"}],"metadata":{"created_at":"2026-11-30T00:00:00Z","telemetry":{"source":"assistant","operation":"inference"}}}`
+	devinNewResult = `{"message_id":"m-res","role":"tool","content":"exit status 1","tool_call_id":"call_new","metadata":{"created_at":"2026-11-30T00:00:01Z","telemetry":{"source":"tool_result","operation":"exec"},"extensions":{"chisel/tool_result_meta":{"success":false,"kind":"execute"},"chisel/terminal_output":{"text":"exit status 1","exit":{"terminal_id":"t1","exit_code":1}}}}}`
+)
+
+// devinFixtureRowIDs is the fixture's main chain as rows, in order: the
+// system prompt, the partial copy and the abandoned branch are not on it.
+var devinFixtureRowIDs = []string{
+	"ad8a4baf-c20d-4c41-82cd-e229a86add85",
+	"68acb0ff-1df3-4668-904f-c74fa00f5ceb",
+	"6b037967-4d35-48fb-9e58-5a4074426388#thinking",
+	"6b037967-4d35-48fb-9e58-5a4074426388",
+	"exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+	"a074ebf0-055f-4129-a86e-81866ddc97dc#thinking",
+	"a074ebf0-055f-4129-a86e-81866ddc97dc",
+	"call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c",
+	"43c5bf0f-9f22-4b0c-9795-cfa8642ffa6a",
+	"call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d",
+	"d0579fbd-389b-434a-9999-210fe941ae8f",
+	"8154f4df-4e01-4b39-bd62-cc8b1ef43a7d",
+	"013b4ba7-bd21-4c9d-a014-59c8a59df764#thinking",
+	"013b4ba7-bd21-4c9d-a014-59c8a59df764",
+}
+
+func rowIDs(rows []Row) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.ID
+	}
+	return out
+}
+
+func readDevin(t *testing.T, src RowsSource, opts RowsOptions) RowsTimeline {
+	t.Helper()
+	tl, err := ReadRows(context.Background(), src, opts)
+	if err != nil {
+		t.Fatalf("ReadRows(devin, %+v): %v", opts, err)
+	}
+	return tl
+}
+
+func TestRowsDevinMapping(t *testing.T) {
+	tl := readDevin(t, devinStore(t), RowsOptions{})
+	if got := rowIDs(tl.Turns); !reflect.DeepEqual(got, devinFixtureRowIDs) {
+		t.Fatalf("row ids:\n got %v\nwant %v", got, devinFixtureRowIDs)
+	}
+	if tl.ThroughCursor == "" || tl.BeforeCursor == "" {
+		t.Fatalf("cursors missing: %+v", tl)
+	}
+	tests := []struct {
+		id, kind, title, bodyPrefix, detailPrefix string
+		finished                                  bool
+		meta                                      map[string]any
+		summary                                   string
+	}{
+		{id: "ad8a4baf-c20d-4c41-82cd-e229a86add85", kind: "compaction", title: "Context compacted", bodyPrefix: "You are continuing work from a previous conversation thread."},
+		{id: "68acb0ff-1df3-4668-904f-c74fa00f5ceb", kind: "user", bodyPrefix: "CI on fork PR #9"},
+		{id: "6b037967-4d35-48fb-9e58-5a4074426388#thinking", kind: "thinking", title: "Thinking"},
+		{id: "6b037967-4d35-48fb-9e58-5a4074426388", kind: "assistant", bodyPrefix: "Let me look at the actual failure messages"},
+		{id: "exec:0#b9cabe88f5224c5ca98e6242e554d1a7", kind: "bash", title: "cd /home/user/agent-deck/.worktrees/devin-tool && grep -n -A 8", bodyPrefix: "Output from command in shell 4bb1dd:", detailPrefix: "cd /home/user/agent-deck/.worktrees/devin-tool && grep", finished: true, meta: map[string]any{"tool_name": "exec", "exit_code": 0}},
+		{id: "call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c", kind: "read", title: "Read file", bodyPrefix: "<file-view", detailPrefix: "/home/user/agent-deck/.worktrees/devin-tool/internal/session/devin_session_persist.go", finished: true, meta: map[string]any{"tool_name": "read"}},
+		{id: "call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d", kind: "edit", title: "Edit file", bodyPrefix: "The file /home/user", detailPrefix: "/home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go", finished: true, meta: map[string]any{"tool_name": "edit", "added": 9, "removed": 0}, summary: "Added 9 lines, removed 0 lines"},
+		{id: "d0579fbd-389b-434a-9999-210fe941ae8f", kind: "system", title: "[Response interrupted by user]"},
+		{id: "8154f4df-4e01-4b39-bd62-cc8b1ef43a7d", kind: "user", bodyPrefix: "Correction to .devin-task.md"},
+		{id: "013b4ba7-bd21-4c9d-a014-59c8a59df764", kind: "assistant", bodyPrefix: "Phase 1 complete"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			row, ok := rowByID(tl.Turns, tt.id)
+			if !ok {
+				t.Fatal("row missing")
+			}
+			if row.Kind != tt.kind || (tt.title == "") != (row.Title == "") || !strings.HasPrefix(row.Title, tt.title) {
+				t.Errorf("kind/title = %q/%q, want %q/%q", row.Kind, row.Title, tt.kind, tt.title)
+			}
+			if !strings.HasPrefix(row.Body, tt.bodyPrefix) || !strings.HasPrefix(row.Detail, tt.detailPrefix) {
+				t.Errorf("body/detail = %.60q/%.60q, want prefixes %q/%q", row.Body, row.Detail, tt.bodyPrefix, tt.detailPrefix)
+			}
+			if tt.finished != (row.Finished != nil && *row.Finished) {
+				t.Errorf("finished = %v, want %v", row.Finished, tt.finished)
+			}
+			if tt.finished && (row.IsError == nil || *row.IsError || row.ToolID != tt.id) {
+				t.Errorf("tool result: is_error=%v tool_id=%q", row.IsError, row.ToolID)
+			}
+			for k, v := range tt.meta {
+				if row.Meta[k] != v {
+					t.Errorf("meta[%s] = %v, want %v", k, row.Meta[k], v)
+				}
+			}
+			if tt.summary != "" && row.Summary != tt.summary {
+				t.Errorf("summary = %q, want %q", row.Summary, tt.summary)
+			}
+			if row.RawType != devinRawType || row.TS == "" {
+				t.Errorf("raw_type/ts = %q/%q", row.RawType, row.TS)
+			}
+		})
+	}
+}
+
+// TestRowsDevinPaging pages the fixture backwards from a tail and gets every
+// row exactly once, in order.
+func TestRowsDevinPaging(t *testing.T) {
+	src := devinStore(t)
+	tl := readDevin(t, src, RowsOptions{Tail: 4})
+	got := rowIDs(tl.Turns)
+	if want := devinFixtureRowIDs[len(devinFixtureRowIDs)-4:]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("tail = %v, want %v", got, want)
+	}
+	for before := tl.BeforeCursor; before != ""; {
+		page := readDevin(t, src, RowsOptions{Before: before, Limit: 5})
+		if len(page.Turns) == 0 {
+			break
+		}
+		got = append(rowIDs(page.Turns), got...)
+		before = page.BeforeCursor
+	}
+	if !reflect.DeepEqual(got, devinFixtureRowIDs) {
+		t.Fatalf("paged rows:\n got %v\nwant %v", got, devinFixtureRowIDs)
+	}
+}
+
+// TestRowsDevinSince resumes after the fixture: a new tool call arrives as a
+// row, and its result as an update to a row the client already holds.
+func TestRowsDevinSince(t *testing.T) {
+	src := devinStore(t)
+	cursor := readDevin(t, src, RowsOptions{}).ThroughCursor
+	if tl := readDevin(t, src, RowsOptions{Since: cursor}); len(tl.Turns)+len(tl.Updates) != 0 {
+		t.Fatalf("unchanged store returned rows: %+v", tl)
+	}
+	addDevinNode(t, src, 15, 13, devinNewCall)
+	tl := readDevin(t, src, RowsOptions{Since: cursor})
+	if got := rowIDs(tl.Turns); !reflect.DeepEqual(got, []string{"m-new", "call_new"}) {
+		t.Fatalf("new rows = %v", got)
+	}
+	if call := tl.Turns[1]; call.Kind != "bash" || call.Title != "go build ./..." || call.Finished == nil || *call.Finished {
+		t.Errorf("pending call row: %+v", call)
+	}
+	addDevinNode(t, src, 16, 15, devinNewResult)
+	tl = readDevin(t, src, RowsOptions{Since: tl.ThroughCursor})
+	if len(tl.Turns) != 0 || len(tl.Updates) != 1 {
+		t.Fatalf("result read: turns %v updates %v", rowIDs(tl.Turns), rowIDs(tl.Updates))
+	}
+	u := tl.Updates[0]
+	if u.ID != "call_new" || u.Finished == nil || !*u.Finished || u.IsError == nil || !*u.IsError || u.Summary != "Exit code 1" || u.Meta["exit_code"] != 1 || u.Body != "exit status 1" {
+		t.Errorf("result update: %+v", u)
+	}
+}
+
+// TestRowsDevinPartialCopyKeepsCursor reads while the head is Devin's
+// partial copy of a message; the final copy that replaces it keeps the
+// message_id, so the cursor resumes without a resync or a duplicate row.
+func TestRowsDevinPartialCopyKeepsCursor(t *testing.T) {
+	src := devinStore(t)
+	setDevinHead(t, src, 4)
+	first := readDevin(t, src, RowsOptions{})
+	if got, want := rowIDs(first.Turns), devinFixtureRowIDs[:5]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows at the partial head = %v, want %v", got, want)
+	}
+	setDevinHead(t, src, 13)
+	next := readDevin(t, src, RowsOptions{Since: first.ThroughCursor})
+	if got, want := rowIDs(next.Turns), devinFixtureRowIDs[5:]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows after the final copy = %v, want %v", got, want)
+	}
+	if len(next.Updates) != 1 || next.Updates[0].ID != "exec:0#b9cabe88f5224c5ca98e6242e554d1a7" {
+		t.Fatalf("the exec result should patch the row read earlier: %v", rowIDs(next.Updates))
+	}
+}
+
+func TestRowsDevinResync(t *testing.T) {
+	tests := []struct {
+		name   string
+		head   int64 // chain head when the cursor is taken
+		move   int64 // chain head when it is resumed
+		source func(RowsSource) RowsSource
+		cursor func(string) string
+		reason string
+	}{
+		{name: "garbage cursor", head: 13, move: 13, cursor: func(string) string { return "garbage" }, reason: "invalid_cursor"},
+		{name: "another devin session", head: 13, move: 13, source: func(s RowsSource) RowsSource { s.NativeID = "other"; return s }, reason: "source_moved"},
+		{name: "another store", head: 13, move: 13, source: func(s RowsSource) RowsSource { s.Path += ".copy"; return s }, reason: "source_moved"},
+		{name: "chain shortened", head: 13, move: 3, reason: "source_shortened"},
+		// Positions 1-3 hold the same nodes, then the head moves to the
+		// abandoned branch: position 3 is now a different message.
+		{name: "chain rewritten", head: 3, move: 14, reason: "source_rewritten"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := devinStore(t)
+			setDevinHead(t, src, tt.head)
+			cursor := readDevin(t, src, RowsOptions{}).ThroughCursor
+			setDevinHead(t, src, tt.move)
+			if tt.cursor != nil {
+				cursor = tt.cursor(cursor)
+			}
+			if tt.source != nil {
+				src = tt.source(src)
+			}
+			_, err := ReadRows(context.Background(), src, RowsOptions{Since: cursor})
+			var re *ResyncError
+			if !errors.As(err, &re) || re.Reason != tt.reason {
+				t.Fatalf("ReadRows err = %v, want resync %s", err, tt.reason)
+			}
+			if err := CheckFollowCursor(src, cursor); !errors.As(err, &re) || re.Reason != tt.reason {
+				t.Fatalf("CheckFollowCursor err = %v, want resync %s", err, tt.reason)
+			}
+		})
+	}
+}
+
+func TestRowsDevinMissing(t *testing.T) {
+	src := devinStore(t)
+	for name, s := range map[string]RowsSource{
+		"no such session": {Harness: DevinHarness, Path: src.Path, NativeID: "nope"},
+		"no store":        {Harness: DevinHarness, Path: filepath.Join(t.TempDir(), "sessions.db"), NativeID: src.NativeID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ReadRows(context.Background(), s, RowsOptions{Tail: 10}); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("err = %v, want os.ErrNotExist", err)
+			}
+		})
+	}
+	// A session with no messages yet reads as an empty timeline that a
+	// later read resumes.
+	devinExec(t, src.Path, `INSERT INTO sessions (id, working_directory, backend_type, model, agent_mode, created_at, last_activity_at) VALUES ('fresh', '/w', 'b', 'm', 'smart', 1, 1)`)
+	fresh := RowsSource{Harness: DevinHarness, Path: src.Path, NativeID: "fresh"}
+	tl := readDevin(t, fresh, RowsOptions{Tail: 10})
+	if len(tl.Turns) != 0 || tl.ThroughCursor == "" {
+		t.Fatalf("fresh session: %+v", tl)
+	}
+	addDevinNode(t, fresh, 1, nil, `{"message_id":"first","role":"user","content":"hello","metadata":{"is_user_input":true}}`)
+	if got := rowIDs(readDevin(t, fresh, RowsOptions{Since: tl.ThroughCursor}).Turns); !reflect.DeepEqual(got, []string{"first"}) {
+		t.Fatalf("first message = %v", got)
+	}
+}
+
+// TestRowsFollowDevin follows the store from its end: a tool call and its
+// result arrive as a row and an update, and the last cursor resumes.
+func TestRowsFollowDevin(t *testing.T) {
+	src := devinStore(t)
+	after := readDevin(t, src, RowsOptions{Tail: 1}).ThroughCursor
+	c := &followCollector{set: newRowSet()}
+	stop := startFollow(t, src, after, nil, c)
+	addDevinNode(t, src, 15, 13, devinNewCall)
+	waitFor(t, "the new tool call", func() bool {
+		rows, _ := c.snapshot()
+		_, ok := rowByID(rows, "call_new")
+		return ok
+	})
+	addDevinNode(t, src, 16, 15, devinNewResult)
+	waitFor(t, "the tool result", func() bool {
+		rows, _ := c.snapshot()
+		r, _ := rowByID(rows, "call_new")
+		return r.Finished != nil && *r.Finished
+	})
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	rows, cursors := c.snapshot()
+	if got := rowIDs(rows); !reflect.DeepEqual(got, []string{"m-new", "call_new"}) {
+		t.Fatalf("followed rows = %v", got)
+	}
+	last := cursors[len(cursors)-1]
+	if err := CheckFollowCursor(src, last); err != nil {
+		t.Fatalf("last cursor does not resume: %v", err)
+	}
+	if tl := readDevin(t, src, RowsOptions{Since: last}); len(tl.Turns)+len(tl.Updates) != 0 {
+		t.Fatalf("resume from the last cursor repeats rows: %+v", tl)
+	}
+}
+
+func TestRowsFollowDevinResync(t *testing.T) {
+	src := devinStore(t)
+	after := readDevin(t, src, RowsOptions{}).ThroughCursor
+	setDevinHead(t, src, 3)
+	var got []RowFrame
+	err := FollowRows(context.Background(), src, after, 10*time.Millisecond, nil, nil, func(f RowFrame) error { got = append(got, f); return nil })
+	if err != nil || len(got) != 1 || got[0].Frame != "resync_required" || got[0].Reason != "source_shortened" {
+		t.Fatalf("FollowRows = %v, frames %+v", err, got)
+	}
+}
+
+func TestDevinToolKind(t *testing.T) {
+	tests := []struct{ name, state, want string }{
+		{"exec", "execute", "bash"},
+		{"get_output", "", "bash"},
+		{"read", "read", "read"},
+		{"grep", "search", "read"},
+		{"find_file_by_name", "", "read"},
+		{"edit", "edit", "edit"},
+		{"write", "edit", "edit"},
+		{"todo_write", "", "todo"},
+		{"run_subagent", "", "subagent"},
+		{"ask_user_question", "", "question"},
+		{"skill", "", "skill"},
+		{"some_mcp_tool", "execute", "bash"},
+		{"some_mcp_tool", "fetch", "tool"},
+		{"some_mcp_tool", "", "tool"},
+	}
+	for _, tt := range tests {
+		if got := devinToolKind(tt.name, tt.state); got != tt.want {
+			t.Errorf("devinToolKind(%q, %q) = %q, want %q", tt.name, tt.state, got, tt.want)
+		}
+	}
+}

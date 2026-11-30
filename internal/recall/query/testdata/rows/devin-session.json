@@ -1,0 +1,529 @@
+{
+ "_comment": "Trimmed real sample of a Devin CLI session in ~/.local/share/devin/cli/sessions.db (message_nodes along sessions.main_chain_id, plus tool_call_state). Messages are picked from different points of the session (so timestamps are not monotonic), long strings are cut, the home path is replaced, and node ids are renumbered. Node 4 is the partial copy Devin writes before node 5 (same message_id, a sibling off the main chain); the last node is an abandoned branch.",
+ "session": {
+  "id": "luminous-macaroni",
+  "working_directory": "/home/user/agent-deck/.worktrees/devin-tool",
+  "backend_type": "windsurf",
+  "model": "claude-opus-5-5-high",
+  "agent_mode": "smart",
+  "created_at": 1795988997,
+  "last_activity_at": 1795997272,
+  "title": "Complete Phase 1 of the Devin task",
+  "main_chain_id": 13
+ },
+ "message_nodes": [
+  {
+   "node_id": 1,
+   "parent_node_id": null,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "913bf5cd-fc9d-47d4-8058-ab24f91aff68",
+    "role": "system",
+    "content": "You are Devin, an interactive command line agent from Cognition.\n\nYour job is to…",
+    "metadata": {
+     "created_at": "2026-11-29T21:49:41.091476111Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "sysprompt",
+      "operation": "normal"
+     },
+     "finish_reason": null
+    }
+   }
+  },
+  {
+   "node_id": 2,
+   "parent_node_id": 1,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "ad8a4baf-c20d-4c41-82cd-e229a86add85",
+    "role": "system",
+    "content": "You are continuing work from a previous conversation thread. Below is a summary of the previous conversation thread:\nFull conversation history saved at /home/user/.local/share/devin/cli/summaries/history_b9c412eb375f4084.md.\nSummary:\n<summa…",
+    "metadata": {
+     "created_at": "2026-11-29T22:06:43.709467576Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "compaction",
+      "operation": "summary"
+     },
+     "finish_reason": null
+    }
+   }
+  },
+  {
+   "node_id": 3,
+   "parent_node_id": 2,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "68acb0ff-1df3-4668-904f-c74fa00f5ceb",
+    "role": "user",
+    "content": "CI on fork PR #9 (run 46320877709) failed. Full failed-job log: .ci9.log in this directory (not tracked). Fix in a new commit, same rules as .devin-task.md (no go test locally):\n1. Enumeration tests that hard-code the tool count or tool tab…",
+    "metadata": {
+     "created_at": "2026-11-29T23:15:59.294274216Z",
+     "is_user_input": true,
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     },
+     "finish_reason": null
+    }
+   }
+  },
+  {
+   "node_id": 4,
+   "parent_node_id": 3,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "6b037967-4d35-48fb-9e58-5a4074426388",
+    "role": "assistant",
+    "content": "Let me look at the actual failure messages for each non-golden test.",
+    "tool_calls": [
+     {
+      "id": "exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+      "name": "exec",
+      "arguments": {
+       "command": "cd /home/user/agent-deck/.worktrees/devin-tool && grep -n -A 8 'TestRegistry_AllReturnsCanonicalBuiltins (0.00s)' .ci9.log | head -15; grep -n -A 8 'TestInstalled_EmptyFallback (0.00s)\\|TestInstalled_FilterDropsMissing (0.00s)\\|TestInstalle…"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "I'm seeing several non-golden test failures, mostly related to tool tables and counts. Test failures 1-4 seem straightforward, likely requiring updates to tables or counts. Test 5, my own, failed beca…",
+     "signature": "sealed.v1.trimmed",
+     "signature_type": "sealed"
+    },
+    "metadata": {
+     "created_at": "2026-11-29T23:16:09.651759093Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     },
+     "finish_reason": "tool_calls"
+    }
+   }
+  },
+  {
+   "node_id": 5,
+   "parent_node_id": 3,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "6b037967-4d35-48fb-9e58-5a4074426388",
+    "role": "assistant",
+    "content": "Let me look at the actual failure messages for each non-golden test.",
+    "tool_calls": [
+     {
+      "id": "exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+      "name": "exec",
+      "arguments": {
+       "command": "cd /home/user/agent-deck/.worktrees/devin-tool && grep -n -A 8 'TestRegistry_AllReturnsCanonicalBuiltins (0.00s)' .ci9.log | head -15; grep -n -A 8 'TestInstalled_EmptyFallback (0.00s)\\|TestInstalled_FilterDropsMissing (0.00s)\\|TestInstalle…"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "I'm seeing several non-golden test failures, mostly related to tool tables and counts. Test failures 1-4 seem straightforward, likely requiring updates to tables or counts. Test 5, my own, failed beca…",
+     "signature": "sealed.v1.trimmed",
+     "signature_type": "sealed"
+    },
+    "metadata": {
+     "created_at": "2026-11-29T23:16:09.651759093Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     },
+     "finish_reason": "tool_calls"
+    }
+   }
+  },
+  {
+   "node_id": 6,
+   "parent_node_id": 5,
+   "created_at": 1795994171,
+   "chat_message": {
+    "message_id": "d1e071df-fa49-442d-a32c-925ccff21a4d",
+    "role": "tool",
+    "content": "Output from command in shell 4bb1dd:\n2021:Test shard (session-c)\tRun tests\t2026-11-29T23:07:04.7426689Z === ^[[31mFAIL^[[0m: internal/session TestRegistry_AllReturnsCanonicalBuiltins (0.00s)\n2022-Test shard (session-c)\tRun tests\t2026-11-29T…",
+    "tool_call_id": "exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+    "metadata": {
+     "created_at": "2026-11-29T23:16:11.722561063Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "tool_result",
+      "operation": "exec"
+     },
+     "finish_reason": null,
+     "extensions": {
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "execute"
+      },
+      "chisel/terminal_output": {
+       "text": "2021:Test shard (session-c)\tRun tests\t2026-11-29T23:07:04.7426689Z === ^[[31mFAIL^[[0m: internal/session TestRegistry_Al…",
+       "cwd": "/home/user/agent-deck/.worktrees/devin-tool",
+       "exit": {
+        "terminal_id": "4bb1dd",
+        "exit_code": 0
+       }
+      },
+      "chisel/tool_call_timing": {
+       "started_at": "2026-11-29T23:16:11.650338975Z",
+       "finished_at": "2026-11-29T23:16:11.719830565Z",
+       "duration_ms": 69
+      },
+      "chisel/approved_by": "handler"
+     }
+    }
+   }
+  },
+  {
+   "node_id": 7,
+   "parent_node_id": 6,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "a074ebf0-055f-4129-a86e-81866ddc97dc",
+    "role": "assistant",
+    "content": "`writeHarnessSessionBinding` writes an explicit empty string on clear, which merge treats as intentional. I'll add a devin wrapper and check my existing persist file.",
+    "tool_calls": [
+     {
+      "id": "call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c",
+      "name": "read",
+      "arguments": {
+       "file_path": "/home/user/agent-deck/.worktrees/devin-tool/internal/session/devin_session_persist.go"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "thinking": {
+     "thinking": "I need to add a `WriteDevinSessionBinding` to `statedb` that clears keys. Looking at `writeHarnessSessionBinding`, an empty `sessionID` sets `$.devin_session_id` to `\"\"`, which `json_set` honors as an…",
+     "signature": "sealed.v1.trimmed",
+     "signature_type": "sealed"
+    },
+    "metadata": {
+     "created_at": "2026-11-29T22:06:48.062009537Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     },
+     "finish_reason": "tool_calls"
+    }
+   }
+  },
+  {
+   "node_id": 8,
+   "parent_node_id": 7,
+   "created_at": 1795990008,
+   "chat_message": {
+    "message_id": "70aa5c99-48af-44a9-86c0-3782083a206e",
+    "role": "tool",
+    "content": "<file-view path=\"/home/user/agent-deck/.worktrees/devin-tool/internal/session/devin_session_persist.go\" start_line=\"1\" end_line=\"99\" total_lines=\"99\">\n  1|// Devin session-id persistence.\n  2|//\n  3|// Devin mints a native session id per co…",
+    "tool_call_id": "call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c",
+    "metadata": {
+     "created_at": "2026-11-29T22:06:48.155678690Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "tool_result",
+      "operation": "read"
+     },
+     "finish_reason": null,
+     "extensions": {
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "read"
+      },
+      "chisel/tool_call_timing": {
+       "started_at": "2026-11-29T22:06:48.144032771Z",
+       "finished_at": "2026-11-29T22:06:48.149254086Z",
+       "duration_ms": 5
+      },
+      "chisel/approved_by": "rule"
+     }
+    }
+   }
+  },
+  {
+   "node_id": 9,
+   "parent_node_id": 8,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "43c5bf0f-9f22-4b0c-9795-cfa8642ffa6a",
+    "role": "assistant",
+    "content": "Adding the statedb wrapper and the persist helper.",
+    "tool_calls": [
+     {
+      "id": "call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d",
+      "name": "edit",
+      "arguments": {
+       "file_path": "/home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go",
+       "old_string": "// WriteGenericSessionBinding persists a custom-tool conversation id",
+       "new_string": "// WriteDevinSessionBinding records the Devin session id captured from\n// devin's own sessions.db after spawn, so restart resumes that id rather\n// than the newest conversation in a shared working directory. Empty\n// sessionID writes an exp…"
+      },
+      "index": 0,
+      "kind": "function"
+     }
+    ],
+    "metadata": {
+     "created_at": "2026-11-29T22:07:02.533066409Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     },
+     "finish_reason": "tool_calls"
+    }
+   }
+  },
+  {
+   "node_id": 10,
+   "parent_node_id": 9,
+   "created_at": 1795990022,
+   "chat_message": {
+    "message_id": "d2811d46-0002-4b83-884d-7aa792bcffb3",
+    "role": "tool",
+    "content": "The file /home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go has been updated. Here's the result of running `cat -n` on a snippet of the edited file:\n1704|func (s *StateDB) WriteHermesSessionBinding(id, sessionID string,…",
+    "tool_call_id": "call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d",
+    "metadata": {
+     "created_at": "2026-11-29T22:07:02.625088550Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "tool_result",
+      "operation": "edit"
+     },
+     "finish_reason": null,
+     "extensions": {
+      "chisel/tool_result_meta": {
+       "success": true,
+       "kind": "edit"
+      },
+      "chisel/tool_call_timing": {
+       "started_at": "2026-11-29T22:07:02.615126243Z",
+       "finished_at": "2026-11-29T22:07:02.621974369Z",
+       "duration_ms": 6
+      },
+      "chisel/approved_by": "rule"
+     }
+    }
+   }
+  },
+  {
+   "node_id": 11,
+   "parent_node_id": 10,
+   "created_at": 1795996740,
+   "chat_message": {
+    "message_id": "d0579fbd-389b-434a-9999-210fe941ae8f",
+    "role": "system",
+    "content": "[Response interrupted by user]",
+    "metadata": {
+     "created_at": "2026-11-29T23:19:43.787542052Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "response_interrupted",
+      "operation": "injection"
+     },
+     "finish_reason": null
+    }
+   }
+  },
+  {
+   "node_id": 12,
+   "parent_node_id": 11,
+   "created_at": 1795996740,
+   "chat_message": {
+    "message_id": "8154f4df-4e01-4b39-bd62-cc8b1ef43a7d",
+    "role": "user",
+    "content": "Correction to .devin-task.md: do NOT run go build ./..., go vet or make lint on this host at all (it has hung twice from memory pressure). Only gofmt -l and git. CI and a remote Mac do the build, vet and tests.",
+    "metadata": {
+     "created_at": "2026-11-29T23:19:43.851901168Z",
+     "is_user_input": true,
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     },
+     "finish_reason": null
+    }
+   }
+  },
+  {
+   "node_id": 13,
+   "parent_node_id": 12,
+   "created_at": 1795996739,
+   "chat_message": {
+    "message_id": "013b4ba7-bd21-4c9d-a014-59c8a59df764",
+    "role": "assistant",
+    "content": "Phase 1 complete — built, vetted, gofmt clean, committed as `db93cdcf` on `feat/devin-tool`.\n\n## What landed\n\n**Tool registration** (`internal/session`): `devin` in `builtinTools` (icon `◇`, color purple, token match — not substring, since …",
+    "tool_calls": [],
+    "thinking": {
+     "thinking": "I've committed the changes and am preparing the final report. I noticed a discrepancy between the reported insertions in the commit message and the earlier diffstat, which seems odd. I'm also compilin…",
+     "signature": "sealed.v1.trimmed",
+     "signature_type": "sealed"
+    },
+    "metadata": {
+     "created_at": "2026-11-29T22:40:16.676815637Z",
+     "is_user_input": null,
+     "telemetry": {
+      "source": "assistant",
+      "operation": "inference"
+     },
+     "finish_reason": "stop"
+    }
+   }
+  },
+  {
+   "node_id": 14,
+   "parent_node_id": 2,
+   "created_at": 1795996740,
+   "chat_message": {
+    "message_id": "abandoned-branch-user",
+    "role": "user",
+    "content": "A prompt that was rewound and is not on the main chain.",
+    "metadata": {
+     "created_at": "2026-11-29T23:19:43.851901168Z",
+     "is_user_input": true,
+     "telemetry": {
+      "source": "user",
+      "operation": "unknown"
+     },
+     "finish_reason": null
+    }
+   }
+  }
+ ],
+ "tool_call_state": [
+  {
+   "tool_call_id": "exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+   "tool_call_json": {
+    "toolCallId": "exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+    "title": "Ran grep",
+    "kind": "execute",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "resource",
+       "resource": {
+        "mimeType": "text/x-shellscript",
+        "text": "cd /home/user/agent-deck/.worktrees/devin-tool && grep -n -A 8 'TestRegistry_AllReturnsCanonicalBuiltins (0.00s)' .ci9.log | head -15; grep -n -A 8 'TestInstall…",
+        "uri": "tool://preview"
+       },
+       "_meta": {
+        "cognition.ai/preview_is_shell_command": true
+       }
+      }
+     }
+    ],
+    "rawInput": {
+     "command": "cd /home/user/agent-deck/.worktrees/devin-tool && grep -n -A 8 'TestRegistry_AllReturnsCanonicalBuiltins (0.00s)' .ci9.log | head -15; grep -n -A 8 'TestInstall…"
+    },
+    "_meta": {
+     "cognition.ai/commandNames": [
+      "grep"
+     ],
+     "cognition.ai/inferenceToolName": "exec"
+    }
+   },
+   "tool_call_update_json": {
+    "toolCallId": "exec:0#b9cabe88f5224c5ca98e6242e554d1a7",
+    "status": "completed",
+    "content": [
+     {
+      "type": "content",
+      "content": {
+       "type": "text",
+       "text": "2021:Test shard (session-c)\tRun tests\t2026-11-29T23:07:04.7426689Z === ^[[31mFAIL^[[0m: internal/session TestRegistry_AllReturnsCanonicalBuiltins (0.00s)\n2022-T…"
+      }
+     }
+    ],
+    "_meta": {
+     "cognition.ai/cwd": "/home/user/agent-deck/.worktrees/devin-tool",
+     "terminal_exit": {
+      "terminal_id": "4bb1dd",
+      "exit_code": 0,
+      "signal": null
+     },
+     "cognition.ai/toolJudgment": {
+      "verdict": "approve",
+      "reason": "This only searches the named local CI log for failures relevant to the user-requested fix and makes no changes.",
+      "modelRequestId": "judge-579c41b6-792e-4d98-aeb6-8467c920d01a"
+     },
+     "cognition.ai/inferenceToolName": "exec"
+    }
+   }
+  },
+  {
+   "tool_call_id": "call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c",
+   "tool_call_json": {
+    "toolCallId": "call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c",
+    "title": "Read file",
+    "kind": "read",
+    "locations": [
+     {
+      "path": "/home/user/agent-deck/.worktrees/devin-tool/internal/session/devin_session_persist.go"
+     }
+    ],
+    "rawInput": {
+     "file_path": "/home/user/agent-deck/.worktrees/devin-tool/internal/session/devin_session_persist.go"
+    },
+    "_meta": {
+     "cognition.ai/inferenceToolName": "read"
+    }
+   },
+   "tool_call_update_json": {
+    "toolCallId": "call_a388f89eaad00ce3#36d74d4aa0ad4558b1ea39ec73b3635c",
+    "status": "completed",
+    "_meta": {
+     "cognition.ai/inferenceToolName": "read"
+    }
+   }
+  },
+  {
+   "tool_call_id": "call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d",
+   "tool_call_json": {
+    "toolCallId": "call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d",
+    "title": "Edit file",
+    "kind": "edit",
+    "content": [
+     {
+      "type": "diff",
+      "path": "/home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go",
+      "newText": ""
+     }
+    ],
+    "locations": [
+     {
+      "path": "/home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go"
+     }
+    ],
+    "rawInput": {
+     "file_path": "/home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go"
+    },
+    "_meta": {
+     "cognition.ai/inferenceToolName": "edit"
+    }
+   },
+   "tool_call_update_json": {
+    "toolCallId": "call_aa0e3890b5eaecaa#6be54ccfc9a74ce593a2bf37924b298d",
+    "status": "completed",
+    "content": [
+     {
+      "type": "diff",
+      "path": "/home/user/agent-deck/.worktrees/devin-tool/internal/statedb/statedb.go",
+      "oldText": "package statedb\n\nimport (\n\t\"crypto/sha256\"\n\t\"database/sql\"\n\t\"encoding/hex\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"str…",
+      "newText": "package statedb\n\nimport (\n\t\"crypto/sha256\"\n\t\"database/sql\"\n\t\"encoding/hex\"\n\t\"encoding/json\"\n\t\"errors\"\n\t\"fmt\"\n\t\"log/slog\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strconv\"\n\t\"str…",
+      "_meta": {
+       "cognition.ai/linesAdded": 9,
+       "cognition.ai/linesRemoved": 0
+      }
+     }
+    ],
+    "_meta": {
+     "cognition.ai/inferenceToolName": "edit"
+    }
+   }
+  }
+ ]
+}
