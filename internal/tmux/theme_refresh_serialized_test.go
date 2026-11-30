@@ -120,16 +120,25 @@ func TestThemeRefresh_FailedWriteIsNotRecordedAndRetried(t *testing.T) {
 		return runBoundedRun(socket, args...)
 	}
 
-	// Start's batched option write fails: nothing is painted and nothing
-	// may be recorded as applied.
+	// Start's batched option write fails: Start returns that error (round 1
+	// Codex major: it was logged and Start succeeded), records nothing, and
+	// does not leave the half-configured session running.
 	failNext.Store(true)
-	require.NoError(t, s.Start(""))
+	require.ErrorIs(t, s.Start(""), errInjected, "Start must return its failed option write")
 	require.Equal(t, int32(1), writes.Load(), "Start must write the theme through the session's runner")
-	requireThemeStyles(t, socket, s.Name, "", "", "after the failed Start write")
+	s.themeMu.Lock()
+	applied := s.themeApplied
+	s.themeMu.Unlock()
+	require.False(t, applied, "a failed Start write must not be recorded as applied")
+	alive, err := s.ProbeExists()
+	require.NoError(t, err)
+	require.False(t, alive, "Start failed: the session it created must be torn down, not left unowned")
 
-	// The next refresh repairs it.
+	// The retried Start writes the theme, and the next refresh needs no write.
+	require.NoError(t, s.Start(""))
+	requireThemeStyles(t, socket, s.Name, "bg=#f9f9f9", "bg=#f9f9f9", "retried Start after the failed write")
 	s.EnsureConfigured()
-	requireThemeStyles(t, socket, s.Name, "bg=#f9f9f9", "bg=#f9f9f9", "refresh after the failed Start write")
+	requireThemeStyles(t, socket, s.Name, "bg=#f9f9f9", "bg=#f9f9f9", "refresh after the retried Start")
 
 	// An error from ApplyThemeOptions reaches the caller and clears the
 	// record, so an unchanged config is still written again.

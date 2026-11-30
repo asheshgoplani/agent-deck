@@ -1308,9 +1308,12 @@ func (s *Session) Start(command string) error {
 	// re-applies it before every attach (sharedview.go).
 	startArgs = append(startArgs, s.windowPolicyStartArgs()...)
 	// One serialized theme write: the theme is recorded only if the whole
-	// batch succeeded. The session itself exists by now, so a failed option
-	// write does not fail Start: it is logged, nothing is recorded, and the
-	// next RefreshTheme (EnsureConfigured on attach) writes the styles again.
+	// batch succeeded. A failed batch fails Start: tmux stops a ;-chain at the
+	// first failing command, so the session would run without its theme,
+	// mouse, clipboard and key options. Every caller treats a Start error as
+	// "not started" (it records the failure; restart restores the previous
+	// binding), so the session just created is torn down rather than left
+	// running unowned; nothing is recorded, and the next Start writes again.
 	if err := s.writeTheme(true, false, startArgs, func(args ...string) error {
 		return commandRun(s.tmuxCmd(args...))
 	}); err != nil {
@@ -1318,6 +1321,7 @@ func (s *Session) Start(command string) error {
 			slog.String("session", logging.SanitizeValue(s.Name)),
 			slog.String("error", err.Error()),
 		)
+		return s.killAfterStartFailure(fmt.Errorf("failed to apply tmux session options: %w", err))
 	}
 	s.installWindowPolicyHook()
 
@@ -1454,6 +1458,19 @@ func (s *Session) killAfterPaneCwdFailure(cwdErr error) error {
 			slog.String("error", killErr.Error()))
 	}
 	return cwdErr
+}
+
+// killAfterStartFailure tears down the session Start just created when a
+// later Start step failed, and returns that step's error, so Start never
+// reports failure while leaving a live, unowned pane behind. A failure to
+// clean up is logged, never substituted for the real cause.
+func (s *Session) killAfterStartFailure(startErr error) error {
+	if killErr := s.Kill(); killErr != nil {
+		statusLog.Warn("start_failure_session_cleanup_failed",
+			slog.String("session", logging.SanitizeValue(s.Name)),
+			slog.String("error", killErr.Error()))
+	}
+	return startErr
 }
 
 // ProbeExists asks the tmux server on this session's own socket whether a
