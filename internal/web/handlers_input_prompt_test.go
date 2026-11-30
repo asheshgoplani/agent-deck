@@ -150,14 +150,15 @@ func (e *inputPromptTestEnv) choose(promptID, choice string) *httptest.ResponseR
 	return e.do(inputPromptRequest{body: string(b), origin: "http://localhost"})
 }
 
-// promptIDFor is the id the GET route gives paneText in a test session.
-func promptIDFor(t *testing.T, sessionID, paneText string) string {
-	t.Helper()
-	prompt, err := send.InspectCodexApprovalPrompt(&approvalPane{panes: []string{paneText}})
-	if err != nil || prompt == nil {
-		t.Fatalf("inspect: %+v %v", prompt, err)
+// currentPromptID is the id the GET route gives now, or "unread-prompt" when
+// it gives none (stopped, not Codex, unknown session).
+func (e *inputPromptTestEnv) currentPromptID() string {
+	rr := e.do(inputPromptRequest{method: http.MethodGet, path: "/api/sessions/" + e.id + "/input-prompt", bearer: e.srv.cfg.Token})
+	var resp inputPromptResponse
+	if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &resp) != nil || resp.Prompt == nil {
+		return "unread-prompt"
 	}
-	return inputPromptID("_test", sessionID, prompt.Fingerprint)
+	return resp.Prompt.ID
 }
 
 func TestInputPromptRead(t *testing.T) {
@@ -190,7 +191,7 @@ func TestInputPromptRead(t *testing.T) {
 				}
 				return
 			}
-			if got == nil || got.ID != promptIDFor(t, env.id, tc.pane) || got.Kind != "codex_approval" || got.Answered {
+			if got == nil || got.ID == "" || got.ID != env.read(t).ID || got.Kind != "codex_approval" || got.Answered {
 				t.Fatalf("prompt = %+v", got)
 			}
 			if !strings.Contains(got.Question, "$ curl https://example.com") {
@@ -269,11 +270,12 @@ func TestInputPromptChoicePressesOneKey(t *testing.T) {
 
 func TestInputPromptChoiceNextPrompt(t *testing.T) {
 	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneB})
-	rr := env.choose(env.read(t).ID, "1")
+	first := env.read(t).ID
+	rr := env.choose(first, "1")
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"next_prompt"`) {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 	}
-	if next := env.read(t); next == nil || next.ID != promptIDFor(t, env.id, approvalPaneB) || next.Answered {
+	if next := env.read(t); next == nil || next.ID == first || !strings.Contains(next.Question, "example.org") || next.Answered {
 		t.Fatalf("next prompt = %+v", next)
 	}
 }
@@ -367,7 +369,7 @@ func TestInputPromptChoiceRefusals(t *testing.T) {
 				case "-":
 					choice = ""
 				}
-				b, _ := json.Marshal(map[string]string{"prompt_id": promptIDFor(t, env.id, approvalPaneA), "choice": choice})
+				b, _ := json.Marshal(map[string]string{"prompt_id": env.currentPromptID(), "choice": choice})
 				tc.req.body = string(b)
 			}
 			wantAPIError(t, env.do(tc.req), tc.wantCode, tc.wantErr)
@@ -380,7 +382,7 @@ func TestInputPromptChoiceRefusals(t *testing.T) {
 
 func TestInputPromptChoiceAcceptsTokenWithSameOrigin(t *testing.T) {
 	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true, Token: "secret"}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
-	b, _ := json.Marshal(map[string]string{"prompt_id": promptIDFor(t, env.id, approvalPaneA), "choice": "1"})
+	b, _ := json.Marshal(map[string]string{"prompt_id": env.currentPromptID(), "choice": "1"})
 	rr := env.do(inputPromptRequest{body: string(b), origin: "http://localhost", bearer: "secret"})
 	if rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
 		t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
@@ -460,4 +462,61 @@ func TestInputPromptChoiceFailureAtKeyLocksPrompt(t *testing.T) {
 	if len(env.pane.keys) != 1 {
 		t.Fatalf("keys = %v, want one attempt", env.pane.keys)
 	}
+}
+
+func TestInputPromptOccurrence(t *testing.T) {
+	t.Run("same text asked again gets a new id", func(t *testing.T) {
+		for _, between := range []string{approvalPaneIdle, approvalPaneB} {
+			// Captures: GET, GET (in between), GET (asked again), then the POSTs.
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA, between, approvalPaneA}, afterKey: approvalPaneIdle})
+			stale := env.read(t).ID
+			env.read(t)
+			again := env.read(t)
+			if again == nil || again.ID == stale || !strings.Contains(again.Question, "example.com") {
+				t.Fatalf("re-asked prompt = %+v, want a new id for the same text", again)
+			}
+			wantAPIError(t, env.choose(stale, "1"), http.StatusConflict, ErrCodePromptChanged)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("a stale id sent keys %v", env.pane.keys)
+			}
+			if rr := env.choose(again.ID, "1"); rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
+				t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+			}
+		}
+	})
+
+	t.Run("same occurrence keeps its id", func(t *testing.T) {
+		env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+		id := env.read(t).ID
+		for range 3 {
+			if got := env.read(t); got == nil || got.ID != id {
+				t.Fatalf("id changed while the prompt stayed on screen: %+v", got)
+			}
+		}
+		if rr := env.choose(id, "1"); rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
+			t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+		}
+	})
+
+	t.Run("a web answer ends the occurrence", func(t *testing.T) {
+		env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+		first := env.read(t).ID
+		if rr := env.choose(first, "1"); rr.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+		}
+		// Codex asks the same thing again with no read in between.
+		env.pane.keys, env.pane.captures, env.pane.panes = nil, 0, []string{approvalPaneA}
+		wantAPIError(t, env.choose(first, "1"), http.StatusConflict, ErrCodePromptChanged)
+		if len(env.pane.keys) != 0 {
+			t.Fatalf("a stale id sent keys %v", env.pane.keys)
+		}
+	})
+
+	t.Run("ids differ between sessions and profiles", func(t *testing.T) {
+		if inputPromptID("p", "a", "f", 1) == inputPromptID("p", "b", "f", 1) ||
+			inputPromptID("p", "a", "f", 1) == inputPromptID("q", "a", "f", 1) ||
+			inputPromptID("p", "a", "f", 1) == inputPromptID("p", "a", "f", 2) {
+			t.Fatal("prompt ids collide")
+		}
+	})
 }

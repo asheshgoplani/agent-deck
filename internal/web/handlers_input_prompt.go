@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -43,13 +44,44 @@ var (
 // session, so two taps cannot answer two queued prompts of one session while
 // other sessions stay free. unconfirmed holds, per session, the prompt id of
 // an answer whose key may have reached the pane without the prompt being seen
-// to clear. That prompt is never answered again.
+// to clear. That prompt is never answered again. seen numbers the occurrences
+// of a prompt per session (see observe).
 var inputPromptGate inputPromptSessions
+
+// inputPromptNonce keeps prompt ids from one server process out of the next,
+// whose occurrence counters start again.
+var inputPromptNonce = rand.Text()
 
 type inputPromptSessions struct {
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
 	unconfirmed map[string]string
+	seen        map[string]inputPromptOccurrence
+}
+
+type inputPromptOccurrence struct {
+	fingerprint string
+	number      uint64
+}
+
+// observe records what one read of the pane showed ("" for no prompt) and
+// returns the occurrence number of that prompt. A read that shows no prompt,
+// or another prompt, ends the occurrence, so the same text read again later
+// is a new occurrence with a new number. A prompt cleared and asked again
+// between two reads keeps its number.
+func (g *inputPromptSessions) observe(key, fingerprint string) uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seen == nil {
+		g.seen = make(map[string]inputPromptOccurrence)
+	}
+	last := g.seen[key]
+	if fingerprint != "" && fingerprint != last.fingerprint {
+		last.number++
+	}
+	last.fingerprint = fingerprint
+	g.seen[key] = last
+	return last.number
 }
 
 func inputPromptKey(profile, id string) string {
@@ -117,10 +149,11 @@ type inputPromptChoiceResponse struct {
 	OptionLabel  string `json:"option_label"`
 }
 
-// inputPromptID ties a prompt id to the profile, the session and the text on
-// screen, so an id from one prompt never answers another.
-func inputPromptID(profile, id, fingerprint string) string {
-	data, _ := json.Marshal([]string{profile, id, fingerprint})
+// inputPromptID ties a prompt id to the profile, the session, the text on
+// screen and its occurrence, so an id from one prompt never answers another,
+// nor a later prompt with the same text.
+func inputPromptID(profile, id, fingerprint string, occurrence uint64) string {
+	data, _ := json.Marshal([]string{inputPromptNonce, profile, id, fingerprint, strconv.FormatUint(occurrence, 10)})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -216,6 +249,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if prompt == nil {
+		inputPromptGate.observe(gateKey, "")
 		inputPromptGate.setUnconfirmed(gateKey, "")
 		if choosing {
 			writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
@@ -226,7 +260,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 	}
 
 	view := &inputPrompt{
-		ID:       inputPromptID(profile, inst.ID, prompt.Fingerprint),
+		ID:       inputPromptID(profile, inst.ID, prompt.Fingerprint, inputPromptGate.observe(gateKey, prompt.Fingerprint)),
 		Kind:     "codex_approval",
 		Question: prompt.Question,
 		Options:  make([]inputPromptOption, 0, len(prompt.Options)),
@@ -280,6 +314,8 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt; it will not be sent again")
 		return
 	}
+	// The prompt was seen to clear: the same text asked again is a new occurrence.
+	inputPromptGate.observe(gateKey, "")
 	inputPromptGate.setUnconfirmed(gateKey, "")
 	outcome := "answered"
 	if result.NextPromptSeen {
