@@ -326,8 +326,8 @@ func fixtureFiles(t *testing.T, name string) (root string, workflows, actions []
 	return root, workflows, actionFiles(t, root)
 }
 
-// Every action.yml / action.yaml under .github is found, at any depth and
-// outside .github/actions too.
+// In the bad fixture, where every action definition lives under .github,
+// each one is found at any depth, outside .github/actions too.
 func TestActionDefinitionsAreFound(t *testing.T) {
 	root, _, got := fixtureFiles(t, "bad")
 	var rel []string
@@ -627,44 +627,120 @@ func TestReleaseRefCheckKeepsTokenOutOfArgv(t *testing.T) {
 	}
 }
 
-// Each tag comment names one commit: the same action and tag must not be
-// pinned to two different SHAs, which would mean one of the comments is
-// stale (a moving major tag like v7 relabelled on an old v7.0.0 pin).
-func TestWorkflowPinTagCommentsAreConsistent(t *testing.T) {
-	type pin struct{ sha, where string }
-	seen := map[string]pin{} // "owner/repo@tag" -> first pin
-	for _, f := range repoPinnedFiles(t) {
-		root := parseWorkflowNode(t, f)
-		walkUses(root, func(key, val *yaml.Node) {
+// pinUse is one SHA-pinned external uses: reference.
+type pinUse struct {
+	repo, sha, tag, comment, where string
+}
+
+// actionRepoKey is the key two uses: references share when they name the
+// same action repository.
+func actionRepoKey(owner, repo string) string {
+	return owner + "/" + repo
+}
+
+// pinnedUsesIn returns every SHA-pinned external uses: reference in files.
+// Local and unpinned references are left to
+// TestWorkflowActionsArePinnedToCommitSHA, which reports them.
+func pinnedUsesIn(t *testing.T, files []string) []pinUse {
+	t.Helper()
+	var uses []pinUse
+	for _, f := range files {
+		walkUses(parseWorkflowNode(t, f), func(key, val *yaml.Node) {
 			v := resolveAlias(val)
-			if v == nil || v.Kind != yaml.ScalarNode {
-				return // reported by TestWorkflowActionsArePinnedToCommitSHA
+			if v == nil || v.Kind != yaml.ScalarNode || localRef.MatchString(v.Value) || !pinnedUses.MatchString(v.Value) {
+				return
 			}
 			ref := v.Value
-			if localRef.MatchString(ref) || !pinnedUses.MatchString(ref) {
-				return // reported by TestWorkflowActionsArePinnedToCommitSHA
-			}
+			at := strings.LastIndex(ref, "@")
+			parts := strings.SplitN(ref[:at], "/", 3)
 			comment := strings.TrimSpace(val.LineComment)
 			if comment == "" {
 				comment = strings.TrimSpace(key.LineComment)
 			}
-			fields := strings.Fields(strings.TrimPrefix(comment, "#"))
-			if len(fields) == 0 {
-				return
+			tag := ""
+			if fields := strings.Fields(strings.TrimPrefix(comment, "#")); len(fields) > 0 {
+				tag = fields[0]
 			}
-			at := strings.LastIndex(ref, "@")
-			parts := strings.SplitN(ref[:at], "/", 3)
-			k := parts[0] + "/" + parts[1] + "@" + fields[0]
-			p := pin{sha: ref[at+1:], where: filepath.Base(f) + ":" + strconv.Itoa(val.Line)}
-			if prev, ok := seen[k]; !ok {
-				seen[k] = p
-			} else if prev.sha != p.sha {
-				t.Errorf("%s is pinned to %s at %s but to %s at %s; one tag comment is stale", k, prev.sha, prev.where, p.sha, p.where)
-			}
+			uses = append(uses, pinUse{
+				repo:    actionRepoKey(parts[0], parts[1]),
+				sha:     ref[at+1:],
+				tag:     tag,
+				comment: comment,
+				where:   filepath.Base(f) + ":" + strconv.Itoa(val.Line),
+			})
 		})
 	}
-	if len(seen) == 0 {
+	return uses
+}
+
+// tagPinProblems reports an action and tag comment pinned to two different
+// SHAs, which means one of the comments is stale.
+func tagPinProblems(uses []pinUse) []string {
+	var problems []string
+	seen := map[string]pinUse{} // "owner/repo@tag" -> first pin
+	for _, p := range uses {
+		if p.tag == "" {
+			continue
+		}
+		k := p.repo + "@" + p.tag
+		if prev, ok := seen[k]; !ok {
+			seen[k] = p
+		} else if prev.sha != p.sha {
+			problems = append(problems, k+" is pinned to "+prev.sha+" at "+prev.where+" but to "+p.sha+" at "+p.where+"; one tag comment is stale")
+		}
+	}
+	return problems
+}
+
+// onePinProblems reports an action pinned to two different SHAs anywhere,
+// whatever tag comments they carry.
+func onePinProblems(uses []pinUse) []string {
+	var problems []string
+	seen := map[string]pinUse{} // "owner/repo" -> first pin
+	for _, p := range uses {
+		if prev, ok := seen[p.repo]; !ok {
+			seen[p.repo] = p
+		} else if prev.sha != p.sha {
+			problems = append(problems, p.repo+" is pinned to "+prev.sha+" ("+prev.comment+") at "+prev.where+" but to "+p.sha+" ("+p.comment+") at "+p.where+"; pin every use to one commit")
+		}
+	}
+	return problems
+}
+
+// Each tag comment names one commit: the same action and tag must not be
+// pinned to two different SHAs, which would mean one of the comments is
+// stale (a moving major tag like v7 relabelled on an old v7.0.0 pin).
+func TestWorkflowPinTagCommentsAreConsistent(t *testing.T) {
+	uses := pinnedUsesIn(t, repoPinnedFiles(t))
+	for _, p := range tagPinProblems(uses) {
+		t.Error(p)
+	}
+	tagged := 0
+	for _, u := range uses {
+		if u.tag != "" {
+			tagged++
+		}
+	}
+	if tagged == 0 {
 		t.Fatal("found no tagged pins; the walker is broken")
+	}
+}
+
+// GitHub resolves owner/repo in uses: in any case, so Actions/Checkout is
+// the same action as actions/checkout and a second pin of it must be seen.
+func TestOnePinChecksIgnoreOwnerRepoCase(t *testing.T) {
+	_, workflows, _ := fixtureFiles(t, "pins")
+	uses := pinnedUsesIn(t, workflows)
+	if len(uses) != 4 {
+		t.Fatalf("pins fixture: found %d pinned uses, want 4", len(uses))
+	}
+	for name, got := range map[string][]string{
+		"one pin per action": onePinProblems(uses),
+		"one pin per tag":    tagPinProblems(uses),
+	} {
+		if len(got) != 1 || !strings.Contains(got[0], "ci.yml:8") || !strings.Contains(got[0], "ci.yml:9") {
+			t.Errorf("%s: want one problem naming ci.yml:8 and ci.yml:9 (actions/checkout vs Actions/Checkout), got:\n%s", name, strings.Join(got, "\n"))
+		}
 	}
 }
 
@@ -806,7 +882,10 @@ func TestGoTestGateRunsForWorkflowOnlyChanges(t *testing.T) {
 	for _, f := range workflowFiles(t) {
 		changed = append(changed, ".github/workflows/"+filepath.Base(f))
 	}
-	changed = append(changed, ".github/workflows/new-workflow.yml")
+	// Names git quotes in plain --name-only output (non-ASCII, a double
+	// quote, a backslash) must match too.
+	changed = append(changed, ".github/workflows/new-workflow.yml",
+		".github/workflows/\u00e9.yml", `.github/workflows/q"x.yml`, `.github/workflows/back\slash.yml`)
 	for _, c := range changed {
 		if got := runGoChanges(t, script, c); got != "true" {
 			t.Errorf("a PR changing only %s gets go=%s; the workflow hardening tests would not run", c, got)
@@ -859,6 +938,15 @@ func TestPinWalkerCannotBeBypassed(t *testing.T) {
 		{"tools/docker-action/action.yaml:3", "key \"Runs\""},
 		{"tools/docker-action/action.yaml:5", "key \"Image\""},
 		{"tools/docker-action/action.yaml:5", "docker://alpine:3.20\" is a docker:// image not pinned"},
+		// A second YAML document is an error, and its uses: are still checked.
+		{".github/workflows/two-docs.yml:6", "more than one YAML document"},
+		{".github/workflows/two-docs.yml:10", "actions/checkout@v7\" is not pinned"},
+		// runs and runs.image through <<: merge keys, a duplicate image key,
+		// and a docker scheme not written in lowercase.
+		{"tools/merged-runs/action.yml:6", "docker://alpine:3.20\" is a docker:// image not pinned"},
+		{"tools/merged-image/action.yml:4", "docker://alpine:3.21\" is a docker:// image not pinned"},
+		{"tools/duplicate-image/action.yml:6", "docker://alpine:3.22\" is a docker:// image not pinned"},
+		{"tools/mixed-scheme/action.yml:5", "Docker://alpine:latest\" is a docker:// image not pinned"},
 	})
 }
 
@@ -873,7 +961,11 @@ func TestActionDefinitionsAreFoundOutsideGithub(t *testing.T) {
 	}
 	want := []string{
 		"tools/docker-action/action.yaml",
+		"tools/duplicate-image/action.yml",
 		"tools/local-action/action.yml",
+		"tools/merged-image/action.yml",
+		"tools/merged-runs/action.yml",
+		"tools/mixed-scheme/action.yml",
 	}
 	if strings.Join(rel, "\n") != strings.Join(want, "\n") {
 		t.Errorf("action definitions found:\n%s\nwant:\n%s", strings.Join(rel, "\n"), strings.Join(want, "\n"))
@@ -884,34 +976,11 @@ func TestActionDefinitionsAreFoundOutsideGithub(t *testing.T) {
 // whatever tag comment it carries, so one workflow cannot lag behind on an
 // older release of an action the others have moved off.
 func TestWorkflowActionsUseOnePinPerAction(t *testing.T) {
-	type pin struct{ sha, comment, where string }
-	seen := map[string]pin{} // "owner/repo" -> first pin
-	for _, f := range repoPinnedFiles(t) {
-		walkUses(parseWorkflowNode(t, f), func(key, val *yaml.Node) {
-			v := val
-			for v != nil && v.Kind == yaml.AliasNode {
-				v = v.Alias
-			}
-			if v == nil || v.Kind != yaml.ScalarNode || localRef.MatchString(v.Value) || !pinnedUses.MatchString(v.Value) {
-				return // reported by TestWorkflowActionsArePinnedToCommitSHA
-			}
-			ref := v.Value
-			at := strings.LastIndex(ref, "@")
-			parts := strings.SplitN(ref[:at], "/", 3)
-			k := parts[0] + "/" + parts[1]
-			comment := strings.TrimSpace(val.LineComment)
-			if comment == "" {
-				comment = strings.TrimSpace(key.LineComment)
-			}
-			p := pin{sha: ref[at+1:], comment: comment, where: filepath.Base(f) + ":" + strconv.Itoa(val.Line)}
-			if prev, ok := seen[k]; !ok {
-				seen[k] = p
-			} else if prev.sha != p.sha {
-				t.Errorf("%s is pinned to %s (%s) at %s but to %s (%s) at %s; pin every use to one commit", k, prev.sha, prev.comment, prev.where, p.sha, p.comment, p.where)
-			}
-		})
+	uses := pinnedUsesIn(t, repoPinnedFiles(t))
+	for _, p := range onePinProblems(uses) {
+		t.Error(p)
 	}
-	if len(seen) == 0 {
+	if len(uses) == 0 {
 		t.Fatal("found no pinned actions; the walker is broken")
 	}
 }
@@ -943,13 +1012,19 @@ func TestGoTestGateRunsForActionOnlyChanges(t *testing.T) {
 		".github/actions/nested/deep/action.yaml",
 		"tools/local-action/action.yml",
 		"action.yaml",
+		// Names git quotes in plain --name-only output.
+		"tools/\u00e9/action.yml",
+		".github/actions/\u00e9/action.yml",
+		".github/actions/\u00e9/entrypoint.sh",
+		`tools/q"x/action.yml`,
+		`tools/back\slash/action.yaml`,
 	}
 	for _, c := range changed {
 		if got := runGoChanges(t, script, c); got != "true" {
 			t.Errorf("a PR changing only %s gets go=%s; the action pin check would not run", c, got)
 		}
 	}
-	for _, c := range []string{"docs/action.yml.md", "docs/README.md"} {
+	for _, c := range []string{"docs/action.yml.md", "docs/README.md", "docs/\u00e9.md", `docs/q"x.md`} {
 		if got := runGoChanges(t, script, c); got != "false" {
 			t.Errorf("a PR changing only %s gets go=%s, want false (control)", c, got)
 		}
