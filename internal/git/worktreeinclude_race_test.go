@@ -37,6 +37,19 @@ func swapDirForLinkAt(t *testing.T, worktreeDir, rel, elsewhere string) *bool {
 	return &swapped
 }
 
+// assertNotWrittenThroughLink fails when dir, the target of the swapped-in
+// link, received any entry.
+func assertNotWrittenThroughLink(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	for _, e := range entries {
+		t.Errorf("copy was written through the swapped-in link into %s: %s", dir, e.Name())
+	}
+}
+
 // A parent directory that becomes a link after it was checked is refused, even
 // though the link stays inside the worktree.
 func TestProcessWorktreeInclude_ParentSwappedForLinkAfterCheck(t *testing.T) {
@@ -58,35 +71,35 @@ func TestProcessWorktreeInclude_ParentSwappedForLinkAfterCheck(t *testing.T) {
 	if !*swapped {
 		t.Fatal("the check-to-use window for .claude was never reached")
 	}
-	assertNoEntries(t, filepath.Join(worktreeDir, "elsewhere"))
+	assertNotWrittenThroughLink(t, filepath.Join(worktreeDir, "elsewhere"))
 	if !strings.Contains(stderr.String(), ".claude") || !strings.Contains(stderr.String(), "symlink") {
 		t.Errorf("expected a symlink warning for .claude, got %q", stderr.String())
 	}
 }
 
-// A subdirectory of a copied directory that becomes a link after it was
+// A subdirectory inside a copied directory that becomes a link after it was
 // checked is refused the same way.
 func TestProcessWorktreeInclude_CopiedSubdirSwappedForLinkAfterCheck(t *testing.T) {
 	repoDir := includeRepo(t, ".claude/", map[string]string{
-		".claude/sub/a.md": "A",
+		".claude/sub/deep/a.md": "A",
 	})
 	worktreeDir := t.TempDir()
-	for _, d := range []string{".claude/sub", ".claude/elsewhere"} {
+	for _, d := range []string{".claude/sub/deep", ".claude/sub/elsewhere"} {
 		if err := os.MkdirAll(filepath.Join(worktreeDir, filepath.FromSlash(d)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	swapped := swapDirForLinkAt(t, worktreeDir, ".claude/sub", ".claude/elsewhere")
+	swapped := swapDirForLinkAt(t, worktreeDir, ".claude/sub/deep", ".claude/sub/elsewhere")
 
 	var stderr bytes.Buffer
 	if err := ProcessWorktreeInclude(repoDir, worktreeDir, &stderr); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if !*swapped {
-		t.Fatal("the check-to-use window for .claude/sub was never reached")
+		t.Fatal("the check-to-use window for .claude/sub/deep was never reached")
 	}
-	assertNoEntries(t, filepath.Join(worktreeDir, ".claude", "elsewhere"))
-	if !strings.Contains(stderr.String(), ".claude/sub") || !strings.Contains(stderr.String(), "symlink") {
-		t.Errorf("expected a symlink warning for .claude/sub, got %q", stderr.String())
+	assertNotWrittenThroughLink(t, filepath.Join(worktreeDir, ".claude", "sub", "elsewhere"))
+	if !strings.Contains(stderr.String(), ".claude/sub/deep") || !strings.Contains(stderr.String(), "symlink") {
+		t.Errorf("expected a symlink warning for .claude/sub/deep, got %q", stderr.String())
 	}
 }
