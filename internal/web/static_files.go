@@ -51,7 +51,7 @@ func (s *Server) staticFileServer() http.Handler {
 			http.Error(w, "static assets unavailable", http.StatusInternalServerError)
 		})
 	}
-	return http.FileServer(http.FS(sub))
+	return staticPageCSP(http.FileServer(http.FS(sub)))
 }
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +124,8 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := embeddedStaticFiles.ReadFile("static/sw.js")
+	fsys := s.staticTree()
+	body, err := fs.ReadFile(fsys, "static/sw.js")
 	if err != nil {
 		http.Error(w, "service worker unavailable", http.StatusInternalServerError)
 		return
@@ -132,7 +133,7 @@ func (s *Server) handleServiceWorker(w http.ResponseWriter, r *http.Request) {
 	// The worker's cache name follows the build and every embedded asset, so
 	// any change makes the browser install a new worker, which drops the old
 	// shell cache instead of serving old app code from it.
-	treeHash, err := embeddedStaticTreeHash()
+	treeHash, err := s.staticTreeHash()
 	if err != nil {
 		http.Error(w, "service worker unavailable", http.StatusInternalServerError)
 		return
@@ -153,18 +154,29 @@ const (
 	swBuildIDPlaceholder = "{{SW_BUILD_ID}}"
 )
 
-var (
-	staticTreeHashOnce sync.Once
-	staticTreeHashVal  string
-	staticTreeHashErr  error
-)
+// staticTreeState is the static tree the service worker is versioned from.
+// It is the embedded tree in production; tests swap in another tree.
+type staticTreeState struct {
+	staticFS       fs.FS
+	staticHashOnce sync.Once
+	staticHashVal  string
+	staticHashErr  error
+}
 
-// embeddedStaticTreeHash hashes the embedded static tree once per process.
-func embeddedStaticTreeHash() (string, error) {
-	staticTreeHashOnce.Do(func() {
-		staticTreeHashVal, staticTreeHashErr = staticTreeHash(embeddedStaticFiles, "static")
+// staticTree returns the tree holding static/sw.js and the assets it caches.
+func (s *Server) staticTree() fs.FS {
+	if s.staticFS != nil {
+		return s.staticFS
+	}
+	return embeddedStaticFiles
+}
+
+// staticTreeHash hashes the server's static tree once.
+func (s *Server) staticTreeHash() (string, error) {
+	s.staticHashOnce.Do(func() {
+		s.staticHashVal, s.staticHashErr = staticTreeHash(s.staticTree(), "static")
 	})
-	return staticTreeHashVal, staticTreeHashErr
+	return s.staticHashVal, s.staticHashErr
 }
 
 // staticTreeHash is a hex SHA-256 over every file under root: each path and

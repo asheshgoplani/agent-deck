@@ -1,6 +1,8 @@
 package web
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -64,5 +66,42 @@ func TestServiceWorkerCacheVersion_CarriesVersionAndHash(t *testing.T) {
 	// The value lands inside a JS string literal.
 	if odd := serviceWorkerCacheVersion(`1"2\3`, "ab"); strings.ContainsAny(odd, "\"\\\n") {
 		t.Fatalf("cache version %q is not safe inside a JS string", odd)
+	}
+}
+
+// Through the real /sw.js handler: a server whose static tree differs by one
+// app module must serve a different CACHE_VERSION, and the same tree must
+// serve the same one.
+func TestServiceWorker_ServedVersionTracksStaticTree(t *testing.T) {
+	withBuildVersion(t, "9.8.7")
+	sw := []byte(`const CACHE_VERSION = "agentdeck-shell-{{SW_BUILD_ID}}"` + "\n")
+	tree := func(module string) fstest.MapFS {
+		return fstest.MapFS{
+			"static/sw.js":       {Data: sw},
+			"static/app/main.js": {Data: []byte(module)},
+		}
+	}
+	served := func(fsys fstest.MapFS) string {
+		t.Helper()
+		srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+		srv.staticFS = fsys
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/sw.js", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /sw.js: status %d", rr.Code)
+		}
+		m := swCacheVersionRe.FindStringSubmatch(rr.Body.String())
+		if m == nil || strings.Contains(m[1], "{{") {
+			t.Fatalf("GET /sw.js: CACHE_VERSION not filled in: %q", rr.Body.String())
+		}
+		return m[1]
+	}
+
+	a := served(tree("export const v = 1\n"))
+	if again := served(tree("export const v = 1\n")); again != a {
+		t.Fatalf("same static tree served different versions: %q, %q", a, again)
+	}
+	if b := served(tree("export const v = 2\n")); b == a {
+		t.Fatalf("CACHE_VERSION %q did not change when an app module changed", a)
 	}
 }

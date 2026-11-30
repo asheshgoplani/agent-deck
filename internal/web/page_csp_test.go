@@ -40,9 +40,14 @@ func hasSource(list []string, want string) bool {
 // from the deck itself plus the exact inline scripts the page carries, no
 // plugins, no <base> rewriting, forms only to the deck, and no framing.
 // Google Fonts must stay loadable.
-func assertPageCSP(t *testing.T, path string) {
+func assertPageCSP(t *testing.T, path string) string {
 	t.Helper()
-	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	return assertPageCSPWith(t, Config{ListenAddr: "127.0.0.1:0"}, path)
+}
+
+func assertPageCSPWith(t *testing.T, cfg Config, path string) string {
+	t.Helper()
+	srv := NewServer(cfg)
 	rr := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, path, nil))
 	if rr.Code != http.StatusOK {
@@ -101,6 +106,7 @@ func assertPageCSP(t *testing.T, path string) {
 		}
 	}
 	t.Logf("GET %s: %d inline script(s); CSP %s", path, inline, policies[0])
+	return policies[0]
 }
 
 func TestPageCSP_IndexRestrictsScripts(t *testing.T) {
@@ -178,5 +184,58 @@ func TestServiceWorker_CacheVersionTracksBuildVersion(t *testing.T) {
 	second := servedServiceWorkerCacheVersion(t)
 	if first == second {
 		t.Fatalf("CACHE_VERSION did not change with the build version: %q", first)
+	}
+}
+
+// The static file server can return the same pages (/static/ is index.html,
+// /static/connect.html is the connect page) and directory listings. They must
+// carry the same script policy as the pages' own routes.
+func TestPageCSP_StaticFileServerHTML(t *testing.T) {
+	if got, want := assertPageCSP(t, "/static/connect.html"), assertPageCSP(t, "/connect"); got != want {
+		t.Errorf("/static/connect.html CSP %q differs from /connect CSP %q", got, want)
+	}
+	if got, want := assertPageCSP(t, "/static/"), assertPageCSP(t, "/"); got != want {
+		t.Errorf("/static/ CSP %q differs from / CSP %q", got, want)
+	}
+	assertPageCSP(t, "/static/app/") // directory listing
+
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/static/index.html", nil))
+	if rr.Code == http.StatusOK {
+		assertPageCSP(t, "/static/index.html")
+	} else if d := cspDirectives(rr.Header().Get("Content-Security-Policy")); d["script-src"] == nil && strings.Contains(rr.Header().Get("Content-Type"), "text/html") {
+		t.Errorf("GET /static/index.html (%d, %s): HTML response without script-src: %q", rr.Code, rr.Header().Get("Content-Type"), rr.Header().Get("Content-Security-Policy"))
+	}
+
+	// Non-HTML assets keep the framing policy and nothing else changes.
+	rr = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/static/connect.js", nil))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /static/connect.js: status %d", rr.Code)
+	}
+	if got := rr.Header().Get("Content-Security-Policy"); got != frameAncestorsNone {
+		t.Errorf("GET /static/connect.js: CSP %q, want %q", got, frameAncestorsNone)
+	}
+}
+
+// The index policy is computed from the embedded page, while the served page
+// has its placeholders filled in. That is only sound while no placeholder sits
+// inside an inline script; the served-body check in assertPageCSP covers both
+// PhoneView values, and this check names the cause if that ever changes.
+func TestPageCSP_PlaceholdersStayOutsideInlineScripts(t *testing.T) {
+	for _, name := range []string{"static/index.html", "static/connect.html"} {
+		page, err := embeddedStaticFiles.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range inlineScriptRe.FindAllStringSubmatch(string(page), -1) {
+			if strings.Contains(m[2], "{{") {
+				t.Errorf("%s: inline script holds a serve-time placeholder, so its startup hash would not match the served page: %.80q", name, strings.TrimSpace(m[2]))
+			}
+		}
+	}
+	for _, phone := range []bool{false, true} {
+		assertPageCSPWith(t, Config{ListenAddr: "127.0.0.1:0", PhoneView: phone}, "/")
 	}
 }

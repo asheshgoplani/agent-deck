@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"io/fs"
+	"net/http"
+	"path"
 	"strings"
 	"sync"
 
@@ -68,25 +71,83 @@ func inlineScripts(page []byte) []string {
 	}
 }
 
-var (
-	indexCSPOnce, connectCSPOnce sync.Once
-	indexCSP, connectCSP         string
-)
+// embeddedPageCSPs caches each embedded page's policy, keyed by its path in
+// embeddedStaticFiles. Pages never change while the process runs.
+var embeddedPageCSPs sync.Map
 
-// embeddedPageCSP computes a page's policy once from the embedded file.
-func embeddedPageCSP(once *sync.Once, policy *string, name string) string {
-	once.Do(func() {
-		// A missing page yields the policy with no hashes: still safe.
-		page, _ := embeddedStaticFiles.ReadFile(name)
-		*policy = pageCSP(page)
-	})
-	return *policy
+// embeddedPageCSP computes a page's policy once from the embedded file. A
+// missing page yields the policy with no hashes: no inline script may run.
+func embeddedPageCSP(name string) string {
+	if policy, ok := embeddedPageCSPs.Load(name); ok {
+		return policy.(string)
+	}
+	page, _ := embeddedStaticFiles.ReadFile(name)
+	policy, _ := embeddedPageCSPs.LoadOrStore(name, pageCSP(page))
+	return policy.(string)
 }
 
 func indexPageCSP() string {
-	return embeddedPageCSP(&indexCSPOnce, &indexCSP, "static/index.html")
+	return embeddedPageCSP("static/index.html")
 }
 
 func connectPageCSP() string {
-	return embeddedPageCSP(&connectCSPOnce, &connectCSP, "static/connect.html")
+	return embeddedPageCSP("static/connect.html")
 }
+
+// staticPageCSP protects HTML the static file server sends. The pages it can
+// return (static/index.html via /static/, static/connect.html, directory
+// listings) must get the same script policy as their own routes, or the
+// policy could be bypassed by requesting the file directly. The policy is
+// fixed before the file server runs, from the embedded page the path
+// resolves to, and applied to any text/html response.
+func staticPageCSP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&htmlCSPWriter{ResponseWriter: w, policy: staticPathCSP(r.URL.Path)}, r)
+	})
+}
+
+// staticPathCSP is the policy for an HTML response to a static path (the
+// path is relative to static/, as http.StripPrefix leaves it).
+func staticPathCSP(urlPath string) string {
+	name := strings.TrimPrefix(path.Clean("/"+urlPath), "/")
+	if name == "" || name == "." || strings.HasSuffix(urlPath, "/") {
+		name = path.Join(name, "index.html")
+	}
+	if strings.HasSuffix(name, ".html") {
+		if _, err := fs.Stat(embeddedStaticFiles, "static/"+name); err == nil {
+			return embeddedPageCSP("static/" + name)
+		}
+	}
+	return pageCSP(nil)
+}
+
+// htmlCSPWriter sets policy as the Content-Security-Policy of a text/html
+// response just before its header is written.
+type htmlCSPWriter struct {
+	http.ResponseWriter
+	policy      string
+	wroteHeader bool
+}
+
+func (w *htmlCSPWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		h := w.Header()
+		if strings.HasPrefix(strings.ToLower(h.Get("Content-Type")), "text/html") {
+			h.Set("Content-Security-Policy", w.policy)
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *htmlCSPWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", http.DetectContentType(b))
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *htmlCSPWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
