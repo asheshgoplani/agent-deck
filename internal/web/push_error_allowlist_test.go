@@ -157,7 +157,7 @@ func TestPushSendErrorLog_KeepsStatusAndClass(t *testing.T) {
 		err    error
 		want   string
 	}{
-		{"gateway status", 410, errors.New("push gateway status 410"), "push send failed: status=410 class=other"},
+		{"gateway status", 500, errors.New("push gateway status 500"), "push send failed: status=500 class=other"},
 		{"dns", 0, &url.Error{Op: "Post", URL: allowListEndpoint, Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "Ab3.push.example"}}},
 			"push send failed: status=none class=url_error,net_error,dns url_op=Post net_op=dial net=tcp"},
 		{"timeout", 0, &wrapper{msg: "send", cause: timeoutErr{msg: "deadline for " + allowListEndpoint}}, "push send failed: status=none class=timeout"},
