@@ -215,7 +215,7 @@ func updateClaudeJSONLocked(path string, mutate func(map[string]any)) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return fmt.Errorf("mkdir parent of %s: %w", path, err)
 		}
-		if err := atomicfile.WriteFile(path, out, 0o600); err != nil {
+		if err := atomicfile.WritePrivate(path, out); err != nil {
 			return fmt.Errorf("write %s: %w", path, err)
 		}
 		if claudeJSONAfterWrite != nil {

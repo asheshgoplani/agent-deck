@@ -186,7 +186,7 @@ func InjectHermesHooks(configDir string) (bool, error) {
 		return false, fmt.Errorf("marshal config.yaml: %w", err)
 	}
 
-	if err := atomicfile.WriteFile(configPath, out, 0600); err != nil {
+	if err := atomicfile.WritePrivate(configPath, out); err != nil {
 		return false, fmt.Errorf("write config.yaml: %w", err)
 	}
 
@@ -289,7 +289,7 @@ func RemoveHermesHooks(configDir string) (bool, error) {
 		return false, fmt.Errorf("marshal config.yaml: %w", err)
 	}
 
-	if err := atomicfile.WriteFile(configPath, out, 0600); err != nil {
+	if err := atomicfile.WritePrivate(configPath, out); err != nil {
 		return false, fmt.Errorf("write config.yaml: %w", err)
 	}
 

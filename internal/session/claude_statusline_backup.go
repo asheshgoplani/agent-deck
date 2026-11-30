@@ -68,7 +68,7 @@ func saveUsageFeedBackup(configDir string, root jsonObject, current, next string
 	if err != nil {
 		return err
 	}
-	return atomicfile.WriteFile(usageFeedBackupPath(configDir), data, 0600)
+	return atomicfile.WritePrivate(usageFeedBackupPath(configDir), data)
 }
 
 // Restore only the keys the wrapper changes, retaining later padding or other
