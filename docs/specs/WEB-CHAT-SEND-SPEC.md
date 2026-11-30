@@ -21,10 +21,13 @@ from Chat.
   message, and the server queues it with `sendqueue.EnqueueOnce` under the key
   `web-send:<session id>:<client_id>`. A retried POST returns the record the
   first one queued.
-- After a send that is not confirmed, nothing retypes, clears the agent's
-  composer, presses Enter again or resends on its own. The text stays in the
-  web composer until the server answers 202. Only the user sends again, with
-  the same `client_id`.
+- The web side never retypes, clears the agent's composer or resends on its
+  own. The text stays in the web composer until the server answers 202. Only
+  the user sends again, with the same `client_id`.
+- Delivery is the queue worker's, unchanged. Like `session send --queue`, it
+  types the text once and may press Enter again only while that text is still
+  in the agent's composer (the attribution gate in `internal/send`). It never
+  presses Enter on a draft or suggestion it did not type.
 - The routes need the token, and every POST passes the CSRF origin check.
   `--read-only` and `[web] mutations_enabled = false` refuse a send. Tests
   cover each of these.
