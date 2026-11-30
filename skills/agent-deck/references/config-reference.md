@@ -821,7 +821,7 @@ auto_update = false           # Offer to install on TUI startup
 auto_update_remotes = true    # Keep older remotes on the controller's version (false opts out)
 auto_install = true           # Install unattended (TUI check + timer)
 auto_restart = true           # Restart in place after an install
-check_enabled = true          # Check on startup
+check_enabled = true          # Automatic update checks and installs (false = none)
 check_interval_hours = 24     # Legacy throttle for the byte-pushing sweep only
 check_interval = "90s"        # How often every daemon/TUI polls GitHub for a new release
 sweep_remotes = false         # Push bytes to remotes after an install (default: nudge instead)
@@ -835,7 +835,7 @@ notify_in_cli = true          # Show in CLI commands
 | `auto_update` | bool | `false` | Offer to install an available update (Y/n prompt) before the TUI opens. |
 | `auto_install` | bool | `true` | Install an available update unattended, from the TUI's periodic check and from the `agent-deck update --install-timer` job (launchd on macOS, systemd on Linux). `false` opts out; `agent-deck update` then only runs by hand. |
 | `auto_restart` | bool | `true` | Once a newer binary is on disk, re-exec the running process in place (TUI: from the home screen when no dialog or session action is in flight; `web --no-tui` and daemons: at an idle point). `false` keeps the "installed, press ctrl+t to restart" notice instead. |
-| `check_enabled` | bool | `true` | Automatic update checks and installs. `false` turns off every automatic path (TUI, `web --no-tui`, `notify-daemon`, the daily timer, remote nudges, timer heal, remote sweep); `agent-deck update` still works. |
+| `check_enabled` | bool | `true` | Automatic update checks and installs. `false` turns off every automatic path (TUI, `web --no-tui`, `notify-daemon`, the daily timer, remote nudges, timer heal, remote sweep); `agent-deck update` still works. A `config.toml` that does not parse keeps them off too, until it parses. The key is per host: what a controller pushes to its remotes follows the controller's `[updates]`, not the remote's. |
 | `check_interval_hours` | int | `24` | Hours between runs of the legacy byte-pushing sweep (`auto_update_remotes`'s throttle). Unrelated to `check_interval` below. |
 | `check_interval` | duration string | `"90s"` | How often every agent-deck daemon/TUI polls the GitHub releases endpoint for a new release. The poll is a conditional GET (`If-None-Match` against the last seen `ETag`): when nothing has changed, GitHub answers `304 Not Modified`, which does not spend the caller's API rate limit, so a short interval stays cheap between releases. A release is normally installed within one interval of publishing (plus install time), not on the next restart or the next daily timer run. |
 | `sweep_remotes` | bool | `false` | Push the controller's binary bytes onto every configured remote after an unattended install (the pre-nudge model, see "Nudging remotes" below). Off by default: remotes are nudged instead and pull the release themselves. `agent-deck remote update <host>` is unaffected either way — it always pulls onto the named remote by hand. |
