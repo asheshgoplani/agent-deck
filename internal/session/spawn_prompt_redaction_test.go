@@ -618,10 +618,13 @@ func TestSpawnDiagnostics_StartWithMessageOwnershipErrorWithholdsMessage(t *test
 	if status.Receipt == nil || status.Receipt.State != procowner.StateUnverifiedSpawn {
 		t.Fatalf("precondition: no unverified-spawn receipt, got %+v", status.Receipt)
 	}
-	if !strings.Contains(status.Receipt.Note, "list-panes failed") {
-		t.Fatalf("precondition: the receipt note is not the probe error: %q", status.Receipt.Note)
+	if !strings.Contains(status.Receipt.Note, "pane pid unreadable while the session exists") {
+		t.Fatalf("precondition: the receipt note is not the probe failure: %q", status.Receipt.Note)
 	}
 	assertNoPromptText(t, "ownership receipt note", status.Receipt.Note)
+	if !strings.Contains(status.Receipt.Note, spawnPromptWithheldLine) {
+		t.Errorf("receipt note does not mark the withheld error text: %q", status.Receipt.Note)
+	}
 	assertNoPromptText(t, "ownership receipt command", status.Receipt.Command)
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 }
