@@ -318,12 +318,12 @@ agent-deck adds small hooks to your agent tools so it can see when a session is 
 agent-deck also wraps Claude Code's `statusLine` in `settings.json` with `agent-deck usage statusline-wrap`, to read model and usage figures. Your own status line still runs inside it. It does this in your Claude config folder and in every folder set as a `[profiles.<name>.claude] config_dir`:
 
 - `agent-deck hooks install` wraps all of these folders.
-- The TUI wraps them each time it starts while its Claude hooks are in place, and when you say yes to its hooks question.
+- The TUI and `agent-deck web --no-tui` wrap them each time they start while agent-deck's Claude hooks are in the Claude folder they use, or once you have said yes to the TUI's hooks question (they then put the hooks back first). The TUI also wraps them the moment you say yes.
 - `notify-daemon` wraps them each time it starts.
 
-The TUI and `notify-daemon` skip this when `[claude] hooks_enabled = false`.
+At start, the TUI, `web --no-tui` and `notify-daemon` wrap the profile folders every time, but your Claude config folder only while agent-deck's hooks are in it. They write only when they run from an installed `agent-deck` (in `/usr/local/bin`, `/usr/bin`, `~/.local/bin` or a Homebrew `bin` folder). They skip all of this when `[claude] hooks_enabled = false`.
 
-`agent-deck hooks uninstall` puts your original status line back in all of these folders. Your Claude config folder stays that way while agent-deck's hooks are gone from it. The profile folders do not: the next TUI or `notify-daemon` start wraps them again. To keep every status line as it is, set `[claude] statusline_feed = false` first, then run `agent-deck hooks uninstall`.
+`agent-deck hooks uninstall` puts your original status line back in all of these folders. Your Claude config folder stays that way while agent-deck's hooks are gone from it. The profile folders do not: the next `notify-daemon` start wraps them again, and so does the next TUI or `web --no-tui` start if the hooks are still in the Claude folder it uses or you once said yes to the TUI's hooks question. To keep every status line as it is, set `[claude] statusline_feed = false` first, then run `agent-deck hooks uninstall`.
 
 ```toml
 [claude]
@@ -350,7 +350,7 @@ agent-deck pi-hooks uninstall
 agent-deck -p <name> hooks uninstall
 ```
 
-If you once said yes to the TUI's hooks question, the TUI puts the Claude hooks back on its next start. To keep them off, set `[claude] hooks_enabled = false`, as shown below.
+If you once said yes to the TUI's hooks question, the TUI and `web --no-tui` put the Claude hooks back on their next start. To keep them off, set `[claude] hooks_enabled = false`, as shown below.
 
 agent-deck also keeps one hook on your tmux server. It sizes windows you open by hand inside agent-deck sessions, and it stays on the server after agent-deck exits. Check and remove it with:
 
