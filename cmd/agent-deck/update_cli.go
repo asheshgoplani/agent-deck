@@ -704,8 +704,10 @@ func runTimerCommandOpts(cfg update.TimerConfig, r update.Runner, action string,
 }
 
 // runTimerEnsure is --install-timer (explicit: rewrites a stale timer, a
-// skip is a failure) and --ensure-timer (automatic: honours the shared
-// update gate (check_enabled) and manage_timer, a skip is not a failure).
+// skip is a failure) and --ensure-timer (automatic: honours manage_timer
+// and the shared update gate (check_enabled): with updates off it only
+// points a timer that reads another, updates-on config.toml at this one;
+// a skip is not a failure).
 // Both leave an active, current timer alone and migrate a legacy
 // agentdeck-autoupdate pair (#2472).
 func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts timerCommandOptions, log *slog.Logger, out io.Writer) int {
@@ -740,17 +742,32 @@ func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts tim
 		}
 		return code
 	}
+	var plan update.TimerEnsurePlan
+	var err error
+	off := ""
 	if auto {
 		// The automatic heal asks the shared gate first; --install-timer
 		// is a command a person typed and does not.
-		if reason := session.AutomaticUpdatesOff(); reason != "" {
+		off = session.AutomaticUpdatesOff()
+		if !opts.ManageTimer {
+			reason := "[updates] manage_timer = false"
+			if off != "" {
+				reason = off
+			}
 			return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: reason, Status: update.QueryTimerStatus(cfg, nil)}, nil)
 		}
 	}
-	if auto && !opts.ManageTimer {
-		return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: "[updates] manage_timer = false", Status: update.QueryTimerStatus(cfg, nil)}, nil)
+	switch {
+	case off != "":
+		// Updates are off here: check and install nothing, only point a
+		// timer that reads another, updates-on config.toml at this one.
+		plan, err = session.PlanUpdateTimerRepoint(cfg, r, off)
+	case auto:
+		cfg.ConfigOff = func(configHome string) bool { return session.TimerConfigUpdatesOff(configHome, cfg.Home) }
+		plan, err = update.PlanEnsureTimer(cfg, r, auto)
+	default:
+		plan, err = update.PlanEnsureTimer(cfg, r, auto)
 	}
-	plan, err := update.PlanEnsureTimer(cfg, r, auto)
 	if err != nil {
 		log.Error("timer_plan_failed", slog.String("err", err.Error()))
 		return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: err.Error()}, err)
@@ -766,7 +783,7 @@ func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts tim
 			}
 			return 0
 		}
-		verb := map[string]string{update.TimerActionMigrated: "migrate", update.TimerActionLoaded: "load", update.TimerActionStopped: "stop the legacy timer beside"}[plan.Result.Action]
+		verb := map[string]string{update.TimerActionMigrated: "migrate", update.TimerActionLoaded: "load", update.TimerActionStopped: "stop the legacy timer beside", update.TimerActionRepointed: "repoint"}[plan.Result.Action]
 		if verb == "" {
 			verb = "install"
 		}

@@ -87,7 +87,7 @@ func TestEnsureTimer_CheckDisabledPointsAStaleTimerAtThisConfig(t *testing.T) {
 	if got, _ := os.ReadFile(cfg.ServicePath()); !bytes.Equal(got, stale) || len(changingCalls(r.calls)) != 0 {
 		t.Fatalf("dry run changed the host: calls %v", r.calls)
 	}
-	if !strings.Contains(out.String(), "write systemd service") {
+	if !strings.Contains(out.String(), "would repoint the update timer") || !strings.Contains(out.String(), `XDG_CONFIG_HOME=`+xdg) {
 		t.Fatalf("dry run output %q; want the rewrite described", out.String())
 	}
 

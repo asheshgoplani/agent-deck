@@ -3,13 +3,16 @@ package update
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 )
@@ -83,6 +86,12 @@ type TimerConfig struct {
 	// "timer"). The automatic heal never boots that launchd job out from
 	// under itself.
 	InTimer bool
+	// ConfigOff reports whether the config.toml a timer run carrying the
+	// given XDG_CONFIG_HOME ("" for none) reads turns automatic updates
+	// off (session.TimerConfigUpdatesOff). The automatic heal never points
+	// the timer away from such a config.toml; nil means it cannot be told,
+	// and then the heal with updates on never re-points an installed timer.
+	ConfigOff func(configHome string) bool
 	// Now stamps legacy-unit backups; nil means time.Now.
 	Now func() time.Time
 }
@@ -145,8 +154,12 @@ func timerConfigHome(v string) string {
 }
 
 // configHomeErr refuses a ConfigHome no unit file can carry as one value:
-// a control character (a newline above all) would end the systemd line.
+// a control character (a newline above all) would end the systemd line,
+// and bytes that are not UTF-8 would be written as another path.
 func (c TimerConfig) configHomeErr() error {
+	if !utf8.ValidString(c.ConfigHome) {
+		return fmt.Errorf("%s is not valid UTF-8; the update timer cannot carry it (set a plain path or unset it)", ConfigHomeEnv)
+	}
 	for _, r := range c.ConfigHome {
 		if r < 0x20 || r == 0x7f {
 			return fmt.Errorf("%s contains a control character; the update timer cannot carry it (set a plain path or unset it)", ConfigHomeEnv)
@@ -358,20 +371,173 @@ func (c TimerConfig) systemdConfigHomeLine() string {
 	return `Environment="` + sb.String() + "\"\n"
 }
 
-// carriesConfigHome reports whether the installed unit at path already
-// passes ConfigHome to the timer: always true when there is none to pass.
-func (c TimerConfig) carriesConfigHome(path string) bool {
-	if c.ConfigHome == "" {
-		return true
+// ErrTimerConfigHomeUnknown is InstalledTimerConfigHome's answer for a unit
+// it cannot read the value from (an EnvironmentFile=, a specifier, quoting
+// it does not follow, a plist that does not parse).
+var ErrTimerConfigHomeUnknown = errors.New("cannot tell which config.toml the installed update timer reads")
+
+// InstalledTimerConfigHome returns the XDG_CONFIG_HOME the installed
+// canonical timer passes to its run, "" when it passes none (or a value
+// agentpaths ignores), normalised as timerConfigHome does. An error
+// wrapping os.ErrNotExist means no canonical timer is installed.
+func InstalledTimerConfigHome(c TimerConfig) (string, error) {
+	switch c.GOOS {
+	case "darwin":
+		data, err := os.ReadFile(c.PlistPath())
+		if err != nil {
+			return "", err
+		}
+		root, err := plistRootDict(xml.NewDecoder(bytes.NewReader(data)))
+		if err != nil {
+			return "", ErrTimerConfigHomeUnknown
+		}
+		env, _ := root["EnvironmentVariables"].(map[string]any)
+		v, _ := env[ConfigHomeEnv].(string)
+		return timerConfigHome(v), nil
+	case "linux":
+		if !fileExists(c.TimerPath()) {
+			return "", fmt.Errorf("%s: %w", c.TimerPath(), os.ErrNotExist)
+		}
+		data, err := os.ReadFile(c.ServicePath())
+		if err != nil {
+			return "", err
+		}
+		v, ok := systemdServiceConfigHome(string(data))
+		if !ok {
+			return "", ErrTimerConfigHomeUnknown
+		}
+		return timerConfigHome(v), nil
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return false
+	return "", fmt.Errorf("update timer is not supported on %s", c.GOOS)
+}
+
+// sameConfigHome reports whether two timerConfigHome values name the same
+// directory.
+func sameConfigHome(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
 	}
-	if c.GOOS == "darwin" {
-		return bytes.Contains(data, []byte(c.launchdConfigHomeEntry()))
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// systemdServiceConfigHome reads the XDG_CONFIG_HOME a service's
+// [Service] section sets: the last Environment= assignment wins and an
+// empty Environment= resets the list. ok is false when it cannot be told.
+func systemdServiceConfigHome(unit string) (string, bool) {
+	value, inService := "", false
+	for _, raw := range strings.Split(unit, "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"):
+			continue
+		case strings.HasPrefix(line, "["):
+			inService = line == "[Service]"
+			continue
+		case strings.HasSuffix(line, "\\"):
+			return "", false // a continued line
+		case !inService:
+			continue
+		}
+		key, rest, _ := strings.Cut(line, "=")
+		switch strings.TrimSpace(key) {
+		case "EnvironmentFile", "PassEnvironment":
+			return "", false
+		case "UnsetEnvironment":
+			if strings.Contains(rest, ConfigHomeEnv) {
+				return "", false
+			}
+		case "Environment":
+			words, ok := systemdWords(strings.TrimSpace(rest))
+			if !ok {
+				return "", false
+			}
+			if len(words) == 0 {
+				value = ""
+			}
+			for _, w := range words {
+				if v, found := strings.CutPrefix(w, ConfigHomeEnv+"="); found {
+					value = v
+				}
+			}
+		}
 	}
-	return bytes.Contains(data, []byte("\n"+c.systemdConfigHomeLine()))
+	return value, true
+}
+
+// systemdWords splits an Environment= value the way systemd does: words
+// separated by blanks, single or double quotes, C escapes, then "%%" as
+// "%". ok is false for quoting it does not follow or any other specifier.
+func systemdWords(s string) ([]string, bool) {
+	var words []string
+	var b strings.Builder
+	inWord := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case quote != 0 && ch == quote:
+			quote = 0
+		case quote == 0 && (ch == '"' || ch == '\''):
+			quote, inWord = ch, true
+		case quote == 0 && (ch == ' ' || ch == '\t'):
+			if inWord {
+				words = append(words, b.String())
+				b.Reset()
+				inWord = false
+			}
+		case ch == '\\':
+			if i+1 >= len(s) {
+				return nil, false
+			}
+			i++
+			switch s[i] {
+			case '\\', '"', '\'', ' ':
+				b.WriteByte(s[i])
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			case 'x':
+				if i+2 >= len(s) {
+					return nil, false
+				}
+				n, err := strconv.ParseUint(s[i+1:i+3], 16, 8)
+				if err != nil {
+					return nil, false
+				}
+				b.WriteByte(byte(n))
+				i += 2
+			default:
+				return nil, false
+			}
+			inWord = true
+		default:
+			b.WriteByte(ch)
+			inWord = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if inWord {
+		words = append(words, b.String())
+	}
+	for i, w := range words {
+		var out strings.Builder
+		for j := 0; j < len(w); j++ {
+			if w[j] != '%' {
+				out.WriteByte(w[j])
+				continue
+			}
+			if j+1 >= len(w) || w[j+1] != '%' {
+				return nil, false
+			}
+			out.WriteByte('%')
+			j++
+		}
+		words[i] = out.String()
+	}
+	return words, true
 }
 
 // systemdQuote quotes a path for an ExecStart line.

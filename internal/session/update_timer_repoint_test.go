@@ -95,7 +95,9 @@ func repointHost(t *testing.T, xdg, carried string) (string, update.TimerConfig,
 	r := &repointRunner{}
 
 	prevSettings, prevSuppressed, prevHost := updateTimerSettings, updateTimerSuppressed, updateTimerHost
-	t.Cleanup(func() { updateTimerSettings, updateTimerSuppressed, updateTimerHost = prevSettings, prevSuppressed, prevHost })
+	t.Cleanup(func() {
+		updateTimerSettings, updateTimerSuppressed, updateTimerHost = prevSettings, prevSuppressed, prevHost
+	})
 	updateTimerSettings = GetUpdateSettings
 	updateTimerSuppressed = func() string { return "" }
 	updateTimerHost = func() (update.TimerConfig, update.Runner, error) { return cfg, r, nil }

@@ -1,6 +1,7 @@
 package update
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,6 +46,10 @@ const (
 	// write was stopped and left in place (Note says where). Nothing was
 	// migrated: an admin's enable can bring it back at the next login.
 	TimerActionStopped = "stopped"
+	// TimerActionRepointed: the installed timer's service (or plist) was
+	// rewritten, with a backup, so its run reads this run's config.toml
+	// (XDG_CONFIG_HOME); nothing else changed.
+	TimerActionRepointed = "repointed"
 	// TimerActionSkipped: nothing could or may be done here; Reason says
 	// why (no systemd user session, unpinnable build, manage_timer off).
 	TimerActionSkipped = "skipped"
@@ -74,7 +79,7 @@ type TimerEnsureResult struct {
 // Changed reports whether the run installed, migrated or loaded anything.
 func (r TimerEnsureResult) Changed() bool {
 	switch r.Action {
-	case TimerActionInstalled, TimerActionMigrated, TimerActionLoaded, TimerActionStopped:
+	case TimerActionInstalled, TimerActionMigrated, TimerActionLoaded, TimerActionStopped, TimerActionRepointed:
 		return true
 	}
 	return false
@@ -100,6 +105,8 @@ func (r TimerEnsureResult) line() string {
 		return "stopped legacy timer " + LegacySystemdTimerTimer + "; " + SystemdTimerTimer + " runs the updates"
 	case TimerActionInstalled:
 		return fmt.Sprintf("installed update timer (%s): %s", r.Status.Kind, r.Status.Path)
+	case TimerActionRepointed:
+		return fmt.Sprintf("update timer now reads this run's config.toml (%s): %s", r.Status.Kind, r.Status.Path)
 	case TimerActionLoaded:
 		return fmt.Sprintf("loaded update timer (%s): %s", r.Status.Kind, r.Status.Path)
 	case TimerActionNone:
@@ -121,9 +128,11 @@ type TimerEnsurePlan struct {
 // current, no legacy unit" takes on this host. auto is the automatic
 // install/heal: it never pins an unpinnable build, needs a reachable init
 // system first, never rewrites an active canonical unit (an owner's edit
-// survives) unless it lacks this run's custom XDG_CONFIG_HOME, and on
-// macOS never replaces the loaded plist from inside its own job. The explicit form (auto false) rewrites a stale timer and
-// moves the replaced files to a backup first.
+// survives) except to add this run's custom XDG_CONFIG_HOME to one that
+// passes none and reads a config.toml that does not turn updates off
+// (repointWhenOn), and on macOS never replaces the loaded plist from
+// inside its own job. The explicit form (auto false) rewrites a stale
+// timer and moves the replaced files to a backup first.
 // Read-only: it queries the init system through r but changes nothing.
 func PlanEnsureTimer(c TimerConfig, r Runner, auto bool) (TimerEnsurePlan, error) {
 	if err := c.configHomeErr(); err != nil {
@@ -195,12 +204,18 @@ func planEnsureSystemd(c TimerConfig, r Runner, auto bool) TimerEnsurePlan {
 		// missing service, a pinned binary that is gone, a timer that is
 		// not active. Rewriting a working unit on every unattended run
 		// would silently revert the owner's edits (#2472 review). A
-		// service that does not pass this run's custom XDG_CONFIG_HOME
-		// would read another config.toml (and miss check_enabled =
-		// false), so it is rewritten too.
+		// service written before the timer carried a custom
+		// XDG_CONFIG_HOME gets this run's (service only: the timer unit
+		// and its schedule stay), unless the config.toml it reads now
+		// turns updates off.
 		switch {
-		case !fileExists(c.ServicePath()) || pinnedBinaryMissing(c.ServicePath(), c.Exe) || !c.carriesConfigHome(c.ServicePath()):
+		case !fileExists(c.ServicePath()) || pinnedBinaryMissing(c.ServicePath(), c.Exe):
 			action = TimerActionInstalled
+		case c.repointWhenOn():
+			steps, backups := repointSteps(c, st, stamp, true)
+			p.Steps = append(p.Steps, steps...)
+			p.Result.Backups = append(p.Result.Backups, backups...)
+			canonical = TimerActionRepointed
 		case !st.Active:
 			p.Steps = append(p.Steps, systemdEnableSteps()...)
 			canonical = TimerActionLoaded
@@ -391,12 +406,12 @@ func planEnsureLaunchd(c TimerConfig, r Runner, auto bool) TimerEnsurePlan {
 		case !st.Installed:
 			install, _ := InstallTimerPlan(c)
 			p.Plan, p.Result.Action = install, TimerActionInstalled
-		case !c.carriesConfigHome(c.PlistPath()) && (!st.Active || !c.InTimer):
-			// The plist does not pass this run's custom XDG_CONFIG_HOME,
-			// so the timer would read another config.toml: rewrite and
-			// reload it, unless this run is that loaded job itself.
-			install, _ := InstallTimerPlan(c)
-			p.Plan, p.Result.Action = install, TimerActionInstalled
+		case c.repointWhenOn() && (!st.Active || !c.InTimer):
+			// A plist written before the timer carried a custom
+			// XDG_CONFIG_HOME: rewrite it (with a backup) and reload it,
+			// unless this run is that loaded job itself.
+			steps, backups := repointSteps(c, st, c.now().UTC().Format("20060102-150405"), true)
+			p.Steps, p.Result.Backups, p.Result.Action = steps, backups, TimerActionRepointed
 		case !st.Active:
 			// Installed but not loaded, so this run cannot be inside it:
 			// bootstrap it again, never rewrite it.
@@ -562,4 +577,123 @@ func systemdTimestamp(v string) string {
 		return t.UTC().Format(time.RFC3339)
 	}
 	return v
+}
+
+// repointWhenOn reports whether the automatic heal, with automatic updates
+// on, points the installed timer at this run's XDG_CONFIG_HOME: only when
+// this run has one, the unit passes none (it predates the timer carrying
+// one) and the config.toml it reads now does not turn updates off. A unit
+// that already passes a value is left alone, so runs with different values
+// never rewrite it back and forth.
+func (c TimerConfig) repointWhenOn() bool {
+	if c.ConfigHome == "" || c.ConfigOff == nil {
+		return false
+	}
+	carried, err := InstalledTimerConfigHome(c)
+	return err == nil && carried == "" && !c.ConfigOff("")
+}
+
+// repointWhenOff reports whether, with automatic updates off in this run's
+// config.toml, the installed timer must be pointed at it: it reads another
+// config.toml that does not turn updates off, or which one it reads cannot
+// be told.
+func (c TimerConfig) repointWhenOff() bool {
+	carried, err := InstalledTimerConfigHome(c)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false
+	case err != nil:
+		return true
+	case sameConfigHome(carried, timerConfigHome(c.ConfigHome)):
+		return false
+	}
+	return c.ConfigOff == nil || !c.ConfigOff(carried)
+}
+
+// PlanRepointWhenOff is the timer heal while automatic updates are off in
+// this run's config.toml (check_enabled = false or an unreadable file).
+// It checks for and installs nothing: it only rewrites the installed
+// timer's service (or plist), keeping a backup, so the timer's run reads
+// this config.toml, and only when the timer now reads another one that
+// does not turn updates off (ConfigOff). It never installs a missing
+// timer, never loads or enables one that is not, never migrates a legacy
+// unit, never pins an unpinnable build and on macOS never reloads the
+// timer from inside its own job. Read-only, like PlanEnsureTimer.
+func PlanRepointWhenOff(c TimerConfig, r Runner) (TimerEnsurePlan, error) {
+	if err := c.configHomeErr(); err != nil {
+		return TimerEnsurePlan{}, err
+	}
+	switch c.GOOS {
+	case "linux":
+	case "darwin":
+		if data, err := os.ReadFile(c.PlistPath()); err == nil {
+			if minute, ok := launchdScheduleMinute(data); ok {
+				c.Minute = minute
+			}
+		}
+	default:
+		return TimerEnsurePlan{}, fmt.Errorf("update timer is not supported on %s", c.GOOS)
+	}
+	p := TimerEnsurePlan{Result: TimerEnsureResult{Action: TimerActionSkipped, Status: QueryTimerStatus(c, nil)}}
+	if !c.repointWhenOff() {
+		p.Result.Reason = "no update timer reads a config.toml that allows updates"
+		return p, nil
+	}
+	if c.Unpinnable != "" {
+		p.Result.Reason = c.Unpinnable
+		return p, nil
+	}
+	if c.GOOS == "linux" {
+		if reason := systemdUserBusUnavailable(r); reason != "" {
+			p.Result.Reason = reason
+			return p, nil
+		}
+	} else if out, err := r.Run("launchctl", "print", launchctlDomain(c.UID)); err != nil {
+		p.Result.Reason = "launchd gui domain unavailable: " + firstLine(out)
+		return p, nil
+	}
+	st := QueryTimerStatus(c, r)
+	p.Result.Status = st
+	if c.GOOS == "darwin" && st.Active && c.InTimer {
+		p.Result.Reason = "running inside the update timer's own job; the next run outside it rewrites the timer"
+		return p, nil
+	}
+	steps, backups := repointSteps(c, st, c.now().UTC().Format("20060102-150405"), false)
+	p.Steps, p.Result.Backups, p.Result.Action = steps, backups, TimerActionRepointed
+	return p, nil
+}
+
+// repointSteps rewrites the installed systemd service (the timer unit and
+// its schedule stay as they are) or launchd plist (its minute kept by the
+// caller) for c, moving the old file to a timestamped backup first, and
+// reloads what was loaded. load also loads (enables) a timer that is not.
+func repointSteps(c TimerConfig, st TimerStatus, stamp string, load bool) ([]Step, []string) {
+	if c.GOOS == "darwin" {
+		backup := uniqueBackupPath(c.PlistPath() + legacyBackupSuffix + stamp)
+		steps := []Step{
+			{Desc: "back up launchd plist", MovePath: c.PlistPath(), MoveTo: backup},
+			{Desc: "write launchd plist", WritePath: c.PlistPath(), Content: c.LaunchdPlist(), Mode: 0o644},
+		}
+		target := launchctlTarget(c.UID, AutoupdateLabel)
+		if st.Active {
+			steps = append(steps, Step{Desc: "unload previous timer", Argv: []string{"launchctl", "bootout", target}, Tolerate: launchctlNotLoaded})
+		}
+		if st.Active || load {
+			steps = append(steps,
+				Step{Desc: "load timer", Argv: []string{"launchctl", "bootstrap", launchctlDomain(c.UID), c.PlistPath()}},
+				Step{Desc: "verify timer", Argv: []string{"launchctl", "print", target}})
+		}
+		return steps, []string{backup}
+	}
+	backup := uniqueBackupPath(c.ServicePath() + legacyBackupSuffix + stamp)
+	steps := []Step{
+		{Desc: "back up systemd service", MovePath: c.ServicePath(), MoveTo: backup},
+		{Desc: "write systemd service", WritePath: c.ServicePath(), Content: c.SystemdService(), Mode: 0o644},
+	}
+	if load && !st.Active {
+		steps = append(steps, systemdEnableSteps()...)
+	} else {
+		steps = append(steps, Step{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}})
+	}
+	return steps, []string{backup}
 }
