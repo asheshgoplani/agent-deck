@@ -1854,6 +1854,10 @@ func (i *Instance) Start() (startErr error) {
 	// early exit by that marker alone (spawn_path.go).
 	probeTool, probeMarker := i.spawnToolLookup(command)
 
+	// Spawn diagnostics never carry the startup query or a replayed task:
+	// they take a copy of the bare command with that prompt cut out, since
+	// every wrapper below re-quotes it differently.
+	bareCommand := command
 	var containerName string
 	var err error
 	command, containerName, err = i.prepareCommand(command)
@@ -1888,6 +1892,7 @@ func (i *Instance) Start() (startErr error) {
 	if err != nil {
 		return err
 	}
+	diagnosticCommand := i.spawnDiagnosticCommand(bareCommand, command)
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
@@ -1898,7 +1903,7 @@ func (i *Instance) Start() (startErr error) {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
-		i.recordTmuxStartFailure(command, err)
+		i.recordTmuxStartFailure(diagnosticCommand, err)
 		return fmt.Errorf("failed to start tmux session: %w", err)
 	}
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
@@ -1913,7 +1918,7 @@ func (i *Instance) Start() (startErr error) {
 	// #1873: record the durable ownership receipt — the pane process's pid
 	// bound to its start identity — before anything can die. This is the only
 	// moment at which the claim is provable.
-	i.claimOwnershipAtSpawn(command, gen, wake)
+	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake)
 
 	// #1580: watch for a fast death of the initial process (broken command,
 	// bad PATH, immediate non-zero exit). tmux tears the pane down on exit for
@@ -1936,7 +1941,7 @@ func (i *Instance) Start() (startErr error) {
 		// calling goroutine) makes the watcher's writes land in the HOME that
 		// was live when this session started, never whichever HOME happens to
 		// be live when the ticker next fires.
-		i.startFastDeathWatcher(command, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
+		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
 	}
 
 	// CFG-07: emit a single-shot log line documenting which priority level
@@ -2294,6 +2299,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if promptEmbeddedInCommand {
 		diagnosticCommand = redactEmbeddedSpawnPrompt(command, message)
 	}
+	// The startup query or a replayed task rides the bare command too.
+	diagnosticCommand = i.spawnDiagnosticCommand(diagnosticCommand, diagnosticCommand, message)
 	probeTool, probeMarker := i.spawnToolLookup(command)
 	var containerName string
 	var err error
@@ -2355,7 +2362,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if command != "" && !i.expectsFastExit() {
 		// See the matching comment in Start(): resolve the write targets — and
 		// subscribe to the wake — here, not inside the never-joined goroutine.
-		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
+		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker, message)
 	}
 
 	// CFG-07: emit a single-shot log line documenting which priority level

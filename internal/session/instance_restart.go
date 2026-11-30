@@ -1152,13 +1152,16 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			}
 		}
 	}
+	bareCommand := command
 	command, containerName, err := i.prepareCommand(command)
 	if err != nil {
 		i.recordPrepareFailure(command, err) // #1924, sister path
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		return err
 	}
-	ownershipCommand = command
+	// Diagnostics take the bare command with any prompt cut out (see Start).
+	diagnosticCommand := i.spawnDiagnosticCommand(bareCommand, command)
+	ownershipCommand = diagnosticCommand
 	if containerName != "" {
 		i.SandboxContainer = containerName
 	}
@@ -1176,7 +1179,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// call to Start(); config edits land on the next restart this way.
 	ApplyConfiguredLoadout(i)
 
-	mcpLog.Debug("restart_starting_new_session", slog.String("command", logging.RedactCommandEnv(i.redactSpawnPromptText(command))))
+	mcpLog.Debug("restart_starting_new_session", slog.String("command", logging.RedactCommandEnv(diagnosticCommand)))
 	command, err = i.wrapTrackedCommandExit(command)
 	if err != nil {
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
@@ -1191,7 +1194,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		// but restart() never did — so the one case where the user has just
 		// changed something and is most likely to ask "why?" was the one that
 		// set StatusError with nothing to show for it.
-		i.recordTmuxStartFailure(command, err)
+		i.recordTmuxStartFailure(diagnosticCommand, err)
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		i.Status = StatusError
 		return fmt.Errorf("failed to restart tmux session: %w", err)

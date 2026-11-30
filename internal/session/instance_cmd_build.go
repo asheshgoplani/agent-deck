@@ -6,7 +6,6 @@ import (
 	"net"
 	"os"
 	"path"
-	"sort"
 	"strings"
 	"time"
 
@@ -1309,88 +1308,6 @@ func redactEmbeddedSpawnPrompt(command, prompt string) string {
 		if strings.HasSuffix(command, " "+quoted) {
 			return strings.TrimSuffix(command, " "+quoted) + " '[prompt redacted]'"
 		}
-	}
-	return command
-}
-
-// spawnPromptWrapDepth bounds how many shell layers (launch shell, user
-// wrapper, bash -c, exit tracking) redactSpawnPromptText looks through.
-const spawnPromptWrapDepth = 4
-
-// spawnPromptRedactedMarker stands in for a prompt in spawn diagnostics.
-const spawnPromptRedactedMarker = "'[prompt redacted]'"
-
-// redactSpawnPromptText removes the prompt text a launch command carries on
-// its own (the Claude startup query, a replayed DeepSeek headless task) from a
-// copy used only for spawn diagnostics: the spawn-failure record, the
-// lifecycle log and the ownership receipt. The prompt is a positional argument
-// built with shellescape.Quote; every wrapper re-quotes it, so each escaped
-// form is replaced where it stands as a whole argument.
-func (i *Instance) redactSpawnPromptText(command string) string {
-	for _, prompt := range []string{i.StartupQuery, i.DeepSeekTask} {
-		for _, candidate := range []string{prompt, strings.TrimSpace(prompt)} {
-			if candidate == "" {
-				continue
-			}
-			// Each form is paired with the marker escaped the same way, so
-			// the redacted copy keeps the quoting of the layer it sits in.
-			type escaped struct{ prompt, marker string }
-			forms := []escaped{{shellescape.Quote(candidate), spawnPromptRedactedMarker}}
-			layer := forms
-			for level := 0; level < spawnPromptWrapDepth; level++ {
-				var next []escaped
-				for _, form := range layer {
-					for _, quote := range []string{`'"'"'`, `'\''`} {
-						next = append(next, escaped{
-							strings.ReplaceAll(form.prompt, "'", quote),
-							strings.ReplaceAll(form.marker, "'", quote),
-						})
-					}
-				}
-				forms = append(forms, next...)
-				layer = next
-			}
-			// Longest first, so an outer form is not half-replaced by an
-			// inner one it contains.
-			sort.SliceStable(forms, func(a, b int) bool { return len(forms[a].prompt) > len(forms[b].prompt) })
-			for _, form := range forms {
-				if !strings.ContainsAny(form.prompt, `'"`) {
-					// A prompt of plain words is not quoted, so it can also
-					// name a word of the command itself. It is the last
-					// argument of the agent command: replace only that one.
-					command = replaceShellArgument(command, form.prompt, form.marker, true)
-					break
-				}
-				command = replaceShellArgument(command, form.prompt, form.marker, false)
-			}
-		}
-	}
-	return command
-}
-
-// replaceShellArgument replaces each occurrence of arg that stands as a whole
-// argument (preceded by a space, followed by the end of the string or a
-// character that ends an argument), or only the last one when lastOnly is set.
-func replaceShellArgument(command, arg, replacement string, lastOnly bool) string {
-	var matches []int
-	for from := 0; ; {
-		idx := strings.Index(command[from:], " "+arg)
-		if idx < 0 {
-			break
-		}
-		start := from + idx + 1
-		end := start + len(arg)
-		if end == len(command) || strings.ContainsRune(" \t\n'\";)&|", rune(command[end])) {
-			matches = append(matches, start)
-		}
-		from = end
-	}
-	if lastOnly && len(matches) > 1 {
-		matches = matches[len(matches)-1:]
-	}
-	for k := len(matches) - 1; k >= 0; k-- {
-		start := matches[k]
-		command = command[:start] + replacement + command[start+len(arg):]
 	}
 	return command
 }

@@ -308,14 +308,19 @@ const (
 // probeTool and probeMarker (see Instance.spawnToolLookup) let a death be
 // attributed to a tool the pane could not find; both are "" when no probe
 // was emitted.
-func (i *Instance) startFastDeathWatcher(command string, gen uint64, wake <-chan struct{}, sess *tmux.Session, id, tool string, logger *slog.Logger, probeTool, probeMarker string) {
+//
+// extraPrompts names prompt texts beyond the startup query and replayed task
+// (a StartWithMessage prompt) that the persisted pane output must not carry.
+func (i *Instance) startFastDeathWatcher(command string, gen uint64, wake <-chan struct{}, sess *tmux.Session, id, tool string, logger *slog.Logger, probeTool, probeMarker string, extraPrompts ...string) {
 	lifecycleLogPath := GetSessionIDLifecycleLogPath()
 	failureDir := spawnFailureDir()
 	exitReceiptPath := i.trackedCommandExitReceiptPath()
-	// Redact before the goroutine: the watcher persists this command.
-	command = i.redactSpawnPromptText(command)
+	// Resolved before the goroutine, which must not read i's fields: the
+	// watcher persists this command and the pane output it captures.
+	prompts := i.spawnPromptTexts(extraPrompts...)
+	command = redactSpawnPromptCommand(command, prompts)
 	i.goSpawnWatcher(func() {
-		i.watchForFastDeath(command, gen, wake, sess, id, tool, logger, lifecycleLogPath, failureDir, probeTool, probeMarker, exitReceiptPath)
+		i.watchForFastDeath(command, gen, wake, sess, id, tool, logger, lifecycleLogPath, failureDir, probeTool, probeMarker, exitReceiptPath, prompts)
 	})
 }
 
@@ -338,7 +343,7 @@ func (i *Instance) retireFastDeathWatchers() {
 	i.waitForFastDeathWatchers()
 }
 
-func (i *Instance) watchForFastDeath(command string, gen uint64, wake <-chan struct{}, sess *tmux.Session, id, tool string, logger *slog.Logger, lifecycleLogPath, failureDir string, probeTool, probeMarker, exitReceiptPath string) {
+func (i *Instance) watchForFastDeath(command string, gen uint64, wake <-chan struct{}, sess *tmux.Session, id, tool string, logger *slog.Logger, lifecycleLogPath, failureDir string, probeTool, probeMarker, exitReceiptPath string, prompts []string) {
 	if sess == nil {
 		return
 	}
@@ -432,6 +437,9 @@ func (i *Instance) watchForFastDeath(command string, gen uint64, wake <-chan str
 				}
 			}
 		}
+		// The pane may show the session's prompt (a tool echoing its
+		// startup query): withhold those lines before anything persists.
+		lastSnapshot = redactSpawnPromptLines(lastSnapshot, prompts)
 		elapsed := time.Since(start).Milliseconds()
 		// A tool the pane itself could not find (the probe's marker, see
 		// spawn_path.go) is named instead of leaving the user to infer it
@@ -504,7 +512,7 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error) {
 		return
 	}
 	safeCommand := redactSpawnFailureDiagnostic(i.redactSpawnPromptText(command))
-	safeError := redactSpawnFailureDiagnostic(prepErr.Error())
+	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(prepErr.Error(), i.spawnPromptTexts()))
 	rec := SpawnFailureRecord{
 		InstanceID: i.ID,
 		Tool:       i.Tool,
@@ -535,7 +543,7 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error) {
 // diagnostic.
 func (i *Instance) recordTmuxStartFailure(command string, startErr error) {
 	safeCommand := redactSpawnFailureDiagnostic(i.redactSpawnPromptText(command))
-	safeError := redactSpawnFailureDiagnostic(startErr.Error())
+	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(startErr.Error(), i.spawnPromptTexts()))
 	rec := SpawnFailureRecord{
 		InstanceID:  i.ID,
 		Tool:        i.Tool,
