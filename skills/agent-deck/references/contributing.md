@@ -2,15 +2,28 @@
 
 > Part of the agent-deck skill. Read this when working on the agent-deck repository
 > itself: fixing, adding or reviewing something in its code or docs, opening a PR, or
-> answering an intake or review verdict on one. It is the workflow only.
-> [AGENTS.md](../../../AGENTS.md) at the repo root is the single source of facts
+> answering a bot or review verdict on one. It is the one checklist for a contributor's
+> agent. [AGENTS.md](../../../AGENTS.md) at the repo root is the single source of facts
 > (commands, CI, conventions, house rules); this page links to it instead of repeating it.
 
-The repo's intake check (`.github/workflows/pr-intake.yml`), its field contract
-([.github/INTAKE.md](../../../.github/INTAKE.md)) and the maintainer's four-lens review
-(correctness, security, fit, intent) are one spec read from the receiving side. This
-workflow is the same spec read from the sending side. The check-by-check mapping, with
-the exact fix for each failure, is [contributing-gate-spec.md](contributing-gate-spec.md).
+The repo's PR checks, the field contract in [.github/INTAKE.md](../../../.github/INTAKE.md)
+and the maintainer's review (correctness, security, fit, intent) are one spec read from
+the receiving side. This checklist is the same spec read from the sending side. Every
+check, with the exact fix for each failure, is in
+[contributing-gate-spec.md](contributing-gate-spec.md).
+
+## The checklist
+
+Do these in order. Each step has its own section below.
+
+1. Quote the human ask.
+2. Search for duplicates and claim the issue.
+3. Keep it small, or agree the shape in an issue first.
+4. For a fix, write a red test first: it fails on `main` and passes on your branch.
+5. Run `self-check.sh` until it is green. It runs tests only in a container.
+6. Fill the PR body with `self-check.sh --pr-body`.
+7. Read the bot comments and answer them yourself.
+8. If the `pr-check` bot returns the PR, fix each item it lists.
 
 ## Scripts
 
@@ -21,40 +34,59 @@ skill's base directory (`$SKILL_DIR/scripts/contributing/self-check.sh`). It run
 current checkout wherever it lives, since it finds the repo root with
 `git rev-parse --show-toplevel`.
 
-## 1. Capture the human ask
+## 1. Quote the human ask
 
 Before any code, write down verbatim what your human asked for (one sentence is
 enough). Working from an issue with no direct instruction, quote the issue author's
-problem statement. It becomes `## What actually bothered you`, the one field intake
-never accepts blank and the anti-slop signal nothing else can fake.
+problem statement. It becomes `## What actually bothered you`. The bot never accepts
+that section blank. It is the one signal nothing else can fake.
 
-## 2. Claim or discuss
+## 2. Search for duplicates and claim the issue
 
-Follow [AGENTS.md: Before you start](../../../AGENTS.md#before-you-start-claim-or-discuss)
-and [Do not touch without asking first](../../../AGENTS.md#do-not-touch-without-asking-first-in-the-issue-and-wait-for-a-yes-before-the-pr).
-On top of that:
-
+- Search open issues and open PRs for the same problem. If a PR already exists, help
+  there instead of opening a second one.
+- Comment on the issue that you are taking it, and wait a moment for an answer. The rules
+  are in [AGENTS.md: Before you start](../../../AGENTS.md#before-you-start-claim-or-discuss)
+  and [Do not touch without asking first](../../../AGENTS.md#do-not-touch-without-asking-first-in-the-issue-and-wait-for-a-yes-before-the-pr).
 - Check scope before spending effort. agent-deck holds a lean-scope line: no net-new
   tool adapters or bolt-on UIs without demonstrated demand. A new integration surface
   needs a Discussion and a yes before you build it.
-- Expecting over ~3000 added lines? Agree the shape in an issue or Discussion first;
-  `self-check.sh` fails such a diff unless `LINKED_ISSUE=<n>` is set.
 - Found the problem in your own usage? Run [retro.md](retro.md) locally, reproduce each
   candidate with [repro.md](repro.md), then show your human the exact privacy-reviewed
   draft and let them file it. Never file it on their behalf. Keep the issue number they
   get back for the PR. For an existing issue, start at [repro.md](repro.md).
 
-## 3. Branch and reproduce
+## 3. Keep it small, or agree the shape first
 
-Branch from `main` as `fix/...`, `feature/...` or `docs/...` (see
-[AGENTS.md: Pull request](../../../AGENTS.md#pull-request)). For a bug, reproduce before
-touching production code, following [repro.md](repro.md): the real affected binary in a
-container or throwaway environment, with the command, revision, fixture, output and exit
-status kept. Say `reproduced` only when the reported symptom is observed. A failed build
-or missing dependency is not a reproduction; report `blocked` with the attempt (a harness
-failure, as in [repro.md](repro.md)), fix the harness and try again.
+One problem per PR, no drive-by churn. Branch from `main` as `fix/...`, `feature/...` or
+`docs/...` (see [AGENTS.md: Pull request](../../../AGENTS.md#pull-request)).
 
-## 4. Write the failing test first
+The size rule the `pr-check` bot applies:
+
+- A PR with **more than 50 changed files**, or **more than 3,000 added lines** outside
+  tests and docs, from an author with **no merged PR here yet**, is returned.
+- It passes when the linked issue has the `size-ok` label. The maintainer adds that label
+  once the shape is agreed in the issue. So open the issue first and ask.
+- Authors with a merged PR get a comment instead of a return. A big diff still needs a
+  reason in the body.
+
+Locally, `self-check.sh` fails a diff over 3,000 added lines unless `LINKED_ISSUE=<n>`
+is set. The review flags diffs over ~400 changed lines; if yours is bigger, say in the
+body what could split out and why it didn't.
+
+## 4. Write a red test first
+
+### Reproduce
+
+For a bug, reproduce before touching production code, following [repro.md](repro.md):
+the real affected binary in a container or throwaway environment, with the command,
+revision, fixture, output and exit status kept.
+Say `reproduced` only when the reported symptom is observed.
+A failed build or missing dependency is not a reproduction; report
+`blocked` with the attempt (a harness failure, as in [repro.md](repro.md)), fix the
+harness and try again.
+
+### Red, then green
 
 Turn the reproduction into a regression test and watch it fail on the unfixed code, then
 make the smallest fix (the rule is in [AGENTS.md: Conventions](../../../AGENTS.md#conventions)).
@@ -64,8 +96,6 @@ on the affected build and passes on the fixed one. Keep all four receipts and th
 
 While implementing:
 
-- One problem per PR, no drive-by churn. The fit lens flags diffs over ~400 changed lines;
-  if yours is bigger, say in the body what could split out and why it didn't.
 - Every changed hunk should be exercised by some test; the correctness lens names
   untested hunks. If a hunk is untestable, say why in the body.
 - Read the neighbouring code first and match it.
@@ -73,19 +103,52 @@ While implementing:
   [contributing-security-self-scan.md](contributing-security-self-scan.md) and run its
   greps on your own diff.
 
-## 5. Check your diff against the four review rules
+### The fix-PR regression gate
+
+`.github/workflows/fix-regression-gate.yml` runs on every PR. Its check is named
+`Fix PR regression gate`.
+
+- **A PR is a fix PR** when its title starts with `fix`, `bugfix` or `hotfix`
+  (any case, with or without a colon or scope: `fix:`, `fix(ui):`, `Fix crash ...`), or
+  when it closes an issue labelled `bug` (`Closes #n`, `Fixes #n`, `Resolves #n`, or an
+  issue linked in GitHub). The `bug` label can come from the issue bot's keyword guess,
+  so a PR that closes such an issue is a fix PR too.
+- **Not asked for a test:** a PR that changes only docs (`docs/`, `documentation/`,
+  `site/`, top-level `*.md`, `LICENSE`) or only `.github/`. Any other PR passes at once.
+- **Step 1, has a test.** A fix PR must add lines to a test file: `*_test.go`, a file
+  under `tests/`, `testdata/` or `__tests__/`, or a `*.test.*` or `*.spec.*` file.
+  When it changes Go code, it must add or change a Go test function (`func TestXxx`).
+- **Step 2, red on base, green on head.** The gate copies your changed test files onto
+  the merge base and runs your changed Go tests there. At least one must fail by
+  assertion on the base. A build or setup error on the base is not red. Every changed Go
+  test must pass on your head. Non-Go tests count for step 1; step 2 checks Go tests only.
+- **Trust.** The checker is built from the base branch, never from your PR. The step that
+  runs your tests has no token.
+- **How to pass.** Write the test through code that exists on the base (the path the user
+  hit). A test that calls a function your fix adds does not build on the base, so it can
+  never be red there.
+- **Advisory.** A `## Siblings` section with `grep: <regexp>` lines lists the other places
+  the same pattern lives ([AGENTS.md: Review rules](../../../AGENTS.md#review-rules-bug-classes-that-keep-coming-back),
+  rule 1). The gate warns about files it finds that the section does not name.
+- **`base-red-exempt`.** This label skips the gate. It counts only when a maintainer
+  (admin or maintain permission) adds it; the log names who. Do not ask for it to get
+  past a red gate. The maintainer adds it only with a reason line in a PR comment and a
+  linked tracking issue for the missing test, and the PR body must then say how the fix
+  was verified.
+
+### Check your diff against the four review rules
 
 Before running anything, reread your diff against
 [AGENTS.md: Review rules](../../../AGENTS.md#review-rules-bug-classes-that-keep-coming-back):
 fix the siblings, resolve the profile first, no byte cuts on display text, join what you
 start. These bug classes keep coming back and review checks for each one.
 
-## 6. Run the checks the way CI does
+## 5. Run the checks until green
 
 Never run `go test` on your host. The container rule and the commands are in
 [AGENTS.md: Safety rule](../../../AGENTS.md#safety-rule-tests-never-touch-a-real-home-or-your-tmux-server)
 and [Build and check exactly as CI does](../../../AGENTS.md#build-and-check-exactly-as-ci-does).
-With a PR body draft in a file (step 7), the pre-open loop is:
+With a PR body draft in a file (step 6), the pre-open loop is:
 
 1. Run `self-check.sh pr-body.md` on the host (add `FULL_TESTS=1` for every package,
    `REPRO_REPORT=<result.json>` for a bug fix). It runs gofmt, vet and build, reports the
@@ -103,13 +166,48 @@ passes review, a silent one becomes a flag. A `REPRO_REPORT` must carry the `fix
 verdict; the validator checks the manifest and its local artifacts, and never runs the
 commands in it.
 
-## 7. Write PR text that passes the intake bot
+agent-deck's other checks, by what you changed:
+
+| You changed | Run | Where |
+|---|---|---|
+| Go code | `make verify-docker` (gofmt, build, vet, golangci-lint, race tests, as CI) | host; it uses throwaway containers |
+| Go code, quick | `make fmt`, `make lint`, `make build` | host (no tests) |
+| Web UI (`internal/web/`, `tests/web/`) | `cd tests/web && npm ci && npx vitest run --maxWorkers=4` (what `make test-web-unit` runs, on 4 workers) | host |
+| Web UI, end to end | `make test-web-e2e` (builds a fixture server and runs Playwright) | in a container, or leave it to CI |
+| Contributor or CI scripts (`tests/ci/`) | `bash tests/ci/<name>.test.sh` or `node --test tests/ci/<name>.test.cjs` | host; they use stubs |
+
+Never run `make test`, `make ci` or the lefthook `pre-push` hook on a host: all three run
+`go test`.
+
+## 6. Fill the PR body with `self-check.sh --pr-body`
 
 The required headings, disclosure, intent, checklist and marker rules are in
 [AGENTS.md: Pull request](../../../AGENTS.md#pull-request); a complete passing body is
-[contributing-pr-body-template.md](contributing-pr-body-template.md). What trips agents:
+[contributing-pr-body-template.md](contributing-pr-body-template.md).
 
-- Copy the template headings exactly. Intake matches a `#` to `###` heading at line start,
+`self-check.sh --pr-body` writes the body for you: the template headings and the
+gate marker on the last line. It lands with the `pr-check` change; until your checkout
+has it, copy the template by hand. What it does and does not fill:
+
+- **The AI box stays your human's claim.** The script proposes a box. Your human ticks
+  it. Tool facts cannot show how much AI wrote.
+- **Model and tool are captured, not typed.** It reads them from the agent-deck session
+  or the environment and records where the model came from (`model_src`). With no
+  source it writes `unsure`. Values must match `^[a-z0-9._-]{1,40}$`; anything else is
+  dropped. Nothing else from the session is copied: no paths, hosts or account numbers.
+- **You still write the words:** the problem, why, user impact, evidence, and the
+  quoted ask from step 1.
+
+The marker, as the last line:
+
+    <!-- gate:ai=<human|assisted|authored> model=<value> model_src=<session|env|reported> tool=<value> agent-deck=<version> intent=<yes|no> -->
+
+The older three-field marker (`gate:ai=... model=... intent=...`) is still accepted.
+Until your checkout's `self-check.sh` has `--pr-body`, use that three-field form.
+
+What trips agents:
+
+- Copy the template headings exactly. The bot matches a `#` to `###` heading at line start,
   case-insensitively with punctuation and emoji ignored, skips headings inside code
   fences, and counts a section with nothing under it as missing. `self-check.sh` is
   stricter (`^## Heading`), so exact `## ` headings pass both.
@@ -123,11 +221,13 @@ The required headings, disclosure, intent, checklist and marker rules are in
   through `SECURITY.md` privately.
 - The gate marker is the very last line and agrees with the checked box.
 
-## 8. Respond to intake and review verdicts
+## 7. Read the bot comments and answer them yourself
 
-- **Intake `needs-info`:** the bot comment names the missing field. Edit the PR
-  description; the check reruns on edit and no commit is needed. The intake check only
-  labels and comments: it reports green either way and never closes anything.
+- **Read every bot comment** (the PR check, CodeRabbit, CI annotations). Fix what is right.
+  Where a comment is wrong, reply with the reason. Do not wait for the maintainer to
+  relay it.
+- **A body problem:** edit the PR description;
+  the check reruns on edit and no commit is needed.
 - **Review `needs-work`:** it arrives with 1-3 rank-up moves. Do exactly those, nothing
   else, and say so in a comment; the push triggers re-review.
 - **Verdicts are SHA-bound:** any push voids the verdict on the old head. Batch fixes into
@@ -135,10 +235,10 @@ The required headings, disclosure, intent, checklist and marker rules are in
 - **Questions about the code:** answer them yourself, substantively. The intent lens scores
   whether the author understands the change.
 - **A misfire on a good-faith PR:** say so in a comment with the evidence. The maintainer
-  fixes labels by hand and may add `bad-gate`, after which intake leaves labels and comment
+  fixes labels by hand and may add `bad-gate`, after which the bot leaves labels and comment
   alone.
-- **Silence:** nothing auto-closes. After 10 days without activity on a `needs-info` PR,
-  `needs-info-nudge.yml` posts one reminder; a `keep-open` label suppresses it.
+- **Silence:** nothing auto-closes. A quiet PR that still needs something from you gets
+  one reminder; a `keep-open` label suppresses it.
 - **Merge** is always by the human maintainer, after clean reviews and green CI. A green
   gate is necessary, never sufficient. A declined diff with a real, well-evidenced problem
   may be reimplemented with credit to you.
@@ -148,6 +248,28 @@ The required headings, disclosure, intent, checklist and marker rules are in
   that section to show "Your report #N: fixed in vX".
   Every user-visible change adds one plain line under `## [Unreleased]` in CHANGELOG.md at
   landing; the release moves them under its version (`make changelog-release VERSION=X.Y.Z`).
+
+## 8. What the `pr-check` bot returns, and how to fix it
+
+The `pr-check` bot reads the PR body and the file list. It never runs your code. When
+something is wrong it **returns** the PR: the `returned` label, one comment that names each
+problem with its fix (kept up to date), and a red `pr-check` check. Fix the items and the
+check reruns on the next push or body edit. Nothing auto-closes; only a human closes a PR.
+
+| It says | Fix |
+|---|---|
+| A required section is missing or empty | Copy the template headings exactly and fill each one (step 6). |
+| AI disclosure: zero or several boxes ticked | Tick one box, and only that one. |
+| Intent is empty | Quote the human ask under `## What actually bothered you` (step 1). |
+| Model is missing | Name the model, or write `unsure`. `self-check.sh --pr-body` fills it. |
+| Too big for a first PR | Split it, or agree the shape in the issue and ask for `size-ok` (step 3). |
+| File count does not match | GitHub lists at most 3,000 files per PR, so the PR is larger than the check can see. Split it. |
+| Generated files | Remove build output and junk: binaries, `*.pyc`, `__pycache__/`, `*.log`, `.DS_Store`, coverage files. Add them to `.gitignore` if needed. |
+
+**Held, not returned.** A PR from a fork that changes `.github/` (workflows, `CODEOWNERS`),
+`install.sh`, release files or the `Makefile` gets the `maintainer-review` label. It waits
+for the maintainer to read it. Security fixes there are welcome; there is nothing to fix on
+your side.
 
 ## Never
 
