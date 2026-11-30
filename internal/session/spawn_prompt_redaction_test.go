@@ -297,8 +297,9 @@ func TestSpawnDiagnostics_SinksWithholdPromptInAnyQuoting(t *testing.T) {
 	}
 }
 
-// A short query that also names a word of the command is replaced only where
-// it stands as the prompt: the rest of the command stays as it was.
+// A short query that also names a word of the command is replaced as the last
+// argument and cut wherever else it stands as a word (that text is the
+// prompt's text too), and every other word of the command stays.
 func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	for _, query := range []string{"exec", "x"} {
@@ -323,8 +324,12 @@ func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
 			if !strings.HasSuffix(rec.Command, ` '[prompt redacted]'`) {
 				t.Errorf("the prompt is not the redacted word:\n%s", rec.Command)
 			}
-			if !strings.Contains(rec.Command, "exec ") || !strings.Contains(rec.Command, "--session-id") {
+			if !strings.Contains(rec.Command, "claude") || !strings.Contains(rec.Command, "--session-id") {
 				t.Errorf("redaction changed the rest of the command:\n%s", rec.Command)
+			}
+			asWord := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(query) + `($|[^\pL\pN])`)
+			if rest := strings.ReplaceAll(rec.Command, "[prompt redacted]", ""); asWord.MatchString(rest) {
+				t.Errorf("the query still stands as a word in the command:\n%s", rec.Command)
 			}
 		})
 	}
