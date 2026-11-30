@@ -31,10 +31,14 @@ var (
 )
 
 // AutoEnsureUpdateTimer installs or heals this host's update timer when
-// [updates] manage_timer allows it and nothing suppresses automatic update
-// work here. A skip is reported in the result, never as an error.
+// [updates] check_enabled and manage_timer allow it and nothing suppresses
+// automatic update work here. A skip is reported in the result, never as an error.
 func AutoEnsureUpdateTimer(log *slog.Logger) (update.TimerEnsureResult, error) {
-	if !updateTimerSettings().GetManageTimer() {
+	settings := updateTimerSettings()
+	if reason := settings.AutomaticUpdatesOff(); reason != "" {
+		return update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: reason}, nil
+	}
+	if !settings.GetManageTimer() {
 		return update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: "[updates] manage_timer = false"}, nil
 	}
 	if reason := updateTimerSuppressed(); reason != "" {

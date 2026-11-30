@@ -218,7 +218,7 @@ func writeVersionJSONWith(w io.Writer, currentVersion string, cached func(string
 // Uses cache to avoid API calls - only prints if update was already detected
 func printUpdateNotice() {
 	settings := session.GetUpdateSettings()
-	if !settings.GetCheckEnabled() || !settings.GetNotifyInCLI() {
+	if settings.AutomaticUpdatesOff() != "" || !settings.GetNotifyInCLI() {
 		return
 	}
 
@@ -235,7 +235,7 @@ func printUpdateNotice() {
 // promptForUpdate checks for updates and prompts user if auto_update is enabled
 func promptForUpdate() bool {
 	settings := session.GetUpdateSettings()
-	if !settings.GetCheckEnabled() {
+	if settings.AutomaticUpdatesOff() != "" {
 		return false
 	}
 
@@ -1684,7 +1684,8 @@ func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 // web` (lock-protected, so a TUI or the timer doing the same is harmless).
 // startHeadlessSelfRestart then re-execs into the new file at the next
 // idle point. Same gates as the restart: nothing when the process is test-,
-// CI- or script-driven (issue #2251) or Homebrew owns the binary.
+// CI- or script-driven (issue #2251) or Homebrew owns the binary, and no
+// check at all while [updates] check_enabled = false (asked every tick).
 func startHeadlessAutoInstall(ctx context.Context) {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
@@ -1717,6 +1718,7 @@ func newHeadlessAutoInstaller(exe string, homebrewManaged func() bool) *update.I
 		RunningVersion: Version,
 		Trigger:        "web",
 		Interval:       session.GetUpdateSettings().GetCheckInterval(),
+		Off:            session.AutomaticUpdatesOff,
 		Enabled:        func() bool { return session.GetUpdateSettings().GetAutoInstall() },
 		Log:            webLog,
 	}

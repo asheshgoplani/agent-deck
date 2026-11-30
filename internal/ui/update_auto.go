@@ -119,7 +119,7 @@ func (h *Home) periodicUpdateCheck(now time.Time) tea.Cmd {
 	if h.updateCheckInFlight || now.Before(update.NextRecheck(h.lastUpdateCheck, h.lastUpdateCheckFailed)) {
 		return nil
 	}
-	if h.autoUpdateSuppressedReason != "" || !loadUpdateSettings().GetCheckEnabled() {
+	if h.autoUpdateSuppressedReason != "" || loadUpdateSettings().AutomaticUpdatesOff() != "" {
 		return nil
 	}
 	return h.requestUpdateCheck(now)

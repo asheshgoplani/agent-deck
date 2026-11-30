@@ -220,8 +220,12 @@ type unattendedDeps struct {
 	version     string
 	trigger     string
 	autoInstall bool
-	lockDir     string
-	out         io.Writer
+	// off is why automatic update work is turned off ([updates]
+	// check_enabled = false), or "". When set the run does nothing at all:
+	// no timer heal, no check, no install, no remote sweep.
+	off     string
+	lockDir string
+	out     io.Writer
 	// log is the run's logger (update.log + debug log, tagged with the
 	// run's identity); nil falls back to the debug log tagged with trigger.
 	log *slog.Logger
@@ -258,6 +262,11 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	log := d.log
 	if log == nil {
 		log = unattendedLogger(d.trigger)
+	}
+	if d.off != "" {
+		fmt.Fprintf(d.out, "Automatic updates are off (%s); nothing checked or installed (run `agent-deck update` to update by hand)\n", d.off)
+		log.Info("unattended_skipped", slog.String("reason", d.off))
+		return exitUpdateOK
 	}
 	log.Info("unattended_update_start", slog.String("current", d.version))
 
@@ -405,6 +414,7 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 		version:        Version,
 		trigger:        trigger,
 		autoInstall:    session.GetUpdateSettings().GetAutoInstall(),
+		off:            session.AutomaticUpdatesOff(),
 		lockDir:        lockDir,
 		out:            os.Stdout,
 		log:            log,
