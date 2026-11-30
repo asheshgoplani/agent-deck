@@ -34,6 +34,9 @@ const (
 	// TriggerEnv is the environment variable the timer sets so the run logs
 	// itself as timer-triggered even when the flag is missing.
 	TriggerEnv = "AGENTDECK_UPDATE_TRIGGER"
+	// ConfigHomeEnv is carried into the timer's environment when this run
+	// uses a custom one, so the timer reads the same config.toml.
+	ConfigHomeEnv = "XDG_CONFIG_HOME"
 )
 
 // Timer kinds as TimerStatus.Kind reports them.
@@ -71,6 +74,15 @@ type TimerConfig struct {
 	// and heal never pin such a binary into a timer; the explicit
 	// --install-timer still may.
 	Unpinnable string
+	// ConfigHome is the XDG_CONFIG_HOME the timer's run must see so it
+	// reads the same config.toml (and its [updates] check_enabled) as this
+	// run. Empty when unset or relative (agentpaths ignores a relative
+	// one): the units then carry nothing and stay as they always were.
+	ConfigHome string
+	// InTimer reports that this run is the timer's own job (TriggerEnv is
+	// "timer"). The automatic heal never boots that launchd job out from
+	// under itself.
+	InTimer bool
 	// Now stamps legacy-unit backups; nil means time.Now.
 	Now func() time.Time
 }
@@ -116,7 +128,31 @@ func DefaultTimerConfig() (TimerConfig, error) {
 		SystemdUserDir:  filepath.Join(home, ".config", "systemd", "user"),
 		Minute:          rand.Intn(60), // #nosec G404 -- schedule jitter, not security
 		Unpinnable:      unpinnable,
+		ConfigHome:      timerConfigHome(os.Getenv(ConfigHomeEnv)),
+		InTimer:         os.Getenv(TriggerEnv) == "timer",
 	}, nil
+}
+
+// timerConfigHome is the XDG_CONFIG_HOME value a timer carries: the
+// trimmed value when absolute, "" otherwise (the rule agentpaths applies,
+// so the timer resolves the same config dir as this run).
+func timerConfigHome(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || !filepath.IsAbs(v) {
+		return ""
+	}
+	return v
+}
+
+// configHomeErr refuses a ConfigHome no unit file can carry as one value:
+// a control character (a newline above all) would end the systemd line.
+func (c TimerConfig) configHomeErr() error {
+	for _, r := range c.ConfigHome {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%s contains a control character; the update timer cannot carry it (set a plain path or unset it)", ConfigHomeEnv)
+		}
+	}
+	return nil
 }
 
 // TimerInstallDirs lists the directories a timer may pin the binary in:
@@ -249,7 +285,7 @@ func (c TimerConfig) LaunchdPlist() []byte {
         <key>HOME</key>
         <string>` + esc(c.Home) + `</string>
         <key>` + TriggerEnv + `</key>
-        <string>timer</string>
+        <string>timer</string>` + c.launchdConfigHomeEntry() + `
     </dict>
 </dict>
 </plist>
@@ -265,7 +301,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=` + TriggerEnv + `=timer
-ExecStart=` + systemdQuote(c.Exe) + ` update --unattended --trigger timer
+` + c.systemdConfigHomeLine() + `ExecStart=` + systemdQuote(c.Exe) + ` update --unattended --trigger timer
 `)
 }
 
@@ -284,6 +320,60 @@ WantedBy=timers.target
 `)
 }
 
+// launchdConfigHomeEntry is the plist EnvironmentVariables entry carrying
+// ConfigHome, "" when there is none. The value is XML-escaped.
+func (c TimerConfig) launchdConfigHomeEntry() string {
+	if c.ConfigHome == "" {
+		return ""
+	}
+	var sb strings.Builder
+	_ = xml.EscapeText(&sb, []byte(c.ConfigHome))
+	return "\n        <key>" + ConfigHomeEnv + "</key>\n        <string>" + sb.String() + "</string>"
+}
+
+// systemdConfigHomeLine is the service's Environment= line carrying
+// ConfigHome (with its newline), "" when there is none. The whole
+// assignment is one double-quoted word: backslash and quote are escaped,
+// % is doubled so no specifier expands, and any control character is a
+// C escape, so the value can never end the line or add a setting.
+func (c TimerConfig) systemdConfigHomeLine() string {
+	if c.ConfigHome == "" {
+		return ""
+	}
+	var sb strings.Builder
+	for _, r := range ConfigHomeEnv + "=" + c.ConfigHome {
+		switch {
+		case r == '\\':
+			sb.WriteString(`\\`)
+		case r == '"':
+			sb.WriteString(`\"`)
+		case r == '%':
+			sb.WriteString("%%")
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&sb, `\x%02x`, r)
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return `Environment="` + sb.String() + "\"\n"
+}
+
+// carriesConfigHome reports whether the installed unit at path already
+// passes ConfigHome to the timer: always true when there is none to pass.
+func (c TimerConfig) carriesConfigHome(path string) bool {
+	if c.ConfigHome == "" {
+		return true
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	if c.GOOS == "darwin" {
+		return bytes.Contains(data, []byte(c.launchdConfigHomeEntry()))
+	}
+	return bytes.Contains(data, []byte("\n"+c.systemdConfigHomeLine()))
+}
+
 // systemdQuote quotes a path for an ExecStart line.
 func systemdQuote(p string) string {
 	if strings.ContainsAny(p, " \t\"'\\") {
@@ -294,6 +384,9 @@ func systemdQuote(p string) string {
 
 // InstallTimerPlan returns the steps that install (or replace) the timer.
 func InstallTimerPlan(c TimerConfig) (Plan, error) {
+	if err := c.configHomeErr(); err != nil {
+		return Plan{}, err
+	}
 	switch c.GOOS {
 	case "darwin":
 		target := launchctlTarget(c.UID, AutoupdateLabel)

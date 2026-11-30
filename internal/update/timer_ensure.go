@@ -121,11 +121,14 @@ type TimerEnsurePlan struct {
 // current, no legacy unit" takes on this host. auto is the automatic
 // install/heal: it never pins an unpinnable build, needs a reachable init
 // system first, never rewrites an active canonical unit (an owner's edit
-// survives), and on macOS never replaces a loaded plist (the run may be
-// inside it). The explicit form (auto false) rewrites a stale timer and
+// survives) unless it lacks this run's custom XDG_CONFIG_HOME, and on
+// macOS never replaces the loaded plist from inside its own job. The explicit form (auto false) rewrites a stale timer and
 // moves the replaced files to a backup first.
 // Read-only: it queries the init system through r but changes nothing.
 func PlanEnsureTimer(c TimerConfig, r Runner, auto bool) (TimerEnsurePlan, error) {
+	if err := c.configHomeErr(); err != nil {
+		return TimerEnsurePlan{}, err
+	}
 	switch c.GOOS {
 	case "linux":
 		return planEnsureSystemd(c, r, auto), nil
@@ -191,9 +194,12 @@ func planEnsureSystemd(c TimerConfig, r Runner, auto bool) TimerEnsurePlan {
 		// installed binary) and only repairs what stops it running: a
 		// missing service, a pinned binary that is gone, a timer that is
 		// not active. Rewriting a working unit on every unattended run
-		// would silently revert the owner's edits (#2472 review).
+		// would silently revert the owner's edits (#2472 review). A
+		// service that does not pass this run's custom XDG_CONFIG_HOME
+		// would read another config.toml (and miss check_enabled =
+		// false), so it is rewritten too.
 		switch {
-		case !fileExists(c.ServicePath()) || pinnedBinaryMissing(c.ServicePath(), c.Exe):
+		case !fileExists(c.ServicePath()) || pinnedBinaryMissing(c.ServicePath(), c.Exe) || !c.carriesConfigHome(c.ServicePath()):
 			action = TimerActionInstalled
 		case !st.Active:
 			p.Steps = append(p.Steps, systemdEnableSteps()...)
@@ -383,6 +389,12 @@ func planEnsureLaunchd(c TimerConfig, r Runner, auto bool) TimerEnsurePlan {
 		}
 		switch {
 		case !st.Installed:
+			install, _ := InstallTimerPlan(c)
+			p.Plan, p.Result.Action = install, TimerActionInstalled
+		case !c.carriesConfigHome(c.PlistPath()) && (!st.Active || !c.InTimer):
+			// The plist does not pass this run's custom XDG_CONFIG_HOME,
+			// so the timer would read another config.toml: rewrite and
+			// reload it, unless this run is that loaded job itself.
 			install, _ := InstallTimerPlan(c)
 			p.Plan, p.Result.Action = install, TimerActionInstalled
 		case !st.Active:
