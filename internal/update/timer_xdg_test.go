@@ -159,8 +159,11 @@ func TestTimerUnits_XDGConfigHomeWithANewlineIsRefused(t *testing.T) {
 	assert.Len(t, serviceLinesWith(c.SystemdService(), "XDG_CONFIG_HOME"), 1)
 }
 
+// The explicit --install-timer rewrites a unit without this run's
+// XDG_CONFIG_HOME; the automatic heal's narrower rules are in
+// timer_repoint_test.go.
 func TestEnsureTimer_SystemdUnitWithoutXDGIsRewritten(t *testing.T) {
-	for _, auto := range []bool{false, true} {
+	for _, auto := range []bool{false} {
 		old := xdgTimerConfig(t, "linux", xdgUnset)
 		r := fakeSystemctl(t, old, shapeCanonicalActive)
 		c := xdgTimerConfig(t, "linux", "/srv/me/cfg")
@@ -185,7 +188,7 @@ func TestEnsureTimer_SystemdUnitWithoutXDGIsRewritten(t *testing.T) {
 }
 
 func TestEnsureTimer_LaunchdPlistWithoutXDGIsRewritten(t *testing.T) {
-	for _, auto := range []bool{false, true} {
+	for _, auto := range []bool{false} {
 		old := xdgTimerConfig(t, "darwin", xdgUnset)
 		require.NoError(t, os.MkdirAll(old.LaunchAgentsDir, 0o755))
 		require.NoError(t, os.WriteFile(old.PlistPath(), old.LaunchdPlist(), 0o644))
@@ -219,6 +222,7 @@ func TestEnsureTimer_LaunchdInsideTheTimerJobIsNotRewritten(t *testing.T) {
 	require.NoError(t, os.WriteFile(old.PlistPath(), old.LaunchdPlist(), 0o644))
 	c := xdgTimerConfig(t, "darwin", "/Users/me/cfg")
 	c.LaunchAgentsDir = old.LaunchAgentsDir
+	c.ConfigOff = neverOff // outside its own job this run would rewrite it
 	r := newFakeRunner()
 	res, err := EnsureTimer(c, r, true, discardLogger())
 	require.NoError(t, err)
