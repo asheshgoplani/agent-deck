@@ -36,16 +36,14 @@ func TestEnvPrelude_MissingEnvFileKeepsLaterLayers(t *testing.T) {
 	if err := os.WriteFile(present, []byte("export FROM_FILE=file-ok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// A file whose last command returns non-zero (a common idiom) must not
-	// stop the chain either.
-	nonzero := filepath.Join(dir, "nonzero.env")
-	if err := os.WriteFile(nonzero, []byte("export FROM_NONZERO=nz-ok\n[ -n \"$UNSET_THING\" ] && export NEVER=1\n"), 0o600); err != nil {
+	second := filepath.Join(dir, "second.env")
+	if err := os.WriteFile(second, []byte("export FROM_SECOND=second-ok\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	toolMissing := filepath.Join(dir, "tool-missing.env")
 	cfg := &UserConfig{
 		MCPs:   map[string]MCPDef{},
-		Shell:  ShellSettings{EnvFiles: []string{missing, nonzero, present}},
+		Shell:  ShellSettings{EnvFiles: []string{missing, second, present}},
 		Claude: ClaudeSettings{EnvFile: toolMissing},
 		Groups: map[string]GroupSettings{
 			"work": {Claude: GroupClaudeSettings{Env: map[string]string{"GROUP_KEY": "group-ok"}}},
@@ -55,8 +53,8 @@ func TestEnvPrelude_MissingEnvFileKeepsLaterLayers(t *testing.T) {
 
 	inst := &Instance{ID: "envchain-inst", Title: "envchain", Tool: "claude", GroupPath: "work", ProjectPath: t.TempDir()}
 	prefix := inst.buildEnvSourceCommand()
-	out, errOut := envPreludeRun(t, prefix+`printf '%s|%s|%s|%s|%s' "$FROM_NONZERO" "$FROM_FILE" "$GROUP_KEY" "${TELEGRAM_STATE_DIR-unset}" "${CLAUDE_JOB_DIR-unset}"`)
-	if want := "nz-ok|file-ok|group-ok|unset|unset"; out != want {
+	out, errOut := envPreludeRun(t, prefix+`printf '%s|%s|%s|%s|%s' "$FROM_SECOND" "$FROM_FILE" "$GROUP_KEY" "${TELEGRAM_STATE_DIR-unset}" "${CLAUDE_JOB_DIR-unset}"`)
+	if want := "second-ok|file-ok|group-ok|unset|unset"; out != want {
 		t.Fatalf("later env layers not applied after a missing env file:\ngot  %q\nwant %q\nstderr: %s\nprefix: %s", out, want, errOut, prefix)
 	}
 	if n := strings.Count(errOut, "env file not found, skipped: "+missing); n != 1 {
@@ -67,7 +65,7 @@ func TestEnvPrelude_MissingEnvFileKeepsLaterLayers(t *testing.T) {
 	if n := strings.Count(errOut, toolMissing); n != 1 {
 		t.Errorf("want the missing tool env_file named exactly once, got %d:\n%s", n, errOut)
 	}
-	if strings.Contains(errOut, "nonzero.env") {
+	if strings.Contains(errOut, "second.env") {
 		t.Errorf("an env file that exists must not be reported as missing:\n%s", errOut)
 	}
 }
@@ -110,5 +108,24 @@ func TestEnvPrelude_StrictMissingEnvFileStillErrors(t *testing.T) {
 	cmd := buildSourceCmd(missing, strict)
 	if err := exec.Command("bash", "-c", cmd).Run(); err == nil {
 		t.Fatalf("strict mode: sourcing a missing env file must fail: %s", cmd)
+	}
+}
+
+// A file that exists keeps its exit status, as before the fix: an env file
+// or init_script that fails still stops the chain, so a setup step meant to
+// gate the launch still does. Only a missing file is skipped.
+func TestEnvPrelude_FailingEnvFileStillStopsChain(t *testing.T) {
+	dir := t.TempDir()
+	failing := filepath.Join(dir, "failing.sh")
+	if err := os.WriteFile(failing, []byte("export BEFORE=1\nfalse\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := buildSourceCmd(failing, true) + ` && echo LAUNCHED`
+	out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+	if err == nil || strings.Contains(string(out), "LAUNCHED") {
+		t.Fatalf("a failing env file / init_script must still stop the chain: err=%v out=%q", err, out)
+	}
+	if strings.Contains(string(out), "not found") {
+		t.Fatalf("an existing file must not be reported as missing: %q", out)
 	}
 }

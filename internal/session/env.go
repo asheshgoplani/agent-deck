@@ -130,9 +130,10 @@ func (i *Instance) buildEnvSourceCommand() string {
 		toolEnvFileWarned := false
 		if probedPath, exists, probed := statEnvFileProbe(resolved, i.ProjectPath); probed && !exists {
 			// An explicitly configured env_file that is absent at spawn is a
-			// misconfiguration, not a soft default — the silent `[ -f ] &&`
-			// skip below is exactly how a typo'd env_file stanza goes
-			// unnoticed. Warn in the pane and the debug log; the
+			// misconfiguration, not a soft default — a quiet skip is exactly
+			// how a typo'd env_file stanza goes unnoticed. Warn in the pane
+			// and the debug log (the source step below then does not warn
+			// a second time); the
 			// ignore_missing_env_files=false hard-fail path is unchanged.
 			sessionLog.Warn("configured env_file missing at spawn",
 				slog.String("session", i.Title),
@@ -307,11 +308,13 @@ func buildSourceCmd(path string, ignoreMissing bool) string {
 	return sourceEnvFileCmd(path, ignoreMissing, true)
 }
 
-// sourceEnvFileCmd is buildSourceCmd. With ignoreMissing it always succeeds,
-// so one missing or failing env file never stops the && chain of the env
-// prelude: every later layer (env files, inline env, the unsets, the
-// identity export) is still applied. A missing file prints a one-line
-// warning unless warnMissing is false (the caller already warned).
+// sourceEnvFileCmd is buildSourceCmd. With ignoreMissing a missing file
+// never stops the && chain of the env prelude: it is skipped, and every later
+// layer (env files, inline env, the unsets, the identity export) is still
+// applied. It prints a one-line warning unless warnMissing is false (the
+// caller already warned). A file that exists keeps its exit status, as
+// before: a sourced env file or init_script that fails still stops the
+// chain, so a setup step that is meant to gate the launch still does.
 //
 // Without ignoreMissing (ignore_missing_env_files = false) it is a plain
 // `source`, so a missing file is an error as documented.
@@ -324,9 +327,7 @@ func sourceEnvFileCmd(path string, ignoreMissing, warnMissing bool) string {
 	if warnMissing {
 		missing = `printf 'agent-deck: warning: env file not found, skipped: %s\n' ` + quoted + ` >&2`
 	}
-	// `|| :`: a sourced file's last command may return non-zero (a common
-	// `[ -n "$X" ] && export Y=1` line); bash reports real errors itself.
-	return fmt.Sprintf(`{ if [ -f %s ]; then source %s || :; else %s; fi; }`, quoted, quoted, missing)
+	return fmt.Sprintf(`{ if [ -f %s ]; then source %s; else %s; fi; }`, quoted, quoted, missing)
 }
 
 // resolvePath resolves a user-specified config file path:
