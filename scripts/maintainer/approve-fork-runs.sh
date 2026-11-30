@@ -67,13 +67,29 @@
 #   approve-fork-runs.sh --check-paths < paths.txt
 #       print "SENSITIVE <path>" or "safe <path>" per stdin line; no gh calls
 # Env: REPO (owner/name; default parsed from the git origin remote),
-#      SENSITIVE_RE (extended regex over changed paths; default below).
+#      SENSITIVE_EXTRA_RE (extended regex over changed paths; paths it
+#      matches are SENSITIVE IN ADDITION to the built-in SENSITIVE_RE below,
+#      which always applies and cannot be replaced or shrunk). An environment
+#      SENSITIVE_RE (the old name) is also only added. An empty value adds
+#      nothing; an invalid regex stops the script (exit 2) before any gh call.
 # Needs gh, logged in (or GH_TOKEN) with read access to PRs and Actions, and
 # Actions write for --approve. Nothing here prints or logs the token.
 set -euo pipefail
 
-DEFAULT_SENSITIVE_RE='^(\.github/|([^/]+/)*(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.nvmrc|go\.(mod|sum|work|work\.sum))$|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
-SENSITIVE_RE="${SENSITIVE_RE:-$DEFAULT_SENSITIVE_RE}"
+# Built-in list: always applies; the environment can only add to it.
+BUILTIN_SENSITIVE_RE='^(\.github/|([^/]+/)*(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.nvmrc|go\.(mod|sum|work|work\.sum))$|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
+EXTRA_RES=()
+for var in SENSITIVE_EXTRA_RE SENSITIVE_RE; do
+  # Read the environment value before SENSITIVE_RE is set to the built-in list.
+  val="${!var-}"
+  [ -z "$val" ] || EXTRA_RES+=("$var" "$val")
+done
+SENSITIVE_RE="$BUILTIN_SENSITIVE_RE"
+readonly BUILTIN_SENSITIVE_RE SENSITIVE_RE
+# grep -E arguments: the built-in list plus each extra pattern (-e, so a
+# pattern starting with '-' is never read as an option). A path is sensitive
+# when ANY of them matches.
+GREP_SENSITIVE=(-E -e "$SENSITIVE_RE")
 APPROVE=0
 CHECK_PATHS=0
 LOG=""
@@ -81,6 +97,17 @@ INCLUDE=()
 ONLY=()
 
 die() { echo "approve-fork-runs: $*" >&2; exit 2; }
+
+# Each extra pattern must be a valid regex (grep exit 2 = error): fail closed.
+i=0
+while [ "$i" -lt "${#EXTRA_RES[@]}" ]; do
+  var="${EXTRA_RES[$i]}" val="${EXTRA_RES[$((i + 1))]}"
+  rc=0
+  printf 'x\n' | grep -E -e "$val" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -le 1 ] || die "invalid $var (not an extended regex): '$val'"
+  GREP_SENSITIVE+=(-e "$val")
+  i=$((i + 2))
+done
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -105,7 +132,13 @@ done
 if [ "$CHECK_PATHS" -eq 1 ]; then
   while IFS= read -r p || [ -n "$p" ]; do
     [ -n "$p" ] || continue
-    if printf '%s\n' "$p" | grep -qE "$SENSITIVE_RE"; then echo "SENSITIVE $p"; else echo "safe $p"; fi
+    rc=0
+    printf '%s\n' "$p" | grep -q "${GREP_SENSITIVE[@]}" || rc=$?
+    case "$rc" in
+      0) echo "SENSITIVE $p" ;;
+      1) echo "safe $p" ;;
+      *) die "sensitive-path check failed (grep exit $rc) on: $p" ;;
+    esac
   done
   exit 0
 fi
@@ -259,7 +292,16 @@ while IFS="$US" read -r pr sha hrepo author href bref _fork title <&3; do
       elif [ "$listed_pinned" != "$changed" ]; then
         hold="file list of ${sha:0:8} incomplete: compare listed $listed_pinned of $changed changed files"
       else
-        hits="$(printf '%s\n%s\n' "$rows" "$pinned" | tr "$US" '\n' | grep -E "$SENSITIVE_RE" | sort -u || true)"
+        # grep exit 1 is "no sensitive path"; anything above 1 is an error
+        # and holds the PR (it must never read as "no sensitive path").
+        grc=0
+        hits="$(printf '%s\n%s\n' "$rows" "$pinned" | tr "$US" '\n' | grep "${GREP_SENSITIVE[@]}")" || grc=$?
+        if [ "$grc" -gt 1 ]; then
+          hold="sensitive-path check failed"
+          hits=""
+        else
+          hits="$(printf '%s\n' "$hits" | sed '/^$/d' | sort -u)"
+        fi
       fi
     fi
   fi
