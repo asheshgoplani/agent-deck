@@ -803,16 +803,24 @@ func transcriptFileHasConversationData(path string) (bool, error) {
 		return false, err
 	}
 	defer file.Close()
+	return readerHasConversationData(file)
+}
+
+// readerHasConversationData is the scan behind
+// transcriptFileHasConversationData, taking any reader. It reads to the end
+// even after the marker is found, so a read error later in the file is still
+// returned: a copy that cannot be read in full is unreadable, not a good copy
+// to resume from (#3326, review round 5).
+func readerHasConversationData(r io.Reader) (bool, error) {
 	needle := []byte(`"sessionId"`)
 	buf := make([]byte, 64*1024)
 	var carry []byte
+	found := false
 	for {
-		n, readErr := file.Read(buf)
-		if n > 0 {
+		n, readErr := r.Read(buf)
+		if n > 0 && !found {
 			window := append(carry, buf[:n]...)
-			if bytes.Contains(window, needle) {
-				return true, nil
-			}
+			found = bytes.Contains(window, needle)
 			keep := len(needle) - 1
 			if len(window) < keep {
 				keep = len(window)
@@ -820,7 +828,7 @@ func transcriptFileHasConversationData(path string) (bool, error) {
 			carry = append(carry[:0], window[len(window)-keep:]...)
 		}
 		if readErr == io.EOF {
-			return false, nil
+			return found, nil
 		}
 		if readErr != nil {
 			return false, readErr
