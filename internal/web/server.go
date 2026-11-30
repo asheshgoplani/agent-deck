@@ -116,6 +116,10 @@ type Server struct {
 	// headless self-restart.
 	inFlight atomic.Int64
 
+	// authThrottle locks a device after repeated failed owner auth
+	// (auth_throttle.go).
+	authThrottle *authThrottle
+
 	// weakTokenProxied is set once a weak owner token was in use while a
 	// request came through a local proxy (weak_token_notice.go).
 	weakTokenProxied atomic.Bool
@@ -156,6 +160,7 @@ func NewServer(cfg Config) *Server {
 		mutationLimiter:  mutationLimiter,
 		hookStatusLoader: defaultLoadHookStatuses,
 		annotationReader: &stateDBAnnotationReader{},
+		authThrottle:     newAuthThrottle(),
 		systemStats:      &systemStatsCache{},
 
 		updateInfoLoader:    update.CachedUpdateInfo,
@@ -232,7 +237,7 @@ func NewServer(cfg Config) *Server {
 	// themselves from their handlers_<feature>.go files; see routes.go.
 	s.mountFeatureRoutes(mux)
 
-	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux)))))))
+	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.throttleAuth(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))))
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,
