@@ -163,6 +163,25 @@ func TestThemeRefresh_FailedWriteIsNotRecordedAndRetried(t *testing.T) {
 	require.Equal(t, before, writes.Load(), "an unchanged, recorded theme must not be written again")
 }
 
+// Guard for the fix above: a batch that failed only because the session's
+// command already exited (the session is gone) is not an option failure.
+// Start must not turn it into its own error, or the caller's spawn check
+// could no longer report the real cause (#2099 dies-before-pane paths).
+func TestThemeRefresh_StartBatchFailedOnGoneSessionKeepsStartOK(t *testing.T) {
+	requireTmux(t)
+	s, socket := newThemeTestSession(t, "theme-gone", newThemeCfg("light"))
+	s.themeRunner = func(args []string) error {
+		// The pane's command exited before the batch reached tmux.
+		require.NoError(t, runBoundedRun(socket, "kill-session", "-t", s.Name))
+		return errors.New("can't find session")
+	}
+	require.NoError(t, s.Start(""), "a gone session is reported by the spawn check, not as an option failure")
+	s.themeMu.Lock()
+	applied := s.themeApplied
+	s.themeMu.Unlock()
+	require.False(t, applied, "a failed write must not be recorded even when Start goes on")
+}
+
 // Codex major 3: the test hook was a package global, so two sessions (or two
 // parallel tests) shared it. The resolver is per session: two sessions with
 // different resolvers, refreshed in parallel, each end on their own theme.

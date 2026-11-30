@@ -1308,12 +1308,16 @@ func (s *Session) Start(command string) error {
 	// re-applies it before every attach (sharedview.go).
 	startArgs = append(startArgs, s.windowPolicyStartArgs()...)
 	// One serialized theme write: the theme is recorded only if the whole
-	// batch succeeded. A failed batch fails Start: tmux stops a ;-chain at the
-	// first failing command, so the session would run without its theme,
-	// mouse, clipboard and key options. Every caller treats a Start error as
-	// "not started" (it records the failure; restart restores the previous
-	// binding), so the session just created is torn down rather than left
-	// running unowned; nothing is recorded, and the next Start writes again.
+	// batch succeeded. A failed batch on a live session fails Start: tmux
+	// stops a ;-chain at the first failing command, so the session would run
+	// without its theme, mouse, clipboard and key options. Every caller
+	// treats a Start error as "not started" (it records the failure; restart
+	// restores the previous binding), so the session just created is torn
+	// down rather than left running unowned. Nothing is recorded either way.
+	//
+	// A batch that failed because the session is already gone (its command
+	// exited at once) is not an option failure: Start goes on as before, so
+	// the caller's spawn check reports the death with its real cause (#2099).
 	if err := s.writeTheme(true, false, startArgs, func(args ...string) error {
 		return commandRun(s.tmuxCmd(args...))
 	}); err != nil {
@@ -1321,7 +1325,9 @@ func (s *Session) Start(command string) error {
 			slog.String("session", logging.SanitizeValue(s.Name)),
 			slog.String("error", err.Error()),
 		)
-		return s.killAfterStartFailure(fmt.Errorf("failed to apply tmux session options: %w", err))
+		if alive, probeErr := s.ProbeExists(); probeErr != nil || alive {
+			return s.killAfterStartFailure(fmt.Errorf("failed to apply tmux session options: %w", err))
+		}
 	}
 	s.installWindowPolicyHook()
 
