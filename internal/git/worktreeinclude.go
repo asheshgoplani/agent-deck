@@ -405,7 +405,9 @@ func copyEntry(root *os.Root, src, rel string, info os.FileInfo, stderr io.Write
 
 // copyFile creates rel inside root with the contents of src. The file must not
 // exist yet: O_EXCL also refuses a symbolic link at rel. The mode is the
-// source's permission bits, so the copy is never wider than the source.
+// source's permission bits, so the copy is never wider than the source. A copy
+// that fails part way is removed, so a later run does not keep a truncated file
+// as if it were already present.
 func copyFile(root *os.Root, src, rel string, mode os.FileMode) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -413,16 +415,18 @@ func copyFile(root *os.Root, src, rel string, mode os.FileMode) (err error) {
 	}
 	defer in.Close()
 
-	out, err := root.OpenFile(filepath.FromSlash(rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
+	name := filepath.FromSlash(rel)
+	out, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if cerr := out.Close(); err == nil {
-			err = cerr
-		}
-	}()
 	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = root.Remove(name)
+	}
 	return err
 }
 
@@ -438,7 +442,7 @@ func copyDir(root *os.Root, src, rel string, stderr io.Writer) error {
 
 		existing, lerr := root.Lstat(target)
 		if lerr == nil && existing.Mode()&fs.ModeSymlink != 0 {
-			warnSymlinkDest(stderr, filepath.ToSlash(target), filepath.ToSlash(target))
+			fmt.Fprintf(stderr, "worktreeinclude: skipped %s: it is a symlink in the worktree\n", filepath.ToSlash(target))
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
