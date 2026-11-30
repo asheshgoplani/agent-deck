@@ -1903,7 +1903,9 @@ func (s *Session) getPaneProcessTree() (panePID int, allPIDs []int) {
 		statusLog.Warn("pane_process_tree_probe_failed",
 			slog.String("session", logging.SanitizeValue(s.TmuxName())),
 			slog.String("error", err.Error()))
-		return 0, nil
+		// Keep what the walk found before the timeout: the escalation should
+		// still run on those pids. Only the unprobed remainder is unknown.
+		return panePID, allPIDs
 	}
 	return panePID, allPIDs
 }
@@ -2057,7 +2059,14 @@ func parsePanePID(out []byte, err error) (int, error) {
 // (claude, node, zsh, bash, sh) rather than an unrelated process that
 // reused the PID. This prevents accidentally killing random processes.
 func isOurProcess(pid int) (bool, error) {
-	out, err := procProbeOutput("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
+	return isOurProcessWithin(pid, procProbeTimeout)
+}
+
+// isOurProcessWithin is isOurProcess with an explicit probe budget, so a
+// caller that walks many pids can share one deadline instead of granting each
+// probe a fresh timeout.
+func isOurProcessWithin(pid int, budget time.Duration) (bool, error) {
+	out, err := procProbeOutputWithin(budget, "ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	if err != nil {
 		if errors.Is(err, errProbeTimeout) {
 			// Unknown, NOT "not ours": the caller must keep the pid alive and
@@ -2098,6 +2107,7 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 		spared[pid] = struct{}{}
 	}
 
+	probeDeadline := time.Now().Add(procProbeBudget)
 	var survivors []int
 	for _, pid := range oldPIDs {
 		// Never escalate against anything the respawn just created
@@ -2115,7 +2125,7 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 		// Guard against PID reuse: verify it's still one of our processes.
 		// A probe that cannot answer is logged as a timeout and left alone;
 		// calling it "not ours" would drop a live pid from the escalation.
-		ours, probeErr := isOurProcess(pid)
+		ours, probeErr := isOurProcessWithin(pid, remainingBudget(probeDeadline))
 		if errors.Is(probeErr, errProbeTimeout) {
 			respawnLog.Warn("process_probe_timeout", slog.Int("pid", pid), slog.String("error", probeErr.Error()))
 			continue

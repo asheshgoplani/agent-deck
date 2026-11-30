@@ -93,7 +93,18 @@ func sharedServiceMembers(p Prober, r *Receipt, members []Member) (shared, unkno
 	}
 	table, err := reader.Commands()
 	if err != nil {
-		return nil, nil
+		// A failed scan (timeout, or another scan already in flight) is NOT
+		// "there are no shared services": it is "argv unknown for every
+		// candidate". Returning no exemptions here made Reap treat a host-wide
+		// OpenCode service, and everything under it, as owned — exactly the
+		// situation the scan deadline exists for.
+		unknown = make(map[string]string, len(candidates))
+		reason := fmt.Sprintf(
+			"command-line scan failed (%v); ancestry cannot be classified, so nothing under it is treated as owned", err)
+		for _, m := range candidates {
+			unknown[m.Key()] = reason
+		}
+		return nil, unknown
 	}
 	shared = map[string]string{}
 	for _, m := range candidates {

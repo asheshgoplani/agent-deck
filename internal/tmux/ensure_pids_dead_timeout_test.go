@@ -40,3 +40,24 @@ func TestEnsurePIDsDead_ProbeTimeoutIsUnverifiedAndUnsignalled(t *testing.T) {
 	assert.NoError(t, cmd.Process.Signal(syscall.Signal(0)),
 		"nothing may be signalled on the strength of an unanswered probe")
 }
+
+// Once the walk budget is spent there is no time for a ps probe, but a cheap
+// signal-0 check is still enough to tell a dead pid from a live one: a dead pid
+// must not inflate the "unverified" list and keep a receipt open.
+func TestFilterAliveOurProcesses_PastDeadlineSeparatesDeadFromLive(t *testing.T) {
+	dead := exec.Command("/bin/true")
+	require.NoError(t, dead.Run())
+	deadPID := dead.Process.Pid
+
+	live := exec.Command("/bin/sleep", "30")
+	require.NoError(t, live.Start())
+	t.Cleanup(func() {
+		_ = live.Process.Kill()
+		_, _ = live.Process.Wait()
+	})
+
+	alive, unverified := filterAliveOurProcesses([]int{deadPID, live.Process.Pid}, time.Now().Add(-time.Second))
+	assert.Empty(t, alive)
+	assert.NotContains(t, unverified, deadPID, "a dead pid is not unverified")
+	assert.Contains(t, unverified, live.Process.Pid, "a live pid with no probe budget is unverified")
+}

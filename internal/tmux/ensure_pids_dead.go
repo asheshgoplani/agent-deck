@@ -136,7 +136,22 @@ func filterAliveOurProcesses(pids []int, deadline time.Time) (alive, unverified 
 			continue
 		}
 		if !time.Now().Before(deadline) {
-			unverified = append(unverified, pids[idx:]...)
+			// No budget left for a ps probe. Still distinguish dead from
+			// alive with the cheap signal-0 check, so a short overall timeout
+			// does not report an already-dead pid as "unverified".
+			for _, rest := range pids[idx:] {
+				if rest <= 0 {
+					continue
+				}
+				proc, err := os.FindProcess(rest)
+				if err != nil {
+					continue
+				}
+				if err := proc.Signal(syscall.Signal(0)); err != nil {
+					continue // dead
+				}
+				unverified = append(unverified, rest)
+			}
 			break
 		}
 		proc, err := os.FindProcess(pid)
