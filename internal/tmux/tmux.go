@@ -1998,7 +1998,7 @@ func (s *Session) paneProcessTree() (panePID int, allPIDs []int, err error) {
 	for len(queue) > 0 {
 		parent := queue[0]
 		queue = queue[1:]
-		pgrepOut, err := commandOutput(exec.Command("pgrep", "-P", strconv.Itoa(parent)))
+		pgrepOut, err := procProbeOutput("pgrep", "-P", strconv.Itoa(parent))
 		if err != nil {
 			continue
 		}
@@ -2049,9 +2049,9 @@ func parsePanePID(out []byte, err error) (int, error) {
 // (claude, node, zsh, bash, sh) rather than an unrelated process that
 // reused the PID. This prevents accidentally killing random processes.
 func isOurProcess(pid int) bool {
-	out, err := commandOutput(exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm="))
+	out, err := procProbeOutput("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	if err != nil {
-		return false // Process doesn't exist
+		return false // Process doesn't exist, or the probe timed out
 	}
 	name := strings.ToLower(strings.TrimSpace(string(out)))
 	for _, known := range []string{"claude", "node", "zsh", "bash", "sh", "cat", "npm"} {

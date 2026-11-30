@@ -1,8 +1,8 @@
 package session
 
 import (
+	"context"
 	"log/slog"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -129,7 +129,7 @@ func (i *Instance) discoverMCPChildrenFromPaneTree() {
 		return
 	}
 
-	procTable, err := exec.Command("ps", "-eo", "pid=,ppid=,comm=").Output()
+	procTable, err := psPaneProcessTable()
 	if err != nil || len(procTable) == 0 {
 		return
 	}
@@ -168,6 +168,20 @@ func (i *Instance) discoverMCPChildrenFromPaneTree() {
 			queue = append(queue, queued{pid: child, depth: childDepth})
 		}
 	}
+}
+
+// psPaneProcessTable takes the pane-tree `ps` snapshot with a deadline.
+//
+// `ps` walks /proc, and a task in uninterruptible sleep can block that walk in
+// the kernel (a swapoff or page-in stream holding the mmap lock it needs). This
+// call sits directly in KillAndWait: measured 2026-11-30, `agent-deck session
+// remove` never returned and a SIGQUIT placed the main goroutine in exactly
+// this exec. It reuses the package's whole-table ps bound and helper; on a
+// timeout discovery is skipped, the same degradation applied when ps fails.
+func psPaneProcessTable() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), psSnapshotTimeout)
+	defer cancel()
+	return boundedProcessOutput(ctx, "ps", "-eo", "pid=,ppid=,comm=")
 }
 
 // readPanePID returns the pane PID for this Instance's tmux session,

@@ -219,11 +219,26 @@ func (LinuxProber) Commands() (map[int]ProcCommand, error) {
 		if parseErr != nil {
 			continue
 		}
-		cmdline, cmdErr := os.ReadFile(filepath.Join(dir, "cmdline"))
-		if cmdErr != nil {
-			continue
+		// /proc/<pid>/cmdline is read through access_process_vm, which takes
+		// the target's mmap lock. A task in uninterruptible sleep can be stuck
+		// on that lock behind a page-in/swapoff stream, and os.ReadFile has no
+		// deadline: one such task hangs this whole scan, and every teardown
+		// that calls it. Measured 2026-11-30: `agent-deck session remove` never
+		// returned; a SIGQUIT showed it reading a cmdline here.
+		//
+		// Keep the entry (its PPID still matters to the parent walk) but do not
+		// read a cmdline from a task that cannot be relied on to answer. No
+		// shared service can be proven for it, which only makes the caller more
+		// careful: an unproven member is never exempted from the reap.
+		var args []string
+		if info.State != "D" && !info.IsZombie() {
+			cmdline, cmdErr := os.ReadFile(filepath.Join(dir, "cmdline"))
+			if cmdErr != nil {
+				continue
+			}
+			args = parseProcCmdline(cmdline)
 		}
-		table[pid] = ProcCommand{PPID: info.PPID, Args: parseProcCmdline(cmdline)}
+		table[pid] = ProcCommand{PPID: info.PPID, Args: args}
 	}
 	return table, nil
 }

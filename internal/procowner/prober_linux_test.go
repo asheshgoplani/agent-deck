@@ -237,6 +237,39 @@ func TestLinuxProber_CommandsReadsArgvAndParent(t *testing.T) {
 	assert.True(t, isOpenCodeSharedService(table[4242].Args))
 }
 
+// statLineWithState is statLine with an explicit state character, so a fixture
+// can describe an uninterruptible task without hand-counting fields.
+func statLineWithState(pid, state, start string) string {
+	return strings.Replace(statLine(pid, start), " (sh) S ", " (sh) "+state+" ", 1)
+}
+
+// A task in uninterruptible sleep must stay in the table (its PPID is still
+// part of the parent walk) but its cmdline must not be read: /proc/<pid>/cmdline
+// goes through access_process_vm and can block indefinitely behind a
+// page-in/swapoff stream. Measured 2026-11-30: `agent-deck session remove` hung
+// here while the host was in D state.
+func TestLinuxProber_CommandsSkipsCmdlineForUninterruptible(t *testing.T) {
+	root := t.TempDir()
+	write := func(pid, name, content string) {
+		require.NoError(t, os.MkdirAll(filepath.Join(root, pid), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(root, pid, name), []byte(content), 0o600))
+	}
+	write("4242", "stat", statLineWithState("4242", "D", "900"))
+	write("4242", "cmdline", "/usr/local/bin/opencode\x00serve\x00--service\x00")
+	write("4243", "stat", statLineWithState("4243", "S", "901"))
+	write("4243", "cmdline", "bash\x00")
+
+	restore := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = restore })
+
+	table, err := LinuxProber{}.Commands()
+	require.NoError(t, err)
+	require.Contains(t, table, 4242, "a D-state entry must remain for the parent walk")
+	assert.Empty(t, table[4242].Args, "cmdline must not be read for a D-state task")
+	assert.Equal(t, []string{"bash"}, table[4243].Args)
+}
+
 // Issue #2921: reading /proc/<pid>/stat of a process that exits between the
 // open and the read fails with ESRCH, not ENOENT. That is the kernel saying the
 // task behind the entry is gone, so it is death, not an unreadable identity:

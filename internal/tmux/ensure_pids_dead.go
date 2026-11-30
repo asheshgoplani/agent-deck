@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -158,7 +157,11 @@ func filterAliveOurProcesses(pids []int) []int {
 func isOurProcessLoose(pid int) bool {
 	// #nosec G204 -- "ps" is a fixed binary and the only varying arg is
 	// strconv.Itoa(int), never external input.
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	//
+	// Bounded: this runs once per PID inside EnsurePIDsDead, on the synchronous
+	// teardown path. An unbounded `ps` against a task in uninterruptible sleep
+	// hangs `session remove` outright (measured 2026-11-30).
+	out, err := procProbeOutput("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	if err != nil {
 		return false
 	}
