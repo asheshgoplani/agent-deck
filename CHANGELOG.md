@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `[updates] check_enabled = false` now turns off every automatic update check and install: the TUI, `web --no-tui`, the notify daemon, the daily timer, a controller's nudge, the timer heal and the remote sweep. A config.toml that cannot be read keeps them off too. `agent-deck update` still works. The settings label now reads "Automatic update checks".
+
 ## [1.16.42] - 2026-11-29
 
 ### Highlights

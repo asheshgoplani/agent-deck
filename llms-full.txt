@@ -1089,7 +1089,7 @@ notify_in_cli = true          # Show in CLI commands
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `auto_update` | bool | `false` | Install updates without prompting. |
-| `check_enabled` | bool | `true` | Automatic update checks and installs. `false` turns off every automatic path (TUI, `web --no-tui`, `notify-daemon`, the daily timer, remote nudges, timer heal, remote sweep); `agent-deck update` still works. A `config.toml` that does not parse keeps them off too, until it parses. The key is per host: what a controller pushes to its remotes follows the controller's `[updates]`, not the remote's. |
+| `check_enabled` | bool | `true` | Automatic update checks and installs. `false` turns off every automatic path (TUI, `web --no-tui`, `notify-daemon`, the daily timer, remote nudges, timer heal, remote sweep); `agent-deck update` still works. A `config.toml` that does not parse, or that agent-deck cannot reach (a config dir it cannot search, an unknown `HOME`), keeps them off too, until it can be read. The key is per host: what a controller pushes to its remotes follows the controller's `[updates]`, not the remote's. The daily timer does not carry a custom `XDG_CONFIG_HOME` into its environment; if you use one, also put `check_enabled = false` in `~/.config/agent-deck/config.toml` (or remove the timer with `agent-deck update --uninstall-timer`). |
 | `check_interval_hours` | int | `24` | Hours between checks. |
 | `notify_in_cli` | bool | `true` | Show updates in CLI (not just TUI). |
 
