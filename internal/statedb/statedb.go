@@ -923,7 +923,22 @@ func (s *StateDB) SaveInstance(inst *InstanceRow) error {
 	if autoName {
 		autoNameInt = 1
 	}
-	_, err := s.db.Exec(upsertInstanceSQL,
+	// Same live-claim carry-forward as saveInstancesOnce: a Devin claim
+	// committed after the pre-read above must not be replaced away.
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`UPDATE instances SET id = id WHERE 0`); err != nil {
+		return err
+	}
+	liveDevin, err := liveDevinBindings(tx)
+	if err != nil {
+		return err
+	}
+	toolData = keepLiveDevinBinding(inst.ToolData, toolData, liveDevin[inst.ID])
+	if _, err := tx.Exec(upsertInstanceSQL,
 		inst.ID, inst.Title, inst.ProjectPath, inst.GroupPath, inst.Order,
 		inst.Command, inst.Wrapper, inst.Tool, inst.Status, inst.TmuxSession, inst.TmuxSocketName,
 		inst.CreatedAt.Unix(), inst.LastAccessed.Unix(),
@@ -931,8 +946,10 @@ func (s *StateDB) SaveInstance(inst *InstanceRow) error {
 		inst.WorktreePath, inst.WorktreeRepo, inst.WorktreeBranch, inst.Account,
 		archivedAtUnix(inst.ArchivedAt), string(toolData), titleLockedInt, autoNameInt, autoNameDescription, inst.Pin,
 		inst.Status, inst.ID, inst.Status, inst.ID,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SaveInstances inserts or replaces multiple instances in a single transaction.
@@ -1018,6 +1035,7 @@ func (s *StateDB) saveInstancesOnce(insts []*InstanceRow, sweep bool) error {
 			_ = rows.Close()
 		}
 	}
+	saveAfterPreRead()
 
 	// S2 data-loss safeguard (2026-06-04 incident): for a NON-empty payload,
 	// the sweep below DELETEs every on-disk row whose id is absent from the new
@@ -1054,6 +1072,20 @@ func (s *StateDB) saveInstancesOnce(insts []*InstanceRow, sweep bool) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// A Devin session claim (ClaimDevinSessionBinding) that committed after
+	// the pre-read above must survive this save: losing it lets another
+	// instance claim the same conversation. Take the write lock first with a
+	// write that changes nothing (a write as the first statement waits on
+	// busy_timeout, unlike a read upgraded to a write), then read the live
+	// devin bindings under it; no claim can commit until this save does.
+	if _, err := tx.Exec(`UPDATE instances SET id = id WHERE 0`); err != nil {
+		return err
+	}
+	liveDevin, err := liveDevinBindings(tx)
+	if err != nil {
+		return err
+	}
 
 	// Delete rows not in the new list (sweep callers only, see SaveInstances).
 	// The upsert path (#1550) never deletes: rows it doesn't know about are
@@ -1110,6 +1142,7 @@ func (s *StateDB) saveInstancesOnce(insts []*InstanceRow, sweep bool) error {
 		if existing, ok := existingToolData[inst.ID]; ok {
 			toolData = MergeToolDataExtras(existing, toolData)
 		}
+		toolData = keepLiveDevinBinding(inst.ToolData, toolData, liveDevin[inst.ID])
 		isConductorInt := 0
 		if inst.IsConductor {
 			isConductorInt = 1
@@ -1784,6 +1817,66 @@ func (s *StateDB) ClaimDevinSessionBinding(id, sessionID string, detectedAt time
 		return tx.Commit()
 	})
 	return claimed, err
+}
+
+// saveAfterPreRead runs in saveInstancesOnce between its pre-read and its
+// write transaction. Tests commit a concurrent claim there.
+var saveAfterPreRead = func() {}
+
+// liveDevinBindings reads every stored devin binding (session id and
+// detected-at, as JSON) inside tx.
+func liveDevinBindings(tx *sql.Tx) (map[string][2]json.RawMessage, error) {
+	rows, err := tx.Query(`SELECT id, json_quote(sid), json_quote(at) FROM (
+		SELECT id,
+		       CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.devin_session_id') END AS sid,
+		       CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.devin_detected_at') END AS at
+		  FROM instances
+	) WHERE sid IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	live := map[string][2]json.RawMessage{}
+	for rows.Next() {
+		var id, sid, at string
+		if err := rows.Scan(&id, &sid, &at); err != nil {
+			return nil, err
+		}
+		live[id] = [2]json.RawMessage{json.RawMessage(sid), json.RawMessage(at)}
+	}
+	return live, rows.Err()
+}
+
+// keepLiveDevinBinding carries the stored devin binding into a saved blob
+// whose caller did not set devin_session_id: the stored value is the live
+// one (read under the save's write lock), fresher than the pre-read the
+// extras merge used. A caller that sets the key keeps its value.
+func keepLiveDevinBinding(callerToolData, toolData json.RawMessage, live [2]json.RawMessage) json.RawMessage {
+	if live[0] == nil {
+		return toolData
+	}
+	var caller map[string]json.RawMessage
+	if json.Unmarshal(callerToolData, &caller) == nil {
+		if _, set := caller["devin_session_id"]; set {
+			return toolData
+		}
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(toolData, &m); err != nil {
+		return toolData
+	}
+	if m == nil {
+		m = map[string]json.RawMessage{}
+	}
+	m["devin_session_id"] = live[0]
+	if string(live[1]) != "null" {
+		m["devin_detected_at"] = live[1]
+	}
+	out, err := json.Marshal(m)
+	if err != nil {
+		return toolData
+	}
+	return out
 }
 
 // DevinSessionIDsBoundElsewhere returns the Devin session ids that instances

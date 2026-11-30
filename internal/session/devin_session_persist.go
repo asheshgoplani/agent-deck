@@ -13,7 +13,6 @@ package session
 import (
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -102,25 +101,18 @@ func ReadDevinDetectedAtFromToolData(td json.RawMessage) time.Time {
 	return time.Unix(blob.At, 0).UTC()
 }
 
-// persistDevinSessionBinding writes the binding straight to the owning
-// statedb, mirroring persistHermesSessionBinding. Needed on two paths: the
-// async detection binds in memory only, so an immediate targeted write keeps
-// a crash between detection and the next full save from losing the id; and
-// RestartFresh clears the binding, where an omission-write would be
-// resurrected by MergeToolDataExtras carrying the old extras key forward —
-// the write must land an explicit empty value instead.
-func (i *Instance) persistDevinSessionBinding(sessionID string) {
-	now := time.Now()
+// persistDevinSessionCleared writes an explicit empty binding straight to
+// the owning statedb for RestartFresh. An omission-write would be resurrected
+// by MergeToolDataExtras carrying the old extras key forward, so the clear
+// must land an explicit empty value, and its failure is returned: the fresh
+// restart must not report success while the discarded id is still stored.
+// (Bindings are written by statedb.ClaimDevinSessionBinding.)
+func (i *Instance) persistDevinSessionCleared() error {
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
-		return db.WriteDevinSessionBinding(i.ID, sessionID, now)
+		return db.WriteDevinSessionBinding(i.ID, "", time.Now())
 	})
 	if errors.Is(err, errNoStateDB) {
-		return
+		return nil
 	}
-	if err != nil {
-		sessionLog.Warn("devin_session_bind_persist_failed",
-			slog.String("instance_id", i.ID),
-			slog.String("new_id", sessionID),
-			slog.String("error", err.Error()))
-	}
+	return err
 }

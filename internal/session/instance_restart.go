@@ -89,7 +89,8 @@ func (i *Instance) ensureClaudeSessionIDFromDiskForRestart() {
 		slog.String("reason", "jsonl_discovery_restart"))
 }
 
-func (i *Instance) clearSessionBindingForFreshStart() {
+func (i *Instance) clearSessionBindingForFreshStart() error {
+	var devinErr error
 	if IsClaudeCompatible(i.Tool) {
 		i.ClaudeSessionID = ""
 		i.ClaudeDetectedAt = time.Time{}
@@ -150,7 +151,7 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		// session; its sessions.db row is captured by detection after spawn.
 		// RestartFresh never reaches killInternal, so the clear stops the
 		// post-spawn detector itself (clearDevinBinding).
-		i.clearDevinBinding()
+		devinErr = i.clearDevinBinding()
 	}
 
 	if i.Tool == "hermes" {
@@ -212,6 +213,7 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 			}
 		}
 	}
+	return devinErr
 }
 
 func (i *Instance) recreateTmuxSession() {
@@ -1321,7 +1323,12 @@ func (i *Instance) RestartFresh() error {
 		i.hermesStartFresh = true
 	}
 
-	i.clearSessionBindingForFreshStart()
+	// A Devin binding that could not be durably cleared would be read back
+	// on the next load and resumed: fail the fresh restart before anything
+	// is torn down instead of reporting success.
+	if err := i.clearSessionBindingForFreshStart(); err != nil {
+		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+	}
 	restartFreshBindingCleared(i)
 
 	// #1775: same reasoning as the restart-fallback-recreate path above, and

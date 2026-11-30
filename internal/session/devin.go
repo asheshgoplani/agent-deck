@@ -146,8 +146,9 @@ func (i *Instance) beginDevinSpawn() {
 // bind either finishes before the clear, which then removes it, or sees the
 // advanced epoch and publishes nothing. The detector is stopped outside the
 // guard: it may be waiting for that guard to publish.
-func (i *Instance) clearDevinBinding() {
+func (i *Instance) clearDevinBinding() error {
 	i.stopDevinDetection()
+	devinClearLocking(i)
 	i.devinLifeMu.Lock()
 	defer i.devinLifeMu.Unlock()
 	i.devinMu.Lock()
@@ -162,11 +163,15 @@ func (i *Instance) clearDevinBinding() {
 	// this is set; beginDevinSpawn clears it.
 	i.devinAwaitingSpawn = true
 	i.devinMu.Unlock()
-	i.persistDevinSessionBinding("")
 	if ts := i.tmuxSession; ts != nil {
 		_ = ts.UnsetEnvironment("DEVIN_SESSION_ID")
 	}
+	return i.persistDevinSessionCleared()
 }
+
+// devinClearLocking runs in clearDevinBinding just before it takes
+// devinLifeMu. Tests use it to know the clear has reached the guard.
+var devinClearLocking = func(*Instance) {}
 
 // devinScanStart is the epoch and discovery bound a scan runs under, read
 // together under devinMu. Read separately, a fresh restart between the two

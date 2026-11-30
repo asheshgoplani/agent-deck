@@ -224,6 +224,7 @@ func TestDevinScanStart_EpochAndBoundFromOneObservation(t *testing.T) {
 		defer close(done)
 		inst.clearDevinBinding()
 	}()
+	defer func() { <-done }() // join the clear worker on every exit path
 	for k := 0; k < 1000; k++ {
 		epoch, bound := inst.devinScanStart()
 		if epoch != before && !bound.IsZero() {
@@ -299,31 +300,57 @@ func TestClaimDevinSession_TwoInstancesOneConversation(t *testing.T) {
 // left bound (the clear also writes the empty binding to the store and
 // unsets DEVIN_SESSION_ID).
 func TestRecordDevinSession_FreshRestartCannotLandMidPublish(t *testing.T) {
-	inst := &Instance{ID: "devin-mid-publish", Tool: "devin", tmuxSession: nil}
-	paused, release := make(chan struct{}), make(chan struct{})
-	old := devinRecordPublishing
+	inst := &Instance{ID: "devin-mid-publish", Tool: "devin"}
+	paused, release, clearing := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releasePublish := func() { releaseOnce.Do(func() { close(release) }) }
+	oldPublish, oldClear := devinRecordPublishing, devinClearLocking
 	devinRecordPublishing = func(*Instance) {
 		close(paused)
 		<-release
 	}
-	t.Cleanup(func() { devinRecordPublishing = old })
+	devinClearLocking = func(*Instance) { close(clearing) }
+	t.Cleanup(func() { devinRecordPublishing, devinClearLocking = oldPublish, oldClear })
 
 	epoch := inst.devinCurrentEpoch()
-	recorded := make(chan bool, 1)
-	go func() { recorded <- inst.recordDevinSession("previous-conversation", nil, epoch) }()
+	recorded, cleared := make(chan struct{}), make(chan struct{})
+	clearStarted := false
+	// Every exit path releases the paused publication and joins both workers.
+	defer func() {
+		releasePublish()
+		<-recorded
+		if clearStarted {
+			<-cleared
+		}
+	}()
+	go func() {
+		defer close(recorded)
+		inst.recordDevinSession("previous-conversation", nil, epoch)
+	}()
 	<-paused
 
-	cleared := make(chan struct{})
+	// While paused, the publication holds the lifecycle guard, so the clear
+	// can only queue behind it. Without the guard the clear would run now.
+	if inst.devinLifeMu.TryLock() {
+		inst.devinLifeMu.Unlock()
+		t.Fatal("a paused publication does not hold the binding's lifecycle guard")
+	}
+	clearStarted = true
 	go func() {
 		defer close(cleared)
 		inst.clearSessionBindingForFreshStart()
 	}()
 	select {
-	case <-cleared:
-		t.Fatal("the fresh-restart clear ran while a bind was mid-publish")
-	case <-time.After(100 * time.Millisecond):
+	case <-clearing: // the clear has reached the guard
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fresh-restart clear never reached the lifecycle guard")
 	}
-	close(release)
+	select {
+	case <-cleared:
+		t.Fatal("the fresh-restart clear completed while a bind was mid-publish")
+	default:
+	}
+	releasePublish()
 	<-recorded
 	<-cleared
 	if sid := inst.devinBindingID(); sid != "" {
@@ -434,5 +461,53 @@ func TestClaimDevinSession_UnsavedInstancesPublishNothing(t *testing.T) {
 	race()
 	if got := []string{a.devinBindingID(), b.devinBindingID()}; (got[0] == "") == (got[1] == "") {
 		t.Fatalf("bindings once saved = %q, want exactly one instance to hold contested", got)
+	}
+}
+
+// Review round 4 (#3346).
+
+// markStarted writes LastStartedAt under devinMu, which the devin status
+// scan reads with i.mu released (run with -race).
+func TestMarkStartedConcurrentWithDevinStatusScan(t *testing.T) {
+	withFastDevinDetection(t)
+	withDevinFixtureDB(t)
+	inst := &Instance{ID: "devin-mark-started", Tool: "devin", ProjectPath: devinDetectWorkspace(t), LastStartedAt: time.Now()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for k := 0; k < 100; k++ {
+			inst.markStarted()
+		}
+	}()
+	defer func() { <-done }()
+	for k := 0; k < 100; k++ {
+		inst.UpdateDevinSession()
+	}
+}
+
+// A fresh restart whose discarded-binding clear does not persist must fail
+// rather than report success while the old id is still stored.
+func TestClearSessionBindingForFreshStart_DevinPersistFailure(t *testing.T) {
+	inst := &Instance{ID: "devin-clear-fail", Tool: "devin", DevinSessionID: "discarded"}
+	prev := statedb.GetGlobal()
+	statedb.SetGlobal(nil)
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+	if err := inst.clearSessionBindingForFreshStart(); err != nil {
+		t.Fatalf("with no state database the clear failed: %v", err)
+	}
+
+	storage, err := NewStorageWithProfile("_devin_clear_fail")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	db := storage.GetDB()
+	statedb.SetGlobal(db)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close state db: %v", err)
+	}
+	inst.DevinSessionID = "discarded"
+	if err := inst.clearSessionBindingForFreshStart(); err == nil {
+		t.Fatal("the clear reported success although the empty binding was not stored")
 	}
 }
