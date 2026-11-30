@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -413,6 +414,14 @@ func isDevinProcessArgs(args string) bool {
 	return len(fields) > 0 && filepath.Base(fields[0]) == "devin"
 }
 
+// isDevinInProcessAgentArgs reports whether a devin command line is an
+// in-process agent ("devin acp --process-model=in-process"), the child a
+// pane's own devin starts when it does not use the shared daemon.
+func isDevinInProcessAgentArgs(args string) bool {
+	fields := strings.Fields(args)
+	return isDevinProcessArgs(args) && len(fields) >= 2 && fields[1] == "acp" && slices.Contains(fields[2:], "--process-model=in-process")
+}
+
 // isDevinDaemonArgs reports whether a devin command line is the shared
 // agent daemon ("devin daemon run --for-client").
 func isDevinDaemonArgs(args string) bool {
@@ -490,7 +499,14 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 			lockPIDs = append(lockPIDs, pid)
 		}
 	}
-	args := devinProcessArgs(lockPIDs)
+	args := devinProcessArgs(append(lockPIDs, pids...))
+	paneInProcess := false
+	for _, pid := range pids {
+		if isDevinInProcessAgentArgs(args[pid]) {
+			paneInProcess = true
+			break
+		}
+	}
 	held := map[string]bool{}
 	daemonHeld := false
 	for id, pid := range lockPID {
@@ -505,9 +521,11 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		}
 	}
 	if len(held) == 0 {
-		if daemonHeld {
+		if daemonHeld && !paneInProcess {
 			// A daemon-mode session's lock names the shared daemon, not
-			// its pane: ownership cannot be checked, use the fallback.
+			// its pane: ownership cannot be checked, use the fallback. A
+			// pane whose own devin runs in-process will hold a lock of its
+			// own, so a daemon elsewhere leaves it at "not yet".
 			return "", false
 		}
 		return "", true

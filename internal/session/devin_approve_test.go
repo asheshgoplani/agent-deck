@@ -108,6 +108,35 @@ func TestDevinOwnedSession_DaemonHeldLocksAreNotAttributable(t *testing.T) {
 	}
 }
 
+// A pane whose own devin runs in-process (its tree has the "devin acp
+// --process-model=in-process" child) holds no lock before its first prompt.
+// A daemon-mode devin elsewhere, in the same folder, must not make it fall
+// back to the time-bound scan and bind that devin's conversation: the pane
+// stays "not yet" until it holds a lock of its own.
+func TestDevinOwnedSession_InProcessPaneIgnoresUnrelatedDaemon(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	launch := time.Now().Add(-time.Minute)
+	writeDevinFixtureSession(t, dbPath, "daemon-mode-conversation", ws, time.Now(), time.Now(), "")
+	writeDevinLock(t, dbPath, "daemon-mode-conversation", 1100)
+
+	inst := &Instance{ID: "devin-in-process-pane", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+	withDevinPaneTrees(t, map[string][]int{inst.ID: {1000, 1001}})
+	withDevinProcessArgs(t, map[int]string{
+		1000: "devin",
+		1001: "/opt/devin/bin/devin acp --process-model=in-process", // no lock yet
+		1100: "/opt/devin/bin/devin daemon run --for-client",        // outside agent-deck
+	})
+	if sid, checked := inst.devinOwnedSession(); !checked || sid != "" {
+		t.Fatalf("devinOwnedSession = %q, checked %v; want a checked \"not yet\"", sid, checked)
+	}
+	inst.UpdateDevinSession()
+	if got := inst.devinBindingID(); got != "" {
+		t.Fatalf("bound %q, the daemon-mode devin's conversation", got)
+	}
+}
+
 func TestIsDevinProcessArgs(t *testing.T) {
 	for args, want := range map[string]bool{
 		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin acp --process-model=in-process": true,
