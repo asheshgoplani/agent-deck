@@ -13,6 +13,7 @@ name: Dependabot auto-merge
 #     rule exactly as a manual merge would.
 #   - It skips major bumps and any PR that touches .github/ (workflows, actions,
 #     intake config); those keep the normal review path.
+#   - If a later push makes the PR stop qualifying, it turns auto-merge off.
 #
 # Security posture: pull_request_target runs with base-repo permissions. This
 # job never checks out or executes PR code. It reads PR metadata via
@@ -107,3 +108,18 @@ jobs:
           set -euo pipefail
           gh pr merge --auto --squash "${PR_URL}"
           echo "Auto-merge enabled. GitHub merges once the required review and required checks pass."
+
+      # A later push can make a PR stop qualifying (a major bump, a .github/
+      # file, or a commit that fetch-metadata refuses). Auto-merge set by an
+      # earlier run would still be on, so switch it off. !cancelled() lets this
+      # run after a failed step too; the decision then is not 'true'.
+      - name: Turn off auto-merge (no longer eligible)
+        id: disable
+        if: "!cancelled() && steps.decide.outputs.eligible != 'true' && github.event.pull_request.auto_merge != null"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          gh pr merge --disable-auto "${PR_URL}"
+          echo "Auto-merge turned off. The PR is back on the normal review path."

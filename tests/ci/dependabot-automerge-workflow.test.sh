@@ -162,6 +162,14 @@ expect "empty file list, count claims files" eligible=false "$PATCH" '{"changed_
 expect "PR lookup fails" eligible=false "$PATCH" '{"changed_files":2}' "$(files_pages 2)" pr
 expect "file listing fails" eligible=false "$PATCH" '{"changed_files":2}' "$(files_pages 2)" files
 expect "changed_files missing" eligible=false "$PATCH" '{}' "$(files_pages 2)"
+# Counting: the list is captured with $(...), which strips the final newline.
+# The count must still be exact at the smallest size, at a page boundary, and
+# with a file name that holds a newline (jq's @tsv escapes it to one line).
+expect "exactly 1 file" eligible=true "$PATCH" '{"changed_files":1}' "$(files_pages 1)"
+expect "exactly 100 files (one full page)" eligible=true "$PATCH" '{"changed_files":100}' "$(files_pages 100)"
+expect "file name with a newline counts once" eligible=true "$PATCH" '{"changed_files":2}' \
+  "$(files_pages 1 '{"filename":"docs/a\nb.md"}')"
+expect "1 file but count says 2" eligible=false "$PATCH" '{"changed_files":2}' "$(files_pages 1)"
 
 if grep -q 'per_page=100' "$TMP/350_files_across_4_pages__all_plain.gh" 2>/dev/null; then
   pass "file list is read through the paginated pulls/N/files API"
@@ -186,6 +194,45 @@ if grep -Fq "\"if\": \"steps.decide.outputs.eligible == 'true'\"" <<<"$MERGE"; t
   pass "the merge step is gated on the eligibility decision"
 else
   fail "the merge step must be gated on steps.decide.outputs.eligible == 'true'"
+fi
+
+# (4) A PR that stops qualifying (a later push, a non-dependabot commit, a
+# failed metadata check) gets auto-merge switched off again, if it was on.
+step_field() {
+  yq_get '([s for s in wf["jobs"]["automerge"]["steps"] if s.get("id") == "disable"] or [{}])[0].get("'"$1"'")'
+}
+OFF_IF=$(step_field if)
+WANT_OFF_IF='"!cancelled() && steps.decide.outputs.eligible != '"'"'true'"'"' && github.event.pull_request.auto_merge != null"'
+if [[ "$OFF_IF" == "$WANT_OFF_IF" ]]; then
+  pass "auto-merge is turned off when the PR is not eligible (also after a failed step)"
+else
+  fail "disable step if must be exactly $WANT_OFF_IF, got $OFF_IF"
+fi
+OFF_RUN=$(step_field run)
+OFF_ENV=$(step_field env)
+if [[ "$OFF_RUN" == null ]]; then
+  fail "no disable step (id: disable) found"
+else
+  python3 -I -c 'import json,sys; sys.stdout.write(json.loads(sys.argv[1]))' "$OFF_RUN" >"$TMP/disable.sh"
+  if grep -Fq '${{' "$TMP/disable.sh"; then
+    fail 'disable step must take its inputs through env:, not ${{ }} in run:'
+  fi
+  if [[ "$(python3 -I -c 'import json,sys; print((json.loads(sys.argv[1]) or {}).get("PR_URL",""))' "$OFF_ENV")" == '${{ github.event.pull_request.html_url }}' ]]; then
+    pass "disable step gets the PR url through env:"
+  else
+    fail "disable step must set PR_URL from github.event.pull_request.html_url in env:"
+  fi
+  mkdir -p "$TMP/offbin"
+  printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >>"$FAKE_GH_LOG"' >"$TMP/offbin/gh"
+  chmod +x "$TMP/offbin/gh"
+  : >"$TMP/disable.gh"
+  if env -i PATH="$TMP/offbin:$PATH" HOME="$TMP" FAKE_GH_LOG="$TMP/disable.gh" GH_TOKEN=x \
+      PR_URL='https://github.com/owner/repo/pull/42' bash -e "$TMP/disable.sh" >"$TMP/disable.log" 2>&1 \
+     && [[ "$(cat "$TMP/disable.gh")" == "pr merge --disable-auto https://github.com/owner/repo/pull/42" ]]; then
+    pass "disable step runs 'gh pr merge --disable-auto <PR url>'"
+  else
+    fail "disable step must run 'gh pr merge --disable-auto \$PR_URL' (gh calls: $(tr '\n' '|' <"$TMP/disable.gh"))"
+  fi
 fi
 
 if [[ "$ERRORS" -ne 0 ]]; then
