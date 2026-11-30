@@ -180,6 +180,17 @@ func (s *Server) handleSessionByAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Chat send: POST /api/sessions/{id}/send queues a message through the
+	// send queue, GET /api/sessions/{id}/send-status reads its delivery.
+	if action == "send" {
+		s.handleSessionSend(w, r, sessionID)
+		return
+	}
+	if action == "send-status" {
+		s.handleSessionSendStatus(w, r, sessionID)
+		return
+	}
+
 	// Worktree sub-route: POST /api/sessions/{id}/worktree/finish
 	// (issue #1126 — closes the "Finish worktree" MISSING row in
 	// tests/web/PARITY_MATRIX.md, mirrors TUI W/shift+w + CLI

@@ -1,0 +1,303 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
+	"github.com/asheshgoplani/agent-deck/internal/session"
+)
+
+var sendTestSeq atomic.Int64
+
+type sendTestEnv struct {
+	srv     *Server
+	id      string
+	workers []string
+}
+
+// newSendTestServer serves one stopped-or-running fake session under a
+// session id no other test uses, so the shared test profile's send queue
+// never mixes two tests' records.
+func newSendTestServer(t *testing.T, cfg Config, running bool) *sendTestEnv {
+	t.Helper()
+	env := &sendTestEnv{id: fmt.Sprintf("send-test-%d", sendTestSeq.Add(1))}
+	inst := session.NewInstanceWithTool("chat", t.TempDir(), "claude")
+	inst.ID = env.id
+	inst.ClaudeSessionID = "conversation-1"
+	cfg.ListenAddr = "127.0.0.1:0"
+	env.srv = NewServer(cfg)
+	service := NewSessionDataService("")
+	service.openStorage = func(string) (storageLoader, error) {
+		return &fakeStorage{instances: []*session.Instance{inst}, profile: "_test"}, nil
+	}
+	env.srv.menuData = service
+
+	oldWorker, oldRunning := chatSendWorker, chatSessionRunning
+	t.Cleanup(func() { chatSendWorker, chatSessionRunning = oldWorker, oldRunning })
+	chatSendWorker = func(profile, id string) error {
+		env.workers = append(env.workers, profile+"/"+id)
+		return nil
+	}
+	chatSessionRunning = func(*session.Instance) bool { return running }
+	return env
+}
+
+func sendQueueTestDir(t *testing.T) string {
+	t.Helper()
+	dir, err := session.GetProfileDir("_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sendqueue.Dir(dir)
+}
+
+func (e *sendTestEnv) records(t *testing.T) []*sendqueue.Record {
+	t.Helper()
+	records, err := sendqueue.List(sendQueueTestDir(t), e.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return records
+}
+
+type sendTestRequest struct {
+	method, path, body string
+	origin             string
+	bearer             string
+}
+
+func (e *sendTestEnv) do(req sendTestRequest) *httptest.ResponseRecorder {
+	if req.method == "" {
+		req.method = http.MethodPost
+	}
+	if req.path == "" {
+		req.path = "/api/sessions/" + e.id + "/send"
+	}
+	r := newLocalRequest(req.method, req.path, strings.NewReader(req.body))
+	r.Header.Set("Content-Type", "application/json")
+	if req.origin != "" {
+		r.Header.Set("Origin", req.origin)
+	}
+	if req.bearer != "" {
+		r.Header.Set("Authorization", "Bearer "+req.bearer)
+	}
+	rr := httptest.NewRecorder()
+	e.srv.Handler().ServeHTTP(rr, r)
+	return rr
+}
+
+func sendBody(text, clientID string) string {
+	b, _ := json.Marshal(map[string]string{"text": text, "client_id": clientID})
+	return string(b)
+}
+
+type sendResponse struct {
+	SendID   string `json:"send_id"`
+	ClientID string `json:"client_id"`
+	State    string `json:"state"`
+	Final    bool   `json:"final"`
+	Created  bool   `json:"created"`
+}
+
+func decodeSendResponse(t *testing.T, rr *httptest.ResponseRecorder) sendResponse {
+	t.Helper()
+	var resp sendResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode %s: %v", rr.Body.String(), err)
+	}
+	return resp
+}
+
+func TestSessionSendQueuesOneRecordPerClientID(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	message := "你好\nrun `echo $HOME`; then stop"
+	before := time.Now()
+
+	first := env.do(sendTestRequest{body: sendBody(message, "client-0001"), origin: "http://localhost"})
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first send: status=%d body=%s", first.Code, first.Body.String())
+	}
+	got := decodeSendResponse(t, first)
+	if got.SendID == "" || got.State != sendqueue.StateQueued || got.Final || !got.Created || got.ClientID != "client-0001" {
+		t.Fatalf("first send response: %+v", got)
+	}
+
+	retry := env.do(sendTestRequest{body: sendBody(message, "client-0001"), origin: "http://localhost"})
+	if retry.Code != http.StatusAccepted {
+		t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	again := decodeSendResponse(t, retry)
+	if again.SendID != got.SendID || again.Created {
+		t.Fatalf("retry queued again: first %+v retry %+v", got, again)
+	}
+
+	records := env.records(t)
+	if len(records) != 1 {
+		t.Fatalf("records=%d want 1: %+v", len(records), records)
+	}
+	rec := records[0]
+	deadline, err := time.Parse(time.RFC3339Nano, rec.Deadline)
+	if err != nil || deadline.Before(before.Add(sendqueue.DefaultRetryBudget-time.Minute)) {
+		t.Fatalf("deadline=%q err=%v", rec.Deadline, err)
+	}
+	if rec.SendID != got.SendID || rec.Message != message || rec.Sender != "web" ||
+		rec.Key != "web-send:"+env.id+":client-0001" || !rec.RequireInputPrompt || !rec.IgnoreBudget ||
+		rec.State != sendqueue.StateQueued || rec.ClaudeSessionID != "conversation-1" || rec.Tool != "claude" {
+		t.Fatalf("unexpected record: %+v", rec)
+	}
+	want := "_test/" + env.id
+	if len(env.workers) != 2 || env.workers[0] != want || env.workers[1] != want {
+		t.Fatalf("workers=%v want two starts of %s", env.workers, want)
+	}
+
+	other := env.do(sendTestRequest{body: sendBody(message, "client-0002"), origin: "http://localhost"})
+	if other.Code != http.StatusAccepted || decodeSendResponse(t, other).SendID == got.SendID {
+		t.Fatalf("a new client_id must queue a new send: status=%d body=%s", other.Code, other.Body.String())
+	}
+	if n := len(env.records(t)); n != 2 {
+		t.Fatalf("records=%d want 2", n)
+	}
+}
+
+func TestSessionSendWorkerStartFailureStillQueues(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	chatSendWorker = func(string, string) error { return fmt.Errorf("no binary") }
+	rr := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"})
+	if rr.Code != http.StatusAccepted || !strings.Contains(rr.Body.String(), `"warning"`) {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if n := len(env.records(t)); n != 1 {
+		t.Fatalf("records=%d want 1", n)
+	}
+}
+
+func TestSessionSendRefusals(t *testing.T) {
+	const local = "http://localhost"
+	ok := sendBody("hello", "client-0001")
+	for _, tc := range []struct {
+		name     string
+		cfg      Config
+		stopped  bool
+		req      sendTestRequest
+		wantCode int
+		wantErr  string
+	}{
+		{name: "read-only", cfg: Config{ReadOnly: true, WebMutations: true}, req: sendTestRequest{body: ok, origin: local}, wantCode: 403, wantErr: ErrCodeReadOnly},
+		{name: "mutations off", cfg: Config{}, req: sendTestRequest{body: ok, origin: local}, wantCode: 403, wantErr: ErrCodeForbidden},
+		{name: "missing token", cfg: Config{WebMutations: true, Token: "secret"}, req: sendTestRequest{body: ok, origin: local}, wantCode: 401, wantErr: ErrCodeUnauthorized},
+		{name: "wrong token", cfg: Config{WebMutations: true, Token: "secret"}, req: sendTestRequest{body: ok, origin: local, bearer: "nope"}, wantCode: 401, wantErr: ErrCodeUnauthorized},
+		{name: "missing csrf origin with token", cfg: Config{WebMutations: true, Token: "secret"}, req: sendTestRequest{body: ok, bearer: "secret"}, wantCode: 403, wantErr: ErrCodeCSRF},
+		{name: "cross origin", cfg: Config{WebMutations: true}, req: sendTestRequest{body: ok, origin: "https://evil.example"}, wantCode: 403, wantErr: ErrCodeCSRF},
+		{name: "unknown session", cfg: Config{WebMutations: true}, req: sendTestRequest{path: "/api/sessions/missing/send", body: ok, origin: local}, wantCode: 404, wantErr: ErrCodeNotFound},
+		{name: "bad json", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "empty text", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody(" \n\t", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "oversized text", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody(strings.Repeat("x", maxChatSendBytes+1), "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "missing client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":"hello"}`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "bad client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("hello", "../../etc"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "not running", cfg: Config{WebMutations: true}, stopped: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 409, wantErr: ErrCodeBadRequest},
+		{name: "wrong method", cfg: Config{WebMutations: true}, req: sendTestRequest{method: http.MethodGet}, wantCode: 405, wantErr: ErrCodeMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSendTestServer(t, tc.cfg, !tc.stopped)
+			rr := env.do(tc.req)
+			if rr.Code != tc.wantCode || !strings.Contains(rr.Body.String(), `"`+tc.wantErr+`"`) {
+				t.Fatalf("status=%d want %d %s, body=%s", rr.Code, tc.wantCode, tc.wantErr, rr.Body.String())
+			}
+			if n := len(env.records(t)); n != 0 {
+				t.Fatalf("a refused send queued %d records", n)
+			}
+			if len(env.workers) != 0 {
+				t.Fatalf("a refused send started workers: %v", env.workers)
+			}
+		})
+	}
+}
+
+func TestSessionSendAcceptsTokenWithSameOrigin(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true, Token: "secret"}, true)
+	rr := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost", bearer: "secret"})
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestSessionSendStatusListsOnlyThisSession(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true, Token: "secret"}, true)
+	dir := sendQueueTestDir(t)
+	now := time.Now()
+	queue := func(sessionID, message, key string) *sendqueue.Record {
+		t.Helper()
+		s := sendqueue.Send{SessionID: sessionID, Running: true, Message: message, Sender: "web", Key: key}
+		var rec *sendqueue.Record
+		var err error
+		if key == "" {
+			rec, err = sendqueue.Enqueue("_test", dir, s, now)
+		} else {
+			rec, _, err = sendqueue.EnqueueOnce("_test", dir, s, now)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	// Older finished sends beyond the cap are left out; unfinished ones never are.
+	pending := queue(env.id, "still queued", "web-send:"+env.id+":client-0000")
+	var finished []*sendqueue.Record
+	for i := 0; i < maxChatSendStatus+3; i++ {
+		rec := queue(env.id, fmt.Sprintf("done %d", i), "")
+		if _, err := sendqueue.Update(dir, rec.SendID, now, func(r *sendqueue.Record) {
+			r.State, r.Reason = sendqueue.StateFailed, "target busy"
+		}); err != nil {
+			t.Fatal(err)
+		}
+		finished = append(finished, rec)
+	}
+	queue("send-test-other", "not mine", "web-send:send-test-other:client-0000")
+
+	if rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"}); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("no token: status=%d", rr.Code)
+	}
+	rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status", bearer: "secret"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	var body struct {
+		Sends []chatSendStatus `json:"sends"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Sends) != maxChatSendStatus+1 {
+		t.Fatalf("sends=%d want %d", len(body.Sends), maxChatSendStatus+1)
+	}
+	first := body.Sends[0]
+	if first.SendID != pending.SendID || first.ClientID != "client-0000" || first.Final || first.State != sendqueue.StateQueued || first.Message != "still queued" {
+		t.Fatalf("pending send: %+v", first)
+	}
+	if body.Sends[1].SendID != finished[3].SendID {
+		t.Fatalf("oldest kept finished send=%s want %s", body.Sends[1].SendID, finished[3].SendID)
+	}
+	last := body.Sends[len(body.Sends)-1]
+	if last.SendID != finished[len(finished)-1].SendID || !last.Final || last.State != sendqueue.StateFailed || last.Reason != "target busy" || last.ClientID != "" {
+		t.Fatalf("newest send: %+v", last)
+	}
+	for _, s := range body.Sends {
+		if s.Message == "not mine" {
+			t.Fatalf("another session's send leaked: %+v", s)
+		}
+	}
+
+	if rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/missing/send-status", bearer: "secret"}); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: status=%d", rr.Code)
+	}
+	if rr := env.do(sendTestRequest{method: http.MethodPost, path: "/api/sessions/" + env.id + "/send-status", origin: "http://localhost", bearer: "secret"}); rr.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST send-status: status=%d", rr.Code)
+	}
+}
