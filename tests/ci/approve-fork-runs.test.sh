@@ -621,5 +621,116 @@ while read -r p; do
   if grep -qxF "safe $p" "$TMP/check.out"; then ok "check_paths: $p is safe"; else bad "check_paths: $p not safe"; fi
 done < "$TMP/safe.txt"
 
+# 15. The built-in sensitive-path list always applies (round-5 Codex High).
+#     SENSITIVE_EXTRA_RE (and SENSITIVE_RE, its old name) may only ADD
+#     patterns: a never-matching ('a^') or empty value cannot shrink the list,
+#     and an invalid regex stops the script before any gh call. PRs 150-158
+#     touch a workflow, release files (.goreleaser.yml, CHANGELOG.md, a release
+#     script), .npmrc, a package manifest and lockfiles; PR 101 is the safe
+#     control. They live in a copy of the fixture world (fx-env) so the counts
+#     above do not change.
+cp -R "$TMP/fx" "$TMP/fx-env"
+ENV_PRS="150:.github/workflows/release.yml 151:.goreleaser.yml 152:CHANGELOG.md 153:scripts/release-readiness.sh 154:.npmrc 155:tests/web/package.json 156:package-lock.json 157:internal/web/yarn.lock 158:go.sum"
+for pair in $ENV_PRS; do
+  n="${pair%%:*}" f="${pair#*:}" h="$(S "env$n")"
+  printf '%s\n' "$f" | files_json > "$TMP/fx-env/files-$n"
+  compare_json < "$TMP/fx-env/files-$n" > "$TMP/fx-env/compare-$h"
+  jq -n --arg n "$n" --arg sha "$h" \
+    '{number: ($n | tonumber), state: "open", head: {sha: $sha, repo: {full_name: "env\($n)/agent-deck", fork: true}}, base: {ref: "main"}, changed_files: 1}' > "$TMP/fx-env/pull-$n"
+  jq --arg n "$n" --arg sha "$h" \
+    '. + [{number: ($n | tonumber), state: "open", head: {sha: $sha, ref: "b\($n)", repo: {full_name: "env\($n)/agent-deck", fork: true}}, base: {ref: "main"}, user: {login: "env\($n)"}, title: "env \($n)"}]' \
+    "$TMP/fx-env/prs.json" > "$TMP/fx-env/prs.tmp" && mv "$TMP/fx-env/prs.tmp" "$TMP/fx-env/prs.json"
+  jq --arg n "$n" --arg sha "$h" \
+    '.workflow_runs += [{id: ("\($n)0" | tonumber), head_sha: $sha, name: "CI", head_repository: {full_name: "env\($n)/agent-deck"}, event: "pull_request", head_branch: "b\($n)", pull_requests: [], status: "completed", conclusion: "action_required"}] | .total_count = (.workflow_runs | length)' \
+    "$TMP/fx-env/runs.json" > "$TMP/fx-env/runs.tmp" && mv "$TMP/fx-env/runs.tmp" "$TMP/fx-env/runs.json"
+done
+env_only=(--pr 101)
+for pair in $ENV_PRS; do env_only+=(--pr "${pair%%:*}"); done
+# run_env <name> <env assignment...> -- <script args...>
+run_env() {
+  local name="$1"; shift
+  local envs=()
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  : > "$TMP/$name.posts"; : > "$TMP/$name.calls"; mkdir -p "$TMP/state-$name"
+  local rc=0
+  env -u SENSITIVE_RE -u SENSITIVE_EXTRA_RE GH_STUB_FX="$TMP/fx-env" GH_STUB_STATE="$TMP/state-$name" \
+    GH_STUB_POSTS="$TMP/$name.posts" GH_STUB_CALLS="$TMP/$name.calls" PATH="$TMP/bin:$PATH" "${envs[@]}" \
+    bash "$SCRIPT" "$@" > "$TMP/$name.out" 2>&1 || rc=$?
+  echo "$rc" > "$TMP/$name.rc"
+}
+run_env env_base -- --approve "${env_only[@]}"
+expect_rc env_base 0
+expect_posts env_base "11 12"
+for var in SENSITIVE_RE SENSITIVE_EXTRA_RE; do
+  for v in nomatch empty; do
+    val='a^'; [ "$v" = empty ] && val=''
+    name="env_${var}_$v"
+    run_env "$name" "$var=$val" -- --approve "${env_only[@]}"
+    expect_rc "$name" 0
+    expect_posts "$name" "11 12"
+    expect_class "$name" 101 safe
+    for pair in $ENV_PRS; do expect_class "$name" "${pair%%:*}" SENSITIVE; done
+    expect_out "$name" "touches: .github/workflows/release.yml"
+    expect_out "$name" "touches: .npmrc"
+    expect_out "$name" "touches: package-lock.json"
+    expect_out "$name" "held: sensitive paths"
+    expect_no_out "$name" "approved 1 of 1 runs"
+  done
+  # An invalid regex fails closed: exit 2 before any gh call, nothing approved.
+  name="env_${var}_invalid"
+  run_env "$name" "$var=(" -- --approve "${env_only[@]}"
+  expect_rc "$name" 2
+  expect_posts "$name" ""
+  if [ -s "$TMP/$name.calls" ]; then bad "$name: gh was called"; else ok "$name: no gh calls"; fi
+  expect_out "$name" "invalid $var"
+  # A value starting with '-' is a pattern, not a grep option.
+  name="env_${var}_dash"
+  run_env "$name" "$var=-v" -- --approve "${env_only[@]}"
+  expect_posts "$name" "11 12"
+  for pair in $ENV_PRS; do expect_class "$name" "${pair%%:*}" SENSITIVE; done
+  # --check-paths keeps the built-in list too, and rejects an invalid regex.
+  for v in nomatch empty invalid; do
+    case "$v" in nomatch) val='a^' ;; empty) val='' ;; invalid) val='(' ;; esac
+    name="envcheck_${var}_$v"
+    rc=0
+    env -u SENSITIVE_RE -u SENSITIVE_EXTRA_RE "$var=$val" bash "$SCRIPT" --check-paths < "$TMP/sensitive.txt" > "$TMP/$name.out" 2>&1 || rc=$?
+    if [ "$v" = invalid ]; then
+      [ "$rc" = 2 ] && ok "$name: exit 2" || bad "$name: exit $rc, want 2"
+      if grep -q '^safe ' "$TMP/$name.out"; then bad "$name: printed a safe path"; else ok "$name: no path printed safe"; fi
+    else
+      [ "$rc" = 0 ] && ok "$name: exit 0" || bad "$name: exit $rc"
+      missed="$(while read -r p; do grep -qxF "SENSITIVE $p" "$TMP/$name.out" || echo "$p"; done < "$TMP/sensitive.txt")"
+      [ -z "$missed" ] && ok "$name: every built-in sensitive path stays SENSITIVE" || bad "$name: not SENSITIVE: $(echo $missed)"
+    fi
+  done
+done
+# The extra pattern adds: a path only it matches is SENSITIVE and held.
+run_env env_extra_adds 'SENSITIVE_EXTRA_RE=^internal/ui/home\.go$' -- --approve "${env_only[@]}"
+expect_rc env_extra_adds 0
+expect_posts env_extra_adds ""
+expect_class env_extra_adds 101 SENSITIVE
+expect_out env_extra_adds "touches: internal/ui/home.go"
+run_env env_extra_include 'SENSITIVE_EXTRA_RE=^internal/ui/home\.go$' -- --approve --include 101 "${env_only[@]}"
+expect_posts env_extra_include "11 12"
+# A grep failure while matching (exit 2) holds the PR as UNCERTAIN, and makes
+# --check-paths exit 2; it never reads as "no sensitive path".
+mkdir -p "$TMP/badgrep"
+printf '#!/bin/sh\ncase "$*" in *npmrc*) exit 2 ;; esac\nexec %s "$@"\n' "$(command -v grep)" > "$TMP/badgrep/grep"
+chmod +x "$TMP/badgrep/grep"
+: > "$TMP/env_grepfail.posts"; : > "$TMP/env_grepfail.calls"; mkdir -p "$TMP/state-env_grepfail"
+rc=0
+env -u SENSITIVE_RE -u SENSITIVE_EXTRA_RE GH_STUB_FX="$TMP/fx-env" GH_STUB_STATE="$TMP/state-env_grepfail" \
+  GH_STUB_POSTS="$TMP/env_grepfail.posts" GH_STUB_CALLS="$TMP/env_grepfail.calls" PATH="$TMP/badgrep:$TMP/bin:$PATH" \
+  bash "$SCRIPT" --approve --include 101 "${env_only[@]}" > "$TMP/env_grepfail.out" 2>&1 || rc=$?
+echo "$rc" > "$TMP/env_grepfail.rc"
+expect_posts env_grepfail ""
+expect_class env_grepfail 101 UNCERTAIN
+expect_out env_grepfail "uncertain: sensitive-path check failed"
+rc=0
+printf 'internal/ui/home.go\n' | PATH="$TMP/badgrep:$PATH" bash "$SCRIPT" --check-paths > "$TMP/envcheck_grepfail.out" 2>&1 || rc=$?
+[ "$rc" = 2 ] && ok "envcheck_grepfail: exit 2" || bad "envcheck_grepfail: exit $rc, want 2"
+if grep -q '^safe ' "$TMP/envcheck_grepfail.out"; then bad "envcheck_grepfail: printed safe"; else ok "envcheck_grepfail: nothing printed safe"; fi
+
 echo
 if [ "$ERRORS" -eq 0 ]; then echo "PASS: approve-fork-runs"; else echo "FAILED: $ERRORS check(s)"; exit 1; fi
