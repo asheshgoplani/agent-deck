@@ -48,6 +48,38 @@ func secretsUseConfig(t *testing.T, cfg *UserConfig) *SecretStore {
 	return store
 }
 
+// secretsRequireNoCopyOnDisk fails when any file under HOME or the
+// agent-deck data dir, other than the store's own values file, holds value.
+func secretsRequireNoCopyOnDisk(t *testing.T, store *SecretStore, value string) {
+	t.Helper()
+	runtimeDir, err := runtimeDataPath("")
+	if err != nil {
+		t.Fatalf("runtimeDataPath: %v", err)
+	}
+	roots := []string{os.Getenv("HOME"), filepath.Dir(filepath.Clean(runtimeDir))}
+	storeFile := filepath.Join(store.dir, secretsValuesFile)
+	scanned := 0
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !d.Type().IsRegular() || path == storeFile {
+				return nil
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			scanned++
+			if strings.Contains(string(b), value) {
+				t.Errorf("a copy of the secret is left on disk: %s", path)
+			}
+			return nil
+		})
+	}
+	if scanned == 0 {
+		t.Errorf("scanned no files under %v", roots)
+	}
+}
+
 func secretsSet(t *testing.T, store *SecretStore, name, value string) {
 	t.Helper()
 	if err := store.Set(name, []byte(value)); err != nil {
@@ -244,6 +276,14 @@ func TestSecretStore_KeychainBackendsKeepValueOffArgv(t *testing.T) {
 			if err != nil || string(got) != value {
 				t.Fatalf("Get = %q, %v", got, err)
 			}
+			// A printable value that looks like hex must come back as typed.
+			secretsSet(t, store, "hexlike", "0a0b0c")
+			if got, err := store.Get("hexlike"); err != nil || string(got) != "0a0b0c" {
+				t.Fatalf("hex-looking value: Get = %q, %v", got, err)
+			}
+			if err := store.Delete("hexlike"); err != nil {
+				t.Fatalf("Delete hexlike: %v", err)
+			}
 			infos, _ := store.List()
 			if len(infos) != 1 || infos[0].Backend != backend {
 				t.Fatalf("List = %+v", infos)
@@ -282,17 +322,9 @@ func TestSecretEnv_ToolEnvRefReachesProcessNotCommandLine(t *testing.T) {
 	if strings.Contains(prefix, "sk-tool-SECRET") || strings.Contains(prefix, "secret:openai") {
 		t.Fatalf("secret value or ref is in the pane command line:\n%s", prefix)
 	}
-	if got := loc4RunPrefix(t, prefix, "SEC_API_KEY"); got != value {
-		t.Fatalf("secret did not reach the process: got %q", got)
-	}
-	if got := loc4RunPrefix(t, prefix, "PLAIN_VAR"); got != "plain-value" {
-		t.Fatalf("plain env lost: got %q", got)
-	}
+	// Two builds before a run share one file, so the command is stable.
 	if again := inst.buildEnvSourceCommand(); again != prefix {
 		t.Errorf("command is not deterministic across builds:\n%s\n%s", prefix, again)
-	}
-	if strings.Contains(logs.String(), "sk-tool-SECRET") {
-		t.Fatalf("logs carry the secret:\n%s", logs.String())
 	}
 	dir, _ := runtimeDataPath(launchEnvDirName)
 	entries, _ := os.ReadDir(dir)
@@ -305,6 +337,25 @@ func TestSecretEnv_ToolEnvRefReachesProcessNotCommandLine(t *testing.T) {
 			t.Errorf("launch env file %s mode %v, want 0600", e.Name(), fi.Mode().Perm())
 		}
 	}
+	out, err := exec.Command("bash", "-c", prefix+`printf '%s|%s' "$SEC_API_KEY" "$PLAIN_VAR"`).CombinedOutput()
+	if err != nil || string(out) != value+"|plain-value" {
+		t.Fatalf("env did not reach the process: %q (%v)", out, err)
+	}
+	if strings.Contains(logs.String(), "sk-tool-SECRET") {
+		t.Fatalf("logs carry the secret:\n%s", logs.String())
+	}
+	// The file is deleted once read: the store is the only copy left.
+	secretsRequireNoCopyOnDisk(t, store, value)
+	// A re-run of the same command finds no file and says so; a new build
+	// writes a fresh one from the store.
+	rerun, _ := exec.Command("bash", "-c", prefix+`printf '[%s]' "${SEC_API_KEY-unset}"`).CombinedOutput()
+	if !strings.Contains(string(rerun), "[unset]") || !strings.Contains(string(rerun), "already used") {
+		t.Fatalf("re-run of a used command: %s", rerun)
+	}
+	if got := loc4RunPrefix(t, inst.buildEnvSourceCommand(), "SEC_API_KEY"); got != value {
+		t.Fatalf("a new build did not rewrite the file from the store: got %q", got)
+	}
+	secretsRequireNoCopyOnDisk(t, store, value)
 }
 
 func TestSecretEnv_GroupAndRestartRefs(t *testing.T) {
@@ -322,11 +373,9 @@ func TestSecretEnv_GroupAndRestartRefs(t *testing.T) {
 			t.Fatalf("%s is in the command line:\n%s", leaked, prefix)
 		}
 	}
-	if got := loc4RunPrefix(t, prefix, "GROUP_KEY"); got != "group-SECRET-1" {
-		t.Fatalf("group secret: got %q", got)
-	}
-	if got := loc4RunPrefix(t, prefix, "RESTART_KEY"); got != "restart-SECRET-2" {
-		t.Fatalf("restart secret: got %q", got)
+	out, err := exec.Command("bash", "-c", prefix+`printf '%s|%s' "$GROUP_KEY" "$RESTART_KEY"`).CombinedOutput()
+	if err != nil || string(out) != "group-SECRET-1|restart-SECRET-2" {
+		t.Fatalf("group / restart secrets: %q (%v)", out, err)
 	}
 	// `group show --resolved` (JSON) shows the ref, not the value.
 	if res := ResolveGroupClaude("work"); res.Env["GROUP_KEY"] != "secret:grp" {
@@ -441,6 +490,9 @@ func TestSecretEnv_LiveRestartNoValueInArgvOrLogs(t *testing.T) {
 	if string(seen) != value {
 		t.Fatalf("restarted process did not receive the secret: got %q", seen)
 	}
+	// The pane deleted its launch file once read; only the store holds it.
+	// (seen.log, the stub's own proof file, is outside HOME and the data dir.)
+	secretsRequireNoCopyOnDisk(t, store, value)
 
 	// Every process's argv, while the pane runs.
 	if runtime.GOOS == "linux" {

@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 // envExports is one env layer as shell export statements. all holds every
@@ -139,6 +141,18 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 	if err != nil {
 		return refuse("could not write the private launch env file: " + err.Error())
 	}
-	parts = append(parts, launchEnvSourceCommand(path))
+	parts = append(parts, launchEnvSourceOnceCommand(path))
 	return strings.Join(parts, " && ")
+}
+
+// launchEnvSourceOnceCommand sources a launch env file that holds secret
+// values and deletes it right after, so no copy of a secret stays on disk
+// outside the store once the pane has read it. A re-run of the same command
+// (a tmux respawn, a systemd Restart=) finds no file and says so in the pane;
+// an agent-deck start or restart writes a fresh one from the store. `command
+// -p` finds rm on the default PATH even when the sourced env changed PATH.
+// Always succeeds, so the && chain of the launch command continues.
+func launchEnvSourceOnceCommand(path string) string {
+	q := shellescape.Quote(path)
+	return "{ if [ -f " + q + " ]; then source " + q + "; command -p rm -f -- " + q + "; else echo 'agent-deck: launch env file with secrets already used (it is deleted once read), secrets not applied; restart the session from agent-deck' >&2; fi; }"
 }

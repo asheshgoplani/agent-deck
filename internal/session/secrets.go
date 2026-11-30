@@ -369,10 +369,15 @@ func (s *SecretStore) backendSet(backend, name string, value []byte) error {
 		vals[name] = string(value)
 		return writePrivateJSON(filepath.Join(s.dir, secretsValuesFile), vals)
 	case SecretBackendKeychain:
-		// `security -i` reads commands from stdin, so the value (hex, -X)
-		// never reaches argv. -U updates an existing item.
+		// `security -i` reads commands from stdin, so the value never
+		// reaches argv. The item holds keychainValuePrefix + hex(value):
+		// printable, so `find-generic-password -w` prints it unchanged
+		// (it prints non-printable data as bare hex, which is ambiguous),
+		// and passed with -X (hex) so nothing in it needs quoting.
+		// -U updates an existing item.
+		stored := keychainValuePrefix + hex.EncodeToString(value)
 		cmd := fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n",
-			secretCLIQuote(s.keychainService()), secretCLIQuote(name), hex.EncodeToString(value))
+			secretCLIQuote(s.keychainService()), secretCLIQuote(name), hex.EncodeToString([]byte(stored)))
 		return s.runSecretCLI("security", []string{"-i"}, []byte(cmd), name, "storing")
 	case SecretBackendLibsecret:
 		// secret-tool store reads the secret from stdin.
@@ -504,12 +509,16 @@ func secretExitDetail(err error) string {
 	return "could not run"
 }
 
-// decodeKeychainOutput undoes `security find-generic-password -w`, which
-// prints a value with non-printable bytes as bare hex.
+// keychainValuePrefix marks a keychain item written by agent-deck.
+const keychainValuePrefix = "agent-deck-hex:"
+
+// decodeKeychainOutput returns the value of an item read with
+// `find-generic-password -w`. Items agent-deck wrote are
+// keychainValuePrefix + hex; anything else (an item made by hand) is
+// returned as printed.
 func decodeKeychainOutput(out []byte) []byte {
-	s := string(out)
-	if len(s) > 0 && len(s)%2 == 0 && strings.Trim(s, "0123456789abcdef") == "" {
-		if dec, err := hex.DecodeString(s); err == nil && bytes.ContainsFunc(dec, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+	if rest, ok := bytes.CutPrefix(out, []byte(keychainValuePrefix)); ok {
+		if dec, err := hex.DecodeString(string(rest)); err == nil {
 			return dec
 		}
 	}

@@ -86,8 +86,16 @@ and sessions restored after a reboot.
 
 agent-deck looks up each `secret:NAME`, writes the exports into a private
 file (`<data dir>/runtime/launch-env/`, mode 0600) and the pane's shell
-sources it. The tmux and shell command lines only carry the file path. The
-file is replaced when the value changes and deleted with the session.
+sources it and deletes it right away. The tmux and shell command lines only
+carry the file path. After the session has started, the store is the only
+copy of the value on disk. A file from a start that never ran is removed
+after 10 minutes, or when the session is deleted.
+
+Because the file is used once, a re-run of the same pane command outside
+agent-deck (a tmux `respawn-pane`, a systemd `Restart=`) starts without the
+secrets and says so in the pane. Start or restart the session from
+agent-deck (`agent-deck session restart`, the TUI, the web UI) and it writes
+a fresh file from the store.
 
 If a secret is missing, the variable stays unset and the pane says which one
 and how to add it:

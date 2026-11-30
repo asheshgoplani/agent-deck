@@ -117,6 +117,14 @@ func openSecretStoreForCLI(profile string, stderr io.Writer) (*session.SecretSto
 	return store, true
 }
 
+// secretFlagExit is the exit code for a flag parse error: 0 for -h/--help.
+func secretFlagExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
+
 // secretArgs parses flags that may come before or after the positionals.
 func secretArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 	var pos []string
@@ -140,7 +148,7 @@ func runSecretSet(profile string, args []string, stdout, stderr io.Writer) int {
 	quiet := fs.Bool("quiet", false, "print nothing on success")
 	pos, err := secretArgs(fs, args)
 	if err != nil {
-		return 2
+		return secretFlagExit(err)
 	}
 	if len(pos) == 0 {
 		fmt.Fprintln(stderr, "Error: usage: agent-deck secret set <name>  (value on stdin or a hidden prompt)")
@@ -233,7 +241,7 @@ func runSecretList(profile string, args []string, stdout, stderr io.Writer) int 
 	jsonOut := fs.Bool("json", false, "JSON output")
 	pos, err := secretArgs(fs, args)
 	if err != nil {
-		return 2
+		return secretFlagExit(err)
 	}
 	if len(pos) > 0 {
 		fmt.Fprintln(stderr, "Error: secret list takes no arguments")
@@ -276,7 +284,7 @@ func runSecretRm(profile string, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	pos, err := secretArgs(fs, args)
 	if err != nil {
-		return 2
+		return secretFlagExit(err)
 	}
 	if len(pos) != 1 {
 		fmt.Fprintln(stderr, "Error: usage: agent-deck secret rm <name>")
@@ -303,7 +311,7 @@ func runSecretPush(profile string, args []string, stdout, stderr io.Writer) int 
 	as := fs.String("as", "", "store under this name on the remote (default: the same name)")
 	pos, err := secretArgs(fs, args)
 	if err != nil {
-		return 2
+		return secretFlagExit(err)
 	}
 	if len(pos) != 2 {
 		fmt.Fprintln(stderr, "Error: usage: agent-deck secret push <name> <remote> [--as <remote-name>]")
