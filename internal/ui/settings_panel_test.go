@@ -175,6 +175,7 @@ func TestSettingsPanel_LoadConfig_DefaultTool(t *testing.T) {
 		{"cursor", "cursor", "cursor"},
 		{"hermes", "hermes", "hermes"},
 		{"kimi", "kimi", "kimi"},
+		{"devin", "devin", "devin"},
 		{"empty", "", ""}, // None
 		{"unknown", "unknown-tool", ""},
 	}
