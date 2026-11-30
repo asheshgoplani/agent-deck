@@ -238,6 +238,15 @@ func (t *cliTree) check(inv invocation) []string {
 		// rest is a command for that remote, checked from the top. The binary
 		// is never asked about it (that would dial the remote).
 		if forwardsToNamed(cur) && !strings.HasPrefix(w, "-") && !namesVerb(cur, w) {
+			if len(args) == 1 {
+				// Nothing follows, so it is not a remote's name: a verb the
+				// help does not spell out (an alias such as "rm"), or a typo.
+				// `remote <word> --help` alone never dials a remote.
+				if c := t.probeSub(cur, w); c != nil {
+					return nil
+				}
+				return []string{fmt.Sprintf("%q has no subcommand %q", cur.name(), w)}
+			}
 			return t.check(invocation{Line: inv.Line, Text: inv.Text, Args: args[1:]})
 		}
 		if !cmdWordRe.MatchString(w) {

@@ -462,6 +462,9 @@ func TestRemoteForwarding(t *testing.T) {
 	if p := tr.check(invocation{Args: strings.Fields("remote lab session send x hi --fake")}); len(p) != 1 || !strings.Contains(p[0], `"agent-deck session send" has no flag "--fake"`) {
 		t.Errorf("forwarded command not checked from the top: %v", p)
 	}
+	if p := tr.check(invocation{Args: strings.Fields("remote lisst")}); len(p) != 1 || !strings.Contains(p[0], `no subcommand "lisst"`) {
+		t.Errorf("bare typo after remote not caught: %v", p)
+	}
 	if probed != 0 {
 		t.Errorf("a remote name was probed (would dial the remote)")
 	}
@@ -560,6 +563,17 @@ func TestConfigKeySectionAware(t *testing.T) {
 	// elsewhere: not documented where it belongs. gemini has no section, so
 	// a mention anywhere counts.
 	if !reflect.DeepEqual(got, []string{"claude.command"}) {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestNestedKeyNeedsItsTable(t *testing.T) {
+	ref := "## [claude] Section\n\n`model`\n\nElsewhere: command and wrapper.\n\n```toml\n[mcps.exa]\ncommand = \"npx\"\n```\n\n`tools.color` is a key.\n"
+	keys := []configKey{{Key: "claude.model"}, {Key: "newtable.command"}, {Key: "mcps.<name>.command"}, {Key: "tools.<name>.color"}, {Key: "tools.<name>.wrapper"}}
+	got := undocumentedKeys(keys, ref)
+	// newtable has no section: "command" elsewhere does not count. mcps.<name>
+	// is named by its [mcps.exa] header; tools.color by its dotted name.
+	if !reflect.DeepEqual(got, []string{"newtable.command", "tools.<name>.wrapper"}) {
 		t.Errorf("got %v", got)
 	}
 }

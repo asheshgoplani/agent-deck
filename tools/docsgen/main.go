@@ -109,6 +109,11 @@ func run(w io.Writer, root, bin string, check bool, site string) error {
 			return fmt.Errorf("creating sandbox home: %w", err)
 		}
 	}
+	// The binary appends the system directories to PATH when it finds no
+	// tmux (ensureTmuxOnPath); a tmux that always fails keeps PATH empty.
+	if err := os.WriteFile(filepath.Join(home, "empty-path", "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { // #nosec G306 -- sandbox stub
+		return fmt.Errorf("writing tmux stub: %w", err)
+	}
 	r := newHelpRunner(bin, home)
 	vout, _, err := r.run("version")
 	if err != nil {

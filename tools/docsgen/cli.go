@@ -40,8 +40,10 @@ type helpRunner struct {
 // newHelpRunner runs the binary hermetically. A command that ignores a
 // trailing --help would run for real, so the environment is built from
 // scratch: a throwaway HOME (also the working directory), tmux sockets inside
-// it, and an empty PATH directory, so the binary cannot start git, ssh, tmux,
-// a shell or an agent CLI. The binary is run by absolute path.
+// it, and a PATH holding only a tmux stub that always fails, so the binary
+// cannot start git, ssh, the real tmux, a shell or an agent CLI (and does not
+// widen PATH itself, which it does when it finds no tmux). The binary is run
+// by absolute path.
 func newHelpRunner(bin, home string) *helpRunner {
 	env := []string{
 		"HOME=" + home,

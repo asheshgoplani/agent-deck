@@ -266,15 +266,89 @@ func undocumentedKeys(keys []configKey, reference string) []string {
 	secs := referenceSections(reference)
 	var missing []string
 	for _, k := range keys {
-		text := reference
+		leaf := leafName(k.Key)
 		if s, ok := sectionFor(secs, k.Key); ok {
-			text = s
+			if !mentionsKey(s, leaf) {
+				missing = append(missing, k.Key)
+			}
+			continue
 		}
-		if !mentionsKey(text, leafName(k.Key)) {
+		table := parentTable(k.Key)
+		path := tablePath(k.Key)
+		if table == "" {
+			// A top-level key: its name anywhere.
+			if !mentionsKey(reference, leaf) {
+				missing = append(missing, k.Key)
+			}
+			continue
+		}
+		// A nested key whose table has no section: the leaf alone could be
+		// any table's key, so ask for "table.leaf" or a "[...table]" TOML
+		// header followed (within its block) by a "leaf =" line.
+		if !mentionsKey(reference, table+"."+leaf) && !inTomlTable(reference, path, leaf) {
 			missing = append(missing, k.Key)
 		}
 	}
 	return missing
+}
+
+// tablePath is everything above a key's leaf: "mcps.<name>.command" ->
+// "mcps.<name>".
+func tablePath(key string) string {
+	if i := strings.LastIndex(key, "."); i >= 0 {
+		return strings.TrimSuffix(key[:i], "[]")
+	}
+	return ""
+}
+
+// parentTable is the last real table name above a key's leaf:
+// "groups.<name>.claude.model" -> "claude", "theme" -> "".
+func parentTable(key string) string {
+	parts := strings.Split(key, ".")
+	for i := len(parts) - 2; i >= 0; i-- {
+		p := strings.TrimSuffix(parts[i], "[]")
+		if p != "<name>" && p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+// inTomlTable reports a TOML header naming the table path ("[claude]",
+// "[groups.x.claude]", "[mcps.exa]" for mcps.<name>) followed, before the next
+// header or blank line, by a "leaf = ..." line (commented out counts).
+func inTomlTable(md, table, leaf string) bool {
+	header := regexp.MustCompile(`^\s*\[\[?([A-Za-z0-9_.<>*"-]+)\]\]?\s*(#.*)?$`)
+	// "groups.<name>.claude" matches [groups.work.claude]; a table path also
+	// matches as the tail of a longer header ([profiles.work.claude] for claude).
+	var pat strings.Builder
+	for i, seg := range strings.Split(table, ".") {
+		if i > 0 {
+			pat.WriteString(`\.`)
+		}
+		if seg == "<name>" {
+			pat.WriteString(`[^.]+`)
+		} else {
+			pat.WriteString(regexp.QuoteMeta(seg))
+		}
+	}
+	tableRe := regexp.MustCompile(`(^|\.)` + pat.String() + `$`)
+	assign := regexp.MustCompile(`^\s*#?\s*` + regexp.QuoteMeta(leaf) + `\s*=`)
+	in := false
+	for _, l := range strings.Split(md, "\n") {
+		if m := header.FindStringSubmatch(l); m != nil {
+			in = tableRe.MatchString(strings.Trim(m[1], `"`))
+			continue
+		}
+		if strings.TrimSpace(l) == "" || strings.HasPrefix(strings.TrimSpace(l), "```") {
+			in = false
+			continue
+		}
+		if in && assign.MatchString(l) {
+			return true
+		}
+	}
+	return false
 }
 
 type refSection struct {
@@ -321,13 +395,20 @@ func sectionFor(secs []refSection, key string) (string, bool) {
 	parts := strings.Split(key, ".")
 	for n := len(parts) - 1; n >= 1; n-- {
 		table := strings.Join(parts[:n], ".")
-		if strings.Contains(table, "<name>") || strings.Contains(table, "[]") {
+		if strings.Contains(table, "[]") {
 			continue
+		}
+		cands := []string{"[" + table + "]"}
+		if strings.Contains(table, "<name>") {
+			cands = append(cands, "["+strings.ReplaceAll(table, "<name>", "*")+"]")
 		}
 		var bodies []string
 		for _, s := range secs {
-			if strings.Contains(s.heading, "["+table+"]") {
-				bodies = append(bodies, s.body)
+			for _, c := range cands {
+				if strings.Contains(s.heading, c) {
+					bodies = append(bodies, s.body)
+					break
+				}
 			}
 		}
 		if len(bodies) > 0 {
