@@ -107,3 +107,47 @@ func TestAutomaticUpdatesOff_UnreadableConfigFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+// When the config path itself cannot be resolved (the config dir cannot be
+// searched, or HOME is unknown), config.toml may still say
+// check_enabled = false, so the gate stays closed. The rest of agent-deck
+// keeps running on defaults; only automatic updates stop.
+func TestAutomaticUpdatesOff_UnresolvableConfigPathFailsClosed(t *testing.T) {
+	t.Run("config dir not searchable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		writeGateConfig(t, "[updates]\ncheck_enabled = false\n")
+		dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "agent-deck")
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		ClearUserConfigCache()
+		reason := AutomaticUpdatesOff()
+		if reason == "" || !strings.Contains(reason, "config.toml") {
+			t.Fatalf("unsearchable config dir: gate = %q, want closed naming config.toml", reason)
+		}
+		if got := GetUpdateSettings().AutomaticUpdatesOff(); got != reason {
+			t.Fatalf("settings gate = %q, package gate = %q; want the same", got, reason)
+		}
+	})
+	t.Run("home unknown", func(t *testing.T) {
+		writeGateConfig(t, "")
+		t.Setenv("HOME", "")
+		t.Setenv("XDG_CONFIG_HOME", "")
+		ClearUserConfigCache()
+		if _, err := GetUserConfigPath(); err == nil {
+			t.Skip("home dir still resolves on this platform")
+		}
+		if reason := AutomaticUpdatesOff(); reason == "" {
+			t.Fatal("unknown HOME: gate open, want closed")
+		}
+	})
+	t.Run("searchable dir stays on", func(t *testing.T) {
+		writeGateConfig(t, "[updates]\ncheck_enabled = true\n")
+		if reason := AutomaticUpdatesOff(); reason != "" {
+			t.Fatalf("readable config with check_enabled = true: gate = %q, want open", reason)
+		}
+	})
+}

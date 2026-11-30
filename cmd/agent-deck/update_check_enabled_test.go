@@ -74,11 +74,14 @@ func TestHeadlessAutoInstaller_CheckDisabled_NeverChecks(t *testing.T) {
 	notBrew := func() bool { return false }
 
 	writeUpdatesConfig(t, "[updates]\ncheck_enabled = false\n")
-	if inst := newHeadlessAutoInstaller("/bin/agent-deck", notBrew); inst != nil {
-		checks, installs := runHeadlessInstaller(t, inst, 300*time.Millisecond, 0)
-		if checks != 0 || installs != 0 {
-			t.Fatalf("check_enabled = false: %d checks, %d installs; want none", checks, installs)
-		}
+	// The installer is always built; the gate is asked on every tick so a
+	// later change to check_enabled applies without a restart.
+	inst0 := newHeadlessAutoInstaller("/bin/agent-deck", notBrew)
+	if inst0 == nil {
+		t.Fatal("newHeadlessAutoInstaller returned nil; the off case would not be exercised")
+	}
+	if checks, installs := runHeadlessInstaller(t, inst0, 300*time.Millisecond, 0); checks != 0 || installs != 0 {
+		t.Fatalf("check_enabled = false: %d checks, %d installs; want none", checks, installs)
 	}
 
 	writeUpdatesConfig(t, "[updates]\ncheck_enabled = true\n")
@@ -149,11 +152,12 @@ func TestHeadlessAutoInstaller_UnreadableConfig_NeverChecks(t *testing.T) {
 	stubHeadlessSuppression(t, "")
 	notBrew := func() bool { return false }
 	writeUpdatesConfig(t, "[updates]\ncheck_enabled = false\n\n[ui]\nbroken = = 1\n")
-	if inst := newHeadlessAutoInstaller("/bin/agent-deck", notBrew); inst != nil {
-		checks, installs := runHeadlessInstaller(t, inst, 300*time.Millisecond, 0)
-		if checks != 0 || installs != 0 {
-			t.Fatalf("unreadable config.toml: %d checks, %d installs; want none", checks, installs)
-		}
+	inst := newHeadlessAutoInstaller("/bin/agent-deck", notBrew)
+	if inst == nil {
+		t.Fatal("newHeadlessAutoInstaller returned nil; the unreadable case would not be exercised")
+	}
+	if checks, installs := runHeadlessInstaller(t, inst, 300*time.Millisecond, 0); checks != 0 || installs != 0 {
+		t.Fatalf("unreadable config.toml: %d checks, %d installs; want none", checks, installs)
 	}
 }
 
@@ -181,5 +185,52 @@ func TestEnsureTimer_CheckDisabledSkips(t *testing.T) {
 	r = &cannedRunner{}
 	if code := runTimerCommandOpts(cfg, r, "ensure", opts, &out); code != 0 || !strings.Contains(out.String(), "Dry run") {
 		t.Fatalf("ensure with check_enabled = true: exit %d, output %q; want the timer planned", code, out.String())
+	}
+}
+
+// The daily timer's `update --unattended` with check_enabled = false in a
+// config dir it cannot search: it must not check, install or touch the
+// timer (the config may say off, so the gate stays closed).
+func TestUnattendedUpdate_UnsearchableConfigDir_DoesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	writeUpdatesConfig(t, "[updates]\ncheck_enabled = false\n")
+	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "agent-deck")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	session.ClearUserConfigCache()
+
+	deps, closeLog := realUnattendedDeps("timer")
+	var calls []string
+	record := func(name string) func() error {
+		return func() error { calls = append(calls, name); return nil }
+	}
+	deps.check = func() (*update.UpdateInfo, error) {
+		calls = append(calls, "check")
+		return &update.UpdateInfo{Available: true, CurrentVersion: Version, LatestVersion: "99.0.0"}, nil
+	}
+	deps.install = func(string) error { calls = append(calls, "install"); return nil }
+	deps.ensureTimer = func() (update.TimerEnsureResult, error) {
+		calls = append(calls, "ensureTimer")
+		return update.TimerEnsureResult{Action: update.TimerActionNone}, nil
+	}
+	deps.preflight = record("preflight")
+	deps.hygiene = record("hygiene")
+	deps.updateBridge = record("updateBridge")
+	deps.drainPending = record("drainPending")
+	deps.sweepRemotes = func(string) { calls = append(calls, "sweepRemotes") }
+	deps.whatsNew = nil
+	var out bytes.Buffer
+	deps.out = &out
+	code := runUnattendedUpdate(deps)
+	closeLog()
+	if code != exitUpdateOK || len(calls) != 0 {
+		t.Fatalf("unsearchable config dir: exit %d calls=%v (output %q); want exit %d and no calls", code, calls, out.String(), exitUpdateOK)
+	}
+	if !strings.Contains(out.String(), "config.toml") {
+		t.Fatalf("output %q should say config.toml could not be read", out.String())
 	}
 }
