@@ -710,3 +710,137 @@ func TestGoTestGateRunsForWorkflowOnlyChanges(t *testing.T) {
 		}
 	}
 }
+
+// The pin check must not be sidestepped by how the YAML is written: a uses:
+// value given through an alias, a uses/runs/image key in another case, a
+// local action that lives outside .github, or a local reference to a path
+// the check never scanned (for example a directory filled in at run time).
+func TestPinWalkerCannotBeBypassed(t *testing.T) {
+	root, workflows, actions := fixtureFiles(t, "bypass")
+	problems, _ := pinProblems(t, root, append(workflows, actions...))
+	assertProblems(t, problems, [][2]string{
+		{".github/workflows/ci.yml:12", "actions/checkout@v7\" is not pinned"},
+		{".github/workflows/ci.yml:13", "key \"Uses\""},
+		{".github/workflows/ci.yml:14", "key \"USES\""},
+		{".github/workflows/ci.yml:14", "actions/cache@main\" is not pinned"},
+		{".github/workflows/ci.yml:15", "actions/upload-artifact@v7\" is not pinned"},
+		{".github/workflows/ci.yml:17", "./ext/fetched\" is a local action or workflow the pin check did not scan"},
+		{".github/workflows/ci.yml:19", "tag comment"},
+		{"tools/local-action/action.yml:6", "some-org/some-action@v2\" is not pinned"},
+		{"tools/docker-action/action.yaml:3", "key \"Runs\""},
+		{"tools/docker-action/action.yaml:5", "key \"Image\""},
+		{"tools/docker-action/action.yaml:5", "docker://alpine:3.20\" is a docker:// image not pinned"},
+	})
+}
+
+// Action definitions are found anywhere in the repository, not only under
+// .github: a workflow can run ./tools/<x> as a local action.
+func TestActionDefinitionsAreFoundOutsideGithub(t *testing.T) {
+	root, _, got := fixtureFiles(t, "bypass")
+	var rel []string
+	for _, f := range got {
+		r, _ := filepath.Rel(root, f)
+		rel = append(rel, filepath.ToSlash(r))
+	}
+	want := []string{
+		"tools/docker-action/action.yaml",
+		"tools/local-action/action.yml",
+	}
+	if strings.Join(rel, "\n") != strings.Join(want, "\n") {
+		t.Errorf("action definitions found:\n%s\nwant:\n%s", strings.Join(rel, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Every use of an action is pinned to the same commit across the repository,
+// whatever tag comment it carries, so one workflow cannot lag behind on an
+// older release of an action the others have moved off.
+func TestWorkflowActionsUseOnePinPerAction(t *testing.T) {
+	type pin struct{ sha, comment, where string }
+	seen := map[string]pin{} // "owner/repo" -> first pin
+	for _, f := range repoPinnedFiles(t) {
+		walkUses(parseWorkflowNode(t, f), func(key, val *yaml.Node) {
+			v := val
+			for v != nil && v.Kind == yaml.AliasNode {
+				v = v.Alias
+			}
+			if v == nil || v.Kind != yaml.ScalarNode || localRef.MatchString(v.Value) || !pinnedUses.MatchString(v.Value) {
+				return // reported by TestWorkflowActionsArePinnedToCommitSHA
+			}
+			ref := v.Value
+			at := strings.LastIndex(ref, "@")
+			parts := strings.SplitN(ref[:at], "/", 3)
+			k := parts[0] + "/" + parts[1]
+			comment := strings.TrimSpace(val.LineComment)
+			if comment == "" {
+				comment = strings.TrimSpace(key.LineComment)
+			}
+			p := pin{sha: ref[at+1:], comment: comment, where: filepath.Base(f) + ":" + strconv.Itoa(val.Line)}
+			if prev, ok := seen[k]; !ok {
+				seen[k] = p
+			} else if prev.sha != p.sha {
+				t.Errorf("%s is pinned to %s (%s) at %s but to %s (%s) at %s; pin every use to one commit", k, prev.sha, prev.comment, prev.where, p.sha, p.comment, p.where)
+			}
+		})
+	}
+	if len(seen) == 0 {
+		t.Fatal("found no pinned actions; the walker is broken")
+	}
+}
+
+// globCovers reports whether a GitHub paths filter entry matches file, for
+// the pattern shapes go-test.yml uses: an exact path, "dir/**" and "**/name".
+func globCovers(pattern, file string) bool {
+	if pattern == file {
+		return true
+	}
+	if prefix, ok := strings.CutSuffix(pattern, "/**"); ok && strings.HasPrefix(file, prefix+"/") {
+		return true
+	}
+	if name, ok := strings.CutPrefix(pattern, "**/"); ok && !strings.ContainsAny(name, "*?[") {
+		return file == name || strings.HasSuffix(file, "/"+name)
+	}
+	return false
+}
+
+// A PR or push that changes only an action definition (composite or docker
+// action under .github/actions, or an action.yml / action.yaml elsewhere)
+// must run the Go suite, where the pin check for those files lives.
+func TestGoTestGateRunsForActionOnlyChanges(t *testing.T) {
+	script := goChangesStep(t)
+	changed := []string{
+		".github/actions/setup/action.yml",
+		".github/actions/setup/action.yaml",
+		".github/actions/setup/entrypoint.sh",
+		".github/actions/nested/deep/action.yaml",
+		"tools/local-action/action.yml",
+		"action.yaml",
+	}
+	for _, c := range changed {
+		if got := runGoChanges(t, script, c); got != "true" {
+			t.Errorf("a PR changing only %s gets go=%s; the action pin check would not run", c, got)
+		}
+	}
+	for _, c := range []string{"docs/action.yml.md", "docs/README.md"} {
+		if got := runGoChanges(t, script, c); got != "false" {
+			t.Errorf("a PR changing only %s gets go=%s, want false (control)", c, got)
+		}
+	}
+
+	root := parseWorkflowNode(t, filepath.Join("..", ".github", "workflows", "go-test.yml"))
+	paths := mapGet(mapGet(mapGet(root, "on"), "push"), "paths")
+	if paths == nil || paths.Kind != yaml.SequenceNode {
+		t.Fatal("go-test.yml push trigger has no paths list")
+	}
+	for _, c := range changed {
+		covered := false
+		for _, p := range paths.Content {
+			if globCovers(p.Value, c) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			t.Errorf("go-test.yml push paths do not cover %s", c)
+		}
+	}
+}
