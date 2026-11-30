@@ -5,8 +5,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -120,25 +118,12 @@ func timerConfigOff(cfg update.TimerConfig) func(string) bool {
 // and applies the same gate, so a file that cannot be read or parsed is
 // off. No config.toml at all means the defaults: updates on.
 func TimerConfigUpdatesOff(configHome, home string) bool {
-	dir := filepath.Join(home, ".config", agentpaths.AppDirName)
-	if v := strings.TrimSpace(configHome); v != "" && filepath.IsAbs(v) {
-		dir = filepath.Join(v, agentpaths.AppDirName)
+	path, err := agentpaths.EffectiveConfigPathIn(UserConfigFileName, configHome, home)
+	if err != nil {
+		return true
 	}
-	path := filepath.Join(dir, UserConfigFileName)
 	if _, err := os.Stat(path); err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			return true
-		}
-		legacy := filepath.Join(home, ".agent-deck", UserConfigFileName)
-		_, lerr := os.Stat(legacy)
-		switch {
-		case lerr == nil:
-			path = legacy
-		case errors.Is(lerr, fs.ErrNotExist):
-			return false
-		default:
-			return true
-		}
+		return !errors.Is(err, fs.ErrNotExist)
 	}
 	var cfg UserConfig
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
