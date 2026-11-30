@@ -1568,6 +1568,23 @@ body[data-rail="hidden"] .rightrail { display: none; }
 div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-note { color: var(--muted); }
 .session-chat pre { overflow-x: auto; }
+.chat-send-status { width: fit-content; max-width: 90%; margin: 4px 0 0 auto; font-size: 13px; color: var(--muted); }
+.chat-send[data-state="failed"] .chat-send-status, .chat-send[data-state="cancelled"] .chat-send-status { color: var(--status-error); }
+.chat-composer { flex-shrink: 0; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+.phone-chat .chat-composer { padding-bottom: 0; }
+.chat-composer-error { margin: 0 0 6px; color: var(--status-error); font-size: 14px; }
+.chat-composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.chat-composer textarea {
+  flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; box-sizing: border-box; resize: vertical;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); color: var(--text); font: inherit; font-size: 16px;
+}
+.chat-composer button {
+  min-width: 44px; min-height: 44px; padding: 0 16px; border: 1px solid var(--accent); border-radius: var(--radius);
+  background: var(--accent-soft); color: var(--text-hi); font: inherit; cursor: pointer;
+}
+.chat-composer button:disabled { opacity: 0.5; cursor: default; }
+.chat-composer textarea:focus-visible, .chat-composer button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Narrow phones (<=380px, e.g. 360px): with the version under the brand, drop
    the small logo so the right-side buttons still fit. */

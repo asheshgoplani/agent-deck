@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { authHeaders } from './api.js'
 import { chatRows } from './chatRows.js'
 import { renderMarkdown } from './miniMarkdown.js'
+import { mutationsEnabledSignal } from './state.js'
 
 function appendChanges(previous, data) {
   const byId = new Map(previous.map(row => [row.id, row]))
@@ -35,18 +36,132 @@ function Bubble({ row }) {
 
 const POLL_MS = 2000
 const MAX_POLL_MS = 30000
+const SEND_TIMEOUT_MS = 15000
+const SEND_DONE = ['landed', 'failed', 'cancelled']
+const sendUnfinished = send => !send.final && !SEND_DONE.includes(send.state)
+// Sends made from this page, per session, so a failed one stays until a reload.
+const pageSends = new Map()
+
+function newClientId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function sendLabel(send) {
+  if (send.state === 'failed' || send.state === 'cancelled') return 'Not sent: ' + (send.reason || send.state)
+  if (send.final) return 'Sent, delivery not confirmed' + (send.reason ? ': ' + send.reason : '')
+  if (send.state === 'queued') return 'Queued, sends when the session is ready'
+  return 'Sending'
+}
+
+function Composer({ sendPath, onQueued }) {
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  // The client_id of the text last sent without a 202. Sending the same text
+  // again reuses it, so the server queues it at most once.
+  const attempt = useRef(null)
+
+  async function send() {
+    if (busy || !text.trim()) return
+    const message = text
+    if (attempt.current?.text !== message) attempt.current = { text: message, clientId: newClientId() }
+    const clientId = attempt.current.clientId
+    setBusy(true)
+    setError('')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS)
+    try {
+      const res = await fetch(sendPath, {
+        method: 'POST', headers: authHeaders(), signal: controller.signal,
+        body: JSON.stringify({ text: message, client_id: clientId }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.status !== 202) {
+        setError(data?.error?.message || 'Send failed (HTTP ' + res.status + ').')
+        return
+      }
+      attempt.current = null
+      setText('')
+      onQueued({ message, ...data })
+    } catch {
+      setError(controller.signal.aborted
+        ? 'No answer from the server. Send again to retry. It will not be sent twice.'
+        : 'Network error. Send again to retry. It will not be sent twice.')
+    } finally {
+      clearTimeout(timer)
+      setBusy(false)
+    }
+  }
+
+  function onKeyDown(e) {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
+    // On a touch screen Enter is a newline and the button sends.
+    if (window.matchMedia?.('(pointer: coarse)').matches) return
+    e.preventDefault()
+    void send()
+  }
+
+  return html`<div class="chat-composer">
+    ${error && html`<p class="chat-composer-error" role="alert">${error}</p>`}
+    <div class="chat-composer-row">
+      <textarea aria-label="Message" rows="2" placeholder="Message this session" value=${text} readOnly=${busy}
+        onInput=${e => setText(e.currentTarget.value)} onKeyDown=${onKeyDown}/>
+      <button type="button" disabled=${busy || !text.trim()} onClick=${() => void send()}>Send</button>
+    </div>
+  </div>`
+}
 
 export function SessionChat({ sessionId, remoteName, active }) {
   const [rows, setRows] = useState([])
   const [notice, setNotice] = useState('')
   const [waiting, setWaiting] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
+  const [sends, setSends] = useState(() => pageSends.get(sessionId) || [])
+  const canSend = !remoteName && mutationsEnabledSignal.value
+  const waitingSend = sends.some(sendUnfinished)
   const list = useRef(null)
   const scrollAfterRender = useRef(null)
   const fillPane = useRef(null)
   const cursors = useRef({ through: '', before: '' })
   const prefix = remoteName ? '/api/remotes/' + encodeURIComponent(remoteName) : '/api'
   const path = prefix + '/sessions/' + encodeURIComponent(sessionId) + '/timeline?'
+  const sendPath = '/api/sessions/' + encodeURIComponent(sessionId) + '/send'
+
+  useEffect(() => { pageSends.set(sessionId, sends) }, [sessionId, sends])
+
+  // Polls the queue only while a send from this page is unfinished.
+  useEffect(() => {
+    if (!active || !visible || !waitingSend || remoteName) return
+    const controller = new AbortController()
+    let timer = null
+    async function poll() {
+      try {
+        const res = await fetch(sendPath + '-status', { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
+        if (res.status === 401 || res.status === 403) return
+        if (res.ok) {
+          const data = await res.json()
+          if (controller.signal.aborted) return
+          const latest = new Map((data.sends || []).map(send => [send.send_id, send]))
+          setSends(old => old.map(send => latest.has(send.send_id) ? { ...send, ...latest.get(send.send_id) } : send))
+        }
+      } catch {
+        // The next poll retries.
+      }
+      if (!controller.signal.aborted) timer = setTimeout(poll, POLL_MS)
+    }
+    timer = setTimeout(poll, POLL_MS)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [active, visible, waitingSend, sendPath, remoteName])
+
+  function queued(send) {
+    const el = list.current
+    if (el) scrollAfterRender.current = () => { el.scrollTop = el.scrollHeight }
+    setSends(old => [...old.filter(s => s.send_id !== send.send_id), send])
+  }
 
   useEffect(() => {
     const changed = () => setVisible(document.visibilityState === 'visible')
@@ -61,6 +176,12 @@ export function SessionChat({ sessionId, remoteName, active }) {
     scrollAfterRender.current = null
     fillPane.current?.()
   }, [rows])
+
+  useLayoutEffect(() => {
+    const restore = scrollAfterRender.current
+    if (restore) restore()
+    scrollAfterRender.current = null
+  }, [sends])
 
   useEffect(() => {
     if (!active || !visible || notice) return
@@ -167,9 +288,18 @@ export function SessionChat({ sessionId, remoteName, active }) {
     }
   }, [active, visible, path, notice])
 
+  const rowIds = new Set(rows.map(row => row.id))
+  // A landed send is in the transcript now, or will be on the next poll.
+  const shownSends = sends.filter(send => send.state !== 'landed' && !(send.landed_row_id && rowIds.has(send.landed_row_id)))
+
   return html`<section ref=${list} class="session-chat" aria-label="Chat history">
     ${notice && html`<p role="status">${notice}</p>`}
-    ${!notice && waiting && !rows.length && html`<p role="status">No messages yet.</p>`}
+    ${!notice && waiting && !rows.length && !shownSends.length && html`<p role="status">No messages yet.</p>`}
     ${chatRows(rows).map(row => html`<${Bubble} key=${row.id} row=${row}/>`)}
-  </section>`
+    ${shownSends.map(send => html`<div key=${'send-' + send.send_id} class="chat-send" data-state=${send.state}>
+      <div class="chat-user">${send.message}</div>
+      <p class="chat-send-status">${sendLabel(send)}</p>
+    </div>`)}
+  </section>
+  ${canSend && html`<${Composer} sendPath=${sendPath} onQueued=${queued}/>`}`
 }
