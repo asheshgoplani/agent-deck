@@ -128,3 +128,70 @@ func TestAddRefusesOptionShapedSSHHost(t *testing.T) {
 		t.Fatalf("a refused add still stored a session:\n%s", list)
 	}
 }
+
+// `remote add` stores the host every later ssh/mosh attach uses; a host the
+// shared ssh host validator refuses is never saved. (The argument reorder in
+// front of the flag parser already keeps a leading-'-' operand from landing
+// in the host slot, so these are the forms that can reach it.)
+func TestRemoteAddRefusesInvalidHost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	for _, host := range []string{"me@box extra", "bo\tx", "me@box\n-oX=y"} {
+		home := t.TempDir()
+		stdout, stderr, code := runAgentDeck(t, home, "remote", "add", "lab", host)
+		if code == 0 {
+			t.Fatalf("remote add host %q: exit 0, want refusal\n%s\n%s", host, stdout, stderr)
+		}
+		if !strings.Contains(stdout+stderr, "invalid ssh host") {
+			t.Fatalf("remote add host %q: want the host validation error, got\n%s\n%s", host, stdout, stderr)
+		}
+		_ = filepath.WalkDir(home, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr == nil && !entry.IsDir() && strings.HasSuffix(path, "config.toml") {
+				if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), "lab") {
+					t.Fatalf("refused remote add saved config: %s", b)
+				}
+			}
+			return nil
+		})
+	}
+}
+
+// `worktree finish --into` names a branch that becomes a bare positional to
+// `git checkout` in the main repo; an option-shaped value is refused before
+// any git command runs.
+func TestWorktreeFinishRefusesOptionShapedInto(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	home := t.TempDir()
+	first, _, wt, repo := sharedWorktreeSessions(t, home)
+	tracked := filepath.Join(repo, "tracked.txt")
+	if err := os.WriteFile(tracked, []byte("one\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"-C", repo, "add", "tracked.txt"}, {"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "add"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(tracked, []byte("uncommitted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runAgentDeck(t, home, "worktree", "finish", first, "--into=-f", "--force", "--json")
+	if code == 0 {
+		t.Fatalf("worktree finish --into=-f: exit 0, want refusal\n%s\n%s", stdout, stderr)
+	}
+	if !strings.Contains(stdout+stderr, "invalid target branch") {
+		t.Fatalf("want the target branch validation error, got\n%s\n%s", stdout, stderr)
+	}
+	if b, _ := os.ReadFile(tracked); string(b) != "uncommitted\n" {
+		t.Fatalf("main checkout's uncommitted change lost: %q", b)
+	}
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("refused finish removed the worktree: %v", err)
+	}
+}

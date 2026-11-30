@@ -2686,19 +2686,10 @@ func (r *SSHRunner) sshConnOpts() []string {
 // argument injection: passed as a discrete argv element, ssh parses it as a
 // flag and can be coerced into running an arbitrary local command. Whitespace
 // and empty hosts are rejected too. Hosts come from the user's own config, but
-// this closes the option-injection vector cheaply (#1206).
+// this closes the option-injection vector cheaply (#1206). The rule lives in
+// internal/sshcontrol so internal/terminal's attach launcher shares it.
 func ValidateSSHHost(host string) error {
-	h := strings.TrimSpace(host)
-	if h == "" {
-		return fmt.Errorf("ssh host is empty")
-	}
-	if strings.HasPrefix(h, "-") {
-		return fmt.Errorf("invalid ssh host %q: must not begin with '-' (ssh would parse it as an option)", host)
-	}
-	if strings.ContainsAny(h, " \t\r\n") {
-		return fmt.Errorf("invalid ssh host %q: must not contain whitespace", host)
-	}
-	return nil
+	return sshcontrol.ValidateHost(host)
 }
 
 // sshBaseArgs returns common SSH args for running a raw command on the

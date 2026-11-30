@@ -799,6 +799,12 @@ func handleWorktreeFinish(profile string, args []string) {
 		out.Error(fmt.Sprintf("cannot merge branch '%s' into itself", worktreeBranch), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	if !*noMerge {
+		if err := git.ValidateBranchName(targetBranch); err != nil {
+			out.Error(fmt.Sprintf("invalid target branch %q: %v", targetBranch, err), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
 
 	// Show summary and confirm
 	if !*force && !*jsonOutput {

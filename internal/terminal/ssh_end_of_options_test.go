@@ -56,3 +56,53 @@ func TestBuildAttachCommand_SSHEndsOptionsBeforeHost(t *testing.T) {
 		}
 	}
 }
+
+// mosh reads options up to its "--" (`mosh [options] [--] host [command...]`),
+// so the "--" must come before the host: an option-shaped host, or a remote
+// command word, is then never one of mosh's own options.
+func TestMoshArgsEndOptionsBeforeHost(t *testing.T) {
+	argv := []string{"agent-deck", "-p", "w", "session", "attach", "s1"}
+	for _, args := range [][]string{
+		MoshArgs("me@box", "", argv),
+		MoshArgs("me@box", "/opt/mosh-server", argv),
+		MoshArgsWithSSHConfig("me@box", "", "/tmp/cfg", argv),
+	} {
+		end := -1
+		for i, a := range args {
+			if a == "--" {
+				end = i
+				break
+			}
+		}
+		if end < 0 || end+1 >= len(args) || args[end+1] != "me@box" {
+			t.Fatalf("mosh argv must be [options] -- host command...: %q", args)
+		}
+		for _, a := range args[:end] {
+			if !strings.HasPrefix(a, "--") {
+				t.Fatalf("only mosh options may precede \"--\": %q in %q", a, args)
+			}
+		}
+		if got := args[end+2:]; strings.Join(got, "\x00") != strings.Join(argv, "\x00") {
+			t.Fatalf("remote command after host = %q, want %q", got, argv)
+		}
+	}
+}
+
+// The attach launcher builds no command for a host ssh or mosh would read as
+// an option, on every transport and on the local-CLI delegation path.
+func TestBuildAttachCommand_RefusesOptionShapedHost(t *testing.T) {
+	for _, host := range []string{"-oProxyCommand=true", " --ssh=true", "--client=true", "me@box extra", "\t"} {
+		for _, remote := range []*RemoteAttach{
+			{Host: host, AgentDeckPath: "agent-deck"},
+			{Host: host, AgentDeckPath: "agent-deck", Transport: "mosh"},
+			{Host: host, LocalCLI: "/bin/agent-deck", RemoteName: "lab"},
+		} {
+			if got := BuildAttachCommand(AttachRequest{Name: "s1", Remote: remote}); got != "" {
+				t.Errorf("host %q (%+v): attach command %q, want none", host, remote, got)
+			}
+		}
+	}
+	if got := BuildAttachCommand(AttachRequest{Name: "s1", Remote: &RemoteAttach{Host: "me@box", Transport: "mosh"}}); got == "" {
+		t.Fatal("a valid host must still build an attach command")
+	}
+}

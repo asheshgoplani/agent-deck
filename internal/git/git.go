@@ -301,6 +301,12 @@ func ValidateBranchName(name string) error {
 		return errors.New("branch name cannot contain '..'")
 	}
 
+	// A leading '-' is refused by git itself, and on a command line the
+	// name would be read as an option.
+	if strings.HasPrefix(name, "-") {
+		return errors.New("branch name cannot start with '-'")
+	}
+
 	// Check for starting with dot
 	if strings.HasPrefix(name, ".") {
 		return errors.New("branch name cannot start with '.'")

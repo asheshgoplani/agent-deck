@@ -179,7 +179,10 @@ func MoshArgsWithSSHConfig(host, moshServer, sshConfig string, argv []string) []
 	if server := strings.TrimSpace(moshServer); server != "" {
 		args = append(args, "--server="+server)
 	}
-	args = append(args, host, "--")
+	// mosh's grammar is `mosh [options] [--] host [command...]`: the "--"
+	// goes before the host so neither the host nor the remote command is
+	// ever read as one of mosh's own options.
+	args = append(args, "--", host)
 	return append(args, argv...)
 }
 
@@ -241,7 +244,8 @@ func BuildAttachCommand(req AttachRequest) string {
 // command string.
 func buildRemoteAttachCommand(remoteName string, r *RemoteAttach) string {
 	host := strings.TrimSpace(r.Host)
-	if host == "" {
+	if sshcontrol.ValidateHost(host) != nil {
+		// Empty, option-shaped or whitespace-bearing: no attach command.
 		return ""
 	}
 	if cli, remote := strings.TrimSpace(r.LocalCLI), strings.TrimSpace(r.RemoteName); cli != "" && remote != "" {

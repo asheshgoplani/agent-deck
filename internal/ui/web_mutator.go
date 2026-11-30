@@ -986,6 +986,11 @@ func (m *WebMutator) FinishWorktree(id string, opts menudata.WorktreeFinishOptio
 	if !opts.NoMerge && targetBranch == worktreeBranch {
 		return menudata.WorktreeFinishResult{}, fmt.Errorf("cannot merge branch %q into itself", worktreeBranch)
 	}
+	if !opts.NoMerge {
+		if vErr := git.ValidateBranchName(targetBranch); vErr != nil {
+			return menudata.WorktreeFinishResult{}, fmt.Errorf("invalid target branch %q: %w", targetBranch, vErr)
+		}
+	}
 
 	if !opts.NoMerge {
 		// Checkout target in main repo, then merge.
