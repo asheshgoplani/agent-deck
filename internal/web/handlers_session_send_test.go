@@ -12,6 +12,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"golang.org/x/time/rate"
 )
 
 var sendTestSeq atomic.Int64
@@ -39,8 +40,8 @@ func newSendTestServer(t *testing.T, cfg Config, running bool) *sendTestEnv {
 	}
 	env.srv.menuData = service
 
-	oldWorker, oldRunning := chatSendWorker, chatSessionRunning
-	t.Cleanup(func() { chatSendWorker, chatSessionRunning = oldWorker, oldRunning })
+	oldWorker, oldRunning, oldNow := chatSendWorker, chatSessionRunning, chatStatusNow
+	t.Cleanup(func() { chatSendWorker, chatSessionRunning, chatStatusNow = oldWorker, oldRunning, oldNow })
 	chatSendWorker = func(profile, id string) error {
 		env.workers = append(env.workers, profile+"/"+id)
 		return nil
@@ -185,6 +186,7 @@ func TestSessionSendRefusals(t *testing.T) {
 		name     string
 		cfg      Config
 		stopped  bool
+		limited  bool
 		req      sendTestRequest
 		wantCode int
 		wantErr  string
@@ -202,10 +204,14 @@ func TestSessionSendRefusals(t *testing.T) {
 		{name: "missing client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":"hello"}`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "bad client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("hello", "../../etc"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "not running", cfg: Config{WebMutations: true}, stopped: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 409, wantErr: ErrCodeBadRequest},
+		{name: "rate limited", cfg: Config{WebMutations: true}, limited: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 429, wantErr: ErrCodeRateLimited},
 		{name: "wrong method", cfg: Config{WebMutations: true}, req: sendTestRequest{method: http.MethodGet}, wantCode: 405, wantErr: ErrCodeMethodNotAllowed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newSendTestServer(t, tc.cfg, !tc.stopped)
+			if tc.limited {
+				env.srv.mutationLimiter = rate.NewLimiter(0, 0)
+			}
 			rr := env.do(tc.req)
 			if rr.Code != tc.wantCode || !strings.Contains(rr.Body.String(), `"`+tc.wantErr+`"`) {
 				t.Fatalf("status=%d want %d %s, body=%s", rr.Code, tc.wantCode, tc.wantErr, rr.Body.String())
@@ -365,5 +371,94 @@ func TestSessionSendStatusStartsWorkerOnlyForUnfinishedSends(t *testing.T) {
 				t.Fatalf("worker=%s want _test/%s", env.workers[0], env.id)
 			}
 		})
+	}
+}
+
+// queueUnfinishedSends writes n queued sends for the env's session.
+func (e *sendTestEnv) queueUnfinishedSends(t *testing.T, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		if _, err := sendqueue.Enqueue("_test", sendQueueTestDir(t), sendqueue.Send{SessionID: e.id, Running: true, Message: "m", Sender: "web"}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSessionSendStatusStartsNoWorkerWhenTheServerMayNotWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{name: "read-only", cfg: Config{ReadOnly: true, WebMutations: true}},
+		{name: "mutations off", cfg: Config{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newSendTestServer(t, tc.cfg, true)
+			env.queueUnfinishedSends(t, 1)
+			rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"})
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			var body struct {
+				Sends []chatSendStatus `json:"sends"`
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Sends) != 1 || body.Sends[0].Final {
+				t.Fatalf("sends=%+v want the one unfinished send", body.Sends)
+			}
+			if len(env.workers) != 0 {
+				t.Fatalf("a server that may not write started workers: %v", env.workers)
+			}
+		})
+	}
+}
+
+func TestSessionSendStatusDebouncesWorkerStarts(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	env.queueUnfinishedSends(t, 1)
+	now := time.Now()
+	chatStatusNow = func() time.Time { return now }
+	read := func() {
+		t.Helper()
+		if rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"}); rr.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+		}
+	}
+	read()
+	read()
+	now = now.Add(statusWorkerInterval - time.Second)
+	read()
+	if len(env.workers) != 1 {
+		t.Fatalf("workers=%v want one start within %s", env.workers, statusWorkerInterval)
+	}
+	now = now.Add(time.Second)
+	read()
+	if len(env.workers) != 2 {
+		t.Fatalf("workers=%v want a second start after %s", env.workers, statusWorkerInterval)
+	}
+	if !env.srv.allowStatusWorkerStart("_test/another-session", now) {
+		t.Fatal("another session must not share the debounce")
+	}
+}
+
+func TestSessionSendSameClientIDOtherTextReturnsFirstRecord(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	first := env.do(sendTestRequest{body: sendBody("first text", "client-0001"), origin: "http://localhost"})
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
+	}
+	second := env.do(sendTestRequest{body: sendBody("other text", "client-0001"), origin: "http://localhost"})
+	if second.Code != http.StatusAccepted {
+		t.Fatalf("second: status=%d body=%s", second.Code, second.Body.String())
+	}
+	a, b := decodeSendResponse(t, first), decodeSendResponse(t, second)
+	if b.SendID != a.SendID || b.Created {
+		t.Fatalf("second=%+v want the first record %s unchanged", b, a.SendID)
+	}
+	records := env.records(t)
+	if len(records) != 1 || records[0].Message != "first text" {
+		t.Fatalf("records=%+v want one record with the first text", records)
 	}
 }

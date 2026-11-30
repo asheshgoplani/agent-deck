@@ -41,6 +41,9 @@ const SEND_DONE = ['landed', 'failed', 'cancelled']
 const sendUnfinished = send => !send.final && !send.unknown && !SEND_DONE.includes(send.state)
 // Sends made from this page, per session, so a failed one stays until a reload.
 const pageSends = new Map()
+// Numbers sends in the order they were queued, so a status answer is only
+// trusted about sends queued before its request started.
+let sendSeq = 0
 
 function newClientId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16))
@@ -145,16 +148,18 @@ export function SessionChat({ sessionId, remoteName, active }) {
     let timer = null
     async function poll() {
       try {
+        const asked = sendSeq
         const res = await fetch(sendPath + '-status', { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
         if (res.status === 401 || res.status === 403) return
         if (res.ok) {
           const data = await res.json()
           if (controller.signal.aborted) return
           const latest = new Map((data.sends || []).map(send => [send.send_id, send]))
-          // An unfinished send missing from the answer can no longer be
-          // followed. Its outcome is unknown, not failed.
-          setSends(old => old.map(send => latest.has(send.send_id) ? { ...send, ...latest.get(send.send_id) }
-            : sendUnfinished(send) ? { ...send, unknown: true } : send))
+          // An unfinished send the answer should list but does not can no
+          // longer be followed. Its outcome is unknown, not failed. A later
+          // answer that lists it again restores its real state.
+          setSends(old => old.map(send => latest.has(send.send_id) ? { ...send, ...latest.get(send.send_id), unknown: false }
+            : sendUnfinished(send) && send.seq <= asked ? { ...send, unknown: true } : send))
         }
       } catch {
         // The next poll retries.
@@ -171,7 +176,7 @@ export function SessionChat({ sessionId, remoteName, active }) {
   function queued(send) {
     const el = list.current
     if (el) scrollAfterRender.current = () => { el.scrollTop = el.scrollHeight }
-    setSends(old => [...old.filter(s => s.send_id !== send.send_id), send])
+    setSends(old => [...old.filter(s => s.send_id !== send.send_id), { ...send, seq: ++sendSeq }])
   }
 
   useEffect(() => {

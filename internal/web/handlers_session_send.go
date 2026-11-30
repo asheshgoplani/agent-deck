@@ -33,11 +33,31 @@ const chatSendKeyPrefix = "web-send:"
 // validChatClientID is the client's per-message idempotency id.
 var validChatClientID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 
+// statusWorkerInterval is the shortest time between two worker starts by
+// GET send-status for one session. The chat polls it every 2 s.
+const statusWorkerInterval = 10 * time.Second
+
 // Test seams: tests never start a worker process or need a live tmux pane.
 var (
 	chatSendWorker     = sendqueue.SpawnWorker
 	chatSessionRunning = func(inst *session.Instance) bool { return inst.Exists() }
+	chatStatusNow      = time.Now
 )
+
+// allowStatusWorkerStart reports whether send-status may start the worker
+// of the session keyed by key now, and records the start when it may.
+func (s *Server) allowStatusWorkerStart(key string, now time.Time) bool {
+	s.statusWorkerMu.Lock()
+	defer s.statusWorkerMu.Unlock()
+	if last, ok := s.statusWorkerStarts[key]; ok && now.Sub(last) < statusWorkerInterval {
+		return false
+	}
+	if s.statusWorkerStarts == nil {
+		s.statusWorkerStarts = map[string]time.Time{}
+	}
+	s.statusWorkerStarts[key] = now
+	return true
+}
 
 var errChatSessionNotFound = errors.New("session not found")
 
@@ -232,9 +252,9 @@ func (s *Server) handleSessionSendStatus(w http.ResponseWriter, r *http.Request,
 			finished++
 		}
 	}
-	if finished < len(records) {
-		// A worker that died (reboot, kill) is restarted by a status read,
-		// as `session send-status` does.
+	// A worker that died (reboot, kill) is restarted by a status read, as
+	// `session send-status` does, unless the server may not write.
+	if finished < len(records) && !s.cfg.ReadOnly && s.cfg.WebMutations && s.allowStatusWorkerStart(profile+"/"+inst.ID, chatStatusNow()) {
 		if err := chatSendWorker(profile, inst.ID); err != nil {
 			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", inst.ID), slog.String("error", err.Error()))
 		}

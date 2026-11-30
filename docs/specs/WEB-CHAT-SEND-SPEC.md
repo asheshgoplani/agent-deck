@@ -47,14 +47,23 @@ from Chat.
 | 429 | the mutation rate limit |
 
 The record matches `session send --queue`: sender `web`, the default 30 minute
-retry budget, `require_input_prompt` and `ignore_budget` (a person's message).
+retry budget and `require_input_prompt`. It also sets `ignore_budget`. Every
+web send is a message a person starts, which is what the `--ignore-budget`
+flag is for ("send even when an enforced `[costs.budgets]` limit is spent").
+An agent-initiated send never comes through this route.
+
+A POST with a `client_id` already used for this session returns the record
+queued first, unchanged, even if the text differs. Nothing new is queued. The
+composer ties a `client_id` to its text and makes a new one when the text
+changes.
 
 `GET /api/sessions/{id}/send-status` answers `{"sends": [...]}`, oldest first:
 every unfinished send of the session and its last 20 finished ones. Each has
 `send_id`, `client_id` (web sends only), `sender`, `state`, `final`,
 `settled`, `message`, `reason`, `created_at`, `updated_at`, `landed_row_id`
 and `landed_at`. Like `session send-status`, a read that finds an unfinished
-send starts the session's worker again.
+send starts the session's worker again, at most once per 10 seconds per
+session, and never on a read-only server or with mutations off.
 
 Both routes resolve the profile from the storage the server opened. Remote
 sessions are not handled here.

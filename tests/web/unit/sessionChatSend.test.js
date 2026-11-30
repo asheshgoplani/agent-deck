@@ -14,13 +14,14 @@ let statusCalls
 let statusSends
 let answerPost
 let timelineTurns
+let answerStatus
 const originalRAF = options.requestAnimationFrame
 
 function route(url, init = {}) {
   if (url.includes('/timeline?')) return json({ turns: timelineTurns, through_cursor: 'end', before_cursor: '' })
   if (url.endsWith('/send-status')) {
     statusCalls.push(init.signal)
-    return json({ sends: statusSends })
+    return answerStatus()
   }
   if (url.endsWith('/send')) {
     posts.push({ url, body: JSON.parse(init.body), signal: init.signal, method: init.method })
@@ -47,7 +48,8 @@ beforeEach(() => {
   statusCalls = []
   statusSends = []
   timelineTurns = []
-  answerPost = () => json({ send_id: 'S1', state: 'queued', final: false, created: true }, 202)
+  answerStatus = () => json({ sends: statusSends })
+  answerPost = () => json({ send_id: 'S' + posts.length, state: 'queued', final: false, created: true }, 202)
   vi.stubGlobal('fetch', vi.fn(route))
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   mutationsEnabledSignal.value = true
@@ -266,4 +268,42 @@ it('sends on Enter, adds a newline on Shift+Enter, and leaves Enter alone on a t
   fireEvent.click(sendButton())
   await tick()
   expect(posts).toHaveLength(2)
+})
+
+const sendText = async text => {
+  type(text)
+  fireEvent.click(sendButton())
+  await tick()
+}
+const labels = () => [...root.querySelectorAll('.chat-send .chat-send-status')].map(el => el.textContent)
+
+it('does not mark a send queued during an in-flight status read as unknown', async () => {
+  mount()
+  await tick()
+  await sendText('first')
+  let finish
+  answerStatus = () => new Promise(resolve => { finish = resolve })
+  await tick(2000)
+  expect(statusCalls).toHaveLength(1)
+  await sendText('second')
+  expect(labels()).toHaveLength(2)
+  finish({ ok: true, status: 200, json: async () => ({ sends: [{ send_id: 'S1', state: 'queued', final: false, message: 'first' }] }) })
+  await tick()
+  expect(labels()).toEqual(['Queued, sends when the session is ready', 'Queued, sends when the session is ready'])
+})
+
+it('restores the real state of an unknown send when a later answer lists it', async () => {
+  mount()
+  await tick()
+  await sendText('first')
+  await sendText('second')
+  statusSends = [{ send_id: 'S2', state: 'queued', final: false, message: 'second' }]
+  await tick(2000)
+  expect(labels()[0]).toBe('Status unknown, check the chat')
+  statusSends = [
+    { send_id: 'S1', state: 'typing', final: false, message: 'first' },
+    { send_id: 'S2', state: 'queued', final: false, message: 'second' },
+  ]
+  await tick(2000)
+  expect(labels()[0]).toBe('Sending')
 })
