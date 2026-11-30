@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,9 +52,18 @@ func updateTrigger(flagValue string) string {
 // Every attempt also appends one line to auto-update.log naming source (the
 // unattended trigger, or the manual path), so a swapped binary always says
 // which path replaced it, whatever the telemetry consent.
+//
+// When the install renamed a new binary into place, the line is stamped
+// with that flip time and ends with the installed path (even if a later
+// step failed: the binary was still replaced).
 func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func() error) error {
+	takeInstallFlip() // a flip from an earlier attempt is not this one's
 	err := install()
-	appendInstallLogLine(time.Now(), from, to, source, err)
+	now, binPath := time.Now(), ""
+	if flip, ok := takeInstallFlip(); ok {
+		now, binPath = flip.At, flip.Path
+	}
+	appendInstallLogLineWithPath(now, from, to, source, binPath, err)
 	if err != nil {
 		telemetry.UpdateAttempted(from, to, kind, telemetry.UpdateError, false)
 		telemetry.ErrorOccurred(telemetry.AreaUpdate, telemetry.KindOther, "")
@@ -62,6 +72,10 @@ func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source stri
 	telemetry.UpdateAttempted(from, to, kind, telemetry.UpdateOK, false)
 	return nil
 }
+
+// takeInstallFlip is update.TakeInstallFlip; a seam so tests can report a
+// flip without replacing a real binary.
+var takeInstallFlip = update.TakeInstallFlip
 
 // installLogPath is where appendInstallLogLine writes: auto-update.log in
 // the agent-deck log dir, the file the launchd timer's output already goes
@@ -78,6 +92,14 @@ var installLogPath = func() (string, error) {
 // "2026-10-19T00:27:35+02:00 install 1.16.29 -> 1.16.30 ok source=web pid=1 ppid=2".
 // Best effort: a log that cannot be written never fails the install.
 func appendInstallLogLine(now time.Time, from, to, source string, installErr error) {
+	appendInstallLogLineWithPath(now, from, to, source, "", installErr)
+}
+
+// appendInstallLogLineWithPath is appendInstallLogLine that also names
+// binPath, the path the new binary was installed at, when it is set:
+// "... ppid=2 path=/Users/me/.local/bin/agent-deck" (quoted when it holds
+// spaces, so it stays one field).
+func appendInstallLogLineWithPath(now time.Time, from, to, source, binPath string, installErr error) {
 	path, err := installLogPath()
 	if err != nil || path == "" {
 		return
@@ -92,6 +114,12 @@ func appendInstallLogLine(now time.Time, from, to, source string, installErr err
 	line := fmt.Sprintf("%s install %s -> %s %s source=%s pid=%d ppid=%d", now.Format(time.RFC3339), from, to, outcome, source, os.Getpid(), os.Getppid())
 	if svc := os.Getenv("XPC_SERVICE_NAME"); svc != "" && svc != "0" {
 		line += " service=" + svc
+	}
+	if binPath != "" {
+		if strings.ContainsAny(binPath, " \t\n\r\"") {
+			binPath = strconv.Quote(binPath)
+		}
+		line += " path=" + binPath
 	}
 	if err := writeInstallLogLine(path, line); err != nil {
 		// Strip line breaks from the logged values (go/log-injection).

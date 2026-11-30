@@ -877,6 +877,7 @@ func installSelfUpdateBinary(execPath string, binaryData []byte) (err error) {
 		}
 		return fmt.Errorf("failed to install new binary: %w", err)
 	}
+	recordInstallFlip(execPath, time.Now())
 
 	// Invalidate update cache so the banner dismisses in any running TUI
 	InvalidateCache()

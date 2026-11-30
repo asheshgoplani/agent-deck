@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -97,4 +98,73 @@ func TestWriteInstallLogLineAppends(t *testing.T) {
 	data, err := os.ReadFile(path)
 	assert.NoError(t, err)
 	assert.Equal(t, "first\nsecond\n", string(data))
+}
+
+// useInstallFlip replaces takeInstallFlip with a fake the test feeds: the
+// returned flipped records a flip as installSelfUpdateBinary would, and the
+// next take returns and clears it.
+func useInstallFlip(t *testing.T) (flipped func(update.InstallFlip)) {
+	t.Helper()
+	var last update.InstallFlip
+	var has bool
+	prev := takeInstallFlip
+	takeInstallFlip = func() (update.InstallFlip, bool) {
+		f, ok := last, has
+		last, has = update.InstallFlip{}, false
+		return f, ok
+	}
+	t.Cleanup(func() { takeInstallFlip = prev })
+	return func(f update.InstallFlip) { last, has = f, true }
+}
+
+// The install line names the path the new binary was renamed onto and is
+// stamped with the flip time, so the update log says when and where a Mac
+// CLI was replaced instead of leaving it to the binary's mtime.
+func TestRecordUpdateAttempt_InstallLogNamesFlipPathAndTime(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+	flipped := useInstallFlip(t)
+	flipAt := time.Date(2026, 11, 29, 3, 14, 15, 0, time.FixedZone("CET", 3600))
+
+	require.NoError(t, recordUpdateAttempt("1.16.29", "1.16.30", telemetry.UpdateTimer, "timer", func() error {
+		flipped(update.InstallFlip{Path: "/Users/me/.local/bin/agent-deck", At: flipAt})
+		return nil
+	}))
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.True(t, strings.HasPrefix(lines[0], "2026-11-29T03:14:15+01:00 install 1.16.29 -> 1.16.30 ok source=timer pid="), lines[0])
+	assert.True(t, strings.HasSuffix(lines[0], " path=/Users/me/.local/bin/agent-deck"), lines[0])
+}
+
+// A path with spaces (~/Library/Application Support/...) stays one field.
+func TestAppendInstallLogLine_QuotesPathWithSpaces(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+	flipped := useInstallFlip(t)
+
+	require.NoError(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func() error {
+		flipped(update.InstallFlip{Path: "/Users/me/Application Support/agent-deck", At: time.Now()})
+		return nil
+	}))
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.True(t, strings.HasSuffix(lines[0], ` path="/Users/me/Application Support/agent-deck"`), lines[0])
+}
+
+// An install that never flipped (failed, or a Homebrew upgrade) writes no
+// path, and a flip left over from before the attempt is not reused.
+func TestRecordUpdateAttempt_NoFlipNoPath(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+	flipped := useInstallFlip(t)
+	flipped(update.InstallFlip{Path: "/stale/agent-deck", At: time.Now()})
+
+	boom := errors.New("boom")
+	require.ErrorIs(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func() error { return boom }), boom)
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.NotContains(t, lines[0], "path=", lines[0])
 }
