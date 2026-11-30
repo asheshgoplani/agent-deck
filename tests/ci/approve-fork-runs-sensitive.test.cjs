@@ -29,31 +29,56 @@ const WORKFLOWS = path.join(ROOT, '.github', 'workflows')
 // else a run: step names must be SENSITIVE.
 const PRODUCT_PREFIXES = ['cmd/', 'internal/', 'conductor/', 'tests/web/', 'tests/eval/']
 
-// run:-block bodies of a workflow file. Handles `run: cmd`, quoted one-liners
-// and `run: |` / `run: >` block scalars (the body is every following line
-// indented deeper than the `run:` key, blank lines included).
-function runBlocks(text) {
+// run: steps of a workflow file: { body, wd }. Handles `run: cmd`, quoted
+// one-liners and `run: |` / `run: >` block scalars (the body is every
+// following line indented deeper than the `run:` key, blank lines included).
+// wd is the step's `working-directory:` ('' when none).
+function runSteps(text) {
   const lines = text.split('\n')
   const out = []
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(\s*)(?:-\s+)?run:\s*(.*)$/)
+    const m = lines[i].match(/^(\s*)(-\s+)?run:\s*(.*)$/)
     if (!m) continue
+    const runLine = i
     const indent = m[1].length
-    const value = m[2].replace(/\s+#.*$/, '').trim()
+    const key = indent + (m[2] ? m[2].length : 0) // column of the step's keys
+    const value = m[3].replace(/\s+#.*$/, '').trim()
+    let body
     if (/^[|>][-+0-9]*$/.test(value)) {
-      const body = []
+      const b = []
       for (i++; i < lines.length; i++) {
         const l = lines[i]
-        if (l.trim() === '') { body.push(''); continue }
+        if (l.trim() === '') { b.push(''); continue }
         if (l.match(/^(\s*)/)[1].length <= indent) { i--; break }
-        body.push(l)
+        b.push(l)
       }
-      out.push(body.join('\n'))
+      body = b.join('\n')
     } else {
-      out.push(value.replace(/^(['"])(.*)\1$/, '$2'))
+      body = value.replace(/^(['"])(.*)\1$/, '$2')
     }
+    out.push({ body, wd: stepWorkingDir(lines, runLine, key) })
   }
   return out
+}
+function runBlocks(text) { return runSteps(text).map(s => s.body) }
+
+// `working-directory:` of the step whose keys sit at column `key` and that
+// holds line `at`: scan back to the step's `- ` line and forward to the next
+// line at or left of that dash.
+function stepWorkingDir(lines, at, key) {
+  const ind = l => l.match(/^(\s*)/)[1].length
+  let start = at
+  while (start > 0 && !(new RegExp(`^\\s{${key - 2}}-\\s`).test(lines[start]))) {
+    if (lines[start].trim() !== '' && ind(lines[start]) < key - 2) break
+    start--
+  }
+  for (let j = start; j < lines.length; j++) {
+    const l = lines[j]
+    if (j > start && l.trim() !== '' && ind(l) <= key - 2) break
+    const m = l.match(/^\s*(?:-\s+)?working-directory:\s*['"]?([^'"#\s]+)/)
+    if (m && (ind(l) === key || /^\s*-\s/.test(l))) return m[1].replace(/^\.\/?/, '').replace(/\/$/, '')
+  }
+  return ''
 }
 
 // Recipe lines of one Makefile target (all rules for that target name).
@@ -79,12 +104,36 @@ function firstFileIn(dir) {
   return e.length ? `${dir}/${e[0]}` : null
 }
 
-// Repo-local files that `text` (shell) runs or reads. A directory counts only
-// when it is the package a `go run` / `go build` line turns into a program.
-function referencedFiles(text) {
+// Bare words (no slash) that may name a file in the working directory, such
+// as `bash install.sh` or `python -m unittest test_watchdog`.
+const WORD = /(?<![\w.\-/$])[A-Za-z0-9_][A-Za-z0-9_.-]*(?![\w./-])/g
+
+// A step's working-directory as a repo path. A step may run inside a checkout
+// made under a subdirectory (pr/, base/, head/, trusted/): drop that part.
+function repoDir(wd) {
+  if (!wd || wd === '.') return ''
+  if (isDir(wd)) return wd
+  const rest = wd.split('/').slice(1).join('/')
+  return rest && isDir(rest) ? rest : ''
+}
+
+// Repo-local files that `text` (shell) runs or reads, from the repo root or
+// the step's working directory `wd`. A directory counts only when it is the
+// package a `go run` / `go build` line turns into a program.
+function referencedFiles(text, wd = '') {
   const found = new Set()
+  const dir = repoDir(wd)
   for (const line of text.split('\n')) {
+    for (const w of line.match(WORD) || []) {
+      for (const c of dir ? [`${dir}/${w}`, `${dir}/${w}.py`, w] : [w]) {
+        if (isFile(c)) { found.add(c); break }
+      }
+    }
     for (const tok of line.match(TOKEN) || []) {
+      if (dir) {
+        const rel = `${dir}/${tok.replace(/^\.\//, '').replace(/\/$/, '')}`
+        if (isFile(rel)) { found.add(rel); continue }
+      }
       let p = tok.replace(/^\.\//, '').replace(/\/$/, '')
       if (p.endsWith('/...')) continue // go test package pattern
       // A step may check the repo out under a subdirectory (pr/, base/).
@@ -105,8 +154,8 @@ function collect() {
   const add = (p, wf) => { if (!all.has(p)) all.set(p, wf) }
   const files = fs.readdirSync(WORKFLOWS).filter(f => /\.ya?ml$/.test(f)).sort()
   for (const wf of files) {
-    for (const block of runBlocks(fs.readFileSync(path.join(WORKFLOWS, wf), 'utf8'))) {
-      for (const p of referencedFiles(block)) add(p, wf)
+    for (const { body: block, wd } of runSteps(fs.readFileSync(path.join(WORKFLOWS, wf), 'utf8'))) {
+      for (const p of referencedFiles(block, wd)) add(p, wf)
       for (const m of block.matchAll(/(?:^|[\s;&|(])make((?:\s+[A-Za-z0-9_.-]+(?:=(?:"[^"]*"|'[^']*'|\S*))?)*)/gm)) {
         add('Makefile', wf)
         for (const target of m[1].trim().split(/\s+/).filter(t => t && !t.includes('='))) {
@@ -136,7 +185,9 @@ test('the extractor finds the CI scripts it must (sanity)', () => {
   const { all, workflowCount } = collect()
   assert.ok(workflowCount > 5, `only ${workflowCount} workflows found`)
   for (const p of ['Makefile', '.github/scripts/version-only-diff.sh', 'scripts/ci-shared-state-proof.sh',
-    'tests/known-flaky.txt', 'tests/ci/reap-stale-tmux.test.sh']) {
+    'tests/known-flaky.txt', 'tests/ci/reap-stale-tmux.test.sh',
+    // bare names resolved in a step's working-directory
+    'scripts/watchdog/test_watchdog.py', 'tests/e2e/pw-visual-regression.config.ts']) {
     assert.ok(all.has(p), `extractor missed ${p}; found: ${[...all.keys()].join(', ')}`)
   }
   assert.ok([...all.keys()].some(p => p.startsWith('scripts/check-fix-has-test/')),
@@ -159,6 +210,33 @@ test('product code stays auto-approvable (the regex is not a catch-all)', () => 
     'skills/agent-deck/SKILL.md', 'tests/eval/session/eval_test.go', 'internal/web/static/app.js']
   const cls = classify(safe)
   for (const p of safe) assert.equal(cls.get(p), 'safe', `${p} should be safe`)
+})
+
+test('runSteps reads each step\'s working-directory, and only that step\'s', () => {
+  const y = [
+    'jobs:',
+    '  a:',
+    '    steps:',
+    '      - name: in a dir',
+    '        working-directory: scripts/watchdog',
+    '        run: python -m unittest test_watchdog -v',
+    '      - run: bash x.sh',
+    '      - working-directory: ./tests/e2e/',
+    '        run: |',
+    '          npx playwright test --config=pw-visual-regression.config.ts',
+    '        env:',
+    '          A: b',
+    '      - name: dir after run',
+    '        run: echo hi',
+    '        working-directory: pr',
+  ].join('\n')
+  assert.deepEqual(runSteps(y).map(s => s.wd), ['scripts/watchdog', '', 'tests/e2e', 'pr'])
+  assert.deepEqual([...referencedFiles('python -m unittest test_watchdog -v', 'scripts/watchdog')], ['scripts/watchdog/test_watchdog.py'])
+  assert.deepEqual([...referencedFiles('npx playwright test --config=pw-visual-regression.config.ts', 'tests/e2e')],
+    ['tests/e2e/pw-visual-regression.config.ts'])
+  // A checkout under pr/ maps back to the repo root.
+  assert.deepEqual([...referencedFiles('make -n ci', 'pr')], [])
+  assert.ok(referencedFiles('bash install.sh', 'pr').has('install.sh'))
 })
 
 test('runBlocks reads one-liners, quoted and block-scalar run: steps', () => {

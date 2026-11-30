@@ -183,7 +183,11 @@ test('checkout: default branch, sparse scripts/maintainer, no persisted credenti
   assert.equal(uses.length, 1)
   assert.match(uses[0], /uses: actions\/checkout@[0-9a-f]{40} # v\d/)
   const step = block(text, /^\s*- name: Check out the approval script/).join('\n')
-  assert.match(step, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/)
+  // A schedule always runs on the default branch; its payload may have no
+  // repository object, so a ref: from github.event.repository would be empty.
+  // The job instead refuses a dispatch from any other branch.
+  assert.doesNotMatch(step, /^\s*ref:/m, 'checkout must use the triggering ref (default branch)')
+  assert.match(text, /^ {4}if: github\.event_name == 'schedule' \|\| github\.ref_name == github\.event\.repository\.default_branch$/m)
   assert.match(step, /sparse-checkout: scripts\/maintainer\s*$/m)
   assert.match(step, /persist-credentials: false/)
 })

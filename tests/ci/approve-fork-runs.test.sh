@@ -6,12 +6,15 @@
 # POST to a log, so the test can count exactly which runs the script approved.
 # Nothing here talks to GitHub.
 #
-# Fixture world (runs: id head_sha workflow head_repo event):
+# Fixture world (runs: id head_sha workflow head_repo event head_branch prs):
 #   PR 101  safe fork PR alice/agent-deck, head aaa1, runs 11 12 on aaa1,
 #           stale run 13 (old head), run 14 on aaa1 from ANOTHER head repo
-#           (mallory), run 15 on aaa1 whose event is pull_request_target
+#           (mallory), run 15 on aaa1 whose event is pull_request_target,
+#           run 16 on aaa1 that GitHub ties to PR 999, run 17 on aaa1 from
+#           another head branch
 #   PR 102  touches .github/workflows, head bbb1, run 21 (SENSITIVE)
-#   PR 103  safe, head ccc1, run 31; its head moves to ccc2 before approval
+#   PR 103  safe, head ccc1, run 31; its head is already ccc2 when
+#           changed_files is read: SENSITIVE (held)
 #   run 41  head ddd1 belongs to no open PR (closed or superseded): stale
 #   PR 105  changed_files says 350 but the files API lists 300: SENSITIVE
 #   PR 106  the changed_files lookup fails: SENSITIVE
@@ -19,6 +22,17 @@
 #   PR 108  touches tests/known-flaky.txt (a file the test gate reads)
 #   PR 109  safe, but closed by the time of the re-read
 #   PR 110  the files API call fails: SENSITIVE
+#   PR 111  safe, head kkk1; the head moves to kkk2 right before approval
+#   PR 112  pulls/N/files lists a harmless file, but the compare of the exact
+#           head commit lll1 touches a workflow (force-push swap): SENSITIVE
+#   PR 113  the compare call fails: SENSITIVE
+#   PR 114  and PR 115 have the same head commit nnn1 from the same fork
+#           branch, opened against two base branches: both held
+#   PR 116  touches a GNUmakefile: SENSITIVE
+#   PR 117  safe, but its base branch changes right before approval
+#   PR 118  the compare lists fewer files than changed_files: SENSITIVE
+#   PR 120  same-repo branch on aaa1 (not a fork): never listed, and it does
+#           not make PR 101 ambiguous (different head repo)
 #
 # Exit 0 on pass, 1 on any failure. Needs bash, coreutils, jq and node.
 set -euo pipefail
@@ -42,38 +56,57 @@ TAB=$'\t'
 # is exercised too. tsv_to_json <jq program> turns readable TSV rows into JSON.
 tsv_to_json() { jq -R -s "split(\"\n\") | map(select(length > 0) | split(\"\t\")) | $1"; }
 
-# Runs: id, head_sha, workflow name, head repo, event. Run 12's name holds a
-# quote and a backslash to prove the JSON log escapes them.
+# Runs: id, head_sha, workflow name, head repo, event, head branch, PR
+# numbers. Run 12's name holds a quote and a backslash to prove the JSON log
+# escapes them. Fork runs carry no PR numbers (as on GitHub).
+run_row() { local IFS="$TAB"; echo "$*"; }
 {
-  echo "11${TAB}aaa1${TAB}CI${TAB}alice/agent-deck${TAB}pull_request"
-  echo "12${TAB}aaa1${TAB}Lint \"fast\" \\ x${TAB}alice/agent-deck${TAB}pull_request"
-  echo "13${TAB}aaa0${TAB}CI${TAB}alice/agent-deck${TAB}pull_request"
-  echo "14${TAB}aaa1${TAB}CI${TAB}mallory/agent-deck${TAB}pull_request"
-  echo "15${TAB}aaa1${TAB}Intake${TAB}alice/agent-deck${TAB}pull_request_target"
-  echo "21${TAB}bbb1${TAB}CI${TAB}bob/agent-deck${TAB}pull_request"
-  echo "31${TAB}ccc1${TAB}CI${TAB}carol/agent-deck${TAB}pull_request"
-  echo "41${TAB}ddd1${TAB}CI${TAB}dave/agent-deck${TAB}pull_request"
-  echo "51${TAB}eee1${TAB}CI${TAB}erin/agent-deck${TAB}pull_request"
-  echo "61${TAB}fff1${TAB}CI${TAB}frank/agent-deck${TAB}pull_request"
-  echo "71${TAB}ggg1${TAB}CI${TAB}grace/agent-deck${TAB}pull_request"
-  echo "81${TAB}hhh1${TAB}CI${TAB}heidi/agent-deck${TAB}pull_request"
-  echo "91${TAB}iii1${TAB}CI${TAB}ivan/agent-deck${TAB}pull_request"
-  echo "92${TAB}jjj1${TAB}CI${TAB}judy/agent-deck${TAB}pull_request"
-} | tsv_to_json '{total_count: length, workflow_runs: map({id: (.[0] | tonumber), head_sha: .[1], name: .[2], head_repository: {full_name: .[3]}, event: .[4], status: "completed", conclusion: "action_required"})}' > "$TMP/fx/runs.json"
-# Open PRs: number, head sha, head repo, author, title, fork. PR 120 is a
-# same-repo branch (not a fork) and is never listed.
+  run_row 11 aaa1 CI alice/agent-deck pull_request b101 ""
+  run_row 12 aaa1 'Lint "fast" \ x' alice/agent-deck pull_request b101 ""
+  run_row 13 aaa0 CI alice/agent-deck pull_request b101 ""
+  run_row 14 aaa1 CI mallory/agent-deck pull_request b101 ""
+  run_row 15 aaa1 Intake alice/agent-deck pull_request_target b101 ""
+  run_row 16 aaa1 CI alice/agent-deck pull_request b101 "999"
+  run_row 17 aaa1 CI alice/agent-deck pull_request other-branch ""
+  run_row 21 bbb1 CI bob/agent-deck pull_request b102 ""
+  run_row 31 ccc1 CI carol/agent-deck pull_request b103 ""
+  run_row 41 ddd1 CI dave/agent-deck pull_request b104 ""
+  run_row 51 eee1 CI erin/agent-deck pull_request b105 ""
+  run_row 61 fff1 CI frank/agent-deck pull_request b106 ""
+  run_row 71 ggg1 CI grace/agent-deck pull_request b107 ""
+  run_row 81 hhh1 CI heidi/agent-deck pull_request b108 ""
+  run_row 91 iii1 CI ivan/agent-deck pull_request b109 ""
+  run_row 92 jjj1 CI judy/agent-deck pull_request b110 ""
+  run_row 111 kkk1 CI ken/agent-deck pull_request b111 ""
+  run_row 112 lll1 CI leo/agent-deck pull_request b112 ""
+  run_row 113 mmm1 CI mia/agent-deck pull_request b113 ""
+  run_row 141 nnn1 CI olivia/agent-deck pull_request shared ""
+  run_row 116 ooo1 CI pat/agent-deck pull_request b116 ""
+  run_row 117 ppp1 CI quinn/agent-deck pull_request b117 ""
+  run_row 118 qqq1 CI rita/agent-deck pull_request b118 ""
+} | tsv_to_json '{total_count: length, workflow_runs: map({id: (.[0] | tonumber), head_sha: .[1], name: .[2], head_repository: {full_name: .[3]}, event: .[4], head_branch: .[5], pull_requests: ((.[6] // "") | if . == "" then [] else split(",") | map({number: tonumber}) end), status: "completed", conclusion: "action_required"})}' > "$TMP/fx/runs.json"
+# Open PRs: number, head sha, head repo, author, title, fork, head branch,
+# base branch. PR 120 is a same-repo branch (not a fork) and is never listed.
 {
-  echo "101${TAB}aaa1${TAB}alice/agent-deck${TAB}alice${TAB}fix(ui): safe change${TAB}true"
-  echo "102${TAB}bbb1${TAB}bob/agent-deck${TAB}bob${TAB}ci: touch a workflow${TAB}true"
-  echo "103${TAB}ccc1${TAB}carol/agent-deck${TAB}carol${TAB}fix(session): another safe change${TAB}true"
-  echo "105${TAB}eee1${TAB}erin/agent-deck${TAB}erin${TAB}refactor: huge PR${TAB}true"
-  echo "106${TAB}fff1${TAB}frank/agent-deck${TAB}frank${TAB}fix: count lookup fails${TAB}true"
-  echo "107${TAB}ggg1${TAB}grace/agent-deck${TAB}grace${TAB}docs: move a workflow${TAB}true"
-  echo "108${TAB}hhh1${TAB}heidi/agent-deck${TAB}heidi${TAB}test: mark my test flaky${TAB}true"
-  echo "109${TAB}iii1${TAB}ivan/agent-deck${TAB}ivan${TAB}fix: closed meanwhile${TAB}true"
-  echo "110${TAB}jjj1${TAB}judy/agent-deck${TAB}judy${TAB}fix: files call fails${TAB}true"
-  echo "120${TAB}aaa1${TAB}example/agent-deck${TAB}owner${TAB}same-repo branch${TAB}false"
-} | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], repo: {full_name: .[2], fork: (.[5] == "true")}}, user: {login: .[3]}, title: .[4]})' > "$TMP/fx/prs.json"
+  echo "101${TAB}aaa1${TAB}alice/agent-deck${TAB}alice${TAB}fix(ui): safe change${TAB}true${TAB}b101${TAB}main"
+  echo "102${TAB}bbb1${TAB}bob/agent-deck${TAB}bob${TAB}ci: touch a workflow${TAB}true${TAB}b102${TAB}main"
+  echo "103${TAB}ccc1${TAB}carol/agent-deck${TAB}carol${TAB}fix(session): another safe change${TAB}true${TAB}b103${TAB}main"
+  echo "105${TAB}eee1${TAB}erin/agent-deck${TAB}erin${TAB}refactor: huge PR${TAB}true${TAB}b105${TAB}main"
+  echo "106${TAB}fff1${TAB}frank/agent-deck${TAB}frank${TAB}fix: count lookup fails${TAB}true${TAB}b106${TAB}main"
+  echo "107${TAB}ggg1${TAB}grace/agent-deck${TAB}grace${TAB}docs: move a workflow${TAB}true${TAB}b107${TAB}main"
+  echo "108${TAB}hhh1${TAB}heidi/agent-deck${TAB}heidi${TAB}test: mark my test flaky${TAB}true${TAB}b108${TAB}main"
+  echo "109${TAB}iii1${TAB}ivan/agent-deck${TAB}ivan${TAB}fix: closed meanwhile${TAB}true${TAB}b109${TAB}main"
+  echo "110${TAB}jjj1${TAB}judy/agent-deck${TAB}judy${TAB}fix: files call fails${TAB}true${TAB}b110${TAB}main"
+  echo "111${TAB}kkk1${TAB}ken/agent-deck${TAB}ken${TAB}fix: pushes before approval${TAB}true${TAB}b111${TAB}main"
+  echo "112${TAB}lll1${TAB}leo/agent-deck${TAB}leo${TAB}fix: swapped file list${TAB}true${TAB}b112${TAB}main"
+  echo "113${TAB}mmm1${TAB}mia/agent-deck${TAB}mia${TAB}fix: compare fails${TAB}true${TAB}b113${TAB}main"
+  echo "114${TAB}nnn1${TAB}olivia/agent-deck${TAB}olivia${TAB}fix: twin to main${TAB}true${TAB}shared${TAB}main"
+  echo "115${TAB}nnn1${TAB}olivia/agent-deck${TAB}olivia${TAB}fix: twin to release${TAB}true${TAB}shared${TAB}release"
+  echo "116${TAB}ooo1${TAB}pat/agent-deck${TAB}pat${TAB}build: tweak GNUmakefile${TAB}true${TAB}b116${TAB}main"
+  echo "117${TAB}ppp1${TAB}quinn/agent-deck${TAB}quinn${TAB}fix: base changes${TAB}true${TAB}b117${TAB}main"
+  echo "118${TAB}qqq1${TAB}rita/agent-deck${TAB}rita${TAB}fix: short compare${TAB}true${TAB}b118${TAB}main"
+  echo "120${TAB}aaa1${TAB}example/agent-deck${TAB}owner${TAB}same-repo branch${TAB}false${TAB}b120${TAB}main"
+} | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], ref: .[6], repo: {full_name: .[2], fork: (.[5] == "true")}}, base: {ref: .[7]}, user: {login: .[3]}, title: .[4]})' > "$TMP/fx/prs.json"
 # Files API pages: filename, previous_filename (renames only).
 files_json() { tsv_to_json 'map({filename: .[0], status: (if (.[1] // "") != "" then "renamed" else "modified" end)} + (if (.[1] // "") != "" then {previous_filename: .[1]} else {} end))'; }
 printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-101"
@@ -84,20 +117,54 @@ printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-106"
 printf 'docs/old-ci.yml\t.github/workflows/old-ci.yml\n' | files_json > "$TMP/fx/files-107"
 printf 'tests/known-flaky.txt\n' | files_json > "$TMP/fx/files-108"
 printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-109"
-# Single PR objects as GET pulls/N returns them now: number, state, live head
-# sha, head repo, changed_files. 103 moved after listing, 109 closed, 105
-# claims more files than the files API lists, 106 has no object (call fails).
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-111"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-112"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-113"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-114"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-115"
+printf 'GNUmakefile\n' | files_json > "$TMP/fx/files-116"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-117"
+printf 'internal/ui/x.go\ninternal/ui/y.go\n' | files_json > "$TMP/fx/files-118"
+# Compare API answers, keyed by head sha: by default the same files as the
+# PR's files API. 112's exact commit touches a workflow; 113 has none (the
+# call fails); 118's lists one of its two files.
+compare_json() { jq '{status: "ahead", files: .}'; }
+for pair in 101:aaa1 102:bbb1 103:ccc1 105:eee1 106:fff1 107:ggg1 108:hhh1 109:iii1 111:kkk1 114:nnn1 115:nnn1 116:ooo1 117:ppp1; do
+  compare_json < "$TMP/fx/files-${pair%%:*}" > "$TMP/fx/compare-${pair#*:}"
+done
+printf '.github/workflows/swap.yml\n' | files_json | compare_json > "$TMP/fx/compare-lll1"
+printf 'internal/ui/x.go\n' | files_json | compare_json > "$TMP/fx/compare-qqq1"
+# Single PR objects as GET pulls/N returns them: number, state, head sha,
+# head repo, changed_files, base branch. pull-N is the answer to every read;
+# pull-N.K, when present, overrides the K-th read of that PR in one script run
+# (the first read is the changed_files check, the next the re-read before
+# approving). 103 moved before the first read, 109 closed, 105 claims more
+# files than the files API lists, 106 has no object (call fails), 111 moves
+# and 117 changes base after the first read.
+pull_row() { local IFS="$TAB"; echo "$*"; }
 {
-  echo "101${TAB}open${TAB}aaa1${TAB}alice/agent-deck${TAB}1"
-  echo "102${TAB}open${TAB}bbb1${TAB}bob/agent-deck${TAB}2"
-  echo "103${TAB}open${TAB}ccc2${TAB}carol/agent-deck${TAB}1"
-  echo "105${TAB}open${TAB}eee1${TAB}erin/agent-deck${TAB}350"
-  echo "107${TAB}open${TAB}ggg1${TAB}grace/agent-deck${TAB}1"
-  echo "108${TAB}open${TAB}hhh1${TAB}heidi/agent-deck${TAB}1"
-  echo "109${TAB}closed${TAB}iii1${TAB}ivan/agent-deck${TAB}1"
-  echo "110${TAB}open${TAB}jjj1${TAB}judy/agent-deck${TAB}1"
-} | tsv_to_json 'map({number: (.[0] | tonumber), state: .[1], head: {sha: .[2], repo: {full_name: .[3], fork: true}}, changed_files: (.[4] | tonumber)}) | .[]' | jq -c . \
-  | while IFS= read -r obj; do printf '%s\n' "$obj" > "$TMP/fx/pull-$(printf '%s' "$obj" | jq -r .number)"; done
+  pull_row 101 open aaa1 alice/agent-deck 1 main
+  pull_row 102 open bbb1 bob/agent-deck 2 main
+  pull_row 103 open ccc2 carol/agent-deck 1 main
+  pull_row 105 open eee1 erin/agent-deck 350 main
+  pull_row 107 open ggg1 grace/agent-deck 1 main
+  pull_row 108 open hhh1 heidi/agent-deck 1 main
+  pull_row 109 closed iii1 ivan/agent-deck 1 main
+  pull_row 110 open jjj1 judy/agent-deck 1 main
+  pull_row 111.1 open kkk1 ken/agent-deck 1 main
+  pull_row 111 open kkk2 ken/agent-deck 1 main
+  pull_row 112 open lll1 leo/agent-deck 1 main
+  pull_row 113 open mmm1 mia/agent-deck 1 main
+  pull_row 114 open nnn1 olivia/agent-deck 1 main
+  pull_row 115 open nnn1 olivia/agent-deck 1 release
+  pull_row 116 open ooo1 pat/agent-deck 1 main
+  pull_row 117.1 open ppp1 quinn/agent-deck 1 main
+  pull_row 117 open ppp1 quinn/agent-deck 1 release
+  pull_row 118 open qqq1 rita/agent-deck 2 main
+} | while IFS="$TAB" read -r key state hsha hrepo nfiles base; do
+  jq -n --arg n "${key%%.*}" --arg st "$state" --arg sha "$hsha" --arg r "$hrepo" --arg c "$nfiles" --arg b "$base" \
+    '{number: ($n | tonumber), state: $st, head: {sha: $sha, repo: {full_name: $r, fork: true}}, base: {ref: $b}, changed_files: ($c | tonumber)}' > "$TMP/fx/pull-$key"
+done
 
 cat > "$TMP/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -113,6 +180,13 @@ prev=""
 for a in "$@"; do [ "$prev" != --jq ] || filter="$a"; prev="$a"; done
 pr_of() { local n="${1#*/pulls/}"; n="${n%%[/ ?]*}"; echo "$n"; }
 answer() { [ -f "$1" ] || exit 1; jq -r "$filter" "$1"; }
+# The K-th read of pulls/N in this script run answers from pull-N.K if present.
+pull_read() {
+  local n="$1" k=1
+  [ ! -f "$GH_STUB_STATE/reads-$n" ] || k=$(( $(cat "$GH_STUB_STATE/reads-$n") + 1 ))
+  echo "$k" > "$GH_STUB_STATE/reads-$n"
+  if [ -f "$fx/pull-$n.$k" ]; then answer "$fx/pull-$n.$k"; else answer "$fx/pull-$n"; fi
+}
 case "$args" in
   *"-X POST"*|*"--method POST"*)
     echo "$args" >> "$GH_STUB_POSTS"
@@ -125,8 +199,11 @@ case "$args" in
     answer "$fx/prs.json" ;;
   "api --paginate repos/"*"/pulls/"*"/files?"*)
     answer "$fx/files-$(pr_of "$args")" ;;
+  "api repos/"*"/compare/"*)
+    c="${args#*/compare/}"; c="${c%% *}"
+    answer "$fx/compare-${c##*...}" ;;
   "api repos/"*"/pulls/"[0-9]*)
-    answer "$fx/pull-$(pr_of "$args")" ;;
+    pull_read "$(pr_of "$args")" ;;
   *)
     echo "gh stub: unexpected call: $args" >&2; exit 97 ;;
 esac
@@ -144,8 +221,9 @@ run_case() {
   local name="$1"; shift
   : > "$TMP/$name.posts"
   : > "$TMP/$name.calls"
+  mkdir -p "$TMP/state-$name"
   local rc=0
-  GH_STUB_POSTS="$TMP/$name.posts" GH_STUB_CALLS="$TMP/$name.calls" \
+  GH_STUB_STATE="$TMP/state-$name" GH_STUB_POSTS="$TMP/$name.posts" GH_STUB_CALLS="$TMP/$name.calls" \
     PATH="$TMP/bin:$PATH" bash "$SCRIPT" "$@" > "$TMP/$name.out" 2>&1 || rc=$?
   echo "$rc" > "$TMP/$name.rc"
 }
@@ -182,22 +260,30 @@ expect_class() {
 run_case dryrun
 expect_rc dryrun 0
 expect_posts dryrun ""
-expect_out dryrun "14 total, 2 on superseded or closed heads"
+expect_out dryrun "23 total, 2 on superseded or closed heads"
 expect_class dryrun 101 safe
 expect_class dryrun 102 SENSITIVE
-expect_class dryrun 103 safe
+expect_class dryrun 111 safe
+expect_class dryrun 117 safe
 expect_out dryrun "dry run: nothing approved"
-if grep -qE 'pulls/[0-9]+ .*head\.sha' "$TMP/dryrun.calls"; then bad "dryrun: re-read heads although not approving"; else ok "dryrun: no head re-reads"; fi
+if grep -qE 'pulls/[0-9]+ .*\.state' "$TMP/dryrun.calls"; then bad "dryrun: re-read heads although not approving"; else ok "dryrun: no head re-reads"; fi
+# changed_files is read together with the head sha, and the compare is pinned
+# to the exact head commit whose runs would be approved.
+if grep -qE '^api repos/example/agent-deck/pulls/101 --jq .*changed_files.*head\.sha' "$TMP/dryrun.calls"; then ok "dryrun: changed_files read with the head sha"
+else bad "dryrun: changed_files not read with the head sha"; fi
+if grep -qF 'api repos/example/agent-deck/compare/main...aaa1 ' "$TMP/dryrun.calls"; then ok "dryrun: compare pinned to base...head sha"
+else bad "dryrun: no compare of main...aaa1"; sed 's/^/     | /' "$TMP/dryrun.calls"; fi
 if grep -q '^pr diff' "$TMP/dryrun.calls"; then bad "dryrun: used gh pr diff (fails over 300 files)"; else ok "dryrun: file list not from gh pr diff"; fi
 if grep -q 'pulls/101/files?per_page=100' "$TMP/dryrun.calls" && grep -q '^api --paginate repos/example/agent-deck/pulls/101/files' "$TMP/dryrun.calls"; then
   ok "dryrun: file list from the paginated pulls/N/files API"
 else bad "dryrun: file list not from the paginated pulls/N/files API"; fi
 
 # 2. Run filter: only pull_request runs from the PR's own head repo count.
-#    PR 101 has 4 runs on aaa1 but only 11 and 12 qualify.
+#    PR 101 has 6 runs on aaa1 but only 11 and 12 qualify (14 other repo,
+#    15 other event, 16 tied to another PR, 17 other branch).
 if grep -E '^#101 ' "$TMP/dryrun.out" | grep -qE '[[:space:]]2[[:space:]]+safe'; then ok "dryrun: #101 counts 2 eligible runs"
 else bad "dryrun: #101 does not count 2 eligible runs: $(grep -E '^#101 ' "$TMP/dryrun.out" || true)"; fi
-expect_out dryrun "ignored 2 runs on this head (event is not pull_request, or the head repo is not alice/agent-deck)"
+expect_out dryrun "ignored 4 runs on this head (event is not pull_request, or the head repo or branch is not this PR's)"
 
 # 3. Fail closed on the file list.
 expect_class dryrun 105 SENSITIVE
@@ -210,17 +296,37 @@ expect_class dryrun 107 SENSITIVE
 expect_out dryrun "touches: .github/workflows/old-ci.yml"
 # tests/known-flaky.txt decides which test failures the gate forgives.
 expect_class dryrun 108 SENSITIVE
-expect_out dryrun "summary: 9 PRs with waiting runs: 3 safe, 6 SENSITIVE; 2 stale runs; 2 runs ignored"
+# The head moved before changed_files was read: the count and files may be of
+# another commit, so the PR is held.
+expect_class dryrun 103 SENSITIVE
+expect_out dryrun "head moved to ccc2 while checking files, treated as sensitive"
+# The files API shows a harmless file, the compare of the exact commit does not.
+expect_class dryrun 112 SENSITIVE
+expect_out dryrun "touches: .github/workflows/swap.yml"
+expect_class dryrun 113 SENSITIVE
+expect_class dryrun 118 SENSITIVE
+expect_out dryrun "file list of qqq1 incomplete: compare listed 1 of 2 changed files"
+# Two open PRs from one fork branch on one commit: runs cannot be tied to one.
+expect_class dryrun 114 SENSITIVE
+expect_class dryrun 115 SENSITIVE
+expect_out dryrun "head commit is also the head of open PR #115 from the same repo"
+expect_out dryrun "head commit is also the head of open PR #114 from the same repo"
+expect_class dryrun 116 SENSITIVE
+expect_out dryrun "touches: GNUmakefile"
+expect_out dryrun "summary: 17 PRs with waiting runs: 4 safe, 13 SENSITIVE; 2 stale runs; 4 runs ignored"
 
 # 4. --approve: safe current-head runs only. Stale 13 and 41 never, 14 (other
-#    head repo) and 15 (not pull_request) never, SENSITIVE PRs held, 103
-#    skipped because its head moved, 109 skipped because it closed.
+#    head repo), 15 (not pull_request), 16 (another PR) and 17 (other branch)
+#    never, SENSITIVE PRs held (112's swapped list, the 114/115 twins, 116's
+#    GNUmakefile among them), 111 skipped because its head moved, 109 because
+#    it closed, 117 because its base branch changed.
 run_case approve --approve
 expect_rc approve 0
 expect_posts approve "11 12"
 expect_out approve "held: sensitive paths"
 expect_out approve "skipped: head moved"
 expect_out approve "skipped: PR #109 is no longer open"
+expect_out approve "skipped: base branch changed since listing"
 
 # 5. --include 102 releases the SENSITIVE PR. Stale and foreign runs still never.
 run_case include --approve --include 102
@@ -316,10 +422,11 @@ expect_rc log_noarg 2
     .github/CODEOWNERS .github/dependabot.yml Makefile .golangci.yml .goreleaser.yml go.mod go.sum \
     lefthook.yml install.sh scripts/ci-native-ssh.sh scripts/ci/release-test-reuse.sh \
     scripts/release-readiness.sh scripts/changelog-release.sh tests/ci/new.test.sh \
-    scripts/maintainer/approve-fork-runs.sh tests/known-flaky.txt
+    scripts/maintainer/approve-fork-runs.sh tests/known-flaky.txt \
+    GNUmakefile makefile sub/dir/Makefile CHANGELOG.md tests/e2e/pw-visual-regression.config.ts
 } > "$TMP/sensitive.txt"
-printf '%s\n' internal/ui/home.go README.md docs/guide.md cmd/agent-deck/main.go CHANGELOG.md \
-  tests/eval/session/x_test.go internal/makefile.go > "$TMP/safe.txt"
+printf '%s\n' internal/ui/home.go README.md docs/guide.md cmd/agent-deck/main.go docs/CHANGELOG-notes.md \
+  tests/eval/session/x_test.go internal/makefile.go tests/e2e/mobile.spec.ts > "$TMP/safe.txt"
 : > "$TMP/check.calls"
 cp_rc=0
 GH_STUB_POSTS=/dev/null GH_STUB_CALLS="$TMP/check.calls" PATH="$TMP/bin:$PATH" \
