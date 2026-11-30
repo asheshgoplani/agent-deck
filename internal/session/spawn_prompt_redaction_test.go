@@ -1,15 +1,21 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"golang.org/x/text/unicode/norm"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/procowner"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -627,4 +633,213 @@ func TestSpawnDiagnostics_StartWithMessageOwnershipErrorWithholdsMessage(t *test
 	}
 	assertNoPromptText(t, "ownership receipt command", status.Receipt.Command)
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
+}
+
+// captureDebugLog points every component logger (the session layer's and the
+// tmux package's) at a debug.log in a temp dir for the test and returns a
+// reader for it.
+func captureDebugLog(t *testing.T) func() string {
+	t.Helper()
+	dir := t.TempDir()
+	logging.Shutdown()
+	logging.Init(logging.Config{Debug: true, LogDir: dir, Level: "debug", Format: "json"})
+	t.Cleanup(func() { logging.Shutdown(); logging.Init(logging.Config{}) })
+	return func() string {
+		data, err := os.ReadFile(filepath.Join(dir, "debug.log"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatalf("read debug log: %v", err)
+		}
+		return string(data)
+	}
+}
+
+// A spawn whose tmux start fails logs the failure in the debug log: the tmux
+// layer logs the refused working directory with its error, and on a restart
+// the session layer logs the error (restart_start_failed). The project
+// directory is named after the prompt and removed, so the error quotes the
+// prompt, and these failure lines must not carry it.
+func TestSpawnDiagnostics_TmuxStartFailureDebugLogWithholdsPrompt(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	for name, tc := range map[string]struct {
+		query string
+		run   func(*Instance) error
+		want  string
+	}{
+		"Start":            {promptRedactionQuery, (*Instance).Start, "failed to start tmux session"},
+		"StartWithMessage": {"", func(i *Instance) error { return i.StartWithMessage(promptRedactionMessage) }, "failed to start tmux session"},
+		"Restart":          {promptRedactionQuery, (*Instance).Restart, "failed to restart tmux session"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := isolatedHomeDir(t)
+			installClaudeHooks(t, home)
+			dirName := promptRedactionQuery
+			if tc.query == "" {
+				dirName = promptRedactionMessage
+			}
+			projectPath := filepath.Join(home, dirName)
+			if err := os.MkdirAll(projectPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			inst := NewInstanceWithTool("guard-test", projectPath, "claude")
+			inst.ClaudeSessionID = ""
+			inst.ID = "prompt-redact-debuglog-" + strings.ToLower(name)
+			inst.StartupQuery = tc.query
+			t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+			if err := os.RemoveAll(projectPath); err != nil {
+				t.Fatal(err)
+			}
+			readLog := captureDebugLog(t)
+
+			err := tc.run(inst)
+			if err == nil {
+				_ = inst.Kill()
+				t.Fatal("precondition: the spawn must fail at tmux")
+			}
+			if !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), promptRedactionMarker) {
+				t.Fatalf("precondition: the tmux error must quote the prompt, got %v", err)
+			}
+			got := readLog()
+			if !strings.Contains(got, "tmux_start_refused_bad_workdir") {
+				t.Fatalf("precondition: the tmux layer did not log the refused start:\n%s", got)
+			}
+			if name == "Restart" && !strings.Contains(got, "restart_start_failed") {
+				t.Fatalf("precondition: restart_start_failed was not logged:\n%s", got)
+			}
+			// The project path itself is logged elsewhere as what it is; the
+			// failure lines are the ones that quote the error.
+			for _, line := range strings.Split(got, "\n") {
+				if strings.Contains(line, "tmux_start_refused_bad_workdir") || strings.Contains(line, "restart_start_failed") {
+					assertNoPromptText(t, "debug log failure line", line)
+				}
+			}
+		})
+	}
+}
+
+// A prompt echoed in escaped form (Go %q and %+q, JSON, URL encoding) has its
+// line breaks and non-ASCII letters spelled as escapes, which put extra letters
+// and digits between its words. The echo must still be withheld, and only the
+// line it is on.
+func TestSpawnDiagnostics_EscapedPromptEchoIsWithheld(t *testing.T) {
+	const (
+		shortLines = "deploy now\nto prod box\nand page bob"
+		creds      = "user: bob\npass: hunter2\nhost: db1\nport: 5432"
+		cjk        = "東京の倉庫にある在庫を全部来週の月曜日までに大阪へ移して"
+	)
+	jsonOf := func(s string) string {
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	cases := []struct {
+		name, prompt, echo string
+	}{
+		{"Go %q, short lines", shortLines, fmt.Sprintf("tmux failed: %q", shortLines)},
+		{"Go %q of the command", creds, fmt.Sprintf("exec failed: %q", "dsh "+creds)},
+		{"Go %+q, CJK", cjk, fmt.Sprintf("tmux failed: %+q", cjk)},
+		{"JSON", creds, "request body: " + jsonOf(creds)},
+		{"URL query encoding", shortLines, "GET /run?task=" + url.QueryEscape(shortLines)},
+		{"URL path encoding, CJK", cjk, "GET /run/" + url.PathEscape(cjk)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text := "wrapper failed before start\n" + tc.echo + "\nexit status 7"
+			got := redactSpawnPromptError(errors.New(text), []string{tc.prompt}).Error()
+			want := "wrapper failed before start\n" + spawnPromptWithheldLine + "\nexit status 7"
+			if got != want {
+				t.Errorf("escaped echo not withheld:\n got: %q\nwant: %q", got, want)
+			}
+		})
+	}
+}
+
+// A tool may number the rows of a wrapped echo, or put a letter in front of
+// each, and may print the prompt decomposed (NFD) when it was typed composed.
+// None of these may keep a piece of the prompt.
+func TestSpawnDiagnostics_PrefixedAndDecomposedEchoesAreWithheld(t *testing.T) {
+	const pw = "the password is hunter2 ok"
+	const accented = "réessayé à côté: élève privé, dû à Noël"
+	cases := []struct {
+		name, prompt string
+		echo         []string
+	}{
+		{"line numbers", pw, []string{"1 the passwo", "2 rd is hunt", "3 er2 ok"}},
+		{"letter prefix", pw, []string{"a the passwo", "b rd is hunt", "c er2 ok"}},
+		{"numbered gutter with a bar", pw, []string{"  9 | the passwo", " 10 | rd is hunt", " 11 | er2 ok"}},
+		{"decomposed echo", accented, []string{"> " + norm.NFD.String(accented)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "decomposed echo" && norm.NFC.String(tc.prompt) != tc.prompt {
+				t.Fatal("precondition: the prompt must be composed")
+			}
+			text := "wrapper failed before start\n" + strings.Join(tc.echo, "\n") + "\nexit status 7"
+			got := redactSpawnPromptLines(text, []string{tc.prompt})
+			want := []string{"wrapper failed before start"}
+			for range tc.echo {
+				want = append(want, spawnPromptWithheldLine)
+			}
+			want = append(want, "exit status 7")
+			if got != strings.Join(want, "\n") {
+				t.Errorf("echo not withheld:\n got: %q\nwant: %q", got, strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+// A short prompt anywhere in a command is cut out where it stands, also when
+// it repeats after the last argument was cut, without taking the rest of the
+// command with it.
+func TestSpawnDiagnostics_ShortPromptsInCommandAreCut(t *testing.T) {
+	cases := []struct {
+		name, command, prompt string
+		keep                  []string
+	}{
+		{"two letters inside bash -c", "bash -c 'tool pw'", "pw", []string{"bash -c", "tool"}},
+		{"shell variables", "bash -c 'tool $A $B'", "$A $B", []string{"bash -c", "tool"}},
+		{"repeated after the tail cut", "tool --note hunter2 hunter2", "hunter2", []string{"tool --note"}},
+		{"word of the command, prompt not last", "exec claude --session-id abc --model opus", "claude", []string{"--session-id abc --model opus"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redactSpawnPromptCommand(tc.command, []string{tc.prompt})
+			bounded := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(strings.Trim(tc.prompt, "$")) + `($|[^\pL\pN])`)
+			if strings.Contains(got, tc.prompt) || bounded.MatchString(got) {
+				t.Errorf("the prompt %q is still in the command: %q", tc.prompt, got)
+			}
+			if !strings.Contains(got, "[prompt redacted]") {
+				t.Errorf("the cut is not marked: %q", got)
+			}
+			for _, k := range tc.keep {
+				if !strings.Contains(got, k) {
+					t.Errorf("the rest of the command (%q) was not kept: %q", k, got)
+				}
+			}
+		})
+	}
+}
+
+// A short message withholds only the lines where it stands as words, not every
+// line whose letters happen to contain it.
+func TestSpawnDiagnostics_ShortMessageKeepsUnrelatedLines(t *testing.T) {
+	cases := []struct {
+		prompt   string
+		keep     []string
+		withhold string
+	}{
+		{"ok", []string{"error: invalid token", "dns lookup failed"}, "ok"},
+		{"fix", []string{"unknown prefix '--x'", "suffix missing"}, "sent: fix"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.prompt, func(t *testing.T) {
+			text := strings.Join(append(append([]string{}, tc.keep...), tc.withhold), "\n")
+			got := redactSpawnPromptLines(text, []string{tc.prompt})
+			want := strings.Join(append(append([]string{}, tc.keep...), spawnPromptWithheldLine), "\n")
+			if got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
 }
