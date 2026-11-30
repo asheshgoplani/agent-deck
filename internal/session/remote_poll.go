@@ -116,30 +116,32 @@ func ResetRemotePoll(name string) error {
 	return updateRemoteVersionCache(func(cache *remoteVersionCache) { delete(cache.Polls, name) })
 }
 
-// remotePollUnreachable reports whether err says ssh never reached the
-// host's sshd: the connect itself failed (ssh prints "connect to host ...")
-// or the name, route or network is gone. These are the failures a short
-// ConnectTimeout answers in seconds; a remote command that ran too long is
-// not one of them.
+// remotePollUnreachable reports whether err carries ssh's own report that
+// the dial failed: a line beginning "ssh: connect to host ..." (timed out,
+// refused, no route, network unreachable, host down) or "ssh: Could not
+// resolve hostname". Only lines ssh itself prints start with "ssh: "; the
+// remote command's own stderr ("Connection refused" from a tmux socket, a
+// reset mid-command) never marks the host offline.
 func remotePollUnreachable(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
 	}
-	message := strings.ToLower(err.Error())
-	for _, marker := range []string{
-		"connect to host",
-		"connection timed out",
-		"operation timed out",
-		"connection refused",
-		"no route to host",
-		"network is unreachable",
-		"host is down",
-		"could not resolve hostname",
-		"name or service not known",
-		"nodename nor servname",
-	} {
-		if strings.Contains(message, marker) {
+	for _, line := range strings.Split(strings.ToLower(err.Error()), "\n") {
+		line = strings.TrimSpace(line)
+		// run() prefixes the first line with its own wrap text.
+		if i := strings.LastIndex(line, ": ssh: "); i >= 0 {
+			line = line[i+2:]
+		}
+		if strings.HasPrefix(line, "ssh: could not resolve hostname ") {
 			return true
+		}
+		if !strings.HasPrefix(line, "ssh: connect to host ") {
+			continue
+		}
+		for _, cause := range []string{"timed out", "connection refused", "no route to host", "network is unreachable", "host is down"} {
+			if strings.HasSuffix(line, cause) {
+				return true
+			}
 		}
 	}
 	return false

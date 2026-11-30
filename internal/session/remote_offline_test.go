@@ -43,13 +43,17 @@ func TestRecordRemotePoll_UnreachableKeepsLastSeen(t *testing.T) {
 
 func TestRemotePollUnreachableClassification(t *testing.T) {
 	for msg, want := range map[string]bool{
-		"ssh: connect to host pakbox port 22: Operation timed out":      true,
-		"ssh: connect to host pakbox port 22: Connection timed out":     true,
-		"ssh: connect to host pakbox port 22: Connection refused":       true,
-		"ssh: connect to host pakbox port 22: No route to host":         true,
-		"ssh: Could not resolve hostname pakbox: nodename nor servname": true,
-		"Permission denied (publickey).":                                false,
-		"remote command failed: exit status 1":                          false,
+		"ssh command failed: exit status 255: ssh: connect to host pakbox port 22: Operation timed out":         true,
+		"ssh command failed: exit status 1: error connecting to /tmp/tmux-1000/default (Connection refused)":    false,
+		"ssh command failed: exit status 1: database: operation timed out":                                      false,
+		"ssh command failed: exit status 1: connect to host db port 5432: Connection refused (from the remote)": false,
+		"ssh: connect to host pakbox port 22: Operation timed out":                                              true,
+		"ssh: connect to host pakbox port 22: Connection timed out":                                             true,
+		"ssh: connect to host pakbox port 22: Connection refused":                                               true,
+		"ssh: connect to host pakbox port 22: No route to host":                                                 true,
+		"ssh: Could not resolve hostname pakbox: nodename nor servname":                                         true,
+		"Permission denied (publickey).":                                                                        false,
+		"remote command failed: exit status 1":                                                                  false,
 	} {
 		if got := remotePollUnreachable(errors.New(msg)); got != want {
 			t.Errorf("%q: unreachable=%v, want %v", msg, got, want)
@@ -96,6 +100,23 @@ func TestTailscalePeersOnline(t *testing.T) {
 		if online != want[0] || known != want[1] {
 			t.Errorf("%s: online=%v known=%v, want %v", host, online, known, want)
 		}
+	}
+	if _, known := peers.Online("ssh://pakbox"); !known {
+		t.Error("ssh:// destination must look up the host")
+	}
+	// Two peers sharing a short name: the short name is dropped, the full
+	// names and addresses stay.
+	tailscaleStatusFn = func(context.Context) ([]byte, error) {
+		return []byte(`{"Peer":{
+			"a":{"HostName":"mac","DNSName":"mac.tail1234.ts.net.","TailscaleIPs":["100.64.0.7"],"Online":false},
+			"b":{"HostName":"mac","DNSName":"mac-1.tail1234.ts.net.","TailscaleIPs":["100.64.0.9"],"Online":true}}}`), nil
+	}
+	peers = LoadTailscalePeers(context.Background())
+	if _, known := peers.Online("mac"); known {
+		t.Error("an ambiguous short name must be unknown")
+	}
+	if online, known := peers.Online("mac.tail1234.ts.net"); online || !known {
+		t.Error("full name must still resolve")
 	}
 	tailscaleStatusFn = func(context.Context) ([]byte, error) { return nil, errors.New("not installed") }
 	if p := LoadTailscalePeers(context.Background()); p != nil {

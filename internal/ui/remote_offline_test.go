@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -105,20 +108,110 @@ func TestRemoteOffline_AttachWithoutHoldPollsNow(t *testing.T) {
 	}
 }
 
-// A host whose link probe answers again is polled now, not after the backoff.
+// A host whose link probe failed and answers again is polled now, not after
+// the backoff. A probe that keeps answering while the listing keeps failing
+// does not drop the backoff again (no poll storm).
 func TestRemoteOffline_LinkBackEndsBackoff(t *testing.T) {
 	h, _, _ := offlineRemoteHome(t)
-	if cmd := h.resumeRemotesBackOnline(map[string]session.RemoteLatency{"dev": {Offline: true, MeasuredAt: time.Now()}}); cmd != nil {
+	probe := func(offline bool) tea.Cmd {
+		_, cmd := h.Update(remoteLatenciesFetchedMsg{latencies: map[string]session.RemoteLatency{"dev": {MS: 30, Offline: offline, MeasuredAt: time.Now()}}})
+		return cmd
+	}
+	if cmd := probe(true); cmd != nil {
 		t.Fatal("a probe that still fails must not resume")
 	}
 	if _, held := h.remotePollBackoffs["dev"]; !held {
 		t.Fatal("backoff must hold while the probe fails")
 	}
-	if cmd := h.resumeRemotesBackOnline(map[string]session.RemoteLatency{"dev": {MS: 30, MeasuredAt: time.Now()}}); cmd == nil {
-		t.Fatal("a probe that answers must poll now")
+	if cmd := probe(false); cmd == nil {
+		t.Fatal("a probe that answers again must poll now")
 	}
 	if _, held := h.remotePollBackoffs["dev"]; held {
 		t.Fatal("backoff must be dropped when the link is back")
+	}
+	// The listing failed again; the probe keeps answering: hold stays.
+	h.remotesFetchActive = false
+	h.remotePollBackoffs["dev"] = remotePollBackoff{strikes: 3, until: time.Now().Add(time.Minute)}
+	if cmd := probe(false); cmd != nil {
+		t.Fatal("a probe that was already up must not drop the backoff again")
+	}
+	if _, held := h.remotePollBackoffs["dev"]; !held {
+		t.Fatal("backoff dropped without a down-to-up transition")
+	}
+}
+
+// A failed-dial record loaded from an earlier run is not enough: until a
+// link probe of this process fails too, the host is not offline (it may be
+// back), so attach is not refused.
+func TestRemoteOffline_NeedsAFailedProbeOfThisRun(t *testing.T) {
+	h, rs, _ := offlineRemoteHome(t)
+	h.remoteLatency = nil
+	if _, offline := h.remoteOffline("dev"); offline {
+		t.Fatal("no probe yet: must not be offline")
+	}
+	if row := stripAnsi(remoteRowText(h, rs)); strings.Contains(row, remoteOfflineGlyph) {
+		t.Fatalf("no probe yet: row must not say offline:\n%s", row)
+	}
+	h.remoteLatency = map[string]session.RemoteLatency{"dev": {Offline: true, MeasuredAt: time.Now().Add(-5 * time.Minute)}}
+	if _, offline := h.remoteOffline("dev"); offline {
+		t.Fatal("a stale failed probe must not make the host offline")
+	}
+}
+
+// Every other way to open a remote row is refused the same way: insert mode
+// and creating a session (which attaches) on an offline host.
+func TestRemoteOffline_OtherOpenPathsRefuse(t *testing.T) {
+	h, _, lastSeen := offlineRemoteHome(t)
+	want := "dev is offline (last seen " + lastSeen.Format("15:04") + "); retrying in 40s"
+	if cmd := h.createRemoteSessionWithOptions("dev", session.RemoteAddOptions{}); cmd != nil {
+		t.Fatal("create on an offline host must not start anything")
+	}
+	if h.err == nil || h.err.Error() != want {
+		t.Fatalf("create: footer = %v", h.err)
+	}
+	h.clearError()
+	if cmd := h.openRemoteShellHere("dev", "s1"); cmd != nil {
+		t.Fatal("shell here on an offline host must not start anything")
+	}
+	if h.err == nil || h.err.Error() != want {
+		t.Fatalf("shell here: footer = %v", h.err)
+	}
+	h.clearError()
+	if !h.reportOfflineRemote("dev") || h.err == nil || h.err.Error() != want {
+		t.Fatalf("insert mode: footer = %v", h.err)
+	}
+}
+
+// The link probe does not dial a remote whose own poll already failed to
+// dial while Tailscale reports its peer offline; any other remote is dialed.
+func TestRemoteOffline_ProbeSkipsTailscaleOfflinePeer(t *testing.T) {
+	withTempAgentDeckHome(t, `
+[remotes.dev]
+host = "me@pakbox"
+`)
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "dialed")
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\necho x >> "+marker+"\nexit 255\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	h := newTestHomeWithItems(160, 40, nil)
+	t.Cleanup(h.cancel)
+	h.tailscalePeersFn = func(context.Context) session.TailscalePeers { return session.TailscalePeers{"pakbox": false} }
+	h.remotePolls = map[string]session.RemotePollState{"dev": {Host: "me@pakbox", LastPollStatus: "timeout", Unreachable: true}}
+	msg, _ := h.measureRemoteLatencies().(remoteLatenciesFetchedMsg)
+	if lat := msg.latencies["dev"]; !lat.Offline || lat.MeasuredAt.IsZero() {
+		t.Fatalf("an offline peer must read offline: %+v", lat)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("an offline peer of a failing remote must not be dialed")
+	}
+	// A remote whose polls work is dialed whatever Tailscale says about a
+	// peer of the same name.
+	h.remotePolls["dev"] = session.RemotePollState{Host: "me@pakbox", LastPollStatus: "ok"}
+	h.measureRemoteLatencies()
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("a remote not known to be failing must still be dialed")
 	}
 }
 

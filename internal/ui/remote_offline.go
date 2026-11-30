@@ -6,8 +6,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-
-	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // An offline remote (its last poll never reached sshd and its link probe
@@ -38,9 +36,12 @@ type remoteOfflineInfo struct {
 }
 
 // remoteOffline reports whether name is offline: its last poll could not
-// reach the host and its link probe does not answer.
+// reach the host AND its latest link probe, taken in this process, failed.
+// Two independent observations, so a poll record loaded from an earlier
+// run (the host may be back) or one odd poll error never refuses an attach
+// on its own.
 func (h *Home) remoteOffline(name string) (remoteOfflineInfo, bool) {
-	if h.remoteLinkUp(name) {
+	if !h.remoteLinkDown(name) {
 		return remoteOfflineInfo{}, false
 	}
 	h.remoteSessionsMu.RLock()
@@ -48,8 +49,17 @@ func (h *Home) remoteOffline(name string) (remoteOfflineInfo, bool) {
 	return h.remoteOfflineLocked(name)
 }
 
+// remoteLinkDown reports whether name's latest link probe failed within
+// remoteLinkUpFreshness.
+func (h *Home) remoteLinkDown(name string) bool {
+	h.remoteLatencyMu.RLock()
+	lat, ok := h.remoteLatency[name]
+	h.remoteLatencyMu.RUnlock()
+	return ok && lat.Offline && !lat.MeasuredAt.IsZero() && time.Since(lat.MeasuredAt) <= remoteLinkUpFreshness
+}
+
 // remoteOfflineLocked is remoteOffline for a caller that already knows the
-// link probe is not up and holds remoteSessionsMu.
+// link probe failed and holds remoteSessionsMu.
 func (h *Home) remoteOfflineLocked(name string) (remoteOfflineInfo, bool) {
 	state, known := h.remotePolls[name]
 	if !known || !state.Unreachable {
@@ -129,13 +139,27 @@ func (h *Home) refuseOfflineAttach(name string) (tea.Cmd, bool) {
 	if !offline {
 		return nil, false
 	}
-	msg := info.attachRefusal(name, h.remoteClock())
-	uiLog.Info("remote_attach_refused_offline", slog.String("remote", name), slog.Duration("retry_in", info.retryIn))
-	h.setError(fmt.Errorf("%s", msg))
+	h.setOfflineRefusal(name, info)
 	if info.retryIn > 0 {
 		return nil, true
 	}
 	return h.remoteFetchNowCmd(), true
+}
+
+// reportOfflineRemote is refuseOfflineAttach for a caller that cannot run a
+// command (insert mode): it only says so in the footer. The poll tick
+// retries the host on its own.
+func (h *Home) reportOfflineRemote(name string) bool {
+	info, offline := h.remoteOffline(name)
+	if offline {
+		h.setOfflineRefusal(name, info)
+	}
+	return offline
+}
+
+func (h *Home) setOfflineRefusal(name string, info remoteOfflineInfo) {
+	uiLog.Info("remote_attach_refused_offline", slog.String("remote", name), slog.Duration("retry_in", info.retryIn))
+	h.setError(fmt.Errorf("%s", info.attachRefusal(name, h.remoteClock())))
 }
 
 // remoteFetchNowCmd starts a poll of every remote now (hosts held by backoff
@@ -152,17 +176,16 @@ func (h *Home) remoteFetchNowCmd() tea.Cmd {
 	return h.fetchRemoteSessions
 }
 
-// resumeRemotesBackOnline drops the poll backoff of every offline host whose
-// link probe just answered, and polls now when it dropped any: a host back
-// on the network shows live rows on the next poll instead of after the
-// remaining backoff. Called on the UI loop.
-func (h *Home) resumeRemotesBackOnline(latencies map[string]session.RemoteLatency) tea.Cmd {
+// resumeRemotesBackOnline drops the poll backoff of every offline host in
+// backUp (hosts whose link probe failed last time and answers now) and polls
+// now when it dropped any: a host back on the network shows live rows on the
+// next poll instead of after the remaining backoff. Only that down-to-up
+// transition resumes, so a host that answers the probe but keeps failing
+// its listing still backs off. Called on the UI loop.
+func (h *Home) resumeRemotesBackOnline(backUp []string) tea.Cmd {
 	resumed := false
 	h.remoteSessionsMu.Lock()
-	for name, lat := range latencies {
-		if lat.Offline {
-			continue
-		}
+	for _, name := range backUp {
 		state, known := h.remotePolls[name]
 		if !known || !state.Unreachable {
 			continue
@@ -179,4 +202,12 @@ func (h *Home) resumeRemotesBackOnline(latencies map[string]session.RemoteLatenc
 		return nil
 	}
 	return h.remoteFetchNowCmd()
+}
+
+// remotePollUnreachable reports whether name's last poll never reached the
+// host (see session.RemotePollState.Unreachable).
+func (h *Home) remotePollUnreachable(name string) bool {
+	h.remoteSessionsMu.RLock()
+	defer h.remoteSessionsMu.RUnlock()
+	return h.remotePolls[name].Unreachable
 }

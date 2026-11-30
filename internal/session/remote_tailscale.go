@@ -66,19 +66,32 @@ func LoadTailscalePeers(ctx context.Context) TailscalePeers {
 		return nil
 	}
 	peers := TailscalePeers{}
+	// Short names (host name, first MagicDNS label) can be shared by two
+	// peers; such a name says nothing reliable and is dropped. Full
+	// MagicDNS names and addresses are unique on a tailnet.
+	short := map[string]int{}
 	for _, p := range status.Peer {
-		names := append([]string{p.HostName}, p.TailscaleIPs...)
-		if dns := strings.TrimSuffix(strings.ToLower(p.DNSName), "."); dns != "" {
-			names = append(names, dns, strings.SplitN(dns, ".", 2)[0])
+		names := map[string]bool{strings.ToLower(strings.TrimSpace(p.HostName)): true}
+		if dns := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(p.DNSName)), "."); dns != "" {
+			names[strings.SplitN(dns, ".", 2)[0]] = true
+			peers[dns] = p.Online
 		}
-		for _, n := range names {
-			n = strings.ToLower(strings.TrimSpace(n))
+		for _, ip := range p.TailscaleIPs {
+			if ip = strings.ToLower(strings.TrimSpace(ip)); ip != "" {
+				peers[ip] = p.Online
+			}
+		}
+		for n := range names {
 			if n == "" {
 				continue
 			}
-			// Two peers sharing a name: online wins, so a stale
-			// duplicate never holds a live host back.
-			peers[n] = peers[n] || p.Online
+			short[n]++
+			peers[n] = p.Online
+		}
+	}
+	for n, count := range short {
+		if count > 1 {
+			delete(peers, n)
 		}
 	}
 	return peers
@@ -91,7 +104,7 @@ func (p TailscalePeers) Online(sshHost string) (online, known bool) {
 	if p == nil {
 		return false, false
 	}
-	host := sshHost
+	host := strings.TrimPrefix(strings.TrimSpace(sshHost), "ssh://")
 	if at := strings.LastIndex(host, "@"); at >= 0 {
 		host = host[at+1:]
 	}

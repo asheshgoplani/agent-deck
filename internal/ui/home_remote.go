@@ -1142,7 +1142,11 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 		if h.remoteAuthBlocked(name, rc) {
 			continue
 		}
-		if online, known := peers.Online(rc.Host); known && !online {
+		// Only a host whose own poll already failed to dial is skipped, so
+		// a peer that merely shares the remote's name can never take a
+		// working remote offline; it can only delay a failing one's
+		// resume until its next poll.
+		if online, known := peers.Online(rc.Host); known && !online && h.remotePollUnreachable(name) {
 			results[name] = session.RemoteLatency{Offline: true, MeasuredAt: time.Now()}
 			continue
 		}
