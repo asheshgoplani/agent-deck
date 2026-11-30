@@ -55,3 +55,53 @@ func TestWebFinishWorktree_RefusesOptionShapedTarget(t *testing.T) {
 	_, statErr := os.Stat(wt)
 	require.NoError(t, statErr, "the refused finish must keep the worktree")
 }
+
+// The source worktree branch is stored state (session fork -w can record a
+// branch a cloned repo checked out), and goes to `git merge` and
+// `git branch -D`; an option-shaped one is refused before any git command.
+func TestWebFinishWorktree_RefusesOptionShapedSource(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	t.Setenv("HOME", t.TempDir())
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	wt := filepath.Join(root, "wt-source")
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", args...).CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, out)
+		return string(out)
+	}
+	git("init", "-q", "-b", "main", repo)
+	git("-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	git("-C", repo, "branch", "other")
+	git("-C", repo, "worktree", "add", "-q", "-b", "feat-source", wt)
+	headBefore := git("-C", repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+	for _, tc := range []struct {
+		name, profile string
+		opts          menudata.WorktreeFinishOptions
+	}{
+		{"merge", "_test_web_finish_source_m", menudata.WorktreeFinishOptions{Into: "other"}},
+		{"delete only", "_test_web_finish_source_d", menudata.WorktreeFinishOptions{NoMerge: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, storage := newHeadlessHomeForTest(t, tc.profile)
+			inst := &session.Instance{ID: "web-wt-s", Title: "wt-source", ProjectPath: wt, GroupPath: session.DefaultGroupPath,
+				Tool: "bash", Command: "bash", Status: session.StatusStopped, CreatedAt: time.Now(),
+				WorktreePath: wt, WorktreeRepoRoot: repo, WorktreeBranch: "--no-ff"}
+			all := []*session.Instance{inst}
+			require.NoError(t, storage.SaveWithGroups(all, session.NewGroupTree(all)))
+
+			_, err := NewWebMutator(h).FinishWorktree("web-wt-s", tc.opts)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "invalid source branch")
+			require.Equal(t, headBefore, git("-C", repo, "rev-parse", "--abbrev-ref", "HEAD"), "the main checkout must not be switched")
+			_, statErr := os.Stat(wt)
+			require.NoError(t, statErr, "the refused finish must keep the worktree")
+		})
+	}
+}

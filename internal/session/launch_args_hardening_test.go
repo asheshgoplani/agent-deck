@@ -255,3 +255,30 @@ for a in "$@"; do printf '%s\n' "$a"; done > "$FAKE_SSH_ARGV"
 		}
 	}
 }
+
+// The Antigravity initial prompt is the value of --prompt-interactive. It is
+// passed as one --prompt-interactive=<prompt> word, so a prompt starting with
+// '-' can never be read by agy (or any flag parser) as a separate option.
+func TestAntigravityPromptIsNeverAnOption(t *testing.T) {
+	for _, prompt := range []string{optionShapedText, "-p", "--conversation=conv-other", "plain words"} {
+		for _, command := range []string{"agy", "agy --mode plan"} {
+			inst := &Instance{Tool: "antigravity", Command: command}
+			got, embedded := inst.buildAntigravityCommandWithPrompt(prompt)
+			if !embedded {
+				t.Fatalf("%q: prompt not embedded: %q", command, got)
+			}
+			words, ok := shellwords.Split(got)
+			if !ok || len(words) == 0 {
+				t.Fatalf("cannot split %q", got)
+			}
+			if last := words[len(words)-1]; last != "--prompt-interactive="+prompt {
+				t.Fatalf("%q with prompt %q: last word %q, want --prompt-interactive=<prompt>; command %q", command, prompt, last, got)
+			}
+			for _, w := range words[:len(words)-1] {
+				if strings.Contains(w, prompt) {
+					t.Fatalf("prompt %q leaked into another word %q of %q", prompt, w, got)
+				}
+			}
+		}
+	}
+}

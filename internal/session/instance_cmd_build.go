@@ -1352,7 +1352,9 @@ func (i *Instance) buildAntigravityCommandWithPrompt(prompt string) (string, boo
 	if !antigravityBareLauncher(command) {
 		return command, false
 	}
-	return command + " --prompt-interactive " + shellescape.Quote(prompt), true
+	// One --prompt-interactive=<prompt> word: a prompt starting with '-' is
+	// the option's value, never an option of its own.
+	return command + " --prompt-interactive=" + shellescape.Quote(prompt), true
 }
 
 // antigravityBareLauncher reports whether command is exactly one simple

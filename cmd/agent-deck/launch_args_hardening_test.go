@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/assistant"
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // envExecutor runs the real agent-deck binary inside an isolated test env, the
@@ -193,5 +194,152 @@ func TestWorktreeFinishRefusesOptionShapedInto(t *testing.T) {
 	}
 	if _, err := os.Stat(wt); err != nil {
 		t.Fatalf("refused finish removed the worktree: %v", err)
+	}
+}
+
+// setStoredWorktree points session id at a worktree with the given stored
+// branch, the way a fork -w reuse or an old row records it.
+func setStoredWorktree(t *testing.T, home, id, wt, repo, branch string) {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	storage, err := session.NewStorageWithProfile("")
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer storage.Close()
+	instances, groups, err := storage.LoadWithGroups()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	for _, inst := range instances {
+		if inst.ID == id {
+			inst.Status = session.StatusStopped
+			inst.WorktreePath = wt
+			inst.WorktreeRepoRoot = repo
+			inst.WorktreeBranch = branch
+		}
+	}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTreeWithGroups(instances, groups)); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+}
+
+// worktree finish refuses an option-shaped stored source branch before any
+// git command: it would otherwise reach `git merge` and `git branch -D` bare.
+func TestWorktreeFinishRefusesOptionShapedSourceBranch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	for _, mode := range [][]string{{"--into=main"}, {"--no-merge"}} {
+		home := t.TempDir()
+		repo := filepath.Join(home, "repo")
+		wt := filepath.Join(home, "wt-src")
+		for _, args := range [][]string{
+			{"init", "-q", "-b", "main", repo},
+			{"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+			{"-C", repo, "checkout", "-q", "-b", "side"},
+			{"-C", repo, "worktree", "add", "-q", "-b", "feat-src", wt},
+		} {
+			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		id := addTestSession(t, home, filepath.Join(home, "p1"), "wt-src")
+		setStoredWorktree(t, home, id, wt, repo, "--no-ff")
+
+		args := append([]string{"worktree", "finish", id, "--force", "--json"}, mode...)
+		stdout, stderr, code := runAgentDeck(t, home, args...)
+		if code == 0 {
+			t.Fatalf("worktree finish %v with source \"--no-ff\": exit 0, want refusal\n%s\n%s", mode, stdout, stderr)
+		}
+		if !strings.Contains(stdout+stderr, "invalid source branch") {
+			t.Fatalf("finish %v: want the source branch validation error, got\n%s\n%s", mode, stdout, stderr)
+		}
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD").Output()
+		if err != nil || strings.TrimSpace(string(out)) != "side" {
+			t.Fatalf("finish %v switched the main checkout to %q (%v)", mode, out, err)
+		}
+		if _, err := os.Stat(wt); err != nil {
+			t.Fatalf("refused finish %v removed the worktree: %v", mode, err)
+		}
+	}
+}
+
+// session fork -w refuses an option-shaped branch even when it exists and is
+// already checked out (a clone of a repo whose HEAD is such a branch), so it
+// is never stored as the fork's worktree branch.
+func TestSessionForkRefusesOptionShapedWorktreeBranch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	// No branch prefix, so the branch reaches the checks exactly as given (a
+	// repo's own .agent-deck/config.toml can set this too).
+	configDir := filepath.Join(home, ".agent-deck")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte("[worktree]\nbranch_prefix = \"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const evil = "--upload-pack=./evil.sh"
+	repo := filepath.Join(home, "repo")
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"-C", repo, "update-ref", "refs/heads/" + evil, "HEAD"},
+		{"-C", repo, "symbolic-ref", "HEAD", "refs/heads/" + evil},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	source := session.NewInstanceWithGroupAndTool("worker", repo, "src", "claude")
+	source.ClaudeSessionID = "00000000-0000-4000-8000-000000000093"
+	source.ClaudeDetectedAt = time.Now()
+	instances := []*session.Instance{source}
+	storage, err := session.NewStorageWithProfile("ch_support_test")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	if err := storage.SaveWithGroups(instances, session.NewGroupTreeWithGroups(instances, nil)); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.Close()
+
+	// A no-op tmux keeps an unfixed fork, which goes on to start, off any
+	// real tmux server.
+	binDir := t.TempDir()
+	fakeTmux := "#!/bin/sh\ncase \" $* \" in\n  *' has-session '*) exit 1 ;;\nesac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "tmux"), []byte(fakeTmux), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	stdout, stderr, code := runAgentDeck(t, home, "session", "fork", "worker", "-t", "evilfork", "-w="+evil)
+	if code == 0 {
+		t.Fatalf("fork -w %q: exit 0, want refusal\n%s\n%s", evil, stdout, stderr)
+	}
+	if !strings.Contains(stdout+stderr, "invalid branch name") {
+		t.Fatalf("fork -w %q: want the branch validation error, got\n%s\n%s", evil, stdout, stderr)
+	}
+	stdout, stderr, code = runAgentDeck(t, home, "list", "--json")
+	if code != 0 || strings.Contains(stdout, "evilfork") || strings.Contains(stdout, "upload-pack") {
+		t.Fatalf("refused fork registered a session (exit=%d)\n%s\n%s", code, stdout, stderr)
 	}
 }
