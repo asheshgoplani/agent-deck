@@ -738,16 +738,19 @@ func shouldNotifySubscription(sub pushSubscription, tr pushTransition) bool {
 	return !*sub.ClientFocused
 }
 
+// endpointForLog returns only the push service host of a subscription
+// endpoint. The endpoint path is the subscription's capability token, so an
+// endpoint that does not parse as a URL with a host is replaced entirely by
+// logging.RedactedURL rather than logged in part.
 func endpointForLog(endpoint string) string {
+	if strings.TrimSpace(endpoint) == "" {
+		return ""
+	}
 	u, err := url.Parse(endpoint)
 	if err == nil && u.Host != "" {
 		return u.Host
 	}
-	endpoint = strings.TrimSpace(endpoint)
-	if len(endpoint) <= 48 {
-		return endpoint
-	}
-	return endpoint[:48] + "..."
+	return logging.RedactedURL
 }
 
 // pushErrorForLog returns err's message with every copy of the subscription
