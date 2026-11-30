@@ -387,12 +387,13 @@ func runSecretPush(profile string, args []string, stdout, stderr io.Writer) int 
 	ctx, cancel := context.WithTimeout(ctx, secretPushTimeout)
 	defer cancel()
 	// The value goes on ssh's stdin; the remote command line carries only
-	// the name. The remote's output is shown as is: it never echoes values.
+	// the name. The remote's output is never shown (see
+	// remotePushFailureHint): it ran with the value on its stdin.
 	var remoteErr bytes.Buffer
 	runner := newSecretRemoteRunner(remote, rc)
-	// The remote `secret set` drops one trailing line ending; send one so a
-	// value that itself ends in a newline arrives unchanged.
-	payload := append(append([]byte(nil), value...), '\n')
+	// The remote `secret set` drops one trailing line ending (\n or \r\n);
+	// send \r\n so a value that itself ends in \n or \r arrives unchanged.
+	payload := append(append([]byte(nil), value...), '\r', '\n')
 	defer clear(payload)
 	if err := runner.RunIO(ctx, bytes.NewReader(payload), io.Discard, &remoteErr, "secret", "set", "--quiet", remoteName); err != nil {
 		fmt.Fprintf(stderr, "Error: pushing secret %q to remote %q failed: %v\n", name, remote, err)

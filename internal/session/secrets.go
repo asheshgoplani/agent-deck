@@ -510,7 +510,8 @@ func (s *SecretStore) backendGet(backend, name string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return decodeKeychainOutput(out), nil
+		// -w ends the value with one newline.
+		return decodeKeychainOutput(bytes.TrimSuffix(out, []byte("\n"))), nil
 	case SecretBackendLibsecret:
 		args := append([]string{"lookup"}, s.libsecretAttrs(name)...)
 		out, err := s.outputSecretCLI("secret-tool", args, name)
@@ -597,10 +598,12 @@ func (s *SecretStore) outputSecretCLI(bin string, args []string, name string) ([
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("%w: %q could not be read with %s (%s)", ErrSecretNotFound, name, bin, secretExitDetail(err))
 	}
-	// Both backends store encodeKeychainValue (no whitespace in it), so
-	// trailing whitespace is CLI framing (security -w ends with a newline).
-	out := bytes.TrimRight(stdout.Bytes(), " \t\r\n")
-	if len(out) == 0 {
+	// Returned as printed: the caller strips its CLI's framing, and
+	// decodeKeychainOutput ignores whitespace around agent-deck's own
+	// encoding, so a hand-made item keeps its exact bytes.
+	out := bytes.Clone(stdout.Bytes())
+	clear(stdout.Bytes())
+	if len(bytes.TrimSpace(out)) == 0 {
 		return nil, fmt.Errorf("%w: %q is empty in %s", ErrSecretNotFound, name, bin)
 	}
 	return out, nil
@@ -633,7 +636,7 @@ func encodeKeychainValue(value []byte) string {
 // keychainValuePrefix + hex; anything else (an item made by hand) is
 // returned as printed.
 func decodeKeychainOutput(out []byte) []byte {
-	if rest, ok := bytes.CutPrefix(out, []byte(keychainValuePrefix)); ok {
+	if rest, ok := bytes.CutPrefix(bytes.TrimSpace(out), []byte(keychainValuePrefix)); ok {
 		if dec, err := hex.DecodeString(string(rest)); err == nil {
 			return dec
 		}

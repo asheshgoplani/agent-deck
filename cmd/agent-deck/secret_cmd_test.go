@@ -181,8 +181,17 @@ func TestSecretCmd_PushSendsValueOnStdinOnly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("push exit %d: %s", code, errOut)
 	}
-	if string(fake.stdin) != value+"\n" {
+	if string(fake.stdin) != value+"\r\n" {
 		t.Fatalf("remote stdin = %q, want the value plus the line ending the remote set drops", fake.stdin)
+	}
+	// What the remote `secret set` reads from that stdin is the exact value,
+	// also for values ending in \r or \n.
+	for _, v := range []string{value, "ends-cr-SECRET\r", "ends-lf-SECRET\n"} {
+		secretStdin = strings.NewReader(v + "\r\n")
+		got, code := readSecretValue("x", "", io.Discard)
+		if code != 0 || string(got) != v {
+			t.Fatalf("remote framing changed %q into %q (code %d)", v, got, code)
+		}
 	}
 	if strings.Contains(strings.Join(fake.args, " "), value) || strings.Contains(out+errOut, value) {
 		t.Fatalf("value in remote argv or output: %v %s %s", fake.args, out, errOut)

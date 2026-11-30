@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -146,29 +145,37 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 	case i.IsSandboxed():
 		return refuse("sandboxed session: values would have to be passed on the docker command line")
 	}
-	path, err := writeLaunchEnvFile(i.ID, kind, e.all)
+	fn := secretEnvFuncName(i.ID, kind)
+	path, err := writeLaunchEnvFile(i.ID, kind, fn+"() { "+e.all+"; }; "+fn)
 	if err != nil {
 		return refuse("could not write the private launch env file: " + err.Error())
 	}
-	parts = append(parts, launchEnvSourceOnceCommand(path))
+	parts = append(parts, launchEnvSourceOnceCommand(path, fn))
 	return strings.Join(parts, " && ")
+}
+
+// secretEnvFuncName is the shell function a secret launch env file defines
+// for one instance and env layer kind.
+func secretEnvFuncName(instanceID, kind string) string {
+	return "__agentdeck_secret_env_" + shellIdent(instanceID) + "_" + shellIdent(kind)
 }
 
 // launchEnvSourceOnceCommand sources a launch env file that holds secret
 // values and deletes it right after, so no copy of a secret stays on disk
-// outside the store once the pane has read it. Some builders put the env
-// prelude into one command twice; a shell variable named after the file
-// makes a second copy in the same shell a no-op instead of a false warning.
-// A re-run of the whole command (a tmux respawn, a systemd Restart=) finds
-// no file and says so in the pane; an agent-deck start or restart writes a
-// fresh one from the store. `command -p` finds rm on the default PATH even
-// when the sourced env changed PATH. Always succeeds, so the && chain of the
-// launch command continues.
-func launchEnvSourceOnceCommand(path string) string {
+// outside the store once the pane has read it. The file defines fn (the
+// layer's exports) and calls it. Some builders put the env prelude into one
+// command twice: a later copy in the same shell finds the file gone and calls
+// fn again, so the secret is applied after the lower layers that copy re-ran
+// and keeps its precedence. fn lives only in that shell's memory (functions
+// are not exported to children). A re-run of the whole command (a tmux
+// respawn, a systemd Restart=) finds neither and says so in the pane; an
+// agent-deck start or restart writes a fresh file from the store. `command
+// -p` finds rm on the default PATH even when the sourced env changed PATH.
+// Always succeeds, so the && chain of the launch command continues.
+func launchEnvSourceOnceCommand(path, fn string) string {
 	q := shellescape.Quote(path)
-	marker := "__agentdeck_secret_env_" + shellIdent(strings.TrimSuffix(filepath.Base(path), ".sh"))
-	return "{ if [ -f " + q + " ]; then source " + q + "; command -p rm -f -- " + q + "; " + marker + "=1; " +
-		"elif [ -n \"${" + marker + "-}\" ]; then :; " +
+	return "{ if [ -f " + q + " ]; then source " + q + "; command -p rm -f -- " + q + "; " +
+		"elif command -v " + fn + " >/dev/null 2>&1; then " + fn + "; " +
 		"else echo 'agent-deck: launch env file with secrets already used (it is deleted once read), secrets not applied; restart the session from agent-deck' >&2; fi; }"
 }
 

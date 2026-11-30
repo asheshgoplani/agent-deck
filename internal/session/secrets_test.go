@@ -340,6 +340,23 @@ func TestSecretStore_KeychainLargeValueAndExternalDelete(t *testing.T) {
 		t.Fatalf("large value round trip failed: %v", err)
 	}
 
+	// An item made by hand (no agent-deck encoding) keeps its exact bytes,
+	// trailing spaces included.
+	secretsSet(t, store, "handmade", "placeholder")
+	hm, _ := filepath.Glob(filepath.Join(fake, "kc-*-handmade"))
+	if len(hm) != 1 {
+		t.Fatalf("fake keychain item not found: %v", hm)
+	}
+	if err := os.WriteFile(hm[0], []byte("hand made  "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get("handmade"); err != nil || string(got) != "hand made  " {
+		t.Fatalf("hand-made item = %q, %v; want its exact bytes", got, err)
+	}
+	if err := store.Delete("handmade"); err != nil {
+		t.Fatal(err)
+	}
+
 	// An item deleted outside agent-deck can still be removed from the index.
 	secretsSet(t, store, "gone", "gone-VALUE")
 	items, _ := filepath.Glob(filepath.Join(fake, "kc-*-gone"))
@@ -514,9 +531,18 @@ func TestSecretEnv_RemoteAndSandboxRefuseSecrets(t *testing.T) {
 // Some builders put the env prelude into one command twice: the second copy
 // of a source-once block must be silent, not a false "not applied" warning.
 func TestSecretEnv_DoublePreludeInOneCommand(t *testing.T) {
-	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
-		"SEC_API_KEY": "secret:dup",
-	}}}})
+	// A lower layer (shell env_file) sets the same key: the second copy of
+	// the prelude re-runs it, and the secret must still win.
+	envFile := filepath.Join(t.TempDir(), "shell.env")
+	if err := os.WriteFile(envFile, []byte("export SEC_API_KEY=lower-plain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := secretsUseConfig(t, &UserConfig{
+		Shell: ShellSettings{EnvFiles: []string{envFile}},
+		Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
+			"SEC_API_KEY": "secret:dup",
+		}}},
+	})
 	secretsSet(t, store, "dup", "dup-SECRET")
 	inst := &Instance{ID: "sec-dup-inst", Title: "d", Tool: "sectool", ProjectPath: t.TempDir()}
 	prefix := inst.buildEnvSourceCommand()
@@ -525,9 +551,50 @@ func TestSecretEnv_DoublePreludeInOneCommand(t *testing.T) {
 		t.Fatalf("run: %v\n%s", err, out)
 	}
 	if string(out) != "[dup-SECRET]" {
-		t.Fatalf("double prelude: got %q, want the value and no warning", out)
+		t.Fatalf("double prelude: got %q, want the secret (not the lower layer's value) and no warning", out)
 	}
 	secretsRequireNoCopyOnDisk(t, store, "dup-SECRET")
+}
+
+// A Claude session with a custom command: the env prelude must run once, so
+// a lower layer (a shell env_file) that sets the same key cannot win over
+// the secret in a higher layer (group claude env).
+func TestSecretEnv_CustomClaudeCommandSecretBeatsLowerLayer(t *testing.T) {
+	envDir := t.TempDir()
+	envFile := filepath.Join(envDir, "shell.env")
+	if err := os.WriteFile(envFile, []byte("export OPENAI_API_KEY=old-plain-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := secretsUseConfig(t, &UserConfig{
+		Shell: ShellSettings{EnvFiles: []string{envFile}},
+		Groups: map[string]GroupSettings{
+			"work": {Claude: GroupClaudeSettings{Env: map[string]string{"OPENAI_API_KEY": "secret:openai"}}},
+		},
+	})
+	secretsSet(t, store, "openai", "NEW-secret-key")
+
+	stubDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubDir, "claude"), []byte("#!/bin/sh\nprintf '[%s]' \"$OPENAI_API_KEY\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	inst := &Instance{ID: "sec-custom-claude", Title: "c", Tool: "claude", GroupPath: "work",
+		ProjectPath: t.TempDir(), Command: "claude --model opus"}
+	cmd := inst.buildClaudeCommand(inst.Command)
+	if n := strings.Count(cmd, "command -p rm -f"); n != 1 {
+		t.Errorf("want the env prelude once (one source-once block), got %d:\n%s", n, cmd)
+	}
+	if strings.Contains(cmd, "NEW-secret-key") {
+		t.Fatalf("secret inline:\n%s", cmd)
+	}
+	out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "[NEW-secret-key]") || strings.Contains(string(out), "already used") {
+		t.Fatalf("process should see the secret, not the env_file value or a warning: %q", out)
+	}
 }
 
 // A higher layer's secret ref that is not applied (missing, or refused for
