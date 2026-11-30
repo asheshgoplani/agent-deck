@@ -15,19 +15,42 @@ import (
 
 // withDevinPaneTrees replaces the pane process-tree lookup: trees maps an
 // instance ID to its pane's live PIDs; an instance not in it has no pane.
-// Every fake PID counts as a devin process unless a test replaces
-// devinProcessIsDevin afterwards.
+// Every fake PID is a live in-process devin agent unless a test replaces
+// devinProcessArgs afterwards (withDevinProcessArgs).
 func withDevinPaneTrees(t *testing.T, trees map[string][]int) {
 	t.Helper()
-	old, oldIsDevin := devinPaneProcessTree, devinProcessIsDevin
+	old, oldArgs := devinPaneProcessTree, devinProcessArgs
 	devinPaneProcessTree = func(i *Instance) ([]int, error) {
 		if pids, ok := trees[i.ID]; ok {
 			return pids, nil
 		}
 		return nil, errors.New("no live pane")
 	}
-	devinProcessIsDevin = func(int) bool { return true }
-	t.Cleanup(func() { devinPaneProcessTree, devinProcessIsDevin = old, oldIsDevin })
+	devinProcessArgs = func(pids []int) map[int]string {
+		out := make(map[int]string, len(pids))
+		for _, pid := range pids {
+			out[pid] = "/opt/devin/bin/devin acp --process-model=in-process"
+		}
+		return out
+	}
+	t.Cleanup(func() { devinPaneProcessTree, devinProcessArgs = old, oldArgs })
+}
+
+// withDevinProcessArgs fakes the process table: args maps a live PID to its
+// command line; a PID not in it is dead.
+func withDevinProcessArgs(t *testing.T, args map[int]string) {
+	t.Helper()
+	old := devinProcessArgs
+	devinProcessArgs = func(pids []int) map[int]string {
+		out := map[int]string{}
+		for _, pid := range pids {
+			if a, ok := args[pid]; ok {
+				out[pid] = a
+			}
+		}
+		return out
+	}
+	t.Cleanup(func() { devinProcessArgs = old })
 }
 
 // writeDevinLock writes session_locks/<id>.lock next to the fixture store.

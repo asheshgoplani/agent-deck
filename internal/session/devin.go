@@ -358,28 +358,71 @@ var devinPaneProcessTree = func(i *Instance) ([]int, error) {
 	return i.collectTmuxPaneProcessTreePIDs(nil)
 }
 
-// devinProcessIsDevin reports whether pid is a devin process. A stale lock
-// keeps a dead PID, and the OS can reuse that PID for an unrelated process
-// in some pane; only a devin process holding the lock proves ownership.
-// Tests replace it.
-var devinProcessIsDevin = func(pid int) bool {
-	// #nosec G204 -- "ps" is a fixed binary; only arg is strconv.Itoa(int).
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
-	return err == nil && isDevinProcessArgs(string(out))
+// devinProcessArgs returns the command lines of the live processes among
+// pids, read with one ps call; a dead PID is absent. A stale lock keeps a
+// dead PID, and the OS can reuse it for an unrelated process, so a lock
+// proves ownership only while a devin process holds it. Tests replace it.
+var devinProcessArgs = func(pids []int) map[int]string {
+	out := map[int]string{}
+	if len(pids) == 0 {
+		return out
+	}
+	list := make([]string, len(pids))
+	for k, pid := range pids {
+		list[k] = strconv.Itoa(pid)
+	}
+	// #nosec G204 -- "ps" is a fixed binary; the only args are integer PIDs.
+	raw, err := exec.Command("ps", "-o", "pid=,args=", "-p", strings.Join(list, ",")).Output()
+	if err != nil && len(raw) == 0 {
+		return out // ps exits non-zero when none of the PIDs is alive
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		pidField, args, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		if pid, err := strconv.Atoi(pidField); err == nil {
+			out[pid] = strings.TrimSpace(args)
+		}
+	}
+	return out
 }
 
 // isDevinProcessArgs reports whether a process command line runs the devin
-// binary: its executable's basename is "devin". The lock holder on Devin CLI
-// 3000.15.14 is ".../_versions/3000.15.14/bin/devin acp --process-model=..."
-// under the pane's own "devin" process.
+// binary: its executable's basename is "devin".
 func isDevinProcessArgs(args string) bool {
 	fields := strings.Fields(args)
 	return len(fields) > 0 && filepath.Base(fields[0]) == "devin"
 }
 
+// isDevinDaemonArgs reports whether a devin command line is the shared
+// agent daemon ("devin daemon run --for-client").
+func isDevinDaemonArgs(args string) bool {
+	fields := strings.Fields(args)
+	return isDevinProcessArgs(args) && len(fields) >= 3 && fields[1] == "daemon" && fields[2] == "run"
+}
+
 // devinSessionLocksDir is where Devin keeps one <session-id>.lock per held
 // session, next to sessions.db. A lock file holds the PID of the devin
 // process holding that session; a stale one keeps a dead PID.
+//
+// Verified on Devin CLI 3000.15.14 (Linux):
+//   - process_model = in-process (the default when config.json sets none):
+//     the lock holder is "devin acp --process-model=in-process", a child of
+//     the pane's own "devin" process, so the pane's process tree contains it.
+//   - process_model = daemon: the lock holder is one shared "devin daemon run
+//     --for-client" process that holds every daemon-mode session. It is a
+//     child of whichever devin started it first ("devin daemon status" also
+//     starts one), so it can sit in some other pane's tree or in none.
+//     devinOwnedSession treats such locks as unattributable and falls back.
+//   - session_store = files (DEVIN_SESSION_STORE=files): no sessions.db row
+//     is written. Sessions live in sessions/<id>/ (meta.json, log.jsonl) next
+//     to sessions.db, recent sqlite sessions are imported there on first use,
+//     and the lock file is still written. Capture reads sessions.db only, so
+//     a files-store session is not bound: its held lock has no row, which
+//     reads as "not yet". Not supported.
+//   - created_at is an integer of Unix seconds in the live sqlite store (and
+//     in the files store's meta.json).
 func devinSessionLocksDir() string {
 	if db := GetDevinSessionsDBPath(); db != "" {
 		return filepath.Join(filepath.Dir(db), "session_locks")
@@ -390,10 +433,12 @@ func devinSessionLocksDir() string {
 // devinOwnedSession returns the session this instance's pane holds: the
 // newest sessions row whose lock file's PID is a live devin process in the
 // pane's process tree. checked is false when ownership cannot be checked, for a
-// remote instance, a pane with no live process, or a store with no lock
-// directory (Devin changed its layout); the caller then falls back to the
-// time bound. A checked "" means not yet: the pane holds no session that has
-// a row, typically because the first prompt has not been sent.
+// remote instance, a pane with no live process, a store with no lock
+// directory (Devin changed its layout), or a pane holding no lock of its own
+// while the shared daemon holds some (process_model = daemon); the caller
+// then falls back to the time bound. A checked "" means not yet: the pane
+// holds no session that has a row, typically because the first prompt has
+// not been sent.
 func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 	if i.IsSSH() {
 		return "", false
@@ -411,7 +456,8 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 	for _, pid := range pids {
 		inPane[pid] = true
 	}
-	held := map[string]bool{}
+	lockPID := map[string]int{}
+	var lockPIDs []int
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".lock")
 		if !ok || id == "" || e.IsDir() {
@@ -421,11 +467,31 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		if err != nil {
 			continue
 		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && inPane[pid] && devinProcessIsDevin(pid) {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+			lockPID[id] = pid
+			lockPIDs = append(lockPIDs, pid)
+		}
+	}
+	args := devinProcessArgs(lockPIDs)
+	held := map[string]bool{}
+	daemonHeld := false
+	for id, pid := range lockPID {
+		a, alive := args[pid]
+		switch {
+		case !alive || !isDevinProcessArgs(a):
+			// stale lock: dead PID, or a PID reused by another program
+		case isDevinDaemonArgs(a):
+			daemonHeld = true // shared by every daemon-mode pane
+		case inPane[pid]:
 			held[id] = true
 		}
 	}
 	if len(held) == 0 {
+		if daemonHeld {
+			// A daemon-mode session's lock names the shared daemon, not
+			// its pane: ownership cannot be checked, use the fallback.
+			return "", false
+		}
 		return "", true
 	}
 	ids := make([]any, 0, len(held))

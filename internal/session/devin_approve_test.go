@@ -64,12 +64,47 @@ func TestDevinOwnedSession_StaleLockWithReusedPIDIsNotOwned(t *testing.T) {
 	writeDevinLock(t, dbPath, "own-conversation", 702)
 	writeDevinLock(t, dbPath, "stale-old-conversation", 701) // dead PID, now reused below
 	withDevinPaneTrees(t, map[string][]int{"devin-reused-pid": {700, 701, 702}})
-	devinProcessIsDevin = func(pid int) bool { return pid == 702 } // 701 is a shell in this pane
+	withDevinProcessArgs(t, map[int]string{
+		700: "-bash",
+		701: "-bash", // the stale lock's PID, reused by a shell in this pane
+		702: "/opt/devin/bin/devin acp --process-model=in-process",
+	})
 
 	inst := &Instance{ID: "devin-reused-pid", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
 	inst.UpdateDevinSession()
 	if got := inst.devinBindingID(); got != "own-conversation" {
 		t.Fatalf("bound %q, want own-conversation (the stale lock's PID is not a devin process)", got)
+	}
+}
+
+// With process_model = daemon, Devin CLI 3000.15.14 keeps every daemon-mode
+// session in one shared "devin daemon run --for-client" process, and that
+// process holds their locks. It is a child of whichever pane's devin started
+// it first. Its locks therefore say nothing about which pane a session
+// belongs to: the pane that started the daemon must not adopt them, and
+// another daemon-mode pane must not wait forever for a lock of its own.
+// Both fall back to the time-bound scan.
+func TestDevinOwnedSession_DaemonHeldLocksAreNotAttributable(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	launch := time.Now().Add(-time.Minute)
+	writeDevinFixtureSession(t, dbPath, "other-panes-conversation", ws, time.Now(), time.Now(), "")
+	writeDevinLock(t, dbPath, "other-panes-conversation", 801)
+	const daemon = "/opt/devin/bin/devin daemon run --for-client"
+
+	// The pane that started the daemon: the daemon is in its process tree.
+	starter := &Instance{ID: "devin-daemon-starter", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+	withDevinPaneTrees(t, map[string][]int{starter.ID: {800, 801}, "devin-daemon-client": {900}})
+	withDevinProcessArgs(t, map[int]string{800: "devin --process-model=daemon", 801: daemon, 900: "devin"})
+	if sid, checked := starter.devinOwnedSession(); checked {
+		t.Fatalf("devinOwnedSession = %q, checked; want unchecked (a daemon-held lock is not this pane's)", sid)
+	}
+
+	// Another daemon-mode pane: its devin holds no lock of its own.
+	client := &Instance{ID: "devin-daemon-client", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+	if sid, checked := client.devinOwnedSession(); checked {
+		t.Fatalf("devinOwnedSession = %q, checked; want unchecked so the fallback can bind", sid)
 	}
 }
 
@@ -84,6 +119,20 @@ func TestIsDevinProcessArgs(t *testing.T) {
 	} {
 		if got := isDevinProcessArgs(args); got != want {
 			t.Errorf("isDevinProcessArgs(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
+func TestIsDevinDaemonArgs(t *testing.T) {
+	for args, want := range map[string]bool{
+		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin daemon run --for-client": true,
+		"devin --process-model=daemon":                        false,
+		"devin daemon status":                                 false,
+		"/opt/devin/bin/devin acp --process-model=in-process": false,
+		"-bash daemon run":                                    false,
+	} {
+		if got := isDevinDaemonArgs(args); got != want {
+			t.Errorf("isDevinDaemonArgs(%q) = %v, want %v", args, got, want)
 		}
 	}
 }
