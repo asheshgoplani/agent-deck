@@ -125,16 +125,16 @@ func TestRemoteOffline_LinkBackEndsBackoff(t *testing.T) {
 // A slow host (timeout, link up) and a legacy record without the offline
 // flag keep today's markers: only a poll that never reached sshd is offline.
 func TestRemoteOffline_OnlyUnreachableHostsAreOffline(t *testing.T) {
-	h, rs, _ := offlineRemoteHome(t)
+	h, _, _ := offlineRemoteHome(t)
 	h.remoteLatency["dev"] = session.RemoteLatency{MS: 40, MeasuredAt: time.Now()}
 	if _, offline := h.remoteOffline("dev"); offline {
 		t.Fatal("a host whose link answers is not offline")
 	}
-	h, rs, _ = offlineRemoteHome(t)
-	state := h.remotePolls["dev"]
+	h2, rs, _ := offlineRemoteHome(t)
+	state := h2.remotePolls["dev"]
 	state.Unreachable = false
-	h.remotePolls["dev"] = state
-	if row := stripAnsi(remoteRowText(h, rs)); !strings.Contains(row, "last known") {
+	h2.remotePolls["dev"] = state
+	if row := stripAnsi(remoteRowText(h2, rs)); !strings.Contains(row, "last known") {
 		t.Fatalf("a timeout that reached the host keeps last known:\n%s", row)
 	}
 }
