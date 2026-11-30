@@ -287,8 +287,11 @@ func TestSecurityGuide_WebCommandsParse(t *testing.T) {
 		if m[1] != "--read-only" && m[1] != "--insecure-bind" && m[1] != "--no-tui" && m[1] != "--push" && m[1] != "--phone-view" {
 			args = append(args, "x")
 		}
-		if _, err := parseWebCommandOptions(args); err != nil && strings.Contains(err.Error(), "not defined") {
-			t.Errorf("guide names %s, which agent-deck web does not define: %v", m[1], err)
+		// A value error is fine (the test passes a dummy value); it names the
+		// flag. Any other error, or an undefined flag, fails.
+		if _, err := parseWebCommandOptions(args); err != nil &&
+			(strings.Contains(err.Error(), "flag provided but not defined") || !strings.Contains(err.Error(), "-"+strings.TrimLeft(m[1], "-"))) {
+			t.Errorf("guide names %s, which agent-deck web does not accept: %v", m[1], err)
 		}
 	}
 }
@@ -339,13 +342,25 @@ func TestSecurityGuide_CLIFlagsExist(t *testing.T) {
 			t.Errorf("guide line %q names no subcommand", line)
 			continue
 		}
-		out := help(words[0])
-		if len(words) > 1 {
-			out += help(words[0], words[1])
-		}
-		if !strings.Contains(out, "agent-deck") {
-			t.Errorf("agent-deck %s --help printed no usage for guide line %q:\n%s", words[0], line, out)
+		// The command must exist: its own --help names it, and an unknown
+		// command (which prints a top-level error) never does.
+		top := help(words[0])
+		if strings.Contains(top, "not a recognized command") || !strings.Contains(top, "agent-deck "+words[0]) {
+			t.Errorf("guide line %q: agent-deck has no %q command:\n%s", line, words[0], top)
 			continue
+		}
+		out := top
+		if len(words) > 1 && !strings.HasPrefix(words[1], "<") {
+			// The subcommand must be listed by its parent or name itself in
+			// its own usage ("agent-deck remote drain", "Usage of config get").
+			sub := help(words[0], words[1])
+			listed := regexp.MustCompile(`(^|[\s<|/])` + regexp.QuoteMeta(words[1]) + `($|[\s>|/,])`).MatchString(top)
+			own := strings.Contains(sub, words[0]+" "+words[1])
+			if !listed && !own {
+				t.Errorf("guide line %q: agent-deck %s has no %q subcommand", line, words[0], words[1])
+				continue
+			}
+			out += sub
 		}
 		for _, fl := range flags {
 			n++

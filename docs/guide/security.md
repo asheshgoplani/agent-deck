@@ -115,7 +115,9 @@ The alias keeps user names, ports, keys and jump hosts in one file you control. 
 
 ### Host key checking stays on
 
-agent-deck never turns host key checking off and never points ssh at an empty known-hosts file. It runs ssh in batch mode, so an unknown or changed host key fails at once with `Host key verification failed`. Connect once by hand (`ssh dev-box`), check the fingerprint, and accept it. Do not "fix" a failure with `StrictHostKeyChecking no`. A changed key can mean someone is in the middle.
+For a remote you add by host alias, agent-deck never turns host key checking off and never points ssh at an empty known-hosts file. It runs ssh in batch mode, so an unknown or changed host key fails at once with `Host key verification failed`. Connect once by hand (`ssh dev-box`), check the fingerprint, and accept it. Do not "fix" a failure with `StrictHostKeyChecking no`. A changed key can mean someone is in the middle.
+
+Sandbox providers are the one exception. When a provider hands agent-deck the sandbox's host keys, they are pinned. When it does not, agent-deck trusts the first key it sees (`StrictHostKeyChecking accept-new`) and keeps it in that sandbox's own known-hosts file, never in yours. A changed key still fails after that. If you write a provider, return the host keys.
 
 ### What a remote can and cannot do
 
@@ -187,7 +189,18 @@ These files hold secrets. agent-deck writes the ones it creates with the modes s
 | `assistants/<name>.token` in the data folder | assistant tokens | `0600` |
 | `.mcp.json` in a project (also `.cursor/mcp.json`, `opencode.json`) | MCP `env` values for that project | `0600`, added to `.git/info/exclude` |
 
-agent-deck also edits your agent tools' own config files (see the next section). It keeps the mode a file already has. A file it creates there may be readable by other users (`0644`). If you keep secrets in those files, tighten them yourself.
+agent-deck also edits your agent tools' own config files (see the next section). Some of them it writes back at `0644` each time it installs or repairs its hooks, even if you made the file `0600`:
+
+| Tool file | Mode after agent-deck writes it |
+|-----------|---------------------------------|
+| `~/.claude/settings.json` | `0644` |
+| `~/.gemini/settings.json` | `0644` |
+| `~/.cursor/hooks.json` | `0644` |
+| `~/.codex/config.toml` | kept as it was |
+| `~/.kimi-code/config.toml` | kept as it was |
+| `~/.hermes/config.yaml` | `0600` |
+
+So do not count on the mode of the `0644` files. If you keep API keys in them, keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists.
 
 Check and fix modes:
 
@@ -261,8 +274,11 @@ agent-deck adds small hooks to your agent tools so it can see when a session is 
 | Codex | `notify` in `~/.codex/config.toml` (or `$CODEX_HOME`) | when you create a Codex session and no `notify` is set; `agent-deck codex-hooks install` |
 | Cursor | `~/.cursor/hooks.json` | automatically, unless `[cursor] hooks_enabled = false` |
 | Gemini | `~/.gemini/settings.json` | `agent-deck gemini-hooks install` |
-| Hermes, Kimi | their own config | the TUI asks once |
-| pi | an extension file | `agent-deck pi-hooks install` |
+| Hermes | `~/.hermes/config.yaml` | the TUI asks once; `agent-deck hermes-hooks install` |
+| Kimi | `~/.kimi-code/config.toml` | the TUI asks once; `agent-deck kimi-hooks install` |
+| pi | an extension file in `~/.pi/agent/extensions` | `agent-deck pi-hooks install` |
+
+`agent-deck hooks install` (and the TUI when it repairs hooks) also wraps Claude Code's `statusLine` in `settings.json` with `agent-deck usage statusline-wrap`, to read model and usage figures. Your own status line still runs inside it. `agent-deck hooks uninstall` puts your original back. Set `[claude] statusline_feed = false` to leave it alone.
 
 Review and remove them:
 
@@ -273,6 +289,9 @@ agent-deck codex-hooks status
 agent-deck codex-hooks uninstall
 agent-deck cursor-hooks uninstall
 agent-deck gemini-hooks uninstall
+agent-deck hermes-hooks uninstall
+agent-deck kimi-hooks uninstall
+agent-deck pi-hooks uninstall
 ```
 
 To keep Claude Code hooks off, set `[claude] hooks_enabled = false`. agent-deck then falls back to reading the terminal.
@@ -297,13 +316,16 @@ A repository can carry instructions and config that your agent tool reads: `CLAU
 
 ### Folder trust
 
-`[security] auto_trust_folders` is `false` on new installs. Your agent tool then asks before it trusts a folder. Keep it off. Add only your own folders to `[security] trusted_folders`, or use `agent-deck launch --trust-folder` for one folder.
+`[security] auto_trust_folders` is `false` on new installs. On an install older than v1.16.34 it stays `true`: agent-deck writes `auto_trust_folders = true` into your `config.toml` once. Look for that line. While it is on, agent-deck marks every folder it starts a session in as trusted, so your agent tool does not ask. Set it to `false`. Add only your own folders to `[security] trusted_folders`, or use `agent-deck launch --trust-folder` for one folder.
 
 ### Permission bypass
 
 `[claude] dangerous_mode`, `[codex] yolo_mode` and `[gemini] yolo_mode` let the agent act without asking. They are off on new installs; installs older than v1.16.34 may have `dangerous_mode` on. Check with `agent-deck config get claude.dangerous_mode`. Turn them off for code you have not reviewed, or run that work in the [Docker sandbox](../../skills/agent-deck/references/sandbox.md).
 
 ```toml
+[security]
+auto_trust_folders = false
+
 [claude]
 dangerous_mode = false
 
