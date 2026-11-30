@@ -1899,6 +1899,7 @@ func (i *Instance) Start() (startErr error) {
 		i.captureAntigravityForkKnownConversations()
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
+	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
@@ -2341,6 +2342,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.captureAntigravityForkKnownConversations()
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
+	i.armTmuxDiagnosticRedaction(message)
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).

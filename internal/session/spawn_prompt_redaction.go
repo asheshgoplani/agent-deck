@@ -1,9 +1,14 @@
 package session
 
 import (
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Spawn diagnostics (the spawn-failure record, the lifecycle log, the
@@ -20,6 +25,10 @@ import (
 
 // spawnPromptRedactedMarker stands in for a prompt in spawn diagnostics.
 const spawnPromptRedactedMarker = "'[prompt redacted]'"
+
+// spawnPromptCutMarker stands in for a prompt cut out of the middle of a
+// command, inside whatever quoting it had there.
+const spawnPromptCutMarker = "[prompt redacted]"
 
 // spawnPromptWithheldCommand replaces a whole command that still carries a
 // prompt somewhere it could not be cut out of.
@@ -52,22 +61,39 @@ func (i *Instance) spawnPromptTexts(extra ...string) []string {
 // launched the command actually handed to tmux. When bare ends with a prompt
 // the session carries, the diagnostic is bare with that argument replaced by
 // the marker: the wrapper layers are left out because each of them re-quotes
-// the prompt in its own way. Otherwise it is launched, still passed through
-// the sink check (redactSpawnPromptText).
+// the prompt in its own way. Otherwise it is launched. Either way the result
+// is passed through redactSpawnPromptCommand, the check every sink that
+// persists a command runs.
 func (i *Instance) spawnDiagnosticCommand(bare, launched string, extra ...string) string {
 	prompts := i.spawnPromptTexts(extra...)
-	if redacted, ok := redactSpawnPromptTail(bare, prompts); ok {
-		return redacted
+	if _, ok := redactSpawnPromptTail(bare, prompts); ok {
+		return redactSpawnPromptCommand(bare, prompts)
 	}
 	return redactSpawnPromptCommand(launched, prompts)
 }
 
-// redactSpawnPromptText is the check every diagnostic sink runs on the
-// command it persists, whatever path handed it over. A prompt standing as the
-// last argument is replaced by the marker; a command that still carries a
-// prompt anywhere else, in any quoting, is withheld whole.
-func (i *Instance) redactSpawnPromptText(command string) string {
-	return redactSpawnPromptCommand(command, i.spawnPromptTexts())
+// armTmuxDiagnosticRedaction makes the tmux layer pass every log line Start and
+// RespawnPane write with a path, an error, launcher output or the respawn
+// command through redactSpawnPromptLines with this spawn's prompts. It runs
+// right before each tmux Start and RespawnPane.
+func (i *Instance) armTmuxDiagnosticRedaction(extra ...string) {
+	if i.tmuxSession == nil {
+		return
+	}
+	prompts := i.spawnPromptTexts(extra...)
+	if len(prompts) == 0 {
+		i.tmuxSession.DiagnosticRedactor = nil
+		return
+	}
+	i.tmuxSession.DiagnosticRedactor = func(text string) string {
+		return redactSpawnPromptLines(text, prompts)
+	}
+}
+
+// spawnPromptErrorText is err's text with every line that may carry one of
+// this spawn's prompts withheld, for log lines that report a spawn error.
+func (i *Instance) spawnPromptErrorText(err error, extra ...string) string {
+	return redactSpawnPromptLines(err.Error(), i.spawnPromptTexts(extra...))
 }
 
 // redactSpawnPromptError returns err with every line of its text that may
@@ -94,28 +120,147 @@ type spawnPromptRedactedError struct {
 func (e *spawnPromptRedactedError) Error() string { return e.text }
 func (e *spawnPromptRedactedError) Unwrap() error { return e.err }
 
+// redactSpawnPromptCommand is the check every sink that persists a command
+// runs, whatever path handed the command over. A prompt standing as the last
+// argument is replaced by the marker, and every other place a prompt stands,
+// in any shell quoting, is cut out where it is (cutSpawnPromptOccurrences).
+// A command that still carries a long prompt in order after that (spread in
+// a way the cut does not recognise) is withheld whole.
 func redactSpawnPromptCommand(command string, prompts []string) string {
-	redacted, cut := redactSpawnPromptTail(command, prompts)
-	// A command a diagnostic path already cut the prompt from ends with the
-	// marker; it is checked the same way as one cut here.
-	cut = cut || strings.HasSuffix(redacted, " "+spawnPromptRedactedMarker)
-	rest := command
-	if cut {
-		// What is left around the cut must not hold another copy (an option
-		// value carrying the same prompt). A prompt shorter than
-		// spawnPromptMinRun letters and digits is not looked for there: it
-		// is as likely to be a word of the command itself ("exec").
-		rest = strings.TrimSuffix(redacted, spawnPromptRedactedMarker)
-	}
+	redacted, _ := redactSpawnPromptTail(command, prompts)
+	redacted = cutSpawnPromptOccurrences(redacted, prompts)
 	for _, p := range prompts {
-		if cut && spawnPromptFoldedLen(p) < spawnPromptMinRun {
+		// A prompt shorter than spawnPromptMinRun letters and digits is not
+		// looked for this way: its pieces turn up in order in most commands
+		// ("exec"), and the cut above already found it wherever it stands.
+		if spawnPromptFoldedLen(p) < spawnPromptMinRun {
 			continue
 		}
-		if carriesSpawnPrompt(rest, p) {
+		if carriesSpawnPrompt(redacted, p) {
 			return spawnPromptWithheldCommand
 		}
 	}
 	return redacted
+}
+
+// cutSpawnPromptOccurrences replaces every place one of prompts stands in
+// command with spawnPromptCutMarker. Shell quoting only adds or rewrites
+// quote characters, '$', '`' and '\' (and spells line breaks as \n), so the
+// command and each prompt are compared with those taken out
+// (spawnPromptShellSkeleton). A prompt that starts or ends with a letter or
+// digit must not continue a longer word there, so a short prompt ("ok") is
+// not cut out of the words that contain it ("token"). Markers already in the
+// command are left alone.
+func cutSpawnPromptOccurrences(command string, prompts []string) string {
+	skel, starts, ends := spawnPromptShellSkeleton(command)
+	type span struct{ from, to int }
+	var protected []span
+	for from := 0; ; {
+		k := strings.Index(command[from:], spawnPromptCutMarker)
+		if k < 0 {
+			break
+		}
+		protected = append(protected, span{from + k, from + k + len(spawnPromptCutMarker)})
+		from += k + len(spawnPromptCutMarker)
+	}
+	var cuts []span
+	for _, p := range prompts {
+		needle, _, _ := spawnPromptShellSkeleton(p)
+		needle = strings.TrimSpace(needle)
+		if needle == "" {
+			continue
+		}
+		first, _ := utf8.DecodeRuneInString(needle)
+		last, _ := utf8.DecodeLastRuneInString(needle)
+		for from := 0; from < len(skel); {
+			k := strings.Index(skel[from:], needle)
+			if k < 0 {
+				break
+			}
+			k += from
+			end := k + len(needle)
+			from = k + 1
+			if isSpawnPromptWordRune(first) && k > 0 {
+				if before, _ := utf8.DecodeLastRuneInString(skel[:k]); isSpawnPromptWordRune(before) {
+					continue
+				}
+			}
+			if isSpawnPromptWordRune(last) && end < len(skel) {
+				if after, _ := utf8.DecodeRuneInString(skel[end:]); isSpawnPromptWordRune(after) {
+					continue
+				}
+			}
+			cut := span{starts[k], ends[end-1]}
+			overlaps := false
+			for _, pr := range protected {
+				if cut.from < pr.to && pr.from < cut.to {
+					overlaps = true
+					break
+				}
+			}
+			if !overlaps {
+				cuts = append(cuts, cut)
+			}
+		}
+	}
+	if len(cuts) == 0 {
+		return command
+	}
+	sort.Slice(cuts, func(a, b int) bool { return cuts[a].from < cuts[b].from })
+	var b strings.Builder
+	at := 0
+	for _, c := range cuts {
+		if c.to <= at {
+			continue
+		}
+		if c.from < at {
+			c.from = at
+		} else {
+			b.WriteString(command[at:c.from])
+			b.WriteString(spawnPromptCutMarker)
+		}
+		at = c.to
+	}
+	b.WriteString(command[at:])
+	return b.String()
+}
+
+// spawnPromptShellSkeleton returns s without the characters shell quoting
+// adds or rewrites (quote characters, '$', '`', '\'), with line breaks and
+// tabs, raw or spelled \n, \t, \r, read as spaces and runs of spaces read as
+// one. starts and ends give, for each byte of the skeleton, the span of s it
+// came from.
+func spawnPromptShellSkeleton(s string) (skel string, starts, ends []int) {
+	var b []byte
+	emit := func(c byte, from, to int) {
+		if c == ' ' && len(b) > 0 && b[len(b)-1] == ' ' {
+			ends[len(ends)-1] = to
+			return
+		}
+		b = append(b, c)
+		starts = append(starts, from)
+		ends = append(ends, to)
+	}
+	for k := 0; k < len(s); k++ {
+		switch c := s[k]; c {
+		case '\'', '"', '`', '$':
+		case '\\':
+			if k+1 < len(s) && strings.IndexByte("ntr", s[k+1]) >= 0 {
+				emit(' ', k, k+2)
+				k++
+			}
+		case '\n', '\t', '\r', ' ':
+			emit(' ', k, k+1)
+		default:
+			emit(c, k, k+1)
+		}
+	}
+	return string(b), starts, ends
+}
+
+// isSpawnPromptWordRune reports whether r is a letter or a digit.
+func isSpawnPromptWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // spawnPromptFoldedLen counts the letters and digits of prompt.
@@ -234,12 +379,16 @@ func carriesSpawnPrompt(command, prompt string) bool {
 // redactSpawnPromptLines withholds every line of text (captured pane output,
 // an error string) that holds part of one of prompts. A tool may echo its
 // prompt wrapped across lines (capture-pane does not join them), change its
-// case or put punctuation around its words, so the text and each prompt are
-// compared as their letters and digits only, lower-cased, with line breaks
-// and everything else dropped. Every run of spawnPromptMinRun such characters
-// of a prompt (the whole prompt when it is shorter) found in the text
-// withholds each line the run touches. A prompt with no letters or digits
-// withholds the lines that contain it whole.
+// case, put punctuation around its words, number or letter each row, decompose
+// its accents, or print it escaped (\n, \uXXXX, %XX). So each line is read in
+// several forms (spawnPromptLineViews), and in each the text and every prompt
+// are compared as their letters and digits only, NFKD-normalised and
+// lower-cased, with line breaks and everything else dropped. Every run of
+// spawnPromptMinRun such characters of a prompt found in the text withholds
+// each line the run touches. A shorter prompt is matched whole, and only where
+// it starts and ends a word, so a one-word prompt ("ok") does not withhold the
+// lines of the words that contain it ("token"). A prompt with no letters or
+// digits withholds the lines that contain it whole.
 func redactSpawnPromptLines(text string, prompts []string) string {
 	if text == "" || len(prompts) == 0 {
 		return text
@@ -247,25 +396,19 @@ func redactSpawnPromptLines(text string, prompts []string) string {
 	lines := strings.Split(text, "\n")
 	withheld := make([]bool, len(lines))
 
-	// The text's letters and digits, each with the line it came from.
-	var stream []rune
-	var lineOf []int
-	for k, line := range lines {
-		for _, r := range line {
-			if folded, ok := spawnPromptFold(r); ok {
-				stream = append(stream, folded)
-				lineOf = append(lineOf, k)
-			}
-		}
+	type matcher struct {
+		run   int
+		whole bool
+		runs  map[string]struct{}
 	}
-
+	var matchers []matcher
 	for _, p := range prompts {
 		trimmed := strings.TrimSpace(p)
 		if trimmed == "" {
 			continue
 		}
 		var folded []rune
-		for _, r := range trimmed {
+		for _, r := range norm.NFKD.String(trimmed) {
 			if f, ok := spawnPromptFold(r); ok {
 				folded = append(folded, f)
 			}
@@ -278,18 +421,28 @@ func redactSpawnPromptLines(text string, prompts []string) string {
 			}
 			continue
 		}
-		run := spawnPromptMinRun
-		if len(folded) < run {
-			run = len(folded)
+		m := matcher{run: spawnPromptMinRun, runs: make(map[string]struct{})}
+		if len(folded) < m.run {
+			m.run = len(folded)
+			m.whole = true
 		}
-		runs := make(map[string]struct{}, len(folded)-run+1)
-		for k := 0; k+run <= len(folded); k++ {
-			runs[string(folded[k:k+run])] = struct{}{}
+		for k := 0; k+m.run <= len(folded); k++ {
+			m.runs[string(folded[k:k+m.run])] = struct{}{}
 		}
-		for k := 0; k+run <= len(stream); k++ {
-			if _, ok := runs[string(stream[k:k+run])]; ok {
-				for l := lineOf[k]; l <= lineOf[k+run-1]; l++ {
-					withheld[l] = true
+		matchers = append(matchers, m)
+	}
+
+	for _, view := range spawnPromptLineViews {
+		st := foldSpawnPromptLines(lines, view)
+		for _, m := range matchers {
+			for k := 0; k+m.run <= len(st.runes); k++ {
+				if m.whole && (!st.wordStart[k] || !st.wordEnd[k+m.run-1]) {
+					continue
+				}
+				if _, ok := m.runs[string(st.runes[k:k+m.run])]; ok {
+					for l := st.lineOf[k]; l <= st.lineOf[k+m.run-1]; l++ {
+						withheld[l] = true
+					}
 				}
 			}
 		}
@@ -303,9 +456,198 @@ func redactSpawnPromptLines(text string, prompts []string) string {
 	return strings.Join(lines, "\n")
 }
 
+// spawnPromptLineViews are the forms each line of pane output or error text
+// is read in: as printed, with backslash escapes decoded, with percent
+// escapes decoded, and the first two again without a short leading gutter
+// (a row number or letter a tool puts in front of each wrapped row).
+var spawnPromptLineViews = []func(string) string{
+	func(line string) string { return line },
+	unescapeSpawnPromptBackslashes,
+	unescapeSpawnPromptPercents,
+	stripSpawnPromptGutter,
+	func(line string) string { return stripSpawnPromptGutter(unescapeSpawnPromptBackslashes(line)) },
+}
+
+// spawnPromptFoldedLines is the letters and digits of a text, folded, each
+// with the line it came from and whether it starts or ends a word.
+type spawnPromptFoldedLines struct {
+	runes     []rune
+	lineOf    []int
+	wordStart []bool
+	wordEnd   []bool
+}
+
+func foldSpawnPromptLines(lines []string, view func(string) string) spawnPromptFoldedLines {
+	var st spawnPromptFoldedLines
+	for k, line := range lines {
+		inWord := false
+		for _, r := range norm.NFKD.String(view(line)) {
+			if unicode.Is(unicode.M, r) {
+				// A combining mark belongs to the letter before it.
+				continue
+			}
+			folded, ok := spawnPromptFold(r)
+			if !ok {
+				if inWord {
+					st.wordEnd[len(st.wordEnd)-1] = true
+				}
+				inWord = false
+				continue
+			}
+			st.runes = append(st.runes, folded)
+			st.lineOf = append(st.lineOf, k)
+			st.wordStart = append(st.wordStart, !inWord)
+			st.wordEnd = append(st.wordEnd, false)
+			inWord = true
+		}
+		if inWord {
+			st.wordEnd[len(st.wordEnd)-1] = true
+		}
+	}
+	return st
+}
+
+// stripSpawnPromptGutter takes a leading gutter off line: up to 6 letters or
+// digits followed by something else ("12 ", "a) ", " 9 | ").
+func stripSpawnPromptGutter(line string) string {
+	rest := strings.TrimLeft(line, " \t")
+	n := 0
+	k := 0
+	for k < len(rest) {
+		r, size := utf8.DecodeRuneInString(rest[k:])
+		if !isSpawnPromptWordRune(r) {
+			break
+		}
+		n++
+		k += size
+	}
+	if n == 0 || n > 6 || k == len(rest) {
+		return line
+	}
+	return rest[k:]
+}
+
+// unescapeSpawnPromptBackslashes decodes the backslash escapes of Go, JSON,
+// Python and C string literals in line: \n, \t and the like read as a space,
+// \uXXXX (with UTF-16 surrogate pairs), \UXXXXXXXX, \xHH and octal bytes
+// (UTF-8 when they form it), and any other escaped character as itself.
+func unescapeSpawnPromptBackslashes(line string) string {
+	if !strings.Contains(line, `\`) {
+		return line
+	}
+	var b strings.Builder
+	var pending []byte
+	flush := func() {
+		if len(pending) == 0 {
+			return
+		}
+		if utf8.Valid(pending) {
+			b.Write(pending)
+		} else {
+			for _, c := range pending {
+				b.WriteRune(rune(c))
+			}
+		}
+		pending = pending[:0]
+	}
+	hexAt := func(k, n int) (rune, bool) {
+		if k+n > len(line) {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(line[k:k+n], 16, 32)
+		return rune(v), err == nil
+	}
+	for k := 0; k < len(line); {
+		if line[k] != '\\' || k+1 >= len(line) {
+			flush()
+			b.WriteByte(line[k])
+			k++
+			continue
+		}
+		c := line[k+1]
+		switch {
+		case strings.IndexByte("abfnrtv", c) >= 0:
+			flush()
+			b.WriteByte(' ')
+			k += 2
+		case c == 'x':
+			if v, ok := hexAt(k+2, 2); ok {
+				pending = append(pending, byte(v))
+				k += 4
+				continue
+			}
+			flush()
+			b.WriteByte(c)
+			k += 2
+		case c == 'u' || c == 'U':
+			n := 4
+			if c == 'U' {
+				n = 8
+			}
+			v, ok := hexAt(k+2, n)
+			if !ok {
+				flush()
+				b.WriteByte(c)
+				k += 2
+				continue
+			}
+			k += 2 + n
+			if utf16.IsSurrogate(v) && k+6 <= len(line) && line[k] == '\\' && line[k+1] == 'u' {
+				if lo, ok := hexAt(k+2, 4); ok {
+					if pair := utf16.DecodeRune(v, lo); pair != utf8.RuneError {
+						v = pair
+						k += 6
+					}
+				}
+			}
+			flush()
+			b.WriteRune(v)
+		case c >= '0' && c <= '7':
+			end := k + 1
+			for end < len(line) && end < k+4 && line[end] >= '0' && line[end] <= '7' {
+				end++
+			}
+			v, _ := strconv.ParseUint(line[k+1:end], 8, 16)
+			pending = append(pending, byte(v))
+			k = end
+		default:
+			flush()
+			b.WriteByte(c)
+			k += 2
+		}
+	}
+	flush()
+	return b.String()
+}
+
+// unescapeSpawnPromptPercents decodes the percent escapes of URL encoding in
+// line, with '+' read as a space. Malformed escapes are kept as they are.
+func unescapeSpawnPromptPercents(line string) string {
+	if !strings.ContainsAny(line, "%+") {
+		return line
+	}
+	var b []byte
+	for k := 0; k < len(line); k++ {
+		switch c := line[k]; {
+		case c == '+':
+			b = append(b, ' ')
+		case c == '%' && k+2 < len(line):
+			if v, err := strconv.ParseUint(line[k+1:k+3], 16, 8); err == nil {
+				b = append(b, byte(v))
+				k += 2
+				continue
+			}
+			b = append(b, c)
+		default:
+			b = append(b, c)
+		}
+	}
+	return string(b)
+}
+
 // spawnPromptFold returns r lower-cased when it is a letter or a digit.
 func spawnPromptFold(r rune) (rune, bool) {
-	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+	if isSpawnPromptWordRune(r) {
 		return unicode.ToLower(r), true
 	}
 	return 0, false
