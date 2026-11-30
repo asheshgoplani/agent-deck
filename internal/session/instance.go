@@ -1627,10 +1627,12 @@ func extractGroupPath(projectPath string) string {
 // we-waited" stamp so concurrent `agent-deck session start <id>`
 // invocations after a Claude exit don't each fall through the "tmux
 // session does not exist" gate and spawn parallel sessions. The lock
-// and gate are inlined here (rather than wrapping the whole body in a
-// SpawnAttempt helper) to preserve the structural-grep contract that
-// checks Start()'s body for the #745 IsForkAwaitingStart guard.
-func (i *Instance) Start() (startErr error) {
+// and gate also cover restarts that explicitly start a fresh conversation.
+func (i *Instance) Start() error {
+	return i.start(false)
+}
+
+func (i *Instance) start(fresh bool) (startErr error) {
 	defer func() { i.recordTelemetryStartError(startErr) }()
 	if i.leftQueue() {
 		defer func() {
@@ -1728,7 +1730,9 @@ func (i *Instance) Start() (startErr error) {
 		// the field before the existing resume/fresh branch below decides.
 		// If discovery finds nothing, the field stays empty and the
 		// else-branch fires as today (fresh session).
-		i.ensureClaudeSessionIDFromDisk()
+		if !fresh {
+			i.ensureClaudeSessionIDFromDisk()
+		}
 		if i.ClaudeSessionID != "" {
 			command = i.buildClaudeResumeCommand()
 		} else {
@@ -1736,7 +1740,7 @@ func (i *Instance) Start() (startErr error) {
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),
 				slog.String("reason", "fresh_session"))
-			command = i.buildClaudeCommand(i.Command)
+			command = i.buildEnvSourceCommand() + i.buildClaudeLaunchCommand(i.Command, "", fresh)
 		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)

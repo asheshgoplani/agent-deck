@@ -29,6 +29,10 @@ func (i *Instance) buildClaudeCommand(baseCommand string) string {
 // buildClaudeCommandWithMessage builds the command with optional initial message
 // Respects ClaudeOptions from instance if set, otherwise falls back to config defaults
 func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) string {
+	return i.buildClaudeLaunchCommand(baseCommand, message, false)
+}
+
+func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh bool) string {
 	if !IsClaudeCompatible(i.Tool) {
 		return baseCommand
 	}
@@ -99,7 +103,11 @@ func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) st
 		extraFlags := i.buildClaudeExtraFlags(opts)
 
 		// Handle different session modes
-		switch opts.SessionMode {
+		mode := opts.SessionMode
+		if fresh {
+			mode = "new"
+		}
+		switch mode {
 		case "continue":
 			// Simple -c mode: continue last session.
 			//

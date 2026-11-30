@@ -941,6 +941,50 @@ func TestRemoteStartArgs_NoWaitAndFallback(t *testing.T) {
 	}
 }
 
+func TestRemoteStoppedRestartReceipts(t *testing.T) {
+	const restart = "session restart --json --if-stopped id"
+	const show = "session show --json id"
+	const legacy = "session restart --json id"
+	for _, tc := range []struct {
+		name      string
+		fresh     bool
+		oldStatus string
+		output    string
+		wantErr   string
+		wantCalls []string
+	}{
+		{name: "resume", output: `{"success":true}`, wantCalls: []string{restart}},
+		{name: "fresh", fresh: true, output: `{"success":true}`, wantCalls: []string{"session restart --json --if-stopped --fresh id"}},
+		{name: "skipped", output: `{"success":true,"skipped":true,"reason":"auth hold"}`, wantErr: "auth hold", wantCalls: []string{restart}},
+		{name: "legacy resume", oldStatus: "stopped", output: `{"success":true}`, wantCalls: []string{restart, show, legacy}},
+		{name: "stale legacy row", oldStatus: "running", wantErr: "no longer stopped", wantCalls: []string{restart, show}},
+		{name: "legacy fresh", fresh: true, oldStatus: "stopped", wantErr: "update agent-deck", wantCalls: []string{"session restart --json --if-stopped --fresh id"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			runner := &SSHRunner{name: "box", runFn: func(_ context.Context, args ...string) ([]byte, error) {
+				call := strings.Join(args, " ")
+				calls = append(calls, call)
+				switch {
+				case tc.oldStatus != "" && strings.Contains(call, "--if-stopped"):
+					return nil, errors.New("flag provided but not defined: -if-stopped")
+				case call == show:
+					return []byte(`{"status":"` + tc.oldStatus + `"}`), nil
+				default:
+					return []byte(tc.output), nil
+				}
+			}}
+			err := runner.RestartStoppedSession(context.Background(), "id", tc.fresh)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("restart error = %v, want %q", err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(calls, tc.wantCalls) {
+				t.Fatalf("calls = %v, want %v", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
 // The channel dial carries ServerAlive probes so a dead link is noticed in
 // under a minute (#5); one-shot execs keep the shared options only.
 func TestSSHRunnerChannelArgs_AddServerAlive(t *testing.T) {
