@@ -529,9 +529,10 @@ func TestSpawnDiagnostics_StartWithMessageTmuxFailureErrorWithholdsMessage(t *te
 		_ = inst.Kill()
 		t.Fatal("precondition: the spawn must fail at tmux")
 	}
-	if !strings.Contains(err.Error(), "failed to start tmux session") || !strings.Contains(err.Error(), promptRedactionMarker) {
+	if !strings.Contains(err.Error(), "failed to start tmux session") || !errorChainCarriesPrompt(err) {
 		t.Fatalf("precondition: the tmux start error must quote the message, got %v", err)
 	}
+	assertNoPromptText(t, "returned error", err.Error())
 	rec := inst.SpawnFailure()
 	if rec == nil || rec.Reason != "tmux_start_failed" {
 		t.Fatalf("precondition: no tmux_start_failed record, got %+v", rec)
@@ -574,9 +575,10 @@ func TestSpawnDiagnostics_StartWithMessagePrepareFailureErrorWithholdsMessage(t 
 		_ = inst.Kill()
 		t.Fatal("precondition: the sandbox setup must fail")
 	}
-	if !strings.Contains(err.Error(), promptRedactionMarker) {
+	if !errorChainCarriesPrompt(err) {
 		t.Fatalf("precondition: the prepare error must quote the message, got %v", err)
 	}
+	assertNoPromptText(t, "returned error", err.Error())
 	rec := inst.SpawnFailure()
 	if rec == nil || rec.Reason != "prepare_failed" {
 		t.Fatalf("precondition: no prepare_failed record, got %+v", rec)
@@ -640,6 +642,18 @@ func TestSpawnDiagnostics_StartWithMessageOwnershipErrorWithholdsMessage(t *test
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 }
 
+// errorChainCarriesPrompt reports whether err or an error it wraps quotes the
+// prompt: a redacted error still wraps the original, so the precondition that
+// the failure quoted the prompt can be checked after redaction.
+func errorChainCarriesPrompt(err error) bool {
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if strings.Contains(e.Error(), promptRedactionMarker) {
+			return true
+		}
+	}
+	return false
+}
+
 // captureDebugLog points every component logger (the session layer's and the
 // tmux package's) at a debug.log in a temp dir for the test and returns a
 // reader for it.
@@ -700,9 +714,11 @@ func TestSpawnDiagnostics_TmuxStartFailureDebugLogWithholdsPrompt(t *testing.T) 
 				_ = inst.Kill()
 				t.Fatal("precondition: the spawn must fail at tmux")
 			}
-			if !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), promptRedactionMarker) {
+			if !strings.Contains(err.Error(), tc.want) || !errorChainCarriesPrompt(err) {
 				t.Fatalf("precondition: the tmux error must quote the prompt, got %v", err)
 			}
+			// Callers log the returned error and write it to switch journals.
+			assertNoPromptText(t, "returned error", err.Error())
 			got := readLog()
 			if !strings.Contains(got, "tmux_start_refused_bad_workdir") {
 				t.Fatalf("precondition: the tmux layer did not log the refused start:\n%s", got)
