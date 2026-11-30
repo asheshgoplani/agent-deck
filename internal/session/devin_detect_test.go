@@ -13,19 +13,15 @@ import (
 // Devin writes its sessions row only when the first prompt is submitted,
 // seconds (a launch with --message) or minutes (a plain launch) after the
 // spawn. These tests pin that id capture still binds a row that appears
-// after the first polls, and that the post-spawn detector stops when its
-// spawn does.
+// after the first attempts.
 
 // withFastDevinDetection shrinks the detection timings for one test.
 func withFastDevinDetection(t *testing.T) {
 	t.Helper()
-	first, maxPoll, window := devinDetectFirstPoll, devinDetectMaxPoll, devinDetectWindow
-	fast, slow, post := devinStatusScanFast, devinStatusScanSlow, devinPostStartPoll
-	devinDetectFirstPoll, devinDetectMaxPoll, devinDetectWindow = 10*time.Millisecond, 40*time.Millisecond, 10*time.Second
-	devinStatusScanFast, devinStatusScanSlow, devinPostStartPoll = 0, 0, 10*time.Millisecond
+	window, fast, slow, post := devinDetectWindow, devinStatusScanFast, devinStatusScanSlow, devinPostStartPoll
+	devinDetectWindow, devinStatusScanFast, devinStatusScanSlow, devinPostStartPoll = 10*time.Second, 0, 0, 10*time.Millisecond
 	t.Cleanup(func() {
-		devinDetectFirstPoll, devinDetectMaxPoll, devinDetectWindow = first, maxPoll, window
-		devinStatusScanFast, devinStatusScanSlow, devinPostStartPoll = fast, slow, post
+		devinDetectWindow, devinStatusScanFast, devinStatusScanSlow, devinPostStartPoll = window, fast, slow, post
 	})
 }
 
@@ -36,99 +32,6 @@ func devinDetectWorkspace(t *testing.T) string {
 		t.Fatalf("mkdir ws: %v", err)
 	}
 	return ws
-}
-
-// waitDevinDetector waits for the instance's running detector to return.
-func waitDevinDetector(t *testing.T, inst *Instance) {
-	t.Helper()
-	inst.devinMu.Lock()
-	d := inst.devinDetect
-	inst.devinMu.Unlock()
-	if d == nil {
-		t.Fatal("no devin detector running")
-	}
-	select {
-	case <-d.done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("devin detector did not return")
-	}
-}
-
-func TestDevinDetection_RowAppearsAfterInitialPolls(t *testing.T) {
-	withFastDevinDetection(t)
-	dbPath := withDevinFixtureDB(t)
-	ws := devinDetectWorkspace(t)
-	start := time.Now()
-	inst := &Instance{ID: "devin-late", Tool: "devin", ProjectPath: ws, DevinStartedAt: start.UnixMilli()}
-	t.Cleanup(inst.stopDevinDetection)
-
-	inst.startDevinDetection()
-	// Several polls find nothing: devin has not written its row yet.
-	time.Sleep(200 * time.Millisecond)
-	if inst.devinSessionRecorded() {
-		t.Fatal("bound a session before devin wrote one")
-	}
-	// The first prompt is submitted: devin creates the row now.
-	writeDevinFixtureSession(t, dbPath, "sweltering-trunk", ws, time.Now(), time.Now(), "")
-	waitDevinDetector(t, inst)
-	if inst.DevinSessionID != "sweltering-trunk" || inst.DevinDetectedAt.IsZero() {
-		t.Fatalf("DevinSessionID = %q (detected %v), want the late row sweltering-trunk", inst.DevinSessionID, inst.DevinDetectedAt)
-	}
-}
-
-func TestDevinDetection_StopEndsDetector(t *testing.T) {
-	withFastDevinDetection(t)
-	dbPath := withDevinFixtureDB(t)
-	ws := devinDetectWorkspace(t)
-	inst := &Instance{ID: "devin-stop", Tool: "devin", ProjectPath: ws, DevinStartedAt: time.Now().UnixMilli()}
-
-	inst.startDevinDetection()
-	inst.devinMu.Lock()
-	d := inst.devinDetect
-	inst.devinMu.Unlock()
-	stopped := make(chan struct{})
-	go func() {
-		inst.stopDevinDetection()
-		close(stopped)
-	}()
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopDevinDetection did not join the detector")
-	}
-	select {
-	case <-d.done:
-	default:
-		t.Fatal("stopDevinDetection returned before the detector did")
-	}
-	// A row written after the stop belongs to nobody this spawn tracks.
-	writeDevinFixtureSession(t, dbPath, "after-stop", ws, time.Now(), time.Now(), "")
-	time.Sleep(100 * time.Millisecond)
-	if inst.devinSessionRecorded() {
-		t.Fatalf("a stopped detector bound %q", inst.DevinSessionID)
-	}
-}
-
-func TestDevinDetection_RestartSupersedesDetector(t *testing.T) {
-	withFastDevinDetection(t)
-	withDevinFixtureDB(t)
-	ws := devinDetectWorkspace(t)
-	inst := &Instance{ID: "devin-restart", Tool: "devin", ProjectPath: ws, DevinStartedAt: time.Now().UnixMilli()}
-	t.Cleanup(inst.stopDevinDetection)
-
-	inst.startDevinDetection()
-	inst.devinMu.Lock()
-	old := inst.devinDetect
-	inst.devinMu.Unlock()
-	inst.startDevinDetection() // the next spawn's detector
-	select {
-	case <-old.done:
-	default:
-		t.Fatal("starting a new detector left the previous spawn's detector running")
-	}
-	if inst.recordDevinSession("stale", old, old.epoch) {
-		t.Fatal("a superseded detector could still bind a session")
-	}
 }
 
 func TestUpdateDevinSession_BindsRowWrittenLater(t *testing.T) {

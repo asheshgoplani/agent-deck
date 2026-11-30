@@ -937,7 +937,7 @@ func (s *StateDB) SaveInstance(inst *InstanceRow) error {
 	if err != nil {
 		return err
 	}
-	toolData = keepLiveDevinBinding(inst.ToolData, toolData, liveDevin[inst.ID])
+	toolData = keepLiveDevinBinding(inst.ID, inst.ToolData, toolData, liveDevin)
 	if _, err := tx.Exec(upsertInstanceSQL,
 		inst.ID, inst.Title, inst.ProjectPath, inst.GroupPath, inst.Order,
 		inst.Command, inst.Wrapper, inst.Tool, inst.Status, inst.TmuxSession, inst.TmuxSocketName,
@@ -1142,7 +1142,7 @@ func (s *StateDB) saveInstancesOnce(insts []*InstanceRow, sweep bool) error {
 		if existing, ok := existingToolData[inst.ID]; ok {
 			toolData = MergeToolDataExtras(existing, toolData)
 		}
-		toolData = keepLiveDevinBinding(inst.ToolData, toolData, liveDevin[inst.ID])
+		toolData = keepLiveDevinBinding(inst.ID, inst.ToolData, toolData, liveDevin)
 		isConductorInt := 0
 		if inst.IsConductor {
 			isConductorInt = 1
@@ -1847,17 +1847,21 @@ func liveDevinBindings(tx *sql.Tx) (map[string][2]json.RawMessage, error) {
 	return live, rows.Err()
 }
 
-// keepLiveDevinBinding carries the stored devin binding into a saved blob
-// whose caller did not set devin_session_id: the stored value is the live
-// one (read under the save's write lock), fresher than the pre-read the
-// extras merge used. A caller that sets the key keeps its value.
-func keepLiveDevinBinding(callerToolData, toolData json.RawMessage, live [2]json.RawMessage) json.RawMessage {
-	if live[0] == nil {
+// keepLiveDevinBinding settles devin_session_id for one saved row against
+// the live bindings read under the save's write lock. A caller value is kept
+// unless another row holds that id now: a stale in-memory snapshot must not
+// write back an id this instance released and another one claimed. Without
+// a usable caller value the row keeps its own live binding, fresher than the
+// pre-read the extras merge used, or none.
+func keepLiveDevinBinding(id string, callerToolData, toolData json.RawMessage, live map[string][2]json.RawMessage) json.RawMessage {
+	var caller map[string]json.RawMessage
+	_ = json.Unmarshal(callerToolData, &caller)
+	if v, set := caller["devin_session_id"]; set && !devinIDHeldElsewhere(id, v, live) {
 		return toolData
 	}
-	var caller map[string]json.RawMessage
-	if json.Unmarshal(callerToolData, &caller) == nil {
-		if _, set := caller["devin_session_id"]; set {
+	own, hasOwn := live[id]
+	if !hasOwn {
+		if _, set := caller["devin_session_id"]; !set {
 			return toolData
 		}
 	}
@@ -1868,15 +1872,35 @@ func keepLiveDevinBinding(callerToolData, toolData json.RawMessage, live [2]json
 	if m == nil {
 		m = map[string]json.RawMessage{}
 	}
-	m["devin_session_id"] = live[0]
-	if string(live[1]) != "null" {
-		m["devin_detected_at"] = live[1]
+	delete(m, "devin_session_id")
+	delete(m, "devin_detected_at")
+	if hasOwn {
+		m["devin_session_id"] = own[0]
+		if string(own[1]) != "null" {
+			m["devin_detected_at"] = own[1]
+		}
 	}
 	out, err := json.Marshal(m)
 	if err != nil {
 		return toolData
 	}
 	return out
+}
+
+// devinIDHeldElsewhere reports whether the JSON string raw names a non-empty
+// devin id that a row other than id holds in live.
+func devinIDHeldElsewhere(id string, raw json.RawMessage, live map[string][2]json.RawMessage) bool {
+	var want string
+	if json.Unmarshal(raw, &want) != nil || want == "" {
+		return false
+	}
+	for other, b := range live {
+		var sid string
+		if other != id && json.Unmarshal(b[0], &sid) == nil && sid == want {
+			return true
+		}
+	}
+	return false
 }
 
 // DevinSessionIDsBoundElsewhere returns the Devin session ids that instances

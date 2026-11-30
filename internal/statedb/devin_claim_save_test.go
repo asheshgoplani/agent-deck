@@ -52,3 +52,44 @@ func TestSaveInstances_KeepsDevinClaimCommittedAfterPreRead(t *testing.T) {
 		t.Fatalf("after devin-a's save cleared it, devin-b claim = %v, %v, want true", claimed, err)
 	}
 }
+
+// A stale in-memory snapshot that still carries an id its instance released
+// must not write it back once another instance holds it.
+func TestSaveInstance_StaleSnapshotCannotRestoreReleasedDevinID(t *testing.T) {
+	db := newTestDB(t)
+	now := time.Now()
+	row := func(id, toolData string) *InstanceRow {
+		return &InstanceRow{ID: id, Title: id, ProjectPath: "/p", GroupPath: "g", Tool: "devin",
+			Status: "idle", CreatedAt: now, LastAccessed: now, ToolData: json.RawMessage(toolData)}
+	}
+	if err := db.SaveInstances([]*InstanceRow{row("devin-a", `{}`), row("devin-b", `{}`)}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if claimed, err := db.ClaimDevinSessionBinding("devin-a", "conv-x", now); err != nil || !claimed {
+		t.Fatalf("a claims conv-x = %v, %v", claimed, err)
+	}
+	stale := row("devin-a", `{"devin_session_id":"conv-x"}`) // snapshot taken now
+	if err := db.WriteDevinSessionBinding("devin-a", "", now); err != nil {
+		t.Fatalf("a releases conv-x: %v", err)
+	}
+	if claimed, err := db.ClaimDevinSessionBinding("devin-b", "conv-x", now); err != nil || !claimed {
+		t.Fatalf("b claims conv-x = %v, %v", claimed, err)
+	}
+	for name, save := range map[string]func() error{
+		"SaveInstance": func() error { return db.SaveInstance(stale) },
+		"SaveInstances": func() error {
+			return db.SaveInstances([]*InstanceRow{stale, row("devin-b", `{"devin_session_id":"conv-x"}`)})
+		},
+	} {
+		if err := save(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		held, err := db.DevinSessionIDsBoundElsewhere("devin-b")
+		if err != nil {
+			t.Fatalf("%s: read peers: %v", name, err)
+		}
+		if held["conv-x"] {
+			t.Fatalf("%s wrote the released conv-x back to devin-a while devin-b holds it", name)
+		}
+	}
+}

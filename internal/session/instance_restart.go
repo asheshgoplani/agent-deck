@@ -149,8 +149,6 @@ func (i *Instance) clearSessionBindingForFreshStart() error {
 	if i.Tool == "devin" {
 		// Drop the recorded resume ID so the next launch starts a new devin
 		// session; its sessions.db row is captured by detection after spawn.
-		// RestartFresh never reaches killInternal, so the clear stops the
-		// post-spawn detector itself (clearDevinBinding).
 		devinErr = i.clearDevinBinding()
 	}
 
@@ -355,9 +353,6 @@ func (i *Instance) killInternal(sync bool) error {
 	// up-to-3s KillAndWait escalation below, which used to run entirely
 	// inside the stale-gen window.
 	i.bumpSpawnGenAndBarrier()
-	// Join the devin id detector before the kill completes (AGENTS.md rule
-	// 4): it would otherwise keep polling for this spawn's session row.
-	i.stopDevinDetection()
 
 	// Issue #965 wiring (PR #1000 follow-up): claude/codex/gemini spawn
 	// stdio MCP children when they read .mcp.json — agent-deck never
@@ -1267,12 +1262,6 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// Start async session ID detection for Codex (if no ID yet)
 	if IsCodexCompatible(i.Tool) && i.CodexSessionID == "" {
 		i.startCodexDetection()
-	}
-
-	// Start async session ID detection for Devin (if no ID yet — the
-	// fresh-boot branch of the devin restart arm leaves it unset)
-	if i.Tool == "devin" && !i.devinSessionRecorded() {
-		i.startDevinDetection()
 	}
 
 	// Start as WAITING - will go GREEN on next tick if Claude shows busy indicator

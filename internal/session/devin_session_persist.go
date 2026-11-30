@@ -2,8 +2,9 @@
 //
 // Devin mints a native session id per conversation and records it in
 // ~/.local/share/devin/cli/sessions.db (see devin_discovery.go). The id this
-// instance's run created is captured after spawn (startDevinDetection) or at
-// restart (devinResumeTarget) and resumed with `devin --resume <id>`.
+// instance's run created is captured after spawn (PostStartSync, the status
+// pass) or at restart (devinResumeTarget) and resumed with
+// `devin --resume <id>`.
 //
 // The id lives in the tool_data extras zone (key devin_session_id), so no
 // schema change is needed and older binaries carry it forward untouched —

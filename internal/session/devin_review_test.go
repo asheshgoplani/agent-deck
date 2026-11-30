@@ -61,32 +61,13 @@ func TestDiscoverDevinSession_PeerReadFailureSkipsAttempt(t *testing.T) {
 	}
 }
 
-// A fresh restart stops the post-spawn detector before clearing, and any
-// discovery begun before the clear (detector or status-pass lookup) cannot
-// bind the previous conversation afterwards.
+// A discovery begun before a fresh-restart clear cannot bind the previous
+// conversation afterwards.
 func TestDevinFreshRestart_StaleDiscoveryCannotRebind(t *testing.T) {
-	withFastDevinDetection(t)
-	withDevinFixtureDB(t)
-	inst := &Instance{ID: "devin-fresh", Tool: "devin", ProjectPath: devinDetectWorkspace(t), DevinStartedAt: time.Now().UnixMilli()}
-	t.Cleanup(inst.stopDevinDetection)
-
-	inst.startDevinDetection()
-	inst.devinMu.Lock()
-	detector := inst.devinDetect
-	inst.devinMu.Unlock()
+	inst := &Instance{ID: "devin-fresh", Tool: "devin", DevinStartedAt: time.Now().UnixMilli()}
 	lookupEpoch := inst.devinCurrentEpoch() // a status-pass lookup in flight
-
 	inst.clearSessionBindingForFreshStart()
-
-	select {
-	case <-detector.done:
-	default:
-		t.Fatal("the fresh-restart clear left the post-spawn detector running")
-	}
-	if inst.recordDevinSession("previous-conversation", detector, detector.epoch) {
-		t.Fatal("the old detector bound the previous conversation after the clear")
-	}
-	if inst.recordDevinSession("previous-conversation", nil, lookupEpoch) {
+	if inst.recordDevinSession("previous-conversation", lookupEpoch) {
 		t.Fatal("a lookup begun before the clear bound the previous conversation")
 	}
 	if inst.devinSessionRecorded() {
@@ -157,7 +138,7 @@ func TestCanRestart_Devin(t *testing.T) {
 	}
 }
 
-// Saving while the post-spawn detector binds must read the pair under
+// Saving while a status-pass lookup binds must read the pair under
 // devinMu (run with -race).
 func TestDevinBindingSaveConcurrentWithDetection(t *testing.T) {
 	inst := NewInstanceWithTool("devin-race", t.TempDir(), "devin")
@@ -168,7 +149,7 @@ func TestDevinBindingSaveConcurrentWithDetection(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		inst.recordDevinSession("raced-conversation", nil, epoch)
+		inst.recordDevinSession("raced-conversation", epoch)
 	}()
 	for k := 0; k < 50; k++ {
 		if _, err := instanceToRow(inst); err != nil {
@@ -271,7 +252,7 @@ func TestClaimDevinSession_TwoInstancesOneConversation(t *testing.T) {
 			defer wg.Done()
 			<-gate
 			epoch, bound := inst.devinScanStart()
-			inst.claimDevinSession(bound, nil, epoch)
+			inst.claimDevinSession(bound, epoch)
 		}(inst)
 	}
 	close(gate)
@@ -325,7 +306,7 @@ func TestRecordDevinSession_FreshRestartCannotLandMidPublish(t *testing.T) {
 	}()
 	go func() {
 		defer close(recorded)
-		inst.recordDevinSession("previous-conversation", nil, epoch)
+		inst.recordDevinSession("previous-conversation", epoch)
 	}()
 	<-paused
 
@@ -395,7 +376,7 @@ func TestDevinDiscovery_BlockedBetweenFreshClearAndSpawn(t *testing.T) {
 		t.Fatalf("status scan bound %q between the clear and the new spawn", sid)
 	}
 	epoch, bound := inst.devinScanStart()
-	if _, ok := inst.claimDevinSession(bound, nil, epoch); ok {
+	if _, ok := inst.claimDevinSession(bound, epoch); ok {
 		t.Fatal("a claim succeeded between the clear and the new spawn")
 	}
 	if got := inst.devinResumeTarget(); got != "" {
@@ -406,7 +387,7 @@ func TestDevinDiscovery_BlockedBetweenFreshClearAndSpawn(t *testing.T) {
 	}
 	// The new spawn's stamp lifts the block; its bound excludes the old row.
 	epoch, bound = inst.devinScanStart()
-	if sid, _ := inst.claimDevinSession(bound, nil, epoch); sid != "" {
+	if sid, _ := inst.claimDevinSession(bound, epoch); sid != "" {
 		t.Fatalf("after the new spawn discovery picked %q, a row from the previous run", sid)
 	}
 }
@@ -443,7 +424,7 @@ func TestClaimDevinSession_UnsavedInstancesPublishNothing(t *testing.T) {
 				defer wg.Done()
 				<-gate
 				epoch, bound := inst.devinScanStart()
-				inst.claimDevinSession(bound, nil, epoch)
+				inst.claimDevinSession(bound, epoch)
 			}(inst)
 		}
 		close(gate)

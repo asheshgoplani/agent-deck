@@ -29,11 +29,11 @@ import (
 // timeout: the pane's own devin process holds the writer side and a resume
 // scan must never block it, nor write into the tool's database.
 //
-// Two readers use it. startDevinDetection scans after spawn (bounded by the
-// instance's recorded start) to capture the id this run created, and
-// devinResumeTarget scans at restart when no id is recorded — the same
-// self-healing shape as the muse/deepseek restart paths: a pruned session
-// yields the current newest, or "" for a fresh boot.
+// Readers: id capture after spawn (PostStartSync and the status pass) and
+// devinResumeTarget at restart when no id is recorded. A live local
+// instance binds the row its pane's devin process holds (devinOwnedSession
+// in devin.go); the time-bounded newest-row scan here is the fallback when
+// that cannot be checked.
 
 // devinSessionsDBOverride redirects the store path in tests (mirrors
 // museSessionsRootOverride). Production code uses the real resolution.

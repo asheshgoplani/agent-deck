@@ -411,10 +411,8 @@ type Instance struct {
 	// bind the session this run created. Not persisted.
 	DevinStartedAt int64 `json:"-"`
 	// devinMu guards devin id capture: the binding write in
-	// recordDevinSession, the running post-spawn detector and the status
-	// pass's scan rate limit (devin.go).
+	// recordDevinSession and the status pass's scan rate limit (devin.go).
 	devinMu         sync.Mutex
-	devinDetect     *devinDetector
 	lastDevinScanAt time.Time
 	// devinEpoch advances on every fresh devin spawn and fresh-restart clear;
 	// a discovery started under an older epoch cannot bind (devin.go).
@@ -2060,13 +2058,6 @@ func (i *Instance) Start() (startErr error) {
 		i.startCodexDetection()
 	}
 
-	// Start async session ID detection for Devin
-	// This runs in background and captures the session ID once Devin writes
-	// its row to sessions.db
-	if i.Tool == "devin" && !i.devinSessionRecorded() {
-		i.startDevinDetection()
-	}
-
 	// Start async session ID detection for Copilot
 	// This runs in background and captures the session ID from events.jsonl
 	if i.Tool == "copilot" && i.CopilotSessionID == "" {
@@ -2463,9 +2454,6 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	}
 	if IsCodexCompatible(i.Tool) {
 		i.startCodexDetection()
-	}
-	if i.Tool == "devin" && !i.devinSessionRecorded() {
-		i.startDevinDetection()
 	}
 
 	// Send message synchronously (CLI will wait). Codex may already carry the
