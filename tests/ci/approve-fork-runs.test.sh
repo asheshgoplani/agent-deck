@@ -11,7 +11,9 @@
 #           stale run 13 (old head), run 14 on aaa1 from ANOTHER head repo
 #           (mallory), run 15 on aaa1 whose event is pull_request_target,
 #           run 16 on aaa1 that GitHub ties to PR 999, run 17 on aaa1 from
-#           another head branch
+#           another head branch, run 18 on aaa1 from mallory whose workflow
+#           name (fork-written) embeds the row separator 0x1f and fake
+#           fields that would make it look like an alice/b101 run
 #   PR 102  touches .github/workflows, head bbb1, run 21 (SENSITIVE)
 #   PR 103  safe, head ccc1, run 31; its head is already ccc2 when
 #           changed_files is read: SENSITIVE (held)
@@ -60,6 +62,7 @@ trap cleanup EXIT
 command -v jq >/dev/null 2>&1 || { echo "FAIL jq is required (the stub gh applies each --jq filter with it)"; exit 1; }
 mkdir -p "$TMP/bin" "$TMP/fx"
 TAB=$'\t'
+US=$'\037'
 # Fixtures are raw API JSON; the stub gh applies the script's own --jq filter
 # to them with jq, so the field selection (event, head repo, previous_filename)
 # is exercised too. tsv_to_json <jq program> turns readable TSV rows into JSON.
@@ -77,6 +80,7 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   run_row 15 aaa1 Intake alice/agent-deck pull_request_target b101 ""
   run_row 16 aaa1 CI alice/agent-deck pull_request b101 "999"
   run_row 17 aaa1 CI alice/agent-deck pull_request other-branch ""
+  run_row 18 aaa1 "X${US}alice/agent-deck${US}pull_request${US}b101${US}" mallory/agent-deck pull_request b101 ""
   run_row 21 bbb1 CI bob/agent-deck pull_request b102 ""
   run_row 31 ccc1 CI carol/agent-deck pull_request b103 ""
   run_row 41 ddd1 CI dave/agent-deck pull_request b104 ""
@@ -295,7 +299,7 @@ expect_class() {
 run_case dryrun
 expect_rc dryrun 0
 expect_posts dryrun ""
-expect_out dryrun "26 total, 2 on superseded or closed heads"
+expect_out dryrun "27 total, 2 on superseded or closed heads"
 expect_class dryrun 101 safe
 expect_class dryrun 102 SENSITIVE
 expect_class dryrun 111 safe
@@ -314,11 +318,12 @@ if grep -q 'pulls/101/files?per_page=100' "$TMP/dryrun.calls" && grep -q '^api -
 else bad "dryrun: file list not from the paginated pulls/N/files API"; fi
 
 # 2. Run filter: only pull_request runs from the PR's own head repo count.
-#    PR 101 has 6 runs on aaa1 but only 11 and 12 qualify (14 other repo,
-#    15 other event, 16 tied to another PR, 17 other branch).
+#    PR 101 has 7 runs on aaa1 but only 11 and 12 qualify (14 other repo,
+#    15 other event, 16 tied to another PR, 17 other branch, 18 other repo
+#    even though its name smuggles the separator and alice's fields).
 if grep -E '^#101 ' "$TMP/dryrun.out" | grep -qE '[[:space:]]2[[:space:]]+safe'; then ok "dryrun: #101 counts 2 eligible runs"
 else bad "dryrun: #101 does not count 2 eligible runs: $(grep -E '^#101 ' "$TMP/dryrun.out" || true)"; fi
-expect_out dryrun "ignored 4 runs on this head (event is not pull_request, or the head repo or branch is not this PR's)"
+expect_out dryrun "ignored 5 runs on this head (event is not pull_request, or the head repo or branch is not this PR's)"
 
 # 3. Fail closed on the file list.
 expect_class dryrun 105 SENSITIVE
@@ -365,7 +370,7 @@ else bad "dryrun: head branch b119&x not percent-encoded"; fi
 expect_class dryrun 123 safe
 if grep -qF 'api repos/example/agent-deck/compare/main...ttt1 ' "$TMP/dryrun.calls"; then ok "dryrun: empty author field keeps the base branch in place"
 else bad "dryrun: compare for ttt1 not against main"; { grep -F ttt1 "$TMP/dryrun.calls" || true; } | sed 's/^/     | /'; fi
-expect_out dryrun "summary: 20 PRs with waiting runs: 5 safe, 15 SENSITIVE; 2 stale runs; 4 runs ignored"
+expect_out dryrun "summary: 20 PRs with waiting runs: 5 safe, 15 SENSITIVE; 2 stale runs; 5 runs ignored"
 
 # 4. --approve: safe current-head runs only (123: the empty author field). Stale 13 and 41 never, 14 (other
 #    head repo), 15 (not pull_request), 16 (another PR) and 17 (other branch)
