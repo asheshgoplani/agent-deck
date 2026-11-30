@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- A coordinator that quotes its worker's `===AGENTDECK_DONE===` line no longer asserts its own done: the marker counts only at the start of its own line, not after other text, inside quotes or backticks, or in a fenced code block (#3338, thanks @tarekrached for the precise repro).
-
 ## [1.16.42] - 2026-11-29
 
 ### Highlights
