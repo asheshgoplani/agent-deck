@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -16,7 +17,7 @@ import (
 )
 
 // Workflow hardening rules for everything under .github/workflows (and,
-// for the pin rule, every action.yml / action.yaml anywhere under .github):
+// for the pin rule, every action.yml / action.yaml anywhere in the repository):
 //   - every action is pinned to a full commit SHA (tags can be moved), with
 //     the tag it came from as a trailing comment so Dependabot and reviewers
 //     can read it; a docker:// image is pinned by @sha256 digest;
@@ -56,35 +57,85 @@ func parseWorkflowNode(t *testing.T, path string) *yaml.Node {
 	return doc.Content[0]
 }
 
-// mapGet returns the value node for key in a mapping node, or nil.
+// resolveAlias follows a YAML alias (*name) to the node its anchor names.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for depth := 0; n != nil && n.Kind == yaml.AliasNode; depth++ {
+		if depth > 64 {
+			return nil
+		}
+		n = n.Alias
+	}
+	return n
+}
+
+// mapGet returns the value node for key in a mapping node, or nil. Aliases
+// on the mapping, the key and the value are resolved.
 func mapGet(m *yaml.Node, key string) *yaml.Node {
+	m = resolveAlias(m)
 	if m == nil || m.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return m.Content[i+1]
+		if k := resolveAlias(m.Content[i]); k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
+			return resolveAlias(m.Content[i+1])
 		}
 	}
 	return nil
 }
 
-// walkUses calls fn for every `uses:` key anywhere in the document.
-func walkUses(n *yaml.Node, fn func(key, val *yaml.Node)) {
-	if n == nil {
-		return
+// mapGetFold is mapGet with a case-insensitive key match. It returns the key
+// and value nodes as written (either may be an alias).
+func mapGetFold(m *yaml.Node, key string) (k, v *yaml.Node) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil, nil
 	}
-	if n.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value == "uses" && n.Content[i+1].Kind == yaml.ScalarNode {
-				fn(n.Content[i], n.Content[i+1])
-			}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if rk := resolveAlias(m.Content[i]); rk != nil && rk.Kind == yaml.ScalarNode && strings.EqualFold(rk.Value, key) {
+			return m.Content[i], m.Content[i+1]
 		}
 	}
-	for _, c := range n.Content {
-		walkUses(c, fn)
-	}
+	return nil, nil
 }
+
+// walkMappings calls fn once for every mapping node in the document,
+// following aliases (so a mapping reached through *name or a <<: merge key
+// is visited too) and visiting each node once.
+func walkMappings(n *yaml.Node, fn func(m *yaml.Node)) {
+	seen := map[*yaml.Node]bool{}
+	var walk func(*yaml.Node)
+	walk = func(n *yaml.Node) {
+		n = resolveAlias(n)
+		if n == nil || seen[n] {
+			return
+		}
+		seen[n] = true
+		if n.Kind == yaml.MappingNode {
+			fn(n)
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
+	}
+	walk(n)
+}
+
+// walkUses calls fn for every uses: key anywhere in the document, matching
+// the key in any case and through aliases. key and val are the nodes as
+// written: val may be an alias or a non-scalar, which callers must handle.
+func walkUses(n *yaml.Node, fn func(key, val *yaml.Node)) {
+	walkMappings(n, func(m *yaml.Node) {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if k := resolveAlias(m.Content[i]); k != nil && k.Kind == yaml.ScalarNode && strings.EqualFold(k.Value, "uses") {
+				fn(m.Content[i], m.Content[i+1])
+			}
+		}
+	})
+}
+
+// pinKeys are the keys the pin rule reads. Written in any other case they
+// must fail the check rather than slip past it.
+var pinKeys = []string{"uses", "runs", "image"}
 
 var (
 	pinnedUses = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$`)
@@ -96,15 +147,24 @@ var (
 )
 
 // actionFiles returns every action definition (action.yml or action.yaml)
-// anywhere under root/.github: composite and docker actions in
-// .github/actions/** run with the caller's token just like workflow steps.
+// anywhere under root: composite and docker actions run with the caller's
+// token just like workflow steps, wherever in the repository they live.
+// .git, node_modules and testdata directories (fixtures, such as the ones
+// these tests use) are skipped; a workflow that points uses: at a skipped
+// path is reported, because only scanned definitions count as local actions.
 func actionFiles(t *testing.T, root string) []string {
 	t.Helper()
-	dir := filepath.Join(root, ".github")
+	dir := root
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && path != dir {
+			switch d.Name() {
+			case ".git", "node_modules", "testdata":
+				return filepath.SkipDir
+			}
 		}
 		if !d.IsDir() && (d.Name() == "action.yml" || d.Name() == "action.yaml") {
 			files = append(files, path)
@@ -119,7 +179,8 @@ func actionFiles(t *testing.T, root string) []string {
 }
 
 // usesProblem reports why an action or image reference fails the pin rule,
-// or "" if it passes. key/val carry the trailing tag comment, if any.
+// or "" if it passes. key/val (as written) carry the trailing tag comment,
+// if any; for an alias, the anchored value's own comment also counts.
 func usesProblem(ref string, key, val *yaml.Node) string {
 	if localRef.MatchString(ref) {
 		return ""
@@ -137,38 +198,102 @@ func usesProblem(ref string, key, val *yaml.Node) string {
 	if comment == "" && key != nil {
 		comment = strings.TrimSpace(key.LineComment)
 	}
+	if comment == "" {
+		if r := resolveAlias(val); r != nil {
+			comment = strings.TrimSpace(r.LineComment)
+		}
+	}
 	if !tagComment.MatchString(comment) {
 		return "has no trailing '# vX' tag comment (got " + strconv.Quote(comment) + ")"
 	}
 	return ""
 }
 
+// localRefProblem reports why a local uses: reference (./path) is not
+// covered by the pin check, or "" if it names a scanned file: a workflow in
+// files, or a directory holding a scanned action.yml / action.yaml. A path
+// that does not exist in the repository (filled in at run time, for example
+// by a checkout of another repository) would run code nobody checked.
+func localRefProblem(ref string, scanned map[string]bool) string {
+	p := path.Clean(strings.TrimPrefix(ref, "./"))
+	if p == ".." || strings.HasPrefix(p, "../") {
+		return "points outside the repository"
+	}
+	dir := p + "/"
+	if p == "." {
+		dir = ""
+	}
+	if scanned[p] || scanned[dir+"action.yml"] || scanned[dir+"action.yaml"] {
+		return ""
+	}
+	return "is a local action or workflow the pin check did not scan (no action.yml / action.yaml or workflow file at that path in the repository)"
+}
+
 // pinProblems checks every uses: reference in files, plus runs.image in
 // action definitions, and returns one "path:line: ..." line per violation,
 // with path relative to root, and how many external references it checked.
+// Aliases are resolved, keys are matched in any case (and a key the rule
+// reads that is not written in lowercase is itself a violation), and local
+// references must name one of files.
 func pinProblems(t *testing.T, root string, files []string) (problems []string, checked int) {
 	t.Helper()
-	for _, f := range files {
+	relOf := func(f string) string {
 		rel, err := filepath.Rel(root, f)
 		if err != nil {
 			rel = f
 		}
-		rel = filepath.ToSlash(rel)
+		return filepath.ToSlash(rel)
+	}
+	scanned := map[string]bool{}
+	for _, f := range files {
+		scanned[relOf(f)] = true
+	}
+	for _, f := range files {
+		rel := relOf(f)
+		add := func(line int, msg string) {
+			problems = append(problems, rel+":"+strconv.Itoa(line)+": "+msg)
+		}
 		check := func(key, val *yaml.Node) {
-			ref := val.Value
+			v := resolveAlias(val)
+			if v == nil || v.Kind != yaml.ScalarNode {
+				checked++
+				add(val.Line, "the "+strconv.Quote(resolveAlias(key).Value)+" value is not a plain string")
+				return
+			}
+			ref := v.Value
 			if localRef.MatchString(ref) {
-				return // a workflow or action in this repository
+				// A workflow or action in this repository.
+				if p := localRefProblem(ref, scanned); p != "" {
+					add(val.Line, strconv.Quote(ref)+" "+p)
+				}
+				return
 			}
 			checked++
 			if p := usesProblem(ref, key, val); p != "" {
-				problems = append(problems, rel+":"+strconv.Itoa(val.Line)+": "+strconv.Quote(ref)+" "+p)
+				add(val.Line, strconv.Quote(ref)+" "+p)
 			}
 		}
 		doc := parseWorkflowNode(t, f)
+		walkMappings(doc, func(m *yaml.Node) {
+			for i := 0; i+1 < len(m.Content); i += 2 {
+				k := resolveAlias(m.Content[i])
+				if k == nil || k.Kind != yaml.ScalarNode {
+					continue
+				}
+				for _, want := range pinKeys {
+					if k.Value != want && strings.EqualFold(k.Value, want) {
+						add(m.Content[i].Line, "key "+strconv.Quote(k.Value)+" must be written "+strconv.Quote(want))
+					}
+				}
+			}
+		})
 		walkUses(doc, check)
 		// A docker action's image: docker://... is pulled like uses: docker://.
-		if img := mapGet(mapGet(doc, "runs"), "image"); img != nil && img.Kind == yaml.ScalarNode && strings.HasPrefix(img.Value, "docker://") {
-			check(nil, img)
+		_, runs := mapGetFold(doc, "runs")
+		if imgKey, img := mapGetFold(runs, "image"); img != nil {
+			if r := resolveAlias(img); r == nil || r.Kind != yaml.ScalarNode || strings.HasPrefix(r.Value, "docker://") {
+				check(imgKey, img)
+			}
 		}
 	}
 	return problems, checked
@@ -511,7 +636,11 @@ func TestWorkflowPinTagCommentsAreConsistent(t *testing.T) {
 	for _, f := range repoPinnedFiles(t) {
 		root := parseWorkflowNode(t, f)
 		walkUses(root, func(key, val *yaml.Node) {
-			ref := val.Value
+			v := resolveAlias(val)
+			if v == nil || v.Kind != yaml.ScalarNode {
+				return // reported by TestWorkflowActionsArePinnedToCommitSHA
+			}
+			ref := v.Value
 			if localRef.MatchString(ref) || !pinnedUses.MatchString(ref) {
 				return // reported by TestWorkflowActionsArePinnedToCommitSHA
 			}
