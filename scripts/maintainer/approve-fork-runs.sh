@@ -9,16 +9,27 @@
 #
 # Safety model:
 #   * A run is approved only when its event is `pull_request`, its head_sha is
-#     the CURRENT head of an OPEN fork PR, and its head repository is that PR's
-#     head repository. Runs on superseded or closed heads are counted as stale;
-#     other runs on the head (another event or head repo) are counted as
-#     ignored. Neither is ever approved (nor deleted) by this script.
-#   * A PR whose changed files (paginated pulls/N/files API, old names of
-#     renamed files included) touch a CI- or release-sensitive path
+#     the CURRENT head of an OPEN fork PR, its head repository and head branch
+#     are that PR's, and its pull_requests list is empty (GitHub leaves it
+#     empty for fork runs) or names that PR. Runs on superseded or closed heads
+#     are counted as stale; other runs on the head are counted as ignored.
+#     Neither is ever approved (nor deleted) by this script.
+#   * Fork runs carry no PR number, so a run is tied to its PR by head commit
+#     and head repo. If another open PR from the same head repo has the same
+#     head commit (say, the same branch opened against two base branches), the
+#     runs cannot be told apart and the PR is held.
+#   * A PR whose changed files touch a CI- or release-sensitive path
 #     (SENSITIVE_RE) is held unless named with --include, because
 #     `pull_request` runs execute the workflow files and scripts from the PR's
-#     own merge ref: read those by hand first. If the file list cannot be read,
-#     or lists fewer files than the PR's changed_files, the PR is held too.
+#     own merge ref: read those by hand first. Two file lists are checked,
+#     old names of renamed files included: the paginated pulls/N/files API
+#     (the PR as it is now) and the compare API for <base>...<head sha> (pinned
+#     to the exact commit whose runs are approved, so a force-push in between
+#     cannot swap in a harmless file list). The PR is held when either list
+#     cannot be read, when either lists a different number of files than the
+#     PR's changed_files (compare lists at most 300, so bigger PRs are held),
+#     or when the PR's head was no longer the listed commit when
+#     changed_files was read.
 #   * SENSITIVE_RE covers every repo-local file a workflow runs;
 #     tests/ci/approve-fork-runs-sensitive.test.cjs fails when one is missed.
 #   * The PR is re-read right before approving; if its head moved, its head
@@ -43,7 +54,7 @@
 # Actions write for --approve. Nothing here prints or logs the token.
 set -euo pipefail
 
-DEFAULT_SENSITIVE_RE='^(\.github/|(docs/)?CODEOWNERS$|Makefile$|[^/]*\.mk$|\.golangci|\.goreleaser|go\.(mod|sum|work|work\.sum)$|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/))'
+DEFAULT_SENSITIVE_RE='^(\.github/|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|go\.(mod|sum|work|work\.sum)$|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
 SENSITIVE_RE="${SENSITIVE_RE:-$DEFAULT_SENSITIVE_RE}"
 APPROVE=0
 CHECK_PATHS=0
@@ -109,13 +120,16 @@ json_str() {
   printf '"%s"' "$s"
 }
 
-# One TSV row per held run: id, head_sha, workflow name, head repo, event.
+# One TSV row per held run: id, head_sha, workflow name, head repo, event,
+# head branch, PR numbers GitHub tied it to (comma list, empty for forks).
 runs="$(gh api --paginate "repos/$REPO/actions/runs?status=action_required&per_page=100" \
-  --jq '.workflow_runs[] | [.id, .head_sha, .name, (.head_repository.full_name // ""), .event] | @tsv')"
-# One TSV row per open PR whose head lives in a fork: number, head sha, head
-# repo, author, title.
-prs="$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
-  --jq '.[] | select(.head.repo.fork == true) | [.number, .head.sha, .head.repo.full_name, .user.login, .title] | @tsv')"
+  --jq '.workflow_runs[] | [.id, .head_sha, .name, (.head_repository.full_name // ""), .event, (.head_branch // ""), ((.pull_requests // []) | map(.number | tostring) | join(","))] | @tsv')"
+# One TSV row per open PR: number, head sha, head repo, author, head branch,
+# base branch, fork flag, title. Same-repo PRs are listed only to spot two PRs
+# that share a head; only fork PRs are approved.
+all_prs="$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+  --jq '.[] | [.number, .head.sha, (.head.repo.full_name // ""), .user.login, .head.ref, .base.ref, (.head.repo.fork == true), .title] | @tsv')"
+prs="$(printf '%s\n' "$all_prs" | awk -F'\t' '$7 == "true"')"
 
 heads="$(printf '%s\n' "$prs" | cut -f2 | tr '\n' ' ')"
 total="$(printf '%s\n' "$runs" | awk 'NF{c++} END{print c+0}')"
@@ -137,34 +151,54 @@ n_prs=0
 n_safe=0
 n_sens=0
 ignored_total=0
-while IFS=$'\t' read -r pr sha hrepo author title <&3; do
+while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
   [ -n "$pr" ] || continue
   if [ ${#ONLY[@]} -gt 0 ] && ! in_list "$pr" "${ONLY[@]}"; then continue; fi
   on_head="$(printf '%s\n' "$runs" | awk -F'\t' -v s="$sha" '$2 == s' | awk 'NF{c++} END{print c+0}')"
   [ "$on_head" -gt 0 ] || continue
-  # Eligible: pull_request runs on this head from the PR's own head repo.
-  eligible="$(printf '%s\n' "$runs" | awk -F'\t' -v s="$sha" -v r="$hrepo" '$2 == s && $4 == r && $5 == "pull_request" { print $1 "\t" $3 }')"
+  # Eligible: pull_request runs on this head from the PR's own head repo and
+  # branch, not tied by GitHub to some other PR.
+  eligible="$(printf '%s\n' "$runs" | awk -F'\t' -v s="$sha" -v r="$hrepo" -v b="$href" -v p="$pr" '
+    $2 == s && $4 == r && $5 == "pull_request" && $6 == b && ($7 == "" || index("," $7 ",", "," p ",") > 0) { print $1 "\t" $3 }')"
   n=0
   [ -z "$eligible" ] || n="$(printf '%s\n' "$eligible" | wc -l | tr -d ' ')"
   ignored=$((on_head - n))
   ignored_total=$((ignored_total + ignored))
-  [ "$n" -gt 0 ] || { echo "#$pr: ignored $ignored runs on this head (event is not pull_request, or the head repo is not $(clean "$hrepo"))"; continue; }
+  [ "$n" -gt 0 ] || { echo "#$pr: ignored $ignored runs on this head (event is not pull_request, or the head repo or branch is not this PR's)"; continue; }
   n_prs=$((n_prs + 1))
 
-  # Changed files, old names of renames included, from the paginated files API
-  # (gh pr diff fails past 300 files). The count must match changed_files.
+  # Another open PR from the same head repo on the same head commit: its runs
+  # look exactly like this PR's, so they cannot be tied to one PR. Hold.
+  twins="$(printf '%s\n' "$all_prs" | awk -F'\t' -v s="$sha" -v r="$hrepo" -v p="$pr" '$2 == s && $3 == r && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
+  # Changed files, old names of renames included. changed_files and the head
+  # sha come from one read, so the count is the count of the listed commit.
   hits=""
-  if changed="$(gh api "repos/$REPO/pulls/$pr" --jq .changed_files)" \
-     && rows="$(gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"; then
-    listed="$(printf '%s\n' "$rows" | awk 'NF{c++} END{print c+0}')"
-    case "$changed" in '' | *[!0-9]*) changed=unknown ;; esac
-    if [ "$listed" != "$changed" ]; then
-      hits="(file list incomplete: listed $listed of $changed changed files, treated as sensitive)"
-    else
-      hits="$(printf '%s\n' "$rows" | tr '\t' '\n' | grep -E "$SENSITIVE_RE" | sort -u || true)"
-    fi
-  else
+  if [ -n "$twins" ]; then
+    hits="(head commit is also the head of open PR $twins from the same repo; runs cannot be tied to one PR, treated as sensitive)"
+  elif ! meta="$(gh api "repos/$REPO/pulls/$pr" --jq '[.changed_files, .head.sha] | @tsv')"; then
     hits="(file list unavailable, treated as sensitive)"
+  else
+    IFS=$'\t' read -r changed meta_sha <<<"$meta" || true
+    case "$changed" in '' | *[!0-9]*) changed=unknown ;; esac
+    case "$bref" in '' | *[!A-Za-z0-9._/-]*) bref="" ;; esac
+    if [ "${meta_sha:-}" != "$sha" ]; then
+      hits="(head moved to ${meta_sha:0:8} while checking files, treated as sensitive)"
+    elif [ -z "$bref" ]; then
+      hits="(unexpected base branch name, treated as sensitive)"
+    elif ! rows="$(gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')" \
+       || ! pinned="$(gh api "repos/$REPO/compare/$bref...$sha" --jq '.files // [] | .[] | [.filename, (.previous_filename // "")] | @tsv')"; then
+      hits="(file list unavailable, treated as sensitive)"
+    else
+      listed="$(printf '%s\n' "$rows" | awk 'NF{c++} END{print c+0}')"
+      listed_pinned="$(printf '%s\n' "$pinned" | awk 'NF{c++} END{print c+0}')"
+      if [ "$listed" != "$changed" ]; then
+        hits="(file list incomplete: listed $listed of $changed changed files, treated as sensitive)"
+      elif [ "$listed_pinned" != "$changed" ]; then
+        hits="(file list of ${sha:0:8} incomplete: compare listed $listed_pinned of $changed changed files, treated as sensitive)"
+      else
+        hits="$(printf '%s\n%s\n' "$rows" "$pinned" | tr '\t' '\n' | grep -E "$SENSITIVE_RE" | sort -u || true)"
+      fi
+    fi
   fi
   class=safe
   [ -z "$hits" ] || class=SENSITIVE
@@ -175,7 +209,7 @@ while IFS=$'\t' read -r pr sha hrepo author title <&3; do
     printf '%s\n' "$hits" | while IFS= read -r h; do echo "         touches: $(clean "$h")"; done
   fi
   if [ "$ignored" -gt 0 ]; then
-    echo "         ignored $ignored runs on this head (event is not pull_request, or the head repo is not $(clean "$hrepo"))"
+    echo "         ignored $ignored runs on this head (event is not pull_request, or the head repo or branch is not this PR's)"
   fi
 
   [ "$APPROVE" -eq 1 ] || continue
@@ -185,8 +219,8 @@ while IFS=$'\t' read -r pr sha hrepo author title <&3; do
   fi
   # Re-read the PR right before approving so a push (or close) in between is
   # not approved blind.
-  live="$(gh api "repos/$REPO/pulls/$pr" --jq '[.state, .head.sha, .head.repo.full_name] | @tsv' || true)"
-  IFS=$'\t' read -r live_state live_sha live_repo <<<"$live" || true
+  live="$(gh api "repos/$REPO/pulls/$pr" --jq '[.state, .head.sha, .head.repo.full_name, .base.ref] | @tsv' || true)"
+  IFS=$'\t' read -r live_state live_sha live_repo live_base <<<"$live" || true
   if [ "${live_state:-}" != open ]; then
     echo "         skipped: PR #$pr is no longer open"
     continue
@@ -197,6 +231,10 @@ while IFS=$'\t' read -r pr sha hrepo author title <&3; do
   fi
   if [ "${live_repo:-}" != "$hrepo" ]; then
     echo "         skipped: head repo changed since listing"
+    continue
+  fi
+  if [ "${live_base:-}" != "$bref" ]; then
+    echo "         skipped: base branch changed since listing"
     continue
   fi
   ok=0
