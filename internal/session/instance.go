@@ -1705,7 +1705,7 @@ func (i *Instance) Start() (startErr error) {
 		// verbatim and clear the sentinel so a subsequent Restart() takes the
 		// normal resume path.
 		if i.IsForkAwaitingStart {
-			command = i.consumeForkStartCommand()
+			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),
@@ -2149,7 +2149,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		// resume/fresh dispatch and run its first-start command verbatim, or
 		// the --resume <parent>/--fork-session flags are silently dropped.
 		if i.IsForkAwaitingStart {
-			command = i.consumeForkStartCommand()
+			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),

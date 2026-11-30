@@ -249,13 +249,12 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	if targetFlag := target.claudeIdentityFlag(); targetFlag != "" {
 		extraFlags += " " + targetFlag
 	}
-	// An SSH/sandboxed fork's inline flag expands the block variable that
-	// its env export sets; the fork command has no env prefix of its own.
-	if target.identityRunsElsewhere() {
-		if export := target.identityEnvExport(); export != "" {
-			bashExportPrefix = export + " && " + bashExportPrefix
-		}
-	}
+	// #3359: no env prelude here. Start() puts the launch path's own prelude
+	// (buildEnvSourceCommand) in front of this command when it runs it
+	// (consumeClaudeForkStartCommand), built then, once, for the instance as
+	// it is at start (a `session fork --sandbox` sets the sandbox after this
+	// builder ran). That prelude carries the identity export an SSH/sandboxed
+	// fork's inline identity flag expands.
 
 	// Pre-generate UUID for forked session to avoid shell uuidgen dependency.
 	// CLAUDE_SESSION_ID is propagated via host-side SetEnvironment after tmux start.
