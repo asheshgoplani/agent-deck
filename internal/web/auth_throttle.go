@@ -22,8 +22,9 @@ import (
 // Every request that carries an owner credential goes through one
 // decision (authThrottle.decide), in one critical section:
 //
-//  1. Is the device refused whatever it presents (its own lock, or the
-//     overflow lock for a device the table has no room for)? Then it gets
+//  1. Is the device refused whatever it presents (its own lock, the
+//     loopback lock, or the overflow lock for a device the table has no
+//     room for)? Then it gets
 //     the one refusal response, written by refuseAuth, before any
 //     credential is compared and before any header depends on one. So a
 //     refused right token and a refused wrong one get identical answers.
@@ -31,8 +32,7 @@ import (
 //     charged to its device (and, over loopback, to the shared loopback
 //     budget) before the lock is released, so parallel requests cannot
 //     slip past the limit.
-//  3. A charged attempt is refused only when it was charged: over loopback
-//     once the shared budget is spent, or when the device had to be charged
+//  3. A charged attempt is refused only when the device had to be charged
 //     to the overflow window. Anything else goes on to the handlers, which
 //     answer 401 for a wrong credential; only there, after the decision,
 //     is a stale token cookie cleared.
@@ -55,16 +55,24 @@ import (
 // Authorization headers, is refused (401) without comparing anything.
 //
 // All failures over loopback (any 127/8 or ::1 peer, and a RemoteAddr that
-// is not an address) also share one budget of authFailureProxyLimit per
-// window: a forwarder that passes the client's X-Forwarded-For through
-// would otherwise hand out a fresh device for every guess. Past it, failed
-// attempts over loopback are refused and still charged to their device.
+// is not an address) also share one budget, locked like a device at
+// authFailureProxyLimit per window: behind Funnel an attacker with an IPv6
+// /48 has 65536 devices, and a forwarder that passes the client's
+// X-Forwarded-For through hands out a fresh device for every guess. While
+// the loopback budget is locked, every loopback device that has not signed
+// in recently is refused in step 1, the right token included, so the lock
+// limits guessing. A device that signed in recently (the right token, and
+// nothing wrong, within authKnownTTL; at most authKnownMax remembered) is
+// not refused by the loopback or the overflow lock: someone else's flood
+// does not lock out the owner's devices that are in use. A new device of
+// the owner's waits until the lock ends.
 //
 // The table holds at most maxClients devices. It never evicts a locked
 // device, one remembered for back-off, or a live window at half its limit
 // or more; the loopback and overflow windows live outside it. A device that
 // cannot get an entry is charged to the overflow window; past
-// authFailureOverflowLimit, every device without an entry is locked until
+// authFailureOverflowLimit, every device without an entry that has not
+// signed in recently is locked until
 // the overflow lock ends or the table has room again (expired entries are
 // dropped first).
 //
@@ -81,6 +89,8 @@ const (
 	authFailureMaxClients      = 4096
 	authFailureMaxCounted      = 4
 	authFailureMaxTokenCookies = 2
+	authKnownMax               = 1024
+	authKnownTTL               = 30 * 24 * time.Hour
 )
 
 // authWindow is one failure window, with the lock and back-off level of
@@ -99,13 +109,16 @@ type authThrottle struct {
 	clients    map[string]*authWindow
 	loopback   authWindow // every failure over loopback
 	overflow   authWindow // devices the table has no room for
+	// known holds the devices that recently signed in (all credentials
+	// right), by when; the loopback and overflow locks spare them.
+	known map[string]time.Time
 	// checked, when set (tests only), runs inside the critical section
 	// between the refusal check and the charge.
 	checked func()
 }
 
 func newAuthThrottle() *authThrottle {
-	return &authThrottle{now: time.Now, maxClients: authFailureMaxClients, clients: map[string]*authWindow{}}
+	return &authThrottle{now: time.Now, maxClients: authFailureMaxClients, clients: map[string]*authWindow{}, known: map[string]time.Time{}}
 }
 
 // authClient is the device a request is charged to.
@@ -130,49 +143,79 @@ func (t *authThrottle) decide(c authClient, judge func() int) time.Duration {
 	}
 	n := min(judge(), authFailureMaxCounted)
 	if n <= 0 {
+		t.rememberLocked(c.key, now)
 		return 0
 	}
 	return t.chargeLocked(c, n, now)
 }
 
+// rememberLocked records that key signed in, dropping the oldest
+// remembered device when there are authKnownMax.
+func (t *authThrottle) rememberLocked(key string, now time.Time) {
+	if _, ok := t.known[key]; !ok && len(t.known) >= authKnownMax {
+		var oldestKey string
+		var oldest time.Time
+		for k, at := range t.known {
+			if oldestKey == "" || at.Before(oldest) {
+				oldestKey, oldest = k, at
+			}
+		}
+		delete(t.known, oldestKey)
+	}
+	t.known[key] = now
+}
+
+// knownLocked reports whether key signed in within authKnownTTL.
+func (t *authThrottle) knownLocked(key string, now time.Time) bool {
+	at, ok := t.known[key]
+	return ok && now.Sub(at) < authKnownTTL
+}
+
 // refusedLocked reports how long c is refused whatever it presents.
 func (t *authThrottle) refusedLocked(c authClient, now time.Time) time.Duration {
-	if st, ok := t.clients[c.key]; ok {
-		return max(st.lockedUntil.Sub(now), 0)
+	st, hasEntry := t.clients[c.key]
+	if hasEntry {
+		if left := st.lockedUntil.Sub(now); left > 0 {
+			return left
+		}
 	}
-	if left := t.overflow.lockedUntil.Sub(now); left > 0 && t.fullLocked(now) {
-		return left
+	if t.knownLocked(c.key, now) {
+		return 0
 	}
-	return 0
+	var d time.Duration
+	if c.loopback {
+		d = max(t.loopback.lockedUntil.Sub(now), 0)
+	}
+	if left := t.overflow.lockedUntil.Sub(now); left > 0 && !hasEntry && t.fullLocked(now) {
+		d = max(d, left)
+	}
+	return d
 }
 
 // chargeLocked charges n failures from c and returns how long this failed
 // attempt is refused (0: answer it normally).
 func (t *authThrottle) chargeLocked(c authClient, n int, now time.Time) time.Duration {
-	var refuse time.Duration
 	if c.loopback {
-		lb := &t.loopback
-		roll(lb, now)
-		if lb.count >= authFailureProxyLimit {
-			refuse = lb.start.Add(authFailureWindow).Sub(now)
-		}
-		lb.count += n
+		charge(&t.loopback, n, authFailureProxyLimit, now)
 	}
 	st := t.entryLocked(c.key, now)
 	if st == nil {
 		of := &t.overflow
-		roll(of, now)
-		of.count += n
-		if of.count >= authFailureOverflowLimit && !now.Before(of.lockedUntil) {
-			lock(of, now)
-		}
-		return max(refuse, of.lockedUntil.Sub(now), of.start.Add(authFailureWindow).Sub(now))
+		charge(of, n, authFailureOverflowLimit, now)
+		return max(of.lockedUntil.Sub(now), of.start.Add(authFailureWindow).Sub(now))
 	}
-	st.count += n
-	if st.count >= authFailureLimit {
-		lock(st, now)
+	charge(st, n, authFailureLimit, now)
+	return 0
+}
+
+// charge adds n failures to w, locking it at limit. A window that is
+// already locked keeps its lock (a known device's failures still count).
+func charge(w *authWindow, n, limit int, now time.Time) {
+	roll(w, now)
+	w.count += n
+	if w.count >= limit && !now.Before(w.lockedUntil) {
+		lock(w, now)
 	}
-	return refuse
 }
 
 // roll opens a new window when w's has run out.
