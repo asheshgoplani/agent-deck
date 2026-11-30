@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
@@ -27,7 +29,7 @@ import (
 // 0600 file in the profile dir otherwise, and resolved only when a session's
 // launch env file is written (env.go, launch_env_file.go). Nothing here ever
 // formats a value into an error, a log line or a command line; the keychain
-// CLIs get the value on stdin. See docs/guide/security.md "Passing secrets to
+// CLIs get the value on stdin. See docs/guide/secrets.md "Passing secrets to
 // sessions" for the threat model.
 
 // SecretRefPrefix marks an env value that names a stored secret.
@@ -128,6 +130,15 @@ func OpenSecretStore(profile, backend string) (*SecretStore, error) {
 	if profile == "" {
 		profile = DefaultProfile
 	}
+	// The store dir uses filepath.Base(profile) (GetProfileDir); the keychain
+	// service and attributes must name the same profile, and the name goes
+	// into `security -i` stdin, so it may not carry quotes or control bytes.
+	profile = filepath.Base(profile)
+	for _, r := range profile {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' {
+			return nil, fmt.Errorf("profile name %q cannot hold secrets: it contains a quote, backslash or control character", profile)
+		}
+	}
 	return &SecretStore{profile: profile, dir: filepath.Join(profileDir, secretsDirName), backend: resolved}, nil
 }
 
@@ -205,10 +216,20 @@ func (s *SecretStore) ensureDir() error {
 // The file must be a regular file (not a symlink) that only the owner can
 // read or write; anything else is refused rather than trusted.
 func readPrivateJSON(path string, v any) error {
-	fi, err := os.Lstat(path)
+	// O_NOFOLLOW + fstat: the checks apply to the file actually read, not
+	// to whatever the path pointed at a moment earlier.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 -- path is the store's own file under the profile dir
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return fmt.Errorf("refusing secrets file %s: not a regular file (symlink)", path)
+		}
+		return fmt.Errorf("opening %s: %w", filepath.Base(path), err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("checking %s: %w", filepath.Base(path), err)
 	}
@@ -218,7 +239,7 @@ func readPrivateJSON(path string, v any) error {
 	if fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("refusing secrets file %s: mode %04o lets other users read or write it; run chmod 600 on it", path, fi.Mode().Perm())
 	}
-	data, err := os.ReadFile(path) // #nosec G304 -- path is the store's own file under the profile dir
+	data, err := io.ReadAll(io.LimitReader(f, 16<<20))
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", filepath.Base(path), err)
 	}
@@ -287,20 +308,69 @@ func (s *SecretStore) Set(name string, value []byte) error {
 	if err := s.ensureDir(); err != nil {
 		return err
 	}
+	unlock, err := s.lockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	idx, err := s.loadIndex()
 	if err != nil {
 		return err
 	}
 	old, existed := idx.Secrets[name]
-	if err := s.backendSet(s.backend, name, value); err != nil {
+	backend := s.backendFor(value)
+	if err := s.backendSet(backend, name, value); err != nil {
 		return err
 	}
-	if existed && old.Backend != s.backend {
+	if backend != SecretBackendFile {
+		// The keychain CLIs can report success for a write that did not
+		// happen (`security -i` exits 0 whatever its commands do): read it
+		// back before recording it.
+		got, err := s.backendGet(s.backend, name)
+		same := err == nil && bytes.Equal(got, value)
+		clear(got)
+		if !same {
+			return fmt.Errorf("storing secret %q in %s failed: the value read back does not match (is the keychain unlocked?)", name, backend)
+		}
+	}
+	if existed && old.Backend != backend {
 		// Moved to another backend: do not leave the old copy behind.
 		_ = s.backendDelete(old.Backend, name)
 	}
-	idx.Secrets[name] = SecretInfo{Name: name, Backend: s.backend, Updated: time.Now().UTC().Truncate(time.Second)}
+	idx.Secrets[name] = SecretInfo{Name: name, Backend: backend, Updated: time.Now().UTC().Truncate(time.Second)}
 	return writePrivateJSON(filepath.Join(s.dir, secretsIndexFile), idx)
+}
+
+// keychainMaxValueBytes caps values sent through one `security -i` input
+// line (hex doubles the size, and security reads lines into a fixed buffer
+// of about 4 KiB). Larger values go to the file store.
+const keychainMaxValueBytes = 1800
+
+// backendFor is the backend a new value is written to: the store's, except
+// that a value too long for the keychain's `security -i` line goes to the
+// file store.
+func (s *SecretStore) backendFor(value []byte) string {
+	if s.backend == SecretBackendKeychain && len(value) > keychainMaxValueBytes {
+		return SecretBackendFile
+	}
+	return s.backend
+}
+
+// lockStore takes an exclusive flock on the store's lock file, so two
+// agent-deck processes do not lose each other's index or values update.
+func (s *SecretStore) lockStore() (func(), error) {
+	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_RDONLY|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- the store's own lock file
+	if err != nil {
+		return nil, fmt.Errorf("opening secrets lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil { // #nosec G115 -- a file descriptor fits in int
+		_ = f.Close()
+		return nil, fmt.Errorf("locking secrets store: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) // #nosec G115 -- a file descriptor fits in int
+		_ = f.Close()
+	}, nil
 }
 
 // Get returns name's value. Callers must not print, log or put it in argv.
@@ -328,6 +398,14 @@ func (s *SecretStore) Delete(name string) error {
 	}
 	secretsMu.Lock()
 	defer secretsMu.Unlock()
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
+	unlock, err := s.lockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	idx, err := s.loadIndex()
 	if err != nil {
 		return err
@@ -432,7 +510,12 @@ func (s *SecretStore) backendDelete(backend, name string) error {
 		delete(vals, name)
 		return writePrivateJSON(filepath.Join(s.dir, secretsValuesFile), vals)
 	case SecretBackendKeychain:
-		return s.runSecretCLI("security", []string{"delete-generic-password", "-s", s.keychainService(), "-a", name}, nil, name, "deleting")
+		err := s.runSecretCLI("security", []string{"delete-generic-password", "-s", s.keychainService(), "-a", name}, nil, name, "deleting")
+		if err != nil && strings.Contains(err.Error(), "(exit 44)") {
+			// errSecItemNotFound: removed outside agent-deck already.
+			return ErrSecretNotFound
+		}
+		return err
 	case SecretBackendLibsecret:
 		args := append([]string{"clear"}, s.libsecretAttrs(name)...)
 		return s.runSecretCLI("secret-tool", args, nil, name, "deleting")

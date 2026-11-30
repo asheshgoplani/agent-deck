@@ -308,6 +308,59 @@ func TestSecretStore_KeychainBackendsKeepValueOffArgv(t *testing.T) {
 	}
 }
 
+func TestSecretStore_KeychainLargeValueAndExternalDelete(t *testing.T) {
+	fake := secretsFakeCLI(t)
+	store := secretsUseConfig(t, &UserConfig{Secrets: SecretsSettings{Backend: SecretBackendKeychain}})
+
+	// Too long for one `security -i` line: kept in the file store instead.
+	big := strings.Repeat("J", keychainMaxValueBytes+1)
+	secretsSet(t, store, "sa-json", big)
+	infos, _ := store.List()
+	if len(infos) != 1 || infos[0].Backend != SecretBackendFile {
+		t.Fatalf("large value backend = %+v, want file", infos)
+	}
+	if got, err := store.Get("sa-json"); err != nil || string(got) != big {
+		t.Fatalf("large value round trip failed: %v", err)
+	}
+
+	// An item deleted outside agent-deck can still be removed from the index.
+	secretsSet(t, store, "gone", "gone-VALUE")
+	items, _ := filepath.Glob(filepath.Join(fake, "kc-*-gone"))
+	if len(items) != 1 {
+		t.Fatalf("fake keychain item not found: %v", items)
+	}
+	if err := os.Remove(items[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete("gone"); err != nil {
+		t.Fatalf("Delete of an item removed outside agent-deck: %v", err)
+	}
+	if infos, _ := store.List(); len(infos) != 1 {
+		t.Fatalf("stale index entry kept: %+v", infos)
+	}
+
+	// A profile name that would break `security -i` input is refused.
+	if _, err := OpenSecretStore("bad\"name", SecretBackendKeychain); err == nil {
+		t.Fatalf("profile with a quote accepted")
+	}
+}
+
+func TestSecretStore_KeychainSilentWriteFailureIsAnError(t *testing.T) {
+	fake := secretsFakeCLI(t)
+	// security -i that exits 0 and stores nothing (a locked keychain).
+	if err := os.WriteFile(filepath.Join(fake, "security"), []byte("#!/bin/sh\ncat >/dev/null\n[ \"$1\" = \"-i\" ] && exit 0\nexit 44\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := secretsUseConfig(t, &UserConfig{Secrets: SecretsSettings{Backend: SecretBackendKeychain}})
+	err := store.Set("dropped", []byte("dropped-VALUE"))
+	if err == nil || !strings.Contains(err.Error(), "read back") {
+		t.Fatalf("Set with a keychain that dropped the write: err = %v, want a read-back failure", err)
+	}
+	if infos, _ := store.List(); len(infos) != 0 {
+		t.Fatalf("a failed write was recorded in the index: %+v", infos)
+	}
+}
+
 func TestSecretEnv_ToolEnvRefReachesProcessNotCommandLine(t *testing.T) {
 	const value = "sk-tool-SECRET 'quoted' $HOME"
 	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{

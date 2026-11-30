@@ -127,9 +127,21 @@ func secretFlagExit(err error) int {
 
 // secretArgs parses flags that may come before or after the positionals.
 func secretArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	// The flag package echoes an unknown flag ("flag provided but not
+	// defined: -sk-..."): a value starting with "-" would be printed. Parse
+	// silently and say only that a flag was wrong; help still prints.
+	out := fs.Output()
+	fs.SetOutput(io.Discard)
 	var pos []string
 	for {
 		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				fs.SetOutput(out)
+				fmt.Fprintf(out, "Usage of %s:\n", fs.Name())
+				fs.PrintDefaults()
+			} else {
+				fmt.Fprintf(out, "Error: %s: unknown or malformed flag (not shown: it may be a secret value); see --help\n", fs.Name())
+			}
 			return nil, err
 		}
 		args = fs.Args()
@@ -181,6 +193,28 @@ func runSecretSet(profile string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "stored secret %q in profile %q (%s); use it as \"secret:%s\"\n", name, store.Profile(), store.Backend(), name)
 	}
 	return 0
+}
+
+// redactSecretValue drops every line of out that contains value (or a
+// value line, when the value spans lines): a remote or an ssh endpoint that
+// echoes its stdin must not print the secret here.
+func redactSecretValue(out, value []byte) []byte {
+	var keep [][]byte
+	parts := bytes.Split(value, []byte("\n"))
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		leak := bytes.Contains(line, value)
+		for _, p := range parts {
+			if len(bytes.TrimSpace(p)) >= 4 && bytes.Contains(line, p) {
+				leak = true
+			}
+		}
+		if leak {
+			keep = append(keep, []byte("[line withheld: it contained the secret value]"))
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return bytes.Join(keep, []byte("\n"))
 }
 
 // readSecretValue reads the value: from env var fromEnv, a hidden prompt
@@ -290,6 +324,10 @@ func runSecretRm(profile string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "Error: usage: agent-deck secret rm <name>")
 		return 2
 	}
+	if err := session.ValidateSecretName(pos[0]); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 2
+	}
 	store, ok := openSecretStoreForCLI(profile, stderr)
 	if !ok {
 		return 1
@@ -356,7 +394,7 @@ func runSecretPush(profile string, args []string, stdout, stderr io.Writer) int 
 	runner := newSecretRemoteRunner(remote, rc)
 	if err := runner.RunIO(ctx, bytes.NewReader(value), io.Discard, &remoteErr, "secret", "set", "--quiet", remoteName); err != nil {
 		fmt.Fprintf(stderr, "Error: pushing secret %q to remote %q failed: %v\n", name, remote, err)
-		if msg := bytes.TrimSpace(remoteErr.Bytes()); len(msg) > 0 {
+		if msg := redactSecretValue(bytes.TrimSpace(remoteErr.Bytes()), value); len(msg) > 0 {
 			fmt.Fprintf(stderr, "remote said: %s\n", truncateWidth(string(msg), 400))
 		}
 		return 1

@@ -521,11 +521,12 @@ func isFilePath(s string) bool {
 }
 
 // getToolInlineEnv returns shell export commands for inline env vars from
-// [tools.X].env, "secret:NAME" refs resolved. Returns "" when the tool has
+// [tools.X].env, without "secret:NAME" entries (their values only ever go
+// through offloadEnvExports into a launch file). Returns "" when the tool has
 // no inline env. Keys are sorted; invalid env names are skipped and single
 // quotes in values are escaped.
 func (i *Instance) getToolInlineEnv() string {
-	return i.toolInlineEnvExports(nil).all
+	return i.toolInlineEnvExports(nil).plain
 }
 
 func (i *Instance) toolInlineEnvExports(res *secretResolver) envExports {
@@ -537,10 +538,10 @@ func (i *Instance) toolInlineEnvExports(res *secretResolver) envExports {
 }
 
 // buildEnvExports returns deterministic, shell-quoted export statements,
-// "secret:NAME" refs resolved. Invalid keys are omitted defensively; public
+// without "secret:NAME" entries. Invalid keys are omitted defensively; public
 // callers validate and report them before a restart begins.
 func buildEnvExports(env map[string]string) string {
-	return buildEnvMapExports("restart env", env, nil).all
+	return buildEnvMapExports("restart env", env, nil).plain
 }
 
 func (i *Instance) buildRestartEnvPrefix() string {
@@ -665,7 +666,7 @@ func (i *Instance) getToolEnvFile() string {
 // a possibly decorated "conductor-<name>" title) and loads env and env_file
 // from the conductor's meta.json.
 func (i *Instance) getConductorEnv(ignoreMissing bool) string {
-	return i.conductorEnvExports(ignoreMissing, nil).all
+	return i.conductorEnvExports(ignoreMissing, nil).plain
 }
 
 func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) envExports {

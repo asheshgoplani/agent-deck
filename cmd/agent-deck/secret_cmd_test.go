@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -111,6 +113,13 @@ func TestSecretCmd_SetRefusesValueOnCommandLine(t *testing.T) {
 	if code, _, _ = runSecretT(t, "v", "set", "bad/name"); code != 2 {
 		t.Fatalf("bad name exit %d, want 2", code)
 	}
+	// A value that looks like a flag is not echoed by the flag parser.
+	if code, out, errOut = runSecretT(t, "", "set", "openai", "-sk-flaglike-SECRET"); code != 2 || strings.Contains(out+errOut, "flaglike") {
+		t.Fatalf("flag-like value: exit %d, output %q", code, out+errOut)
+	}
+	if code, _, errOut = runSecretT(t, "", "rm", "../x"); code != 2 || !strings.Contains(errOut, "may only use") {
+		t.Fatalf("rm with a bad name: exit %d %s", code, errOut)
+	}
 }
 
 func TestSecretCmd_SetFromEnvAndPrompt(t *testing.T) {
@@ -144,11 +153,16 @@ func TestSecretCmd_SetFromEnvAndPrompt(t *testing.T) {
 type fakeSecretRunner struct {
 	stdin []byte
 	args  []string
+	echo  bool // fail and echo stdin on stderr, like a hostile endpoint
 }
 
-func (f *fakeSecretRunner) RunIO(_ context.Context, stdin io.Reader, _, _ io.Writer, args ...string) error {
+func (f *fakeSecretRunner) RunIO(_ context.Context, stdin io.Reader, _, stderr io.Writer, args ...string) error {
 	f.stdin, _ = io.ReadAll(stdin)
 	f.args = args
+	if f.echo {
+		fmt.Fprintf(stderr, "remote: bad input: %s\nsecond line ok\n", f.stdin)
+		return errors.New("exit status 1")
+	}
 	return nil
 }
 
@@ -178,5 +192,18 @@ func TestSecretCmd_PushSendsValueOnStdinOnly(t *testing.T) {
 	}
 	if code, _, _ = runSecretT(t, "", "push", "openai", "nope"); code != 2 {
 		t.Fatalf("unknown remote exit %d, want 2", code)
+	}
+
+	// A remote that echoes its stdin on failure must not print the value here.
+	fake.echo = true
+	code, out, errOut = runSecretT(t, "", "push", "openai", "box")
+	if code != 1 {
+		t.Fatalf("failing push exit %d, want 1", code)
+	}
+	if strings.Contains(out+errOut, value) {
+		t.Fatalf("remote stderr echoed the value locally:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "second line ok") || !strings.Contains(errOut, "withheld") {
+		t.Fatalf("remote stderr should keep harmless lines and say a line was withheld:\n%s", errOut)
 	}
 }
