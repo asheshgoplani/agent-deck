@@ -1,0 +1,56 @@
+
+  statedb.go:1769  minor item: real, and fixed. A full save now also refuses a caller-set  devin_session_id  that another row holds when the save commits. In that case the row keeps its own live value, or no binding. This covers both  save
+ InstancesOnce  and  SaveInstance .
+
+ New tests, not run
+
+   • In the new  internal/session/devin_owner_test.go , with a fake lock dir and a fake pane tree:
+     • two panes in one directory, plus a stale lock: each pane binds its own session;
+     • a held session with no row yet isn't bound, and once its row appears it binds even though the row predates the launch;
+     • the fallback cases: no lock dir, no live pane (via restart rediscovery), and a remote instance.
+   •  TestSaveInstance_StaleSnapshotCannotRestoreReleasedDevinID  for the minor item.
+
+ Status scans for an unbound devin instance now also read the pane's process table (a tmux  list-panes  plus one  ps  read). That happens every 2 s for the first 3 minutes after start, then every 30 s, and only until an id is bound.
+
+ The benchmark file is still uncommitted.
+
+❭ The maintainer reviewed #3346 at f5d8b58a: CHANGES_REQUESTED, hold is over. Full text: ~/project/review/maintainer-review.md. Work on feature/devin-tool on top of your local e0749781 (062cd86b + e0749781 are not
+  pushed yet; I will push everything at once). Same host rules, commit, do not push.
+
+  1. Two unbound instances in one folder swap conversations. Your lock-file PID ownership (e0749781) is the "per-process" answer they asked about. Add their scenario as a test: two unbound instances in one folder, A's row appears,
+  b.UpdateDevinSession() runs first; with live panes B must not take A's id. For the fallback path (no lock dir, no live process), also skip binding while more than one unbound Devin instance shares the folder, as they suggested.
+  2. Real Devin frames in internal/tmux/testdata/status_corpus with labels.tsv rows, like Kimi did: idle, busy, one blocked:kind= frame, one banner frame, sanitized (no home paths, no account details). Capture them live with tmux capture-
+  pane: your own pane is agentdeck_devin-tool-worker_a8a33aa7 (capturing it while you run a command gives a busy frame), and you may start a throwaway Devin in a scratch tmux session for idle, an approval prompt (blocked) and a banner.
+  Kill any scratch session you start.
+  3. Tests that fail when the code breaks: one that goes through Kill() (whatever killInternal must stop or clear for devin now that the detector goroutine is gone; if nothing devin-specific remains in killInternal, say so) and one that
+  goes through the status pass (fails if i.UpdateDevinSession() is removed from updateStatus).
+  4. Never-bound instances: add WHERE created_at >= ? to the store query and a retry cap.
+  5. Docs: devin in skills/agent-deck/references/cli-reference.md (-c list), tui-reference.md (command list and icon table) and docs/architecture.md, matching what Kimi added.
+  Reply with a 5-row table and the commit list.
+
+ ✓ cd ~/project && git -C src log --oneline -2 && git -C src status --short && wc -c review/maintainer-review.md && sed -e 's/<!--.*-->//' review/maintainer-review.md | head -150
+
+ ● Updated todo list (6 items)
+ │ ● 1. 1. Swap scenario test (live panes) + fallback skip when >1 unbound devin shares folder
+ │ ○ 2. 2. Real Devin frames in status corpus + labels.tsv (live capture, sanitized, kill scratch sessions)
+ │ ○ 3. 3. Kill() test (or say nothing devin-specific) + status-pass test through updateStatus
+ │ ○ 4. 4. WHERE created_at >= ? in store query + retry cap
+ │ ○ 5. 5. Docs: cli-reference -c list, tui-reference command list + icon table, architecture.md
+ └ ○ 6. gofmt, commit(s), reply table
+
+ The removed items were the old phase-2 list, which is long finished. Starting with the corpus layout and Kimi's entries:
+
+ ✓ cd ~/project/src && ls internal/tmux/testdata/status_corpus | head -30; ls internal/tmux/testdata/status_corpus | wc -l; head -5 internal/tmux/testdata/status_corpus/labels.tsv; rg -n 'kimi' internal/tmux/testdata…
+ ✓ cd ~/project/src && rg -ln 'status_corpus' internal/tmux/*_test.go; rg -n 'labels.tsv' -A25 internal/tmux/status_corpus_test.go 2>/dev/null | head -50
+ ✓ cd ~/project/src && rg -n 'labels.tsv|func Test' internal/tmux/pane_corpus_test.go | head; sed -n "$(rg -n 'labels.tsv' internal/tmux/pane_corpus_test.go | head -1 | cut -d: -f1),+45p" internal/tmux/pane_corpus_te…
+ ✓ Read lines 81-152 in ~/project/src/internal/tmux/pane_corpus_test.go
+
+ Capturing a busy frame from my own pane while this command runs:
+
+ ● mkdir -p /tmp/devin-corpus && tmux capture-pane -p -t agentdeck_devin-tool-worker_a8a33aa7 > /tmp/devin-corpus/busy-raw.txt; wc -l /tmp/devin-corpus/busy-raw.txt; tail -12 /tmp/devin-corpus/busy-raw.txt | cut -c1-150
+
+⠠⠤ Running tools · 1m 25s (esc twice to interrupt)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Complete Phase 1 of the Devin task ─
+❭ Guide Devin while it works
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Claude Opus 5.5 High · smart                                                                                                                                                                                             ctrl+o to expand edits

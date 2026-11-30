@@ -360,6 +360,9 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 				"Devin crashed. Send a message to attempt recovery",
 				"Devin encountered an error",
 				"blocked:kind=",
+				// Footer of the tool-approval panel and the trust prompt
+				// (captured live, status_corpus/devin-local-*-tool-approval).
+				"↵ confirm · esc cancel",
 			},
 			SpinnerChars: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
 		}

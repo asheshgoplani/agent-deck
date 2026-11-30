@@ -214,6 +214,7 @@ var devinWaitingCues = []string{
 	"devin crashed. send a message to attempt recovery",
 	"devin encountered an error",
 	"blocked:kind=",
+	"↵ confirm · esc cancel",
 }
 
 // hasDeepSeekPrompt detects a DeepSeek Harness pane that is waiting.
