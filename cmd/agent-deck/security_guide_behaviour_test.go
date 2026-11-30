@@ -283,3 +283,99 @@ func TestSecurityGuide_WebFlagParserReportsUnknownFlags(t *testing.T) {
 		t.Fatalf("an undefined web flag must fail with \"flag provided but not defined\" naming it, got %v", err)
 	}
 }
+
+// Only --read-only stops terminal input in the web UI. [web] mutations_enabled
+// = false blocks create/edit/delete calls but leaves typing into sessions on,
+// so the guide must not present it as a watch-only mode.
+func TestSecurityGuide_ReadOnlyVersusMutationsEnabled(t *testing.T) {
+	if resolveMutationsEnabled(true) {
+		t.Fatal("--read-only must also turn web mutations off")
+	}
+	opts, err := parseWebCommandOptions([]string{"--read-only"})
+	if err != nil || !opts.readOnly {
+		t.Fatalf("--read-only must set the web read-only option, got %+v, %v", opts, err)
+	}
+
+	md := securityGuideRepoFile(t, securityGuideRel)
+	noInput := regexp.MustCompile(`(?i)\bno input\b|\bwatch\b|\bread-only\b`)
+	sawMutations, sawStillType := false, false
+	for _, p := range securityGuideParagraphs(md) {
+		if !strings.Contains(p, "mutations_enabled") {
+			continue
+		}
+		sawMutations = true
+		withoutFlag := strings.ReplaceAll(p, "`--read-only`", "")
+		if noInput.MatchString(withoutFlag) {
+			t.Errorf("guide presents [web] mutations_enabled = false as a no-input or watch-only mode, but terminal input still works with it: %q", p)
+		}
+		if strings.Contains(p, "still type") {
+			sawStillType = true
+		}
+	}
+	if !sawMutations {
+		t.Error("guide must explain what [web] mutations_enabled = false does and does not block")
+	}
+	if !sawStillType {
+		t.Error("guide must say that with [web] mutations_enabled = false you can still type into sessions")
+	}
+}
+
+// The token-file check refuses any group or other permission bit, not only the
+// read bits, so the guide must not narrow it to "readable".
+func TestSecurityGuide_TokenFileModeWording(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "web-token")
+	writeModeFixture(t, p, "0123456789abcdef0123456789abcdef", 0o620) // group-writable, not group-readable
+	if _, err := resolveWebToken("", p); err == nil || !strings.Contains(err.Error(), "group- or world-accessible") {
+		t.Fatalf("a 0620 token file must be refused as group- or world-accessible, got %v", err)
+	}
+	md := securityGuideRepoFile(t, securityGuideRel)
+	if strings.Contains(md, "group- or world-readable") {
+		t.Error("guide says the token file is refused when group- or world-readable; the code refuses any group or other permission bit (say group- or world-accessible)")
+	}
+	if !strings.Contains(md, "group- or world-accessible") {
+		t.Error("guide must say a group- or world-accessible token file is refused")
+	}
+}
+
+// agent-deck also keeps a hook on the tmux server; the guide must show how to
+// check and remove it alongside the agent tool hooks.
+func TestSecurityGuide_MentionsTmuxHooks(t *testing.T) {
+	md := securityGuideRepoFile(t, securityGuideRel)
+	blocks, prose := splitMarkdown(md)
+	have := map[string]bool{}
+	for _, l := range securityGuideCommandLines(blocks, prose) {
+		have[l] = true
+	}
+	for _, want := range []string{"agent-deck tmux-hooks status", "agent-deck tmux-hooks uninstall"} {
+		if !have[want] {
+			t.Errorf("guide must show %q", want)
+		}
+	}
+}
+
+// The bare-flag check in TestSecurityGuide_WebCommandsParse only sees inline
+// code spans that hold nothing but a flag. Flags of other commands appear in
+// shell blocks or in full command spans, so the check never treats them as
+// web flags, and --token (named in the "do not use it" warning) is a real web
+// flag.
+func TestSecurityGuide_BareFlagScanSeesOnlyWebFlags(t *testing.T) {
+	_, prose := splitMarkdown(securityGuideRepoFile(t, securityGuideRel))
+	bare := map[string]bool{}
+	for _, m := range mdInlineCodeRe.FindAllStringSubmatch(prose, -1) {
+		if regexp.MustCompile(`^--[a-z][a-z-]*$`).MatchString(m[1]) {
+			bare[m[1]] = true
+		}
+	}
+	if !bare["--token"] {
+		t.Fatal("expected the guide's warning to name `--token` as a bare flag")
+	}
+	if _, err := parseWebCommandOptions([]string{"--token", "x"}); err != nil {
+		t.Fatalf("--token must be a web flag: %v", err)
+	}
+	for _, other := range []string{"--uninstall-timer", "--timer-status", "--trust-folder", "--check"} {
+		if bare[other] {
+			t.Errorf("%s belongs to another command but appears as a bare flag span the web check would scan", other)
+		}
+	}
+}

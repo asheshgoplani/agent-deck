@@ -36,7 +36,7 @@ printf '%s' "$(openssl rand -hex 32)" > ~/.config/agent-deck/web-token
 agent-deck web --token-file ~/.config/agent-deck/web-token
 ```
 
-agent-deck refuses a token file that is group- or world-readable, empty, larger than 4 KB, or not a regular file. Use a hex token like the one above: it fits in the sign-in cookie.
+agent-deck refuses a token file that is group- or world-accessible (any permission bit for group or others), empty, larger than 4 KB, or not a regular file. Use a hex token like the one above: it fits in the sign-in cookie.
 
 Do not use `--token`. A command line is visible to every user on the machine (in `ps` and `/proc`), and it lands in shell history. `--token-file` keeps the secret out of both.
 
@@ -54,11 +54,13 @@ agent-deck web --no-tui --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/
 
 This serves plain HTTP to your network. The token and the cookie cross the network in the clear. Prefer HTTPS in front (Tailscale Serve or a reverse proxy, below) and keep agent-deck itself on loopback.
 
-`--read-only` (or `[web] mutations_enabled = false`) shows output but takes no input. Use it for a screen you only want to watch:
+`--read-only` shows output but takes no input. Use it for a screen you only want to watch:
 
 ```bash
 agent-deck web --read-only --token-file ~/.config/agent-deck/web-token
 ```
+
+Only `--read-only` stops typing into sessions. `[web] mutations_enabled = false` blocks create, edit and delete calls, but you can still type into sessions from the web UI.
 
 ### Tailscale Serve and Funnel
 
@@ -293,6 +295,15 @@ agent-deck hermes-hooks uninstall
 agent-deck kimi-hooks uninstall
 agent-deck pi-hooks uninstall
 ```
+
+agent-deck also keeps one hook on your tmux server. It sizes windows you open by hand inside agent-deck sessions, and it stays on the server after agent-deck exits. Check and remove it with:
+
+```bash
+agent-deck tmux-hooks status
+agent-deck tmux-hooks uninstall
+```
+
+The next session start installs it again.
 
 To keep Claude Code hooks off, set `[claude] hooks_enabled = false`. agent-deck then falls back to reading the terminal.
 
