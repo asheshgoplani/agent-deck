@@ -33,6 +33,7 @@
 #   PR 118  the compare lists fewer files than changed_files: SENSITIVE
 #   PR 119  safe files, but CLOSED PR 129 came from the same fork branch on
 #           the same head commit rrr1: its held runs look the same, so held
+#           (its branch name has a '&', which must be percent-encoded)
 #           (PR 101's branch also has a closed PR 130, on an older commit: no
 #           effect)
 #   PR 122  the closed-PR lookup for its branch fails: held
@@ -89,7 +90,7 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   run_row 116 ooo1 CI pat/agent-deck pull_request b116 ""
   run_row 117 ppp1 CI quinn/agent-deck pull_request b117 ""
   run_row 118 qqq1 CI rita/agent-deck pull_request b118 ""
-  run_row 119 rrr1 CI sam/agent-deck pull_request b119 ""
+  run_row 119 rrr1 CI sam/agent-deck pull_request "b119&x" ""
   run_row 122 sss1 CI tina/agent-deck pull_request b122 ""
 } | tsv_to_json '{total_count: length, workflow_runs: map({id: (.[0] | tonumber), head_sha: .[1], name: .[2], head_repository: {full_name: .[3]}, event: .[4], head_branch: .[5], pull_requests: ((.[6] // "") | if . == "" then [] else split(",") | map({number: tonumber}) end), status: "completed", conclusion: "action_required"})}' > "$TMP/fx/runs.json"
 # Open PRs: number, head sha, head repo, author, title, fork, head branch,
@@ -112,7 +113,7 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   echo "116${TAB}ooo1${TAB}pat/agent-deck${TAB}pat${TAB}build: tweak GNUmakefile${TAB}true${TAB}b116${TAB}main"
   echo "117${TAB}ppp1${TAB}quinn/agent-deck${TAB}quinn${TAB}fix: base changes${TAB}true${TAB}b117${TAB}main"
   echo "118${TAB}qqq1${TAB}rita/agent-deck${TAB}rita${TAB}fix: short compare${TAB}true${TAB}b118${TAB}main"
-  echo "119${TAB}rrr1${TAB}sam/agent-deck${TAB}sam${TAB}fix: reopened as new PR${TAB}true${TAB}b119${TAB}main"
+  echo "119${TAB}rrr1${TAB}sam/agent-deck${TAB}sam${TAB}fix: reopened as new PR${TAB}true${TAB}b119&x${TAB}main"
   echo "122${TAB}sss1${TAB}tina/agent-deck${TAB}tina${TAB}fix: closed lookup fails${TAB}true${TAB}b122${TAB}main"
   echo "120${TAB}aaa1${TAB}example/agent-deck${TAB}owner${TAB}same-repo branch${TAB}false${TAB}b120${TAB}main"
 } | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], ref: .[6], repo: {full_name: .[2], fork: (.[5] == "true")}}, base: {ref: .[7]}, user: {login: .[3]}, title: .[4]})' > "$TMP/fx/prs.json"
@@ -185,7 +186,7 @@ done
 # commit of 101's branch.
 closed_pr() { jq -n --arg n "$1" --arg sha "$2" --arg r "$3" --arg ref "$4" \
   '{number: ($n | tonumber), state: "closed", head: {sha: $sha, ref: $ref, repo: {full_name: $r, fork: true}}}'; }
-closed_pr 129 rrr1 sam/agent-deck b119 | jq -s . > "$TMP/fx/closed-sam:b119"
+closed_pr 129 rrr1 sam/agent-deck "b119&x" | jq -s . > "$TMP/fx/closed-sam:b119&x"
 closed_pr 130 aaa0 alice/agent-deck b101 | jq -s . > "$TMP/fx/closed-alice:b101"
 touch "$TMP/fx/closedfail-tina"
 
@@ -350,6 +351,8 @@ expect_out dryrun "closed PRs of the head branch unavailable, treated as sensiti
 if grep -qF 'api --paginate repos/example/agent-deck/pulls?state=closed&head=alice:b101&per_page=100' "$TMP/dryrun.calls"; then
   ok "dryrun: closed PRs looked up by head owner and branch"
 else bad "dryrun: no closed-PR lookup for alice:b101"; sed 's/^/     | /' "$TMP/dryrun.calls"; fi
+if grep -qF 'pulls?state=closed&head=sam:b119%26x&per_page=100' "$TMP/dryrun.calls"; then ok "dryrun: head branch percent-encoded in the lookup"
+else bad "dryrun: head branch b119&x not percent-encoded"; fi
 expect_out dryrun "summary: 19 PRs with waiting runs: 4 safe, 15 SENSITIVE; 2 stale runs; 4 runs ignored"
 
 # 4. --approve: safe current-head runs only. Stale 13 and 41 never, 14 (other
