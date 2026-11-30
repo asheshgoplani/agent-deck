@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `[updates] check_enabled = false` now turns off every automatic update check and install: the TUI, `web --no-tui`, the notify daemon, the daily timer, a controller's nudge, the timer heal and the remote sweep. A config.toml that cannot be read keeps them off too. `agent-deck update` still works. The settings label now reads "Automatic update checks".
-- The daily update timer now carries a custom `XDG_CONFIG_HOME`, so it reads the same `config.toml` (and its `check_enabled`) as the run that set it up; an installed timer without it is rewritten on the next `--install-timer`, `--ensure-timer` or automatic heal.
+- The daily update timer now carries a custom `XDG_CONFIG_HOME`, so it reads the same `config.toml` (and its `check_enabled`) as the run that set it up. With `check_enabled = false`, `--ensure-timer` and the heal at notify-daemon start point a timer that reads another, updates-on `config.toml` at this one (service or plist only, with a backup); an automatic run never points the timer away from a `config.toml` that turns updates off.
 
 ## [1.16.42] - 2026-11-29
 
