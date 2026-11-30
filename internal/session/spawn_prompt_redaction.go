@@ -2,6 +2,7 @@ package session
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -28,9 +29,11 @@ const spawnPromptWithheldCommand = "[command withheld: it carries the session pr
 // may carry a prompt.
 const spawnPromptWithheldLine = "[line withheld: it may carry the session prompt]"
 
-// spawnPromptMinWord is the shortest prompt word that withholds a line of
-// pane output on its own. Shorter words are too common to tell anything apart.
-const spawnPromptMinWord = 4
+// spawnPromptMinRun is how many letters and digits of a prompt, in a row,
+// withhold the lines of pane output or error text they appear on. A prompt
+// shorter than this is matched whole. Shorter runs (single common words) are
+// shared with ordinary error lines too often to tell anything apart.
+const spawnPromptMinRun = 12
 
 // spawnPromptTexts returns the prompt texts this spawn may carry: the startup
 // query, the DeepSeek headless task and any extra prompt (StartWithMessage).
@@ -68,20 +71,38 @@ func (i *Instance) redactSpawnPromptText(command string) string {
 }
 
 func redactSpawnPromptCommand(command string, prompts []string) string {
-	if redacted, ok := redactSpawnPromptTail(command, prompts); ok {
-		command = redacted
-	}
-	if strings.HasSuffix(command, " "+spawnPromptRedactedMarker) {
-		// The prompt was cut out as the last argument; what is left is the
-		// command around it, where a short prompt word may also appear.
-		return command
+	redacted, cut := redactSpawnPromptTail(command, prompts)
+	// A command a diagnostic path already cut the prompt from ends with the
+	// marker; it is checked the same way as one cut here.
+	cut = cut || strings.HasSuffix(redacted, " "+spawnPromptRedactedMarker)
+	rest := command
+	if cut {
+		// What is left around the cut must not hold another copy (an option
+		// value carrying the same prompt). A prompt shorter than
+		// spawnPromptMinRun letters and digits is not looked for there: it
+		// is as likely to be a word of the command itself ("exec").
+		rest = strings.TrimSuffix(redacted, spawnPromptRedactedMarker)
 	}
 	for _, p := range prompts {
-		if carriesSpawnPrompt(command, p) {
+		if cut && spawnPromptFoldedLen(p) < spawnPromptMinRun {
+			continue
+		}
+		if carriesSpawnPrompt(rest, p) {
 			return spawnPromptWithheldCommand
 		}
 	}
-	return command
+	return redacted
+}
+
+// spawnPromptFoldedLen counts the letters and digits of prompt.
+func spawnPromptFoldedLen(prompt string) int {
+	n := 0
+	for _, r := range prompt {
+		if _, ok := spawnPromptFold(r); ok {
+			n++
+		}
+	}
+	return n
 }
 
 // redactSpawnPromptTail replaces the last shell word of command with the
@@ -187,33 +208,81 @@ func carriesSpawnPrompt(command, prompt string) bool {
 }
 
 // redactSpawnPromptLines withholds every line of text (captured pane output,
-// an error string) that contains one of prompts, or one of its words of
-// spawnPromptMinWord characters or more. A tool may echo its prompt, wrap it
-// across lines or quote it, so a line is judged by the words it shares with
-// the prompt rather than by the whole prompt.
+// an error string) that holds part of one of prompts. A tool may echo its
+// prompt wrapped across lines (capture-pane does not join them), change its
+// case or put punctuation around its words, so the text and each prompt are
+// compared as their letters and digits only, lower-cased, with line breaks
+// and everything else dropped. Every run of spawnPromptMinRun such characters
+// of a prompt (the whole prompt when it is shorter) found in the text
+// withholds each line the run touches. A prompt with no letters or digits
+// withholds the lines that contain it whole.
 func redactSpawnPromptLines(text string, prompts []string) string {
 	if text == "" || len(prompts) == 0 {
 		return text
 	}
-	var needles []string
-	for _, p := range prompts {
-		if trimmed := strings.TrimSpace(p); trimmed != "" {
-			needles = append(needles, trimmed)
-		}
-		for _, word := range strings.Fields(p) {
-			if utf8.RuneCountInString(word) >= spawnPromptMinWord {
-				needles = append(needles, word)
+	lines := strings.Split(text, "\n")
+	withheld := make([]bool, len(lines))
+
+	// The text's letters and digits, each with the line it came from.
+	var stream []rune
+	var lineOf []int
+	for k, line := range lines {
+		for _, r := range line {
+			if folded, ok := spawnPromptFold(r); ok {
+				stream = append(stream, folded)
+				lineOf = append(lineOf, k)
 			}
 		}
 	}
-	lines := strings.Split(text, "\n")
-	for k, line := range lines {
-		for _, needle := range needles {
-			if strings.Contains(line, needle) {
-				lines[k] = spawnPromptWithheldLine
-				break
+
+	for _, p := range prompts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		var folded []rune
+		for _, r := range trimmed {
+			if f, ok := spawnPromptFold(r); ok {
+				folded = append(folded, f)
 			}
+		}
+		if len(folded) == 0 {
+			for k, line := range lines {
+				if strings.Contains(line, trimmed) {
+					withheld[k] = true
+				}
+			}
+			continue
+		}
+		run := spawnPromptMinRun
+		if len(folded) < run {
+			run = len(folded)
+		}
+		runs := make(map[string]struct{}, len(folded)-run+1)
+		for k := 0; k+run <= len(folded); k++ {
+			runs[string(folded[k:k+run])] = struct{}{}
+		}
+		for k := 0; k+run <= len(stream); k++ {
+			if _, ok := runs[string(stream[k:k+run])]; ok {
+				for l := lineOf[k]; l <= lineOf[k+run-1]; l++ {
+					withheld[l] = true
+				}
+			}
+		}
+	}
+
+	for k := range lines {
+		if withheld[k] {
+			lines[k] = spawnPromptWithheldLine
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+// spawnPromptFold returns r lower-cased when it is a letter or a digit.
+func spawnPromptFold(r rune) (rune, bool) {
+	if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		return unicode.ToLower(r), true
+	}
+	return 0, false
 }
