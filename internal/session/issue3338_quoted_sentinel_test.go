@@ -129,3 +129,39 @@ func TestIssue3338_FenceClosesOnlyOnAMatchingCloser(t *testing.T) {
 		t.Fatalf("own line after a valid longer closer: ok=%v %+v", ok, sig)
 	}
 }
+
+// run-task runs one-shot workers verbatim, some with JSON output (claude -p
+// --output-format json|stream-json, codex exec --json). Their done line sits
+// inside a JSON string, so it starts its own line only once the string is
+// decoded. The old anywhere-match caught it (with a trailing `"}` in the
+// summary); the own-line rule must not lose it.
+func TestIssue3338_TaskWorkerJSONOutputSentinel(t *testing.T) {
+	cases := map[string]string{
+		"claude -p json":        `{"type":"result","subtype":"success","is_error":false,"result":"All tests pass.\n===AGENTDECK_DONE=== status=fail summary=lint still red","session_id":"x"}`,
+		"claude -p stream-json": `{"type":"system","subtype":"init"}` + "\n" + `{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}` + "\n" + `{"type":"result","result":"done\n===AGENTDECK_DONE=== status=fail summary=lint still red"}`,
+		"codex exec --json":     `{"type":"item.completed","item":{"type":"agent_message","text":"===AGENTDECK_DONE=== status=fail summary=lint still red"}}`,
+	}
+	for name, out := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := deriveCompletion("c", "p", "t", out, 0)
+			if rec.Status != "fail" || rec.Summary != "lint still red" {
+				t.Fatalf("got status=%q summary=%q, want the worker's own fail sentinel", rec.Status, rec.Summary)
+			}
+		})
+	}
+	// A relayed record inside a JSON string is still a quote.
+	quoted := `{"type":"result","result":"record received: ` + "`===AGENTDECK_DONE=== status=fail summary=w`" + `"}`
+	if rec := deriveCompletion("c", "p", "t", quoted, 0); rec.Status != "ok" || rec.Summary != "" {
+		t.Fatalf("quoted record in JSON output counted: status=%q summary=%q", rec.Status, rec.Summary)
+	}
+}
+
+// A line that starts with an inline code span ("```x``` ...") is not a
+// fence opener (Markdown: a backtick fence's info string has no backtick), so
+// it does not hide the session's own done line after it.
+func TestIssue3338_InlineTripleBackticksAreNotAFence(t *testing.T) {
+	sig, ok := ScanDoneSentinel("```go test``` passed\n===AGENTDECK_DONE=== status=ok summary=own")
+	if !ok || sig.Summary != "own" {
+		t.Fatalf("own line after an inline code span: ok=%v %+v", ok, sig)
+	}
+}

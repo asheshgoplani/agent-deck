@@ -109,6 +109,11 @@ func fenceOpener(trimmed string) (codeFence, bool) {
 	if n < 3 {
 		return codeFence{}, false
 	}
+	// A backtick fence's info string has no backtick; "```x``` ..." is an
+	// inline code span at the start of a line, not a fence.
+	if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+		return codeFence{}, false
+	}
 	return codeFence{ch: ch, n: n}, true
 }
 

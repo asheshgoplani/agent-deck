@@ -97,7 +97,7 @@ Notes:
 - Fires once per distinct completion (idempotent per task): re-reading the same sentinel across polls — or repeating an identical sentinel on a later `Stop` — does not re-emit. A genuinely new completion (different summary) emits again.
 - Absent on ordinary mid-task `Stop` edges, so existing `waiting` behavior is unchanged.
 - Malformed sentinel lines (missing/invalid `status`) are ignored, not guessed at.
-- The marker counts only at the **start of its own line** (leading spaces are fine). A marker after other text, inside quotes or backticks, or inside a fenced code block is a quote, not this session's done (#3338), so a coordinator can relay a worker's record verbatim without asserting its own completion.
+- The marker counts only at the **start of its own line** (leading spaces are fine). A marker after other text, inside quotes or backticks, or inside a fenced code block is a quote, not this session's done (#3338), so a coordinator can relay a worker's record verbatim without asserting its own completion. Close every code fence you open: a sentinel after an unclosed fence is inside it and does not count.
 
 ## Consult Another Agent (Codex, Gemini)
 

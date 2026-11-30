@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -207,6 +208,11 @@ func deriveCompletion(childID, profile, title, output string, exitCode int) Comp
 		rec.Summary = sig.Summary
 		return rec
 	}
+	if sig, ok := scanJSONOutputForDone(output); ok {
+		rec.Status = sig.Status
+		rec.Summary = sig.Summary
+		return rec
+	}
 	if exitCode == 0 {
 		rec.Status = "ok"
 	} else {
@@ -364,4 +370,51 @@ func ShouldRecycleForVersion(running, onDisk string) bool {
 		return false
 	}
 	return r != d
+}
+
+// scanJSONOutputForDone finds the sentinel in a one-shot worker's JSON output
+// (claude -p --output-format json|stream-json, codex exec --json): there the
+// worker's text, and its own done line, sits inside a JSON string and starts
+// a line only once decoded. Every string value of every JSON object line is
+// scanned with the same own-line rule (#3338); last wins.
+func scanJSONOutputForDone(output string) (DoneSignal, bool) {
+	if !strings.Contains(output, DoneSentinelMarker) {
+		return DoneSignal{}, false
+	}
+	var found DoneSignal
+	var ok bool
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			if sig, valid := ScanDoneSentinel(x); valid {
+				found, ok = sig, true
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]any:
+			// Keys in sorted order so "last wins" is deterministic.
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(x[k])
+			}
+		}
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") || !strings.Contains(line, DoneSentinelMarker) {
+			continue
+		}
+		var v any
+		if json.Unmarshal([]byte(line), &v) == nil {
+			walk(v)
+		}
+	}
+	return found, ok
 }
