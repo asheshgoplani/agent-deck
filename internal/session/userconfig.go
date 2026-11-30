@@ -1924,7 +1924,8 @@ type UpdateSettings struct {
 	CheckEnabled *bool `toml:"check_enabled,omitempty"`
 
 	// configUnreadable is set by GetUpdateSettings when config.toml exists
-	// but could not be read or parsed; the automatic update gate is then
+	// but could not be read or parsed, or its path could not be resolved
+	// (config dir not searchable, HOME unknown); the automatic update gate is then
 	// closed (AutomaticUpdatesOff). Never read from or written to TOML.
 	configUnreadable bool
 
@@ -5765,6 +5766,13 @@ func GetWorktreeSettings() WorktreeSettings {
 // GetUpdateSettings returns update settings with defaults applied
 func GetUpdateSettings() UpdateSettings {
 	config, err := LoadUserConfig()
+	if err == nil {
+		// LoadUserConfig falls back to defaults when the config path
+		// cannot be resolved (config dir not searchable, HOME unknown).
+		// config.toml may still say check_enabled = false there, so the
+		// update gate treats that as unreadable too.
+		_, err = GetUserConfigPath()
+	}
 	if err != nil || config == nil {
 		return UpdateSettings{
 			CheckIntervalHours: 24,
