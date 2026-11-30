@@ -125,6 +125,8 @@ func handleSession(profile string, args []string) {
 		handleSessionContext(profile, args[1:])
 	case "children":
 		handleSessionChildren(profile, args[1:])
+	case "wait":
+		handleSessionWait(profile, args[1:])
 	case "ownership":
 		handleSessionOwnership(profile, args[1:])
 	case "window":
@@ -187,6 +189,7 @@ func printSessionHelp() {
 	fmt.Println("  output <id>             Get the last response from a session")
 	fmt.Println("  context [id]            Show what is loaded into the agent's context, ranked by cost")
 	fmt.Println("  children [id]           List sub-sessions with status + last completion")
+	fmt.Println("  wait <id>...            Wait for sessions to record a completion (ledger, not the pane; any session, parent or not)")
 	fmt.Println("  ownership <cmd> <id>    Inspect/reconcile the processes a session owns (#1873)")
 	fmt.Println("  window close <id> <window> --yes  Kill one tmux window in a session (CLI parity for the TUI's window-row 'd')")
 	fmt.Println("  search <query>          Search message content across Claude sessions")
