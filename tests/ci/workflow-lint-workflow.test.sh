@@ -121,7 +121,14 @@ for tool in actionlint zizmor; do
   chmod +x "$TMP/src/$tool"
   tar -czf "$TMP/$tool.tar.gz" -C "$TMP/src" "$tool"
 done
-printf 'tampered\n' >"$TMP/tampered.tar.gz"
+# A tampered tarball is a valid archive holding both names, so only the
+# sha256 check can stop it.
+mkdir -p "$TMP/evil"
+for tool in actionlint zizmor; do
+  printf '#!/usr/bin/env bash\necho "%s tampered"\n' "$tool" >"$TMP/evil/$tool"
+  chmod +x "$TMP/evil/$tool"
+done
+tar -czf "$TMP/tampered.tar.gz" -C "$TMP/evil" actionlint zizmor
 # Fake curl: `-o <file> <url>`; serves FAKE_<TOOL>_TARBALL for the matching URL.
 cat >"$TMP/fakebin/curl" <<'EOF'
 #!/usr/bin/env bash
