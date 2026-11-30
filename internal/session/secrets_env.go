@@ -1,0 +1,144 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+)
+
+// envExports is one env layer as shell export statements. all holds every
+// key with "secret:NAME" refs resolved to their values; plain holds the same
+// statements without the resolved secrets. secrets names each resolved
+// variable ("KEY (secret:NAME)") for messages. warnings are pane messages
+// for refs that could not be resolved; they name the ref, never a value.
+type envExports struct {
+	all      string
+	plain    string
+	secrets  []string
+	warnings []string
+}
+
+func (e envExports) empty() bool { return e.all == "" && len(e.warnings) == 0 }
+
+// buildEnvMapExports turns env into sorted, single-quoted export statements.
+// source names the layer for logs. A value "secret:NAME" is looked up in the
+// profile's secret store with res; an unknown or unreadable secret leaves the
+// variable unset and adds a pane warning.
+func buildEnvMapExports(source string, env map[string]string, res *secretResolver) envExports {
+	var out envExports
+	if len(env) == 0 {
+		return out
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var all, plain []string
+	for _, k := range keys {
+		if !IsValidEnvKey(k) {
+			// LOC-4: the key is spliced into `export <key>=…` unquoted.
+			warnInvalidEnvKey(source, k)
+			continue
+		}
+		v := env[k]
+		if name, isRef := ParseSecretRef(v); isRef {
+			value, err := resolveSecretForEnv(res, name)
+			if err != nil {
+				out.warnings = append(out.warnings, secretWarning(k, name, err, res))
+				continue
+			}
+			all = append(all, exportStatement(k, string(value)))
+			out.secrets = append(out.secrets, k+" ("+SecretRefPrefix+name+")")
+			continue
+		}
+		stmt := exportStatement(k, v)
+		all = append(all, stmt)
+		plain = append(plain, stmt)
+	}
+	out.all = strings.Join(all, " && ")
+	out.plain = strings.Join(plain, " && ")
+	return out
+}
+
+func exportStatement(key, value string) string {
+	return fmt.Sprintf("export %s='%s'", key, strings.ReplaceAll(value, "'", "'\\''"))
+}
+
+func resolveSecretForEnv(res *secretResolver, name string) ([]byte, error) {
+	if err := ValidateSecretName(name); err != nil {
+		return nil, err
+	}
+	if res == nil {
+		res = &secretResolver{}
+	}
+	return res.get(name)
+}
+
+// secretWarning is the pane message for a ref that did not resolve. name has
+// passed ValidateSecretName only when the error is about the store, so an
+// invalid name is never echoed.
+func secretWarning(key, name string, err error, res *secretResolver) string {
+	if ValidateSecretName(name) != nil {
+		sessionLog.Warn("secret_ref_invalid_name", slog.String("env_key", key))
+		return fmt.Sprintf("%s: invalid secret name in its secret: reference; not set", key)
+	}
+	profile := resolvedProcessProfile()
+	if res != nil {
+		profile = res.profile()
+	}
+	sessionLog.Warn("secret_ref_unresolved",
+		slog.String("env_key", key),
+		slog.String("secret", name),
+		slog.String("profile", profile),
+		slog.Bool("not_found", errors.Is(err, ErrSecretNotFound)))
+	if errors.Is(err, ErrSecretNotFound) {
+		return fmt.Sprintf("%s: secret %q not found in profile %q; not set (add it: agent-deck -p %s secret set %s)", key, name, profile, profile, name)
+	}
+	return fmt.Sprintf("%s: secret %q could not be read: %s; not set", key, name, err.Error())
+}
+
+// offloadEnvExports applies one env layer to the launch command. Without
+// secrets it is offloadInlineEnv. With secrets the values only ever go into
+// the private launch env file: a session whose command runs elsewhere (ssh,
+// docker) or a file that cannot be written gets the non-secret statements
+// and a pane warning instead. Secret values are never put in the command.
+func (i *Instance) offloadEnvExports(kind string, e envExports) string {
+	var parts []string
+	for _, w := range e.warnings {
+		parts = append(parts, paneWarning(w))
+	}
+	if len(e.secrets) == 0 {
+		if e.all != "" {
+			parts = append(parts, i.offloadInlineEnv(kind, e.all))
+		}
+		return strings.Join(parts, " && ")
+	}
+	refuse := func(reason string) string {
+		sessionLog.Warn("secret_env_not_applied",
+			slog.String("instance_id", i.ID),
+			slog.String("kind", kind),
+			slog.String("reason", reason),
+			slog.String("vars", strings.Join(e.secrets, ", ")))
+		if e.plain != "" {
+			parts = append(parts, i.offloadInlineEnv(kind, e.plain))
+		}
+		parts = append(parts, paneWarning("secrets not applied ("+reason+"): "+strings.Join(e.secrets, ", ")))
+		return strings.Join(parts, " && ")
+	}
+	switch {
+	case i.IsSSH():
+		return refuse("ssh session: the command runs on the remote host, store the secret there and start the session from that host's agent-deck")
+	case i.IsSandboxed():
+		return refuse("sandboxed session: values would have to be passed on the docker command line")
+	}
+	path, err := writeLaunchEnvFile(i.ID, kind, e.all)
+	if err != nil {
+		return refuse("could not write the private launch env file: " + err.Error())
+	}
+	parts = append(parts, launchEnvSourceCommand(path))
+	return strings.Join(parts, " && ")
+}

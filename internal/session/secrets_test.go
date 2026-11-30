@@ -1,0 +1,479 @@
+package session
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
+
+// Secrets: a value stored with the secret store and referred to as
+// "secret:NAME" must reach the session's process and nothing else: not the
+// pane command line (argv of tmux / bash), logs, pane warnings or errors.
+
+// secretsUseConfig points the cached user config at cfg (file backend unless
+// cfg says otherwise) with an isolated HOME, and returns the profile's store.
+func secretsUseConfig(t *testing.T, cfg *UserConfig) *SecretStore {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	if cfg == nil {
+		cfg = &UserConfig{}
+	}
+	if cfg.Secrets.Backend == "" {
+		cfg.Secrets.Backend = SecretBackendFile
+	}
+	if cfg.MCPs == nil {
+		cfg.MCPs = map[string]MCPDef{}
+	}
+	userConfigCacheMu.Lock()
+	orig := userConfigCache
+	userConfigCache = cfg
+	userConfigCacheMu.Unlock()
+	t.Cleanup(func() {
+		userConfigCacheMu.Lock()
+		userConfigCache = orig
+		userConfigCacheMu.Unlock()
+	})
+	store, err := OpenConfiguredSecretStore(resolvedProcessProfile())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	return store
+}
+
+func secretsSet(t *testing.T, store *SecretStore, name, value string) {
+	t.Helper()
+	if err := store.Set(name, []byte(value)); err != nil {
+		t.Fatalf("store.Set(%s): %v", name, err)
+	}
+}
+
+func TestSecretStore_FileRoundTripAndModes(t *testing.T) {
+	store := secretsUseConfig(t, nil)
+	const value = "sk-roundtrip-VALUE 'q' $HOME\nline2"
+	secretsSet(t, store, "openai", value)
+	secretsSet(t, store, "other.key-2", "v2")
+
+	got, err := store.Get("openai")
+	if err != nil || string(got) != value {
+		t.Fatalf("Get = %q, %v; want the stored value", got, err)
+	}
+	infos, err := store.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(infos) != 2 || infos[0].Name != "openai" || infos[1].Name != "other.key-2" || infos[0].Backend != SecretBackendFile {
+		t.Fatalf("List = %+v", infos)
+	}
+
+	// Overwrite, then delete.
+	secretsSet(t, store, "openai", "rotated")
+	if got, _ := store.Get("openai"); string(got) != "rotated" {
+		t.Fatalf("after rotate Get = %q", got)
+	}
+	if err := store.Delete("openai"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := store.Get("openai"); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("Get after Delete err = %v, want ErrSecretNotFound", err)
+	}
+	if err := store.Delete("openai"); !errors.Is(err, ErrSecretNotFound) {
+		t.Fatalf("second Delete err = %v, want ErrSecretNotFound", err)
+	}
+
+	dirInfo, err := os.Stat(store.dir)
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("secrets dir mode = %v (%v), want 0700", dirInfo.Mode().Perm(), err)
+	}
+	for _, f := range []string{secretsIndexFile, secretsValuesFile} {
+		fi, err := os.Stat(filepath.Join(store.dir, f))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %v (%v), want 0600", f, fi.Mode().Perm(), err)
+		}
+	}
+	idx, _ := os.ReadFile(filepath.Join(store.dir, secretsIndexFile))
+	if strings.Contains(string(idx), "rotated") || strings.Contains(string(idx), "v2") {
+		t.Fatalf("index file holds a value:\n%s", idx)
+	}
+}
+
+func TestSecretStore_RefusesLooseOrSymlinkedFiles(t *testing.T) {
+	store := secretsUseConfig(t, nil)
+	secretsSet(t, store, "k", "value-loose")
+	values := filepath.Join(store.dir, secretsValuesFile)
+
+	if err := os.Chmod(values, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := store.Get("k")
+	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("Get with a 0644 values file: err = %v, want a refusal", err)
+	}
+	if strings.Contains(err.Error(), "value-loose") {
+		t.Fatalf("error quotes the value: %v", err)
+	}
+	if err := os.Chmod(values, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// A symlinked values file is refused for reads and writes.
+	target := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := os.Rename(values, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, values); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get("k"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("Get through a symlink: err = %v, want a refusal", err)
+	}
+	if err := store.Set("k2", []byte("x")); err == nil {
+		t.Fatalf("Set through a symlinked values file succeeded")
+	}
+
+	// A corrupt file's error must not quote its content.
+	if err := os.Remove(values); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(values, []byte(`{"k": "value-corrupt`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Get("k"); err == nil || strings.Contains(err.Error(), "value-corrupt") {
+		t.Fatalf("corrupt values file: err = %v, want a refusal that does not quote the file", err)
+	}
+}
+
+func TestSecretStore_Validation(t *testing.T) {
+	store := secretsUseConfig(t, nil)
+	for _, name := range []string{"", ".hidden", "-x", "a b", "a/b", "a$(x)", "a'b", strings.Repeat("a", 65), "ü"} {
+		if err := store.Set(name, []byte("v")); err == nil {
+			t.Errorf("Set(%q) accepted an invalid name", name)
+		}
+	}
+	for _, name := range []string{"a", "OPENAI", "gh_token.deck-1", strings.Repeat("a", 64)} {
+		if err := ValidateSecretName(name); err != nil {
+			t.Errorf("ValidateSecretName(%q) = %v", name, err)
+		}
+	}
+	for _, v := range [][]byte{nil, {}, []byte("a\x00b"), make([]byte, secretValueMaxBytes+1)} {
+		if err := store.Set("ok", v); err == nil {
+			t.Errorf("Set accepted an invalid value of %d bytes", len(v))
+		}
+	}
+	if _, err := OpenSecretStore("x", "vault9"); err == nil {
+		t.Errorf("unknown backend accepted")
+	}
+}
+
+// secretsFakeCLI puts fake `security` and `secret-tool` on PATH. Each logs
+// its argv to argv.log; values live in files under dir.
+func secretsFakeCLI(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available for the fake keychain CLIs")
+	}
+	dir := t.TempDir()
+	security := `#!/usr/bin/env python3
+import os, sys, binascii, shlex
+d = os.environ["FAKE_KEYCHAIN_DIR"]
+open(os.path.join(d, "argv.log"), "a").write(" ".join(sys.argv[1:]) + "\n")
+def path(svc, acct): return os.path.join(d, "kc-" + svc.replace(":", "_") + "-" + acct)
+def opt(args, flag):
+    return args[args.index(flag) + 1] if flag in args else None
+if sys.argv[1] == "-i":
+    for line in sys.stdin:
+        a = shlex.split(line)
+        if a and a[0] == "add-generic-password":
+            open(path(opt(a, "-s"), opt(a, "-a")), "wb").write(binascii.unhexlify(opt(a, "-X")))
+    sys.exit(0)
+a = sys.argv[1:]
+p = path(opt(a, "-s"), opt(a, "-a"))
+if a[0] == "find-generic-password":
+    if not os.path.exists(p): sys.exit(44)
+    sys.stdout.write(open(p).read() + "\n"); sys.exit(0)
+if a[0] == "delete-generic-password":
+    if not os.path.exists(p): sys.exit(44)
+    os.remove(p); sys.exit(0)
+sys.exit(2)
+`
+	secretTool := `#!/usr/bin/env python3
+import os, sys
+d = os.environ["FAKE_KEYCHAIN_DIR"]
+open(os.path.join(d, "argv.log"), "a").write(" ".join(sys.argv[1:]) + "\n")
+a = sys.argv[1:]
+attrs = [x for x in a[1:] if not x.startswith("--label")]
+p = os.path.join(d, "ss-" + "-".join(attrs))
+if a[0] == "store":
+    open(p, "w").write(sys.stdin.read()); sys.exit(0)
+if a[0] == "lookup":
+    if not os.path.exists(p): sys.exit(1)
+    sys.stdout.write(open(p).read()); sys.exit(0)
+if a[0] == "clear":
+    if os.path.exists(p): os.remove(p)
+    sys.exit(0)
+sys.exit(2)
+`
+	for name, body := range map[string]string{"security": security, "secret-tool": secretTool} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("FAKE_KEYCHAIN_DIR", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return dir
+}
+
+func TestSecretStore_KeychainBackendsKeepValueOffArgv(t *testing.T) {
+	for _, backend := range []string{SecretBackendKeychain, SecretBackendLibsecret} {
+		t.Run(backend, func(t *testing.T) {
+			fake := secretsFakeCLI(t)
+			store := secretsUseConfig(t, &UserConfig{Secrets: SecretsSettings{Backend: backend}})
+			if store.Backend() != backend {
+				t.Fatalf("backend = %s, want %s", store.Backend(), backend)
+			}
+			const value = "kc-VALUE-\"quoted\" 'x' $(id)"
+			secretsSet(t, store, "anthropic", value)
+			got, err := store.Get("anthropic")
+			if err != nil || string(got) != value {
+				t.Fatalf("Get = %q, %v", got, err)
+			}
+			infos, _ := store.List()
+			if len(infos) != 1 || infos[0].Backend != backend {
+				t.Fatalf("List = %+v", infos)
+			}
+			if _, err := os.Stat(filepath.Join(store.dir, secretsValuesFile)); !os.IsNotExist(err) {
+				t.Errorf("keychain backend also wrote the plaintext values file (err %v)", err)
+			}
+			if err := store.Delete("anthropic"); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			if _, err := store.Get("anthropic"); !errors.Is(err, ErrSecretNotFound) {
+				t.Fatalf("Get after Delete err = %v", err)
+			}
+			argv, _ := os.ReadFile(filepath.Join(fake, "argv.log"))
+			if len(argv) == 0 {
+				t.Fatalf("fake %s never ran", backend)
+			}
+			if strings.Contains(string(argv), "kc-VALUE") || strings.Contains(string(argv), fmt.Sprintf("%x", value)) {
+				t.Fatalf("the value reached the keychain CLI's argv:\n%s", argv)
+			}
+		})
+	}
+}
+
+func TestSecretEnv_ToolEnvRefReachesProcessNotCommandLine(t *testing.T) {
+	const value = "sk-tool-SECRET 'quoted' $HOME"
+	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
+		"SEC_API_KEY": "secret:openai",
+		"PLAIN_VAR":   "plain-value",
+	}}}})
+	secretsSet(t, store, "openai", value)
+	logs := loc4CaptureLogs(t)
+
+	inst := &Instance{ID: "sec-tool-inst", Title: "sec", Tool: "sectool", ProjectPath: t.TempDir()}
+	prefix := inst.buildEnvSourceCommand()
+	if strings.Contains(prefix, "sk-tool-SECRET") || strings.Contains(prefix, "secret:openai") {
+		t.Fatalf("secret value or ref is in the pane command line:\n%s", prefix)
+	}
+	if got := loc4RunPrefix(t, prefix, "SEC_API_KEY"); got != value {
+		t.Fatalf("secret did not reach the process: got %q", got)
+	}
+	if got := loc4RunPrefix(t, prefix, "PLAIN_VAR"); got != "plain-value" {
+		t.Fatalf("plain env lost: got %q", got)
+	}
+	if again := inst.buildEnvSourceCommand(); again != prefix {
+		t.Errorf("command is not deterministic across builds:\n%s\n%s", prefix, again)
+	}
+	if strings.Contains(logs.String(), "sk-tool-SECRET") {
+		t.Fatalf("logs carry the secret:\n%s", logs.String())
+	}
+	dir, _ := runtimeDataPath(launchEnvDirName)
+	entries, _ := os.ReadDir(dir)
+	if len(entries) == 0 {
+		t.Fatalf("no launch env file")
+	}
+	for _, e := range entries {
+		fi, _ := e.Info()
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("launch env file %s mode %v, want 0600", e.Name(), fi.Mode().Perm())
+		}
+	}
+}
+
+func TestSecretEnv_GroupAndRestartRefs(t *testing.T) {
+	store := secretsUseConfig(t, &UserConfig{Groups: map[string]GroupSettings{
+		"work": {Claude: GroupClaudeSettings{Env: map[string]string{"GROUP_KEY": "secret:grp"}}},
+	}})
+	secretsSet(t, store, "grp", "group-SECRET-1")
+	secretsSet(t, store, "rst", "restart-SECRET-2")
+
+	inst := &Instance{ID: "sec-grp-inst", Title: "g", Tool: "claude", GroupPath: "work", ProjectPath: t.TempDir(),
+		restartEnv: map[string]string{"RESTART_KEY": "secret:rst"}}
+	prefix := inst.buildEnvSourceCommand()
+	for _, leaked := range []string{"group-SECRET-1", "restart-SECRET-2"} {
+		if strings.Contains(prefix, leaked) {
+			t.Fatalf("%s is in the command line:\n%s", leaked, prefix)
+		}
+	}
+	if got := loc4RunPrefix(t, prefix, "GROUP_KEY"); got != "group-SECRET-1" {
+		t.Fatalf("group secret: got %q", got)
+	}
+	if got := loc4RunPrefix(t, prefix, "RESTART_KEY"); got != "restart-SECRET-2" {
+		t.Fatalf("restart secret: got %q", got)
+	}
+	// `group show --resolved` (JSON) shows the ref, not the value.
+	if res := ResolveGroupClaude("work"); res.Env["GROUP_KEY"] != "secret:grp" {
+		t.Fatalf("ResolveGroupClaude env = %v, want the ref", res.Env)
+	}
+	// The restart-only path (generic resume command) resolves too.
+	if p := inst.buildRestartEnvPrefix(); strings.Contains(p, "restart-SECRET-2") || loc4RunPrefix(t, p, "RESTART_KEY") != "restart-SECRET-2" {
+		t.Fatalf("buildRestartEnvPrefix: %s", p)
+	}
+}
+
+func TestSecretEnv_MissingSecretWarnsByName(t *testing.T) {
+	secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
+		"MISSING_KEY": "secret:nope",
+		"BAD_REF":     "secret:a$(touch PWNED)",
+		"PLAIN_VAR":   "p",
+	}}}})
+	inst := &Instance{ID: "sec-missing-inst", Title: "m", Tool: "sectool", ProjectPath: t.TempDir()}
+	prefix := inst.buildEnvSourceCommand()
+	out, err := exec.Command("bash", "-c", prefix+`printf '[%s][%s][%s]' "${MISSING_KEY-unset}" "${BAD_REF-unset}" "$PLAIN_VAR"`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	s := string(out)
+	if !strings.Contains(s, "[unset][unset][p]") {
+		t.Fatalf("missing / invalid refs must leave the variable unset, plain kept: %s", s)
+	}
+	if !strings.Contains(s, `secret "nope" not found`) || !strings.Contains(s, "secret set nope") {
+		t.Fatalf("pane warning should name the secret and the fix:\n%s", s)
+	}
+	if strings.Contains(prefix, "touch PWNED") {
+		t.Fatalf("an invalid ref name was spliced into the command:\n%s", prefix)
+	}
+}
+
+func TestSecretEnv_RemoteAndSandboxRefuseSecrets(t *testing.T) {
+	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
+		"SEC_API_KEY": "secret:openai",
+		"PLAIN_VAR":   "plain-remote",
+	}}}})
+	secretsSet(t, store, "openai", "sk-remote-SECRET")
+	cases := map[string]*Instance{
+		"ssh":     {ID: "sec-ssh", Title: "s", Tool: "sectool", ProjectPath: t.TempDir(), SSHHost: "example-host"},
+		"sandbox": {ID: "sec-sbx", Title: "s", Tool: "sectool", ProjectPath: t.TempDir(), Sandbox: &SandboxConfig{Enabled: true}},
+	}
+	for name, inst := range cases {
+		t.Run(name, func(t *testing.T) {
+			logs := loc4CaptureLogs(t)
+			prefix := inst.buildEnvSourceCommand()
+			if strings.Contains(prefix, "sk-remote-SECRET") {
+				t.Fatalf("%s session carries the secret inline:\n%s", name, prefix)
+			}
+			if !strings.Contains(prefix, "export PLAIN_VAR='plain-remote'") {
+				t.Fatalf("plain env lost:\n%s", prefix)
+			}
+			if !strings.Contains(prefix, "secrets not applied") || !strings.Contains(prefix, "SEC_API_KEY (secret:openai)") {
+				t.Fatalf("no pane warning naming the refused secret:\n%s", prefix)
+			}
+			if strings.Contains(logs.String(), "sk-remote-SECRET") {
+				t.Fatalf("logs carry the secret:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// TestSecretEnv_LiveRestartNoValueInArgvOrLogs restarts a real session (the
+// isolated tmux server from TestMain) with a secret ref and checks the value
+// reaches the process but not /proc/*/cmdline of any process, the pane's
+// start command or the logs.
+func TestSecretEnv_LiveRestartNoValueInArgvOrLogs(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	store := secretsUseConfig(t, nil)
+	const value = "sk-live-SECRET-c0ffee"
+	secretsSet(t, store, "live", value)
+
+	projectDir := t.TempDir()
+	stubDir := t.TempDir()
+	seenLog := filepath.Join(t.TempDir(), "seen.log")
+	stub := "#!/bin/sh\nif [ \"$1\" = \"session\" ]; then printf '[]\\n'; exit 0; fi\nprintf '%s' \"$SEC_LIVE_TOKEN\" > \"$SEC_SEEN\"\nsleep 30\n"
+	if err := os.WriteFile(filepath.Join(stubDir, "opencode"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubPATH := stubDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	t.Setenv("PATH", stubPATH)
+
+	tmuxName := fmt.Sprintf("agentdeck-secret-live-%d", time.Now().UnixNano())
+	if out, err := exec.Command("tmux", "new-session", "-d", "-s", tmuxName, "-c", projectDir, "sleep 30").CombinedOutput(); err != nil {
+		t.Fatalf("start isolated tmux session: %v (%s)", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("tmux", "kill-session", "-t", tmuxName).Run() })
+
+	inst := NewInstanceWithTool("secret-live", projectDir, "opencode")
+	inst.ID = "secret-live-instance"
+	inst.OpenCodeSessionID = "ses_SECRET"
+	inst.tmuxSession = tmux.ReconnectSessionLazy(tmuxName, tmuxName, projectDir, "opencode", "waiting")
+
+	logs := loc4CaptureLogs(t)
+	t.Cleanup(func() { loc4RetireSpawnWatchers(inst) })
+	if err := inst.RestartWithEnv(map[string]string{
+		"SEC_LIVE_TOKEN": "secret:live",
+		"SEC_SEEN":       seenLog,
+		"PATH":           stubPATH,
+	}); err != nil {
+		t.Fatalf("RestartWithEnv: %v", err)
+	}
+	var seen []byte
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if seen, _ = os.ReadFile(seenLog); len(seen) > 0 {
+			break
+		}
+	}
+	if string(seen) != value {
+		t.Fatalf("restarted process did not receive the secret: got %q", seen)
+	}
+
+	// Every process's argv, while the pane runs.
+	if runtime.GOOS == "linux" {
+		procs, _ := filepath.Glob("/proc/[0-9]*/cmdline")
+		checked := 0
+		for _, p := range procs {
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			checked++
+			if strings.Contains(string(b), value) {
+				t.Errorf("%s carries the secret: %q", p, strings.ReplaceAll(string(b), "\x00", " "))
+			}
+		}
+		if checked == 0 {
+			t.Errorf("read no /proc/*/cmdline")
+		}
+	}
+	paneCmd, err := exec.Command("tmux", "display-message", "-p", "-t", tmuxName+":", "#{pane_start_command}").Output()
+	if err != nil {
+		t.Fatalf("read pane start command: %v", err)
+	}
+	if strings.Contains(string(paneCmd), value) {
+		t.Errorf("pane start command carries the secret:\n%s", paneCmd)
+	}
+	tmuxEnv, _ := exec.Command("tmux", "show-environment", "-t", tmuxName).Output()
+	if strings.Contains(string(tmuxEnv), value) {
+		t.Errorf("tmux session environment carries the secret")
+	}
+	loc4RetireSpawnWatchers(inst)
+	loc4RequireNoLiveSpawnWatchers(t, inst)
+	if strings.Contains(logs.String(), value) {
+		t.Errorf("logs carry the secret:\n%s", logs.String())
+	}
+}
