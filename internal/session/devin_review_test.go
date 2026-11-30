@@ -210,3 +210,123 @@ func TestDevinLegacyToolsEntryKeepsCommandAndWrapper(t *testing.T) {
 		t.Errorf("builtinOverrideFields(devin) = applied %v, ignored %v, want command and wrapper honored", applied, ignored)
 	}
 }
+
+// Review round 2 (#3346).
+
+// The epoch and the bound a scan runs under come from one observation: a
+// fresh restart racing the read never pairs the previous spawn's bound with
+// the new epoch.
+func TestDevinScanStart_EpochAndBoundFromOneObservation(t *testing.T) {
+	inst := &Instance{ID: "devin-scan-start", Tool: "devin", DevinStartedAt: time.Now().UnixMilli()}
+	before := inst.devinCurrentEpoch()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		inst.clearDevinBinding()
+	}()
+	for k := 0; k < 1000; k++ {
+		epoch, bound := inst.devinScanStart()
+		if epoch != before && !bound.IsZero() {
+			t.Fatalf("scan start paired the new epoch %d with the previous spawn's bound %v", epoch, bound)
+		}
+	}
+	<-done
+	if epoch, bound := inst.devinScanStart(); epoch == before || !bound.IsZero() {
+		t.Fatalf("after the clear: epoch %d (was %d), bound %v, want a new epoch and no bound", epoch, before, bound)
+	}
+}
+
+// Two unbound instances in one directory racing for the same row: exactly
+// one claims it, in memory and in the store.
+func TestClaimDevinSession_TwoInstancesOneConversation(t *testing.T) {
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	storage, err := NewStorageWithProfile("_devin_claim_race")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	prev := statedb.GetGlobal()
+	statedb.SetGlobal(storage.GetDB())
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+
+	start := time.Now().Add(-time.Minute)
+	a := NewInstanceWithTool("devin-a", ws, "devin")
+	b := NewInstanceWithTool("devin-b", ws, "devin")
+	for _, inst := range []*Instance{a, b} {
+		inst.GroupPath, inst.LastStartedAt, inst.tmuxSession = DefaultGroupPath, start, nil
+	}
+	instances := []*Instance{a, b}
+	if err := storage.SaveWithGroups(instances, NewGroupTree(instances)); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	writeDevinFixtureSession(t, dbPath, "only-conversation", ws, time.Now(), time.Now(), "")
+
+	var wg sync.WaitGroup
+	gate := make(chan struct{})
+	for _, inst := range instances {
+		wg.Add(1)
+		go func(inst *Instance) {
+			defer wg.Done()
+			<-gate
+			epoch, bound := inst.devinScanStart()
+			inst.claimDevinSession(bound, nil, epoch)
+		}(inst)
+	}
+	close(gate)
+	wg.Wait()
+	if got := []string{a.devinBindingID(), b.devinBindingID()}; (got[0] == "") == (got[1] == "") {
+		t.Fatalf("bindings = %q, want exactly one instance to hold only-conversation", got)
+	}
+
+	// The store's conditional claim, the cross-process guard, refuses an id
+	// another instance holds even without the in-process lock.
+	claimed, err := storage.GetDB().ClaimDevinSessionBinding("devin-c-missing-row", "only-conversation", time.Now())
+	if err != nil || !claimed {
+		t.Fatalf("an instance with no row claimed = %v, %v, want true", claimed, err)
+	}
+	loser := a
+	if a.devinBindingID() != "" {
+		loser = b
+	}
+	if claimed, err := storage.GetDB().ClaimDevinSessionBinding(loser.ID, "only-conversation", time.Now()); err != nil || claimed {
+		t.Fatalf("store claim of a held id = %v, %v, want false", claimed, err)
+	}
+}
+
+// A fresh restart that lands while a bind is between its epoch check and
+// publishing waits for the bind, then removes it, so the previous id is not
+// left bound (the clear also writes the empty binding to the store and
+// unsets DEVIN_SESSION_ID).
+func TestRecordDevinSession_FreshRestartCannotLandMidPublish(t *testing.T) {
+	inst := &Instance{ID: "devin-mid-publish", Tool: "devin", tmuxSession: nil}
+	paused, release := make(chan struct{}), make(chan struct{})
+	old := devinRecordPublishing
+	devinRecordPublishing = func(*Instance) {
+		close(paused)
+		<-release
+	}
+	t.Cleanup(func() { devinRecordPublishing = old })
+
+	epoch := inst.devinCurrentEpoch()
+	recorded := make(chan bool, 1)
+	go func() { recorded <- inst.recordDevinSession("previous-conversation", nil, epoch) }()
+	<-paused
+
+	cleared := make(chan struct{})
+	go func() {
+		defer close(cleared)
+		inst.clearSessionBindingForFreshStart()
+	}()
+	select {
+	case <-cleared:
+		t.Fatal("the fresh-restart clear ran while a bind was mid-publish")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-recorded
+	<-cleared
+	if sid := inst.devinBindingID(); sid != "" {
+		t.Fatalf("binding after the fresh restart = %q, want none", sid)
+	}
+}

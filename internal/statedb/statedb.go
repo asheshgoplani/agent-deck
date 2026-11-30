@@ -1747,6 +1747,47 @@ func (s *StateDB) WriteDevinSessionBinding(id, sessionID string, detectedAt time
 	return s.writeHarnessSessionBinding(id, sessionID, "devin", detectedAt)
 }
 
+// ClaimDevinSessionBinding records sessionID as instance id's Devin session
+// unless another instance already holds it, deciding in one conditional
+// UPDATE so two instances, or two processes sharing this store, cannot both
+// claim one conversation. claimed is false when another instance holds it.
+// An instance with no row yet has nothing to conflict in and claims.
+func (s *StateDB) ClaimDevinSessionBinding(id, sessionID string, detectedAt time.Time) (claimed bool, err error) {
+	err = withBusyRetry(func() error {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		res, err := tx.Exec(
+			`UPDATE instances
+			   SET tool_data = json_set(COALESCE(tool_data, '{}'),
+			         '$.devin_session_id', ?, '$.devin_detected_at', ?)
+			 WHERE id = ? AND NOT EXISTS (
+			   SELECT 1 FROM instances o WHERE o.id != ?
+			      AND (CASE WHEN json_valid(o.tool_data) THEN json_extract(o.tool_data, '$.devin_session_id') END) = ?)`,
+			sessionID, detectedAt.Unix(), id, id, sessionID,
+		)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			var rows int
+			if err := tx.QueryRow(`SELECT count(*) FROM instances WHERE id = ?`, id).Scan(&rows); err != nil {
+				return err
+			}
+			claimed = rows == 0
+			return tx.Commit()
+		}
+		if err := upsertSessionLink(tx, id, "devin", sessionID, "", true, detectedAt); err != nil {
+			return err
+		}
+		claimed = true
+		return tx.Commit()
+	})
+	return claimed, err
+}
+
 // DevinSessionIDsBoundElsewhere returns the Devin session ids that instances
 // other than exceptID have recorded (tool_data devin_session_id), in one
 // query. Devin session discovery skips them, so two devin sessions sharing a

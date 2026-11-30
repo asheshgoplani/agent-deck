@@ -151,7 +151,6 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		// RestartFresh never reaches killInternal, so the clear stops the
 		// post-spawn detector itself (clearDevinBinding).
 		i.clearDevinBinding()
-		i.persistDevinSessionBinding("")
 	}
 
 	if i.Tool == "hermes" {

@@ -419,6 +419,10 @@ type Instance struct {
 	// devinEpoch advances on every fresh devin spawn and fresh-restart clear;
 	// a discovery started under an older epoch cannot bind (devin.go).
 	devinEpoch uint64
+	// devinLifeMu is the binding's lifecycle guard: recordDevinSession holds
+	// it from its epoch check through publishing, clearDevinBinding and
+	// beginDevinSpawn while they advance the epoch. Taken before devinMu.
+	devinLifeMu sync.Mutex
 
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly
