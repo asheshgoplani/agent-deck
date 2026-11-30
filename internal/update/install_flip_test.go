@@ -39,12 +39,17 @@ func TestInstallSelfUpdateBinary_RecordsFlipPathAndTime(t *testing.T) {
 	}
 }
 
-// A failed install never flipped, so it records nothing.
+// A failed install never flipped, so it records nothing. The rename is
+// what fails here (the target is a non-empty directory): the new binary is
+// staged, but nothing was replaced.
 func TestInstallSelfUpdateBinary_FailedInstallRecordsNoFlip(t *testing.T) {
 	TakeInstallFlip()
-	execPath := filepath.Join(t.TempDir(), "missing-dir", "agent-deck")
+	execPath := filepath.Join(t.TempDir(), "agent-deck")
+	if err := os.MkdirAll(filepath.Join(execPath, "keep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := installSelfUpdateBinary(execPath, []byte("new")); err == nil {
-		t.Fatal("install into a missing dir must fail")
+		t.Fatal("renaming over a non-empty directory must fail")
 	}
 	if flip, ok := TakeInstallFlip(); ok {
 		t.Errorf("failed install recorded flip %+v", flip)
