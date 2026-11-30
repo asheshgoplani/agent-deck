@@ -41,10 +41,11 @@ import (
 // the default stays flag-free so the operator can answer it in the pane.
 const defaultDevinCommand = "devin"
 
-// GetDevinCommand returns the devin command to launch. There is no [devin]
-// config section; the default is the bare binary.
+// GetDevinCommand returns the devin command to launch: the command of a
+// [tools.devin] entry, which users set while devin was a custom tool and
+// which stays honored now that it is built in, else the bare binary.
 func GetDevinCommand() string {
-	return defaultDevinCommand
+	return GetToolCommand("devin")
 }
 
 // buildDevinCommand builds the launch command for a Devin session.
@@ -96,20 +97,84 @@ func (i *Instance) buildDevinResumeCommand(sessionID string) string {
 // restart cannot rebind to an older unrelated conversation). A discovery hit
 // is recorded so the next restart does not have to scan again.
 func (i *Instance) devinResumeTarget() string {
-	if sid := strings.TrimSpace(i.DevinSessionID); sid != "" {
+	if sid := i.devinRecordedResumeID(); sid != "" {
 		return sid
 	}
+	epoch := i.devinCurrentEpoch()
 	sid := i.discoverDevinSession(i.devinDiscoveryBound())
 	if sid == "" {
 		return ""
 	}
-	i.DevinSessionID = sid
-	i.DevinDetectedAt = time.Now()
-	i.persistDevinSessionBinding(sid)
-	if i.tmuxSession != nil {
-		_ = i.tmuxSession.SetEnvironment("DEVIN_SESSION_ID", sid)
+	i.recordDevinSession(sid, nil, epoch)
+	return i.devinBindingID()
+}
+
+// devinRecordedResumeID is the conversation this instance already owns: its
+// Devin binding, else the generic session id a legacy [tools.devin] entry
+// with resume_flag recorded before devin was built in (scope-checked by
+// GetGenericSessionID). "" when neither exists.
+func (i *Instance) devinRecordedResumeID() string {
+	if sid := i.devinBindingID(); sid != "" {
+		return sid
 	}
+	return strings.TrimSpace(i.GetGenericSessionID())
+}
+
+// devinStartCommand is the launch command of Start and StartWithMessage:
+// resume the conversation this instance owns when it has one, so a stopped
+// session that is started again continues it instead of opening a new one
+// detection would then never capture. Otherwise a fresh launch, stamped as a
+// new spawn for the discovery bound.
+func (i *Instance) devinStartCommand() string {
+	if sid := i.devinRecordedResumeID(); sid != "" {
+		return i.buildDevinResumeCommand(sid)
+	}
+	i.beginDevinSpawn()
+	return i.buildDevinCommand(i.Command)
+}
+
+// beginDevinSpawn stamps a fresh devin launch: DevinStartedAt lower-bounds
+// the sessions.db scan, and the new epoch makes any discovery still in
+// flight for the previous spawn unable to bind (recordDevinSession).
+func (i *Instance) beginDevinSpawn() {
+	i.devinMu.Lock()
+	i.DevinStartedAt = time.Now().UnixMilli()
+	i.devinEpoch++
+	i.devinMu.Unlock()
+}
+
+// clearDevinBinding drops the binding for a fresh restart. It first stops
+// and joins the post-spawn detector, and bumps the epoch, so neither that
+// detector nor a status-pass lookup already in flight can record the old
+// conversation after the clear.
+func (i *Instance) clearDevinBinding() {
+	i.stopDevinDetection()
+	i.devinMu.Lock()
+	i.DevinSessionID = ""
+	i.DevinDetectedAt = time.Time{}
+	i.DevinStartedAt = 0
+	i.lastDevinScanAt = time.Time{}
+	i.devinEpoch++
+	i.devinMu.Unlock()
+}
+
+// devinBinding snapshots the recorded binding: both fields from one
+// observation, read under devinMu like every write to them.
+func (i *Instance) devinBinding() (sessionID string, detectedAt time.Time) {
+	i.devinMu.Lock()
+	defer i.devinMu.Unlock()
+	return strings.TrimSpace(i.DevinSessionID), i.DevinDetectedAt
+}
+
+func (i *Instance) devinBindingID() string {
+	sid, _ := i.devinBinding()
 	return sid
+}
+
+func (i *Instance) devinCurrentEpoch() uint64 {
+	i.devinMu.Lock()
+	defer i.devinMu.Unlock()
+	return i.devinEpoch
 }
 
 // devinDiscoveryBound is the earliest a session row this instance's current
@@ -118,8 +183,11 @@ func (i *Instance) devinResumeTarget() string {
 // that never started here or in a saved row).
 func (i *Instance) devinDiscoveryBound() time.Time {
 	bound := i.LastStartedAt
-	if i.DevinStartedAt > 0 {
-		if t := time.UnixMilli(i.DevinStartedAt); t.After(bound) {
+	i.devinMu.Lock()
+	started := i.DevinStartedAt
+	i.devinMu.Unlock()
+	if started > 0 {
+		if t := time.UnixMilli(started); t.After(bound) {
 			bound = t
 		}
 	}
@@ -151,9 +219,10 @@ var (
 )
 
 // devinDetector is a running post-spawn detector: closing stop ends it, and
-// done is closed once it has returned.
+// done is closed once it has returned. epoch is the spawn it belongs to.
 type devinDetector struct {
 	stop, done chan struct{}
+	epoch      uint64
 }
 
 // devinDetections tracks every detector goroutine, so tests that spawn devin
@@ -169,6 +238,7 @@ func (i *Instance) startDevinDetection() {
 	i.stopDevinDetection()
 	d := &devinDetector{stop: make(chan struct{}), done: make(chan struct{})}
 	i.devinMu.Lock()
+	d.epoch = i.devinEpoch
 	i.devinDetect = d
 	i.devinMu.Unlock()
 	devinDetections.Add(1)
@@ -215,7 +285,7 @@ func (i *Instance) detectDevinSessionAsync(d *devinDetector) {
 			return // bound already (restart discovery, PostStartSync, the status pass)
 		}
 		if sessionID := i.discoverDevinSession(bound); sessionID != "" {
-			if i.recordDevinSession(sessionID, d) {
+			if i.recordDevinSession(sessionID, d, d.epoch) {
 				sessionLog.Debug("devin_session_detected", slog.String("session_id", sessionID), slog.Int("attempt", attempt))
 			}
 			return
@@ -238,10 +308,11 @@ func (i *Instance) postStartSyncDevin(maxWait time.Duration) {
 	if bound.IsZero() {
 		return
 	}
+	epoch := i.devinCurrentEpoch()
 	deadline := time.Now().Add(maxWait)
 	for !i.devinSessionRecorded() {
 		if sessionID := i.discoverDevinSession(bound); sessionID != "" {
-			i.recordDevinSession(sessionID, nil)
+			i.recordDevinSession(sessionID, nil, epoch)
 			return
 		}
 		if !time.Now().Before(deadline) {
@@ -274,9 +345,13 @@ func (i *Instance) UpdateDevinSession() {
 		return
 	}
 	i.lastDevinScanAt = time.Now()
+	// The scan runs unlocked and is not joined by teardown; the epoch it
+	// started under is what keeps a result that lands after a fresh restart
+	// from binding the previous conversation.
+	epoch := i.devinEpoch
 	i.devinMu.Unlock()
 	if sessionID := i.discoverDevinSession(bound); sessionID != "" {
-		if i.recordDevinSession(sessionID, nil) {
+		if i.recordDevinSession(sessionID, nil, epoch) {
 			sessionLog.Debug("devin_session_detected_by_status_pass", slog.String("session_id", sessionID))
 		}
 	}
@@ -288,42 +363,47 @@ func (i *Instance) UpdateDevinSession() {
 // Without the skip, two devin sessions in one directory take the newest row
 // for both. The skip set is one state-db read per scan, not per row.
 func (i *Instance) discoverDevinSession(bound time.Time) string {
-	return findLatestDevinSession(i.EffectiveWorkingDir(), bound, i.devinSessionIDsBoundElsewhere())
+	taken, known := i.devinSessionIDsBoundElsewhere()
+	if !known {
+		return "" // peer ownership unknown this attempt: the next one retries
+	}
+	return findLatestDevinSession(i.EffectiveWorkingDir(), bound, taken)
 }
 
 // devinSessionIDsBoundElsewhere reads the devin ids other instances of this
-// instance's profile have recorded. It fails open (nil) when there is no
-// state database or the read fails: capture then behaves as before rather
-// than not at all.
-func (i *Instance) devinSessionIDsBoundElsewhere() map[string]bool {
-	var bound map[string]bool
+// instance's profile have recorded. known is false when the read failed:
+// binding without the exclusions could take another instance's
+// conversation, so discovery skips that attempt. Only a missing state
+// database (an instance with no profile store, where there are no peers to
+// read) is known with no exclusions.
+func (i *Instance) devinSessionIDsBoundElsewhere() (bound map[string]bool, known bool) {
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
 		var err error
 		bound, err = db.DevinSessionIDsBoundElsewhere(i.ID)
 		return err
 	})
-	if err != nil {
-		if !errors.Is(err, errNoStateDB) {
-			sessionLog.Debug("devin_bound_ids_read_failed", slog.String("instance_id", i.ID), slog.String("error", err.Error()))
-		}
-		return nil
+	switch {
+	case errors.Is(err, errNoStateDB):
+		return nil, true
+	case err != nil:
+		sessionLog.Debug("devin_bound_ids_read_failed", slog.String("instance_id", i.ID), slog.String("error", err.Error()))
+		return nil, false
 	}
-	return bound
+	return bound, true
 }
 
 func (i *Instance) devinSessionRecorded() bool {
-	i.devinMu.Lock()
-	defer i.devinMu.Unlock()
-	return strings.TrimSpace(i.DevinSessionID) != ""
+	return i.devinBindingID() != ""
 }
 
 // recordDevinSession binds sessionID as this instance's devin session
-// unless one is already recorded, or owner (the post-spawn detector that
-// found it, nil for the other paths) has been stopped or superseded. It
-// persists the binding and publishes DEVIN_SESSION_ID for restart.
-func (i *Instance) recordDevinSession(sessionID string, owner *devinDetector) bool {
+// unless one is already recorded, owner (the post-spawn detector that found
+// it, nil for the other paths) has been stopped or superseded, or a new
+// spawn or a fresh restart moved the epoch past the one the scan began in.
+// It persists the binding and publishes DEVIN_SESSION_ID for restart.
+func (i *Instance) recordDevinSession(sessionID string, owner *devinDetector, epoch uint64) bool {
 	i.devinMu.Lock()
-	if strings.TrimSpace(i.DevinSessionID) != "" || (owner != nil && i.devinDetect != owner) {
+	if strings.TrimSpace(i.DevinSessionID) != "" || (owner != nil && i.devinDetect != owner) || i.devinEpoch != epoch {
 		i.devinMu.Unlock()
 		return false
 	}

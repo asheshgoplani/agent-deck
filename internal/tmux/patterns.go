@@ -36,6 +36,15 @@ type ResolvedPatterns struct {
 	SpinnerActivePattern    *regexp.Regexp
 }
 
+// devinLiveBusyPattern matches Devin's live busy UI only: the status line,
+// which leads with its braille spinner ("⢀⣀ Running tools · 55s (esc twice
+// to interrupt)", captured live), or the busy composer placeholder
+// "❭ Guide Devin while it works". Transcript text that merely contains a
+// status word ("Running tools is optional.") has neither shape.
+const devinLiveBusyPattern = `(?m)^\s*(?:[\x{2800}-\x{28FF}]+\s+(?:Running tools|Subagent\(s\) running|Answering a side question|Retrying connection|.*esc twice to interrupt)|❭\s+Guide Devin while it works)`
+
+var devinLiveBusyRe = regexp.MustCompile(devinLiveBusyPattern)
+
 var kimiErrorBannerRe = regexp.MustCompile(`(?m)^\s*Error: \[[^\]\r\n]+\]`)
 
 // DefaultRawPatterns returns the built-in detection patterns for a known tool.
@@ -335,14 +344,9 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 		// for user input, so they are prompt patterns, not busy ones. The
 		// footer hint strings only render with the live idle composer.
 		return &RawPatterns{
-			BusyPatterns: []string{
-				"esc twice to interrupt",
-				"Guide Devin while it works",
-				"Running tools",
-				"Subagent(s) running",
-				"Answering a side question",
-				"Retrying connection",
-			},
+			// Busy only from the live UI (devinLiveBusyPattern): a status word
+			// quoted in the transcript must not hold an idle pane busy.
+			BusyPatterns: []string{"re:" + devinLiveBusyPattern},
 			PromptPatterns: []string{
 				"Ask Devin to build features, fix bugs, or work on your code",
 				"Type @ to mention files",

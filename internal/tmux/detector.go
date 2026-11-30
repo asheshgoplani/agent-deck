@@ -185,12 +185,12 @@ var ompApprovalPrompt = regexp.MustCompile(`(?m)^\s*Allow tool:\s`)
 // the needs-input banners. Anything unexplained falls through to the generic
 // shell heuristic rather than answering a hard "not ready".
 func (d *PromptDetector) hasDevinPrompt(content string) bool {
-	lower := strings.ToLower(content)
-	for _, cue := range devinBusyCues {
-		if strings.Contains(lower, cue) {
-			return false
-		}
+	// Busy only from the live status line or busy composer near the bottom
+	// (devinLiveBusyRe), never from a status word in the transcript.
+	if devinLiveBusyRe.MatchString(strings.Join(lastNLines(content, 25), "\n")) {
+		return false
 	}
+	lower := strings.ToLower(content)
 	for _, marker := range devinWaitingCues {
 		if strings.Contains(lower, marker) {
 			return true
@@ -199,17 +199,8 @@ func (d *PromptDetector) hasDevinPrompt(content string) bool {
 	return d.hasShellPrompt(content)
 }
 
-// devinBusyCues and devinWaitingCues mirror the devin preset's
-// BusyPatterns/PromptPatterns in patterns.go. Keep them in sync.
-var devinBusyCues = []string{
-	"esc twice to interrupt",
-	"guide devin while it works",
-	"running tools",
-	"subagent(s) running",
-	"answering a side question",
-	"retrying connection",
-}
-
+// devinWaitingCues mirror the devin preset's PromptPatterns in patterns.go;
+// its BusyPatterns are devinLiveBusyRe. Keep them in sync.
 var devinWaitingCues = []string{
 	"ask devin to build features, fix bugs, or work on your code",
 	"type @ to mention files",

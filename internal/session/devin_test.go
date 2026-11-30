@@ -181,6 +181,9 @@ func TestMatchTool_Devin_Negative(t *testing.T) {
 		"echo devintool",
 		"git -C /tmp/devin-proj status",
 		"cat devin.log",
+		// Argument positions: only a command word classifies (review of #3346).
+		"echo devin",
+		"my-wrapper devin --x",
 	} {
 		if got := r.Match(cmd); got == "devin" {
 			t.Errorf("Match(%q) = %q, should NOT match devin", cmd, got)

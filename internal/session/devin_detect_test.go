@@ -126,7 +126,7 @@ func TestDevinDetection_RestartSupersedesDetector(t *testing.T) {
 	default:
 		t.Fatal("starting a new detector left the previous spawn's detector running")
 	}
-	if inst.recordDevinSession("stale", old) {
+	if inst.recordDevinSession("stale", old, old.epoch) {
 		t.Fatal("a superseded detector could still bind a session")
 	}
 }

@@ -1298,8 +1298,11 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 	toolData = WriteAntigravityForkParentToToolData(toolData, antigravityForkParent)
 	// Devin's captured conversation id rides the same extras zone; a save that
 	// never observed the binding omits the key and MergeToolDataExtras keeps it.
-	toolData = WriteDevinSessionIDToToolData(toolData, inst.DevinSessionID)
-	toolData = WriteDevinDetectedAtToToolData(toolData, inst.DevinDetectedAt)
+	// One snapshot under devinMu: the post-spawn detector writes the pair
+	// concurrently with saves.
+	devinSID, devinDetectedAt := inst.devinBinding()
+	toolData = WriteDevinSessionIDToToolData(toolData, devinSID)
+	toolData = WriteDevinDetectedAtToToolData(toolData, devinDetectedAt)
 	toolData = WriteCrossHarnessLineageToToolData(toolData, inst.SupersededBy, inst.Supersedes)
 
 	return &statedb.InstanceRow{

@@ -148,12 +148,9 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 	if i.Tool == "devin" {
 		// Drop the recorded resume ID so the next launch starts a new devin
 		// session; its sessions.db row is captured by detection after spawn.
-		i.DevinSessionID = ""
-		i.DevinDetectedAt = time.Time{}
-		i.DevinStartedAt = 0
-		i.devinMu.Lock()
-		i.lastDevinScanAt = time.Time{}
-		i.devinMu.Unlock()
+		// RestartFresh never reaches killInternal, so the clear stops the
+		// post-spawn detector itself (clearDevinBinding).
+		i.clearDevinBinding()
 		i.persistDevinSessionBinding("")
 	}
 
@@ -1129,8 +1126,8 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if sid := i.devinResumeTarget(); sid != "" {
 			command = i.buildDevinResumeCommand(sid)
 		} else {
+			i.beginDevinSpawn()
 			command = i.buildDevinCommand(i.Command)
-			i.DevinStartedAt = time.Now().UnixMilli()
 		}
 	} else {
 		// Route to appropriate command builder based on tool
@@ -1273,7 +1270,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 
 	// Start async session ID detection for Devin (if no ID yet — the
 	// fresh-boot branch of the devin restart arm leaves it unset)
-	if i.Tool == "devin" && i.DevinSessionID == "" {
+	if i.Tool == "devin" && !i.devinSessionRecorded() {
 		i.startDevinDetection()
 	}
 
@@ -1605,6 +1602,14 @@ func (i *Instance) CanRestart() bool {
 		return true
 	}
 
+	// Devin resumes its recorded session with `--resume <id>` and starts
+	// fresh when none is recorded, so a live Devin session can always restart.
+	// Without this it fell through to CanRestartGeneric, which has no
+	// definition for the built-in name, and a live session was refused.
+	if i.Tool == "devin" {
+		return true
+	}
+
 	// Custom tools: check if they have session resume support
 	if i.CanRestartGeneric() {
 		return true
@@ -1632,6 +1637,11 @@ func (i *Instance) CanRestartFresh() bool {
 	// Hermes and Kimi fresh-restart discard the resume binding and start a new session.
 	if i.Tool == "hermes" || i.Tool == "kimi" {
 		return true
+	}
+	// Devin fresh-restart, like Antigravity's, is only meaningful when there
+	// is a recorded conversation to discard.
+	if i.Tool == "devin" {
+		return i.devinRecordedResumeID() != ""
 	}
 	// Antigravity fresh-restart is only meaningful when a binding exists to
 	// discard; otherwise every restart already starts a new conversation.

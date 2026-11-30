@@ -161,3 +161,23 @@ func TestPromptDetector_Devin(t *testing.T) {
 		t.Error("the generic fallback was lost")
 	}
 }
+
+// A status word quoted in the transcript is not the live status line: with
+// the idle composer below it the pane is waiting (review of #3346). A live
+// status line above a stale idle hint is still busy.
+func TestDevin_TranscriptStatusWordIsNotBusy(t *testing.T) {
+	transcriptQuote := "Running tools is optional.\n" + devinIdleComposer
+	d := NewPromptDetector("devin")
+	if !d.HasPrompt(transcriptQuote) {
+		t.Error("a transcript line starting with a status word held the idle pane busy")
+	}
+	if got := ClassifyPaneFrame("devin", transcriptQuote); got != FrameWaiting {
+		t.Errorf("ClassifyPaneFrame = %s, want %s", got, FrameWaiting)
+	}
+	if d.HasPrompt(devinBusyStatusLine + "\n" + devinIdleComposer) {
+		t.Error("the live status line above a stale idle hint no longer reads busy")
+	}
+	if got := ClassifyPaneFrame("devin", devinBusyStatusLine+"\n"+devinBusyComposer); got != FrameActive {
+		t.Errorf("ClassifyPaneFrame(busy) = %s, want %s", got, FrameActive)
+	}
+}

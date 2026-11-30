@@ -39,9 +39,12 @@ import (
 // museSessionsRootOverride). Production code uses the real resolution.
 var devinSessionsDBOverride string
 
-// devinDiscoverySkew tolerates clock skew between the instance's recorded
-// start time and a session row's created_at when bounding a scan.
-const devinDiscoverySkew = 5 * time.Minute
+// devinDiscoverySkew is the tolerance at the scan's lower bound. The store
+// and agent-deck share one host clock, so it only absorbs created_at's
+// whole-second precision against a millisecond start stamp. A wider window
+// let a conversation created shortly before this launch (with no new row
+// yet, because the user had not typed) qualify as this run's.
+const devinDiscoverySkew = time.Second
 
 // DevinSessionInfo is one discovered devin session row.
 type DevinSessionInfo struct {

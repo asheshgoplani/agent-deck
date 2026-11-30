@@ -416,6 +416,9 @@ type Instance struct {
 	devinMu         sync.Mutex
 	devinDetect     *devinDetector
 	lastDevinScanAt time.Time
+	// devinEpoch advances on every fresh devin spawn and fresh-restart clear;
+	// a discovery started under an older epoch cannot bind (devin.go).
+	devinEpoch uint64
 
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly
@@ -1820,11 +1823,9 @@ func (i *Instance) Start() (startErr error) {
 		}
 		command = i.buildPiCommand(i.Command)
 	case i.Tool == "devin":
-		command = i.buildDevinCommand(i.Command)
-		// Record start time for session ID detection (Unix millis): the
-		// sessions.db scan is lower-bounded by this so detection can only
-		// bind the session this run created.
-		i.DevinStartedAt = time.Now().UnixMilli()
+		// Resume the conversation this instance owns, else launch fresh and
+		// stamp the spawn that bounds detection (devinStartCommand).
+		command = i.devinStartCommand()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -2055,7 +2056,7 @@ func (i *Instance) Start() (startErr error) {
 	// Start async session ID detection for Devin
 	// This runs in background and captures the session ID once Devin writes
 	// its row to sessions.db
-	if i.Tool == "devin" && i.DevinSessionID == "" {
+	if i.Tool == "devin" && !i.devinSessionRecorded() {
 		i.startDevinDetection()
 	}
 
@@ -2267,11 +2268,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 		command = i.buildPiCommand(i.Command)
 	case i.Tool == "devin":
-		command = i.buildDevinCommand(i.Command)
-		// Record start time for session ID detection (Unix millis), as in
-		// Start(): the sessions.db scan is lower-bounded by this so detection
-		// can only bind the session this run created.
-		i.DevinStartedAt = time.Now().UnixMilli()
+		// Same as Start(): resume the owned conversation or launch fresh.
+		command = i.devinStartCommand()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -2459,7 +2457,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if IsCodexCompatible(i.Tool) {
 		i.startCodexDetection()
 	}
-	if i.Tool == "devin" && i.DevinSessionID == "" {
+	if i.Tool == "devin" && !i.devinSessionRecorded() {
 		i.startDevinDetection()
 	}
 
@@ -3218,7 +3216,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			// Devin writes its sessions row only when the first prompt is
 			// submitted, so retry id capture here until it shows up. SQLite
 			// I/O, so outside i.mu; UpdateDevinSession rate-limits itself.
-			if i.Tool == "devin" && i.DevinSessionID == "" {
+			if i.Tool == "devin" && !i.devinSessionRecorded() {
 				i.mu.Unlock()
 				i.UpdateDevinSession()
 				i.mu.Lock()

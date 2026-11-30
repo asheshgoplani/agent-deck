@@ -841,9 +841,9 @@ func (i *Instance) SyncSessionIDsToTmux() {
 		_ = i.tmuxSession.SetEnvironment("COPILOT_SESSION_ID", i.CopilotSessionID)
 	}
 
-	// Sync DevinSessionID
-	if i.DevinSessionID != "" {
-		_ = i.tmuxSession.SetEnvironment("DEVIN_SESSION_ID", i.DevinSessionID)
+	// Sync DevinSessionID (snapshot under devinMu; the detector writes it)
+	if sid := i.devinBindingID(); sid != "" {
+		_ = i.tmuxSession.SetEnvironment("DEVIN_SESSION_ID", sid)
 	}
 
 	// Custom [tools.*] resume id: re-publish so a restart that still has the
@@ -903,10 +903,12 @@ func (i *Instance) SyncSessionIDsFromTmux() {
 	}
 
 	if id, err := i.tmuxSession.GetEnvironment("DEVIN_SESSION_ID"); err == nil && id != "" {
+		i.devinMu.Lock()
 		i.DevinSessionID = id
 		if i.DevinDetectedAt.IsZero() {
 			i.DevinDetectedAt = time.Now()
 		}
+		i.devinMu.Unlock()
 	}
 
 	// Custom tool: pull the live conversation id into GenericSessionID +
