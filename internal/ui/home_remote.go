@@ -1133,8 +1133,17 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 	ctx, cancel := context.WithTimeout(h.ctx, 8*time.Second)
 	defer cancel()
 
+	// A tailnet peer Tailscale reports offline is not dialed: an ssh would
+	// only wait out its ConnectTimeout. Once Tailscale says it is back the
+	// probe dials again, and a successful probe ends the poll backoff
+	// (resumeRemotesBackOnline).
+	peers := h.loadTailscalePeers(ctx)
 	for name, rc := range config.Remotes {
 		if h.remoteAuthBlocked(name, rc) {
+			continue
+		}
+		if online, known := peers.Online(rc.Host); known && !online {
+			results[name] = session.RemoteLatency{Offline: true, MeasuredAt: time.Now()}
 			continue
 		}
 		wg.Add(1)
@@ -1160,6 +1169,15 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 	wg.Wait()
 
 	return remoteLatenciesFetchedMsg{latencies: results}
+}
+
+// loadTailscalePeers is session.LoadTailscalePeers; tests replace it with
+// h.tailscalePeersFn.
+func (h *Home) loadTailscalePeers(ctx context.Context) session.TailscalePeers {
+	if h.tailscalePeersFn != nil {
+		return h.tailscalePeersFn(ctx)
+	}
+	return session.LoadTailscalePeers(ctx)
 }
 
 // stampRemoteFetch marks a remote dialog fetch's answer with the generation

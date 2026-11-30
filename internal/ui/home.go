@@ -938,6 +938,8 @@ type Home struct {
 	// nil means a real SSHRunner; tests inject stubs to prove delivery
 	// timing without ssh.
 	newRemoteFetchRunner func(name string, rc session.RemoteConfig) remoteFetchRunner
+	// tailscalePeersFn replaces session.LoadTailscalePeers in tests.
+	tailscalePeersFn func(ctx context.Context) session.TailscalePeers
 	// remoteActionStarted records when each remote action was requested
 	// (keyed by remote, verb and target) so its footer line can report the
 	// time from keypress to the remote's confirmation, the number that
@@ -3705,7 +3707,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.lastRemoteLatencyFetch = time.Now()
 		h.remoteLatencyFetchBusy = false
 		h.remoteLatencyMu.Unlock()
-		return h, nil
+		return h, h.resumeRemotesBackOnline(msg.latencies)
 
 	case remoteUpdatedMsg:
 		if msg.err != nil {
@@ -8417,6 +8419,11 @@ func (h *Home) attachRemoteSession(remoteName, sessionID string) tea.Cmd {
 }
 
 func (h *Home) attachRemoteSessionWithShell(remoteName, sessionID, shellMode string) tea.Cmd {
+	// An offline host answers at once: no ssh is handed the terminal to
+	// print its dial timeout over the screen.
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
 	defer holdInputForExec()() // keys typed meanwhile belong to the remote pane
 	runner, err := remoteRunnerFor(remoteName)
 	if err != nil {

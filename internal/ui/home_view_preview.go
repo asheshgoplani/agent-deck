@@ -316,6 +316,9 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 	// a green "● running" for a remote whose poll failed or whose snapshot
 	// is stale (status-detection audit 2026-09-23).
 	switch view := h.remoteRowViewFor(item.RemoteName, rs.ID); {
+	case view.offline:
+		statusIcon, statusStyle = view.glyph(), DimStyle
+		statusLabel += " (offline)"
 	case view.unavailable:
 		statusIcon, statusStyle = "?", DimStyle
 		statusLabel += " (last known)"
