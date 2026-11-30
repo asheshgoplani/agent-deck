@@ -19,12 +19,18 @@ type DoneSignal struct {
 }
 
 // ParseDoneSentinel parses a single line. It returns the signal and true only
-// when the line contains the marker followed by a valid status=<ok|fail>.
-// A summary= field is optional; its value runs to the end of the line.
-// Anything that doesn't match — no marker, missing status, an unrecognized
-// status value — is rejected (ok=false) rather than guessed at.
+// when the line STARTS with the marker (after optional leading whitespace)
+// followed by a valid status=<ok|fail>. A summary= field is optional; its
+// value runs to the end of the line. Anything that doesn't match — no marker,
+// a marker after other text or inside quotes/backticks, missing status, an
+// unrecognized status value — is rejected (ok=false) rather than guessed at.
+//
+// Issue #3338: a session asserts only its OWN done. A coordinator that relays
+// its worker's record ("record received: `===AGENTDECK_DONE=== ...`") puts
+// the marker after other text or a quote character; that is a quote, not the
+// coordinator's own sentinel line.
 func ParseDoneSentinel(line string) (DoneSignal, bool) {
-	_, afterMarker, hasMarker := strings.Cut(line, DoneSentinelMarker)
+	afterMarker, hasMarker := strings.CutPrefix(strings.TrimLeft(line, " \t"), DoneSentinelMarker)
 	if !hasMarker {
 		return DoneSignal{}, false
 	}
@@ -55,15 +61,39 @@ func ParseDoneSentinel(line string) (DoneSignal, bool) {
 
 // ScanDoneSentinel scans multi-line text and returns the LAST line that parses
 // as a valid sentinel. Last-wins so a worker that retried (printing fail then
-// ok) reports its final outcome.
+// ok) reports its final outcome. Lines inside a fenced code block (``` or ~~~)
+// are quoted material, not the session's own line, and are skipped (#3338);
+// an unclosed fence hides everything after it.
 func ScanDoneSentinel(text string) (DoneSignal, bool) {
 	var found DoneSignal
 	var ok bool
+	fence := ""
 	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if f := fenceOpener(trimmed); f != "" {
+			fence = f
+			continue
+		}
 		if sig, valid := ParseDoneSentinel(line); valid {
 			found = sig
 			ok = true
 		}
 	}
 	return found, ok
+}
+
+// fenceOpener returns the fence token ("```" or "~~~") a line opens, or "".
+func fenceOpener(trimmed string) string {
+	for _, f := range []string{"```", "~~~"} {
+		if strings.HasPrefix(trimmed, f) {
+			return f
+		}
+	}
+	return ""
 }
