@@ -28,10 +28,12 @@ const WORKFLOWS = path.join(ROOT, '.github', 'workflows')
 // exactly what an approved fork run is for; they are not CI plumbing. Anything
 // else a run: step names must be SENSITIVE.
 const PRODUCT_PREFIXES = ['cmd/', 'internal/', 'conductor/', 'tests/web/', 'tests/eval/']
-// Dependency manifests and lockfiles are never exempt, even inside a product
-// directory: `npm ci` runs their install scripts and they decide which
-// third-party code a CI job pulls in, like go.mod / go.sum.
-const MANIFEST = /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|go\.(mod|sum))$/
+// Dependency manifests, lockfiles and npm / node version config are never
+// exempt, even inside a product directory: `npm ci` runs their install scripts
+// and reads the project .npmrc (registry, script-shell), setup-node reads
+// .nvmrc, and they decide which third-party code a CI job pulls in, like
+// go.mod / go.sum (nested modules included).
+const MANIFEST = /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.nvmrc|go\.(mod|sum|work|work\.sum))$/
 function exempt(p) { return !MANIFEST.test(p) && PRODUCT_PREFIXES.some(pre => p.startsWith(pre)) }
 
 // run: steps of a workflow file: { body, wd }. Handles `run: cmd`, quoted
@@ -404,4 +406,26 @@ test('dependency manifests are SENSITIVE even inside product directories', () =>
     'tests/e2e/package-lock.json', 'internal/web/static/package.json']
   const cls = classify(paths)
   for (const p of paths) assert.equal(cls.get(p), 'SENSITIVE', `${p} should be SENSITIVE`)
+})
+
+test('npm and node version config is SENSITIVE at any depth', () => {
+  const paths = ['.npmrc', 'tests/e2e/.npmrc', 'tests/web/.npmrc', 'internal/web/static/.npmrc',
+    '.nvmrc', 'tests/web/.nvmrc', 'internal/web/.nvmrc']
+  const cls = classify(paths)
+  for (const p of paths) assert.equal(cls.get(p), 'SENSITIVE', `${p} should be SENSITIVE`)
+  for (const p of paths) assert.ok(!exempt(p), `${p} must not be exempt as product code`)
+  const safe = ['docs/npmrc.md', 'internal/web/static/npmrc.js', 'docs/nvmrc.txt']
+  const sc = classify(safe)
+  for (const p of safe) assert.equal(sc.get(p), 'safe', `${p} should be safe`)
+})
+
+test('Go module files are SENSITIVE at any depth', () => {
+  const paths = ['go.mod', 'go.sum', 'go.work', 'sub/go.mod', 'internal/web/go.sum', 'tools/x/go.mod',
+    'cmd/agent-deck/go.mod', 'tests/eval/go.work.sum']
+  const cls = classify(paths)
+  for (const p of paths) assert.equal(cls.get(p), 'SENSITIVE', `${p} should be SENSITIVE`)
+  for (const p of paths) assert.ok(!exempt(p), `${p} must not be exempt as product code`)
+  const safe = ['internal/gomod.go', 'docs/go.mod.md', 'internal/web/go.summary.txt']
+  const sc = classify(safe)
+  for (const p of safe) assert.equal(sc.get(p), 'safe', `${p} should be safe`)
 })

@@ -37,6 +37,9 @@
 #           (PR 101's branch also has a closed PR 130, on an older commit: no
 #           effect)
 #   PR 122  the closed-PR lookup for its branch fails: held
+#   PR 123  safe, but its author is null (a deleted account): an empty field
+#           in the middle of a row must not shift the fields after it (head
+#           branch, base branch), so it is approved like PR 101
 #   PR 120  same-repo branch on aaa1 (not a fork): never listed, and it does
 #           not make PR 101 ambiguous (different head repo)
 #
@@ -92,6 +95,7 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   run_row 118 qqq1 CI rita/agent-deck pull_request b118 ""
   run_row 119 rrr1 CI sam/agent-deck pull_request "b119&x" ""
   run_row 122 sss1 CI tina/agent-deck pull_request b122 ""
+  run_row 123 ttt1 CI uma/agent-deck pull_request b123 ""
 } | tsv_to_json '{total_count: length, workflow_runs: map({id: (.[0] | tonumber), head_sha: .[1], name: .[2], head_repository: {full_name: .[3]}, event: .[4], head_branch: .[5], pull_requests: ((.[6] // "") | if . == "" then [] else split(",") | map({number: tonumber}) end), status: "completed", conclusion: "action_required"})}' > "$TMP/fx/runs.json"
 # Open PRs: number, head sha, head repo, author, title, fork, head branch,
 # base branch. PR 120 is a same-repo branch (not a fork) and is never listed.
@@ -115,8 +119,9 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   echo "118${TAB}qqq1${TAB}rita/agent-deck${TAB}rita${TAB}fix: short compare${TAB}true${TAB}b118${TAB}main"
   echo "119${TAB}rrr1${TAB}sam/agent-deck${TAB}sam${TAB}fix: reopened as new PR${TAB}true${TAB}b119&x${TAB}main"
   echo "122${TAB}sss1${TAB}tina/agent-deck${TAB}tina${TAB}fix: closed lookup fails${TAB}true${TAB}b122${TAB}main"
+  echo "123${TAB}ttt1${TAB}uma/agent-deck${TAB}${TAB}fix: author account deleted${TAB}true${TAB}b123${TAB}main"
   echo "120${TAB}aaa1${TAB}example/agent-deck${TAB}owner${TAB}same-repo branch${TAB}false${TAB}b120${TAB}main"
-} | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], ref: .[6], repo: {full_name: .[2], fork: (.[5] == "true")}}, base: {ref: .[7]}, user: {login: .[3]}, title: .[4]})' > "$TMP/fx/prs.json"
+} | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], ref: .[6], repo: {full_name: .[2], fork: (.[5] == "true")}}, base: {ref: .[7]}, user: (if .[3] == "" then null else {login: .[3]} end), title: .[4]})' > "$TMP/fx/prs.json"
 # Files API pages: filename, previous_filename (renames only).
 files_json() { tsv_to_json 'map({filename: .[0], status: (if (.[1] // "") != "" then "renamed" else "modified" end)} + (if (.[1] // "") != "" then {previous_filename: .[1]} else {} end))'; }
 printf 'internal/ui/home.go\n' | files_json > "$TMP/fx/files-101"
@@ -137,11 +142,12 @@ printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-117"
 printf 'internal/ui/x.go\ninternal/ui/y.go\n' | files_json > "$TMP/fx/files-118"
 printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-119"
 printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-122"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-123"
 # Compare API answers, keyed by head sha: by default the same files as the
 # PR's files API. 112's exact commit touches a workflow; 113 has none (the
 # call fails); 118's lists one of its two files.
 compare_json() { jq '{status: "ahead", files: .}'; }
-for pair in 101:aaa1 102:bbb1 103:ccc1 105:eee1 106:fff1 107:ggg1 108:hhh1 109:iii1 111:kkk1 114:nnn1 115:nnn1 116:ooo1 117:ppp1 119:rrr1 122:sss1; do
+for pair in 101:aaa1 102:bbb1 103:ccc1 105:eee1 106:fff1 107:ggg1 108:hhh1 109:iii1 111:kkk1 114:nnn1 115:nnn1 116:ooo1 117:ppp1 119:rrr1 122:sss1 123:ttt1; do
   compare_json < "$TMP/fx/files-${pair%%:*}" > "$TMP/fx/compare-${pair#*:}"
 done
 printf '.github/workflows/swap.yml\n' | files_json | compare_json > "$TMP/fx/compare-lll1"
@@ -175,6 +181,7 @@ pull_row() { local IFS="$TAB"; echo "$*"; }
   pull_row 118 open qqq1 rita/agent-deck 2 main
   pull_row 119 open rrr1 sam/agent-deck 1 main
   pull_row 122 open sss1 tina/agent-deck 1 main
+  pull_row 123 open ttt1 uma/agent-deck 1 main
 } | while IFS="$TAB" read -r key state hsha hrepo nfiles base; do
   jq -n --arg n "${key%%.*}" --arg st "$state" --arg sha "$hsha" --arg r "$hrepo" --arg c "$nfiles" --arg b "$base" \
     '{number: ($n | tonumber), state: $st, head: {sha: $sha, repo: {full_name: $r, fork: true}}, base: {ref: $b}, changed_files: ($c | tonumber)}' > "$TMP/fx/pull-$key"
@@ -288,7 +295,7 @@ expect_class() {
 run_case dryrun
 expect_rc dryrun 0
 expect_posts dryrun ""
-expect_out dryrun "25 total, 2 on superseded or closed heads"
+expect_out dryrun "26 total, 2 on superseded or closed heads"
 expect_class dryrun 101 safe
 expect_class dryrun 102 SENSITIVE
 expect_class dryrun 111 safe
@@ -353,16 +360,21 @@ if grep -qF 'api --paginate repos/example/agent-deck/pulls?state=closed&head=ali
 else bad "dryrun: no closed-PR lookup for alice:b101"; sed 's/^/     | /' "$TMP/dryrun.calls"; fi
 if grep -qF 'pulls?state=closed&head=sam:b119%26x&per_page=100' "$TMP/dryrun.calls"; then ok "dryrun: head branch percent-encoded in the lookup"
 else bad "dryrun: head branch b119&x not percent-encoded"; fi
-expect_out dryrun "summary: 19 PRs with waiting runs: 4 safe, 15 SENSITIVE; 2 stale runs; 4 runs ignored"
+# An empty field (PR 123's null author) does not shift the later fields: the
+# compare is pinned to its real base branch, not to the next field.
+expect_class dryrun 123 safe
+if grep -qF 'api repos/example/agent-deck/compare/main...ttt1 ' "$TMP/dryrun.calls"; then ok "dryrun: empty author field keeps the base branch in place"
+else bad "dryrun: compare for ttt1 not against main"; { grep -F ttt1 "$TMP/dryrun.calls" || true; } | sed 's/^/     | /'; fi
+expect_out dryrun "summary: 20 PRs with waiting runs: 5 safe, 15 SENSITIVE; 2 stale runs; 4 runs ignored"
 
-# 4. --approve: safe current-head runs only. Stale 13 and 41 never, 14 (other
+# 4. --approve: safe current-head runs only (123: the empty author field). Stale 13 and 41 never, 14 (other
 #    head repo), 15 (not pull_request), 16 (another PR) and 17 (other branch)
 #    never, SENSITIVE PRs held (112's swapped list, the 114/115 twins, 116's
 #    GNUmakefile among them), 111 skipped because its head moved, 109 because
 #    it closed, 117 because its base branch changed.
 run_case approve --approve
 expect_rc approve 0
-expect_posts approve "11 12"
+expect_posts approve "11 12 123"
 expect_out approve "held: sensitive paths"
 expect_out approve "skipped: head moved"
 expect_out approve "skipped: PR #109 is no longer open"
@@ -371,7 +383,7 @@ expect_out approve "skipped: base branch changed since listing"
 # 5. --include 102 releases the SENSITIVE PR. Stale and foreign runs still never.
 run_case include --approve --include 102
 expect_rc include 0
-expect_posts include "11 12 21"
+expect_posts include "11 12 21 123"
 
 # 6. --pr limits to one PR.
 run_case only --approve --pr 102 --include 102
@@ -388,7 +400,7 @@ expect_posts include_dry ""
 mv "$TMP/fx/files-101" "$TMP/fx/files-101.bak"
 run_case diff_fail --approve
 mv "$TMP/fx/files-101.bak" "$TMP/fx/files-101"
-expect_posts diff_fail ""
+expect_posts diff_fail "123"
 expect_class diff_fail 101 SENSITIVE
 expect_out diff_fail "held: sensitive paths"
 
@@ -400,7 +412,7 @@ trash_or_rm "$TMP/fx/fail-12"
 expect_rc post_fail 1
 expect_out post_fail "failed to approve run 12"
 expect_out post_fail "approved 1 of 2 runs on aaa1"
-expect_out post_fail "approved runs: 1"
+expect_out post_fail "approved runs: 2"
 
 # 10. Unknown argument is rejected before any gh call.
 run_case badarg --bogus
@@ -421,16 +433,18 @@ mkdir -p "$TMP/logs"
 echo '{"pre":"existing line kept"}' > "$LOG"
 run_case logged --approve --log "$LOG"
 expect_rc logged 0
-expect_posts logged "11 12"
-if [ "$(wc -l < "$LOG" | tr -d ' ')" = 3 ]; then ok "logged: 2 JSON lines appended to the log"
-else bad "logged: log has $(wc -l < "$LOG") lines, want 3"; sed 's/^/     | /' "$LOG"; fi
+expect_posts logged "11 12 123"
+if [ "$(wc -l < "$LOG" | tr -d ' ')" = 4 ]; then ok "logged: 3 JSON lines appended to the log"
+else bad "logged: log has $(wc -l < "$LOG") lines, want 4"; sed 's/^/     | /' "$LOG"; fi
 if node -e '
   const fs = require("fs")
   const lines = fs.readFileSync(process.argv[1], "utf8").trim().split("\n").slice(1).map(l => JSON.parse(l))
   const want = [
     { pr: 101, run_id: 11, head_sha: "aaa1", head_repo: "alice/agent-deck", workflow: "CI", author: "alice" },
     { pr: 101, run_id: 12, head_sha: "aaa1", head_repo: "alice/agent-deck", author: "alice" },
+    { pr: 123, run_id: 123, head_sha: "ttt1", head_repo: "uma/agent-deck", workflow: "CI", author: "" },
   ]
+  if (lines.length !== want.length) throw new Error(`${lines.length} lines, want ${want.length}`)
   lines.forEach((l, i) => {
     for (const [k, v] of Object.entries(want[i])) if (l[k] !== v) throw new Error(`line ${i} ${k}=${JSON.stringify(l[k])}, want ${JSON.stringify(v)}`)
     if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(l.time)) throw new Error(`line ${i} time not UTC ISO: ${l.time}`)
@@ -465,11 +479,14 @@ expect_rc log_noarg 2
     scripts/maintainer/approve-fork-runs.sh tests/known-flaky.txt \
     GNUmakefile makefile sub/dir/Makefile CHANGELOG.md tests/e2e/pw-visual-regression.config.ts \
     tests/web/package.json tests/web/package-lock.json tests/e2e/package.json package.json \
-    tests/e2e/package-lock.json internal/web/yarn.lock
+    tests/e2e/package-lock.json internal/web/yarn.lock \
+    .npmrc tests/e2e/.npmrc tests/web/.npmrc .nvmrc tests/web/.nvmrc \
+    sub/go.mod internal/web/go.sum tools/x/go.work
 } > "$TMP/sensitive.txt"
 printf '%s\n' internal/ui/home.go README.md docs/guide.md cmd/agent-deck/main.go docs/CHANGELOG-notes.md \
   tests/eval/session/x_test.go internal/makefile.go tests/e2e/mobile.spec.ts \
-  tests/web/unit/package.test.js docs/package.json.md > "$TMP/safe.txt"
+  tests/web/unit/package.test.js docs/package.json.md docs/npmrc.md internal/gomod.go docs/go.mod.md \
+  > "$TMP/safe.txt"
 : > "$TMP/check.calls"
 cp_rc=0
 GH_STUB_POSTS=/dev/null GH_STUB_CALLS="$TMP/check.calls" PATH="$TMP/bin:$PATH" \
