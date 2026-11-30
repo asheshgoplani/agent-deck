@@ -52,6 +52,9 @@ type Config struct {
 	PushVAPIDSubject    string
 	PushTestInterval    time.Duration
 	RemoteFleet         RemoteFleetLoader
+	// SignedInDevicesFile keeps the devices that recently signed in across
+	// restarts (SignedInDevicesPath). Empty: kept in memory only.
+	SignedInDevicesFile string
 }
 
 // confirmLinkOpen resolves Config.ConfirmLinkOpen, defaulting to true so an
@@ -116,6 +119,13 @@ type Server struct {
 	// headless self-restart.
 	inFlight atomic.Int64
 
+	// authThrottle locks a device after repeated failed owner auth
+	// (auth_throttle.go).
+	authThrottle *authThrottle
+	// authLockNotice is called when a shared failed-auth lock starts
+	// (SetAuthLockNotice).
+	authLockNotice atomic.Pointer[func(string)]
+
 	// weakTokenProxied is set once a weak owner token was in use while a
 	// request came through a local proxy (weak_token_notice.go).
 	weakTokenProxied atomic.Bool
@@ -156,12 +166,18 @@ func NewServer(cfg Config) *Server {
 		mutationLimiter:  mutationLimiter,
 		hookStatusLoader: defaultLoadHookStatuses,
 		annotationReader: &stateDBAnnotationReader{},
+		authThrottle:     newAuthThrottle(),
 		systemStats:      &systemStatsCache{},
 
 		updateInfoLoader:    update.CachedUpdateInfo,
 		remoteVersionLoader: session.LoadRemoteVersions,
 	}
 	s.annotationLoader = s.annotationReader.load
+	s.authThrottle.onSharedLock = s.noteSharedLock
+	if cfg.Token != "" && cfg.SignedInDevicesFile != "" {
+		s.authThrottle.store = &signedInStore{path: cfg.SignedInDevicesFile}
+		s.authThrottle.known = s.authThrottle.store.load()
+	}
 	if s.remoteFleet == nil {
 		s.remoteFleet = session.NewRemoteFleetScanner()
 	}
@@ -232,7 +248,7 @@ func NewServer(cfg Config) *Server {
 	// themselves from their handlers_<feature>.go files; see routes.go.
 	s.mountFeatureRoutes(mux)
 
-	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux)))))))
+	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.throttleAuth(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))))
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,
