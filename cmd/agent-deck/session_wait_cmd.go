@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // Issue #3338: a session that reports to nobody (a --no-parent launch, a
@@ -141,6 +142,10 @@ func runSessionWait(targets []waitTarget, since time.Time, timeout, interval tim
 			_, _ = fmt.Fprintln(w, string(b))
 			return
 		}
+		// Text mode prints titles and summaries a session wrote: control
+		// characters (escape sequences, newlines) are dropped so they cannot
+		// drive the reader's terminal or forge lines.
+		ev.Title, ev.DoneSummary = termtext.CleanField(ev.Title), termtext.CleanField(ev.DoneSummary)
 		switch ev.Event {
 		case "done":
 			line := fmt.Sprintf("done %s (%s): %s", ev.Title, ev.ID, ev.DoneStatus)
@@ -194,7 +199,7 @@ func runSessionWait(targets []waitTarget, since time.Time, timeout, interval tim
 				switch {
 				case st.HasDone && !st.Done.Latest.Before(since):
 					emit(waitEvent{Event: "done", ID: t.ID, Title: title, Status: st.Status,
-						DoneStatus: st.Done.Status, DoneSummary: st.Done.Summary, DoneAt: doneAtString(st.Done.Latest)})
+						DoneStatus: st.Done.Status, DoneSummary: st.Done.Summary, DoneAt: doneAtString(st.Done.At)})
 					if st.Done.Status != "ok" {
 						anyFail = true
 					}
@@ -294,7 +299,7 @@ func probeWaitStates(profile string) func(ids []string) (map[string]waitState, e
 
 func handleSessionWait(profile string, args []string) {
 	fs := flag.NewFlagSet("session wait", flag.ContinueOnError)
-	sinceFlag := fs.String("since", "now", "Count only a completion recorded after this: now, any, or an RFC 3339 time")
+	sinceFlag := fs.String("since", "now", "Count only a completion stamped at or after this: now (to the second), any, or an RFC 3339 time")
 	timeout := fs.Duration("timeout", time.Hour, "Give up after this long (exit 6); 0 waits without limit")
 	interval := fs.Duration("interval", 2*time.Second, "Poll interval")
 	jsonOutput := fs.Bool("json", false, "Print one JSON event per line (done, ended, removed, timeout)")
@@ -310,9 +315,10 @@ func handleSessionWait(profile string, args []string) {
 		fmt.Println("5 a session stayed error/stopped or was removed for 10s without a new completion,")
 		fmt.Println("6 timeout, 2 unknown session, 1 usage or load error.")
 		fmt.Println()
-		fmt.Println("--since now (default) ignores a completion recorded before the wait started;")
-		fmt.Println("take the time before you launch or send and pass it, or use --since any for a")
-		fmt.Println("session whose recorded completion is the one you want.")
+		fmt.Println("--since now (default) ignores a completion stamped before the second the wait")
+		fmt.Println("started (a completion is stamped when its turn ended), so a worker that finished")
+		fmt.Println("just before is missed: take the time before you launch or send and pass it, or")
+		fmt.Println("use --since any for a session whose recorded completion is the one you want.")
 		fmt.Println()
 		fmt.Println("Options:")
 		fs.PrintDefaults()

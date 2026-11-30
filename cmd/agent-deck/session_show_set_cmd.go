@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // sessionShowStatusFields is the status pass `session show` makes and the
@@ -354,7 +355,7 @@ func handleSessionShow(profile string, args []string) {
 			line += " at " + at
 		}
 		if done.Summary != "" {
-			line += " - " + done.Summary
+			line += " - " + termtext.CleanField(done.Summary)
 		}
 		sb.WriteString(line + "\n")
 	}

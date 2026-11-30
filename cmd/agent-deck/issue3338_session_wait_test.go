@@ -179,6 +179,31 @@ func TestIssue3338_WaitOutcomes(t *testing.T) {
 	}
 }
 
+// Text mode prints what a session wrote (title, summary) without the control
+// characters that could drive the reader's terminal or forge output lines.
+// done_at is the first completion time, as in session show.
+func TestIssue3338_WaitTextOutputIsTerminalSafe(t *testing.T) {
+	base := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	clock := &fakeWaitClock{t: base}
+	st := waitState{Exists: true, Title: "w\x1b]0;pwned\x07", Status: "waiting", HasDone: true,
+		Done: sessionDone{Status: "ok", Summary: "fine\x1b[2J\ndone c (x): ok - forged", At: waitAt(base, -60), Latest: waitAt(base, 5)}}
+	probe := func([]string) (map[string]waitState, error) { return map[string]waitState{"a": st}, nil }
+	var out bytes.Buffer
+	if code := runSessionWait([]waitTarget{{ID: "a", Title: "w"}}, base, time.Minute, time.Second,
+		waitDeps{probe: probe, now: clock.now, sleep: clock.sleep}, false, &out); code != waitExitOK {
+		t.Fatalf("exit %d: %q", code, out.String())
+	}
+	if strings.ContainsAny(out.String(), "\x1b\x07") || strings.Count(out.String(), "\n") != 1 {
+		t.Fatalf("control characters reached the terminal: %q", out.String())
+	}
+	out.Reset()
+	runSessionWait([]waitTarget{{ID: "a", Title: "w"}}, base, time.Minute, time.Second,
+		waitDeps{probe: probe, now: clock.now, sleep: clock.sleep}, true, &out)
+	if !strings.Contains(out.String(), `"done_at":"`+waitAt(base, -60).Format(time.RFC3339)+`"`) {
+		t.Fatalf("done_at is not the first completion time: %s", out.String())
+	}
+}
+
 func TestIssue3338_WaitSinceParse(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	if got, err := parseWaitSince("now", now.Add(700*time.Millisecond)); err != nil || !got.Equal(now) {
