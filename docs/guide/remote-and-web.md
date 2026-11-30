@@ -122,23 +122,29 @@ entry, the address that proxy appended. Configure your proxy to append the
 client address (Tailscale Serve, Caddy and nginx's
 `$proxy_add_x_forwarded_for` do). `X-Forwarded-For` from any other peer is
 ignored. A local forwarder that passes the client's own `X-Forwarded-For`
-through (`ssh -L`, socat) would let its clients choose their device, so all
-failed attempts over loopback, from any loopback address, also share a
-budget of 100 a minute. Past it, further failed attempts over loopback get
-`429` and still count against their device, which then locks; a right
-token from a device that is not locked still goes through.
+through (`ssh -L`, socat) would let its clients choose their device, and
+behind Funnel an IPv6 /48 holds 65,536 devices, so all failed attempts over
+loopback, from any loopback address, also share a budget of 100 a minute,
+locked and backed off like a device. While it is locked, every device over
+loopback that has not signed in recently gets `429`, the right token
+included. Devices that signed in with the right token in the last 30 days
+(the server remembers up to 1024) are not affected, so the owner's phone,
+browser and scripts keep working; a device of yours that is new to the
+server waits until the lock ends.
 
 The server remembers up to 4096 devices. If that many are locked or busy at
 once (a flood from many addresses), devices it has no room for share one
 overflow budget of 20 failures a minute; past it they are all locked, the
 right token included, until the overflow lock ends or the server has room
-for them again (expired entries are dropped first). Devices it already
-remembers are not affected.
+for them again (expired entries are dropped first). Devices it remembers,
+and devices that signed in recently, are not affected.
 
 A stale token cookie (the token was rotated) is cleared on the `401` it
 gets. While its device is locked the browser keeps it, and it is cleared on
 the first request after the lock ends, or replaced when the sign-in link is
-opened.
+opened. A browser that holds more than 2 token cookies (another site on the
+same host can plant extra ones) is refused on every request; clear the
+site's cookies in the browser and open the sign-in link again.
 
 The lock does not replace a long random token: a long random token is what
 protects a server reachable from other machines, because anyone who can

@@ -226,18 +226,23 @@ func TestThrottle_T05_RemoteXFFIgnored(t *testing.T) {
 	wantCode(t, do(srv, areq{remote: "192.0.2.7:5000", xff: "100.64.3.200", bearer: strongTestToken}), http.StatusTooManyRequests, "remote peer rotating XFF")
 }
 
+// The owner's device in use (it signed in before) is not locked out by
+// the spent loopback budget; a new device is refused, right token too.
 func TestThrottle_T06_XFFRotationOverLoopback(t *testing.T) {
 	srv, _ := newThrottleTestServer(t)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.2", bearer: strongTestToken}), http.StatusOK, "owner device signs in")
 	spendLoopback(t, srv, 0)
 	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.1", bearer: "g"}), http.StatusTooManyRequests, "next guess, new XFF")
 	wantCode(t, do(srv, areq{remote: tsProxy, bearer: "g"}), http.StatusTooManyRequests, "next guess, no XFF")
-	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.2", bearer: strongTestToken}), http.StatusOK, "right token, unlocked device")
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.2", bearer: strongTestToken}), http.StatusOK, "right token, the owner's unlocked device")
+	wantSame(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.3", bearer: strongTestToken}), do(srv, areq{remote: tsProxy, xff: "100.99.0.3", bearer: "g"}), "new device")
 	wantCode(t, do(srv, areq{remote: "192.0.2.9:5000", bearer: "g"}), http.StatusUnauthorized, "direct remote guess")
 	wantCode(t, do(srv, areq{remote: "192.0.2.9:5000", bearer: strongTestToken}), http.StatusOK, "direct remote right token")
 }
 
 func TestThrottle_T07_LoopbackAliasesShareBudget(t *testing.T) {
 	srv, _ := newThrottleTestServer(t)
+	wantCode(t, do(srv, areq{remote: "127.0.5.5:4000", bearer: strongTestToken}), http.StatusOK, "alias signs in")
 	for i := 0; i < authFailureProxyLimit; i++ {
 		wantCode(t, do(srv, areq{remote: fmt.Sprintf("127.0.%d.%d:4000", i/200, 1+i%200), bearer: "g"}), http.StatusUnauthorized, "alias guess")
 	}
@@ -252,8 +257,12 @@ func TestThrottle_T08_UnparsableRemoteAddr(t *testing.T) {
 	wantCode(t, do(srv, areq{remote: "not-an-address", bearer: "g"}), http.StatusTooManyRequests, "unparsable RemoteAddr")
 }
 
+// R3's PoC: 1000 guesses on a spent budget, then the right token got 200.
+// Now the guesses are refused before anything is compared, and so is D's
+// right token; the owner's device in use still gets in.
 func TestThrottle_T09_SpentBudgetStillCharges(t *testing.T) {
 	srv, _ := newThrottleTestServer(t)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.9.10", bearer: strongTestToken}), http.StatusOK, "owner device signs in")
 	spendLoopback(t, srv, 0)
 	for i := 0; i < authFailureLimit; i++ {
 		wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.9.9", bearer: fmt.Sprintf("g%d", i)}), http.StatusTooManyRequests, "guess on a spent budget")
@@ -545,12 +554,13 @@ func TestThrottle_T26_IPv6Slash64(t *testing.T) {
 // T27: for every refusal path and every credential slot, the same request
 // with the right and with a wrong credential gets byte-identical responses.
 //
-// Two paths refuse a failed attempt only after charging it (a spent
-// loopback budget, a device the full table has no room for): there the
-// right token is let through by design (I5, I7), and the oracle is bounded
-// by the charge. For those, the test checks that the refusal does not
-// depend on the wrong credential's slot and is the same response the
-// right token gets once that charge locks (the device, or the overflow).
+// One path refuses a failed attempt only after charging it (a device the
+// full table has no room for, before the overflow locks): there the right
+// token is let through by design (I7), and the oracle is bounded by the
+// overflow window (20 a minute, then the overflow lock). For it, the test
+// checks that the refusal does not depend on the wrong credential's slot,
+// and the "full table, overflow charged to its lock" row above that right
+// and wrong are identical once the overflow locks.
 func TestThrottle_T27_RefusalsIdenticalForRightAndWrong(t *testing.T) {
 	slots := map[string]func(tok string) areq{
 		"bearer":       func(tok string) areq { return areq{bearer: tok} },
@@ -575,12 +585,8 @@ func TestThrottle_T27_RefusalsIdenticalForRightAndWrong(t *testing.T) {
 	paths := []path{
 		{"device lock", "192.0.2.1:5000", "", func(t *testing.T, srv *Server) { lockDevice(t, srv, "192.0.2.1:5000", "") }},
 		{"overflow lock", "10.200.0.1:1", "", func(t *testing.T, srv *Server) { fillTable(srv, 64, authFailureLimit); lockOverflow(t, srv) }},
-		{"spent loopback budget, device charged to its lock", tsProxy, "100.64.50.1", func(t *testing.T, srv *Server) {
-			spendLoopback(t, srv, 0)
-			for i := 0; i < authFailureLimit; i++ {
-				do(srv, areq{remote: tsProxy, xff: "100.64.50.1", bearer: fmt.Sprintf("g%d", i)})
-			}
-		}},
+		{"spent loopback budget", tsProxy, "100.64.50.1", func(t *testing.T, srv *Server) { spendLoopback(t, srv, 0) }},
+		{"spent loopback budget, unparsable RemoteAddr", "not-an-address", "", func(t *testing.T, srv *Server) { spendLoopback(t, srv, 0) }},
 		{"full table, overflow charged to its lock", "10.200.0.2:1", "", func(t *testing.T, srv *Server) { fillTable(srv, 64, authFailureLimit/2); lockOverflow(t, srv) }},
 		{"too many cookies on a locked device", "192.0.2.1:5000", "", func(t *testing.T, srv *Server) { lockDevice(t, srv, "192.0.2.1:5000", "") }},
 	}
@@ -605,7 +611,6 @@ func TestThrottle_T27_RefusalsIdenticalForRightAndWrong(t *testing.T) {
 	// Refusals of a charged failed attempt carry nothing from the
 	// credential: the same response for a wrong credential in any slot.
 	for _, p := range []path{
-		{"spent loopback budget", tsProxy, "", func(t *testing.T, srv *Server) { spendLoopback(t, srv, 0) }},
 		{"full table", "", "", func(t *testing.T, srv *Server) { fillTable(srv, 64, authFailureLimit/2) }},
 	} {
 		t.Run(p.name+"/charged refusal", func(t *testing.T) {
@@ -645,4 +650,60 @@ func TestThrottle_T27_RefusalsIdenticalForRightAndWrong(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Round 1 review F1 (blocker): with the loopback budget spent, fresh
+// devices (a pass-through forwarder's XFF, or Funnel with IPv6 /64s of a
+// /48) must not get a right/wrong answer. A device that only ever guessed
+// is not remembered as signed in.
+func TestThrottle_T28_SpentBudgetFreshDevicesNoOracle(t *testing.T) {
+	for _, v := range []struct {
+		name string
+		xff  func(i int) string
+	}{
+		{"ipv4 xff rotation", func(i int) string { return fmt.Sprintf("100.%d.%d.%d", 100+i/62500, i/250%250, i%250) }},
+		{"funnel ipv6 /64s", func(i int) string { return fmt.Sprintf("2001:db8:5:%x::1", i) }},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			srv, now := newThrottleTestServer(t)
+			do(srv, areq{remote: tsProxy, xff: "100.64.200.1", bearer: "early-guess"})
+			*now = now.Add(authFailureWindow) // the early guess is in an older window
+			spendLoopback(t, srv, 0)
+			var last *httptest.ResponseRecorder
+			for i := 0; i < 5000; i++ {
+				last = do(srv, areq{remote: tsProxy, xff: v.xff(i), bearer: fmt.Sprintf("g%d", i)})
+				wantCode(t, last, http.StatusTooManyRequests, "guess from a fresh device")
+			}
+			right := do(srv, areq{remote: tsProxy, xff: v.xff(5001), bearer: strongTestToken})
+			wantSame(t, right, last, "fresh device, spent budget")
+			wantSame(t, do(srv, areq{remote: tsProxy, xff: "100.64.200.1", bearer: strongTestToken}), last, "device that only guessed")
+			if got := right.Header().Get("Retry-After"); got != "60" {
+				t.Fatalf("loopback lock Retry-After = %q, want 60", got)
+			}
+			// Spent again right after the lock: twice as long.
+			*now = now.Add(authLockBase + time.Second)
+			spendLoopback(t, srv, 1)
+			if got := do(srv, areq{remote: tsProxy, xff: "100.64.201.1", bearer: strongTestToken}).Header().Get("Retry-After"); got != "120" {
+				t.Fatalf("second loopback lock Retry-After = %q, want 120", got)
+			}
+		})
+	}
+}
+
+// Round 1 review F2: a flood that fills the table and locks the overflow
+// does not lock out the owner's devices in use (through Funnel and
+// directly on this machine); a device that never signed in is refused.
+func TestThrottle_T29_OverflowSparesSignedInDevices(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.7", bearer: strongTestToken}), http.StatusOK, "owner phone via Funnel signs in")
+	wantCode(t, do(srv, areq{remote: "127.0.0.1:50000", cookies: []string{strongTestToken}}), http.StatusOK, "owner local browser signs in")
+	fillTable(srv, 64, authFailureLimit)
+	lockOverflow(t, srv)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.7", bearer: strongTestToken}), http.StatusOK, "owner phone during the flood")
+	wantCode(t, do(srv, areq{remote: "127.0.0.1:50001", cookies: []string{strongTestToken}}), http.StatusOK, "owner local browser during the flood")
+	wantCode(t, do(srv, areq{remote: "10.9.9.9:1", bearer: strongTestToken}), http.StatusTooManyRequests, "device that never signed in")
+	// A signed-in device that guesses is still held to its own lock.
+	srv2, _ := newThrottleTestServer(t)
+	do(srv2, areq{remote: "192.0.2.77:1", bearer: strongTestToken})
+	lockDevice(t, srv2, "192.0.2.77:1", "")
 }
