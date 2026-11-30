@@ -46,8 +46,9 @@ Run it from the repo root before you open the PR and again before every push:
 
     make pr-ready PR_BODY=pr-body.md
 
-It runs our local checks, asks you (the contributor's agent) for a self-review, and
-writes the evidence into the PR body. It exits 0 and ends `pr-ready: ready` only when
+Commit first: the evidence is about HEAD, so the kit stops on uncommitted changes (the
+PR body file may sit in the repo). It runs our local checks, asks you (the contributor's
+agent) for a self-review, and writes the evidence into the PR body. It exits 0 and ends `pr-ready: ready` only when
 `pr-check` would accept that evidence. Results and logs go to `.pr-ready/` (git-ignored).
 
 | Step | What it runs |
@@ -62,7 +63,8 @@ writes the evidence into the PR body. It exits 0 and ends `pr-ready: ready` only
 
 **Self-review.** The kit never calls an agent. It writes `.pr-ready/self-review-prompt.md`:
 our review checklist with the exact diff command. You, the contributor's agent, read it
-and write `.pr-ready/self-review.md` with the headings `## Correctness`, `## Tests`,
+and write `.pr-ready/self-review.md`: first the line `Reviewed head: <sha>` the prompt
+gives (a new commit needs a new review), then the headings `## Correctness`, `## Tests`,
 `## Security`, `## Scope`, `## Docs`, `## Generated files`, each answered with evidence,
 and a last line `Verdict: ready` or `Verdict: not-ready`. The security heading answers
 "could this change open a security hole by any chance? give evidence"; a blank or
@@ -78,7 +80,7 @@ still run everything.
 
 **What `pr-check` returns** (with the fix "run `make pr-ready PR_BODY=<file>` and paste
 the result"): no pr-ready line, a malformed one, a step that failed, a Go change whose
-build, vet or tests did not pass, a fix PR without `redtest:pass`, or a self-review that
+build, vet or tests did not pass (a change that only deletes Go files needs build only), a fix PR without `redtest:pass`, or a self-review that
 is not `ready`. Evidence from an older commit than the PR head is a note while `pr-check`
 is advisory and a return once it is enforced.
 

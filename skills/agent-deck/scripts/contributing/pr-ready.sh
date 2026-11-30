@@ -21,7 +21,11 @@
 #               self-check revert-check in the container: the changed tests must
 #               fail on the merge base
 #   selfreview  your agent answers .pr-ready/self-review-prompt.md in
-#               .pr-ready/self-review.md; this script checks the answers
+#               .pr-ready/self-review.md; this script checks the answers and
+#               that they name the current head (a new commit needs a new review)
+#
+# Commit first: the evidence names HEAD, so the kit stops on uncommitted
+# changes (the PR body file itself may sit in the repo).
 #
 # With a PR body it writes a `### pr-ready evidence` list under `## Evidence`
 # and one hidden `<!-- pr-ready:v1 ... -->` line (allowlisted values only:
@@ -71,13 +75,26 @@ mkdir -p "$LOGS" || exit 2
 RESULTS="$OUT/results.tsv"
 : >"$RESULTS"
 
+# The evidence names HEAD, and build and the container run use the working
+# tree: with uncommitted changes the claim would not be about HEAD. The PR body
+# file itself may live (untracked or edited) in the repo.
+BODY_REL=""
+[ -n "$PR_BODY" ] && case "$PR_BODY" in "$ROOT"/*) BODY_REL=${PR_BODY#"$ROOT"/} ;; esac
+DIRTY=$(git status --porcelain --untracked-files=all | awk -v b="$BODY_REL" 'substr($0, 4) != b')
+if [ -n "$DIRTY" ]; then
+  echo "pr-ready: uncommitted changes. The evidence is about HEAD, so commit or stash these first:"
+  printf '%s\n' "$DIRTY" | head -20 | sed 's/^/  /'
+  exit 1
+fi
+
 MB=$(git merge-base HEAD "$BASE_REF" 2>/dev/null) || { echo "pr-ready: no merge-base with $BASE_REF (run: git fetch origin main, or set BASE_REF)"; exit 2; }
 HEAD_SHA=$(git rev-parse HEAD)
 git diff --name-only "$MB" HEAD >"$OUT/files.txt"
+git diff --name-only --diff-filter=D "$MB" HEAD >"$OUT/removed.txt"
 [ -s "$OUT/files.txt" ] || { echo "pr-ready: no changes vs $BASE_REF"; exit 2; }
 [ -n "$TITLE" ] || TITLE=$(git log --reverse --format=%s "$MB..HEAD" | head -1)
 
-CLASS=$(node "$PC" classify --title "$TITLE" ${PR_BODY:+--body-file "$PR_BODY"} --files-from "$OUT/files.txt") || exit 2
+CLASS=$(node "$PC" classify --title "$TITLE" ${PR_BODY:+--body-file "$PR_BODY"} --files-from "$OUT/files.txt" --removed-from "$OUT/removed.txt") || exit 2
 cls() { printf '%s\n' "$CLASS" | awk -v k="$1" '$1 == k { print $2 }'; }
 IS_FIX=$(cls fix); WEB_CHANGED=$(cls web); REDTEST_NEED=$(cls redtest)
 
@@ -245,8 +262,13 @@ strict reviewer you would want. Read the diff first:
 
     git diff $MB..$HEAD_SHA
 
-Then write your answers to \`.pr-ready/self-review.md\` with exactly these
-headings, in this order, each followed by plain sentences that point at
+Then write your answers to \`.pr-ready/self-review.md\`. Its first line is
+exactly the line below (the commit you reviewed; a new commit needs a new
+review):
+
+Reviewed head: $HEAD_SHA
+
+Then exactly these headings, in this order, each followed by plain sentences that point at
 evidence (file:line, a command and its output, a test name). Do not leave a
 heading empty. If something is wrong, fix it in the code first, then run
 \`make pr-ready\` again.
@@ -309,6 +331,10 @@ else
     }' "$ANSWERS")
   VERDICT=$(grep -v '^[[:space:]]*$' "$ANSWERS" | tail -1 | tr -d '\r' | sed -nE 's/^Verdict:[[:space:]]*(ready|not-ready)[[:space:]]*$/\1/p')
   [ -n "$VERDICT" ] || SR_WHY="${SR_WHY}the last line is not 'Verdict: ready' or 'Verdict: not-ready'; "
+  # The answers belong to one commit: a review of an older head is stale.
+  REVIEWED=$(tr -d '\r' <"$ANSWERS" | sed -nE 's/^Reviewed head:[[:space:]]*([0-9a-f]{40})[[:space:]]*$/\1/p' | head -1)
+  if [ -z "$REVIEWED" ]; then SR_WHY="${SR_WHY}no 'Reviewed head: <sha>' line (copy it from the prompt); "
+  elif [ "$REVIEWED" != "$HEAD_SHA" ]; then SR_WHY="${SR_WHY}it reviewed an older commit ($(printf '%s' "$REVIEWED" | cut -c1-12)), not HEAD: review the current diff again; "; fi
   SR_WHY=${SR_WHY%; }
   if [ -n "$SR_WHY" ]; then record selfreview not-ready "" ".pr-ready/self-review.md" "$SR_WHY"
   elif [ "$VERDICT" = ready ]; then record selfreview ready "" ".pr-ready/self-review.md" ""
@@ -331,7 +357,7 @@ if [ -n "$PR_BODY" ]; then
 fi
 
 echo
-CHECK=$(node "$PC" check-evidence "$TARGET" --head "$HEAD_SHA" --title "$TITLE" --files-from "$OUT/files.txt"); CHECK_RC=$?
+CHECK=$(node "$PC" check-evidence "$TARGET" --head "$HEAD_SHA" --title "$TITLE" --files-from "$OUT/files.txt" --removed-from "$OUT/removed.txt"); CHECK_RC=$?
 if [ -n "$PR_BODY" ]; then
   echo "evidence written to $(basename "$PR_BODY") under ## Evidence:"
 else
@@ -351,7 +377,8 @@ fi
 
 if grep -q '^selfreview	missing' "$RESULTS" || grep -q '^selfreview	not-ready' "$RESULTS"; then
   echo "Self-review: have your agent read .pr-ready/self-review-prompt.md and write its"
-  echo "answers to .pr-ready/self-review.md (headings: ${HEADINGS//|/, }; last line"
+  echo "answers to .pr-ready/self-review.md (first line 'Reviewed head: $HEAD_SHA';"
+  echo "headings: ${HEADINGS//|/, }; last line"
   echo "'Verdict: ready' or 'Verdict: not-ready'). Then run make pr-ready again."
   [ -n "$SR_WHY" ] && echo "  now: $SR_WHY"
   echo

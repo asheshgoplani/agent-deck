@@ -119,33 +119,58 @@ in_container && IN_CONTAINER=1
 TESTS_GATED=0
 NO_CONTAINER_MSG="not run: no container detected; go test only runs in a container, use the Docker command printed below"
 
-# Print a copy-paste command that reruns this script inside a throwaway container:
-# read-only source mount copied to /tmp, throwaway HOME and XDG dirs.
-docker_command() {
-  local img gover body_mount="" body_arg="" common_mount="" envs="" v
+# The command that reruns this script inside a throwaway container: read-only
+# source mount copied to /tmp, throwaway HOME and XDG dirs. It is built as an
+# argument array (DOCKER_ARGV), so --in-docker runs it with no eval and no
+# value (SELF_CHECK_IMAGE, BASE_REF, paths) is ever read as shell code.
+docker_argv() {
+  local img gover v gitdir commondir
   gover=$(awk '$1 == "go" { split($2, p, "."); print p[1] "." p[2]; exit }' "$ROOT/go.mod" 2>/dev/null)
   img="${SELF_CHECK_IMAGE:-golang:${gover:-latest}}"
-  if [ -f "$BODY_FILE" ]; then
-    body_mount=" --mount type=bind,src=$(printf '%q' "$(cd "$(dirname "$BODY_FILE")" && pwd)/$(basename "$BODY_FILE")"),dst=/tmp/pr-body.md,readonly"
-    body_arg=" /tmp/pr-body.md"
-  fi
+  local mounts="type=bind,src=$ROOT,dst=/src,readonly" body_arg=""
+  DOCKER_ARGV=(docker run --rm --mount "$mounts")
   # A linked worktree's .git file points into the main clone's git dir: mount it at the same path.
-  local gitdir commondir
   gitdir=$(cd "$(git rev-parse --git-dir)" && pwd); commondir=$(cd "$(git rev-parse --git-common-dir)" && pwd)
   if [ "$gitdir" != "$commondir" ]; then
-    common_mount=" --mount type=bind,src=$(printf '%q' "$commondir"),dst=$(printf '%q' "$commondir"),readonly"
+    DOCKER_ARGV+=(--mount "type=bind,src=$commondir,dst=$commondir,readonly")
   fi
+  if [ -f "$BODY_FILE" ]; then
+    DOCKER_ARGV+=(--mount "type=bind,src=$(cd "$(dirname "$BODY_FILE")" && pwd)/$(basename "$BODY_FILE"),dst=/tmp/pr-body.md,readonly")
+    body_arg=" /tmp/pr-body.md"
+  fi
+  DOCKER_ARGV+=(-e AGENTDECK_TEST_CONTAINER=1 -e HOME=/tmp/home -e XDG_CONFIG_HOME=/tmp/xdg/config
+    -e XDG_DATA_HOME=/tmp/xdg/data -e XDG_CACHE_HOME=/tmp/xdg/cache -e XDG_STATE_HOME=/tmp/xdg/state
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=*"
+    -e "BASE_REF=$BASE_REF")
   for v in FULL_TESTS LINKED_ISSUE SKIP_REVERT_CHECK; do
-    [ -n "${!v:-}" ] && envs="$envs -e $v=$(printf '%q' "${!v}")"
+    [ -n "${!v:-}" ] && DOCKER_ARGV+=(-e "$v=${!v}")
   done
-  printf '  docker run --rm \\\n'
-  printf '    --mount type=bind,src=%s,dst=/src,readonly%s%s \\\n' "$(printf '%q' "$ROOT")" "$common_mount" "$body_mount"
-  printf '    -e AGENTDECK_TEST_CONTAINER=1 -e HOME=/tmp/home -e XDG_CONFIG_HOME=/tmp/xdg/config \\\n'
-  printf '    -e XDG_DATA_HOME=/tmp/xdg/data -e XDG_CACHE_HOME=/tmp/xdg/cache -e XDG_STATE_HOME=/tmp/xdg/state \\\n'
-  printf "    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \\\\\n"
-  printf '    -e BASE_REF=%s%s \\\n' "$(printf '%q' "$BASE_REF")" "$envs"
-  printf "    %s bash -c 'mkdir -p \"\$HOME\" && cp -R /src /tmp/src && cd /tmp/src && (command -v tmux >/dev/null || (apt-get update -qq && apt-get install -y -qq tmux >/dev/null)) && %s%s'\n" \
-    "$img" "$SELF_REL" "$body_arg"
+  # The inner script is a fixed string: no value above is spliced into it.
+  DOCKER_IMG_AT=${#DOCKER_ARGV[@]}
+  DOCKER_ARGV+=("$img" bash -c "mkdir -p \"\$HOME\" && cp -R /src /tmp/src && cd /tmp/src && (command -v tmux >/dev/null || (apt-get update -qq && apt-get install -y -qq tmux >/dev/null)) && $SELF_REL$body_arg")
+}
+
+# shq: one word, quoted for a POSIX shell only when it needs it.
+shq() {
+  case "$1" in
+    *[!A-Za-z0-9_./:=,@+%-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Print DOCKER_ARGV as a copy-paste command, one option per line.
+docker_command() {
+  local i a out="  docker"
+  docker_argv
+  for ((i = 1; i < ${#DOCKER_ARGV[@]}; i++)); do
+    a=${DOCKER_ARGV[$i]}
+    if [ "$a" = --mount ] || [ "$a" = -e ] || [ "$i" = "$DOCKER_IMG_AT" ]; then
+      out="$out \\"$'\n'"    $(shq "$a")"
+    else
+      out="$out $(shq "$a")"
+    fi
+  done
+  printf '%s\n' "$out"
 }
 
 # --in-docker: run that command here instead of printing it. Its exit status
@@ -153,7 +178,8 @@ docker_command() {
 if [ "$IN_DOCKER" = 1 ]; then
   command -v docker >/dev/null 2>&1 || { echo "--in-docker: docker is not installed"; exit 3; }
   echo "== running the self-check inside a throwaway container =="
-  eval "$(docker_command)"
+  docker_argv
+  "${DOCKER_ARGV[@]}"
   exit $?
 fi
 

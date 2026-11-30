@@ -1131,7 +1131,7 @@ test('evidence: a fix PR (fix title or Fixes #N) needs redtest:pass; others may 
   assert.equal(isFixPr('feat: x', 'Closes #4'), false);
   assert.equal(isFixPr('feat: x', 'fixes: #4'), true);
   assert.deepEqual(classify({ title: 'fix: x', files: ['.github/workflows/a.yml', 'docs/a.md'] }).redtest, 'na');
-  assert.deepEqual(classify({ title: 'fix: x', files: ['tests/web/a.test.js'] }), { fix: true, go: false, web: true, tests: 'required', redtest: 'required' });
+  assert.deepEqual(classify({ title: 'fix: x', files: ['tests/web/a.test.js'] }), { fix: true, go: false, goLive: false, web: true, tests: 'required', redtest: 'required' });
 });
 
 test('evidence: a stale head is a note in advisory mode and a return in enforce mode', () => {
@@ -1260,4 +1260,78 @@ test('pr-check-tests.yml also runs the pr-ready kit tests on kit changes', () =>
   }
   const steps = y.jobs['pr-check-tests'].steps;
   assert.ok(steps.some(s => s.run === 'bash tests/ci/pr-ready.test.sh'));
+});
+
+// ------------------------------------------------------------ pr-ready review round 1
+
+test('evidence: a PR that only deletes Go files needs build:pass but not vet or tests (kit records na)', () => {
+  const gone = [f('internal/old/old.go', 0, { status: 'removed' }), f('internal/old/old_test.go', 0, { status: 'removed' })];
+  const na = evLine({ steps: 'build:pass,vet:na,lint:na,tests:na,docs:pass,redtest:na,selfreview:ready' });
+  assert.deepEqual(ids(evaluate({ pr: withEv(na, { title: 'refactor: drop the old package' }), files: gone })), []);
+  const noBuild = evLine({ steps: 'build:skipped,vet:na,lint:na,tests:na,docs:pass,redtest:na,selfreview:ready' });
+  const r = evaluate({ pr: withEv(noBuild, { title: 'refactor: drop it' }), files: gone });
+  assert.deepEqual(ids(r), ['evidence']);
+  assert.match(r.returns[0].why, /build must pass/);
+  // one live Go file still asks for vet and tests
+  assert.deepEqual(ids(evaluate({ pr: withEv(na, { title: 'refactor: x' }), files: [...gone, f('internal/x.go')] })), ['evidence']);
+  // a rename keeps the new name live
+  assert.deepEqual(ids(evaluate({ pr: withEv(na, { title: 'refactor: x' }), files: [f('internal/y.go', 0, { status: 'renamed', previous_filename: 'internal/x.go' })] })), ['evidence']);
+  assert.equal(classify({ files: ['a.go'], removed: ['a.go'] }).tests, 'na');
+  assert.equal(classify({ files: ['a.go'], removed: ['a.go'] }).go, true);
+});
+
+test('CLI classify and check-evidence read --removed-from', () => {
+  const d = sandbox();
+  const files = path.join(d, 'files.txt');
+  const removed = path.join(d, 'removed.txt');
+  fs.writeFileSync(files, 'internal/old.go\n');
+  fs.writeFileSync(removed, 'internal/old.go\n');
+  const env = { PATH: path.dirname(process.execPath), HOME: path.join(d, 'home') };
+  let r = runCli(['classify', '--title', 'refactor: x', '--files-from', files, '--removed-from', removed], env);
+  assert.equal(r.stdout, 'fix no\ngo yes\nweb no\ntests na\nredtest na\n');
+  const b = path.join(d, 'body.md');
+  fs.writeFileSync(b, body({ evidence: evLine({ steps: 'build:pass,vet:na,lint:na,tests:na,docs:pass,redtest:na,selfreview:ready' }) }));
+  r = runCli(['check-evidence', b, '--head', HEAD, '--title', 'refactor: x', '--files-from', files, '--removed-from', removed], env);
+  assert.equal(r.status, 0, r.stdout);
+  r = runCli(['check-evidence', b, '--head', HEAD, '--title', 'refactor: x', '--files-from', files], env);
+  assert.equal(r.status, 1, 'without --removed-from the file counts as changed Go');
+});
+
+test('renderEvidence: drive or scheme paths and IP addresses are not shown', () => {
+  for (const leak of ['x:/home/u/secret', 'see c:\\Users\\u', 'db at 10.0.0.1', 'host 192.168.1.20:22', 'file:/etc/passwd']) {
+    const { block } = renderEvidence([{ name: 'build', status: 'fail', cmd: 'go build ./...', reason: leak }], { head: HEAD, base: BASE, model: 'unsure', tool: 'unsure' });
+    assert.match(block, /^- build `go build \.\/\.\.\.`: \*\*FAIL\*\*: \(not shown\)$/m, leak);
+  }
+  const { block } = renderEvidence([{ name: 'redtest', status: 'pass', cmd: 'scripts/check-fix-has-test.sh --range base..HEAD', reason: 'fails on the base: TestA' }], { head: HEAD, base: BASE });
+  assert.match(block, /^- redtest `scripts\/check-fix-has-test\.sh --range base\.\.HEAD`: \*\*pass\*\*: fails on the base: TestA$/m);
+});
+
+test('fix and closing-ref matching stays linear on a long run of whitespace', () => {
+  for (const ws of [' ', '\t', '\n']) {
+    const s = 'fix' + ws.repeat(65536) + 'x';
+    let t = process.hrtime.bigint();
+    assert.equal(isFixPr('feat: x', s), false);
+    assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 250, 'isFixPr is slow');
+    t = process.hrtime.bigint();
+    assert.deepEqual(pc.closingRefs('closes' + ws.repeat(65536) + 'x'), []);
+    assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 250, 'closingRefs is slow');
+  }
+  assert.equal(isFixPr('feat: x', 'Fixes  #12'), true);
+  assert.deepEqual(pc.closingRefs('Closes: #4, resolves #5'), [4, 5]);
+});
+
+test('evidence: a pr-ready line inside a code fence is an example, never the evidence', () => {
+  const real = evLine();
+  const example = evLine({ head: 'c'.repeat(40), steps: 'build:fail,vet:pass,lint:skipped,tests:pass,docs:pass,redtest:pass,selfreview:ready' });
+  for (const fence of ['```', '~~~', '````']) {
+    const b = body({ evidence: real }) + '\n\nExample:\n\n' + fence + '\n' + example + '\n' + fence + '\n';
+    const p = parseEvidence(b);
+    assert.equal(p.head, HEAD, fence);
+    assert.equal(p.steps.build, 'pass', fence);
+    assert.equal(parseEvidence('x\n' + fence + '\n' + example + '\n' + fence + '\n'), null, 'only a fenced line: no evidence');
+    const { block } = renderEvidence([{ name: 'build', status: 'pass' }], { head: HEAD, base: BASE, model: 'unsure', tool: 'unsure' });
+    const w = writeEvidence(b, block);
+    assert.ok(w.includes(example), 'writeEvidence keeps the fenced example');
+    assert.equal((w.match(/^<!-- pr-ready:v1/gm) || []).length, 2);
+  }
 });

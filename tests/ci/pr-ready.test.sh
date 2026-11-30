@@ -93,6 +93,9 @@ No user-facing docs mention this value.
 None: git status shows only pkg/a.go and pkg/a_test.go.
 
 Verdict: ready'
+# good_review: the answers above for the repo's current head (the kit ties a
+# self-review to the commit it reviewed).
+good_review() { printf 'Reviewed head: %s\n\n%s\n' "$(git -C "$REPO" rev-parse HEAD)" "$GOOD_REVIEW"; }
 
 # new_repo NAME SUBJECT: a repo on branch "change" one commit past "base".
 # The change edits pkg/a.go and adds pkg/a_test.go unless NO_TEST=1.
@@ -117,13 +120,17 @@ EOF
   printf 'x\n' >"$REPO/README.md"
   g add -A && g commit -qm base
   g checkout -qb change
+  if [ "${DELETE_ONLY:-0}" = 1 ]; then
+    g rm -q pkg/a.go
+  else
   printf 'package pkg\n\nfunc A() int { return 2 }\n' >"$REPO/pkg/a.go"
-  if [ "${NO_TEST:-0}" != 1 ]; then
+  fi
+  if [ "${NO_TEST:-0}" != 1 ] && [ "${DELETE_ONLY:-0}" != 1 ]; then
     printf 'package pkg\n\nimport "testing"\n\nfunc TestA(t *testing.T) {\n\tif A() != 2 {\n\t\tt.Fatal("A")\n\t}\n}\n' >"$REPO/pkg/a_test.go"
   fi
   g add -A && g commit -qm "$2"
   mkdir -p "$REPO/.pr-ready"
-  printf '%s\n' "$GOOD_REVIEW" >"$REPO/.pr-ready/self-review.md"
+  good_review >"$REPO/.pr-ready/self-review.md"
   BODY="$SANDBOX/$1-body.md"
   cat >"$BODY" <<'EOF'
 ## What problem does this solve?
@@ -233,16 +240,16 @@ check "no self-review: tells the agent how to write it" 'has "have your agent re
 for h in "## Correctness" "## Tests" "## Security" "## Scope" "## Docs" "## Generated files"; do
   check "prompt has heading $h" 'grep -qx "$h" "$REPO/.pr-ready/self-review-prompt.md"'
 done
-printf '%s\n' "$GOOD_REVIEW" | awk '/^## Security/{print; skip=1; next} /^## /{skip=0} !skip' >"$REPO/.pr-ready/self-review.md"
+good_review | awk '/^## Security/{print; skip=1; next} /^## /{skip=0} !skip' >"$REPO/.pr-ready/self-review.md"
 run_kit "$ALL" --pr-body "$BODY"
 check "blank security answer: not-ready, exit non-zero" '[ "$RC" != 0 ] && machine "$BODY" | grep -q "selfreview:not-ready" && has "Security is empty"'
-printf '%s\n' "$GOOD_REVIEW" | sed 's/^It reads no input.*/No./' >"$REPO/.pr-ready/self-review.md"
+good_review | sed 's/^It reads no input.*/No./' >"$REPO/.pr-ready/self-review.md"
 run_kit "$ALL" --pr-body "$BODY"
 check "one-word security answer: not-ready" '[ "$RC" != 0 ] && machine "$BODY" | grep -q "selfreview:not-ready"'
-printf '%s\n' "$GOOD_REVIEW" | sed 's/^Verdict: ready/Verdict: not-ready/' >"$REPO/.pr-ready/self-review.md"
+good_review | sed 's/^Verdict: ready/Verdict: not-ready/' >"$REPO/.pr-ready/self-review.md"
 run_kit "$ALL" --pr-body "$BODY"
 check "verdict not-ready: not-ready, exit non-zero" '[ "$RC" != 0 ] && machine "$BODY" | grep -q "selfreview:not-ready"'
-printf '%s\n' "$GOOD_REVIEW" | grep -v '^## Scope' >"$REPO/.pr-ready/self-review.md"
+good_review | grep -v '^## Scope' >"$REPO/.pr-ready/self-review.md"
 run_kit "$ALL" --pr-body "$BODY"
 check "missing heading: not-ready" '[ "$RC" != 0 ] && has "missing heading ## Scope"'
 
@@ -268,6 +275,7 @@ new_repo docs "feat: make A return 2"
 EXTRA_ENV="DOCLINKS_FAIL=1" run_kit "$ALL" --pr-body "$BODY"
 check "doc links fail: docs:fail" '[ "$RC" != 0 ] && machine "$BODY" | grep -q ",docs:fail,"'
 printf 'changed\n' >"$REPO/CHANGELOG.md"; git -C "$REPO" add -A; git -C "$REPO" -c user.name=t -c user.email=t@example.invalid commit -qm "touch changelog"
+good_review >"$REPO/.pr-ready/self-review.md"
 run_kit "$ALL" --pr-body "$BODY"
 check "CHANGELOG edited: docs:fail" '[ "$RC" != 0 ] && machine "$BODY" | grep -q ",docs:fail," && grep -q "CHANGELOG.md is edited" "$BODY"'
 
@@ -288,6 +296,47 @@ for s in leakuser leakhost 123456789012 leakpath "$SANDBOX" /srv /home; do
 done
 check "leak: model and tool fall back to unsure" 'machine "$BODY" | grep -q "model=unsure tool=unsure"'
 check "leak: every machine-line value passes the allowlist" '! machine "$BODY" | sed -E "s/^<!-- pr-ready:v1 //; s/ -->$//" | tr " " "\n" | cut -d= -f2 | grep -qvE "^[a-z0-9._:,-]{1,200}$"'
+
+# ---- 11. the self-review is tied to the head it reviewed
+new_repo stale "feat: make A return 2"
+printf 'y\n' >"$REPO/README.md"; git -C "$REPO" -c user.name=t -c user.email=t@example.invalid commit -qam "later commit"
+run_kit "$ALL" --pr-body "$BODY"
+check "review of an older commit: selfreview:not-ready, exit non-zero" '[ "$RC" != 0 ] && machine "$BODY" | grep -q "selfreview:not-ready" && has "reviewed an older commit"'
+good_review | grep -v '^Reviewed head:' >"$REPO/.pr-ready/self-review.md"
+run_kit "$ALL" --pr-body "$BODY"
+check "review without a Reviewed head line: not-ready" '[ "$RC" != 0 ] && machine "$BODY" | grep -q "selfreview:not-ready"'
+check "the prompt names the head to review" 'grep -qx "Reviewed head: $(git -C "$REPO" rev-parse HEAD)" "$REPO/.pr-ready/self-review-prompt.md"'
+good_review >"$REPO/.pr-ready/self-review.md"
+run_kit "$ALL" --pr-body "$BODY"
+check "review of the current head: ready again" '[ "$RC" = 0 ] && machine "$BODY" | grep -q "selfreview:ready"'
+
+# ---- 12. uncommitted changes: the evidence names HEAD, so the tree must be clean
+new_repo dirty "feat: make A return 2"
+cp "$BODY" "$SANDBOX/dirty-before.md"
+printf '// local edit\n' >>"$REPO/pkg/a.go"
+run_kit "$ALL" --pr-body "$BODY"
+check "modified tracked file: exit non-zero, says uncommitted, body untouched" '[ "$RC" != 0 ] && has "uncommitted changes" && cmp -s "$BODY" "$SANDBOX/dirty-before.md"'
+check "modified tracked file: nothing ran" '! grep -q "^go build\|^docker run" "$SANDBOX/stub.log"'
+git -C "$REPO" checkout -q -- pkg/a.go
+printf 'package pkg\n' >"$REPO/pkg/new.go"
+run_kit "$ALL" --pr-body "$BODY"
+check "untracked file: exit non-zero" '[ "$RC" != 0 ] && has "uncommitted changes"'
+mv "$REPO/pkg/new.go" "$SANDBOX/new.go.away"
+cp "$BODY" "$REPO/pr-body.md"
+run_kit "$ALL" --pr-body pr-body.md
+check "an untracked PR body inside the repo does not count as dirty" '[ "$RC" = 0 ] && machine "$REPO/pr-body.md" | grep -q "selfreview:ready"'
+
+# ---- 13. a change that only deletes Go files can pass
+DELETE_ONLY=1 new_repo delonly "refactor: drop pkg/a.go"
+run_kit "$ALL" --pr-body "$BODY"
+check "delete-only Go change: exit 0, build:pass, vet and tests na" '[ "$RC" = 0 ] && machine "$BODY" | grep -q "steps=build:pass,vet:na,lint:na,tests:na,"'
+check "delete-only Go change: pr-check accepts it" 'has "^pr-ready: ready"'
+
+# ---- 14. SELF_CHECK_IMAGE is one docker argument, never shell code
+new_repo image "feat: make A return 2"
+EXTRA_ENV="SELF_CHECK_IMAGE=img\$(touch\${IFS}$SANDBOX/pwned)" run_kit "$ALL" --pr-body "$BODY"
+check "hostile SELF_CHECK_IMAGE: nothing executed" '[ ! -e "$SANDBOX/pwned" ]'
+check "hostile SELF_CHECK_IMAGE: passed to docker as given" 'grep -qF "img\$(touch\${IFS}$SANDBOX/pwned) bash -c" "$SANDBOX/stub.log"'
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failure(s)" >&2
