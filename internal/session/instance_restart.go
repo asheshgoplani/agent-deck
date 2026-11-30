@@ -579,6 +579,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
 		return errRestartLostSpawn
 	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(err) }()
 	// #1873: the case this issue reports IS a restart — a pane that died during
 	// startup, a wrapped tree that escaped it, and a later legitimate restart
 	// that spawns a second one. The gate runs before the generation bump and
@@ -1187,8 +1191,6 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	i.setInteractiveShellLaunchEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", err.Error()))
-		// No pane will read the secret launch env files built for it.
-		removeSecretLaunchEnvFiles(i.ID)
 		// #1924: Start() and its sister path have recorded this since #1580,
 		// but restart() never did — so the one case where the user has just
 		// changed something and is most likely to ask "why?" was the one that

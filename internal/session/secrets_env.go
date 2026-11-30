@@ -198,11 +198,12 @@ func secretEnvFuncName(instanceID, kind string) string {
 // it runs when the file is missing or sourcing it fails. It is the first
 // thing in the prelude (see offloadEnvExportsSplit). `command -p` finds rm
 // on the default PATH. Always succeeds, so the && chain of the launch
-// command continues; a failed delete is reported in the pane.
+// command continues. When the delete fails (a directory that is not
+// writable) the file is emptied instead and the pane says so.
 func secretEnvLoadCommand(path string) string {
 	q := shellescape.Quote(path)
 	return "{ if [ -f " + q + " ]; then source " + q + " || :; fi; " +
-		"command -p rm -f -- " + q + " || echo 'agent-deck: warning: could not delete the launch env file with secrets' >&2; }"
+		"command -p rm -f -- " + q + " || { : > " + q + "; echo 'agent-deck: warning: could not delete the launch env file with secrets, emptied it instead' >&2; }; }"
 }
 
 // secretEnvApplyCommand applies a secret env layer that its loader read into

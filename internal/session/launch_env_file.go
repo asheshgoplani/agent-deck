@@ -224,12 +224,71 @@ func removeSecretLaunchEnvFiles(instanceID string) {
 	if err != nil {
 		return
 	}
-	sweepSecretLaunchEnvFiles(dir, launchEnvFileStem(instanceID)+"-", time.Time{})
+	sweepSecretLaunchEnvFiles(dir, launchEnvFileStem(instanceID), time.Time{})
+}
+
+// secretLaunchEnvFiles lists an instance's launch env files that hold
+// secret values.
+func secretLaunchEnvFiles(instanceID string) []string {
+	if instanceID == "" {
+		return nil
+	}
+	dir, err := runtimeDataPath(launchEnvDirName)
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	stem := launchEnvFileStem(instanceID)
+	var out []string
+	for _, e := range entries {
+		if got, ok := launchEnvFileStemOf(e.Name()); !ok || got != stem || e.IsDir() {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || !launchEnvFileHoldsSecrets(path) {
+			continue
+		}
+		out = append(out, path)
+	}
+	return out
+}
+
+// secretLaunchEnvReapDelay is how long after a spawn the tmux server deletes
+// the instance's secret launch env files that are still there (the pane did
+// not reach its prelude). A var so tests can shorten it.
+var secretLaunchEnvReapDelay = launchEnvSecretGrace
+
+// finishSecretLaunchEnvFiles runs when a spawn of the instance returns.
+// After a failed spawn no pane will read the instance's secret launch env
+// files, so they are removed now. After a successful one the pane reads and
+// deletes them as the first step of its command; any still there (a launch
+// shell or wrapper that never ran the command) are handed to the tmux
+// server, which deletes them after secretLaunchEnvReapDelay even when no
+// agent-deck process runs again. Called with the spawn lock held.
+func (i *Instance) finishSecretLaunchEnvFiles(spawnErr error) {
+	if spawnErr != nil || i.tmuxSession == nil {
+		removeSecretLaunchEnvFiles(i.ID)
+		return
+	}
+	paths := secretLaunchEnvFiles(i.ID)
+	if len(paths) == 0 {
+		return
+	}
+	if err := i.tmuxSession.RemoveFilesAfter(secretLaunchEnvReapDelay, paths); err != nil {
+		sessionLog.Warn("launch_env_secret_reap_schedule_failed",
+			slog.String("instance_id", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(i.ID), "\n", ""), "\r", "")),
+			slog.String("error", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(err.Error()), "\n", ""), "\r", "")))
+	}
 }
 
 // sweepStaleSecretLaunchEnvFiles removes every secret launch env file left
-// unread past launchEnvSecretGrace, of any instance. Part of the hook-artifact
-// sweep, which runs on hook events too, so it does not wait for a restart.
+// unread past launchEnvSecretGrace, of any instance. Run from the
+// hook-artifact sweep (startup and `hooks status`) and from every launch env
+// file write; the tmux server's timed delete (finishSecretLaunchEnvFiles)
+// does not depend on either.
 func sweepStaleSecretLaunchEnvFiles() {
 	dir, err := runtimeDataPath(launchEnvDirName)
 	if err != nil {
@@ -239,19 +298,25 @@ func sweepStaleSecretLaunchEnvFiles() {
 }
 
 // sweepSecretLaunchEnvFiles removes the launch env files in dir that hold
-// secret values (their body starts with secretEnvFilePrefix), whose name
-// starts with prefix and whose time is before cutoff (a zero cutoff removes
+// secret values (their body starts with secretEnvFilePrefix), of the
+// instance whose file-name stem is stem (any instance when stem is "") and
+// whose time is before cutoff (a zero cutoff removes
 // regardless of age), whether or not their instance still exists. Best
 // effort.
-func sweepSecretLaunchEnvFiles(dir, prefix string, cutoff time.Time) {
+func sweepSecretLaunchEnvFiles(dir, stem string, cutoff time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".sh") {
+		if e.IsDir() || !strings.HasSuffix(name, ".sh") {
 			continue
+		}
+		if stem != "" {
+			if got, ok := launchEnvFileStemOf(name); !ok || got != stem {
+				continue
+			}
 		}
 		path := filepath.Join(dir, name)
 		info, err := os.Lstat(path)

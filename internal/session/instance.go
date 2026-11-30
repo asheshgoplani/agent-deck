@@ -1651,6 +1651,10 @@ func (i *Instance) Start() (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(startErr) }()
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
@@ -1896,8 +1900,6 @@ func (i *Instance) Start() (startErr error) {
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
-		// No pane will read the secret launch env files built for it.
-		removeSecretLaunchEnvFiles(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
 		i.recordTmuxStartFailure(command, err)
@@ -2084,6 +2086,10 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(startErr) }()
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
@@ -2338,8 +2344,6 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
-		// No pane will read the secret launch env files built for it.
-		removeSecretLaunchEnvFiles(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
 		i.recordTmuxStartFailure(diagnosticCommand, err)
 		return fmt.Errorf("failed to start tmux session: %w", err)

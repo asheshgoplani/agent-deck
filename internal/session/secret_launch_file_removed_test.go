@@ -1,12 +1,16 @@
 package session
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // A launch env file that holds secret values must be gone once the pane
@@ -185,4 +189,91 @@ func launchFileCount(t *testing.T) int {
 	}
 	entries, _ := os.ReadDir(dir)
 	return len(entries)
+}
+
+// After a successful spawn whose pane never reached its prelude (a launch
+// shell or wrapper that did not run the command), the tmux server deletes
+// the instance's secret launch env file on its own; after a failed spawn it
+// is removed at once.
+func TestSecretEnv_FinishSpawnRemovesUnreadLaunchFile(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	store := secretsUseConfig(t, &UserConfig{
+		Groups: map[string]GroupSettings{
+			"work": {Claude: GroupClaudeSettings{Env: map[string]string{"GROUP_KEY": "secret:grp"}}},
+		},
+	})
+	secretsSet(t, store, "grp", "spawn-SECRET")
+	orig := secretLaunchEnvReapDelay
+	secretLaunchEnvReapDelay = time.Second
+	t.Cleanup(func() { secretLaunchEnvReapDelay = orig })
+
+	tmuxName := fmt.Sprintf("agentdeck-secret-reap-%d", time.Now().UnixNano())
+	if out, err := exec.Command("tmux", "new-session", "-d", "-s", tmuxName, "sleep 60").CombinedOutput(); err != nil {
+		t.Fatalf("start isolated tmux session: %v (%s)", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("tmux", "kill-session", "-t", tmuxName).Run() })
+
+	inst := &Instance{ID: "sec-reap-inst", Title: "r", Tool: "claude", GroupPath: "work", ProjectPath: t.TempDir()}
+	inst.tmuxSession = tmux.ReconnectSessionLazy(tmuxName, tmuxName, inst.ProjectPath, "claude", "waiting")
+	// An instance whose id extends this one's: its file must be left alone.
+	sibling := &Instance{ID: "sec-reap-inst-2", Title: "s", Tool: "claude", GroupPath: "work", ProjectPath: t.TempDir()}
+	_ = sibling.buildEnvSourceCommand()
+
+	_ = inst.buildEnvSourceCommand()
+	if n := len(secretLaunchEnvFiles(inst.ID)); n != 1 {
+		t.Fatalf("want 1 secret launch env file for the instance, got %d", n)
+	}
+	inst.finishSecretLaunchEnvFiles(nil)
+	if n := len(secretLaunchEnvFiles(inst.ID)); n != 1 {
+		t.Fatalf("success: the file must stay for the pane until the delay, got %d", n)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for len(secretLaunchEnvFiles(inst.ID)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("tmux server did not remove the unread secret launch env file")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Failed spawn: removed at once.
+	_ = inst.buildEnvSourceCommand()
+	inst.finishSecretLaunchEnvFiles(errors.New("spawn failed"))
+	if n := len(secretLaunchEnvFiles(inst.ID)); n != 0 {
+		t.Fatalf("failed spawn: file not removed (%d)", n)
+	}
+	if n := len(secretLaunchEnvFiles(sibling.ID)); n != 1 {
+		t.Fatalf("the sibling instance's file was removed (%d left)", n)
+	}
+	removeSecretLaunchEnvFiles(sibling.ID)
+	secretsRequireNoCopyOnDisk(t, store, "spawn-SECRET")
+}
+
+// A real Start() whose pane never runs the launch command (a wrapper without
+// {command}): the secret launch env file is still removed, by the tmux
+// server, with no agent-deck activity after the start.
+func TestSecretEnv_StartWithWrapperThatSkipsPreludeRemovesFile(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"secwrap": {
+		Command: "true",
+		Wrapper: "sleep 30",
+		Env:     map[string]string{"SEC_KEY": "secret:wrap"},
+	}}})
+	secretsSet(t, store, "wrap", "wrap-SECRET")
+	orig := secretLaunchEnvReapDelay
+	secretLaunchEnvReapDelay = time.Second
+	t.Cleanup(func() { secretLaunchEnvReapDelay = orig })
+
+	inst := NewInstanceWithTool("sec-wrap", t.TempDir(), "secwrap")
+	t.Cleanup(func() { loc4RetireSpawnWatchers(inst); _ = inst.Kill() })
+	if err := inst.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for len(secretLaunchEnvFiles(inst.ID)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("secret launch env file of a pane that never ran its prelude is still on disk")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	secretsRequireNoCopyOnDisk(t, store, "wrap-SECRET")
 }
