@@ -1,4 +1,4 @@
-.PHONY: bench-fleet bench-ops build run install install-user uninstall uninstall-user clean dev release-ready changelog-release release-local dist-local test test-perf bench fmt lint ci css tools css-verify test-web test-web-unit test-web-e2e test-web-install goldens-update verify-docker
+.PHONY: pr-ready bench-fleet bench-ops build run install install-user uninstall uninstall-user clean dev release-ready changelog-release release-local dist-local test test-perf bench fmt lint ci css tools css-verify test-web test-web-unit test-web-e2e test-web-install goldens-update verify-docker
 
 BINARY_NAME=agent-deck
 BUILD_DIR=./build
@@ -182,6 +182,13 @@ bench-fleet:
 # Format code
 fmt:
 	go fmt ./...
+
+# Contributor pre-PR kit: build, vet, lint, the touched packages' tests (in a
+# container), docs sync, a red test for fixes and your agent's self-review.
+# With PR_BODY=<file> it writes the evidence pr-check reads into that body.
+#   make pr-ready PR_BODY=pr-body.md
+pr-ready:
+	./skills/agent-deck/scripts/contributing/pr-ready.sh $(if $(PR_BODY),--pr-body "$(PR_BODY)")
 
 # Lint
 lint:
