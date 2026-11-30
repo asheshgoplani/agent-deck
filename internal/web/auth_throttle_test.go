@@ -824,8 +824,10 @@ func TestThrottle_T33_RepeatedQueryTokensBoundedCompares(t *testing.T) {
 	for i := range same {
 		same[i] = "same-wrong"
 	}
-	do(srv, areq{remote: "192.0.2.90:1", queries: same, cookies: []string{"c0", "c1"}, bearer: "b"})
-	if max := 1 + 1 + authFailureMaxTokenCookies + authFailureMaxCounted; compares > max {
+	// Only ?token= values, all the same: one distinct wrong value, so the
+	// distinct-failure cap never stops the loop; the compare cap must.
+	do(srv, areq{remote: "192.0.2.90:1", queries: same})
+	if max := 1 + authFailureMaxCounted; compares > max {
 		t.Fatalf("%d compares for one request, want at most %d", compares, max)
 	}
 }
