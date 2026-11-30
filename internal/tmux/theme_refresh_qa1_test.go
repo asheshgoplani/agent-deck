@@ -3,6 +3,7 @@ package tmux
 import (
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -80,4 +81,45 @@ func TestThemeRefresh_QA1_ReconnectedSessionClearsStaleLight(t *testing.T) {
 	s.SocketName = socket
 	s.EnsureConfigured()
 	requireThemeStyles(t, socket, s.Name, "", "", "theme key removed, reconnected session configured")
+}
+
+// QA-1, pinned at the tmux call: when the theme key is removed, the refresh
+// sends "set-option -t <session> -u window-style" and "-u window-active-style"
+// (an empty style is an unset, not a skipped option), and the light style the
+// earlier write put on the live session is gone afterwards.
+func TestThemeRefresh_QA1_KeyRemovedSendsUnsetForBothWindowStyles(t *testing.T) {
+	requireTmux(t)
+	cfg := newThemeCfg("light")
+	s, socket := newThemeTestSession(t, "qa1-unset", cfg)
+
+	var mu sync.Mutex
+	var calls [][]string
+	s.themeRunner = func(args []string) error {
+		mu.Lock()
+		calls = append(calls, append([]string(nil), args...))
+		mu.Unlock()
+		return runBoundedRun(socket, args...)
+	}
+
+	require.NoError(t, s.Start(""))
+	require.NoError(t, s.RefreshTheme())
+	requireThemeStyles(t, socket, s.Name, "bg=#f9f9f9", "bg=#f9f9f9", "theme = light")
+
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+	cfg.set(themeUnset)
+	require.NoError(t, s.RefreshTheme())
+
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	require.Len(t, got, 1, "removing the theme key must cause exactly one tmux write")
+	joined := " " + strings.Join(got[0], " ") + " "
+	for _, opt := range []string{"window-style", "window-active-style"} {
+		want := " set-option -t " + s.Name + " -u " + opt + " "
+		require.Contains(t, joined, want, "theme key removed: the write must unset %s", opt)
+	}
+	require.NotContains(t, joined, "bg=#f9f9f9", "theme key removed: the write must not set the light style again")
+	requireThemeStyles(t, socket, s.Name, "", "", "theme key removed, after the unset write")
 }

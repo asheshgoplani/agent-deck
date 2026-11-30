@@ -108,7 +108,9 @@ func (s *Session) resolveTheme() string {
 func tmuxThemeStyleFor(theme string) tmuxThemeStyle {
 	if theme == themeUnset {
 		// No theme key: leave the terminal's own background alone. Empty
-		// window styles mean "do not set the option at all".
+		// window styles make windowStyleArgs emit "set-option -u" for both
+		// window options, so a light style an earlier write put on a live
+		// session is removed (QA-1), not left in place.
 		return tmuxThemeStyle{
 			statusStyle: "bg=#1a1b26,fg=#a9b1d6",
 			hintColor:   "#565f89",
