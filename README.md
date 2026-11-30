@@ -61,7 +61,7 @@ agent-deck launch . -c claude     # start a Claude Code session here (or -c code
 agent-deck                        # open the deck: pick a session, press Enter
 ```
 
-Inside the deck: `Enter` attaches, `Ctrl+Q` detaches, `n` starts a new session, `/` searches, `?` shows every key. `Alt+W` gives a short tour.
+Inside the deck: `Enter` attaches, `Ctrl+Q` detaches, `n` starts a new session, `/` searches, `?` opens help (`Tab` there lists every key). `Alt+W` gives a short tour, `Alt+N` shows what is new.
 
 To use it from a browser or a phone, run `agent-deck web` and open `http://127.0.0.1:8420`. More: [Quick start and keys](docs/guide/quick-start.md), [Remote machines and the web UI](docs/guide/remote-and-web.md).
 
