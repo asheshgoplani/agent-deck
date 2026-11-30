@@ -1,0 +1,106 @@
+# Approve fork CI runs: GitHub holds the CI runs of first-time fork
+# contributors at "Approve and run". Every 30 minutes this job runs
+# scripts/maintainer/approve-fork-runs.sh, which approves those runs only for
+# PRs that touch nothing CI- or release-sensitive. Tests:
+# tests/ci/approve-fork-runs.test.sh (the script, stub gh),
+# tests/ci/approve-fork-runs-sensitive.test.cjs (every script a workflow runs is
+# sensitive) and tests/ci/approve-fork-runs-workflow.test.cjs (this file).
+#
+# Trust model:
+#   * Triggers are schedule and workflow_dispatch only, never pull_request or
+#     pull_request_target. The job checks out the default branch (sparse:
+#     scripts/maintainer, no credentials kept) and runs that base-branch script.
+#     It never checks out, builds or runs fork code; its only work is GitHub
+#     API calls.
+#   * The token can approve held runs (actions: write) and read PRs and code.
+#     It cannot push, comment, label or merge. No secrets are used.
+#   * An approved fork run is an ordinary `pull_request` run: GitHub gives it a
+#     read-only GITHUB_TOKEN and no repository secrets. Approval does not
+#     change that; it is the same as the owner clicking "Approve and run".
+#   * Only runs whose event is pull_request, on the current head of an open
+#     fork PR, from that PR's own head repository, are approved. A PR that
+#     touches a CI- or release-sensitive path (SENSITIVE_RE in the script), or
+#     whose file list cannot be read in full, is never approved here: it waits
+#     for the owner.
+#   * Approving needs the repository variable FORK_APPROVE_MODE=approve (for
+#     the schedule) or a manual dispatch with approve=true. Anything else is a
+#     dry run that only writes the table to the job summary.
+name: Approve fork CI runs
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      approve:
+        description: Approve the safe runs (false lists them only)
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One run at a time; a slow run is never cancelled half way through approving.
+concurrency:
+  group: approve-fork-runs
+  cancel-in-progress: false
+
+jobs:
+  approve:
+    name: Approve safe fork runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # list held runs and approve them
+      pull-requests: read # read open PRs and their changed files
+      contents: read # check out the script from the default branch
+    steps:
+      - name: Check out the approval script from the default branch
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/maintainer
+          persist-credentials: false
+
+      # Every value from outside reaches the shell through env only. The PR
+      # titles and paths the script prints are fork-written text, so workflow
+      # commands are switched off while it runs.
+      - name: List held fork runs and approve the safe ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          FORK_APPROVE_MODE: ${{ vars.FORK_APPROVE_MODE }}
+          INPUT_APPROVE: ${{ inputs.approve }}
+        run: |
+          mode=dry-run
+          if [ "$EVENT_NAME" = schedule ] && [ "$FORK_APPROVE_MODE" = approve ]; then mode=approve; fi
+          if [ "$EVENT_NAME" = workflow_dispatch ] && [ "$INPUT_APPROVE" = true ]; then mode=approve; fi
+          args=()
+          if [ "$mode" = approve ]; then args+=(--approve); fi
+          log="$RUNNER_TEMP/fork-approvals.jsonl"
+          out="$RUNNER_TEMP/fork-approvals.txt"
+          : > "$log"
+          stop="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$stop"
+          rc=0
+          bash scripts/maintainer/approve-fork-runs.sh "${args[@]}" --log "$log" > "$out" 2>&1 || rc=$?
+          cat "$out"
+          echo "::$stop::"
+          {
+            echo "## Fork CI approval: $mode"
+            echo
+            echo '````text'
+            tr '`' "'" < "$out"
+            echo '````'
+            echo
+            echo "### Approved runs"
+            echo
+            if [ -s "$log" ]; then
+              echo '````json'
+              tr '`' "'" < "$log"
+              echo '````'
+            else
+              echo "None."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
