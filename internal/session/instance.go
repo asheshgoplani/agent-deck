@@ -414,6 +414,7 @@ type Instance struct {
 	// recordDevinSession and the status pass's scan rate limit (devin.go).
 	devinMu         sync.Mutex
 	lastDevinScanAt time.Time
+	devinScans      int // status-pass scans this spawn, capped (devinStatusScanCap)
 	// devinEpoch advances on every fresh devin spawn and fresh-restart clear;
 	// a discovery started under an older epoch cannot bind (devin.go).
 	devinEpoch uint64

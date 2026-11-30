@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Regressions for the review of the devin built-in (#3346).
@@ -218,8 +219,10 @@ func TestDevinScanStart_EpochAndBoundFromOneObservation(t *testing.T) {
 	}
 }
 
-// Two unbound instances in one directory racing for the same row: exactly
-// one claims it, in memory and in the store.
+// Two unbound instances in one directory on the fallback path (no lock
+// files), racing for one new row: by time alone the row could be either
+// one's, so neither binds it. The store's conditional claim still refuses an
+// id another instance holds.
 func TestClaimDevinSession_TwoInstancesOneConversation(t *testing.T) {
 	dbPath := withDevinFixtureDB(t)
 	ws := devinDetectWorkspace(t)
@@ -257,22 +260,19 @@ func TestClaimDevinSession_TwoInstancesOneConversation(t *testing.T) {
 	}
 	close(gate)
 	wg.Wait()
-	if got := []string{a.devinBindingID(), b.devinBindingID()}; (got[0] == "") == (got[1] == "") {
-		t.Fatalf("bindings = %q, want exactly one instance to hold only-conversation", got)
+	if a.devinBindingID() != "" || b.devinBindingID() != "" {
+		t.Fatalf("bindings = %q / %q, want neither while two unbound instances share the folder", a.devinBindingID(), b.devinBindingID())
 	}
 
-	// The store's conditional claim, the cross-process guard, refuses an id
-	// another instance holds even without the in-process lock.
-	claimed, err := storage.GetDB().ClaimDevinSessionBinding("devin-c-missing-row", "only-conversation", time.Now())
-	if err != nil || claimed {
+	db := storage.GetDB()
+	if claimed, err := db.ClaimDevinSessionBinding("devin-c-missing-row", "only-conversation", time.Now()); err != nil || claimed {
 		t.Fatalf("an instance with no row claimed = %v, %v, want false (no durable claim)", claimed, err)
 	}
-	loser := a
-	if a.devinBindingID() != "" {
-		loser = b
+	if claimed, err := db.ClaimDevinSessionBinding(a.ID, "only-conversation", time.Now()); err != nil || !claimed {
+		t.Fatalf("store claim by a = %v, %v, want true", claimed, err)
 	}
-	if claimed, err := storage.GetDB().ClaimDevinSessionBinding(loser.ID, "only-conversation", time.Now()); err != nil || claimed {
-		t.Fatalf("store claim of a held id = %v, %v, want false", claimed, err)
+	if claimed, err := db.ClaimDevinSessionBinding(b.ID, "only-conversation", time.Now()); err != nil || claimed {
+		t.Fatalf("store claim of an id a holds = %v, %v, want false", claimed, err)
 	}
 }
 
@@ -393,7 +393,7 @@ func TestDevinDiscovery_BlockedBetweenFreshClearAndSpawn(t *testing.T) {
 }
 
 // Instances whose rows are not saved yet hold no durable claim: racing for
-// one conversation, neither publishes it. Once saved, exactly one does.
+// one conversation, neither publishes it. Once one is saved, it does.
 func TestClaimDevinSession_UnsavedInstancesPublishNothing(t *testing.T) {
 	dbPath := withDevinFixtureDB(t)
 	ws := devinDetectWorkspace(t)
@@ -436,12 +436,13 @@ func TestClaimDevinSession_UnsavedInstancesPublishNothing(t *testing.T) {
 		t.Fatalf("unsaved instances published %q / %q without a durable claim", a.devinBindingID(), b.devinBindingID())
 	}
 
-	if err := storage.SaveWithGroups(instances, NewGroupTree(instances)); err != nil {
+	saved := []*Instance{a}
+	if err := storage.SaveWithGroups(saved, NewGroupTree(saved)); err != nil {
 		t.Fatalf("save: %v", err)
 	}
 	race()
-	if got := []string{a.devinBindingID(), b.devinBindingID()}; (got[0] == "") == (got[1] == "") {
-		t.Fatalf("bindings once saved = %q, want exactly one instance to hold contested", got)
+	if a.devinBindingID() != "contested" || b.devinBindingID() != "" {
+		t.Fatalf("bindings with only a saved = %q / %q, want a to hold contested", a.devinBindingID(), b.devinBindingID())
 	}
 }
 
@@ -490,5 +491,129 @@ func TestClearSessionBindingForFreshStart_DevinPersistFailure(t *testing.T) {
 	inst.DevinSessionID = "discarded"
 	if err := inst.clearSessionBindingForFreshStart(); err == nil {
 		t.Fatal("the clear reported success although the empty binding was not stored")
+	}
+}
+
+// Maintainer review (#3346): two unbound instances in one folder, A's row
+// appears, and B's status pass runs first.
+
+// With live panes, the lock file ties the row to A's pane: B does not take it
+// and A binds it.
+func TestDevinSwap_LivePanesBindByOwner(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	start := time.Now().Add(-time.Minute)
+	a := &Instance{ID: "devin-swap-a", Tool: "devin", ProjectPath: ws, LastStartedAt: start}
+	b := &Instance{ID: "devin-swap-b", Tool: "devin", ProjectPath: ws, LastStartedAt: start}
+	withDevinPaneTrees(t, map[string][]int{a.ID: {500, 501}, b.ID: {600, 601}})
+	writeDevinLock(t, dbPath, "a-typed-first", 501)
+	writeDevinLock(t, dbPath, "b-not-yet", 601) // B's devin holds a session with no row yet
+	writeDevinFixtureSession(t, dbPath, "a-typed-first", ws, time.Now(), time.Now(), "")
+
+	b.UpdateDevinSession()
+	if got := b.devinBindingID(); got != "" {
+		t.Fatalf("B bound %q, A's conversation", got)
+	}
+	a.UpdateDevinSession()
+	if got := a.devinBindingID(); got != "a-typed-first" {
+		t.Fatalf("A bound %q, want its own a-typed-first", got)
+	}
+}
+
+// Without lock files (the fallback path), B does not bind while A, also
+// unbound, shares the folder.
+func TestDevinSwap_FallbackSkipsWhileFolderIsShared(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	storage, err := NewStorageWithProfile("_devin_swap_fallback")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	prev := statedb.GetGlobal()
+	statedb.SetGlobal(storage.GetDB())
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+
+	start := time.Now().Add(-time.Minute)
+	a := NewInstanceWithTool("devin-swap-fb-a", ws, "devin")
+	b := NewInstanceWithTool("devin-swap-fb-b", ws, "devin")
+	instances := []*Instance{a, b}
+	for _, inst := range instances {
+		inst.GroupPath, inst.LastStartedAt, inst.tmuxSession = DefaultGroupPath, start, nil
+	}
+	if err := storage.SaveWithGroups(instances, NewGroupTree(instances)); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	writeDevinFixtureSession(t, dbPath, "a-typed-first", ws, time.Now(), time.Now(), "")
+
+	b.UpdateDevinSession()
+	if got := b.devinBindingID(); got != "" {
+		t.Fatalf("B bound %q while another unbound devin instance shares the folder", got)
+	}
+}
+
+// An instance that never gets a row stops scanning after devinStatusScanCap
+// status-pass scans; a new spawn starts a new budget.
+func TestUpdateDevinSession_ScanCap(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	old := devinStatusScanCap
+	devinStatusScanCap = 3
+	t.Cleanup(func() { devinStatusScanCap = old })
+	ws := devinDetectWorkspace(t)
+	inst := &Instance{ID: "devin-cap", Tool: "devin", ProjectPath: ws, LastStartedAt: time.Now().Add(-time.Minute)}
+	for k := 0; k < 3; k++ {
+		inst.UpdateDevinSession()
+	}
+	writeDevinFixtureSession(t, dbPath, "too-late", ws, time.Now(), time.Now(), "")
+	inst.UpdateDevinSession()
+	if got := inst.devinBindingID(); got != "" {
+		t.Fatalf("bound %q after the scan budget was spent", got)
+	}
+	inst.beginDevinSpawn()
+	inst.devinMu.Lock()
+	scans := inst.devinScans
+	inst.devinMu.Unlock()
+	if scans != 0 {
+		t.Fatalf("a new spawn kept %d spent scans, want a fresh budget", scans)
+	}
+}
+
+// The status pass is what captures a devin id now (there is no post-spawn
+// goroutine): a waiting devin pane whose devin process holds a session gets
+// bound through UpdateStatus alone. Fails if updateStatus stops calling
+// UpdateDevinSession.
+func TestUpdateStatus_CapturesDevinSessionID(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+
+	inst := NewInstanceWithTool("devin-status-pass", ws, "devin")
+	// A passthrough command: the pane shows Devin's idle composer.
+	inst.Command = "printf 'Ask Devin to build features, fix bugs, or work on your code\\n'; exec sleep 60"
+	if err := inst.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Kill() })
+	time.Sleep(time.Second)
+	tmux.ExpireStartupWindowForTest(t, inst.tmuxSession)
+	tmux.SeedPaneInfoCacheForTest(t, map[string]tmux.PaneInfo{inst.tmuxSession.Name: {CurrentCommand: "devin"}})
+
+	withDevinPaneTrees(t, map[string][]int{inst.ID: {4242}})
+	writeDevinLock(t, dbPath, "status-pass-conversation", 4242)
+	writeDevinFixtureSession(t, dbPath, "status-pass-conversation", ws, time.Now(), time.Now(), "")
+
+	deadline := time.Now().Add(10 * time.Second)
+	for inst.devinBindingID() == "" && time.Now().Before(deadline) {
+		if err := inst.UpdateStatus(); err != nil {
+			t.Fatalf("UpdateStatus: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if got := inst.devinBindingID(); got != "status-pass-conversation" {
+		t.Fatalf("after the status pass the binding is %q (status %s), want status-pass-conversation", got, inst.GetStatusThreadSafe())
 	}
 }

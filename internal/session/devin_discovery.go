@@ -94,6 +94,14 @@ func normalizeDevinWorkspace(path string) string {
 // Returns nil on any failure (missing store, schema drift, transient busy)
 // — discovery is opportunistic and callers treat nil as "no sessions".
 func ListDevinSessions() []DevinSessionInfo {
+	return queryDevinSessions("")
+}
+
+// queryDevinSessions lists the sessions rows matching where (an SQL
+// condition on the sessions table, "" for all), newest first. Discovery
+// narrows the read: the fallback to rows created since its bound, the owner
+// check to the ids its pane holds.
+func queryDevinSessions(where string, args ...any) []DevinSessionInfo {
 	dbPath := GetDevinSessionsDBPath()
 	if dbPath == "" {
 		return nil
@@ -111,7 +119,11 @@ func ListDevinSessions() []DevinSessionInfo {
 	// title is NULL until devin names the conversation, which is exactly
 	// when post-spawn detection runs; scanning NULL into a string would fail
 	// the whole listing.
-	rows, err := db.Query(`SELECT id, working_directory, created_at, last_activity_at, COALESCE(title, '') FROM sessions ORDER BY created_at DESC`)
+	query := `SELECT id, working_directory, created_at, last_activity_at, COALESCE(title, '') FROM sessions`
+	if where != "" {
+		query += " WHERE " + where
+	}
+	rows, err := db.Query(query+" ORDER BY created_at DESC", args...)
 	if err != nil {
 		return nil
 	}
@@ -154,18 +166,16 @@ func findLatestDevinSession(workspace string, since time.Time, skip map[string]b
 	if want == "" {
 		return ""
 	}
-	var bound time.Time
+	where, args := "", []any(nil)
 	if !since.IsZero() {
-		bound = since.Truncate(time.Second)
+		where, args = "created_at >= ?", []any{since.Truncate(time.Second).Unix()}
 	}
-	for _, s := range ListDevinSessions() {
+	sessions := queryDevinSessions(where, args...)
+	for _, s := range sessions {
 		if s.SessionID == "" || skip[s.SessionID] {
 			continue
 		}
 		if normalizeDevinWorkspace(s.WorkingDir) != want {
-			continue
-		}
-		if !bound.IsZero() && s.CreatedAt.Before(bound) {
 			continue
 		}
 		return s.SessionID

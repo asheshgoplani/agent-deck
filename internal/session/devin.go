@@ -137,6 +137,7 @@ func (i *Instance) beginDevinSpawn() {
 	i.DevinStartedAt = time.Now().UnixMilli()
 	i.devinEpoch++
 	i.devinAwaitingSpawn = false
+	i.devinScans = 0
 	i.devinMu.Unlock()
 }
 
@@ -155,6 +156,7 @@ func (i *Instance) clearDevinBinding() error {
 	i.DevinDetectedAt = time.Time{}
 	i.DevinStartedAt = 0
 	i.lastDevinScanAt = time.Time{}
+	i.devinScans = 0
 	i.devinEpoch++
 	// Until the next spawn stamps its start, LastStartedAt still holds the
 	// previous run's start, and a scan under it would find and bind the
@@ -241,6 +243,10 @@ var (
 	devinStatusScanFast = 2 * time.Second
 	devinStatusScanSlow = 30 * time.Second
 	devinPostStartPoll  = 250 * time.Millisecond
+	// devinStatusScanCap bounds the status-pass scans per spawn (about 18
+	// minutes at the cadence above). A session still without a row then is
+	// left to restart rediscovery instead of being scanned for its lifetime.
+	devinStatusScanCap = 120
 )
 
 // postStartSyncDevin is PostStartSync for devin: it waits up to maxWait for
@@ -280,11 +286,12 @@ func (i *Instance) UpdateDevinSession() {
 	if bound.IsZero() || time.Since(bound) < devinDetectWindow {
 		interval = devinStatusScanFast
 	}
-	if strings.TrimSpace(i.DevinSessionID) != "" || (!i.lastDevinScanAt.IsZero() && time.Since(i.lastDevinScanAt) < interval) {
+	if strings.TrimSpace(i.DevinSessionID) != "" || i.devinScans >= devinStatusScanCap || (!i.lastDevinScanAt.IsZero() && time.Since(i.lastDevinScanAt) < interval) {
 		i.devinMu.Unlock()
 		return
 	}
 	i.lastDevinScanAt = time.Now()
+	i.devinScans++
 	i.devinMu.Unlock()
 	if sessionID, ok := i.claimDevinSession(bound, epoch); ok {
 		sessionLog.Debug("devin_session_detected_by_status_pass", slog.String("session_id", sessionID))
@@ -304,33 +311,37 @@ func (i *Instance) discoverDevinSession(bound time.Time) string {
 	if bound.IsZero() {
 		return "" // an unbounded scan could bind another conversation
 	}
-	taken, known := i.devinSessionIDsBoundElsewhere()
-	if !known {
-		return "" // peer ownership unknown this attempt: the next one retries
+	taken, crowded, known := i.devinFallbackPeers()
+	if !known || crowded {
+		// Peer ownership unknown this attempt, or another unbound devin
+		// instance shares the folder: by time alone a new row there could be
+		// either one's, so wait (the next attempt retries).
+		return ""
 	}
 	return findLatestDevinSession(i.EffectiveWorkingDir(), bound, taken)
 }
 
-// devinSessionIDsBoundElsewhere reads the devin ids other instances of this
-// instance's profile have recorded. known is false when the read failed:
-// binding without the exclusions could take another instance's
+// devinFallbackPeers reads, in one store query, the devin ids other
+// instances of this profile hold and whether another live unbound devin
+// instance shares this one's folder. known is false when the read failed:
+// binding without that knowledge could take another instance's
 // conversation, so discovery skips that attempt. Only a missing state
-// database (an instance with no profile store, where there are no peers to
-// read) is known with no exclusions.
-func (i *Instance) devinSessionIDsBoundElsewhere() (bound map[string]bool, known bool) {
+// database (no profile store, so no peers to read) is known and empty.
+func (i *Instance) devinFallbackPeers() (taken map[string]bool, crowded, known bool) {
+	var unbound int
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
 		var err error
-		bound, err = db.DevinSessionIDsBoundElsewhere(i.ID)
+		taken, unbound, err = db.DevinPeers(i.ID, i.ProjectPath)
 		return err
 	})
 	switch {
 	case errors.Is(err, errNoStateDB):
-		return nil, true
+		return nil, false, true
 	case err != nil:
 		sessionLog.Debug("devin_bound_ids_read_failed", slog.String("instance_id", i.ID), slog.String("error", err.Error()))
-		return nil, false
+		return nil, false, false
 	}
-	return bound, true
+	return taken, unbound > 0, true
 }
 
 // devinPaneProcessTree lists the PIDs of the instance's pane processes and
@@ -387,10 +398,16 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 			held[id] = true
 		}
 	}
-	for _, s := range ListDevinSessions() { // newest first
-		if held[s.SessionID] {
-			return s.SessionID, true
-		}
+	if len(held) == 0 {
+		return "", true
+	}
+	ids := make([]any, 0, len(held))
+	for id := range held {
+		ids = append(ids, id)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	if rows := queryDevinSessions("id IN ("+placeholders+")", ids...); len(rows) > 0 {
+		return rows[0].SessionID, true // newest first
 	}
 	return "", true
 }

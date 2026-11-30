@@ -1903,6 +1903,36 @@ func devinIDHeldElsewhere(id string, raw json.RawMessage, live map[string][2]jso
 	return false
 }
 
+// DevinPeers reads, in one query, what Devin's fallback discovery needs to
+// know about the instances other than exceptID: the session ids they hold,
+// and how many live (not stopped, errored or archived) devin instances in
+// projectPath hold none. With more than one unbound instance in a folder, a
+// row in it cannot be attributed by time alone.
+func (s *StateDB) DevinPeers(exceptID, projectPath string) (bound map[string]bool, unboundInDir int, err error) {
+	rows, err := s.db.Query(`SELECT tool, project_path, status, archived_at,
+		COALESCE(CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.devin_session_id') END, '')
+		FROM instances WHERE id != ?`, exceptID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	bound = map[string]bool{}
+	for rows.Next() {
+		var tool, path, status, sid string
+		var archivedAt int64
+		if err := rows.Scan(&tool, &path, &status, &archivedAt, &sid); err != nil {
+			return nil, 0, err
+		}
+		switch {
+		case sid != "":
+			bound[sid] = true
+		case tool == "devin" && path == projectPath && archivedAt == 0 && status != "stopped" && status != "error":
+			unboundInDir++
+		}
+	}
+	return bound, unboundInDir, rows.Err()
+}
+
 // DevinSessionIDsBoundElsewhere returns the Devin session ids that instances
 // other than exceptID have recorded (tool_data devin_session_id), in one
 // query. Devin session discovery skips them, so two devin sessions sharing a
