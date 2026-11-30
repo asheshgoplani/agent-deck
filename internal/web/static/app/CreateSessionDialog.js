@@ -50,6 +50,7 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
   // show_only_installed_tools). Computed before the seeding effect below so
   // the seed can be checked against it — see next comment.
   const shownTools = resolveCreateSessionPickerTools(pickerToolsSignal.value)
+  const pickerGroups = groupPicker ? menuModelSignal.value.groups.filter(g => !g.derived).map(g => g.path) : []
 
   // Re-seed when the dialog opens for a different group. Keyed on groupPath so
   // SSE-driven re-renders never stomp edits the user is in the middle of, and
@@ -72,7 +73,8 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
     setReasoningEffort('')
     setKimiPermissionMode('')
     setTitle('')
-    setGroupPath(ctx.groupPath || '')
+    // The picker offers no derived groups, so one of those starts on "(from folder)".
+    setGroupPath(!groupPicker || pickerGroups.includes(ctx.groupPath) ? ctx.groupPath || '' : '')
     setError(null)
     setSeededFor(ctx.groupPath)
   }
@@ -159,7 +161,7 @@ export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
                   setGroupPath(next)
                 }}>
                 <option value="">(from folder)</option>
-                ${menuModelSignal.value.groups.filter(g => !g.derived).map(g => html`<option key=${g.path} value=${g.path}>${g.path}</option>`)}
+                ${pickerGroups.map(path => html`<option key=${path} value=${path}>${path}</option>`)}
               </select>
             </div>
           `}

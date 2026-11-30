@@ -34,7 +34,7 @@ export function remoteSessionKey(remoteName, sessionId) {
 }
 
 export function parseRemoteSessionKey(key) {
-  const match = /^remote:([^:]*):([^:]+)$/.exec(key || '')
+  const match = /^remote:([^:]+):([^:]+)$/.exec(key || '')
   if (!match) return null
   try {
     return { remoteName: decodeURIComponent(match[1]), sessionId: decodeURIComponent(match[2]) }

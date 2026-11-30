@@ -11,6 +11,7 @@ import { sessionsSignal, sessionsLoadedSignal, selectedIdSignal, selectSession, 
 import { groupExpandedSignal } from '../../../internal/web/static/app/uiState.js'
 import { phoneDesktopSignal } from '../../../internal/web/static/app/phoneLayout.js'
 import { addToast, toastsSignal } from '../../../internal/web/static/app/toasts.js'
+import { parseRemoteSessionKey } from '../../../internal/web/static/app/phoneList.js'
 
 const terminal = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }))
 const chat = vi.hoisted(() => ({ mounts: 0 }))
@@ -463,6 +464,26 @@ it('follows the new group\'s folder only while the folder was not typed, even af
   fireEvent.change(screen.getByTestId('create-session-group-picker'), { target: { value: 'work' } })
   await new Promise(r => setTimeout(r, 0))
   expect(dir.value).toBe('/mine')
+})
+
+it('reads no remote session from a key with an empty remote name', () => {
+  expect(parseRemoteSessionKey('remote::Builder')).toBeNull()
+  expect(parseRemoteSessionKey('remote:gpu:r-1')).toEqual({ remoteName: 'gpu', sessionId: 'r-1' })
+})
+
+it('starts a group the picker does not offer on "(from folder)" and sends no group', async () => {
+  mutationsEnabledSignal.value = true
+  sessionsSignal.value = [session('Deep', 'team/api', {}, 1)]
+  mount()
+  createSessionDialogSignal.value = { groupPath: 'team', groupName: 'team', defaultPath: '', tool: '', modelId: '' }
+  const picker = await screen.findByTestId('create-session-group-picker')
+  expect([...picker.options].map(o => o.value)).not.toContain('team')
+  expect(picker.value).toBe('')
+  fireEvent.input(screen.getByPlaceholderText('session-name'), { target: { value: 'fresh' } })
+  fireEvent.input(screen.getByRole('combobox', { name: /working dir/i }), { target: { value: '/srv/fresh' } })
+  fireEvent.click(screen.getByRole('button', { name: /Create session/ }))
+  await waitFor(() => expect(posts).toHaveLength(1))
+  expect(posts[0]).not.toHaveProperty('groupPath')
 })
 
 it('starts the group picker on the selected group', async () => {
