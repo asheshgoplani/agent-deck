@@ -481,6 +481,8 @@ func (i *Instance) DisplaySessionID() string {
 		return i.CodexSessionID
 	case i.Tool == "kimi":
 		return i.KimiSessionID
+	case i.Tool == "devin":
+		return i.DevinSessionID
 	default:
 		return i.GetGenericSessionID()
 	}
