@@ -140,6 +140,11 @@ func ListDevinSessions() []DevinSessionInfo {
 // since minus skew); zero since scans unbound. Returns "" when nothing
 // matches.
 func FindLatestDevinSession(workspace string, since time.Time) string {
+	return findLatestDevinSession(workspace, since, nil)
+}
+
+// findLatestDevinSession is FindLatestDevinSession skipping the ids in skip.
+func findLatestDevinSession(workspace string, since time.Time, skip map[string]bool) string {
 	want := normalizeDevinWorkspace(workspace)
 	if want == "" {
 		return ""
@@ -149,7 +154,7 @@ func FindLatestDevinSession(workspace string, since time.Time) string {
 		bound = since.Add(-devinDiscoverySkew)
 	}
 	for _, s := range ListDevinSessions() {
-		if s.SessionID == "" {
+		if s.SessionID == "" || skip[s.SessionID] {
 			continue
 		}
 		if normalizeDevinWorkspace(s.WorkingDir) != want {

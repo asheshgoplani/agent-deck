@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // Devin writes its sessions row only when the first prompt is submitted,
@@ -203,5 +205,50 @@ func TestPostStartSyncDevin_WaitsForRow(t *testing.T) {
 	<-written
 	if inst.DevinSessionID != "after-message" {
 		t.Fatalf("DevinSessionID = %q, want after-message", inst.DevinSessionID)
+	}
+}
+
+// TestDevinDiscovery_SkipsIDBoundToAnotherInstance: two devin sessions in
+// one directory. The first has recorded its id (the newest row); the second
+// must bind its own row rather than take the first's.
+func TestDevinDiscovery_SkipsIDBoundToAnotherInstance(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+
+	storage, err := NewStorageWithProfile("_devin_peers")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	prev := statedb.GetGlobal()
+	statedb.SetGlobal(storage.GetDB())
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+
+	first := NewInstanceWithTool("devin-first", ws, "devin")
+	first.GroupPath = DefaultGroupPath
+	first.DevinSessionID = "first-conversation"
+	second := NewInstanceWithTool("devin-second", ws, "devin")
+	second.GroupPath = DefaultGroupPath
+	second.LastStartedAt = time.Now().Add(-time.Minute)
+	instances := []*Instance{first, second}
+	if err := storage.SaveWithGroups(instances, NewGroupTree(instances)); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	now := time.Now()
+	writeDevinFixtureSession(t, dbPath, "second-conversation", ws, now.Add(-30*time.Second), now, "")
+	// The first instance's row is the newest one in the directory.
+	writeDevinFixtureSession(t, dbPath, "first-conversation", ws, now, now, "")
+
+	if got := FindLatestDevinSession(ws, second.LastStartedAt); got != "first-conversation" {
+		t.Fatalf("fixture: newest row = %q, want first-conversation", got)
+	}
+	second.UpdateDevinSession()
+	if second.DevinSessionID != "second-conversation" {
+		t.Fatalf("second instance bound %q, want its own second-conversation (first-conversation belongs to %s)", second.DevinSessionID, first.ID)
+	}
+	if got := second.devinResumeTarget(); got != "second-conversation" {
+		t.Fatalf("devinResumeTarget = %q, want second-conversation", got)
 	}
 }

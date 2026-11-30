@@ -1747,6 +1747,30 @@ func (s *StateDB) WriteDevinSessionBinding(id, sessionID string, detectedAt time
 	return s.writeHarnessSessionBinding(id, sessionID, "devin", detectedAt)
 }
 
+// DevinSessionIDsBoundElsewhere returns the Devin session ids that instances
+// other than exceptID have recorded (tool_data devin_session_id), in one
+// query. Devin session discovery skips them, so two devin sessions sharing a
+// working directory cannot take each other's conversation.
+func (s *StateDB) DevinSessionIDsBoundElsewhere(exceptID string) (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT sid FROM (
+		SELECT CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.devin_session_id') END AS sid
+		  FROM instances WHERE id != ?
+	) WHERE sid IS NOT NULL AND sid != ''`, exceptID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	bound := map[string]bool{}
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			return nil, err
+		}
+		bound[sid] = true
+	}
+	return bound, rows.Err()
+}
+
 // WriteGenericSessionBinding persists a custom-tool conversation id
 // (tools configured via [tools.*] with resume_flag) into tool_data.
 // Mirrors WriteClaudeSessionBinding's json_set / withBusyRetry shape so a

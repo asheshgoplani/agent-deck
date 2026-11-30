@@ -1,12 +1,15 @@
 package session
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // Devin CLI adapter.
@@ -96,7 +99,7 @@ func (i *Instance) devinResumeTarget() string {
 	if sid := strings.TrimSpace(i.DevinSessionID); sid != "" {
 		return sid
 	}
-	sid := FindLatestDevinSession(i.EffectiveWorkingDir(), i.devinDiscoveryBound())
+	sid := i.discoverDevinSession(i.devinDiscoveryBound())
 	if sid == "" {
 		return ""
 	}
@@ -198,7 +201,6 @@ func (i *Instance) stopDevinDetection() {
 // session this run created, never an older same-directory conversation.
 func (i *Instance) detectDevinSessionAsync(d *devinDetector) {
 	bound := i.devinDiscoveryBound()
-	dir := i.EffectiveWorkingDir()
 	deadline := time.Now().Add(devinDetectWindow)
 	delay := devinDetectFirstPoll
 	timer := time.NewTimer(delay)
@@ -212,7 +214,7 @@ func (i *Instance) detectDevinSessionAsync(d *devinDetector) {
 		if i.devinSessionRecorded() {
 			return // bound already (restart discovery, PostStartSync, the status pass)
 		}
-		if sessionID := FindLatestDevinSession(dir, bound); sessionID != "" {
+		if sessionID := i.discoverDevinSession(bound); sessionID != "" {
 			if i.recordDevinSession(sessionID, d) {
 				sessionLog.Debug("devin_session_detected", slog.String("session_id", sessionID), slog.Int("attempt", attempt))
 			}
@@ -236,10 +238,9 @@ func (i *Instance) postStartSyncDevin(maxWait time.Duration) {
 	if bound.IsZero() {
 		return
 	}
-	dir := i.EffectiveWorkingDir()
 	deadline := time.Now().Add(maxWait)
 	for !i.devinSessionRecorded() {
-		if sessionID := FindLatestDevinSession(dir, bound); sessionID != "" {
+		if sessionID := i.discoverDevinSession(bound); sessionID != "" {
 			i.recordDevinSession(sessionID, nil)
 			return
 		}
@@ -274,11 +275,40 @@ func (i *Instance) UpdateDevinSession() {
 	}
 	i.lastDevinScanAt = time.Now()
 	i.devinMu.Unlock()
-	if sessionID := FindLatestDevinSession(i.EffectiveWorkingDir(), bound); sessionID != "" {
+	if sessionID := i.discoverDevinSession(bound); sessionID != "" {
 		if i.recordDevinSession(sessionID, nil) {
 			sessionLog.Debug("devin_session_detected_by_status_pass", slog.String("session_id", sessionID))
 		}
 	}
+}
+
+// discoverDevinSession is the scan every capture path runs: the newest
+// devin session row for the instance's working directory created since
+// bound, skipping ids that other instances in this profile have recorded.
+// Without the skip, two devin sessions in one directory take the newest row
+// for both. The skip set is one state-db read per scan, not per row.
+func (i *Instance) discoverDevinSession(bound time.Time) string {
+	return findLatestDevinSession(i.EffectiveWorkingDir(), bound, i.devinSessionIDsBoundElsewhere())
+}
+
+// devinSessionIDsBoundElsewhere reads the devin ids other instances of this
+// instance's profile have recorded. It fails open (nil) when there is no
+// state database or the read fails: capture then behaves as before rather
+// than not at all.
+func (i *Instance) devinSessionIDsBoundElsewhere() map[string]bool {
+	var bound map[string]bool
+	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
+		var err error
+		bound, err = db.DevinSessionIDsBoundElsewhere(i.ID)
+		return err
+	})
+	if err != nil {
+		if !errors.Is(err, errNoStateDB) {
+			sessionLog.Debug("devin_bound_ids_read_failed", slog.String("instance_id", i.ID), slog.String("error", err.Error()))
+		}
+		return nil
+	}
+	return bound
 }
 
 func (i *Instance) devinSessionRecorded() bool {
