@@ -249,13 +249,14 @@ func TestSecretEnv_FinishSpawnRemovesUnreadLaunchFile(t *testing.T) {
 }
 
 // A real Start() whose pane never runs the launch command (a wrapper without
-// {command}): the secret launch env file is still removed, by the tmux
-// server, with no agent-deck activity after the start.
+// {command} that exits at once, which can take the tmux server down with it):
+// the secret launch env file is still removed, with no agent-deck activity
+// after the start.
 func TestSecretEnv_StartWithWrapperThatSkipsPreludeRemovesFile(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"secwrap": {
 		Command: "true",
-		Wrapper: "sleep 30",
+		Wrapper: "false",
 		Env:     map[string]string{"SEC_KEY": "secret:wrap"},
 	}}})
 	secretsSet(t, store, "wrap", "wrap-SECRET")
@@ -276,4 +277,55 @@ func TestSecretEnv_StartWithWrapperThatSkipsPreludeRemovesFile(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	secretsRequireNoCopyOnDisk(t, store, "wrap-SECRET")
+}
+
+// The timed delete must not depend on the tmux server: with no server to
+// run the job (a sole pane that ended takes the server down), the detached
+// reaper still removes the file; when neither can be scheduled, the file is
+// removed at once.
+func TestSecretEnv_ReapWithoutTmuxServer(t *testing.T) {
+	store := secretsUseConfig(t, &UserConfig{
+		Groups: map[string]GroupSettings{
+			"work": {Claude: GroupClaudeSettings{Env: map[string]string{"GROUP_KEY": "secret:grp"}}},
+		},
+	})
+	secretsSet(t, store, "grp", "noserver-SECRET")
+	orig := secretLaunchEnvReapDelay
+	secretLaunchEnvReapDelay = time.Second
+	t.Cleanup(func() { secretLaunchEnvReapDelay = orig })
+
+	newInst := func() *Instance {
+		inst := &Instance{ID: "sec-noserver-inst", Title: "n", Tool: "claude", GroupPath: "work", ProjectPath: t.TempDir()}
+		sess := tmux.ReconnectSessionLazy("agentdeck-gone", "agentdeck-gone", inst.ProjectPath, "claude", "waiting")
+		sess.SocketName = fmt.Sprintf("agentdeck-no-server-%d", time.Now().UnixNano())
+		inst.tmuxSession = sess
+		return inst
+	}
+
+	// The tmux job cannot be scheduled; the detached reaper removes it.
+	inst := newInst()
+	_ = inst.buildEnvSourceCommand()
+	inst.finishSecretLaunchEnvFiles(nil)
+	if n := len(secretLaunchEnvFiles(inst.ID)); n != 1 {
+		t.Fatalf("the file must stay for the pane until the delay, got %d", n)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for len(secretLaunchEnvFiles(inst.ID)) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("detached reaper did not remove the secret launch env file with no tmux server")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	secretsRequireNoCopyOnDisk(t, store, "noserver-SECRET")
+
+	// Neither path can be scheduled: removed at once.
+	origReaper := startDetachedSecretReaper
+	startDetachedSecretReaper = func(time.Duration, []string) error { return errors.New("no reaper") }
+	t.Cleanup(func() { startDetachedSecretReaper = origReaper })
+	inst = newInst()
+	_ = inst.buildEnvSourceCommand()
+	inst.finishSecretLaunchEnvFiles(nil)
+	if n := len(secretLaunchEnvFiles(inst.ID)); n != 0 {
+		t.Fatalf("nothing scheduled: the file must be removed at once, got %d", n)
+	}
 }

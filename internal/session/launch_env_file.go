@@ -265,9 +265,13 @@ var secretLaunchEnvReapDelay = launchEnvSecretGrace
 // After a failed spawn no pane will read the instance's secret launch env
 // files, so they are removed now. After a successful one the pane reads and
 // deletes them as the first step of its command; any still there (a launch
-// shell or wrapper that never ran the command) are handed to the tmux
-// server, which deletes them after secretLaunchEnvReapDelay even when no
-// agent-deck process runs again. Called with the spawn lock held.
+// shell or wrapper that never ran the command, or a pane still starting) get
+// a timed delete after secretLaunchEnvReapDelay, on two independent paths: a
+// detached reaper process (startDetachedSecretReaper), which survives both
+// this process and the tmux server, and a background job of the tmux server
+// (RemoveFilesAfter). When neither can be scheduled they are removed now:
+// the pane then starts without the secret and says so, which is better than
+// a copy left on disk. Called with the spawn lock held.
 func (i *Instance) finishSecretLaunchEnvFiles(spawnErr error) {
 	if spawnErr != nil || i.tmuxSession == nil {
 		removeSecretLaunchEnvFiles(i.ID)
@@ -277,11 +281,27 @@ func (i *Instance) finishSecretLaunchEnvFiles(spawnErr error) {
 	if len(paths) == 0 {
 		return
 	}
-	if err := i.tmuxSession.RemoveFilesAfter(secretLaunchEnvReapDelay, paths); err != nil {
-		sessionLog.Warn("launch_env_secret_reap_schedule_failed",
-			slog.String("instance_id", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(i.ID), "\n", ""), "\r", "")),
-			slog.String("error", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(err.Error()), "\n", ""), "\r", "")))
+	scheduled := false
+	if err := startDetachedSecretReaper(secretLaunchEnvReapDelay, paths); err == nil {
+		scheduled = true
+	} else {
+		logSecretReapScheduleFailed(i.ID, "reaper", err)
 	}
+	if err := i.tmuxSession.RemoveFilesAfter(secretLaunchEnvReapDelay, paths); err == nil {
+		scheduled = true
+	} else {
+		logSecretReapScheduleFailed(i.ID, "tmux", err)
+	}
+	if !scheduled {
+		removeSecretLaunchEnvFiles(i.ID)
+	}
+}
+
+func logSecretReapScheduleFailed(instanceID, via string, err error) {
+	sessionLog.Warn("launch_env_secret_reap_schedule_failed",
+		slog.String("instance_id", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(instanceID), "\n", ""), "\r", "")),
+		slog.String("via", via),
+		slog.String("error", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(err.Error()), "\n", ""), "\r", "")))
 }
 
 // sweepStaleSecretLaunchEnvFiles removes every secret launch env file left
