@@ -236,7 +236,7 @@ case "$*" in
   "--help") printf 'Agent Deck v9.9.9\n\nUsage: agent-deck [command]\n\nCommands:\n  list             List sessions\n  session          Manage sessions\n' ;;
   "list --help") printf 'Usage: agent-deck list\n  -json\n    \tJSON\n' ;;
   "session --help") printf 'Usage: agent-deck session <command>\n\nCommands:\n  send <id> <msg>  Send\n' ;;
-  "session send --help") printf 'Usage: agent-deck session send <id> <msg>\n  -json\n    \tJSON\n'"$FAKE_EXTRA" ;;
+  "session send --help") printf 'Usage: agent-deck session send <id> <msg>\n  -json\n    \tJSON\n'; cat "$(dirname "$0")/extra-help" 2>/dev/null ;;
   *) echo "unknown" >&2; exit 2 ;;
 esac
 `)
@@ -294,7 +294,11 @@ func TestRunCatchesDrift(t *testing.T) {
 	}
 
 	// 2. The CLI gains the flag: now the generated reference is stale.
-	t.Setenv("FAKE_EXTRA", `  -fake\n    \tnew flag\n`)
+	// (docsgen runs the binary with a scrubbed environment, so the fake reads
+	// its extra help text from a file next to it.)
+	if err := os.WriteFile(filepath.Join(root, "bin/extra-help"), []byte("  -fake\n    \tnew flag\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out.Reset()
 	if err := run(&out, root, bin, true, ""); err == nil || !strings.Contains(out.String(), "docs/reference/cli.md is out of date") {
 		t.Fatalf("check missed a stale CLI reference: err=%v\n%s", err, out.String())
