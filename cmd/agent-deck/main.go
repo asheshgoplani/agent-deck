@@ -3627,6 +3627,27 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 	return append(output, '\n'), nil
 }
 
+// listProfileJSONRows is one profile's `list --json` rows (status pass
+// included), split into the array elements so `list --all --json` can join
+// the profiles into one array.
+func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance) ([]json.RawMessage, error) {
+	started := time.Now()
+	tmuxBefore := tmux.SubprocessStarts()
+	refresh, cached := session.CLIStatusCandidates(instances)
+	session.RefreshInstancesForCLIStatus(refresh)
+	output, err := buildListJSONRows(profileName, instances, all, cached, core.ReadStatusStamps(storage))
+	// Recorded like the single-profile pass and the registry's (#2331).
+	health.RecordStatusPass(time.Since(started), len(instances), tmux.SubprocessStarts()-tmuxBefore)
+	if err != nil {
+		return nil, err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(output, &rows); err != nil {
+		return nil, fmt.Errorf("splitting the rows of profile %q: %w", profileName, err)
+	}
+	return rows, nil
+}
+
 // handleListAllProfiles lists sessions from all profiles
 func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 	profiles, err := session.ListProfiles()
@@ -3641,27 +3662,10 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 	}
 
 	if jsonOutput {
-		type sessionJSON struct {
-			ID                string    `json:"id"`
-			ParentSessionID   string    `json:"parent_session_id,omitempty"`
-			ParentProjectPath string    `json:"parent_project_path,omitempty"`
-			Title             string    `json:"title"`
-			Path              string    `json:"path"`
-			Group             string    `json:"group"`
-			Tool              string    `json:"tool"`
-			Account           string    `json:"account"`
-			Command           string    `json:"command,omitempty"`
-			Profile           string    `json:"profile"`
-			CreatedAt         time.Time `json:"created_at"`
-			SSHHost           string    `json:"ssh_host,omitempty"`
-			SSHRemotePath     string    `json:"ssh_remote_path,omitempty"`
-			CodexSessionID    string    `json:"codex_session_id,omitempty"`
-			ClaudeSessionID   string    `json:"claude_session_id,omitempty"`
-			TranscriptPath    string    `json:"transcript_path,omitempty"`
-			ResolvedCodexHome string    `json:"resolved_codex_home,omitempty"`
-		}
-		// Non-nil so an empty result marshals as [] rather than null.
-		allSessions := []sessionJSON{}
+		// Every profile's rows come from buildListJSONRows, the builder of
+		// `-p <profile> list --json`, so the two shapes and statuses cannot
+		// drift. Non-nil so an empty result marshals as [] rather than null.
+		allSessions := []json.RawMessage{}
 
 		for _, profileName := range profiles {
 			storage, err := session.NewStorageWithProfile(profileName)
@@ -3679,28 +3683,15 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			if noArchived {
 				instances = session.FilterInstancesByArchive(instances, false)
 			}
-			transcripts := session.ListedTranscriptPaths(instances)
-			for _, inst := range instances {
-				allSessions = append(allSessions, sessionJSON{
-					ID:                inst.ID,
-					ParentSessionID:   inst.ParentSessionID,
-					ParentProjectPath: listParentProjectPath(inst, all),
-					Title:             inst.Title,
-					Path:              inst.ProjectPath,
-					Group:             inst.GroupPath,
-					Tool:              inst.Tool,
-					Account:           inst.Account,
-					Command:           inst.Command,
-					Profile:           profileName,
-					CreatedAt:         inst.CreatedAt,
-					SSHHost:           inst.SSHHost,
-					SSHRemotePath:     inst.SSHRemotePath,
-					CodexSessionID:    inst.CodexSessionID,
-					ClaudeSessionID:   inst.ClaudeSessionID,
-					TranscriptPath:    transcripts[inst],
-					ResolvedCodexHome: inst.ResolvedCodexHome(),
-				})
+			if len(instances) == 0 {
+				continue
 			}
+			rows, err := listProfileJSONRows(storage, profileName, instances, all)
+			if err != nil {
+				fmt.Printf("Error: failed to format JSON output: %v\n", err)
+				exitCLI(1)
+			}
+			allSessions = append(allSessions, rows...)
 		}
 
 		output, err := json.MarshalIndent(allSessions, "", "  ")
