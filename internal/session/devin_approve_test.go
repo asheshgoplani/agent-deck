@@ -144,6 +144,39 @@ func TestUpdateDevinSession_KeepsScanningSlowlyAfterCap(t *testing.T) {
 	}
 }
 
+// When the fresh-restart clear cannot be saved, RestartFresh fails and the
+// old process keeps running. The in-memory binding must then still name the
+// conversation the store still holds, and discovery must not stay blocked
+// waiting for a spawn that will not come.
+func TestClearDevinBinding_FailedSaveKeepsBinding(t *testing.T) {
+	inst := &Instance{ID: "devin-clear-unsaved", Tool: "devin", DevinSessionID: "still-stored", DevinDetectedAt: time.Unix(1796000000, 0)}
+	storage, err := NewStorageWithProfile("_devin_clear_unsaved")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	prev := statedb.GetGlobal()
+	db := storage.GetDB()
+	statedb.SetGlobal(db)
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+	if err := db.Close(); err != nil {
+		t.Fatalf("close state db: %v", err)
+	}
+
+	if err := inst.clearSessionBindingForFreshStart(); err == nil {
+		t.Fatal("the clear reported success although the empty binding was not stored")
+	}
+	if sid, at := inst.devinBinding(); sid != "still-stored" || !at.Equal(time.Unix(1796000000, 0)) {
+		t.Fatalf("binding after a failed clear = %q at %v, want still-stored kept", sid, at)
+	}
+	inst.devinMu.Lock()
+	awaiting := inst.devinAwaitingSpawn
+	inst.devinMu.Unlock()
+	if awaiting {
+		t.Fatal("a failed clear left discovery blocked waiting for a new spawn")
+	}
+}
+
 func TestIsDevinDaemonArgs(t *testing.T) {
 	for args, want := range map[string]bool{
 		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin daemon run --for-client": true,

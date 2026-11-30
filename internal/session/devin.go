@@ -148,11 +148,17 @@ func (i *Instance) beginDevinSpawn() {
 // devinLifeMu, the guard recordDevinSession holds from its epoch check
 // through publishing. So a bind either finishes before the clear, which
 // then removes it, or sees the advanced epoch and publishes nothing.
+//
+// The empty binding is saved before the pane variable is unset. If the save
+// fails, the fresh restart fails and the old process keeps running, so the
+// in-memory binding is put back to match the store, which still holds the
+// old id, and the pane variable is left as it was.
 func (i *Instance) clearDevinBinding() error {
 	devinClearLocking(i)
 	i.devinLifeMu.Lock()
 	defer i.devinLifeMu.Unlock()
 	i.devinMu.Lock()
+	prevSID, prevAt, prevStarted := i.DevinSessionID, i.DevinDetectedAt, i.DevinStartedAt
 	i.DevinSessionID = ""
 	i.DevinDetectedAt = time.Time{}
 	i.DevinStartedAt = 0
@@ -165,10 +171,17 @@ func (i *Instance) clearDevinBinding() error {
 	// this is set; beginDevinSpawn clears it.
 	i.devinAwaitingSpawn = true
 	i.devinMu.Unlock()
+	if err := i.persistDevinSessionCleared(); err != nil {
+		i.devinMu.Lock()
+		i.DevinSessionID, i.DevinDetectedAt, i.DevinStartedAt = prevSID, prevAt, prevStarted
+		i.devinAwaitingSpawn = false
+		i.devinMu.Unlock()
+		return err
+	}
 	if ts := i.tmuxSession; ts != nil {
 		_ = ts.UnsetEnvironment("DEVIN_SESSION_ID")
 	}
-	return i.persistDevinSessionCleared()
+	return nil
 }
 
 // devinClearLocking runs in clearDevinBinding just before it takes
