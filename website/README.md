@@ -37,3 +37,21 @@ Deploy: `.github/workflows/pages.yml` on every push to main. The custom domain i
 names the fields for MailerLite, Buttondown, Formspree or a plain endpoint, and posts
 them with `fetch` (`no-cors`, no credentials). Spam: a hidden honeypot field, a minimum of
 3 seconds on the page, one send per page load, and the provider's double opt-in.
+
+## Going live
+
+1. DNS for `agent-deck.com` at the registrar:
+   - Four `A` records for `@`: `185.199.108.153`, `185.199.109.153`, `185.199.110.153`, `185.199.111.153`.
+   - Four `AAAA` records for `@`: `2606:50c0:8000::153`, `2606:50c0:8001::153`, `2606:50c0:8002::153`, `2606:50c0:8003::153`.
+   - A `CNAME` for `www` pointing to `asheshgoplani.github.io`.
+   - Remove the registrar's parked `@` record first.
+2. Verify the domain for the GitHub account (Settings > Pages > Add a domain, then a `TXT` record `_github-pages-challenge-asheshgoplani`). This stops anyone else claiming it.
+3. Repository Settings > Pages:
+   - Source: GitHub Actions.
+   - Custom domain: `agent-deck.com`.
+   - Once DNS resolves, Enforce HTTPS.
+4. Repository Settings > Environments > `github-pages`: limit deployment branches to `main`. `pages.yml` refuses other refs as well.
+5. Early-access form:
+   - Create the provider form with double opt-in on. For MailerLite, add the text fields `role`, `use_case`, `harnesses` and `platform` first.
+   - Put the controller's name, postal address and contact email in `content/privacy.md`.
+   - Set `earlyAccessAction` and `privacyReady: true` in `static/site-config.js`.

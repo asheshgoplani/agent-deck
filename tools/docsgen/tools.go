@@ -106,7 +106,12 @@ func checkToolsTable(builtins []string, ids map[string]bool) []string {
 			problems = append(problems, fmt.Sprintf("built-in tool %q has no row in the docs/guide/tools.md table (add `%s` to the `-c` column)", n, n))
 		}
 	}
+	extra := make([]string, 0, len(ids))
 	for id := range ids {
+		extra = append(extra, id)
+	}
+	sort.Strings(extra)
+	for _, id := range extra {
 		if !known[id] && id != "opencode2" {
 			problems = append(problems, fmt.Sprintf("docs/guide/tools.md lists `-c %s`, which is not a built-in tool", id))
 		}

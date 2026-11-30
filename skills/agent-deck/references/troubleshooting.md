@@ -491,8 +491,7 @@ curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/unins
 **What gets removed:**
 - **Binary:** `~/.local/bin/agent-deck` or `/usr/local/bin/agent-deck`
 - **Homebrew:** `agent-deck` package (if installed via brew)
-<!-- docsgen:ignore: the next line quotes output or keys, not a command -->
-- **tmux config:** The `# agent-deck configuration` block in `~/.tmux.conf`
+- **tmux config:** The `# agent-deck configuration` block in `~/.tmux.conf` <!-- docsgen:ignore -->
 - **Data:** the XDG config/data/cache dirs (`~/.config/agent-deck/`, `~/.local/share/agent-deck/`, `~/.cache/agent-deck/`) and a legacy `~/.agent-deck/`
 
 Use `--keep-data` to preserve your sessions and configuration, `--keep-tmux-config` to keep the tmux block, and `-y` to skip the prompts.

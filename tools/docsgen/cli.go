@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -36,16 +35,19 @@ type helpRunner struct {
 	env  []string
 }
 
+// newHelpRunner runs the binary hermetically. A command that ignores a
+// trailing --help would run for real, so the environment is built from
+// scratch: a throwaway HOME (also the working directory), tmux sockets inside
+// it, and an empty PATH directory, so the binary cannot start git, ssh, tmux,
+// a shell or an agent CLI. The binary is run by absolute path.
 func newHelpRunner(bin, home string) *helpRunner {
-	path := os.Getenv("PATH")
 	env := []string{
 		"HOME=" + home,
-		"PATH=" + path,
+		"PATH=" + filepath.Join(home, "empty-path"),
 		"LANG=C.UTF-8",
 		"TERM=dumb",
 		"NO_COLOR=1",
-		// Keep the crawl hermetic: no update check, no telemetry, no
-		// tmux server, a profile nobody uses.
+		// No update check, no telemetry, a profile nobody uses.
 		"AGENTDECK_SKIP_UPDATE_CHECK=1",
 		"AGENTDECK_TELEMETRY=0",
 		"AGENTDECK_PROFILE=docsgen",

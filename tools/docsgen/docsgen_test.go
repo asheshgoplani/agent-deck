@@ -236,7 +236,9 @@ case "$*" in
   "--help") printf 'Agent Deck v9.9.9\n\nUsage: agent-deck [command]\n\nCommands:\n  list             List sessions\n  session          Manage sessions\n' ;;
   "list --help") printf 'Usage: agent-deck list\n  -json\n    \tJSON\n' ;;
   "session --help") printf 'Usage: agent-deck session <command>\n\nCommands:\n  send <id> <msg>  Send\n' ;;
-  "session send --help") printf 'Usage: agent-deck session send <id> <msg>\n  -json\n    \tJSON\n'; cat "$(dirname "$0")/extra-help" 2>/dev/null ;;
+  "session send --help") printf 'Usage: agent-deck session send <id> <msg>\n  -json\n    \tJSON\n'
+    # PATH is empty under docsgen: shell builtins only.
+    if [ -f "${0%/*}/extra-help" ]; then while IFS= read -r l; do printf '%s\n' "$l"; done < "${0%/*}/extra-help"; fi ;;
   *) echo "unknown" >&2; exit 2 ;;
 esac
 `)
@@ -397,5 +399,132 @@ func TestReadmeHero(t *testing.T) {
 	}
 	if tag, rest := readmeHero("No header.\n"); tag != "" || rest != "No header.\n" {
 		t.Errorf("no header: got %q / %q", tag, rest)
+	}
+}
+
+func TestMentionsKeyWholeWord(t *testing.T) {
+	ref := "Set `idle_timeout = 5` or patches_dir; `retries` counts."
+	for name, want := range map[string]bool{"idle_timeout": true, "retries": true, "timeout": false, "patches": false, "idle": false} {
+		if got := mentionsKey(ref, name); got != want {
+			t.Errorf("mentionsKey(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// TestProbeNeverRunsLeafArguments: a word after a leaf command is an argument;
+// the checker must not run `<leaf> <word> --help`, which could execute the
+// command for real (review F2: `profile create fresh --help` created a profile).
+func TestProbeNeverRunsLeafArguments(t *testing.T) {
+	tr := testTree()
+	var probed []string
+	tr.probe = func(path []string) (string, bool) {
+		probed = append(probed, strings.Join(path, " "))
+		return "", false
+	}
+	tr.check(invocation{Args: strings.Fields("add fresh --json")})
+	tr.check(invocation{Args: strings.Fields("session send fresh hi")})
+	if len(probed) != 0 {
+		t.Errorf("probed under a leaf: %v", probed)
+	}
+	tr.check(invocation{Args: strings.Fields("session exec x")})
+	if !reflect.DeepEqual(probed, []string{"session exec"}) {
+		t.Errorf("want one probe under a command with subcommands, got %v", probed)
+	}
+}
+
+func TestRemoteForwarding(t *testing.T) {
+	remoteHelp := "Usage: agent-deck remote <command> [options]\nRun commands: agent-deck remote <name> <command> [arguments]\n  Use remote exec <name> <command> when a name matches.\n\nCommands:\n  list   List remotes\n"
+	cmds := []*command{
+		{Path: nil, Help: rootHelp, Subs: []string{"session", "remote"}, Flags: parseFlags(rootHelp)},
+		{Path: []string{"remote"}, Help: remoteHelp, Subs: []string{"list"}, Flags: map[string]bool{}},
+		{Path: []string{"session"}, Help: sessionHelp, Subs: []string{"send"}, Flags: parseFlags(sessionHelp)},
+		{Path: []string{"session", "send"}, Help: sendHelp, Flags: parseFlags(sendHelp)},
+	}
+	tr := newCLITree(cmds, nil)
+	probed := 0
+	tr.probe = func(path []string) (string, bool) { probed++; return "", false }
+	if p := tr.check(invocation{Args: strings.Fields("remote NAME session send x hi --json")}); len(p) != 0 {
+		t.Errorf("forwarded command flagged: %v", p)
+	}
+	if p := tr.check(invocation{Args: strings.Fields("remote lab session send x hi --fake")}); len(p) != 1 || !strings.Contains(p[0], `"agent-deck session send" has no flag "--fake"`) {
+		t.Errorf("forwarded command not checked from the top: %v", p)
+	}
+	if probed != 0 {
+		t.Errorf("a remote name was probed (would dial the remote)")
+	}
+}
+
+func TestInlineIgnoreMarker(t *testing.T) {
+	md := "- **tmux:** the `# agent-deck configuration` block <!-- docsgen:ignore -->\n- run `agent-deck list`\n"
+	inv := extractInvocations(md)
+	if len(inv) != 1 || strings.Join(inv[0].Args, " ") != "list" {
+		t.Errorf("got %+v", inv)
+	}
+}
+
+func TestCustomToolIsValidDashC(t *testing.T) {
+	tr := testTree()
+	docs := map[string]string{"a.md": "```toml\n[tools.my-agy]\n```\n```bash\nagent-deck add . -c my-agy\nagent-deck add . -c clade\n```\n"}
+	got := tr.checkDocs(docs)
+	if len(got) != 1 || !strings.Contains(got[0].Why, "-c clade") {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestSiteStagingStaysInRepo(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.png"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.png"), filepath.Join(root, "docs", "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	l := &siteLinker{root: root, assets: map[string]bool{}, byPath: map[string]string{}}
+	for _, target := range []string{"/x/../../secret.png", "../../secret.png", "link.png"} {
+		got := l.rewrite("docs/page.md", target, true)
+		if strings.HasPrefix(got, "/repo/") {
+			t.Errorf("%s staged as %s", target, got)
+		}
+	}
+	if len(l.assets) != 0 {
+		t.Errorf("assets queued: %v", l.assets)
+	}
+	if err := copyFile(filepath.Join(root, "docs", "link.png"), filepath.Join(t.TempDir(), "x.png")); err == nil {
+		t.Errorf("copyFile followed a symlink")
+	}
+}
+
+func TestStageSiteRefusesNonEmptyDir(t *testing.T) {
+	out := t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "stale.html"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := stageSite(t.TempDir(), out); err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestBaselineMayOnlyShrink(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.txt")
+	head := filepath.Join(dir, "head.txt")
+	if err := os.WriteFile(base, []byte("# header\na.b\nc.d\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(head, []byte("# header\nc.d\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkBaselineGrowth(head, base); err != nil {
+		t.Errorf("shrinking failed: %v", err)
+	}
+	if err := os.WriteFile(head, []byte("# header\nc.d\nnew.key\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkBaselineGrowth(head, base); err == nil || !strings.Contains(err.Error(), "new.key") {
+		t.Errorf("growth not caught: %v", err)
 	}
 }

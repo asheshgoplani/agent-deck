@@ -43,6 +43,8 @@ const (
 var referenceDocGlobs = []string{
 	"README.md",
 	"llms.txt",
+	"llms-full.txt",
+	"docs/*.md",
 	"docs/guide/*.md",
 	"docs/assistants/*.md",
 	"skills/agent-deck/SKILL.md",
@@ -58,11 +60,18 @@ func main() {
 	site := flag.String("site", "", "stage the website content (Hugo) into this directory")
 	bin := flag.String("bin", "", "agent-deck binary to crawl (default: go build ./cmd/agent-deck into a temp dir)")
 	root := flag.String("root", ".", "repository root")
+	baseBaseline := flag.String("baseline-base", "", "with -check: the PR base's "+configBaselinePath+"; fail if this branch added entries to it")
 	flag.Parse()
 
 	if err := run(os.Stdout, *root, *bin, *check, *site); err != nil {
 		fmt.Fprintln(os.Stderr, "docsgen:", err)
 		os.Exit(1)
+	}
+	if *baseBaseline != "" {
+		if err := checkBaselineGrowth(filepath.Join(*root, configBaselinePath), *baseBaseline); err != nil {
+			fmt.Fprintln(os.Stderr, "docsgen:", err)
+			os.Exit(1)
+		}
 	}
 }
 
@@ -95,8 +104,10 @@ func run(w io.Writer, root, bin string, check bool, site string) error {
 		bin = abs
 	}
 	home := filepath.Join(tmp, "home")
-	if err := os.MkdirAll(filepath.Join(home, "tmux"), 0o700); err != nil {
-		return fmt.Errorf("creating sandbox home: %w", err)
+	for _, d := range []string{"tmux", "empty-path"} {
+		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
+			return fmt.Errorf("creating sandbox home: %w", err)
+		}
 	}
 	r := newHelpRunner(bin, home)
 	vout, _, err := r.run("version")
@@ -209,6 +220,34 @@ func run(w io.Writer, root, bin string, check bool, site string) error {
 		return fmt.Errorf("%d docs drift problem(s)", len(problems))
 	}
 	fmt.Fprintf(w, "docs in sync: %d commands, %d config keys, %d built-in tools\n", len(cmds), len(keys), len(tools))
+	return nil
+}
+
+// checkBaselineGrowth fails when the baseline lists a key the base branch's
+// baseline did not: the list may only shrink.
+func checkBaselineGrowth(headPath, basePath string) error {
+	head, err := readBaseline(headPath)
+	if err != nil {
+		return err
+	}
+	base, err := readBaseline(basePath)
+	if err != nil {
+		return err
+	}
+	inBase := map[string]bool{}
+	for _, k := range base {
+		inBase[k] = true
+	}
+	var added []string
+	for _, k := range head {
+		if !inBase[k] {
+			added = append(added, k)
+		}
+	}
+	if len(added) > 0 {
+		return fmt.Errorf("%s gained %d entr(ies) (%s): it may only shrink; document the key in %s instead",
+			configBaselinePath, len(added), strings.Join(added, ", "), configDocPath)
+	}
 	return nil
 }
 

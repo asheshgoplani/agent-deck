@@ -25,7 +25,6 @@ conductor.slack.bot_token
 conductor.slack.channel_id
 conductor.slack.default_conductor
 conductor.slack.listen_mode
-conductors.<name>.deepseek
 conductors.<name>.hermes.api_token_env
 conductors.<name>.hermes.dashboard_url
 conductors.<name>.hermes.gateway_url
@@ -42,14 +41,11 @@ costs.pricing.overrides.<name>.cache_write_per_mtok
 costs.pricing.overrides.<name>.input_per_mtok
 costs.pricing.overrides.<name>.output_per_mtok
 costs.retention_days
-deepseek
-deepseek.trusted_hosts
 display.show_session_timestamps
 docker.environment_values
 docker.extra_volumes
 experiments
 experiments.date_prefix
-groups.<name>.deepseek
 groups.<name>.hermes.api_token_env
 groups.<name>.hermes.dashboard_url
 groups.<name>.hermes.gateway_url
@@ -98,7 +94,6 @@ preview.show_notes
 preview.show_output
 profiles.<name>.costs.cost_line_hide_when_zero
 profiles.<name>.costs.cost_line_template
-profiles.<name>.deepseek
 remote.paste_images
 remotes.<name>.command_timeout_seconds
 remotes.<name>.mosh_server

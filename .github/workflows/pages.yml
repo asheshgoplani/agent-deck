@@ -4,7 +4,7 @@
 # Deploys only from main: on every push to main (a release lands on main as its
 # "release: vX.Y.Z" commit, so every release redeploys) and on a manual run of
 # main. The deploy job refuses any other ref, and the github-pages environment
-# should also be limited to main in Settings > Environments (OWNER.md).
+# should also be limited to main in Settings > Environments (website/README.md, "Going live").
 # The custom domain comes from website/static/CNAME.
 name: Deploy site to GitHub Pages
 

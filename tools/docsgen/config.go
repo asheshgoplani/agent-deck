@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -137,11 +138,6 @@ func (w *configWalker) walkStruct(p *goPackage, name string, st *ast.StructType,
 		if key == "" {
 			continue // untagged fields are not config keys
 		}
-		for _, n := range f.Names {
-			if !n.IsExported() {
-				continue
-			}
-		}
 		full := key
 		if prefix != "" {
 			full = prefix + "." + key
@@ -267,11 +263,18 @@ func leafName(key string) string {
 func undocumentedKeys(keys []configKey, reference string) []string {
 	var missing []string
 	for _, k := range keys {
-		if !strings.Contains(reference, leafName(k.Key)) {
+		if !mentionsKey(reference, leafName(k.Key)) {
 			missing = append(missing, k.Key)
 		}
 	}
 	return missing
+}
+
+// mentionsKey reports whether name appears as a whole key name: not as part
+// of a longer word or key ("timeout" does not count inside "idle_timeout").
+func mentionsKey(reference, name string) bool {
+	re := regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_-])`)
+	return re.MatchString(reference)
 }
 
 // checkConfigBaseline splits the gaps into new ones (not in the baseline: a

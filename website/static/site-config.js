@@ -12,7 +12,7 @@
  *                               (email, name, company, role, use_case, harnesses, platform).
  *   Swapping providers is changing this one line.
  *
- * privacyReady: set to true once /privacy/ names the controller (OWNER.md, step 3).
+ * privacyReady: set to true once /privacy/ names the controller (website/README.md, "Going live").
  *   The form never shows while this is false.
  */
 window.AGENT_DECK_SITE = {

@@ -13,6 +13,7 @@ type cliTree struct {
 	aliases map[string]map[string]string // parent path -> alias -> name
 	tools   map[string]bool
 	global  map[string]bool // flags main() takes before dispatch, valid anywhere
+	custom  map[string]bool // custom tool names the docs define as [tools.<name>]
 	// probe asks the binary for `<path> --help` when a doc names a
 	// subcommand the help listings do not show (aliases, unlisted verbs).
 	// Nil in unit tests that need no binary.
@@ -56,12 +57,14 @@ type invocation struct {
 
 var (
 	invocationRe = regexp.MustCompile(`(^|[\s$(|;&"'=])agent-deck((?:\s+[^|;&()<>#` + "`" + `]*)?)`)
+	customToolRe = regexp.MustCompile(`\[tools\.([a-z][a-z0-9_-]*)\]`)
 	globalArgs   = map[string]bool{"p": true, "profile": true, "g": true, "group": true, "select": true}
 )
 
 // extractInvocations finds agent-deck invocations in fenced code blocks and
-// inline code spans. A line containing "docsgen:ignore", or following a line
-// that does, is skipped.
+// inline code spans. A line ending in <!-- docsgen:ignore --> is skipped, as is
+// the line after a marker that stands on its own line, and everything between
+// docsgen:ignore-start and docsgen:ignore-end.
 func extractInvocations(md string) []invocation {
 	var out []invocation
 	lines := strings.Split(md, "\n")
@@ -93,7 +96,11 @@ func extractInvocations(md string) []invocation {
 			continue
 		}
 		if strings.Contains(line, "docsgen:ignore") {
-			ignoreNext = true
+			// A marker on its own line skips the next line; a marker at the
+			// end of a line (inside a list item, say) skips that line.
+			if strings.HasPrefix(strings.TrimSpace(line), "<!--") {
+				ignoreNext = true
+			}
 			continue
 		}
 		if ignoreNext {
@@ -226,6 +233,13 @@ func (t *cliTree) check(inv invocation) []string {
 	path := []string{}
 	for len(args) > 0 {
 		w := args[0]
+		// "agent-deck remote <name> <command>": a word that is not one of the
+		// command's own verbs is a remote's name (NAME, lab, my-box) and the
+		// rest is a command for that remote, checked from the top. The binary
+		// is never asked about it (that would dial the remote).
+		if forwardsToNamed(cur) && !strings.HasPrefix(w, "-") && !namesVerb(cur, w) {
+			return t.check(invocation{Line: inv.Line, Text: inv.Text, Args: args[1:]})
+		}
 		if !cmdWordRe.MatchString(w) {
 			break
 		}
@@ -244,6 +258,12 @@ func (t *cliTree) check(inv invocation) []string {
 				return nil // dispatched, but no help of its own
 			}
 			return []string{fmt.Sprintf("unknown command %q", w)}
+		}
+		// Ask the binary only under a command that has subcommands; under a
+		// leaf the word is an argument, and `<leaf> <arg> --help` could run
+		// the command for real (e.g. `profile create <name>`).
+		if len(cur.Subs) == 0 && !requiresSubcommand(cur) {
+			break
 		}
 		if c := t.probeSub(cur, name); c != nil {
 			cur, path, args = c, append(path, name), args[1:]
@@ -272,7 +292,7 @@ func (t *cliTree) check(inv invocation) []string {
 		name := strings.TrimLeft(strings.SplitN(a, "=", 2)[0], "-")
 		if name == "h" || name == "help" || t.global[name] || cur.Flags[name] || t.hasFlag(path, name) {
 			if (name == "c" || name == "cmd") && i+1 < len(args) && (contains(path, "launch") || contains(path, "add")) {
-				if v := args[i+1]; cmdWordRe.MatchString(v) && !t.tools[v] {
+				if v := args[i+1]; cmdWordRe.MatchString(v) && !t.tools[v] && !t.custom[v] {
 					problems = append(problems, fmt.Sprintf("-c %s is not a built-in tool (see docs/guide/tools.md)", v))
 				}
 			}
@@ -313,9 +333,20 @@ func (t *cliTree) hasFlag(path []string, name string) bool {
 	return false
 }
 
+// forwardsToNamed reports a command of the form "<cmd> <name> <command>",
+// which runs <command> on the named target (agent-deck remote).
+func forwardsToNamed(c *command) bool {
+	return len(c.Path) > 0 && strings.Contains(c.Help, c.name()+" <name> <command>")
+}
+
+// namesVerb reports whether w is one of c's own subcommands: listed, or named
+// in its help as "<path> w ..." (unlisted verbs such as "remote exec").
+func namesVerb(c *command, w string) bool {
+	return contains(c.Subs, w) || strings.Contains(c.Help, strings.Join(c.Path, " ")+" "+w+" ")
+}
+
 func requiresSubcommand(c *command) bool {
-	// "agent-deck remote <name> <command>": the word may be a name.
-	if strings.Contains(c.Help, c.name()+" <name>") {
+	if forwardsToNamed(c) {
 		return false
 	}
 	for _, line := range strings.Split(c.Help, "\n") {
@@ -338,6 +369,13 @@ func contains(xs []string, x string) bool {
 // checkDocs runs the reference check over every given doc.
 func (t *cliTree) checkDocs(docs map[string]string) []refProblem {
 	var out []refProblem
+	// A custom tool a doc defines ([tools.my-agy]) is a valid -c value.
+	t.custom = map[string]bool{}
+	for _, d := range docs {
+		for _, m := range customToolRe.FindAllStringSubmatch(d, -1) {
+			t.custom[m[1]] = true
+		}
+	}
 	names := make([]string, 0, len(docs))
 	for n := range docs {
 		names = append(names, n)

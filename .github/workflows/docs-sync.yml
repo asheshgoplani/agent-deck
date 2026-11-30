@@ -36,10 +36,19 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - name: Get the base branch's config-key baseline (it may only shrink)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git show "$BASE_SHA:tools/docsgen/undocumented-config-keys.txt" > "$RUNNER_TEMP/base-baseline.txt" 2>/dev/null; then
+            echo "BASELINE_ARGS=-baseline-base=$RUNNER_TEMP/base-baseline.txt" >> "$GITHUB_ENV"
+          fi
       - name: Check generated docs and references
         env:
           AGENTDECK_SKIP_UPDATE_CHECK: "1"
-        run: go run ./tools/docsgen -check
+        run: go run ./tools/docsgen -check $BASELINE_ARGS
 
   site-build:
     name: Website builds

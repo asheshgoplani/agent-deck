@@ -17,6 +17,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[models] Section](#models-section)
 - [[copilot] Section](#copilot-section)
 - [[cursor] Section](#cursor-section)
+- [[deepseek] Section](#deepseek-section)
 - [[hermes] Section](#hermes-section)
 - [[muse] Section](#muse-section)
 - [[docker] Section](#docker-section)
@@ -439,6 +440,36 @@ These values map to `--model`, `--profile`, `--approval-mode`, `--smol`,
 precedence. The panel also exposes session/no-session mode, `--models`,
 `--print-thoughts`, `--auto-approve`, `--max-time`, `--from-claude`, and
 `--from-codex` per session.
+
+## [deepseek] Section
+
+DeepSeek Harness (`dsh`) integration settings. The same table works per group
+(`[groups.<name>.deepseek]`), per conductor (`[conductors.<name>.deepseek]`) and per
+profile (`[profiles.<name>.deepseek]`).
+
+```toml
+[deepseek]
+command = "dsh"
+env_file = "~/.deepseek.env"
+config_dir = "~/.dsh"
+profile = "web"
+patches = ["~/dsh/overlay.toml"]
+host = "127.0.0.1"
+port = 3080
+trusted_hosts = ["deck.example.ts.net"]
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `command` | string | `"dsh"` | The dsh command or a wrapper. A value other than the bare binary name is a passthrough and gets no flag injection. |
+| `env_file` | string | `""` | A .env file sourced before `dsh` runs (where a `DEEPSEEK_API_KEY` belongs). |
+| `config_dir` | string | `""` | The `DSH_HOME` exported for DeepSeek sessions; empty lets dsh resolve `$DSH_HOME`, then `~/.dsh`. |
+| `profile` | string | `"web"` | The `$DSH_HOME/profiles/<name>` to boot: `web` (long-lived HTTP server) or `headless` (one task, then exit), or one you made with `dsh plugin --profile <name> add <package>`. |
+| `patches` | array of strings | `[]` | Extra `--patch <path>` overlay files applied after the profile's own layer, in order. |
+| `host`, `port` | string, int | unset | The `web` profile's `--host` / `--port`; ignored for other profiles. `port = 0` lets the OS pick a port; unset leaves it to the profile (3080). |
+| `trusted_hosts` | array of strings | `[]` | Repeatable `--trusted-host` authorities for the web profile's browser-trust fence. |
+| `resume_flag` | string | `""` | The app's flag for reopening a conversation on restart (e.g. `"--resume"`). Empty disables resume: neither shipped profile accepts one. |
+| `extra_args` | array of strings | `[]` | Appended verbatim after every flag agent-deck derives. |
 
 ## [hermes] Section
 

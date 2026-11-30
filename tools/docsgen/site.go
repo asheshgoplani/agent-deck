@@ -124,13 +124,15 @@ func (l *siteLinker) rewrite(src, target string, image bool) string {
 	if i := strings.Index(target, "#"); i >= 0 {
 		target, frag = target[:i], target[i:]
 	}
+	// Resolve against the repo root and stay inside it: a link that climbs
+	// out (../, /x/../../) is left as written and never copied.
 	var p string
 	if strings.HasPrefix(target, "/") {
-		p = strings.TrimPrefix(target, "/")
+		p = path.Clean(strings.TrimPrefix(target, "/"))
 	} else {
 		p = path.Clean(path.Join(path.Dir(src), target))
 	}
-	if strings.HasPrefix(p, "../") {
+	if p == ".." || strings.HasPrefix(p, "../") || path.IsAbs(p) {
 		return target + frag
 	}
 	if u, ok := l.byPath[p]; ok {
@@ -140,7 +142,7 @@ func (l *siteLinker) rewrite(src, target string, image bool) string {
 		return u + frag
 	}
 	if image || isImage(p) {
-		if _, err := os.Stat(filepath.Join(l.root, filepath.FromSlash(p))); err == nil {
+		if fi, err := os.Lstat(filepath.Join(l.root, filepath.FromSlash(p))); err == nil && fi.Mode().IsRegular() {
 			l.assets[p] = true
 			return "/repo/" + p
 		}
@@ -244,7 +246,11 @@ func frontMatter(title, url string, weight int, section string) string {
 }
 
 // stageSite writes a buildable Hugo source tree into out.
+// It refuses a non-empty out, so no stale page from an earlier run survives.
 func stageSite(root, out string) error {
+	if entries, err := os.ReadDir(out); err == nil && len(entries) > 0 {
+		return fmt.Errorf("%s is not empty; stage into a new directory", out)
+	}
 	if err := copyTree(filepath.Join(root, "website"), out); err != nil {
 		return fmt.Errorf("copying website/: %w", err)
 	}
@@ -314,7 +320,16 @@ func stageSite(root, out string) error {
 	return nil
 }
 
+// copyFile copies one regular file. It refuses symlinks, so staging never
+// reads outside the repository through a link.
 func copyFile(src, dst string) error {
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", src, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing %s: not a regular file", src)
+	}
 	b, err := os.ReadFile(src)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", src, err)

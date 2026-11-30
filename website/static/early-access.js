@@ -135,6 +135,7 @@
       }).catch(function () {
         sent = false;
         button.disabled = false;
+        Array.prototype.forEach.call(form.querySelectorAll('[data-group]'), function (b) { b.disabled = false; });
         err.textContent = 'That did not go through (network error). Please try again in a moment.';
       });
     });

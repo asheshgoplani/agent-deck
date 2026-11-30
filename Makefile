@@ -331,5 +331,6 @@ docs-check:
 # `brew install hugo`. Preview: hugo server --source build/site/src
 HUGO ?= $(shell scripts/install-hugo.sh build/bin >/dev/null 2>&1 && echo build/bin/hugo || echo hugo)
 site:
+	rm -rf build/site
 	go run ./tools/docsgen -site build/site/src
 	$(HUGO) --source build/site/src --destination ../public --minify --panicOnWarning

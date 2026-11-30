@@ -13,8 +13,9 @@ This page covers agent-deck.com. The Agent Deck program itself is covered by
   site's own two files, which run in your browser and send nothing anywhere by themselves.
 - The site is static and hosted on GitHub Pages. GitHub receives the usual web request data
   (IP address, browser, the page you asked for) to serve it; see GitHub's privacy statement.
-- Some pages show images hosted by GitHub and shields.io (badges); your browser fetches those
-  from them directly.
+- Some pages show images and a video hosted elsewhere: GitHub (screenshots, the demo video),
+  shields.io (badges) and star-history.com (the star chart). Your browser fetches those from
+  them directly, which tells them your IP address and the page you came from.
 
 ## The early-access sign-up
 
@@ -36,7 +37,7 @@ This page covers agent-deck.com. The Agent Deck program itself is covered by
 
 ## Who is responsible
 
-<!-- OWNER: replace this paragraph with the controller's name, postal address and a contact email
-     before turning the sign-up form on (site-config.js). See OWNER.md. -->
+<!-- Replace this paragraph with the controller's name, postal address and a contact email
+     before turning the sign-up form on (site-config.js). See website/README.md, "Going live". -->
 The controller's name, address and contact email are added here before the sign-up form opens.
 Until then the form is switched off.
