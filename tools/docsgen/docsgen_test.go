@@ -167,7 +167,7 @@ func TestToolsTable(t *testing.T) {
 
 func TestConfigBaseline(t *testing.T) {
 	keys := []configKey{{Key: "theme"}, {Key: "ui.new_knob"}, {Key: "tools.<name>.command"}, {Key: "old.gap"}}
-	ref := "theme = dark\n[tools.x] command = ...\n"
+	ref := "theme = dark\n\n```toml\n[tools.x]\ncommand = \"y\"\n```\n"
 	newGaps, stale := checkConfigBaseline(keys, ref, []string{"old.gap", "theme", "removed.key"})
 	if !reflect.DeepEqual(newGaps, []string{"ui.new_knob"}) {
 		t.Errorf("new gaps: got %v", newGaps)
@@ -230,7 +230,7 @@ var commandRegistry = map[string]bool{"list": true, "session": true, "--version"
 func extractProfileFlag(args []string) { _ = "--profile" }
 `)
 	write("docs/guide/tools.md", "| Tool | `-c` name | Level |\n|---|---|---|\n| Claude | `claude` | full |\n")
-	write("skills/agent-deck/references/config-reference.md", "theme, tools, command, ui, compact\n")
+	write("skills/agent-deck/references/config-reference.md", "theme, tools, tools.command, ui, ui.compact\n")
 	write("tools/docsgen/undocumented-config-keys.txt", "# baseline\n")
 	write("README.md", "```bash\nagent-deck session send x hi --json\n```\n")
 	// A fake agent-deck: a shell script that prints fixed help texts.
@@ -462,11 +462,13 @@ func TestRemoteForwarding(t *testing.T) {
 	if p := tr.check(invocation{Args: strings.Fields("remote lab session send x hi --fake")}); len(p) != 1 || !strings.Contains(p[0], `"agent-deck session send" has no flag "--fake"`) {
 		t.Errorf("forwarded command not checked from the top: %v", p)
 	}
-	if p := tr.check(invocation{Args: strings.Fields("remote lisst")}); len(p) != 1 || !strings.Contains(p[0], `no subcommand "lisst"`) {
-		t.Errorf("bare typo after remote not caught: %v", p)
-	}
 	if probed != 0 {
 		t.Errorf("a remote name was probed (would dial the remote)")
+	}
+	// A bare word after remote is asked about (aliases like "rm"); unknown
+	// to the binary, it is a typo.
+	if p := tr.check(invocation{Args: strings.Fields("remote lisst")}); len(p) != 1 || !strings.Contains(p[0], `no subcommand "lisst"`) {
+		t.Errorf("bare typo after remote not caught: %v", p)
 	}
 }
 
@@ -560,9 +562,9 @@ func TestConfigKeySectionAware(t *testing.T) {
 	keys := []configKey{{Key: "claude.config_dir"}, {Key: "claude.command"}, {Key: "codex.command"}, {Key: "gemini.model"}}
 	got := undocumentedKeys(keys, ref)
 	// claude.command is named only in the [codex] section and in prose
-	// elsewhere: not documented where it belongs. gemini has no section, so
-	// a mention anywhere counts.
-	if !reflect.DeepEqual(got, []string{"claude.command"}) {
+	// elsewhere: not documented where it belongs. gemini has no section and
+	// "model" in prose is not "gemini.model": not documented either.
+	if !reflect.DeepEqual(got, []string{"claude.command", "gemini.model"}) {
 		t.Errorf("got %v", got)
 	}
 }
