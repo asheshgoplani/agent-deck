@@ -16,7 +16,7 @@ name: PR check
 #   "enforce"                        label `returned`, comment, and this job
 #                                    fails (the red required check is the gate).
 # Fork PRs touching .github/, CODEOWNERS, install.sh, release scripts or
-# Makefile get the `maintainer-review` label (a hold, never a return).
+# a Makefile (Makefile, makefile, GNUmakefile) get the `maintainer-review` label (a hold, never a return).
 #
 # Security posture: pull_request_target runs in the base-repo context so it can
 # label and comment on fork PRs. It checks out ONLY the base repo's default

@@ -231,7 +231,8 @@ const SENSITIVE = [
   [/^scripts\/release/, 'release scripts'],
   [/^scripts\/changelog-release\.sh$/, 'release scripts'],
   [/(^|\/)\.goreleaser/, 'release scripts'],
-  [/(^|\/)Makefile$/, 'Makefile'],
+  // GNU make reads GNUmakefile, makefile and Makefile, in that order.
+  [/(^|\/)(GNUmakefile|makefile|Makefile)$/, 'Makefile'],
 ];
 
 const isTest = f => /(_test\.go$|(^|\/)tests?\/|(^|\/)__tests__\/|(^|\/)testdata\/|\.(test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]*\.py$|_test\.py$)/i.test(f);
@@ -261,9 +262,12 @@ export function exemptReason(pr) {
 //   pr               the pull request object (REST shape)
 //   files            listed files [{filename, previous_filename, additions, status}]
 //   changedFiles     the PR's changed_files count (defaults to pr.changed_files)
-//   authorMergedCount merged PRs by the author in this repo (null = unknown:
-//                    the size rule is then a note, never a return, so a failed
-//                    or rate-limited search cannot return an established author)
+//   authorMergedCount merged PRs by the author in this repo. null = unknown
+//                    (the search failed or was rate-limited): then GitHub's own
+//                    pr.author_association decides. CONTRIBUTOR (has commits
+//                    here) gets a note; FIRST_TIME_CONTRIBUTOR, FIRST_TIMER,
+//                    NONE or anything else is treated as no merged PR, so an
+//                    exhausted search API never lets a huge first PR through.
 //   linkedIssues     [{number, labels: [name]}]
 //   openPrsSameIssue [{number, issue}] other open PRs linking the same issue
 export function evaluate({ pr, files = [], changedFiles, authorMergedCount = null, linkedIssues = [], openPrsSameIssue = [] } = {}) {
@@ -296,14 +300,16 @@ export function evaluate({ pr, files = [], changedFiles, authorMergedCount = nul
   const big = count > SIZE_MAX_FILES || added > SIZE_MAX_ADDED;
   if (big) {
     const sizeOk = (linkedIssues || []).some(i => (i.labels || []).some(l => (typeof l === 'string' ? l : l && l.name) === LABEL_SIZE_OK));
-    const unknown = authorMergedCount === null || authorMergedCount === undefined || !Number.isFinite(Number(authorMergedCount));
+    const unknown = authorMergedCount === null || authorMergedCount === undefined || authorMergedCount === '' ||
+      !Number.isFinite(Number(authorMergedCount));
+    const pastContributor = unknown && pr.author_association === 'CONTRIBUTOR';
     const merged = unknown ? 0 : Number(authorMergedCount);
     const why = 'This PR changes ' + count + ' files and adds ' + added + ' non-test, non-doc lines (limits: ' +
       SIZE_MAX_FILES + ' files, ' + SIZE_MAX_ADDED + ' lines).';
-    if (merged > 0 || sizeOk || unknown) {
+    if (merged > 0 || sizeOk || pastContributor) {
       const reason = sizeOk ? 'a linked issue carries `size-ok`.'
         : merged > 0 ? 'you have merged PRs here.'
-        : 'this check could not read your merged-PR history; a maintainer will judge the size.';
+        : 'GitHub lists you as an earlier contributor here; a maintainer will judge the size.';
       notes.push({ id: 'size', why: why + ' Not returned: ' + reason });
     } else {
       returns.push(item('size', why + ' For a first PR here that is too large to review well.',
@@ -399,16 +405,47 @@ export function cleanTool(v) {
   return s && KNOWN_TOOLS.includes(s) ? s : null;
 }
 
-// The model field takes only a model-id shape: a known model family at the
-// start, then -parts, with a dot only before a digit (gemini-2.5-pro,
-// gpt-5.1-codex). A hostname (deckbox.local, host.example.com), a path or
-// any other value becomes unsure.
+// The model field takes only a recognised model-id form: a known model
+// family (optionally with its version, qwen3, gpt-4.1), then up to 8
+// -segments, each one of
+//   a known model word          opus, sonnet, mini, pro, flash, codex, ...
+//   a short version number      4, 4o, 2.5, 3n (1-2 digits, one dot)
+//   a letter+number tag         k2, r1, v3.1, a3b, e4b
+//   a parameter size            70b, 8x7b
+//   a 4-digit or 8-digit date   2411, 20251101
+// and never more than 3 bare numbers in a row (no 10-0-0-1) or 12 digits in
+// a row. Free words (a hostname, a user name, ip, dev, laptop) are not
+// model words, so claude-ip-10-0-0-1, claude-dev or deckbox.local become
+// unsure. The same check runs for the transcript and for ANTHROPIC_MODEL.
 const MODEL_FAMILIES = ['claude', 'gpt', 'o1', 'o3', 'o4', 'codex', 'gemini', 'gemma', 'deepseek', 'kimi', 'moonshot',
-  'glm', 'qwen', 'grok', 'llama', 'mistral', 'codestral', 'devstral', 'magistral', 'minimax', 'sonnet', 'opus', 'haiku', 'nova', 'phi'];
-const MODEL_RE = new RegExp('^(?:' + MODEL_FAMILIES.join('|') + ')[a-z0-9]*(?:-[a-z0-9]+|\\.[0-9][a-z0-9]*)*$');
+  'glm', 'qwen', 'grok', 'llama', 'mistral', 'mixtral', 'codestral', 'devstral', 'magistral', 'minimax', 'sonnet', 'opus', 'haiku', 'nova', 'phi'];
+const MODEL_WORDS = ['opus', 'sonnet', 'haiku', 'instant', 'mini', 'nano', 'pro', 'flash', 'lite', 'turbo', 'preview',
+  'codex', 'code', 'coder', 'coding', 'max', 'latest', 'high', 'low', 'medium', 'exp', 'chat', 'instruct', 'reasoner',
+  'reasoning', 'thinking', 'fast', 'large', 'small', 'plus', 'ultra', 'air', 'vision', 'vl', 'it', 'base', 'omni',
+  'premier', 'micro', 'image', 'audio', 'realtime', 'search', 'oss', 'distill'];
+const MODEL_HEAD_RE = new RegExp('^(?:' + MODEL_FAMILIES.join('|') + ')(?:\\d{1,2}(?:\\.\\d{1,2})?)?$');
+const MODEL_NUM_RE = /^\d{1,2}(?:\.\d{1,2})?[a-z]?$/;
+const MODEL_SEG_RES = [
+  MODEL_NUM_RE,
+  /^[a-z]\d{1,3}(?:\.\d{1,2})?[a-z]?$/,
+  /^\d{1,2}x\d{1,3}b$/,
+  /^\d{1,4}[bm]$/,
+  /^\d{4}$/,
+  /^\d{8}$/,
+];
 export function cleanModel(v) {
   const s = clean(v);
-  return s && MODEL_RE.test(s) ? s : null;
+  if (!s || /\d{12}/.test(s)) return null;
+  const [head, ...segs] = s.split('-');
+  if (!MODEL_HEAD_RE.test(head) || segs.length > 8) return null;
+  let run = 0;
+  for (const seg of segs) {
+    if (MODEL_WORDS.includes(seg)) { run = 0; continue; }
+    if (!MODEL_SEG_RES.some(re => re.test(seg))) return null;
+    run = /^\d{1,2}$/.test(seg) ? run + 1 : 0;
+    if (run > 3) return null;
+  }
+  return s;
 }
 
 // reduceModelId turns ANTHROPIC_MODEL values into a bare model id:
@@ -431,6 +468,42 @@ export function reduceModelId(raw) {
   return cleanModel(s);
 }
 
+// lastModelInFile reads a JSONL transcript backwards in 64 KiB chunks and
+// returns the model of the last assistant message that passes cleanModel. It
+// never loads the whole file (transcripts can be hundreds of MB).
+const CHUNK = 64 * 1024;
+function lastModelInFile(file) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return undefined; }
+  try {
+    let pos = fs.fstatSync(fd).size;
+    let tail = Buffer.alloc(0); // bytes after the last newline seen so far
+    const check = line => {
+      if (!line.includes('"assistant"')) return null;
+      let rec;
+      try { rec = JSON.parse(line); } catch { return null; }
+      if (!rec || rec.type !== 'assistant' || !rec.message || typeof rec.message.model !== 'string') return null;
+      return cleanModel(rec.message.model); // skips "<synthetic>" and other non-model values
+    };
+    while (pos > 0) {
+      const n = Math.min(CHUNK, pos);
+      pos -= n;
+      const buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, pos);
+      let data = Buffer.concat([buf, tail]);
+      let nl = data.lastIndexOf(0x0a);
+      while (nl >= 0) {
+        const v = check(data.subarray(nl + 1).toString('utf8'));
+        if (v) return v;
+        data = data.subarray(0, nl);
+        nl = data.lastIndexOf(0x0a);
+      }
+      tail = data;
+    }
+    return check(tail.toString('utf8')) || null;
+  } catch { return null; } finally { fs.closeSync(fd); }
+}
+
 function modelFromTranscript(env, home) {
   const sid = String(env.CLAUDE_SESSION_ID || '');
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(sid)) return null;
@@ -440,19 +513,9 @@ function modelFromTranscript(env, home) {
   try { dirs = fs.readdirSync(projects, { withFileTypes: true }); } catch { return null; }
   for (const d of dirs) {
     if (!d.isDirectory()) continue;
-    const file = path.join(projects, d.name, sid + '.jsonl');
-    let text;
-    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    const lines = text.split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].includes('"assistant"')) continue;
-      let rec;
-      try { rec = JSON.parse(lines[i]); } catch { continue; }
-      if (!rec || rec.type !== 'assistant' || !rec.message || typeof rec.message.model !== 'string') continue;
-      const v = cleanModel(rec.message.model);
-      if (v) return v; // skips "<synthetic>" and other non-model values
-    }
-    return null;
+    const v = lastModelInFile(path.join(projects, d.name, sid + '.jsonl'));
+    if (v === undefined) continue; // no transcript in this project dir
+    return v;
   }
   return null;
 }
@@ -516,12 +579,17 @@ export async function run({ github, context, core, mode: rawMode }) {
     // GitHub logins, including enterprise-managed ones (name_shortcode). Any
     // other shape is never put in a query; the count stays unknown (a note).
     if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(login)) {
-      try {
-        const q = ['is:pr', 'is:merged', 'author:' + login, 'repo:' + owner + '/' + repo].join(' ');
-        const { data } = await github.rest.search.issuesAndPullRequests({ q, per_page: 1 });
-        const n = Number(data && data.total_count);
-        if (Number.isFinite(n) && n >= 0) authorMergedCount = n;
-      } catch (e) { core.warning('merged-PR search failed: ' + e.message); }
+      // Tried twice. If both fail, evaluate() falls back to the PR's
+      // author_association (see its comment): never a free pass for size.
+      const q = ['is:pr', 'is:merged', 'author:' + login, 'repo:' + owner + '/' + repo].join(' ');
+      for (let attempt = 1; attempt <= 2 && authorMergedCount === null; attempt++) {
+        try {
+          const { data } = await github.rest.search.issuesAndPullRequests({ q, per_page: 1 });
+          const n = Number(data && data.total_count);
+          if (data && data.total_count !== null && data.total_count !== undefined && Number.isFinite(n) && n >= 0) authorMergedCount = n;
+          else core.warning('merged-PR search returned no count (attempt ' + attempt + ')');
+        } catch (e) { core.warning('merged-PR search failed (attempt ' + attempt + '): ' + e.message); }
+      }
     }
     const nums = new Set(closingRefs(pr.body));
     try {
@@ -594,9 +662,11 @@ export async function run({ github, context, core, mode: rawMode }) {
     await dropLabel(LABEL_ENFORCE);
     const ids = (result.exemptReturns || []).map(x => x.id);
     core.notice('pr-check exempt (' + exempt + '): ' + (ids.length ? 'would return: ' + ids.join(', ') : 'clear'));
-    // An earlier "things to fix" comment must not stay up: rewrite it (never
-    // create one) to say pr-check does not apply.
-    const comment = await upsert(renderComment({ ...result, returns: [] }, mode, { exempt }), false);
+    // An earlier "things to fix" comment must not stay up: rewrite it to say
+    // pr-check does not apply. A new comment is created only for a hold (a
+    // fork PR with bad-gate touching sensitive paths): it carries HOLD_MARKER,
+    // so the maintainer-review label can be removed when the hold goes away.
+    const comment = await upsert(renderComment({ ...result, returns: [] }, mode, { exempt }), result.holds.length > 0);
     return { mode, result, exempt, comment };
   }
 
@@ -644,8 +714,11 @@ export function cli(argv, { env = process.env, stdout = s => process.stdout.writ
     if (!file) { stderr('usage: pr-check.mjs check-body <file>\n'); return 2; }
     let body;
     try { body = fs.readFileSync(file, 'utf8'); } catch (e) { stderr('cannot read ' + file + ': ' + e.code + '\n'); return 2; }
-    const rets = bodyReturns(parseBody(body));
+    const parsed = parseBody(body);
+    const rets = bodyReturns(parsed);
     const failed = new Set(rets.map(r => r.id));
+    // The ticked box kind, for self-check's marker/box agreement lint.
+    if (MARKER_ENUMS.ai.includes(parsed.aiKind)) stdout('ai ' + parsed.aiKind + '\n');
     for (const id of ['headings', 'ai-box', 'intent', 'model']) if (!failed.has(id)) stdout('ok ' + id + '\n');
     for (const r of rets) stdout('return ' + r.id + ' ' + r.why + ' Fix: ' + r.fix + '\n');
     return rets.length ? 1 : 0;

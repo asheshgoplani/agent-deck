@@ -327,6 +327,7 @@ elif [ "$HAVE_NODE" = 1 ]; then
       case "$pc_status" in
         ok) PASS "pr-check/$pc_id" ;;
         return) FAIL "pr-check/$pc_id" "$pc_msg" ;;
+        ai) AI_KIND=$pc_id ;;
       esac
     done <<<"$PC_OUT"
   fi
@@ -334,8 +335,19 @@ elif [ "$HAVE_NODE" = 1 ]; then
   EVIDENCE=$(printf '%s\n' "$BODY" | awk '/^## / { f = ($0 == "## Evidence") ? 1 : 0; next } f { print }')
   if meaningful "$EVIDENCE"; then PASS evidence
   else WARN evidence "empty — required for behavior changes: real output, capture, or before/after logs (mock-only proof is insufficient)"; fi
-  if ! printf '%s\n' "$BODY" | grep -qE '^[[:space:]]*<!--[[:space:]]*gate:.*model_src='; then
+  # Marker hygiene (self-check only: the server reads the marker as
+  # information and never fails on it). Same FAILs as the bash lint below.
+  MARKER=$(printf '%s\n' "$BODY" | grep -E '^[[:space:]]*<!--[[:space:]]*gate:' | tail -1 | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  LAST_LINE=$(printf '%s\n' "$BODY" | grep -v '^[[:space:]]*$' | tail -1 | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  M_AI=$(printf '%s' "$MARKER" | sed -nE 's/.*gate:ai=([^ ]+).*/\1/p')
+  if [ -n "$MARKER" ] && printf '%s' "$MARKER" | grep -q '<[a-z|-]*>'; then
+    FAIL gate-marker "marker still has template placeholders — run: $SELF_REL --pr-body $BODY_FILE"
+  elif [ -z "$MARKER" ] || ! printf '%s' "$MARKER" | grep -q 'model_src='; then
     WARN gate-marker "no gate marker with model_src — run: $SELF_REL --pr-body $BODY_FILE"
+  elif [ -n "${AI_KIND:-}" ] && [ -n "$M_AI" ] && [ "$M_AI" != "$AI_KIND" ]; then
+    FAIL gate-marker "marker says ai=$M_AI but the checked box says $AI_KIND — run: $SELF_REL --pr-body $BODY_FILE (visible sections are authoritative)"
+  elif [ "$LAST_LINE" != "$MARKER" ]; then
+    WARN gate-marker "marker present but not the last line of the body — run: $SELF_REL --pr-body $BODY_FILE"
   else
     PASS gate-marker
   fi

@@ -157,9 +157,9 @@ test('size: an author with a merged PR, or a linked size-ok issue, gets only a n
   r = evaluate({ ...big, authorMergedCount: 0, linkedIssues: [{ number: 3, labels: ['bug'] }] });
   assert.deepEqual(ids(r), ['size']);
   r = evaluate({ ...big, authorMergedCount: null });
-  assert.deepEqual(r.returns, [], 'unknown merged count (failed search) is never a return');
+  assert.deepEqual(r.returns, [], 'unknown merged count + CONTRIBUTOR association is a note');
   assert.equal(r.notes[0].id, 'size');
-  assert.match(r.notes[0].why, /could not read your merged-PR history/);
+  assert.match(r.notes[0].why, /earlier contributor/);
   assert.deepEqual(ids(evaluate({ pr: big.pr, files: big.files })), [], 'omitted count = unknown');
 });
 
@@ -772,7 +772,7 @@ test('workflow: a failed or odd merged-PR search never returns a large PR; under
   s.github.rest.search.issuesAndPullRequests = async () => { throw new Error('API rate limit exceeded'); };
   const core = await runWorkflow('enforce', s);
   assert.equal(core.failed, null);
-  assert.match(writes(s.calls, 'createComment')[0].body, /could not read your merged-PR history/);
+  assert.match(writes(s.calls, 'createComment')[0].body, /earlier contributor/);
   const s2 = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60) });
   s2.github.rest.search.issuesAndPullRequests = async () => ({ data: {} });
   assert.equal((await runWorkflow('enforce', s2)).failed, null, 'missing total_count = unknown');
@@ -895,4 +895,135 @@ test('self-check without node falls back to the bash lint with a WARN', () => {
   assert.match(r.stdout, /^PASS  body-headings/m);
   assert.doesNotMatch(r.stdout, /pr-check\//);
   assert.equal(r.status, 0, r.stdout);
+});
+
+// ------------------------------------------------------------ round-2 fixes
+
+test('size: unknown merged count falls back to author_association; a first-timer is still returned', () => {
+  const big = { files: many(60), authorMergedCount: null };
+  for (const assoc of ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE', 'MANNEQUIN', undefined]) {
+    assert.deepEqual(ids(evaluate({ ...big, pr: mkPR({ changed_files: 60, author_association: assoc }) })), ['size'], String(assoc));
+    assert.deepEqual(ids(evaluate({ files: many(60), pr: mkPR({ changed_files: 60, author_association: assoc }) })), ['size'], 'omitted count, ' + assoc);
+  }
+  const r = evaluate({ ...big, pr: mkPR({ changed_files: 60, author_association: 'CONTRIBUTOR' }) });
+  assert.deepEqual(r.returns, []);
+  assert.equal(r.notes[0].id, 'size');
+  // a known count always wins over the association
+  assert.deepEqual(ids(evaluate({ files: many(60), authorMergedCount: 0, pr: mkPR({ changed_files: 60, author_association: 'CONTRIBUTOR' }) })), ['size']);
+  assert.deepEqual(ids(evaluate({ files: many(60), authorMergedCount: 2, pr: mkPR({ changed_files: 60, author_association: 'NONE' }) })), []);
+});
+
+test('workflow: an exhausted search API never lets a huge first PR through; the search is retried once', async () => {
+  for (const fail of [async () => { throw new Error('API rate limit exceeded'); }, async () => ({ data: {} }), async () => ({ data: { total_count: null } })]) {
+    const s = makeGitHub({ pr: mkPR({ changed_files: 60, author_association: 'FIRST_TIME_CONTRIBUTOR' }), files: many(60) });
+    let n = 0;
+    s.github.rest.search.issuesAndPullRequests = async a => { n++; return fail(a); };
+    const core = await runWorkflow('enforce', s);
+    assert.match(String(core.failed), /size/);
+    assert.equal(n, 2, 'tried twice');
+  }
+  // first attempt fails, retry succeeds: the real count is used
+  const s = makeGitHub({ pr: mkPR({ changed_files: 60, author_association: 'NONE' }), files: many(60) });
+  let n = 0;
+  s.github.rest.search.issuesAndPullRequests = async () => { n++; if (n === 1) throw new Error('secondary rate limit'); return { data: { total_count: 3 } }; };
+  assert.equal((await runWorkflow('enforce', s)).failed, null);
+  assert.equal(n, 2);
+  // success on the first try: one call only
+  const s2 = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60), merged: 0 });
+  await runWorkflow('enforce', s2);
+  assert.equal(writes(s2.calls, 'search').length, 1);
+});
+
+test('fork hold covers every Makefile name GNU make reads', () => {
+  for (const p of ['Makefile', 'makefile', 'GNUmakefile', 'sub/makefile', 'sub/GNUmakefile']) {
+    assert.equal(evaluate({ pr: mkPR(), files: [f(p)] }).holds.length, 1, p);
+  }
+  for (const p of ['Makefile.md', 'docs/makefile.txt', 'mymakefile']) assert.deepEqual(evaluate({ pr: mkPR(), files: [f(p)] }).holds, [], p);
+});
+
+test('workflow: an exempt (bad-gate) fork PR on a sensitive path gets a hold comment, so the label can go later', async () => {
+  const pr = mkPR({ labels: [{ name: 'bad-gate' }] });
+  const s = makeGitHub({ pr, files: [f('.github/workflows/x.yml')] });
+  const core = await runWorkflow('enforce', s);
+  assert.equal(core.failed, null);
+  assert.deepEqual(writes(s.calls, 'addLabels').map(a => a.labels), [['maintainer-review']]);
+  const created = writes(s.calls, 'createComment');
+  assert.equal(created.length, 1);
+  assert.match(created[0].body, /pr-check does not apply/);
+  assert.match(created[0].body, /<!-- pr-check:hold -->/);
+  // next run: the sensitive file is gone, so the label pr-check added is removed
+  const ours = { id: 5, user: { login: 'github-actions[bot]' }, body: created[0].body };
+  const s2 = makeGitHub({ pr: mkPR({ labels: [{ name: 'bad-gate' }, { name: 'maintainer-review' }] }), files: [f('a.go')], comments: [ours] });
+  await runWorkflow('enforce', s2);
+  assert.deepEqual(writes(s2.calls, 'removeLabel').map(a => a.name), ['maintainer-review']);
+  // an exempt PR without a hold still never gets a new comment
+  const s3 = makeGitHub({ pr: mkPR({ labels: [{ name: 'bad-gate' }] }), files: [f('a.go')] });
+  await runWorkflow('enforce', s3);
+  assert.equal(writes(s3.calls, 'createComment').length, 0);
+});
+
+test('makeMarker: only recognised model-id forms pass; host, user and IP shapes become unsure (transcript and env)', () => {
+  const bad = ['claude-ip-10-0-0-1', 'claude-10-0-0-1', 'claude-dev', 'claude-alice', 'claude-alice-laptop', 'claude-build01',
+    'gpt-corp-internal', 'claude-123456789012', 'claudeip', 'claude-opus-4-5-myhost', 'gemini-2.5-pro-ip-172-31-4-9'];
+  for (const v of bad) {
+    const d = sandbox();
+    writeTranscript(d, 's', [{ type: 'assistant', message: { model: v } }]);
+    const t = makeMarker({ CLAUDE_CONFIG_DIR: d, CLAUDE_SESSION_ID: 's' }, {});
+    assert.match(t, /model=unsure model_src=none/, 'transcript ' + v + ': ' + t);
+    const e = makeMarker({ ANTHROPIC_MODEL: v }, {});
+    assert.match(e, /model=unsure model_src=none/, 'env ' + v + ': ' + e);
+    assertClean(t); assertClean(e);
+  }
+  const good = ['claude-opus-4-5-20251101', 'claude-3-5-sonnet-20241022', 'claude-sonnet-4-5', 'claude-haiku-4-5', 'opus',
+    'gpt-4o-mini', 'gpt-5.1-codex-max', 'gpt-oss-120b', 'o4-mini', 'gemini-2.5-flash-lite', 'gemini-2.5-pro-preview-06-05',
+    'deepseek-v3.1', 'deepseek-r1', 'kimi-k2-thinking', 'glm-4.6', 'grok-code-fast-1', 'llama-3.3-70b-instruct',
+    'mistral-large-2411', 'mixtral-8x7b', 'qwen3-coder-plus'];
+  for (const v of good) {
+    const d = sandbox();
+    writeTranscript(d, 's', [{ type: 'assistant', message: { model: v } }]);
+    assert.match(makeMarker({ CLAUDE_CONFIG_DIR: d, CLAUDE_SESSION_ID: 's' }, {}), new RegExp('model=' + v.replace(/\./g, '\\.') + ' model_src=session'), v);
+  }
+});
+
+test('makeMarker: the transcript is read from the end, so a huge transcript still yields the last model', () => {
+  const d = sandbox();
+  const p = path.join(d, 'projects', 'proj');
+  fs.mkdirSync(p, { recursive: true });
+  const file = path.join(p, 'big.jsonl');
+  // A sparse 600 MB file (no disk used): too big to read into one string.
+  // Older assistant lines and a line split across 64 KiB chunks come last.
+  const early = JSON.stringify({ type: 'assistant', message: { model: 'claude-haiku-4-5' } }) + '\n';
+  const filler = JSON.stringify({ type: 'user', message: { content: 'x'.repeat(100000) } }) + '\n';
+  const last = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-4-5-20251101', content: 'y'.repeat(70000) } }) + '\n';
+  const tailText = early + filler + last + JSON.stringify({ type: 'assistant', message: { model: '<synthetic>' } });
+  const fd = fs.openSync(file, 'w');
+  fs.writeSync(fd, Buffer.from(tailText), 0, Buffer.byteLength(tailText), 600 * 1024 * 1024);
+  fs.closeSync(fd);
+  assert.match(makeMarker({ CLAUDE_CONFIG_DIR: d, CLAUDE_SESSION_ID: 'big' }, {}), /model=claude-opus-4-5-20251101 model_src=session/);
+  // a small file with no trailing newline: the first (only) line is found
+  fs.writeFileSync(path.join(p, 'one.jsonl'), JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-4-5' } }));
+  assert.match(makeMarker({ CLAUDE_CONFIG_DIR: d, CLAUDE_SESSION_ID: 'one' }, {}), /model=claude-sonnet-4-5 model_src=session/);
+});
+
+test('self-check (node path) keeps the marker FAILs: placeholders and a marker that disagrees with the box', () => {
+  const { d, repo } = tmpRepo();
+  const env = { PATH: process.env.PATH, HOME: path.join(d, 'h') };
+  const run = (marker, name) => {
+    const file = path.join(d, name);
+    fs.writeFileSync(file, body({ ai: 'authored', marker }));
+    return selfCheck(repo, [file], env);
+  };
+  let r = run('<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> intent=<yes|no> -->', 'p.md');
+  assert.match(r.stdout, /^FAIL  gate-marker +marker still has template placeholders/m, r.stdout);
+  assert.equal(r.status, 1);
+  r = run('<!-- gate:ai=human model=unsure model_src=none tool=claude agent-deck=unsure intent=yes -->', 'x.md');
+  assert.match(r.stdout, /^FAIL  gate-marker +marker says ai=human but the checked box says authored/m, r.stdout);
+  assert.equal(r.status, 1);
+  r = run('<!-- gate:ai=authored model=unsure model_src=none tool=claude agent-deck=unsure intent=yes -->', 'ok.md');
+  assert.match(r.stdout, /^PASS  gate-marker/m, r.stdout);
+  assert.equal(r.status, 0, r.stdout);
+  const file = path.join(d, 'notlast.md');
+  fs.writeFileSync(file, '<!-- gate:ai=authored model=unsure model_src=none tool=claude agent-deck=unsure intent=yes -->\n\n' + body({ ai: 'authored' }));
+  r = selfCheck(repo, [file], env);
+  assert.match(r.stdout, /^WARN  gate-marker +marker present but not the last line/m, r.stdout);
 });
