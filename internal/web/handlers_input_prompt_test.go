@@ -1,0 +1,382 @@
+package web
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"golang.org/x/time/rate"
+)
+
+const approvalPaneA = `• Running curl https://example.com
+
+  Would you like to run the following command?
+
+  $ curl https://example.com
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with curl (p)
+  3. No, and tell Codex what to do differently (esc)
+`
+
+var approvalPaneB = strings.ReplaceAll(approvalPaneA, "example.com", "example.org")
+
+const approvalPaneIdle = "› \n  gpt-5.4 · /tmp/project\n"
+
+// approvalPane is a fake Codex pane. Capture i shows panes[i] (the last one
+// repeats) until a key is sent, then afterKey.
+type approvalPane struct {
+	panes    []string
+	captures int
+	afterKey string
+	keys     []string
+}
+
+func (p *approvalPane) CapturePaneFresh() (string, error) {
+	if len(p.keys) > 0 {
+		return p.afterKey, nil
+	}
+	i := min(p.captures, len(p.panes)-1)
+	p.captures++
+	return p.panes[i], nil
+}
+
+func (p *approvalPane) SendNamedKey(key string) error {
+	p.keys = append(p.keys, key)
+	return nil
+}
+
+var inputPromptTestSeq atomic.Int64
+
+type inputPromptTestEnv struct {
+	srv  *Server
+	id   string
+	pane *approvalPane
+}
+
+type inputPromptTestOpts struct {
+	cfg     Config
+	tool    string
+	stopped bool
+}
+
+func newInputPromptTestServer(t *testing.T, o inputPromptTestOpts, pane *approvalPane) *inputPromptTestEnv {
+	t.Helper()
+	env := &inputPromptTestEnv{id: fmt.Sprintf("input-prompt-test-%d", inputPromptTestSeq.Add(1)), pane: pane}
+	tool := o.tool
+	if tool == "" {
+		tool = "codex"
+	}
+	inst := session.NewInstanceWithTool("approve", t.TempDir(), tool)
+	inst.ID = env.id
+	o.cfg.ListenAddr = "127.0.0.1:0"
+	env.srv = NewServer(o.cfg)
+	service := NewSessionDataService("")
+	service.openStorage = func(string) (storageLoader, error) {
+		return &fakeStorage{instances: []*session.Instance{inst}, profile: "_test"}, nil
+	}
+	env.srv.menuData = service
+
+	oldTarget, oldVerify := inputPromptTarget, inputPromptVerify
+	t.Cleanup(func() { inputPromptTarget, inputPromptVerify = oldTarget, oldVerify })
+	inputPromptTarget = func(*session.Instance) send.CodexApprovalTarget {
+		if o.stopped {
+			return nil
+		}
+		return pane
+	}
+	inputPromptVerify = send.CodexApprovalOptions{VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond}
+	return env
+}
+
+type inputPromptRequest struct {
+	method, path, body string
+	origin, bearer     string
+}
+
+func (e *inputPromptTestEnv) do(req inputPromptRequest) *httptest.ResponseRecorder {
+	if req.method == "" {
+		req.method = http.MethodPost
+	}
+	if req.path == "" {
+		req.path = "/api/sessions/" + e.id + "/input-prompt/choice"
+	}
+	r := newLocalRequest(req.method, req.path, strings.NewReader(req.body))
+	r.Header.Set("Content-Type", "application/json")
+	if req.origin != "" {
+		r.Header.Set("Origin", req.origin)
+	}
+	if req.bearer != "" {
+		r.Header.Set("Authorization", "Bearer "+req.bearer)
+	}
+	rr := httptest.NewRecorder()
+	e.srv.Handler().ServeHTTP(rr, r)
+	return rr
+}
+
+func (e *inputPromptTestEnv) read(t *testing.T) *inputPrompt {
+	t.Helper()
+	return e.readResponse(t).Prompt
+}
+
+func (e *inputPromptTestEnv) readResponse(t *testing.T) inputPromptResponse {
+	t.Helper()
+	rr := e.do(inputPromptRequest{method: http.MethodGet, path: "/api/sessions/" + e.id + "/input-prompt"})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET input-prompt: %d %s", rr.Code, rr.Body.String())
+	}
+	var resp inputPromptResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode %s: %v", rr.Body.String(), err)
+	}
+	return resp
+}
+
+func (e *inputPromptTestEnv) choose(promptID, choice string) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(map[string]string{"prompt_id": promptID, "choice": choice})
+	return e.do(inputPromptRequest{body: string(b), origin: "http://localhost"})
+}
+
+// promptIDFor is the id the GET route gives paneText in a test session.
+func promptIDFor(t *testing.T, sessionID, paneText string) string {
+	t.Helper()
+	prompt, err := send.InspectCodexApprovalPrompt(&approvalPane{panes: []string{paneText}})
+	if err != nil || prompt == nil {
+		t.Fatalf("inspect: %+v %v", prompt, err)
+	}
+	return inputPromptID("_test", sessionID, prompt.Fingerprint)
+}
+
+func TestInputPromptRead(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		opts       inputPromptTestOpts
+		pane       string
+		wantPrompt bool
+		canAnswer  bool
+	}{
+		{name: "prompt shown", opts: inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane: approvalPaneA, wantPrompt: true, canAnswer: true},
+		{name: "prompt shown read-only", opts: inputPromptTestOpts{cfg: Config{ReadOnly: true, WebMutations: true}}, pane: approvalPaneA, wantPrompt: true},
+		{name: "prompt shown mutations off", pane: approvalPaneA, wantPrompt: true},
+		{name: "no prompt", opts: inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane: approvalPaneIdle, canAnswer: true},
+		{name: "not running", opts: inputPromptTestOpts{stopped: true}, pane: approvalPaneA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, tc.opts, &approvalPane{panes: []string{tc.pane}})
+			resp := env.readResponse(t)
+			got := resp.Prompt
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("GET sent keys %v", env.pane.keys)
+			}
+			if resp.CanAnswer != tc.canAnswer {
+				t.Fatalf("can_answer = %v, want %v", resp.CanAnswer, tc.canAnswer)
+			}
+			if !tc.wantPrompt {
+				if got != nil {
+					t.Fatalf("prompt = %+v, want null", got)
+				}
+				return
+			}
+			if got == nil || got.ID != promptIDFor(t, env.id, tc.pane) || got.Kind != "codex_approval" || got.Answered {
+				t.Fatalf("prompt = %+v", got)
+			}
+			if !strings.Contains(got.Question, "$ curl https://example.com") {
+				t.Fatalf("question = %q", got.Question)
+			}
+			want := []inputPromptOption{
+				{Choice: "1", Label: "Yes, proceed (y)"},
+				{Choice: "2", Label: "Yes, and don't ask again for commands that start with curl (p)"},
+				{Choice: "3", Label: "No, and tell Codex what to do differently (esc)"},
+			}
+			if fmt.Sprint(got.Options) != fmt.Sprint(want) {
+				t.Fatalf("options = %+v, want %+v", got.Options, want)
+			}
+		})
+	}
+}
+
+func TestInputPromptReadRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		opts     inputPromptTestOpts
+		path     string
+		method   string
+		wantCode int
+		wantErr  string
+	}{
+		{name: "unknown session", path: "/api/sessions/missing/input-prompt", wantCode: 404, wantErr: ErrCodeNotFound},
+		{name: "not codex", opts: inputPromptTestOpts{tool: "claude"}, wantCode: 409, wantErr: ErrCodeUnsupported},
+		{name: "missing token", opts: inputPromptTestOpts{cfg: Config{Token: "secret"}}, wantCode: 401, wantErr: ErrCodeUnauthorized},
+		{name: "wrong method", method: http.MethodPut, wantCode: 405, wantErr: ErrCodeMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, tc.opts, &approvalPane{panes: []string{approvalPaneA}})
+			if tc.path == "" {
+				tc.path = "/api/sessions/" + env.id + "/input-prompt"
+			}
+			if tc.method == "" {
+				tc.method = http.MethodGet
+			}
+			wantAPIError(t, env.do(inputPromptRequest{method: tc.method, path: tc.path, origin: "http://localhost"}), tc.wantCode, tc.wantErr)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}
+
+func TestInputPromptChoicePressesOneKey(t *testing.T) {
+	for _, choice := range []string{"1", "2", "3"} {
+		t.Run(choice, func(t *testing.T) {
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+			prompt := env.read(t)
+			rr := env.choose(prompt.ID, choice)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+			}
+			var resp inputPromptChoiceResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Outcome != "answered" || fmt.Sprint(resp.OptionNumber) != choice {
+				t.Fatalf("response = %+v", resp)
+			}
+			if fmt.Sprint(env.pane.keys) != "["+choice+"]" {
+				t.Fatalf("keys = %v, want exactly [%s]", env.pane.keys, choice)
+			}
+
+			// The prompt is gone: the same tap again sends nothing.
+			wantAPIError(t, env.choose(prompt.ID, choice), http.StatusConflict, ErrCodeNoPrompt)
+			if len(env.pane.keys) != 1 {
+				t.Fatalf("a repeated tap sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}
+
+func TestInputPromptChoiceNextPrompt(t *testing.T) {
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneB})
+	rr := env.choose(env.read(t).ID, "1")
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"next_prompt"`) {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if next := env.read(t); next == nil || next.ID != promptIDFor(t, env.id, approvalPaneB) || next.Answered {
+		t.Fatalf("next prompt = %+v", next)
+	}
+}
+
+func TestInputPromptChoiceStalePromptSendsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		panes []string
+	}{
+		// Captures: GET, then the handler's read before the answer.
+		{name: "changed before the request", panes: []string{approvalPaneA, approvalPaneB}},
+		// Captures: GET, handler read, then ApproveCodexPrompt's confirm.
+		{name: "changed right before the key", panes: []string{approvalPaneA, approvalPaneA, approvalPaneB}},
+		{name: "changed between confirm and key", panes: []string{approvalPaneA, approvalPaneA, approvalPaneA, approvalPaneB}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: tc.panes})
+			wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodePromptChanged)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("a changed prompt received keys %v", env.pane.keys)
+			}
+		})
+	}
+
+	t.Run("gone", func(t *testing.T) {
+		env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA, approvalPaneIdle}})
+		wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeNoPrompt)
+		if len(env.pane.keys) != 0 {
+			t.Fatalf("sent keys %v", env.pane.keys)
+		}
+	})
+}
+
+func TestInputPromptChoiceNeverResendsUnconfirmed(t *testing.T) {
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneA})
+	prompt := env.read(t)
+	wantAPIError(t, env.choose(prompt.ID, "1"), http.StatusConflict, ErrCodeAnswerUnconfirmed)
+	if len(env.pane.keys) != 1 {
+		t.Fatalf("keys = %v, want one", env.pane.keys)
+	}
+	if again := env.read(t); again == nil || again.ID != prompt.ID || !again.Answered {
+		t.Fatalf("prompt after an unconfirmed answer = %+v, want answered", again)
+	}
+	wantAPIError(t, env.choose(prompt.ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+	wantAPIError(t, env.choose(prompt.ID, "3"), http.StatusConflict, ErrCodeAlreadyAnswered)
+	if len(env.pane.keys) != 1 {
+		t.Fatalf("an unconfirmed answer was resent: keys = %v", env.pane.keys)
+	}
+}
+
+func TestInputPromptChoiceRefusals(t *testing.T) {
+	const local = "http://localhost"
+	mut := Config{WebMutations: true}
+	for _, tc := range []struct {
+		name        string
+		opts        inputPromptTestOpts
+		rateLimited bool
+		req         inputPromptRequest
+		goodID      bool
+		choice      string
+		wantCode    int
+		wantErr     string
+	}{
+		{name: "read-only", opts: inputPromptTestOpts{cfg: Config{ReadOnly: true, WebMutations: true}}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 403, wantErr: ErrCodeReadOnly},
+		{name: "mutations off", req: inputPromptRequest{origin: local}, goodID: true, wantCode: 403, wantErr: ErrCodeForbidden},
+		{name: "missing token", opts: inputPromptTestOpts{cfg: Config{WebMutations: true, Token: "secret"}}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 401, wantErr: ErrCodeUnauthorized},
+		{name: "wrong token", opts: inputPromptTestOpts{cfg: Config{WebMutations: true, Token: "secret"}}, req: inputPromptRequest{origin: local, bearer: "nope"}, goodID: true, wantCode: 401, wantErr: ErrCodeUnauthorized},
+		{name: "missing csrf origin with token", opts: inputPromptTestOpts{cfg: Config{WebMutations: true, Token: "secret"}}, req: inputPromptRequest{bearer: "secret"}, goodID: true, wantCode: 403, wantErr: ErrCodeCSRF},
+		{name: "cross origin", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: "https://evil.example"}, goodID: true, wantCode: 403, wantErr: ErrCodeCSRF},
+		{name: "rate limited", opts: inputPromptTestOpts{cfg: mut}, rateLimited: true, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 429, wantErr: ErrCodeRateLimited},
+		{name: "unknown session", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local, path: "/api/sessions/missing/input-prompt/choice"}, goodID: true, wantCode: 404, wantErr: ErrCodeNotFound},
+		{name: "not codex", opts: inputPromptTestOpts{cfg: mut, tool: "claude"}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 409, wantErr: ErrCodeUnsupported},
+		{name: "not running", opts: inputPromptTestOpts{cfg: mut, stopped: true}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 409, wantErr: ErrCodeNotRunning},
+		{name: "bad json", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local, body: `{"prompt_id":`}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "missing prompt_id", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local, body: `{"choice":"1"}`}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "missing choice", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local}, goodID: true, choice: "-", wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "choice not displayed", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local}, goodID: true, choice: "4", wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "named choice", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local}, goodID: true, choice: "once", wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "wrong method", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{method: http.MethodGet}, wantCode: 405, wantErr: ErrCodeMethodNotAllowed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, tc.opts, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+			if tc.rateLimited {
+				env.srv.mutationLimiter = rate.NewLimiter(0, 0)
+			}
+			if tc.goodID {
+				choice := tc.choice
+				switch choice {
+				case "":
+					choice = "1"
+				case "-":
+					choice = ""
+				}
+				b, _ := json.Marshal(map[string]string{"prompt_id": promptIDFor(t, env.id, approvalPaneA), "choice": choice})
+				tc.req.body = string(b)
+			}
+			wantAPIError(t, env.do(tc.req), tc.wantCode, tc.wantErr)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("a refused answer sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}
+
+func TestInputPromptChoiceAcceptsTokenWithSameOrigin(t *testing.T) {
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true, Token: "secret"}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+	b, _ := json.Marshal(map[string]string{"prompt_id": promptIDFor(t, env.id, approvalPaneA), "choice": "1"})
+	rr := env.do(inputPromptRequest{body: string(b), origin: "http://localhost", bearer: "secret"})
+	if rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
+		t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+	}
+}

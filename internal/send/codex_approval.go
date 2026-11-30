@@ -1,6 +1,7 @@
 package send
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -19,9 +20,49 @@ type CodexApprovalTarget interface {
 }
 
 // CodexApprovalOptions controls the bounded post-key verification.
+// ExpectedFingerprint, when set, makes ApproveCodexPrompt send nothing unless
+// the overlay on screen still has that fingerprint.
 type CodexApprovalOptions struct {
-	VerifyTimeout time.Duration
-	PollInterval  time.Duration
+	VerifyTimeout       time.Duration
+	PollInterval        time.Duration
+	ExpectedFingerprint string
+}
+
+// ErrNoCodexApprovalPrompt and ErrCodexApprovalPromptChanged mean no key was sent.
+var (
+	ErrNoCodexApprovalPrompt      = errors.New("no active Codex approval prompt found")
+	ErrCodexApprovalPromptChanged = errors.New("Codex approval prompt changed before the key could be sent")
+)
+
+// CodexApprovalPrompt is a read-only view of the approval overlay on screen.
+type CodexApprovalPrompt struct {
+	Fingerprint string
+	Question    string
+	Options     []CodexApprovalPromptOption
+}
+
+// CodexApprovalPromptOption is one displayed option. Number is the digit
+// ApproveCodexPrompt sends for it.
+type CodexApprovalPromptOption struct {
+	Number int
+	Label  string
+}
+
+// InspectCodexApprovalPrompt captures the pane once and never sends a key.
+// It returns nil when no live approval overlay is showing.
+func InspectCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, error) {
+	if target == nil {
+		return nil, fmt.Errorf("approval target is nil")
+	}
+	prompt, err := captureCodexApprovalPrompt(target)
+	if err != nil || prompt == nil {
+		return nil, err
+	}
+	out := &CodexApprovalPrompt{Fingerprint: prompt.fingerprint, Question: prompt.question}
+	for _, option := range prompt.options {
+		out.Options = append(out.Options, CodexApprovalPromptOption{Number: option.number, Label: option.label})
+	}
+	return out, nil
 }
 
 // CodexApprovalResult describes the option selected and whether the original
@@ -42,6 +83,7 @@ type codexApprovalOption struct {
 
 type codexApprovalPrompt struct {
 	fingerprint string
+	question    string
 	options     []codexApprovalOption
 }
 
@@ -70,7 +112,10 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		return result, err
 	}
 	if first == nil {
-		return result, fmt.Errorf("no active Codex approval prompt found")
+		return result, ErrNoCodexApprovalPrompt
+	}
+	if opts.ExpectedFingerprint != "" && first.fingerprint != opts.ExpectedFingerprint {
+		return result, ErrCodexApprovalPromptChanged
 	}
 
 	selected, normalizedChoice, err := selectCodexApprovalOption(first, choice)
@@ -89,7 +134,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		return result, err
 	}
 	if second == nil || second.fingerprint != first.fingerprint {
-		return result, fmt.Errorf("Codex approval prompt changed before the key could be sent")
+		return result, ErrCodexApprovalPromptChanged
 	}
 	if _, _, err := selectCodexApprovalOption(second, strconv.Itoa(selected.number)); err != nil {
 		return result, fmt.Errorf("Codex approval option changed before dispatch: %w", err)
@@ -198,18 +243,22 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	if contextStart < start {
 		contextStart = start
 	}
-	var fingerprintLines []string
+	var fingerprintLines, questionLines []string
 	for i := contextStart; i <= lastOptionLine; i++ {
 		line := strings.TrimSpace(lines[i])
 		line = strings.TrimSpace(strings.TrimPrefix(line, "›"))
 		normalized := strings.Join(strings.Fields(line), " ")
 		if normalized != "" {
 			fingerprintLines = append(fingerprintLines, normalized)
+			if i < firstOptionLine {
+				questionLines = append(questionLines, line)
+			}
 		}
 	}
 
 	return &codexApprovalPrompt{
 		fingerprint: strings.Join(fingerprintLines, "\n"),
+		question:    strings.Join(questionLines, "\n"),
 		options:     options,
 	}
 }
