@@ -86,6 +86,19 @@ func (o remoteOfflineInfo) headerNote(now time.Time) string {
 	return "offline since " + formatRemoteLastSeen(o.lastSeen, now)
 }
 
+// previewNote is the host preview's status line: "Offline since 15:08 ·
+// retrying in 40s".
+func (o remoteOfflineInfo) previewNote(now time.Time) string {
+	note := "Offline"
+	if !o.lastSeen.IsZero() {
+		note += " since " + formatRemoteLastSeen(o.lastSeen, now)
+	}
+	if o.retryIn > 0 {
+		return note + " · retrying in " + formatRemoteRetry(o.retryIn)
+	}
+	return note + " · retrying now"
+}
+
 // attachRefusal is what Enter on an offline host's row answers with.
 func (o remoteOfflineInfo) attachRefusal(name string, now time.Time) string {
 	seen := "never reached"

@@ -47,6 +47,10 @@ func TestRemoteOffline_RowsAndHeaderSayOffline(t *testing.T) {
 	if p := stripAnsi(h.renderRemotePreview(remoteItem(&rs), 80, 20)); !strings.Contains(p, "running (offline)") || strings.Contains(p, "last known") {
 		t.Fatalf("preview must match the row:\n%s", p)
 	}
+	group := session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "dev", Path: "remotes/dev"}
+	if p := stripAnsi(h.renderRemotePreview(group, 100, 30)); !strings.Contains(p, "Offline since "+lastSeen.Format("15:04")+" · retrying in 40s") || strings.Contains(p, "Unreachable") {
+		t.Fatalf("host preview must say offline:\n%s", p)
+	}
 	h.embeddedLayout = true
 	var b strings.Builder
 	h.renderRemoteSessionItemAtWidth(&b, remoteItem(&rs), false, 60)

@@ -285,9 +285,15 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 				DimStyle.Render("Slow: " + strings.TrimPrefix(h.remoteUpdatingNote(item.RemoteName), "· ")),
 			}, state.Body...)
 		} else if poll.LastPollError != "" {
+			status := "Unreachable: " + poll.LastPollError
+			if offline, ok := h.remoteOffline(item.RemoteName); ok {
+				// The same short status as the header; the
+				// poll error is in the log.
+				status = offline.previewNote(h.remoteClock())
+			}
 			state.Subtitle = ""
 			state.Body = append([]string{
-				ErrorStyle.Render("Unreachable: " + poll.LastPollError),
+				ErrorStyle.Render(status),
 				fmt.Sprintf("Host: %s · %d sessions", host, count),
 			}, state.Body...)
 		}
