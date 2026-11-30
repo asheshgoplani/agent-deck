@@ -60,22 +60,35 @@ func ProcessWorktreeInclude(repoDir, worktreePath string, stderr io.Writer) erro
 		return err
 	}
 
+	// Every write goes through an os.Root on the worktree, so no destination can
+	// resolve outside it. The worktree's own branch decides what already exists
+	// there, so a destination that is a symbolic link is skipped, not followed.
+	root, err := os.OpenRoot(worktreePath)
+	if err != nil {
+		return fmt.Errorf("open worktree: %w", err)
+	}
+	defer root.Close()
+
 	for _, rel := range gitignored {
 		src := filepath.Join(repoDir, rel)
-		dst := filepath.Join(worktreePath, rel)
 
 		srcInfo, err := os.Stat(src)
 		if err != nil {
 			continue
 		}
 
+		if link := destSymlink(root, rel); link != "" {
+			warnSymlinkDest(stderr, rel, link)
+			continue
+		}
+
 		if !srcInfo.IsDir() {
-			if _, err := os.Stat(dst); err == nil {
+			if _, err := root.Lstat(filepath.FromSlash(rel)); err == nil {
 				continue
 			}
 		}
 
-		if err := copyEntry(src, dst, srcInfo); err != nil {
+		if err := copyEntry(root, src, rel, srcInfo, stderr); err != nil {
 			fmt.Fprintf(stderr, "worktreeinclude: failed to copy %s: %v\n", rel, err)
 		}
 	}
@@ -350,41 +363,107 @@ func filterGitignored(repoDir string, candidates []string) ([]string, error) {
 	return result, nil
 }
 
-func copyEntry(src, dst string, info os.FileInfo) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+// destSymlink returns the first component of rel, a slash-separated path
+// relative to root, that is a symbolic link in the worktree. It returns "" when
+// no existing component is a link.
+func destSymlink(root *os.Root, rel string) string {
+	cur := ""
+	for _, segment := range strings.Split(filepath.ToSlash(rel), "/") {
+		if segment == "" || segment == "." {
+			continue
+		}
+		cur = path.Join(cur, segment)
+		info, err := root.Lstat(filepath.FromSlash(cur))
+		if err != nil {
+			return ""
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return cur
+		}
+	}
+	return ""
+}
+
+func warnSymlinkDest(stderr io.Writer, rel, link string) {
+	fmt.Fprintf(stderr, "worktreeinclude: skipped %s: %s is a symlink in the worktree\n", rel, link)
+}
+
+// copyEntry copies src to rel inside root. rel has already been checked for
+// symbolic links.
+func copyEntry(root *os.Root, src, rel string, info os.FileInfo, stderr io.Writer) error {
+	if parent := filepath.Dir(filepath.FromSlash(rel)); parent != "." {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
 	}
 
 	if info.IsDir() {
-		return copyDir(src, dst)
+		return copyDir(root, src, rel, stderr)
 	}
-	return copyFile(src, dst, info.Mode())
+	return copyFile(root, src, rel, info.Mode())
 }
 
-func copyFile(src, dst string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
+// copyFile creates rel inside root with the contents of src. The file must not
+// exist yet: O_EXCL also refuses a symbolic link at rel. The mode is the
+// source's permission bits, so the copy is never wider than the source.
+func copyFile(root *os.Root, src, rel string, mode os.FileMode) (err error) {
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	// #nosec G703 -- src/dst are agent-deck-managed worktree paths; not derived
-	// from external/untrusted input.
-	return os.WriteFile(dst, data, mode)
+	defer in.Close()
+
+	out, err := root.OpenFile(filepath.FromSlash(rel), os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	_, err = io.Copy(out, in)
+	return err
 }
 
-func copyDir(src, dst string) error {
-	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+// copyDir copies the tree at src to rel inside root. Existing files are kept,
+// and an entry whose destination is a symbolic link is skipped with a warning.
+func copyDir(root *os.Root, src, rel string, stderr io.Writer) error {
+	return filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, path)
-		target := filepath.Join(dst, rel)
+		sub, _ := filepath.Rel(src, p)
+		target := filepath.Join(filepath.FromSlash(rel), sub)
 
-		if info.IsDir() {
-			return os.MkdirAll(target, info.Mode())
-		}
-		if _, err := os.Stat(target); err == nil {
+		existing, lerr := root.Lstat(target)
+		if lerr == nil && existing.Mode()&fs.ModeSymlink != 0 {
+			warnSymlinkDest(stderr, filepath.ToSlash(target), filepath.ToSlash(target))
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		return copyFile(path, target, info.Mode())
+
+		if info.IsDir() {
+			if lerr == nil {
+				return nil
+			}
+			return root.Mkdir(target, info.Mode().Perm())
+		}
+		if lerr == nil {
+			return nil
+		}
+		mode := info.Mode()
+		if mode&fs.ModeSymlink != 0 {
+			// A link in the source tree is copied as the file it names, with
+			// that file's mode; anything else it names is left out.
+			resolved, serr := os.Stat(p)
+			if serr != nil || !resolved.Mode().IsRegular() {
+				return nil
+			}
+			mode = resolved.Mode()
+		}
+		return copyFile(root, p, target, mode)
 	})
 }
