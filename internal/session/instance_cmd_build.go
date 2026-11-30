@@ -243,7 +243,11 @@ func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) st
 				// text after the query, where a "--" would turn its options
 				// into extra operands. Keep the query as the last positional
 				// without "--"; a leading space keeps a query that starts
-				// with '-' from being read as an option.
+				// with '-' from being read as an option. This is deliberate:
+				// only in this wrapper case, a query starting with '-' reaches
+				// claude with one extra leading space (" -p" for "-p"), an
+				// accepted change to the prompt text so the wrapper's own
+				// trailing flags stay options.
 				startupQuerySuffix = " " + shellescape.Quote(optionSafeOperand(i.StartupQuery))
 			}
 		}
@@ -1308,15 +1312,20 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 // redactEmbeddedSpawnPrompt removes a prompt that StartWithMessage deliberately
 // placed in a launch command. The process still receives the original command;
 // only the failure diagnostic uses this copy, so prompt delivery semantics stay
-// unchanged. Both current positional-prompt builders append shellescape.Quote.
+// unchanged. Every embedding builder appends shellescape.Quote(prompt), either
+// as its own word (codex "-- <prompt>", deepseek "<task>") or as an option's
+// value (antigravity "--prompt-interactive=<prompt>"); the separator, and with
+// it the option name, is kept and only the prompt is replaced.
 func redactEmbeddedSpawnPrompt(command, prompt string) string {
 	for _, candidate := range []string{prompt, strings.TrimSpace(prompt)} {
 		if candidate == "" {
 			continue
 		}
 		quoted := shellescape.Quote(candidate)
-		if strings.HasSuffix(command, " "+quoted) {
-			return strings.TrimSuffix(command, " "+quoted) + " '[prompt redacted]'"
+		for _, sep := range []string{" ", "="} {
+			if strings.HasSuffix(command, sep+quoted) {
+				return strings.TrimSuffix(command, sep+quoted) + sep + "'[prompt redacted]'"
+			}
 		}
 	}
 	return command

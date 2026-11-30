@@ -282,3 +282,77 @@ func TestAntigravityPromptIsNeverAnOption(t *testing.T) {
 		}
 	}
 }
+
+// The spawn diagnostics (prepare/tmux failure records, ownership receipt,
+// fast-death watcher) get redactEmbeddedSpawnPrompt's copy of the command, so
+// a prompt embedded on the command line must never survive into it, in any
+// of the forms the builders emit.
+func assertEmbeddedPromptRedacted(t *testing.T, cmd, prompt, wantSuffix string) {
+	t.Helper()
+	got := redactEmbeddedSpawnPrompt(cmd, prompt)
+	if !strings.HasSuffix(got, wantSuffix) {
+		t.Fatalf("prompt %q not redacted: %q does not end in %q (command %q)", prompt, got, wantSuffix, cmd)
+	}
+	if !strings.HasPrefix(cmd, strings.TrimSuffix(got, wantSuffix)) {
+		t.Fatalf("redaction changed more than the prompt: %q from %q", got, cmd)
+	}
+	// Only the prompt word changes: the word count is the same, and the last
+	// word's value (after "=" for an option-value word) is the placeholder.
+	cmdWords, ok1 := shellwords.Split(cmd)
+	gotWords, ok2 := shellwords.Split(got)
+	if !ok1 || !ok2 || len(cmdWords) != len(gotWords) {
+		t.Fatalf("redacted command %q does not keep the word shape of %q", got, cmd)
+	}
+	last := gotWords[len(gotWords)-1]
+	if strings.HasPrefix(last, "--") && strings.Contains(last, "=") {
+		last = last[strings.Index(last, "=")+1:]
+	}
+	if last != "[prompt redacted]" {
+		t.Fatalf("prompt %q survives redaction: last word value %q in %q", prompt, last, got)
+	}
+}
+
+// Antigravity passes the prompt as one --prompt-interactive=<prompt> word;
+// the redacted copy keeps the flag name and drops only the prompt, for a
+// quoted prompt and for a prompt shellescape leaves as a bare word.
+func TestAntigravityEmbeddedPromptIsRedacted(t *testing.T) {
+	for _, prompt := range []string{"my secret token is hunter2", "hunter2", "-p", optionShapedText, "  padded secret  "} {
+		for _, command := range []string{"agy", "agy --mode plan"} {
+			inst := &Instance{Tool: "antigravity", Command: command}
+			cmd, embedded := inst.buildAntigravityCommandWithPrompt(prompt)
+			if !embedded {
+				t.Fatalf("%q: prompt %q not embedded: %q", command, prompt, cmd)
+			}
+			assertEmbeddedPromptRedacted(t, cmd, prompt, " --prompt-interactive='[prompt redacted]'")
+			if want := command + " --prompt-interactive='[prompt redacted]'"; !strings.HasSuffix(redactEmbeddedSpawnPrompt(cmd, prompt), want) {
+				t.Fatalf("redacted %q, want suffix %q", redactEmbeddedSpawnPrompt(cmd, prompt), want)
+			}
+		}
+	}
+}
+
+// Codex's prompt follows "--" (changed in this branch); redaction still
+// replaces it and keeps the "--".
+func TestCodexEmbeddedPromptIsRedacted(t *testing.T) {
+	for _, prompt := range []string{"my secret token is hunter2", "hunter2", "-c", optionShapedText} {
+		i := codexInstance("codex", "codex")
+		cmd, embedded := i.buildCodexCommandWithPrompt("codex", prompt)
+		if !embedded {
+			t.Fatalf("prompt %q not embedded: %q", prompt, cmd)
+		}
+		assertEmbeddedPromptRedacted(t, cmd, prompt, " -- '[prompt redacted]'")
+	}
+}
+
+// DeepSeek headless embeds the trimmed task as the last positional.
+func TestDeepSeekEmbeddedPromptIsRedacted(t *testing.T) {
+	withConfig(t, &UserConfig{DeepSeek: DeepSeekSettings{Profile: "headless"}})
+	for _, prompt := range []string{"my secret token is hunter2", "hunter2", "  padded secret  "} {
+		inst := &Instance{Tool: "deepseek", ID: "abc", Title: "ds"}
+		cmd, embedded := inst.buildDeepSeekCommandWithPrompt("deepseek", prompt)
+		if !embedded {
+			t.Fatalf("prompt %q not embedded: %q", prompt, cmd)
+		}
+		assertEmbeddedPromptRedacted(t, cmd, prompt, " '[prompt redacted]'")
+	}
+}
