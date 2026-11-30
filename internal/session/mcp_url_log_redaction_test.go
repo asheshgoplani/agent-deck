@@ -13,12 +13,12 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/testutil/logassert"
 )
 
-// An HTTP MCP URL carrying credentials in userinfo, query and fragment. The
-// transport_http / http_server_started records must log only scheme, host and
-// path.
+// An HTTP MCP URL carrying credentials in userinfo, path, query and fragment.
+// The transport_http / http_server_started records must log only scheme and
+// host.
 const (
-	mcpURLSecret   = "https://user:pw@h.example/mcp?apiKey=SECRET123#frag"
-	mcpURLRedacted = "https://h.example/mcp"
+	mcpURLSecret   = "https://user:pw@h.example/mcp/SECRET123?apiKey=SECRET123#frag"
+	mcpURLRedacted = "https://h.example"
 )
 
 func mcpURLCaptureLogs(t *testing.T) *logassert.Capture {

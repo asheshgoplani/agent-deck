@@ -11,11 +11,11 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/testutil/logassert"
 )
 
-// A secret-bearing MCP URL: userinfo, query and fragment must never reach a
-// log record; scheme, host and path should.
+// A secret-bearing MCP URL: userinfo, path, query and fragment must never
+// reach a log record; scheme and host should.
 const (
-	secretMCPURL   = "https://user:pw@h.example/mcp?apiKey=SECRET123#frag"
-	redactedMCPURL = "https://h.example/mcp"
+	secretMCPURL   = "https://user:pw@h.example/mcp/SECRET123?apiKey=SECRET123#frag"
+	redactedMCPURL = "https://h.example"
 )
 
 func captureHTTPLogs(t *testing.T) *logassert.Capture {
