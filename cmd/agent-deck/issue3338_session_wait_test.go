@@ -29,7 +29,7 @@ func runningState(title string) waitState {
 }
 func doneState(title, status string, at time.Time) waitState {
 	return waitState{Exists: true, Title: title, Status: "waiting", HasDone: true,
-		Done: sessionDone{Status: status, Summary: title + " summary", At: at}}
+		Done: sessionDone{Status: status, Summary: title + " summary", At: at, Latest: at}}
 }
 
 // scriptedProbe returns, per poll, the states the step function gives for the
@@ -106,6 +106,52 @@ func TestIssue3338_WaitOutcomes(t *testing.T) {
 			wantOut:  []string{`"event":"removed","id":"a"`},
 		},
 		{
+			name:  "a one-poll error that recovers is not an end",
+			since: base,
+			step: func(now time.Time) map[string]waitState {
+				m := map[string]waitState{"a": runningState("A"), "b": doneState("B", "ok", waitAt(base, 1))}
+				if now.Before(waitAt(base, 3)) {
+					m["a"] = waitState{Exists: true, Title: "A", Status: "error"}
+				}
+				if now.After(waitAt(base, 20)) {
+					m["a"] = doneState("A", "ok", waitAt(base, 21))
+				}
+				return m
+			},
+			wantCode: waitExitOK,
+		},
+		{
+			name:  "a worker that exits before its ledger entry lands is done, not ended",
+			since: base,
+			step: func(now time.Time) map[string]waitState {
+				m := map[string]waitState{"a": {Exists: true, Title: "A", Status: "stopped"}, "b": doneState("B", "ok", waitAt(base, 1))}
+				if now.After(waitAt(base, 5)) {
+					m["a"] = waitState{Exists: true, Title: "A", Status: "stopped", HasDone: true,
+						Done: sessionDone{Status: "ok", At: waitAt(base, 1), Latest: waitAt(base, 1)}}
+				}
+				return m
+			},
+			wantCode: waitExitOK,
+		},
+		{
+			name:  "a completion stamped in the second the wait started counts",
+			since: base,
+			step: func(now time.Time) map[string]waitState {
+				return map[string]waitState{"a": doneState("A", "ok", base), "b": doneState("B", "ok", base)}
+			},
+			wantCode: waitExitOK,
+		},
+		{
+			name:  "a repeated identical done line after --since counts",
+			since: base,
+			step: func(now time.Time) map[string]waitState {
+				old := doneState("A", "ok", waitAt(base, -600))
+				old.Done.Latest = waitAt(base, 4)
+				return map[string]waitState{"a": old, "b": doneState("B", "ok", waitAt(base, 1))}
+			},
+			wantCode: waitExitOK,
+		},
+		{
 			name:  "nothing finishes: timeout names both",
 			since: base,
 			step: func(now time.Time) map[string]waitState {
@@ -135,7 +181,7 @@ func TestIssue3338_WaitOutcomes(t *testing.T) {
 
 func TestIssue3338_WaitSinceParse(t *testing.T) {
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
-	if got, err := parseWaitSince("now", now); err != nil || !got.Equal(now) {
+	if got, err := parseWaitSince("now", now.Add(700*time.Millisecond)); err != nil || !got.Equal(now) {
 		t.Fatalf("now: %v %v", got, err)
 	}
 	if got, err := parseWaitSince("any", now); err != nil || !got.IsZero() {
@@ -171,6 +217,15 @@ func TestIssue3338_LedgerDoneScopedToProfile(t *testing.T) {
 		if d, ok := ledgerDone("A", id); ok {
 			t.Errorf("%s: read as profile A's completion: %+v", id, d)
 		}
+	}
+	// A later identical done line is counted as a repeat, not re-recorded:
+	// Latest carries its time, done_at keeps the first.
+	if err := session.WriteLedgerEntry(session.CompletionLedgerEntry{ChildID: "own", Profile: "A", Status: "ok", Summary: "mine",
+		FinishedAt: at, Repeats: 1, LastRepeatAt: at.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := ledgerDone("A", "own"); !d.At.Equal(at) || !d.Latest.Equal(at.Add(time.Hour)) {
+		t.Fatalf("repeat: At=%v Latest=%v", d.At, d.Latest)
 	}
 	m := map[string]interface{}{}
 	if _, ok := addDoneJSON(m, "A", "own"); !ok || m["done_status"] != "ok" || m["done_summary"] != "mine" || m["done_at"] != at.Format(time.RFC3339) {
