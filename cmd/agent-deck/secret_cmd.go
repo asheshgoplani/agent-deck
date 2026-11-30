@@ -195,26 +195,22 @@ func runSecretSet(profile string, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// redactSecretValue drops every line of out that contains value (or a
-// value line, when the value spans lines): a remote or an ssh endpoint that
-// echoes its stdin must not print the secret here.
-func redactSecretValue(out, value []byte) []byte {
-	var keep [][]byte
-	parts := bytes.Split(value, []byte("\n"))
-	for _, line := range bytes.Split(out, []byte("\n")) {
-		leak := bytes.Contains(line, value)
-		for _, p := range parts {
-			if len(bytes.TrimSpace(p)) >= 4 && bytes.Contains(line, p) {
-				leak = true
-			}
-		}
-		if leak {
-			keep = append(keep, []byte("[line withheld: it contained the secret value]"))
-			continue
-		}
-		keep = append(keep, line)
+// remotePushFailureHint turns the remote's stderr into a fixed message.
+// The remote's own text is never printed: it ran with the secret on its
+// stdin, and an endpoint that echoes stdin (or any part of it) would print
+// the value here.
+func remotePushFailureHint(stderr []byte) string {
+	lower := bytes.ToLower(stderr)
+	switch {
+	case bytes.Contains(lower, []byte("unknown command")):
+		return "the remote's agent-deck has no secret command; update it there first"
+	case bytes.Contains(lower, []byte("command not found")), bytes.Contains(lower, []byte("no such file")):
+		return "agent-deck was not found on the remote (check [remotes.<name>] agent_deck_path)"
+	case bytes.Contains(lower, []byte("permission denied")), bytes.Contains(lower, []byte("host key")):
+		return "ssh could not log in to the remote"
+	default:
+		return "the remote's error output is not shown, because it may echo the value; run `agent-deck secret list` there to check"
 	}
-	return bytes.Join(keep, []byte("\n"))
 }
 
 // readSecretValue reads the value: from env var fromEnv, a hidden prompt
@@ -259,8 +255,10 @@ func readSecretValue(name, fromEnv string, stderr io.Writer) ([]byte, int) {
 		}
 		value = v
 	}
-	value = bytes.TrimSuffix(value, []byte("\n"))
-	value = bytes.TrimSuffix(value, []byte("\r"))
+	// One line ending (\n or \r\n) is input framing, not part of the value.
+	if v, ok := bytes.CutSuffix(value, []byte("\n")); ok {
+		value = bytes.TrimSuffix(v, []byte("\r"))
+	}
 	if err := session.ValidateSecretValue(value); err != nil {
 		clear(value)
 		fmt.Fprintf(stderr, "Error: %v; nothing stored\n", err)
@@ -392,11 +390,13 @@ func runSecretPush(profile string, args []string, stdout, stderr io.Writer) int 
 	// the name. The remote's output is shown as is: it never echoes values.
 	var remoteErr bytes.Buffer
 	runner := newSecretRemoteRunner(remote, rc)
-	if err := runner.RunIO(ctx, bytes.NewReader(value), io.Discard, &remoteErr, "secret", "set", "--quiet", remoteName); err != nil {
+	// The remote `secret set` drops one trailing line ending; send one so a
+	// value that itself ends in a newline arrives unchanged.
+	payload := append(append([]byte(nil), value...), '\n')
+	defer clear(payload)
+	if err := runner.RunIO(ctx, bytes.NewReader(payload), io.Discard, &remoteErr, "secret", "set", "--quiet", remoteName); err != nil {
 		fmt.Fprintf(stderr, "Error: pushing secret %q to remote %q failed: %v\n", name, remote, err)
-		if msg := redactSecretValue(bytes.TrimSpace(remoteErr.Bytes()), value); len(msg) > 0 {
-			fmt.Fprintf(stderr, "remote said: %s\n", truncateWidth(string(msg), 400))
-		}
+		fmt.Fprintf(stderr, "hint: %s\n", remotePushFailureHint(remoteErr.Bytes()))
 		return 1
 	}
 	fmt.Fprintf(stdout, "pushed secret %q to remote %q as %q\n", name, remote, remoteName)

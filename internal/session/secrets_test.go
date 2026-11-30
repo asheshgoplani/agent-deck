@@ -221,9 +221,14 @@ def opt(args, flag):
     return args[args.index(flag) + 1] if flag in args else None
 if sys.argv[1] == "-i":
     for line in sys.stdin:
+        # Like security.c: interactive lines go into a 4096-byte buffer.
+        if len(line) > 4095:
+            sys.stderr.write("security: line too long, command error\n")
+            continue
         a = shlex.split(line)
         if a and a[0] == "add-generic-password":
-            open(path(opt(a, "-s"), opt(a, "-a")), "wb").write(binascii.unhexlify(opt(a, "-X")))
+            data = binascii.unhexlify(opt(a, "-X")) if "-X" in a else opt(a, "-w").encode()
+            open(path(opt(a, "-s"), opt(a, "-a")), "wb").write(data)
     sys.exit(0)
 a = sys.argv[1:]
 p = path(opt(a, "-s"), opt(a, "-a"))
@@ -312,8 +317,20 @@ func TestSecretStore_KeychainLargeValueAndExternalDelete(t *testing.T) {
 	fake := secretsFakeCLI(t)
 	store := secretsUseConfig(t, &UserConfig{Secrets: SecretsSettings{Backend: SecretBackendKeychain}})
 
+	// Fits one `security -i` line (about 2n bytes): stays in the keychain.
+	mid := strings.Repeat("M", 1500)
+	secretsSet(t, store, "jwt", mid)
+	if got, err := store.Get("jwt"); err != nil || string(got) != mid {
+		t.Fatalf("1500-byte keychain value round trip failed: %v", err)
+	}
+	if infos, _ := store.List(); len(infos) != 1 || infos[0].Backend != SecretBackendKeychain {
+		t.Fatalf("1500-byte value backend = %+v, want keychain", infos)
+	}
+	if err := store.Delete("jwt"); err != nil {
+		t.Fatal(err)
+	}
 	// Too long for one `security -i` line: kept in the file store instead.
-	big := strings.Repeat("J", keychainMaxValueBytes+1)
+	big := strings.Repeat("J", 2100)
 	secretsSet(t, store, "sa-json", big)
 	infos, _ := store.List()
 	if len(infos) != 1 || infos[0].Backend != SecretBackendFile {
@@ -489,6 +506,59 @@ func TestSecretEnv_RemoteAndSandboxRefuseSecrets(t *testing.T) {
 			}
 			if strings.Contains(logs.String(), "sk-remote-SECRET") {
 				t.Fatalf("logs carry the secret:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// Some builders put the env prelude into one command twice: the second copy
+// of a source-once block must be silent, not a false "not applied" warning.
+func TestSecretEnv_DoublePreludeInOneCommand(t *testing.T) {
+	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
+		"SEC_API_KEY": "secret:dup",
+	}}}})
+	secretsSet(t, store, "dup", "dup-SECRET")
+	inst := &Instance{ID: "sec-dup-inst", Title: "d", Tool: "sectool", ProjectPath: t.TempDir()}
+	prefix := inst.buildEnvSourceCommand()
+	out, err := exec.Command("bash", "-c", prefix+prefix+`printf '[%s]' "$SEC_API_KEY"`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run: %v\n%s", err, out)
+	}
+	if string(out) != "[dup-SECRET]" {
+		t.Fatalf("double prelude: got %q, want the value and no warning", out)
+	}
+	secretsRequireNoCopyOnDisk(t, store, "dup-SECRET")
+}
+
+// A higher layer's secret ref that is not applied (missing, or refused for
+// an ssh session) must not let a lower layer's value for the same key stand
+// in for it.
+func TestSecretEnv_UnappliedRefClearsLowerLayerValue(t *testing.T) {
+	store := secretsUseConfig(t, &UserConfig{Tools: map[string]ToolDef{"sectool": {Command: "true", Env: map[string]string{
+		"API_KEY": "lower-layer-VALUE",
+	}}}})
+	secretsSet(t, store, "present", "present-SECRET")
+	cases := []struct {
+		name string
+		inst *Instance
+	}{
+		{"missing", &Instance{ID: "sec-layer-missing", Title: "l", Tool: "sectool", ProjectPath: t.TempDir(),
+			restartEnv: map[string]string{"API_KEY": "secret:absent"}}},
+		{"ssh-refused", &Instance{ID: "sec-layer-ssh", Title: "l", Tool: "sectool", ProjectPath: t.TempDir(), SSHHost: "example-host",
+			restartEnv: map[string]string{"API_KEY": "secret:present"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := tc.inst.buildEnvSourceCommand()
+			if strings.Contains(prefix, "present-SECRET") {
+				t.Fatalf("secret inline:\n%s", prefix)
+			}
+			out, err := exec.Command("bash", "-c", prefix+`printf '[%s]' "${API_KEY-unset}"`).CombinedOutput()
+			if err != nil {
+				t.Fatalf("run: %v\n%s", err, out)
+			}
+			if !strings.Contains(string(out), "[unset]") {
+				t.Fatalf("the lower layer's value stood in for the unapplied secret: %s", out)
 			}
 		})
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -12,7 +13,8 @@ import (
 
 // envExports is one env layer as shell export statements. all holds every
 // key with "secret:NAME" refs resolved to their values; plain holds the same
-// statements without the resolved secrets. secrets names each resolved
+// statements with `unset KEY` in place of each secret, so a layer applied
+// without its secrets still overrides a lower layer's value for that key. secrets names each resolved
 // variable ("KEY (secret:NAME)") for messages. warnings are pane messages
 // for refs that could not be resolved; they name the ref, never a value.
 type envExports struct {
@@ -48,12 +50,19 @@ func buildEnvMapExports(source string, env map[string]string, res *secretResolve
 		}
 		v := env[k]
 		if name, isRef := ParseSecretRef(v); isRef {
+			// A ref that is not applied must also clear any value an
+			// earlier (lower-priority) layer set for the same key:
+			// otherwise that value would silently stand in for the secret.
+			unset := "unset " + k
 			value, err := resolveSecretForEnv(res, name)
 			if err != nil {
 				out.warnings = append(out.warnings, secretWarning(k, name, err, res))
+				all = append(all, unset)
+				plain = append(plain, unset)
 				continue
 			}
 			all = append(all, exportStatement(k, string(value)))
+			plain = append(plain, unset)
 			out.secrets = append(out.secrets, k+" ("+SecretRefPrefix+name+")")
 			continue
 		}
@@ -147,12 +156,29 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 
 // launchEnvSourceOnceCommand sources a launch env file that holds secret
 // values and deletes it right after, so no copy of a secret stays on disk
-// outside the store once the pane has read it. A re-run of the same command
-// (a tmux respawn, a systemd Restart=) finds no file and says so in the pane;
-// an agent-deck start or restart writes a fresh one from the store. `command
-// -p` finds rm on the default PATH even when the sourced env changed PATH.
-// Always succeeds, so the && chain of the launch command continues.
+// outside the store once the pane has read it. Some builders put the env
+// prelude into one command twice; a shell variable named after the file
+// makes a second copy in the same shell a no-op instead of a false warning.
+// A re-run of the whole command (a tmux respawn, a systemd Restart=) finds
+// no file and says so in the pane; an agent-deck start or restart writes a
+// fresh one from the store. `command -p` finds rm on the default PATH even
+// when the sourced env changed PATH. Always succeeds, so the && chain of the
+// launch command continues.
 func launchEnvSourceOnceCommand(path string) string {
 	q := shellescape.Quote(path)
-	return "{ if [ -f " + q + " ]; then source " + q + "; command -p rm -f -- " + q + "; else echo 'agent-deck: launch env file with secrets already used (it is deleted once read), secrets not applied; restart the session from agent-deck' >&2; fi; }"
+	marker := "__agentdeck_secret_env_" + shellIdent(strings.TrimSuffix(filepath.Base(path), ".sh"))
+	return "{ if [ -f " + q + " ]; then source " + q + "; command -p rm -f -- " + q + "; " + marker + "=1; " +
+		"elif [ -n \"${" + marker + "-}\" ]; then :; " +
+		"else echo 'agent-deck: launch env file with secrets already used (it is deleted once read), secrets not applied; restart the session from agent-deck' >&2; fi; }"
+}
+
+// shellIdent maps s to [A-Za-z0-9_] for use in a shell variable name.
+func shellIdent(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			b[i] = '_'
+		}
+	}
+	return string(b)
 }

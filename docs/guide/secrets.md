@@ -44,6 +44,10 @@ Any env map agent-deck applies when it starts a session:
 The value must be exactly `secret:NAME`. Names use letters, digits, `_`, `-`
 and `.`, up to 64 characters.
 
+If an existing config already has a value that starts with `secret:` and
+should be passed literally, move it to an `env_file`: in the env maps above,
+`secret:` now always means a stored secret.
+
 Not yet: `[mcps.X].env` (it is written into the project's `.mcp.json`, so a
 value there would end up in a project file), `[docker] environment_values`,
 and the contents of `env_file` files. A `secret:` value in those is passed on
@@ -88,8 +92,11 @@ agent-deck looks up each `secret:NAME`, writes the exports into a private
 file (`<data dir>/runtime/launch-env/`, mode 0600) and the pane's shell
 sources it and deletes it right away. The tmux and shell command lines only
 carry the file path. After the session has started, the store is the only
-copy of the value on disk. A file from a start that never ran is removed
-after 10 minutes, or when the session is deleted.
+copy of the value on disk. A file written for a start that never ran (the
+start failed or was refused) stays, still 0600 in a 0700 dir, until the
+session starts again (older files are pruned 10 minutes after a newer one is
+written), the session is deleted, or agent-deck's startup sweep removes files
+of sessions that no longer exist.
 
 Because the file is used once, a re-run of the same pane command outside
 agent-deck (a tmux `respawn-pane`, a systemd `Restart=`) starts without the
@@ -97,8 +104,8 @@ secrets and says so in the pane. Start or restart the session from
 agent-deck (`agent-deck session restart`, the TUI, the web UI) and it writes
 a fresh file from the store.
 
-If a secret is missing, the variable stays unset and the pane says which one
-and how to add it:
+If a secret is missing, the variable stays unset (also when a lower-priority
+env map set the same variable) and the pane says which one and how to add it:
 
 ```
 agent-deck: warning: OPENAI_API_KEY: secret "openai" not found in profile "default"; not set (add it: agent-deck -p default secret set openai)
@@ -114,11 +121,14 @@ on:
 - On a remote agent-deck (`agent-deck remote ...`), store the secret on that
   machine (`ssh box agent-deck secret set openai`), or copy one from here:
   `agent-deck secret push openai box`. The value goes over ssh's stdin; the
-  remote command line only carries the name.
+  remote command line only carries the name. If the push fails, the remote's
+  error text is not shown (it could echo the value); agent-deck prints a short
+  hint instead.
 - An ssh session (`--ssh host`) or a Docker-sandboxed session runs its
   command somewhere a local file cannot reach. agent-deck does not apply
   `secret:` values there (they would have to go on a command line). It shows
-  `secrets not applied (...)` in the pane and starts the session without them.
+  `secrets not applied (...)` in the pane and starts the session with those
+  variables unset.
 
 ## What this protects, and what it cannot
 

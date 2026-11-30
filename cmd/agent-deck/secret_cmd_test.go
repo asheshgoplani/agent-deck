@@ -160,7 +160,7 @@ func (f *fakeSecretRunner) RunIO(_ context.Context, stdin io.Reader, _, stderr i
 	f.stdin, _ = io.ReadAll(stdin)
 	f.args = args
 	if f.echo {
-		fmt.Fprintf(stderr, "remote: bad input: %s\nsecond line ok\n", f.stdin)
+		fmt.Fprintf(stderr, "remote: bad input: %s\nError: unknown command\n", f.stdin)
 		return errors.New("exit status 1")
 	}
 	return nil
@@ -181,8 +181,8 @@ func TestSecretCmd_PushSendsValueOnStdinOnly(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("push exit %d: %s", code, errOut)
 	}
-	if string(fake.stdin) != value {
-		t.Fatalf("remote stdin = %q, want the value", fake.stdin)
+	if string(fake.stdin) != value+"\n" {
+		t.Fatalf("remote stdin = %q, want the value plus the line ending the remote set drops", fake.stdin)
 	}
 	if strings.Contains(strings.Join(fake.args, " "), value) || strings.Contains(out+errOut, value) {
 		t.Fatalf("value in remote argv or output: %v %s %s", fake.args, out, errOut)
@@ -203,7 +203,14 @@ func TestSecretCmd_PushSendsValueOnStdinOnly(t *testing.T) {
 	if strings.Contains(out+errOut, value) {
 		t.Fatalf("remote stderr echoed the value locally:\n%s", errOut)
 	}
-	if !strings.Contains(errOut, "second line ok") || !strings.Contains(errOut, "withheld") {
-		t.Fatalf("remote stderr should keep harmless lines and say a line was withheld:\n%s", errOut)
+	if !strings.Contains(errOut, "no secret command") {
+		t.Fatalf("a known remote failure should map to a fixed hint:\n%s", errOut)
+	}
+	// A multi-line value with a short line: no part of it is printed.
+	if code, _, errOut = runSecretT(t, "x\nlong-part-SECRET", "set", "multi"); code != 0 {
+		t.Fatalf("set multi exit %d: %s", code, errOut)
+	}
+	if code, out, errOut = runSecretT(t, "", "push", "multi", "box"); code != 1 || strings.Contains(out+errOut, "long-part") || strings.Contains(errOut, "input: x") {
+		t.Fatalf("multi-line push leaked part of the value (exit %d):\n%s", code, errOut)
 	}
 }

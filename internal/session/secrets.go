@@ -19,7 +19,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
 )
 
@@ -261,13 +260,38 @@ func writePrivateJSON(path string, v any) error {
 	if err != nil {
 		return fmt.Errorf("encoding %s: %w", filepath.Base(path), err)
 	}
-	if err := atomicfile.WriteFileDurable(path, append(data, '\n'), 0o600); err != nil {
+	// Temp file (0600, created exclusively) in the same dir, fsync, then
+	// rename over path. rename replaces a symlink planted at path instead of
+	// following it, so nothing is ever written through a link.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
 		return fmt.Errorf("writing %s: %w", filepath.Base(path), err)
 	}
-	// atomicfile applies perm to the temp file; make sure an older file that
-	// was replaced keeps no looser mode either.
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("setting mode of %s: %w", filepath.Base(path), err)
+	tmpName := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("writing %s: %w", filepath.Base(path), err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("syncing %s: %w", filepath.Base(path), err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("writing %s: %w", filepath.Base(path), err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replacing %s: %w", filepath.Base(path), err)
+	}
+	ok = true
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
 }
@@ -318,7 +342,7 @@ func (s *SecretStore) Set(name string, value []byte) error {
 		return err
 	}
 	old, existed := idx.Secrets[name]
-	backend := s.backendFor(value)
+	backend := s.backendFor(name, value)
 	if err := s.backendSet(backend, name, value); err != nil {
 		return err
 	}
@@ -341,16 +365,24 @@ func (s *SecretStore) Set(name string, value []byte) error {
 	return writePrivateJSON(filepath.Join(s.dir, secretsIndexFile), idx)
 }
 
-// keychainMaxValueBytes caps values sent through one `security -i` input
-// line (hex doubles the size, and security reads lines into a fixed buffer
-// of about 4 KiB). Larger values go to the file store.
-const keychainMaxValueBytes = 1800
+// keychainMaxLine is the longest `security -i` input line agent-deck
+// sends: security reads interactive lines into a 4096-byte buffer
+// (MAX_LINE_LEN in Apple's security.c), so a longer line would be cut.
+const keychainMaxLine = 4000
+
+// keychainAddLine is the `security -i` command that stores value. The value
+// is sent as encodeKeychainValue (printable: prefix + hex), so it needs no
+// quoting and `find-generic-password -w` prints it back unchanged.
+func (s *SecretStore) keychainAddLine(name string, value []byte) []byte {
+	return []byte(fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n",
+		secretCLIQuote(s.keychainService()), secretCLIQuote(name), encodeKeychainValue(value)))
+}
 
 // backendFor is the backend a new value is written to: the store's, except
-// that a value too long for the keychain's `security -i` line goes to the
-// file store.
-func (s *SecretStore) backendFor(value []byte) string {
-	if s.backend == SecretBackendKeychain && len(value) > keychainMaxValueBytes {
+// that a value whose `security -i` line would be too long for security's
+// line buffer goes to the file store.
+func (s *SecretStore) backendFor(name string, value []byte) string {
+	if s.backend == SecretBackendKeychain && len(s.keychainAddLine(name, value)) > keychainMaxLine {
 		return SecretBackendFile
 	}
 	return s.backend
@@ -448,20 +480,14 @@ func (s *SecretStore) backendSet(backend, name string, value []byte) error {
 		return writePrivateJSON(filepath.Join(s.dir, secretsValuesFile), vals)
 	case SecretBackendKeychain:
 		// `security -i` reads commands from stdin, so the value never
-		// reaches argv. The item holds keychainValuePrefix + hex(value):
-		// printable, so `find-generic-password -w` prints it unchanged
-		// (it prints non-printable data as bare hex, which is ambiguous),
-		// and passed with -X (hex) so nothing in it needs quoting.
-		// -U updates an existing item.
-		stored := keychainValuePrefix + hex.EncodeToString(value)
-		cmd := fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n",
-			secretCLIQuote(s.keychainService()), secretCLIQuote(name), hex.EncodeToString([]byte(stored)))
-		return s.runSecretCLI("security", []string{"-i"}, []byte(cmd), name, "storing")
+		// reaches argv. -U updates an existing item.
+		return s.runSecretCLI("security", []string{"-i"}, s.keychainAddLine(name, value), name, "storing")
 	case SecretBackendLibsecret:
-		// secret-tool store reads the secret from stdin.
+		// secret-tool store reads the secret from stdin; stored in the same
+		// printable encoding as the keychain, so newlines survive exactly.
 		args := []string{"store", "--label=agent-deck " + s.profile + "/" + name}
 		args = append(args, s.libsecretAttrs(name)...)
-		return s.runSecretCLI("secret-tool", args, value, name, "storing")
+		return s.runSecretCLI("secret-tool", args, []byte(encodeKeychainValue(value)), name, "storing")
 	default:
 		return fmt.Errorf("unknown secrets backend %q for secret %q", backend, name)
 	}
@@ -491,7 +517,7 @@ func (s *SecretStore) backendGet(backend, name string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		return out, nil
+		return decodeKeychainOutput(out), nil
 	default:
 		return nil, fmt.Errorf("unknown secrets backend %q for secret %q", backend, name)
 	}
@@ -571,7 +597,9 @@ func (s *SecretStore) outputSecretCLI(bin string, args []string, name string) ([
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("%w: %q could not be read with %s (%s)", ErrSecretNotFound, name, bin, secretExitDetail(err))
 	}
-	out := bytes.TrimSuffix(stdout.Bytes(), []byte("\n"))
+	// Both backends store encodeKeychainValue (no whitespace in it), so
+	// trailing whitespace is CLI framing (security -w ends with a newline).
+	out := bytes.TrimRight(stdout.Bytes(), " \t\r\n")
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%w: %q is empty in %s", ErrSecretNotFound, name, bin)
 	}
@@ -594,6 +622,11 @@ func secretExitDetail(err error) string {
 
 // keychainValuePrefix marks a keychain item written by agent-deck.
 const keychainValuePrefix = "agent-deck-hex:"
+
+// encodeKeychainValue is the printable form stored in a keychain item.
+func encodeKeychainValue(value []byte) string {
+	return keychainValuePrefix + hex.EncodeToString(value)
+}
 
 // decodeKeychainOutput returns the value of an item read with
 // `find-generic-password -w`. Items agent-deck wrote are
