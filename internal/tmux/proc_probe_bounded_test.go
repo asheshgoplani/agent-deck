@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,7 @@ func TestProcProbeOutput_TimesOutInsteadOfBlocking(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.Error(t, err, "a probe that never answers must report an error, not hang")
+	assert.True(t, errors.Is(err, errProbeTimeout), "a timeout must be distinguishable from \"no such process\"")
 	assert.Less(t, elapsed, 5*time.Second,
 		"probe must return within the bound plus WaitDelay, took %s", elapsed)
 }

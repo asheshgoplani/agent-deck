@@ -297,3 +297,55 @@ func TestLinuxProber_StatReadESRCHIsDeath(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrUnreadable))
 	assert.False(t, errors.Is(err, ErrNoProcess))
 }
+
+// A cmdline read can block even when the state says "S": one thread can hold
+// the mmap lock while another shows the process as sleeping, and argv pages can
+// be swapped out. A FIFO with no writer reproduces the block deterministically.
+func TestLinuxProber_CommandsTimesOutOnBlockedCmdline(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "4242")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "stat"),
+		[]byte(statLineWithState("4242", "S", "900")), 0o600))
+	fifo := filepath.Join(dir, "cmdline")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+
+	restoreRoot := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = restoreRoot })
+	previousTimeout := commandsScanTimeout
+	commandsScanTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { commandsScanTimeout = previousTimeout })
+
+	start := time.Now()
+	_, err := LinuxProber{}.Commands()
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrUnreadable))
+	assert.Less(t, time.Since(start), 3*time.Second, "the scan must be bounded, not hang on the FIFO")
+
+	// The abandoned scan still owns the single slot. A second call must fail
+	// fast instead of starting another blocked goroutine.
+	start = time.Now()
+	_, busyErr := LinuxProber{}.Commands()
+	require.Error(t, busyErr)
+	assert.Less(t, time.Since(start), time.Second)
+
+	// Unblock the abandoned reader: a writer turns the open() into EOF.
+	writer, openErr := os.OpenFile(fifo, os.O_WRONLY, 0)
+	require.NoError(t, openErr)
+	require.NoError(t, writer.Close())
+
+	// Wait for the goroutine to finish and release the slot, so this test does
+	// not poison the next one in the package.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case commandsScanSlot <- struct{}{}:
+			<-commandsScanSlot
+			return
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	t.Fatal("abandoned scan never released the single-scan slot")
+}

@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -130,7 +132,17 @@ func (i *Instance) discoverMCPChildrenFromPaneTree() {
 	}
 
 	procTable, err := psPaneProcessTable()
-	if err != nil || len(procTable) == 0 {
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Loud on purpose: a skipped discovery can leave setsid MCP
+			// children behind, and the log is the only trace of why.
+			slog.Warn("pane_snapshot_probe_timeout",
+				slog.String("session", i.Title),
+				slog.String("error", err.Error()))
+		}
+		return
+	}
+	if len(procTable) == 0 {
 		return
 	}
 	childrenByParent, parseErr := parsePSParentChildMap(procTable)
@@ -181,7 +193,11 @@ func (i *Instance) discoverMCPChildrenFromPaneTree() {
 func psPaneProcessTable() ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), psSnapshotTimeout)
 	defer cancel()
-	return boundedProcessOutput(ctx, "ps", "-eo", "pid=,ppid=,comm=")
+	out, err := boundedProcessOutput(ctx, "ps", "-eo", "pid=,ppid=,comm=")
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("%w: ps did not answer within %s", context.DeadlineExceeded, psSnapshotTimeout)
+	}
+	return out, err
 }
 
 // readPanePID returns the pane PID for this Instance's tmux session,

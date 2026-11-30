@@ -1995,11 +1995,19 @@ func (s *Session) paneProcessTree() (panePID int, allPIDs []int, err error) {
 	// Collect the pane PID plus all descendants via pgrep -P (recursive)
 	allPIDs = []int{panePID}
 	queue := []int{panePID}
+	// One budget for the WHOLE walk. Bounding each pgrep alone still allows
+	// 3 s x (number of pids) on a stalled host, which is the difference between
+	// a slow delete and an apparently hung one. The first timeout ends the walk
+	// as indeterminate: callers must not read a partial tree as "the rest died".
+	deadline := time.Now().Add(procProbeBudget)
 	for len(queue) > 0 {
 		parent := queue[0]
 		queue = queue[1:]
-		pgrepOut, err := procProbeOutput("pgrep", "-P", strconv.Itoa(parent))
+		pgrepOut, err := procProbeOutputWithin(remainingBudget(deadline), "pgrep", "-P", strconv.Itoa(parent))
 		if err != nil {
+			if errors.Is(err, errProbeTimeout) {
+				return panePID, allPIDs, fmt.Errorf("pane process tree incomplete: %w", err)
+			}
 			continue
 		}
 		for _, line := range strings.Split(strings.TrimSpace(string(pgrepOut)), "\n") {
@@ -2048,18 +2056,23 @@ func parsePanePID(out []byte, err error) (int, error) {
 // isOurProcess checks if a PID still belongs to a process we spawned
 // (claude, node, zsh, bash, sh) rather than an unrelated process that
 // reused the PID. This prevents accidentally killing random processes.
-func isOurProcess(pid int) bool {
+func isOurProcess(pid int) (bool, error) {
 	out, err := procProbeOutput("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	if err != nil {
-		return false // Process doesn't exist, or the probe timed out
+		if errors.Is(err, errProbeTimeout) {
+			// Unknown, NOT "not ours": the caller must keep the pid alive and
+			// report a probe timeout rather than drop it.
+			return false, err
+		}
+		return false, nil // Process doesn't exist
 	}
 	name := strings.ToLower(strings.TrimSpace(string(out)))
 	for _, known := range []string{"claude", "node", "zsh", "bash", "sh", "cat", "npm"} {
 		if strings.Contains(name, known) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // ensureProcessesDead checks if any of the given PIDs are still alive and
@@ -2099,8 +2112,15 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 		if err := proc.Signal(syscall.Signal(0)); err != nil {
 			continue // Already dead
 		}
-		// Guard against PID reuse: verify it's still one of our processes
-		if !isOurProcess(pid) {
+		// Guard against PID reuse: verify it's still one of our processes.
+		// A probe that cannot answer is logged as a timeout and left alone;
+		// calling it "not ours" would drop a live pid from the escalation.
+		ours, probeErr := isOurProcess(pid)
+		if errors.Is(probeErr, errProbeTimeout) {
+			respawnLog.Warn("process_probe_timeout", slog.Int("pid", pid), slog.String("error", probeErr.Error()))
+			continue
+		}
+		if !ours {
 			respawnLog.Info("pid_not_ours_skipping", slog.Int("pid", pid))
 			continue
 		}

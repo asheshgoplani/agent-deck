@@ -51,9 +51,9 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	// `tmux kill-session`) a chance to take effect before we escalate.
 	sleepUntilOrDuration(deadline, 250*time.Millisecond)
 
-	alive := filterAliveOurProcesses(pids)
+	alive, unverified := filterAliveOurProcesses(pids, deadline)
 	if len(alive) == 0 {
-		return nil
+		return processReapResult(unverified)
 	}
 
 	respawnLog.Info("ensure_pids_dead_sigterm",
@@ -68,9 +68,10 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	// Stage 2: give SIGTERM time to propagate.
 	sleepUntilOrDuration(deadline, 750*time.Millisecond)
 
-	stubborn := filterAliveOurProcesses(alive)
+	stubborn, moreUnverified := filterAliveOurProcesses(alive, deadline)
+	unverified = append(unverified, moreUnverified...)
 	if len(stubborn) == 0 {
-		return nil
+		return processReapResult(unverified)
 	}
 
 	respawnLog.Info("ensure_pids_dead_sigkill",
@@ -85,15 +86,21 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	// Stage 3: wait for SIGKILL to complete, polling signal-0 so we
 	// return as soon as they're all gone rather than sleeping blindly.
 	for time.Now().Before(deadline) {
-		if len(filterAliveOurProcesses(stubborn)) == 0 {
-			return nil
+		stillAlive, timedOut := filterAliveOurProcesses(stubborn, deadline)
+		unverified = append(unverified, timedOut...)
+		if len(stillAlive) == 0 {
+			return processReapResult(unverified)
 		}
+		stubborn = stillAlive
 		time.Sleep(50 * time.Millisecond)
 	}
-	return processReapResult(filterAliveOurProcesses(stubborn))
+	final, timedOut := filterAliveOurProcesses(stubborn, deadline)
+	unverified = append(unverified, timedOut...)
+	return processReapResult(append(final, unverified...))
 }
 
 func processReapResult(alive []int) error {
+	alive = uniquePIDs(alive)
 	if len(alive) == 0 {
 		return nil
 	}
@@ -123,11 +130,14 @@ func sleepUntilOrDuration(deadline time.Time, d time.Duration) {
 
 // filterAliveOurProcesses returns the subset of `pids` that are still
 // alive AND match one of our known-process binaries (PID reuse guard).
-func filterAliveOurProcesses(pids []int) []int {
-	var alive []int
-	for _, pid := range pids {
+func filterAliveOurProcesses(pids []int, deadline time.Time) (alive, unverified []int) {
+	for idx, pid := range pids {
 		if pid <= 0 {
 			continue
+		}
+		if !time.Now().Before(deadline) {
+			unverified = append(unverified, pids[idx:]...)
+			break
 		}
 		proc, err := os.FindProcess(pid)
 		if err != nil {
@@ -136,12 +146,23 @@ func filterAliveOurProcesses(pids []int) []int {
 		if err := proc.Signal(syscall.Signal(0)); err != nil {
 			continue // already dead
 		}
-		if !isOurProcessLoose(pid) {
+		ours, probeErr := isOurProcessLooseWithin(pid, remainingBudget(deadline))
+		if errors.Is(probeErr, errProbeTimeout) {
+			// A probe that could not answer must never be read as "not ours":
+			// dropping the pid here would let EnsurePIDsDead return success
+			// while the process is still alive. Report it as unverified.
+			respawnLog.Warn("process_probe_timeout",
+				slog.Int("pid", pid),
+				slog.String("error", probeErr.Error()))
+			unverified = append(unverified, pid)
+			continue
+		}
+		if !ours {
 			continue
 		}
 		alive = append(alive, pid)
 	}
-	return alive
+	return alive, unverified
 }
 
 // isOurProcessLoose mirrors isOurProcess (tmux.go) with a broader
@@ -154,24 +175,30 @@ func filterAliveOurProcesses(pids []int) []int {
 // The PID-reuse concern is bounded by the short capture→kill window;
 // callers that care about stricter filtering can pre-filter before
 // handing PIDs in.
-func isOurProcessLoose(pid int) bool {
+func isOurProcessLoose(pid int) (bool, error) {
+	return isOurProcessLooseWithin(pid, procProbeTimeout)
+}
+
+// isOurProcessLooseWithin is isOurProcessLoose with an explicit probe budget.
+// A timeout is returned as errProbeTimeout, distinct from "ps ran and this pid
+// is not one of ours".
+func isOurProcessLooseWithin(pid int, budget time.Duration) (bool, error) {
 	// #nosec G204 -- "ps" is a fixed binary and the only varying arg is
 	// strconv.Itoa(int), never external input.
-	//
-	// Bounded: this runs once per PID inside EnsurePIDsDead, on the synchronous
-	// teardown path. An unbounded `ps` against a task in uninterruptible sleep
-	// hangs `session remove` outright (measured 2026-11-30).
-	out, err := procProbeOutput("ps", "-p", strconv.Itoa(pid), "-o", "comm=")
+	out, err := procProbeOutputWithin(budget, "ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	if err != nil {
-		return false
+		if errors.Is(err, errProbeTimeout) {
+			return false, err
+		}
+		return false, nil
 	}
 	name := strings.ToLower(strings.TrimSpace(string(out)))
 	for _, known := range []string{"claude", "node", "zsh", "bash", "sh", "dash", "ash", "fish", "cat", "npm", "bun", "uv", "python", "sleep"} {
 		if strings.Contains(name, known) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // KillAndWait is the synchronous variant of Session.Kill. When it
