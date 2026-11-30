@@ -217,7 +217,15 @@ chmod 700 ~/.config/agent-deck ~/.local/share/agent-deck
 chmod 600 ~/.config/agent-deck/config.toml ~/.config/agent-deck/web-token
 ```
 
-On older installs that keep config and data in `~/.agent-deck`, use the same steps on that one folder: `chmod 700 ~/.agent-deck` and `chmod 600` on the files in it.
+On older installs that keep config and data in `~/.agent-deck`, use the same steps on that one folder. The folder already exists there, so skip the `install -d` line. Change only the folder and the secret files, by name. The folder also holds scripts agent-deck runs, such as the conductor's, and they must stay at `0755`:
+
+```bash
+ls -ld ~/.agent-deck
+chmod 700 ~/.agent-deck
+chmod 600 ~/.agent-deck/config.toml ~/.agent-deck/web-token
+```
+
+Leave `web-token` out if you have no token file there.
 
 On a machine other people log into:
 
@@ -234,8 +242,8 @@ By default agent-deck checks for a new release about every 90 seconds and instal
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `[updates] check_enabled` | `true` | check GitHub for new releases |
-| `[updates] auto_install` | `true` | install new releases unattended (TUI check and the daily timer) |
+| `[updates] check_enabled` | `true` | the TUI's release check (and so its installs) and the CLI's update notice; not the daily timer or `web --no-tui` |
+| `[updates] auto_install` | `true` | install new releases unattended: from the TUI, the daily timer and `web --no-tui` |
 | `[updates] auto_restart` | `true` | restart agent-deck in place after an install |
 | `[updates] auto_update` | `false` | ask on TUI startup to install |
 | `[updates] manage_timer` | `true` | install and heal the daily update timer |
@@ -270,7 +278,11 @@ agent-deck update --uninstall-timer
 agent-deck update --timer-status
 ```
 
-You can also set the switches from the CLI, for example `agent-deck config set updates.auto_install false`. To stop checking at all, set `[updates] check_enabled = false`. Update by hand with `agent-deck update`: it shows what changed and asks first. `agent-deck update --check` only looks.
+`auto_install = false` plus removing the timer stops unattended installs everywhere, `web --no-tui` included. `web --no-tui` still checks for new releases; it just does not install them.
+
+`[updates] check_enabled = false` is not enough on its own. It stops only the TUI's check and the CLI's update notice. The daily timer and `web --no-tui` do not read it, and they still check and install while `auto_install` is on.
+
+You can also set the switches from the CLI, for example `agent-deck config set updates.auto_install false`. Update by hand with `agent-deck update`: it shows what changed and asks first. `agent-deck update --check` only looks.
 
 ## Hooks and MCP servers
 
