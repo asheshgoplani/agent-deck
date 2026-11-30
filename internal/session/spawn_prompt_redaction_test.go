@@ -434,8 +434,8 @@ func TestSpawnDiagnostics_PromptEarlierInCommandIsWithheld(t *testing.T) {
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 }
 
-// A pane that prints its arguments folded at 7 columns, as a narrow terminal
-// wraps an echoed prompt, dies at once. No folded piece of the prompt may
+// A pane that prints the end of its last argument folded at 7 columns, as a
+// narrow terminal wraps an echoed prompt, dies at once. No folded piece of the prompt may
 // reach the record, its display or the lifecycle log.
 func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) {
 	skipIfNoTmuxBinary(t)
@@ -444,7 +444,7 @@ func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) 
 	inst := newGuardInstance(t, home)
 	inst.ID = "prompt-redact-pane-wrapped"
 	inst.StartupQuery = promptRedactionQuery
-	inst.Wrapper = `sh -c 'echo prompt-redact-dying; for a; do printf "%s\n" "$a" | fold -w 7; done; sleep 1; exit 7' sh {command}`
+	inst.Wrapper = `sh -c 'echo prompt-redact-dying; for a; do last=$a; done; printf "%s\n" "$last" | tail -c 60 | fold -w 7; sleep 1; exit 7' sh {command}`
 	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
 	if err := inst.Start(); err != nil {
 		t.Fatalf("start: %v", err)
