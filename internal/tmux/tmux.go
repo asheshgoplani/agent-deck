@@ -2086,6 +2086,7 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	}
 
 	var survivors []int
+	identities := make(map[int]string, len(oldPIDs))
 	for _, pid := range oldPIDs {
 		// Never escalate against anything the respawn just created
 		if _, isNew := spared[pid]; isNew {
@@ -2104,6 +2105,7 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 			respawnLog.Info("pid_not_ours_skipping", slog.Int("pid", pid))
 			continue
 		}
+		identities[pid] = captureEscalationIdentity(pid)
 		survivors = append(survivors, pid)
 	}
 
@@ -2141,12 +2143,20 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	}
 
 	respawnLog.Info("stubborn_sending_sigkill", slog.Int("count", len(stubborn)), slog.Any("pids", stubborn))
+	killed := 0
 	for _, pid := range stubborn {
+		// The pid may have changed hands during the grace: re-check identity
+		// and allowlist right before the SIGKILL (escalation_identity.go).
+		if !sigkillTargetStillOurs(pid, identities[pid]) {
+			respawnLog.Warn("sigkill_skipped_identity_unverified", slog.Int("pid", pid))
+			continue
+		}
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Signal(syscall.SIGKILL)
+			killed++
 		}
 	}
-	respawnLog.Info("sigkill_cleanup_complete", slog.Int("count", len(stubborn)))
+	respawnLog.Info("sigkill_cleanup_complete", slog.Int("count", killed))
 }
 
 // respawnPanePIDRetryDelay is how long escalateAfterRespawn waits before
