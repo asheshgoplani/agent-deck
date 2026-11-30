@@ -27,7 +27,7 @@ of `needs-info` and the comment.
 | Gate marker (informational) | trailing `<!-- gate:ai=... model=... intent=... -->` missing or placeholder | none (slows routing) | Last line of the body, real values, agreeing with the visible checkboxes. `self-check.sh --pr-body` writes it |
 | Clean | none of the above | `intake:clean` | — fast-lane into validation |
 
-Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported> tool=<name> agent-deck=<version> intent=<yes|no> -->`
+Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported|none> tool=<name> agent-deck=<version> intent=<yes|no> -->`
 (`model=none` when `ai=human`; visible sections are authoritative on any disagreement).
 `model_src` says where the model value came from; `tool` is the coding tool and
 `agent-deck` its version. These three values must match `^[a-z0-9._-]{1,40}$`, like

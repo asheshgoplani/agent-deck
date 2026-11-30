@@ -29,12 +29,12 @@ Use `.github/PULL_REQUEST_TEMPLATE.md` verbatim. Required sections, by exact hea
 The last line of the PR body is an HTML comment the intake tooling parses:
 
 ```
-<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported> tool=<name> agent-deck=<version> intent=<yes|no> -->
+<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported|none> tool=<name> agent-deck=<version> intent=<yes|no> -->
 ```
 
 - `ai`: `human`, `assisted`, or `authored`, matching the checked box above. This is the human's claim; an agent may propose it, the human ticks it.
 - `model`: the primary model id (e.g. `claude-opus-4-x`, `gpt-5-codex`) or `unsure`. Use `none` when `ai=human`.
-- `model_src`: where `model` came from: `session` (the agent-deck session), `env` (the environment) or `reported` (typed by a person).
+- `model_src`: where `model` came from: `session` (the agent-deck session), `env` (the environment), `reported` (typed by a person), or `none` (no source, so `model=unsure`).
 - `tool`: the coding tool (e.g. `claude-code`, `codex`), or `unsure`.
 - `agent-deck`: the agent-deck version that wrote the marker, or `unsure`.
 - `intent`: `yes` if the "What actually bothered you" section carries a real human ask, else `no`.

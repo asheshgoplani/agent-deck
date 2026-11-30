@@ -154,7 +154,7 @@ A filled example: [contributing-pr-body-template.md](skills/agent-deck/reference
 - Checklist: check only what is true. Hot paths (list, status, session output, startup,
   tmux layer) need before/after timing.
 - Last line, matching the checked box:
-  `<!-- gate:ai=<human|assisted|authored> model=<name|unsure|none> model_src=<session|env|reported> tool=<name> agent-deck=<version> intent=<yes|no> -->`.
+  `<!-- gate:ai=<human|assisted|authored> model=<name|unsure|none> model_src=<session|env|reported|none> tool=<name> agent-deck=<version> intent=<yes|no> -->`.
   `self-check.sh --pr-body` writes it; the older form without `model_src`, `tool` and
   `agent-deck` is still accepted, and is the one to use until `--pr-body` exists in your checkout.
 - One problem per PR, branch `fix/...`, `feature/...`, `docs/...`, conventional commit

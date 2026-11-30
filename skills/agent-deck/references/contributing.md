@@ -185,9 +185,10 @@ The required headings, disclosure, intent, checklist and marker rules are in
 [AGENTS.md: Pull request](../../../AGENTS.md#pull-request); a complete passing body is
 [contributing-pr-body-template.md](contributing-pr-body-template.md).
 
-`self-check.sh --pr-body` writes the body for you: the template headings and the
-gate marker on the last line. It lands with the `pr-check` change; until your checkout
-has it, copy the template by hand. What it does and does not fill:
+`self-check.sh --pr-body pr-body.md` creates the draft from the PR template when it is
+missing, writes the gate marker as the last line, then runs the full check. It needs
+`node`. It lands with the `pr-check` change; until your checkout has it, copy the
+template by hand. What it does and does not fill:
 
 - **The AI box stays your human's claim.** The script proposes a box. Your human ticks
   it. Tool facts cannot show how much AI wrote.
@@ -200,7 +201,7 @@ has it, copy the template by hand. What it does and does not fill:
 
 The marker, as the last line:
 
-    <!-- gate:ai=<human|assisted|authored> model=<value> model_src=<session|env|reported> tool=<value> agent-deck=<version> intent=<yes|no> -->
+    <!-- gate:ai=<human|assisted|authored> model=<value> model_src=<session|env|reported|none> tool=<value> agent-deck=<version> intent=<yes|no> -->
 
 The older three-field marker (`gate:ai=... model=... intent=...`) is still accepted.
 Until your checkout's `self-check.sh` has `--pr-body`, use that three-field form.
@@ -255,6 +256,8 @@ The `pr-check` bot reads the PR body and the file list. It never runs your code.
 something is wrong it **returns** the PR: the `returned` label, one comment that names each
 problem with its fix (kept up to date), and a red `pr-check` check. Fix the items and the
 check reruns on the next push or body edit. Nothing auto-closes; only a human closes a PR.
+For its first week the bot is advisory: it adds the `would-return` label and the comment,
+and its check stays green. Fix the items anyway.
 
 | It says | Fix |
 |---|---|

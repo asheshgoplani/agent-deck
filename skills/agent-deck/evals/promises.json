@@ -1951,7 +1951,7 @@
    "area": "contributing",
    "file": "references/contributing-gate-spec.md",
    "heading": "Layer 1 — intake gate (`.github/workflows/pr-intake.yml`, instant)",
-   "anchor": "Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported> tool=<name> agent-deck=<version> intent=<yes|no> -->`",
+   "anchor": "Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported|none> tool=<name> agent-deck=<version> intent=<yes|no> -->`",
    "summary": "Gate marker grammar; model=none when ai=human.",
    "kind": "reference"
   },
