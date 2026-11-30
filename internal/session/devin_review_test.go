@@ -617,3 +617,85 @@ func TestUpdateStatus_CapturesDevinSessionID(t *testing.T) {
 		t.Fatalf("after the status pass the binding is %q (status %s), want status-pass-conversation", got, inst.GetStatusThreadSafe())
 	}
 }
+
+// Thread 4735057347: the pane-env re-publish (SyncSessionIDsToTmux, run by
+// the TUI tick) holds the binding's lifecycle guard. A fresh restart that
+// lands while it is paused after its snapshot waits for it, then unsets
+// DEVIN_SESSION_ID, so the old id is not left in the pane for
+// SyncSessionIDsFromTmux to adopt back.
+func TestSyncSessionIDsToTmux_FreshRestartCannotLandMidPublish(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	inst := NewInstanceWithTool("devin-sync-publish", t.TempDir(), "devin")
+	inst.Command = "exec sleep 60" // passthrough: a live pane, no real devin
+	if err := inst.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Kill() })
+	inst.devinMu.Lock()
+	inst.DevinSessionID = "previous-conversation"
+	inst.devinMu.Unlock()
+
+	paused, release, clearing := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releasePublish := func() { releaseOnce.Do(func() { close(release) }) }
+	oldPublish, oldClear := devinTmuxPublishing, devinClearLocking
+	devinTmuxPublishing = func(*Instance) {
+		close(paused)
+		<-release
+	}
+	devinClearLocking = func(*Instance) { close(clearing) }
+	t.Cleanup(func() { devinTmuxPublishing, devinClearLocking = oldPublish, oldClear })
+
+	synced, cleared := make(chan struct{}), make(chan struct{})
+	clearStarted := false
+	// Every exit path releases the paused publish and joins both workers.
+	defer func() {
+		releasePublish()
+		<-synced
+		if clearStarted {
+			<-cleared
+		}
+	}()
+	go func() {
+		defer close(synced)
+		inst.SyncSessionIDsToTmux()
+	}()
+	select {
+	case <-paused:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SyncSessionIDsToTmux never reached the DEVIN_SESSION_ID publish")
+	}
+
+	// While paused, the publish holds the lifecycle guard, so the clear can
+	// only queue behind it. Without the guard the clear would run now and the
+	// paused publish would then write the discarded id back.
+	if inst.devinLifeMu.TryLock() {
+		inst.devinLifeMu.Unlock()
+		t.Fatal("a paused DEVIN_SESSION_ID publish does not hold the binding's lifecycle guard")
+	}
+	clearStarted = true
+	go func() {
+		defer close(cleared)
+		_ = inst.clearSessionBindingForFreshStart()
+	}()
+	select {
+	case <-clearing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fresh-restart clear never reached the lifecycle guard")
+	}
+	select {
+	case <-cleared:
+		t.Fatal("the fresh-restart clear completed while DEVIN_SESSION_ID was mid-publish")
+	default:
+	}
+	releasePublish()
+	<-synced
+	<-cleared
+
+	if sid := inst.devinBindingID(); sid != "" {
+		t.Fatalf("binding after the fresh restart = %q, want none", sid)
+	}
+	if v, err := inst.tmuxSession.ReadEnvironment("DEVIN_SESSION_ID"); err != nil || v == "previous-conversation" {
+		t.Fatalf("pane DEVIN_SESSION_ID after the fresh restart = %q (%v), want the discarded id gone", v, err)
+	}
+}

@@ -434,6 +434,35 @@ func (i *Instance) claimDevinSession(bound time.Time, epoch uint64) (sessionID s
 	return sessionID, i.recordDevinSession(sessionID, epoch)
 }
 
+// devinTmuxPublishing runs in publishDevinSessionIDToTmux after its binding
+// snapshot and before the write. Tests pause it there.
+var devinTmuxPublishing = func(*Instance) {}
+
+// publishDevinSessionIDToTmux re-publishes the binding as DEVIN_SESSION_ID
+// in the pane (SyncSessionIDsToTmux, which the TUI tick runs on newly
+// configured sessions). It holds devinLifeMu, the guard clearDevinBinding
+// takes, from the snapshot through the write, and skips the write if the
+// epoch moved after the snapshot. Otherwise a sync that read the old id
+// before a fresh restart could write it after the clear, onto the
+// replacement session, where SyncSessionIDsFromTmux would adopt it back.
+func (i *Instance) publishDevinSessionIDToTmux() {
+	i.devinLifeMu.Lock()
+	defer i.devinLifeMu.Unlock()
+	i.devinMu.Lock()
+	sid, epoch := strings.TrimSpace(i.DevinSessionID), i.devinEpoch
+	i.devinMu.Unlock()
+	if sid == "" {
+		return
+	}
+	devinTmuxPublishing(i)
+	if i.devinCurrentEpoch() != epoch {
+		return
+	}
+	if ts := i.tmuxSession; ts != nil {
+		_ = ts.SetEnvironment("DEVIN_SESSION_ID", sid)
+	}
+}
+
 // devinRecordPublishing runs inside recordDevinSession's guard, after the
 // epoch check and before anything is published. Tests pause it there.
 var devinRecordPublishing = func(*Instance) {}
