@@ -32,6 +32,11 @@ on:
       - 'tests/ci/notify-workflows.test.sh'
       - 'skills/agent-deck/scripts/contributing/self-check.sh'
       - 'tests/ci/self-check-container-guard.test.sh'
+      - '.github/scripts/pr-check.mjs'
+      - '.github/workflows/pr-check.yml'
+      - '.github/workflows/pr-intake.yml'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'tests/ci/pr-check.test.mjs'
       - '.github/workflows/eval-smoke.yml'
       - 'go.mod'
       - 'go.sum'
@@ -185,3 +190,20 @@ jobs:
         env:
           AGENTDECK_TEST_CONTAINER: "1"
         run: bash tests/ci/self-check-container-guard.test.sh
+
+  # pr-check rules, its github-script body (run with stubbed GitHub clients in
+  # advisory and enforce mode), the safe marker capture and the self-check.sh
+  # --pr-body wiring. Node's built-in test runner plus PyYAML (preinstalled on
+  # ubuntu-latest) to read the workflow; no live GitHub calls.
+  pr-check-tests:
+    name: pr-check.mjs and pr-check.yml tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Run pr-check tests
+        run: node --test tests/ci/pr-check.test.mjs

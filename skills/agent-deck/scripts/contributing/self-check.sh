@@ -7,7 +7,13 @@
 # resolve or explain every WARN in the PR body.
 #
 # Usage:   scripts/self-check.sh [pr-body.md]
+#          scripts/self-check.sh --pr-body [pr-body.md]
 #          (run from anywhere inside the agent-deck repo)
+#          --pr-body writes or refreshes the gate marker line (last line) in the
+#          PR body draft from `node .github/scripts/pr-check.mjs marker`, creating
+#          the draft from .github/PULL_REQUEST_TEMPLATE.md when it is missing, then
+#          runs the full check. The PR-body lint runs pr-check.mjs check-body (the
+#          same rules the server pr-check applies) when node is installed.
 # Env:     BASE_REF=origin/main   comparison base
 #          REPRO_REPORT=<json>   validate a repro evidence manifest (references/repro-contract.md) for a bug fix
 #          FULL_TESTS=1           run the whole suite, not just touched packages
@@ -30,6 +36,11 @@
 
 set -u
 
+PR_BODY_MODE=0
+if [ "${1:-}" = "--pr-body" ]; then
+  PR_BODY_MODE=1
+  shift
+fi
 BODY_FILE="${1:-pr-body.md}"
 BASE_REF="${BASE_REF:-origin/main}"
 
@@ -41,6 +52,29 @@ SKIP() { printf 'skip  %-24s %s\n' "$1" "${2:-}"; skip=$((skip+1)); }
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not inside a git repo"; exit 2; }
 cd "$ROOT" || exit 2
+PR_CHECK_JS="$ROOT/.github/scripts/pr-check.mjs"
+HAVE_NODE=0
+command -v node >/dev/null 2>&1 && [ -f "$PR_CHECK_JS" ] && HAVE_NODE=1
+
+# --pr-body: write or refresh the gate marker as the last line of the draft.
+# The marker carries facts with a source (model from the session transcript or
+# ANTHROPIC_MODEL, tool, agent-deck version); every value is allowlisted by
+# pr-check.mjs. The AI box itself stays the human's claim.
+if [ "$PR_BODY_MODE" = 1 ]; then
+  if [ "$HAVE_NODE" != 1 ]; then
+    echo "--pr-body needs node (to run .github/scripts/pr-check.mjs); install node or add the marker by hand"; exit 2
+  fi
+  if [ ! -f "$BODY_FILE" ]; then
+    grep -v '^<!-- gate:' "$ROOT/.github/PULL_REQUEST_TEMPLATE.md" >"$BODY_FILE" || { echo "cannot create $BODY_FILE"; exit 2; }
+    echo "created $BODY_FILE from .github/PULL_REQUEST_TEMPLATE.md: fill every section"
+  fi
+  NEW_MARKER=$(node "$PR_CHECK_JS" marker "$BODY_FILE") || { echo "pr-check.mjs marker failed"; exit 2; }
+  # $(...) drops trailing blank lines; the old marker line(s) go, the new one is last.
+  KEPT=$(grep -v '^[[:space:]]*<!--[[:space:]]*gate:' "$BODY_FILE")
+  printf '%s\n\n%s\n' "$KEPT" "$NEW_MARKER" >"$BODY_FILE"
+  echo "marker written to $BODY_FILE: $NEW_MARKER"
+fi
+
 MB=$(git merge-base HEAD "$BASE_REF" 2>/dev/null) || { echo "no merge-base with $BASE_REF — run: git fetch origin main"; exit 2; }
 
 CHANGED_ALL=$(git diff --name-only "$MB" HEAD)
@@ -274,10 +308,42 @@ HITS=$(printf '%s\n' "$PROD_ADDED" | grep -nE 'exec\.Command(Context)?\([^)]*(\+
 if [ -n "$HITS" ]; then WARN constructed-exec "exec of a constructed string — pass validated argv, never a shell-interpolated string: $HITS"; fi
 
 # --------------------------------------------------------------- PR-body lint
-# Mirrors .github/workflows/pr-intake.yml checks 1-3 + the INTAKE.md marker contract.
+# With node: .github/scripts/pr-check.mjs check-body, the same parser and rules
+# as the server pr-check. Without node: the bash lint below, which mirrors
+# .github/workflows/pr-intake.yml checks 1-3 + the INTAKE.md marker contract.
 if [ ! -f "$BODY_FILE" ]; then
   WARN pr-body "no PR body draft at '$BODY_FILE' — write one from skills/agent-deck/references/contributing-pr-body-template.md, then re-run: self-check.sh $BODY_FILE"
+elif [ "$HAVE_NODE" = 1 ]; then
+  BODY=$(cat "$BODY_FILE")
+  meaningful() {  # strip HTML comments, checkbox lines, blanks
+    printf '%s\n' "$1" | perl -0pe 's/<!--.*?-->//gs' | grep -vE '^[-*][[:space:]]*\[[ xX]\]' | grep -q '[^[:space:]]'
+  }
+  PC_OUT=$(node "$PR_CHECK_JS" check-body "$BODY_FILE" 2>&1); PC_RC=$?
+  if [ "$PC_RC" -gt 1 ]; then
+    FAIL pr-check "pr-check.mjs check-body failed: $(printf '%s' "$PC_OUT" | head -2 | tr '\n' ' ')"
+  else
+    while IFS= read -r pc_line; do
+      pc_status=${pc_line%% *}; pc_rest=${pc_line#* }; pc_id=${pc_rest%% *}; pc_msg=${pc_rest#* }
+      case "$pc_status" in
+        ok) PASS "pr-check/$pc_id" ;;
+        return) FAIL "pr-check/$pc_id" "$pc_msg" ;;
+      esac
+    done <<<"$PC_OUT"
+  fi
+  # Section content beyond pr-check: evidence is a WARN for behaviour changes.
+  EVIDENCE=$(printf '%s\n' "$BODY" | awk '/^## / { f = ($0 == "## Evidence") ? 1 : 0; next } f { print }')
+  if meaningful "$EVIDENCE"; then PASS evidence
+  else WARN evidence "empty — required for behavior changes: real output, capture, or before/after logs (mock-only proof is insufficient)"; fi
+  if ! printf '%s\n' "$BODY" | grep -qE '^[[:space:]]*<!--[[:space:]]*gate:.*model_src='; then
+    WARN gate-marker "no gate marker with model_src — run: $SELF_REL --pr-body $BODY_FILE"
+  else
+    PASS gate-marker
+  fi
+  if printf '%s\n' "$BODY" | grep -qE 'CRITICAL|URGENT|\bSECURITY\b'; then
+    WARN urgency-language "urgency language in the body — without a concrete repro this trips the slop check; real vulnerabilities go through SECURITY.md privately"
+  fi
 else
+  WARN pr-check "node not found: using the bash PR-body lint, which can disagree with the server pr-check; install node for the same result"
   BODY=$(cat "$BODY_FILE")
   section() {  # text of "## <h>" up to next "## "
     printf '%s\n' "$BODY" | awk -v h="## $1" '

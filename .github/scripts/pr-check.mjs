@@ -1,0 +1,613 @@
+// pr-check.mjs: the one PR check, shared by the pull_request_target workflow
+// (.github/workflows/pr-check.yml) and the contributor self-check
+// (skills/agent-deck/scripts/contributing/self-check.sh). "Passes locally"
+// means "passes pr-check" because both run this file.
+//
+// No dependencies. Pure functions plus a CLI:
+//   node .github/scripts/pr-check.mjs check-body <file>   exit 1 when the body would be returned
+//   node .github/scripts/pr-check.mjs marker [<file>]     print the gate marker line
+//
+// Security notes:
+//   - Everything read from a PR (body, file names, labels typed by outsiders)
+//     is data. The comment this file renders never echoes PR text; it uses
+//     only our own fixed strings, counts, PR numbers and marker values that
+//     pass VALUE_RE.
+//   - Marker values are informational only. No label, exemption, path or
+//     verdict depends on them.
+//   - makeMarker reads only the model field of the local session transcript
+//     and copies nothing else (no paths, account, profile, branch or host).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const COMMENT_MARKER = '<!-- pr-check -->';
+export const SELF_CHECK_CMD = 'skills/agent-deck/scripts/contributing/self-check.sh --pr-body';
+export const VALUE_RE = /^[a-z0-9._-]{1,40}$/;
+export const REQUIRED_HEADINGS = [
+  'What problem does this solve?',
+  'Why this change',
+  'User impact',
+  'AI disclosure',
+  'What actually bothered you',
+  'Checklist',
+];
+export const INTENT = 'What actually bothered you';
+export const LABEL_ADVISORY = 'would-return';
+export const LABEL_ENFORCE = 'returned';
+export const LABEL_HOLD = 'maintainer-review';
+export const LABEL_OVERRIDE = 'bad-gate';
+export const LABEL_SIZE_OK = 'size-ok';
+export const SIZE_MAX_FILES = 50;
+export const SIZE_MAX_ADDED = 3000;
+export const ADVISORY_CHECK_NAME = 'pr-check (advisory)';
+export const BOT_LOGIN = 'github-actions[bot]';
+
+const MARKER_ENUMS = {
+  ai: ['human', 'assisted', 'authored'],
+  model_src: ['session', 'env', 'reported', 'none'],
+  intent: ['yes', 'no'],
+};
+const MARKER_KEYS = ['ai', 'model', 'model_src', 'tool', 'agent-deck', 'intent'];
+
+// ---------------------------------------------------------------- body parser
+
+// Ported verbatim from .github/workflows/pr-intake.yml so pr-check and intake
+// agree on every body. A heading is #, ## or ### at line start; its text is
+// compared lowercased with punctuation and emoji dropped. Lines inside ``` or
+// ~~~ fences are never headings. A section runs to the next heading of the
+// same or a higher level.
+export const norm = s => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+const REQUIRED_KEYS = new Set(REQUIRED_HEADINGS.map(norm));
+
+function parseSections(body) {
+  const parsed = [];
+  let fence = null;
+  for (const line of body.split('\n')) {
+    const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    }
+    const h = !fence && !f && line.match(/^\s{0,3}(#{1,3})(\s*)(.+?)\s*#*\s*$/);
+    const key = h ? norm(h[3]) : '';
+    if (h && key && (h[2] || REQUIRED_KEYS.has(key))) {
+      parsed.push({ level: h[1].length, key, lines: [] });
+    } else if (parsed.length) {
+      parsed[parsed.length - 1].lines.push(line);
+    }
+  }
+  return parsed;
+}
+
+function sectionOf(parsed, heading) {
+  const want = norm(heading);
+  const i = parsed.findIndex(p => p.key === want);
+  if (i < 0) return null;
+  const out = [...parsed[i].lines];
+  for (let j = i + 1; j < parsed.length && parsed[j].level > parsed[i].level; j++) {
+    out.push('#'.repeat(parsed[j].level) + ' ' + parsed[j].key, ...parsed[j].lines);
+  }
+  const text = out.join('\n');
+  return text.trim() ? text : null;
+}
+
+export function meaningful(text) {
+  if (!text) return false;
+  const stripped = text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^\s*[-*+]\s*\[[ xX]\]/gm, '')
+    .replace(/^#{1,3} .*$/gm, '')
+    .trim();
+  return stripped.length > 0;
+}
+
+function cleanValue(v, key) {
+  if (typeof v !== 'string' || !VALUE_RE.test(v)) return null;
+  if (MARKER_ENUMS[key] && !MARKER_ENUMS[key].includes(v)) return null;
+  return v;
+}
+
+// parseMarker returns only allowlisted keys whose values pass VALUE_RE (and
+// the enum, for ai/model_src/intent). Anything else is absent. Accepts the
+// old 3-field marker and the new 6-field one. Last marker in the body wins.
+export function parseMarker(body) {
+  const all = [...String(body || '').matchAll(/<!--[ \t]*gate:([^\n]*?)-->/gi)];
+  if (!all.length) return null;
+  const inner = all[all.length - 1][1];
+  const out = {};
+  for (const m of inner.matchAll(/(?:^|[ \t])([a-z_-]+)=([^ \t]*)/gi)) {
+    const key = m[1].toLowerCase();
+    if (!MARKER_KEYS.includes(key) || key in out) continue;
+    const v = cleanValue(m[2], key);
+    if (v !== null) out[key] = v;
+  }
+  return out;
+}
+
+function modelLineOf(aiSection) {
+  if (!aiSection) return { found: false, value: '' };
+  const lines = aiSection.split('\n');
+  const i = lines.findIndex(l => /model\(s\),?\s*if ai helped/i.test(l));
+  if (i < 0) return { found: false, value: '' };
+  const strip = s => s.replace(/<!--[\s\S]*?-->/g, '').replace(/[*_`]/g, '').trim();
+  let value = strip(lines[i].replace(/^[\s\S]*?if ai helped\s*:?/i, ''));
+  if (!value) {
+    // A value on the next non-blank line counts, unless that line is another
+    // field, a heading or a checkbox.
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) continue;
+      if (/^\s*(\*\*|__|#|[-*+]\s*\[)/.test(lines[j])) break;
+      value = strip(lines[j]);
+      break;
+    }
+  }
+  return { found: true, value };
+}
+
+export function parseBody(rawBody) {
+  const body = String(rawBody || '').replace(/\r\n?/g, '\n');
+  const parsed = parseSections(body);
+  const section = h => sectionOf(parsed, h);
+  const missingHeadings = REQUIRED_HEADINGS.filter(h => h !== INTENT && section(h) === null);
+  const aiSection = section('AI disclosure') || '';
+  const aiBoxes = (aiSection.match(/^\s*[-*+]\s*\[[xX]\]/gm) || []).length;
+  let aiKind = null;
+  if (aiBoxes === 1) {
+    const line = (aiSection.match(/^\s*[-*+]\s*\[[xX]\].*$/m) || [''])[0].toLowerCase();
+    if (line.includes('authored')) aiKind = 'authored';
+    else if (line.includes('assisted')) aiKind = 'assisted';
+    else if (line.includes('human')) aiKind = 'human';
+  }
+  const intentText = section(INTENT);
+  const model = modelLineOf(aiSection);
+  return {
+    section,
+    missingHeadings,
+    aiBoxes,
+    aiKind,
+    intentText,
+    intent: meaningful(intentText),
+    modelLine: model.value,
+    modelLineFound: model.found,
+    marker: parseMarker(body),
+  };
+}
+
+// ---------------------------------------------------------------- rules
+
+function item(id, why, fix) {
+  return { id, why, fix: fix + ' Then run `' + SELF_CHECK_CMD + '` and paste the refreshed body.' };
+}
+
+// Body rules only; shared by evaluate() and the check-body CLI.
+export function bodyReturns(p) {
+  const out = [];
+  if (p.missingHeadings.length) {
+    out.push(item('headings',
+      'The PR body is missing required section' + (p.missingHeadings.length > 1 ? 's' : '') + ' (or they are empty): ' +
+        p.missingHeadings.map(h => '`## ' + h + '`').join(', ') + '.',
+      'Add each section from .github/PULL_REQUEST_TEMPLATE.md with at least one line under it.'));
+  }
+  if (p.aiBoxes !== 1 || !p.aiKind) {
+    const why = p.aiBoxes === 0 ? 'No AI-disclosure box is ticked.'
+      : p.aiBoxes > 1 ? 'More than one AI-disclosure box is ticked.'
+      : 'The ticked AI-disclosure box is not one of the template lines.';
+    out.push(item('ai-box', why + ' AI PRs are welcome here with equal standing; this is a signal, not a filter.',
+      'Under `## AI disclosure`, tick exactly one of Human-written / AI-assisted / AI-authored. The human decides which one.'));
+  }
+  if (!p.intent) {
+    out.push(item('intent', '`## What actually bothered you` is missing or empty.',
+      'Write one real sentence of what the human hit or asked for. If an agent opened this PR, quote the human ask.'));
+  }
+  if ((p.aiKind === 'assisted' || p.aiKind === 'authored') && !p.modelLine) {
+    out.push(item('model', 'The AI box says AI helped, but the `Model(s), if AI helped:` line is empty.',
+      'Name the model on that line (for example claude-opus-4-x). `unsure` is fine.'));
+  }
+  return out;
+}
+
+const JUNK = [
+  [/(^|\/)__pycache__\//, '__pycache__/'],
+  [/\.pyc$/, '*.pyc'],
+  [/(^|\/)\.DS_Store$/, '.DS_Store'],
+  [/\.o$/, '*.o'],
+  [/\.exe$/i, '*.exe'],
+  [/\.test$/, '*.test'],
+  [/(^|\/)coverage\.out$/, 'coverage.out'],
+  [/\.profraw$/, '*.profraw'],
+  [/\.log$/, '*.log'],
+  [/(^|\/)DerivedData\//, 'DerivedData/'],
+  [/(^|\/)node_modules\//, 'node_modules/'],
+];
+
+const SENSITIVE = [
+  [/^\.github\//, '.github/'],
+  [/(^|\/)CODEOWNERS$/, 'CODEOWNERS'],
+  [/(^|\/)install\.sh$/, 'install.sh'],
+  [/^scripts\/release/, 'release scripts'],
+  [/^scripts\/changelog-release\.sh$/, 'release scripts'],
+  [/(^|\/)\.goreleaser/, 'release scripts'],
+  [/(^|\/)Makefile$/, 'Makefile'],
+];
+
+const isTest = f => /(_test\.go$|(^|\/)tests?\/|(^|\/)__tests__\/|(^|\/)testdata\/|\.(test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]*\.py$|_test\.py$)/i.test(f);
+const isDoc = f => /(\.(md|mdx|rst|adoc)$|(^|\/)docs?\/)/i.test(f);
+
+function filesOf(file) {
+  return [file && file.filename, file && file.previous_filename].filter(x => typeof x === 'string');
+}
+
+export function isFork(pr) {
+  const head = pr && pr.head && pr.head.repo && pr.head.repo.full_name;
+  const base = pr && pr.base && pr.base.repo && pr.base.repo.full_name;
+  // A deleted fork has no head repo: treat it as a fork.
+  return !head || !base || head.toLowerCase() !== base.toLowerCase();
+}
+
+export function exemptReason(pr) {
+  const assoc = (pr && pr.author_association) || '';
+  const login = (pr && pr.user && pr.user.login) || '';
+  if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc)) return 'maintainer';
+  if ((pr && pr.user && pr.user.type === 'Bot') || login.endsWith('[bot]')) return 'bot';
+  if (((pr && pr.labels) || []).some(l => (l && l.name) === LABEL_OVERRIDE)) return LABEL_OVERRIDE;
+  return null;
+}
+
+// evaluate is pure: everything it needs is passed in.
+//   pr               the pull request object (REST shape)
+//   files            listed files [{filename, previous_filename, additions, status}]
+//   changedFiles     the PR's changed_files count (defaults to pr.changed_files)
+//   authorMergedCount merged PRs by the author in this repo (null = unknown, treated as 0)
+//   linkedIssues     [{number, labels: [name]}]
+//   openPrsSameIssue [{number, issue}] other open PRs linking the same issue
+export function evaluate({ pr, files = [], changedFiles, authorMergedCount = null, linkedIssues = [], openPrsSameIssue = [] } = {}) {
+  pr = pr || {};
+  const parsed = parseBody(pr.body);
+  const returns = bodyReturns(parsed);
+  const holds = [];
+  const notes = [];
+  const listed = Array.isArray(files) ? files : [];
+  const count = Math.max(Number.isFinite(changedFiles) ? changedFiles : Number(pr.changed_files) || 0, listed.length);
+  const truncated = count > listed.length;
+
+  if (truncated) {
+    returns.push(item('file-list-truncated',
+      'GitHub reports ' + count + ' changed files but lists only ' + listed.length + ', so this check cannot see the whole PR.',
+      'Split the PR into smaller PRs, each one problem, so every file can be checked.'));
+  }
+
+  const names = listed.flatMap(filesOf);
+  const junkKinds = [...new Set(names.flatMap(n => JUNK.filter(([re]) => re.test(n)).map(([, k]) => k)))];
+  if (junkKinds.length) {
+    const n = names.filter(f => JUNK.some(([re]) => re.test(f))).length;
+    returns.push(item('junk-files',
+      n + ' generated or binary file' + (n > 1 ? 's are' : ' is') + ' in the diff (' + junkKinds.map(k => '`' + k + '`').join(', ') + ').',
+      'Remove them from the branch (`git rm --cached <file>`) and add the pattern to .gitignore.'));
+  }
+
+  const added = listed.filter(f => !isTest(f.filename || '') && !isDoc(f.filename || ''))
+    .reduce((a, f) => a + (Number(f.additions) || 0), 0);
+  const big = count > SIZE_MAX_FILES || added > SIZE_MAX_ADDED;
+  if (big) {
+    const sizeOk = (linkedIssues || []).some(i => (i.labels || []).some(l => (typeof l === 'string' ? l : l && l.name) === LABEL_SIZE_OK));
+    const merged = Number(authorMergedCount) || 0;
+    const why = 'This PR changes ' + count + ' files and adds ' + added + ' non-test, non-doc lines (limits: ' +
+      SIZE_MAX_FILES + ' files, ' + SIZE_MAX_ADDED + ' lines).';
+    if (merged > 0 || sizeOk) {
+      notes.push({ id: 'size', why: why + ' Not returned: ' + (sizeOk ? 'a linked issue carries `size-ok`.' : 'you have merged PRs here.') });
+    } else {
+      returns.push(item('size', why + ' For a first PR here that is too large to review well.',
+        'Split it into smaller PRs, or open an issue to agree the shape first; a maintainer can label that issue `size-ok`, then link it with `Fixes #<n>`.'));
+    }
+  }
+
+  if (isFork(pr)) {
+    const kinds = [...new Set(names.flatMap(n => SENSITIVE.filter(([re]) => re.test(n)).map(([, k]) => k)))];
+    if (truncated) kinds.push('files this check cannot list');
+    if (kinds.length) {
+      holds.push({ id: 'sensitive-paths', why: 'This PR from a fork changes ' + kinds.map(k => '`' + k + '`').join(', ') +
+        '. A maintainer reads these first. Security fixes there are welcome; nothing for you to do.' });
+    }
+  }
+
+  const dups = [...new Set((openPrsSameIssue || []).map(d => Number(d.number)).filter(n => Number.isInteger(n) && n > 0 && n !== pr.number))];
+  if (dups.length) {
+    notes.push({ id: 'duplicate-issue', why: 'Another open PR links the same issue: ' + dups.map(n => '#' + n).join(', ') +
+      '. Please check you are not duplicating work.' });
+  }
+
+  const exempt = exemptReason(pr);
+  const result = { returns, holds, notes, marker: parsed.marker, exempt, aiKind: parsed.aiKind };
+  if (exempt) {
+    result.exemptReturns = returns;
+    result.returns = [];
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------- comment
+
+export function renderComment(result, mode) {
+  const enforce = mode === 'enforce';
+  const r = result || {};
+  const returns = r.returns || [];
+  const holds = r.holds || [];
+  const notes = r.notes || [];
+  const out = [];
+  if (!returns.length && !holds.length) {
+    out.push('Thanks. pr-check is all clear: the PR body and file list pass. A maintainer review comes next.');
+  } else if (returns.length) {
+    out.push('Thanks for the PR. To the contributor and your agent: pr-check found ' + returns.length +
+      ' thing' + (returns.length > 1 ? 's' : '') + ' to fix before review. Nothing is closed; fix them and this check re-runs on every push and edit.');
+    if (!enforce) out.push('', '_Advisory week: this will become a required check. For now it only labels `' + LABEL_ADVISORY + '`._');
+    out.push('');
+    for (const x of returns) out.push('- **' + x.id + '**: ' + x.why + '\n  Fix: ' + x.fix);
+    out.push('', 'One command for your agent: `' + SELF_CHECK_CMD + '` (it runs this same check locally).');
+  } else {
+    out.push('Thanks for the PR. pr-check found nothing for you to fix.');
+  }
+  if (holds.length) {
+    out.push('', 'Held for a maintainer (label `' + LABEL_HOLD + '`):');
+    for (const x of holds) out.push('- **' + x.id + '**: ' + x.why);
+  }
+  if (notes.length) {
+    out.push('', 'Notes:');
+    for (const x of notes) out.push('- **' + x.id + '**: ' + x.why);
+  }
+  const m = r.marker;
+  if (m && Object.keys(m).length) {
+    const vals = MARKER_KEYS.filter(k => m[k] && VALUE_RE.test(m[k])).map(k => k + '=`' + m[k] + '`');
+    if (vals.length) out.push('', '<sub>gate marker read: ' + vals.join(' ') + '</sub>');
+  }
+  out.push('', COMMENT_MARKER);
+  return out.join('\n');
+}
+
+// ---------------------------------------------------------------- marker
+
+function clean(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  return VALUE_RE.test(s) ? s : null;
+}
+
+// reduceModelId turns ANTHROPIC_MODEL values into a bare model id:
+//   arn:aws:bedrock:<region>:<account>:inference-profile/us.anthropic.claude-x-v1:0 -> claude-x
+//   us.anthropic.claude-x-v1:0 -> claude-x;  claude-opus-4-6[1m] -> claude-opus-4-6
+// Anything else that is not a plain allowlisted id becomes null (unsure).
+export function reduceModelId(raw) {
+  let s = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!s || /[\s\n]/.test(s)) return null;
+  if (s.startsWith('arn:')) {
+    const m = s.match(/^arn:[a-z0-9-]+:bedrock:[a-z0-9-]*:[0-9]*:(inference-profile|foundation-model)\/([^/]+)$/);
+    if (!m) return null;
+    s = m[2];
+  }
+  s = s.replace(/\[[^\]]*\]$/, '');
+  s = s.replace(/^(us|eu|apac|global|us-gov|jp|au|ca|ap)\./, '');
+  s = s.replace(/^anthropic\./, '');
+  s = s.replace(/-v\d+(:\d+)?$/, '').replace(/:\d+$/, '');
+  if (/\d{12}/.test(s)) return null; // never an account-number-shaped value
+  return clean(s);
+}
+
+function modelFromTranscript(env, home) {
+  const sid = String(env.CLAUDE_SESSION_ID || '');
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(sid)) return null;
+  const base = env.CLAUDE_CONFIG_DIR || path.join(home || os.homedir(), '.claude');
+  const projects = path.join(base, 'projects');
+  let dirs;
+  try { dirs = fs.readdirSync(projects, { withFileTypes: true }); } catch { return null; }
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const file = path.join(projects, d.name, sid + '.jsonl');
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].includes('"assistant"')) continue;
+      let rec;
+      try { rec = JSON.parse(lines[i]); } catch { continue; }
+      if (!rec || rec.type !== 'assistant' || !rec.message || typeof rec.message.model !== 'string') continue;
+      const v = clean(rec.message.model);
+      if (v) return v; // skips "<synthetic>" and other non-model values
+    }
+    return null;
+  }
+  return null;
+}
+
+export function parseAgentDeckVersion(out) {
+  const m = String(out == null ? '' : out).match(/\bv?(\d+\.\d+\.\d+(?:[-.][0-9a-z]+)*)/i);
+  return (m && clean(m[1])) || 'unsure';
+}
+
+// makeMarker(env, opts) builds the marker line locally.
+//   opts.agentDeckVersionOutput  stdout of `agent-deck --version`
+//   opts.ai                      human|assisted|authored from the body's ticked box
+//   opts.intent                  boolean: the intent section has content
+//   opts.home                    home dir (tests)
+export function makeMarker(env = {}, opts = {}) {
+  let model = modelFromTranscript(env, opts.home);
+  let src = model ? 'session' : null;
+  if (!model && env.ANTHROPIC_MODEL) {
+    model = reduceModelId(env.ANTHROPIC_MODEL);
+    if (model) src = 'env';
+  }
+  if (!model) { model = 'unsure'; src = 'none'; }
+  const tool = clean(env.AGENTDECK_TOOL) || 'unsure';
+  const ad = parseAgentDeckVersion(opts.agentDeckVersionOutput);
+  const ai = MARKER_ENUMS.ai.includes(opts.ai) ? opts.ai : 'unsure';
+  const intent = opts.intent ? 'yes' : 'no';
+  const fields = { ai, model, model_src: src, tool, 'agent-deck': ad, intent };
+  for (const k of Object.keys(fields)) if (!VALUE_RE.test(fields[k])) fields[k] = 'unsure';
+  return '<!-- gate:' + MARKER_KEYS.map(k => k + '=' + fields[k]).join(' ') + ' -->';
+}
+
+// ---------------------------------------------------------------- workflow
+
+const CLOSING_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d{1,7})\b/gi;
+export function closingRefs(body) {
+  return [...new Set([...String(body || '').matchAll(CLOSING_RE)].map(m => Number(m[1])))].slice(0, 10);
+}
+
+// run is the github-script entry point of .github/workflows/pr-check.yml.
+// It reads fresh PR data via the API (the event payload can be stale when
+// runs overlap), never PR code.
+export async function run({ github, context, core, mode: rawMode }) {
+  const mode = rawMode === 'enforce' ? 'enforce' : 'advisory';
+  const { owner, repo } = context.repo;
+  const number = context.payload.pull_request.number;
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+  if (pr.draft) { core.info('draft PR: not checked'); return { skipped: 'draft' }; }
+
+  const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+  const exempt = exemptReason(pr);
+
+  let authorMergedCount = null;
+  const linkedIssues = [];
+  const openPrsSameIssue = [];
+  if (!exempt) {
+    const login = (pr.user && pr.user.login) || '';
+    if (/^[A-Za-z0-9-]{1,39}$/.test(login)) {
+      try {
+        const q = ['is:pr', 'is:merged', 'author:' + login, 'repo:' + owner + '/' + repo].join(' ');
+        const { data } = await github.rest.search.issuesAndPullRequests({ q, per_page: 1 });
+        authorMergedCount = Number(data.total_count) || 0;
+      } catch (e) { core.warning('merged-PR search failed: ' + e.message); }
+    }
+    const nums = new Set(closingRefs(pr.body));
+    try {
+      const g = await github.graphql(
+        'query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){closingIssuesReferences(first:10){nodes{number labels(first:50){nodes{name}}}}}}}',
+        { owner, repo, n: number });
+      for (const node of g.repository.pullRequest.closingIssuesReferences.nodes || []) {
+        nums.delete(node.number);
+        linkedIssues.push({ number: node.number, labels: (node.labels.nodes || []).map(l => l.name) });
+      }
+    } catch (e) { core.warning('closing-issue lookup failed: ' + e.message); }
+    for (const n of nums) {
+      try {
+        const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: n });
+        if (!issue.pull_request) linkedIssues.push({ number: n, labels: (issue.labels || []).map(l => (typeof l === 'string' ? l : l.name)) });
+      } catch (e) { core.info('linked issue #' + n + ' not readable: ' + e.message); }
+    }
+    if (linkedIssues.length) {
+      const want = new Set(linkedIssues.map(i => i.number));
+      const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+      for (const other of open) {
+        if (other.number === number) continue;
+        for (const n of closingRefs(other.body)) if (want.has(n)) openPrsSameIssue.push({ number: other.number, issue: n });
+      }
+    }
+  }
+
+  const result = evaluate({ pr, files, changedFiles: pr.changed_files, authorMergedCount, linkedIssues, openPrsSameIssue });
+  const current = new Set((pr.labels || []).map(l => l.name));
+  const addLabel = async name => {
+    if (current.has(name)) return;
+    try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); }
+    catch (e) { core.warning('addLabel ' + name + ': ' + e.message); }
+  };
+  const dropLabel = async name => {
+    if (!current.has(name)) return;
+    try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); }
+    catch (e) { core.warning('removeLabel ' + name + ': ' + e.message); }
+  };
+
+  const findComment = async () => {
+    const all = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+    return all.find(c => c.user && c.user.login === BOT_LOGIN && (c.body || '').includes(COMMENT_MARKER));
+  };
+  const upsert = async (body, createIfMissing) => {
+    const mine = await findComment();
+    if (mine) {
+      if (mine.body === body) { core.info('comment unchanged'); return 'unchanged'; }
+      await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+      return 'updated';
+    }
+    if (!createIfMissing) return 'none';
+    await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+    return 'created';
+  };
+
+  if (result.holds.length) await addLabel(LABEL_HOLD);
+
+  if (exempt) {
+    await dropLabel(LABEL_ADVISORY);
+    await dropLabel(LABEL_ENFORCE);
+    const ids = (result.exemptReturns || []).map(x => x.id);
+    core.notice('pr-check exempt (' + exempt + '): ' + (ids.length ? 'would return: ' + ids.join(', ') : 'clear'));
+    return { mode, result, exempt };
+  }
+
+  const returned = result.returns.length > 0;
+  const onLabel = mode === 'enforce' ? LABEL_ENFORCE : LABEL_ADVISORY;
+  const offLabel = mode === 'enforce' ? LABEL_ADVISORY : LABEL_ENFORCE;
+  await dropLabel(offLabel);
+  if (returned) await addLabel(onLabel); else await dropLabel(onLabel);
+
+  const body = renderComment(result, mode);
+  const needsComment = returned || result.holds.length > 0 || result.notes.length > 0;
+  const comment = await upsert(body, needsComment);
+
+  const ids = result.returns.map(x => x.id);
+  if (mode === 'advisory') {
+    const summary = returned
+      ? 'Would return this PR (advisory week, nothing enforced):\n' + result.returns.map(x => '- ' + x.id + ': ' + x.why).join('\n')
+      : 'Would not return this PR.';
+    try {
+      await github.rest.checks.create({
+        owner, repo, name: ADVISORY_CHECK_NAME, head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
+        output: { title: returned ? 'Would return: ' + ids.join(', ') : 'Would not return', summary },
+      });
+    } catch (e) { core.warning('advisory check run: ' + e.message); }
+    core.info('pr-check advisory: ' + (returned ? 'would return: ' + ids.join(', ') : 'clear'));
+  } else if (returned) {
+    core.setFailed('pr-check returned this PR: ' + ids.join(', ') + '. See the pr-check comment for the fix.');
+  } else {
+    core.info('pr-check: clear');
+  }
+  return { mode, result, comment };
+}
+
+// ---------------------------------------------------------------- CLI
+
+function agentDeckVersion() {
+  try {
+    return execFileSync('agent-deck', ['--version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return ''; }
+}
+
+export function cli(argv, { env = process.env, stdout = s => process.stdout.write(s), stderr = s => process.stderr.write(s) } = {}) {
+  const [cmd, file] = argv;
+  if (cmd === 'check-body') {
+    if (!file) { stderr('usage: pr-check.mjs check-body <file>\n'); return 2; }
+    let body;
+    try { body = fs.readFileSync(file, 'utf8'); } catch (e) { stderr('cannot read ' + file + ': ' + e.code + '\n'); return 2; }
+    const rets = bodyReturns(parseBody(body));
+    const failed = new Set(rets.map(r => r.id));
+    for (const id of ['headings', 'ai-box', 'intent', 'model']) if (!failed.has(id)) stdout('ok ' + id + '\n');
+    for (const r of rets) stdout('return ' + r.id + ' ' + r.why + ' Fix: ' + r.fix + '\n');
+    return rets.length ? 1 : 0;
+  }
+  if (cmd === 'marker') {
+    let ai, intent = false;
+    if (file) {
+      try {
+        const p = parseBody(fs.readFileSync(file, 'utf8'));
+        ai = p.aiKind; intent = p.intent;
+      } catch (e) { stderr('cannot read ' + file + ': ' + e.code + '\n'); return 2; }
+    }
+    stdout(makeMarker(env, { agentDeckVersionOutput: agentDeckVersion(), ai, intent }) + '\n');
+    return 0;
+  }
+  stderr('usage: pr-check.mjs check-body <file> | marker [<body-file>]\n');
+  return 2;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = cli(process.argv.slice(2));
+}
