@@ -1,0 +1,183 @@
+// tests/ci/approve-fork-runs-sensitive.test.cjs -- every repo-local file a
+// workflow runs must be SENSITIVE for scripts/maintainer/approve-fork-runs.sh.
+// Run: node --test tests/ci/approve-fork-runs-sensitive.test.cjs
+//
+// A fork PR's `pull_request` runs execute the PR's own copy of the workflows and
+// of every script they call. The approval script auto-approves a fork run only
+// when the PR touches nothing in SENSITIVE_RE, so a CI script that the regex
+// misses would let a fork change what a gate does without the owner reading it.
+// This test reads every .github/workflows/*.yml, pulls out the repo-local paths
+// its `run:` steps invoke (and the Makefile plus the files named in the recipes
+// of the make targets those steps call), and asks the script itself, through
+// `--check-paths`, to classify each one. Adding a new CI script to a workflow
+// without covering it in SENSITIVE_RE turns this test red.
+
+'use strict'
+
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { execFileSync } = require('node:child_process')
+
+const ROOT = path.resolve(__dirname, '..', '..')
+const SCRIPT = path.join(ROOT, 'scripts', 'maintainer', 'approve-fork-runs.sh')
+const WORKFLOWS = path.join(ROOT, '.github', 'workflows')
+
+// Product code and its tests. Workflows build, compile or test these, which is
+// exactly what an approved fork run is for; they are not CI plumbing. Anything
+// else a run: step names must be SENSITIVE.
+const PRODUCT_PREFIXES = ['cmd/', 'internal/', 'conductor/', 'tests/web/', 'tests/eval/']
+
+// run:-block bodies of a workflow file. Handles `run: cmd`, quoted one-liners
+// and `run: |` / `run: >` block scalars (the body is every following line
+// indented deeper than the `run:` key, blank lines included).
+function runBlocks(text) {
+  const lines = text.split('\n')
+  const out = []
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)(?:-\s+)?run:\s*(.*)$/)
+    if (!m) continue
+    const indent = m[1].length
+    const value = m[2].replace(/\s+#.*$/, '').trim()
+    if (/^[|>][-+0-9]*$/.test(value)) {
+      const body = []
+      for (i++; i < lines.length; i++) {
+        const l = lines[i]
+        if (l.trim() === '') { body.push(''); continue }
+        if (l.match(/^(\s*)/)[1].length <= indent) { i--; break }
+        body.push(l)
+      }
+      out.push(body.join('\n'))
+    } else {
+      out.push(value.replace(/^(['"])(.*)\1$/, '$2'))
+    }
+  }
+  return out
+}
+
+// Recipe lines of one Makefile target (all rules for that target name).
+function makeRecipe(makefile, target) {
+  const out = []
+  let on = false
+  for (const l of makefile.split('\n')) {
+    if (/^[^\t#][^=]*:/.test(l)) on = l.split(':')[0].split(/\s+/).includes(target)
+    else if (on && l.startsWith('\t')) out.push(l)
+    else if (on && l.trim() !== '') on = false
+  }
+  return out.join('\n')
+}
+
+// Path-looking tokens: at least one slash, not glued to a longer word on the
+// left (so gotest.tools/gotestsum is not tools/gotestsum).
+const TOKEN = /(?<![\w.\-/$])(?:\.\/)?[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+\/?/g
+
+function isFile(p) { try { return fs.statSync(path.join(ROOT, p)).isFile() } catch { return false } }
+function isDir(p) { try { return fs.statSync(path.join(ROOT, p)).isDirectory() } catch { return false } }
+function firstFileIn(dir) {
+  const e = fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).filter(d => d.isFile()).map(d => d.name).sort()
+  return e.length ? `${dir}/${e[0]}` : null
+}
+
+// Repo-local files that `text` (shell) runs or reads. A directory counts only
+// when it is the package a `go run` / `go build` line turns into a program.
+function referencedFiles(text) {
+  const found = new Set()
+  for (const line of text.split('\n')) {
+    for (const tok of line.match(TOKEN) || []) {
+      let p = tok.replace(/^\.\//, '').replace(/\/$/, '')
+      if (p.endsWith('/...')) continue // go test package pattern
+      // A step may check the repo out under a subdirectory (pr/, base/).
+      if (!isFile(p) && !isDir(p) && isFile(p.split('/').slice(1).join('/'))) p = p.split('/').slice(1).join('/')
+      if (isFile(p)) found.add(p)
+      else if (isDir(p) && /\bgo\s+(run|build)\b/.test(line)) {
+        const f = firstFileIn(p)
+        if (f) found.add(f)
+      }
+    }
+  }
+  return found
+}
+
+function collect() {
+  const makefile = isFile('Makefile') ? fs.readFileSync(path.join(ROOT, 'Makefile'), 'utf8') : ''
+  const all = new Map() // path -> first workflow naming it
+  const add = (p, wf) => { if (!all.has(p)) all.set(p, wf) }
+  const files = fs.readdirSync(WORKFLOWS).filter(f => /\.ya?ml$/.test(f)).sort()
+  for (const wf of files) {
+    for (const block of runBlocks(fs.readFileSync(path.join(WORKFLOWS, wf), 'utf8'))) {
+      for (const p of referencedFiles(block)) add(p, wf)
+      for (const m of block.matchAll(/(?:^|[\s;&|(])make((?:\s+[A-Za-z0-9_.-]+(?:=(?:"[^"]*"|'[^']*'|\S*))?)*)/gm)) {
+        add('Makefile', wf)
+        for (const target of m[1].trim().split(/\s+/).filter(t => t && !t.includes('='))) {
+          for (const p of referencedFiles(makeRecipe(makefile, target))) add(p, `${wf} (make ${target})`)
+        }
+      }
+    }
+  }
+  return { all, workflowCount: files.length }
+}
+
+function classify(paths) {
+  const out = execFileSync('bash', [SCRIPT, '--check-paths'], {
+    input: paths.join('\n') + '\n',
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: process.env.HOME || '/nonexistent' },
+  })
+  const cls = new Map()
+  for (const line of out.split('\n')) {
+    const m = line.match(/^(SENSITIVE|safe) (.+)$/)
+    if (m) cls.set(m[2], m[1])
+  }
+  return cls
+}
+
+test('the extractor finds the CI scripts it must (sanity)', () => {
+  const { all, workflowCount } = collect()
+  assert.ok(workflowCount > 5, `only ${workflowCount} workflows found`)
+  for (const p of ['Makefile', '.github/scripts/version-only-diff.sh', 'scripts/ci-shared-state-proof.sh',
+    'tests/known-flaky.txt', 'tests/ci/reap-stale-tmux.test.sh']) {
+    assert.ok(all.has(p), `extractor missed ${p}; found: ${[...all.keys()].join(', ')}`)
+  }
+  assert.ok([...all.keys()].some(p => p.startsWith('scripts/check-fix-has-test/')),
+    'extractor missed the go-built fix gate checker scripts/check-fix-has-test/')
+  assert.ok(!all.has('tools/gotestsum'), 'gotest.tools/gotestsum misread as a repo path')
+})
+
+test('every repo-local file a workflow runs is SENSITIVE', (t) => {
+  const { all } = collect()
+  const ci = [...all.keys()].filter(p => !PRODUCT_PREFIXES.some(pre => p.startsWith(pre))).sort()
+  assert.ok(ci.length > 20, `suspiciously few CI paths: ${ci.length}`)
+  const cls = classify(ci)
+  t.diagnostic(`checked ${ci.length} CI paths: ${ci.join(' ')}`)
+  const missed = ci.filter(p => cls.get(p) !== 'SENSITIVE').map(p => `${p} (run by ${all.get(p)}): ${cls.get(p) || 'no verdict'}`)
+  assert.deepEqual(missed, [], `add these to SENSITIVE_RE in scripts/maintainer/approve-fork-runs.sh:\n${missed.join('\n')}`)
+})
+
+test('product code stays auto-approvable (the regex is not a catch-all)', () => {
+  const safe = ['internal/ui/home.go', 'cmd/agent-deck/main.go', 'README.md', 'docs/architecture.md',
+    'skills/agent-deck/SKILL.md', 'tests/eval/session/eval_test.go', 'internal/web/static/app.js']
+  const cls = classify(safe)
+  for (const p of safe) assert.equal(cls.get(p), 'safe', `${p} should be safe`)
+})
+
+test('runBlocks reads one-liners, quoted and block-scalar run: steps', () => {
+  const y = [
+    'jobs:',
+    '  a:',
+    '    steps:',
+    '      - run: bash scripts/one.sh',
+    "      - run: 'node tests/two.cjs'",
+    '      - name: x',
+    '        run: |',
+    '          echo hi',
+    '',
+    '          ./scripts/three.sh --flag',
+    '      - run: >-',
+    '          make build',
+    '  b:',
+    '    runs-on: ubuntu-latest',
+  ].join('\n')
+  assert.deepEqual(runBlocks(y), ['bash scripts/one.sh', 'node tests/two.cjs',
+    '          echo hi\n\n          ./scripts/three.sh --flag', '          make build'])
+})
