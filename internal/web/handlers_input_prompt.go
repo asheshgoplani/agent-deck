@@ -39,13 +39,56 @@ var (
 	inputPromptVerify = send.CodexApprovalOptions{VerifyTimeout: 5 * time.Second}
 )
 
-// inputPromptGate serializes reading and answering prompts, so two taps
-// cannot answer two queued prompts. unconfirmed holds, per profile and
-// session, the prompt id of an answer whose key may have reached the pane
-// without the prompt being seen to clear. That prompt is never answered again.
-var inputPromptGate struct {
-	sync.Mutex
+// inputPromptGate serializes reading and answering prompts per profile and
+// session, so two taps cannot answer two queued prompts of one session while
+// other sessions stay free. unconfirmed holds, per session, the prompt id of
+// an answer whose key may have reached the pane without the prompt being seen
+// to clear. That prompt is never answered again.
+var inputPromptGate inputPromptSessions
+
+type inputPromptSessions struct {
+	mu          sync.Mutex
+	locks       map[string]*sync.Mutex
 	unconfirmed map[string]string
+}
+
+func inputPromptKey(profile, id string) string {
+	return profile + "\x00" + id
+}
+
+// lock takes the session's lock and returns its unlock.
+func (g *inputPromptSessions) lock(key string) func() {
+	g.mu.Lock()
+	if g.locks == nil {
+		g.locks = make(map[string]*sync.Mutex)
+	}
+	l := g.locks[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		g.locks[key] = l
+	}
+	g.mu.Unlock()
+	l.Lock()
+	return l.Unlock
+}
+
+func (g *inputPromptSessions) unconfirmedID(key string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.unconfirmed[key]
+}
+
+func (g *inputPromptSessions) setUnconfirmed(key, promptID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if promptID == "" {
+		delete(g.unconfirmed, key)
+		return
+	}
+	if g.unconfirmed == nil {
+		g.unconfirmed = make(map[string]string)
+	}
+	g.unconfirmed[key] = promptID
 }
 
 type inputPromptOption struct {
@@ -141,9 +184,6 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	inputPromptGate.Lock()
-	defer inputPromptGate.Unlock()
-
 	inst, profile, err := s.loadInputPromptSession(id)
 	if errors.Is(err, ErrSessionNotFound) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "session not found")
@@ -157,6 +197,8 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusConflict, ErrCodeUnsupported, "input prompts are supported for local Codex sessions only")
 		return
 	}
+	gateKey := inputPromptKey(profile, inst.ID)
+	defer inputPromptGate.lock(gateKey)()
 	canAnswer := s.cfg.WebMutations && !s.cfg.ReadOnly
 	target := inputPromptTarget(inst)
 	if target == nil {
@@ -173,9 +215,8 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read the session pane")
 		return
 	}
-	gateKey := profile + "\x00" + inst.ID
 	if prompt == nil {
-		delete(inputPromptGate.unconfirmed, gateKey)
+		inputPromptGate.setUnconfirmed(gateKey, "")
 		if choosing {
 			writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 			return
@@ -190,7 +231,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		Question: prompt.Question,
 		Options:  make([]inputPromptOption, 0, len(prompt.Options)),
 	}
-	view.Answered = inputPromptGate.unconfirmed[gateKey] == view.ID
+	view.Answered = inputPromptGate.unconfirmedID(gateKey) == view.ID
 	for _, option := range prompt.Options {
 		view.Options = append(view.Options, inputPromptOption{Choice: strconv.Itoa(option.Number), Label: option.Label})
 	}
@@ -226,12 +267,12 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 	case errors.Is(err, send.ErrNoCodexApprovalPrompt):
 		writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 		return
+	case err != nil && !result.KeyAttempted:
+		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt, nothing was sent")
+		return
 	case err != nil:
 		// The key may have reached the pane: never answer this prompt again.
-		if inputPromptGate.unconfirmed == nil {
-			inputPromptGate.unconfirmed = make(map[string]string)
-		}
-		inputPromptGate.unconfirmed[gateKey] = view.ID
+		inputPromptGate.setUnconfirmed(gateKey, view.ID)
 		if result.KeySent {
 			writeAPIError(w, http.StatusConflict, ErrCodeAnswerUnconfirmed, "the answer was sent, but the prompt was not seen to clear; it will not be sent again")
 			return
@@ -239,7 +280,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt; it will not be sent again")
 		return
 	}
-	delete(inputPromptGate.unconfirmed, gateKey)
+	inputPromptGate.setUnconfirmed(gateKey, "")
 	outcome := "answered"
 	if result.NextPromptSeen {
 		outcome = "next_prompt"

@@ -66,11 +66,13 @@ func InspectCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPromp
 }
 
 // CodexApprovalResult describes the option selected and whether the original
-// approval overlay was observed disappearing.
+// approval overlay was observed disappearing. KeyAttempted is set right before
+// the key is dispatched: when it is false, no key reached the pane.
 type CodexApprovalResult struct {
 	Choice         string
 	OptionNumber   int
 	OptionLabel    string
+	KeyAttempted   bool
 	KeySent        bool
 	Verified       bool
 	NextPromptSeen bool
@@ -140,6 +142,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		return result, fmt.Errorf("Codex approval option changed before dispatch: %w", err)
 	}
 
+	result.KeyAttempted = true
 	if err := target.SendNamedKey(strconv.Itoa(selected.number)); err != nil {
 		return result, fmt.Errorf("send Codex approval key: %w", err)
 	}

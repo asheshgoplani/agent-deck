@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -31,26 +32,31 @@ var approvalPaneB = strings.ReplaceAll(approvalPaneA, "example.com", "example.or
 const approvalPaneIdle = "› \n  gpt-5.4 · /tmp/project\n"
 
 // approvalPane is a fake Codex pane. Capture i shows panes[i] (the last one
-// repeats) until a key is sent, then afterKey.
+// repeats) until a key is sent, then afterKey. Capture number failCapture
+// (1-based) fails. SendNamedKey records the key, then returns sendErr.
 type approvalPane struct {
-	panes    []string
-	captures int
-	afterKey string
-	keys     []string
+	panes       []string
+	captures    int
+	afterKey    string
+	keys        []string
+	failCapture int
+	sendErr     error
 }
 
 func (p *approvalPane) CapturePaneFresh() (string, error) {
 	if len(p.keys) > 0 {
 		return p.afterKey, nil
 	}
-	i := min(p.captures, len(p.panes)-1)
 	p.captures++
-	return p.panes[i], nil
+	if p.captures == p.failCapture {
+		return "", errors.New("capture failed")
+	}
+	return p.panes[min(p.captures-1, len(p.panes)-1)], nil
 }
 
 func (p *approvalPane) SendNamedKey(key string) error {
 	p.keys = append(p.keys, key)
-	return nil
+	return p.sendErr
 }
 
 var inputPromptTestSeq atomic.Int64
@@ -378,5 +384,80 @@ func TestInputPromptChoiceAcceptsTokenWithSameOrigin(t *testing.T) {
 	rr := env.do(inputPromptRequest{body: string(b), origin: "http://localhost", bearer: "secret"})
 	if rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
 		t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+	}
+}
+
+func TestInputPromptChoiceLocksPerSession(t *testing.T) {
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+	id := env.read(t).ID
+	answer := func() <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- env.choose(id, "1") }()
+		return done
+	}
+
+	// Another session answering does not block this one.
+	unlockOther := inputPromptGate.lock(inputPromptKey("_test", env.id+"-other"))
+	select {
+	case rr := <-answer():
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		unlockOther()
+		t.Fatal("an answer waited on another session's lock")
+	}
+	unlockOther()
+	if len(env.pane.keys) != 1 {
+		t.Fatalf("keys = %v, want one", env.pane.keys)
+	}
+
+	// Two answers to one session run one after the other.
+	unlock := inputPromptGate.lock(inputPromptKey("_test", env.id))
+	done := answer()
+	select {
+	case rr := <-done:
+		unlock()
+		t.Fatalf("an answer ran while its session was locked: %d %s", rr.Code, rr.Body.String())
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case rr := <-done:
+		wantAPIError(t, rr, http.StatusConflict, ErrCodeNoPrompt)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the answer never ran after the lock was released")
+	}
+	if len(env.pane.keys) != 1 {
+		t.Fatalf("keys = %v, want one", env.pane.keys)
+	}
+}
+
+func TestInputPromptChoiceFailureBeforeKeyStaysAnswerable(t *testing.T) {
+	// Captures: GET, handler read, then ApproveCodexPrompt's first read fails.
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle, failCapture: 3})
+	id := env.read(t).ID
+	wantAPIError(t, env.choose(id, "1"), http.StatusInternalServerError, ErrCodeInternalError)
+	if len(env.pane.keys) != 0 {
+		t.Fatalf("keys = %v, want none", env.pane.keys)
+	}
+	if again := env.read(t); again == nil || again.ID != id || again.Answered {
+		t.Fatalf("prompt after a failure before the key = %+v, want answerable", again)
+	}
+	if rr := env.choose(id, "1"); rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
+		t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+	}
+}
+
+func TestInputPromptChoiceFailureAtKeyLocksPrompt(t *testing.T) {
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneA, sendErr: errors.New("send-keys failed")})
+	id := env.read(t).ID
+	wantAPIError(t, env.choose(id, "1"), http.StatusInternalServerError, ErrCodeInternalError)
+	if again := env.read(t); again == nil || again.ID != id || !again.Answered {
+		t.Fatalf("prompt after a failed send = %+v, want answered", again)
+	}
+	wantAPIError(t, env.choose(id, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+	if len(env.pane.keys) != 1 {
+		t.Fatalf("keys = %v, want one attempt", env.pane.keys)
 	}
 }

@@ -259,3 +259,23 @@ func TestApproveCodexPrompt_ExpectedFingerprint(t *testing.T) {
 		})
 	}
 }
+
+func TestApproveCodexPrompt_KeyAttempted(t *testing.T) {
+	captureFails := &fakeCodexApprovalTarget{}
+	result, err := ApproveCodexPrompt(captureFails, "1", CodexApprovalOptions{})
+	if err == nil || result.KeyAttempted || result.KeySent || len(captureFails.sent) != 0 {
+		t.Fatalf("capture failure: err=%v result=%+v sent=%v", err, result, captureFails.sent)
+	}
+
+	sendFails := &fakeCodexApprovalTarget{captures: []string{codexExecApprovalPrompt}, sendErr: errors.New("send-keys failed")}
+	result, err = ApproveCodexPrompt(sendFails, "1", CodexApprovalOptions{})
+	if err == nil || !result.KeyAttempted || result.KeySent {
+		t.Fatalf("send failure: err=%v result=%+v", err, result)
+	}
+
+	ok := &fakeCodexApprovalTarget{captures: []string{codexExecApprovalPrompt, codexExecApprovalPrompt, ""}}
+	result, err = ApproveCodexPrompt(ok, "1", CodexApprovalOptions{VerifyTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond})
+	if err != nil || !result.KeyAttempted || !result.KeySent {
+		t.Fatalf("success: err=%v result=%+v", err, result)
+	}
+}
