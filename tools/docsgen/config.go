@@ -259,37 +259,156 @@ func leafName(key string) string {
 }
 
 // undocumentedKeys returns every key the hand-written config reference does
-// not name. When the reference has a section for the key's table (a heading
-// with "[claude]" for claude.x, "[ui.header]" for ui.header.x, the longest
-// match wins), the key must be named inside that section; otherwise anywhere.
+// not document. A key is documented by a table row whose first cell names it
+// (`leaf`, `table.leaf` or the full dotted path) or by an uncommented
+// "leaf = ..." line under its TOML header in a code block. Prose and
+// commented-out lines do not count. When the reference has a section for the
+// key's table (a heading with "[claude]" for claude.x, "[tools.*]" for
+// tools.<name>.x; the longest match wins), only that section counts.
 func undocumentedKeys(keys []configKey, reference string) []string {
 	secs := referenceSections(reference)
-	var missing []string
+	isTable := map[string]bool{}
 	for _, k := range keys {
-		leaf := leafName(k.Key)
-		if s, ok := sectionFor(secs, k.Key); ok {
-			if !mentionsKey(s, leaf) {
-				missing = append(missing, k.Key)
-			}
-			continue
-		}
-		table := parentTable(k.Key)
-		path := tablePath(k.Key)
-		if table == "" {
-			// A top-level key: its name anywhere.
-			if !mentionsKey(reference, leaf) {
-				missing = append(missing, k.Key)
-			}
-			continue
-		}
-		// A nested key whose table has no section: the leaf alone could be
-		// any table's key, so ask for "table.leaf" or a "[...table]" TOML
-		// header followed (within its block) by a "leaf =" line.
-		if !mentionsKey(reference, table+"."+leaf) && !inTomlTable(reference, path, leaf) {
-			missing = append(missing, k.Key)
+		parts := strings.Split(strings.ReplaceAll(k.Key, "[]", ""), ".")
+		for i := 1; i < len(parts); i++ {
+			isTable[strings.Join(parts[:i], ".")] = true
 		}
 	}
+	documented := func(k configKey) bool {
+		// Inside the key's own section its leaf names it; anywhere else the
+		// row must name at least "table.leaf" (a bare "command" row belongs
+		// to some other table).
+		scope, minTail := reference, 2
+		if s, ok := sectionFor(secs, k.Key); ok {
+			scope, minTail = s, 1
+		}
+		if tablePath(k.Key) == "" {
+			minTail = 1 // a top-level key is its own leaf
+		}
+		return inTableRow(scope, k.Key, minTail) || inTomlTable(scope, tablePath(k.Key), leafName(k.Key))
+	}
+	var missing []string
+	for _, k := range keys {
+		if documented(k) {
+			continue
+		}
+		if isTable[k.Key] {
+			// A table is documented by a section heading or a TOML header of
+			// its own ([costs.budgets], [mcps.*], [mcps.exa]), or through a
+			// documented key inside it.
+			if headingNames(secs, k.Key) || hasTomlHeader(reference, k.Key) || anyChildDocumented(keys, k.Key, documented) {
+				continue
+			}
+		}
+		missing = append(missing, k.Key)
+	}
 	return missing
+}
+
+func anyChildDocumented(keys []configKey, table string, documented func(configKey) bool) bool {
+	for _, c := range keys {
+		if strings.HasPrefix(c.Key, table+".") && documented(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// headingNames reports a heading that names the table: "[costs.budgets]",
+// or "[mcps.*]" for mcps.<name>.
+func headingNames(secs []refSection, table string) bool {
+	re := regexp.MustCompile(`\[` + strings.ReplaceAll(dottedPattern(table), `[^.]+`, `(?:[^.\]]+|\*)`) + `[\].]`)
+	for _, s := range secs {
+		if re.MatchString(s.heading) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTomlHeader reports a "[table]" header line (any name for <name>) in a
+// fenced code block.
+func hasTomlHeader(md, table string) bool {
+	re := regexp.MustCompile(`^\s*\[\[?(?:[A-Za-z0-9_-]+\.)*` + dottedPattern(table) + `\]\]?\s*(#.*)?$`)
+	inFence := false
+	for _, l := range strings.Split(md, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence && re.MatchString(l) {
+			return true
+		}
+	}
+	return false
+}
+
+// inTableRow reports a Markdown table row whose first cell holds a code span
+// naming the key: any dotted tail of its path at least minTail segments long ("bot_token",
+// "discord.bot_token", "conductor.discord.bot_token"), where a "<placeholder>"
+// or "*" segment in the cell stands for any one segment ("<tool>.list" names
+// models.claude.list).
+func inTableRow(md, key string, minTail int) bool {
+	parts := strings.Split(strings.ReplaceAll(key, "[]", ""), ".")
+	var tails []string
+	for i := range parts {
+		if len(parts)-i >= minTail {
+			tails = append(tails, strings.Join(parts[i:], "."))
+		}
+	}
+	for _, l := range strings.Split(md, "\n") {
+		t := strings.TrimSpace(l)
+		if !strings.HasPrefix(t, "|") {
+			continue
+		}
+		cells := strings.Split(t, "|")
+		if len(cells) < 3 {
+			continue
+		}
+		for _, m := range backtickRe.FindAllStringSubmatch(cells[1], -1) {
+			re := cellPattern(strings.Trim(strings.TrimSpace(m[1]), "[]"))
+			for _, tail := range tails {
+				if re.MatchString(tail) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+var placeholderSeg = regexp.MustCompile(`^(<[^<>]+>|\*)$`)
+
+// cellPattern turns a key name written in a table cell into a pattern.
+func cellPattern(name string) *regexp.Regexp {
+	var pat strings.Builder
+	for i, seg := range strings.Split(name, ".") {
+		if i > 0 {
+			pat.WriteString(`\.`)
+		}
+		if placeholderSeg.MatchString(seg) {
+			pat.WriteString(`[^.]+`)
+		} else {
+			pat.WriteString(regexp.QuoteMeta(seg))
+		}
+	}
+	return regexp.MustCompile(`^` + pat.String() + `$`)
+}
+
+func dottedPattern(key string) string {
+	var pat strings.Builder
+	for i, seg := range strings.Split(key, ".") {
+		if i > 0 {
+			pat.WriteString(`\.`)
+		}
+		seg = strings.TrimSuffix(seg, "[]")
+		if seg == "<name>" {
+			pat.WriteString(`[^.]+`)
+		} else {
+			pat.WriteString(regexp.QuoteMeta(seg))
+		}
+	}
+	return pat.String()
 }
 
 // tablePath is everything above a key's leaf: "mcps.<name>.command" ->
@@ -301,47 +420,34 @@ func tablePath(key string) string {
 	return ""
 }
 
-// parentTable is the last real table name above a key's leaf:
-// "groups.<name>.claude.model" -> "claude", "theme" -> "".
-func parentTable(key string) string {
-	parts := strings.Split(key, ".")
-	for i := len(parts) - 2; i >= 0; i-- {
-		p := strings.TrimSuffix(parts[i], "[]")
-		if p != "<name>" && p != "" {
-			return p
-		}
-	}
-	return ""
-}
-
-// inTomlTable reports a TOML header naming the table path ("[claude]",
-// "[groups.x.claude]", "[mcps.exa]" for mcps.<name>) followed, before the next
-// header or blank line, by a "leaf = ..." line (commented out counts).
+// inTomlTable reports, inside a fenced code block, a TOML header naming the
+// table path ("[claude]", "[groups.x.claude]", "[mcps.exa]" for mcps.<name>)
+// followed, before the next header, blank line or fence, by an uncommented
+// "leaf = ..." line. An empty table path is a top-level key: the assignment
+// must come before any header in its block.
 func inTomlTable(md, table, leaf string) bool {
 	header := regexp.MustCompile(`^\s*\[\[?([A-Za-z0-9_.<>*"-]+)\]\]?\s*(#.*)?$`)
-	// "groups.<name>.claude" matches [groups.work.claude]; a table path also
-	// matches as the tail of a longer header ([profiles.work.claude] for claude).
-	var pat strings.Builder
-	for i, seg := range strings.Split(table, ".") {
-		if i > 0 {
-			pat.WriteString(`\.`)
-		}
-		if seg == "<name>" {
-			pat.WriteString(`[^.]+`)
-		} else {
-			pat.WriteString(regexp.QuoteMeta(seg))
-		}
-	}
-	tableRe := regexp.MustCompile(`(^|\.)` + pat.String() + `$`)
-	assign := regexp.MustCompile(`^\s*#?\s*` + regexp.QuoteMeta(leaf) + `\s*=`)
-	in := false
+	// A table path also matches as the tail of a longer header:
+	// [profiles.work.claude] for claude.
+	tableRe := regexp.MustCompile(`(^|\.)` + dottedPattern(table) + `$`)
+	assign := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(leaf) + `\s*=`)
+	inFence, in := false, false
 	for _, l := range strings.Split(md, "\n") {
-		if m := header.FindStringSubmatch(l); m != nil {
-			in = tableRe.MatchString(strings.Trim(m[1], `"`))
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "```") {
+			inFence = !inFence
+			in = inFence && table == ""
 			continue
 		}
-		if strings.TrimSpace(l) == "" || strings.HasPrefix(strings.TrimSpace(l), "```") {
-			in = false
+		if !inFence {
+			continue
+		}
+		if m := header.FindStringSubmatch(l); m != nil {
+			in = table != "" && tableRe.MatchString(strings.Trim(m[1], `"`))
+			continue
+		}
+		if t == "" {
+			in = in && table == "" // a blank line ends a table's block
 			continue
 		}
 		if in && assign.MatchString(l) {
@@ -416,13 +522,6 @@ func sectionFor(secs []refSection, key string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// mentionsKey reports whether name appears as a whole key name: not as part
-// of a longer word or key ("timeout" does not count inside "idle_timeout").
-func mentionsKey(reference, name string) bool {
-	re := regexp.MustCompile(`(^|[^A-Za-z0-9_-])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_-])`)
-	return re.MatchString(reference)
 }
 
 // checkConfigBaseline splits the gaps into new ones (not in the baseline: a

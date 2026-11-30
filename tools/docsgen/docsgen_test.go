@@ -167,7 +167,7 @@ func TestToolsTable(t *testing.T) {
 
 func TestConfigBaseline(t *testing.T) {
 	keys := []configKey{{Key: "theme"}, {Key: "ui.new_knob"}, {Key: "tools.<name>.command"}, {Key: "old.gap"}}
-	ref := "theme = dark\n\n```toml\n[tools.x]\ncommand = \"y\"\n```\n"
+	ref := "| Key |\n|---|\n| `theme` |\n\n```toml\n[tools.x]\ncommand = \"y\"\n```\n"
 	newGaps, stale := checkConfigBaseline(keys, ref, []string{"old.gap", "theme", "removed.key"})
 	if !reflect.DeepEqual(newGaps, []string{"ui.new_knob"}) {
 		t.Errorf("new gaps: got %v", newGaps)
@@ -230,7 +230,7 @@ var commandRegistry = map[string]bool{"list": true, "session": true, "--version"
 func extractProfileFlag(args []string) { _ = "--profile" }
 `)
 	write("docs/guide/tools.md", "| Tool | `-c` name | Level |\n|---|---|---|\n| Claude | `claude` | full |\n")
-	write("skills/agent-deck/references/config-reference.md", "theme, tools, tools.command, ui, ui.compact\n")
+	write("skills/agent-deck/references/config-reference.md", "| Key | Description |\n|---|---|\n| `theme` | x |\n| `tools.<name>.command` | x |\n| `ui.compact` | x |\n")
 	write("tools/docsgen/undocumented-config-keys.txt", "# baseline\n")
 	write("README.md", "```bash\nagent-deck session send x hi --json\n```\n")
 	// A fake agent-deck: a shell script that prints fixed help texts.
@@ -415,15 +415,6 @@ func TestReadmeHero(t *testing.T) {
 	}
 }
 
-func TestMentionsKeyWholeWord(t *testing.T) {
-	ref := "Set `idle_timeout = 5` or patches_dir; `retries` counts."
-	for name, want := range map[string]bool{"idle_timeout": true, "retries": true, "timeout": false, "patches": false, "idle": false} {
-		if got := mentionsKey(ref, name); got != want {
-			t.Errorf("mentionsKey(%q) = %v, want %v", name, got, want)
-		}
-	}
-}
-
 // TestProbeNeverRunsLeafArguments: a word after a leaf command is an argument;
 // the checker must not run `<leaf> <word> --help`, which could execute the
 // command for real (review F2: `profile create fresh --help` created a profile).
@@ -557,25 +548,53 @@ func TestBaselineMayOnlyShrink(t *testing.T) {
 	}
 }
 
-func TestConfigKeySectionAware(t *testing.T) {
-	ref := "## [claude] Section\n\n| `config_dir` | x |\n\n## [codex] Section\n\n| `command` | x |\n\n## Other\n\nmodel and command\n"
-	keys := []configKey{{Key: "claude.config_dir"}, {Key: "claude.command"}, {Key: "codex.command"}, {Key: "gemini.model"}}
-	got := undocumentedKeys(keys, ref)
-	// claude.command is named only in the [codex] section and in prose
-	// elsewhere: not documented where it belongs. gemini has no section and
-	// "model" in prose is not "gemini.model": not documented either.
-	if !reflect.DeepEqual(got, []string{"claude.command", "gemini.model"}) {
-		t.Errorf("got %v", got)
+// TestConfigKeyNeedsRowOrAssignment: a key is documented only by a table row
+// naming it or an uncommented "key =" line under its TOML header; prose and
+// commented-out lines do not count (review round 3, medium).
+func TestConfigKeyNeedsRowOrAssignment(t *testing.T) {
+	ref := strings.Join([]string{
+		"## [claude] Section",
+		"",
+		"The default model is set elsewhere, and so is the wrapper command.", // prose: model, command
+		"",
+		"```toml",
+		"[claude]",
+		"config_dir = \"~/.claude\"",
+		"# vim_mode = true", // commented out
+		"```",
+		"",
+		"| Key | Type |",
+		"|-----|------|",
+		"| `env_file` | string |",
+		"",
+		"## [tools.*] Section",
+		"",
+		"| `<name>.command` | string |",
+		"",
+		"## Top-Level",
+		"",
+		"| `theme` | string |",
+		"",
+		"Elsewhere a `command` row for another table:",
+		"",
+		"| `command` | string |",
+		"",
+		"```toml",
+		"[mcps.exa]",
+		"url = \"https://x\"",
+		"```",
+	}, "\n")
+	keys := []configKey{
+		{Key: "claude.model"}, {Key: "claude.command"}, {Key: "claude.vim_mode"}, // prose / commented: missing
+		{Key: "claude.config_dir"}, {Key: "claude.env_file"}, // TOML line / row: documented
+		{Key: "tools.<name>.command"}, {Key: "theme"}, // placeholder row / top-level row
+		{Key: "crush.command"},              // only a bare "command" row elsewhere: missing
+		{Key: "mcps.<name>.url"},            // under its header [mcps.exa]: documented
+		{Key: "mcps"}, {Key: "mcps.<name>"}, // tables: documented through a child
 	}
-}
-
-func TestNestedKeyNeedsItsTable(t *testing.T) {
-	ref := "## [claude] Section\n\n`model`\n\nElsewhere: command and wrapper.\n\n```toml\n[mcps.exa]\ncommand = \"npx\"\n```\n\n`tools.color` is a key.\n"
-	keys := []configKey{{Key: "claude.model"}, {Key: "newtable.command"}, {Key: "mcps.<name>.command"}, {Key: "tools.<name>.color"}, {Key: "tools.<name>.wrapper"}}
 	got := undocumentedKeys(keys, ref)
-	// newtable has no section: "command" elsewhere does not count. mcps.<name>
-	// is named by its [mcps.exa] header; tools.color by its dotted name.
-	if !reflect.DeepEqual(got, []string{"newtable.command", "tools.<name>.wrapper"}) {
-		t.Errorf("got %v", got)
+	want := []string{"claude.model", "claude.command", "claude.vim_mode", "crush.command"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

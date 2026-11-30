@@ -1,13 +1,15 @@
 /*
  * Early-access form for agent-deck.com. No trackers, no cookies, no storage, no
  * third-party scripts. The answers are POSTed (form-encoded, no credentials) straight to
- * the provider set in /site-config.js (earlyAccessAction); the provider sends the
- * confirmation email (double opt-in) and stores them. The request is "no-cors", so the
- * page cannot read the provider's reply and shows its own "check your inbox" message.
+ * the provider set in hugo.toml (params.earlyAccess.action, rendered into the form's
+ * data-action); the provider sends the confirmation email (double opt-in) and stores
+ * them. The request is "no-cors", so the page cannot read the provider's reply and shows
+ * its own "check your inbox" message. The page's Content-Security-Policy allows sending
+ * to that provider's origin only; this script also refuses any host it has no adapter for.
  *
  * Every input carries a logical data-key (email, name, company, role, use_case,
  * harnesses, platform, honeypot). The adapter for the provider gives each key the
- * field name that provider expects. Unknown hosts keep the plain names.
+ * field name that provider expects.
  */
 (function () {
   'use strict';
@@ -33,13 +35,6 @@
       name: function (key) { return key; },
       hidden: { _subject: 'Agent Deck early access' },
       honeypot: '_gotcha'
-    },
-    custom: {
-      label: 'our sign-up service',
-      hosts: [],
-      name: function (key) { return key; },
-      hidden: {},
-      honeypot: 'website'
     }
   };
 
@@ -50,21 +45,21 @@
         return ADAPTERS[id];
       }
     }
-    return ADAPTERS.custom;
+    return null;
   }
 
   function start() {
-    var cfg = window.AGENT_DECK_SITE || {};
     var form = document.getElementById('ea-form');
     var closed = document.getElementById('ea-closed');
     if (!form) return;
-    var raw = String(cfg.earlyAccessAction || '').trim();
-    if (!raw || cfg.privacyReady !== true) return;            // off: "opens soon" stays
+    var raw = String(form.getAttribute('data-action') || '').trim();
+    if (!raw || form.getAttribute('data-privacy-ready') !== 'true') return;  // off: "opens soon" stays
     var url;
     try { url = new URL(raw); } catch (e) { return; }
     if (url.protocol !== 'https:') return;
 
     var adapter = pickAdapter(url);
+    if (!adapter) return;                                     // not a supported provider
     form.action = url.href;
     form.removeAttribute('target');
     document.getElementById('ea-provider').textContent = adapter.label;

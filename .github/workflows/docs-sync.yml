@@ -67,3 +67,5 @@ jobs:
         run: |
           go run ./tools/docsgen -site "$RUNNER_TEMP/site"
           "$RUNNER_TEMP/bin/hugo" --source "$RUNNER_TEMP/site" --destination "$RUNNER_TEMP/public" --minify --panicOnWarning
+      - name: CSP lets pages send data only to the configured provider
+        run: scripts/check-site-csp.sh "$RUNNER_TEMP/bin/hugo" "$RUNNER_TEMP/site" "$RUNNER_TEMP/csp"

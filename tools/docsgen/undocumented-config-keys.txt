@@ -4,9 +4,9 @@
 # Document a key, then delete its line. Never add a line to make CI green.
 claude.auto_resume_summary
 claude.keep_history
-conductor.github_watcher
-conductors.<name>.claude
 conductors.<name>.claude.command
+conductors.<name>.claude.config_dir
+conductors.<name>.claude.env
 conductors.<name>.claude.env_file
 conductors.<name>.claude.mcps
 conductors.<name>.claude.model
@@ -24,13 +24,11 @@ conductors.<name>.hermes.dashboard_url
 conductors.<name>.hermes.env_file
 conductors.<name>.hermes.gateway_url
 conductors.<name>.hermes.yolo_mode
-conductors.<name>.inbox
 conductors.<name>.inbox.info_digest_minutes
 conductors.<name>.inbox.journal_keep
 conductors.<name>.inbox.max_text_bytes
 conductors.<name>.inbox.question_wakes
 conductors.<name>.inbox.wake_parents
-conductors.<name>.sessions
 conductors.<name>.sessions.wait_timeout
 copilot.allow_all
 costs.budgets.monthly_limit
@@ -46,6 +44,7 @@ costs.pricing.overrides.<name>.input_per_mtok
 costs.pricing.overrides.<name>.output_per_mtok
 costs.retention_days
 costs.timezone
+crush
 crush.command
 crush.env_file
 crush.yolo_mode
@@ -56,7 +55,6 @@ experiments
 experiments.date_prefix
 experiments.default_tool
 experiments.directory
-groups.<name>.claude
 groups.<name>.context_level
 groups.<name>.create
 groups.<name>.deepseek
@@ -112,18 +110,6 @@ plugins.<name>.description
 plugins.<name>.emits_channel
 plugins.<name>.name
 plugins.<name>.source
-preview.analytics
-preview.analytics.show_context_bar
-preview.analytics.show_cost
-preview.analytics.show_session_info
-preview.analytics.show_tokens
-preview.analytics.show_tools
-preview.notes_output_split
-preview.show_analytics
-preview.show_notes
-preview.show_output
-profiles.<name>.browser
-profiles.<name>.claude
 profiles.<name>.codex
 profiles.<name>.codex.config_dir
 profiles.<name>.costs
@@ -132,7 +118,6 @@ profiles.<name>.costs.cost_line_template
 profiles.<name>.costs.enabled
 profiles.<name>.deepseek
 profiles.<name>.deepseek.config_dir
-profiles.<name>.sessions
 profiles.<name>.sessions.wait_timeout
 remote.paste_images
 remotes.<name>.agent_deck_path
@@ -153,6 +138,7 @@ selfheal.mode
 selfheal.opt_out_groups
 selfheal.opt_out_sessions
 selfheal.per_session_per_window
+system_stats
 system_stats.enabled
 system_stats.format
 system_stats.refresh_seconds
@@ -165,7 +151,6 @@ telemetry.level
 telemetry.org_id
 telemetry.owner
 telemetry.posthog_key
-terminal.iterm_badge
 tools.<name>.busy_patterns_extra
 tools.<name>.color
 tools.<name>.compatible_with
@@ -182,6 +167,7 @@ ui.preview_orientation
 ui.preview_pct
 ui.remote_latency_refresh_secs
 ui.shell_split
+watcher
 watcher.alerts
 watcher.alerts.channels
 watcher.alerts.debounce_minutes

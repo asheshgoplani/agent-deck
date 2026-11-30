@@ -31,12 +31,24 @@ Deploy: `.github/workflows/pages.yml` on every push to main. The custom domain i
 
 ## Early-access form
 
-`static/site-config.js` holds the one line that turns the form on and picks the provider
-(`earlyAccessAction`, the provider's form action URL) and `privacyReady`, which must be
-`true` before the form shows (the controller's details on `/privacy/`). `static/early-access.js`
-names the fields for MailerLite, Buttondown, Formspree or a plain endpoint, and posts
-them with `fetch` (`no-cors`, no credentials). Spam: a hidden honeypot field, a minimum of
-3 seconds on the page, one send per page load, and the provider's double opt-in.
+One line in `hugo.toml` turns the form on and picks the provider:
+`params.earlyAccess.action`, the provider's form action URL ("" = off). A second
+setting, `params.earlyAccess.privacyReady`, must be `true` before the form shows; it
+stands for the controller's details being on `/privacy/`.
+
+The build fails unless the action is https on a host listed in
+`params.earlyAccess.providers` (MailerLite, Buttondown, Formspree). Adding a host is a
+reviewed code change. That origin is the only outside address the
+Content-Security-Policy lets any page send data to (`connect-src`, `form-action`). With
+the form off, pages can send nothing anywhere. `scripts/check-site-csp.sh` proves both
+in CI.
+
+`static/early-access.js` names the fields for the provider and posts them with `fetch`
+(`no-cors`, no credentials). Spam protection:
+- a hidden honeypot field;
+- at least 3 seconds on the page;
+- one send per page load;
+- the provider's double opt-in.
 
 ## Going live
 
@@ -54,4 +66,4 @@ them with `fetch` (`no-cors`, no credentials). Spam: a hidden honeypot field, a 
 5. Early-access form:
    - Create the provider form with double opt-in on. For MailerLite, add the text fields `role`, `use_case`, `harnesses` and `platform` first.
    - Put the controller's name, postal address and contact email in `content/privacy.md`.
-   - Set `earlyAccessAction` and `privacyReady: true` in `static/site-config.js`.
+   - Set `action` and `privacyReady = true` under `[params.earlyAccess]` in `hugo.toml`.

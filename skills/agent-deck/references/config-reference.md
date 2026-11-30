@@ -31,6 +31,8 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[instances] Section](#instances-section)
 - [[interval_hooks.*] Section](#interval_hooks-section)
 - [[display] Section](#display-section)
+- [[preview] Section](#preview-section)
+- [[terminal] Section](#terminal-section)
 - [[ui] Section](#ui-section)
   - [[ui.remote_preview] Section](#uiremote_preview-section)
   - [[ui.header] Section](#uiheader-section)
@@ -81,6 +83,8 @@ send_transport = "tmux"     # `session send` delivery: "tmux" (default) or "auto
 | `push_title` | bool | `true` | Pass the exact deck title as `--name <title>` on supported Claude start/restart/resume commands. Case, punctuation, Unicode and long names are preserved; invalid UTF-8, control/bidirectional-control characters and line separators omit the default. An explicit `--name`/`-n` override wins. Missing settings default to enabled; configuration read/parse errors disable automatic naming. A deck rename applies on the next supported startup. No running prompt receives input. |
 | `group_sort` | string | `"creation"` | Order of sessions within a group. `"creation"` (default) keeps the order sessions were created in, and respects the `K`/`J` manual reorder. `"actionable"` restores the issue #857 sort that surfaces the most recently actionable sessions (error → waiting → running → idle → stopped, then recency) to the top of each group. `"alphabetical"` (#2451) orders sessions A→Z by title, case-insensitively; sessions whose titles match ignoring case keep their creation order. In `"actionable"` and `"alphabetical"` mode the sort is reapplied whenever the session list reloads, so a `K`/`J` move does not stick. Any other value falls back to `"creation"`. The setting orders the TUI and the web UI; `agent-deck list` prints sessions in storage order and does not apply it, and remote rows keep the remote's own listing order. Pin and Maestro rows are unaffected by this setting. |
 | `send_transport` | string | `"tmux"` | How `agent-deck session send` delivers to a Claude-compatible target (discussion #2089). `"tmux"` (default) is the historical keystroke path. `"auto"` opts in to Claude Code's own messaging socket when the target has one — a live process, `peerProtocol == 1`, a readable socket path, and a session record whose pid is in the target pane's process tree — and falls back to tmux keystrokes on anything that fails a check *before* a byte is written (dead pid, stale record, no socket, old protocol, ambiguous or out-of-tree record, etc). Once a write to the socket starts, it is never retried on tmux, even on failure, to avoid double delivery. Claude's own inbox sends no in-band acknowledgement or refusal on any path, so a socket send reports `delivery: "queued_socket"` with `submitted: false` and `acknowledged: false`: the bytes were written, and nothing confirms the target accepted them. With `--wait`, a socket send returns immediately with exit 0 and no output when the target cannot be shown to be idle: `wait_outcome: "unverified_busy_target"` when a pre-write probe (the same hook-driven status `--defer-if-busy` holds on) confirmed the target was mid-turn, and `wait_outcome: "unverified_busy_probe_failed"` when no status could be read at all. The write does not interrupt a running turn, so the next completion belongs to that turn and cannot be attributed to this message. When the probe reads idle, `--wait` runs normally and prints output, but tags it `wait_outcome: "observed_not_correlated"` and `verified: false`: the probe narrows the window rather than closing it, so a turn that started between the idle probe and the write would be reported the same way. Only an in-band receipt keyed to the message id could close that, and Claude's inbox provides none, so no socket `--wait` claims correlation (`verified: false` on all three outcomes). A tmux `--wait` carries neither key, because its submit verification is a real pane-observed signal for the message it just typed. `--stream` is NOT gated this way — on a busy target it will emit the running turn's events as if they were this message's; gating it is a follow-up, out of scope here. A message that is a bare slash command (starts with `/`) always routes to tmux, because the socket path sets `skipSlashCommands`, and Claude would otherwise render e.g. `/compact` as literal text instead of running it. Any unrecognized value (a typo'd `"AUTO"`) falls back to `"tmux"` with a one-line warning. |
+| `theme` | string | `"dark"` | Color scheme: `"dark"`, `"light"` or `"system"`. |
+| `hotkeys` | table of strings | `{}` | Overrides TUI shortcuts: action name = key binding (e.g. `delete = "backspace"`); `""` unbinds the action. |
 
 ### Startup naming boundaries
 
@@ -770,7 +774,13 @@ recovery_turn = true        # send one bounded recovery prompt after a conductor
 | `need_retire_cycles` | int | `3` | An unanswered `NEED:` / `[urgent]` / `URGENT:` heartbeat line is forwarded on cycles 1..N-1, replaced once on cycle N by `STILL BLOCKED (N cycles, no reply): <line>`, then dropped until it disappears from a reply. A cycle counts only once the bridge delivered that reply (`tier-filter --ack`), so a channel outage never retires a line unseen. Counts persist on disk (`runtime/human-outbox/<conductor>.need.json`). |
 | `permission_ask` | bool | `true` | Claude conductors (#1358): `conductor setup` writes the mutating agent-deck commands (`session send`/`start`/`stop`/`set`/`move`/`fork`/`remove`/`switch-account`, `launch`, `add`, `mcp attach`/`detach`) into the conductor's `.claude/settings.json` `permissions.ask`. Ask rules prompt in every permission mode, including auto mode. `false` writes no ask list and removes the entries setup wrote before, keeping any you added (a rule of yours that is identical to one of the managed entries, such as `Bash(agent-deck session send *)`, counts as managed and is removed too; write a narrower rule such as `Bash(agent-deck session send prod-*)` to keep a prompt for it); the commands stay off the allow list, so the default mode still prompts for them and auto mode leaves them to its classifier. Takes effect on the next `conductor setup`. |
 | `recovery_turn` | bool | `true` | After an actual start or restart of a Claude or Codex conductor (#2518), agent-deck types one bounded recovery prompt (drain the durable inbox, reconcile saved state with live children, continue only authorized unfinished work) once the composer is empty. It is sent at most once per spawn and never retried; when it cannot be sent safely the CLI prints a warning instead. Set `false` to skip it and wake conductors yourself. Hermes and Pi conductors never get it (warning only). |
-| `telegram`, `slack`, `discord`, `mattermost` | tables | none | The bridge channels, set up by `conductor setup` (see the [conductor guide](../../../docs/guide/conductor.md)). `[conductor.telegram]`: `token`, `user_id`. `[conductor.slack]`: `bot_token`, `app_token`, `channel_id`, `listen_mode`, `allowed_user_ids`, `allow_all_users`, `default_conductor`. `[conductor.discord]`: `bot_token`, `guild_id`, `channel_id`, `user_id`, `listen_mode`, `ignore_replies_to_others`. `[conductor.mattermost]`: `server_url`, `bot_token`, `channel_id`, `user` (the one person the bot obeys), `listen_mode`, `allow_insecure_http`. |
+| `enabled` | bool | none | Deprecated and ignored; still accepted so old configs load. |
+| `heartbeat_interval` | int | unset (off) | Minutes between heartbeat checks; unset or `0` turns them off. |
+| `github_watcher.enabled`, `github_watcher.mode` | bool, string | `false`, `"log"` | The opt-in GitHub event watcher in `conductor/gh-watcher/` (#2134): `enabled` lets `conductor/setup.sh` install it; `mode` is `"log"` or `"dispatch"`. |
+| `telegram.token`, `telegram.user_id` | string, int | none | `[conductor.telegram]`: the bot token from @BotFather and the one user the bot obeys. |
+| `slack.bot_token`, `slack.app_token`, `slack.channel_id`, `slack.listen_mode`, `slack.allowed_user_ids`, `slack.allow_all_users`, `slack.default_conductor` | | none | `[conductor.slack]`: bot token (`xoxb-...`), Socket Mode app token, channel, when to respond (mentions or all), who may command it, and where unprefixed messages go. |
+| `discord.bot_token`, `discord.guild_id`, `discord.channel_id`, `discord.user_id`, `discord.listen_mode`, `discord.ignore_replies_to_others` | | none | `[conductor.discord]`: bot token, server, channel, the one user it obeys, when to respond, and whether to skip replies addressed to others. |
+| `mattermost.server_url`, `mattermost.bot_token`, `mattermost.channel_id`, `mattermost.user`, `mattermost.listen_mode`, `mattermost.allow_insecure_http` | | none | `[conductor.mattermost]`: server base URL, bot token, channel (empty: direct messages), the one person the bot obeys, what to respond to, and whether a plain-http server off localhost is allowed. |
 | `profiles` | []string | `[]` | Deprecated: kept for old configs and ignored; conductors are found through their `meta.json`. |
 
 > **Note:** Each conductor's `heartbeat.sh` honors `[conductor].dir` and self-heals — when you change `dir`, the script content is auto-refreshed by the migration that runs on the next `agent-deck conductor list` / `status` / `setup` / `teardown`. The surface that goes **stale** is the daemon, not the script: the launchd heartbeat plist (and the Linux systemd unit) bakes absolute script/log paths at install time and is regenerated only by `agent-deck conductor setup`. After changing `dir`, re-run `agent-deck conductor setup <name>` per conductor to regenerate and reload the daemon. (A `conductor migrate-dir` helper to automate this is planned.) A `conductor list`/`status` after a dir change will flag a stale heartbeat daemon in its `[migrated]` output.
@@ -1047,6 +1057,42 @@ agent-deck config set display.default_filter active --json
 | `show_pane_titles` | bool | `false` | Shows the dim tmux pane-title (task description) suffix on every session row instead of only the selected row. Also toggleable in the TUI Settings panel (`S`) under **DISPLAY**. |
 | `include_cwd_prefix` | bool | `true` | Show the working-directory prefix (`[<cwd-basename>]`) on session rows/titles. Set `false` to show only the session title. (v1.9.46) |
 | `title_format` | string | `""` | Template for the outer terminal window/tab title using `{group}`, `{project}`, and `{name}` placeholders (e.g. `"{group}/{name}"`). Re-renders live on rename and move-to-group. When unset, the historical `[<project>] <name>` format (and the `include_cwd_prefix` toggle) applies; when set, it takes precedence over `include_cwd_prefix`. |
+
+## [preview] Section
+
+What the TUI's preview pane shows.
+
+```toml
+[preview]
+show_output = true
+show_notes = false
+show_analytics = false
+notes_output_split = 0.33
+
+[preview.analytics]
+show_context_bar = true
+show_tokens = false
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `show_output` | bool | `true` | Terminal output (and the launch animation) in the preview pane. |
+| `show_notes` | bool | `false` | The session notes section. |
+| `show_analytics` | bool | `false` | The analytics panel for Claude sessions. |
+| `notes_output_split` | float | `0.33` | Share of the pane reserved for notes when output is shown too (0.1-0.9). |
+| `analytics.show_context_bar` | bool | `true` | Context window usage bar. |
+| `analytics.show_tokens` | bool | `false` | Token breakdown (in, out, cache, total). |
+| `analytics.show_cost` | bool | `false` | Estimated cost. |
+| `analytics.show_session_info` | bool | `false` | Duration, turns and start time. |
+| `analytics.show_tools` | bool | `false` | Top tool calls. |
+
+## [terminal] Section
+
+Sequences agent-deck writes to your own terminal, outside tmux.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `iterm_badge` | bool | `false` (opt-in) | Sets the iTerm2 badge to the attached session's title while attached and follows Claude renames. No-op outside iTerm2. `AGENTDECK_ITERM_BADGE=1`/`0` overrides it. |
 
 ## [ui] Section
 
@@ -1585,6 +1631,7 @@ options = { "history-limit" = "50000" }   # raw tmux options, applied after agen
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `socket_name` | string | `""` | tmux `-L <name>` selector for every agent-deck spawn. Empty shares the user's default server at `$TMUX_TMPDIR/tmux-<uid>/default`. Set it to isolate agent-deck onto its own tmux server, so its global option and key-binding writes never touch the user's interactive tmux, and a `tmux kill-server` in a shell cannot take managed sessions down. Captured per session at creation time — changing it later does **not** migrate existing sessions. CLI `--tmux-socket <name>` wins over this value. See "Socket Isolation" in docs/guide/sessions.md. |
+| `indic_zero_width_marks` | bool | see the description | Gives Indic spacing vowel signs zero width on the tmux server so glibc tmux lays out Hindi, Bengali or Tamil text the way Claude Code does (#2334). Applied only on tmux versions that support it. |
 | `binaries` | table | — | tmux binary per `-L` socket name, e.g. `binaries = { deck36 = "/usr/local/opt/tmux-3.6/bin/tmux" }`. agent-deck runs that binary for every call on that socket (commands, new-session, attach, control pipes, the version probe that gates `indic_zero_width_marks`). Other sockets and the default server run `tmux` from PATH. A tmux client only talks to a server of its own version (a 3.4 client gets "server exited unexpectedly" from a 3.6a server), so this lets a newer tmux serve one socket while older servers keep running. Move a stopped session there with `agent-deck session set <id> tmux-socket <name>`, then start it. Name the file exactly `tmux`, in a directory of its own: that directory goes first on PATH in the socket's panes so a bare `tmux` there reaches the right server (config load warns otherwise). |
 | `mouse` | bool | `true` | `false` never sets tmux `mouse on`, so the terminal emulator keeps raw control of mouse events — required by the VS Code Linux integrated terminal for click-drag selection. Applies both at session creation and on the reconnect configuration pass. |
 | `inject_status_line` | bool | `true` | `false` leaves the tmux status bar alone, and also disables agent-deck's global tmux notification bar and key bindings, so the runtime stops mutating global tmux options. |

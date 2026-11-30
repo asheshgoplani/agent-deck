@@ -7,7 +7,9 @@
     <p id="ea-closed" class="notice">Sign-up opens soon. Until then, watch
       <a href="{{ site.Params.repo }}/releases">GitHub releases</a> or say hello on
       <a href="https://discord.gg/e4xSs6NBN8">Discord</a>.</p>
-    <form id="ea-form" method="post" accept-charset="UTF-8" target="_blank" hidden novalidate aria-describedby="ea-privacy">
+    {{- $ea := site.Params.earlyAccess }}
+    <form id="ea-form" method="post" accept-charset="UTF-8" hidden novalidate aria-describedby="ea-privacy"
+      data-action="{{ $ea.action }}" data-privacy-ready="{{ if $ea.privacyReady }}true{{ else }}false{{ end }}">
       <div><label class="field" for="ea-email">Email (required)</label>
         <input type="email" id="ea-email" data-key="email" required autocomplete="email" inputmode="email" placeholder="you@example.com"></div>
       <div><label class="field" for="ea-name">Name</label>
@@ -50,6 +52,5 @@
     <p class="edit"><a href="{{ site.Params.editBase }}{{ .Params.source }}">Edit this page on GitHub</a></p>
   </main>
 </div>
-<script src="/site-config.js"></script>
 <script src="/early-access.js"></script>
 {{ end }}

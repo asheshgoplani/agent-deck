@@ -34,3 +34,19 @@ disableHugoGeneratorInject = true
 
 [sitemap]
   changeFreq = "weekly"
+
+# Early-access sign-up (layouts/_default/early-access.html, static/early-access.js).
+[params.earlyAccess]
+  # THE ONE LINE that turns the form on and picks the provider: the action URL
+  # of the provider's form, copied from its embed code. "" = off.
+  #   MailerLite: https://assets.mailerlite.com/jsonp/<account>/forms/<form>/subscribe
+  #   Buttondown: https://buttondown.com/api/emails/embed-subscribe/<username>
+  #   Formspree:  https://formspree.io/f/<form-id>
+  # Its origin becomes the only outside address the site's Content-Security-
+  # Policy lets a page send data to (connect-src, form-action). A host not in
+  # `providers` fails the build.
+  action = ""
+  # true once content/privacy.md names the controller (website/README.md).
+  privacyReady = false
+  # The hosts the form may post to. Adding one is a reviewed code change.
+  providers = ["assets.mailerlite.com", "buttondown.com", "formspree.io"]

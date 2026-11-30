@@ -9,8 +9,9 @@ This page covers agent-deck.com. The Agent Deck program itself is covered by
 
 ## Browsing this site
 
-- No cookies, no analytics, no tracking scripts, no third-party fonts. The only scripts are this
-  site's own two files, which run in your browser and send nothing anywhere by themselves.
+- No cookies, no analytics, no tracking scripts, no third-party fonts. The only script is this
+  site's own sign-up script; the site's security policy lets pages send data nowhere except
+  the sign-up provider below, and nowhere at all while sign-up is closed.
 - The site is static and hosted on GitHub Pages. GitHub receives the usual web request data
   (IP address, browser, the page you asked for) to serve it; see GitHub's privacy statement.
 - Some pages show images and a video hosted elsewhere: GitHub (screenshots, the demo video),
@@ -38,6 +39,6 @@ This page covers agent-deck.com. The Agent Deck program itself is covered by
 ## Who is responsible
 
 <!-- Replace this paragraph with the controller's name, postal address and a contact email
-     before turning the sign-up form on (site-config.js). See website/README.md, "Going live". -->
+     before turning the sign-up form on (params.earlyAccess in website/hugo.toml). See website/README.md, "Going live". -->
 The controller's name, address and contact email are added here before the sign-up form opens.
 Until then the form is switched off.
