@@ -320,3 +320,155 @@ func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
 		})
 	}
 }
+
+// foldRunes cuts s into lines of at most width runes, as a terminal or a TUI
+// composer wraps an echoed prompt.
+func foldRunes(s string, width int) []string {
+	runes := []rune(s)
+	var lines []string
+	for len(runes) > width {
+		lines = append(lines, string(runes[:width]))
+		runes = runes[width:]
+	}
+	return append(lines, string(runes))
+}
+
+// A tool may echo its prompt wrapped across lines, upper-cased or with
+// punctuation around its words. Error text and pane output are persisted in
+// the spawn-failure record and the lifecycle log, so no piece of such an echo
+// may reach them, while the lines around it must stay.
+func TestSpawnDiagnostics_WrappedPromptEchoIsWithheld(t *testing.T) {
+	withTempHome(t)
+	const (
+		cjkPrompt   = "東京の倉庫にある在庫を全部来週の月曜日までに大阪へ移して"
+		shortWords  = "my pin is 123 ok do it now so we can go to the bar at 5 pm"
+		tokenPrompt = "fetch https://example.invalid/ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz and sum it"
+	)
+	cases := []struct {
+		name, prompt string
+		echo         []string
+	}{
+		{"folded at 11 columns", promptRedactionQuery, foldRunes(promptRedactionQuery, 11)},
+		{"CJK prompt folded at 7 runes", cjkPrompt, foldRunes(cjkPrompt, 7)},
+		{"short words folded at 12 columns", shortWords, foldRunes(shortWords, 12)},
+		{"long token folded at 40 columns", tokenPrompt, foldRunes(tokenPrompt, 40)},
+		{"upper-cased echo", promptRedactionQuery, []string{"> " + strings.ToUpper(promptRedactionQuery)}},
+		{"punctuation around the words", promptRedactionQuery, []string{"> don't, share: the ZEBRA launch-plan!"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inst := &Instance{ID: "prompt-redact-wrapped", Title: "t", Tool: "claude", StartupQuery: tc.prompt}
+			t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+			errText := "wrapper failed before start\n" + strings.Join(tc.echo, "\n") + "\nexit status 7"
+			for sink, record := range map[string]func(){
+				"prepare": func() { inst.recordPrepareFailure("bash -c true", errors.New(errText)) },
+				"tmux":    func() { inst.recordTmuxStartFailure("bash -c true", errors.New(errText)) },
+			} {
+				record()
+				rec := inst.SpawnFailure()
+				if rec == nil {
+					t.Fatalf("%s: precondition: no record written", sink)
+				}
+				persisted := rec.DyingOutput + "\n" + rec.FormatForDisplay() + "\n" + readLifecycleLog(t)
+				for _, line := range tc.echo {
+					if piece := strings.TrimSpace(line); piece != "" && strings.Contains(persisted, piece) {
+						t.Errorf("%s: a piece of the echoed prompt %q was persisted:\n%s", sink, piece, rec.DyingOutput)
+					}
+				}
+				for _, keep := range []string{"wrapper failed before start", "exit status 7"} {
+					if !strings.Contains(rec.DyingOutput, keep) {
+						t.Errorf("%s: the unrelated line %q was withheld:\n%s", sink, keep, rec.DyingOutput)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A launch message shares common words with ordinary error lines. Those lines
+// are the reason the diagnostic exists and must not be withheld for sharing a
+// single word with the prompt.
+func TestSpawnDiagnostics_UnrelatedErrorLinesSurvive(t *testing.T) {
+	withTempHome(t)
+	const message = "Investigate why the claude command fails with a permission error, check the config file and report what you found. Do not push."
+	inst := &Instance{ID: "prompt-redact-overredact", Title: "t", Tool: "claude", StartupQuery: message}
+	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+	lines := []string{
+		"No such file or directory",
+		"Error: EACCES: permission denied, open '/srv/app/settings.json'",
+		"/bin/sh: 1: helper: Permission denied",
+		"error: could not read config",
+	}
+	inst.recordPrepareFailure("bash -c true", errors.New(strings.Join(lines, "\n")))
+	rec := inst.SpawnFailure()
+	if rec == nil {
+		t.Fatal("precondition: no record written")
+	}
+	for _, line := range lines {
+		if !strings.Contains(rec.DyingOutput, line) {
+			t.Errorf("the unrelated line %q was withheld:\n%s", line, rec.DyingOutput)
+		}
+	}
+}
+
+// A command that carries the prompt both as the last argument and earlier (an
+// option value) must not keep the earlier copy once the last one is cut out.
+func TestSpawnDiagnostics_PromptEarlierInCommandIsWithheld(t *testing.T) {
+	withTempHome(t)
+	inst := &Instance{ID: "prompt-redact-twice", Title: "t", Tool: "claude", StartupQuery: promptRedactionQuery}
+	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+	quoted := shellescape.Quote(promptRedactionQuery)
+	command := `exec claude --append-system-prompt ` + quoted + ` --session-id "abc" ` + quoted
+	inst.recordPrepareFailure(command, errors.New("wrapper failed"))
+	rec := inst.SpawnFailure()
+	if rec == nil {
+		t.Fatal("precondition: no prepare_failed record written")
+	}
+	assertNoPromptText(t, "prepare-failure record command", rec.Command)
+	inst.recordTmuxStartFailure(command, errors.New("tmux failed"))
+	rec = inst.SpawnFailure()
+	if rec == nil {
+		t.Fatal("precondition: no tmux_start_failed record written")
+	}
+	assertNoPromptText(t, "tmux-failure record command", rec.Command)
+	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
+}
+
+// A pane that prints its arguments folded at 7 columns, as a narrow terminal
+// wraps an echoed prompt, dies at once. No folded piece of the prompt may
+// reach the record, its display or the lifecycle log.
+func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := isolatedHomeDir(t)
+	installClaudeHooks(t, home)
+	inst := newGuardInstance(t, home)
+	inst.ID = "prompt-redact-pane-wrapped"
+	inst.StartupQuery = promptRedactionQuery
+	inst.Wrapper = `sh -c 'echo prompt-redact-dying; for a; do printf "%s\n" "$a" | fold -w 7; done; sleep 1; exit 7' sh {command}`
+	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+	if err := inst.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() { _ = inst.Kill() }()
+
+	var rec *SpawnFailureRecord
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec = inst.SpawnFailure(); rec != nil && rec.Reason == "spawn_died_fast" {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if rec == nil || rec.Reason != "spawn_died_fast" {
+		t.Fatalf("precondition: no spawn_died_fast record within the deadline, got %+v", rec)
+	}
+	if !strings.Contains(rec.DyingOutput, "prompt-redact-dying") {
+		t.Fatalf("precondition: the pane output was not captured:\n%s", rec.DyingOutput)
+	}
+	persisted := rec.DyingOutput + "\n" + rec.FormatForDisplay() + "\n" + readLifecycleLog(t)
+	for _, line := range foldRunes(promptRedactionQuery, 7) {
+		if piece := strings.TrimSpace(line); piece != "" && strings.Contains(persisted, piece) {
+			t.Errorf("a folded piece of the prompt %q was persisted:\n%s", piece, rec.DyingOutput)
+		}
+	}
+}
