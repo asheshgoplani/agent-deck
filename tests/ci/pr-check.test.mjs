@@ -157,7 +157,10 @@ test('size: an author with a merged PR, or a linked size-ok issue, gets only a n
   r = evaluate({ ...big, authorMergedCount: 0, linkedIssues: [{ number: 3, labels: ['bug'] }] });
   assert.deepEqual(ids(r), ['size']);
   r = evaluate({ ...big, authorMergedCount: null });
-  assert.deepEqual(ids(r), ['size'], 'unknown merged count is treated as none');
+  assert.deepEqual(r.returns, [], 'unknown merged count (failed search) is never a return');
+  assert.equal(r.notes[0].id, 'size');
+  assert.match(r.notes[0].why, /could not read your merged-PR history/);
+  assert.deepEqual(ids(evaluate({ pr: big.pr, files: big.files })), [], 'omitted count = unknown');
 });
 
 // ------------------------------------------------------------ fail-open
@@ -248,7 +251,7 @@ test('comment never echoes PR-provided text; only allowlisted marker values', ()
     assert.ok(!c.includes('<img'), c);
     assert.ok(!c.includes('@maintainer'), c);
     assert.ok(c.trimEnd().endsWith('<!-- pr-check -->'));
-    assert.equal(c.split('<!--').length - 1, 1, 'only the pr-check marker comment');
+    assert.deepEqual(c.match(/<!--[^]*?-->/g), ['<!-- pr-check:hold -->', '<!-- pr-check -->'], 'only our fixed hidden markers');
   }
   assert.ok(ids(r).includes('junk-files') && ids(r).includes('size') && ids(r).includes('headings'));
 });
@@ -292,7 +295,7 @@ function writeTranscript(dir, sid, lines) {
 const LEAKS = ['/home/', 'alice', '123456789012', 'secret', 'deckbox', 'us-east-1', 'arn', 'profile', '\n', 'Claude', ' ' + 'x'];
 
 function assertClean(marker) {
-  assert.match(marker, /^<!-- gate:ai=\S+ model=\S+ model_src=\S+ tool=\S+ agent-deck=\S+ intent=\S+ -->$/);
+  assert.match(marker, /^<!-- gate:(ai=(human|assisted|authored) )?model=\S+ model_src=\S+ tool=\S+ agent-deck=\S+ intent=\S+ -->$/);
   assert.equal(marker.split('-->').length, 2, 'exactly one -->');
   const vals = [...marker.matchAll(/[ :]([a-z_-]+)=(\S+)/g)].map(m => m[2]);
   for (const v of vals) assert.match(v, /^[a-z0-9._-]{1,40}$/, v);
@@ -329,7 +332,7 @@ test('makeMarker: transcript model with uppercase/space/newline/--> injection be
     writeTranscript(d, 's', [{ type: 'assistant', message: { model: bad } }]);
     const m = makeMarker({ CLAUDE_CONFIG_DIR: d, CLAUDE_SESSION_ID: 's' }, {});
     const vals = assertClean(m);
-    if (bad === 'Claude Opus') assert.equal(vals[1], 'unsure');
+    if (bad === 'Claude Opus') assert.equal(vals[0], 'unsure');
     assert.ok(!m.includes('alice') && !m.includes('<img'), m);
   }
 });
@@ -337,7 +340,7 @@ test('makeMarker: transcript model with uppercase/space/newline/--> injection be
 test('makeMarker: ANTHROPIC_MODEL Bedrock ARN reduces to the bare model id, never the account', () => {
   const arn = 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-1-20250805-v1:0';
   const m = makeMarker({ ANTHROPIC_MODEL: arn }, {});
-  assert.match(m, / model=claude-opus-4-1-20250805 model_src=env /);
+  assert.match(m, /[ :]model=claude-opus-4-1-20250805 model_src=env /);
   assert.ok(!m.includes('123456789012') && !m.includes('us-east-1') && !m.includes('arn'));
   assert.equal(reduceModelId('us.anthropic.claude-sonnet-4-5-20250929-v1:0'), 'claude-sonnet-4-5-20250929');
   assert.equal(reduceModelId('eu.anthropic.claude-3-7-sonnet-20250219-v1:0'), 'claude-3-7-sonnet-20250219');
@@ -362,9 +365,9 @@ test('makeMarker: hostile tool, version and env never leak', () => {
   };
   const m = makeMarker(hostile, { agentDeckVersionOutput: 'built by alice@deckbox.local in /home/alice\n-->', ai: 'authored\n-->', intent: true });
   const vals = assertClean(m);
-  assert.deepEqual(vals, ['unsure', 'unsure', 'none', 'unsure', 'unsure', 'yes']);
+  assert.deepEqual(vals, ['unsure', 'none', 'unsure', 'unsure', 'yes']);
   for (const l of LEAKS) if (l !== ' x' && l !== 'Claude') assert.ok(!m.includes(l), l + ' in ' + m);
-  assert.equal(makeMarker({}, {}), '<!-- gate:ai=unsure model=unsure model_src=none tool=unsure agent-deck=unsure intent=no -->');
+  assert.equal(makeMarker({}, {}), '<!-- gate:model=unsure model_src=none tool=unsure agent-deck=unsure intent=no -->');
 });
 
 // ------------------------------------------------------------ CLI
@@ -522,8 +525,9 @@ test('pr-check.yml: trigger, permissions exactly, base-only sparse checkout, no 
   const gs = job.steps.find(s => /^actions\/github-script@/.test(s.uses || ''));
   assert.equal(gs.env.PR_CHECK_MODE, '${{ vars.PR_CHECK_MODE }}');
   assert.ok(!gs.with.script.includes('${{'), 'no expressions inside the script');
-  // bot-sender runs: own concurrency group, never cancel a real run
-  assert.match(y.concurrency.group, /sender\.type == 'Bot' && format\('bot-\{0\}', github\.run_id\)/);
+  // one group per PR (runs never overlap, so the last to finish is the newest);
+  // a bot run never cancels a running one, a human event cancels any
+  assert.equal(y.concurrency.group, 'pr-check-${{ github.event.pull_request.number }}');
   assert.equal(y.concurrency['cancel-in-progress'], "${{ github.event.sender.type != 'Bot' }}");
   assert.ok(!/convertPullRequestToDraft|pulls\.update|state: 'closed'/.test(raw + fs.readFileSync(MJS, 'utf8')), 'no close, no draft');
 });
@@ -673,7 +677,7 @@ test('workflow: merged-count search uses the login as data; size-ok issue and du
   const pr = mkPR({ body: body() + '\nFixes #41\n', changed_files: 60 });
   const s = makeGitHub({
     pr, files: many(60), merged: 0,
-    closing: [{ number: 40, labels: { nodes: [{ name: 'size-ok' }] } }],
+    closing: [{ number: 40, repository: { nameWithOwner: 'asheshgoplani/agent-deck' }, labels: { nodes: [{ name: 'size-ok' }] } }],
     issues: { 41: { labels: [{ name: 'bug' }] } },
     openPrs: [{ number: 8, body: 'Closes #41' }, { number: 7, body: 'Fixes #41' }],
   });
@@ -703,6 +707,107 @@ test('workflow: a draft fetched fresh is skipped without writes', async () => {
   const core = await runWorkflow('enforce', s);
   assert.equal(core.failed, null);
   assert.deepEqual(s.calls.map(c => c[0]), ['pulls.get']);
+});
+
+// ------------------------------------------------------------ round-1 review fixes
+
+test('workflow: a size-ok issue from another repository never exempts size (only this repo\'s closing issues count)', async () => {
+  const foreign = [{ number: 40, repository: { nameWithOwner: 'outsider/own-repo' }, labels: { nodes: [{ name: 'size-ok' }] } }];
+  const s = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60), merged: 0, closing: foreign,
+    openPrs: [{ number: 8, body: 'Fixes #40' }] });
+  const core = await runWorkflow('enforce', s);
+  assert.match(core.failed || '', /returned this PR: size/);
+  const c = writes(s.calls, 'createComment')[0].body;
+  assert.doesNotMatch(c, /duplicate-issue/, 'a foreign issue number never feeds the duplicate lookup');
+  assert.equal(writes(s.calls, 'pulls.list').length, 0);
+  // a node with no repository field is dropped too
+  const s2 = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60), merged: 0, closing: [{ number: 40, labels: { nodes: [{ name: 'size-ok' }] } }] });
+  assert.match((await runWorkflow('enforce', s2)).failed || '', /size/);
+  // same repo, case-insensitive: still honoured
+  const s3 = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60), merged: 0,
+    closing: [{ number: 40, repository: { nameWithOwner: 'AsheshGoplani/Agent-Deck' }, labels: { nodes: [{ name: 'size-ok' }] } }] });
+  assert.equal((await runWorkflow('enforce', s3)).failed, null);
+});
+
+test('workflow: maintainer-review is removed when the hold no longer applies, only if pr-check added it', async () => {
+  const ours = { id: 9, user: { login: 'github-actions[bot]' }, body: renderComment(evaluate({ pr: mkPR(), files: [f('.github/x.yml')], authorMergedCount: 0 }), 'enforce') };
+  assert.match(ours.body, /<!-- pr-check:hold -->/);
+  const pr = mkPR({ labels: [{ name: 'maintainer-review' }] });
+  const s = makeGitHub({ pr, files: [f('a.go')], comments: [ours] });
+  await runWorkflow('enforce', s);
+  assert.deepEqual(writes(s.calls, 'removeLabel').map(a => a.name), ['maintainer-review']);
+  assert.doesNotMatch(writes(s.calls, 'updateComment')[0].body, /pr-check:hold/);
+  // added by hand (no earlier hold in our comment): kept
+  const s2 = makeGitHub({ pr, files: [f('a.go')], comments: [{ id: 9, user: { login: 'github-actions[bot]' }, body: 'old <!-- pr-check -->' }] });
+  await runWorkflow('enforce', s2);
+  assert.equal(writes(s2.calls, 'removeLabel').length, 0);
+  // a hold marker in someone else's comment never removes it
+  const s3 = makeGitHub({ pr, files: [f('a.go')], comments: [{ id: 3, user: { login: 'evil' }, body: '<!-- pr-check:hold --> <!-- pr-check -->' }] });
+  await runWorkflow('enforce', s3);
+  assert.equal(writes(s3.calls, 'removeLabel').length, 0);
+  // hold still applies: kept
+  const s4 = makeGitHub({ pr, files: [f('.github/x.yml')], comments: [ours] });
+  await runWorkflow('enforce', s4);
+  assert.equal(writes(s4.calls, 'removeLabel').length, 0);
+});
+
+test('workflow: a PR that becomes exempt has its earlier pr-check comment rewritten, never a new one', async () => {
+  const old = { id: 4, user: { login: 'github-actions[bot]' }, body: renderComment(evaluate({ pr: mkPR({ body: '' }), files: [f('a.go')], authorMergedCount: 0 }), 'enforce') };
+  for (const pr of [mkPR({ body: '', labels: [{ name: 'bad-gate' }, { name: 'returned' }] }), mkPR({ body: '', author_association: 'COLLABORATOR' })]) {
+    const s = makeGitHub({ pr, files: [f('a.go')], comments: [old] });
+    const core = await runWorkflow('enforce', s);
+    assert.equal(core.failed, null);
+    const up = writes(s.calls, 'updateComment');
+    assert.equal(up.length, 1);
+    assert.equal(up[0].comment_id, 4);
+    assert.match(up[0].body, /pr-check does not apply to this PR/);
+    assert.doesNotMatch(up[0].body, /to fix before review/);
+    assert.ok(up[0].body.endsWith('<!-- pr-check -->'));
+    assert.equal(writes(s.calls, 'createComment').length, 0);
+  }
+});
+
+test('workflow: a failed or odd merged-PR search never returns a large PR; underscore logins are searched', async () => {
+  const s = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60) });
+  s.github.rest.search.issuesAndPullRequests = async () => { throw new Error('API rate limit exceeded'); };
+  const core = await runWorkflow('enforce', s);
+  assert.equal(core.failed, null);
+  assert.match(writes(s.calls, 'createComment')[0].body, /could not read your merged-PR history/);
+  const s2 = makeGitHub({ pr: mkPR({ changed_files: 60 }), files: many(60) });
+  s2.github.rest.search.issuesAndPullRequests = async () => ({ data: {} });
+  assert.equal((await runWorkflow('enforce', s2)).failed, null, 'missing total_count = unknown');
+  const s3 = makeGitHub({ pr: mkPR({ changed_files: 60, user: { login: 'jdoe_acme', type: 'User' } }), files: many(60), merged: 2 });
+  assert.equal((await runWorkflow('enforce', s3)).failed, null);
+  assert.equal(writes(s3.calls, 'search')[0].q, 'is:pr is:merged author:jdoe_acme repo:asheshgoplani/agent-deck');
+});
+
+test('makeMarker: hostname-shaped tool or model values become unsure; only known tools pass', () => {
+  for (const host of ['deckbox.local', 'host.example.com', 'build-01.corp.internal', '10.0.0.1', 'ip-10-0-0-1', 'my-laptop']) {
+    const d = sandbox();
+    writeTranscript(d, 's', [{ type: 'assistant', message: { model: host } }]);
+    const m = makeMarker({ CLAUDE_CONFIG_DIR: d, CLAUDE_SESSION_ID: 's', AGENTDECK_TOOL: host, ANTHROPIC_MODEL: host },
+      { agentDeckVersionOutput: 'agent-deck v1.2.3-' + host });
+    assertClean(m);
+    assert.ok(!m.includes(host), host + ' leaked: ' + m);
+    assert.match(m, /model=unsure model_src=none tool=unsure agent-deck=1\.2\.3 /);
+  }
+  for (const t of ['claude', 'codex', 'gemini', 'opencode', 'kimi', 'shell', 'CLAUDE']) {
+    assert.match(makeMarker({ AGENTDECK_TOOL: t }, {}), new RegExp(' tool=' + t.toLowerCase() + ' '));
+  }
+  assert.match(makeMarker({ AGENTDECK_TOOL: 'myclaude' }, {}), / tool=unsure /, 'custom tool names are not copied');
+  for (const ok of ['claude-opus-4-5-20251101', 'gpt-5.1-codex', 'gemini-2.5-pro', 'o3', 'qwen3-coder']) {
+    assert.match(makeMarker({ ANTHROPIC_MODEL: ok }, {}), new RegExp('model=' + ok.replace(/\./g, '\\.') + ' model_src=env'));
+  }
+  assert.equal(pc.parseAgentDeckVersion('agent-deck v1.2.3-rc.1'), '1.2.3-rc.1');
+});
+
+test('makeMarker: ai is one of human|assisted|authored or left out, never another value', () => {
+  assert.match(makeMarker({}, { ai: 'authored' }), /^<!-- gate:ai=authored model=/);
+  for (const ai of [undefined, null, 'unsure', 'none', 'AUTHORED']) {
+    const m = makeMarker({}, { ai });
+    assert.ok(!m.includes('ai='), m);
+    assert.deepEqual(Object.keys(parseMarker(m)).sort(), ['agent-deck', 'intent', 'model', 'model_src', 'tool']);
+  }
 });
 
 // ------------------------------------------------------------ self-check.sh
@@ -749,7 +854,7 @@ test('self-check --pr-body creates the draft and writes the marker as the last l
   let r = selfCheck(repo, ['--pr-body', bodyFile], env);
   assert.ok(fs.existsSync(bodyFile), r.stdout + r.stderr);
   let lines = fs.readFileSync(bodyFile, 'utf8').trimEnd().split('\n');
-  assert.equal(lines.at(-1), '<!-- gate:ai=unsure model=claude-opus-4-1-20250805 model_src=env tool=claude agent-deck=1.16.42 intent=no -->');
+  assert.equal(lines.at(-1), '<!-- gate:model=claude-opus-4-1-20250805 model_src=env tool=claude agent-deck=1.16.42 intent=no -->');
   assert.equal(lines.filter(l => l.includes('gate:')).length, 1);
   assert.equal(r.status, 1, 'unfilled template fails');
   assert.match(r.stdout, /^FAIL  pr-check\/ai-box/m);

@@ -25,9 +25,12 @@ name: PR check
 # data in JavaScript; none of it reaches a shell. No secrets are used.
 #
 # Bot edits (for example a review bot editing the body) are not skipped: a
-# skipped run would count as a pass of a red required check. They run in their
-# own concurrency group so they never cancel a real run, and they do not
-# rewrite an unchanged comment.
+# skipped run would count as a pass of a red required check. All runs of one PR
+# share one concurrency group, so they never overlap and the last one to finish
+# is the newest. A bot run never cancels a running one (it waits); a human
+# event cancels whatever is running, bot or not. A waiting run may be replaced
+# by a newer one, which is safe because every run reads the PR fresh from the
+# API. Runs do not rewrite an unchanged comment.
 
 on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] metadata only, base checkout, no PR code
@@ -36,7 +39,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: pr-check-${{ github.event.pull_request.number }}-${{ github.event.sender.type == 'Bot' && format('bot-{0}', github.run_id) || 'main' }}
+  group: pr-check-${{ github.event.pull_request.number }}
   cancel-in-progress: ${{ github.event.sender.type != 'Bot' }}
 
 jobs:
