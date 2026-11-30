@@ -23,10 +23,9 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/harness"
 
-	dark "github.com/thiagokokada/dark-mode-go"
-
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
+	"github.com/asheshgoplani/agent-deck/internal/darkmode"
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
@@ -5683,7 +5682,7 @@ func ResolveTheme() string {
 		}
 	}
 
-	isDark, err := dark.IsDarkMode()
+	isDark, err := darkmode.IsDarkMode()
 	if err != nil {
 		return "dark"
 	}
