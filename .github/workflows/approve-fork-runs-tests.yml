@@ -1,6 +1,7 @@
 # Tests for the fork-run approval: scripts/maintainer/approve-fork-runs.sh
-# against a stub gh, the mode switch of approve-fork-runs.yml with a stub
-# script, and a scan of every workflow proving each repo-local script it runs
+# against a stub gh, approve-fork-runs.yml with a stub script (a dry-run
+# report that can never pass --approve and has no write permission), and a
+# scan of every workflow proving each repo-local script it runs
 # is in the script's SENSITIVE_RE (so a new CI script cannot silently become
 # auto-approvable). Plain bash and node, no live GitHub calls, read-only token.
 #
