@@ -2,8 +2,8 @@ name: Issue Intake
 
 # Auto-labels newly opened issues so nothing sits unlabeled and invisible to
 # the drain sweeps (#2128). Only issues with zero labels are touched: they get
-# "triage" plus one advisory type label from a keyword heuristic. Labels are only ever added, never removed, and no
-# comment is posted.
+# "triage" plus one advisory type label from a keyword heuristic. Labels are
+# only ever added, never removed, and no comment is posted.
 
 on:
   issues:
