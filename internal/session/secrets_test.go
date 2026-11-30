@@ -638,7 +638,7 @@ func TestSecretEnv_UnappliedRefClearsLowerLayerValue(t *testing.T) {
 func TestSecretEnv_LiveRestartNoValueInArgvOrLogs(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	store := secretsUseConfig(t, nil)
-	const value = "sk-live-SECRET-c0ffee"
+	const value = "live-SECRET-c0ffee-value"
 	secretsSet(t, store, "live", value)
 
 	projectDir := t.TempDir()
