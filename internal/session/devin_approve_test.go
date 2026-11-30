@@ -137,17 +137,41 @@ func TestDevinOwnedSession_InProcessPaneIgnoresUnrelatedDaemon(t *testing.T) {
 	}
 }
 
-func TestIsDevinProcessArgs(t *testing.T) {
-	for args, want := range map[string]bool{
-		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin acp --process-model=in-process": true,
-		"devin --resume luminous-macaroni --permission-mode dangerous":                                 true,
-		"-bash":                        false,
-		"/usr/bin/python3 devin.py":    false,
-		"go test ./internal/devin/...": false,
-		"":                             false,
+// The devin check reads the executable name (ps ucomm), not the first argv
+// field, so devin installed under a path with a space still counts.
+func TestDevinOwnedSession_DevinUnderPathWithSpace(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	writeDevinFixtureSession(t, dbPath, "spaced-install", ws, time.Now(), time.Now(), "")
+	writeDevinLock(t, dbPath, "spaced-install", 1201)
+	inst := &Instance{ID: "devin-spaced-path", Tool: "devin", ProjectPath: ws, LastStartedAt: time.Now().Add(-time.Minute)}
+	withDevinPaneTrees(t, map[string][]int{inst.ID: {1200, 1201}})
+	withDevinProcesses(t, map[int]devinProcess{
+		1200: {comm: "devin", args: "/Users/me/My Apps/devin"},
+		1201: {comm: "devin", args: "/Users/me/My Apps/devin acp --process-model=in-process"},
+	})
+	inst.UpdateDevinSession()
+	if got := inst.devinBindingID(); got != "spaced-install" {
+		t.Fatalf("bound %q, want spaced-install held by devin under a path with a space", got)
+	}
+}
+
+func TestIsDevinProcess(t *testing.T) {
+	for _, tc := range []struct {
+		p    devinProcess
+		want bool
+	}{
+		{devinProcess{"devin", "/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin acp --process-model=in-process"}, true},
+		{devinProcess{"devin", "devin --resume luminous-macaroni --permission-mode dangerous"}, true},
+		{devinProcess{"devin", "/Users/me/My Apps/devin acp --process-model=in-process"}, true},
+		{devinProcess{"bash", "-bash"}, false},
+		{devinProcess{"python3", "/usr/bin/python3 devin.py"}, false},
+		{devinProcess{"go", "go test ./internal/devin/..."}, false},
+		{devinProcess{}, false},
 	} {
-		if got := isDevinProcessArgs(args); got != want {
-			t.Errorf("isDevinProcessArgs(%q) = %v, want %v", args, got, want)
+		if got := isDevinProcess(tc.p); got != tc.want {
+			t.Errorf("isDevinProcess(%+v) = %v, want %v", tc.p, got, tc.want)
 		}
 	}
 }
@@ -206,16 +230,25 @@ func TestClearDevinBinding_FailedSaveKeepsBinding(t *testing.T) {
 	}
 }
 
-func TestIsDevinDaemonArgs(t *testing.T) {
-	for args, want := range map[string]bool{
-		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin daemon run --for-client": true,
-		"devin --process-model=daemon":                        false,
-		"devin daemon status":                                 false,
-		"/opt/devin/bin/devin acp --process-model=in-process": false,
-		"-bash daemon run":                                    false,
+func TestIsDevinDaemonAndInProcessAgent(t *testing.T) {
+	for _, tc := range []struct {
+		p                 devinProcess
+		daemon, inProcess bool
+	}{
+		{devinProcess{"devin", "/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin daemon run --for-client"}, true, false},
+		{devinProcess{"devin", "/Users/me/My Apps/devin daemon run --for-client"}, true, false},
+		{devinProcess{"devin", "devin --process-model=daemon"}, false, false},
+		{devinProcess{"devin", "devin daemon status"}, false, false},
+		{devinProcess{"devin", "/opt/devin/bin/devin acp --process-model=in-process"}, false, true},
+		{devinProcess{"devin", "/Users/me/My Apps/devin acp --process-model=in-process"}, false, true},
+		{devinProcess{"bash", "-bash daemon run"}, false, false},
+		{devinProcess{"bash", "bash acp --process-model=in-process"}, false, false},
 	} {
-		if got := isDevinDaemonArgs(args); got != want {
-			t.Errorf("isDevinDaemonArgs(%q) = %v, want %v", args, got, want)
+		if got := isDevinDaemon(tc.p); got != tc.daemon {
+			t.Errorf("isDevinDaemon(%+v) = %v, want %v", tc.p, got, tc.daemon)
+		}
+		if got := isDevinInProcessAgent(tc.p); got != tc.inProcess {
+			t.Errorf("isDevinInProcessAgent(%+v) = %v, want %v", tc.p, got, tc.inProcess)
 		}
 	}
 }

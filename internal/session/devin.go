@@ -410,56 +410,77 @@ var devinPaneProcessTree = func(i *Instance) ([]int, error) {
 	return i.collectTmuxPaneProcessTreePIDs(nil)
 }
 
-// devinProcessArgs returns the command lines of the live processes among
-// pids, read with one ps call; a dead PID is absent. A stale lock keeps a
-// dead PID, and the OS can reuse it for an unrelated process, so a lock
-// proves ownership only while a devin process holds it. Tests replace it.
-var devinProcessArgs = func(pids []int) map[int]string {
-	out := map[int]string{}
+// devinProcess is one live process as ps reports it: comm is the
+// executable's own name (ps ucomm, no path), args the full command line.
+type devinProcess struct {
+	comm, args string
+}
+
+// devinProcesses returns the live processes among pids, read with one ps
+// call; a dead PID is absent. A stale lock keeps a dead PID, and the OS can
+// reuse it for an unrelated process, so a lock proves ownership only while a
+// devin process holds it. Tests replace it.
+var devinProcesses = func(pids []int) map[int]devinProcess {
 	if len(pids) == 0 {
-		return out
+		return map[int]devinProcess{}
 	}
 	list := make([]string, len(pids))
 	for k, pid := range pids {
 		list[k] = strconv.Itoa(pid)
 	}
 	// #nosec G204 -- "ps" is a fixed binary; the only args are integer PIDs.
-	raw, err := exec.Command("ps", "-o", "pid=,args=", "-p", strings.Join(list, ",")).Output()
-	if err != nil && len(raw) == 0 {
-		return out // ps exits non-zero when none of the PIDs is alive
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		pidField, args, ok := strings.Cut(strings.TrimSpace(line), " ")
+	raw, _ := exec.Command("ps", "-o", "pid=,ucomm=,args=", "-p", strings.Join(list, ",")).Output()
+	// ps exits non-zero when some PID is not alive; the live ones are still
+	// printed, so the output is parsed either way.
+	return parseDevinProcesses(string(raw))
+}
+
+// parseDevinProcesses parses "pid ucomm args" lines. ucomm is the bare
+// executable name, so a space in it would only split a name that is not
+// "devin" anyway.
+func parseDevinProcesses(raw string) map[int]devinProcess {
+	out := map[int]devinProcess{}
+	for _, line := range strings.Split(raw, "\n") {
+		pidField, rest, ok := strings.Cut(strings.TrimSpace(line), " ")
 		if !ok {
 			continue
 		}
-		if pid, err := strconv.Atoi(pidField); err == nil {
-			out[pid] = strings.TrimSpace(args)
+		pid, err := strconv.Atoi(pidField)
+		if err != nil {
+			continue
 		}
+		comm, args, _ := strings.Cut(strings.TrimSpace(rest), " ")
+		out[pid] = devinProcess{comm: comm, args: strings.TrimSpace(args)}
 	}
 	return out
 }
 
-// isDevinProcessArgs reports whether a process command line runs the devin
-// binary: its executable's basename is "devin".
-func isDevinProcessArgs(args string) bool {
-	fields := strings.Fields(args)
-	return len(fields) > 0 && filepath.Base(fields[0]) == "devin"
+// isDevinProcess reports whether a process runs the devin binary, by its
+// executable name. The command line's first field is not used: devin
+// installed under a path with a space, or started through a wrapper that
+// rewrites argv, still runs an executable named devin.
+func isDevinProcess(p devinProcess) bool {
+	return p.comm == "devin"
 }
 
-// isDevinInProcessAgentArgs reports whether a devin command line is an
-// in-process agent ("devin acp --process-model=in-process"), the child a
-// pane's own devin starts when it does not use the shared daemon.
-func isDevinInProcessAgentArgs(args string) bool {
-	fields := strings.Fields(args)
-	return isDevinProcessArgs(args) && len(fields) >= 2 && fields[1] == "acp" && slices.Contains(fields[2:], "--process-model=in-process")
+// isDevinInProcessAgent reports whether a devin process is an in-process
+// agent ("devin acp --process-model=in-process"), the child a pane's own
+// devin starts when it does not use the shared daemon.
+func isDevinInProcessAgent(p devinProcess) bool {
+	fields := strings.Fields(p.args)
+	return isDevinProcess(p) && slices.Contains(fields, "acp") && slices.Contains(fields, "--process-model=in-process")
 }
 
-// isDevinDaemonArgs reports whether a devin command line is the shared
-// agent daemon ("devin daemon run --for-client").
-func isDevinDaemonArgs(args string) bool {
-	fields := strings.Fields(args)
-	return isDevinProcessArgs(args) && len(fields) >= 3 && fields[1] == "daemon" && fields[2] == "run"
+// isDevinDaemon reports whether a devin process is the shared agent daemon
+// ("devin daemon run --for-client").
+func isDevinDaemon(p devinProcess) bool {
+	fields := strings.Fields(p.args)
+	for k := 0; k+1 < len(fields); k++ {
+		if fields[k] == "daemon" && fields[k+1] == "run" {
+			return isDevinProcess(p)
+		}
+	}
+	return false
 }
 
 // devinSessionLocksDir is where Devin keeps one <session-id>.lock per held
@@ -532,10 +553,10 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 			lockPIDs = append(lockPIDs, pid)
 		}
 	}
-	args := devinProcessArgs(append(lockPIDs, pids...))
+	procs := devinProcesses(append(lockPIDs, pids...))
 	paneInProcess := false
 	for _, pid := range pids {
-		if isDevinInProcessAgentArgs(args[pid]) {
+		if isDevinInProcessAgent(procs[pid]) {
 			paneInProcess = true
 			break
 		}
@@ -543,11 +564,11 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 	held := map[string]bool{}
 	daemonHeld := false
 	for id, pid := range lockPID {
-		a, alive := args[pid]
+		p, alive := procs[pid]
 		switch {
-		case !alive || !isDevinProcessArgs(a):
+		case !alive || !isDevinProcess(p):
 			// stale lock: dead PID, or a PID reused by another program
-		case isDevinDaemonArgs(a):
+		case isDevinDaemon(p):
 			daemonHeld = true // shared by every daemon-mode pane
 		case inPane[pid]:
 			held[id] = true
