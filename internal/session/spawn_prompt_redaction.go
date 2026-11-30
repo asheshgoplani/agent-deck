@@ -70,6 +70,30 @@ func (i *Instance) redactSpawnPromptText(command string) string {
 	return redactSpawnPromptCommand(command, i.spawnPromptTexts())
 }
 
+// redactSpawnPromptError returns err with every line of its text that may
+// carry one of prompts withheld, for sinks that persist error text. The chain
+// is kept, so errors.Is and errors.As answer as they did for err. err itself
+// comes back when nothing was withheld.
+func redactSpawnPromptError(err error, prompts []string) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	redacted := redactSpawnPromptLines(text, prompts)
+	if redacted == text {
+		return err
+	}
+	return &spawnPromptRedactedError{text: redacted, err: err}
+}
+
+type spawnPromptRedactedError struct {
+	text string
+	err  error
+}
+
+func (e *spawnPromptRedactedError) Error() string { return e.text }
+func (e *spawnPromptRedactedError) Unwrap() error { return e.err }
+
 func redactSpawnPromptCommand(command string, prompts []string) string {
 	redacted, cut := redactSpawnPromptTail(command, prompts)
 	// A command a diagnostic path already cut the prompt from ends with the

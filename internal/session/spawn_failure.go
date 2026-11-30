@@ -507,12 +507,17 @@ func (i *Instance) watchForFastDeath(command string, gen uint64, wake <-chan str
 // error state with no reason, which is a guess rendered as fact. They are also
 // the paths most likely to be hit right after a user edits a wrapper or command,
 // which is exactly when a reason is worth the most.
-func (i *Instance) recordPrepareFailure(command string, prepErr error) {
+//
+// extraPrompts names prompt texts beyond the startup query and replayed task
+// (a StartWithMessage message) that neither the command nor the error text
+// may carry.
+func (i *Instance) recordPrepareFailure(command string, prepErr error, extraPrompts ...string) {
 	if prepErr == nil {
 		return
 	}
-	safeCommand := redactSpawnFailureDiagnostic(i.redactSpawnPromptText(command))
-	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(prepErr.Error(), i.spawnPromptTexts()))
+	prompts := i.spawnPromptTexts(extraPrompts...)
+	safeCommand := redactSpawnFailureDiagnostic(redactSpawnPromptCommand(command, prompts))
+	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(prepErr.Error(), prompts))
 	rec := SpawnFailureRecord{
 		InstanceID: i.ID,
 		Tool:       i.Tool,
@@ -541,9 +546,12 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error) {
 // failed to create the session (i.tmuxSession.Start returned an error). Unlike
 // the fast-death path this has no pane to snapshot — the error string is the
 // diagnostic.
-func (i *Instance) recordTmuxStartFailure(command string, startErr error) {
-	safeCommand := redactSpawnFailureDiagnostic(i.redactSpawnPromptText(command))
-	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(startErr.Error(), i.spawnPromptTexts()))
+//
+// extraPrompts is as for recordPrepareFailure.
+func (i *Instance) recordTmuxStartFailure(command string, startErr error, extraPrompts ...string) {
+	prompts := i.spawnPromptTexts(extraPrompts...)
+	safeCommand := redactSpawnFailureDiagnostic(redactSpawnPromptCommand(command, prompts))
+	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(startErr.Error(), prompts))
 	rec := SpawnFailureRecord{
 		InstanceID:  i.ID,
 		Tool:        i.Tool,

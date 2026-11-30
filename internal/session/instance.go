@@ -2308,7 +2308,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if err != nil {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
-		i.recordPrepareFailure(diagnosticCommand, err)
+		i.recordPrepareFailure(diagnosticCommand, err, message)
 		return err
 	}
 	if containerName != "" {
@@ -2344,7 +2344,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
-		i.recordTmuxStartFailure(diagnosticCommand, err)
+		i.recordTmuxStartFailure(diagnosticCommand, err, message)
 		return fmt.Errorf("failed to start tmux session: %w", err)
 	}
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
@@ -2356,7 +2356,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// #1873: claim the ownership receipt at spawn (sister path to Start()).
 	// The receipt is an on-disk diagnostic like the spawn-failure sidecar, so
 	// it records the prompt-redacted command (#2232), never the raw prompt.
-	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake)
+	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake, message)
 
 	// #1580: fast-death watcher (sister path to Start()).
 	if command != "" && !i.expectsFastExit() {
