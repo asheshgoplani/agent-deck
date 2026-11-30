@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/asheshgoplani/agent-deck/internal/procowner"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Spawn diagnostics (the spawn-failure record, the lifecycle log and the
@@ -483,4 +486,142 @@ func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) 
 			t.Errorf("%s spells the wrapped prompt:\n%s", where, got)
 		}
 	}
+}
+
+// promptRedactionMessage is a StartWithMessage prompt. It carries the marker,
+// so finding the marker after a failed start means the message leaked.
+const promptRedactionMessage = "relay the zebra launch plan to the ops team"
+
+// A StartWithMessage whose tmux start fails with an error that quotes the
+// message: the error text is the record's output and the lifecycle reason, so
+// it must be redacted with the message as well as the startup query. The
+// project directory is named after the message and removed, and the tmux
+// start error names that directory.
+func TestSpawnDiagnostics_StartWithMessageTmuxFailureErrorWithholdsMessage(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := isolatedHomeDir(t)
+	installClaudeHooks(t, home)
+	projectPath := filepath.Join(home, promptRedactionMessage)
+	if err := os.MkdirAll(projectPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := NewInstanceWithTool("guard-test", projectPath, "claude")
+	inst.ClaudeSessionID = ""
+	inst.ID = "prompt-redact-msg-tmuxfail"
+	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+	if err := os.RemoveAll(projectPath); err != nil {
+		t.Fatal(err)
+	}
+
+	err := inst.StartWithMessage(promptRedactionMessage)
+	if err == nil {
+		_ = inst.Kill()
+		t.Fatal("precondition: the spawn must fail at tmux")
+	}
+	if !strings.Contains(err.Error(), "failed to start tmux session") || !strings.Contains(err.Error(), promptRedactionMarker) {
+		t.Fatalf("precondition: the tmux start error must quote the message, got %v", err)
+	}
+	rec := inst.SpawnFailure()
+	if rec == nil || rec.Reason != "tmux_start_failed" {
+		t.Fatalf("precondition: no tmux_start_failed record, got %+v", rec)
+	}
+	assertNoPromptText(t, "tmux-failure record command", rec.Command)
+	assertNoPromptText(t, "tmux-failure record output", rec.DyingOutput)
+	assertNoPromptText(t, "tmux-failure display", rec.FormatForDisplay())
+	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
+	if !strings.Contains(rec.DyingOutput, spawnPromptWithheldLine) {
+		t.Errorf("record output does not mark the withheld error line:\n%s", rec.DyingOutput)
+	}
+}
+
+// A StartWithMessage on a sandboxed session whose container setup fails with
+// output that quotes the message (a stub docker, first on PATH, fails the image
+// pull that way). The prepare_failed record and the lifecycle log must not
+// carry the message.
+func TestSpawnDiagnostics_StartWithMessagePrepareFailureErrorWithholdsMessage(t *testing.T) {
+	home := isolatedHomeDir(t)
+	installClaudeHooks(t, home)
+	bin := t.TempDir()
+	stub := "#!/bin/sh\n" +
+		"case \"$1\" in\n" +
+		"info) echo 27.0.0; exit 0 ;;\n" +
+		"pull) echo \"pull failed while asked to " + promptRedactionMessage + "\" >&2; exit 1 ;;\n" +
+		"*) exit 1 ;;\n" +
+		"esac\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	inst := newGuardInstance(t, home)
+	inst.ID = "prompt-redact-msg-prepfail"
+	inst.Sandbox = &SandboxConfig{Enabled: true, Image: "example/prompt-redact:latest"}
+	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+
+	err := inst.StartWithMessage(promptRedactionMessage)
+	if err == nil {
+		_ = inst.Kill()
+		t.Fatal("precondition: the sandbox setup must fail")
+	}
+	if !strings.Contains(err.Error(), promptRedactionMarker) {
+		t.Fatalf("precondition: the prepare error must quote the message, got %v", err)
+	}
+	rec := inst.SpawnFailure()
+	if rec == nil || rec.Reason != "prepare_failed" {
+		t.Fatalf("precondition: no prepare_failed record, got %+v", rec)
+	}
+	assertNoPromptText(t, "prepare-failure record command", rec.Command)
+	assertNoPromptText(t, "prepare-failure record output", rec.DyingOutput)
+	assertNoPromptText(t, "prepare-failure display", rec.FormatForDisplay())
+	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
+	if !strings.Contains(rec.DyingOutput, spawnPromptWithheldLine) {
+		t.Errorf("record output does not mark the withheld error line:\n%s", rec.DyingOutput)
+	}
+}
+
+// A StartWithMessage whose pane pid cannot be read, while the session is
+// there, writes an unverified-spawn ownership receipt whose note is the probe
+// error. When that error quotes the message, neither the receipt nor the
+// lifecycle log may carry it. Codex takes the message as its last argument, so
+// the start does not wait to type it.
+func TestSpawnDiagnostics_StartWithMessageOwnershipErrorWithholdsMessage(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := isolatedHomeDir(t)
+	prevPanePID, prevProbe := ownershipPanePID, ownershipSessionProbe
+	ownershipPanePID = func(*tmux.Session) (int, error) {
+		return 0, errors.New("list-panes failed near " + promptRedactionMessage)
+	}
+	ownershipSessionProbe = func(*tmux.Session) (bool, error) { return true, nil }
+	t.Cleanup(func() { ownershipPanePID, ownershipSessionProbe = prevPanePID, prevProbe })
+
+	projectPath := filepath.Join(home, "codex-project")
+	if err := os.MkdirAll(projectPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inst := NewInstanceWithTool("prompt-redact-msg-owner", projectPath, "codex")
+	inst.ID = "prompt-redact-msg-owner"
+	inst.Command = "codex"
+	inst.Wrapper = "sh -c 'sleep 30' sh {command}"
+	t.Cleanup(func() {
+		_ = inst.Kill()
+		_ = inst.AbandonOwnership()
+		clearSpawnFailureRecord(inst.ID)
+	})
+
+	if err := inst.StartWithMessage(promptRedactionMessage); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	status := inst.OwnershipStatus()
+	if status.LoadErr != nil {
+		t.Fatalf("load receipt: %v", status.LoadErr)
+	}
+	if status.Receipt == nil || status.Receipt.State != procowner.StateUnverifiedSpawn {
+		t.Fatalf("precondition: no unverified-spawn receipt, got %+v", status.Receipt)
+	}
+	if !strings.Contains(status.Receipt.Note, "list-panes failed") {
+		t.Fatalf("precondition: the receipt note is not the probe error: %q", status.Receipt.Note)
+	}
+	assertNoPromptText(t, "ownership receipt note", status.Receipt.Note)
+	assertNoPromptText(t, "ownership receipt command", status.Receipt.Command)
+	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 }
