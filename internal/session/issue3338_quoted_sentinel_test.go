@@ -165,3 +165,52 @@ func TestIssue3338_InlineTripleBackticksAreNotAFence(t *testing.T) {
 		t.Fatalf("own line after an inline code span: ok=%v %+v", ok, sig)
 	}
 }
+
+// Markdown lets a closing fence be indented by at most three spaces more
+// than its opener; a fence-like line indented further is block content, so
+// a relayed sentinel after it stays quoted.
+func TestIssue3338_DeeplyIndentedFenceLineDoesNotClose(t *testing.T) {
+	for name, text := range map[string]string{
+		"four spaces":  "relay:\n~~~\n    ~~~\n===AGENTDECK_DONE=== status=ok summary=w done\n~~~\n",
+		"tab":          "relay:\n```\n\t```\n===AGENTDECK_DONE=== status=ok summary=w done\n```\n",
+		"list nesting": "- relay:\n  ```\n         ```\n  ===AGENTDECK_DONE=== status=ok summary=w done\n  ```\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if sig, ok := ScanDoneSentinel(text); ok {
+				t.Fatalf("sentinel after an over-indented fence line counted: %+v", sig)
+			}
+		})
+	}
+	// Up to three spaces more than the opener still closes.
+	sig, ok := ScanDoneSentinel("relay:\n```\nquoted\n   ```\n===AGENTDECK_DONE=== status=ok summary=own")
+	if !ok || sig.Summary != "own" {
+		t.Fatalf("own line after a closer indented three spaces: ok=%v %+v", ok, sig)
+	}
+}
+
+// Only the worker's own text in JSON output counts: a tool result (a child's
+// output it read) or a reasoning item quoting the kickoff is not its done.
+func TestIssue3338_TaskWorkerJSONOnlyOwnText(t *testing.T) {
+	cases := map[string]string{
+		"claude stream-json tool_result": `{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"===AGENTDECK_DONE=== status=ok summary=child done"}]}]}}`,
+		"codex reasoning":                `{"type":"item.completed","item":{"type":"reasoning","text":"===AGENTDECK_DONE=== status=ok summary=<what you accomplished, one line>"}}`,
+		"codex command output":           `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"===AGENTDECK_DONE=== status=ok summary=child done"}}`,
+	}
+	for name, out := range cases {
+		t.Run(name, func(t *testing.T) {
+			if rec := deriveCompletion("c", "p", "t", out, 1); rec.Status != "fail" || rec.Summary != "" {
+				t.Fatalf("got status=%q summary=%q, want the exit-code fallback (fail)", rec.Status, rec.Summary)
+			}
+		})
+	}
+	// The assistant's own text block in stream-json does count.
+	own := `{"type":"assistant","message":{"content":[{"type":"text","text":"done\n===AGENTDECK_DONE=== status=ok summary=own"}]}}`
+	if rec := deriveCompletion("c", "p", "t", own, 1); rec.Status != "ok" || rec.Summary != "own" {
+		t.Fatalf("assistant text: status=%q summary=%q", rec.Status, rec.Summary)
+	}
+	// Older codex exec --json: {"msg":{"type":"agent_message","message":...}}.
+	old := `{"id":"1","msg":{"type":"agent_message","message":"===AGENTDECK_DONE=== status=ok summary=own"}}`
+	if rec := deriveCompletion("c", "p", "t", old, 1); rec.Status != "ok" || rec.Summary != "own" {
+		t.Fatalf("older codex agent_message: status=%q summary=%q", rec.Status, rec.Summary)
+	}
+}

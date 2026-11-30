@@ -70,13 +70,15 @@ func ScanDoneSentinel(text string) (DoneSignal, bool) {
 	var open codeFence // zero: not inside a fenced block
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimLeft(line, " \t")
+		indent := indentWidth(line[:len(line)-len(trimmed)])
 		if open.n > 0 {
-			if open.closedBy(trimmed) {
+			if indent <= open.indent+3 && open.closedBy(trimmed) {
 				open = codeFence{}
 			}
 			continue
 		}
 		if f, isFence := fenceOpener(trimmed); isFence {
+			f.indent = indent
 			open = f
 			continue
 		}
@@ -88,10 +90,27 @@ func ScanDoneSentinel(text string) (DoneSignal, bool) {
 	return found, ok
 }
 
-// codeFence is an open Markdown code fence: its character and run length.
+// codeFence is an open Markdown code fence: its character, run length and
+// the indentation (in columns) of its opening line.
 type codeFence struct {
-	ch byte
-	n  int
+	ch     byte
+	n      int
+	indent int
+}
+
+// indentWidth is the width of leading whitespace in columns, a tab counting
+// four. Markdown lets a closing fence sit at most three columns deeper than
+// its opener; a fence-like line indented further is block content.
+func indentWidth(ws string) int {
+	w := 0
+	for _, r := range ws {
+		if r == '\t' {
+			w += 4
+		} else {
+			w++
+		}
+	}
+	return w
 }
 
 // fenceOpener reports whether a line (leading whitespace removed) opens a
