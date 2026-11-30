@@ -235,6 +235,7 @@ terminal-features = "*:hyperlinks:extkeys"
 
 ### "Already Running" After a Dropped ssh Connection
 
+<!-- docsgen:ignore: the next line quotes output or keys, not a command -->
 **Symptom:** the network dropped while the dashboard was open. After logging in again, `agent-deck` says `agent-deck is already running for this profile (pid N, ...)`.
 
 **Cause:** the server has not noticed the old connection is gone, so the old dashboard is still running on a terminal nobody can see. Your sessions are fine: they live in tmux.
@@ -490,6 +491,7 @@ curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/unins
 **What gets removed:**
 - **Binary:** `~/.local/bin/agent-deck` or `/usr/local/bin/agent-deck`
 - **Homebrew:** `agent-deck` package (if installed via brew)
+<!-- docsgen:ignore: the next line quotes output or keys, not a command -->
 - **tmux config:** The `# agent-deck configuration` block in `~/.tmux.conf`
 - **Data:** the XDG config/data/cache dirs (`~/.config/agent-deck/`, `~/.local/share/agent-deck/`, `~/.cache/agent-deck/`) and a legacy `~/.agent-deck/`
 

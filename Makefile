@@ -1,4 +1,4 @@
-.PHONY: bench-fleet bench-ops build run install install-user uninstall uninstall-user clean dev release-ready changelog-release release-local dist-local test test-perf bench fmt lint ci css tools css-verify test-web test-web-unit test-web-e2e test-web-install goldens-update verify-docker
+.PHONY: bench-fleet bench-ops build run install install-user uninstall uninstall-user clean dev release-ready changelog-release release-local dist-local test test-perf bench fmt lint ci css tools css-verify test-web test-web-unit test-web-e2e test-web-install goldens-update verify-docker docs docs-check site
 
 BINARY_NAME=agent-deck
 BUILD_DIR=./build
@@ -316,3 +316,20 @@ visual-check:
 visual-check-golden:
 	@if [ -z "$(VISUALCHECK_BINARY)" ]; then go build $(LDFLAGS) -o build/agent-deck ./cmd/agent-deck; fi
 	UPDATE_GOLDEN=1 go run ./tools/visualcheck "$(or $(VISUALCHECK_BINARY),build/agent-deck)"
+
+# Docs that come from the code (tools/docsgen): the CLI reference from every
+# command's --help and the config key index from UserConfig. `docs` rewrites
+# them and reports hand-written docs that drifted; `docs-check` is what CI runs.
+docs:
+	go run ./tools/docsgen
+
+docs-check:
+	go run ./tools/docsgen -check
+
+# Build agent-deck.com into build/site/public. Hugo is pinned and
+# sha256-checked by scripts/install-hugo.sh on Linux; on macOS use
+# `brew install hugo`. Preview: hugo server --source build/site/src
+HUGO ?= $(shell scripts/install-hugo.sh build/bin >/dev/null 2>&1 && echo build/bin/hugo || echo hugo)
+site:
+	go run ./tools/docsgen -site build/site/src
+	$(HUGO) --source build/site/src --destination ../public --minify --panicOnWarning

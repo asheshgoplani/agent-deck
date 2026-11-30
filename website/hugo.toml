@@ -1,0 +1,36 @@
+# agent-deck.com. Content comes from the repository (README, docs/, skills/,
+# CHANGELOG): `go run ./tools/docsgen -site <dir>` stages it next to these
+# layouts, then `hugo --source <dir>` builds. See website/README.md.
+baseURL = "https://agent-deck.com/"
+locale = "en"
+title = "Agent Deck"
+disableKinds = ["taxonomy", "term", "RSS"]
+enableRobotsTXT = false
+enableGitInfo = false
+disableHugoGeneratorInject = true
+
+[params]
+  description = "Run Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code, Pi and other coding agents side by side in one terminal. A research preview."
+  repo = "https://github.com/asheshgoplani/agent-deck"
+  editBase = "https://github.com/asheshgoplani/agent-deck/edit/main/"
+
+[markup.goldmark.renderer]
+  # The README carries a little HTML (centered logo, images). The content is
+  # this repository's own files, built only from main.
+  unsafe = true
+
+[markup.goldmark.parser]
+  autoHeadingID = true
+  autoHeadingIDType = "github"
+
+[markup.highlight]
+  noClasses = false
+  codeFences = true
+  guessSyntax = false
+
+[markup.tableOfContents]
+  startLevel = 2
+  endLevel = 3
+
+[sitemap]
+  changeFreq = "weekly"
