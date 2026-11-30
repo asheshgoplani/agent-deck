@@ -15,16 +15,19 @@ import (
 
 // withDevinPaneTrees replaces the pane process-tree lookup: trees maps an
 // instance ID to its pane's live PIDs; an instance not in it has no pane.
+// Every fake PID counts as a devin process unless a test replaces
+// devinProcessIsDevin afterwards.
 func withDevinPaneTrees(t *testing.T, trees map[string][]int) {
 	t.Helper()
-	old := devinPaneProcessTree
+	old, oldIsDevin := devinPaneProcessTree, devinProcessIsDevin
 	devinPaneProcessTree = func(i *Instance) ([]int, error) {
 		if pids, ok := trees[i.ID]; ok {
 			return pids, nil
 		}
 		return nil, errors.New("no live pane")
 	}
-	t.Cleanup(func() { devinPaneProcessTree = old })
+	devinProcessIsDevin = func(int) bool { return true }
+	t.Cleanup(func() { devinPaneProcessTree, devinProcessIsDevin = old, oldIsDevin })
 }
 
 // writeDevinLock writes session_locks/<id>.lock next to the fixture store.

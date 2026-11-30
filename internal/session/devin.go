@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -357,6 +358,25 @@ var devinPaneProcessTree = func(i *Instance) ([]int, error) {
 	return i.collectTmuxPaneProcessTreePIDs(nil)
 }
 
+// devinProcessIsDevin reports whether pid is a devin process. A stale lock
+// keeps a dead PID, and the OS can reuse that PID for an unrelated process
+// in some pane; only a devin process holding the lock proves ownership.
+// Tests replace it.
+var devinProcessIsDevin = func(pid int) bool {
+	// #nosec G204 -- "ps" is a fixed binary; only arg is strconv.Itoa(int).
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
+	return err == nil && isDevinProcessArgs(string(out))
+}
+
+// isDevinProcessArgs reports whether a process command line runs the devin
+// binary: its executable's basename is "devin". The lock holder on Devin CLI
+// 3000.15.14 is ".../_versions/3000.15.14/bin/devin acp --process-model=..."
+// under the pane's own "devin" process.
+func isDevinProcessArgs(args string) bool {
+	fields := strings.Fields(args)
+	return len(fields) > 0 && filepath.Base(fields[0]) == "devin"
+}
+
 // devinSessionLocksDir is where Devin keeps one <session-id>.lock per held
 // session, next to sessions.db. A lock file holds the PID of the devin
 // process holding that session; a stale one keeps a dead PID.
@@ -368,8 +388,8 @@ func devinSessionLocksDir() string {
 }
 
 // devinOwnedSession returns the session this instance's pane holds: the
-// newest sessions row whose lock file's PID is a live process in the pane's
-// process tree. checked is false when ownership cannot be checked, for a
+// newest sessions row whose lock file's PID is a live devin process in the
+// pane's process tree. checked is false when ownership cannot be checked, for a
 // remote instance, a pane with no live process, or a store with no lock
 // directory (Devin changed its layout); the caller then falls back to the
 // time bound. A checked "" means not yet: the pane holds no session that has
@@ -401,7 +421,7 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		if err != nil {
 			continue
 		}
-		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && inPane[pid] {
+		if pid, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && inPane[pid] && devinProcessIsDevin(pid) {
 			held[id] = true
 		}
 	}
