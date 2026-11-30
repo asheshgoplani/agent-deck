@@ -94,7 +94,8 @@ jobs:
       # Releases are cut from main: the release PR lands first, then its
       # merge commit is tagged. Refuse a tag on any commit that main does not
       # contain. Only commits and trees are fetched (no file contents), and
-      # the token is passed per command, never stored in a git config.
+      # the token reaches git through its config environment, never a
+      # command-line argument or a stored git config.
       - name: Require the tag commit to be on main
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -105,11 +106,15 @@ jobs:
           set -euo pipefail
           git init -q "$RUNNER_TEMP/tag-origin"
           cd "$RUNNER_TEMP/tag-origin"
-          auth=()
           if [ -n "${GH_TOKEN:-}" ]; then
-            auth=(-c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)")
+            # Through git's config environment, not a -c argument, so the
+            # header never shows up in a process command line.
+            GIT_CONFIG_COUNT=1
+            GIT_CONFIG_KEY_0=http.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           fi
-          git "${auth[@]}" fetch -q --filter=blob:none --no-tags "$REMOTE" \
+          git fetch -q --filter=blob:none --no-tags "$REMOTE" \
             "+refs/heads/main:refs/remotes/origin/main" "$SHA"
           if ! git merge-base --is-ancestor "$SHA" origin/main; then
             echo "::error::Tag ${TAG} is at ${SHA}, which is not on main. Release tags must point at a commit on main."
