@@ -434,9 +434,10 @@ func TestSpawnDiagnostics_PromptEarlierInCommandIsWithheld(t *testing.T) {
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 }
 
-// A pane that prints the end of its last argument folded at 7 columns, as a
-// narrow terminal wraps an echoed prompt, dies at once. No folded piece of the prompt may
-// reach the record, its display or the lifecycle log.
+// A pane that prints the end of its last argument folded at 3 columns, as a
+// narrow terminal wraps an echoed prompt, dies at once. Read with the line
+// breaks and punctuation taken out, the record, its display and the lifecycle
+// log must not spell the prompt.
 func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	home := isolatedHomeDir(t)
@@ -444,7 +445,7 @@ func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) 
 	inst := newGuardInstance(t, home)
 	inst.ID = "prompt-redact-pane-wrapped"
 	inst.StartupQuery = promptRedactionQuery
-	inst.Wrapper = `sh -c 'echo prompt-redact-dying; for a; do last=$a; done; printf "%s\n" "$last" | tail -c 60 | fold -w 7; sleep 1; exit 7' sh {command}`
+	inst.Wrapper = `sh -c 'echo prompt-redact-dying; for a; do last=$a; done; printf "%s\n" "$last" | tail -c 60 | fold -w 3; sleep 1; exit 7' sh {command}`
 	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
 	if err := inst.Start(); err != nil {
 		t.Fatalf("start: %v", err)
@@ -465,10 +466,21 @@ func TestSpawnDiagnostics_FastDeathWrappedPaneOutputRedactsPrompt(t *testing.T) 
 	if !strings.Contains(rec.DyingOutput, "prompt-redact-dying") {
 		t.Fatalf("precondition: the pane output was not captured:\n%s", rec.DyingOutput)
 	}
-	persisted := rec.DyingOutput + "\n" + rec.FormatForDisplay() + "\n" + readLifecycleLog(t)
-	for _, line := range foldRunes(promptRedactionQuery, 7) {
-		if piece := strings.TrimSpace(line); piece != "" && strings.Contains(persisted, piece) {
-			t.Errorf("a folded piece of the prompt %q was persisted:\n%s", piece, rec.DyingOutput)
+	lettersOnly := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' {
+				return r
+			}
+			return -1
+		}, strings.ToLower(s))
+	}
+	for where, got := range map[string]string{
+		"fast-death record output": rec.DyingOutput,
+		"fast-death display":       rec.FormatForDisplay(),
+		"lifecycle log":            readLifecycleLog(t),
+	} {
+		if strings.Contains(lettersOnly(got), "zebralaunchplan") {
+			t.Errorf("%s spells the wrapped prompt:\n%s", where, got)
 		}
 	}
 }
