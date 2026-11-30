@@ -381,6 +381,13 @@ func (i *Instance) discoverDevinSession(bound time.Time) string {
 // when the read failed: binding without that knowledge could take another
 // instance's conversation, so discovery skips that attempt. Only a missing
 // state database (no profile store, so no peers to read) is known and empty.
+//
+// Trade-off: a stopped or errored devin instance that never recorded an id
+// also counts, so it blocks the fallback in its folder until it is
+// archived, restarted and bound, or removed. That is deliberate: by time
+// alone a new row there could still be the conversation it started, and
+// waiting is safer than binding someone else's. Live local instances do not
+// use this path, they bind by lock-file owner.
 func (i *Instance) devinFallbackPeers() (taken map[string]bool, crowded, known bool) {
 	var unboundPaths []string
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {
