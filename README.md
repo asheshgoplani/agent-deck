@@ -24,7 +24,7 @@ Agent Deck is a research preview for orchestrating agent harnesses: Claude Code,
 
 - **Run several harnesses on one project.** Claude Code plans, Codex builds, Gemini CLI reviews, each in its own session with its own live status: running, waiting for you, idle or error.
 - **Jump between them.** Arrow keys move through the list and the preview shows the live agent. `Enter` attaches, `Ctrl+Q` comes back.
-- **Hand work from one to another.** `agent-deck session send <session> "..."` types a message into any session, so one agent (or you) can pass a task to another. `agent-deck session handoff` builds a prompt that carries a Claude conversation into a fresh Codex session.
+- **Hand work from one to another.** `agent-deck session send <session> "..."` types a message into any running session, so one agent (or you) can pass a task to another. `agent-deck session handoff` builds a prompt that carries a Claude conversation into a fresh Codex session.
 - **Let agents start agents.** An agent can run `agent-deck launch` to start a new session and `agent-deck session output` to read its last answer.
 - **Fork a conversation** to try another direction (Claude Code, Codex, OpenCode, Pi, Antigravity and Oh My Pi).
 - **Run a conductor.** A long-running agent watches your other sessions and reports through Telegram, Slack, Discord or Mattermost.
@@ -52,7 +52,7 @@ Pick one with `-c` (for example `agent-deck launch . -c codex`) or from the new-
 | Pi | `pi` | hooks (extension), screen | yes |
 | Oh My Pi | `omp` | screen | yes |
 | Hermes Agent | `hermes` | hooks, screen | yes |
-| Copilot CLI | `copilot` | screen | yes |
+| Copilot CLI | `copilot` | screen | no |
 | Cursor Agent | `cursor` | hooks, screen | last chat in the folder |
 | Muse | `muse` | screen | newest chat in the folder |
 | DeepSeek Harness | `deepseek` | screen | if `[deepseek].resume_flag` is set |
@@ -60,7 +60,7 @@ Pick one with `-c` (for example `agent-deck launch . -c codex`) or from the new-
 | Shell | `shell` | prompt | no |
 | Any other CLI | `[tools.<name>]` in config | your patterns | if you set `resume_flag` |
 
-Devin CLI support is in progress. Details per harness: [Tools, costs and quotas](docs/guide/tools.md).
+Devin CLI support is in an open pull request ([#3346](https://github.com/asheshgoplani/agent-deck/pull/3346)). Details per harness: [Tools, costs and quotas](docs/guide/tools.md).
 
 ## Install
 
