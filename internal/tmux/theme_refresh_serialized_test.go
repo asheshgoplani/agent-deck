@@ -316,3 +316,30 @@ func TestThemeRefresh_StatusBarPassSerializedWithThemeWrites(t *testing.T) {
 	require.Equal(t, "bg=#1a1b26,fg=#a9b1d6", out, "status-style must follow the newest config (no theme key), not the stale status bar pass")
 	requireThemeStyles(t, socket, s.Name, "", "", "window styles after the settings save")
 }
+
+// Round 2 Claude minor: ConfigureStatusBar (SyncTmuxDisplayName, a title
+// rename) writes status-style from its own theme read, outside the record.
+// If that read was a theme the config has since left, the record must not
+// make the next refresh skip: the status bar must follow the config again.
+func TestThemeRefresh_StatusBarPassClearsRecord(t *testing.T) {
+	requireTmux(t)
+	cfg := newThemeCfg("light")
+	s, socket := newThemeTestSession(t, "theme-status-rec", cfg)
+	require.NoError(t, s.Start(""))
+	s.EnsureConfigured()
+	statusStyle := func() string {
+		return tmuxCtl(t, socket)("show-options", "-q", "-v", "-t", s.Name, "status-style")
+	}
+	require.Equal(t, "bg=#e9e9ec,fg=#343b58", statusStyle(), "light recorded")
+
+	// The config goes dark for a moment and a title rename repaints the bar.
+	cfg.set("dark")
+	s.ConfigureStatusBar()
+	require.Equal(t, "bg=#1a1b26,fg=#a9b1d6", statusStyle(), "status bar pass painted dark")
+
+	// Back to light (the recorded theme): the refresh must write it again.
+	cfg.set("light")
+	require.NoError(t, s.RefreshTheme())
+	require.Equal(t, "bg=#e9e9ec,fg=#343b58", statusStyle(), "status-style must follow the config after a status bar pass")
+	requireThemeStyles(t, socket, s.Name, "bg=#f9f9f9", "bg=#f9f9f9", "window styles")
+}

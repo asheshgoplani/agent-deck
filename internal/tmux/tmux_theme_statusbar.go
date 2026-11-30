@@ -449,11 +449,13 @@ func (s *Session) SetGroupTitleMetadata(groupPath string) error {
 // Options defined in [tmux] options are respected — agent-deck skips those keys.
 func (s *Session) ConfigureStatusBar() {
 	// status-style and status-right are theme writes too: under themeMu, so
-	// a stale read here cannot land after a newer writeTheme. The record is
-	// left as is: this writes the theme it just read, and if that no longer
-	// matches the record the next RefreshTheme writes again.
+	// a stale read here cannot land after a newer writeTheme. This pass
+	// overwrites status-style/status-right outside the record (from its own
+	// theme read, error ignored), so the record no longer describes the
+	// session: clear it, and the next RefreshTheme writes the theme again.
 	s.themeMu.Lock()
 	defer s.themeMu.Unlock()
+	s.themeApplied = false
 	args := s.buildStatusBarArgs()
 	if args == nil {
 		return
