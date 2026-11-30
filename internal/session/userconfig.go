@@ -1918,8 +1918,9 @@ type UpdateSettings struct {
 	// Default: true (nil = true)
 	AutoRestart *bool `toml:"auto_restart,omitempty"`
 
-	// CheckEnabled enables automatic update checks on startup
-	// Default: true (nil = true)
+	// CheckEnabled enables automatic update checks and installs. False
+	// turns off every automatic path (update.AutomaticUpdatesOff); the
+	// explicit `agent-deck update` still works. Default: true (nil = true)
 	CheckEnabled *bool `toml:"check_enabled,omitempty"`
 
 	// CheckIntervalHours is how often the startup remote sweep (see
@@ -6229,7 +6230,8 @@ remove_orphans = true
 auto_install = true
 # Restart agent-deck in place once a newer binary is installed (default: true)
 auto_restart = true
-# Enable update checks on startup (default: true)
+# Automatic update checks and installs; false turns all of them off,
+# "agent-deck update" still works (default: true)
 check_enabled = true
 # How often to poll GitHub for a new release, e.g. "90s", "2m" (default: "90s").
 # Polls are conditional (ETag) so an unchanged answer (304) is nearly free.
