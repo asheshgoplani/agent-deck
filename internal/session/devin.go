@@ -35,12 +35,6 @@ import (
 // restart resumes it with `devin --resume <id>`, re-discovering the newest
 // matching session first when no id is recorded yet.
 
-// defaultDevinCommand is the default invocation for Devin sessions. Bare
-// `devin` may block on a workspace-trust prompt in a fresh directory
-// (`devin doctor`/`--respect-workspace-trust false` is the escape hatch);
-// the default stays flag-free so the operator can answer it in the pane.
-const defaultDevinCommand = "devin"
-
 // GetDevinCommand returns the devin command to launch: the command of a
 // [tools.devin] entry, which users set while devin was a custom tool and
 // which stays honored now that it is built in, else the bare binary.
