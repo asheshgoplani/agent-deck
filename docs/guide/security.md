@@ -136,9 +136,9 @@ A remote runs its own agent-deck as your user there. Only add machines you contr
 
 ## Chat bridges and the conductor
 
-The conductor is an agent session that takes instructions from Telegram, Discord or Slack. It treats every message it receives as instructions, including text that looks like a slash command. It can run commands on your machine. So the people you allow in chat can, in effect, run commands as you. Keep that list to yourself.
+The conductor is an agent session that takes instructions from Telegram, Discord, Slack or Mattermost. It treats every message it receives as instructions, including text that looks like a slash command. It can run commands on your machine. So the people you allow in chat can, in effect, run commands as you. Keep that list to yourself.
 
-Allow lists use numeric user IDs or Slack member IDs, never display names. Anyone can pick any display name.
+Allow lists use numeric user IDs, Slack member IDs, or a Mattermost username or user ID, never display names. Anyone can pick any display name.
 
 ### Telegram
 
@@ -174,13 +174,24 @@ allowed_user_ids = ["U01234567"]
 
 With `[conductor.slack] allowed_user_ids` empty, every Slack user is refused. `[conductor.slack] allow_all_users = true` lets every member of the workspace in. Avoid it unless the workspace is just you.
 
+### Mattermost
+
+```toml
+[conductor.mattermost]
+server_url = "https://mattermost.example.com"
+bot_token = "$MATTERMOST_BOT_TOKEN"
+user = "your-username"
+```
+
+The bridge answers only `[conductor.mattermost] user`, a username or user ID, and ignores posts made by webhooks, bots and plugins. Keep `[conductor.mattermost] allow_insecure_http` off (the default) and use an `https` server URL. With it on, plain `http` is allowed to any host, and the bot token and every message travel unencrypted.
+
 ### Bot tokens
 
 - Keep bot tokens in `config.toml` (mode `0600`), or reference them: a value of `"$NAME"` is read from the bridge's environment, and on macOS `"keychain:<service>"` is read from the Keychain.
 - Never paste a bot token into chat, an issue, or a log you share.
 - If a token leaks, revoke it in the platform's developer settings first, then put the new one in `config.toml` and restart the bridge.
 
-More setup detail: [Telegram](../conductor/telegram.md), [Discord](../conductor/discord.md), [Slack](../conductor/slack.md).
+More setup detail: [Telegram](../conductor/telegram.md), [Discord](../conductor/discord.md), [Slack](../conductor/slack.md), [Mattermost](../conductor/mattermost.md).
 
 ## Secrets and file modes
 
@@ -211,21 +222,23 @@ Check and fix modes:
 
 ```bash
 install -d -m 700 ~/.config/agent-deck
-ls -ld ~/.config/agent-deck ~/.local/share/agent-deck
-ls -l ~/.config/agent-deck/config.toml
-chmod 700 ~/.config/agent-deck ~/.local/share/agent-deck
-chmod 600 ~/.config/agent-deck/config.toml ~/.config/agent-deck/web-token
+chmod 700 ~/.config/agent-deck
+if [ -d ~/.local/share/agent-deck ]; then chmod 700 ~/.local/share/agent-deck; fi
+if [ -f ~/.config/agent-deck/config.toml ]; then chmod 600 ~/.config/agent-deck/config.toml; fi
+if [ -f ~/.config/agent-deck/web-token ]; then chmod 600 ~/.config/agent-deck/web-token; fi
+ls -la ~/.config/agent-deck
 ```
 
 On older installs that keep config and data in `~/.agent-deck`, use the same steps on that one folder. The folder already exists there, so skip the `install -d` line. Change only the folder and the secret files, by name. The folder also holds scripts agent-deck runs, such as the conductor's, and they must stay at `0755`:
 
 ```bash
-ls -ld ~/.agent-deck
 chmod 700 ~/.agent-deck
-chmod 600 ~/.agent-deck/config.toml ~/.agent-deck/web-token
+if [ -f ~/.agent-deck/config.toml ]; then chmod 600 ~/.agent-deck/config.toml; fi
+if [ -f ~/.agent-deck/web-token ]; then chmod 600 ~/.agent-deck/web-token; fi
+ls -la ~/.agent-deck
 ```
 
-Leave `web-token` out if you have no token file there.
+In both blocks, each `if` line skips a folder or file you do not have yet.
 
 On a machine other people log into:
 
@@ -242,12 +255,14 @@ By default agent-deck checks for a new release about every 90 seconds and instal
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `[updates] check_enabled` | `true` | the TUI's release check (and so its installs) and the CLI's update notice; not the daily timer or `web --no-tui` |
-| `[updates] auto_install` | `true` | install new releases unattended: from the TUI, the daily timer and `web --no-tui` |
+| `[updates] check_enabled` | `true` | the TUI's release check (and so its installs) and the CLI's update notice; not the daily timer, `web --no-tui` or `notify-daemon` |
+| `[updates] auto_install` | `true` | install new releases unattended: from the TUI, the daily timer, `web --no-tui` and `notify-daemon` |
 | `[updates] auto_restart` | `true` | restart agent-deck in place after an install |
 | `[updates] auto_update` | `false` | ask on TUI startup to install |
 | `[updates] manage_timer` | `true` | install and heal the daily update timer |
 | `[updates] auto_update_remotes` | `true` | bring older remotes up to your version |
+
+`notify-daemon` is the conductor's notifier service (`agent-deck notify-daemon`). `agent-deck conductor setup` installs it, and it keeps running in the background.
 
 ### What is checked
 
@@ -278,9 +293,9 @@ agent-deck update --uninstall-timer
 agent-deck update --timer-status
 ```
 
-`auto_install = false` plus removing the timer stops unattended installs everywhere, `web --no-tui` included. `web --no-tui` still checks for new releases; it just does not install them.
+`auto_install = false` plus removing the timer stops unattended installs everywhere, `web --no-tui` and `notify-daemon` included. Those two still check for new releases; they just do not install them.
 
-`[updates] check_enabled = false` is not enough on its own. It stops only the TUI's check and the CLI's update notice. The daily timer and `web --no-tui` do not read it, and they still check and install while `auto_install` is on.
+`[updates] check_enabled = false` is not enough on its own. It stops only the TUI's check and the CLI's update notice. The daily timer, `web --no-tui` and `notify-daemon` do not read it, and they still check and install while `auto_install` is on.
 
 You can also set the switches from the CLI, for example `agent-deck config set updates.auto_install false`. Update by hand with `agent-deck update`: it shows what changed and asks first. `agent-deck update --check` only looks.
 

@@ -134,6 +134,52 @@ func callersOf(t *testing.T, dir, name string) map[string]bool {
 	return out
 }
 
+// funcRefs returns the non-test functions in dir (method as Recv.func) whose
+// body mentions an identifier named name, called or not (a function value
+// stored in a struct field counts).
+func funcRefs(t *testing.T, dir, name string) map[string]bool {
+	t.Helper()
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, e := range entries {
+		fn := e.Name()
+		if !strings.HasSuffix(fn, ".go") || strings.HasSuffix(fn, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, fn), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fd, ok := d.(*ast.FuncDecl)
+			if !ok || fd.Body == nil {
+				continue
+			}
+			key := fd.Name.Name
+			if fd.Recv != nil && len(fd.Recv.List) == 1 {
+				rt := fd.Recv.List[0].Type
+				if st, ok := rt.(*ast.StarExpr); ok {
+					rt = st.X
+				}
+				if id, ok := rt.(*ast.Ident); ok {
+					key = id.Name + "." + key
+				}
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				if id, ok := n.(*ast.Ident); ok && id.Name == name {
+					out[key] = true
+				}
+				return true
+			})
+		}
+	}
+	return out
+}
+
 // funcsIn lists every function or method declared in one Go file.
 func funcsIn(t *testing.T, path string) []string {
 	t.Helper()
@@ -245,7 +291,8 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 				t.Errorf("guide says check_enabled gates %s; it no longer reads it (readers: %v)", want, got)
 			}
 		}
-		notReaders := []string{"agent-deck:runUnattendedUpdate", "agent-deck:realUnattendedDeps", "agent-deck:newHeadlessAutoInstaller", "agent-deck:startHeadlessAutoInstall"}
+		notReaders := []string{"agent-deck:runUnattendedUpdate", "agent-deck:realUnattendedDeps", "agent-deck:newHeadlessAutoInstaller", "agent-deck:startHeadlessAutoInstall",
+			"agent-deck:handleNotifyDaemon", "agent-deck:realNotifyDaemonStart", "agent-deck:notifyDaemonStart.begin"}
 		for _, fn := range funcsIn(t, filepath.Join("..", "..", "internal", "update", "autoinstall.go")) {
 			notReaders = append(notReaders, "update:"+fn)
 		}
@@ -256,6 +303,39 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 		}
 		if !callersOf(t, ".", "GetAutoInstall")["realUnattendedDeps"] || !callersOf(t, ".", "GetAutoInstall")["newHeadlessAutoInstaller"] {
 			t.Error("the timer and web --no-tui must take their install switch from auto_install, as the guide says")
+		}
+		if !callersOf(t, ".", "newHeadlessAutoInstaller")["startHeadlessAutoInstall"] {
+			t.Error("startHeadlessAutoInstall no longer builds newHeadlessAutoInstaller; the guide's notify-daemon and web --no-tui claims rest on it")
+		}
+	})
+
+	// notify-daemon (the conductor's notifier service, which conductor setup
+	// installs) runs the same headless installer as web --no-tui, so the
+	// guide names it wherever it names web --no-tui.
+	t.Run("notify-daemon runs the headless installer", func(t *testing.T) {
+		if !funcRefs(t, ".", "realNotifyDaemonStart")["handleNotifyDaemon"] {
+			t.Error("agent-deck notify-daemon (handleNotifyDaemon) no longer starts realNotifyDaemonStart")
+		}
+		if !funcRefs(t, ".", "startHeadlessAutoInstall")["realNotifyDaemonStart"] {
+			t.Error("realNotifyDaemonStart no longer wires startHeadlessAutoInstall; update the guide's notify-daemon lines")
+		}
+		if !callersOf(t, ".", "headlessAutoInstall")["notifyDaemonStart.begin"] {
+			t.Error("notifyDaemonStart.begin no longer calls headlessAutoInstall; update the guide's notify-daemon lines")
+		}
+		if !callersOf(t, ".", "InstallTransitionNotifierDaemon")["handleConductorSetup"] {
+			t.Error("conductor setup no longer installs the notifier service; the guide says it does")
+		}
+		if s := realNotifyDaemonStart(); s.headlessAutoInstall == nil {
+			t.Error("realNotifyDaemonStart has no headless installer")
+		}
+		for _, unit := range []string{"<string>notify-daemon</string>", "\" notify-daemon"} {
+			src, err := os.ReadFile(filepath.Join("..", "..", "internal", "session", "conductor.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(src), unit) {
+				t.Errorf("the notifier service unit no longer runs notify-daemon (%q missing)", unit)
+			}
 		}
 	})
 
@@ -268,7 +348,7 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 			t.Errorf("with check_enabled = false the timer checked=%v installed=%v; the guide says it still does both", checked, installed)
 		}
 		if !webInstalls(t) {
-			t.Error("with check_enabled = false web --no-tui no longer installs; the guide says it still does")
+			t.Error("with check_enabled = false web --no-tui and notify-daemon no longer install; the guide says they still do")
 		}
 	})
 
@@ -305,28 +385,158 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 			}
 		}
 		ce := rows["[updates] check_enabled"]
-		for _, w := range []string{"TUI", "CLI", "not", "daily timer", "web --no-tui"} {
+		for _, w := range []string{"TUI", "CLI", "not", "daily timer", "web --no-tui", "notify-daemon"} {
 			if !strings.Contains(ce, w) {
 				t.Errorf("check_enabled row must say it covers the TUI and the CLI notice, not the daily timer or web --no-tui (missing %q): %q", w, ce)
 			}
 		}
 		ai := rows["[updates] auto_install"]
-		for _, w := range []string{"TUI", "daily timer", "web --no-tui"} {
+		for _, w := range []string{"TUI", "daily timer", "web --no-tui", "notify-daemon"} {
 			if !strings.Contains(ai, w) {
 				t.Errorf("auto_install row must name every unattended installer (missing %q): %q", w, ai)
 			}
 		}
-		found := false
+		found, notEnough, named := false, false, false
 		for _, p := range securityGuideParagraphs(md) {
 			if strings.Contains(p, "check_enabled") && strings.Contains(p, "at all") {
 				t.Errorf("guide says check_enabled stops checks at all; the timer and web --no-tui ignore it: %q", p)
 			}
-			if strings.Contains(p, "auto_install = false") && strings.Contains(p, "timer") && strings.Contains(p, "web --no-tui") && strings.Contains(p, "stops unattended installs") {
+			if strings.Contains(p, "auto_install = false") && strings.Contains(p, "timer") && strings.Contains(p, "web --no-tui") && strings.Contains(p, "notify-daemon") && strings.Contains(p, "stops unattended installs") {
 				found = true
+			}
+			if strings.Contains(p, "check_enabled = false") && strings.Contains(p, "not enough") {
+				notEnough = true
+				for _, w := range []string{"daily timer", "web --no-tui", "notify-daemon"} {
+					if !strings.Contains(p, w) {
+						t.Errorf("the check_enabled paragraph must name %s as something that ignores it: %q", w, p)
+					}
+				}
+			}
+			if strings.Contains(p, "notify-daemon") && strings.Contains(p, "conductor setup") {
+				named = true
 			}
 		}
 		if !found {
-			t.Error("guide must say auto_install = false plus removing the timer stops unattended installs, web --no-tui included")
+			t.Error("guide must say auto_install = false plus removing the timer stops unattended installs, web --no-tui and notify-daemon included")
+		}
+		if !notEnough {
+			t.Error("guide must keep the paragraph saying check_enabled = false is not enough on its own")
+		}
+		if !named {
+			t.Error("guide must say what notify-daemon is: the conductor's notifier service that agent-deck conductor setup installs")
 		}
 	})
+}
+
+// guideBlockLines returns the non-empty lines of the guide's bash block that
+// contains marker.
+func guideBlockLines(t *testing.T, md, marker string) []string {
+	t.Helper()
+	body, _ := securityGuideShellBlock(t, md, marker)
+	var lines []string
+	for _, l := range strings.Split(body, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
+
+// runGuideLinesClean runs each line in home and fails on any non-zero exit
+// or "No such file" message: pasted as written, no line may complain about a
+// file or folder that is simply not there yet.
+func runGuideLinesClean(t *testing.T, home string, lines []string) {
+	t.Helper()
+	for _, l := range lines {
+		out, err := runGuideShellLine(t, home, t.TempDir(), l)
+		if err != nil || strings.Contains(out, "No such file") {
+			t.Errorf("%q: %v\n%s", l, err, out)
+		}
+	}
+}
+
+func assertMissing(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("%s must not be created by the guide's steps (stat err %v)", path, err)
+	}
+}
+
+// Both "Check and fix modes" blocks must work on a machine that does not have
+// every file yet: no data folder on a brand-new install, no web-token when the
+// user never made one. Each guarded line skips what is not there, creates
+// nothing it should not, and still tightens what is.
+func TestSecurityGuide_ChmodBlocksSkipMissingFiles(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	md := securityGuideRepoFile(t, securityGuideRel)
+	newLines := guideBlockLines(t, md, securityGuideChmodMarker)
+	oldLines := guideBlockLines(t, md, securityGuideOlderChmodMarker)
+
+	t.Run("new layout, nothing there yet", func(t *testing.T) {
+		home := t.TempDir()
+		runGuideLinesClean(t, home, newLines)
+		cfg := filepath.Join(home, ".config", "agent-deck")
+		assertMode(t, cfg, 0o700)
+		assertMissing(t, filepath.Join(home, ".local", "share", "agent-deck"))
+		assertMissing(t, filepath.Join(cfg, "config.toml"))
+		assertMissing(t, filepath.Join(cfg, "web-token"))
+		assertMissing(t, filepath.Join(home, ".agent-deck"))
+	})
+
+	for _, withToken := range []bool{true, false} {
+		name := map[bool]string{true: "with", false: "without"}[withToken] + " web-token"
+
+		t.Run("new layout "+name, func(t *testing.T) {
+			home := t.TempDir()
+			cfg := filepath.Join(home, ".config", "agent-deck")
+			data := filepath.Join(home, ".local", "share", "agent-deck")
+			for _, d := range []string{cfg, data} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeModeFixture(t, filepath.Join(cfg, "config.toml"), "[updates]\n", 0o644)
+			if withToken {
+				writeModeFixture(t, filepath.Join(cfg, "web-token"), "abc\n", 0o644)
+			}
+			runGuideLinesClean(t, home, newLines)
+			assertMode(t, cfg, 0o700)
+			assertMode(t, data, 0o700)
+			assertMode(t, filepath.Join(cfg, "config.toml"), 0o600)
+			if withToken {
+				assertMode(t, filepath.Join(cfg, "web-token"), 0o600)
+			} else {
+				assertMissing(t, filepath.Join(cfg, "web-token"))
+			}
+		})
+
+		t.Run("older install "+name, func(t *testing.T) {
+			home := t.TempDir()
+			legacy := filepath.Join(home, ".agent-deck")
+			if err := os.MkdirAll(legacy, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(legacy, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeModeFixture(t, filepath.Join(legacy, "config.toml"), "[updates]\n", 0o644)
+			if withToken {
+				writeModeFixture(t, filepath.Join(legacy, "web-token"), "abc\n", 0o644)
+			}
+			runGuideLinesClean(t, home, oldLines)
+			assertMode(t, legacy, 0o700)
+			assertMode(t, filepath.Join(legacy, "config.toml"), 0o600)
+			if withToken {
+				assertMode(t, filepath.Join(legacy, "web-token"), 0o600)
+			} else {
+				assertMissing(t, filepath.Join(legacy, "web-token"))
+			}
+			assertMissing(t, filepath.Join(home, ".config", "agent-deck"))
+		})
+	}
 }
