@@ -278,14 +278,14 @@ func undocumentedKeys(keys []configKey, reference string) []string {
 		// Inside the key's own section its leaf names it; anywhere else the
 		// row must name at least "table.leaf" (a bare "command" row belongs
 		// to some other table).
-		scope, minTail := reference, 2
+		scope, minTail, inSection := reference, 2, false
 		if s, ok := sectionFor(secs, k.Key); ok {
-			scope, minTail = s, 1
+			scope, minTail, inSection = s, 1, true
 		}
 		if tablePath(k.Key) == "" {
 			minTail = 1 // a top-level key is its own leaf
 		}
-		return inTableRow(scope, k.Key, minTail) || inTomlTable(scope, tablePath(k.Key), leafName(k.Key))
+		return inTableRow(scope, k.Key, minTail, inSection) || inTomlTable(scope, tablePath(k.Key), leafName(k.Key))
 	}
 	var missing []string
 	for _, k := range keys {
@@ -348,7 +348,7 @@ func hasTomlHeader(md, table string) bool {
 // "discord.bot_token", "conductor.discord.bot_token"), where a "<placeholder>"
 // or "*" segment in the cell stands for any one segment ("<tool>.list" names
 // models.claude.list).
-func inTableRow(md, key string, minTail int) bool {
+func inTableRow(md, key string, minTail int, inSection bool) bool {
 	parts := strings.Split(strings.ReplaceAll(key, "[]", ""), ".")
 	var tails []string
 	for i := range parts {
@@ -366,7 +366,7 @@ func inTableRow(md, key string, minTail int) bool {
 			continue
 		}
 		for _, m := range backtickRe.FindAllStringSubmatch(cells[1], -1) {
-			re := cellPattern(strings.Trim(strings.TrimSpace(m[1]), "[]"))
+			re := cellPattern(strings.Trim(strings.TrimSpace(m[1]), "[]"), inSection)
 			for _, tail := range tails {
 				if re.MatchString(tail) {
 					return true
@@ -379,15 +379,23 @@ func inTableRow(md, key string, minTail int) bool {
 
 var placeholderSeg = regexp.MustCompile(`^(<[^<>]+>|\*)$`)
 
-// cellPattern turns a key name written in a table cell into a pattern.
-func cellPattern(name string) *regexp.Regexp {
+// cellPattern turns a key name written in a table cell into a pattern. Inside
+// the key's own section (loose) a placeholder stands for any segment
+// ("<tool>.list" for models.claude.list); elsewhere it only stands for a
+// "<name>" segment of the key, so a "<name>.command" row of [tools.*] does
+// not document crush.command.
+func cellPattern(name string, loose bool) *regexp.Regexp {
 	var pat strings.Builder
 	for i, seg := range strings.Split(name, ".") {
 		if i > 0 {
 			pat.WriteString(`\.`)
 		}
 		if placeholderSeg.MatchString(seg) {
-			pat.WriteString(`[^.]+`)
+			if loose {
+				pat.WriteString(`[^.]+`)
+			} else {
+				pat.WriteString(`<name>`)
+			}
 		} else {
 			pat.WriteString(regexp.QuoteMeta(seg))
 		}

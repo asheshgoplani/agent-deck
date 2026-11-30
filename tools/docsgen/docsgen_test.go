@@ -571,6 +571,10 @@ func TestConfigKeyNeedsRowOrAssignment(t *testing.T) {
 		"",
 		"| `<name>.command` | string |",
 		"",
+		"## Notes",
+		"",
+		"| `<x>` | a placeholder row outside any key's section |",
+		"",
 		"## Top-Level",
 		"",
 		"| `theme` | string |",
@@ -591,9 +595,10 @@ func TestConfigKeyNeedsRowOrAssignment(t *testing.T) {
 		{Key: "crush.command"},              // only a bare "command" row elsewhere: missing
 		{Key: "mcps.<name>.url"},            // under its header [mcps.exa]: documented
 		{Key: "mcps"}, {Key: "mcps.<name>"}, // tables: documented through a child
+		{Key: "colour"}, // top-level: a "<x>" placeholder row does not name it
 	}
 	got := undocumentedKeys(keys, ref)
-	want := []string{"claude.model", "claude.command", "claude.vim_mode", "crush.command"}
+	want := []string{"claude.model", "claude.command", "claude.vim_mode", "crush.command", "colour"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
