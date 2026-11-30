@@ -2293,6 +2293,11 @@ func sessionHasConversationData(inst *Instance, sessionID string) bool {
 		line := scanner.Text()
 		// Simple string search - faster than JSON parsing
 		if strings.Contains(line, `"sessionId"`) {
+			// Returning at the first match is deliberate, unlike
+			// readerHasConversationData (#3326): a read error below also
+			// returns true ("safe fallback to --resume"), so reading on
+			// could not change the answer. It would only add a full read
+			// of every live transcript on the status-pass rebind gates.
 			sessionLog.Debug("session_data_found_session_id", slog.String("result", "use_resume"))
 			emitDecision(true, "session_id_line_present")
 			return true // Found conversation data

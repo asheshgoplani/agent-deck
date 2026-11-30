@@ -3,6 +3,9 @@ package session
 import (
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,24 +49,58 @@ func TestIssue3326_ReadErrorAfterMatchIsReported(t *testing.T) {
 	}
 }
 
-// The full-file read must not change the plain answers.
+// The full-file read must not change the plain answers, including a marker
+// that only shows up in a later read or is split across two reads.
 func TestIssue3326_ScanToEOFKeepsPlainAnswers(t *testing.T) {
 	cases := []struct {
-		name string
-		data string
-		want bool
+		name   string
+		chunks []string
+		want   bool
 	}{
-		{"marker", `{"sessionId":"abc"}` + "\n" + `{"type":"assistant"}` + "\n", true},
-		{"no marker", `{"type":"system"}` + "\n", false},
-		{"empty", "", false},
+		{"marker", []string{`{"sessionId":"abc"}` + "\n" + `{"type":"assistant"}` + "\n"}, true},
+		{"no marker", []string{`{"type":"system"}` + "\n"}, false},
+		{"empty", nil, false},
+		{"marker in a later read", []string{`{"type":"system"}` + "\n", `{"sessionId":"abc"}` + "\n", `{"type":"assistant"}` + "\n"}, true},
+		{"marker split across reads", []string{`{"type":"user","sess`, `ionId":"abc"}` + "\n"}, true},
+		{"no marker across reads", []string{`{"type":"user","sess`, `ion":"abc"}` + "\n"}, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			r := &matchThenErrorReader{chunks: [][]byte{[]byte(c.data)}, err: io.EOF}
+			r := &matchThenErrorReader{err: io.EOF}
+			for _, ch := range c.chunks {
+				r.chunks = append(r.chunks, []byte(ch))
+			}
 			has, err := readerHasConversationData(r)
 			if err != nil || has != c.want {
-				t.Fatalf("readerHasConversationData(%q) = %v, %v; want %v, nil", c.data, has, err, c.want)
+				t.Fatalf("readerHasConversationData(%q) = %v, %v; want %v, nil", c.chunks, has, err, c.want)
 			}
 		})
+	}
+}
+
+// sessionHasConversationData still returns at the first match (round-1
+// review). That is safe only because a read error after the match gives the
+// same answer: true, the "safe fallback to --resume". This pins that answer
+// with a line past the scanner's 1 MiB limit after the marker line.
+func TestIssue3326_SessionHasConversationDataLaterReadErrorStaysResume(t *testing.T) {
+	tmpDir := t.TempDir()
+	projectsDir := filepath.Join(tmpDir, "projects", "-test-project")
+	if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", tmpDir)
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	inst := NewInstance("later-read-error", "/test/project")
+	inst.Tool = "claude"
+
+	sessionID := "later-read-error"
+	content := `{"type":"user","sessionId":"later-read-error"}` + "\n" +
+		strings.Repeat("x", 2<<20) + "\n"
+	if err := os.WriteFile(filepath.Join(projectsDir, sessionID+".jsonl"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !sessionHasConversationData(inst, sessionID) {
+		t.Fatal("sessionHasConversationData = false for a marker followed by an unreadable line; want true (resume)")
 	}
 }
