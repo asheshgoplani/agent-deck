@@ -118,22 +118,41 @@ func TestWorkflowActionsArePinnedToCommitSHA(t *testing.T) {
 	}
 }
 
+// topLevelPermissionsProblem reports why a workflow fails the permissions
+// rule, or "" if it passes. Every workflow states its token permissions at
+// the top level, so a job added later inherits a stated grant instead of the
+// repository default; job-level blocks alone do not satisfy the rule.
+func topLevelPermissionsProblem(root *yaml.Node) string {
+	if mapGet(root, "permissions") == nil {
+		return "no top-level permissions block"
+	}
+	return ""
+}
+
 func TestWorkflowsDeclarePermissions(t *testing.T) {
 	for _, f := range workflowFiles(t) {
-		root := parseWorkflowNode(t, f)
-		if mapGet(root, "permissions") != nil {
-			continue
+		if p := topLevelPermissionsProblem(parseWorkflowNode(t, f)); p != "" {
+			t.Errorf("%s: %s", filepath.Base(f), p)
 		}
-		jobs := mapGet(root, "jobs")
-		if jobs == nil || jobs.Kind != yaml.MappingNode || len(jobs.Content) == 0 {
-			t.Errorf("%s: no top-level permissions and no jobs", filepath.Base(f))
-			continue
+	}
+}
+
+// The rule must reject a workflow that sets permissions only per job.
+func TestWorkflowPermissionsRuleRequiresTopLevelBlock(t *testing.T) {
+	parse := func(src string) *yaml.Node {
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
+			t.Fatal(err)
 		}
-		for i := 0; i+1 < len(jobs.Content); i += 2 {
-			if mapGet(jobs.Content[i+1], "permissions") == nil {
-				t.Errorf("%s: no top-level permissions block and job %s has none either", filepath.Base(f), jobs.Content[i].Value)
-			}
-		}
+		return doc.Content[0]
+	}
+	jobsOnly := parse("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: true\n")
+	if topLevelPermissionsProblem(jobsOnly) == "" {
+		t.Error("a workflow with job-level permissions only was accepted; it must declare a top-level block")
+	}
+	topLevel := parse("on: push\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n")
+	if p := topLevelPermissionsProblem(topLevel); p != "" {
+		t.Errorf("a workflow with top-level permissions was rejected: %s", p)
 	}
 }
 
@@ -394,6 +413,128 @@ func TestWorkflowsAvoidBlanketPermissions(t *testing.T) {
 		}
 		for i := 0; i+1 < len(jobs.Content); i += 2 {
 			check("job "+jobs.Content[i].Value, mapGet(jobs.Content[i+1], "permissions"))
+		}
+	}
+}
+
+// goChangesStep returns the run script of the go-test.yml step that decides
+// whether a PR runs the Go suite (the required check).
+func goChangesStep(t *testing.T) string {
+	t.Helper()
+	root := parseWorkflowNode(t, filepath.Join("..", ".github", "workflows", "go-test.yml"))
+	steps := mapGet(mapGet(mapGet(root, "jobs"), "changes"), "steps")
+	if steps == nil || steps.Kind != yaml.SequenceNode {
+		t.Fatal("go-test.yml has no changes job with steps")
+	}
+	for _, s := range steps.Content {
+		if id := mapGet(s, "id"); id != nil && id.Value == "gochanges" {
+			if run := mapGet(s, "run"); run != nil {
+				return run.Value
+			}
+		}
+	}
+	t.Fatal("go-test.yml changes job has no gochanges step")
+	return ""
+}
+
+// runGoChanges runs the gochanges step as a PR run would, in a git repo
+// whose PR commit touches changed, and returns its go= output.
+func runGoChanges(t *testing.T, script, changed string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(dir, "gitconfig"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "base")
+	base := git("rev-parse", "HEAD")
+	full := filepath.Join(repo, filepath.FromSlash(changed))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-q", "-m", "change")
+
+	script = strings.ReplaceAll(script, "${{ github.event_name }}", "pull_request")
+	script = strings.ReplaceAll(script, "${{ github.event.pull_request.base.sha }}", base)
+	if strings.Contains(script, "${{") {
+		t.Fatalf("gochanges step uses an expression this test does not substitute:\n%s", script)
+	}
+	outFile := filepath.Join(dir, "output")
+	cmd := exec.Command("bash", "-e", "-c", script)
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+filepath.Join(dir, "gitconfig"), "GITHUB_OUTPUT="+outFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("gochanges step failed: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if v, ok := strings.CutPrefix(line, "go="); ok {
+			return v
+		}
+	}
+	t.Fatalf("gochanges step wrote no go= output: %q", data)
+	return ""
+}
+
+// A PR that changes only a workflow or dependabot.yml must still run the Go
+// suite, because the workflow hardening tests above live in it.
+func TestGoTestGateRunsForWorkflowOnlyChanges(t *testing.T) {
+	script := goChangesStep(t)
+	changed := []string{".github/dependabot.yml"}
+	for _, f := range workflowFiles(t) {
+		changed = append(changed, ".github/workflows/"+filepath.Base(f))
+	}
+	changed = append(changed, ".github/workflows/new-workflow.yml")
+	for _, c := range changed {
+		if got := runGoChanges(t, script, c); got != "true" {
+			t.Errorf("a PR changing only %s gets go=%s; the workflow hardening tests would not run", c, got)
+		}
+	}
+	if got := runGoChanges(t, script, "docs/README.md"); got != "false" {
+		t.Errorf("a docs-only PR gets go=%s, want false (control)", got)
+	}
+
+	// The push trigger's paths filter must cover the same files.
+	root := parseWorkflowNode(t, filepath.Join("..", ".github", "workflows", "go-test.yml"))
+	paths := mapGet(mapGet(mapGet(root, "on"), "push"), "paths")
+	if paths == nil || paths.Kind != yaml.SequenceNode {
+		t.Fatal("go-test.yml push trigger has no paths list")
+	}
+	covered := func(file string) bool {
+		for _, p := range paths.Content {
+			if p.Value == file {
+				return true
+			}
+			if prefix, ok := strings.CutSuffix(p.Value, "/**"); ok && strings.HasPrefix(file, prefix+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range changed {
+		if !covered(c) {
+			t.Errorf("go-test.yml push paths do not cover %s", c)
 		}
 	}
 }
