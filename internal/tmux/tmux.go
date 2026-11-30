@@ -550,6 +550,21 @@ type Session struct {
 	// Allows deferring non-essential tmux configuration until first attach
 	configured bool
 
+	// themeMu serializes every theme write to this live session (Start,
+	// ApplyThemeOptions, RefreshTheme via EnsureConfigured; see writeTheme)
+	// from the theme read through the tmux call to the record below.
+	// appliedThemeKey is the exact theme args of the last write that
+	// succeeded (window styles left out for OptionOverrides keys included);
+	// themeApplied is false until one succeeds and after any write fails.
+	themeMu         sync.Mutex
+	appliedThemeKey string
+	themeApplied    bool
+	// themeResolver and themeRunner are injected per session (tests): set
+	// right after construction, before the session is used, never later.
+	// nil means resolvedAgentDeckTheme and the session's own tmux call.
+	themeResolver func() string
+	themeRunner   func(args []string) error
+
 	// PERFORMANCE: Cache CapturePane content for short duration (500ms)
 	// Reduces subprocess spawns during rapid status checks/log events
 	cacheMu      sync.RWMutex
@@ -1263,15 +1278,10 @@ func (s *Session) Start(command string) error {
 	//
 	// Note: remain-on-exit is NOT set here — it is only enabled for sandbox sessions
 	// via OptionOverrides to avoid changing behaviour for non-sandbox sessions.
-	themeStyle := currentTmuxThemeStyle()
-
+	//
+	// The window styles go first in the batch through writeTheme (see
+	// below); startArgs holds the options that follow them.
 	startArgs := make([]string, 0, 40)
-	if _, ok := s.OptionOverrides["window-style"]; !ok && themeStyle.windowStyle != "" {
-		startArgs = append(startArgs, "set-option", "-t", s.Name, "window-style", themeStyle.windowStyle, ";")
-	}
-	if _, ok := s.OptionOverrides["window-active-style"]; !ok && themeStyle.windowActiveStyle != "" {
-		startArgs = append(startArgs, "set-option", "-t", s.Name, "window-active-style", themeStyle.windowActiveStyle, ";")
-	}
 	// #730: users opt out of mouse capture via [tmux].mouse = false so
 	// terminals like VS Code Linux can do native click-drag selection.
 	if s.mouse {
@@ -1297,7 +1307,18 @@ func (s *Session) Start(command string) error {
 	// those options (see installWindowPolicyHook). ApplySharedViewSize
 	// re-applies it before every attach (sharedview.go).
 	startArgs = append(startArgs, s.windowPolicyStartArgs()...)
-	_ = commandRun(s.tmuxCmd(startArgs...))
+	// One serialized theme write: the theme is recorded only if the whole
+	// batch succeeded. The session itself exists by now, so a failed option
+	// write does not fail Start: it is logged, nothing is recorded, and the
+	// next RefreshTheme (EnsureConfigured on attach) writes the styles again.
+	if err := s.writeTheme(true, false, startArgs, func(args ...string) error {
+		return commandRun(s.tmuxCmd(args...))
+	}); err != nil {
+		statusLog.Warn("tmux_start_options_failed",
+			slog.String("session", logging.SanitizeValue(s.Name)),
+			slog.String("error", err.Error()),
+		)
+	}
 	s.installWindowPolicyHook()
 
 	// Bind Ctrl+Q to detach at the tmux level as fallback for terminals where
