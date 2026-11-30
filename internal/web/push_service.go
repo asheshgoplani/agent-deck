@@ -628,7 +628,7 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 		}
 
 		pushLog.Error("push_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
 			slog.String("session", tr.Session.ID),
 			slog.String("status_change", tr.Status),
@@ -689,7 +689,7 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 		}
 
 		pushLog.Error("push_test_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
 			slog.String("error", err.Error()))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
