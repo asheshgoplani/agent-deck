@@ -70,7 +70,7 @@ Only `--read-only` stops typing into sessions. `[web] mutations_enabled = false`
 Tailscale Serve gives the web UI an HTTPS address that only your tailnet can reach. Funnel publishes it to the whole internet.
 
 - Serve forwards requests to `127.0.0.1`. agent-deck sees them as local. With no token, everyone on your tailnet who can reach this machine gets in. Use a token with Serve too.
-- Funnel means anyone on the internet can reach the sign-in page. Never run Funnel without a strong token from `--token-file`. If you do not need public access, use Serve.
+- Funnel means anyone on the internet can open your web UI, and the token is all that keeps them out of your sessions. Never run Funnel without a strong token from `--token-file`. If you do not need public access, use Serve.
 - Add the Tailscale host name so agent-deck accepts it, with `--allowed-host` or `[web] allowed_hosts`:
 
 ```toml
@@ -251,7 +251,7 @@ Debug logs can contain MCP URLs. Put API keys in an MCP's `headers`, not in its 
 
 ## Updates and releases
 
-By default agent-deck checks for a new release about every 90 seconds and installs it without asking.
+By default agent-deck checks for a new release about every 90 seconds and installs it without asking. Homebrew installs are the exception, see below.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
@@ -263,6 +263,8 @@ By default agent-deck checks for a new release about every 90 seconds and instal
 | `[updates] auto_update_remotes` | `true` | bring older remotes up to your version |
 
 `notify-daemon` is the conductor's notifier service (`agent-deck notify-daemon`). `agent-deck conductor setup` installs it, and it keeps running in the background.
+
+If you installed agent-deck with Homebrew, nothing installs an update on its own: the TUI, the daily timer, `web --no-tui` and `notify-daemon` all skip Homebrew installs. `agent-deck update` asks first, then runs `brew update && brew upgrade asheshgoplani/tap/agent-deck` for you. Homebrew does that download, so the checks below are not used for it.
 
 ### What is checked
 
@@ -305,7 +307,7 @@ agent-deck adds small hooks to your agent tools so it can see when a session is 
 
 | Tool | Where | When it is added |
 |------|-------|------------------|
-| Claude Code | `~/.claude/settings.json` (or your `CLAUDE_CONFIG_DIR`) | the TUI asks once; `agent-deck hooks install` |
+| Claude Code | `~/.claude/settings.json` (or your `CLAUDE_CONFIG_DIR`, or a profile's `[profiles.<name>.claude] config_dir`) | the TUI asks once; `agent-deck hooks install` |
 | Codex | `notify` in `~/.codex/config.toml` (or `$CODEX_HOME`) | when you create a Codex session and no `notify` is set; `agent-deck codex-hooks install` |
 | Cursor | `~/.cursor/hooks.json` | automatically, unless `[cursor] hooks_enabled = false` |
 | Gemini | `~/.gemini/settings.json` | `agent-deck gemini-hooks install` |
@@ -313,7 +315,20 @@ agent-deck adds small hooks to your agent tools so it can see when a session is 
 | Kimi | `~/.kimi-code/config.toml` | the TUI asks once; `agent-deck kimi-hooks install` |
 | pi | an extension file in `~/.pi/agent/extensions` | `agent-deck pi-hooks install` |
 
-`agent-deck hooks install` (and the TUI when it repairs hooks) also wraps Claude Code's `statusLine` in `settings.json` with `agent-deck usage statusline-wrap`, to read model and usage figures. Your own status line still runs inside it. `agent-deck hooks uninstall` puts your original back. Set `[claude] statusline_feed = false` to leave it alone.
+agent-deck also wraps Claude Code's `statusLine` in `settings.json` with `agent-deck usage statusline-wrap`, to read model and usage figures. Your own status line still runs inside it. It does this in your Claude config folder and in every folder set as a `[profiles.<name>.claude] config_dir`:
+
+- `agent-deck hooks install` wraps all of these folders.
+- The TUI and `agent-deck web --no-tui` wrap them each time they start while agent-deck's Claude hooks are in the Claude folder they use, or once you have said yes to the TUI's hooks question (they then put the hooks back first). The TUI also wraps them the moment you say yes.
+- `notify-daemon` wraps them each time it starts.
+
+At start, the TUI, `web --no-tui` and `notify-daemon` wrap the profile folders every time, but your Claude config folder only while agent-deck's hooks are in it. They write only when they run from an installed `agent-deck` (in `/usr/local/bin`, `/usr/bin`, `~/.local/bin` or a Homebrew `bin` folder). They skip all of this when `[claude] hooks_enabled = false`.
+
+`agent-deck hooks uninstall` puts your original status line back in all of these folders. Your Claude config folder stays that way while agent-deck's hooks are gone from it. The profile folders do not: the next `notify-daemon` start wraps them again, and so does the next TUI or `web --no-tui` start if the hooks are still in the Claude folder it uses or you once said yes to the TUI's hooks question. To keep every status line as it is, set `[claude] statusline_feed = false` first, then run `agent-deck hooks uninstall`.
+
+```toml
+[claude]
+statusline_feed = false
+```
 
 Review and remove them:
 
@@ -328,6 +343,14 @@ agent-deck hermes-hooks uninstall
 agent-deck kimi-hooks uninstall
 agent-deck pi-hooks uninstall
 ```
+
+`agent-deck hooks uninstall` takes the Claude hooks out of one folder: `CLAUDE_CONFIG_DIR` if it is set, else the `config_dir` of the profile it runs under, else `[claude] config_dir`, else `~/.claude`. For each profile with its own `[profiles.<name>.claude] config_dir`, run it again with that profile:
+
+```bash
+agent-deck -p <name> hooks uninstall
+```
+
+If you once said yes to the TUI's hooks question, the TUI and `web --no-tui` put the Claude hooks back on their next start. To keep them off, set `[claude] hooks_enabled = false`, as shown below.
 
 agent-deck also keeps one hook on your tmux server. It sizes windows you open by hand inside agent-deck sessions, and it stays on the server after agent-deck exits. Check and remove it with:
 

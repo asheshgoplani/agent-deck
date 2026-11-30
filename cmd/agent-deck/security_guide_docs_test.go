@@ -329,6 +329,16 @@ func TestSecurityGuide_CLIFlagsExist(t *testing.T) {
 	n := 0
 	for _, line := range securityGuideCommandLines(blocks, prose) {
 		f := strings.Fields(line)[1:]
+		// The global profile flag goes before the subcommand
+		// ("agent-deck -p <name> hooks uninstall"); the top-level help must
+		// list it, and the rest is checked as usual.
+		if len(f) > 2 && (f[0] == "-p" || f[0] == "--profile") {
+			n++
+			if !regexp.MustCompile(`(?m)^\s*-p\b.*--profile\b`).MatchString(help()) {
+				t.Errorf("guide line %q uses -p, which agent-deck --help does not list", line)
+			}
+			f = f[2:]
+		}
 		var words, flags []string
 		for _, w := range f {
 			if strings.HasPrefix(w, "--") {
