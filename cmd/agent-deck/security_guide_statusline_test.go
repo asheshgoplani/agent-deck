@@ -174,10 +174,16 @@ func TestSecurityGuide_ClaudeStatusLineWrapAndUninstall(t *testing.T) {
 
 	t.Run("guide text", func(t *testing.T) {
 		md := securityGuideRepoFile(t, securityGuideRel)
+		// The statusLine part runs from the paragraph naming the wrapper to
+		// the one naming the opt-out.
 		var text []string
 		for _, p := range securityGuideParagraphs(md) {
-			if strings.Contains(p, "statusLine") || strings.Contains(p, "statusline") {
-				text = append(text, p)
+			if len(text) == 0 && !strings.Contains(p, "statusline-wrap") {
+				continue
+			}
+			text = append(text, p)
+			if strings.Contains(p, "statusline_feed = false") {
+				break
 			}
 		}
 		all := strings.Join(text, "\n")
