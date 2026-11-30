@@ -4,36 +4,63 @@
 
 # Agent Deck
 
-**One terminal for all your AI coding agents. See which ones are working, which are waiting for you, and which are done.**
+**Run many AI agent harnesses side by side, jump between them, and hand work from one to another.**
 
 [![Latest Release](https://img.shields.io/github/v/release/asheshgoplani/agent-deck?style=flat-square&color=e0af68)](https://github.com/asheshgoplani/agent-deck/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-9ece6a?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/macOS%20%7C%20Linux%20%7C%20WSL-7aa2f7?style=flat-square)](docs/guide/install.md)
 
-[Install](#install) · [Quick start](#quick-start) · [Docs](#docs) · [Changelog](CHANGELOG.md) · [Discord](https://discord.gg/e4xSs6NBN8)
+[Install](#install) · [Quick start](#quick-start) · [Harnesses](#supported-harnesses) · [Docs](#docs) · [Changelog](CHANGELOG.md) · [Discord](https://discord.gg/e4xSs6NBN8) · [Early access](https://agent-deck.com/early-access/)
 
 </div>
 
 <p align="center">
-  <img src="docs/images/readme/tui.png" alt="The Agent Deck terminal UI: nine demo sessions in three groups, each with its agent and a running, waiting or idle status, and a live preview of the selected session" width="900">
+  <img src="docs/images/readme/hero.gif" alt="Demo: eight sessions on one project, each a different harness (Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Pi, Antigravity and a shell). The cursor moves through them while the preview shows each live agent, then a message sent with agent-deck session send starts the Gemini review session" width="900">
 </p>
 
-Agent Deck runs Claude Code, Codex, Gemini CLI, Antigravity CLI, OpenCode, Kimi Code, Pi and other coding agents side by side, each in its own tmux session, and shows them in one list. It is a single Go binary with a terminal UI, a CLI and a web UI.
+Agent Deck is a research preview for orchestrating agent harnesses: Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Kimi, Pi and more, each in its own tmux session, all in one list. You can switch between them in a keypress and let them pass work to each other. It is a single Go binary with a terminal UI, a CLI and a web UI.
 
-## Why not just tmux?
+## What you can do with it
 
-- **Live status for every session.** Running, waiting for you, idle or error, read from the agent's hooks where it has them and from the terminal otherwise.
-- **Many agents, one list.** Claude Code, Codex, Gemini CLI, Antigravity CLI, OpenCode, Cursor Agent, Copilot CLI, Kimi Code, Pi and more are built in; add any other CLI as a custom tool.
-- **Other machines over SSH.** `agent-deck remote add` registers a host, and its sessions show up next to your local ones.
-- **Web and phone.** `agent-deck web` serves the same sessions in a browser, with a live terminal and a phone layout.
-- **A conductor that pings you.** A long-running agent watches your other sessions and reports through Telegram, Slack, Discord or Mattermost.
-- **Worktrees, MCP servers and skills per session.** Start a session on its own git branch, and attach MCP servers and skills from a picker.
+- **Run several harnesses on one project.** Claude Code plans, Codex builds, Gemini CLI reviews, each in its own session with its own live status: running, waiting for you, idle or error.
+- **Jump between them.** Arrow keys move through the list and the preview shows the live agent. `Enter` attaches, `Ctrl+Q` comes back.
+- **Hand work from one to another.** `agent-deck session send <session> "..."` types a message into any session, so one agent (or you) can pass a task to another. `agent-deck session handoff` builds a prompt that carries a Claude conversation into a fresh Codex session.
+- **Let agents start agents.** An agent can run `agent-deck launch` to start a new session and `agent-deck session output` to read its last answer.
+- **Fork a conversation** to try another direction (Claude Code, Codex, OpenCode, Pi, Antigravity and Oh My Pi).
+- **Run a conductor.** A long-running agent watches your other sessions and reports through Telegram, Slack, Discord or Mattermost.
+- **Reach other machines and your phone.** `agent-deck remote add` puts an SSH host's sessions next to your local ones; `agent-deck web` serves them all in a browser, with a phone layout.
+- **Give each session its own setup.** Git worktrees, MCP servers and skills per session, from a picker.
 
 <p align="center">
   <img src="docs/images/readme/web.png" alt="The web UI: the session list on the left and a waiting Claude Code session's live terminal showing a permission prompt" width="640">
   &nbsp;
   <img src="docs/images/readme/phone.png" alt="The phone layout: sessions grouped by project, each marked running or waiting for you" width="180">
 </p>
+
+## Supported harnesses
+
+Pick one with `-c` (for example `agent-deck launch . -c codex`) or from the new-session dialog (`n`). Where a harness has hooks, agent-deck reads status from them; otherwise it reads the screen.
+
+| Harness | `-c` | Live status from | Resumes its conversation on restart |
+|---|---|---|---|
+| Claude Code | `claude` | hooks, screen | yes |
+| Codex | `codex` | notify hook, screen | yes |
+| Gemini CLI | `gemini` | hooks, screen | yes |
+| Antigravity CLI | `antigravity` | screen | yes |
+| OpenCode | `opencode` | screen | yes |
+| Kimi Code | `kimi` | hooks, screen | yes |
+| Pi | `pi` | hooks (extension), screen | yes |
+| Oh My Pi | `omp` | screen | yes |
+| Hermes Agent | `hermes` | hooks, screen | yes |
+| Copilot CLI | `copilot` | screen | yes |
+| Cursor Agent | `cursor` | hooks, screen | last chat in the folder |
+| Muse | `muse` | screen | newest chat in the folder |
+| DeepSeek Harness | `deepseek` | screen | if `[deepseek].resume_flag` is set |
+| Crush | `crush` | screen | no |
+| Shell | `shell` | prompt | no |
+| Any other CLI | `[tools.<name>]` in config | your patterns | if you set `resume_flag` |
+
+Devin CLI support is in progress. Details per harness: [Tools, costs and quotas](docs/guide/tools.md).
 
 ## Install
 
