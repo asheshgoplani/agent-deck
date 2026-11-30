@@ -2699,7 +2699,8 @@ func ValidateSSHHost(host string) error {
 // kill the CLI and leave nothing else to bound its ssh.
 func (r *SSHRunner) sshBaseArgs(remoteCmd string) []string {
 	args := append(r.sshConnOpts(), sshServerAliveOpts...)
-	return append(args, r.Host, remoteCmd)
+	// "--" ends ssh's options, so the host is always the destination.
+	return append(args, "--", r.Host, remoteCmd)
 }
 
 // sshChannelArgs is sshBaseArgs for the persistent channel (#2174) and the
@@ -2769,7 +2770,7 @@ func (r *SSHRunner) buildAttachArgs(sessionID string) []string {
 func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 	remoteCmd := "env TERM=" + shellQuote(remoteAttachTERM()) + " " + r.buildRemoteCommand(args...)
 	sshArgs := append([]string{"-tt"}, r.sshConnOpts()...)
-	return append(sshArgs, r.Host, remoteCmd)
+	return append(sshArgs, "--", r.Host, remoteCmd)
 }
 
 // moshAttachArgs is the mosh argv that runs an agent-deck command on the

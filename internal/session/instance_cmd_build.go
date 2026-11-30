@@ -238,6 +238,14 @@ func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) st
 		startupQuerySuffix := ""
 		if i.StartupQuery != "" {
 			startupQuerySuffix = " -- " + shellescape.Quote(i.StartupQuery)
+			if i.wrapperAppendsAfterCommand() {
+				// A wrapper with text after {command} (#601) appends that
+				// text after the query, where a "--" would turn its options
+				// into extra operands. Keep the query as the last positional
+				// without "--"; a leading space keeps a query that starts
+				// with '-' from being read as an option.
+				startupQuerySuffix = " " + shellescape.Quote(optionSafeOperand(i.StartupQuery))
+			}
 		}
 
 		var baseCmd string
@@ -1390,8 +1398,45 @@ func (i *Instance) buildCodexCommandWithPrompt(baseCommand, prompt string) (stri
 	if i.CodexSessionID != "" {
 		return command, false
 	}
+	// A wrapper with text after {command} (#601) appends it after the
+	// prompt, where a "--" would make codex read it as a subcommand. Leave
+	// such a prompt to the typing path, as buildAntigravityCommandWithPrompt does.
+	if i.wrapperAppendsAfterCommand() {
+		return command, false
+	}
 	// "--" ends codex's options, so a prompt starting with '-' is the prompt.
 	return command + " -- " + shellescape.Quote(prompt), true
+}
+
+// wrapperAppendsAfterCommand reports whether the effective wrapper puts any
+// text after {command} (issue #601), which substituteWrapperCommand appends
+// after the built command. A closing quote around the placeholder does not
+// count: the command stays one word inside it. A wrapper without the
+// placeholder replaces the command, so it counts too.
+func (i *Instance) wrapperAppendsAfterCommand() bool {
+	wrapper := i.Wrapper
+	if wrapper == "" {
+		if toolDef := GetToolDef(i.Tool); toolDef != nil {
+			wrapper = toolDef.Wrapper
+		}
+	}
+	if strings.TrimSpace(wrapper) == "" {
+		return false
+	}
+	parts := strings.Split(wrapper, wrapperPlaceholder)
+	if len(parts) < 2 {
+		return true
+	}
+	return strings.Trim(strings.Join(parts[1:], ""), " \t\"'") != ""
+}
+
+// optionSafeOperand returns s with a leading space when it starts with '-',
+// so a command-line parser takes it as an operand, not an option.
+func optionSafeOperand(s string) string {
+	if strings.HasPrefix(s, "-") {
+		return " " + s
+	}
+	return s
 }
 
 // piAgentDeckSessionDirExpr returns a target-shell expression for the Pi session

@@ -25,8 +25,12 @@ import (
 //
 // Regression test: TestWorktree_MergeBack_BareRepo_RegressionFor891.
 func MergeBack(projectRoot, sourceBranch, targetBranch string) error {
-	// targetBranch is a bare positional to `git checkout` and
-	// `git worktree add` below.
+	// Both branches are bare positionals to git below: targetBranch to
+	// `git checkout` and `git worktree add`, sourceBranch to `git rev-parse`,
+	// `git merge-base` and `git merge`.
+	if err := ValidateBranchName(sourceBranch); err != nil {
+		return fmt.Errorf("invalid source branch %q: %w", sourceBranch, err)
+	}
 	if err := ValidateBranchName(targetBranch); err != nil {
 		return fmt.Errorf("invalid target branch %q: %w", targetBranch, err)
 	}

@@ -141,3 +141,82 @@ func TestPrepareCommandRejectsOptionShapedSSHHost(t *testing.T) {
 		t.Fatalf("valid host refused: %v", err)
 	}
 }
+
+// A wrapper with text after {command} (#601) appends that text after the
+// built command. The prompt must not end options there, or the wrapper's
+// flags would become operands (codex reads them as a subcommand).
+func TestCodexPromptWithTrailingWrapperTextIsTyped(t *testing.T) {
+	i := codexInstance("codex", "codex")
+	i.Wrapper = "{command} --search"
+	cmd, embedded := i.buildCodexCommandWithPrompt("codex", "do the thing")
+	if embedded {
+		t.Fatalf("prompt must be left to the typing path under a wrapper with trailing text; got %q", cmd)
+	}
+	wrapped, err := i.applyWrapper(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words, ok := shellwords.Split(wrapped)
+	if !ok {
+		t.Fatalf("wrapped command does not split: %q", wrapped)
+	}
+	for _, w := range words {
+		if w == "--" || w == "do the thing" {
+			t.Fatalf("wrapped command must carry neither \"--\" nor the prompt; words=%q", words)
+		}
+	}
+	if words[len(words)-1] != "--search" {
+		t.Fatalf("wrapper flag must stay last; words=%q", words)
+	}
+
+	// A quoted placeholder has no trailing text: the prompt is still embedded.
+	q := codexInstance("codex", "codex")
+	q.Wrapper = `bash -lc "{command}"`
+	if _, embedded := q.buildCodexCommandWithPrompt("codex", "do the thing"); !embedded {
+		t.Fatal("a quoted placeholder must keep the embedded prompt")
+	}
+}
+
+func TestClaudeStartupQueryWithTrailingWrapperText(t *testing.T) {
+	extraArgsTestEnv(t)
+	for _, query := range []string{"explain the codebase", "--dangerously-skip-permissions"} {
+		inst := NewInstanceWithTool("sq-wrap", t.TempDir(), "claude")
+		inst.Wrapper = "{command} --model opus"
+		setStartupQueryField(t, inst, query)
+		cmd := inst.buildClaudeCommand("claude")
+		wrapped, err := inst.applyWrapper(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := lastWords(t, wrapped, 3)
+		if strings.TrimLeft(got[0], " ") != query || got[1] != "--model" || got[2] != "opus" {
+			t.Fatalf("query %q must be followed by the wrapper flags; tail = %q in %q", query, got, wrapped)
+		}
+		if strings.HasPrefix(got[0], "-") {
+			t.Fatalf("query %q must not start with '-' on the command line; got %q", query, got[0])
+		}
+		if lastWords(t, wrapped, 4)[0] == "--" {
+			t.Fatalf("no \"--\" may precede the query under a wrapper with trailing text; %q", wrapped)
+		}
+	}
+}
+
+// Every SSHRunner argv ends ssh's options before the host, so the host is
+// the destination even if a caller skipped ValidateSSHHost.
+func TestSSHRunnerArgvEndsOptionsBeforeHost(t *testing.T) {
+	r := &SSHRunner{Host: "user@host", AgentDeckPath: "agent-deck"}
+	for name, args := range map[string][]string{
+		"base":    r.sshBaseArgs("true"),
+		"channel": r.sshChannelArgs("true"),
+		"attach":  r.buildAttachArgs("s1"),
+	} {
+		if len(args) < 3 || args[len(args)-3] != "--" || args[len(args)-2] != "user@host" {
+			t.Fatalf("%s argv must end with \"--\", host, command; got %q", name, args)
+		}
+		for _, a := range args[:len(args)-3] {
+			if a == "user@host" {
+				t.Fatalf("%s argv has the host before \"--\": %q", name, args)
+			}
+		}
+	}
+}

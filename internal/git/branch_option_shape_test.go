@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +57,37 @@ func TestMergeBackRefusesOptionShapedTarget(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(f); string(b) != "uncommitted\n" {
 		t.Fatalf("uncommitted change lost: %q", b)
+	}
+}
+
+func TestMergeBackRefusesOptionShapedSource(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	head := func() string {
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	before := head()
+	for _, source := range []string{"--no-ff", "-m"} {
+		err := MergeBack(repo, source, "main")
+		if err == nil || !strings.Contains(err.Error(), "invalid source branch") {
+			t.Fatalf("MergeBack from %q = %v, want an invalid source branch refusal", source, err)
+		}
+	}
+	if after := head(); after != before {
+		t.Fatalf("HEAD moved from %s to %s", before, after)
 	}
 }
