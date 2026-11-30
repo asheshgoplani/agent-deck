@@ -59,13 +59,19 @@ import (
 // authFailureProxyLimit per window: behind Funnel an attacker with an IPv6
 // /48 has 65536 devices, and a forwarder that passes the client's
 // X-Forwarded-For through hands out a fresh device for every guess. While
-// the loopback budget is locked, every loopback device that has not signed
-// in recently is refused in step 1, the right token included, so the lock
-// limits guessing. A device that signed in recently (the right token, and
-// nothing wrong, within authKnownTTL; at most authKnownMax remembered) is
-// not refused by the loopback or the overflow lock: someone else's flood
-// does not lock out the owner's devices that are in use. A new device of
-// the owner's waits until the lock ends.
+// the loopback budget is locked, every proxied loopback device that has not
+// signed in recently is refused in step 1, the right token included, so the
+// lock limits guessing; an attacker can hold it as long as the attack
+// lasts. A device that signed in recently (the right token, and nothing
+// wrong, within authKnownTTL; at most authKnownMax remembered, kept across
+// restarts in Config.SignedInDevicesFile) is not refused by the loopback or
+// the overflow lock, so someone else's flood does not lock out the owner's
+// devices in use. Its first failed attempt forgets it. Direct loopback
+// clients (this machine, no X-Forwarded-For: any 127/8 or ::1 address) are
+// one device, held to its own lock but never to the loopback lock, so the
+// owner can always sign in here. A new proxied device of the owner's waits
+// until the attack stops. A shared lock starting is reported to the owner
+// (log, TUI, /connect).
 //
 // The table holds at most maxClients devices. It never evicts a locked
 // device, one remembered for back-off, or a live window at half its limit
@@ -91,6 +97,7 @@ const (
 	authFailureMaxTokenCookies = 2
 	authKnownMax               = 1024
 	authKnownTTL               = 30 * 24 * time.Hour
+	authKnownRefresh           = time.Hour // how stale a sign-in time may get before it is rewritten
 )
 
 // authWindow is one failure window, with the lock and back-off level of
@@ -115,6 +122,16 @@ type authThrottle struct {
 	// checked, when set (tests only), runs inside the critical section
 	// between the refusal check and the charge.
 	checked func()
+	// compared, when set (tests only), runs for each owner-token compare.
+	compared func()
+
+	// Set inside the critical section, acted on after it (no I/O and no
+	// callbacks under mu).
+	knownChanged bool
+	sharedLocked string // "loopback" or "overflow": a shared lock just began
+
+	store        *signedInStore                     // nil: the signed-in list is not kept
+	onSharedLock func(kind string, until time.Time) // nil: not reported
 }
 
 func newAuthThrottle() *authThrottle {
@@ -125,6 +142,7 @@ func newAuthThrottle() *authThrottle {
 type authClient struct {
 	key      string
 	loopback bool // charged to the shared loopback budget too
+	direct   bool // this machine (loopback, no X-Forwarded-For): spared by the loopback lock
 }
 
 // decide is the one decision for a request from c that carries owner
@@ -133,7 +151,27 @@ type authClient struct {
 // returns how long the request is refused, or 0 to let it through.
 func (t *authThrottle) decide(c authClient, judge func() int) time.Duration {
 	t.mu.Lock()
-	defer t.mu.Unlock()
+	d := t.decideLocked(c, judge)
+	save, shared := t.knownChanged && t.store != nil, t.sharedLocked
+	t.knownChanged, t.sharedLocked = false, ""
+	var until time.Time
+	switch shared {
+	case "loopback":
+		until = t.loopback.lockedUntil
+	case "overflow":
+		until = t.overflow.lockedUntil
+	}
+	t.mu.Unlock()
+	if save {
+		t.saveKnown()
+	}
+	if shared != "" && t.onSharedLock != nil {
+		t.onSharedLock(shared, until)
+	}
+	return d
+}
+
+func (t *authThrottle) decideLocked(c authClient, judge func() int) time.Duration {
 	now := t.now()
 	if d := t.refusedLocked(c, now); d > 0 {
 		return d
@@ -146,13 +184,48 @@ func (t *authThrottle) decide(c authClient, judge func() int) time.Duration {
 		t.rememberLocked(c.key, now)
 		return 0
 	}
+	if _, ok := t.known[c.key]; ok {
+		// A signed-in device that fails is no longer spared: a stale app
+		// is failing anyway, and a spoofed key gets one guess.
+		delete(t.known, c.key)
+		t.knownChanged = true
+	}
 	return t.chargeLocked(c, n, now)
+}
+
+// saveKnown writes the signed-in list. Writes are serialized, and each
+// writes the list as it is when it runs, so the file never goes back to an
+// older list.
+func (t *authThrottle) saveKnown() {
+	t.store.mu.Lock()
+	defer t.store.mu.Unlock()
+	t.mu.Lock()
+	snap := make(map[string]time.Time, len(t.known))
+	for k, at := range t.known {
+		snap[k] = at
+	}
+	t.mu.Unlock()
+	t.store.save(snap)
+}
+
+// sharedLockedFor reports how long the loopback or overflow lock still
+// runs (0: neither is on), for the owner's notices.
+func (t *authThrottle) sharedLockedFor() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	return max(t.loopback.lockedUntil.Sub(now), t.overflow.lockedUntil.Sub(now), 0)
 }
 
 // rememberLocked records that key signed in, dropping the oldest
 // remembered device when there are authKnownMax.
 func (t *authThrottle) rememberLocked(key string, now time.Time) {
-	if _, ok := t.known[key]; !ok && len(t.known) >= authKnownMax {
+	at, ok := t.known[key]
+	if ok && now.Sub(at) < authKnownRefresh {
+		return
+	}
+	t.knownChanged = true
+	if !ok && len(t.known) >= authKnownMax {
 		var oldestKey string
 		var oldest time.Time
 		for k, at := range t.known {
@@ -183,7 +256,7 @@ func (t *authThrottle) refusedLocked(c authClient, now time.Time) time.Duration 
 		return 0
 	}
 	var d time.Duration
-	if c.loopback {
+	if c.loopback && !c.direct {
 		d = max(t.loopback.lockedUntil.Sub(now), 0)
 	}
 	if left := t.overflow.lockedUntil.Sub(now); left > 0 && !hasEntry && t.fullLocked(now) {
@@ -195,27 +268,32 @@ func (t *authThrottle) refusedLocked(c authClient, now time.Time) time.Duration 
 // chargeLocked charges n failures from c and returns how long this failed
 // attempt is refused (0: answer it normally).
 func (t *authThrottle) chargeLocked(c authClient, n int, now time.Time) time.Duration {
-	if c.loopback {
-		charge(&t.loopback, n, authFailureProxyLimit, now)
+	if c.loopback && charge(&t.loopback, n, authFailureProxyLimit, now) {
+		t.sharedLocked = "loopback"
 	}
 	st := t.entryLocked(c.key, now)
 	if st == nil {
 		of := &t.overflow
-		charge(of, n, authFailureOverflowLimit, now)
+		if charge(of, n, authFailureOverflowLimit, now) {
+			t.sharedLocked = "overflow"
+		}
 		return max(of.lockedUntil.Sub(now), of.start.Add(authFailureWindow).Sub(now))
 	}
 	charge(st, n, authFailureLimit, now)
 	return 0
 }
 
-// charge adds n failures to w, locking it at limit. A window that is
-// already locked keeps its lock (a known device's failures still count).
-func charge(w *authWindow, n, limit int, now time.Time) {
+// charge adds n failures to w, locking it at limit, and reports whether
+// it locked it. A window that is already locked keeps its lock (failures
+// from devices it spares still count).
+func charge(w *authWindow, n, limit int, now time.Time) bool {
 	roll(w, now)
 	w.count += n
 	if w.count >= limit && !now.Before(w.lockedUntil) {
 		lock(w, now)
+		return true
 	}
+	return false
 }
 
 // roll opens a new window when w's has run out.
@@ -330,7 +408,9 @@ func clientKey(r *http.Request) authClient {
 	}
 	vals := r.Header.Values("X-Forwarded-For")
 	if len(vals) == 0 {
-		return authClient{key: ipKey(addr), loopback: true}
+		// This machine. All loopback addresses are one device, so binding
+		// 127/8 aliases gives no fresh devices.
+		return authClient{key: "local", loopback: true, direct: true}
 	}
 	if fwd, ok := parseForwarded(vals[len(vals)-1]); ok {
 		return authClient{key: "fwd|" + ipKey(fwd), loopback: true}
@@ -416,6 +496,12 @@ type authVerdict struct {
 // server checks them. Every slot is judged on its own: a right token in
 // one slot does not hide a guess in another.
 func (s *Server) judgeOwnerCredentials(c ownerCredentials) authVerdict {
+	right := func(v string) bool {
+		if s.authThrottle.compared != nil {
+			s.authThrottle.compared()
+		}
+		return secureEqual(v, s.cfg.Token)
+	}
 	var v authVerdict
 	var seen []string
 	wrong := func(val string) {
@@ -437,26 +523,28 @@ func (s *Server) judgeOwnerCredentials(c ownerCredentials) authVerdict {
 		}
 		return authVerdict{failures: len(seen)}
 	}
-	if c.bearer != "" && !secureEqual(c.bearer, s.cfg.Token) {
+	if c.bearer != "" && !right(c.bearer) {
 		wrong(c.bearer)
 	}
-	queryRight := len(c.queries) > 0 && secureEqual(c.queries[0], s.cfg.Token)
+	queryRight := len(c.queries) > 0 && right(c.queries[0])
 	if len(c.queries) > 0 && !queryRight {
 		wrong(c.queries[0])
 	}
 	cookieRight := false
 	for _, ck := range c.cookies {
-		if secureEqual(ck, s.cfg.Token) {
+		if right(ck) {
 			cookieRight = true
 		} else {
 			wrong(ck)
 		}
 	}
-	for _, q := range c.queries[min(1, len(c.queries)):] {
-		if len(seen) == authFailureMaxCounted {
+	// Further ?token= values are never checked by the server; compare a
+	// bounded number of them, however many the request repeats.
+	for i, q := range c.queries[min(1, len(c.queries)):] {
+		if len(seen) == authFailureMaxCounted || i == authFailureMaxCounted {
 			break
 		}
-		if !secureEqual(q, s.cfg.Token) {
+		if !right(q) {
 			wrong(q)
 		}
 	}

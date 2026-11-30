@@ -3917,6 +3917,10 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.hookTrustDialog.SetSize(h.width, h.height)
 		return h, nil
 
+	case WebNoticeMsg:
+		h.setError(errors.New(msg.Text))
+		return h, nil
+
 	case MaintenanceCompleteMsg:
 		return h, func() tea.Msg {
 			return maintenanceCompleteMsg{result: msg.Result}

@@ -1456,6 +1456,13 @@ func main() {
 		if notice := legacyTokenNotice(server.LegacyAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
 		}
+		// Someone guessing the owner token (a shared failed-auth lock
+		// started): tell the owner in the footer too, not only the log.
+		server.SetAuthLockNotice(func(text string) {
+			if p := tuiProgram.Load(); p != nil {
+				p.Send(ui.WebNoticeMsg{Text: "Web: " + text})
+			}
+		})
 		// The web UI is up once it listens: count it then, not when the
 		// long-running server exits. A failure before that counts as failed.
 		server.SetOnListening(func() { finishCLITelemetry(0) })
@@ -1598,6 +1605,8 @@ func main() {
 		)
 	}
 	p := tea.NewProgram(homeModel, programOptions...)
+	tuiProgram.Store(p)
+	defer tuiProgram.Store(nil)
 	// Unapproved worktree hooks are asked about in a TUI dialog (the TUI owns
 	// the terminal, so the git layer cannot prompt on stdin here).
 	git.SetScriptConsentPrompter(ui.NewHookTrustPrompter(p.Send))

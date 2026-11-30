@@ -115,6 +115,17 @@
     $('tokens').parentNode.insertBefore(p, $('tokens'))
   }
 
+  function renderAuthLockNotice(active) {
+    var old = document.getElementById('auth-lock-notice')
+    if (old) old.remove()
+    if (!active) return
+    var p = document.createElement('p')
+    p.id = 'auth-lock-notice'
+    p.className = 'reissue-notice'
+    p.textContent = 'Someone is guessing your web token right now. Devices that have not signed in recently wait until it stops; this machine and your signed-in devices still work. Use a strong token: (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token) and restart with --token-file ~/.config/agent-deck/web-token.'
+    $('tokens').parentNode.insertBefore(p, $('tokens'))
+  }
+
   function selectedScopes() {
     var out = []
     document.querySelectorAll('#scopes input[type=checkbox]').forEach(function (cb) {
@@ -160,6 +171,7 @@
       })
       renderTokens(info.tokens)
       renderWeakTokenNotice(info.weak_owner_token_proxied)
+      renderAuthLockNotice(info.auth_lock_active)
     }).catch(function (err) {
       setStatus($('status'), err.message, 'bad')
       $('tokens').textContent = ''

@@ -52,6 +52,9 @@ type Config struct {
 	PushVAPIDSubject    string
 	PushTestInterval    time.Duration
 	RemoteFleet         RemoteFleetLoader
+	// SignedInDevicesFile keeps the devices that recently signed in across
+	// restarts (SignedInDevicesPath). Empty: kept in memory only.
+	SignedInDevicesFile string
 }
 
 // confirmLinkOpen resolves Config.ConfirmLinkOpen, defaulting to true so an
@@ -123,6 +126,9 @@ type Server struct {
 	// authThrottle locks a device after repeated failed owner auth
 	// (auth_throttle.go).
 	authThrottle *authThrottle
+	// authLockNotice is called when a shared failed-auth lock starts
+	// (SetAuthLockNotice).
+	authLockNotice atomic.Pointer[func(string)]
 
 	// weakTokenProxied is set once a weak owner token was in use while a
 	// request came through a local proxy (weak_token_notice.go).
@@ -172,6 +178,11 @@ func NewServer(cfg Config) *Server {
 		remoteVersionLoader: session.LoadRemoteVersions,
 	}
 	s.annotationLoader = s.annotationReader.load
+	s.authThrottle.onSharedLock = s.noteSharedLock
+	if cfg.Token != "" && cfg.SignedInDevicesFile != "" {
+		s.authThrottle.store = &signedInStore{path: cfg.SignedInDevicesFile}
+		s.authThrottle.known = s.authThrottle.store.load()
+	}
 	if s.remoteFleet == nil {
 		s.remoteFleet = session.NewRemoteFleetScanner()
 	}

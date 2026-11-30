@@ -125,12 +125,38 @@ ignored. A local forwarder that passes the client's own `X-Forwarded-For`
 through (`ssh -L`, socat) would let its clients choose their device, and
 behind Funnel an IPv6 /48 holds 65,536 devices, so all failed attempts over
 loopback, from any loopback address, also share a budget of 100 a minute,
-locked and backed off like a device. While it is locked, every device over
-loopback that has not signed in recently gets `429`, the right token
-included. Devices that signed in with the right token in the last 30 days
-(the server remembers up to 1024) are not affected, so the owner's phone,
-browser and scripts keep working; a device of yours that is new to the
-server waits until the lock ends.
+locked and backed off like a device (1 to 15 minutes). While it is locked,
+every device that comes through a proxy and has not signed in recently gets
+`429`, the right token included, so the lock really stops guessing.
+
+What still works during such a lock:
+- This machine. Requests without `X-Forwarded-For` from any loopback
+  address are one device, held only to its own lock, so you can always sign
+  in on the machine that runs agent-deck.
+- Devices that signed in with the right token in the last 30 days. The
+  server remembers up to 1024 of them in `web-signed-in.json` in the profile
+  directory (mode 0600, addresses and times, no tokens), so a restart or an
+  update does not forget your phone. A remembered device that sends a wrong
+  token is forgotten, and from then on it is treated like a new one.
+
+What waits: a device the server has not seen sign in, such as a new phone
+or a new network address, gets `429` until the lock ends. The lock lasts as
+long as someone keeps guessing, so during an attack that can be hours. The
+server says so while it happens: a `owner_token_guessing` warning in its
+log, a line in the TUI footer, and a notice on the `/connect` page.
+
+If that happens:
+1. Keep using this machine or a remembered device; they still work.
+2. Switch to a strong token (`openssl rand -hex 32` into the token file)
+   and restart `agent-deck web`. No one can guess it, so the attack gets
+   nowhere. The old token stops working on every device, so sign each one
+   in again with the new sign-in link, once the attack has stopped for the
+   ones the server does not remember.
+3. To end the attack at once, take the server off the internet
+   (`tailscale funnel off`, or stop the proxy) until the token is strong.
+
+A forwarder that sends no `X-Forwarded-For` (`ssh -L`, socat) counts as
+this machine too; its clients share that one device's lock.
 
 The server remembers up to 4096 devices. If that many are locked or busy at
 once (a flood from many addresses), devices it has no room for share one
@@ -148,7 +174,9 @@ site's cookies in the browser and open the sign-in link again.
 
 The lock does not replace a long random token: a long random token is what
 protects a server reachable from other machines, because anyone who can
-reach it can try tokens. A non-loopback bind requires one (at least 32
+reach it can try tokens. Behind Tailscale Funnel, which puts the server on
+the public internet, always use one (`openssl rand -hex 32` with
+`--token-file`, as above). A non-loopback bind requires one (at least 32
 characters, at least 8 of them different). A loopback bind accepts a short
 token, but Tailscale Serve, Funnel and other proxies make it reachable from
 other machines: with such a token the server warns at startup, in the TUI
