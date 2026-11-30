@@ -566,6 +566,9 @@ func (i *Instance) publishDevinSessionIDToTmux() {
 		return
 	}
 	devinTmuxPublishing(i)
+	// Cannot fire today: the epoch only changes under devinLifeMu, which is
+	// held here. It stays as a cheap backstop in case a future path advances
+	// the epoch without that guard.
 	if i.devinCurrentEpoch() != epoch {
 		return
 	}
