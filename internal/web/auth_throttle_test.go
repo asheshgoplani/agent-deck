@@ -2,9 +2,12 @@ package web
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -233,22 +236,32 @@ func TestThrottle_T06_XFFRotationOverLoopback(t *testing.T) {
 	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.2", bearer: strongTestToken}), http.StatusOK, "owner device signs in")
 	spendLoopback(t, srv, 0)
 	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.1", bearer: "g"}), http.StatusTooManyRequests, "next guess, new XFF")
-	wantCode(t, do(srv, areq{remote: tsProxy, bearer: "g"}), http.StatusTooManyRequests, "next guess, no XFF")
+	// This machine (no XFF) is held to its own device lock only.
+	wantCode(t, do(srv, areq{remote: tsProxy, bearer: "g"}), http.StatusUnauthorized, "guess from this machine, no XFF")
 	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.2", bearer: strongTestToken}), http.StatusOK, "right token, the owner's unlocked device")
 	wantSame(t, do(srv, areq{remote: tsProxy, xff: "100.99.0.3", bearer: strongTestToken}), do(srv, areq{remote: tsProxy, xff: "100.99.0.3", bearer: "g"}), "new device")
 	wantCode(t, do(srv, areq{remote: "192.0.2.9:5000", bearer: "g"}), http.StatusUnauthorized, "direct remote guess")
 	wantCode(t, do(srv, areq{remote: "192.0.2.9:5000", bearer: strongTestToken}), http.StatusOK, "direct remote right token")
 }
 
+// Loopback aliases (127/8, ::1) without X-Forwarded-For are all this
+// machine: one device, so binding aliases gives no fresh devices. It is
+// held to its own lock, and spared by the loopback lock so the owner can
+// always sign in here.
 func TestThrottle_T07_LoopbackAliasesShareBudget(t *testing.T) {
 	srv, _ := newThrottleTestServer(t)
-	wantCode(t, do(srv, areq{remote: "127.0.5.5:4000", bearer: strongTestToken}), http.StatusOK, "alias signs in")
-	for i := 0; i < authFailureProxyLimit; i++ {
+	for i := 0; i < authFailureLimit; i++ {
 		wantCode(t, do(srv, areq{remote: fmt.Sprintf("127.0.%d.%d:4000", i/200, 1+i%200), bearer: "g"}), http.StatusUnauthorized, "alias guess")
 	}
-	wantCode(t, do(srv, areq{remote: "127.9.9.9:4000", bearer: "g"}), http.StatusTooManyRequests, "127.9.9.9")
+	wrong := do(srv, areq{remote: "127.9.9.9:4000", bearer: "g"})
+	wantCode(t, wrong, http.StatusTooManyRequests, "127.9.9.9")
 	wantCode(t, do(srv, areq{remote: "[::1]:4000", bearer: "g"}), http.StatusTooManyRequests, "::1")
-	wantCode(t, do(srv, areq{remote: "127.0.5.5:4000", bearer: strongTestToken}), http.StatusOK, "right token from an alias")
+	wantSame(t, do(srv, areq{remote: "127.0.5.5:4000", bearer: strongTestToken}), wrong, "right token from an alias of the locked machine")
+
+	srv2, _ := newThrottleTestServer(t)
+	spendLoopback(t, srv2, 0)
+	wantCode(t, do(srv2, areq{remote: "127.0.0.1:50000", bearer: strongTestToken}), http.StatusOK, "this machine during the loopback lock")
+	wantCode(t, do(srv2, areq{remote: "[::1]:50000", bearer: strongTestToken}), http.StatusOK, "this machine (::1) during the loopback lock")
 }
 
 func TestThrottle_T08_UnparsableRemoteAddr(t *testing.T) {
@@ -706,4 +719,145 @@ func TestThrottle_T29_OverflowSparesSignedInDevices(t *testing.T) {
 	srv2, _ := newThrottleTestServer(t)
 	do(srv2, areq{remote: "192.0.2.77:1", bearer: strongTestToken})
 	lockDevice(t, srv2, "192.0.2.77:1", "")
+}
+
+// newPersistentThrottleServer is a throttle test server that keeps its
+// signed-in list in file, on the shared fake clock now.
+func newPersistentThrottleServer(t *testing.T, file string, now *time.Time) *Server {
+	t.Helper()
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Token: strongTestToken, SignedInDevicesFile: file, MenuData: &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}})
+	srv.authThrottle.now = func() time.Time { return *now }
+	return srv
+}
+
+// holdLoopbackLock is round 2's attacker: at every lock end it re-spends
+// the loopback budget from fresh /64s, for rounds locks.
+func holdLoopbackLock(t *testing.T, srv *Server, now *time.Time, rounds int, owner func(round int)) {
+	t.Helper()
+	for r := 0; r < rounds; r++ {
+		for i := 0; i < authFailureProxyLimit; i++ {
+			do(srv, areq{remote: tsProxy, xff: fmt.Sprintf("2001:db8:%x:%x::1", 100+r, i), bearer: "g"})
+		}
+		owner(r)
+		left := srv.authThrottle.sharedLockedFor()
+		if left <= 0 {
+			t.Fatalf("round %d: the attacker did not hold the loopback lock", r)
+		}
+		*now = now.Add(left)
+	}
+}
+
+// Round 2 review F1 (major), R2-PoC-1: an attacker that keeps the loopback
+// lock on for hours must not lock the owner out after a restart: this
+// machine always gets in, and a phone that signed in before the restart
+// is remembered. A phone the server never saw waits (security first).
+func TestThrottle_T30_SustainedLockSparesOwnerAcrossRestart(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "web-signed-in.json")
+	now := time.Unix(1_700_000_000, 0)
+	before := newPersistentThrottleServer(t, file, &now)
+	wantCode(t, do(before, areq{remote: tsProxy, xff: "2001:db8:aa:1::5", bearer: strongTestToken}), http.StatusOK, "phone signs in before the update")
+	fi, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("signed-in list not written: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("signed-in list mode = %v, want 0600", fi.Mode().Perm())
+	}
+	if raw, _ := os.ReadFile(file); strings.Contains(string(raw), strongTestToken) {
+		t.Fatal("signed-in list contains the token")
+	}
+
+	now = now.Add(time.Hour) // restart (update)
+	srv := newPersistentThrottleServer(t, file, &now)
+	holdLoopbackLock(t, srv, &now, 8, func(r int) {
+		wantCode(t, do(srv, areq{remote: "127.0.0.1:50000", cookies: []string{strongTestToken}}), http.StatusOK, fmt.Sprintf("round %d: this machine", r))
+		wantCode(t, do(srv, areq{remote: tsProxy, xff: "2001:db8:aa:1::5", bearer: strongTestToken}), http.StatusOK, fmt.Sprintf("round %d: phone signed in before the restart", r))
+		wantCode(t, do(srv, areq{remote: tsProxy, xff: "2001:db8:bb:1::5", bearer: strongTestToken}), http.StatusTooManyRequests, fmt.Sprintf("round %d: new phone", r))
+	})
+}
+
+// Round 2 review F2, R2-PoC-3: a signed-in device that the full table has
+// no room for must not keep a right/wrong answer: its first failure
+// forgets it, so the overflow lock refuses it in step 1 like any device.
+func TestThrottle_T31_SignedInDeviceWithoutEntryIsNotSpared(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	wantCode(t, do(srv, areq{remote: "10.50.0.1:1", bearer: strongTestToken}), http.StatusOK, "device signs in")
+	fillTable(srv, 64, authFailureLimit)
+	lockOverflow(t, srv)
+	var last *httptest.ResponseRecorder
+	for i := 0; i < 50; i++ {
+		last = do(srv, areq{remote: "10.50.0.1:1", bearer: fmt.Sprintf("g%d", i)})
+		wantCode(t, last, http.StatusTooManyRequests, "guess from the signed-in device")
+	}
+	wantSame(t, do(srv, areq{remote: "10.50.0.1:1", bearer: strongTestToken}), last, "right token after it guessed")
+}
+
+// Round 2 review F3, R2-PoC-2: through a forwarder that lets the client
+// write X-Forwarded-For, a signed-in device's key gets one guess, not 20,
+// during the loopback lock; a key that is not signed in gets none.
+func TestThrottle_T32_SpoofedSignedInKeyGetsOneGuess(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.77", bearer: strongTestToken}), http.StatusOK, "owner phone signs in")
+	spendLoopback(t, srv, 0)
+	wantCode(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.77", bearer: "g0"}), http.StatusUnauthorized, "first guess on the spoofed key")
+	wrong := do(srv, areq{remote: tsProxy, xff: "100.64.0.77", bearer: "g1"})
+	wantCode(t, wrong, http.StatusTooManyRequests, "second guess on the spoofed key")
+	wantSame(t, do(srv, areq{remote: tsProxy, xff: "100.64.0.77", bearer: strongTestToken}), wrong, "right token on the spoofed key")
+	// Forgetting is persisted too.
+	file := filepath.Join(t.TempDir(), "web-signed-in.json")
+	now := time.Unix(1_700_000_000, 0)
+	p := newPersistentThrottleServer(t, file, &now)
+	do(p, areq{remote: tsProxy, xff: "100.64.0.78", bearer: strongTestToken})
+	do(p, areq{remote: tsProxy, xff: "100.64.0.78", bearer: "g"})
+	if raw, _ := os.ReadFile(file); strings.Contains(string(raw), "100.64.0.78") {
+		t.Fatalf("a device that failed is still in the saved list: %s", raw)
+	}
+}
+
+// Codex round 2 minor: one request repeating the same wrong ?token= many
+// times is compared a bounded number of times.
+func TestThrottle_T33_RepeatedQueryTokensBoundedCompares(t *testing.T) {
+	srv, _ := newThrottleTestServer(t)
+	compares := 0
+	srv.authThrottle.compared = func() { compares++ }
+	same := make([]string, 5000)
+	for i := range same {
+		same[i] = "same-wrong"
+	}
+	do(srv, areq{remote: "192.0.2.90:1", queries: same, cookies: []string{"c0", "c1"}, bearer: "b"})
+	if max := 1 + 1 + authFailureMaxTokenCookies + authFailureMaxCounted; compares > max {
+		t.Fatalf("%d compares for one request, want at most %d", compares, max)
+	}
+}
+
+// Conductor round 3: the owner is told while a shared lock is on: a
+// callback (the TUI footer), the /connect page, the log.
+func TestThrottle_T34_OwnerToldWhileLocked(t *testing.T) {
+	srv, _ := newAssistantThrottleServer(t)
+	var notices []string
+	srv.SetAuthLockNotice(func(text string) { notices = append(notices, text) })
+	connect := func() map[string]any {
+		t.Helper()
+		rr := do(srv, areq{path: "/api/connect/assistants", remote: "127.0.0.1:50000", bearer: strongTestToken})
+		wantCode(t, rr, http.StatusOK, "/api/connect/assistants from this machine")
+		var info map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &info); err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	if connect()["auth_lock_active"] != false || srv.AuthLockActive() {
+		t.Fatal("lock reported before any attack")
+	}
+	spendLoopback(t, srv, 0)
+	if len(notices) != 1 || !strings.Contains(notices[0], "someone is guessing your web token") || !strings.Contains(notices[0], "strong token") {
+		t.Fatalf("notices = %q, want one guessing notice", notices)
+	}
+	if connect()["auth_lock_active"] != true {
+		t.Fatal("/connect does not report the lock")
+	}
+	do(srv, areq{remote: tsProxy, xff: "100.64.0.1", bearer: "g"}) // refused, not a new lock
+	if len(notices) != 1 {
+		t.Fatalf("notified %d times for one lock", len(notices))
+	}
 }
