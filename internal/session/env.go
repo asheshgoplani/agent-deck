@@ -56,9 +56,22 @@ func (i *Instance) buildEnvSourceCommand() string {
 		sources = append(sources, paneWarning("config.toml error — overrides inactive: "+cfgErr.Error()))
 	}
 	secrets := &secretResolver{}
+	// Loaders of secret env layers (offloadEnvExportsSplit). They go in
+	// front of every other source, so a secret launch env file is read and
+	// deleted before any layer can stop the && chain or end the shell.
+	var secretLoads []string
+	addEnvLayer := func(kind string, e envExports) {
+		load, apply := i.offloadEnvExportsSplit(kind, e)
+		if load != "" {
+			secretLoads = append(secretLoads, load)
+		}
+		if apply != "" {
+			sources = append(sources, apply)
+		}
+	}
 	if config == nil {
 		if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
-			sources = append(sources, i.offloadEnvExports(launchEnvKindRestart, restartEnv))
+			addEnvLayer(launchEnvKindRestart, restartEnv)
 		} else {
 			pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
 		}
@@ -69,6 +82,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 		if identityExport := i.identityEnvExport(); identityExport != "" {
 			sources = append(sources, identityExport)
 		}
+		sources = append(secretLoads, sources...)
 		if len(sources) == 0 {
 			return ""
 		}
@@ -156,24 +170,24 @@ func (i *Instance) buildEnvSourceCommand() string {
 	//    would.
 	if instInvokesClaudeBinary(i) {
 		if claudeEnv := i.claudeInlineEnvExports(config, secrets); !claudeEnv.empty() {
-			sources = append(sources, i.offloadEnvExports(launchEnvKindClaude, claudeEnv))
+			addEnvLayer(launchEnvKindClaude, claudeEnv)
 		}
 	}
 
 	// 6. Inline env vars from [tools.X].env
 	if inlineEnv := i.toolInlineEnvExports(secrets); !inlineEnv.empty() {
-		sources = append(sources, i.offloadEnvExports(launchEnvKindTool, inlineEnv))
+		addEnvLayer(launchEnvKindTool, inlineEnv)
 	}
 
 	// 7. Conductor-specific env (highest priority, overrides tool env)
 	if conductorEnv := i.conductorEnvExports(ignoreMissing, secrets); !conductorEnv.empty() {
-		sources = append(sources, i.offloadEnvExports(launchEnvKindConductor, conductorEnv))
+		addEnvLayer(launchEnvKindConductor, conductorEnv)
 	}
 
 	// 8. Explicit restart overrides are applied after every configured source,
 	//    so the command-line value wins for this replacement process.
 	if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
-		sources = append(sources, i.offloadEnvExports(launchEnvKindRestart, restartEnv))
+		addEnvLayer(launchEnvKindRestart, restartEnv)
 	} else {
 		pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
 	}
@@ -199,6 +213,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 		sources = append(sources, identityExport)
 	}
 
+	sources = append(secretLoads, sources...)
 	if len(sources) == 0 {
 		return ""
 	}

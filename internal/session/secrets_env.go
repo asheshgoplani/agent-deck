@@ -116,7 +116,28 @@ func secretWarning(key, name string, err error, res *secretResolver) string {
 // the private launch env file: a session whose command runs elsewhere (ssh,
 // docker) or a file that cannot be written gets the non-secret statements
 // and a pane warning instead. Secret values are never put in the command.
+//
+// It returns the loader (empty without secrets) and the apply step joined,
+// for a command that is only this layer (buildRestartEnvPrefix).
+// buildEnvSourceCommand uses offloadEnvExportsSplit instead and puts every
+// loader in front of the whole prelude.
 func (i *Instance) offloadEnvExports(kind string, e envExports) string {
+	load, apply := i.offloadEnvExportsSplit(kind, e)
+	return joinShell(load, apply)
+}
+
+// offloadEnvExportsSplit is offloadEnvExports in two parts. load reads the
+// layer's secret launch env file into the shell and deletes it; it is
+// non-empty only when the layer has secrets that go through a file. apply
+// sets the layer's variables and goes where the layer belongs in the
+// prelude order.
+//
+// The two are split so the file is read and deleted before anything else in
+// the prelude runs: a lower layer that is missing or fails (an env file that
+// is not there, a sourced file that returns an error or exits the shell)
+// stops or ends the && chain, and a delete placed at the layer's own
+// position would then never run, leaving the secret on disk.
+func (i *Instance) offloadEnvExportsSplit(kind string, e envExports) (load, apply string) {
 	var parts []string
 	for _, w := range e.warnings {
 		parts = append(parts, paneWarning(w))
@@ -125,9 +146,9 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 		if e.all != "" {
 			parts = append(parts, i.offloadInlineEnv(kind, e.all))
 		}
-		return strings.Join(parts, " && ")
+		return "", strings.Join(parts, " && ")
 	}
-	refuse := func(reason string) string {
+	refuse := func(reason string) (string, string) {
 		sessionLog.Warn("secret_env_not_applied",
 			slog.String("instance_id", i.ID),
 			slog.String("kind", kind),
@@ -137,7 +158,7 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 			parts = append(parts, i.offloadInlineEnv(kind, e.plain))
 		}
 		parts = append(parts, paneWarning("secrets not applied ("+reason+"): "+strings.Join(e.secrets, ", ")))
-		return strings.Join(parts, " && ")
+		return "", strings.Join(parts, " && ")
 	}
 	switch {
 	case i.IsSSH():
@@ -146,36 +167,54 @@ func (i *Instance) offloadEnvExports(kind string, e envExports) string {
 		return refuse("sandboxed session: values would have to be passed on the docker command line")
 	}
 	fn := secretEnvFuncName(i.ID, kind)
-	path, err := writeLaunchEnvFile(i.ID, kind, fn+"() { "+e.all+"; }; "+fn)
+	path, err := writeLaunchEnvFile(i.ID, kind, secretEnvFileBody(fn, e.all))
 	if err != nil {
 		return refuse("could not write the private launch env file: " + err.Error())
 	}
-	parts = append(parts, launchEnvSourceOnceCommand(path, fn))
-	return strings.Join(parts, " && ")
+	parts = append(parts, secretEnvApplyCommand(fn))
+	return secretEnvLoadCommand(path), strings.Join(parts, " && ")
+}
+
+// secretEnvFilePrefix starts the body of every launch env file that holds
+// secret values; sweepSecretLaunchEnvFiles finds them by it.
+const secretEnvFilePrefix = "__agentdeck_secret_env_"
+
+// secretEnvFileBody is the content of a secret launch env file: it only
+// defines fn, the layer's exports. Sourcing it changes no variable, so the
+// loader can run first and the layer still applies at its own position.
+func secretEnvFileBody(fn, exports string) string {
+	return fn + "() { " + exports + "; }"
 }
 
 // secretEnvFuncName is the shell function a secret launch env file defines
 // for one instance and env layer kind.
 func secretEnvFuncName(instanceID, kind string) string {
-	return "__agentdeck_secret_env_" + shellIdent(instanceID) + "_" + shellIdent(kind)
+	return secretEnvFilePrefix + shellIdent(instanceID) + "_" + shellIdent(kind)
 }
 
-// launchEnvSourceOnceCommand sources a launch env file that holds secret
-// values and deletes it right after, so no copy of a secret stays on disk
-// outside the store once the pane has read it. The file defines fn (the
-// layer's exports) and calls it. Some builders put the env prelude into one
-// command twice: a later copy in the same shell finds the file gone and calls
-// fn again, so the secret is applied after the lower layers that copy re-ran
-// and keeps its precedence. fn lives only in that shell's memory (functions
-// are not exported to children). A re-run of the whole command (a tmux
-// respawn, a systemd Restart=) finds neither and says so in the pane; an
-// agent-deck start or restart writes a fresh file from the store. `command
-// -p` finds rm on the default PATH even when the sourced env changed PATH.
-// Always succeeds, so the && chain of the launch command continues.
-func launchEnvSourceOnceCommand(path, fn string) string {
+// secretEnvLoadCommand reads a launch env file that holds secret values and
+// deletes it right after, so no copy of a secret stays on disk outside the
+// store once the pane has read it. The delete does not depend on the read:
+// it runs when the file is missing or sourcing it fails. It is the first
+// thing in the prelude (see offloadEnvExportsSplit). `command -p` finds rm
+// on the default PATH. Always succeeds, so the && chain of the launch
+// command continues; a failed delete is reported in the pane.
+func secretEnvLoadCommand(path string) string {
 	q := shellescape.Quote(path)
-	return "{ if [ -f " + q + " ]; then source " + q + "; command -p rm -f -- " + q + "; " +
-		"elif command -v " + fn + " >/dev/null 2>&1; then " + fn + "; " +
+	return "{ if [ -f " + q + " ]; then source " + q + " || :; fi; " +
+		"command -p rm -f -- " + q + " || echo 'agent-deck: warning: could not delete the launch env file with secrets' >&2; }"
+}
+
+// secretEnvApplyCommand applies a secret env layer that its loader read into
+// fn. fn lives only in that shell's memory (functions are not exported to
+// children). Some builders put the env prelude into one command twice: the
+// later copy finds the file gone and calls fn again, so the secret is
+// applied after the lower layers that copy re-ran and keeps its precedence.
+// A re-run of the whole command (a tmux respawn, a systemd Restart=) finds
+// neither and says so in the pane; an agent-deck start or restart writes a
+// fresh file from the store. Always succeeds.
+func secretEnvApplyCommand(fn string) string {
+	return "{ if command -v " + fn + " >/dev/null 2>&1; then " + fn + " || :; " +
 		"else echo 'agent-deck: launch env file with secrets already used (it is deleted once read), secrets not applied; restart the session from agent-deck' >&2; fi; }"
 }
 

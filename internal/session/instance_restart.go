@@ -1187,6 +1187,8 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	i.setInteractiveShellLaunchEnv()
 	if err := i.tmuxSession.Start(command); err != nil {
 		mcpLog.Debug("restart_start_failed", slog.String("error", err.Error()))
+		// No pane will read the secret launch env files built for it.
+		removeSecretLaunchEnvFiles(i.ID)
 		// #1924: Start() and its sister path have recorded this since #1580,
 		// but restart() never did — so the one case where the user has just
 		// changed something and is most likely to ask "why?" was the one that

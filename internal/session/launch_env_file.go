@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -110,6 +111,13 @@ func launchEnvDir() (string, error) {
 // command) or a racing TUI/CLI build may still source it.
 const launchEnvPruneGrace = 10 * time.Minute
 
+// launchEnvSecretGrace is how long a launch env file that holds secret
+// values may stay on disk unread. The pane reads and deletes it as the first
+// step of the command, seconds after the build; one still there after this
+// belongs to a command that never ran (a failed spawn, a shell that exited
+// before its prelude, a command built and not started).
+const launchEnvSecretGrace = 2 * time.Minute
+
 // launchEnvKinds lists every kind, for whole-instance removal.
 var launchEnvKinds = []string{launchEnvKindClaude, launchEnvKindTool, launchEnvKindConductor, launchEnvKindRestart}
 
@@ -143,6 +151,7 @@ func writeLaunchEnvFile(instanceID, kind, exports string) (string, error) {
 			return "", err
 		}
 	}
+	sweepSecretLaunchEnvFiles(dir, "", time.Now().Add(-launchEnvSecretGrace))
 	// Files without an instance id share the stem; never prune those here,
 	// the startup sweep removes them once old.
 	if instanceID != "" {
@@ -202,6 +211,80 @@ func removeLaunchEnvFiles(instanceID string) {
 	for _, kind := range launchEnvKinds {
 		removeLaunchEnvFilesMatching(dir, launchEnvFileStem(instanceID)+"-"+kind+"-", "", time.Time{})
 	}
+}
+
+// removeSecretLaunchEnvFiles removes an instance's launch env files that
+// hold secret values, with no grace: used when its spawn failed, so no pane
+// will read them.
+func removeSecretLaunchEnvFiles(instanceID string) {
+	if instanceID == "" {
+		return
+	}
+	dir, err := runtimeDataPath(launchEnvDirName)
+	if err != nil {
+		return
+	}
+	sweepSecretLaunchEnvFiles(dir, launchEnvFileStem(instanceID)+"-", time.Time{})
+}
+
+// sweepStaleSecretLaunchEnvFiles removes every secret launch env file left
+// unread past launchEnvSecretGrace, of any instance. Part of the hook-artifact
+// sweep, which runs on hook events too, so it does not wait for a restart.
+func sweepStaleSecretLaunchEnvFiles() {
+	dir, err := runtimeDataPath(launchEnvDirName)
+	if err != nil {
+		return
+	}
+	sweepSecretLaunchEnvFiles(dir, "", time.Now().Add(-launchEnvSecretGrace))
+}
+
+// sweepSecretLaunchEnvFiles removes the launch env files in dir that hold
+// secret values (their body starts with secretEnvFilePrefix), whose name
+// starts with prefix and whose time is before cutoff (a zero cutoff removes
+// regardless of age), whether or not their instance still exists. Best
+// effort.
+func sweepSecretLaunchEnvFiles(dir, prefix string, cutoff time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".sh") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if !cutoff.IsZero() && !info.ModTime().Before(cutoff) {
+			continue
+		}
+		if !launchEnvFileHoldsSecrets(path) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			sessionLog.Warn("launch_env_secret_file_remove_failed",
+				slog.String("file", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(name), "\n", ""), "\r", "")),
+				slog.String("error", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(err.Error()), "\n", ""), "\r", "")))
+		}
+	}
+}
+
+// launchEnvFileHoldsSecrets reports whether the launch env file at path
+// starts with secretEnvFilePrefix. It reads only that many bytes.
+func launchEnvFileHoldsSecrets(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, len(secretEnvFilePrefix))
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return string(head) == secretEnvFilePrefix
 }
 
 // sweepLaunchEnvOrphans removes launch env files, older than cutoff, of
