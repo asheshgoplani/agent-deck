@@ -4,7 +4,7 @@
 // --pr-body / check-body wiring.
 // Run: node --test tests/ci/pr-check.test.mjs
 // Needs: node >= 20, python3 with PyYAML (the workflow is parsed, not grepped),
-// git and perl for the self-check cases.
+// git and perl for the self-check cases. CI: .github/workflows/pr-check-tests.yml.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -526,6 +526,17 @@ test('pr-check.yml: trigger, permissions exactly, base-only sparse checkout, no 
   assert.match(y.concurrency.group, /sender\.type == 'Bot' && format\('bot-\{0\}', github\.run_id\)/);
   assert.equal(y.concurrency['cancel-in-progress'], "${{ github.event.sender.type != 'Bot' }}");
   assert.ok(!/convertPullRequestToDraft|pulls\.update|state: 'closed'/.test(raw + fs.readFileSync(MJS, 'utf8')), 'no close, no draft');
+});
+
+test('pr-check-tests.yml runs this file on PRs touching pr-check, read-only, credentials not persisted', () => {
+  const y = yamlToJson(path.join(ROOT, '.github/workflows/pr-check-tests.yml'));
+  for (const p of ['.github/scripts/pr-check.mjs', '.github/workflows/pr-check.yml', 'tests/ci/pr-check.test.mjs', 'skills/agent-deck/scripts/contributing/self-check.sh', '.github/workflows/pr-intake.yml']) {
+    assert.ok(y.on.pull_request.paths.includes(p), p);
+  }
+  assert.deepEqual(y.permissions, { contents: 'read' });
+  const steps = y.jobs['pr-check-tests'].steps;
+  for (const s of steps.filter(s => /^actions\/checkout@/.test(s.uses || ''))) assert.equal(s.with['persist-credentials'], false);
+  assert.ok(steps.some(s => s.run === 'node --test tests/ci/pr-check.test.mjs'));
 });
 
 // A stub GitHub client recording every write.

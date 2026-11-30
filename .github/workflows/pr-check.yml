@@ -6,7 +6,7 @@ name: PR check
 #
 # All rules live in .github/scripts/pr-check.mjs, the same file the contributor
 # runs locally through `self-check.sh --pr-body`, so "passes locally" means
-# "passes pr-check". Tests: tests/ci/pr-check.test.mjs (eval-smoke.yml).
+# "passes pr-check". Tests: tests/ci/pr-check.test.mjs (pr-check-tests.yml).
 #
 # Mode (repo variable PR_CHECK_MODE):
 #   unset or anything but "enforce"  advisory: label `would-return`, comment
