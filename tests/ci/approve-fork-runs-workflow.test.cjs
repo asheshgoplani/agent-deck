@@ -123,7 +123,7 @@ test('the workflow can never pass --approve and has no write permission', () => 
   assert.doesNotMatch(exec, /--approve|--include|\$\{?args|"\$@"|\$\*/, 'the run step must not build or forward script arguments')
   assert.doesNotMatch(text.split('\n').filter(l => !literalEcho(l)).join('\n'), /--approve/,
     '--approve may appear only in comments and literal echo lines')
-  const calls = script.split('\n').filter(l => /approve-fork-runs\.sh/.test(l))
+  const calls = exec.split('\n').filter(l => /approve-fork-runs\.sh/.test(l))
   assert.deepEqual(calls, ['bash scripts/maintainer/approve-fork-runs.sh > "$out" 2>&1 || rc=$?'],
     'the script must be called exactly once, with no arguments')
   // No switch that could turn approval on.

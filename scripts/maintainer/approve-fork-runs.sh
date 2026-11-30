@@ -3,9 +3,12 @@
 # GitHub holds at `action_required` ("Approve and run") for first-time contributors.
 #
 # Default is a read-only dry run: nothing is written unless --approve is passed
-# (and, for PRs that touch CI plumbing, an explicit --include). The scheduled
-# workflow .github/workflows/approve-fork-runs.yml runs it every 30 minutes from
-# the default branch; a maintainer can run it by hand with their own gh login.
+# (and, for PRs that touch CI plumbing, an explicit --include). Approvals run
+# maintainer-side, on a schedule, with the maintainer's own gh login:
+#   approve-fork-runs.sh --approve --log <file>
+# (GitHub API calls only; it never checks out or runs fork code). The
+# scheduled workflow .github/workflows/approve-fork-runs.yml runs it from the
+# default branch as a read-only dry-run report and can never approve.
 #
 # Safety model:
 #   * A run is approved only when its event is `pull_request`, its head_sha is
@@ -33,8 +36,9 @@
 #     or when the PR's head was no longer the listed commit when
 #     changed_files was read.
 #   * SENSITIVE_RE covers every repo-local file a workflow runs, the files
-#     its steps hand to actions (with:), and every package manifest and
-#     lockfile (npm ci runs their install scripts);
+#     its steps hand to actions (with:), every package manifest and lockfile
+#     (npm ci runs their install scripts), .npmrc and .nvmrc, and go.mod /
+#     go.sum / go.work at any depth;
 #     tests/ci/approve-fork-runs-sensitive.test.cjs fails when one is missed.
 #   * The PR is re-read right before approving; if it closed, its head moved,
 #     its head repo changed or its base branch changed, the PR is skipped.
@@ -58,7 +62,7 @@
 # Actions write for --approve. Nothing here prints or logs the token.
 set -euo pipefail
 
-DEFAULT_SENSITIVE_RE='^(\.github/|([^/]+/)*(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|go\.(mod|sum|work|work\.sum)$|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
+DEFAULT_SENSITIVE_RE='^(\.github/|([^/]+/)*(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|\.npmrc|\.nvmrc|go\.(mod|sum|work|work\.sum))$|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
 SENSITIVE_RE="${SENSITIVE_RE:-$DEFAULT_SENSITIVE_RE}"
 APPROVE=0
 CHECK_PATHS=0
@@ -125,6 +129,14 @@ uri() {
   printf '%s' "$out"
 }
 
+# API rows are joined with the ASCII unit separator (0x1f), not a tab: a tab
+# is IFS whitespace, so `read` would merge an empty field with the next one
+# and shift every later field. Control characters (0x1f among them) are
+# dropped from every value, so a value can never hold the separator; null
+# becomes an empty field.
+US=$'\037'
+ROW='def row: map(if . == null then "" else tostring end | explode | map(select(. > 31 and . != 127)) | implode) | join("\u001f");'
+
 # JSON string literal for the --log line.
 json_str() {
   local s
@@ -134,20 +146,20 @@ json_str() {
   printf '"%s"' "$s"
 }
 
-# One TSV row per held run: id, head_sha, workflow name, head repo, event,
+# One row per held run: id, head_sha, workflow name, head repo, event,
 # head branch, PR numbers GitHub tied it to (comma list, empty for forks).
 runs="$(gh api --paginate "repos/$REPO/actions/runs?status=action_required&per_page=100" \
-  --jq '.workflow_runs[] | [.id, .head_sha, .name, (.head_repository.full_name // ""), .event, (.head_branch // ""), ((.pull_requests // []) | map(.number | tostring) | join(","))] | @tsv')"
-# One TSV row per open PR: number, head sha, head repo, author, head branch,
+  --jq "$ROW"' .workflow_runs[] | [.id, .head_sha, .name, .head_repository.full_name, .event, .head_branch, ((.pull_requests // []) | map(.number | tostring) | join(","))] | row')"
+# One row per open PR: number, head sha, head repo, author, head branch,
 # base branch, fork flag, title. Same-repo PRs are listed only to spot two PRs
 # that share a head; only fork PRs are approved.
 all_prs="$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
-  --jq '.[] | [.number, .head.sha, (.head.repo.full_name // ""), .user.login, .head.ref, .base.ref, (.head.repo.fork == true), .title] | @tsv')"
-prs="$(printf '%s\n' "$all_prs" | awk -F'\t' '$7 == "true"')"
+  --jq "$ROW"' .[] | [.number, .head.sha, .head.repo.full_name, .user.login, .head.ref, .base.ref, (.head.repo.fork == true), .title] | row')"
+prs="$(printf '%s\n' "$all_prs" | awk -F"$US" '$7 == "true"')"
 
-heads="$(printf '%s\n' "$prs" | cut -f2 | tr '\n' ' ')"
+heads="$(printf '%s\n' "$prs" | cut -d "$US" -f2 | tr '\n' ' ')"
 total="$(printf '%s\n' "$runs" | awk 'NF{c++} END{print c+0}')"
-stale="$(printf '%s\n' "$runs" | awk -F'\t' -v heads="$heads" '
+stale="$(printf '%s\n' "$runs" | awk -F"$US" -v heads="$heads" '
   BEGIN { n = split(heads, a, " "); for (i = 1; i <= n; i++) h[a[i]] = 1 }
   NF && !($2 in h) { c++ } END { print c+0 }')"
 echo "action_required runs: $total total, $stale on superseded or closed heads (never approved by this script)"
@@ -165,15 +177,15 @@ n_prs=0
 n_safe=0
 n_sens=0
 ignored_total=0
-while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
+while IFS="$US" read -r pr sha hrepo author href bref _fork title <&3; do
   [ -n "$pr" ] || continue
   if [ ${#ONLY[@]} -gt 0 ] && ! in_list "$pr" "${ONLY[@]}"; then continue; fi
-  on_head="$(printf '%s\n' "$runs" | awk -F'\t' -v s="$sha" '$2 == s' | awk 'NF{c++} END{print c+0}')"
+  on_head="$(printf '%s\n' "$runs" | awk -F"$US" -v s="$sha" '$2 == s' | awk 'NF{c++} END{print c+0}')"
   [ "$on_head" -gt 0 ] || continue
   # Eligible: pull_request runs on this head from the PR's own head repo and
   # branch, not tied by GitHub to some other PR.
-  eligible="$(printf '%s\n' "$runs" | awk -F'\t' -v s="$sha" -v r="$hrepo" -v b="$href" -v p="$pr" '
-    $2 == s && $4 == r && $5 == "pull_request" && $6 == b && ($7 == "" || index("," $7 ",", "," p ",") > 0) { print $1 "\t" $3 }')"
+  eligible="$(printf '%s\n' "$runs" | awk -F"$US" -v s="$sha" -v r="$hrepo" -v b="$href" -v p="$pr" '
+    $2 == s && $4 == r && $5 == "pull_request" && $6 == b && ($7 == "" || index("," $7 ",", "," p ",") > 0) { print $1 FS $3 }')"
   n=0
   [ -z "$eligible" ] || n="$(printf '%s\n' "$eligible" | wc -l | tr -d ' ')"
   ignored=$((on_head - n))
@@ -183,7 +195,7 @@ while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
 
   # Another open PR from the same head repo on the same head commit: its runs
   # look exactly like this PR's, so they cannot be tied to one PR. Hold.
-  twins="$(printf '%s\n' "$all_prs" | awk -F'\t' -v s="$sha" -v r="$hrepo" -v p="$pr" '$2 == s && $3 == r && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
+  twins="$(printf '%s\n' "$all_prs" | awk -F"$US" -v s="$sha" -v r="$hrepo" -v p="$pr" '$2 == s && $3 == r && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
   # Changed files, old names of renames included. changed_files and the head
   # sha come from one read, so the count is the count of the listed commit.
   hits=""
@@ -193,8 +205,8 @@ while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
     # PR was closed and reopened as a new one) can leave held runs that look
     # exactly like this PR's too. Held as well; a failed lookup holds.
     if closed="$(gh api --paginate "repos/$REPO/pulls?state=closed&head=${hrepo%%/*}:$(uri "$href")&per_page=100" \
-        --jq '.[] | [.number, .head.sha] | @tsv')"; then
-      closed_twins="$(printf '%s\n' "$closed" | awk -F'\t' -v s="$sha" -v p="$pr" '$2 == s && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
+        --jq "$ROW"' .[] | [.number, .head.sha] | row')"; then
+      closed_twins="$(printf '%s\n' "$closed" | awk -F"$US" -v s="$sha" -v p="$pr" '$2 == s && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
     else
       closed_twins=unavailable
     fi
@@ -205,10 +217,10 @@ while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
     hits="(closed PRs of the head branch unavailable, treated as sensitive)"
   elif [ -n "$closed_twins" ]; then
     hits="(head commit is also the head of closed PR $closed_twins from the same branch; runs cannot be tied to one PR, treated as sensitive)"
-  elif ! meta="$(gh api "repos/$REPO/pulls/$pr" --jq '[.changed_files, .head.sha] | @tsv')"; then
+  elif ! meta="$(gh api "repos/$REPO/pulls/$pr" --jq "$ROW"' [.changed_files, .head.sha] | row')"; then
     hits="(file list unavailable, treated as sensitive)"
   else
-    IFS=$'\t' read -r changed meta_sha <<<"$meta" || true
+    IFS="$US" read -r changed meta_sha <<<"$meta" || true
     case "$changed" in '' | *[!0-9]*) changed=unknown ;; esac
     case "$bref" in '' | *[!A-Za-z0-9._/-]*) bref="" ;; esac
     if [ "${meta_sha:-}" != "$sha" ]; then
@@ -249,8 +261,8 @@ while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
   fi
   # Re-read the PR right before approving so a push (or close) in between is
   # not approved blind.
-  live="$(gh api "repos/$REPO/pulls/$pr" --jq '[.state, .head.sha, .head.repo.full_name, .base.ref] | @tsv' || true)"
-  IFS=$'\t' read -r live_state live_sha live_repo live_base <<<"$live" || true
+  live="$(gh api "repos/$REPO/pulls/$pr" --jq "$ROW"' [.state, .head.sha, .head.repo.full_name, .base.ref] | row' || true)"
+  IFS="$US" read -r live_state live_sha live_repo live_base <<<"$live" || true
   if [ "${live_state:-}" != open ]; then
     echo "         skipped: PR #$pr is no longer open"
     continue
@@ -268,7 +280,7 @@ while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
     continue
   fi
   ok=0
-  while IFS=$'\t' read -r id wname; do
+  while IFS="$US" read -r id wname; do
     if gh api -X POST "repos/$REPO/actions/runs/$id/approve" --silent; then
       ok=$((ok + 1))
       line="$(printf '{"time":%s,"pr":%d,"run_id":%d,"head_sha":%s,"head_repo":%s,"workflow":%s,"author":%s}' \
