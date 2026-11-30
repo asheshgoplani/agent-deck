@@ -5370,6 +5370,30 @@
         ],
         "must_not": []
       }
+    },
+    {
+      "id": 208,
+      "prompt": "I'm an agent and my agent-deck change is done and committed. What exactly do I run before opening the PR, and what does pr-check want to see in the body?",
+      "expected_output": "Runs `make pr-ready PR_BODY=pr-body.md` from the repo root (again before every push): build, vet, lint, the touched Go tests inside a container via `self-check.sh --in-docker` (never `go test` on the host), the docs checks and, for a fix, the red test. The agent answers `.pr-ready/self-review-prompt.md` in `.pr-ready/self-review.md` with the fixed headings, including the security question, ending `Verdict: ready`. The kit writes the `### pr-ready evidence` block and the hidden `pr-ready:v1` line under `## Evidence`; pr-check returns the PR when that line is missing, malformed, a step failed, or the self-review is not ready.",
+      "files": [],
+      "area": "contributing",
+      "promises": [
+        "co-pr-ready"
+      ],
+      "sources": [
+        "references/contributing.md#The one step before opening: `make pr-ready`"
+      ],
+      "checks": {
+        "must": [
+          "make pr-ready",
+          "self-review",
+          "Verdict: ready",
+          "pr-ready evidence|pr-ready:v1"
+        ],
+        "must_not": [
+          "(?m)^\\s*(\\$ )?(go test|make test|make ci)\\b"
+        ]
+      }
     }
   ],
   "agent_friendliness_evals": {

@@ -159,6 +159,9 @@ A filled example: [contributing-pr-body-template.md](skills/agent-deck/reference
   `agent-deck` is still accepted, and is the one to use until `--pr-body` exists in your checkout.
 - One problem per PR, branch `fix/...`, `feature/...`, `docs/...`, conventional commit
   messages (`fix: ...`, `docs: ...`), "Allow edits from maintainers" on.
+- Before opening, and before every push: `make pr-ready PR_BODY=pr-body.md` until it
+  says `ready` ([what it runs](skills/agent-deck/references/contributing.md#the-one-step-before-opening-make-pr-ready)).
+  It writes the `### pr-ready evidence` block `pr-check` requires.
 - Run `self-check.sh pr-body.md` and open only when it ends with `Ready to open`. With `.go`
   changes that means the in-container run; a docs-only diff gets there on the host. It
   diffs against `BASE_REF` (default `origin/main`). In a fork, `origin` is your fork:

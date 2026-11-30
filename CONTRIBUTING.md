@@ -6,6 +6,12 @@
 > run `self-check.sh` until green (tests run only in a container; it prints the
 > `docker run` command), fill the body with `self-check.sh --pr-body`, and answer the bot
 > comments yourself. The field contract is [.github/INTAKE.md](.github/INTAKE.md).
+>
+> **Before you open the PR, and before every push: `make pr-ready PR_BODY=pr-body.md`.**
+> It runs build, vet, lint, the touched tests (in a container), the docs checks and, for
+> a fix, the red test; you answer its self-review prompt; it writes the evidence into the
+> body. `pr-check` returns the PR when that evidence is missing or a step did not pass.
+> [What each step does](skills/agent-deck/references/contributing.md#the-one-step-before-opening-make-pr-ready).
 
 Thanks for being here. agent-deck ships community fixes in nearly every release, and contributors like Pan Luo, dolbb, maxfi, and jerodvenemafm have already made the tool measurably better. We want your PR to be next.
 
