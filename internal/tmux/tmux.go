@@ -1976,6 +1976,13 @@ func PanePIDOfSession(socketName, sessionName string) (int, error) {
 	return parsePanePID(out, err)
 }
 
+// errPaneTreeIncomplete marks a walk that found some descendants and then ran
+// out of probe budget before the whole tree was known. Callers must escalate on
+// the PIDs they did collect AND report that the tree was not fully enumerated:
+// a descendant the walk never saw is never signalled, so a partial tree is not
+// proof of teardown.
+var errPaneTreeIncomplete = errors.New("pane process tree incomplete")
+
 // paneProcessTree is getPaneProcessTree with the probe outcome preserved.
 //
 // The distinction matters on exactly one path: the post-respawn probe in
@@ -2008,7 +2015,7 @@ func (s *Session) paneProcessTree() (panePID int, allPIDs []int, err error) {
 		pgrepOut, err := procProbeOutputWithin(remainingBudget(deadline), "pgrep", "-P", strconv.Itoa(parent))
 		if err != nil {
 			if errors.Is(err, errProbeTimeout) {
-				return panePID, allPIDs, fmt.Errorf("pane process tree incomplete: %w", err)
+				return panePID, allPIDs, fmt.Errorf("%w: %w", errPaneTreeIncomplete, err)
 			}
 			continue
 		}
@@ -2114,13 +2121,15 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 		if _, isNew := spared[pid]; isNew {
 			continue
 		}
-		// Check if process is still alive (signal 0 = existence check)
-		proc, err := os.FindProcess(pid)
-		if err != nil {
+		// Check if process is still alive (signal 0 = existence check). A probe
+		// that cannot answer (EPERM: another UID) disproves nothing, so it is
+		// skipped and logged rather than recorded as death.
+		switch pidLivenessOf(pid) {
+		case livenessDead:
 			continue
-		}
-		if err := proc.Signal(syscall.Signal(0)); err != nil {
-			continue // Already dead
+		case livenessUnknown:
+			respawnLog.Warn("process_liveness_unverified_skipping", slog.Int("pid", pid))
+			continue
 		}
 		// Guard against PID reuse: verify it's still one of our processes.
 		// A probe that cannot answer is logged as a timeout and left alone;
@@ -2155,12 +2164,8 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	// Check again and SIGKILL any remaining
 	var stubborn []int
 	for _, pid := range survivors {
-		proc, err := os.FindProcess(pid)
-		if err != nil {
-			continue
-		}
-		if err := proc.Signal(syscall.Signal(0)); err != nil {
-			continue // Dead now
+		if pidLivenessOf(pid) != livenessAlive {
+			continue // dead now, or existence could not be proved
 		}
 		stubborn = append(stubborn, pid)
 	}
