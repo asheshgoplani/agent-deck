@@ -15,7 +15,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/images/readme/hero.gif" alt="Demo: eight sessions on one project, each a different harness (Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Pi, Antigravity and a shell). The cursor moves through them while the preview shows each live agent, then a message sent with agent-deck session send starts the Gemini review session" width="900">
+  <img src="docs/images/readme/hero.gif" alt="Demo: eight sessions on one project, each a different harness (Claude Code, Codex, OpenCode, Gemini CLI, Kimi, Pi, Antigravity and a shell). The cursor moves through them while the preview shows each live agent, then agent-deck session send gives the waiting Gemini review session a task and it starts reviewing" width="900">
 </p>
 
 Agent Deck is a research preview for orchestrating agent harnesses: Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Kimi, Pi and more, each in its own tmux session, all in one list. You can switch between them in a keypress and let them pass work to each other. It is a single Go binary with a terminal UI, a CLI and a web UI.
@@ -28,7 +28,7 @@ Agent Deck is a research preview for orchestrating agent harnesses: Claude Code,
 - **Let agents start agents.** An agent can run `agent-deck launch` to start a new session and `agent-deck session output` to read its last answer.
 - **Fork a conversation** to try another direction (Claude Code, Codex, OpenCode, Pi, Antigravity and Oh My Pi).
 - **Run a conductor.** A long-running agent watches your other sessions and reports through Telegram, Slack, Discord or Mattermost.
-- **Reach other machines and your phone.** `agent-deck remote add` puts an SSH host's sessions next to your local ones; `agent-deck web` serves them all in a browser, with a phone layout.
+- **Reach other machines and your phone.** `agent-deck remote add` puts an SSH host's sessions next to your local ones; `agent-deck web` serves them all in a browser, with an optional phone layout.
 - **Give each session its own setup.** Git worktrees, MCP servers and skills per session, from a picker.
 
 <p align="center">
