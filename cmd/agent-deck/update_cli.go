@@ -57,10 +57,9 @@ func updateTrigger(flagValue string) string {
 // with that flip time and ends with the installed path (even if a later
 // step failed: the binary was still replaced).
 func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func() error) error {
-	takeInstallFlip() // a flip from an earlier attempt is not this one's
-	err := install()
+	flip, flipped, err := captureInstallFlip(install)
 	now, binPath := time.Now(), ""
-	if flip, ok := takeInstallFlip(); ok {
+	if flipped {
 		now, binPath = flip.At, flip.Path
 	}
 	appendInstallLogLineWithPath(now, from, to, source, binPath, err)
@@ -73,9 +72,11 @@ func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source stri
 	return nil
 }
 
-// takeInstallFlip is update.TakeInstallFlip; a seam so tests can report a
-// flip without replacing a real binary.
-var takeInstallFlip = update.TakeInstallFlip
+// captureInstallFlip is update.CaptureInstallFlip: it runs the install and
+// returns the flip that install made (captures are serialized, so a
+// concurrent attempt's flip is never taken for this one). A seam so tests
+// can report a flip without replacing a real binary.
+var captureInstallFlip = update.CaptureInstallFlip
 
 // installLogPath is where appendInstallLogLine writes: auto-update.log in
 // the agent-deck log dir, the file the launchd timer's output already goes

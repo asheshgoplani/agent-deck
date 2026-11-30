@@ -100,21 +100,26 @@ func TestWriteInstallLogLineAppends(t *testing.T) {
 	assert.Equal(t, "first\nsecond\n", string(data))
 }
 
-// useInstallFlip replaces takeInstallFlip with a fake the test feeds: the
-// returned flipped records a flip as installSelfUpdateBinary would, and the
-// next take returns and clears it.
+// useInstallFlip replaces captureInstallFlip with a fake the test feeds:
+// the returned flipped records a flip as installSelfUpdateBinary would, and
+// the capture around the install reports only a flip made during it.
 func useInstallFlip(t *testing.T) (flipped func(update.InstallFlip)) {
 	t.Helper()
-	var last update.InstallFlip
-	var has bool
-	prev := takeInstallFlip
-	takeInstallFlip = func() (update.InstallFlip, bool) {
-		f, ok := last, has
-		last, has = update.InstallFlip{}, false
-		return f, ok
+	var active *update.InstallFlip
+	prev := captureInstallFlip
+	captureInstallFlip = func(install func() error) (update.InstallFlip, bool, error) {
+		var f update.InstallFlip
+		active = &f
+		defer func() { active = nil }()
+		err := install()
+		return f, f.Path != "", err
 	}
-	t.Cleanup(func() { takeInstallFlip = prev })
-	return func(f update.InstallFlip) { last, has = f, true }
+	t.Cleanup(func() { captureInstallFlip = prev })
+	return func(f update.InstallFlip) {
+		if active != nil {
+			*active = f
+		}
+	}
 }
 
 // The install line names the path the new binary was renamed onto and is
@@ -138,7 +143,7 @@ func TestRecordUpdateAttempt_InstallLogNamesFlipPathAndTime(t *testing.T) {
 }
 
 // A path with spaces (~/Library/Application Support/...) stays one field.
-func TestAppendInstallLogLine_QuotesPathWithSpaces(t *testing.T) {
+func TestRecordUpdateAttempt_QuotesPathWithSpaces(t *testing.T) {
 	path := useTempInstallLog(t)
 	t.Setenv("XPC_SERVICE_NAME", "")
 	flipped := useInstallFlip(t)
@@ -154,7 +159,7 @@ func TestAppendInstallLogLine_QuotesPathWithSpaces(t *testing.T) {
 }
 
 // An install that never flipped (failed, or a Homebrew upgrade) writes no
-// path, and a flip left over from before the attempt is not reused.
+// path, and a flip made outside the attempt is not reused.
 func TestRecordUpdateAttempt_NoFlipNoPath(t *testing.T) {
 	path := useTempInstallLog(t)
 	t.Setenv("XPC_SERVICE_NAME", "")
@@ -163,6 +168,38 @@ func TestRecordUpdateAttempt_NoFlipNoPath(t *testing.T) {
 
 	boom := errors.New("boom")
 	require.ErrorIs(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func() error { return boom }), boom)
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.NotContains(t, lines[0], "path=", lines[0])
+}
+
+// The real capture is wired in: with no fake, recordUpdateAttempt runs the
+// install through update.CaptureInstallFlip (a capture holds the attempt
+// lock, so a second capture from inside install cannot start).
+func TestRecordUpdateAttempt_UsesRealCapture(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+
+	nested := make(chan error, 1)
+	require.NoError(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func() error {
+		go func() {
+			_, _, err := update.CaptureInstallFlip(func() error { return nil })
+			nested <- err
+		}()
+		select {
+		case <-nested:
+			return errors.New("a second capture ran while this attempt was running")
+		case <-time.After(100 * time.Millisecond):
+			return nil
+		}
+	}))
+	select {
+	case err := <-nested:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting capture never ran after the attempt returned")
+	}
 
 	lines := readInstallLog(t, path)
 	require.Len(t, lines, 1)
