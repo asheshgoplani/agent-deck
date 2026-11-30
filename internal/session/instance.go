@@ -1865,7 +1865,7 @@ func (i *Instance) Start() (startErr error) {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
 		i.recordPrepareFailure(command, err)
-		return err
+		return i.spawnPromptError(err)
 	}
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -1905,7 +1905,7 @@ func (i *Instance) Start() (startErr error) {
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
 		i.recordTmuxStartFailure(diagnosticCommand, err)
-		return fmt.Errorf("failed to start tmux session: %w", err)
+		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
@@ -2310,7 +2310,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
 		i.recordPrepareFailure(diagnosticCommand, err, message)
-		return err
+		return i.spawnPromptError(err, message)
 	}
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -2347,7 +2347,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
 		i.recordTmuxStartFailure(diagnosticCommand, err, message)
-		return fmt.Errorf("failed to start tmux session: %w", err)
+		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 

@@ -706,7 +706,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
@@ -730,7 +730,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", i.spawnPromptErrorText(err)))
-			return fmt.Errorf("failed to restart Claude session: %w", err)
+			return fmt.Errorf("failed to restart Claude session: %w", i.spawnPromptError(err))
 		}
 
 		mcpLog.Debug("respawn_pane_claude_succeeded")
@@ -764,7 +764,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
@@ -784,7 +784,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_gemini_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
-			return fmt.Errorf("failed to restart Gemini session: %w", err)
+			return fmt.Errorf("failed to restart Gemini session: %w", i.spawnPromptError(err))
 		}
 
 		sessionLog.Info("restart_gemini_respawn_succeeded")
@@ -825,7 +825,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
@@ -843,7 +843,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_opencode_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
-			return fmt.Errorf("failed to restart OpenCode session: %w", err)
+			return fmt.Errorf("failed to restart OpenCode session: %w", i.spawnPromptError(err))
 		}
 
 		// If no session ID, start async detection
@@ -901,7 +901,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
@@ -919,7 +919,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_codex_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
-			return fmt.Errorf("failed to restart Codex session: %w", err)
+			return fmt.Errorf("failed to restart Codex session: %w", i.spawnPromptError(err))
 		}
 
 		// If no session ID, start async detection
@@ -946,7 +946,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
@@ -962,7 +962,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 			sessionLog.Info("restart_cursor_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
-			return fmt.Errorf("failed to restart Cursor session: %w", err)
+			return fmt.Errorf("failed to restart Cursor session: %w", i.spawnPromptError(err))
 		}
 
 		sessionLog.Info("restart_cursor_respawn_succeeded")
@@ -992,7 +992,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			if err != nil {
 				// #1924: a restart that fails here left StatusError with no reason.
 				i.recordPrepareFailure(rawCmd, err)
-				return err
+				return i.spawnPromptError(err)
 			}
 			if containerName != "" {
 				i.SandboxContainer = containerName
@@ -1020,7 +1020,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 					slog.String("tool", i.Tool),
 					slog.String("error", i.spawnPromptErrorText(err)),
 				)
-				return fmt.Errorf("failed to restart %s session: %w", i.Tool, err)
+				return fmt.Errorf("failed to restart %s session: %w", i.Tool, i.spawnPromptError(err))
 			}
 
 			sessionLog.Info("restart_generic_respawn_succeeded", slog.String("tool", i.Tool))
@@ -1163,7 +1163,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if err != nil {
 		i.recordPrepareFailure(command, err) // #1924, sister path
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
-		return err
+		return i.spawnPromptError(err)
 	}
 	// Diagnostics take the bare command with any prompt cut out (see Start).
 	diagnosticCommand := i.spawnDiagnosticCommand(bareCommand, command)
@@ -1204,7 +1204,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.recordTmuxStartFailure(diagnosticCommand, err)
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		i.Status = StatusError
-		return fmt.Errorf("failed to restart tmux session: %w", err)
+		return fmt.Errorf("failed to restart tmux session: %w", i.spawnPromptError(err))
 	}
 
 	mcpLog.Debug("restart_start_succeeded")

@@ -90,6 +90,15 @@ func (i *Instance) armTmuxDiagnosticRedaction(extra ...string) {
 	}
 }
 
+// spawnPromptError is err with every line of its text that may carry one of
+// this spawn's prompts withheld (redactSpawnPromptError), for an error a
+// failed spawn returns: callers log it, write it to a switch journal or show
+// it, so it is a diagnostic like the record. The chain is kept, so errors.Is
+// and errors.As answer as they did for err.
+func (i *Instance) spawnPromptError(err error, extra ...string) error {
+	return redactSpawnPromptError(err, i.spawnPromptTexts(extra...))
+}
+
 // spawnPromptErrorText is err's text with every line that may carry one of
 // this spawn's prompts withheld, for log lines that report a spawn error.
 func (i *Instance) spawnPromptErrorText(err error, extra ...string) string {
