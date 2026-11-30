@@ -423,6 +423,9 @@ type Instance struct {
 	// it from its epoch check through publishing, clearDevinBinding and
 	// beginDevinSpawn while they advance the epoch. Taken before devinMu.
 	devinLifeMu sync.Mutex
+	// devinAwaitingSpawn is set by a fresh-restart clear and cleared by the
+	// next spawn stamp; discovery is refused in between (devinMu).
+	devinAwaitingSpawn bool
 
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly

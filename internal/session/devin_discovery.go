@@ -39,12 +39,14 @@ import (
 // museSessionsRootOverride). Production code uses the real resolution.
 var devinSessionsDBOverride string
 
-// devinDiscoverySkew is the tolerance at the scan's lower bound. The store
-// and agent-deck share one host clock, so it only absorbs created_at's
-// whole-second precision against a millisecond start stamp. A wider window
-// let a conversation created shortly before this launch (with no new row
-// yet, because the user had not typed) qualify as this run's.
-const devinDiscoverySkew = time.Second
+// The scan's lower bound is the launch second: created_at has whole-second
+// precision, and a reloaded instance's LastStartedAt does too (DevinStartedAt,
+// the in-process millisecond stamp, is unset after a reload). Comparing
+// created_at against since truncated to its second keeps a row from the
+// launch second and drops every earlier one; a wider tolerance let a
+// conversation created shortly before the launch qualify as this run's.
+// Known limit: a conversation created earlier in the same second as the
+// launch is indistinguishable from this run's and still qualifies.
 
 // DevinSessionInfo is one discovered devin session row.
 type DevinSessionInfo struct {
@@ -154,7 +156,7 @@ func findLatestDevinSession(workspace string, since time.Time, skip map[string]b
 	}
 	var bound time.Time
 	if !since.IsZero() {
-		bound = since.Add(-devinDiscoverySkew)
+		bound = since.Truncate(time.Second)
 	}
 	for _, s := range ListDevinSessions() {
 		if s.SessionID == "" || skip[s.SessionID] {

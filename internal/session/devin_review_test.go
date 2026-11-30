@@ -282,8 +282,8 @@ func TestClaimDevinSession_TwoInstancesOneConversation(t *testing.T) {
 	// The store's conditional claim, the cross-process guard, refuses an id
 	// another instance holds even without the in-process lock.
 	claimed, err := storage.GetDB().ClaimDevinSessionBinding("devin-c-missing-row", "only-conversation", time.Now())
-	if err != nil || !claimed {
-		t.Fatalf("an instance with no row claimed = %v, %v, want true", claimed, err)
+	if err != nil || claimed {
+		t.Fatalf("an instance with no row claimed = %v, %v, want false (no durable claim)", claimed, err)
 	}
 	loser := a
 	if a.devinBindingID() != "" {
@@ -328,5 +328,111 @@ func TestRecordDevinSession_FreshRestartCannotLandMidPublish(t *testing.T) {
 	<-cleared
 	if sid := inst.devinBindingID(); sid != "" {
 		t.Fatalf("binding after the fresh restart = %q, want none", sid)
+	}
+}
+
+// Review round 3 (#3346).
+
+// A reloaded instance has only LastStartedAt, at whole-second precision, and
+// no DevinStartedAt. A conversation from the second before the launch must
+// not pass the inclusive lower bound.
+func TestFindLatestDevinSession_ReloadedInstanceExcludesPrecedingSecond(t *testing.T) {
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	launch := time.Now().Truncate(time.Second) // LastStartedAt as reloaded
+	writeDevinFixtureSession(t, dbPath, "second-before", ws, launch.Add(-time.Second), launch, "")
+	inst := &Instance{ID: "devin-reloaded", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+	if got := FindLatestDevinSession(ws, inst.devinDiscoveryBound()); got != "" {
+		t.Fatalf("bound %q, a conversation created the second before the launch", got)
+	}
+	writeDevinFixtureSession(t, dbPath, "launch-second", ws, launch, launch, "")
+	if got := FindLatestDevinSession(ws, inst.devinDiscoveryBound()); got != "launch-second" {
+		t.Fatalf("FindLatestDevinSession = %q, want launch-second", got)
+	}
+}
+
+// Between a fresh-restart clear and the new spawn stamp, LastStartedAt
+// still holds the previous start. No scan may bind the old conversation in
+// that gap, or Start would resume it.
+func TestDevinDiscovery_BlockedBetweenFreshClearAndSpawn(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	previousStart := time.Now().Add(-time.Minute)
+	writeDevinFixtureSession(t, dbPath, "previous-conversation", ws, previousStart.Add(10*time.Second), time.Now(), "")
+	inst := &Instance{ID: "devin-gap", Tool: "devin", ProjectPath: ws, LastStartedAt: previousStart, DevinStartedAt: previousStart.UnixMilli()}
+
+	inst.clearDevinBinding()
+	inst.UpdateDevinSession()
+	if sid := inst.devinBindingID(); sid != "" {
+		t.Fatalf("status scan bound %q between the clear and the new spawn", sid)
+	}
+	epoch, bound := inst.devinScanStart()
+	if _, ok := inst.claimDevinSession(bound, nil, epoch); ok {
+		t.Fatal("a claim succeeded between the clear and the new spawn")
+	}
+	if got := inst.devinResumeTarget(); got != "" {
+		t.Fatalf("devinResumeTarget = %q between the clear and the new spawn", got)
+	}
+	if cmd := inst.devinStartCommand(); strings.Contains(cmd, "--resume") {
+		t.Fatalf("start command after a fresh clear = %q, want a fresh launch", cmd)
+	}
+	// The new spawn's stamp lifts the block; its bound excludes the old row.
+	epoch, bound = inst.devinScanStart()
+	if sid, _ := inst.claimDevinSession(bound, nil, epoch); sid != "" {
+		t.Fatalf("after the new spawn discovery picked %q, a row from the previous run", sid)
+	}
+}
+
+// Instances whose rows are not saved yet hold no durable claim: racing for
+// one conversation, neither publishes it. Once saved, exactly one does.
+func TestClaimDevinSession_UnsavedInstancesPublishNothing(t *testing.T) {
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	storage, err := NewStorageWithProfile("_devin_claim_unsaved")
+	if err != nil {
+		t.Fatalf("NewStorageWithProfile: %v", err)
+	}
+	t.Cleanup(func() { _ = storage.Close() })
+	prev := statedb.GetGlobal()
+	statedb.SetGlobal(storage.GetDB())
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+
+	start := time.Now().Add(-time.Minute)
+	a := NewInstanceWithTool("devin-unsaved-a", ws, "devin")
+	b := NewInstanceWithTool("devin-unsaved-b", ws, "devin")
+	instances := []*Instance{a, b}
+	for _, inst := range instances {
+		inst.GroupPath, inst.LastStartedAt, inst.tmuxSession = DefaultGroupPath, start, nil
+	}
+	writeDevinFixtureSession(t, dbPath, "contested", ws, time.Now(), time.Now(), "")
+
+	race := func() {
+		var wg sync.WaitGroup
+		gate := make(chan struct{})
+		for _, inst := range instances {
+			wg.Add(1)
+			go func(inst *Instance) {
+				defer wg.Done()
+				<-gate
+				epoch, bound := inst.devinScanStart()
+				inst.claimDevinSession(bound, nil, epoch)
+			}(inst)
+		}
+		close(gate)
+		wg.Wait()
+	}
+
+	race()
+	if a.devinBindingID() != "" || b.devinBindingID() != "" {
+		t.Fatalf("unsaved instances published %q / %q without a durable claim", a.devinBindingID(), b.devinBindingID())
+	}
+
+	if err := storage.SaveWithGroups(instances, NewGroupTree(instances)); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	race()
+	if got := []string{a.devinBindingID(), b.devinBindingID()}; (got[0] == "") == (got[1] == "") {
+		t.Fatalf("bindings once saved = %q, want exactly one instance to hold contested", got)
 	}
 }

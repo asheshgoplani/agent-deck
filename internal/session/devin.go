@@ -134,6 +134,7 @@ func (i *Instance) beginDevinSpawn() {
 	i.devinMu.Lock()
 	i.DevinStartedAt = time.Now().UnixMilli()
 	i.devinEpoch++
+	i.devinAwaitingSpawn = false
 	i.devinMu.Unlock()
 }
 
@@ -155,6 +156,11 @@ func (i *Instance) clearDevinBinding() {
 	i.DevinStartedAt = 0
 	i.lastDevinScanAt = time.Time{}
 	i.devinEpoch++
+	// Until the next spawn stamps its start, LastStartedAt still holds the
+	// previous run's start, and a scan under it would find and bind the
+	// conversation this clear just dropped. claimDevinSession refuses while
+	// this is set; beginDevinSpawn clears it.
+	i.devinAwaitingSpawn = true
 	i.devinMu.Unlock()
 	i.persistDevinSessionBinding("")
 	if ts := i.tmuxSession; ts != nil {
@@ -422,6 +428,12 @@ var devinClaimMu sync.Mutex
 func (i *Instance) claimDevinSession(bound time.Time, owner *devinDetector, epoch uint64) (sessionID string, ok bool) {
 	devinClaimMu.Lock()
 	defer devinClaimMu.Unlock()
+	i.devinMu.Lock()
+	awaiting := i.devinAwaitingSpawn
+	i.devinMu.Unlock()
+	if awaiting {
+		return "", false // between a fresh-restart clear and the new spawn
+	}
 	sessionID = i.discoverDevinSession(bound)
 	if sessionID == "" {
 		return "", false
@@ -467,8 +479,10 @@ func (i *Instance) recordDevinSession(sessionID string, owner *devinDetector, ep
 }
 
 // claimDevinSessionInStore records the binding in the owning state db unless
-// another instance there already holds the id. No state db (no peers to
-// conflict with) claims; a failed write does not, and the next scan retries.
+// another instance there already holds the id. An instance whose row is not
+// saved yet does not claim (no durable claim to publish behind) and the next
+// scan retries; nor does a failed write. With no state db at all there is no
+// store to coordinate through and it claims.
 func (i *Instance) claimDevinSessionInStore(sessionID string) bool {
 	claimed := false
 	err := i.withOwningStateDB(func(db *statedb.StateDB) error {

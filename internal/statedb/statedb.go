@@ -1751,7 +1751,8 @@ func (s *StateDB) WriteDevinSessionBinding(id, sessionID string, detectedAt time
 // unless another instance already holds it, deciding in one conditional
 // UPDATE so two instances, or two processes sharing this store, cannot both
 // claim one conversation. claimed is false when another instance holds it.
-// An instance with no row yet has nothing to conflict in and claims.
+// An instance with no row yet cannot hold a durable claim, so it does not
+// claim: the caller publishes nothing and retries once the row is saved.
 func (s *StateDB) ClaimDevinSessionBinding(id, sessionID string, detectedAt time.Time) (claimed bool, err error) {
 	err = withBusyRetry(func() error {
 		tx, err := s.db.Begin()
@@ -1772,11 +1773,8 @@ func (s *StateDB) ClaimDevinSessionBinding(id, sessionID string, detectedAt time
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
-			var rows int
-			if err := tx.QueryRow(`SELECT count(*) FROM instances WHERE id = ?`, id).Scan(&rows); err != nil {
-				return err
-			}
-			claimed = rows == 0
+			// Held by another instance, or this instance has no row yet.
+			claimed = false
 			return tx.Commit()
 		}
 		if err := upsertSessionLink(tx, id, "devin", sessionID, "", true, detectedAt); err != nil {
