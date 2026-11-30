@@ -1,6 +1,7 @@
 package session
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -217,6 +218,40 @@ func TestSSHRunnerArgvEndsOptionsBeforeHost(t *testing.T) {
 			if a == "user@host" {
 				t.Fatalf("%s argv has the host before \"--\": %q", name, args)
 			}
+		}
+	}
+}
+
+// The Cursor trust seed runs its own ssh argv (not through SSHRunner); a host
+// starting with "-" must still follow "--" so ssh reads it only as the host.
+func TestCursorTrustRemoteScriptEndsOptionsBeforeHost(t *testing.T) {
+	fakeBin := t.TempDir()
+	argvFile := filepath.Join(t.TempDir(), "argv")
+	if err := os.WriteFile(filepath.Join(fakeBin, "ssh"), []byte(`#!/bin/sh
+cat >/dev/null
+for a in "$@"; do printf '%s\n' "$a"; done > "$FAKE_SSH_ARGV"
+`), 0o755); err != nil {
+		t.Fatalf("write fake ssh: %v", err)
+	}
+	t.Setenv("PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("FAKE_SSH_ARGV", argvFile)
+
+	const host = "-oProxyCommand=touch /tmp/pwned"
+	if _, err := runCursorTrustRemoteScript(host, "true\n"); err != nil {
+		t.Fatalf("runCursorTrustRemoteScript: %v", err)
+	}
+	data, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("fake ssh did not record its argv: %v", err)
+	}
+	args := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	n := len(args)
+	if n < 4 || args[n-4] != "--" || args[n-3] != host || args[n-2] != "sh" || args[n-1] != "-s" {
+		t.Fatalf("cursor trust ssh argv must end with \"--\", host, sh, -s; got %q", args)
+	}
+	for _, a := range args[:n-4] {
+		if a == host {
+			t.Fatalf("cursor trust ssh argv has the host before \"--\": %q", args)
 		}
 	}
 }
