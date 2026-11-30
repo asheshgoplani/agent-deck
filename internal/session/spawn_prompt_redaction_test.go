@@ -162,56 +162,161 @@ func TestSpawnDiagnostics_DeepSeekReplayedTaskRedactedFromTmuxStartFailure(t *te
 	}
 }
 
-// The redaction must hold however many shell wrappers sit around the prompt:
-// the launch-shell, user-wrapper and exit-tracking layers each re-quote the
-// command, with either quote-escape style.
-func TestSpawnDiagnostics_PrepareFailureRedactsWrappedStartupQuery(t *testing.T) {
+// The redaction must not depend on how a wrapper quotes the command: a wrapper
+// may put {command} inside double quotes (escaped with \ " $ `), splice it
+// right before a redirect, or add arguments after it, and a query may start
+// with a dash. The record, its display and the lifecycle log must still not
+// carry the query, and the rest of the command must stay readable.
+func TestSpawnDiagnostics_StartupQueryRedactedUnderAnyWrapper(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	cases := []struct{ name, wrapper, query string }{
+		{"double-quoted wrapper", `bash -lc "{command}"`, promptRedactionQuery},
+		{"double-quoted wrapper, shell characters", `bash -lc "{command}"`, "cost of $HOME \"quoted\" `zebra launch plan` \\ end"},
+		{"redirect right after the command", `{command}>/dev/null`, promptRedactionQuery},
+		{"arguments after the command, dash query", `nice {command} --x`, "-v zebra launch plan"},
+		{"single word", `bash -lc "{command}"`, "zebra launch plan"},
+	}
+	for _, c := range cases {
+		for name, start := range startPathsForPromptRedaction() {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				home := isolatedHomeDir(t)
+				installClaudeHooks(t, home)
+				inst := newGuardInstance(t, home)
+				inst.ID = "prompt-redact-wrapper"
+				inst.Wrapper = c.wrapper
+				inst.StartupQuery = c.query
+				t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+				if err := os.RemoveAll(inst.ProjectPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := start(inst); err == nil || !strings.Contains(err.Error(), "failed to start tmux session") {
+					_ = inst.Kill()
+					t.Fatalf("precondition: the spawn must fail at tmux, got %v", err)
+				}
+				rec := inst.SpawnFailure()
+				if rec == nil || rec.Reason != "tmux_start_failed" {
+					t.Fatalf("precondition: want a tmux_start_failed record, got %+v", rec)
+				}
+				assertNoPromptText(t, "spawn-failure record command", rec.Command)
+				assertNoPromptText(t, "spawn-failure record output", rec.DyingOutput)
+				assertNoPromptText(t, "spawn-failure display", rec.FormatForDisplay())
+				assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
+				if !strings.Contains(rec.Command, "[prompt redacted]") || !strings.Contains(rec.Command, "--session-id") {
+					t.Errorf("record command should keep the command and mark the prompt:\n%s", rec.Command)
+				}
+			})
+		}
+	}
+}
+
+// A pane that prints its own arguments, as a tool echoing its startup prompt
+// would, dies at once. The captured pane output (DyingOutput) is persisted in
+// the record, the display and the log; it must not carry the prompt either.
+func TestSpawnDiagnostics_FastDeathPaneOutputRedactsPrompt(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := isolatedHomeDir(t)
+	installClaudeHooks(t, home)
+	inst := newGuardInstance(t, home)
+	inst.ID = "prompt-redact-pane-output"
+	inst.StartupQuery = promptRedactionQuery
+	inst.Wrapper = `sh -c 'echo prompt-redact-dying; for a; do echo "arg: $a"; done; sleep 1; exit 7' sh {command}`
+	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+	if err := inst.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer func() { _ = inst.Kill() }()
+
+	var rec *SpawnFailureRecord
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec = inst.SpawnFailure(); rec != nil && rec.Reason == "spawn_died_fast" {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if rec == nil || rec.Reason != "spawn_died_fast" {
+		t.Fatalf("precondition: no spawn_died_fast record within the deadline, got %+v", rec)
+	}
+	if !strings.Contains(rec.DyingOutput, "prompt-redact-dying") {
+		t.Fatalf("precondition: the pane output was not captured:\n%s", rec.DyingOutput)
+	}
+	assertNoPromptText(t, "fast-death record output", rec.DyingOutput)
+	assertNoPromptText(t, "fast-death record command", rec.Command)
+	assertNoPromptText(t, "fast-death display", rec.FormatForDisplay())
+	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
+}
+
+// The diagnostic sinks are the last line of defence: whatever path hands them
+// a command or an error that still carries the prompt, in any quoting, the
+// prompt must not reach the record or the lifecycle log.
+func TestSpawnDiagnostics_SinksWithholdPromptInAnyQuoting(t *testing.T) {
 	withTempHome(t)
-	inst := &Instance{ID: "prompt-redact-prepare", Title: "t", Tool: "claude", StartupQuery: promptRedactionQuery}
+	inst := &Instance{ID: "prompt-redact-sink", Title: "t", Tool: "claude", StartupQuery: promptRedactionQuery}
 	t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
 
 	agent := `exec claude --session-id "abc" ` + shellescape.Quote(promptRedactionQuery)
-	bashDashC := "bash -c " + shellescape.Quote(agent)
-	backslashStyle := "sh -c '" + strings.ReplaceAll(bashDashC, "'", `'\''`) + "'"
+	doubleQuoted := `bash -lc "` + doubleQuoteEscaper.Replace(agent) + `"`
+	backslashStyle := "sh -c '" + strings.ReplaceAll(agent, "'", `'\''`) + "'"
 	for name, command := range map[string]string{
-		"bare":                     agent,
-		"one bash -c layer":        bashDashC,
-		"two layers, mixed styles": "bash -c " + shellescape.Quote(backslashStyle),
+		"bare":              agent,
+		"double-quoted":     "bash -c " + shellescape.Quote(doubleQuoted),
+		"backslash style":   backslashStyle,
+		"redirect after it": agent + ">/dev/null",
+		"inside a subshell": "(" + agent + ")",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(command, promptRedactionMarker) {
 				t.Fatalf("precondition: fixture lost the prompt: %s", command)
 			}
-			inst.recordPrepareFailure(command, errors.New("sandbox image pull failed"))
+			inst.recordPrepareFailure(command, errors.New("wrapper failed near "+command))
 			rec := inst.SpawnFailure()
 			if rec == nil {
-				t.Fatal("precondition: no record written")
+				t.Fatal("precondition: no prepare_failed record written")
 			}
 			assertNoPromptText(t, "prepare-failure record command", rec.Command)
-			if !strings.Contains(rec.Command, "--session-id") {
-				t.Errorf("redaction dropped the rest of the command:\n%s", rec.Command)
+			assertNoPromptText(t, "prepare-failure record output", rec.DyingOutput)
+
+			inst.recordTmuxStartFailure(command, errors.New("tmux failed: "+command))
+			rec = inst.SpawnFailure()
+			if rec == nil {
+				t.Fatal("precondition: no tmux_start_failed record written")
 			}
+			assertNoPromptText(t, "tmux-failure record command", rec.Command)
+			assertNoPromptText(t, "tmux-failure record output", rec.DyingOutput)
+			assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 		})
 	}
 }
 
-// A one-word query that also names part of the command must not leave the
-// command unreadable: only the positional argument is replaced.
+// A short query that also names a word of the command is replaced only where
+// it stands as the prompt: the rest of the command stays as it was.
 func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
-	withTempHome(t)
-	for _, c := range []struct{ query, command, want string }{
-		{"pong", `exec claude --session-id "abc" pong`, `exec claude --session-id "abc" '[prompt redacted]'`},
-		{"exec", `exec claude --session-id "abc" exec`, `exec claude --session-id "abc" '[prompt redacted]'`},
-	} {
-		inst := &Instance{ID: "prompt-redact-short-" + c.query, Title: "t", Tool: "claude", StartupQuery: c.query}
-		t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
-		inst.recordPrepareFailure(c.command, errors.New("boom"))
-		rec := inst.SpawnFailure()
-		if rec == nil {
-			t.Fatalf("%s: precondition: no record written", c.query)
-		}
-		if rec.Command != c.want {
-			t.Errorf("%s: record command = %q, want %q", c.query, rec.Command, c.want)
-		}
+	skipIfNoTmuxBinary(t)
+	for _, query := range []string{"exec", "x"} {
+		t.Run(query, func(t *testing.T) {
+			home := isolatedHomeDir(t)
+			installClaudeHooks(t, home)
+			inst := newGuardInstance(t, home)
+			inst.ID = "prompt-redact-short"
+			inst.StartupQuery = query
+			t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+			if err := os.RemoveAll(inst.ProjectPath); err != nil {
+				t.Fatal(err)
+			}
+			if err := inst.Start(); err == nil {
+				_ = inst.Kill()
+				t.Fatal("precondition: the spawn must fail at tmux")
+			}
+			rec := inst.SpawnFailure()
+			if rec == nil {
+				t.Fatal("precondition: no record written")
+			}
+			if !strings.HasSuffix(rec.Command, ` '[prompt redacted]'`) {
+				t.Errorf("the prompt is not the redacted word:\n%s", rec.Command)
+			}
+			if !strings.Contains(rec.Command, "exec ") || !strings.Contains(rec.Command, "--session-id") {
+				t.Errorf("redaction changed the rest of the command:\n%s", rec.Command)
+			}
+		})
 	}
 }
