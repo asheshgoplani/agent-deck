@@ -632,7 +632,7 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 			slog.Int("http_status", statusCode),
 			slog.String("session", tr.Session.ID),
 			slog.String("status_change", tr.Status),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err, sub.Endpoint)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -691,7 +691,7 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 		pushLog.Error("push_test_send_failed",
 			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err, sub.Endpoint)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -748,6 +748,27 @@ func endpointForLog(endpoint string) string {
 		return endpoint
 	}
 	return endpoint[:48] + "..."
+}
+
+// pushErrorForLog returns err's message with every copy of the subscription
+// endpoint reduced to endpointForLog's host-only form. Transport failures from
+// the HTTP client are *url.Error values whose message repeats the full request
+// URL, and the endpoint path is the subscription's capability token.
+func pushErrorForLog(err error, endpoint string) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.URL != "" {
+		redacted := &url.Error{Op: ue.Op, URL: endpointForLog(ue.URL), Err: ue.Err}
+		msg = strings.ReplaceAll(msg, ue.Error(), redacted.Error())
+		msg = strings.ReplaceAll(msg, ue.URL, endpointForLog(ue.URL))
+	}
+	if endpoint != "" {
+		msg = strings.ReplaceAll(msg, endpoint, endpointForLog(endpoint))
+	}
+	return msg
 }
 
 func focusStateForLog(sub pushSubscription) string {
