@@ -232,10 +232,12 @@ func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) st
 		// Startup query (#725, v1.7.67): appended as one shell-quoted
 		// positional arg so multi-word queries survive bash -c. Empty
 		// string means no suffix — do NOT emit empty quotes (claude would
-		// treat them as an empty prompt and block).
+		// treat them as an empty prompt and block). The "--" ends claude's
+		// options, so a query starting with '-' is still the prompt and a
+		// variadic flag in extraFlags cannot take it as a value.
 		startupQuerySuffix := ""
 		if i.StartupQuery != "" {
-			startupQuerySuffix = " " + shellescape.Quote(i.StartupQuery)
+			startupQuerySuffix = " -- " + shellescape.Quote(i.StartupQuery)
 		}
 
 		var baseCmd string
@@ -1388,7 +1390,8 @@ func (i *Instance) buildCodexCommandWithPrompt(baseCommand, prompt string) (stri
 	if i.CodexSessionID != "" {
 		return command, false
 	}
-	return command + " " + shellescape.Quote(prompt), true
+	// "--" ends codex's options, so a prompt starting with '-' is the prompt.
+	return command + " -- " + shellescape.Quote(prompt), true
 }
 
 // piAgentDeckSessionDirExpr returns a target-shell expression for the Pi session

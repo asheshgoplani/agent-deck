@@ -281,7 +281,7 @@ func buildRemoteAttachCommand(remoteName string, r *RemoteAttach) string {
 	// mosh's bootstrap errors. The probe reuses the ControlMaster, and both
 	// branches exec so the attach keeps the shell's pid (signals reach it).
 	probe := "ssh -n" + sshConfigFlag(sshConfig) + " -o ControlMaster=auto -o ControlPath=" + shellQuote(sshcontrol.ControlPathFor(sshConfig)) +
-		" -o ControlPersist=600 -o ConnectTimeout=10 -o BatchMode=yes " + shellQuote(host) + " " +
+		" -o ControlPersist=600 -o ConnectTimeout=10 -o BatchMode=yes -- " + shellQuote(host) + " " +
 		shellQuote(MoshServerProbe(r.MoshServer))
 	script := "if " + probe + " >/dev/null 2>&1; then exec " + strings.Join(parts, " ") + "; else exec " + sshCmd + "; fi"
 	return "/bin/sh -c " + shellQuote(script)
@@ -299,7 +299,8 @@ func buildRemoteSSHAttachCommand(host, agentDeckPath, profile, remoteName, sshCo
 	b.WriteString(" -o ControlPath=")
 	b.WriteString(shellQuote(sshcontrol.ControlPathFor(sshConfig)))
 	b.WriteString(" -o ControlPersist=600")
-	b.WriteString(" ")
+	// "--" ends ssh's options, so the host is only ever read as a host.
+	b.WriteString(" -- ")
 	b.WriteString(shellQuote(host))
 	b.WriteString(" ")
 	b.WriteString(shellQuote(agentDeckPath))
