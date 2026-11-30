@@ -88,7 +88,9 @@ func TestPushErrorForLog_WrappedURLError(t *testing.T) {
 	if strings.Contains(got, "SECRET123") || strings.Contains(got, "PWSECRET") {
 		t.Fatalf("pushErrorForLog leaked the endpoint: %q", got)
 	}
-	want := `send: Post "push.example:8443": connection reset`
+	// Fail closed: a *url.Error is never partly cleaned; only the error
+	// classes and the redacted host are logged.
+	want := `push send error (*fmt.wrapError > *url.Error Post > *errors.errorString) host=push.example:8443; details withheld`
 	if got != want {
 		t.Fatalf("pushErrorForLog = %q, want %q", got, want)
 	}

@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -753,25 +756,165 @@ func endpointForLog(endpoint string) string {
 	return logging.RedactedURL
 }
 
-// pushErrorForLog returns err's message with every copy of the subscription
-// endpoint reduced to endpointForLog's host-only form. Transport failures from
-// the HTTP client are *url.Error values whose message repeats the full request
-// URL, and the endpoint path is the subscription's capability token.
+// pushErrorForLog returns the text to log for a failed push send. Redaction
+// fails closed: the endpoint path is the subscription's capability token, and
+// HTTP transport failures (*url.Error) repeat the full request URL, possibly
+// in other encodings or in nested causes. The original message is kept only
+// when it cannot carry a URL or any part of the endpoint; otherwise only the
+// error classes and the redacted host are logged (pushErrorWithheld).
 func pushErrorForLog(err error, endpoint string) string {
 	if err == nil {
 		return ""
 	}
-	msg := err.Error()
 	var ue *url.Error
-	if errors.As(err, &ue) && ue.URL != "" {
-		redacted := &url.Error{Op: ue.Op, URL: endpointForLog(ue.URL), Err: ue.Err}
-		msg = strings.ReplaceAll(msg, ue.Error(), redacted.Error())
-		msg = strings.ReplaceAll(msg, ue.URL, endpointForLog(ue.URL))
+	if errors.As(err, &ue) {
+		return pushErrorWithheld(err, endpoint)
 	}
-	if endpoint != "" {
-		msg = strings.ReplaceAll(msg, endpoint, endpointForLog(endpoint))
+	msg := err.Error()
+	if pushErrorTextMayCarryURL(msg, endpoint) {
+		return pushErrorWithheld(err, endpoint)
 	}
-	return msg
+	return logging.SanitizeValue(msg)
+}
+
+// pushErrorWithheld builds the generic message: the Go types of the unwrap
+// chain plus fixed operation names (HTTP method, dial op and network, errno
+// text, timeout) that cannot hold user data, and the host-only endpoint.
+func pushErrorWithheld(err error, endpoint string) string {
+	var parts []string
+	timeout := false
+	for e, depth := err, 0; e != nil && depth < 8; e, depth = errors.Unwrap(e), depth+1 {
+		part := fmt.Sprintf("%T", e)
+		switch v := e.(type) {
+		case *url.Error:
+			if isLogWord(v.Op) {
+				part += " " + v.Op
+			}
+		case *net.OpError:
+			if isLogWord(v.Op) {
+				part += " " + v.Op
+			}
+			if isLogWord(v.Net) {
+				part += " " + v.Net
+			}
+		case syscall.Errno:
+			part += " " + strconv.Quote(v.Error())
+		}
+		if t, ok := e.(interface{ Timeout() bool }); ok && t.Timeout() {
+			timeout = true
+		}
+		parts = append(parts, part)
+	}
+	class := strings.Join(parts, " > ")
+	if timeout {
+		class += "; timeout"
+	}
+	host := endpointForLog(endpoint)
+	if host == "" {
+		host = logging.RedactedURL
+	}
+	return "push send error (" + class + ") host=" + host + "; details withheld"
+}
+
+// isLogWord reports whether s is a short fixed token such as "Post", "dial"
+// or "tcp4", safe to log as-is.
+func isLogWord(s string) bool {
+	if s == "" || len(s) > 16 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// pushErrorTextMayCarryURL reports whether msg, in its raw form or after
+// percent-decoding, compared case-insensitively, contains a scheme separator,
+// a query string, userinfo, the endpoint, or any token of the endpoint that is
+// not part of its host. Text that cannot be decoded reliably counts as unsafe.
+func pushErrorTextMayCarryURL(msg, endpoint string) bool {
+	forms, ok := decodedLogForms(msg)
+	if !ok {
+		return true
+	}
+	needles := endpointLogNeedles(endpoint)
+	for _, f := range forms {
+		for _, marker := range []string{"://", `:\/\/`, "?", "@"} {
+			if strings.Contains(f, marker) {
+				return true
+			}
+		}
+		for _, n := range needles {
+			if strings.Contains(f, n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decodedLogForms returns s lower-cased, plus every form reached by repeated
+// path and query unescaping. ok is false when an escape is malformed or the
+// text is still changing after several rounds.
+func decodedLogForms(s string) ([]string, bool) {
+	cur := strings.ToLower(s)
+	forms := []string{cur}
+	for round := 0; round < 4; round++ {
+		p, err := url.PathUnescape(cur)
+		if err != nil {
+			return nil, false
+		}
+		q, err := url.QueryUnescape(cur)
+		if err != nil {
+			return nil, false
+		}
+		p, q = strings.ToLower(p), strings.ToLower(q)
+		forms = append(forms, p, q)
+		if p == cur {
+			return forms, true
+		}
+		cur = p
+	}
+	return nil, false
+}
+
+// endpointLogNeedles returns lower-case strings whose presence in an error
+// text means it may expose the endpoint: the endpoint itself (raw, decoded,
+// without a trailing slash) and each token of 6 or more characters that is
+// not part of its host.
+func endpointLogNeedles(endpoint string) []string {
+	endpoint = strings.ToLower(strings.TrimSpace(endpoint))
+	if endpoint == "" {
+		return nil
+	}
+	host := ""
+	if u, err := url.Parse(endpoint); err == nil {
+		host = strings.ToLower(u.Host)
+	}
+	var needles []string
+	add := func(s string) {
+		if s != "" && (host == "" || !strings.Contains(host, s)) {
+			needles = append(needles, s)
+		}
+	}
+	forms := []string{endpoint}
+	if d, err := url.PathUnescape(endpoint); err == nil {
+		forms = append(forms, strings.ToLower(d))
+	}
+	for _, f := range forms {
+		add(f)
+		add(strings.TrimRight(f, "/"))
+		for _, tok := range strings.FieldsFunc(f, func(r rune) bool {
+			return strings.ContainsRune("/?#&=@:;,+% \t\n", r)
+		}) {
+			if len(tok) >= 6 && tok != "https" {
+				add(tok)
+			}
+		}
+	}
+	return needles
 }
 
 func focusStateForLog(sub pushSubscription) string {
