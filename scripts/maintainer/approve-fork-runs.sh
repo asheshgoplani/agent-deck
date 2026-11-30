@@ -14,7 +14,10 @@
 #   * A run is approved only when its event is `pull_request`, its head_sha is
 #     the CURRENT head of an OPEN fork PR, its head repository and head branch
 #     are that PR's, and its pull_requests list is empty (GitHub leaves it
-#     empty for fork runs) or names that PR. Runs on superseded or closed heads
+#     empty for fork runs) or names that PR. Shas, repos and branches are
+#     compared as exact strings (awk would compare numeric-looking values such
+#     as 0e123... or 01 as numbers), and the PR head must be a full 40-hex
+#     commit id. Runs on superseded or closed heads
 #     are counted as stale; other runs on the head are counted as ignored.
 #     Neither is ever approved (nor deleted) by this script.
 #   * Fork runs carry no PR number, so a run is tied to its PR by head commit
@@ -22,15 +25,21 @@
 #     head commit (say, the same branch opened against two base branches), or
 #     a closed PR from the same head branch had the same head commit (say, it
 #     was closed and reopened as a new PR), the runs cannot be told apart and
-#     the PR is held. If the closed PRs cannot be listed, the PR is held.
+#     the PR is held as UNCERTAIN. If the closed PRs cannot be listed, the PR
+#     is UNCERTAIN too.
+#   * Classes: safe (approved by --approve); SENSITIVE (a changed file is a
+#     known CI-sensitive path; approved only with --include <pr>); UNCERTAIN
+#     (the PR cannot be classified: see the holds above and below; never
+#     approved, --include or not; fix the cause or approve by hand).
 #   * A PR whose changed files touch a CI- or release-sensitive path
 #     (SENSITIVE_RE) is held unless named with --include, because
 #     `pull_request` runs execute the workflow files and scripts from the PR's
 #     own merge ref: read those by hand first. Two file lists are checked,
 #     old names of renamed files included: the paginated pulls/N/files API
-#     (the PR as it is now) and the compare API for <base>...<head sha> (pinned
-#     to the exact commit whose runs are approved, so a force-push in between
-#     cannot swap in a harmless file list). The PR is held when either list
+#     (the PR as it is now) and the compare API for heads/<base>...<head sha>
+#     (pinned to the exact commit whose runs are approved, so a force-push in
+#     between cannot swap in a harmless file list). The PR is UNCERTAIN when
+#     either list
 #     cannot be read, when either lists a different number of files than the
 #     PR's changed_files (compare lists at most 300, so bigger PRs are held),
 #     or when the PR's head was no longer the listed commit when
@@ -50,6 +59,7 @@
 #   approve-fork-runs.sh                    # dry run: table of waiting PRs
 #   approve-fork-runs.sh --approve          # approve current-head runs of safe PRs
 #   approve-fork-runs.sh --approve --include 2551 --include 2554
+#       (releases SENSITIVE PRs only; UNCERTAIN PRs stay held)
 #   approve-fork-runs.sh --pr 2550          # limit to one PR (repeatable)
 #   approve-fork-runs.sh --approve --log approvals.jsonl
 #       append one JSON line per approved run (time in UTC, pr, run_id,
@@ -160,8 +170,8 @@ prs="$(printf '%s\n' "$all_prs" | awk -F"$US" '$7 == "true"')"
 heads="$(printf '%s\n' "$prs" | cut -d "$US" -f2 | tr '\n' ' ')"
 total="$(printf '%s\n' "$runs" | awk 'NF{c++} END{print c+0}')"
 stale="$(printf '%s\n' "$runs" | awk -F"$US" -v heads="$heads" '
-  BEGIN { n = split(heads, a, " "); for (i = 1; i <= n; i++) h[a[i]] = 1 }
-  NF && !($2 in h) { c++ } END { print c+0 }')"
+  BEGIN { n = split(heads, a, " "); for (i = 1; i <= n; i++) h["" a[i]] = 1 }
+  NF && !(("" $2) in h) { c++ } END { print c+0 }')"
 echo "action_required runs: $total total, $stale on superseded or closed heads (never approved by this script)"
 # The runs API returns at most 1000 results when filtering by status; runs past
 # that cap are not listed and so are simply not approved this time.
@@ -176,16 +186,22 @@ failed=0
 n_prs=0
 n_safe=0
 n_sens=0
+n_unc=0
 ignored_total=0
+# awk compares two numeric-looking values (a sha like 0e1234... or
+# 123...e45, a branch like 01) as NUMBERS, so 0e12 == 0e98 and 01 == 1.
+# Every awk test of a sha, repo, branch or PR number below forces string
+# context with ("" x), so they match only as exact strings.
 while IFS="$US" read -r pr sha hrepo author href bref _fork title <&3; do
   [ -n "$pr" ] || continue
   if [ ${#ONLY[@]} -gt 0 ] && ! in_list "$pr" "${ONLY[@]}"; then continue; fi
-  on_head="$(printf '%s\n' "$runs" | awk -F"$US" -v s="$sha" '$2 == s' | awk 'NF{c++} END{print c+0}')"
+  on_head="$(printf '%s\n' "$runs" | awk -F"$US" -v s="$sha" '("" $2) == ("" s)' | awk 'NF{c++} END{print c+0}')"
   [ "$on_head" -gt 0 ] || continue
   # Eligible: pull_request runs on this head from the PR's own head repo and
   # branch, not tied by GitHub to some other PR.
   eligible="$(printf '%s\n' "$runs" | awk -F"$US" -v s="$sha" -v r="$hrepo" -v b="$href" -v p="$pr" '
-    $2 == s && $4 == r && $5 == "pull_request" && $6 == b && ($7 == "" || index("," $7 ",", "," p ",") > 0) { print $1 FS $3 }')"
+    ("" $2) == ("" s) && ("" $4) == ("" r) && ("" $5) == "pull_request" && ("" $6) == ("" b) &&
+    (("" $7) == "" || index("," $7 ",", "," p ",") > 0) { print $1 FS $3 }')"
   n=0
   [ -z "$eligible" ] || n="$(printf '%s\n' "$eligible" | wc -l | tr -d ' ')"
   ignored=$((on_head - n))
@@ -195,59 +211,67 @@ while IFS="$US" read -r pr sha hrepo author href bref _fork title <&3; do
 
   # Another open PR from the same head repo on the same head commit: its runs
   # look exactly like this PR's, so they cannot be tied to one PR. Hold.
-  twins="$(printf '%s\n' "$all_prs" | awk -F"$US" -v s="$sha" -v r="$hrepo" -v p="$pr" '$2 == s && $3 == r && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
+  twins="$(printf '%s\n' "$all_prs" | awk -F"$US" -v s="$sha" -v r="$hrepo" -v p="$pr" '("" $2) == ("" s) && ("" $3) == ("" r) && ("" $1) != ("" p) { printf "%s#%s", sep, $1; sep = " " }')"
   # Changed files, old names of renames included. changed_files and the head
   # sha come from one read, so the count is the count of the listed commit.
+  # hold: why the PR cannot be classified (UNCERTAIN); hits: the known
+  # sensitive paths it touches (SENSITIVE).
+  hold=""
   hits=""
   closed_twins=""
-  if [ -z "$twins" ]; then
+  if [ -z "$twins" ] && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
     # A closed PR from the same fork branch on the same head commit (say the
     # PR was closed and reopened as a new one) can leave held runs that look
     # exactly like this PR's too. Held as well; a failed lookup holds.
     if closed="$(gh api --paginate "repos/$REPO/pulls?state=closed&head=${hrepo%%/*}:$(uri "$href")&per_page=100" \
         --jq "$ROW"' .[] | [.number, .head.sha] | row')"; then
-      closed_twins="$(printf '%s\n' "$closed" | awk -F"$US" -v s="$sha" -v p="$pr" '$2 == s && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
+      closed_twins="$(printf '%s\n' "$closed" | awk -F"$US" -v s="$sha" -v p="$pr" '("" $2) == ("" s) && ("" $1) != ("" p) { printf "%s#%s", sep, $1; sep = " " }')"
     else
       closed_twins=unavailable
     fi
   fi
-  if [ -n "$twins" ]; then
-    hits="(head commit is also the head of open PR $twins from the same repo; runs cannot be tied to one PR, treated as sensitive)"
+  if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    hold="head sha is not a full 40-hex commit id"
+  elif [ -n "$twins" ]; then
+    hold="head commit is also the head of open PR $twins from the same repo; runs cannot be tied to one PR"
   elif [ "$closed_twins" = unavailable ]; then
-    hits="(closed PRs of the head branch unavailable, treated as sensitive)"
+    hold="closed PRs of the head branch unavailable"
   elif [ -n "$closed_twins" ]; then
-    hits="(head commit is also the head of closed PR $closed_twins from the same branch; runs cannot be tied to one PR, treated as sensitive)"
+    hold="head commit is also the head of closed PR $closed_twins from the same branch; runs cannot be tied to one PR"
   elif ! meta="$(gh api "repos/$REPO/pulls/$pr" --jq "$ROW"' [.changed_files, .head.sha] | row')"; then
-    hits="(file list unavailable, treated as sensitive)"
+    hold="file list unavailable"
   else
     IFS="$US" read -r changed meta_sha <<<"$meta" || true
     case "$changed" in '' | *[!0-9]*) changed=unknown ;; esac
     case "$bref" in '' | *[!A-Za-z0-9._/-]*) bref="" ;; esac
     if [ "${meta_sha:-}" != "$sha" ]; then
-      hits="(head moved to ${meta_sha:0:8} while checking files, treated as sensitive)"
+      hold="head moved to ${meta_sha:0:8} while checking files"
     elif [ -z "$bref" ]; then
-      hits="(unexpected base branch name, treated as sensitive)"
-    elif ! rows="$(gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')" \
-       || ! pinned="$(gh api "repos/$REPO/compare/$bref...$sha" --jq '.files // [] | .[] | [.filename, (.previous_filename // "")] | @tsv')"; then
-      hits="(file list unavailable, treated as sensitive)"
+      hold="unexpected base branch name"
+    elif ! rows="$(gh api --paginate "repos/$REPO/pulls/$pr/files?per_page=100" --jq "$ROW"' .[] | [.filename, (.previous_filename // "")] | row')" \
+       || ! pinned="$(gh api "repos/$REPO/compare/heads/$bref...$sha" --jq "$ROW"' .files // [] | .[] | [.filename, (.previous_filename // "")] | row')"; then
+      hold="file list unavailable"
     else
       listed="$(printf '%s\n' "$rows" | awk 'NF{c++} END{print c+0}')"
       listed_pinned="$(printf '%s\n' "$pinned" | awk 'NF{c++} END{print c+0}')"
       if [ "$listed" != "$changed" ]; then
-        hits="(file list incomplete: listed $listed of $changed changed files, treated as sensitive)"
+        hold="file list incomplete: listed $listed of $changed changed files"
       elif [ "$listed_pinned" != "$changed" ]; then
-        hits="(file list of ${sha:0:8} incomplete: compare listed $listed_pinned of $changed changed files, treated as sensitive)"
+        hold="file list of ${sha:0:8} incomplete: compare listed $listed_pinned of $changed changed files"
       else
-        hits="$(printf '%s\n%s\n' "$rows" "$pinned" | tr '\t' '\n' | grep -E "$SENSITIVE_RE" | sort -u || true)"
+        hits="$(printf '%s\n%s\n' "$rows" "$pinned" | tr "$US" '\n' | grep -E "$SENSITIVE_RE" | sort -u || true)"
       fi
     fi
   fi
   class=safe
-  [ -z "$hits" ] || class=SENSITIVE
-  if [ "$class" = safe ]; then n_safe=$((n_safe + 1)); else n_sens=$((n_sens + 1)); fi
+  if [ -n "$hold" ]; then class=UNCERTAIN; n_unc=$((n_unc + 1))
+  elif [ -n "$hits" ]; then class=SENSITIVE; n_sens=$((n_sens + 1))
+  else n_safe=$((n_safe + 1)); fi
   t="$(clean "$title")"
   printf '%-6s %-16s %-5s %-9s %s\n' "#$pr" "$(clean "$author")" "$n" "$class" "${t:0:60}"
-  if [ -n "$hits" ]; then
+  if [ -n "$hold" ]; then
+    echo "         uncertain: $(clean "$hold")"
+  elif [ -n "$hits" ]; then
     printf '%s\n' "$hits" | while IFS= read -r h; do echo "         touches: $(clean "$h")"; done
   fi
   if [ "$ignored" -gt 0 ]; then
@@ -255,6 +279,10 @@ while IFS="$US" read -r pr sha hrepo author href bref _fork title <&3; do
   fi
 
   [ "$APPROVE" -eq 1 ] || continue
+  if [ "$class" = UNCERTAIN ]; then
+    echo "         held: uncertain, the PR cannot be classified; --include does not release it"
+    continue
+  fi
   if [ "$class" = SENSITIVE ] && { [ ${#INCLUDE[@]} -eq 0 ] || ! in_list "$pr" "${INCLUDE[@]}"; }; then
     echo "         held: sensitive paths; re-run with --include $pr after reading the diff"
     continue
@@ -302,7 +330,7 @@ $prs
 EOF
 
 echo
-echo "summary: $n_prs PRs with waiting runs: $n_safe safe, $n_sens SENSITIVE; $stale stale runs; $ignored_total runs ignored"
+echo "summary: $n_prs PRs with waiting runs: $n_safe safe, $n_sens SENSITIVE, $n_unc UNCERTAIN; $stale stale runs; $ignored_total runs ignored"
 if [ "$APPROVE" -eq 1 ]; then
   echo "approved runs: $approved"
   [ "$failed" -eq 0 ] || { echo "failed approvals: $failed" >&2; exit 1; }

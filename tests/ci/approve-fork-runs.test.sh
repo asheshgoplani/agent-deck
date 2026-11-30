@@ -257,7 +257,7 @@ sed_prog=""
 for l in $LABELS; do sed_prog+="s/\"$l\"/\"$(S "$l")\"/g;"; done
 for f in "$TMP"/fx/*; do
   [ -s "$f" ] || continue
-  sed -i "$sed_prog" "$f"
+  sed "$sed_prog" "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 done
 for l in $LABELS; do
   [ ! -f "$TMP/fx/compare-$l" ] || mv "$TMP/fx/compare-$l" "$TMP/fx/compare-$(S "$l")"
