@@ -31,6 +31,11 @@
 #   PR 116  touches a GNUmakefile: SENSITIVE
 #   PR 117  safe, but its base branch changes right before approval
 #   PR 118  the compare lists fewer files than changed_files: SENSITIVE
+#   PR 119  safe files, but CLOSED PR 129 came from the same fork branch on
+#           the same head commit rrr1: its held runs look the same, so held
+#           (PR 101's branch also has a closed PR 130, on an older commit: no
+#           effect)
+#   PR 122  the closed-PR lookup for its branch fails: held
 #   PR 120  same-repo branch on aaa1 (not a fork): never listed, and it does
 #           not make PR 101 ambiguous (different head repo)
 #
@@ -84,6 +89,8 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   run_row 116 ooo1 CI pat/agent-deck pull_request b116 ""
   run_row 117 ppp1 CI quinn/agent-deck pull_request b117 ""
   run_row 118 qqq1 CI rita/agent-deck pull_request b118 ""
+  run_row 119 rrr1 CI sam/agent-deck pull_request b119 ""
+  run_row 122 sss1 CI tina/agent-deck pull_request b122 ""
 } | tsv_to_json '{total_count: length, workflow_runs: map({id: (.[0] | tonumber), head_sha: .[1], name: .[2], head_repository: {full_name: .[3]}, event: .[4], head_branch: .[5], pull_requests: ((.[6] // "") | if . == "" then [] else split(",") | map({number: tonumber}) end), status: "completed", conclusion: "action_required"})}' > "$TMP/fx/runs.json"
 # Open PRs: number, head sha, head repo, author, title, fork, head branch,
 # base branch. PR 120 is a same-repo branch (not a fork) and is never listed.
@@ -105,6 +112,8 @@ run_row() { local IFS="$TAB"; echo "$*"; }
   echo "116${TAB}ooo1${TAB}pat/agent-deck${TAB}pat${TAB}build: tweak GNUmakefile${TAB}true${TAB}b116${TAB}main"
   echo "117${TAB}ppp1${TAB}quinn/agent-deck${TAB}quinn${TAB}fix: base changes${TAB}true${TAB}b117${TAB}main"
   echo "118${TAB}qqq1${TAB}rita/agent-deck${TAB}rita${TAB}fix: short compare${TAB}true${TAB}b118${TAB}main"
+  echo "119${TAB}rrr1${TAB}sam/agent-deck${TAB}sam${TAB}fix: reopened as new PR${TAB}true${TAB}b119${TAB}main"
+  echo "122${TAB}sss1${TAB}tina/agent-deck${TAB}tina${TAB}fix: closed lookup fails${TAB}true${TAB}b122${TAB}main"
   echo "120${TAB}aaa1${TAB}example/agent-deck${TAB}owner${TAB}same-repo branch${TAB}false${TAB}b120${TAB}main"
 } | tsv_to_json 'map({number: (.[0] | tonumber), state: "open", head: {sha: .[1], ref: .[6], repo: {full_name: .[2], fork: (.[5] == "true")}}, base: {ref: .[7]}, user: {login: .[3]}, title: .[4]})' > "$TMP/fx/prs.json"
 # Files API pages: filename, previous_filename (renames only).
@@ -125,11 +134,13 @@ printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-115"
 printf 'GNUmakefile\n' | files_json > "$TMP/fx/files-116"
 printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-117"
 printf 'internal/ui/x.go\ninternal/ui/y.go\n' | files_json > "$TMP/fx/files-118"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-119"
+printf 'internal/ui/x.go\n' | files_json > "$TMP/fx/files-122"
 # Compare API answers, keyed by head sha: by default the same files as the
 # PR's files API. 112's exact commit touches a workflow; 113 has none (the
 # call fails); 118's lists one of its two files.
 compare_json() { jq '{status: "ahead", files: .}'; }
-for pair in 101:aaa1 102:bbb1 103:ccc1 105:eee1 106:fff1 107:ggg1 108:hhh1 109:iii1 111:kkk1 114:nnn1 115:nnn1 116:ooo1 117:ppp1; do
+for pair in 101:aaa1 102:bbb1 103:ccc1 105:eee1 106:fff1 107:ggg1 108:hhh1 109:iii1 111:kkk1 114:nnn1 115:nnn1 116:ooo1 117:ppp1 119:rrr1 122:sss1; do
   compare_json < "$TMP/fx/files-${pair%%:*}" > "$TMP/fx/compare-${pair#*:}"
 done
 printf '.github/workflows/swap.yml\n' | files_json | compare_json > "$TMP/fx/compare-lll1"
@@ -161,10 +172,22 @@ pull_row() { local IFS="$TAB"; echo "$*"; }
   pull_row 117.1 open ppp1 quinn/agent-deck 1 main
   pull_row 117 open ppp1 quinn/agent-deck 1 release
   pull_row 118 open qqq1 rita/agent-deck 2 main
+  pull_row 119 open rrr1 sam/agent-deck 1 main
+  pull_row 122 open sss1 tina/agent-deck 1 main
 } | while IFS="$TAB" read -r key state hsha hrepo nfiles base; do
   jq -n --arg n "${key%%.*}" --arg st "$state" --arg sha "$hsha" --arg r "$hrepo" --arg c "$nfiles" --arg b "$base" \
     '{number: ($n | tonumber), state: $st, head: {sha: $sha, repo: {full_name: $r, fork: true}}, base: {ref: $b}, changed_files: ($c | tonumber)}' > "$TMP/fx/pull-$key"
 done
+
+# Closed PRs per head (GET pulls?state=closed&head=<owner>:<branch>), keyed
+# closed-<owner>:<branch>; no file means no closed PR, closedfail-<owner>
+# makes the lookup fail. 129 shares 119's head commit; 130 is an older
+# commit of 101's branch.
+closed_pr() { jq -n --arg n "$1" --arg sha "$2" --arg r "$3" --arg ref "$4" \
+  '{number: ($n | tonumber), state: "closed", head: {sha: $sha, ref: $ref, repo: {full_name: $r, fork: true}}}'; }
+closed_pr 129 rrr1 sam/agent-deck b119 | jq -s . > "$TMP/fx/closed-sam:b119"
+closed_pr 130 aaa0 alice/agent-deck b101 | jq -s . > "$TMP/fx/closed-alice:b101"
+touch "$TMP/fx/closedfail-tina"
 
 cat > "$TMP/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -197,6 +220,10 @@ case "$args" in
     answer "$fx/runs.json" ;;
   "api --paginate repos/"*"/pulls?state=open"*)
     answer "$fx/prs.json" ;;
+  "api --paginate repos/"*"/pulls?state=closed&head="*)
+    h="${args#*head=}"; h="${h%%[& ]*}"; h="$(printf '%b' "${h//%/\\x}")"
+    [ ! -e "$fx/closedfail-${h%%:*}" ] || exit 1
+    if [ -f "$fx/closed-$h" ]; then answer "$fx/closed-$h"; else echo '[]' > "$GH_STUB_STATE/empty.json"; answer "$GH_STUB_STATE/empty.json"; fi ;;
   "api --paginate repos/"*"/pulls/"*"/files?"*)
     answer "$fx/files-$(pr_of "$args")" ;;
   "api repos/"*"/compare/"*)
@@ -260,7 +287,7 @@ expect_class() {
 run_case dryrun
 expect_rc dryrun 0
 expect_posts dryrun ""
-expect_out dryrun "23 total, 2 on superseded or closed heads"
+expect_out dryrun "25 total, 2 on superseded or closed heads"
 expect_class dryrun 101 safe
 expect_class dryrun 102 SENSITIVE
 expect_class dryrun 111 safe
@@ -313,7 +340,17 @@ expect_out dryrun "head commit is also the head of open PR #115 from the same re
 expect_out dryrun "head commit is also the head of open PR #114 from the same repo"
 expect_class dryrun 116 SENSITIVE
 expect_out dryrun "touches: GNUmakefile"
-expect_out dryrun "summary: 17 PRs with waiting runs: 4 safe, 13 SENSITIVE; 2 stale runs; 4 runs ignored"
+# A closed PR from the same fork branch on the same head commit leaves held
+# runs that look exactly like this PR's: hold. A closed PR on an older commit
+# of the branch does not matter; a failed lookup holds.
+expect_class dryrun 119 SENSITIVE
+expect_out dryrun "head commit is also the head of closed PR #129 from the same branch"
+expect_class dryrun 122 SENSITIVE
+expect_out dryrun "closed PRs of the head branch unavailable, treated as sensitive"
+if grep -qF 'api --paginate repos/example/agent-deck/pulls?state=closed&head=alice:b101&per_page=100' "$TMP/dryrun.calls"; then
+  ok "dryrun: closed PRs looked up by head owner and branch"
+else bad "dryrun: no closed-PR lookup for alice:b101"; sed 's/^/     | /' "$TMP/dryrun.calls"; fi
+expect_out dryrun "summary: 19 PRs with waiting runs: 4 safe, 15 SENSITIVE; 2 stale runs; 4 runs ignored"
 
 # 4. --approve: safe current-head runs only. Stale 13 and 41 never, 14 (other
 #    head repo), 15 (not pull_request), 16 (another PR) and 17 (other branch)
@@ -423,10 +460,13 @@ expect_rc log_noarg 2
     lefthook.yml install.sh scripts/ci-native-ssh.sh scripts/ci/release-test-reuse.sh \
     scripts/release-readiness.sh scripts/changelog-release.sh tests/ci/new.test.sh \
     scripts/maintainer/approve-fork-runs.sh tests/known-flaky.txt \
-    GNUmakefile makefile sub/dir/Makefile CHANGELOG.md tests/e2e/pw-visual-regression.config.ts
+    GNUmakefile makefile sub/dir/Makefile CHANGELOG.md tests/e2e/pw-visual-regression.config.ts \
+    tests/web/package.json tests/web/package-lock.json tests/e2e/package.json package.json \
+    tests/e2e/package-lock.json internal/web/yarn.lock
 } > "$TMP/sensitive.txt"
 printf '%s\n' internal/ui/home.go README.md docs/guide.md cmd/agent-deck/main.go docs/CHANGELOG-notes.md \
-  tests/eval/session/x_test.go internal/makefile.go tests/e2e/mobile.spec.ts > "$TMP/safe.txt"
+  tests/eval/session/x_test.go internal/makefile.go tests/e2e/mobile.spec.ts \
+  tests/web/unit/package.test.js docs/package.json.md > "$TMP/safe.txt"
 : > "$TMP/check.calls"
 cp_rc=0
 GH_STUB_POSTS=/dev/null GH_STUB_CALLS="$TMP/check.calls" PATH="$TMP/bin:$PATH" \

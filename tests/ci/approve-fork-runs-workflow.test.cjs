@@ -187,7 +187,10 @@ test('checkout: default branch, sparse scripts/maintainer, no persisted credenti
   // repository object, so a ref: from github.event.repository would be empty.
   // The job instead refuses a dispatch from any other branch.
   assert.doesNotMatch(step, /^\s*ref:/m, 'checkout must use the triggering ref (default branch)')
-  assert.match(text, /^ {4}if: github\.event_name == 'schedule' \|\| github\.ref_name == github\.event\.repository\.default_branch$/m)
+  // The full ref is compared: ref_name would also match a tag named like the
+  // default branch.
+  assert.match(text, /^ {4}if: github\.event_name == 'schedule' \|\| github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)$/m)
+  assert.doesNotMatch(text.replace(/^\s*#.*$/gm, ''), /github\.ref_name/, 'compare the full ref, not ref_name')
   assert.match(step, /sparse-checkout: scripts\/maintainer\s*$/m)
   assert.match(step, /persist-credentials: false/)
 })

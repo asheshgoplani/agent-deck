@@ -28,6 +28,11 @@ const WORKFLOWS = path.join(ROOT, '.github', 'workflows')
 // exactly what an approved fork run is for; they are not CI plumbing. Anything
 // else a run: step names must be SENSITIVE.
 const PRODUCT_PREFIXES = ['cmd/', 'internal/', 'conductor/', 'tests/web/', 'tests/eval/']
+// Dependency manifests and lockfiles are never exempt, even inside a product
+// directory: `npm ci` runs their install scripts and they decide which
+// third-party code a CI job pulls in, like go.mod / go.sum.
+const MANIFEST = /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|go\.(mod|sum))$/
+function exempt(p) { return !MANIFEST.test(p) && PRODUCT_PREFIXES.some(pre => p.startsWith(pre)) }
 
 // run: steps of a workflow file: { body, wd }. Handles `run: cmd`, quoted
 // one-liners and `run: |` / `run: >` block scalars (the body is every
@@ -42,7 +47,8 @@ function runSteps(text) {
     const runLine = i
     const indent = m[1].length
     const key = indent + (m[2] ? m[2].length : 0) // column of the step's keys
-    const value = m[3].replace(/\s+#.*$/, '').trim()
+    const value = m[3].replace(/(^|\s+)#.*$/, '').trim()
+    if (value === '') continue // `defaults: run:` mapping, not a step
     let body
     if (/^[|>][-+0-9]*$/.test(value)) {
       const b = []
@@ -56,9 +62,90 @@ function runSteps(text) {
     } else {
       body = value.replace(/^(['"])(.*)\1$/, '$2')
     }
-    out.push({ body, wd: stepWorkingDir(lines, runLine, key) })
+    out.push({ body, wd: stepWorkingDir(lines, runLine, key) || defaultWorkingDir(lines, runLine) })
   }
   return out
+}
+
+// `defaults: run: working-directory:` of the job that holds line `at`, else
+// of the workflow ('' when neither sets one). Jobs sit at column 2.
+function defaultWorkingDir(lines, at) {
+  const ind = l => l.match(/^(\s*)/)[1].length
+  const fromDefaults = (start, base) => {
+    for (let j = start + 1; j < lines.length; j++) {
+      const l = lines[j]
+      if (l.trim() === '' || /^\s*#/.test(l)) continue
+      if (ind(l) <= base) break
+      const m = l.match(/^\s*working-directory:\s*['"]?([^'"#\s]+)/)
+      if (m) return m[1].replace(/^\.\/?/, '').replace(/\/$/, '')
+    }
+    return ''
+  }
+  let job = -1
+  for (let j = at; j >= 0; j--) if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(lines[j])) { job = j; break }
+  if (job >= 0) {
+    for (let j = job + 1; j < lines.length; j++) {
+      const l = lines[j]
+      if (l.trim() !== '' && ind(l) <= 2) break
+      if (/^ {4}defaults:\s*$/.test(l)) { const wd = fromDefaults(j, 4); if (wd) return wd }
+    }
+  }
+  const top = lines.findIndex(l => /^defaults:\s*$/.test(l))
+  return top >= 0 ? fromDefaults(top, 0) : ''
+}
+
+// Repo files named as values under a step's `with:` (go-version-file: go.mod,
+// cache-dependency-path: tests/web/package-lock.json, ...). An action reads
+// them, so a fork that edits one changes what the step does.
+function withFiles(text) {
+  const lines = text.split('\n')
+  const found = new Set()
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^(\s*)(?:-\s+)?with:\s*(\{.*\})?\s*$/)
+    if (!m) continue
+    const vals = []
+    if (m[2]) for (const kv of m[2].slice(1, -1).split(',')) vals.push(kv.split(':').slice(1).join(':'))
+    else {
+      for (let j = i + 1; j < lines.length; j++) {
+        const l = lines[j]
+        if (l.trim() === '') continue
+        if (l.match(/^(\s*)/)[1].length <= m[1].length) break
+        const kv = l.match(/^\s*[A-Za-z0-9_-]+:\s*(.*)$/)
+        if (kv) vals.push(kv[1])
+      }
+    }
+    for (let v of vals) {
+      v = v.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2').replace(/^\.\//, '')
+      if (!v || v.includes('${{') || /\s/.test(v)) continue
+      if (isFile(v)) found.add(v)
+      else if (v.includes('/') && isFile(v.split('/').slice(1).join('/'))) found.add(v.split('/').slice(1).join('/'))
+    }
+  }
+  return found
+}
+
+// npm / npx / yarn / pnpm in a step installs from, and runs scripts of, the
+// package.json (and lockfile) of the step's directory. `npm run <name>` and
+// `npm test` also run that script's command line, read for more files.
+function npmFiles(text, wd) {
+  const found = new Set()
+  if (!/(?:^|[\s;&|(])(npm|npx|yarn|pnpm)\s/m.test(text)) return found
+  const dir = repoDir(wd)
+  const at = f => (dir ? `${dir}/${f}` : f)
+  for (const f of ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml']) {
+    if (isFile(at(f))) found.add(at(f))
+  }
+  if (!isFile(at('package.json'))) return found
+  const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, at('package.json')), 'utf8')).scripts || {}
+  const seen = new Set()
+  const follow = (name) => {
+    if (seen.has(name) || !scripts[name]) return
+    seen.add(name)
+    for (const p of referencedFiles(scripts[name], dir)) found.add(p)
+    for (const m of scripts[name].matchAll(/\bnpm\s+run\s+([A-Za-z0-9:_.-]+)/g)) follow(m[1])
+  }
+  for (const m of text.matchAll(/\bnpm\s+(?:run(?:-script)?\s+([A-Za-z0-9:_.-]+)|(test|t)\b)/g)) follow(m[1] || 'test')
+  return found
 }
 function runBlocks(text) { return runSteps(text).map(s => s.body) }
 
@@ -154,8 +241,11 @@ function collect() {
   const add = (p, wf) => { if (!all.has(p)) all.set(p, wf) }
   const files = fs.readdirSync(WORKFLOWS).filter(f => /\.ya?ml$/.test(f)).sort()
   for (const wf of files) {
-    for (const { body: block, wd } of runSteps(fs.readFileSync(path.join(WORKFLOWS, wf), 'utf8'))) {
+    const text = fs.readFileSync(path.join(WORKFLOWS, wf), 'utf8')
+    for (const p of withFiles(text)) add(p, `${wf} (with:)`)
+    for (const { body: block, wd } of runSteps(text)) {
       for (const p of referencedFiles(block, wd)) add(p, wf)
+      for (const p of npmFiles(block, wd)) add(p, `${wf} (npm)`)
       for (const m of block.matchAll(/(?:^|[\s;&|(])make((?:\s+[A-Za-z0-9_.-]+(?:=(?:"[^"]*"|'[^']*'|\S*))?)*)/gm)) {
         add('Makefile', wf)
         for (const target of m[1].trim().split(/\s+/).filter(t => t && !t.includes('='))) {
@@ -187,7 +277,11 @@ test('the extractor finds the CI scripts it must (sanity)', () => {
   for (const p of ['Makefile', '.github/scripts/version-only-diff.sh', 'scripts/ci-shared-state-proof.sh',
     'tests/known-flaky.txt', 'tests/ci/reap-stale-tmux.test.sh',
     // bare names resolved in a step's working-directory
-    'scripts/watchdog/test_watchdog.py', 'tests/e2e/pw-visual-regression.config.ts']) {
+    'scripts/watchdog/test_watchdog.py', 'tests/e2e/pw-visual-regression.config.ts',
+    // npm in a step (job defaults.run.working-directory included) and files
+    // named under with:
+    'tests/web/package.json', 'tests/web/package-lock.json', 'tests/e2e/package.json',
+    'tests/e2e/package-lock.json', 'tests/web/scripts/run-e2e.mjs', 'go.mod', 'go.sum']) {
     assert.ok(all.has(p), `extractor missed ${p}; found: ${[...all.keys()].join(', ')}`)
   }
   assert.ok([...all.keys()].some(p => p.startsWith('scripts/check-fix-has-test/')),
@@ -197,7 +291,7 @@ test('the extractor finds the CI scripts it must (sanity)', () => {
 
 test('every repo-local file a workflow runs is SENSITIVE', (t) => {
   const { all } = collect()
-  const ci = [...all.keys()].filter(p => !PRODUCT_PREFIXES.some(pre => p.startsWith(pre))).sort()
+  const ci = [...all.keys()].filter(p => !exempt(p)).sort()
   assert.ok(ci.length > 20, `suspiciously few CI paths: ${ci.length}`)
   const cls = classify(ci)
   t.diagnostic(`checked ${ci.length} CI paths: ${ci.join(' ')}`)
@@ -258,4 +352,56 @@ test('runBlocks reads one-liners, quoted and block-scalar run: steps', () => {
   ].join('\n')
   assert.deepEqual(runBlocks(y), ['bash scripts/one.sh', 'node tests/two.cjs',
     '          echo hi\n\n          ./scripts/three.sh --flag', '          make build'])
+})
+
+test('job and workflow defaults.run.working-directory apply to steps without their own', () => {
+  const y = [
+    'defaults:',
+    '  run:',
+    '    working-directory: scripts/watchdog',
+    'jobs:',
+    '  unit:',
+    '    runs-on: ubuntu-latest',
+    '    defaults:',
+    '      run:',
+    '        working-directory: tests/web',
+    '    steps:',
+    '      - run: npm ci',
+    '      - working-directory: tests/e2e',
+    '        run: npm ci',
+    '  other:',
+    '    steps:',
+    '      - run: python -m unittest test_watchdog',
+  ].join('\n')
+  assert.deepEqual(runSteps(y).map(s => s.wd), ['tests/web', 'tests/e2e', 'scripts/watchdog'])
+})
+
+test('npm steps pull in the package manifest, lockfile and the scripts they run', () => {
+  const f = npmFiles('npm ci --no-audit\nnpm run test:e2e', 'tests/web')
+  for (const p of ['tests/web/package.json', 'tests/web/package-lock.json', 'tests/web/scripts/run-e2e.mjs']) {
+    assert.ok(f.has(p), `missing ${p}: ${[...f].join(', ')}`)
+  }
+  assert.deepEqual([...npmFiles('npm install -g @lhci/cli@0.15.1', '')], [])
+  assert.deepEqual([...npmFiles('echo npmrc', 'tests/web')], [])
+})
+
+test('with: values that name repo files are collected', () => {
+  const y = [
+    '      - uses: actions/setup-go@x # v6',
+    '        with:',
+    '          go-version-file: head/go.mod',
+    "          cache-dependency-path: 'tests/web/package-lock.json'",
+    '          sarif_file: not-a-file.sarif',
+    '          path: ./internal',
+    "      - uses: a/b@c # v1",
+    "        with: { version: v2, config: .golangci.yml }",
+  ].join('\n')
+  assert.deepEqual([...withFiles(y)].sort(), ['.golangci.yml', 'go.mod', 'tests/web/package-lock.json'].filter(isFile).sort())
+})
+
+test('dependency manifests are SENSITIVE even inside product directories', () => {
+  const paths = ['tests/web/package.json', 'tests/web/package-lock.json', 'tests/e2e/package.json',
+    'tests/e2e/package-lock.json', 'internal/web/static/package.json']
+  const cls = classify(paths)
+  for (const p of paths) assert.equal(cls.get(p), 'SENSITIVE', `${p} should be SENSITIVE`)
 })
