@@ -17,6 +17,7 @@ on:
       - 'tests/ci/approve-fork-runs-sensitive.test.cjs'
       - 'tests/ci/approve-fork-runs-workflow.test.cjs'
       - 'Makefile'
+      - '**/package.json'
   workflow_dispatch: {}
   schedule: [{ cron: '23 3 * * *' }]
 

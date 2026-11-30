@@ -16,8 +16,10 @@
 #     Neither is ever approved (nor deleted) by this script.
 #   * Fork runs carry no PR number, so a run is tied to its PR by head commit
 #     and head repo. If another open PR from the same head repo has the same
-#     head commit (say, the same branch opened against two base branches), the
-#     runs cannot be told apart and the PR is held.
+#     head commit (say, the same branch opened against two base branches), or
+#     a closed PR from the same head branch had the same head commit (say, it
+#     was closed and reopened as a new PR), the runs cannot be told apart and
+#     the PR is held. If the closed PRs cannot be listed, the PR is held.
 #   * A PR whose changed files touch a CI- or release-sensitive path
 #     (SENSITIVE_RE) is held unless named with --include, because
 #     `pull_request` runs execute the workflow files and scripts from the PR's
@@ -30,10 +32,12 @@
 #     PR's changed_files (compare lists at most 300, so bigger PRs are held),
 #     or when the PR's head was no longer the listed commit when
 #     changed_files was read.
-#   * SENSITIVE_RE covers every repo-local file a workflow runs;
+#   * SENSITIVE_RE covers every repo-local file a workflow runs, the files
+#     its steps hand to actions (with:), and every package manifest and
+#     lockfile (npm ci runs their install scripts);
 #     tests/ci/approve-fork-runs-sensitive.test.cjs fails when one is missed.
-#   * The PR is re-read right before approving; if its head moved, its head
-#     repo changed or it closed, the PR is skipped.
+#   * The PR is re-read right before approving; if it closed, its head moved,
+#     its head repo changed or its base branch changed, the PR is skipped.
 #   * Approved fork `pull_request` runs still get a read-only GITHUB_TOKEN and no
 #     repo secrets; approval does not change that. It does spend runner minutes
 #     and lets the PR's code execute on a GitHub-hosted runner.
@@ -54,7 +58,7 @@
 # Actions write for --approve. Nothing here prints or logs the token.
 set -euo pipefail
 
-DEFAULT_SENSITIVE_RE='^(\.github/|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|go\.(mod|sum|work|work\.sum)$|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
+DEFAULT_SENSITIVE_RE='^(\.github/|([^/]+/)*(package(-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$|(docs/)?CODEOWNERS$|([^/]+/)*(GNU)?[Mm]akefile$|[^/]*\.mk$|\.golangci|\.goreleaser|go\.(mod|sum|work|work\.sum)$|lefthook\.ya?ml$|install\.sh$|uninstall\.sh$|\.lighthouserc\.json$|sandbox/Dockerfile$|bench/(run-docker\.sh$|Dockerfile|baseline/)|tools/(bench|funccheck)/|scripts/(ci|release|changelog-release\.sh$|check-fix-has-test|maintainer/|runtime-health/|watchdog/|verify-[^/]*$|verify-[^/]*\.d/|go-test-split)|tests/(ci/|known-flaky|lighthouse/|comms_matrix/|e2e/pw-visual-regression\.config\.ts$)|CHANGELOG\.md$)'
 SENSITIVE_RE="${SENSITIVE_RE:-$DEFAULT_SENSITIVE_RE}"
 APPROVE=0
 CHECK_PATHS=0
@@ -110,6 +114,16 @@ in_list() { local x="$1" y; shift; for y in "$@"; do [ "$x" = "$y" ] && return 0
 # Fork-written text (titles, logins, file names) is printed for a human and
 # copied into a markdown job summary: drop control characters and backticks.
 clean() { printf '%s' "$1" | tr -d '\000-\037\140\177'; }
+
+# Percent-encode a branch name for a query string (bytes, not characters).
+uri() {
+  local LC_ALL=C s="$1" out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in [A-Za-z0-9._~/-]) out+="$c" ;; *) out+="$(printf '%%%02X' "'$c")" ;; esac
+  done
+  printf '%s' "$out"
+}
 
 # JSON string literal for the --log line.
 json_str() {
@@ -173,8 +187,24 @@ while IFS=$'\t' read -r pr sha hrepo author href bref _fork title <&3; do
   # Changed files, old names of renames included. changed_files and the head
   # sha come from one read, so the count is the count of the listed commit.
   hits=""
+  closed_twins=""
+  if [ -z "$twins" ]; then
+    # A closed PR from the same fork branch on the same head commit (say the
+    # PR was closed and reopened as a new one) can leave held runs that look
+    # exactly like this PR's too. Held as well; a failed lookup holds.
+    if closed="$(gh api --paginate "repos/$REPO/pulls?state=closed&head=${hrepo%%/*}:$(uri "$href")&per_page=100" \
+        --jq '.[] | [.number, .head.sha] | @tsv')"; then
+      closed_twins="$(printf '%s\n' "$closed" | awk -F'\t' -v s="$sha" -v p="$pr" '$2 == s && $1 != p { printf "%s#%s", sep, $1; sep = " " }')"
+    else
+      closed_twins=unavailable
+    fi
+  fi
   if [ -n "$twins" ]; then
     hits="(head commit is also the head of open PR $twins from the same repo; runs cannot be tied to one PR, treated as sensitive)"
+  elif [ "$closed_twins" = unavailable ]; then
+    hits="(closed PRs of the head branch unavailable, treated as sensitive)"
+  elif [ -n "$closed_twins" ]; then
+    hits="(head commit is also the head of closed PR $closed_twins from the same branch; runs cannot be tied to one PR, treated as sensitive)"
   elif ! meta="$(gh api "repos/$REPO/pulls/$pr" --jq '[.changed_files, .head.sha] | @tsv')"; then
     hits="(file list unavailable, treated as sensitive)"
   else

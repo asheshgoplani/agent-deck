@@ -22,10 +22,15 @@
 #     PR that touches a CI- or release-sensitive path (SENSITIVE_RE in the
 #     script), whose file list cannot be read in full (both the PR's list and
 #     the list of the exact head commit), or whose head commit is shared with
-#     another open PR, is never approved here: it waits for the owner.
+#     another PR (see below), is never approved here: it waits for the owner.
 #   * Approving needs the repository variable FORK_APPROVE_MODE=approve (for
 #     the schedule) or a manual dispatch with approve=true. Anything else is a
-#     dry run that only writes the table to the job summary.
+#     dry run that only writes the table to the job summary. The docs say a
+#     GITHUB_TOKEN with actions: write may approve; run one manual dispatch
+#     with approve=true and check it before setting the variable. If GitHub
+#     refuses the token, the job fails ("failed to approve run").
+#   * A PR whose head commit is shared with another open PR, or with a closed
+#     PR from the same branch, is held: fork runs carry no PR number.
 name: Approve fork CI runs
 
 on:
@@ -50,9 +55,10 @@ jobs:
     name: Approve safe fork runs
     # The script must come from the default branch. A schedule always runs on
     # the default branch (its event payload may carry no repository object, so the
-    # check is on the event name); a manual dispatch from any other branch is
-    # skipped.
-    if: github.event_name == 'schedule' || github.ref_name == github.event.repository.default_branch
+    # check is on the event name); a manual dispatch from any other ref is
+    # skipped. The full ref is compared, so a tag named like the default
+    # branch does not pass.
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
