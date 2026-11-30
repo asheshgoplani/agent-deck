@@ -25,7 +25,7 @@ different subcommand.
                         v                           v
           per-profile state.db (SQLite)       tmux server(s)  <-- the session substrate
           hooks/, inboxes/, bus/, comms/      agentdeck_* sessions running claude,
-                        ^                     codex, gemini, opencode, pi, shell, kimi...
+                        ^                     codex, gemini, opencode, pi, shell, kimi, devin...
                         |                           |
           +-------------+--------------+            | harness hooks run
           | notify-daemon              |            v `agent-deck hook-handler`
