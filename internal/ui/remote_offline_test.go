@@ -51,7 +51,7 @@ func TestRemoteOffline_RowsAndHeaderSayOffline(t *testing.T) {
 		t.Fatalf("preview must match the row:\n%s", p)
 	}
 	group := session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "dev", Path: "remotes/dev"}
-	if p := stripAnsi(h.renderRemotePreview(group, 100, 30)); !strings.Contains(p, "Offline since "+lastSeen.Format("15:04")+" · retrying in 40s") || strings.Contains(p, "Unreachable") {
+	if p := stripAnsi(h.renderRemotePreview(group, 100, 30)); !strings.Contains(p, "Offline since "+lastSeen.Format("15:04")) || strings.Contains(p, "Unreachable") {
 		t.Fatalf("host preview must say offline:\n%s", p)
 	}
 	h.embeddedLayout = true
@@ -102,6 +102,12 @@ func TestRemoteOffline_AttachWithoutHoldPollsNow(t *testing.T) {
 	}
 	if h.err == nil || h.err.Error() != "dev is offline (never reached); retrying now" {
 		t.Fatalf("footer = %v", h.err)
+	}
+	// A snapshot stamp for a host with no rows is not a sighting.
+	h.remoteSessions["dev"] = nil
+	h.remoteFetchedAt["dev"] = time.Now().Add(-time.Hour)
+	if info, _ := h.remoteOffline("dev"); !info.lastSeen.IsZero() {
+		t.Fatalf("a host never reached must have no last seen, got %v", info.lastSeen)
 	}
 	if !h.remotesFetchActive {
 		t.Fatal("the poll must be marked in flight")

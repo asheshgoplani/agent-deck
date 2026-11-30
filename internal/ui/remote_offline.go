@@ -66,7 +66,11 @@ func (h *Home) remoteOfflineLocked(name string) (remoteOfflineInfo, bool) {
 		return remoteOfflineInfo{}, false
 	}
 	info := remoteOfflineInfo{lastSeen: state.LastOKAt}
-	if fetched := h.remoteFetchedAt[name]; fetched.After(info.lastSeen) {
+	// The rows' fetch stamp also says when the host last answered (it
+	// survives an explicit retry, which drops the poll record), but only
+	// for a host that has rows: a startup snapshot stamps a host it never
+	// reached with the snapshot's own save time.
+	if fetched := h.remoteFetchedAt[name]; len(h.remoteSessions[name]) > 0 && fetched.After(info.lastSeen) {
 		info.lastSeen = fetched
 	}
 	now := h.remoteClock()
@@ -96,17 +100,14 @@ func (o remoteOfflineInfo) headerNote(now time.Time) string {
 	return "offline since " + formatRemoteLastSeen(o.lastSeen, now)
 }
 
-// previewNote is the host preview's status line: "Offline since 15:08 ·
-// retrying in 40s".
+// previewNote is the host preview's status line: "Offline since 15:08", or
+// "Offline (never reached)". The retry countdown is left to the footer a
+// refused attach shows, so a resting preview does not tick.
 func (o remoteOfflineInfo) previewNote(now time.Time) string {
-	note := "Offline"
-	if !o.lastSeen.IsZero() {
-		note += " since " + formatRemoteLastSeen(o.lastSeen, now)
+	if o.lastSeen.IsZero() {
+		return "Offline (never reached)"
 	}
-	if o.retryIn > 0 {
-		return note + " · retrying in " + formatRemoteRetry(o.retryIn)
-	}
-	return note + " · retrying now"
+	return "Offline since " + formatRemoteLastSeen(o.lastSeen, now)
 }
 
 // attachRefusal is what Enter on an offline host's row answers with.
