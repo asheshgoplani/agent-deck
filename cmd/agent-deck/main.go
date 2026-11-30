@@ -4646,7 +4646,7 @@ func handleUpdate(args []string) {
 	checkNow := fs.Bool("check-now", false, "Same as --unattended, but for a controller's nudge: checks GitHub right away and never nudges this host's own remotes")
 	trigger := fs.String("trigger", "", "Who started this run, for the debug log: tui, timer or manual (default: $AGENTDECK_UPDATE_TRIGGER or manual)")
 	installTimer := fs.Bool("install-timer", false, "Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone")
-	ensureTimer := fs.Bool("ensure-timer", false, "Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer")
+	ensureTimer := fs.Bool("ensure-timer", false, "Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer")
 	uninstallTimer := fs.Bool("uninstall-timer", false, "Remove the daily unattended update timer")
 	timerStatus := fs.Bool("timer-status", false, "Show whether the daily update timer is installed and loaded (kinds: launchd, systemd, systemd-legacy, none)")
 	dryRun := fs.Bool("dry-run", false, "With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing")

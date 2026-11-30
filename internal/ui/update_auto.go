@@ -98,11 +98,12 @@ func (h *Home) checkForUpdate() tea.Cmd {
 }
 
 // requestUpdateCheck is the one gate every check the TUI starts on its
-// own goes through (startup, the periodic tick, after an install): at most
-// one in flight, and each one stamps lastUpdateCheck so the periodic
+// own goes through (startup, the periodic tick, after an install): none
+// while the shared update gate is closed (check_enabled = false or an
+// unreadable config.toml), at most one in flight, and each one stamps lastUpdateCheck so the periodic
 // schedule counts from the latest. Returns nil while one is running.
 func (h *Home) requestUpdateCheck(now time.Time) tea.Cmd {
-	if h.updateCheckInFlight {
+	if h.updateCheckInFlight || loadUpdateSettings().AutomaticUpdatesOff() != "" {
 		return nil
 	}
 	h.lastUpdateCheck = now

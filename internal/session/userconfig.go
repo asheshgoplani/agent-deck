@@ -1923,6 +1923,11 @@ type UpdateSettings struct {
 	// explicit `agent-deck update` still works. Default: true (nil = true)
 	CheckEnabled *bool `toml:"check_enabled,omitempty"`
 
+	// configUnreadable is set by GetUpdateSettings when config.toml exists
+	// but could not be read or parsed; the automatic update gate is then
+	// closed (AutomaticUpdatesOff). Never read from or written to TOML.
+	configUnreadable bool
+
 	// CheckIntervalHours is how often the startup remote sweep (see
 	// AutoUpdateRemotes/ShouldAutoUpdateRemotes) throttles itself, in hours.
 	// Default: 24. This is unrelated to CheckInterval below, which governs
@@ -5763,6 +5768,7 @@ func GetUpdateSettings() UpdateSettings {
 	if err != nil || config == nil {
 		return UpdateSettings{
 			CheckIntervalHours: 24,
+			configUnreadable:   err != nil,
 		}
 	}
 

@@ -704,9 +704,10 @@ func runTimerCommandOpts(cfg update.TimerConfig, r update.Runner, action string,
 }
 
 // runTimerEnsure is --install-timer (explicit: rewrites a stale timer, a
-// skip is a failure) and --ensure-timer (automatic: honours manage_timer,
-// a skip is not a failure). Both leave an active, current timer alone and
-// migrate a legacy agentdeck-autoupdate pair (#2472).
+// skip is a failure) and --ensure-timer (automatic: honours the shared
+// update gate (check_enabled) and manage_timer, a skip is not a failure).
+// Both leave an active, current timer alone and migrate a legacy
+// agentdeck-autoupdate pair (#2472).
 func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts timerCommandOptions, log *slog.Logger, out io.Writer) int {
 	report := func(res update.TimerEnsureResult, err error) int {
 		code := 0
@@ -738,6 +739,13 @@ func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts tim
 			fmt.Fprintln(out, res.Line())
 		}
 		return code
+	}
+	if auto {
+		// The automatic heal asks the shared gate first; --install-timer
+		// is a command a person typed and does not.
+		if reason := session.AutomaticUpdatesOff(); reason != "" {
+			return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: reason, Status: update.QueryTimerStatus(cfg, nil)}, nil)
+		}
 	}
 	if auto && !opts.ManageTimer {
 		return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: "[updates] manage_timer = false", Status: update.QueryTimerStatus(cfg, nil)}, nil)

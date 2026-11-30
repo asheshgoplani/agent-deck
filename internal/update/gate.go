@@ -10,7 +10,14 @@ package update
 // AutomaticUpdatesOff first (through session.AutomaticUpdatesOff, which
 // reads config.toml). Commands a person types (`agent-deck update`,
 // `update --install-timer`, `remote update`) are not automatic and keep
-// working.
+// working. A config.toml that exists but does not parse closes the gate
+// too (ConfigUnreadableReason). The key is per host: what a controller
+// pushes to its remotes follows the controller's [updates].
+
+// ConfigUnreadableReason is the skip reason when config.toml exists but
+// cannot be read or parsed: it may say check_enabled = false, so the gate
+// stays closed until it parses again (the telemetry opt-out does the same).
+const ConfigUnreadableReason = "config.toml could not be read; automatic updates stay off until it parses"
 
 // ChecksDisabledReason is the skip reason every automatic path reports
 // when [updates] check_enabled = false.
