@@ -352,7 +352,6 @@ func extractNoTuiFlag(args []string) (bool, []string) {
 	return noTui, remaining
 }
 
-// resolvePhoneView is --phone-view when given, else [web] phone_view.
 // webOSC52ClipboardMode is the effective `[web] osc52_clipboard` (WUI-1). An
 // unknown value is reported on stderr and served as "gesture".
 func webOSC52ClipboardMode(stderr io.Writer) string {
@@ -363,6 +362,7 @@ func webOSC52ClipboardMode(stderr io.Writer) string {
 	return mode
 }
 
+// resolvePhoneView is --phone-view when given, else [web] phone_view.
 func resolvePhoneView(options webCommandOptions) bool {
 	if options.phoneViewSet {
 		return options.phoneView

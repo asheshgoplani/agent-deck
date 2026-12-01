@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,5 +50,34 @@ func TestWebOSC52ClipboardMode(t *testing.T) {
 		if warned != tc.warnings {
 			t.Errorf("config %q: stderr = %q, want a warning: %v", tc.config, stderr.String(), tc.warnings)
 		}
+	}
+}
+
+// WUI-1 (N2): buildWebServerFromOptions must hand the configured mode to
+// web.Config, so GET /api/settings serves what `[web] osc52_clipboard` says
+// rather than the server-side default.
+func TestBuildWebServer_ServesOSC52Clipboard(t *testing.T) {
+	for _, mode := range []string{"off", "on", "gesture"} {
+		t.Run(mode, func(t *testing.T) {
+			withTempHomeAndConfig(t, "[web]\nosc52_clipboard = \""+mode+"\"\n")
+			srv, err := buildWebServer("test-profile", []string{"--listen", "127.0.0.1:0"}, emptyMenuData{}, noopMutator{})
+			if err != nil {
+				t.Fatalf("buildWebServer: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+			req.Host = "localhost"
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/settings = %d: %s", rec.Code, rec.Body.String())
+			}
+			var raw map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("decode settings: %v", err)
+			}
+			if got := raw["osc52Clipboard"]; got != mode {
+				t.Errorf("osc52Clipboard = %v, want %q", got, mode)
+			}
+		})
 	}
 }
