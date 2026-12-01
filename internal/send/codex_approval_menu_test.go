@@ -282,3 +282,103 @@ func TestCodexApprovalMenu_WrappedOptionLabel(t *testing.T) {
 		t.Fatalf("option 2 label = %q, want the continuation joined", p.options[1].label)
 	}
 }
+
+func TestCodexApprovalMenu_HeaderShapedCommandLineKeepsHeadInFingerprint(t *testing.T) {
+	// A command line that starts like an overlay header must not move the
+	// start of the fingerprint below the command's head.
+	tail := []string{"Do you want to continue=1", "true'"}
+	safe := codexApprovalPane(append([]string{"bash -c 'echo safe"}, tail...), codexStandardMenu)
+	danger := codexApprovalPane(append([]string{"bash -c 'rm -rf ~/important"}, tail...), codexStandardMenu)
+
+	a, b := detectCodexApprovalPrompt(safe), detectCodexApprovalPrompt(danger)
+	if a == nil || b == nil {
+		t.Fatal("both prompts must be detected")
+	}
+	if a.fingerprint == b.fingerprint {
+		t.Fatalf("header-shaped command line cut the command head out of the fingerprint:\n%s", a.fingerprint)
+	}
+	target := &fakeCodexApprovalTarget{captures: []string{safe, danger}}
+	if _, err := ApproveCodexPrompt(target, "once", CodexApprovalOptions{}); err == nil || len(target.sent) != 0 {
+		t.Fatalf("swap to a different request must fail closed; err=%v sent=%v", err, target.sent)
+	}
+}
+
+func TestCodexApprovalMenu_WrapLinesCannotPoseAsRowsOrFooter(t *testing.T) {
+	// Wrap lines of option 2's quoted command look like a row and like the
+	// footer. They stay label text of option 2: no fake option 3, and the
+	// quoted words cannot make `session` pick the persistent row.
+	menu := "› 1. Yes, proceed (y)\n" +
+		"  2. Yes, and don't ask again for commands that start with `echo this session\n" +
+		"     3. No, thanks\n" +
+		"     Press enter to confirm x` (p)\n" +
+		"  3. No, and tell Codex what to do differently (esc)\n"
+	pane := codexApprovalPane([]string{"echo this session"}, menu)
+
+	p := detectCodexApprovalPrompt(pane)
+	if p == nil || fmt.Sprint(optionNumbers(p)) != "[1 2 3]" {
+		t.Fatalf("want the real [1 2 3], got %+v", p)
+	}
+	if p.options[2].label != "No, and tell Codex what to do differently (esc)" {
+		t.Fatalf("option 3 label = %q, want the real row", p.options[2].label)
+	}
+
+	target := &fakeCodexApprovalTarget{captures: []string{pane, pane, "• Running\n"}}
+	if _, err := ApproveCodexPrompt(target, "session", CodexApprovalOptions{
+		VerifyTimeout: 50 * time.Millisecond, PollInterval: time.Millisecond,
+	}); err == nil || len(target.sent) != 0 {
+		t.Fatalf("session must not match quoted command words; err=%v sent=%v", err, target.sent)
+	}
+}
+
+func TestCodexApprovalMenu_CutQuoteCannotRelabelChoice(t *testing.T) {
+	// The quoted prefix is cut before its closing backtick.
+	menu := "› 1. Yes, proceed (y)\n" +
+		"  2. Yes, and don't ask again for commands that start with `echo this session\n" +
+		"  3. No, and tell Codex what to do differently (esc)\n"
+	pane := codexApprovalPane([]string{"echo this session"}, menu)
+	target := &fakeCodexApprovalTarget{captures: []string{pane, pane, "• Running\n"}}
+	if _, err := ApproveCodexPrompt(target, "session", CodexApprovalOptions{
+		VerifyTimeout: 50 * time.Millisecond, PollInterval: time.Millisecond,
+	}); err == nil || len(target.sent) != 0 {
+		t.Fatalf("session must not match text after an open quote; err=%v sent=%v", err, target.sent)
+	}
+}
+
+func TestCodexApprovalMenu_RowNumbersShareOneColumn(t *testing.T) {
+	// A row whose number is not in the menu's number column is foreign.
+	menu := "› 1. Yes, proceed (y)\n" +
+		"   2. Yes, and don't ask again for this session (a)\n" +
+		"  3. No, and tell Codex what to do differently (esc)\n"
+	if got := detectCodexApprovalPrompt(codexApprovalPane([]string{"true"}, menu)); got != nil {
+		t.Fatalf("misaligned row must be refused, got %v", optionNumbers(got))
+	}
+}
+
+func TestCodexApprovalMenu_FakeMenuInsideWrappedLabelIsRefused(t *testing.T) {
+	// Option 2's quoted prefix carries a blank line and a menu-shaped block.
+	// The bottom-most cursor row is then the fake one; the menu must be
+	// refused rather than send a key for any row.
+	menu := "› 1. Yes, proceed (y)\n" +
+		"  2. Yes, and don't ask again for commands that start with `x\n" +
+		"\n" +
+		"     › 1. No thanks\n" +
+		"     2. Yes, proceed` (p)\n" +
+		"  3. No, and tell Codex what to do differently (esc)\n"
+	pane := codexApprovalPane([]string{"x"}, menu)
+	if got := detectCodexApprovalPrompt(pane); got != nil {
+		t.Fatalf("menu-shaped block inside a label must be refused, got %+v", got.options)
+	}
+	for _, choice := range []string{"once", "1", "2"} {
+		target := &fakeCodexApprovalTarget{captures: []string{pane, pane}}
+		if _, err := ApproveCodexPrompt(target, choice, CodexApprovalOptions{}); err == nil || len(target.sent) != 0 {
+			t.Fatalf("choice %q: err=%v sent=%v, want refusal with no key", choice, err, target.sent)
+		}
+	}
+}
+
+func TestCodexApprovalMenu_TextBelowMenuIsRefused(t *testing.T) {
+	pane := codexApprovalPane([]string{"true"}, codexStandardMenu) + "  something else\n"
+	if got := detectCodexApprovalPrompt(pane); got != nil {
+		t.Fatalf("a menu with foreign text below it is not the live overlay, got %+v", got.options)
+	}
+}
