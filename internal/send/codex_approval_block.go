@@ -22,9 +22,26 @@ var codexApprovalHeaders = map[string]bool{
 	"Would you like to make the following edits?":  true,
 }
 
-// codexApprovalRequest returns the request text Codex draws above its menu,
-// from the header line down to the menu (lines[menuStart] is the first menu
-// row), and whether that is provably the whole request.
+// codexApprovalHeaderLike matches any row shaped like a Codex box header.
+var codexApprovalHeaderLike = regexp.MustCompile(`^(Would you like to|Do you want to) .*\?$`)
+
+// codexApprovalOtherBoxes are the other approval boxes Codex draws with the
+// same numbered menu, as the maintainer found them in the Codex binary (#3386
+// review 6124510933). Their exact header wording is not in this repo, so a
+// row is matched by these phrases, case ignored, header-shaped or not.
+var codexApprovalOtherBoxes = []string{
+	"send input to the existing terminal",
+	"send input to terminal",
+	"grant these permissions",
+	"approve network access",
+}
+
+// codexApprovalRequest returns the request Codex draws above its menu
+// (lines[menuStart] is the first menu row) and whether that is provably the
+// whole request of one listed box. request runs from the header to the menu
+// with the shared indent removed (the key the verify loop and the answered
+// marker use), display runs from the history row above the header down to
+// the menu, verbatim, for the card.
 //
 // The header must be Codex's own, the first row of its box, not a body line
 // that copies it. Codex draws every row of the box above the menu indented,
@@ -38,8 +55,13 @@ var codexApprovalHeaders = map[string]bool{
 //     permissions, ...) has that box's own header and body rows above it,
 //     and a request taller than the pane has only body rows above it, so
 //     both fail here,
-//   - every non-blank line from the header to the menu is indented.
-func codexApprovalRequest(lines []string, menuStart int) (string, bool) {
+//   - every non-blank line from the header to the menu is indented,
+//   - between that history row and the menu no other header-like row
+//     (codexApprovalHeaderLike) and no row naming another box
+//     (codexApprovalOtherBoxes) appears. An agent reply that ends with a
+//     copy of the header, drawn right above another box, passes the rules
+//     above, but the other box's own header is then a second header-like row.
+func codexApprovalRequest(lines []string, menuStart int) (request, display string, ok bool) {
 	header := -1
 	for i := 0; i < menuStart; i++ {
 		if codexApprovalHeaders[strings.TrimSpace(lines[i])] {
@@ -50,21 +72,53 @@ func codexApprovalRequest(lines []string, menuStart int) (string, bool) {
 		}
 	}
 	if header < 0 {
-		return "", false
+		return "", "", false
 	}
 	anchor := header - 1
 	for anchor >= 0 && strings.TrimSpace(lines[anchor]) == "" {
 		anchor--
 	}
 	if anchor < 0 || !(strings.HasPrefix(lines[anchor], "•") || strings.HasPrefix(lines[anchor], codexPromptGlyph)) {
-		return "", false
+		return "", "", false
 	}
 	for _, line := range lines[header:menuStart] {
 		if strings.TrimSpace(line) != "" && !strings.HasPrefix(line, " ") {
-			return "", false
+			return "", "", false
 		}
 	}
-	return dedent(lines[header:menuStart]), true
+	headerLike := 0
+	for _, line := range lines[anchor+1 : menuStart] {
+		row := strings.TrimSpace(line)
+		if codexApprovalHeaderLike.MatchString(row) {
+			headerLike++
+		}
+		lower := strings.ToLower(row)
+		for _, phrase := range codexApprovalOtherBoxes {
+			if strings.Contains(lower, phrase) {
+				return "", "", false
+			}
+		}
+	}
+	if headerLike != 1 {
+		return "", "", false
+	}
+	return dedent(lines[header:menuStart]), verbatim(lines[anchor:menuStart]), true
+}
+
+// verbatim joins rows as drawn, dropping only trailing padding and the blank
+// rows at both ends.
+func verbatim(lines []string) string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, strings.TrimRight(line, " \t"))
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	for len(out) > 0 && out[0] == "" {
+		out = out[1:]
+	}
+	return strings.Join(out, "\n")
 }
 
 // codexApprovalWaiting reports whether Codex shows an approval overlay the

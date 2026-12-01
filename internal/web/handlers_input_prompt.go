@@ -64,8 +64,11 @@ var inputPromptGate inputPromptSessions
 // whose occurrence counters start again.
 var inputPromptNonce = rand.Text()
 
-// inputPromptMaxUnconfirmed caps the unconfirmed markers of one session.
-const inputPromptMaxUnconfirmed = 16
+// inputPromptMaxUnconfirmed caps the unconfirmed markers of one session. Each
+// marker is a request whose answer may have landed and that is still waiting
+// for two clear reads, so a session rarely holds more than one or two. 64
+// leaves room far beyond that while keeping the map small.
+const inputPromptMaxUnconfirmed = 64
 
 type inputPromptSessions struct {
 	mu          sync.Mutex

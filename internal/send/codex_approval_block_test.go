@@ -60,8 +60,8 @@ func TestInspectCodexApprovalPrompt_RealCapture(t *testing.T) {
 	if err != nil || prompt == nil || !prompt.Answerable {
 		t.Fatalf("prompt = %+v, err = %v", prompt, err)
 	}
-	if !strings.HasPrefix(prompt.Question, codexApprovalHeader) {
-		t.Fatalf("question does not start at the header:\n%s", prompt.Question)
+	if prompt.Question != strings.TrimRight(capture[strings.Index(capture, "• Running touch"):strings.Index(capture, "› 1.")], "\n") {
+		t.Fatalf("question is not the rows from the history row to the menu, verbatim:\n%s", prompt.Question)
 	}
 	for _, want := range []string{"Environment: local", "Reason: probe approval menu", "$ touch /etc/menuprobe"} {
 		if !strings.Contains(prompt.Question, want) {
@@ -125,6 +125,11 @@ func TestInspectCodexApprovalPrompt_HeaderMustBeCodexs(t *testing.T) {
 		// header: the header-shaped line is not the box's first row.
 		"send-input box with a header-shaped body line": strings.Replace(capture, "  "+codexApprovalHeader+"\n",
 			"  Codex wants to send input to the running terminal\n\n  Input:\n  "+codexApprovalHeader+"\n", 1),
+		// The agent's reply ends with a copy of the header and a command,
+		// right above another box: the other box's header is a second
+		// header-like row.
+		"reply holding the header above a grant-permissions box": capture[:strings.Index(capture, "• Running touch")] +
+			"• Sure.\n  " + codexApprovalHeader + "\n\n  $ ls\n\n  Would you like to grant these permissions?\n\n  Write: /etc\n\n" + menu,
 		// An indented row between the history row and the header.
 		"indented row between history and header": strings.Replace(capture, "• Running touch /etc/menuprobe\n",
 			"• Running touch /etc/menuprobe\n  └ waiting for approval\n", 1),
@@ -325,7 +330,7 @@ func TestApproveCodexPrompt_ShiftedRequestIsStillPending(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			p, _, err := ReadCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{shifted}})
-			if err != nil || p == nil || !p.Answerable || p.Fingerprint == inspected.Fingerprint || p.Question != inspected.Question {
+			if err != nil || p == nil || !p.Answerable || p.Fingerprint == inspected.Fingerprint || p.RequestKey != inspected.RequestKey {
 				t.Fatalf("fixture must be the same request at another place: %+v", p)
 			}
 			target := &fakeCodexApprovalTarget{captures: []string{x, x, shifted}}

@@ -41,8 +41,10 @@ var (
 // Options come from the menu detectCodexApprovalPrompt parses and Fingerprint
 // is a hash of its fingerprint (the capture down to the menu). Answerable is
 // true only when the whole request, from Codex's own header down to the menu,
-// is on screen (codexApprovalRequest). Otherwise Question and Options are
-// empty and the prompt must be answered in the terminal.
+// is on screen (codexApprovalRequest). Question is then every row from the
+// history row above the header down to the menu, verbatim, so whatever the
+// menu belongs to is on the card. Otherwise Question and Options are empty
+// and the prompt must be answered in the terminal.
 //
 // RequestKey names the request regardless of where it sits on screen or how
 // it wraps (a hash of codexApprovalRequestKey), the same key the verify loop
@@ -99,7 +101,7 @@ func ReadCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, 
 	if !prompt.answerable {
 		return out, false, nil
 	}
-	out.Answerable, out.Question = true, prompt.request
+	out.Answerable, out.Question = true, prompt.display
 	out.RequestKey = fingerprintHash(codexApprovalRequestKey(prompt))
 	for _, option := range prompt.options {
 		out.Options = append(out.Options, CodexApprovalPromptOption{Number: option.number, Label: option.label})
@@ -133,6 +135,7 @@ type codexApprovalPrompt struct {
 	// request and answerable come from codexApprovalRequest; only callers
 	// that pass ExpectedFingerprint use them.
 	request    string
+	display    string
 	answerable bool
 }
 
@@ -303,7 +306,7 @@ func codexApprovalRequestKey(prompt *codexApprovalPrompt) string {
 func parseCodexApprovalCapture(content string) *codexApprovalPrompt {
 	prompt := detectCodexApprovalPrompt(content)
 	if prompt != nil {
-		prompt.request, prompt.answerable = codexApprovalRequest(strings.Split(content, "\n"), prompt.menuStart)
+		prompt.request, prompt.display, prompt.answerable = codexApprovalRequest(strings.Split(content, "\n"), prompt.menuStart)
 	}
 	return prompt
 }

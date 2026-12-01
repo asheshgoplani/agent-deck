@@ -825,7 +825,7 @@ func TestInputPromptHeaderAboveTheCaptureIsNotAnswerable(t *testing.T) {
 
 	// The same menu under the real capture's request is answerable.
 	env = newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{capture}, afterKey: approvalPaneIdle})
-	if got := env.read(t); got == nil || !got.Answerable || !strings.HasPrefix(got.Question, "Would you like to run the following command?") {
+	if got := env.read(t); got == nil || !got.Answerable || !strings.HasPrefix(got.Question, "• Running touch /etc/menuprobe") || !strings.Contains(got.Question, "Would you like to run the following command?") {
 		t.Fatalf("real capture = %+v", got)
 	}
 }
@@ -919,6 +919,49 @@ func TestInputPromptAnsweredMarkerFollowsTheRequest(t *testing.T) {
 			wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
 			if len(pane.keys) != 0 {
 				t.Fatalf("sent keys %v", pane.keys)
+			}
+		})
+	}
+}
+
+// The agent's own last reply ends with a copy of the command header and a
+// command ("• Sure." then indented rows), drawn right above another Codex box
+// that shares the numbered menu. The copy is the first row under a history
+// row, but the other box's own header is a second header-like row, or names
+// a known non-listed box, so the prompt is not answerable and a tap sends
+// nothing. One case per known non-listed box (#3386 review 6124510933; their
+// exact wording is not in this repo, so each header here is a stand-in that
+// holds the known phrase), plus a phrase-only row and an unknown header-like
+// row. Built from the real Codex 0.167 capture's history and menu.
+func TestInputPromptReplyAboveOtherBoxIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	history := capture[:strings.Index(capture, "• Running touch")]
+	menu := capture[strings.Index(capture, "› 1."):]
+	reply := "• Sure.\n  Would you like to run the following command?\n\n  $ ls\n\n"
+	for name, box := range map[string]string{
+		"send input to the existing terminal": "  Would you like to send input to the existing terminal?\n\n  Input: y\n",
+		"send input to terminal":              "  Would you like to send input to terminal?\n\n  Input: y\n",
+		"grant these permissions":             "  Would you like to grant these permissions?\n\n  Write: /etc\n",
+		"approve network access":              "  Do you want to approve network access to api.example.com?\n\n  Host: api.example.com\n",
+		"known phrase, not header-shaped":     "  Codex asks you to approve network access for api.example.com\n\n",
+		"unknown header-like row":             "  Do you want to proceed?\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := history + reply + box + "\n" + menu
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+			got := env.read(t)
+			if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+				t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+			}
+			for _, choice := range []string{"1", "2", "3"} {
+				wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+			}
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("sent keys %v", env.pane.keys)
 			}
 		})
 	}
