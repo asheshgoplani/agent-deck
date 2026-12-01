@@ -1074,3 +1074,36 @@ func TestInputPromptMCPBoxBelowRunningReplyIsNotAnswerable(t *testing.T) {
 		t.Fatalf("sent keys %v", env.pane.keys)
 	}
 }
+
+// A command box Codex clips (a long command on a short pane): it draws the
+// top of the box, then "[… {n} lines]" with an optional "<hint> view all"
+// (list_selection_view.rs at rust-v0.167.2) in place of the rest. The whole
+// request is not on screen, so the prompt is not answerable and a tap sends
+// nothing. Built from the real Codex 0.167 capture.
+func TestInputPromptClippedCommandBoxIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	for name, elision := range map[string]string{
+		"with view-all hint": "  [… 60 lines] ctrl + t view all\n",
+		"without hint":       "  [… 60 lines]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := strings.Replace(capture, "  $ touch /etc/menuprobe\n",
+				"  $ bash -lc 'touch /etc/menuprobe\n  echo step 1\n"+elision, 1)
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+			got := env.read(t)
+			if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+				t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+			}
+			for _, choice := range []string{"1", "2", "3"} {
+				wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+			}
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}

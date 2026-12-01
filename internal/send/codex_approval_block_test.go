@@ -431,6 +431,14 @@ func TestCodexApprovalRequest_EachCheckRefusesAlone(t *testing.T) {
 		"command box rows": box("• Running ls", "  Server: docs-server\n\n", "", menu),
 		// The header-like row count: a second "Do you want to" row.
 		"second header-like row": box("• Running ls", "", "  Do you want to proceed?\n\n", menu),
+		// codexApprovalForeignRow: Codex clipped the box, the rest of the
+		// command is not on screen.
+		"clipped box": box("• Running ls", "", "  echo step 1\n  [… 60 lines] ctrl + t view all\n\n", menu),
+		// codexApprovalForeignRow: an agent question's progress row between
+		// the command and a menu that copies the command menu.
+		"question progress row": box("• Running ls", "", "  Question 1/1\n\n", menu),
+		// codexApprovalForeignRow: an MCP form's progress row.
+		"form progress row": box("• Running ls", "", "  Field 1/2 (1 required unanswered)\n\n", menu),
 		// codexApprovalOtherBoxTitles on one row.
 		"other box title": box("• Running ls", "", "  docs-server needs your approval.\n\n", menu),
 		// codexApprovalOtherBoxTitles only after joining rows: no single row

@@ -46,6 +46,11 @@ var codexApprovalHeaderStarts = []string{"would you like to", "do you want to"}
 // testdata/codex-overlays-0.167.2.txt. "{}" stands for a templated value.
 // Matched, case ignored, against the joined text from the tool row to the
 // menu, so a title Codex wraps over rows is still found.
+//
+// This list is tied to Codex 0.167.2. A newer Codex can add a box that draws
+// the command menu under a new title, which only this list catches. To
+// update it, regenerate the testdata file as its header describes, run
+// TestCodexOverlayTitlesAreRefused, and add any title it reports here.
 var codexApprovalOtherBoxTitles = []string{
 	"Would you like to send input to the existing terminal?",
 	"Would you like to send input to terminal {}?",
@@ -78,6 +83,18 @@ func codexApprovalOtherBox(text string) bool {
 	}
 	return false
 }
+
+// codexApprovalForeignRow matches a row that is never part of a whole command
+// box between its title and its menu (openai/codex rust-v0.167.2,
+// codex-rs/tui/src/bottom_pane):
+//   - "[… {header_height} lines]", optionally followed by a hint and " view
+//     all": the row list_selection_view.rs draws when it clips a box taller
+//     than its space, so the rest of the request is not on screen,
+//   - "Question {idx}/{total}" (request_user_input) and "Field {idx}/{total}"
+//     (mcp_server_elicitation.rs): the progress rows of the agent's question
+//     overlay and the MCP form, whose option labels the agent or server
+//     chooses.
+var codexApprovalForeignRow = regexp.MustCompile(`^(\[… [0-9]+ lines\]|(Question|Field) [0-9]+/[0-9]+)`)
 
 // codexCommandBoxLabels are the rows the command box draws between its title
 // and the command, each followed by a blank row (approval_overlay.rs
@@ -171,6 +188,8 @@ func codexCommandBoxRows(paragraphs []string) bool {
 //     between the title and the menu are the command box's own
 //     (codexCommandBoxRows). These two tie the card to the box being
 //     answered, whatever header another box has,
+//   - no row between the title and the menu is Codex's clipped-box row or a
+//     question or form progress row (codexApprovalForeignRow),
 //   - as defence in depth: exactly one row from the tool row to the menu is
 //     header-like (starts with codexApprovalHeaderStarts, any case), and the
 //     text from the tool row to the menu, read as paragraphs (each run of
@@ -204,6 +223,11 @@ func codexApprovalRequest(lines []string, menuStart int, options []codexApproval
 	}
 	if !codexCommandMenu(options) || !codexCommandBoxRows(codexApprovalParagraphs(lines[header+1:menuStart])) {
 		return "", "", false
+	}
+	for _, line := range lines[header+1 : menuStart] {
+		if codexApprovalForeignRow.MatchString(strings.TrimSpace(line)) {
+			return "", "", false
+		}
 	}
 	headerLike := 0
 	for _, line := range lines[anchor+1 : menuStart] {
