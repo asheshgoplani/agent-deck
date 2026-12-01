@@ -276,14 +276,23 @@ func (s *Session) KillAndWait() error {
 	// mean the tree could not even be enumerated (a gone session, a failed
 	// list-panes) leave nothing to escalate and are not reported here.
 	_, oldPIDs, treeErr := s.paneProcessTree()
-	if treeErr != nil && !errors.Is(treeErr, errPaneTreeIncomplete) {
-		treeErr = nil
-	}
-	if treeErr != nil {
+	switch {
+	case treeErr == nil:
+	case errors.Is(treeErr, errPaneTreeIncomplete):
 		respawnLog.Warn("pane_process_tree_incomplete",
 			slog.String("session", logging.SanitizeValue(s.TmuxName())),
 			slog.Any("pids", oldPIDs),
 			slog.String("error", treeErr.Error()))
+	default:
+		// The tree could not be enumerated at all (list-panes timed out or
+		// failed, so there is nothing to escalate). Non-fatal, as before — but
+		// not silent: an undiscovered descendant survives this teardown, and a
+		// successful kill-session would otherwise be the only record. Same
+		// event name as getPaneProcessTree's caller, so the gap stays greppable.
+		respawnLog.Warn("pane_process_tree_probe_failed",
+			slog.String("session", logging.SanitizeValue(s.TmuxName())),
+			slog.String("error", treeErr.Error()))
+		treeErr = nil
 	}
 
 	// Bounded — see tmuxMutationTimeout. This must use the same per-session

@@ -1,11 +1,14 @@
 package tmux
 
 import (
+	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -195,4 +198,34 @@ func TestKillAndWait_ReportsIncompleteTreeDiscovery(t *testing.T) {
 	assert.ErrorIs(t, err, errPaneTreeIncomplete)
 	assert.True(t, waitForDeath(child.Process.Pid, survivalGrace),
 		"the pids the walk did find must still be escalated")
+}
+
+// A failed initial discovery is not fatal — there is nothing to escalate — but
+// it may not be silent either: a descendant the probe never saw survives the
+// teardown, and a successful kill-session must not be the only record of it.
+func TestKillAndWait_LogsFailedInitialDiscovery(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeTmux(t, dir, `case "$*" in
+  *list-panes*) echo "can't find session" >&2; exit 1 ;;
+esac
+exit 0
+`)
+
+	buf := &bytes.Buffer{}
+	previous := respawnLog
+	respawnLog = slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() { respawnLog = previous })
+
+	s := &Session{Name: "agentdeck-discovery-failed", SocketName: DefaultSocketName()}
+	if err := s.KillAndWait(); err != nil {
+		t.Fatalf("an unenumerable tree is not a teardown failure on its own: %v", err)
+	}
+
+	out := buf.String()
+	if !strings.Contains(out, "pane_process_tree_probe_failed") {
+		t.Fatalf("failed discovery was not logged; log:\n%s", out)
+	}
+	if !strings.Contains(out, "agentdeck-discovery-failed") {
+		t.Fatalf("the warning must name the session; log:\n%s", out)
+	}
 }
