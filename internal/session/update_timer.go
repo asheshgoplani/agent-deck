@@ -5,6 +5,8 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -104,7 +106,49 @@ func PlanUpdateTimerRepoint(cfg update.TimerConfig, r update.Runner, offReason s
 	} else {
 		plan.Result.Reason = offReason
 	}
+	// The notify daemon, conductor heartbeats and standing-orders tick an
+	// older version installed may read another config.toml too.
+	plan = update.WithServiceHealWhenOff(cfg, r, plan, InstalledBackgroundServices(cfg))
 	return plan, nil
+}
+
+// InstalledBackgroundServices lists the unit files (Linux, in
+// cfg.SystemdUserDir) or plists (macOS, in cfg.LaunchAgentsDir) of the
+// background services agent-deck installs that run agent-deck and exist
+// on disk: the notify daemon, every conductor heartbeat and the
+// standing-orders tick. The update timer has its own heal, and the
+// conductor bridge always passed its config dir.
+func InstalledBackgroundServices(cfg update.TimerConfig) []update.ServiceFile {
+	var out []update.ServiceFile
+	add := func(what, path string) {
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			out = append(out, update.ServiceFile{What: what, Path: path})
+		}
+	}
+	addGlob := func(what, dir, prefix, suffix string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if n := e.Name(); strings.HasPrefix(n, prefix) && strings.HasSuffix(n, suffix) && len(n) > len(prefix)+len(suffix) {
+				add(what, filepath.Join(dir, n))
+			}
+		}
+	}
+	switch cfg.GOOS {
+	case "linux":
+		dir := cfg.SystemdUserDir
+		add("notify daemon", filepath.Join(dir, systemdTransitionNotifierServiceName))
+		addGlob("conductor heartbeat", dir, strings.TrimSuffix(SystemdHeartbeatServiceName(""), ".service"), ".service")
+		add("standing-orders tick", filepath.Join(dir, SystemdOrdersServiceName()))
+	case "darwin":
+		dir := cfg.LaunchAgentsDir
+		add("notify daemon", filepath.Join(dir, TransitionNotifierLaunchdPlistName+".plist"))
+		addGlob("conductor heartbeat", dir, HeartbeatPlistLabel(""), ".plist")
+		add("standing-orders tick", filepath.Join(dir, ordersLaunchdLabel+".plist"))
+	}
+	return out
 }
 
 // timerConfigOff is cfg's update.TimerConfig.ConfigOff: the timer's run

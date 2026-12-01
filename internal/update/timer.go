@@ -86,6 +86,10 @@ type TimerConfig struct {
 	// "timer"). The automatic heal never boots that launchd job out from
 	// under itself.
 	InTimer bool
+	// LaunchdJob is the label of the launchd job this process runs in
+	// (XPC_SERVICE_NAME), "" outside one. The off-mode service heal never
+	// rewrites or reloads that job's own plist.
+	LaunchdJob string
 	// ConfigOff reports whether the config.toml a timer run carrying the
 	// given XDG_CONFIG_HOME ("" for none) reads turns automatic updates
 	// off (session.TimerConfigUpdatesOff). The automatic heal never points
@@ -139,6 +143,7 @@ func DefaultTimerConfig() (TimerConfig, error) {
 		Unpinnable:      unpinnable,
 		ConfigHome:      timerConfigHome(os.Getenv(ConfigHomeEnv)),
 		InTimer:         os.Getenv(TriggerEnv) == "timer",
+		LaunchdJob:      os.Getenv("XPC_SERVICE_NAME"),
 	}, nil
 }
 
@@ -341,7 +346,10 @@ var ErrTimerConfigHomeUnknown = errors.New("cannot tell which config.toml the in
 
 // InstalledTimerConfigHome returns the XDG_CONFIG_HOME the installed
 // canonical timer passes to its run, "" when it passes none (or a value
-// agentpaths ignores), normalised as timerConfigHome does. An error
+// agentpaths ignores), normalised as timerConfigHome does. On Linux the
+// service's <unit>.d/*.conf drop-ins in the user unit dir count, applied
+// after it in file name order as systemd does; only files are read, never
+// the init system. An error
 // wrapping os.ErrNotExist means no canonical timer is installed.
 func InstalledTimerConfigHome(c TimerConfig) (string, error) {
 	switch c.GOOS {
@@ -350,12 +358,10 @@ func InstalledTimerConfigHome(c TimerConfig) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		root, err := plistRootDict(xml.NewDecoder(bytes.NewReader(data)))
-		if err != nil {
+		v, ok := plistConfigHome(data)
+		if !ok {
 			return "", ErrTimerConfigHomeUnknown
 		}
-		env, _ := root["EnvironmentVariables"].(map[string]any)
-		v, _ := env[ConfigHomeEnv].(string)
 		return timerConfigHome(v), nil
 	case "linux":
 		if !fileExists(c.TimerPath()) {
@@ -365,7 +371,7 @@ func InstalledTimerConfigHome(c TimerConfig) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		v, ok := systemdServiceConfigHome(string(data))
+		v, ok := systemdUnitConfigHome(c.SystemdUserDir, SystemdTimerService, string(data))
 		if !ok {
 			return "", ErrTimerConfigHomeUnknown
 		}
@@ -387,7 +393,73 @@ func sameConfigHome(a, b string) bool {
 // [Service] section sets: the last Environment= assignment wins and an
 // empty Environment= resets the list. ok is false when it cannot be told.
 func systemdServiceConfigHome(unit string) (string, bool) {
-	value, inService := "", false
+	return systemdApplyConfigHome(unit, "")
+}
+
+// systemdUnitConfigHome reads the XDG_CONFIG_HOME the service file unit
+// (its text main, in dir) passes once its <unit>.d/*.conf drop-ins in dir
+// are applied in file name order. ok is false when it cannot be told.
+// Type and prefix drop-in dirs (service.d, agent-deck-.service.d) and the
+// system-wide unit dirs are not read.
+func systemdUnitConfigHome(dir, unit, main string) (string, bool) {
+	value, ok := systemdApplyConfigHome(main, "")
+	if !ok {
+		return "", false
+	}
+	for _, p := range systemdDropIns(dir, unit) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return "", false
+		}
+		if value, ok = systemdApplyConfigHome(string(data), value); !ok {
+			return "", false
+		}
+	}
+	return value, true
+}
+
+// systemdDropIns lists dir/<unit>.d/*.conf in the order systemd applies
+// them (file name order).
+func systemdDropIns(dir, unit string) []string {
+	d := filepath.Join(dir, unit+".d")
+	entries, err := os.ReadDir(d)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries { // os.ReadDir sorts by file name
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		out = append(out, filepath.Join(d, e.Name()))
+	}
+	return out
+}
+
+// systemdConfigHomeDropIns lists the drop-ins of unit in dir that change
+// the XDG_CONFIG_HOME its service passes (set it, reset the environment)
+// or make it impossible to tell: the ones a rewrite of the service moves
+// to a backup so the rewrite takes effect.
+func systemdConfigHomeDropIns(dir, unit string) []string {
+	const untouched = "\x00untouched"
+	var out []string
+	for _, p := range systemdDropIns(dir, unit) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			out = append(out, p)
+			continue
+		}
+		if v, ok := systemdApplyConfigHome(string(data), untouched); !ok || v != untouched {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// systemdApplyConfigHome applies one unit file or drop-in to value, the
+// XDG_CONFIG_HOME set so far, as systemdServiceConfigHome describes.
+func systemdApplyConfigHome(unit, value string) (string, bool) {
+	inService := false
 	for _, raw := range strings.Split(unit, "\n") {
 		line := strings.TrimSpace(raw)
 		switch {

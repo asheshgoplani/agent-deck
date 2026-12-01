@@ -69,6 +69,10 @@ type TimerEnsureResult struct {
 	// Backups lists where retired legacy unit files, and canonical unit
 	// files a rewrite replaced, were moved.
 	Backups []string `json:"backups,omitempty"`
+	// Services lists the other background services' unit files or plists
+	// the off-mode heal pointed at this run's config.toml
+	// (WithServiceHealWhenOff).
+	Services []string `json:"services,omitempty"`
 	// Note says what was deliberately left as found (a legacy unit in a
 	// directory this user cannot write).
 	Note string `json:"note,omitempty"`
@@ -76,8 +80,12 @@ type TimerEnsureResult struct {
 	Status TimerStatus `json:"status"`
 }
 
-// Changed reports whether the run installed, migrated or loaded anything.
+// Changed reports whether the run installed, migrated, loaded or
+// rewrote anything.
 func (r TimerEnsureResult) Changed() bool {
+	if len(r.Services) > 0 {
+		return true
+	}
 	switch r.Action {
 	case TimerActionInstalled, TimerActionMigrated, TimerActionLoaded, TimerActionStopped, TimerActionRepointed:
 		return true
@@ -716,7 +724,7 @@ func (c TimerConfig) withLegacyStopWhenOff(r Runner, p TimerEnsurePlan, busCheck
 		return p
 	}
 	if data, err := os.ReadFile(filepath.Join(c.SystemdUserDir, LegacySystemdTimerService)); err == nil {
-		if v, ok := systemdServiceConfigHome(string(data)); ok {
+		if v, ok := systemdUnitConfigHome(c.SystemdUserDir, LegacySystemdTimerService, string(data)); ok {
 			carried := timerConfigHome(v)
 			if sameConfigHome(carried, timerConfigHome(c.ConfigHome)) || (c.ConfigOff != nil && c.ConfigOff(carried)) {
 				return p
@@ -757,15 +765,26 @@ func repointSteps(c TimerConfig, st TimerStatus, stamp string, load bool) ([]Ste
 		}
 		return steps, []string{backup}
 	}
-	backup := uniqueBackupPath(c.ServicePath() + legacyBackupSuffix + stamp)
-	steps := []Step{
-		{Desc: "back up systemd service", MovePath: c.ServicePath(), MoveTo: backup},
-		{Desc: "write systemd service", WritePath: c.ServicePath(), Content: c.SystemdService(), Mode: 0o644},
+	// A drop-in that sets XDG_CONFIG_HOME (or resets the environment, or
+	// cannot be read) would override the rewritten service: it is moved
+	// to a backup too (the backup's name no longer ends in .conf).
+	var steps []Step
+	var backups []string
+	for _, d := range systemdConfigHomeDropIns(c.SystemdUserDir, SystemdTimerService) {
+		to := uniqueBackupPath(d + legacyBackupSuffix + stamp)
+		steps = append(steps, Step{Desc: "back up systemd drop-in", MovePath: d, MoveTo: to})
+		backups = append(backups, to)
 	}
+	backup := uniqueBackupPath(c.ServicePath() + legacyBackupSuffix + stamp)
+	steps = append(steps,
+		Step{Desc: "back up systemd service", MovePath: c.ServicePath(), MoveTo: backup},
+		Step{Desc: "write systemd service", WritePath: c.ServicePath(), Content: c.SystemdService(), Mode: 0o644},
+	)
+	backups = append(backups, backup)
 	if load && !st.Active {
 		steps = append(steps, systemdEnableSteps()...)
 	} else {
 		steps = append(steps, Step{Desc: "reload systemd", Argv: []string{"systemctl", "--user", "daemon-reload"}})
 	}
-	return steps, []string{backup}
+	return steps, backups
 }

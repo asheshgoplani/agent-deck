@@ -22,13 +22,19 @@ const ConfigHomeEnv = "XDG_CONFIG_HOME"
 
 // Normalize is the XDG_CONFIG_HOME value a service carries: the trimmed
 // value when absolute, "" otherwise (the rule agentpaths applies, so the
-// service resolves the same config dir as this run).
+// service resolves the same config dir as this run). A value whose raw
+// form no unit can carry (see Check) is returned untrimmed, so Check
+// refuses it instead of the trim turning it into another, acceptable
+// value.
 func Normalize(v string) string {
-	v = strings.TrimSpace(v)
-	if v == "" || !filepath.IsAbs(v) {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" || !filepath.IsAbs(trimmed) {
 		return ""
 	}
-	return v
+	if Check(ConfigHomeEnv, v, "a service") != nil {
+		return v
+	}
+	return trimmed
 }
 
 // ConfigHome is this run's XDG_CONFIG_HOME as a service carries it, ""
@@ -38,8 +44,10 @@ func ConfigHome() string {
 }
 
 // Check refuses a value no unit file can carry as one value: a control
-// character (a newline above all) would end the systemd line, and bytes
-// that are not UTF-8 would be written as another path. what names the
+// character (a newline above all) would end the systemd line, bytes that
+// are not UTF-8 would be written as another path, and a Unicode
+// noncharacter (U+FDD0..U+FDEF, U+xFFFE, U+xFFFF) is written by a plist
+// as U+FFFD (another directory) and refused by systemd. what names the
 // service in the error ("the update timer").
 func Check(name, value, what string) error {
 	if !utf8.ValidString(value) {
@@ -49,8 +57,17 @@ func Check(name, value, what string) error {
 		if r < 0x20 || r == 0x7f {
 			return fmt.Errorf("%s contains a control character; %s cannot carry it (set a plain path or unset it)", name, what)
 		}
+		if isNoncharacter(r) {
+			return fmt.Errorf("%s contains a Unicode noncharacter; %s cannot carry it (set a plain path or unset it)", name, what)
+		}
 	}
 	return nil
+}
+
+// isNoncharacter reports a Unicode noncharacter: U+FDD0..U+FDEF and the
+// last two code points of every plane.
+func isNoncharacter(r rune) bool {
+	return (r >= 0xFDD0 && r <= 0xFDEF) || r&0xFFFE == 0xFFFE
 }
 
 // SystemdLine is a service's Environment= line (with its newline) setting
