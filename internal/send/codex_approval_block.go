@@ -41,9 +41,11 @@ var codexApprovalHeaderStarts = []string{"would you like to", "do you want to"}
 // codexApprovalOtherBoxTitles are the titles of every other approval box in
 // Codex's approval overlay, from openai/codex tag rust-v0.167.2,
 // codex-rs/tui/src/bottom_pane/approval_overlay.rs (ApprovalOverlay
-// build_options). "{}" stands for a templated value. Matched, case ignored,
-// against the joined text from the tool row to the menu, so a title Codex
-// wraps over rows is still found.
+// build_options), plus the MCP fallback title Codex main uses instead. The
+// full overlay list, with menus and how to regenerate it, is
+// testdata/codex-overlays-0.167.2.txt. "{}" stands for a templated value.
+// Matched, case ignored, against the joined text from the tool row to the
+// menu, so a title Codex wraps over rows is still found.
 var codexApprovalOtherBoxTitles = []string{
 	"Would you like to send input to the existing terminal?",
 	"Would you like to send input to terminal {}?",
@@ -51,6 +53,7 @@ var codexApprovalOtherBoxTitles = []string{
 	"Would you like to grant these permissions?",
 	"Would you like to make the following edits?",
 	"{} needs your approval.",
+	"Codex cannot display this form from {}.",
 }
 
 var codexApprovalOtherBoxPatterns = func() []*regexp.Regexp {

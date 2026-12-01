@@ -3,6 +3,7 @@ package send
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -462,5 +463,72 @@ func TestCodexApprovalOtherBoxTitles(t *testing.T) {
 		if got := codexApprovalOtherBox(text); got != want {
 			t.Errorf("codexApprovalOtherBox(%q) = %v, want %v", text, got, want)
 		}
+	}
+}
+
+// TestCodexOverlayTitlesAreRefused reads every numbered-menu overlay of
+// Codex rust-v0.167.2 (testdata/codex-overlays-0.167.2.txt) and checks that
+// only the command box is answerable. Every other overlay is drawn in the
+// worst place: right below a "• Running ..." row holding a copy of the
+// command header and a command, with its own title and menu. It must not be
+// answerable. An overlay whose menu the command box could also draw can only
+// be told apart by its title, so that title must be in
+// codexApprovalOtherBoxTitles: a regenerated list with a new such box fails
+// here until the title is added.
+func TestCodexOverlayTitlesAreRefused(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "codex-overlays-0.167.2.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := realCodexApproval(t)
+	history := capture[:strings.Index(capture, "• Running touch")]
+	placeholder := regexp.MustCompile(`\{[^{}]*\}`)
+	menuRows := func(labels []string) string {
+		var b strings.Builder
+		for i, label := range labels {
+			cursor := "  "
+			if i == 0 {
+				cursor = "› "
+			}
+			b.WriteString(cursor + strconv.Itoa(i+1) + ". " + label + "\n")
+		}
+		return b.String() + "\n  Press enter to confirm or esc to cancel\n"
+	}
+	commandSeen, entries := false, 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			t.Fatalf("malformed line %q", line)
+		}
+		entries++
+		title := placeholder.ReplaceAllString(fields[1], "sample")
+		labels := strings.Split(fields[2], " | ")
+		options := make([]codexApprovalOption, len(labels))
+		for i, label := range labels {
+			options[i] = codexApprovalOption{number: i + 1, label: label}
+		}
+		t.Run(fields[0]+" "+fields[1], func(t *testing.T) {
+			if fields[1] == codexApprovalHeader {
+				commandSeen = true
+				pane := history + "• Running ls\n\n  " + title + "\n\n  $ ls\n\n" + menuRows(labels)
+				if p, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}}); err != nil || p == nil || !p.Answerable {
+					t.Fatalf("the command box = %+v, %v; want answerable", p, err)
+				}
+				return
+			}
+			pane := history + "• Running ls\n  " + codexApprovalHeader + "\n\n  $ ls\n\n  " + title + "\n\n" + menuRows(labels)
+			if p, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}}); err != nil || (p != nil && p.Answerable) {
+				t.Fatalf("overlay below a copied command header = %+v, %v; want not answerable", p, err)
+			}
+			if codexCommandMenu(options) && !codexApprovalOtherBox(strings.ToLower(title)) {
+				t.Fatalf("%q has a menu the command box draws; add its title to codexApprovalOtherBoxTitles", fields[1])
+			}
+		})
+	}
+	if !commandSeen || entries < 2 {
+		t.Fatalf("overlay list has no command box or too few entries (%d)", entries)
 	}
 }
