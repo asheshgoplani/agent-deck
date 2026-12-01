@@ -133,11 +133,6 @@ func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPromp
 	return detectCodexApprovalPrompt(tmux.StripANSI(raw)), nil
 }
 
-// codexApprovalHeaderPattern matches the first line of a Codex approval
-// overlay ("Would you like to run the following command?", "... make the
-// following edits?", "Do you want to approve network access ...?").
-var codexApprovalHeaderPattern = regexp.MustCompile(`^\s*(Would you like to|Do you want to)\b`)
-
 // codexApprovalFooterPattern matches the hint row Codex draws right under the
 // menu in some layouts.
 var codexApprovalFooterPattern = regexp.MustCompile(`^\s*Press enter to confirm`)
@@ -160,11 +155,10 @@ const codexApprovalNumberColumn = 2
 // foreign line, a second cursor) makes the menu ambiguous and the prompt is
 // refused (nil), so no key is ever sent to it.
 //
-// The fingerprint covers the whole request: from the topmost header-shaped
-// line (or the top of the capture when a long request has pushed the header
-// off screen)
-// down to the last menu row. Two requests that differ anywhere in their
-// command text therefore never share a fingerprint.
+// A cursor row ("› N." in column 0) anywhere above the menu also refuses the
+// prompt. The fingerprint covers everything from the top of the capture down
+// to the last menu row, so two requests that differ anywhere on screen never
+// share one.
 func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	lines := strings.Split(content, "\n")
 	start := len(lines) - 40
@@ -260,18 +254,21 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 		return nil
 	}
 
-	// The request block starts at the topmost header-shaped line above the
-	// menu, or at the top of the capture when none is visible. Command text
-	// sits below Codex's own header, so a command line shaped like a header
-	// can only move the start up, never cut the command out.
-	requestStart := 0
-	for i := menuStart - 1; i >= 0; i-- {
-		if codexApprovalHeaderPattern.MatchString(lines[i]) {
-			requestStart = i
+	// A second cursor row above the menu means the block found is not
+	// provably Codex's live menu (for example a menu-shaped block drawn
+	// inside a wrapped option label below the real cursor row). Refuse.
+	for i := 0; i < menuStart; i++ {
+		if match := codexApprovalOptionPattern.FindStringSubmatchIndex(lines[i]); match != nil && match[2] == 0 {
+			return nil
 		}
 	}
+
+	// The fingerprint covers the whole capture down to the menu. Codex's
+	// header cannot be told apart from command text that copies it, and the
+	// capture is only the visible pane, so starting anywhere below line 0
+	// could leave command lines out.
 	var fingerprintLines []string
-	for i := requestStart; i <= lastOptionLine; i++ {
+	for i := 0; i <= lastOptionLine; i++ {
 		line := strings.TrimSpace(lines[i])
 		line = strings.TrimSpace(strings.TrimPrefix(line, "›"))
 		normalized := strings.Join(strings.Fields(line), " ")
