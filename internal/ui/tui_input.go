@@ -123,6 +123,8 @@ func holdInputForExec() (done func()) {
 // before Bubble Tea releases the terminal, and reads again once the program
 // returns (or the exec fails before it runs). Every tea.Exec of the TUI goes
 // through it. Built under holdInputForExec, it keeps the hold already taken.
+// It is also the one place that restores legacy keyboard reporting after an
+// exec (restoreKeyboardAfterExec), so no way back into the TUI can skip it.
 func execHoldingInput(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 	var preHold *time.Timer
 	if tuiInputPreHeld.Swap(false) {
@@ -139,6 +141,11 @@ func execHoldingInput(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 			}
 		}
 		return tea.Exec(heldExec{ExecCommand: c, release: release}, func(err error) tea.Msg {
+			// Bubble Tea runs this on its event loop once it has the terminal
+			// back. Undo the keyboard mode the program left on (tmux's
+			// extended keys) before the TUI reads again, whatever message the
+			// callback returns and however its handler exits (#382).
+			restoreKeyboardAfterExec()
 			release() // also when the release itself failed and Run never ran
 			if fn == nil {
 				return nil

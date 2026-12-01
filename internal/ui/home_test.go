@@ -298,12 +298,11 @@ func TestHomeUpdateResize(t *testing.T) {
 }
 
 // TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore is a regression guard for
-// PR #613 (Bug 2 from issue #472). After the user detaches from a tmux attach,
-// statusUpdateMsg's non-reload path must return a tea.Batch that includes the
-// RestoreLegacyKeyboardCmd helper alongside tea.EnableMouseCellMotion. If a
-// future refactor drops the keyboard-restore command, capitals silently break
-// on Ghostty after the first tmux attach/detach cycle, and this test catches
-// that regression.
+// PR #613 (Bug 2 from issue #472): statusUpdateMsg's non-reload path must
+// return a tea.Batch (mouse + resize + sync). The keyboard restore itself now
+// runs in the exec callback; TestEveryExecReturnRestoresLegacyKeyboard and
+// TestEveryAttachReturnHandlerRestoresTerminal check what actually reaches the
+// terminal on every way back into the TUI.
 func TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore(t *testing.T) {
 	home := NewHome()
 
@@ -317,12 +316,12 @@ func TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore(t *testing.T) {
 	if !ok {
 		t.Fatalf(
 			"expected statusUpdateMsg to return a tea.BatchMsg (mouse + keyboard restore); got %T. "+
-				"RestoreLegacyKeyboardCmd was likely dropped from the handler, which will regress capitals on Ghostty after tmux detach.",
+				"the attach-return cleanup (attachReturnTerminalCmds) was likely dropped from the handler.",
 			msg,
 		)
 	}
 	if len(batch) < 2 {
-		t.Fatalf("expected batch of >= 2 commands (EnableMouseCellMotion + RestoreLegacyKeyboardCmd); got %d", len(batch))
+		t.Fatalf("expected batch of >= 2 commands (EnableMouseCellMotion + WindowSize); got %d", len(batch))
 	}
 }
 
