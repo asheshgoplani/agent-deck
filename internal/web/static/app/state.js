@@ -197,7 +197,10 @@ export const modelCatalogSignal = signal({})
 export const trustedDomainsSignal = signal([])
 export const confirmLinkOpenSignal = signal(true)
 // `[web].osc52_clipboard` (WUI-1): "off", "gesture" or "on" for OSC 52
-// clipboard writes from a pane. Starts at the default, gesture.
+// clipboard writes from a pane. Starts at the default, gesture, and stays
+// there until GET /api/settings answers: a deck set to "off" therefore gates
+// writes like "gesture" while the page loads, and for the whole page life if
+// that one fetch fails (it never falls back to "on").
 export const osc52ClipboardSignal = signal('gesture')
 // `[web].file_link_roots` (issue #2676): file:// links under these open through
 // GET /api/files. Empty (the default) keeps the copy-path fallback.

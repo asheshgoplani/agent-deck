@@ -28,7 +28,7 @@ describe('applySettings: osc52Clipboard', () => {
   })
 })
 
-const h = vi.hoisted(() => ({ terms: [] }))
+const h = vi.hoisted(() => ({ terms: [], trustSeam: true }))
 
 describe('TerminalPanel OSC 52 wiring', () => {
   let clipboard
@@ -37,6 +37,20 @@ describe('TerminalPanel OSC 52 wiring', () => {
   beforeEach(() => {
     vi.resetModules()
     h.terms.length = 0
+    h.trustSeam = true
+    // jsdom cannot produce a trusted (isTrusted) event, so by default these
+    // tests hand the panel's tracker a predicate that accepts events tagged
+    // as user input; the untrusted test below turns the seam off and runs
+    // TerminalPanel against the real event.isTrusted check.
+    vi.doMock(APP + 'terminalClipboard.js', async (importOriginal) => {
+      const real = await importOriginal()
+      return {
+        ...real,
+        trackTerminalGestures: (el, opts = {}) => real.trackTerminalGestures(el, h.trustSeam
+          ? { ...opts, trusted: (e) => e.__userInput === true }
+          : opts),
+      }
+    })
     vi.doMock('@xterm/xterm', async () => {
       class Terminal {
         constructor() {
@@ -91,7 +105,9 @@ describe('TerminalPanel OSC 52 wiring', () => {
     return { state, term, inner, osc: (text) => term.osc[52](`c;${b64(text)}`) }
   }
 
-  const keydown = (el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true }))
+  const user = (ev) => { ev.__userInput = true; return ev }
+  const keydown = (el) => el.dispatchEvent(user(new KeyboardEvent('keydown', { key: 'y', bubbles: true })))
+  const mouse = (el, type) => el.dispatchEvent(user(new MouseEvent(type, { bubbles: true })))
   const written = () => clipboard.writeText.mock.calls.map((c) => c[0])
 
   it('gesture (the default) writes only after a keypress in the panel, within 2 s', async () => {
@@ -130,5 +146,37 @@ describe('TerminalPanel OSC 52 wiring', () => {
     m.osc('on write')
     expect(written()).toEqual(['on write'])
     m.state.osc52ClipboardSignal.value = 'gesture'
+  })
+
+  it('a drag-select released in the panel more than 2 s after the press still copies', async () => {
+    const m = await mount()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+
+    mouse(m.inner, 'mousedown')
+    vi.advanceTimersByTime(3000)
+    mouse(m.inner, 'mousemove')
+    mouse(m.inner, 'mouseup')
+    m.osc('dragged')
+    expect(written()).toEqual(['dragged'])
+
+    // A release outside the panel does not count.
+    mouse(m.inner, 'mousedown')
+    vi.advanceTimersByTime(3000)
+    mouse(document.body, 'mouseup')
+    mouse(document.body, 'click')
+    m.osc('released outside')
+    expect(written()).toEqual(['dragged'])
+  })
+
+  it('untrusted synthetic events in the panel do not unlock a write (real isTrusted check)', async () => {
+    h.trustSeam = false
+    const m = await mount()
+    for (const type of ['keydown', 'mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click']) {
+      const Ctor = type.startsWith('key') ? KeyboardEvent : MouseEvent
+      m.inner.dispatchEvent(new Ctor(type, { bubbles: true }))
+    }
+    m.osc('forged')
+    expect(written()).toEqual([])
   })
 })

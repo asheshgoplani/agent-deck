@@ -108,8 +108,22 @@ function terminalElement() {
   return { el, child }
 }
 
-const key = (target) => target.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true }))
-const click = (target) => target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+// Only trusted events (event.isTrusted, i.e. real user input) may unlock a
+// write. jsdom marks every dispatchEvent() event untrusted and the flag cannot
+// be forged, so these tests stand in for real input by tagging an event and
+// handing the tracker a predicate that accepts the tag (the `trusted` seam).
+// The default predicate, event.isTrusted === true, is pinned separately.
+const asUser = (event) => { event.__userInput = true; return event }
+const testTrusted = (event) => event.__userInput === true
+// trackerFactory is the imported trackTerminalGestures; each test sets it.
+let trackerFactory = null
+const tracker = (el, opts = {}) => trackerFactory(el, { trusted: testTrusted, ...opts })
+const userEvent = (target, type, init = {}) => {
+  const Ctor = type.startsWith('key') ? KeyboardEvent : (type.startsWith('pointer') && globalThis.PointerEvent ? PointerEvent : MouseEvent)
+  return target.dispatchEvent(asUser(new Ctor(type, { bubbles: true, ...init })))
+}
+const key = (target) => userEvent(target, 'keydown', { key: 'y' })
+const click = (target) => userEvent(target, 'mousedown')
 
 describe('normalizeOsc52Mode', () => {
   it('keeps off, gesture and on, and maps anything else to gesture', async () => {
@@ -128,10 +142,11 @@ describe('osc52_clipboard modes', () => {
 
   it('off drops every write, even right after a keypress', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el, child } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'off', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'off', gestures: tracker(el) })
 
     key(child)
     expect(terminal.handler(`c;${b64('secret')}`)).toBe(true)
@@ -142,10 +157,11 @@ describe('osc52_clipboard modes', () => {
 
   it('on writes with no gesture at all', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'on', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'on', gestures: tracker(el) })
 
     expect(terminal.handler(`c;${b64('copied')}`)).toBe(true)
     expect(clipboard.writeText).toHaveBeenCalledWith('copied')
@@ -153,10 +169,11 @@ describe('osc52_clipboard modes', () => {
 
   it('gesture is the default and drops a write with no recent gesture', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { gestures: tracker(el) })
 
     expect(terminal.handler(`c;${b64('unasked')}`)).toBe(true)
     expect(clipboard.writeText).not.toHaveBeenCalled()
@@ -170,10 +187,11 @@ describe('osc52_clipboard modes', () => {
 
   it('gesture allows a write after a keypress or a click in that terminal', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el, child } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
 
     key(child)
     terminal.handler(`c;${b64('after key')}`)
@@ -184,11 +202,12 @@ describe('osc52_clipboard modes', () => {
 
   it('a keypress xterm stops from bubbling still counts (capture phase)', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el, child } = terminalElement()
     child.addEventListener('keydown', (e) => e.stopPropagation())
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
 
     key(child)
     terminal.handler(`c;${b64('handled key')}`)
@@ -197,11 +216,12 @@ describe('osc52_clipboard modes', () => {
 
   it('reads the mode at write time, so a settings change applies to an open terminal', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
     let mode = 'off'
-    registerOsc52Handler(terminal, clipboard, { mode: () => mode, gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => mode, gestures: tracker(el) })
 
     terminal.handler(`c;${b64('one')}`)
     mode = 'on'
@@ -211,11 +231,12 @@ describe('osc52_clipboard modes', () => {
 
   it('a query stays unanswered in every mode', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     for (const mode of ['off', 'gesture', 'on']) {
       const { el, child } = terminalElement()
       const terminal = fakeTerminal()
       const clipboard = { ...fakeClipboard(), readText: vi.fn() }
-      registerOsc52Handler(terminal, clipboard, { mode: () => mode, gestures: trackTerminalGestures(el) })
+      registerOsc52Handler(terminal, clipboard, { mode: () => mode, gestures: tracker(el) })
       key(child)
       expect(terminal.handler('c;?')).toBe(true)
       expect(clipboard.writeText).not.toHaveBeenCalled()
@@ -231,11 +252,12 @@ describe('osc52_clipboard gesture window', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
     const { registerOsc52Handler, trackTerminalGestures, OSC52_GESTURE_WINDOW_MS } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     expect(OSC52_GESTURE_WINDOW_MS).toBe(2000)
     const { el, child } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
 
     key(child)
     vi.advanceTimersByTime(1999)
@@ -252,10 +274,11 @@ describe('osc52_clipboard gesture window', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el, child } = terminalElement()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
 
     click(child)
     vi.advanceTimersByTime(1999)
@@ -268,13 +291,14 @@ describe('osc52_clipboard gesture window', () => {
 
   it('a gesture in another terminal panel does not count', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const a = terminalElement()
     const b = terminalElement()
     const termA = fakeTerminal()
     const termB = fakeTerminal()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(termA, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(a.el) })
-    registerOsc52Handler(termB, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(b.el) })
+    registerOsc52Handler(termA, clipboard, { mode: () => 'gesture', gestures: tracker(a.el) })
+    registerOsc52Handler(termB, clipboard, { mode: () => 'gesture', gestures: tracker(b.el) })
 
     key(a.child)
     click(a.child)
@@ -286,6 +310,7 @@ describe('osc52_clipboard gesture window', () => {
 
   it('pane output and the data xterm generates for it do not count as a gesture', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el } = terminalElement()
     const terminal = fakeTerminal()
     // xterm fires onData for replies it makes to pane output (device
@@ -295,7 +320,7 @@ describe('osc52_clipboard gesture window', () => {
     terminal.onData = vi.fn((fn) => { dataListeners.push(fn); return { dispose: vi.fn() } })
     terminal.write = vi.fn()
     const clipboard = fakeClipboard()
-    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(el) })
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
 
     terminal.write('\x1b[c')
     for (const fn of dataListeners) fn('\x1b[?1;2c')
@@ -308,17 +333,148 @@ describe('osc52_clipboard gesture window', () => {
 
   it('stops tracking when the abort signal fires', async () => {
     const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
     const { el, child } = terminalElement()
     const controller = new AbortController()
     const terminal = fakeTerminal()
     const clipboard = fakeClipboard()
     registerOsc52Handler(terminal, clipboard, {
       mode: () => 'gesture',
-      gestures: trackTerminalGestures(el, { signal: controller.signal }),
+      gestures: tracker(el, { signal: controller.signal }),
     })
     controller.abort()
     key(child)
     terminal.handler(`c;${b64('after dispose')}`)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
+  })
+})
+
+describe('osc52_clipboard gesture: release and click (drag-select)', () => {
+  afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '' })
+
+  // tmux mouse mode and Claude Code copy when a drag-select is RELEASED. A
+  // careful selection can take longer than the 2 s window measured from the
+  // press, so the release itself must count as a gesture.
+  for (const release of [['mouseup'], ['pointerup'], ['mouseup', 'click'], ['click']]) {
+    it(`press, more than 2 s, ${release.join('+')}, write => allowed`, async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+      const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+      trackerFactory = trackTerminalGestures
+      const { el, child } = terminalElement()
+      const terminal = fakeTerminal()
+      const clipboard = fakeClipboard()
+      registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
+
+      userEvent(child, 'mousedown')
+      userEvent(child, 'pointerdown')
+      vi.advanceTimersByTime(3000)
+      userEvent(child, 'mousemove')
+      for (const type of release) userEvent(child, type)
+      terminal.handler(`c;${b64('long selection')}`)
+      expect(clipboard.writeText.mock.calls).toEqual([['long selection']])
+    })
+  }
+
+  it('the release edge is the same 2 s window', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+    const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
+    const { el, child } = terminalElement()
+    const terminal = fakeTerminal()
+    const clipboard = fakeClipboard()
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
+
+    userEvent(child, 'mouseup')
+    vi.advanceTimersByTime(2001)
+    terminal.handler(`c;${b64('too late')}`)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
+  })
+
+  it('a release outside the terminal container does not count', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-01T12:00:00Z'))
+    const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
+    const { el, child } = terminalElement()
+    const other = terminalElement()
+    const terminal = fakeTerminal()
+    const clipboard = fakeClipboard()
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
+
+    userEvent(child, 'mousedown')
+    vi.advanceTimersByTime(3000)
+    for (const type of ['mouseup', 'pointerup', 'click']) {
+      userEvent(document.body, type)
+      userEvent(other.child, type)
+    }
+    terminal.handler(`c;${b64('released elsewhere')}`)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
+  })
+
+  it('keyup, mousemove, wheel and focus still do not count', async () => {
+    const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
+    const { el, child } = terminalElement()
+    const terminal = fakeTerminal()
+    const clipboard = fakeClipboard()
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
+
+    userEvent(child, 'keyup', { key: 'y' })
+    userEvent(child, 'mousemove')
+    child.dispatchEvent(asUser(new WheelEvent('wheel', { bubbles: true })))
+    child.dispatchEvent(asUser(new FocusEvent('focus')))
+    terminal.handler(`c;${b64('no gesture')}`)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
+  })
+})
+
+describe('osc52_clipboard gesture: only trusted (real user) events count', () => {
+  afterEach(() => { vi.useRealTimers(); document.body.innerHTML = '' })
+
+  it('an untrusted synthetic event does not unlock a write', async () => {
+    const { registerOsc52Handler, trackTerminalGestures } = await import(modulePath)
+    trackerFactory = trackTerminalGestures
+    const { el, child } = terminalElement()
+    const terminal = fakeTerminal()
+    const clipboard = fakeClipboard()
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: tracker(el) })
+
+    // Same events a page script could dispatch, without the user tag.
+    for (const type of ['keydown', 'mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click']) {
+      const Ctor = type.startsWith('key') ? KeyboardEvent : MouseEvent
+      child.dispatchEvent(new Ctor(type, { bubbles: true }))
+    }
+    terminal.handler(`c;${b64('forged')}`)
+    expect(clipboard.writeText).not.toHaveBeenCalled()
+
+    // The same tracker still unlocks on real input.
+    key(child)
+    terminal.handler(`c;${b64('real')}`)
+    expect(clipboard.writeText.mock.calls).toEqual([['real']])
+  })
+
+  it('by default a gesture counts only when event.isTrusted is true', async () => {
+    const { registerOsc52Handler, trackTerminalGestures, isTrustedGesture } = await import(modulePath)
+    expect(isTrustedGesture({ isTrusted: true })).toBe(true)
+    expect(isTrustedGesture({ isTrusted: false })).toBe(false)
+    expect(isTrustedGesture({})).toBe(false)
+    expect(isTrustedGesture({ isTrusted: 'true' })).toBe(false)
+
+    // No predicate passed: jsdom's dispatchEvent() events are untrusted, as a
+    // page script's would be in a browser, so none of them unlocks a write.
+    const { el, child } = terminalElement()
+    const terminal = fakeTerminal()
+    const clipboard = fakeClipboard()
+    registerOsc52Handler(terminal, clipboard, { mode: () => 'gesture', gestures: trackTerminalGestures(el) })
+    for (const type of ['keydown', 'mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click']) {
+      const ev = new (type.startsWith('key') ? KeyboardEvent : MouseEvent)(type, { bubbles: true })
+      expect(ev.isTrusted).toBe(false)
+      asUser(ev)
+      child.dispatchEvent(ev)
+    }
+    terminal.handler(`c;${b64('forged')}`)
     expect(clipboard.writeText).not.toHaveBeenCalled()
   })
 })

@@ -15,8 +15,9 @@
 // WUI-1: a write the viewer did not ask for is a write anything running in a
 // pane can make at any time, so `[web] osc52_clipboard` gates it: "off" drops
 // every write, "gesture" (the default) allows one only within
-// OSC52_GESTURE_WINDOW_MS of a keypress or click inside that same terminal,
-// and "on" allows every write (the #2370 behaviour).
+// OSC52_GESTURE_WINDOW_MS of a keypress, click or mouse release (real user
+// input only) inside that same terminal, and "on" allows every write (the
+// #2370 behaviour).
 //
 // No xterm import here: the terminal and the clipboard are passed in, which
 // keeps this module unit-testable on its own.
@@ -27,8 +28,8 @@ export const OSC52 = 52
 // push an arbitrarily large string into the viewer's clipboard.
 export const OSC52_MAX_PAYLOAD = 1024 * 1024
 
-// A write in gesture mode must come within this many ms of a keypress or
-// click in the same terminal.
+// A write in gesture mode must come within this many ms of a keypress, click
+// or mouse release in the same terminal.
 export const OSC52_GESTURE_WINDOW_MS = 2000
 
 // normalizeOsc52Mode maps a `[web] osc52_clipboard` value to "off", "on" or
@@ -37,15 +38,31 @@ export function normalizeOsc52Mode(mode) {
   return mode === 'off' || mode === 'on' ? mode : 'gesture'
 }
 
-// trackTerminalGestures records the time of the last keypress or click inside
-// element (one terminal's container). Listeners run in the capture phase so a
-// key xterm handles and stops from bubbling still counts. Only DOM input
-// events count: pane output, and the replies xterm sends for it through
-// onData, never do. Listeners go away when signal aborts.
-export function trackTerminalGestures(element, { signal } = {}) {
+// OSC52_GESTURE_EVENTS are the DOM input events that count as a gesture. The
+// release events matter: tmux mouse mode and Claude Code copy when a
+// drag-select is released, which can be well over the window after the
+// press. keyup, mousemove, wheel and focus do not count.
+export const OSC52_GESTURE_EVENTS = Object.freeze(['keydown', 'mousedown', 'pointerdown', 'mouseup', 'pointerup', 'click'])
+
+// isTrustedGesture accepts only events the browser itself generated from
+// real user input. A script in the page can dispatch a keydown or click on
+// the terminal, but such an event has isTrusted === false.
+export function isTrustedGesture(event) {
+  return event?.isTrusted === true
+}
+
+// trackTerminalGestures records the time of the last keypress, click or
+// mouse release inside element (one terminal's container). Listeners run in
+// the capture phase so a key xterm handles and stops from bubbling still
+// counts, and they sit on element, so a release outside it does not count.
+// Only trusted DOM input events count: pane output, the replies xterm sends
+// for it through onData, and events a script dispatches never do. trusted is
+// a test seam (jsdom cannot make a trusted event); production code leaves it
+// at isTrustedGesture. Listeners go away when signal aborts.
+export function trackTerminalGestures(element, { signal, trusted = isTrustedGesture } = {}) {
   let last = null
-  const mark = () => { last = Date.now() }
-  for (const type of ['keydown', 'mousedown', 'pointerdown']) {
+  const mark = (event) => { if (trusted(event)) last = Date.now() }
+  for (const type of OSC52_GESTURE_EVENTS) {
     element.addEventListener(type, mark, { capture: true, signal })
   }
   return {

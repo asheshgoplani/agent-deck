@@ -325,8 +325,9 @@ export function TerminalPanel() {
     // #2370: OSC 52 copies from the pane (tmux copy mode, Claude Code's
     // selection) reach the browser clipboard. Writes only; see
     // registerOsc52Handler. Disposed with the terminal. WUI-1: gated by the
-    // live `[web] osc52_clipboard` and by keypresses and clicks in this
-    // panel's own container (default: within 2 s of one).
+    // live `[web] osc52_clipboard` and by real (trusted) keypresses, clicks
+    // and mouse releases in this panel's own container (default: within 2 s
+    // of one).
     registerOsc52Handler(terminal, undefined, {
       mode: () => osc52ClipboardSignal.value,
       gestures: trackTerminalGestures(container, { signal: controller.signal }),
