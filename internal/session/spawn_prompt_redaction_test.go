@@ -864,3 +864,121 @@ func TestSpawnDiagnostics_ShortMessageKeepsUnrelatedLines(t *testing.T) {
 		})
 	}
 }
+
+// Pane snapshots are captured with their colours (capture-pane -e), and a
+// tool may colour, link or retitle around each word it echoes. The escape
+// sequences between the words must not hide the prompt from the matcher.
+func TestSpawnDiagnostics_ColouredAndLinkedEchoesAreWithheld(t *testing.T) {
+	const long = "the password is hunter2 ok"
+	const short = "zebra plan"
+	perWord := func(prompt string, wrap func(k int, w string) string) string {
+		var parts []string
+		for k, w := range strings.Fields(prompt) {
+			parts = append(parts, wrap(k, w))
+		}
+		return strings.Join(parts, " ")
+	}
+	cases := []struct {
+		name, prompt, echo string
+	}{
+		{"long prompt, one SGR colour per word", long, "> " + perWord(long, func(k int, w string) string {
+			return fmt.Sprintf("\x1b[38;5;%dm%s\x1b[39m", 81+k, w)
+		})},
+		{"long prompt, bold and underline per word", long, perWord(long, func(k int, w string) string {
+			if k%2 == 0 {
+				return "\x1b[1m" + w + "\x1b[22m"
+			}
+			return "\x1b[4m" + w + "\x1b[24m"
+		})},
+		{"short prompt, coloured argument echo", short, "error: unexpected argument '\x1b[33mzebra plan\x1b[0m' found"},
+		{"short prompt, one SGR colour per word", short, "sent: " + perWord(short, func(k int, w string) string {
+			return fmt.Sprintf("\x1b[3%dm%s\x1b[0m", k+1, w)
+		})},
+		{"long prompt, OSC 8 link per word ended by ST", long, perWord(long, func(k int, w string) string {
+			return fmt.Sprintf("\x1b]8;;https://h.invalid/%d\x1b\\%s\x1b]8;;\x1b\\", k, w)
+		})},
+		{"long prompt, OSC title between words ended by BEL", long, perWord(long, func(k int, w string) string {
+			return "\x1b]2;tab\x07" + w
+		})},
+		{"short prompt, cursor and erase sequences", short, "\x1b[?25l\x1b[2Kzebra plan\x1b[?25h"},
+		{"short prompt, 8-bit CSI", short, "\u009b33mzebra plan\u009b0m"},
+		{"short prompt, escape spelled in text", short, `printf '\033[33mzebra plan\033[0m'`},
+		{"short prompt, C0 shift codes", short, "\x0ezebra plan\x0f"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			kept := "error: \x1b[31mconnection refused\x1b[0m"
+			text := "wrapper failed before start\n" + kept + "\n" + tc.echo + "\nexit status 7"
+			got := redactSpawnPromptLines(text, []string{tc.prompt})
+			want := "wrapper failed before start\n" + kept + "\n" + spawnPromptWithheldLine + "\nexit status 7"
+			if got != want {
+				t.Errorf("echo not withheld:\n got: %q\nwant: %q", got, want)
+			}
+		})
+	}
+}
+
+// terminalEscapesForTest matches the CSI and OSC sequences a tmux capture
+// with -e can hold, so a test can read the text as the terminal shows it.
+var terminalEscapesForTest = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]|\x1b\\][^\x07\x1b]*(\x07|\x1b\\\\)")
+
+// A tool that dies fast after echoing its prompt in colour, word by word: the
+// real tmux capture (with -e) keeps the colour codes, and the record must
+// still not spell the prompt, for a long prompt and a short one.
+func TestSpawnDiagnostics_FastDeathColouredPaneOutputRedactsPrompt(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	cases := []struct {
+		name, query, letters string
+	}{
+		{"long prompt", promptRedactionQuery, "zebralaunchplan"},
+		{"short prompt", "zebra plan", "zebraplan"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolatedHomeDir(t)
+			installClaudeHooks(t, home)
+			inst := newGuardInstance(t, home)
+			inst.ID = "prompt-redact-pane-coloured"
+			inst.StartupQuery = tc.query
+			inst.Wrapper = `sh -c 'set -f; printf "\033[32mprompt-redact-dying\033[0m\n"; n=1; for a; do for w in $a; do printf "\033[3%sm%s\033[0m " "$n" "$w"; n=$((n % 6 + 1)); done; done; echo; sleep 1; exit 7' sh {command}`
+			t.Cleanup(func() { clearSpawnFailureRecord(inst.ID) })
+			if err := inst.Start(); err != nil {
+				t.Fatalf("start: %v", err)
+			}
+			defer func() { _ = inst.Kill() }()
+
+			var rec *SpawnFailureRecord
+			deadline := time.Now().Add(10 * time.Second)
+			for time.Now().Before(deadline) {
+				if rec = inst.SpawnFailure(); rec != nil && rec.Reason == "spawn_died_fast" {
+					break
+				}
+				time.Sleep(150 * time.Millisecond)
+			}
+			if rec == nil || rec.Reason != "spawn_died_fast" {
+				t.Fatalf("precondition: no spawn_died_fast record within the deadline, got %+v", rec)
+			}
+			if !strings.Contains(rec.DyingOutput, "prompt-redact-dying") || !strings.Contains(rec.DyingOutput, "\x1b[") {
+				t.Fatalf("precondition: the pane output was not captured with its colours:\n%q", rec.DyingOutput)
+			}
+			lettersOnly := func(s string) string {
+				s = terminalEscapesForTest.ReplaceAllString(s, "")
+				return strings.Map(func(r rune) rune {
+					if r >= 'a' && r <= 'z' {
+						return r
+					}
+					return -1
+				}, strings.ToLower(s))
+			}
+			for where, got := range map[string]string{
+				"fast-death record output": rec.DyingOutput,
+				"fast-death display":       rec.FormatForDisplay(),
+				"lifecycle log":            readLifecycleLog(t),
+			} {
+				if strings.Contains(lettersOnly(got), tc.letters) {
+					t.Errorf("%s spells the coloured prompt:\n%q", where, got)
+				}
+			}
+		})
+	}
+}
