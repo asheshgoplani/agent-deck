@@ -389,13 +389,6 @@ func sameConfigHome(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)
 }
 
-// systemdServiceConfigHome reads the XDG_CONFIG_HOME a service's
-// [Service] section sets: the last Environment= assignment wins and an
-// empty Environment= resets the list. ok is false when it cannot be told.
-func systemdServiceConfigHome(unit string) (string, bool) {
-	return systemdApplyConfigHome(unit, "")
-}
-
 // systemdUnitConfigHome reads the XDG_CONFIG_HOME the service file unit
 // (its text main, in dir) passes once its <unit>.d/*.conf drop-ins in dir
 // are applied in file name order. ok is false when it cannot be told.
@@ -457,7 +450,9 @@ func systemdConfigHomeDropIns(dir, unit string) []string {
 }
 
 // systemdApplyConfigHome applies one unit file or drop-in to value, the
-// XDG_CONFIG_HOME set so far, as systemdServiceConfigHome describes.
+// XDG_CONFIG_HOME set so far: in its [Service] section the last
+// Environment= assignment wins and an empty Environment= resets the list.
+// ok is false when it cannot be told.
 func systemdApplyConfigHome(unit, value string) (string, bool) {
 	inService := false
 	for _, raw := range strings.Split(unit, "\n") {
