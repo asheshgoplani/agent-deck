@@ -66,7 +66,7 @@ func codexApprovalRequest(lines []string, menuStart int) (request, display strin
 	for i := 0; i < menuStart; i++ {
 		if codexApprovalHeaders[strings.TrimSpace(lines[i])] {
 			if header >= 0 {
-				return "", false
+				return "", "", false
 			}
 			header = i
 		}
