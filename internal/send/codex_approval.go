@@ -162,7 +162,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	deadline := time.Now().Add(opts.VerifyTimeout)
 	cleared := 0
 	for {
-		current, captureErr := captureCodexApprovalPrompt(target)
+		current, overlay, captureErr := readCodexApprovalPrompt(target)
 		if captureErr == nil && opts.ExpectedFingerprint == "" {
 			if current == nil {
 				result.Verified = true
@@ -175,13 +175,14 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 			}
 		}
 		// With ExpectedFingerprint only a full read confirms: two reads in a
-		// row with no overlay, or a complete request with another fingerprint.
-		// A partial frame (no header, a broken menu) confirms nothing.
+		// row with no part of an overlay on screen (no header, no menu row),
+		// or a complete request with another fingerprint. A partial frame
+		// confirms nothing.
 		if captureErr != nil {
 			cleared = 0
 		} else if opts.ExpectedFingerprint != "" {
 			switch {
-			case current == nil:
+			case current == nil && !overlay:
 				if cleared++; cleared >= 2 {
 					result.Verified = true
 					return result, nil
@@ -225,16 +226,24 @@ func (opts CodexApprovalOptions) menu(prompt *codexApprovalPrompt) *codexApprova
 }
 
 func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, error) {
+	prompt, _, err := readCodexApprovalPrompt(target)
+	return prompt, err
+}
+
+// readCodexApprovalPrompt captures the pane once. overlay reports whether any
+// part of an approval overlay is on screen (see codexApprovalOverlayVisible),
+// even when the prompt itself cannot be detected.
+func readCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, bool, error) {
 	raw, err := target.CapturePaneFresh()
 	if err != nil {
-		return nil, fmt.Errorf("capture Codex pane: %w", err)
+		return nil, false, fmt.Errorf("capture Codex pane: %w", err)
 	}
 	content := tmux.StripANSI(raw)
 	prompt := detectCodexApprovalPrompt(content)
 	if prompt != nil {
 		prompt.block = parseCodexApprovalBlock(content)
 	}
-	return prompt, nil
+	return prompt, prompt != nil || codexApprovalOverlayVisible(content), nil
 }
 
 // detectCodexApprovalPrompt recognizes only a live numbered approval overlay.

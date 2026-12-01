@@ -195,6 +195,9 @@ func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *test
 		{name: "partial frame with another detector fingerprint", after: []string{partial}},
 		{name: "one empty read, then the prompt again", after: []string{"", x}},
 		{name: "two empty reads", after: []string{"", ""}, wantVerified: true},
+		{name: "header and the selected row only", after: []string{"  Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n"}},
+		{name: "a lone Yes or No row", after: []string{"  2. No, and tell Codex what to do differently (esc)\n"}},
+		{name: "two reads of an ordinary numbered list", after: []string{"• Next steps:\n  1. Install deps\n  2. Run tests\n"}, wantVerified: true},
 		{name: "another full request", after: []string{other}, wantVerified: true, wantNext: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,6 +232,22 @@ func TestApproveCodexPrompt_ExpectedFingerprintChoosesFromTheStrictMenu(t *testi
 		})
 		if err != nil || result.OptionNumber != want.number || result.OptionLabel != want.label || strings.Join(target.sent, ",") != strconv.Itoa(want.number) {
 			t.Fatalf("choice %s: err=%v result=%+v sent=%v, want %+v", choice, err, result, target.sent, want)
+		}
+	}
+}
+
+func TestCodexApprovalOverlayVisible(t *testing.T) {
+	for pane, want := range map[string]bool{
+		"": false,
+		"• Done.\n  1. Install deps\n  2. Run tests\n":     false,
+		"› \n  gpt-5.4 · /tmp/project\n":                   false,
+		"  Would you like to run the following command?\n": true,
+		"› 1. Yes, proceed (y)\n":                          true,
+		"  3. No, and tell Codex (esc)\n":                  true,
+		"  2. Yes, and don't ask again (p)\n":              true,
+	} {
+		if got := codexApprovalOverlayVisible(pane); got != want {
+			t.Errorf("codexApprovalOverlayVisible(%q) = %v, want %v", pane, got, want)
 		}
 	}
 }

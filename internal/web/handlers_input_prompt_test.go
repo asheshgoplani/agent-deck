@@ -748,3 +748,52 @@ func TestInputPromptAnswerKeepsAnotherPromptsMarker(t *testing.T) {
 		t.Fatalf("sent keys %v", pane.keys)
 	}
 }
+
+func TestInputPromptKeepsEveryUnconfirmedMarker(t *testing.T) {
+	pane := &approvalPane{}
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane)
+	show := func(text string) { pane.keys, pane.captures, pane.panes, pane.afterKey = nil, 0, []string{text}, text }
+
+	// A, then B, each get an answer whose prompt never clears.
+	for _, text := range []string{approvalPaneA, approvalPaneB} {
+		show(text)
+		wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeAnswerUnconfirmed)
+	}
+	for _, text := range []string{approvalPaneA, approvalPaneB} {
+		show(text)
+		got := env.read(t)
+		if got == nil || !got.Answered {
+			t.Fatalf("an unconfirmed answer was forgotten: %+v", got)
+		}
+		wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+		if len(pane.keys) != 0 {
+			t.Fatalf("sent keys %v", pane.keys)
+		}
+	}
+}
+
+func TestInputPromptUnconfirmedMarkersAreCapped(t *testing.T) {
+	var gate inputPromptSessions
+	const key = "_test\x00capped"
+	for i := 0; i <= inputPromptMaxUnconfirmed; i++ {
+		gate.markUnconfirmed(key, fmt.Sprintf("fp-%d", i))
+	}
+	if n := len(gate.unconfirmed[key]); n != inputPromptMaxUnconfirmed {
+		t.Fatalf("markers = %d, want %d", n, inputPromptMaxUnconfirmed)
+	}
+	if _, answered := gate.observe(key, "fp-0"); answered {
+		t.Fatal("the oldest marker was kept past the cap")
+	}
+	for _, fp := range []string{"fp-1", fmt.Sprintf("fp-%d", inputPromptMaxUnconfirmed)} {
+		if _, answered := gate.observe(key, fp); !answered {
+			t.Fatalf("marker %s was dropped", fp)
+		}
+	}
+	gate.answered(key, "fp-1")
+	if _, answered := gate.observe(key, "fp-1"); answered {
+		t.Fatal("a confirmed answer kept its own marker")
+	}
+	if _, answered := gate.observe(key, "fp-2"); !answered {
+		t.Fatal("a confirmed answer cleared another prompt's marker")
+	}
+}

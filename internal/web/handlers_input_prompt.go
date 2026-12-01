@@ -50,23 +50,29 @@ var (
 // inputPromptGate serializes reading and answering prompts per profile and
 // session, so two taps cannot answer two queued prompts of one session while
 // other sessions stay free. seen numbers the occurrences of a prompt per
-// session (see observe). unconfirmed holds, per session, the request of an
-// answer whose key may have reached the pane without the prompt being seen to
-// clear. That request is never answered again until two reads in a row miss
-// it. locks and seen keep an entry for every session read or answered since
-// the process started, deleted sessions included, so they are bounded by the
-// sessions one server process has served.
+// session (see observe). unconfirmed holds, per session and per request
+// fingerprint, every answer whose key may have reached the pane without the
+// prompt being seen to clear. Such a request is never answered again until
+// two reads in a row show no prompt, or an answer to that same request is
+// confirmed. At most inputPromptMaxUnconfirmed markers are kept per session,
+// the oldest dropped first. locks and seen keep an entry for every session
+// read or answered since the process started, deleted sessions included, so
+// they are bounded by the sessions one server process has served.
 var inputPromptGate inputPromptSessions
 
 // inputPromptNonce keeps prompt ids from one server process out of the next,
 // whose occurrence counters start again.
 var inputPromptNonce = rand.Text()
 
+// inputPromptMaxUnconfirmed caps the unconfirmed markers of one session.
+const inputPromptMaxUnconfirmed = 16
+
 type inputPromptSessions struct {
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
 	seen        map[string]inputPromptOccurrence
-	unconfirmed map[string]*inputPromptUnconfirmed
+	unconfirmed map[string]map[string]*inputPromptUnconfirmed
+	marked      uint64
 }
 
 type inputPromptOccurrence struct {
@@ -75,8 +81,8 @@ type inputPromptOccurrence struct {
 }
 
 type inputPromptUnconfirmed struct {
-	fingerprint string
-	misses      int
+	misses int
+	order  uint64
 }
 
 func inputPromptKey(profile, id string) string {
@@ -104,8 +110,8 @@ func (g *inputPromptSessions) lock(key string) func() {
 // answer was already sent to it. A read that shows no prompt, or another
 // prompt, ends the occurrence, so the same text read again later is a new
 // occurrence with a new number. A prompt cleared and asked again between two
-// reads keeps its number. The unconfirmed marker is dropped only after two
-// reads in a row show no prompt, so one missed frame does not free it.
+// reads keeps its number. Unconfirmed markers are dropped only after two
+// reads in a row show no prompt, so one missed frame does not free them.
 func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -119,18 +125,18 @@ func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	last.fingerprint = fingerprint
 	g.seen[key] = last
 
-	marker := g.unconfirmed[key]
-	if marker == nil {
-		return last.number, false
+	markers := g.unconfirmed[key]
+	for fp, marker := range markers {
+		if fingerprint != "" {
+			marker.misses = 0
+		} else if marker.misses++; marker.misses >= 2 {
+			delete(markers, fp)
+		}
 	}
-	if fingerprint != "" {
-		marker.misses = 0
-		return last.number, marker.fingerprint == fingerprint
-	}
-	if marker.misses++; marker.misses >= 2 {
+	if len(markers) == 0 {
 		delete(g.unconfirmed, key)
 	}
-	return last.number, false
+	return last.number, fingerprint != "" && markers[fingerprint] != nil
 }
 
 // markUnconfirmed records an answer to fingerprint whose key may have reached
@@ -139,9 +145,24 @@ func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.unconfirmed == nil {
-		g.unconfirmed = make(map[string]*inputPromptUnconfirmed)
+		g.unconfirmed = make(map[string]map[string]*inputPromptUnconfirmed)
 	}
-	g.unconfirmed[key] = &inputPromptUnconfirmed{fingerprint: fingerprint}
+	markers := g.unconfirmed[key]
+	if markers == nil {
+		markers = make(map[string]*inputPromptUnconfirmed)
+		g.unconfirmed[key] = markers
+	}
+	g.marked++
+	markers[fingerprint] = &inputPromptUnconfirmed{order: g.marked}
+	for len(markers) > inputPromptMaxUnconfirmed {
+		oldest := ""
+		for fp, marker := range markers {
+			if oldest == "" || marker.order < markers[oldest].order {
+				oldest = fp
+			}
+		}
+		delete(markers, oldest)
+	}
 }
 
 // answered records an answer to fingerprint whose prompt was seen to clear:
@@ -150,8 +171,11 @@ func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
 func (g *inputPromptSessions) answered(key, fingerprint string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if marker := g.unconfirmed[key]; marker != nil && marker.fingerprint == fingerprint {
-		delete(g.unconfirmed, key)
+	if markers := g.unconfirmed[key]; markers != nil {
+		delete(markers, fingerprint)
+		if len(markers) == 0 {
+			delete(g.unconfirmed, key)
+		}
 	}
 	g.retireLocked(key)
 }

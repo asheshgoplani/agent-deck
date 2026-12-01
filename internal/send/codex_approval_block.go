@@ -107,6 +107,26 @@ func parseCodexApprovalBlock(content string) *codexApprovalBlock {
 	}
 }
 
+// codexApprovalOverlayVisible reports whether any part of an approval overlay
+// is on screen: a header line, a selected "› N." row, or a numbered "Yes..." or
+// "No..." option row. An ordinary numbered list in the chat is not a menu row.
+func codexApprovalOverlayVisible(content string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		if codexApprovalHeaders[strings.TrimSpace(line)] {
+			return true
+		}
+		match := codexApprovalOptionPattern.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		label := strings.ToLower(match[3])
+		if strings.TrimSpace(match[1]) != "" || strings.HasPrefix(label, "yes") || strings.HasPrefix(label, "no") {
+			return true
+		}
+	}
+	return false
+}
+
 // unhighlight draws the selected "› N." row as the other rows are drawn.
 func unhighlight(line string) string {
 	rest := strings.TrimLeft(line, " ")
