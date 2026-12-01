@@ -2,6 +2,7 @@ package send
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -115,9 +116,15 @@ func TestApproveCodexPrompt_NumericChoiceMustBeDisplayed(t *testing.T) {
 }
 
 func TestApproveCodexPrompt_RejectsMultiDigitOption(t *testing.T) {
+	// Options must be numbered 1..n, so reaching 10 takes a full menu.
+	var rows []string
+	for n := 3; n <= 9; n++ {
+		rows = append(rows, fmt.Sprintf("  %d. Yes, variant %d", n, n))
+	}
+	rows = append(rows, "  10. No, and tell Codex what to do differently (esc)")
 	prompt := strings.Replace(codexExecApprovalPrompt,
 		"  3. No, and tell Codex what to do differently (esc)",
-		"  10. No, and tell Codex what to do differently (esc)", 1)
+		strings.Join(rows, "\n"), 1)
 	target := &fakeCodexApprovalTarget{captures: []string{prompt}}
 
 	_, err := ApproveCodexPrompt(target, "10", CodexApprovalOptions{})
