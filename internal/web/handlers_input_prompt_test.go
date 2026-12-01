@@ -966,3 +966,79 @@ func TestInputPromptReplyAboveOtherBoxIsNotAnswerable(t *testing.T) {
 		})
 	}
 }
+
+// Another box's header that Codex wraps over two rows (a 46 to 55 column
+// pane) or cuts off with "…", right below a reply or a tool row that holds a
+// copy of the command header. Read as paragraphs, the wrapped or cut header
+// is a second header-like paragraph and the wrapped known phrase is whole
+// again, so the prompt is not answerable and a tap sends nothing. With the
+// tool row as the anchor only the paragraph rule refuses it; with "• Sure."
+// the tool-row rule does too. Built from the real Codex 0.167 capture.
+func TestInputPromptWrappedOtherBoxHeaderIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	history := capture[:strings.Index(capture, "• Running touch")]
+	menu := capture[strings.Index(capture, "› 1."):]
+	copied := "  Would you like to run the following command?\n\n  $ ls\n\n"
+	boxes := map[string]string{
+		"send input to the existing terminal, wrapped": "  Would you like to send input to the existing\n  terminal?\n\n  Input: y\n",
+		"send input to terminal, wrapped":              "  Would you like to send input to\n  terminal?\n\n  Input: y\n",
+		"grant these permissions, wrapped":             "  Would you like to grant these\n  permissions?\n\n  Write: /etc\n",
+		"approve network access, wrapped":              "  Do you want to approve network\n  access to api.example.com?\n\n  Host: api.example.com\n",
+		"send input, cut off with an ellipsis":         "  Would you like to send input to the exis…\n\n  Input: y\n",
+	}
+	for _, anchor := range []string{"• Sure.", "• Running ls"} {
+		for name, box := range boxes {
+			t.Run(anchor+"/"+name, func(t *testing.T) {
+				pane := history + anchor + "\n" + copied + box + "\n" + menu
+				env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+				got := env.read(t)
+				if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+					t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+				}
+				for _, choice := range []string{"1", "2", "3"} {
+					wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+				}
+				if len(env.pane.keys) != 0 {
+					t.Fatalf("sent keys %v", env.pane.keys)
+				}
+			})
+		}
+	}
+}
+
+// The command header is accepted only right under its tool row ("• Running
+// ..."), not under an agent reply or a user message. The real capture, whose
+// header sits under "• Running touch /etc/menuprobe", stays answerable.
+func TestInputPromptHeaderNeedsAToolRowAnchor(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	for name, anchor := range map[string]string{
+		"agent reply":  "• Sure.",
+		"user message": "› run it",
+		"finished run": "• Ran touch /etc/menuprobe",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := strings.Replace(capture, "• Running touch /etc/menuprobe", anchor, 1)
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+			got := env.read(t)
+			if got == nil || got.Answerable {
+				t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+			}
+			wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeNotAnswerable)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("sent keys %v", env.pane.keys)
+			}
+		})
+	}
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{capture}, afterKey: approvalPaneIdle})
+	if got := env.read(t); got == nil || !got.Answerable {
+		t.Fatalf("real capture = %+v, want answerable", got)
+	}
+}

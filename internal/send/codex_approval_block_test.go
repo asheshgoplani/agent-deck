@@ -130,6 +130,12 @@ func TestInspectCodexApprovalPrompt_HeaderMustBeCodexs(t *testing.T) {
 		// header-like row.
 		"reply holding the header above a grant-permissions box": capture[:strings.Index(capture, "• Running touch")] +
 			"• Sure.\n  " + codexApprovalHeader + "\n\n  $ ls\n\n  Would you like to grant these permissions?\n\n  Write: /etc\n\n" + menu,
+		// An agent reply, not a tool row, right above the header.
+		"agent reply as the anchor": strings.Replace(capture, "• Running touch /etc/menuprobe", "• Sure.", 1),
+		// Another box's header wrapped over two rows under a tool row that
+		// holds a copy of the command header.
+		"wrapped send-input header below a copied header": capture[:strings.Index(capture, "• Running touch")] +
+			"• Running ls\n  " + codexApprovalHeader + "\n\n  $ ls\n\n  Would you like to send input to the existing\n  terminal?\n\n" + menu,
 		// An indented row between the history row and the header.
 		"indented row between history and header": strings.Replace(capture, "• Running touch /etc/menuprobe\n",
 			"• Running touch /etc/menuprobe\n  └ waiting for approval\n", 1),

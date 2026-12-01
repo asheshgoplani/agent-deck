@@ -22,8 +22,20 @@ var codexApprovalHeaders = map[string]bool{
 	"Would you like to make the following edits?":  true,
 }
 
-// codexApprovalHeaderLike matches any row shaped like a Codex box header.
-var codexApprovalHeaderLike = regexp.MustCompile(`^(Would you like to|Do you want to) .*\?$`)
+// codexApprovalToolRows gives, per listed header, the tool row Codex draws
+// right above that box: the history row of the pending tool call ("• Running
+// touch /etc/menuprobe" in the real 0.167 capture). Only "• Running " is in
+// this repo's captures and fixtures for a pending call ("• Ran ..." is a
+// finished one). The edits box has no known tool row, so it is never
+// answerable on the web until a capture shows one.
+var codexApprovalToolRows = map[string]string{
+	"Would you like to run the following command?": "• Running ",
+}
+
+// codexApprovalHeaderStarts are the openings of a Codex box header. A
+// paragraph that starts with one, any case, is header-like even when its "?"
+// is on a later row or cut off with "…".
+var codexApprovalHeaderStarts = []string{"would you like to", "do you want to"}
 
 // codexApprovalOtherBoxes are the other approval boxes Codex draws with the
 // same numbered menu, as the maintainer found them in the Codex binary (#3386
@@ -45,22 +57,24 @@ var codexApprovalOtherBoxes = []string{
 //
 // The header must be Codex's own, the first row of its box, not a body line
 // that copies it. Codex draws every row of the box above the menu indented,
-// while its history rows ("• Running ...", "› your message") start in column
-// 0. So the request is shown only when:
+// while its history rows ("• Running ...") start in column 0. So the request
+// is shown only when:
 //   - exactly one header-shaped line sits above the menu (a second one means
 //     a command line copies the header),
-//   - the first non-blank row above that header is a column-0 history row,
-//     with only blank rows between them: the header is the first row of the
-//     box under its history row. A body line of another box (send input,
-//     permissions, ...) has that box's own header and body rows above it,
-//     and a request taller than the pane has only body rows above it, so
-//     both fail here,
+//   - the first non-blank row above that header is the header's tool row
+//     (codexApprovalToolRows, "• Running ..."), with only blank rows between
+//     them: the header is the first row of the box under its own tool call.
+//     A body line of another box has that box's header and body rows above
+//     it, a request taller than the pane has only body rows above it, and an
+//     agent reply ("• Sure.") is not a tool row, so all of these fail here,
 //   - every non-blank line from the header to the menu is indented,
-//   - between that history row and the menu no other header-like row
-//     (codexApprovalHeaderLike) and no row naming another box
-//     (codexApprovalOtherBoxes) appears. An agent reply that ends with a
-//     copy of the header, drawn right above another box, passes the rules
-//     above, but the other box's own header is then a second header-like row.
+//   - between the tool row and the menu, read as paragraphs (each run of
+//     non-blank rows joined with single spaces, so a header Codex wraps over
+//     two rows reads as one), exactly one paragraph is header-like (starts
+//     with codexApprovalHeaderStarts, any case, "?" anywhere or cut off with
+//     "…"), and the joined text names no other box (codexApprovalOtherBoxes).
+//     A header of another box, wrapped, cut with "…" or in a wording not
+//     known here, is a second header-like paragraph.
 func codexApprovalRequest(lines []string, menuStart int) (request, display string, ok bool) {
 	header := -1
 	for i := 0; i < menuStart; i++ {
@@ -78,7 +92,8 @@ func codexApprovalRequest(lines []string, menuStart int) (request, display strin
 	for anchor >= 0 && strings.TrimSpace(lines[anchor]) == "" {
 		anchor--
 	}
-	if anchor < 0 || !(strings.HasPrefix(lines[anchor], "•") || strings.HasPrefix(lines[anchor], codexPromptGlyph)) {
+	toolRow, listed := codexApprovalToolRows[strings.TrimSpace(lines[header])]
+	if anchor < 0 || !listed || !strings.HasPrefix(lines[anchor], toolRow) {
 		return "", "", false
 	}
 	for _, line := range lines[header:menuStart] {
@@ -86,23 +101,47 @@ func codexApprovalRequest(lines []string, menuStart int) (request, display strin
 			return "", "", false
 		}
 	}
+	paragraphs := codexApprovalParagraphs(lines[anchor+1 : menuStart])
 	headerLike := 0
-	for _, line := range lines[anchor+1 : menuStart] {
-		row := strings.TrimSpace(line)
-		if codexApprovalHeaderLike.MatchString(row) {
-			headerLike++
-		}
-		lower := strings.ToLower(row)
-		for _, phrase := range codexApprovalOtherBoxes {
-			if strings.Contains(lower, phrase) {
-				return "", "", false
+	for _, paragraph := range paragraphs {
+		for _, start := range codexApprovalHeaderStarts {
+			if strings.HasPrefix(paragraph, start) {
+				headerLike++
+				break
 			}
 		}
 	}
 	if headerLike != 1 {
 		return "", "", false
 	}
+	joined := strings.Join(paragraphs, " ")
+	for _, phrase := range codexApprovalOtherBoxes {
+		if strings.Contains(joined, phrase) {
+			return "", "", false
+		}
+	}
 	return dedent(lines[header:menuStart]), verbatim(lines[anchor:menuStart]), true
+}
+
+// codexApprovalParagraphs splits rows into paragraphs (runs of non-blank
+// rows), each joined with single spaces and lowercased.
+func codexApprovalParagraphs(rows []string) []string {
+	var paragraphs, current []string
+	flush := func() {
+		if len(current) > 0 {
+			paragraphs = append(paragraphs, strings.ToLower(strings.Join(strings.Fields(strings.Join(current, " ")), " ")))
+			current = nil
+		}
+	}
+	for _, row := range rows {
+		if strings.TrimSpace(row) == "" {
+			flush()
+			continue
+		}
+		current = append(current, row)
+	}
+	flush()
+	return paragraphs
 }
 
 // verbatim joins rows as drawn, dropping only trailing padding and the blank
