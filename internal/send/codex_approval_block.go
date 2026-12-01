@@ -22,30 +22,126 @@ var codexApprovalHeaders = map[string]bool{
 	"Would you like to make the following edits?":  true,
 }
 
-// codexApprovalToolRows gives, per listed header, the tool row Codex draws
-// right above that box: the history row of the pending tool call ("• Running
-// touch /etc/menuprobe" in the real 0.167 capture). Only "• Running " is in
-// this repo's captures and fixtures for a pending call ("• Ran ..." is a
-// finished one). The edits box has no known tool row, so it is never
-// answerable on the web until a capture shows one.
+// codexApprovalToolRows gives, per listed header, the history row Codex
+// draws right above that box for the pending tool call ("• Running touch
+// /etc/menuprobe" in the real 0.167 capture; "• Ran ..." is a finished one).
+// An agent reply that starts with "Running " draws the same way, so this is a
+// cheap extra check, not the main guard: the command box's own rows and menu
+// (codexCommandBoxRows, codexCommandMenu) are. The edits box has no known
+// tool row and is never answerable on the web.
 var codexApprovalToolRows = map[string]string{
 	"Would you like to run the following command?": "• Running ",
 }
 
-// codexApprovalHeaderStarts are the openings of a Codex box header. A
-// paragraph that starts with one, any case, is header-like even when its "?"
-// is on a later row or cut off with "…".
+// codexApprovalHeaderStarts are the openings of a Codex box header. Any row
+// that starts with one, any case, is header-like even when its "?" is on a
+// later row or cut off with "…".
 var codexApprovalHeaderStarts = []string{"would you like to", "do you want to"}
 
-// codexApprovalOtherBoxes are the other approval boxes Codex draws with the
-// same numbered menu, as the maintainer found them in the Codex binary (#3386
-// review 6124510933). Their exact header wording is not in this repo, so a
-// row is matched by these phrases, case ignored, header-shaped or not.
-var codexApprovalOtherBoxes = []string{
-	"send input to the existing terminal",
-	"send input to terminal",
-	"grant these permissions",
-	"approve network access",
+// codexApprovalOtherBoxTitles are the titles of every other approval box in
+// Codex's approval overlay, from openai/codex tag rust-v0.167.2,
+// codex-rs/tui/src/bottom_pane/approval_overlay.rs (ApprovalOverlay
+// build_options). "{}" stands for a templated value. Matched, case ignored,
+// against the joined text from the tool row to the menu, so a title Codex
+// wraps over rows is still found.
+var codexApprovalOtherBoxTitles = []string{
+	"Would you like to send input to the existing terminal?",
+	"Would you like to send input to terminal {}?",
+	"Do you want to approve network access to \"{}\"?",
+	"Would you like to grant these permissions?",
+	"Would you like to make the following edits?",
+	"{} needs your approval.",
+}
+
+var codexApprovalOtherBoxPatterns = func() []*regexp.Regexp {
+	patterns := make([]*regexp.Regexp, 0, len(codexApprovalOtherBoxTitles))
+	for _, title := range codexApprovalOtherBoxTitles {
+		pieces := strings.Split(strings.ToLower(title), "{}")
+		for i := range pieces {
+			pieces[i] = regexp.QuoteMeta(pieces[i])
+		}
+		patterns = append(patterns, regexp.MustCompile(strings.Join(pieces, ".+?")))
+	}
+	return patterns
+}()
+
+// codexApprovalOtherBox reports whether text (lowercased, joined) holds the
+// title of another Codex approval box.
+func codexApprovalOtherBox(text string) bool {
+	for _, pattern := range codexApprovalOtherBoxPatterns {
+		if pattern.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
+// codexCommandBoxLabels are the rows the command box draws between its title
+// and the command, each followed by a blank row (approval_overlay.rs
+// build_header, rust-v0.167.2). The command starts at the "$ " row.
+var codexCommandBoxLabels = []string{"thread: ", "environment: ", "reason: ", "permission rule: "}
+
+// codexCommandMenuLabels are the options the command box can draw
+// (approval_overlay.rs exec_options, rust-v0.167.2, without the network
+// ones), each optionally followed by its shortcut hint, such as " (y)".
+// The first is "Yes, proceed" and the last "No, and tell Codex ...".
+var codexCommandMenuLabels = func() []*regexp.Regexp {
+	hint := `( \([^()]*\))?$`
+	var out []*regexp.Regexp
+	for _, label := range []string{
+		regexp.QuoteMeta("Yes, proceed"),
+		regexp.QuoteMeta("Yes, and don't ask again for commands that start with `") + ".*`",
+		regexp.QuoteMeta("Yes, and don't ask again for this command in this session"),
+		regexp.QuoteMeta("Yes, and allow these permissions for this session"),
+		regexp.QuoteMeta("No, continue without running it"),
+		regexp.QuoteMeta("No, and tell Codex what to do differently"),
+	} {
+		out = append(out, regexp.MustCompile("^"+label+hint))
+	}
+	return out
+}()
+
+// codexCommandMenu reports whether options are the command box's own menu:
+// every label is one the command box draws, the first is "Yes, proceed" and
+// the last is "No, and tell Codex what to do differently". A box with another
+// menu (MCP, network, permissions, edits, a future box) is refused whatever
+// its header says.
+func codexCommandMenu(options []codexApprovalOption) bool {
+	if len(options) < 2 {
+		return false
+	}
+	for _, option := range options {
+		known := false
+		for _, label := range codexCommandMenuLabels {
+			known = known || label.MatchString(option.label)
+		}
+		if !known {
+			return false
+		}
+	}
+	return codexCommandMenuLabels[0].MatchString(options[0].label) &&
+		codexCommandMenuLabels[len(codexCommandMenuLabels)-1].MatchString(options[len(options)-1].label)
+}
+
+// codexCommandBoxRows reports whether the paragraphs between the title and
+// the menu are the command box's own: any of codexCommandBoxLabels, then a
+// paragraph that starts with "$ ", after which everything down to the menu
+// is the command. Any other paragraph before the command, or no command,
+// means another box is mixed in.
+func codexCommandBoxRows(paragraphs []string) bool {
+	for _, paragraph := range paragraphs {
+		if strings.HasPrefix(paragraph, "$ ") {
+			return true
+		}
+		labelled := false
+		for _, label := range codexCommandBoxLabels {
+			labelled = labelled || strings.HasPrefix(paragraph, label)
+		}
+		if !labelled {
+			return false
+		}
+	}
+	return false
 }
 
 // codexApprovalRequest returns the request Codex draws above its menu
@@ -68,14 +164,16 @@ var codexApprovalOtherBoxes = []string{
 //     it, a request taller than the pane has only body rows above it, and an
 //     agent reply ("• Sure.") is not a tool row, so all of these fail here,
 //   - every non-blank line from the header to the menu is indented,
-//   - between the tool row and the menu, read as paragraphs (each run of
-//     non-blank rows joined with single spaces, so a header Codex wraps over
-//     two rows reads as one), exactly one paragraph is header-like (starts
-//     with codexApprovalHeaderStarts, any case, "?" anywhere or cut off with
-//     "…"), and the joined text names no other box (codexApprovalOtherBoxes).
-//     A header of another box, wrapped, cut with "…" or in a wording not
-//     known here, is a second header-like paragraph.
-func codexApprovalRequest(lines []string, menuStart int) (request, display string, ok bool) {
+//   - the menu is the command box's own (codexCommandMenu) and the rows
+//     between the title and the menu are the command box's own
+//     (codexCommandBoxRows). These two tie the card to the box being
+//     answered, whatever header another box has,
+//   - as defence in depth: exactly one row from the tool row to the menu is
+//     header-like (starts with codexApprovalHeaderStarts, any case), and the
+//     text from the tool row to the menu, read as paragraphs (each run of
+//     non-blank rows joined with single spaces), holds no other box's title
+//     (codexApprovalOtherBoxTitles), wrapped or not.
+func codexApprovalRequest(lines []string, menuStart int, options []codexApprovalOption) (request, display string, ok bool) {
 	header := -1
 	for i := 0; i < menuStart; i++ {
 		if codexApprovalHeaders[strings.TrimSpace(lines[i])] {
@@ -101,11 +199,14 @@ func codexApprovalRequest(lines []string, menuStart int) (request, display strin
 			return "", "", false
 		}
 	}
-	paragraphs := codexApprovalParagraphs(lines[anchor+1 : menuStart])
+	if !codexCommandMenu(options) || !codexCommandBoxRows(codexApprovalParagraphs(lines[header+1:menuStart])) {
+		return "", "", false
+	}
 	headerLike := 0
-	for _, paragraph := range paragraphs {
+	for _, line := range lines[anchor+1 : menuStart] {
+		row := strings.ToLower(strings.TrimSpace(line))
 		for _, start := range codexApprovalHeaderStarts {
-			if strings.HasPrefix(paragraph, start) {
+			if strings.HasPrefix(row, start) {
 				headerLike++
 				break
 			}
@@ -114,11 +215,8 @@ func codexApprovalRequest(lines []string, menuStart int) (request, display strin
 	if headerLike != 1 {
 		return "", "", false
 	}
-	joined := strings.Join(paragraphs, " ")
-	for _, phrase := range codexApprovalOtherBoxes {
-		if strings.Contains(joined, phrase) {
-			return "", "", false
-		}
+	if codexApprovalOtherBox(strings.Join(codexApprovalParagraphs(lines[anchor+1:menuStart]), " ")) {
+		return "", "", false
 	}
 	return dedent(lines[header:menuStart]), verbatim(lines[anchor:menuStart]), true
 }

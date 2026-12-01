@@ -306,7 +306,7 @@ func codexApprovalRequestKey(prompt *codexApprovalPrompt) string {
 func parseCodexApprovalCapture(content string) *codexApprovalPrompt {
 	prompt := detectCodexApprovalPrompt(content)
 	if prompt != nil {
-		prompt.request, prompt.display, prompt.answerable = codexApprovalRequest(strings.Split(content, "\n"), prompt.menuStart)
+		prompt.request, prompt.display, prompt.answerable = codexApprovalRequest(strings.Split(content, "\n"), prompt.menuStart, prompt.options)
 	}
 	return prompt
 }

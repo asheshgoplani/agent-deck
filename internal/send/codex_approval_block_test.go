@@ -404,3 +404,63 @@ func TestApproveCodexPrompt_RewrappedRequestIsStillPending(t *testing.T) {
 		t.Fatalf("a rewrapped pending request confirmed the answer: err=%v result=%+v", err, result)
 	}
 }
+
+// Each check of codexApprovalRequest refuses one shape on its own: in every
+// case below all the other checks pass, so dropping the named check makes
+// the case answerable. The base box is answerable. Built from the real
+// Codex 0.167 capture's history and menu.
+func TestCodexApprovalRequest_EachCheckRefusesAlone(t *testing.T) {
+	capture := realCodexApproval(t)
+	history := capture[:strings.Index(capture, "• Running touch")]
+	menu := realCodexMenu(t)
+	box := func(anchor, between, afterCommand, menu string) string {
+		return history + anchor + "\n\n  " + codexApprovalHeader + "\n\n" + between + "  $ ls\n\n" + afterCommand + menu
+	}
+	networkMenu := "› 1. Yes, just this once (y)\n  2. Yes, and allow this host for this conversation (a)\n" +
+		"  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel\n"
+	if p, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{box("• Running ls", "  Reason: list files\n\n", "", menu)}}); err != nil || p == nil || !p.Answerable {
+		t.Fatalf("base box = %+v, %v; want answerable", p, err)
+	}
+	for name, pane := range map[string]string{
+		// codexApprovalToolRows: an agent reply above the header.
+		"tool row": box("• Sure.", "", "", menu),
+		// codexCommandMenu: a network box's menu under the command header.
+		"command menu": box("• Running ls", "", "", networkMenu),
+		// codexCommandBoxRows: a row the command box never draws before "$ ".
+		"command box rows": box("• Running ls", "  Server: docs-server\n\n", "", menu),
+		// The header-like row count: a second "Do you want to" row.
+		"second header-like row": box("• Running ls", "", "  Do you want to proceed?\n\n", menu),
+		// codexApprovalOtherBoxTitles on one row.
+		"other box title": box("• Running ls", "", "  docs-server needs your approval.\n\n", menu),
+		// codexApprovalOtherBoxTitles only after joining rows: no single row
+		// holds the title.
+		"other box title wrapped": box("• Running ls", "", "  docs-server needs your\n  approval.\n\n", menu),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if detectCodexApprovalPrompt(pane) == nil {
+				t.Fatal("fixture lost the live menu")
+			}
+			p, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
+			if err != nil || p == nil || p.Answerable {
+				t.Fatalf("prompt = %+v, err = %v; want not answerable", p, err)
+			}
+		})
+	}
+}
+
+func TestCodexApprovalOtherBoxTitles(t *testing.T) {
+	for text, want := range map[string]bool{
+		"would you like to send input to the existing terminal?":  true,
+		"would you like to send input to terminal 42?":            true,
+		`do you want to approve network access to "example.com"?`: true,
+		"would you like to grant these permissions?":              true,
+		"would you like to make the following edits?":             true,
+		"docs-server needs your approval.":                        true,
+		"would you like to run the following command?":            false,
+		"$ ls -la": false,
+	} {
+		if got := codexApprovalOtherBox(text); got != want {
+			t.Errorf("codexApprovalOtherBox(%q) = %v, want %v", text, got, want)
+		}
+	}
+}

@@ -28,7 +28,7 @@ const approvalPaneA = `• Running curl https://example.com
   $ curl https://example.com
 
 › 1. Yes, proceed (y)
-  2. Yes, and don't ask again for commands that start with curl (p)
+  2. Yes, and don't ask again for commands that start with ` + "`curl`" + ` (p)
   3. No, and tell Codex what to do differently (esc)
 `
 
@@ -208,7 +208,7 @@ func TestInputPromptRead(t *testing.T) {
 			}
 			want := []inputPromptOption{
 				{Choice: "1", Label: "Yes, proceed (y)"},
-				{Choice: "2", Label: "Yes, and don't ask again for commands that start with curl (p)"},
+				{Choice: "2", Label: "Yes, and don't ask again for commands that start with `curl` (p)"},
 				{Choice: "3", Label: "No, and tell Codex what to do differently (esc)"},
 			}
 			if fmt.Sprint(got.Options) != fmt.Sprint(want) {
@@ -1040,5 +1040,37 @@ func TestInputPromptHeaderNeedsAToolRowAnchor(t *testing.T) {
 	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{capture}, afterKey: approvalPaneIdle})
 	if got := env.read(t); got == nil || !got.Answerable {
 		t.Fatalf("real capture = %+v, want answerable", got)
+	}
+}
+
+// Codex's MCP elicitation box ("<server> needs your approval.", body
+// "Server: <server>" and the server's message, options "Yes, provide the
+// requested info" / "No, but continue without it" / "Cancel this request",
+// approval_overlay.rs at rust-v0.167.2) drawn right below an agent reply that
+// starts "Running " (so it draws like a tool row) and holds a copy of the
+// command header and a command. The menu is not the command box's, so the
+// prompt is not answerable and a tap sends nothing. Built from the real Codex
+// 0.167 capture's history.
+func TestInputPromptMCPBoxBelowRunningReplyIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	pane := capture[:strings.Index(capture, "• Running touch")] +
+		"• Running the tests now.\n  Would you like to run the following command?\n\n  $ ls\n\n" +
+		"  docs-server needs your approval.\n\n  Server: docs-server\n\n  The server asks for your API token.\n\n" +
+		"› 1. Yes, provide the requested info (y)\n  2. No, but continue without it (n)\n  3. Cancel this request (c)\n\n" +
+		"  Press enter to confirm or esc to cancel\n"
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+	got := env.read(t)
+	if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+		t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+	}
+	for _, choice := range []string{"1", "2", "3"} {
+		wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+	}
+	if len(env.pane.keys) != 0 {
+		t.Fatalf("sent keys %v", env.pane.keys)
 	}
 }
