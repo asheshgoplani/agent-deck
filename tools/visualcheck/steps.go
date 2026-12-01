@@ -635,6 +635,14 @@ func stepDetachShell(w *widthRun) error {
 	}, 8*time.Second); err != nil {
 		return fmt.Errorf("preview never refreshed to shell-live's post-clear pane after detach: %w\nlast frame:\n%s", err, last)
 	}
+	// The "restarted into" toast from stepUpdateBanner auto-dismisses 5s after
+	// the restart. Steps 12 and 13 take anywhere from a few seconds to well
+	// over five depending on machine load, so a frame captured here either
+	// has the toast or does not. Wait for it to clear, as 14-fork does, so
+	// the golden never depends on how long the steps took.
+	if err := waitRestartToastGone(w, 15*time.Second); err != nil {
+		return err
+	}
 	w.capture("13-detach-shell")
 	return nil
 }
@@ -690,10 +698,9 @@ func stepFork(w *widthRun) error {
 		return fmt.Errorf("forked client did not settle: %w", err)
 	}
 	// The "restarted into" footer toast from stepUpdateBanner dismisses itself
-	// 5s after the restart. 13-detach-shell's golden is captured with it up and
-	// this one without; on a fast run the fork settles inside that window and
-	// the frame picks the toast up, on a slow one it does not. Wait for it to
-	// clear so the frame never depends on how long the steps took.
+	// 5s after the restart. On a fast run the fork settles inside that window
+	// and the frame would pick the toast up, on a slow one it would not. Wait
+	// for it to clear so the frame never depends on how long the steps took.
 	if err := waitRestartToastGone(w, 15*time.Second); err != nil {
 		return err
 	}

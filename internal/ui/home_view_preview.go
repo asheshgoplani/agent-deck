@@ -238,6 +238,10 @@ func renderSimpleMCPLine(b *strings.Builder, mcpInfo *session.MCPInfo, width int
 	b.WriteString("\n")
 }
 
+// remotePreviewNow is the clock the remote preview's field lines read.
+// Tests pin it so a golden does not depend on the time of day it runs.
+var remotePreviewNow = time.Now
+
 func (h *Home) renderRemotePreview(item session.Item, width, height int) string {
 	if item.Type == session.ItemTypeRemoteGroup {
 		h.remoteSessionsMu.RLock()
@@ -279,7 +283,7 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 		if archived, known := h.remoteArchivedCount(item.RemoteName); known && archived > 0 && h.statusFilter != FilterModeArchived {
 			state.Subtitle += fmt.Sprintf(" · %d archived", archived)
 		}
-		state.Body = remotePreviewFieldLines(versionState, Version, sessions, statsResult, hasStats, fields, time.Now(), emptyStateBodyLayout(state, width, height))
+		state.Body = remotePreviewFieldLines(versionState, Version, sessions, statsResult, hasStats, fields, remotePreviewNow(), emptyStateBodyLayout(state, width, height))
 		if poll.LastPollError != "" && h.remotePollSlowLinkUp(item.RemoteName) {
 			state.Body = append([]string{
 				DimStyle.Render("Slow: " + strings.TrimPrefix(h.remoteUpdatingNote(item.RemoteName), "· ")),
