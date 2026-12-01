@@ -1437,6 +1437,12 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
 	requireInputPrompt bool
+	// guardTypedLegOnly lets a guarded send take the Claude messaging
+	// socket when send_transport selects it (issue #3389): the guard then
+	// covers only the typed leg, which a socket refusal still falls back to.
+	// Set only for agent-deck's own wake lines (machineWakeSend); a guarded
+	// send anyone else runs keeps the tmux transport.
+	guardTypedLegOnly bool
 	// guardHold bounds the #1409 hold-and-retry phase: how long an automated
 	// send waits for a non-empty operator draft to clear on its own before
 	// refusing delivery while preserving it.
@@ -1467,6 +1473,7 @@ func sendTuning(noWait, requireInputPrompt bool) sendExecTuning {
 		tun = noWaitSendTuning()
 	}
 	tun.requireInputPrompt = requireInputPrompt
+	tun.guardTypedLegOnly = requireInputPrompt && machineWakeSend()
 	return tun
 }
 
