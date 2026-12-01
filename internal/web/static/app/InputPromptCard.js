@@ -12,6 +12,7 @@ const MESSAGES = {
   ALREADY_ANSWERED: 'An answer was already sent to this prompt. Check the terminal.',
   ANSWER_UNCONFIRMED: 'The answer was sent, but the prompt did not clear. Check the terminal. It will not be sent again.',
   NOT_ANSWERABLE: 'This request cannot be shown in full here. Answer it in the terminal. Nothing was sent.',
+  NOT_SENT: 'The answer could not be sent. Nothing reached Codex. You can try again.',
 }
 
 // Tools the server answered 409 UNSUPPORTED for (not Codex-compatible). The
@@ -106,7 +107,8 @@ export function InputPromptCard({ sessionId, active }) {
       })
       const data = await res.json().catch(() => ({}))
       const code = data.error?.code
-      if (res.ok || code === 'ANSWER_UNCONFIRMED' || res.status >= 500) attempted.current.add(id)
+      // Only NOT_SENT says no key went out. Any other 5xx may have sent one.
+      if (res.ok || code === 'ANSWER_UNCONFIRMED' || (res.status >= 500 && code !== 'NOT_SENT')) attempted.current.add(id)
       if (!mounted.current) return
       if (res.ok) {
         setPrompt(current => current?.id === id ? null : current)

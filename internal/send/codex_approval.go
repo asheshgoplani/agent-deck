@@ -131,7 +131,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		return result, ErrCodexApprovalPromptChanged
 	}
 
-	selected, normalizedChoice, err := selectCodexApprovalOption(first, choice)
+	selected, normalizedChoice, err := selectCodexApprovalOption(opts.menu(first), choice)
 	if err != nil {
 		return result, err
 	}
@@ -149,7 +149,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	if second == nil || second.fingerprint != first.fingerprint || !opts.matches(second) {
 		return result, ErrCodexApprovalPromptChanged
 	}
-	if _, _, err := selectCodexApprovalOption(second, strconv.Itoa(selected.number)); err != nil {
+	if _, _, err := selectCodexApprovalOption(opts.menu(second), strconv.Itoa(selected.number)); err != nil {
 		return result, fmt.Errorf("Codex approval option changed before dispatch: %w", err)
 	}
 
@@ -160,17 +160,38 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	result.KeySent = true
 
 	deadline := time.Now().Add(opts.VerifyTimeout)
+	cleared := 0
 	for {
 		current, captureErr := captureCodexApprovalPrompt(target)
-		if captureErr == nil {
+		if captureErr == nil && opts.ExpectedFingerprint == "" {
 			if current == nil {
 				result.Verified = true
 				return result, nil
 			}
-			if current.fingerprint != first.fingerprint || opts.differs(current) {
+			if current.fingerprint != first.fingerprint {
 				result.Verified = true
 				result.NextPromptSeen = true
 				return result, nil
+			}
+		}
+		// With ExpectedFingerprint only a full read confirms: two reads in a
+		// row with no overlay, or a complete request with another fingerprint.
+		// A partial frame (no header, a broken menu) confirms nothing.
+		if captureErr != nil {
+			cleared = 0
+		} else if opts.ExpectedFingerprint != "" {
+			switch {
+			case current == nil:
+				if cleared++; cleared >= 2 {
+					result.Verified = true
+					return result, nil
+				}
+			case current.block != nil && current.block.fingerprint != opts.ExpectedFingerprint:
+				result.Verified = true
+				result.NextPromptSeen = true
+				return result, nil
+			default:
+				cleared = 0
 			}
 		}
 		if !time.Now().Before(deadline) {
@@ -193,11 +214,14 @@ func (opts CodexApprovalOptions) matches(prompt *codexApprovalPrompt) bool {
 	return prompt.block != nil && prompt.block.fingerprint == opts.ExpectedFingerprint
 }
 
-// differs reports whether prompt is positively another complete request than
-// ExpectedFingerprint names. A frame that cannot be read in full is not
-// evidence that the original request cleared.
-func (opts CodexApprovalOptions) differs(prompt *codexApprovalPrompt) bool {
-	return opts.ExpectedFingerprint != "" && prompt.block != nil && prompt.block.fingerprint != opts.ExpectedFingerprint
+// menu is the option menu a choice is taken from: the strict menu of the full
+// request when ExpectedFingerprint is set (matches has already checked that
+// the block exists), else the detector's options as `session approve` uses.
+func (opts CodexApprovalOptions) menu(prompt *codexApprovalPrompt) *codexApprovalPrompt {
+	if opts.ExpectedFingerprint == "" {
+		return prompt
+	}
+	return &codexApprovalPrompt{fingerprint: prompt.fingerprint, options: prompt.block.options}
 }
 
 func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, error) {

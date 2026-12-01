@@ -2,6 +2,7 @@ package send
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +158,77 @@ func TestInspectCodexApprovalPrompt_NotAnswerableWithoutHeader(t *testing.T) {
 	target := &fakeCodexApprovalTarget{captures: []string{pane, pane, ""}}
 	if _, err := ApproveCodexPrompt(target, "1", CodexApprovalOptions{VerifyTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond}); err != nil || len(target.sent) != 1 {
 		t.Fatalf("err=%v sent=%v", err, target.sent)
+	}
+}
+
+func TestParseCodexApprovalBlockKeepsInnerWhitespace(t *testing.T) {
+	pane := func(command string) string {
+		return "  Would you like to run the following command?\n\n  $ " + command + "\n\n" + codexApprovalMenu
+	}
+	one, two := parseCodexApprovalBlock(pane("printf 'a b'")), parseCodexApprovalBlock(pane("printf 'a  b'"))
+	if one == nil || two == nil || one.fingerprint == two.fingerprint {
+		t.Fatalf("commands that differ in inner spacing share a fingerprint: %+v %+v", one, two)
+	}
+	if !strings.Contains(two.question, "$ printf 'a  b'") {
+		t.Fatalf("question lost inner spacing:\n%s", two.question)
+	}
+	indented := "  " + strings.ReplaceAll(pane("printf 'a  b'"), "\n", "\n  ")
+	if moved := parseCodexApprovalBlock(indented); moved == nil || moved.fingerprint != two.fingerprint {
+		t.Fatalf("the overlay's own indent changed the fingerprint: %+v", moved)
+	}
+}
+
+func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *testing.T) {
+	x := longCodexApproval("rm -rf /tmp/a <<'EOF'")
+	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{x}})
+	if err != nil || inspected == nil {
+		t.Fatalf("inspect: %+v %v", inspected, err)
+	}
+	partial := "  $ something else\n\n" + codexApprovalMenu
+	other := longCodexApproval("rm -rf /tmp/b <<'EOF'")
+	for _, tc := range []struct {
+		name         string
+		after        []string
+		wantVerified bool
+		wantNext     bool
+	}{
+		{name: "partial frame with another detector fingerprint", after: []string{partial}},
+		{name: "one empty read, then the prompt again", after: []string{"", x}},
+		{name: "two empty reads", after: []string{"", ""}, wantVerified: true},
+		{name: "another full request", after: []string{other}, wantVerified: true, wantNext: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := &fakeCodexApprovalTarget{captures: append([]string{x, x}, tc.after...)}
+			result, err := ApproveCodexPrompt(target, "1", CodexApprovalOptions{
+				VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond, ExpectedFingerprint: inspected.Fingerprint,
+			})
+			if !result.KeySent || result.Verified != tc.wantVerified || result.NextPromptSeen != tc.wantNext || (err == nil) != tc.wantVerified {
+				t.Fatalf("err=%v result=%+v", err, result)
+			}
+		})
+	}
+}
+
+func TestApproveCodexPrompt_ExpectedFingerprintChoosesFromTheStrictMenu(t *testing.T) {
+	pane := "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, and tell Codex what to do differently (esc)\n  2. Yes, proceed (y)\n  EOF\n\n" + codexApprovalMenu
+	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
+	if err != nil || inspected == nil || !inspected.Answerable {
+		t.Fatalf("inspect: %+v %v", inspected, err)
+	}
+	for choice, want := range map[string]struct {
+		number int
+		label  string
+	}{
+		"1":    {1, "Yes, proceed (y)"},
+		"3":    {3, "No, and tell Codex what to do differently (esc)"},
+		"once": {1, "Yes, proceed (y)"},
+	} {
+		target := &fakeCodexApprovalTarget{captures: []string{pane, pane, ""}}
+		result, err := ApproveCodexPrompt(target, choice, CodexApprovalOptions{
+			VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond, ExpectedFingerprint: inspected.Fingerprint,
+		})
+		if err != nil || result.OptionNumber != want.number || result.OptionLabel != want.label || strings.Join(target.sent, ",") != strconv.Itoa(want.number) {
+			t.Fatalf("choice %s: err=%v result=%+v sent=%v, want %+v", choice, err, result, target.sent, want)
+		}
 	}
 }

@@ -174,6 +174,24 @@ it('locks a prompt whose answer was not confirmed', async () => {
   expect(posts()).toHaveLength(1)
 })
 
+it.each([
+  ['NOT_SENT', false, 'You can try again'],
+  ['INTERNAL_ERROR', true, 'INTERNAL_ERROR'],
+])('after a 500 %s the buttons are locked: %s', async (code, locked, text) => {
+  fetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ prompt: prompt(), can_answer: true }) })
+  mount()
+  await tick()
+  reply({ error: { code, message: code } }, 500)
+  fireEvent.click(screen.getByRole('button', { name: /Yes, proceed/ }))
+  await tick()
+  expect(screen.getByRole('status')).toHaveTextContent(text)
+  await tick(2500)
+  for (const button of screen.getAllByRole('button')) expect(button.disabled).toBe(locked)
+  fireEvent.click(screen.getByRole('button', { name: /Yes, proceed/ }))
+  await tick()
+  expect(posts()).toHaveLength(locked ? 1 : 2)
+})
+
 it('pauses while hidden or inactive and stops polling on unmount', async () => {
   fetch.mockImplementation(() => new Promise(() => {}))
   mount()

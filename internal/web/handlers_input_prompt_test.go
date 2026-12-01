@@ -447,7 +447,7 @@ func TestInputPromptChoiceFailureBeforeKeyStaysAnswerable(t *testing.T) {
 	// Captures: GET, handler read, then ApproveCodexPrompt's first read fails.
 	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle, failCapture: 3})
 	id := env.read(t).ID
-	wantAPIError(t, env.choose(id, "1"), http.StatusInternalServerError, ErrCodeInternalError)
+	wantAPIError(t, env.choose(id, "1"), http.StatusInternalServerError, ErrCodeNotSent)
 	if len(env.pane.keys) != 0 {
 		t.Fatalf("keys = %v, want none", env.pane.keys)
 	}
@@ -696,5 +696,55 @@ func TestInputPromptLogsEachAnswer(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "example.") || strings.Contains(buf.String(), "curl") {
 		t.Fatalf("the log holds request text: %s", buf.String())
+	}
+}
+
+func TestInputPromptRetiresIDWhenThePromptLeavesBeforeTheKey(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		panes   []string
+		wantErr string
+	}{
+		// Captures: GET, handler read, ApproveCodexPrompt's first read (gone), then GET again.
+		{name: "first read before the key", panes: []string{approvalPaneA, approvalPaneA, approvalPaneIdle, approvalPaneA}, wantErr: ErrCodeNoPrompt},
+		// ApproveCodexPrompt's second read (right before the key) finds nothing.
+		{name: "read right before the key", panes: []string{approvalPaneA, approvalPaneA, approvalPaneA, approvalPaneIdle, approvalPaneA}, wantErr: ErrCodePromptChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: tc.panes, afterKey: approvalPaneIdle})
+			old := env.read(t).ID
+			wantAPIError(t, env.choose(old, "1"), http.StatusConflict, tc.wantErr)
+			again := env.read(t)
+			if again == nil || again.ID == old {
+				t.Fatalf("the same question read again kept the retired id: %+v", again)
+			}
+			wantAPIError(t, env.choose(old, "1"), http.StatusConflict, ErrCodePromptChanged)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("a retired id sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}
+
+func TestInputPromptAnswerKeepsAnotherPromptsMarker(t *testing.T) {
+	pane := &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneA}
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane)
+	wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeAnswerUnconfirmed)
+
+	// Prompt B shows and is answered and seen to clear.
+	pane.keys, pane.captures, pane.panes, pane.afterKey = nil, 0, []string{approvalPaneB}, approvalPaneIdle
+	if rr := env.choose(env.read(t).ID, "1"); rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// A is back: its unconfirmed answer still locks it.
+	pane.keys, pane.captures, pane.panes = nil, 0, []string{approvalPaneA}
+	got := env.read(t)
+	if got == nil || !got.Answered {
+		t.Fatalf("answering B freed A: %+v", got)
+	}
+	wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+	if len(pane.keys) != 0 {
+		t.Fatalf("sent keys %v", pane.keys)
 	}
 }

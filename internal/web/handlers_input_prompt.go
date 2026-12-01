@@ -24,6 +24,7 @@ const (
 	ErrCodeUnsupported        = "UNSUPPORTED"
 	ErrCodeUnsupportedSession = "UNSUPPORTED_SESSION"
 	ErrCodeNotAnswerable      = "NOT_ANSWERABLE"
+	ErrCodeNotSent            = "NOT_SENT"
 	ErrCodeNotRunning         = "NOT_RUNNING"
 	ErrCodeNoPrompt           = "NO_PROMPT"
 	ErrCodePromptChanged      = "PROMPT_CHANGED"
@@ -143,12 +144,27 @@ func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
 	g.unconfirmed[key] = &inputPromptUnconfirmed{fingerprint: fingerprint}
 }
 
-// answered records an answer whose prompt was seen to clear: the marker goes
-// and the same text asked again is a new occurrence.
-func (g *inputPromptSessions) answered(key string) {
+// answered records an answer to fingerprint whose prompt was seen to clear:
+// that prompt's unconfirmed marker goes (another prompt's stays) and the same
+// text asked again is a new occurrence.
+func (g *inputPromptSessions) answered(key, fingerprint string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	delete(g.unconfirmed, key)
+	if marker := g.unconfirmed[key]; marker != nil && marker.fingerprint == fingerprint {
+		delete(g.unconfirmed, key)
+	}
+	g.retireLocked(key)
+}
+
+// retire ends the current occurrence, so its id never answers the same text
+// read again. The unconfirmed marker is left alone.
+func (g *inputPromptSessions) retire(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.retireLocked(key)
+}
+
+func (g *inputPromptSessions) retireLocked(key string) {
 	if last, ok := g.seen[key]; ok {
 		last.fingerprint = ""
 		g.seen[key] = last
@@ -354,16 +370,19 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 	result, err := send.ApproveCodexPrompt(target, req.Choice, opts)
 	switch {
 	case errors.Is(err, send.ErrCodexApprovalPromptChanged):
+		// The reads before the key saw no prompt or another one: this id is done.
+		inputPromptGate.retire(gateKey)
 		outcome = "prompt_changed"
 		writeAPIError(w, http.StatusConflict, ErrCodePromptChanged, "the prompt changed, nothing was sent")
 		return
 	case errors.Is(err, send.ErrNoCodexApprovalPrompt):
+		inputPromptGate.retire(gateKey)
 		outcome = "no_prompt"
 		writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 		return
 	case err != nil && !result.KeyAttempted:
 		outcome = "failed_nothing_sent"
-		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt, nothing was sent")
+		writeAPIError(w, http.StatusInternalServerError, ErrCodeNotSent, "failed to answer the prompt, nothing was sent")
 		return
 	case err != nil:
 		// The key may have reached the pane: never answer this prompt again.
@@ -377,7 +396,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt; it will not be sent again")
 		return
 	}
-	inputPromptGate.answered(gateKey)
+	inputPromptGate.answered(gateKey, prompt.Fingerprint)
 	outcome = "answered"
 	if result.NextPromptSeen {
 		outcome = "next_prompt"

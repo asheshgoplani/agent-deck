@@ -62,13 +62,13 @@ func parseCodexApprovalBlock(content string) *codexApprovalBlock {
 	for i := menu; i <= end; i++ {
 		match := codexApprovalOptionPattern.FindStringSubmatch(lines[i])
 		if match == nil {
-			options[len(options)-1].label += " " + strings.Join(strings.Fields(lines[i]), " ")
+			options[len(options)-1].label += " " + strings.TrimSpace(lines[i])
 			continue
 		}
 		if match[2] != strconv.Itoa(len(options)+1) {
 			return nil
 		}
-		options = append(options, codexApprovalOption{number: len(options) + 1, label: strings.Join(strings.Fields(match[3]), " ")})
+		options = append(options, codexApprovalOption{number: len(options) + 1, label: match[3]})
 	}
 	hasYes, hasNo := false, false
 	for _, option := range options {
@@ -93,18 +93,27 @@ func parseCodexApprovalBlock(content string) *codexApprovalBlock {
 		return nil
 	}
 
-	var fingerprint []string
-	for i := header; i <= end; i++ {
-		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i]), "›"))
-		if normalized := strings.Join(strings.Fields(line), " "); normalized != "" {
-			fingerprint = append(fingerprint, normalized)
-		}
+	// The fingerprint keeps every character of the request, inner spacing
+	// included. Only the overlay's shared indent, trailing padding and the
+	// "›" highlight (which moves with the arrow keys) are left out.
+	block := make([]string, 0, end-header+1)
+	for _, line := range lines[header : end+1] {
+		block = append(block, unhighlight(line))
 	}
 	return &codexApprovalBlock{
-		fingerprint: fingerprintHash(strings.Join(fingerprint, "\n")),
+		fingerprint: fingerprintHash(dedent(block)),
 		question:    dedent(lines[header:menu]),
 		options:     options,
 	}
+}
+
+// unhighlight draws the selected "› N." row as the other rows are drawn.
+func unhighlight(line string) string {
+	rest := strings.TrimLeft(line, " ")
+	if strings.HasPrefix(rest, "›") {
+		return line[:len(line)-len(rest)] + " " + strings.TrimPrefix(rest, "›")
+	}
+	return line
 }
 
 func fingerprintHash(text string) string {
