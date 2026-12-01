@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,58 @@ const spawnPromptWithheldLine = "[line withheld: it may carry the session prompt
 // shorter than this is matched whole. Shorter runs (single common words) are
 // shared with ordinary error lines too often to tell anything apart.
 const spawnPromptMinRun = 12
+
+// The prompt check reads every line of a text in several forms and turns each
+// prompt into every run of its letters, so its work grows with the size of
+// both. These limits bound it. A text, command or prompt past them is not
+// checked at all: the text or command is replaced whole with a fixed
+// placeholder, so nothing unchecked is ever kept. A pane snapshot or an error
+// string of ordinary size is far below them.
+const (
+	// spawnPromptMaxTextBytes and spawnPromptMaxTextLines bound a text
+	// (pane snapshot, error string, log text) before it is folded.
+	spawnPromptMaxTextBytes = 256 << 10
+	spawnPromptMaxTextLines = 4096
+	// spawnPromptMaxCommandBytes bounds a command before it is parsed and cut.
+	// It is larger than a prompt may be, since a command carries its prompt.
+	spawnPromptMaxCommandBytes = 512 << 10
+	// spawnPromptMaxPromptBytes bounds each prompt, and so the number of its
+	// runs (at most one per letter or digit).
+	spawnPromptMaxPromptBytes = 64 << 10
+	// spawnPromptMaxCutWork bounds the bytes compared while cutting prompts
+	// out of one command (every place a prompt may start costs its length).
+	spawnPromptMaxCutWork = 64 << 20
+)
+
+// spawnPromptTooLargeText replaces a text (error string, log text) too large
+// to check for a prompt.
+const spawnPromptTooLargeText = "[text withheld: too large to check]"
+
+// spawnPromptTooLargePaneOutput replaces a pane snapshot too large to check.
+const spawnPromptTooLargePaneOutput = "[pane output withheld: too large to check]"
+
+// spawnPromptTooLargeCommand replaces a command too large to check.
+const spawnPromptTooLargeCommand = "[command withheld: too large to check]"
+
+// spawnPromptsTooLarge reports whether any of prompts is past the size the
+// check can afford to compare text against.
+func spawnPromptsTooLarge(prompts []string) bool {
+	for _, p := range prompts {
+		if len(p) > spawnPromptMaxPromptBytes {
+			return true
+		}
+	}
+	return false
+}
+
+// spawnPromptTextTooLarge reports whether text, or any of prompts, is past
+// the size the line check can afford.
+func spawnPromptTextTooLarge(text string, prompts []string) bool {
+	if len(text) > spawnPromptMaxTextBytes || spawnPromptsTooLarge(prompts) {
+		return true
+	}
+	return strings.Count(text, "\n") >= spawnPromptMaxTextLines
+}
 
 // spawnPromptTexts returns the prompt texts this spawn may carry: the startup
 // query, the DeepSeek headless task and any extra prompt (StartWithMessage).
@@ -93,8 +146,8 @@ func (i *Instance) armTmuxDiagnosticRedaction(extra ...string) {
 // spawnPromptError is err with every line of its text that may carry one of
 // this spawn's prompts withheld (redactSpawnPromptError), for an error a
 // failed spawn returns: callers log it, write it to a switch journal or show
-// it, so it is a diagnostic like the record. The chain is kept, so errors.Is
-// and errors.As answer as they did for err.
+// it, so it is a diagnostic like the record. errors.Is answers as it did for
+// err.
 func (i *Instance) spawnPromptError(err error, extra ...string) error {
 	return redactSpawnPromptError(err, i.spawnPromptTexts(extra...))
 }
@@ -106,9 +159,8 @@ func (i *Instance) spawnPromptErrorText(err error, extra ...string) string {
 }
 
 // redactSpawnPromptError returns err with every line of its text that may
-// carry one of prompts withheld, for sinks that persist error text. The chain
-// is kept, so errors.Is and errors.As answer as they did for err. err itself
-// comes back when nothing was withheld.
+// carry one of prompts withheld, for sinks that persist error text. errors.Is
+// answers as it did for err. err itself comes back when nothing was withheld.
 func redactSpawnPromptError(err error, prompts []string) error {
 	if err == nil {
 		return nil
@@ -121,13 +173,22 @@ func redactSpawnPromptError(err error, prompts []string) error {
 	return &spawnPromptRedactedError{text: redacted, err: err}
 }
 
+// spawnPromptRedactedError is an error whose text had prompt lines withheld.
+// It has no Unwrap: the error it stands for quotes the prompt, and a caller
+// that prints an unwrapped cause would print it. Is asks the original chain
+// instead, which answers with a bool and hands no error text out. errors.As
+// does not reach the original chain, for the same reason: it would hand out
+// an error that quotes the prompt. No caller of the spawn paths uses it on
+// their errors.
 type spawnPromptRedactedError struct {
 	text string
 	err  error
 }
 
 func (e *spawnPromptRedactedError) Error() string { return e.text }
-func (e *spawnPromptRedactedError) Unwrap() error { return e.err }
+
+// Is reports whether the original error's chain matches target.
+func (e *spawnPromptRedactedError) Is(target error) bool { return errors.Is(e.err, target) }
 
 // redactSpawnPromptCommand is the check every sink that persists a command
 // runs, whatever path handed the command over. A prompt standing as the last
@@ -135,9 +196,21 @@ func (e *spawnPromptRedactedError) Unwrap() error { return e.err }
 // in any shell quoting, is cut out where it is (cutSpawnPromptOccurrences).
 // A command that still carries a long prompt in order after that (spread in
 // a way the cut does not recognise) is withheld whole.
+//
+// A command or prompt past the size limits, or a cut that runs out of its
+// work budget, gives spawnPromptTooLargeCommand instead.
 func redactSpawnPromptCommand(command string, prompts []string) string {
+	if command == "" || len(prompts) == 0 {
+		return command
+	}
+	if len(command) > spawnPromptMaxCommandBytes || spawnPromptsTooLarge(prompts) {
+		return spawnPromptTooLargeCommand
+	}
 	redacted, _ := redactSpawnPromptTail(command, prompts)
-	redacted = cutSpawnPromptOccurrences(redacted, prompts)
+	redacted, ok := cutSpawnPromptOccurrences(redacted, prompts)
+	if !ok {
+		return spawnPromptTooLargeCommand
+	}
 	for _, p := range prompts {
 		// A prompt shorter than spawnPromptMinRun letters and digits is not
 		// looked for this way: its pieces turn up in order in most commands
@@ -159,8 +232,9 @@ func redactSpawnPromptCommand(command string, prompts []string) string {
 // (spawnPromptShellSkeleton). A prompt that starts or ends with a letter or
 // digit must not continue a longer word there, so a short prompt ("ok") is
 // not cut out of the words that contain it ("token"). Markers already in the
-// command are left alone.
-func cutSpawnPromptOccurrences(command string, prompts []string) string {
+// command are left alone. ok is false when the places a prompt may start cost
+// more than spawnPromptMaxCutWork bytes to compare: the cut stopped there.
+func cutSpawnPromptOccurrences(command string, prompts []string) (string, bool) {
 	skel, starts, ends := spawnPromptShellSkeleton(command)
 	type span struct{ from, to int }
 	var protected []span
@@ -173,6 +247,7 @@ func cutSpawnPromptOccurrences(command string, prompts []string) string {
 		from += k + len(spawnPromptCutMarker)
 	}
 	var cuts []span
+	work := 0
 	for _, p := range prompts {
 		needle, _, _ := spawnPromptShellSkeleton(p)
 		needle = strings.TrimSpace(needle)
@@ -189,6 +264,9 @@ func cutSpawnPromptOccurrences(command string, prompts []string) string {
 			k += from
 			end := k + len(needle)
 			from = k + 1
+			if work += len(needle); work > spawnPromptMaxCutWork {
+				return command, false
+			}
 			if isSpawnPromptWordRune(first) && k > 0 {
 				if before, _ := utf8.DecodeLastRuneInString(skel[:k]); isSpawnPromptWordRune(before) {
 					continue
@@ -213,7 +291,7 @@ func cutSpawnPromptOccurrences(command string, prompts []string) string {
 		}
 	}
 	if len(cuts) == 0 {
-		return command
+		return command, true
 	}
 	sort.Slice(cuts, func(a, b int) bool { return cuts[a].from < cuts[b].from })
 	var b strings.Builder
@@ -231,7 +309,7 @@ func cutSpawnPromptOccurrences(command string, prompts []string) string {
 		at = c.to
 	}
 	b.WriteString(command[at:])
-	return b.String()
+	return b.String(), true
 }
 
 // spawnPromptShellSkeleton returns s without the characters shell quoting
@@ -399,9 +477,27 @@ func carriesSpawnPrompt(command, prompt string) bool {
 // it starts and ends a word, so a one-word prompt ("ok") does not withhold the
 // lines of the words that contain it ("token"). A prompt with no letters or
 // digits withholds the lines that contain it whole.
+//
+// A text or prompt past the size limits is not read at all: the whole text
+// comes back as spawnPromptTooLargeText.
 func redactSpawnPromptLines(text string, prompts []string) string {
+	return redactSpawnPromptLinesOr(text, prompts, spawnPromptTooLargeText)
+}
+
+// redactSpawnPromptPaneOutput is redactSpawnPromptLines for a pane snapshot:
+// one too large to check comes back as spawnPromptTooLargePaneOutput.
+func redactSpawnPromptPaneOutput(snapshot string, prompts []string) string {
+	return redactSpawnPromptLinesOr(snapshot, prompts, spawnPromptTooLargePaneOutput)
+}
+
+// redactSpawnPromptLinesOr is redactSpawnPromptLines with tooLarge as what a
+// text past the size limits is replaced with.
+func redactSpawnPromptLinesOr(text string, prompts []string, tooLarge string) string {
 	if text == "" || len(prompts) == 0 {
 		return text
+	}
+	if spawnPromptTextTooLarge(text, prompts) {
+		return tooLarge
 	}
 	lines := strings.Split(text, "\n")
 	withheld := make([]bool, len(lines))

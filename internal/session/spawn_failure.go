@@ -438,8 +438,9 @@ func (i *Instance) watchForFastDeath(command string, gen uint64, wake <-chan str
 			}
 		}
 		// The pane may show the session's prompt (a tool echoing its
-		// startup query): withhold those lines before anything persists.
-		lastSnapshot = redactSpawnPromptLines(lastSnapshot, prompts)
+		// startup query): withhold those lines before anything persists. A
+		// snapshot too large to check is withheld whole.
+		lastSnapshot = redactSpawnPromptPaneOutput(lastSnapshot, prompts)
 		elapsed := time.Since(start).Milliseconds()
 		// A tool the pane itself could not find (the probe's marker, see
 		// spawn_path.go) is named instead of leaving the user to infer it
