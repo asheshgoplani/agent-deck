@@ -392,7 +392,8 @@ func carriesSpawnPrompt(command, prompt string) bool {
 // its accents, or print it escaped (\n, \uXXXX, %XX). So each line is read in
 // several forms (spawnPromptLineViews), and in each the text and every prompt
 // are compared as their letters and digits only, NFKD-normalised and
-// lower-cased, with line breaks and everything else dropped. Every run of
+// lower-cased, with line breaks and everything else dropped (terminal escape
+// sequences too, see stripSpawnPromptTerminalEscapes). Every run of
 // spawnPromptMinRun such characters of a prompt found in the text withholds
 // each line the run touches. A shorter prompt is matched whole, and only where
 // it starts and ends a word, so a one-word prompt ("ok") does not withhold the
@@ -424,7 +425,7 @@ func redactSpawnPromptLines(text string, prompts []string) string {
 		}
 		if len(folded) == 0 {
 			for k, line := range lines {
-				if strings.Contains(line, trimmed) {
+				if strings.Contains(line, trimmed) || strings.Contains(stripSpawnPromptTerminalEscapes(line), trimmed) {
 					withheld[k] = true
 				}
 			}
@@ -441,7 +442,19 @@ func redactSpawnPromptLines(text string, prompts []string) string {
 		matchers = append(matchers, m)
 	}
 
+	// Each view is read twice: as it is, and with terminal escape sequences
+	// and control characters taken out before and after it, so colour codes
+	// or links between the words of an echo (capture-pane -e keeps them) do
+	// not split the prompt. The first reading still sees the text inside an
+	// escape sequence (a window title, a link target).
+	var views []func(string) string
 	for _, view := range spawnPromptLineViews {
+		view := view
+		views = append(views, view, func(line string) string {
+			return stripSpawnPromptTerminalEscapes(view(stripSpawnPromptTerminalEscapes(line)))
+		})
+	}
+	for _, view := range views {
 		st := foldSpawnPromptLines(lines, view)
 		for _, m := range matchers {
 			for k := 0; k+m.run <= len(st.runes); k++ {
@@ -514,6 +527,82 @@ func foldSpawnPromptLines(lines []string, view func(string) string) spawnPromptF
 		}
 	}
 	return st
+}
+
+// stripSpawnPromptTerminalEscapes returns line as a terminal shows it: CSI
+// sequences (colours, cursor moves; ESC [ or 8-bit CSI), OSC, DCS, SOS, PM and
+// APC strings (to BEL, ST or the end of the line), other two-byte ESC
+// sequences are taken out, and every other C0 or C1 control character except
+// tab reads as a space. A sequence cut off by the end of the line is taken out
+// to that end.
+func stripSpawnPromptTerminalEscapes(line string) string {
+	isString := func(r rune) bool {
+		// OSC, DCS, SOS, PM, APC: their 7-bit final after ESC.
+		return r == ']' || r == 'P' || r == 'X' || r == '^' || r == '_'
+	}
+	if !strings.ContainsFunc(line, func(r rune) bool {
+		return (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f)
+	}) {
+		return line
+	}
+	rs := []rune(line)
+	var b strings.Builder
+	skipCSI := func(k int) int {
+		for k < len(rs) && rs[k] >= 0x20 && rs[k] <= 0x3f {
+			k++
+		}
+		if k < len(rs) && rs[k] >= 0x40 && rs[k] <= 0x7e {
+			k++
+		}
+		return k
+	}
+	skipString := func(k int) int {
+		for k < len(rs) {
+			switch {
+			case rs[k] == 0x07 || rs[k] == 0x9c:
+				return k + 1
+			case rs[k] == 0x1b && k+1 < len(rs) && rs[k+1] == '\\':
+				return k + 2
+			case rs[k] == 0x1b:
+				return k
+			}
+			k++
+		}
+		return k
+	}
+	for k := 0; k < len(rs); {
+		r := rs[k]
+		switch {
+		case r == 0x1b:
+			k++
+			switch {
+			case k >= len(rs):
+			case rs[k] == '[':
+				k = skipCSI(k + 1)
+			case isString(rs[k]):
+				k = skipString(k + 1)
+			default:
+				for k < len(rs) && rs[k] >= 0x20 && rs[k] <= 0x2f {
+					k++
+				}
+				if k < len(rs) && rs[k] >= 0x30 && rs[k] <= 0x7e {
+					k++
+				}
+			}
+		case r == 0x9b:
+			k = skipCSI(k + 1)
+		case r == 0x90 || r == 0x98 || r == 0x9d || r == 0x9e || r == 0x9f:
+			k = skipString(k + 1)
+		case (r < 0x20 && r != '\t') || (r >= 0x7f && r <= 0x9f):
+			// A lone control (CR, BS, SO...) reads as a word break.
+			b.WriteByte(' ')
+			k++
+		default:
+			b.WriteRune(r)
+			k++
+		}
+	}
+	return b.String()
 }
 
 // stripSpawnPromptGutter takes a leading gutter off line: up to 6 letters or
