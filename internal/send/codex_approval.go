@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -132,10 +133,30 @@ func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPromp
 	return detectCodexApprovalPrompt(tmux.StripANSI(raw)), nil
 }
 
+// codexApprovalHeaderPattern matches the first line of a Codex approval
+// overlay ("Would you like to run the following command?", "... make the
+// following edits?", "Do you want to approve network access ...?").
+var codexApprovalHeaderPattern = regexp.MustCompile(`^\s*(Would you like to|Do you want to)\b`)
+
+// codexApprovalFooterPattern matches the hint row Codex draws right under the
+// menu in some layouts.
+var codexApprovalFooterPattern = regexp.MustCompile(`^\s*Press enter to confirm`)
+
 // detectCodexApprovalPrompt recognizes only a live numbered approval overlay.
-// Requiring a selected "› N." row plus both affirmative and negative options
-// avoids confusing the ordinary "›" composer or stale approval history for a
-// current decision gate.
+//
+// Options come only from Codex's own menu: the contiguous run of non-blank
+// lines that holds the selected "› N." row. Codex draws the request (and the
+// command text in it) above that run with a blank line between them, so a
+// command line shaped like "1. No, cancel" can never join the menu. The run
+// must consist solely of option rows numbered 1..n in order, exactly one of
+// them selected, plus indented wrap lines of a row; anything else (a repeated
+// or skipped number, a foreign line, a second cursor) makes the menu
+// ambiguous and the prompt is refused (nil), so no key is ever sent to it.
+//
+// The fingerprint covers the whole request: from the overlay header (or the
+// top of the capture when a long request has pushed the header off screen)
+// down to the last menu row. Two requests that differ anywhere in their
+// command text therefore never share a fingerprint.
 func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	lines := strings.Split(content, "\n")
 	start := len(lines) - 40
@@ -155,51 +176,75 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 		return nil
 	}
 
-	blockStart := selectedLine - 12
-	if blockStart < start {
-		blockStart = start
+	// The menu run: contiguous non-blank lines around the selected row.
+	menuStart := selectedLine
+	for menuStart > 0 && strings.TrimSpace(lines[menuStart-1]) != "" {
+		menuStart--
 	}
-	blockEnd := selectedLine + 16
-	if blockEnd >= len(lines) {
-		blockEnd = len(lines) - 1
+	menuEnd := selectedLine
+	for menuEnd+1 < len(lines) && strings.TrimSpace(lines[menuEnd+1]) != "" {
+		menuEnd++
 	}
 
 	var options []codexApprovalOption
-	hasYes := false
-	hasNo := false
-	firstOptionLine := -1
-	lastOptionLine := selectedLine
-	for i := blockStart; i <= blockEnd; i++ {
-		match := codexApprovalOptionPattern.FindStringSubmatch(lines[i])
+	selectedCount := 0
+	labelColumn := -1
+	lastOptionLine := -1
+	for i := menuStart; i <= menuEnd; i++ {
+		line := lines[i]
+		match := codexApprovalOptionPattern.FindStringSubmatchIndex(line)
 		if match == nil {
+			if len(options) > 0 && i == lastOptionLine+1 && codexApprovalFooterPattern.MatchString(line) {
+				// Footer hint directly under the menu; it ends the run.
+				break
+			}
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			if len(options) == 0 || labelColumn < 0 || indent < labelColumn || i != lastOptionLine+1 {
+				return nil
+			}
+			// Wrap line of the previous option's label.
+			last := &options[len(options)-1]
+			last.label = strings.Join(strings.Fields(last.label+" "+line), " ")
+			lastOptionLine = i
 			continue
 		}
-		number, err := strconv.Atoi(match[2])
-		if err != nil {
-			continue
+		if match[2] >= 0 && strings.TrimSpace(line[match[2]:match[3]]) != "" {
+			selectedCount++
 		}
-		label := strings.Join(strings.Fields(match[3]), " ")
-		lower := strings.ToLower(label)
-		hasYes = hasYes || strings.HasPrefix(lower, "yes")
-		hasNo = hasNo || strings.HasPrefix(lower, "no")
+		number, err := strconv.Atoi(line[match[4]:match[5]])
+		if err != nil || number != len(options)+1 {
+			// Repeated, skipped or out-of-order number: ambiguous.
+			return nil
+		}
+		labelColumn = utf8.RuneCountInString(line[:match[6]])
+		label := strings.Join(strings.Fields(line[match[6]:match[7]]), " ")
 		options = append(options, codexApprovalOption{number: number, label: label})
-		if firstOptionLine < 0 {
-			firstOptionLine = i
-		}
 		lastOptionLine = i
 	}
-	if len(options) < 2 || !hasYes || !hasNo {
+	if selectedCount != 1 || len(options) < 2 {
+		return nil
+	}
+	hasYes, hasNo := false, false
+	for _, option := range options {
+		lower := strings.ToLower(option.label)
+		hasYes = hasYes || strings.HasPrefix(lower, "yes")
+		hasNo = hasNo || strings.HasPrefix(lower, "no")
+	}
+	if !hasYes || !hasNo {
 		return nil
 	}
 
-	// Include the stable request context above the menu, not just its generic
-	// option labels, so a queued second approval is recognized as a new prompt.
-	contextStart := firstOptionLine - 12
-	if contextStart < start {
-		contextStart = start
+	// The request block starts at the nearest overlay header above the menu,
+	// or at the top of the capture when the header is not visible.
+	requestStart := 0
+	for i := menuStart - 1; i >= 0; i-- {
+		if codexApprovalHeaderPattern.MatchString(lines[i]) {
+			requestStart = i
+			break
+		}
 	}
 	var fingerprintLines []string
-	for i := contextStart; i <= lastOptionLine; i++ {
+	for i := requestStart; i <= lastOptionLine; i++ {
 		line := strings.TrimSpace(lines[i])
 		line = strings.TrimSpace(strings.TrimPrefix(line, "›"))
 		normalized := strings.Join(strings.Fields(line), " ")
@@ -212,6 +257,21 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 		fingerprint: strings.Join(fingerprintLines, "\n"),
 		options:     options,
 	}
+}
+
+// codexApprovalLabelKeywords returns the part of an option label that Codex
+// itself wrote. Codex quotes the command (or its prefix) in backticks inside
+// some labels; everything from the first to the last backtick is command
+// text and must not decide which choice a label means. Taking only the text
+// outside the outermost pair stays safe when the command itself contains
+// backticks.
+func codexApprovalLabelKeywords(label string) string {
+	first := strings.Index(label, "`")
+	if first < 0 {
+		return label
+	}
+	last := strings.LastIndex(label, "`")
+	return label[:first] + " " + label[last+1:]
 }
 
 func selectCodexApprovalOption(prompt *codexApprovalPrompt, choice string) (codexApprovalOption, string, error) {
@@ -238,7 +298,7 @@ func selectCodexApprovalOption(prompt *codexApprovalPrompt, choice string) (code
 	}
 
 	for _, option := range prompt.options {
-		label := strings.ToLower(option.label)
+		label := strings.ToLower(codexApprovalLabelKeywords(option.label))
 		switch normalized {
 		case "once":
 			if strings.HasPrefix(label, "yes") &&
