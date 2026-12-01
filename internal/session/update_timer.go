@@ -13,7 +13,9 @@ import (
 
 // The automatic install and heal of the update timer (#2472). Every
 // automatic path (`update --unattended`, the TUI's periodic check, the
-// notify daemon at start) goes through AutoEnsureUpdateTimer, so they share
+// notify daemon at start, and while updates are off also the TUI and
+// `web --no-tui` once per process) goes through AutoEnsureUpdateTimer, so
+// they share
 // the gates: [updates] manage_timer, the auto-update suppression a test,
 // CI or script-driven process carries, and update.PlanEnsureTimer's own
 // (unpinnable build, no systemd user session or launchd domain).

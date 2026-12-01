@@ -245,6 +245,8 @@ type unattendedDeps struct {
 	// ensureTimer installs or heals this host's update timer (#2472:
 	// install on first unattended use, migrate a legacy unit). It runs
 	// first, whatever the run then finds, and never changes the exit code.
+	// With automatic updates off it still runs, and then only points a
+	// timer that reads another, updates-on config.toml at this one.
 	ensureTimer func() (update.TimerEnsureResult, error)
 	// sweepRemotes pushes the new version to older remotes when
 	// [updates] auto_update_remotes is on (#2166); it never prompts and
@@ -266,23 +268,17 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	if d.off != "" {
 		fmt.Fprintf(d.out, "Automatic updates are off (%s); nothing checked or installed (run `agent-deck update` to update by hand)\n", d.off)
 		log.Info("unattended_skipped", slog.String("reason", d.off))
+		// The timer heal still runs: with updates off it checks and
+		// installs nothing and only points a timer that reads another,
+		// updates-on config.toml at this one. On macOS a run inside the
+		// timer's own launchd job leaves the plist as it is (it would
+		// unload itself); the next run outside the job rewrites it.
+		ensureTimerForUnattendedRun(d, log)
 		return exitUpdateOK
 	}
 	log.Info("unattended_update_start", slog.String("current", d.version))
 
-	if d.ensureTimer != nil {
-		res, err := d.ensureTimer()
-		switch {
-		case err != nil:
-			fmt.Fprintf(d.out, "Warning: %s failed: %v\n", res.Line(), err)
-			log.Warn("unattended_timer_ensure_failed", slog.String("action", res.Action), slog.String("err", err.Error()))
-		case res.Changed():
-			fmt.Fprintln(d.out, res.Line())
-			log.Info("unattended_timer_ensured", slog.String("action", res.Action), slog.String("kind", res.Status.Kind))
-		default:
-			log.Info("unattended_timer_unchanged", slog.String("action", res.Action), slog.String("reason", res.Reason))
-		}
-	}
+	ensureTimerForUnattendedRun(d, log)
 
 	info, err := d.check()
 	if err != nil {
@@ -389,6 +385,25 @@ func runUnattendedUpdate(d unattendedDeps) int {
 		d.sweepRemotes(info.LatestVersion)
 	}
 	return exitUpdateOK
+}
+
+// ensureTimerForUnattendedRun runs d.ensureTimer, when set, and reports
+// the outcome; it never changes the run's exit code.
+func ensureTimerForUnattendedRun(d unattendedDeps, log *slog.Logger) {
+	if d.ensureTimer == nil {
+		return
+	}
+	res, err := d.ensureTimer()
+	switch {
+	case err != nil:
+		fmt.Fprintf(d.out, "Warning: %s failed: %v\n", res.Line(), err)
+		log.Warn("unattended_timer_ensure_failed", slog.String("action", res.Action), slog.String("err", err.Error()))
+	case res.Changed():
+		fmt.Fprintln(d.out, res.Line())
+		log.Info("unattended_timer_ensured", slog.String("action", res.Action), slog.String("kind", res.Status.Kind))
+	default:
+		log.Info("unattended_timer_unchanged", slog.String("action", res.Action), slog.String("reason", res.Reason))
+	}
 }
 
 // unattendedLogger tags every line of an unattended run with its trigger.

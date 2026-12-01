@@ -1470,6 +1470,7 @@ func main() {
 			watchCtx, stopWatch := context.WithCancel(context.Background())
 			defer stopWatch()
 			startHeadlessAutoInstall(watchCtx)
+			startHeadlessTimerRepoint(watchCtx)
 			startHeadlessSelfRestart(watchCtx, server.Idle)
 			if err := server.Start(); err != nil {
 				logging.ForComponent(logging.CompWeb).Error("web_server_error",
@@ -1721,6 +1722,71 @@ func newHeadlessAutoInstaller(exe string, homebrewManaged func() bool) *update.I
 		Off:            session.AutomaticUpdatesOff,
 		Enabled:        func() bool { return session.GetUpdateSettings().GetAutoInstall() },
 		Log:            webLog,
+	}
+}
+
+// headlessEnsureUpdateTimer is web --no-tui's timer heal; a seam so tests
+// never touch the host's launchd or systemd.
+var headlessEnsureUpdateTimer = session.AutoEnsureUpdateTimer
+
+// headlessTimerRepoint is web --no-tui's timer heal while automatic updates
+// are off: it asks the gate at start and every interval, and the first time
+// it says off it runs the heal once and stops. With updates off the heal
+// checks and installs nothing; it only points a timer that reads another,
+// updates-on config.toml (one installed before the timer carried
+// XDG_CONFIG_HOME reads ~/.config) at this one. With updates on it never
+// heals: the unattended child of an install does that, as before.
+type headlessTimerRepoint struct {
+	off      func() string
+	heal     func(*slog.Logger) (update.TimerEnsureResult, error)
+	interval time.Duration
+	log      *slog.Logger
+}
+
+// newHeadlessTimerRepoint builds it, or nil when the process is test-, CI-
+// or script-driven (update.AutoUpdateSuppressed).
+func newHeadlessTimerRepoint() *headlessTimerRepoint {
+	if reason := headlessAutoUpdateSuppressed(); reason != "" {
+		return nil
+	}
+	return &headlessTimerRepoint{
+		off:      session.AutomaticUpdatesOff,
+		heal:     headlessEnsureUpdateTimer,
+		interval: update.RecheckInterval,
+		log:      logging.ForComponent(logging.CompWeb),
+	}
+}
+
+// run blocks until ctx is done or the one heal has run.
+func (p *headlessTimerRepoint) run(ctx context.Context) {
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	for {
+		if p.off() != "" {
+			res, err := p.heal(p.log)
+			switch {
+			case err != nil:
+				p.log.Warn("headless_update_timer_repoint_failed", slog.String("action", res.Action), slog.String("error", err.Error()))
+			case res.Changed():
+				p.log.Info("headless_update_timer_repointed", slog.String("action", res.Action), slog.String("line", res.Line()))
+			default:
+				p.log.Info("headless_update_timer_repoint_skipped", slog.String("action", res.Action), slog.String("reason", res.Reason))
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// startHeadlessTimerRepoint runs headlessTimerRepoint on its own goroutine
+// until ctx (web --no-tui's watch context) is done.
+func startHeadlessTimerRepoint(ctx context.Context) {
+	if p := newHeadlessTimerRepoint(); p != nil {
+		go p.run(ctx)
 	}
 }
 
