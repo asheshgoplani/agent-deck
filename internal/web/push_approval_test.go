@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +304,54 @@ func TestPushDenyOption(t *testing.T) {
 		if (tc.want == "") == ok || got.Choice != tc.want {
 			t.Fatalf("%q: got %+v %v, want %q", tc.labels, got, ok, tc.want)
 		}
+	}
+}
+
+// The same Deny over a real loopback HTTP server, as the service worker sends
+// it: the token cookie from a tokened visit, same-origin Origin, JSON body.
+// Without the cookie, or without an Origin, nothing is sent.
+func TestPushApprovalDenyOverHTTPWithTokenCookie(t *testing.T) {
+	pane := &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle}
+	env := newPushApprovalEnv(t, inputPromptTestOpts{cfg: Config{WebMutations: true, Token: "secret"}}, pane, codexMenuSession())
+	ts := httptest.NewServer(env.srv.Handler())
+	t.Cleanup(ts.Close)
+	ticket, choice := env.ticketFor(t, pushEndpointA)
+	body := `{"ticket":"` + ticket + `","choice":"` + choice + `","endpoint":"` + pushEndpointA + `"}`
+	post := func(client *http.Client, origin string) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/push/answer", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if code := post(&http.Client{}, ts.URL); code != http.StatusUnauthorized {
+		t.Fatalf("no cookie = %d, want 401", code)
+	}
+	jar, _ := cookiejar.New(nil)
+	phone := &http.Client{Jar: jar}
+	resp, err := phone.Get(ts.URL + "/healthz?token=secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if code := post(phone, ""); code != http.StatusForbidden {
+		t.Fatalf("no Origin = %d, want 403", code)
+	}
+	if len(pane.keys) != 0 {
+		t.Fatalf("refused requests sent keys %v", pane.keys)
+	}
+	if code := post(phone, ts.URL); code != http.StatusOK {
+		t.Fatalf("Deny with cookie = %d, want 200", code)
+	}
+	if fmt.Sprint(pane.keys) != "[3]" {
+		t.Fatalf("keys = %v, want exactly [3]", pane.keys)
 	}
 }
