@@ -254,12 +254,25 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 		return nil
 	}
 
-	// A second cursor row above the menu means the block found is not
-	// provably Codex's live menu (for example a menu-shaped block drawn
-	// inside a wrapped option label below the real cursor row). Refuse.
+	// A cursor row, or a Codex-style "N. Yes ..." / "N. No ..." row in the
+	// number column, above the menu means the block found is not provably
+	// Codex's live menu: it can be a menu-shaped block drawn inside a wrapped
+	// option label, which always leaves Codex's own earlier rows above it.
+	// Refuse. (Other numbered lines, such as a list in the agent's reply, are
+	// left alone.)
 	for i := 0; i < menuStart; i++ {
-		if match := codexApprovalOptionPattern.FindStringSubmatchIndex(lines[i]); match != nil && match[2] == 0 {
+		match := codexApprovalOptionPattern.FindStringSubmatchIndex(lines[i])
+		if match == nil {
+			continue
+		}
+		if match[2] == 0 {
 			return nil
+		}
+		if utf8.RuneCountInString(lines[i][:match[4]]) == codexApprovalNumberColumn {
+			lower := strings.ToLower(lines[i][match[6]:match[7]])
+			if strings.HasPrefix(lower, "yes") || strings.HasPrefix(lower, "no") {
+				return nil
+			}
 		}
 	}
 
@@ -267,14 +280,17 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	// header cannot be told apart from command text that copies it, and the
 	// capture is only the visible pane, so starting anywhere below line 0
 	// could leave command lines out.
-	var fingerprintLines []string
+	// Lines are kept as drawn (spacing inside a command can change its
+	// meaning). Only the cursor is blanked, so moving the highlight between
+	// rows does not make the same request look new, and trailing padding is
+	// dropped.
+	fingerprintLines := make([]string, 0, lastOptionLine+1)
 	for i := 0; i <= lastOptionLine; i++ {
-		line := strings.TrimSpace(lines[i])
-		line = strings.TrimSpace(strings.TrimPrefix(line, "›"))
-		normalized := strings.Join(strings.Fields(line), " ")
-		if normalized != "" {
-			fingerprintLines = append(fingerprintLines, normalized)
+		line := lines[i]
+		if rest, ok := strings.CutPrefix(line, "›"); ok {
+			line = " " + rest
 		}
+		fingerprintLines = append(fingerprintLines, strings.TrimRight(line, " \t"))
 	}
 
 	return &codexApprovalPrompt{
