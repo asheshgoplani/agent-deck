@@ -22,7 +22,7 @@ func webTokenFileForTest(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("GetAgentDeckDir: %v", err)
 	}
-	return filepath.Join(dir, "web-token")
+	return filepath.Join(dir, "web-default-token")
 }
 
 func readWebTokenFileForTest(t *testing.T, path string) string {

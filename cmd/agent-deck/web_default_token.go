@@ -28,8 +28,11 @@ import (
 // (session.GetAgentDeckDir: ~/.local/share/agent-deck, or ~/.agent-deck on
 // the legacy layout). One file for every profile and port: the auth cookie is
 // per host, not per port, so two loopback servers with different tokens
-// would keep signing each other's browser out.
-const defaultWebTokenFileName = "web-token"
+// would keep signing each other's browser out. Not "web-token": on the
+// legacy layout the guides suggest ~/.agent-deck/web-token for a
+// hand-made --token-file, and a start without that flag must never
+// overwrite it.
+const defaultWebTokenFileName = "web-default-token"
 
 // defaultWebTokenBytes is the random part of a generated token: 32 bytes,
 // 64 hex characters.
@@ -248,7 +251,7 @@ func writeDefaultWebToken(path, token string, replace bool) (written bool, err e
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, fmt.Errorf("creating %s for the web token: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".web-token-*") // mode 0600
+	tmp, err := os.CreateTemp(dir, ".web-default-token-*") // mode 0600
 	if err != nil {
 		return false, fmt.Errorf("writing the web token: %w", err)
 	}

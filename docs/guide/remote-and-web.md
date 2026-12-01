@@ -55,13 +55,13 @@ Open the left menu + browser terminal UI:
 ```bash
 agent-deck web
 # Web server: http://127.0.0.1:8420/?token=<64 hex characters>
-# Web owner token: kept in ~/.local/share/agent-deck/web-token (reused on restart; delete the file to make a new one)
+# Web owner token: kept in ~/.local/share/agent-deck/web-default-token (reused on restart; delete the file to make a new one)
 ```
 
 The web server always requires an owner token. With no `--token` or
 `--token-file` on a loopback `--listen` (the default), it generates a random
-one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in `web-token`
-in the agent-deck data directory (`~/.local/share/agent-deck`, or
+one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in
+`web-default-token` in the agent-deck data directory (`~/.local/share/agent-deck`, or
 `~/.agent-deck` on the legacy layout), and prints the `/?token=` link to open
 on stdout; the TUI also shows that link in its footer for a few seconds. The
 token is printed nowhere else, and the TUI debug log records the link with the
