@@ -54,7 +54,35 @@ Open the left menu + browser terminal UI:
 
 ```bash
 agent-deck web
+# Web server: http://127.0.0.1:8420/?token=<64 hex characters>
+# Web owner token: kept in ~/.local/share/agent-deck/web-token (reused on restart; delete the file to make a new one)
 ```
+
+The web server always requires an owner token. With no `--token` or
+`--token-file` on a loopback `--listen` (the default), it generates a random
+one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in `web-token`
+in the agent-deck data directory (`~/.local/share/agent-deck`, or
+`~/.agent-deck` on the legacy layout), and prints the `/?token=` link to open
+on stdout; the TUI also shows that link in its footer for a few seconds. The
+token is printed nowhere else, and the TUI debug log records the link with the
+token redacted. Open the link once: the browser keeps a 30-day cookie (below).
+The file is created with mode 0600 (its directory 0700) and reused on every
+start, so bookmarks and signed-in browsers keep working. A missing file, or
+one that does not hold a valid token, is replaced by a new token. A token file
+that is a symlink, not a regular file, or group- or world-accessible is
+refused and the server does not start: remove it (a new token is written) or
+`chmod 600` it. Delete the file to rotate the token; every browser then has to
+open the new link. One file serves every profile and port, because the auth
+cookie belongs to the host, not the port.
+
+To keep the old no-token behaviour on a loopback bind, pass `--no-auth`. It
+is unsafe: any local user or process on the machine can read your sessions,
+type into them and start new ones. Every start with `--no-auth` prints a
+multi-line `WARNING` on stderr and a warning in the TUI footer. `--no-auth`
+together with `--token` or `--token-file` is an error, and so is `--no-auth`
+with a non-loopback `--listen`, with or without `--insecure-bind`.
+`--insecure-bind` is unchanged: it only allows a non-loopback bind without a
+token, and on a loopback bind it does not turn the generated token off.
 
 Read-only browser mode (output only):
 

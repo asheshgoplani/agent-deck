@@ -400,6 +400,7 @@ type Home struct {
 	initialSelect       string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
 	initialSelectDone   bool                   // Guard so preselection only fires once
 	startupNotices      []string               // Warnings for the footer once sessions first load (AddStartupNotice)
+	startupSecrets      []string               // Substrings of startupNotices the debug log must not record (AddSecretStartupNotice)
 	previewMode         PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
 	groupViewMode       session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
 	timeFilter          session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')

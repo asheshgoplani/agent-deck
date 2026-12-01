@@ -1437,7 +1437,7 @@ func main() {
 			homeModel.FinalizeUndoableDeletes(3 * time.Second)
 			webMutator.FinalizePendingDeletesWithin(3 * time.Second)
 		})
-		server, err := buildWebServerFromOptions(effectiveProfile, webOptions, liveMenuData, webMutator)
+		server, webStart, err := buildWebServerFromOptions(effectiveProfile, webOptions, liveMenuData, webMutator)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: web server setup failed: %v\n", err)
 			exitCLI(1)
@@ -1449,6 +1449,11 @@ func main() {
 		// weak-token and legacy-token ones in its footer too.
 		if server.WeakOwnerToken() {
 			homeModel.AddStartupNotice(weakOwnerTokenWarning)
+		}
+		// OLD-W-1: the /?token= link and the --no-auth warning. The link
+		// carries the token, which the debug log must not record.
+		for _, n := range webStartupTUINotices(server.Addr(), webStart) {
+			homeModel.AddSecretStartupNotice(n.text, n.secret)
 		}
 		if notice := refusedTokenNotice(server.RefusedAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
@@ -1474,7 +1479,7 @@ func main() {
 			// fallback when MemoryMenuData has no snapshot, so the web UI
 			// reads live data from storage on each request.
 			fmt.Println("Headless mode: TUI disabled")
-			fmt.Printf("Web server: http://%s\n", server.Addr())
+			printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -1508,7 +1513,7 @@ func main() {
 				finishCLITelemetry(1)
 			}
 		}()
-		fmt.Printf("Web server: http://%s\n", server.Addr())
+		printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
 		defer func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

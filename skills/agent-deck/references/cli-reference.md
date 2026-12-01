@@ -275,6 +275,7 @@ agent-deck web [options]
 | `--token-file` | Read the bearer token from a `chmod 600` file instead of argv |
 | `--allowed-host` | Extra exact HTTP `Host` value to accept (repeatable; optional `:port`) |
 | `--insecure-bind` | Allow a non-loopback `--listen` with no `--token`/`--token-file` (unsafe) |
+| `--no-auth` | Run a loopback server with no owner token (unsafe; warns on every start). Without it, a loopback bind with no `--token`/`--token-file` generates a token, keeps it in `web-token` in the agent-deck data dir (0600, reused on restart) and prints the `/?token=` link |
 | `--push` | Enable browser push notifications (turn them on in the web UI's Tweaks panel → Notifications) |
 | `--push-vapid-subject` | VAPID subject for push (default: `mailto:agentdeck@localhost`) |
 | `--push-test-every` | Send a test push at this interval (e.g. `10s`; `0` disables) |

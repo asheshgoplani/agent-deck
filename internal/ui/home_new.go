@@ -676,8 +676,35 @@ func (h *Home) applyStartupNotice() {
 	if len(h.startupNotices) == 0 || h.err != nil {
 		return
 	}
-	h.setError(errors.New(strings.Join(h.startupNotices, " | ")))
+	text := strings.Join(h.startupNotices, " | ")
+	if len(h.startupSecrets) == 0 {
+		h.setError(errors.New(text))
+	} else {
+		// Same as setError, but the debug log gets the text with each
+		// secret replaced: the footer shows it, the log never records it.
+		h.err = errors.New(text)
+		h.errTime = time.Now()
+		logged := text
+		for _, secret := range h.startupSecrets {
+			logged = strings.ReplaceAll(logged, secret, "<redacted>")
+		}
+		uiLog.Error("ui_error", slog.String("err", logged))
+	}
 	h.startupNotices = nil
+	h.startupSecrets = nil
+}
+
+// AddSecretStartupNotice is AddStartupNotice for a notice that carries a
+// secret (the web owner token in its /?token= link): the footer shows the
+// whole text, the debug log records it with the secret redacted.
+func (h *Home) AddSecretStartupNotice(text, secret string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	h.AddStartupNotice(text)
+	if secret != "" {
+		h.startupSecrets = append(h.startupSecrets, secret)
+	}
 }
 
 // SetInitialSelection queues a session to preselect on first render (#709).
