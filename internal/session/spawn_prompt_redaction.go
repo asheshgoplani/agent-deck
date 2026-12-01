@@ -163,30 +163,37 @@ func (i *Instance) spawnPromptErrorText(err error, extra ...string) string {
 
 // redactSpawnPromptError returns err with every line of its text that may
 // carry one of prompts withheld and credential values redacted, for sinks
-// that persist error text. err itself comes back only when neither its text
-// nor the text of any error its chain unwraps to has anything to redact;
-// otherwise the result is a spawnPromptRedactedError, which hands no error of
-// the original chain out.
+// that persist error text.
+//
+// When any of prompts has text, the result is always a
+// spawnPromptRedactedError, even when nothing in the chain looks like it
+// needs redaction: a typed cause can keep the prompt or a credential in a
+// field no text check sees (exec.ExitError keeps the child's stderr), and the
+// redacted error hands no error of the original chain out. Without a prompt,
+// err itself comes back only when neither its text nor the text of any error
+// its chain unwraps to has a credential value to redact.
 func redactSpawnPromptError(err error, prompts []string) error {
 	if err == nil {
 		return nil
 	}
 	text := err.Error()
 	redacted := redactSpawnPromptLines(text, prompts)
-	if redacted == text && spawnPromptChainClean(err, prompts) {
+	if !spawnPromptsPresent(prompts) && redacted == text && spawnPromptChainClean(err, prompts) {
 		return err
 	}
 	return &spawnPromptRedactedError{text: redacted, err: err}
 }
 
 // spawnPromptMaxChainErrors bounds how many errors of a chain
-// spawnPromptChainClean reads. A longer chain counts as not clean.
+// spawnPromptChainClean reads. A longer chain, or one that loops back on
+// itself, counts as not clean.
 const spawnPromptMaxChainErrors = 64
 
 // spawnPromptChainClean reports whether neither err nor any error its chain
-// unwraps to (Unwrap() error and Unwrap() []error) has a text that the line
-// redaction changes: no credential value and no line that may carry one of
-// prompts.
+// unwraps to has a text that the line redaction changes: no credential value
+// and no line that may carry one of prompts. It follows both unwrap forms
+// (Unwrap() error and Unwrap() []error) of every error, each checked on its
+// own, so no child of either form goes unread.
 func spawnPromptChainClean(err error, prompts []string) bool {
 	queue := []error{err}
 	for seen := 0; len(queue) > 0; seen++ {
@@ -202,11 +209,15 @@ func spawnPromptChainClean(err error, prompts []string) bool {
 		if redactSpawnPromptLines(text, prompts) != text {
 			return false
 		}
-		switch u := e.(type) {
-		case interface{ Unwrap() error }:
+		if u, ok := e.(interface{ Unwrap() error }); ok {
 			queue = append(queue, u.Unwrap())
-		case interface{ Unwrap() []error }:
-			queue = append(queue, u.Unwrap()...)
+		}
+		if u, ok := e.(interface{ Unwrap() []error }); ok {
+			children := u.Unwrap()
+			if seen+len(queue)+len(children) >= spawnPromptMaxChainErrors {
+				return false
+			}
+			queue = append(queue, children...)
 		}
 	}
 	return true
