@@ -176,6 +176,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		InsecureBind:        options.insecureBind,
 		TrustedDomains:      session.GetWebTrustedDomains(),
 		ConfirmLinkOpen:     &confirmLinkOpen,
+		OSC52Clipboard:      webOSC52ClipboardMode(os.Stderr),
 		PhoneView:           resolvePhoneView(options),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
@@ -352,6 +353,16 @@ func extractNoTuiFlag(args []string) (bool, []string) {
 }
 
 // resolvePhoneView is --phone-view when given, else [web] phone_view.
+// webOSC52ClipboardMode is the effective `[web] osc52_clipboard` (WUI-1). An
+// unknown value is reported on stderr and served as "gesture".
+func webOSC52ClipboardMode(stderr io.Writer) string {
+	mode, warning := session.GetWebOSC52ClipboardChecked()
+	if warning != "" {
+		fmt.Fprintf(stderr, "Warning: %s\n", warning)
+	}
+	return mode
+}
+
 func resolvePhoneView(options webCommandOptions) bool {
 	if options.phoneViewSet {
 		return options.phoneView

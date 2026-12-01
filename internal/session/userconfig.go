@@ -1136,6 +1136,15 @@ type WebSettings struct {
 	// Setting it false accepts the risk and opens every link directly.
 	ConfirmLinkOpen *bool `toml:"confirm_link_open,omitempty"`
 
+	// OSC52Clipboard decides whether a program in a web-terminal pane may
+	// write the browser clipboard with OSC 52: "off" drops every write,
+	// "gesture" (the default, also used for an empty value) allows a write
+	// only within 2 s of a keypress or click in that terminal, and "on"
+	// allows every write. An unknown value warns at `agent-deck web` start
+	// and acts as "gesture". Clipboard reads (OSC 52 queries) are never
+	// answered in any mode.
+	OSC52Clipboard string `toml:"osc52_clipboard,omitempty"`
+
 	// FileLinkRoots lists directories whose files the web terminal may open
 	// through the deck when a file:// link points into them (issue #2676).
 	// `~` and $VARS expand. Empty (the default) keeps file links off: a click
@@ -5530,6 +5539,48 @@ func GetWebConfirmLinkOpen() bool {
 		return true
 	}
 	return *config.Web.ConfirmLinkOpen
+}
+
+// `[web] osc52_clipboard` modes (WUI-1).
+const (
+	WebOSC52ClipboardOff     = "off"
+	WebOSC52ClipboardGesture = "gesture"
+	WebOSC52ClipboardOn      = "on"
+)
+
+// ParseWebOSC52Clipboard maps a raw `[web] osc52_clipboard` value to a mode.
+// Case and surrounding space are ignored. Empty means the default, gesture.
+// An unknown value also yields gesture, with known=false so the caller can
+// warn.
+func ParseWebOSC52Clipboard(raw string) (mode string, known bool) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "":
+		return WebOSC52ClipboardGesture, true
+	case WebOSC52ClipboardOff, WebOSC52ClipboardGesture, WebOSC52ClipboardOn:
+		return v, true
+	default:
+		return WebOSC52ClipboardGesture, false
+	}
+}
+
+// GetWebOSC52Clipboard returns the effective `[web] osc52_clipboard` mode.
+func GetWebOSC52Clipboard() string {
+	mode, _ := GetWebOSC52ClipboardChecked()
+	return mode
+}
+
+// GetWebOSC52ClipboardChecked is GetWebOSC52Clipboard plus a warning line
+// ("" when none) for a value it did not recognise.
+func GetWebOSC52ClipboardChecked() (mode, warning string) {
+	config, err := LoadUserConfig()
+	if err != nil || config == nil {
+		return WebOSC52ClipboardGesture, ""
+	}
+	mode, known := ParseWebOSC52Clipboard(config.Web.OSC52Clipboard)
+	if !known {
+		warning = fmt.Sprintf("[web] osc52_clipboard %q is not off, gesture or on; using gesture", config.Web.OSC52Clipboard)
+	}
+	return mode, warning
 }
 
 // NormalizeTrustedDomains reduces raw `[web].trusted_domains` entries to

@@ -40,6 +40,10 @@ type Config struct {
 	// that are NOT trusted. nil means "confirm" — the safe default, so a
 	// Config built without this field never silently disables the prompt.
 	ConfirmLinkOpen *bool
+	// OSC52Clipboard is `[web] osc52_clipboard` (WUI-1): "off", "gesture" or
+	// "on". Empty or anything else is served as "gesture", so a Config built
+	// without it never lets pane output write the clipboard unprompted.
+	OSC52Clipboard string
 	// FileLinkRoots are the absolute `[web] file_link_roots` directories
 	// GET /api/files may read (issue #2676). Empty turns the route off.
 	FileLinkRoots []string
@@ -58,6 +62,17 @@ type Config struct {
 // omitted field keeps the confirm prompt rather than removing it.
 func (c Config) confirmLinkOpen() bool {
 	return c.ConfirmLinkOpen == nil || *c.ConfirmLinkOpen
+}
+
+// osc52Clipboard resolves Config.OSC52Clipboard to the mode the browser
+// enforces, defaulting to "gesture".
+func (c Config) osc52Clipboard() string {
+	switch c.OSC52Clipboard {
+	case "off", "on":
+		return c.OSC52Clipboard
+	default:
+		return "gesture"
+	}
 }
 
 // Server wraps an HTTP server for Agent Deck web mode.

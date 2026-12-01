@@ -4,6 +4,7 @@
 import { signal } from '@preact/signals'
 import { apiFetch } from './api.js'
 import { activeTabSignal } from './uiState.js'
+import { normalizeOsc52Mode } from './terminalClipboard.js'
 
 // Session data from SSE snapshot
 export const sessionsSignal = signal([])
@@ -195,6 +196,9 @@ export const modelCatalogSignal = signal({})
 // arrives.
 export const trustedDomainsSignal = signal([])
 export const confirmLinkOpenSignal = signal(true)
+// `[web].osc52_clipboard` (WUI-1): "off", "gesture" or "on" for OSC 52
+// clipboard writes from a pane. Starts at the default, gesture.
+export const osc52ClipboardSignal = signal('gesture')
 // `[web].file_link_roots` (issue #2676): file:// links under these open through
 // GET /api/files. Empty (the default) keeps the copy-path fallback.
 export const fileLinkRootsSignal = signal([])
@@ -282,6 +286,9 @@ export function applySettings(data) {
   }
   if (typeof data.confirmLinkOpen === 'boolean') {
     confirmLinkOpenSignal.value = data.confirmLinkOpen
+  }
+  if (typeof data.osc52Clipboard === 'string') {
+    osc52ClipboardSignal.value = normalizeOsc52Mode(data.osc52Clipboard)
   }
   if (Array.isArray(data.fileLinkRoots)) {
     fileLinkRootsSignal.value = data.fileLinkRoots
