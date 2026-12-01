@@ -529,7 +529,7 @@ func TestSpawnDiagnostics_StartWithMessageTmuxFailureErrorWithholdsMessage(t *te
 		_ = inst.Kill()
 		t.Fatal("precondition: the spawn must fail at tmux")
 	}
-	if !strings.Contains(err.Error(), "failed to start tmux session") || !errorChainCarriesPrompt(err) {
+	if !strings.Contains(err.Error(), "failed to start tmux session") || !errorWithheldPromptLine(err) {
 		t.Fatalf("precondition: the tmux start error must quote the message, got %v", err)
 	}
 	assertNoPromptText(t, "returned error", err.Error())
@@ -575,7 +575,7 @@ func TestSpawnDiagnostics_StartWithMessagePrepareFailureErrorWithholdsMessage(t 
 		_ = inst.Kill()
 		t.Fatal("precondition: the sandbox setup must fail")
 	}
-	if !errorChainCarriesPrompt(err) {
+	if !errorWithheldPromptLine(err) {
 		t.Fatalf("precondition: the prepare error must quote the message, got %v", err)
 	}
 	assertNoPromptText(t, "returned error", err.Error())
@@ -642,16 +642,12 @@ func TestSpawnDiagnostics_StartWithMessageOwnershipErrorWithholdsMessage(t *test
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
 }
 
-// errorChainCarriesPrompt reports whether err or an error it wraps quotes the
-// prompt: a redacted error still wraps the original, so the precondition that
-// the failure quoted the prompt can be checked after redaction.
-func errorChainCarriesPrompt(err error) bool {
-	for e := err; e != nil; e = errors.Unwrap(e) {
-		if strings.Contains(e.Error(), promptRedactionMarker) {
-			return true
-		}
-	}
-	return false
+// errorWithheldPromptLine reports whether err's text has a line withheld for
+// the prompt: the precondition that the failure quoted the prompt. The raw
+// error is not reachable through the redacted error's chain, so the withheld
+// marker is what shows the redaction ran on a prompt-carrying error.
+func errorWithheldPromptLine(err error) bool {
+	return err != nil && strings.Contains(err.Error(), spawnPromptWithheldLine)
 }
 
 // captureDebugLog points every component logger (the session layer's and the
@@ -714,7 +710,7 @@ func TestSpawnDiagnostics_TmuxStartFailureDebugLogWithholdsPrompt(t *testing.T) 
 				_ = inst.Kill()
 				t.Fatal("precondition: the spawn must fail at tmux")
 			}
-			if !strings.Contains(err.Error(), tc.want) || !errorChainCarriesPrompt(err) {
+			if !strings.Contains(err.Error(), tc.want) || !errorWithheldPromptLine(err) {
 				t.Fatalf("precondition: the tmux error must quote the prompt, got %v", err)
 			}
 			// Callers log the returned error and write it to switch journals.
