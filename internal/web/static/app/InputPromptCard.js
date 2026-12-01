@@ -11,12 +11,23 @@ const MESSAGES = {
   NO_PROMPT: 'The prompt is gone, nothing was sent.',
   ALREADY_ANSWERED: 'An answer was already sent to this prompt. Check the terminal.',
   ANSWER_UNCONFIRMED: 'The answer was sent, but the prompt did not clear. Check the terminal. It will not be sent again.',
+  NOT_ANSWERABLE: 'This request cannot be shown in full here. Answer it in the terminal. Nothing was sent.',
+}
+
+// Tools the server answered 409 UNSUPPORTED for (not Codex-compatible). The
+// menu only names a session's tool, so the server decides, once per tool and
+// page load.
+const unsupportedTools = new Set()
+
+export function forgetUnsupportedTools() {
+  unsupportedTools.clear()
 }
 
 // InputPromptCard shows the approval prompt on screen of a local Codex
 // session and answers it with one tap. It never retries an answer on its own.
 export function InputPromptCard({ sessionId, active }) {
-  const codex = menuModelSignal.value.sessions.find(s => s.id === sessionId)?.tool === 'codex'
+  const tool = menuModelSignal.value.sessions.find(s => s.id === sessionId)?.tool
+  const codex = !!tool && !unsupportedTools.has(tool)
   const [prompt, setPrompt] = useState(null)
   const [canAnswer, setCanAnswer] = useState(false)
   const [unsupported, setUnsupported] = useState(false)
@@ -55,7 +66,8 @@ export function InputPromptCard({ sessionId, active }) {
         const res = await fetch(path, { headers: authHeaders(), signal: controller.signal, cache: 'no-store' })
         const data = await res.json()
         if (controller.signal.aborted) return false
-        if (res.status === 409 && data.error?.code === 'UNSUPPORTED') {
+        if (res.status === 409 && ['UNSUPPORTED', 'UNSUPPORTED_SESSION'].includes(data.error?.code)) {
+          if (data.error.code === 'UNSUPPORTED') unsupportedTools.add(tool)
           setUnsupported(true)
           return false
         }
@@ -81,7 +93,7 @@ export function InputPromptCard({ sessionId, active }) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [path, codex, active, visible, unsupported])
+  }, [path, tool, codex, active, visible, unsupported])
 
   async function choose(choice) {
     if (pending || !prompt || attempted.current.has(prompt.id)) return
@@ -113,7 +125,9 @@ export function InputPromptCard({ sessionId, active }) {
   const buttons = canAnswer && mutationsEnabledSignal.value && !readOnlySignal.value
   const locked = pending || !!prompt?.answered || attempted.current.has(prompt?.id)
   return html`<section class="input-prompt-card" aria-label="Approval prompt">
-    ${prompt && html`
+    ${prompt && !prompt.answerable && html`
+      <p class="input-prompt-note">Codex is waiting for an approval that cannot be shown in full here. Answer it in the terminal.</p>`}
+    ${prompt?.answerable && html`
       <pre class="input-prompt-question">${prompt.question}</pre>
       ${buttons
         ? html`<div class="input-prompt-options" role="group" aria-label="Answer">

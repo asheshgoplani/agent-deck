@@ -20,8 +20,9 @@ type CodexApprovalTarget interface {
 }
 
 // CodexApprovalOptions controls the bounded post-key verification.
-// ExpectedFingerprint, when set, makes ApproveCodexPrompt send nothing unless
-// the overlay on screen still has that fingerprint.
+// ExpectedFingerprint, when set to a CodexApprovalPrompt.Fingerprint, makes
+// ApproveCodexPrompt send nothing unless both reads before the key show a
+// complete approval request (header to options) with that fingerprint.
 type CodexApprovalOptions struct {
 	VerifyTimeout       time.Duration
 	PollInterval        time.Duration
@@ -35,7 +36,12 @@ var (
 )
 
 // CodexApprovalPrompt is a read-only view of the approval overlay on screen.
+// Answerable is true only when the whole request, from Codex's header line
+// down to a well-formed option menu, was read. Otherwise Question and Options
+// are empty and the prompt must be answered in the terminal. Fingerprint
+// names the whole request when Answerable, else the detector's overlay text.
 type CodexApprovalPrompt struct {
+	Answerable  bool
 	Fingerprint string
 	Question    string
 	Options     []CodexApprovalPromptOption
@@ -58,8 +64,11 @@ func InspectCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPromp
 	if err != nil || prompt == nil {
 		return nil, err
 	}
-	out := &CodexApprovalPrompt{Fingerprint: prompt.fingerprint, Question: prompt.question}
-	for _, option := range prompt.options {
+	if prompt.block == nil {
+		return &CodexApprovalPrompt{Fingerprint: fingerprintHash(prompt.fingerprint)}, nil
+	}
+	out := &CodexApprovalPrompt{Answerable: true, Fingerprint: prompt.block.fingerprint, Question: prompt.block.question}
+	for _, option := range prompt.block.options {
 		out.Options = append(out.Options, CodexApprovalPromptOption{Number: option.number, Label: option.label})
 	}
 	return out, nil
@@ -85,8 +94,10 @@ type codexApprovalOption struct {
 
 type codexApprovalPrompt struct {
 	fingerprint string
-	question    string
 	options     []codexApprovalOption
+	// block is the strict read of the same capture, used only when a caller
+	// passes ExpectedFingerprint.
+	block *codexApprovalBlock
 }
 
 var codexApprovalOptionPattern = regexp.MustCompile(`^\s*(›\s*)?([1-9][0-9]*)\.\s+(.+?)\s*$`)
@@ -116,7 +127,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	if first == nil {
 		return result, ErrNoCodexApprovalPrompt
 	}
-	if opts.ExpectedFingerprint != "" && first.fingerprint != opts.ExpectedFingerprint {
+	if !opts.matches(first) {
 		return result, ErrCodexApprovalPromptChanged
 	}
 
@@ -135,7 +146,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	if err != nil {
 		return result, err
 	}
-	if second == nil || second.fingerprint != first.fingerprint {
+	if second == nil || second.fingerprint != first.fingerprint || !opts.matches(second) {
 		return result, ErrCodexApprovalPromptChanged
 	}
 	if _, _, err := selectCodexApprovalOption(second, strconv.Itoa(selected.number)); err != nil {
@@ -156,7 +167,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 				result.Verified = true
 				return result, nil
 			}
-			if current.fingerprint != first.fingerprint {
+			if current.fingerprint != first.fingerprint || opts.differs(current) {
 				result.Verified = true
 				result.NextPromptSeen = true
 				return result, nil
@@ -172,12 +183,34 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	}
 }
 
+// matches reports whether prompt is the request ExpectedFingerprint names.
+// With no ExpectedFingerprint every prompt matches, as `session approve` has
+// always behaved.
+func (opts CodexApprovalOptions) matches(prompt *codexApprovalPrompt) bool {
+	if opts.ExpectedFingerprint == "" {
+		return true
+	}
+	return prompt.block != nil && prompt.block.fingerprint == opts.ExpectedFingerprint
+}
+
+// differs reports whether prompt is positively another complete request than
+// ExpectedFingerprint names. A frame that cannot be read in full is not
+// evidence that the original request cleared.
+func (opts CodexApprovalOptions) differs(prompt *codexApprovalPrompt) bool {
+	return opts.ExpectedFingerprint != "" && prompt.block != nil && prompt.block.fingerprint != opts.ExpectedFingerprint
+}
+
 func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, error) {
 	raw, err := target.CapturePaneFresh()
 	if err != nil {
 		return nil, fmt.Errorf("capture Codex pane: %w", err)
 	}
-	return detectCodexApprovalPrompt(tmux.StripANSI(raw)), nil
+	content := tmux.StripANSI(raw)
+	prompt := detectCodexApprovalPrompt(content)
+	if prompt != nil {
+		prompt.block = parseCodexApprovalBlock(content)
+	}
+	return prompt, nil
 }
 
 // detectCodexApprovalPrompt recognizes only a live numbered approval overlay.
@@ -246,22 +279,18 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	if contextStart < start {
 		contextStart = start
 	}
-	var fingerprintLines, questionLines []string
+	var fingerprintLines []string
 	for i := contextStart; i <= lastOptionLine; i++ {
 		line := strings.TrimSpace(lines[i])
 		line = strings.TrimSpace(strings.TrimPrefix(line, "›"))
 		normalized := strings.Join(strings.Fields(line), " ")
 		if normalized != "" {
 			fingerprintLines = append(fingerprintLines, normalized)
-			if i < firstOptionLine {
-				questionLines = append(questionLines, line)
-			}
 		}
 	}
 
 	return &codexApprovalPrompt{
 		fingerprint: strings.Join(fingerprintLines, "\n"),
-		question:    strings.Join(questionLines, "\n"),
 		options:     options,
 	}
 }

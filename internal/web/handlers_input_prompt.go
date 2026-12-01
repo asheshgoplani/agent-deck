@@ -6,24 +6,29 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // Error codes of the input-prompt routes. None of them sent a key, except
-// ErrCodeAnswerUnconfirmed.
+// ErrCodeAnswerUnconfirmed. ErrCodeUnsupported is about the session's tool,
+// ErrCodeUnsupportedSession about this one session (SSH).
 const (
-	ErrCodeUnsupported       = "UNSUPPORTED"
-	ErrCodeNotRunning        = "NOT_RUNNING"
-	ErrCodeNoPrompt          = "NO_PROMPT"
-	ErrCodePromptChanged     = "PROMPT_CHANGED"
-	ErrCodeAlreadyAnswered   = "ALREADY_ANSWERED"
-	ErrCodeAnswerUnconfirmed = "ANSWER_UNCONFIRMED"
+	ErrCodeUnsupported        = "UNSUPPORTED"
+	ErrCodeUnsupportedSession = "UNSUPPORTED_SESSION"
+	ErrCodeNotAnswerable      = "NOT_ANSWERABLE"
+	ErrCodeNotRunning         = "NOT_RUNNING"
+	ErrCodeNoPrompt           = "NO_PROMPT"
+	ErrCodePromptChanged      = "PROMPT_CHANGED"
+	ErrCodeAlreadyAnswered    = "ALREADY_ANSWERED"
+	ErrCodeAnswerUnconfirmed  = "ANSWER_UNCONFIRMED"
 )
 
 // Test seams: tests never need a live tmux pane or wait the real verify time.
@@ -38,14 +43,18 @@ var (
 		return nil
 	}
 	inputPromptVerify = send.CodexApprovalOptions{VerifyTimeout: 5 * time.Second}
+	inputPromptLog    = logging.ForComponent(logging.CompWeb)
 )
 
 // inputPromptGate serializes reading and answering prompts per profile and
 // session, so two taps cannot answer two queued prompts of one session while
-// other sessions stay free. unconfirmed holds, per session, the prompt id of
-// an answer whose key may have reached the pane without the prompt being seen
-// to clear. That prompt is never answered again. seen numbers the occurrences
-// of a prompt per session (see observe).
+// other sessions stay free. seen numbers the occurrences of a prompt per
+// session (see observe). unconfirmed holds, per session, the request of an
+// answer whose key may have reached the pane without the prompt being seen to
+// clear. That request is never answered again until two reads in a row miss
+// it. locks and seen keep an entry for every session read or answered since
+// the process started, deleted sessions included, so they are bounded by the
+// sessions one server process has served.
 var inputPromptGate inputPromptSessions
 
 // inputPromptNonce keeps prompt ids from one server process out of the next,
@@ -55,8 +64,8 @@ var inputPromptNonce = rand.Text()
 type inputPromptSessions struct {
 	mu          sync.Mutex
 	locks       map[string]*sync.Mutex
-	unconfirmed map[string]string
 	seen        map[string]inputPromptOccurrence
+	unconfirmed map[string]*inputPromptUnconfirmed
 }
 
 type inputPromptOccurrence struct {
@@ -64,24 +73,9 @@ type inputPromptOccurrence struct {
 	number      uint64
 }
 
-// observe records what one read of the pane showed ("" for no prompt) and
-// returns the occurrence number of that prompt. A read that shows no prompt,
-// or another prompt, ends the occurrence, so the same text read again later
-// is a new occurrence with a new number. A prompt cleared and asked again
-// between two reads keeps its number.
-func (g *inputPromptSessions) observe(key, fingerprint string) uint64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.seen == nil {
-		g.seen = make(map[string]inputPromptOccurrence)
-	}
-	last := g.seen[key]
-	if fingerprint != "" && fingerprint != last.fingerprint {
-		last.number++
-	}
-	last.fingerprint = fingerprint
-	g.seen[key] = last
-	return last.number
+type inputPromptUnconfirmed struct {
+	fingerprint string
+	misses      int
 }
 
 func inputPromptKey(profile, id string) string {
@@ -104,23 +98,61 @@ func (g *inputPromptSessions) lock(key string) func() {
 	return l.Unlock
 }
 
-func (g *inputPromptSessions) unconfirmedID(key string) string {
+// observe records what one read of the pane showed ("" for no prompt). It
+// returns the occurrence number of that prompt and whether an unconfirmed
+// answer was already sent to it. A read that shows no prompt, or another
+// prompt, ends the occurrence, so the same text read again later is a new
+// occurrence with a new number. A prompt cleared and asked again between two
+// reads keeps its number. The unconfirmed marker is dropped only after two
+// reads in a row show no prompt, so one missed frame does not free it.
+func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.unconfirmed[key]
+	if g.seen == nil {
+		g.seen = make(map[string]inputPromptOccurrence)
+	}
+	last := g.seen[key]
+	if fingerprint != "" && fingerprint != last.fingerprint {
+		last.number++
+	}
+	last.fingerprint = fingerprint
+	g.seen[key] = last
+
+	marker := g.unconfirmed[key]
+	if marker == nil {
+		return last.number, false
+	}
+	if fingerprint != "" {
+		marker.misses = 0
+		return last.number, marker.fingerprint == fingerprint
+	}
+	if marker.misses++; marker.misses >= 2 {
+		delete(g.unconfirmed, key)
+	}
+	return last.number, false
 }
 
-func (g *inputPromptSessions) setUnconfirmed(key, promptID string) {
+// markUnconfirmed records an answer to fingerprint whose key may have reached
+// the pane.
+func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if promptID == "" {
-		delete(g.unconfirmed, key)
-		return
-	}
 	if g.unconfirmed == nil {
-		g.unconfirmed = make(map[string]string)
+		g.unconfirmed = make(map[string]*inputPromptUnconfirmed)
 	}
-	g.unconfirmed[key] = promptID
+	g.unconfirmed[key] = &inputPromptUnconfirmed{fingerprint: fingerprint}
+}
+
+// answered records an answer whose prompt was seen to clear: the marker goes
+// and the same text asked again is a new occurrence.
+func (g *inputPromptSessions) answered(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.unconfirmed, key)
+	if last, ok := g.seen[key]; ok {
+		last.fingerprint = ""
+		g.seen[key] = last
+	}
 }
 
 type inputPromptOption struct {
@@ -129,11 +161,14 @@ type inputPromptOption struct {
 }
 
 type inputPrompt struct {
-	ID       string              `json:"id"`
-	Kind     string              `json:"kind"`
-	Question string              `json:"question"`
-	Options  []inputPromptOption `json:"options"`
-	Answered bool                `json:"answered,omitempty"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	// Answerable is false when the whole request could not be read: no
+	// question, no options, answer it in the terminal.
+	Answerable bool                `json:"answerable"`
+	Question   string              `json:"question"`
+	Options    []inputPromptOption `json:"options"`
+	Answered   bool                `json:"answered,omitempty"`
 }
 
 // CanAnswer is false when the server would refuse an answer: web mutations
@@ -226,8 +261,12 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load session data")
 		return
 	}
-	if !session.IsCodexCompatible(inst.Tool) || inst.IsSSH() {
-		writeAPIError(w, http.StatusConflict, ErrCodeUnsupported, "input prompts are supported for local Codex sessions only")
+	if !session.IsCodexCompatible(inst.Tool) {
+		writeAPIError(w, http.StatusConflict, ErrCodeUnsupported, "input prompts are supported for Codex sessions only")
+		return
+	}
+	if inst.IsSSH() {
+		writeAPIError(w, http.StatusConflict, ErrCodeUnsupportedSession, "input prompts are supported for local sessions only")
 		return
 	}
 	gateKey := inputPromptKey(profile, inst.ID)
@@ -250,7 +289,6 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 	}
 	if prompt == nil {
 		inputPromptGate.observe(gateKey, "")
-		inputPromptGate.setUnconfirmed(gateKey, "")
 		if choosing {
 			writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 			return
@@ -259,13 +297,15 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	occurrence, answered := inputPromptGate.observe(gateKey, prompt.Fingerprint)
 	view := &inputPrompt{
-		ID:       inputPromptID(profile, inst.ID, prompt.Fingerprint, inputPromptGate.observe(gateKey, prompt.Fingerprint)),
-		Kind:     "codex_approval",
-		Question: prompt.Question,
-		Options:  make([]inputPromptOption, 0, len(prompt.Options)),
+		ID:         inputPromptID(profile, inst.ID, prompt.Fingerprint, occurrence),
+		Kind:       "codex_approval",
+		Answerable: prompt.Answerable,
+		Question:   prompt.Question,
+		Options:    make([]inputPromptOption, 0, len(prompt.Options)),
+		Answered:   answered,
 	}
-	view.Answered = inputPromptGate.unconfirmedID(gateKey) == view.ID
 	for _, option := range prompt.Options {
 		view.Options = append(view.Options, inputPromptOption{Choice: strconv.Itoa(option.Number), Label: option.Label})
 	}
@@ -274,11 +314,28 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// One log line per answer that reached a prompt. No request text.
+	outcome := ""
+	defer func() {
+		option, _ := strconv.Atoi(req.Choice)
+		inputPromptLog.Info("input_prompt_answer",
+			slog.String("session_id", inst.ID),
+			slog.Int("option", option),
+			slog.String("outcome", outcome),
+			slog.String("prompt_id", view.ID[:8]))
+	}()
+	if !view.Answerable {
+		outcome = "not_answerable"
+		writeAPIError(w, http.StatusConflict, ErrCodeNotAnswerable, "this prompt cannot be read in full, answer it in the terminal; nothing was sent")
+		return
+	}
 	if req.PromptID != view.ID {
+		outcome = "prompt_changed"
 		writeAPIError(w, http.StatusConflict, ErrCodePromptChanged, "the prompt changed, nothing was sent")
 		return
 	}
 	if view.Answered {
+		outcome = "already_answered"
 		writeAPIError(w, http.StatusConflict, ErrCodeAlreadyAnswered, "an answer was already sent to this prompt, nothing was sent again")
 		return
 	}
@@ -287,6 +344,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		valid = valid || option.Choice == req.Choice
 	}
 	if !valid {
+		outcome = "invalid_choice"
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "choice is not a displayed option")
 		return
 	}
@@ -296,28 +354,31 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 	result, err := send.ApproveCodexPrompt(target, req.Choice, opts)
 	switch {
 	case errors.Is(err, send.ErrCodexApprovalPromptChanged):
+		outcome = "prompt_changed"
 		writeAPIError(w, http.StatusConflict, ErrCodePromptChanged, "the prompt changed, nothing was sent")
 		return
 	case errors.Is(err, send.ErrNoCodexApprovalPrompt):
+		outcome = "no_prompt"
 		writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 		return
 	case err != nil && !result.KeyAttempted:
+		outcome = "failed_nothing_sent"
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt, nothing was sent")
 		return
 	case err != nil:
 		// The key may have reached the pane: never answer this prompt again.
-		inputPromptGate.setUnconfirmed(gateKey, view.ID)
+		inputPromptGate.markUnconfirmed(gateKey, prompt.Fingerprint)
 		if result.KeySent {
+			outcome = "unconfirmed"
 			writeAPIError(w, http.StatusConflict, ErrCodeAnswerUnconfirmed, "the answer was sent, but the prompt was not seen to clear; it will not be sent again")
 			return
 		}
+		outcome = "failed_maybe_sent"
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt; it will not be sent again")
 		return
 	}
-	// The prompt was seen to clear: the same text asked again is a new occurrence.
-	inputPromptGate.observe(gateKey, "")
-	inputPromptGate.setUnconfirmed(gateKey, "")
-	outcome := "answered"
+	inputPromptGate.answered(gateKey)
+	outcome = "answered"
 	if result.NextPromptSeen {
 		outcome = "next_prompt"
 	}

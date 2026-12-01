@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -71,6 +73,7 @@ type inputPromptTestOpts struct {
 	cfg     Config
 	tool    string
 	stopped bool
+	ssh     bool
 }
 
 func newInputPromptTestServer(t *testing.T, o inputPromptTestOpts, pane *approvalPane) *inputPromptTestEnv {
@@ -82,6 +85,9 @@ func newInputPromptTestServer(t *testing.T, o inputPromptTestOpts, pane *approva
 	}
 	inst := session.NewInstanceWithTool("approve", t.TempDir(), tool)
 	inst.ID = env.id
+	if o.ssh {
+		inst.SSHHost = "build-box"
+	}
 	o.cfg.ListenAddr = "127.0.0.1:0"
 	env.srv = NewServer(o.cfg)
 	service := NewSessionDataService("")
@@ -191,7 +197,7 @@ func TestInputPromptRead(t *testing.T) {
 				}
 				return
 			}
-			if got == nil || got.ID == "" || got.ID != env.read(t).ID || got.Kind != "codex_approval" || got.Answered {
+			if got == nil || got.ID == "" || got.ID != env.read(t).ID || got.Kind != "codex_approval" || !got.Answerable || got.Answered {
 				t.Fatalf("prompt = %+v", got)
 			}
 			if !strings.Contains(got.Question, "$ curl https://example.com") {
@@ -220,6 +226,7 @@ func TestInputPromptReadRefusals(t *testing.T) {
 	}{
 		{name: "unknown session", path: "/api/sessions/missing/input-prompt", wantCode: 404, wantErr: ErrCodeNotFound},
 		{name: "not codex", opts: inputPromptTestOpts{tool: "claude"}, wantCode: 409, wantErr: ErrCodeUnsupported},
+		{name: "ssh session", opts: inputPromptTestOpts{ssh: true}, wantCode: 409, wantErr: ErrCodeUnsupportedSession},
 		{name: "missing token", opts: inputPromptTestOpts{cfg: Config{Token: "secret"}}, wantCode: 401, wantErr: ErrCodeUnauthorized},
 		{name: "wrong method", method: http.MethodPut, wantCode: 405, wantErr: ErrCodeMethodNotAllowed},
 	} {
@@ -348,6 +355,7 @@ func TestInputPromptChoiceRefusals(t *testing.T) {
 		{name: "rate limited", opts: inputPromptTestOpts{cfg: mut}, rateLimited: true, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 429, wantErr: ErrCodeRateLimited},
 		{name: "unknown session", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local, path: "/api/sessions/missing/input-prompt/choice"}, goodID: true, wantCode: 404, wantErr: ErrCodeNotFound},
 		{name: "not codex", opts: inputPromptTestOpts{cfg: mut, tool: "claude"}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 409, wantErr: ErrCodeUnsupported},
+		{name: "ssh session", opts: inputPromptTestOpts{cfg: mut, ssh: true}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 409, wantErr: ErrCodeUnsupportedSession},
 		{name: "not running", opts: inputPromptTestOpts{cfg: mut, stopped: true}, req: inputPromptRequest{origin: local}, goodID: true, wantCode: 409, wantErr: ErrCodeNotRunning},
 		{name: "bad json", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local, body: `{"prompt_id":`}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "missing prompt_id", opts: inputPromptTestOpts{cfg: mut}, req: inputPromptRequest{origin: local, body: `{"choice":"1"}`}, wantCode: 400, wantErr: ErrCodeBadRequest},
@@ -519,4 +527,174 @@ func TestInputPromptOccurrence(t *testing.T) {
 			t.Fatal("prompt ids collide")
 		}
 	})
+}
+
+const approvalMenu = `› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with ` + "`bash`" + ` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+`
+
+// longApprovalPane is a request whose command runs over 12 lines.
+func longApprovalPane(firstLine string) string {
+	var b strings.Builder
+	b.WriteString("• Running bash\n\n  Would you like to run the following command?\n\n")
+	b.WriteString("  $ " + firstLine + "\n")
+	for i := 0; i < 14; i++ {
+		fmt.Fprintf(&b, "      echo step %d\n", i)
+	}
+	b.WriteString("  EOF\n\n")
+	return b.String() + approvalMenu
+}
+
+func TestInputPromptShowsWholeRequest(t *testing.T) {
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{longApprovalPane("bash <<'EOF' # first line")}, afterKey: approvalPaneIdle})
+	got := env.read(t)
+	if got == nil || !got.Answerable {
+		t.Fatalf("prompt = %+v", got)
+	}
+	for _, want := range []string{"Would you like to run the following command?", "$ bash <<'EOF' # first line", "    echo step 0", "    echo step 13", "EOF"} {
+		if !strings.Contains(got.Question, want) {
+			t.Fatalf("question lacks %q:\n%s", want, got.Question)
+		}
+	}
+}
+
+func TestInputPromptRequestsDifferingInFirstLine(t *testing.T) {
+	x, y := longApprovalPane("rm -rf /tmp/a <<'EOF'"), longApprovalPane("rm -rf /tmp/b <<'EOF'")
+	for _, tc := range []struct {
+		name  string
+		panes []string
+	}{
+		// Captures: GET, then the handler's read before the answer.
+		{name: "before the request", panes: []string{x, y}},
+		// Then ApproveCodexPrompt's two reads before the key.
+		{name: "right before the key", panes: []string{x, x, y}},
+		{name: "between confirm and key", panes: []string{x, x, x, y}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: tc.panes, afterKey: approvalPaneIdle})
+			stale := env.read(t)
+			if stale == nil || !strings.Contains(stale.Question, "/tmp/a") {
+				t.Fatalf("prompt = %+v", stale)
+			}
+			wantAPIError(t, env.choose(stale.ID, "1"), http.StatusConflict, ErrCodePromptChanged)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("a stale answer sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}
+
+func TestInputPromptOptionsOnlyFromTheMenu(t *testing.T) {
+	pane := "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, and tell Codex what to do differently (esc)\n  2. Yes, proceed (y)\n  EOF\n\n" + approvalMenu
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+	got := env.read(t)
+	want := []inputPromptOption{
+		{Choice: "1", Label: "Yes, proceed (y)"},
+		{Choice: "2", Label: "Yes, and don't ask again for commands that start with `bash` (p)"},
+		{Choice: "3", Label: "No, and tell Codex what to do differently (esc)"},
+	}
+	if got == nil || !got.Answerable || fmt.Sprint(got.Options) != fmt.Sprint(want) {
+		t.Fatalf("prompt = %+v, want options %+v", got, want)
+	}
+	if !strings.Contains(got.Question, "1. No, and tell Codex what to do differently (esc)") {
+		t.Fatalf("question lost the command's own lines:\n%s", got.Question)
+	}
+}
+
+func TestInputPromptNotAnswerable(t *testing.T) {
+	header := "  Would you like to run the following command?\n\n  $ make\n\n"
+	for name, pane := range map[string]string{
+		"no header":            "  $ make\n\n" + approvalMenu,
+		"option lines abut":    "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, stop\n" + approvalMenu,
+		"numbers repeat":       header + "› 1. Yes, proceed (y)\n  1. Yes, again (p)\n  2. No, and tell Codex (esc)\n",
+		"numbers out of order": header + "› 1. Yes, proceed (y)\n  3. Yes, always (p)\n  2. No, and tell Codex (esc)\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+			got := env.read(t)
+			if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+				t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+			}
+			wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeNotAnswerable)
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("sent keys %v", env.pane.keys)
+			}
+		})
+	}
+}
+
+func TestInputPromptAnsweredMarkerNeedsTwoMisses(t *testing.T) {
+	pane := &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneA}
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane)
+	wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeAnswerUnconfirmed)
+	show := func(panes ...string) { pane.keys, pane.captures, pane.panes = nil, 0, panes }
+
+	// One read misses the prompt, then it is back: still answered.
+	show(approvalPaneIdle, approvalPaneA)
+	env.read(t)
+	if got := env.read(t); got == nil || !got.Answered {
+		t.Fatalf("one missed read freed the prompt: %+v", got)
+	}
+	wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+	if len(pane.keys) != 0 {
+		t.Fatalf("sent keys %v", pane.keys)
+	}
+
+	// Two reads in a row miss it: the same text is a new prompt.
+	show(approvalPaneIdle, approvalPaneIdle, approvalPaneA)
+	pane.afterKey = approvalPaneIdle
+	env.read(t)
+	env.read(t)
+	got := env.read(t)
+	if got == nil || got.Answered {
+		t.Fatalf("prompt after two missed reads = %+v, want answerable", got)
+	}
+	if rr := env.choose(got.ID, "1"); rr.Code != http.StatusOK || fmt.Sprint(pane.keys) != "[1]" {
+		t.Fatalf("status=%d keys=%v body=%s", rr.Code, pane.keys, rr.Body.String())
+	}
+}
+
+func TestInputPromptLogsEachAnswer(t *testing.T) {
+	var buf bytes.Buffer
+	old := inputPromptLog
+	inputPromptLog = slog.New(slog.NewJSONHandler(&buf, nil))
+	t.Cleanup(func() { inputPromptLog = old })
+
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA, approvalPaneB}, afterKey: approvalPaneIdle})
+	stale := env.read(t).ID
+	wantAPIError(t, env.choose(stale, "3"), http.StatusConflict, ErrCodePromptChanged)
+	current := env.read(t).ID
+	if rr := env.choose(current, "1"); rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	var lines []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if entry["msg"] == "input_prompt_answer" {
+			lines = append(lines, entry)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("log lines = %v, want two", lines)
+	}
+	for i, want := range []struct {
+		option  float64
+		outcome string
+		id      string
+	}{{3, "prompt_changed", current}, {1, "answered", current}} {
+		got := lines[i]
+		if got["session_id"] != env.id || got["option"] != want.option || got["outcome"] != want.outcome || got["prompt_id"] != want.id[:8] {
+			t.Fatalf("log line %d = %v, want %+v", i, got, want)
+		}
+	}
+	if strings.Contains(buf.String(), "example.") || strings.Contains(buf.String(), "curl") {
+		t.Fatalf("the log holds request text: %s", buf.String())
+	}
 }

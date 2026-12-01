@@ -7,6 +7,7 @@ test.use({ serviceWorkers: 'block' })
 const PROMPT = {
   id: 'prompt-1',
   kind: 'codex_approval',
+  answerable: true,
   question: 'Would you like to run the following command?\n$ curl https://example.com/a/very/long/path/that/must/wrap/on/a/phone/screen',
   options: [
     { choice: '1', label: 'Yes, proceed (y)' },
@@ -98,13 +99,30 @@ test('no buttons while web mutations are off', async ({ page, viewport }) => {
   expect(mock.posts).toEqual([])
 })
 
-test('a Claude session never asks for an input prompt', async ({ page, viewport }) => {
+test('a Claude session asks once, then stops when the server refuses its tool', async ({ page, viewport }) => {
   test.skip((viewport?.width || 1280) <= 720, 'desktop and tablet projects')
-  const mock = await mockPrompt(page, 'sess-001')
+  let reads = 0
+  await page.route('**/api/sessions/sess-001/timeline?*', timeline)
+  await page.route('**/api/sessions/sess-001/input-prompt', route => {
+    reads++
+    return route.fulfill({ status: 409, json: { error: { code: 'UNSUPPORTED', message: 'input prompts are supported for Codex sessions only' } } })
+  })
   await openDesktopChat(page, 'sess-001')
-  await page.waitForTimeout(3000)
-  expect(mock.reads()).toBe(0)
+  await page.waitForTimeout(6000)
+  expect(reads).toBe(1)
   await expect(page.getByRole('region', { name: 'Approval prompt' })).toHaveCount(0)
+})
+
+test('a request that cannot be read in full is left to the terminal', async ({ page, viewport }) => {
+  test.skip((viewport?.width || 1280) <= 720, 'desktop and tablet projects')
+  await page.route('**/api/sessions/sess-003/timeline?*', timeline)
+  await page.route('**/api/sessions/sess-003/input-prompt', route => route.fulfill({ json: {
+    prompt: { id: 'prompt-2', kind: 'codex_approval', answerable: false, question: '', options: [] }, can_answer: true,
+  } }))
+  await openDesktopChat(page, 'sess-003')
+  const card = page.getByRole('region', { name: 'Approval prompt' })
+  await expect(card).toContainText('Answer it in the terminal')
+  await expect(card.getByRole('button')).toHaveCount(0)
 })
 
 test('phone Chat tab shows an approval card that fits a 375 px screen', async ({ page, viewport }) => {

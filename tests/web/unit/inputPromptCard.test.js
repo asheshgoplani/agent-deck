@@ -1,12 +1,13 @@
 import { h, options, render } from 'preact'
 import { fireEvent, screen } from '@testing-library/preact'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { InputPromptCard } from '../../../internal/web/static/app/InputPromptCard.js'
+import { InputPromptCard, forgetUnsupportedTools } from '../../../internal/web/static/app/InputPromptCard.js'
 import { mutationsEnabledSignal, readOnlySignal, sessionsSignal } from '../../../internal/web/static/app/state.js'
 
 const prompt = (id = 'P1') => ({
   id,
   kind: 'codex_approval',
+  answerable: true,
   question: 'Would you like to run the following command?\n$ curl https://example.com',
   options: [
     { choice: '1', label: 'Yes, proceed (y)' },
@@ -19,8 +20,8 @@ const conflict = code => reply({ error: { code, message: code } }, 409)
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 const card = () => screen.queryByRole('region', { name: 'Approval prompt' })
 const posts = () => fetch.mock.calls.filter(([, init]) => init?.method === 'POST')
-const setTool = tool => {
-  sessionsSignal.value = [{ type: 'session', session: { id: 'one', tool, groupPath: 'work' } }]
+const setTool = (tool, ...more) => {
+  sessionsSignal.value = [['one', tool], ...more].map(([id, t]) => ({ type: 'session', session: { id, tool: t, groupPath: 'work' } }))
 }
 
 let root
@@ -41,6 +42,7 @@ afterEach(() => {
   root.remove()
   options.requestAnimationFrame = originalRAF
   sessionsSignal.value = []
+  forgetUnsupportedTools()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -58,21 +60,51 @@ it('shows nothing while no prompt is showing and keeps polling', async () => {
   expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/sessions/one/input-prompt', '/api/sessions/one/input-prompt'])
 })
 
-it('never polls or shows for a non-Codex session', async () => {
-  setTool('claude')
-  shown()
-  mount()
-  await tick(10000)
-  expect(fetch).not.toHaveBeenCalled()
-  expect(card()).toBeNull()
-})
-
-it('stops polling when the server says the session is not supported', async () => {
-  reply({ error: { code: 'UNSUPPORTED', message: 'no' } }, 409)
+it('asks the server once per tool and stops for a tool it refuses', async () => {
+  setTool('claude', ['two', 'claude'], ['three', 'my-codex'])
+  conflict('UNSUPPORTED')
   mount()
   await tick(10000)
   expect(fetch).toHaveBeenCalledTimes(1)
   expect(card()).toBeNull()
+  mount(true, 'two')
+  await tick(10000)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  // A Codex-compatible custom tool is the server's call, not the card's.
+  shown()
+  mount(true, 'three')
+  await tick()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('button', { name: /Yes, proceed/ })).toBeVisible()
+})
+
+it('makes no request for a session the menu does not list', async () => {
+  shown()
+  mount(true, 'unlisted')
+  await tick(10000)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it('stops for one SSH session without giving up on its tool', async () => {
+  setTool('codex', ['two', 'codex'])
+  conflict('UNSUPPORTED_SESSION')
+  mount()
+  await tick(10000)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  shown()
+  mount(true, 'two')
+  await tick()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(card()).not.toBeNull()
+})
+
+it('sends a request it cannot show in full to the terminal', async () => {
+  shown({ ...prompt(), answerable: false })
+  mount()
+  await tick()
+  expect(card()).toHaveTextContent('Answer it in the terminal')
+  expect(card()).not.toHaveTextContent('curl')
+  expect(screen.queryAllByRole('button')).toEqual([])
 })
 
 it.each([
