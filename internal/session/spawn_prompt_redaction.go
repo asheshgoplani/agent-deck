@@ -1,6 +1,7 @@
 package session
 
 import (
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -644,10 +645,12 @@ func unescapeSpawnPromptBackslashes(line string) string {
 			b.WriteByte(' ')
 			k += 2
 		case c == 'x':
-			if v, ok := hexAt(k+2, 2); ok {
-				pending = append(pending, byte(v))
-				k += 4
-				continue
+			if k+4 <= len(line) {
+				if v, err := strconv.ParseUint(line[k+2:k+4], 16, 8); err == nil && v <= math.MaxUint8 {
+					pending = append(pending, byte(v))
+					k += 4
+					continue
+				}
 			}
 			flush()
 			b.WriteByte(c)

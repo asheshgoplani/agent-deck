@@ -1435,7 +1435,6 @@ func (s *Session) Start(command string) error {
 	return nil
 }
 
-// diagnostic passes text through DiagnosticRedactor when one is set.
 // logValue keeps a user-provided value (a path, or an error text that
 // repeats one) on one log line: control characters are escaped by
 // logging.SanitizeValue, and no raw CR or LF is left either way.
@@ -1445,6 +1444,7 @@ func logValue(v string) string {
 	return strings.ReplaceAll(v, "\r", "")
 }
 
+// diagnostic passes text through DiagnosticRedactor when one is set.
 func (s *Session) diagnostic(text string) string {
 	if s == nil || s.DiagnosticRedactor == nil {
 		return text
