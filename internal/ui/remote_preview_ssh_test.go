@@ -111,9 +111,9 @@ func TestRemotePreview_SSHGolden(t *testing.T) {
 		name string
 		at   time.Time
 	}{
-		{"0003", time.Date(2026, time.December, 1, 0, 3, 0, 0, time.Local)},
-		{"1101", time.Date(2026, time.December, 1, 11, 1, 0, 0, time.Local)},
-		{"2358", time.Date(2026, time.December, 1, 23, 58, 0, 0, time.Local)},
+		{"0003", time.Date(2026, time.March, 15, 0, 3, 0, 0, time.Local)},
+		{"1101", time.Date(2026, time.March, 15, 11, 1, 0, 0, time.Local)},
+		{"2358", time.Date(2026, time.March, 15, 23, 58, 0, 0, time.Local)},
 	} {
 		t.Run("clock-"+clock.name, func(t *testing.T) {
 			testRemotePreviewSSHGolden(t, clock.at)
