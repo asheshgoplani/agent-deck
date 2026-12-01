@@ -26,7 +26,7 @@ func webLinkNoticeForTest() WebAccessNotice {
 	}
 }
 
-func captureUILog(t *testing.T) *bytes.Buffer {
+func captureWebNoticeUILog(t *testing.T) *bytes.Buffer {
 	t.Helper()
 	var buf bytes.Buffer
 	prev := uiLog
@@ -39,7 +39,7 @@ func captureUILog(t *testing.T) *bytes.Buffer {
 // later footer error/notice that carries the token is logged redacted, for
 // the whole life of the TUI, not only the first startup log line.
 func TestWebAccessNotice_TokenNeverLogged(t *testing.T) {
-	logged := captureUILog(t)
+	logged := captureWebNoticeUILog(t)
 	h := &Home{}
 	h.SetWebAccessNotice(webLinkNoticeForTest())
 	h.AddStartupNotice("weak token")
@@ -67,7 +67,7 @@ func webNoticeView(t *testing.T, h *Home) string {
 
 // WT-2: the link outlives the 5 s footer auto-dismiss and goes away on Esc.
 func TestWebAccessNotice_StaysUntilEsc(t *testing.T) {
-	captureUILog(t)
+	captureWebNoticeUILog(t)
 	h := newTestHomeWithItems(200, 40, nil)
 	h.SetWebAccessNotice(webLinkNoticeForTest())
 	h.AddStartupNotice("weak token")
@@ -93,18 +93,28 @@ func TestWebAccessNotice_StaysUntilEsc(t *testing.T) {
 // WT-2: on a row too narrow for the whole link, the footer says where the
 // token is instead of showing a cut token that the server would refuse.
 func TestWebAccessNotice_NarrowRowNeverCutsTheToken(t *testing.T) {
-	captureUILog(t)
-	for _, width := range []int{60, 80, 100, 107} {
+	captureWebNoticeUILog(t)
+	link := "http://127.0.0.1:8420/?token=" + webNoticeToken
+	fullLine := "Web: open " + link
+	for _, width := range []int{60, 80, 100, len(fullLine) - 1, len(fullLine), len(fullLine) + 5} {
 		h := newTestHomeWithItems(width, 30, nil)
 		h.SetWebAccessNotice(webLinkNoticeForTest())
 		view := webNoticeView(t, h)
 		for i, line := range strings.Split(view, "\n") {
-			if strings.Contains(line, webNoticeToken[:8]) {
-				t.Fatalf("width %d line %d shows part of the token: %q", width, i, line)
+			// A line with any part of the token must hold the whole link.
+			if strings.Contains(line, webNoticeToken[:8]) && !strings.Contains(line, link) {
+				t.Fatalf("width %d line %d shows a cut token: %q", width, i, line)
 			}
 		}
-		if !strings.Contains(view, "Web token: ~/.local/share/agent-deck/web-default") {
-			t.Fatalf("width %d: footer does not say where the token is:\n%s", width, view)
+		if width < len(fullLine) {
+			if strings.Contains(view, webNoticeToken[:8]) {
+				t.Fatalf("width %d: link cannot fit, yet part of the token is shown:\n%s", width, view)
+			}
+			if !strings.Contains(view, "Web token: ~/.local/share/agent-deck/web-default") {
+				t.Fatalf("width %d: footer does not say where the token is:\n%s", width, view)
+			}
+		} else if !strings.Contains(view, link) {
+			t.Fatalf("width %d: the whole link fits but is not shown:\n%s", width, view)
 		}
 	}
 	wide := newTestHomeWithItems(200, 30, nil)
@@ -117,7 +127,7 @@ func TestWebAccessNotice_NarrowRowNeverCutsTheToken(t *testing.T) {
 // WT-4 (round 1): the --no-auth warning is shown even when another footer
 // message is up at first load, and it has the same own row.
 func TestWebAccessNotice_NoAuthWarningShownWhenFooterBusy(t *testing.T) {
-	captureUILog(t)
+	captureWebNoticeUILog(t)
 	h := newTestHomeWithItems(200, 30, nil)
 	h.err = errors.New("earlier error")
 	h.errTime = time.Now()
