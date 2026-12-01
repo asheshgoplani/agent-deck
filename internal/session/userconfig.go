@@ -4728,6 +4728,31 @@ var (
 	userConfigLoads atomic.Uint64
 )
 
+// userConfigHolds counts open HoldUserConfig scopes; userConfigRevalidations
+// counts LoadUserConfig calls that resolved and stat'ed config.toml.
+var (
+	userConfigHolds         atomic.Int32
+	userConfigRevalidations atomic.Uint64
+)
+
+// HoldUserConfig validates config.toml once and, until the returned release
+// runs, lets LoadUserConfig answer from that cached config without resolving
+// and stat'ing the file again. Bulk passes over every session (a storage load,
+// a CLI status refresh) read the config through many per-session helpers
+// (tool definitions, tmux settings, status patterns): ~11 reads and ~30 stat
+// calls per session at load, 17,000 for a 500-session list.
+//
+// A hold only skips the mtime re-check: a save in this process clears the
+// cache (SaveUserConfigWithIntent -> ClearUserConfigCache) and the next read
+// loads the file again, and an external edit is picked up by the first read
+// after the last open hold is released. Release is idempotent; holds nest.
+func HoldUserConfig() (release func()) {
+	_, _ = LoadUserConfig()
+	userConfigHolds.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { userConfigHolds.Add(-1) }) }
+}
+
 // UserConfigLoadCount returns how many times LoadUserConfig has been called
 // in this process. It is a diagnostic counter for tests that pin how often a
 // hot path reads config.toml.
@@ -4747,6 +4772,15 @@ func GetUserConfigPath() (string, error) {
 // picked up on the next call without a manual ClearUserConfigCache.
 func LoadUserConfig() (*UserConfig, error) {
 	userConfigLoads.Add(1)
+	if userConfigHolds.Load() > 0 {
+		userConfigCacheMu.RLock()
+		cfg, err := userConfigCache, userConfigCacheErr
+		userConfigCacheMu.RUnlock()
+		if cfg != nil {
+			return cfg, err
+		}
+	}
+	userConfigRevalidations.Add(1)
 	configPath, pathErr := GetUserConfigPath()
 
 	// Stat the file once up front so both the fast-path and the slow-path
