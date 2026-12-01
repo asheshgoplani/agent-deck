@@ -55,6 +55,11 @@ func writeHoldConfig(t *testing.T, body string, mtime time.Time) {
 func TestLoadChecksConfigOncePerLoad(t *testing.T) {
 	ClearUserConfigCache()
 	t.Cleanup(ClearUserConfigCache)
+	// A frozen clock keeps a slow (race-enabled, loaded) run inside one hold
+	// window; the bound itself is TestHoldUserConfigStalenessIsBounded's.
+	frozen := time.Now()
+	userConfigNow = func() time.Time { return frozen }
+	t.Cleanup(func() { userConfigNow = time.Now })
 	writeHoldConfig(t, "[tmux]\n", time.Now().Add(-time.Minute))
 	for _, n := range []int{10, 200} {
 		t.Run(fmt.Sprintf("sessions=%d", n), func(t *testing.T) {
@@ -112,6 +117,39 @@ func TestHoldUserConfigSeesSavesAndLaterEdits(t *testing.T) {
 	release() // idempotent
 	if got := GetTmuxSettings().GetSocketName(); got != "three" {
 		t.Fatalf("socket after release = %q, want three", got)
+	}
+}
+
+// TestHoldUserConfigStalenessIsBounded: holds are process-wide and can
+// overlap without end (a web server answering several pollers), so a hold
+// may serve the cached config only for userConfigHoldMaxAge after the last
+// check. An external edit is then read even while a hold stays open.
+func TestHoldUserConfigStalenessIsBounded(t *testing.T) {
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	now := time.Now()
+	userConfigNow = func() time.Time { return now }
+	t.Cleanup(func() { userConfigNow = time.Now })
+	writeHoldConfig(t, "[tmux]\nsocket_name = \"one\"\n", now.Add(-time.Minute))
+
+	release := HoldUserConfig()
+	defer release()
+	writeHoldConfig(t, "[tmux]\nsocket_name = \"two\"\n", now.Add(time.Minute))
+	now = now.Add(userConfigHoldMaxAge / 2)
+	if got := GetTmuxSettings().GetSocketName(); got != "one" {
+		t.Fatalf("socket inside the hold window = %q, want the held one", got)
+	}
+	now = now.Add(userConfigHoldMaxAge)
+	if got := GetTmuxSettings().GetSocketName(); got != "two" {
+		t.Fatalf("socket after the hold window under an open hold = %q, want two (edit must not wait for the hold to end)", got)
+	}
+	// The fresh check restarts the window: the pass keeps its savings.
+	before := userConfigRevalidations.Load()
+	for i := 0; i < 50; i++ {
+		_, _ = LoadUserConfig()
+	}
+	if got := userConfigRevalidations.Load() - before; got != 0 {
+		t.Fatalf("%d re-checks inside a fresh hold window, want 0", got)
 	}
 }
 

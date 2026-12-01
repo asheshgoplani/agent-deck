@@ -4733,7 +4733,19 @@ var (
 var (
 	userConfigHolds         atomic.Int32
 	userConfigRevalidations atomic.Uint64
+	// userConfigValidatedAt is when LoadUserConfig last checked config.toml
+	// (unix nanoseconds); a hold serves the cache only while that check is
+	// younger than userConfigHoldMaxAge.
+	userConfigValidatedAt atomic.Int64
+	userConfigNow         = time.Now
 )
+
+// userConfigHoldMaxAge bounds how stale a held config can be. Holds are
+// process-wide and can overlap (a web server answering several pollers), so
+// without a bound an external edit could wait as long as holds keep
+// overlapping. With it, an edit is read at most this long after it lands,
+// held or not, and a 500-session pass still checks the file only a few times.
+const userConfigHoldMaxAge = 500 * time.Millisecond
 
 // HoldUserConfig validates config.toml once and, until the returned release
 // runs, lets LoadUserConfig answer from that cached config without resolving
@@ -4742,10 +4754,12 @@ var (
 // (tool definitions, tmux settings, status patterns): ~11 reads and ~30 stat
 // calls per session at load, 17,000 for a 500-session list.
 //
-// A hold only skips the mtime re-check: a save in this process clears the
-// cache (SaveUserConfigWithIntent -> ClearUserConfigCache) and the next read
-// loads the file again, and an external edit is picked up by the first read
-// after the last open hold is released. Release is idempotent; holds nest.
+// A hold only skips the mtime re-check, and only for userConfigHoldMaxAge
+// after the last check: a save in this process clears the cache
+// (SaveUserConfigWithIntent -> ClearUserConfigCache) and the next read loads
+// the file again, and an external edit is read by the first read after the
+// last check is older than userConfigHoldMaxAge or after the last open hold
+// is released, whichever comes first. Release is idempotent; holds nest.
 func HoldUserConfig() (release func()) {
 	_, _ = LoadUserConfig()
 	userConfigHolds.Add(1)
@@ -4772,7 +4786,7 @@ func GetUserConfigPath() (string, error) {
 // picked up on the next call without a manual ClearUserConfigCache.
 func LoadUserConfig() (*UserConfig, error) {
 	userConfigLoads.Add(1)
-	if userConfigHolds.Load() > 0 {
+	if userConfigHolds.Load() > 0 && userConfigNow().Sub(time.Unix(0, userConfigValidatedAt.Load())) < userConfigHoldMaxAge {
 		userConfigCacheMu.RLock()
 		cfg, err := userConfigCache, userConfigCacheErr
 		userConfigCacheMu.RUnlock()
@@ -4781,6 +4795,9 @@ func LoadUserConfig() (*UserConfig, error) {
 		}
 	}
 	userConfigRevalidations.Add(1)
+	// Whatever this call returns reflects config.toml as of now: stamp it on
+	// the way out, after any reload below has replaced the cache.
+	defer userConfigValidatedAt.Store(userConfigNow().UnixNano())
 	configPath, pathErr := GetUserConfigPath()
 
 	// Stat the file once up front so both the fast-path and the slow-path
