@@ -30,7 +30,17 @@ const (
 	ErrCodePromptChanged      = "PROMPT_CHANGED"
 	ErrCodeAlreadyAnswered    = "ALREADY_ANSWERED"
 	ErrCodeAnswerUnconfirmed  = "ANSWER_UNCONFIRMED"
+	// ErrCodeStalePrompt: the prompt id was not returned by a GET in the
+	// last inputPromptFreshness. Nothing was sent; read the prompt again.
+	ErrCodeStalePrompt = "STALE_PROMPT"
 )
+
+// inputPromptFreshness is how recently a GET must have returned a prompt id
+// for a POST to answer it. The card polls every 2.5 s while visible, so a
+// normal tap is always well inside it. A card left open while nothing reads
+// the pane goes stale, so it cannot answer a byte-identical request that
+// Codex asked again after the one it shows had cleared.
+const inputPromptFreshness = 10 * time.Second
 
 // Test seams: tests never need a live tmux pane or wait the real verify time.
 var (
@@ -45,6 +55,7 @@ var (
 	}
 	inputPromptVerify = send.CodexApprovalOptions{VerifyTimeout: 5 * time.Second}
 	inputPromptLog    = logging.ForComponent(logging.CompWeb)
+	inputPromptNow    = time.Now
 )
 
 // inputPromptGate serializes reading and answering prompts per profile and
@@ -55,7 +66,7 @@ var (
 // prompt being seen to clear. Such a request is never answered again until
 // two reads in a row show no prompt, or an answer to that same request is
 // confirmed. At most inputPromptMaxUnconfirmed markers are kept per session,
-// the oldest dropped first. locks and seen keep an entry for every session
+// the oldest dropped first. locks, seen and served keep an entry for every session
 // read or answered since the process started, deleted sessions included, so
 // they are bounded by the sessions one server process has served.
 var inputPromptGate inputPromptSessions
@@ -76,6 +87,32 @@ type inputPromptSessions struct {
 	seen        map[string]inputPromptOccurrence
 	unconfirmed map[string]map[string]*inputPromptUnconfirmed
 	marked      uint64
+	// served holds, per session, the last prompt id a GET returned and when.
+	served map[string]inputPromptServed
+}
+
+type inputPromptServed struct {
+	id string
+	at time.Time
+}
+
+// serve records that a GET returned prompt id for the session at now.
+func (g *inputPromptSessions) serve(key, id string, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.served == nil {
+		g.served = make(map[string]inputPromptServed)
+	}
+	g.served[key] = inputPromptServed{id: id, at: now}
+}
+
+// fresh reports whether the last GET of the session returned id no more than
+// inputPromptFreshness before now.
+func (g *inputPromptSessions) fresh(key, id string, now time.Time) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	served, ok := g.served[key]
+	return ok && served.id == id && now.Sub(served.at) <= inputPromptFreshness
 }
 
 type inputPromptOccurrence struct {
@@ -369,6 +406,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		view.Options = append(view.Options, inputPromptOption{Choice: strconv.Itoa(option.Number), Label: option.Label})
 	}
 	if !choosing {
+		inputPromptGate.serve(gateKey, view.ID, inputPromptNow())
 		writeJSON(w, http.StatusOK, inputPromptResponse{Prompt: view, CanAnswer: canAnswer})
 		return
 	}
@@ -391,6 +429,11 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 	if req.PromptID != view.ID {
 		outcome = "prompt_changed"
 		writeAPIError(w, http.StatusConflict, ErrCodePromptChanged, "the prompt changed, nothing was sent")
+		return
+	}
+	if !inputPromptGate.fresh(gateKey, view.ID, inputPromptNow()) {
+		outcome = "stale_prompt"
+		writeAPIError(w, http.StatusConflict, ErrCodeStalePrompt, "this prompt was not read in the last 10 seconds, nothing was sent; read it again")
 		return
 	}
 	if view.Answered {

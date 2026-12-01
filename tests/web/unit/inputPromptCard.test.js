@@ -143,20 +143,28 @@ it('posts the prompt id and choice once, with buttons disabled while pending', a
   expect(posts()).toHaveLength(1)
 })
 
-it('says nothing was sent on a 409 and never retries', async () => {
+it.each([
+  ['PROMPT_CHANGED', 'The prompt changed, nothing was sent'],
+  ['STALE_PROMPT', 'not read in the last few seconds, nothing was sent'],
+])('on %s says nothing was sent, reads the prompt again at once and never retries', async (code, text) => {
   shown()
   mount()
   await tick()
-  conflict('PROMPT_CHANGED')
+  fetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ prompt: prompt('P2'), can_answer: true }) })
+  conflict(code)
   fireEvent.click(screen.getByRole('button', { name: /Yes, proceed/ }))
   await tick()
-  expect(screen.getByRole('status')).toHaveTextContent('The prompt changed, nothing was sent')
-  fetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ prompt: prompt('P2'), can_answer: true }) })
-  await tick(2500)
+  expect(screen.getByRole('status')).toHaveTextContent(text)
+  // GET, the refused POST, then a GET right away, before the next poll.
+  expect(fetch.mock.calls.map(([url, init]) => (init?.method || 'GET') + ' ' + url)).toEqual([
+    'GET /api/sessions/one/input-prompt',
+    'POST /api/sessions/one/input-prompt/choice',
+    'GET /api/sessions/one/input-prompt',
+  ])
+  expect(screen.getByRole('button', { name: /Yes, proceed/ })).toBeEnabled()
   await tick(10000)
   expect(posts()).toHaveLength(1)
-  expect(screen.getByRole('status')).toHaveTextContent('The prompt changed, nothing was sent')
-  expect(screen.getByRole('button', { name: /Yes, proceed/ })).toBeEnabled()
+  expect(screen.getByRole('status')).toHaveTextContent(text)
 })
 
 it('locks a prompt whose answer was not confirmed', async () => {

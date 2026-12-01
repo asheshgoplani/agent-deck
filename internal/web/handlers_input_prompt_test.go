@@ -1107,3 +1107,103 @@ func TestInputPromptClippedCommandBoxIsNotAnswerable(t *testing.T) {
 		})
 	}
 }
+
+// A POST answers only a prompt id a GET returned in the last 10 s: a card
+// left open while nothing read the pane cannot answer a byte-identical
+// request Codex asked again. A GET refreshes the window.
+func TestInputPromptChoiceNeedsARecentRead(t *testing.T) {
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		after    time.Duration
+		wantCode int
+		wantErr  string
+	}{
+		{name: "9 s after the read", after: 9 * time.Second, wantCode: http.StatusOK},
+		{name: "10 s after the read", after: 10 * time.Second, wantCode: http.StatusOK},
+		{name: "11 s after the read", after: 11 * time.Second, wantCode: http.StatusConflict, wantErr: ErrCodeStalePrompt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := start
+			old := inputPromptNow
+			t.Cleanup(func() { inputPromptNow = old })
+			inputPromptNow = func() time.Time { return now }
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+			id := env.read(t).ID
+			now = start.Add(tc.after)
+			rr := env.choose(id, "1")
+			if tc.wantErr != "" {
+				wantAPIError(t, rr, tc.wantCode, tc.wantErr)
+				if len(env.pane.keys) != 0 {
+					t.Fatalf("a stale answer sent keys %v", env.pane.keys)
+				}
+				return
+			}
+			if rr.Code != tc.wantCode || fmt.Sprint(env.pane.keys) != "[1]" {
+				t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+			}
+		})
+	}
+
+	t.Run("a read refreshes the window", func(t *testing.T) {
+		now := start
+		old := inputPromptNow
+		t.Cleanup(func() { inputPromptNow = old })
+		inputPromptNow = func() time.Time { return now }
+		env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+		id := env.read(t).ID
+		now = start.Add(30 * time.Second)
+		wantAPIError(t, env.choose(id, "1"), http.StatusConflict, ErrCodeStalePrompt)
+		again := env.read(t)
+		if again == nil || again.ID != id {
+			t.Fatalf("read again = %+v, want the same prompt id %s", again, id)
+		}
+		now = now.Add(9 * time.Second)
+		if rr := env.choose(id, "1"); rr.Code != http.StatusOK || fmt.Sprint(env.pane.keys) != "[1]" {
+			t.Fatalf("status=%d keys=%v body=%s", rr.Code, env.pane.keys, rr.Body.String())
+		}
+	})
+
+	t.Run("never read", func(t *testing.T) {
+		env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle})
+		id := env.read(t).ID
+		inputPromptGate.serve(inputPromptKey("_test", env.id), "another-id", inputPromptNow())
+		wantAPIError(t, env.choose(id, "1"), http.StatusConflict, ErrCodeStalePrompt)
+		if len(env.pane.keys) != 0 {
+			t.Fatalf("sent keys %v", env.pane.keys)
+		}
+	})
+}
+
+// The clipped layout Codex 0.167.2 really draws: no blank row between the
+// "[… N lines]" row and the menu. Not answerable, a tap sends nothing.
+func TestInputPromptClippedRealLayoutIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	clipped := strings.Replace(capture, "  $ touch /etc/menuprobe\n\n\n",
+		"  $ bash -lc 'touch /etc/menuprobe\n  echo step 1\n  [… 60 lines] ctrl + t view all\n", 1)
+	if clipped == capture {
+		t.Fatal("fixture unchanged")
+	}
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{clipped}, afterKey: approvalPaneIdle})
+	got := env.read(t)
+	if got != nil && got.Answerable {
+		t.Fatalf("prompt = %+v, want not answerable", got)
+	}
+	id := "unread-prompt"
+	if got != nil {
+		id = got.ID
+	}
+	for _, choice := range []string{"1", "2", "3"} {
+		rr := env.choose(id, choice)
+		if rr.Code != http.StatusConflict {
+			t.Fatalf("choice %s: status=%d body=%s", choice, rr.Code, rr.Body.String())
+		}
+	}
+	if len(env.pane.keys) != 0 {
+		t.Fatalf("sent keys %v", env.pane.keys)
+	}
+}

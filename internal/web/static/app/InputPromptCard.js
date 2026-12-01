@@ -13,7 +13,12 @@ const MESSAGES = {
   ANSWER_UNCONFIRMED: 'The answer was sent, but the prompt did not clear. Check the terminal. It will not be sent again.',
   NOT_ANSWERABLE: 'This request cannot be shown in full here. Answer it in the terminal. Nothing was sent.',
   NOT_SENT: 'The answer could not be sent. Nothing reached Codex. You can try again.',
+  STALE_PROMPT: 'This prompt was not read in the last few seconds, nothing was sent. Showing the current prompt.',
 }
+
+// Answers the server refused because the card's prompt is out of date. The
+// card reads the prompt again at once and never resends the answer itself.
+const REREAD = ['PROMPT_CHANGED', 'STALE_PROMPT']
 
 // Tools the server answered 409 UNSUPPORTED for (not Codex-compatible). The
 // menu only names a session's tool, so the server decides, once per tool and
@@ -38,6 +43,7 @@ export function InputPromptCard({ sessionId, active }) {
   // Prompts whose answer may have reached the pane. Never answered again here.
   const attempted = useRef(new Set())
   const mounted = useRef(true)
+  const readNow = useRef(null)
   const path = '/api/sessions/' + encodeURIComponent(sessionId) + '/input-prompt'
 
   useEffect(() => {
@@ -89,8 +95,10 @@ export function InputPromptCard({ sessionId, active }) {
       if (await read()) timer = setTimeout(poll, POLL_MS)
     }
 
+    readNow.current = () => void read()
     void poll()
     return () => {
+      readNow.current = null
       clearTimeout(timer)
       controller.abort()
     }
@@ -114,6 +122,7 @@ export function InputPromptCard({ sessionId, active }) {
         setPrompt(current => current?.id === id ? null : current)
       } else {
         setMessage(MESSAGES[code] || data.error?.message || 'The prompt could not be answered.')
+        if (REREAD.includes(code)) readNow.current?.()
       }
     } catch {
       attempted.current.add(id)
