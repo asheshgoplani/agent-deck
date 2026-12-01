@@ -37,18 +37,17 @@ const lastActivityPersistInterval = 60 * time.Second
 // key, keeping never-active sessions indistinguishable from rows saved by
 // an older binary.
 func WriteLastActivityAtToToolData(td json.RawMessage, t time.Time) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool { return applyLastActivityAt(m, t) })
+}
+
+func applyLastActivityAt(m toolDataFields, t time.Time) bool {
 	if !t.IsZero() {
 		raw, _ := json.Marshal(t.Unix())
 		m[toolDataLastActivityAtKey] = raw
 	} else {
 		delete(m, toolDataLastActivityAtKey)
 	}
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadLastActivityAtFromToolData extracts last_activity_at from the blob.

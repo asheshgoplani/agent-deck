@@ -36,6 +36,15 @@ func WriteClaudeSessionUnverifiedToToolData(td json.RawMessage, unverified bool)
 			return td
 		}
 	}
+	applyClaudeSessionUnverified(m, unverified)
+	out, err := json.Marshal(m)
+	if err != nil {
+		return td
+	}
+	return out
+}
+
+func applyClaudeSessionUnverified(m toolDataFields, unverified bool) bool {
 	// The key is written EXPLICITLY in both directions, never deleted.
 	// MergeToolDataExtras preserves keys absent from the replacement blob, so
 	// a delete would let a stale `true` merge itself back on the next save and
@@ -45,11 +54,7 @@ func WriteClaudeSessionUnverifiedToToolData(td json.RawMessage, unverified bool)
 	} else {
 		m[toolDataClaudeSessionUnverifiedKey] = json.RawMessage("false")
 	}
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // ReadClaudeSessionUnverifiedFromToolData extracts the taint flag. Missing,
