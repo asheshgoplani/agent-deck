@@ -712,7 +712,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		mcpLog.Debug("respawn_pane_claude", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		mcpLog.Debug("respawn_pane_claude", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: assert AGENTDECK_PROFILE / CLAUDE_CONFIG_DIR host-side
 		// BEFORE respawn-pane, not after. tmux applies the session environment
@@ -770,7 +770,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_gemini_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_gemini_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: gemini's rebuilt resume command carries no inline
 		// AGENTDECK_PROFILE prefix, and this branch returns before the
@@ -831,7 +831,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_opencode_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_opencode_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: opencode's rebuilt resume command carries no inline
 		// AGENTDECK_PROFILE prefix, and this branch returns before the
@@ -907,7 +907,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_codex_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_codex_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: belt-and-suspenders to the inline prefix buildCodexCommand
 		// already injects; this branch returns before the fallback recreate
@@ -952,7 +952,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_cursor_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_cursor_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: must run BEFORE RespawnPane — see the Claude branch above
 		// for why (tmux applies session env at process start, not after).
@@ -1158,15 +1158,15 @@ func (i *Instance) restart(env map[string]string) (err error) {
 			}
 		}
 	}
-	bareCommand := command
 	command, containerName, err := i.prepareCommand(command)
 	if err != nil {
 		i.recordPrepareFailure(command, err) // #1924, sister path
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		return i.spawnPromptError(err)
 	}
-	// Diagnostics take the bare command with any prompt cut out (see Start).
-	diagnosticCommand := i.spawnDiagnosticCommand(bareCommand, command)
+	// Diagnostics keep no part of the command when the session carries a
+	// prompt (see Start).
+	diagnosticCommand := i.spawnDiagnosticCommand(command)
 	ownershipCommand = diagnosticCommand
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -1185,7 +1185,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// call to Start(); config edits land on the next restart this way.
 	ApplyConfiguredLoadout(i)
 
-	mcpLog.Debug("restart_starting_new_session", slog.String("command", logging.RedactCommandEnv(diagnosticCommand)))
+	mcpLog.Debug("restart_starting_new_session", slog.String("command", i.spawnCommandLogValue(command)))
 	command, err = i.wrapTrackedCommandExit(command)
 	if err != nil {
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)

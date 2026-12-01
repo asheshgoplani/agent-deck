@@ -3,7 +3,6 @@ package session
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,8 +82,8 @@ func TestSpawnDiagnostics_PromptWordInsideSecretKeepsSecretRedacted(t *testing.T
 			assertNoSecret(t, "prepare-failure record command", rec.Command, tc.secret)
 			assertNoSecret(t, "prepare-failure record output", rec.DyingOutput, tc.secret)
 			assertNoSecret(t, "prepare-failure display", rec.FormatForDisplay(), tc.secret)
-			if !strings.Contains(rec.Command, "--session-id") {
-				t.Errorf("redaction dropped the rest of the command:\n%s", rec.Command)
+			if rec.Command != spawnPromptWithheldCommand {
+				t.Errorf("record command is not withheld whole:\n%s", rec.Command)
 			}
 
 			inst.recordTmuxStartFailure(tc.command, errors.New("tmux failed: "+tc.command))
@@ -98,7 +97,7 @@ func TestSpawnDiagnostics_PromptWordInsideSecretKeepsSecretRedacted(t *testing.T
 			assertNoSecret(t, "lifecycle log", readLifecycleLog(t), tc.secret)
 
 			// The diagnostic command a start computes is what the sinks get.
-			assertNoSecret(t, "diagnostic command", inst.spawnDiagnosticCommand(tc.command, tc.command), tc.secret)
+			assertNoSecret(t, "diagnostic command", inst.spawnDiagnosticCommand(tc.command), tc.secret)
 		})
 	}
 }
@@ -169,58 +168,6 @@ func TestSpawnDiagnostics_FastDeathAndReceiptKeepSecretRedacted(t *testing.T) {
 				t.Error("precondition: the watcher did not log spawn_died_fast")
 			}
 		})
-	}
-}
-
-// The redacted error a failed spawn returns has no Unwrap, so it cannot hand
-// the raw error back. errors.As still reaches a typed cause in the original
-// chain when that cause, and everything it unwraps to, carries no prompt
-// text. A typed cause that quotes the prompt is not handed out.
-func TestSpawnDiagnostics_RedactedErrorKeepsTypedCauses(t *testing.T) {
-	inst := NewInstanceWithTool("guard-test", t.TempDir(), "claude")
-	inst.StartupQuery = promptRedactionQuery
-
-	clean := &fs.PathError{Op: "chdir", Path: "/srv/project", Err: fs.ErrNotExist}
-	err := inst.spawnPromptError(fmt.Errorf("tmux refused %q: %w", promptRedactionQuery, clean))
-	if !strings.Contains(err.Error(), spawnPromptWithheldLine) {
-		t.Fatalf("precondition: the error text was not redacted: %q", err.Error())
-	}
-	assertNoPromptText(t, "returned error", err.Error())
-	if errors.Unwrap(err) != nil {
-		t.Error("the redacted error unwraps")
-	}
-	var pathErr *fs.PathError
-	if !errors.As(err, &pathErr) || pathErr != clean {
-		t.Errorf("errors.As does not reach the typed cause, got %v", pathErr)
-	}
-	wrapped := fmt.Errorf("failed to start tmux session: %w", err)
-	pathErr = nil
-	if !errors.As(wrapped, &pathErr) || pathErr != clean {
-		t.Errorf("errors.As does not reach the typed cause through a further wrap, got %v", pathErr)
-	}
-	if !errors.Is(wrapped, fs.ErrNotExist) {
-		t.Error("errors.Is no longer finds the cause")
-	}
-
-	quoting := &fs.PathError{Op: "chdir", Path: "/srv/" + promptRedactionQuery, Err: fs.ErrNotExist}
-	err = inst.spawnPromptError(fmt.Errorf("tmux refused: %w", quoting))
-	pathErr = nil
-	if errors.As(err, &pathErr) {
-		t.Errorf("errors.As handed out a cause that quotes the prompt: %v", pathErr)
-	}
-	if pathErr != nil {
-		t.Errorf("errors.As left the cause in its target: %v", pathErr)
-	}
-	// A typed cause whose own text is clean but which unwraps to an error
-	// quoting the prompt is not handed out either.
-	hidden := &fs.PathError{Op: "chdir", Path: "/srv/project", Err: errors.New("no dir " + promptRedactionQuery)}
-	if !strings.Contains(hidden.Error(), promptRedactionMarker) {
-		t.Fatal("precondition: the PathError text should carry its inner error")
-	}
-	err = inst.spawnPromptError(fmt.Errorf("tmux refused: %w", &hiddenCauseError{inner: hidden}))
-	var hc *hiddenCauseError
-	if errors.As(err, &hc) {
-		t.Errorf("errors.As handed out a cause whose chain quotes the prompt")
 	}
 }
 

@@ -1295,22 +1295,6 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 //     would not be the subcommand's prompt.
 //
 // In each of those cases the caller keeps the existing behaviour unchanged.
-// redactEmbeddedSpawnPrompt removes a prompt that StartWithMessage deliberately
-// placed in a launch command. The process still receives the original command;
-// only the failure diagnostic uses this copy, so prompt delivery semantics stay
-// unchanged. Both current positional-prompt builders append shellescape.Quote.
-func redactEmbeddedSpawnPrompt(command, prompt string) string {
-	for _, candidate := range []string{prompt, strings.TrimSpace(prompt)} {
-		if candidate == "" {
-			continue
-		}
-		quoted := shellescape.Quote(candidate)
-		if strings.HasSuffix(command, " "+quoted) {
-			return strings.TrimSuffix(command, " "+quoted) + " " + spawnPromptRedactedMarker
-		}
-	}
-	return command
-}
 
 func (i *Instance) antigravityCommand() string {
 	command := strings.TrimSpace(i.Command)

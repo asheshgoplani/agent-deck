@@ -78,11 +78,8 @@ func TestSpawnDiagnostics_StartupQueryRedactedFromTmuxStartFailure(t *testing.T)
 			assertNoPromptText(t, "spawn-failure record output", rec.DyingOutput)
 			assertNoPromptText(t, "spawn-failure display", rec.FormatForDisplay())
 			assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
-			if !strings.Contains(rec.Command, spawnPromptCutMarker) {
-				t.Errorf("record command does not mark the redacted prompt:\n%s", rec.Command)
-			}
-			if !strings.Contains(rec.Command, "--session-id") {
-				t.Errorf("redaction dropped the rest of the command:\n%s", rec.Command)
+			if rec.Command != spawnPromptWithheldCommand {
+				t.Errorf("record command is not withheld whole:\n%s", rec.Command)
 			}
 		})
 	}
@@ -130,8 +127,8 @@ func TestSpawnDiagnostics_StartupQueryRedactedFromFastDeathAndReceipt(t *testing
 			}
 			assertNoPromptText(t, "fast-death record command", rec.Command)
 			assertNoPromptText(t, "fast-death display", rec.FormatForDisplay())
-			if !strings.Contains(rec.Command, spawnPromptCutMarker) {
-				t.Errorf("record command does not mark the redacted prompt:\n%s", rec.Command)
+			if rec.Command != spawnPromptWithheldCommand {
+				t.Errorf("record command is not withheld whole:\n%s", rec.Command)
 			}
 		})
 	}
@@ -166,8 +163,8 @@ func TestSpawnDiagnostics_DeepSeekReplayedTaskRedactedFromTmuxStartFailure(t *te
 	}
 	assertNoPromptText(t, "spawn-failure record command", rec.Command)
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
-	if !strings.Contains(rec.Command, spawnPromptCutMarker) {
-		t.Errorf("record command does not mark the redacted prompt:\n%s", rec.Command)
+	if rec.Command != spawnPromptWithheldCommand {
+		t.Errorf("record command is not withheld whole:\n%s", rec.Command)
 	}
 }
 
@@ -210,8 +207,8 @@ func TestSpawnDiagnostics_StartupQueryRedactedUnderAnyWrapper(t *testing.T) {
 				assertNoPromptText(t, "spawn-failure record output", rec.DyingOutput)
 				assertNoPromptText(t, "spawn-failure display", rec.FormatForDisplay())
 				assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
-				if !strings.Contains(rec.Command, spawnPromptCutMarker) || !strings.Contains(rec.Command, "--session-id") {
-					t.Errorf("record command should keep the command and mark the prompt:\n%s", rec.Command)
+				if rec.Command != spawnPromptWithheldCommand {
+					t.Errorf("record command is not withheld whole:\n%s", rec.Command)
 				}
 			})
 		}
@@ -297,10 +294,9 @@ func TestSpawnDiagnostics_SinksWithholdPromptInAnyQuoting(t *testing.T) {
 	}
 }
 
-// A short query that also names a word of the command is replaced as the last
-// argument and cut wherever else it stands as a word (that text is the
-// prompt's text too), and every other word of the command stays.
-func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
+// A short query that also names a word of the command withholds the command
+// whole, as every prompt does: no word of it is kept.
+func TestSpawnDiagnostics_ShortStartupQueryWithholdsCommand(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	for _, query := range []string{"exec", "x"} {
 		t.Run(query, func(t *testing.T) {
@@ -321,15 +317,8 @@ func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
 			if rec == nil {
 				t.Fatal("precondition: no record written")
 			}
-			if !strings.HasSuffix(rec.Command, " "+spawnPromptRedactedMarker) {
-				t.Errorf("the prompt is not the redacted word:\n%s", rec.Command)
-			}
-			if !strings.Contains(rec.Command, "claude") || !strings.Contains(rec.Command, "--session-id") {
-				t.Errorf("redaction changed the rest of the command:\n%s", rec.Command)
-			}
-			asWord := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(query) + `($|[^\pL\pN])`)
-			if rest := strings.ReplaceAll(rec.Command, spawnPromptCutMarker, ""); asWord.MatchString(rest) {
-				t.Errorf("the query still stands as a word in the command:\n%s", rec.Command)
+			if rec.Command != spawnPromptWithheldCommand {
+				t.Errorf("record command is not withheld whole:\n%s", rec.Command)
 			}
 		})
 	}
@@ -806,33 +795,22 @@ func TestSpawnDiagnostics_PrefixedAndDecomposedEchoesAreWithheld(t *testing.T) {
 	}
 }
 
-// A short prompt anywhere in a command is cut out where it stands, also when
-// it repeats after the last argument was cut, without taking the rest of the
-// command with it.
-func TestSpawnDiagnostics_ShortPromptsInCommandAreCut(t *testing.T) {
+// A short prompt anywhere in a command, or not in it at all, withholds the
+// command whole.
+func TestSpawnDiagnostics_ShortPromptsWithholdCommand(t *testing.T) {
 	cases := []struct {
 		name, command, prompt string
-		keep                  []string
 	}{
-		{"two letters inside bash -c", "bash -c 'tool pw'", "pw", []string{"bash -c", "tool"}},
-		{"shell variables", "bash -c 'tool $A $B'", "$A $B", []string{"bash -c", "tool"}},
-		{"repeated after the tail cut", "tool --note hunter2 hunter2", "hunter2", []string{"tool --note"}},
-		{"word of the command, prompt not last", "exec claude --session-id abc --model opus", "claude", []string{"--session-id abc --model opus"}},
+		{"two letters inside bash -c", "bash -c 'tool pw'", "pw"},
+		{"shell variables", "bash -c 'tool $A $B'", "$A $B"},
+		{"repeated", "tool --note hunter2 hunter2", "hunter2"},
+		{"word of the command, prompt not last", "exec claude --session-id abc --model opus", "claude"},
+		{"not in the command", "exec claude --session-id abc", "reply pong"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := redactSpawnPromptCommand(tc.command, []string{tc.prompt})
-			bounded := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(strings.Trim(tc.prompt, "$")) + `($|[^\pL\pN])`)
-			if strings.Contains(got, tc.prompt) || bounded.MatchString(got) {
-				t.Errorf("the prompt %q is still in the command: %q", tc.prompt, got)
-			}
-			if !strings.Contains(got, spawnPromptCutMarker) {
-				t.Errorf("the cut is not marked: %q", got)
-			}
-			for _, k := range tc.keep {
-				if !strings.Contains(got, k) {
-					t.Errorf("the rest of the command (%q) was not kept: %q", k, got)
-				}
+			if got := redactSpawnPromptCommand(tc.command, []string{tc.prompt}); got != spawnPromptWithheldCommand {
+				t.Errorf("command is not withheld whole: %q", got)
 			}
 		})
 	}

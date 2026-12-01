@@ -1854,10 +1854,6 @@ func (i *Instance) Start() (startErr error) {
 	// early exit by that marker alone (spawn_path.go).
 	probeTool, probeMarker := i.spawnToolLookup(command)
 
-	// Spawn diagnostics never carry the startup query or a replayed task:
-	// they take a copy of the bare command with that prompt cut out, since
-	// every wrapper below re-quotes it differently.
-	bareCommand := command
 	var containerName string
 	var err error
 	command, containerName, err = i.prepareCommand(command)
@@ -1892,7 +1888,9 @@ func (i *Instance) Start() (startErr error) {
 	if err != nil {
 		return err
 	}
-	diagnosticCommand := i.spawnDiagnosticCommand(bareCommand, command)
+	// Spawn diagnostics keep no part of the command when the session carries
+	// a startup query or a replayed task (spawnDiagnosticCommand).
+	diagnosticCommand := i.spawnDiagnosticCommand(command)
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
@@ -2306,12 +2304,10 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 
-	diagnosticCommand := command
-	if promptEmbeddedInCommand {
-		diagnosticCommand = redactEmbeddedSpawnPrompt(command, message)
-	}
-	// The startup query or a replayed task rides the bare command too.
-	diagnosticCommand = i.spawnDiagnosticCommand(diagnosticCommand, diagnosticCommand, message)
+	// Spawn diagnostics keep no part of the command when the session carries
+	// a message, a startup query or a replayed task (spawnDiagnosticCommand),
+	// whether or not the message is embedded in it.
+	diagnosticCommand := i.spawnDiagnosticCommand(command, message)
 	probeTool, probeMarker := i.spawnToolLookup(command)
 	var containerName string
 	var err error

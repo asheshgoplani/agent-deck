@@ -568,7 +568,7 @@ func (i *Instance) claimOwnershipAtSpawn(command string, gen uint64, wake <-chan
 			PanePID:    panePID,
 			TmuxName:   i.tmuxSession.Name,
 			TmuxSocket: i.TmuxSocketName,
-			Command:    redactSpawnFailureDiagnostic(redactSpawnPromptCommand(command, prompts)),
+			Command:    redactSpawnPromptCommand(command, prompts),
 		})
 		if claimErr != nil {
 			claimErr = redactSpawnPromptError(claimErr, prompts)

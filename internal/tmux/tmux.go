@@ -688,6 +688,12 @@ type Session struct {
 	// can quote a path or a command line that holds it).
 	DiagnosticRedactor func(string) string
 
+	// DiagnosticCommand, when set, is logged in place of the command
+	// RespawnPane hands to tmux. The session layer sets it to a fixed marker
+	// for a session that carries a prompt, so no part of that command reaches
+	// the log.
+	DiagnosticCommand string
+
 	// preEnterDelay widens the pause between delivering the message body and
 	// sending the submitting Enter in sendKeysAndEnterToTarget. The default
 	// (preEnterDelayDefault) is sized for Ink/curses composers processing a
@@ -2258,6 +2264,7 @@ func (s *Session) RespawnPane(command string) error {
 	// command: New command to run
 	target := s.Name + ":" // Append colon to target the active pane
 	args := []string{"respawn-pane", "-k", "-t", target}
+	fixedArgs := len(args)
 	if command != "" {
 		wrapped, wrapErr := wrapRespawnCommand(command)
 		if wrapErr != nil {
@@ -2278,6 +2285,9 @@ func (s *Session) RespawnPane(command string) error {
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
 	loggedArgs := logging.RedactCommandEnvArgs(args)
+	if s.DiagnosticCommand != "" && len(loggedArgs) > fixedArgs {
+		loggedArgs = append(loggedArgs[:fixedArgs:fixedArgs], s.DiagnosticCommand)
+	}
 	for k := range loggedArgs {
 		loggedArgs[k] = s.diagnostic(loggedArgs[k])
 	}

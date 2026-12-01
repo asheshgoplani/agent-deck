@@ -2,8 +2,6 @@ package session
 
 import (
 	"errors"
-	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -11,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
 
 // Spawn diagnostics (the spawn-failure record, the lifecycle log, the
@@ -19,28 +19,17 @@ import (
 // session was started with: the Claude startup query, a replayed DeepSeek
 // headless task, or a StartWithMessage prompt.
 //
-// The prompt is redacted where its form is known: the last argument of the
-// bare launch command, before any wrapper (launch shell, user wrapper, bash
-// -c, SSH, sandbox, exit tracking) re-quotes it. Every later layer may quote
-// it differently, so the diagnostic copy is taken from the bare command and
-// never from a wrapped one.
+// When a session carries any prompt, the launch command is not kept in any of
+// these diagnostics: every sink stores spawnPromptWithheldCommand instead.
+// The prompt is re-quoted differently by every wrapper (launch shell, user
+// wrapper, bash -c, SSH, sandbox, exit tracking), and a prompt that holds a
+// credential value or a word of the command cannot be cut out of it without
+// leaving pieces behind. A session with no prompt keeps its command with its
+// credential values redacted (redactSpawnFailureDiagnostic).
 
-// spawnPromptRedactedMarker stands in for a prompt in spawn diagnostics.
-//
-// The markers that go inside a command (this one and spawnPromptCutMarker)
-// have no spaces or shell delimiters, so a marker standing inside a word is
-// still part of that word to anything that reads the command as shell words.
-// The placeholders below that replace a whole command, line or text are never
-// put inside one.
-const spawnPromptRedactedMarker = "'[prompt-redacted]'"
-
-// spawnPromptCutMarker stands in for a prompt cut out of the middle of a
-// command, inside whatever quoting it had there.
-const spawnPromptCutMarker = "[prompt-redacted]"
-
-// spawnPromptWithheldCommand replaces a whole command that still carries a
-// prompt somewhere it could not be cut out of.
-const spawnPromptWithheldCommand = "[command withheld: it carries the session prompt]"
+// spawnPromptWithheldCommand replaces the whole command in spawn diagnostics
+// of a session that carries a prompt.
+const spawnPromptWithheldCommand = "[command-withheld]"
 
 // spawnPromptWithheldLine replaces a line of pane output or error text that
 // may carry a prompt.
@@ -54,24 +43,18 @@ const spawnPromptMinRun = 12
 
 // The prompt check reads every line of a text in several forms and turns each
 // prompt into every run of its letters, so its work grows with the size of
-// both. These limits bound it. A text, command or prompt past them is not
-// checked at all: the text or command is replaced whole with a fixed
-// placeholder, so nothing unchecked is ever kept. A pane snapshot or an error
+// both. These limits bound it. A text or prompt past them is not checked at
+// all: the text is replaced whole with a fixed placeholder, so nothing
+// unchecked is ever kept. A pane snapshot or an error
 // string of ordinary size is far below them.
 const (
 	// spawnPromptMaxTextBytes and spawnPromptMaxTextLines bound a text
 	// (pane snapshot, error string, log text) before it is folded.
 	spawnPromptMaxTextBytes = 256 << 10
 	spawnPromptMaxTextLines = 4096
-	// spawnPromptMaxCommandBytes bounds a command before it is parsed and cut.
-	// It is larger than a prompt may be, since a command carries its prompt.
-	spawnPromptMaxCommandBytes = 512 << 10
 	// spawnPromptMaxPromptBytes bounds each prompt, and so the number of its
 	// runs (at most one per letter or digit).
 	spawnPromptMaxPromptBytes = 64 << 10
-	// spawnPromptMaxCutWork bounds the bytes compared while cutting prompts
-	// out of one command (every place a prompt may start costs its length).
-	spawnPromptMaxCutWork = 64 << 20
 )
 
 // spawnPromptTooLargeText replaces a text (error string, log text) too large
@@ -80,9 +63,6 @@ const spawnPromptTooLargeText = "[text withheld: too large to check]"
 
 // spawnPromptTooLargePaneOutput replaces a pane snapshot too large to check.
 const spawnPromptTooLargePaneOutput = "[pane output withheld: too large to check]"
-
-// spawnPromptTooLargeCommand replaces a command too large to check.
-const spawnPromptTooLargeCommand = "[command withheld: too large to check]"
 
 // spawnPromptsTooLarge reports whether any of prompts is past the size the
 // check can afford to compare text against.
@@ -116,26 +96,40 @@ func (i *Instance) spawnPromptTexts(extra ...string) []string {
 	return prompts
 }
 
-// spawnDiagnosticCommand returns the copy of a launch command that spawn
-// diagnostics may keep. bare is the agent command before prepareCommand,
-// launched the command actually handed to tmux. When bare ends with a prompt
-// the session carries, the diagnostic is bare with that argument replaced by
-// the marker: the wrapper layers are left out because each of them re-quotes
-// the prompt in its own way. Otherwise it is launched. Either way the result
-// is passed through redactSpawnPromptCommand, the check every sink that
-// persists a command runs.
-func (i *Instance) spawnDiagnosticCommand(bare, launched string, extra ...string) string {
-	prompts := i.spawnPromptTexts(extra...)
-	if _, ok := redactSpawnPromptTail(bare, prompts); ok {
-		return redactSpawnPromptCommand(bare, prompts)
+// spawnPromptsPresent reports whether any of prompts has text.
+func spawnPromptsPresent(prompts []string) bool {
+	for _, p := range prompts {
+		if strings.TrimSpace(p) != "" {
+			return true
+		}
 	}
-	return redactSpawnPromptCommand(launched, prompts)
+	return false
+}
+
+// spawnDiagnosticCommand returns the copy of a launch command that spawn
+// diagnostics may keep (redactSpawnPromptCommand with this spawn's prompts):
+// spawnPromptWithheldCommand when the session carries a prompt, the command
+// with its credential values redacted otherwise.
+func (i *Instance) spawnDiagnosticCommand(command string, extra ...string) string {
+	return redactSpawnPromptCommand(command, i.spawnPromptTexts(extra...))
+}
+
+// spawnCommandLogValue is the value a log line that names a launch or
+// restart command logs: spawnPromptWithheldCommand when the session carries a
+// prompt, the command with its environment values redacted otherwise (as
+// these lines always logged it).
+func (i *Instance) spawnCommandLogValue(command string) string {
+	if spawnPromptsPresent(i.spawnPromptTexts()) {
+		return spawnPromptWithheldCommand
+	}
+	return logging.RedactCommandEnv(command)
 }
 
 // armTmuxDiagnosticRedaction makes the tmux layer pass every log line Start and
-// RespawnPane write with a path, an error, launcher output or the respawn
-// command through redactSpawnPromptLines with this spawn's prompts. It runs
-// right before each tmux Start and RespawnPane.
+// RespawnPane write with a path, an error or launcher output through
+// redactSpawnPromptLines with this spawn's prompts, and log
+// spawnPromptWithheldCommand in place of the respawn command. It runs right
+// before each tmux Start and RespawnPane.
 func (i *Instance) armTmuxDiagnosticRedaction(extra ...string) {
 	if i.tmuxSession == nil {
 		return
@@ -143,18 +137,20 @@ func (i *Instance) armTmuxDiagnosticRedaction(extra ...string) {
 	prompts := i.spawnPromptTexts(extra...)
 	if len(prompts) == 0 {
 		i.tmuxSession.DiagnosticRedactor = nil
+		i.tmuxSession.DiagnosticCommand = ""
 		return
 	}
 	i.tmuxSession.DiagnosticRedactor = func(text string) string {
 		return redactSpawnPromptLines(text, prompts)
 	}
+	i.tmuxSession.DiagnosticCommand = spawnPromptWithheldCommand
 }
 
 // spawnPromptError is err with every line of its text that may carry one of
-// this spawn's prompts withheld (redactSpawnPromptError), for an error a
-// failed spawn returns: callers log it, write it to a switch journal or show
-// it, so it is a diagnostic like the record. errors.Is answers as it did for
-// err.
+// this spawn's prompts withheld and its credential values redacted
+// (redactSpawnPromptError), for an error a failed spawn returns: callers log
+// it, write it to a switch journal or show it, so it is a diagnostic like the
+// record. errors.Is answers as it did for err.
 func (i *Instance) spawnPromptError(err error, extra ...string) error {
 	return redactSpawnPromptError(err, i.spawnPromptTexts(extra...))
 }
@@ -166,11 +162,11 @@ func (i *Instance) spawnPromptErrorText(err error, extra ...string) string {
 }
 
 // redactSpawnPromptError returns err with every line of its text that may
-// carry one of prompts withheld (and credential values redacted), for sinks
-// that persist error text. errors.Is answers as it did for err, and errors.As
-// reaches the typed causes that carry no prompt (spawnPromptRedactedError).
-// err itself comes back only when nothing was changed and no error its chain
-// unwraps to carries a prompt either.
+// carry one of prompts withheld and credential values redacted, for sinks
+// that persist error text. err itself comes back only when neither its text
+// nor the text of any error its chain unwraps to has anything to redact;
+// otherwise the result is a spawnPromptRedactedError, which hands no error of
+// the original chain out.
 func redactSpawnPromptError(err error, prompts []string) error {
 	if err == nil {
 		return nil
@@ -180,20 +176,18 @@ func redactSpawnPromptError(err error, prompts []string) error {
 	if redacted == text && spawnPromptChainClean(err, prompts) {
 		return err
 	}
-	return &spawnPromptRedactedError{text: redacted, err: err, prompts: prompts}
+	return &spawnPromptRedactedError{text: redacted, err: err}
 }
 
 // spawnPromptMaxChainErrors bounds how many errors of a chain
-// spawnPromptChainClean reads. A longer chain counts as carrying a prompt.
+// spawnPromptChainClean reads. A longer chain counts as not clean.
 const spawnPromptMaxChainErrors = 64
 
 // spawnPromptChainClean reports whether neither err nor any error its chain
-// unwraps to (Unwrap() error and Unwrap() []error) has a text that carries
-// one of prompts, as the line check reads it.
+// unwraps to (Unwrap() error and Unwrap() []error) has a text that the line
+// redaction changes: no credential value and no line that may carry one of
+// prompts.
 func spawnPromptChainClean(err error, prompts []string) bool {
-	if len(prompts) == 0 {
-		return true
-	}
 	queue := []error{err}
 	for seen := 0; len(queue) > 0; seen++ {
 		if seen >= spawnPromptMaxChainErrors {
@@ -205,7 +199,7 @@ func spawnPromptChainClean(err error, prompts []string) bool {
 			continue
 		}
 		text := e.Error()
-		if withholdSpawnPromptLines(text, prompts, spawnPromptTooLargeText) != text {
+		if redactSpawnPromptLines(text, prompts) != text {
 			return false
 		}
 		switch u := e.(type) {
@@ -218,21 +212,14 @@ func spawnPromptChainClean(err error, prompts []string) bool {
 	return true
 }
 
-// spawnPromptRedactedError is an error whose text had prompt lines withheld.
-// It has no Unwrap: the error it stands for quotes the prompt, and a caller
-// that prints an unwrapped cause would print it. Is asks the original chain
-// instead, which answers with a bool and hands no error text out.
-//
-// As asks the original chain too, but hands the typed cause it finds out only
-// when that cause's text, and the text of every error it unwraps to, carries
-// none of the prompts (spawnPromptChainClean); otherwise it reports false and
-// leaves target zeroed. What As cannot see is a field of the cause that is in
-// neither its text nor its chain (a struct field the caller reads directly):
-// such a field is outside this check.
+// spawnPromptRedactedError is an error whose text had prompt lines withheld
+// or credential values redacted. It has neither Unwrap nor As: the errors it
+// stands for carry that text (in their own text or in fields), and a caller
+// that printed an unwrapped or As-matched cause would print it. Is asks the
+// original chain, which answers with a bool and hands no error out.
 type spawnPromptRedactedError struct {
-	text    string
-	err     error
-	prompts []string
+	text string
+	err  error
 }
 
 func (e *spawnPromptRedactedError) Error() string { return e.text }
@@ -240,299 +227,25 @@ func (e *spawnPromptRedactedError) Error() string { return e.text }
 // Is reports whether the original error's chain matches target.
 func (e *spawnPromptRedactedError) Is(target error) bool { return errors.Is(e.err, target) }
 
-// As finds the first error in the original chain that matches target, as
-// errors.As does, and sets target to it only when it carries no prompt.
-func (e *spawnPromptRedactedError) As(target any) bool {
-	if !errors.As(e.err, target) {
-		return false
-	}
-	v := reflect.ValueOf(target).Elem()
-	if found, ok := v.Interface().(error); ok && spawnPromptChainClean(found, e.prompts) {
-		return true
-	}
-	v.Set(reflect.Zero(v.Type()))
-	return false
-}
-
-// redactSpawnPromptCommand is the check every sink that persists a command
-// runs, whatever path handed the command over. A prompt standing as the last
-// argument is replaced by the marker, and every other place a prompt stands,
-// in any shell quoting, is cut out where it is (cutSpawnPromptOccurrences).
-// A command that still carries a long prompt in order after that (spread in
-// a way the cut does not recognise) is withheld whole.
-//
-// A command or prompt past the size limits, or a cut that runs out of its
-// work budget, gives spawnPromptTooLargeCommand instead.
-//
-// Credential values (redactSpawnFailureDiagnostic) are redacted first, before
-// the size limit and the prompt cut, so every caller gets them redacted whole.
+// redactSpawnPromptCommand is the check every sink that persists or logs a
+// command runs, whatever path handed the command over. When any of prompts
+// has text, the command is not kept at all: the result is
+// spawnPromptWithheldCommand. Otherwise it is the command with its credential
+// values redacted (redactSpawnFailureDiagnostic). An empty command stays
+// empty.
 func redactSpawnPromptCommand(command string, prompts []string) string {
-	// Credential values go first, while each value is still whole: a prompt
-	// can be a word inside one ("test" in sk_test_...), and cutting it out
-	// first would split the value where the credential redaction reads it.
-	command = redactSpawnFailureDiagnostic(command)
-	if command == "" || len(prompts) == 0 {
-		return command
+	if command == "" {
+		return ""
 	}
-	prompts = spawnPromptCredentialForms(prompts)
-	if len(command) > spawnPromptMaxCommandBytes || spawnPromptsTooLarge(prompts) {
-		return spawnPromptTooLargeCommand
+	if spawnPromptsPresent(prompts) {
+		return spawnPromptWithheldCommand
 	}
-	redacted, _ := redactSpawnPromptTail(command, prompts)
-	redacted, ok := cutSpawnPromptOccurrences(redacted, prompts)
-	if !ok {
-		return spawnPromptTooLargeCommand
-	}
-	for _, p := range prompts {
-		// A prompt shorter than spawnPromptMinRun letters and digits is not
-		// looked for this way: its pieces turn up in order in most commands
-		// ("exec"), and the cut above already found it wherever it stands.
-		if spawnPromptFoldedLen(p) < spawnPromptMinRun {
-			continue
-		}
-		if carriesSpawnPrompt(redacted, p) {
-			return spawnPromptWithheldCommand
-		}
-	}
-	return redacted
-}
-
-// cutSpawnPromptOccurrences replaces every place one of prompts stands in
-// command with spawnPromptCutMarker. Shell quoting only adds or rewrites
-// quote characters, '$', '`' and '\' (and spells line breaks as \n), so the
-// command and each prompt are compared with those taken out
-// (spawnPromptShellSkeleton). A prompt that starts or ends with a letter or
-// digit must not continue a longer word there, so a short prompt ("ok") is
-// not cut out of the words that contain it ("token"). Markers already in the
-// command are left alone. ok is false when the places a prompt may start cost
-// more than spawnPromptMaxCutWork bytes to compare: the cut stopped there.
-func cutSpawnPromptOccurrences(command string, prompts []string) (string, bool) {
-	skel, starts, ends := spawnPromptShellSkeleton(command)
-	type span struct{ from, to int }
-	var protected []span
-	for from := 0; ; {
-		k := strings.Index(command[from:], spawnPromptCutMarker)
-		if k < 0 {
-			break
-		}
-		protected = append(protected, span{from + k, from + k + len(spawnPromptCutMarker)})
-		from += k + len(spawnPromptCutMarker)
-	}
-	var cuts []span
-	work := 0
-	for _, p := range prompts {
-		needle, _, _ := spawnPromptShellSkeleton(p)
-		needle = strings.TrimSpace(needle)
-		if needle == "" {
-			continue
-		}
-		first, _ := utf8.DecodeRuneInString(needle)
-		last, _ := utf8.DecodeLastRuneInString(needle)
-		for from := 0; from < len(skel); {
-			k := strings.Index(skel[from:], needle)
-			if k < 0 {
-				break
-			}
-			k += from
-			end := k + len(needle)
-			from = k + 1
-			if work += len(needle); work > spawnPromptMaxCutWork {
-				return command, false
-			}
-			if isSpawnPromptWordRune(first) && k > 0 {
-				if before, _ := utf8.DecodeLastRuneInString(skel[:k]); isSpawnPromptWordRune(before) {
-					continue
-				}
-			}
-			if isSpawnPromptWordRune(last) && end < len(skel) {
-				if after, _ := utf8.DecodeRuneInString(skel[end:]); isSpawnPromptWordRune(after) {
-					continue
-				}
-			}
-			cut := span{starts[k], ends[end-1]}
-			overlaps := false
-			for _, pr := range protected {
-				if cut.from < pr.to && pr.from < cut.to {
-					overlaps = true
-					break
-				}
-			}
-			if !overlaps {
-				cuts = append(cuts, cut)
-			}
-		}
-	}
-	if len(cuts) == 0 {
-		return command, true
-	}
-	sort.Slice(cuts, func(a, b int) bool { return cuts[a].from < cuts[b].from })
-	var b strings.Builder
-	at := 0
-	for _, c := range cuts {
-		if c.to <= at {
-			continue
-		}
-		if c.from < at {
-			c.from = at
-		} else {
-			b.WriteString(command[at:c.from])
-			b.WriteString(spawnPromptCutMarker)
-		}
-		at = c.to
-	}
-	b.WriteString(command[at:])
-	return b.String(), true
-}
-
-// spawnPromptShellSkeleton returns s without the characters shell quoting
-// adds or rewrites (quote characters, '$', '`', '\'), with line breaks and
-// tabs, raw or spelled \n, \t, \r, read as spaces and runs of spaces read as
-// one. starts and ends give, for each byte of the skeleton, the span of s it
-// came from.
-func spawnPromptShellSkeleton(s string) (skel string, starts, ends []int) {
-	var b []byte
-	emit := func(c byte, from, to int) {
-		if c == ' ' && len(b) > 0 && b[len(b)-1] == ' ' {
-			ends[len(ends)-1] = to
-			return
-		}
-		b = append(b, c)
-		starts = append(starts, from)
-		ends = append(ends, to)
-	}
-	for k := 0; k < len(s); k++ {
-		switch c := s[k]; c {
-		case '\'', '"', '`', '$':
-		case '\\':
-			if k+1 < len(s) && strings.IndexByte("ntr", s[k+1]) >= 0 {
-				emit(' ', k, k+2)
-				k++
-			}
-		case '\n', '\t', '\r', ' ':
-			emit(' ', k, k+1)
-		default:
-			emit(c, k, k+1)
-		}
-	}
-	return string(b), starts, ends
+	return redactSpawnFailureDiagnostic(command)
 }
 
 // isSpawnPromptWordRune reports whether r is a letter or a digit.
 func isSpawnPromptWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
-}
-
-// spawnPromptFoldedLen counts the letters and digits of prompt.
-func spawnPromptFoldedLen(prompt string) int {
-	n := 0
-	for _, r := range prompt {
-		if _, ok := spawnPromptFold(r); ok {
-			n++
-		}
-	}
-	return n
-}
-
-// redactSpawnPromptTail replaces the last shell word of command with the
-// marker when its unquoted value is one of prompts (spaces around it ignored,
-// so a prompt quoted with a leading space to keep it from reading as an
-// option still matches).
-func redactSpawnPromptTail(command string, prompts []string) (string, bool) {
-	start, value, ok := lastShellWord(command)
-	if !ok {
-		return command, false
-	}
-	for _, p := range prompts {
-		if strings.TrimSpace(value) == strings.TrimSpace(p) {
-			return command[:start] + spawnPromptRedactedMarker, true
-		}
-	}
-	return command, false
-}
-
-// lastShellWord parses command with POSIX shell quoting and returns where its
-// last word starts and that word's unquoted value. ok is false when the
-// command ends in whitespace or an open quote, or has a single word.
-func lastShellWord(command string) (start int, value string, ok bool) {
-	var b strings.Builder
-	var quote byte
-	inWord := false
-	for k := 0; k < len(command); k++ {
-		c := command[k]
-		switch quote {
-		case '\'':
-			if c == '\'' {
-				quote = 0
-			} else {
-				b.WriteByte(c)
-			}
-			continue
-		case '"':
-			switch {
-			case c == '"':
-				quote = 0
-			case c == '\\' && k+1 < len(command) && strings.IndexByte("$`\"\\\n", command[k+1]) >= 0:
-				k++
-				b.WriteByte(command[k])
-			default:
-				b.WriteByte(c)
-			}
-			continue
-		}
-		if c == ' ' || c == '\t' || c == '\n' {
-			inWord = false
-			continue
-		}
-		if !inWord {
-			inWord = true
-			start = k
-			b.Reset()
-		}
-		switch c {
-		case '\'', '"':
-			quote = c
-		case '\\':
-			if k+1 < len(command) {
-				k++
-				b.WriteByte(command[k])
-			}
-		default:
-			b.WriteByte(c)
-		}
-	}
-	if quote != 0 || !inWord || start == 0 {
-		return 0, "", false
-	}
-	return start, b.String(), true
-}
-
-// carriesSpawnPrompt reports whether command still holds prompt in some
-// quoting. Shell escapers only rewrite quote characters, '$', '`' and '\', so
-// the text between them survives every layer verbatim and in order.
-// A prompt with fewer than three such characters is not checked.
-func carriesSpawnPrompt(command, prompt string) bool {
-	fragments := strings.FieldsFunc(prompt, func(r rune) bool {
-		return strings.ContainsRune("'\"$`\\", r)
-	})
-	total := 0
-	for _, f := range fragments {
-		total += utf8.RuneCountInString(strings.TrimSpace(f))
-	}
-	if total < 3 {
-		return false
-	}
-	from := 0
-	for _, f := range fragments {
-		if strings.TrimSpace(f) == "" {
-			continue
-		}
-		idx := strings.Index(command[from:], f)
-		if idx < 0 {
-			return false
-		}
-		from += idx + len(f)
-	}
-	return true
 }
 
 // redactSpawnPromptLines withholds every line of text (captured pane output,
@@ -565,9 +278,13 @@ func redactSpawnPromptPaneOutput(snapshot string, prompts []string) string {
 // redactSpawnPromptLinesOr is redactSpawnPromptLines with tooLarge as what a
 // text past the size limits is replaced with.
 //
-// Credential values (redactSpawnFailureDiagnostic) are redacted first, before
-// the size limit and the line check, so every caller gets them redacted.
+// With prompts, a text past the size limits is replaced before anything else
+// reads it. Otherwise credential values (redactSpawnFailureDiagnostic) are
+// redacted before the line check, so every caller gets them redacted.
 func redactSpawnPromptLinesOr(text string, prompts []string, tooLarge string) string {
+	if len(prompts) > 0 && spawnPromptTextTooLarge(text, prompts) {
+		return tooLarge
+	}
 	text = redactSpawnFailureDiagnostic(text)
 	if text == "" || len(prompts) == 0 {
 		return text

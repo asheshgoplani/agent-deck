@@ -517,7 +517,7 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error, extraProm
 		return
 	}
 	prompts := i.spawnPromptTexts(extraPrompts...)
-	safeCommand := redactSpawnFailureDiagnostic(redactSpawnPromptCommand(command, prompts))
+	safeCommand := redactSpawnPromptCommand(command, prompts)
 	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(prepErr.Error(), prompts))
 	rec := SpawnFailureRecord{
 		InstanceID: i.ID,
@@ -551,7 +551,7 @@ func (i *Instance) recordPrepareFailure(command string, prepErr error, extraProm
 // extraPrompts is as for recordPrepareFailure.
 func (i *Instance) recordTmuxStartFailure(command string, startErr error, extraPrompts ...string) {
 	prompts := i.spawnPromptTexts(extraPrompts...)
-	safeCommand := redactSpawnFailureDiagnostic(redactSpawnPromptCommand(command, prompts))
+	safeCommand := redactSpawnPromptCommand(command, prompts)
 	safeError := redactSpawnFailureDiagnostic(redactSpawnPromptLines(startErr.Error(), prompts))
 	rec := SpawnFailureRecord{
 		InstanceID:  i.ID,

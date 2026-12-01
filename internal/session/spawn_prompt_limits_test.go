@@ -123,8 +123,8 @@ func TestSpawnDiagnostics_HugePromptWithholdsCommandAndError(t *testing.T) {
 			if !strings.Contains(rec.DyingOutput, "withheld: too large to check") {
 				t.Errorf("record output is not the too-large placeholder: %.200q", rec.DyingOutput)
 			}
-			if !strings.Contains(rec.Command, "withheld: too large to check") {
-				t.Errorf("record command is not the too-large placeholder: %.200q", rec.Command)
+			if rec.Command != spawnPromptWithheldCommand {
+				t.Errorf("record command is not withheld whole: %.200q", rec.Command)
 			}
 		})
 	}
@@ -231,11 +231,9 @@ func TestSpawnDiagnostics_RedactedErrorDoesNotUnwrapToPrompt(t *testing.T) {
 	}
 }
 
-// Cutting a prompt out of a command looks at every place it may start. A
-// prompt that repeats one short word, in a command that repeats it many times,
-// would make that cost grow with the product of their sizes, even below the
-// size limits. The cut stops when its work budget runs out and the command is
-// withheld instead.
+// A prompt that repeats one short word, in a command that repeats it many
+// times, costs nothing to handle: the command is withheld whole without being
+// read.
 func TestSpawnDiagnostics_CommandCutWorkIsBounded(t *testing.T) {
 	prompt := strings.TrimSpace(strings.Repeat("ab ", 20000))
 	command := "claude --print " + strings.TrimSpace(strings.Repeat("ab ", 80000)) + " --verbose"
@@ -243,7 +241,7 @@ func TestSpawnDiagnostics_CommandCutWorkIsBounded(t *testing.T) {
 	timeSinkCall(t, "command redaction", func() {
 		got = redactSpawnPromptCommand(command, []string{prompt})
 	})
-	if !strings.Contains(got, "withheld: too large to check") || len(got) > 200 {
-		t.Errorf("command is not the too-large placeholder (%d bytes): %.200q", len(got), got)
+	if got != spawnPromptWithheldCommand {
+		t.Errorf("command is not withheld whole (%d bytes): %.200q", len(got), got)
 	}
 }
