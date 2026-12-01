@@ -138,8 +138,10 @@ func TestUnattendedUpdate_CheckDisabled_DoesNothing(t *testing.T) {
 				if checked != tc.wantCheck {
 					t.Fatalf("%q: calls=%v, want check=%v (output %q)", tc.config, calls, tc.wantCheck, out.String())
 				}
-				if !tc.wantCheck && len(calls) != 0 {
-					t.Fatalf("check_enabled = false: calls=%v, want none", calls)
+				// Off: the only step is the timer heal, which then only
+				// points a timer reading another config.toml here.
+				if !tc.wantCheck && !slices.Equal(calls, []string{"ensureTimer"}) {
+					t.Fatalf("check_enabled = false: calls=%v, want only the timer heal", calls)
 				}
 			}
 		})
@@ -189,8 +191,8 @@ func TestEnsureTimer_CheckDisabledSkips(t *testing.T) {
 }
 
 // The daily timer's `update --unattended` with check_enabled = false in a
-// config dir it cannot search: it must not check, install or touch the
-// timer (the config may say off, so the gate stays closed).
+// config dir it cannot search: it must not check or install (the config
+// may say off, so the gate stays closed); it only asks the timer heal.
 func TestUnattendedUpdate_UnsearchableConfigDir_DoesNothing(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
@@ -227,8 +229,10 @@ func TestUnattendedUpdate_UnsearchableConfigDir_DoesNothing(t *testing.T) {
 	deps.out = &out
 	code := runUnattendedUpdate(deps)
 	closeLog()
-	if code != exitUpdateOK || len(calls) != 0 {
-		t.Fatalf("unsearchable config dir: exit %d calls=%v (output %q); want exit %d and no calls", code, calls, out.String(), exitUpdateOK)
+	// The only step is the timer heal: with the gate closed it only points
+	// a timer that reads another, updates-on config.toml here.
+	if code != exitUpdateOK || !slices.Equal(calls, []string{"ensureTimer"}) {
+		t.Fatalf("unsearchable config dir: exit %d calls=%v (output %q); want exit %d and only the timer heal", code, calls, out.String(), exitUpdateOK)
 	}
 	if !strings.Contains(out.String(), "config.toml") {
 		t.Fatalf("output %q should say config.toml could not be read", out.String())

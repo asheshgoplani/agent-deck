@@ -125,7 +125,7 @@ func TestEnsureTimer_CheckDisabledPointsAStaleTimerAtThisConfig(t *testing.T) {
 	}
 }
 
-// Fable F1 through the CLI: updates on here, but the timer reads
+// Through the CLI: updates on here, but the timer reads
 // ~/.config/agent-deck/config.toml, which turns them off. The ensure must
 // not point the timer at this (updates-on) config.toml.
 func TestEnsureTimer_UpdatesOnLeavesATimerReadingAnOffConfig(t *testing.T) {

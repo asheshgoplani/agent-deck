@@ -118,7 +118,7 @@ func TestInstalledTimerConfigHome_ReadsBackWhatTheUnitCarries(t *testing.T) {
 	}
 }
 
-// Fable F1: a run with another XDG_CONFIG_HOME, whose own config.toml
+// A run with another XDG_CONFIG_HOME, whose own config.toml
 // allows updates, must not point the timer away from a config.toml that
 // turns them off. Nor may it when it cannot tell (no ConfigOff).
 func TestEnsureTimer_AutoNeverPointsTheTimerAwayFromAnOffConfig(t *testing.T) {
@@ -145,7 +145,7 @@ func TestEnsureTimer_AutoNeverPointsTheTimerAwayFromAnOffConfig(t *testing.T) {
 	}
 }
 
-// Claude F4: the automatic heal adds a custom XDG_CONFIG_HOME only to a
+// The automatic heal adds a custom XDG_CONFIG_HOME only to a
 // unit that carries none, rewrites only the service (the owner's timer and
 // its schedule stay), and two runs with different values never rewrite the
 // unit back and forth.
@@ -177,7 +177,7 @@ func TestEnsureTimer_AutoRepointsAUnitWithoutXDGOnlyOnce(t *testing.T) {
 	assert.Contains(t, readFile(t, c.ServicePath()), `Environment="XDG_CONFIG_HOME=/srv/me/cfg"`)
 }
 
-// Claude F3: the macOS rewrite keeps a backup of the plist it replaces.
+// The macOS rewrite keeps a backup of the plist it replaces.
 func TestEnsureTimer_AutoRepointKeepsAPlistBackup(t *testing.T) {
 	c := xdgTimerConfig(t, "darwin", "/Users/me/cfg")
 	c.ConfigOff = neverOff
@@ -200,7 +200,7 @@ func TestEnsureTimer_AutoRepointKeepsAPlistBackup(t *testing.T) {
 	assert.Contains(t, mutating(r), "launchctl bootstrap gui/501 "+c.PlistPath())
 }
 
-// Claude F1 (MAJOR): with updates off here, a timer that reads another
+// With updates off here, a timer that reads another
 // config.toml, one that does not turn updates off, is pointed at this one.
 // That rewrite is all it does.
 func TestPlanRepointWhenOff_PointsTheTimerAtThisConfig(t *testing.T) {
@@ -317,7 +317,7 @@ func TestPlanRepointWhenOff_LeavesEverythingElseAlone(t *testing.T) {
 	assert.Empty(t, mutating(r), "an unloaded timer stays unloaded")
 }
 
-// Fable F2: a value that is not valid UTF-8 cannot be written as itself.
+// A value that is not valid UTF-8 cannot be written as itself.
 func TestTimerUnits_NonUTF8XDGConfigHomeIsRefused(t *testing.T) {
 	value := "/srv/caf\xe9/cfg"
 	for _, goos := range []string{"linux", "darwin"} {

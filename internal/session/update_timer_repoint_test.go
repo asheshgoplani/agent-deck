@@ -166,7 +166,7 @@ func TestAutoEnsureUpdateTimer_CheckDisabledLeavesAnOffTimerAlone(t *testing.T) 
 	}
 }
 
-// Fable F1, the way back: a run with no custom XDG_CONFIG_HOME whose
+// The way back: a run with no custom XDG_CONFIG_HOME whose
 // config.toml turns updates off points a timer that reads another
 // (updates-on) config.toml back at the default one.
 func TestAutoEnsureUpdateTimer_CheckDisabledDefaultRunPointsTheTimerBack(t *testing.T) {
@@ -182,7 +182,7 @@ func TestAutoEnsureUpdateTimer_CheckDisabledDefaultRunPointsTheTimerBack(t *test
 	}
 }
 
-// Fable F1: a run with updates on and another XDG_CONFIG_HOME leaves a
+// A run with updates on and another XDG_CONFIG_HOME leaves a
 // timer that reads a config.toml turning updates off as it is.
 func TestAutoEnsureUpdateTimer_UpdatesOnNeverPointsTheTimerAwayFromAnOffConfig(t *testing.T) {
 	xdg := filepath.Join(t.TempDir(), "custom-cfg")
