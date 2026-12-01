@@ -698,23 +698,24 @@ const legacyStopWhenOffReason = "automatic updates are off in this run's config.
 // withLegacyStopWhenOff adds to an off-mode plan (PlanRepointWhenOff) the
 // stop of a hand-made legacy agentdeck-autoupdate.timer (Linux) that is
 // active and whose service reads another config.toml that does not turn
-// updates off, or one that cannot be told. The legacy unit cannot be
+// updates off, or one that cannot be told. Only the user unit dir is
+// searched (a legacy timer elsewhere is migrated by the next updates-on
+// run, as before). The legacy unit cannot be
 // pointed at this config.toml (its service is hand-made), so it is
 // stopped (`disable --now`) and its files are kept: nothing is installed,
 // enabled or moved. busChecked says the caller already asked whether a
 // systemd user manager is there.
 func (c TimerConfig) withLegacyStopWhenOff(r Runner, p TimerEnsurePlan, busChecked bool) TimerEnsurePlan {
-	if c.GOOS != "linux" || r == nil {
+	// Only a legacy timer in the user unit dir is looked for: while
+	// updates are off, a host without one gets no init-system call at all.
+	legacyTimer := filepath.Join(c.SystemdUserDir, LegacySystemdTimerTimer)
+	if c.GOOS != "linux" || r == nil || !fileExists(legacyTimer) {
 		return p
 	}
 	if !busChecked && systemdUserBusUnavailable(r) != "" {
 		return p
 	}
-	path, _ := findLegacySystemdTimer(c, r)
-	if path == "" {
-		return p
-	}
-	if data, err := os.ReadFile(filepath.Join(filepath.Dir(path), LegacySystemdTimerService)); err == nil {
+	if data, err := os.ReadFile(filepath.Join(c.SystemdUserDir, LegacySystemdTimerService)); err == nil {
 		if v, ok := systemdServiceConfigHome(string(data)); ok {
 			carried := timerConfigHome(v)
 			if sameConfigHome(carried, timerConfigHome(c.ConfigHome)) || (c.ConfigOff != nil && c.ConfigOff(carried)) {
