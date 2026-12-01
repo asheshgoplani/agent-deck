@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Web: a program in a web-terminal pane can no longer write your browser clipboard (OSC 52) without you touching that terminal. New `[web] osc52_clipboard` setting: `gesture` (default) allows a write only within 2 seconds of a keypress or click in the same terminal panel, `off` drops every write, `on` keeps the old behaviour. Clipboard reads are still never answered.
+
 ## [1.16.42] - 2026-11-29
 
 ### Highlights
