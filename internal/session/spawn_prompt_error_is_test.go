@@ -117,14 +117,20 @@ func TestSpawnDiagnostics_RedactedErrorIsBoundedOnListCycle(t *testing.T) {
 	single := &singleUnwrapError{}
 	list := &listUnwrapError{list: []error{errors.New("step one"), single}}
 	single.inner = list
-	for name, cause := range map[string]error{
-		"list self loop":            &listLoopError{extra: []error{errors.New("step one")}},
-		"single and list two-cycle": single,
-	} {
+	cases := map[string]struct {
+		cause  error
+		target error
+		want   bool
+	}{
+		"list self loop":            {&listLoopError{extra: []error{errors.New("step one")}}, errIsOtherSentinel, false},
+		"single and list two-cycle": {single, errIsOtherSentinel, false},
+		"sentinel in a list loop":   {&listLoopError{extra: []error{errChainSentinel}}, errChainSentinel, true},
+	}
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got := redactedForPromptSession(t, fmt.Errorf("start failed: %w", cause))
-			if runIsWithDeadline(t, got, errIsOtherSentinel) {
-				t.Errorf("errors.Is matched a sentinel that is not in the chain")
+			got := redactedForPromptSession(t, fmt.Errorf("start failed: %w", tc.cause))
+			if ok := runIsWithDeadline(t, got, tc.target); ok != tc.want {
+				t.Errorf("errors.Is = %v, want %v", ok, tc.want)
 			}
 		})
 	}
@@ -146,10 +152,6 @@ func TestSpawnDiagnostics_RedactedErrorIsFindsSentinelWithinBound(t *testing.T) 
 	}{
 		"sentinel behind both unwrap forms": {
 			raw:    fmt.Errorf("start: %w", &singleUnwrapError{inner: &listUnwrapError{list: []error{errors.New("a"), &singleUnwrapError{inner: errors.Join(errors.New("b"), errChainSentinel)}}}}),
-			target: errChainSentinel, want: true,
-		},
-		"sentinel in a cycle": {
-			raw:    &listLoopError{extra: []error{errChainSentinel}},
 			target: errChainSentinel, want: true,
 		},
 		"element Is method": {
