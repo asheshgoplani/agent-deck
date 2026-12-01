@@ -1,7 +1,7 @@
 package session
 
 import (
-	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"unicode"
@@ -185,8 +185,9 @@ func redactSpawnPromptError(err error, prompts []string) error {
 }
 
 // spawnPromptMaxChainErrors bounds how many errors of a chain
-// spawnPromptChainClean reads. A longer chain, or one that loops back on
-// itself, counts as not clean.
+// spawnPromptChainClean and spawnPromptChainIs read. A longer chain, or one
+// that loops back on itself, counts as not clean, and an error past the bound
+// does not match.
 const spawnPromptMaxChainErrors = 64
 
 // spawnPromptChainClean reports whether neither err nor any error its chain
@@ -227,7 +228,8 @@ func spawnPromptChainClean(err error, prompts []string) bool {
 // or credential values redacted. It has neither Unwrap nor As: the errors it
 // stands for carry that text (in their own text or in fields), and a caller
 // that printed an unwrapped or As-matched cause would print it. Is asks the
-// original chain, which answers with a bool and hands no error out.
+// original chain (spawnPromptChainIs), which answers with a bool and hands no
+// error out.
 type spawnPromptRedactedError struct {
 	text string
 	err  error
@@ -235,8 +237,53 @@ type spawnPromptRedactedError struct {
 
 func (e *spawnPromptRedactedError) Error() string { return e.text }
 
-// Is reports whether the original error's chain matches target.
-func (e *spawnPromptRedactedError) Is(target error) bool { return errors.Is(e.err, target) }
+// Is reports whether the original error's chain matches target, reading at
+// most spawnPromptMaxChainErrors errors of it.
+func (e *spawnPromptRedactedError) Is(target error) bool { return spawnPromptChainIs(e.err, target) }
+
+// spawnPromptChainIs is errors.Is(err, target) bounded: it reads err and the
+// errors its chain unwraps to breadth first, following both unwrap forms
+// (Unwrap() error and Unwrap() []error), and stops with false after
+// spawnPromptMaxChainErrors of them, so a chain that loops back on itself
+// cannot hang the caller. Each error matches as in errors.Is: equal to target
+// (compared only when target's type is comparable) or its own Is(target)
+// method reports true.
+func spawnPromptChainIs(err, target error) bool {
+	if err == nil || target == nil {
+		return err == target
+	}
+	comparable := reflect.TypeOf(target).Comparable()
+	queue := []error{err}
+	for visited := 0; len(queue) > 0; {
+		e := queue[0]
+		queue = queue[1:]
+		if e == nil {
+			continue
+		}
+		if visited >= spawnPromptMaxChainErrors {
+			return false
+		}
+		visited++
+		if comparable && e == target {
+			return true
+		}
+		if x, ok := e.(interface{ Is(error) bool }); ok && x.Is(target) {
+			return true
+		}
+		if u, ok := e.(interface{ Unwrap() error }); ok {
+			queue = append(queue, u.Unwrap())
+		}
+		if u, ok := e.(interface{ Unwrap() []error }); ok {
+			queue = append(queue, u.Unwrap()...)
+		}
+		// No error past the bound is read: keep the queue no longer than
+		// the number of errors still to read.
+		if left := spawnPromptMaxChainErrors - visited; len(queue) > left {
+			queue = queue[:left]
+		}
+	}
+	return false
+}
 
 // redactSpawnPromptCommand is the check every sink that persists or logs a
 // command runs, whatever path handed the command over. When any of prompts
