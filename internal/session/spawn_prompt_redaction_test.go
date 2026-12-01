@@ -78,7 +78,7 @@ func TestSpawnDiagnostics_StartupQueryRedactedFromTmuxStartFailure(t *testing.T)
 			assertNoPromptText(t, "spawn-failure record output", rec.DyingOutput)
 			assertNoPromptText(t, "spawn-failure display", rec.FormatForDisplay())
 			assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
-			if !strings.Contains(rec.Command, "[prompt redacted]") {
+			if !strings.Contains(rec.Command, spawnPromptCutMarker) {
 				t.Errorf("record command does not mark the redacted prompt:\n%s", rec.Command)
 			}
 			if !strings.Contains(rec.Command, "--session-id") {
@@ -130,7 +130,7 @@ func TestSpawnDiagnostics_StartupQueryRedactedFromFastDeathAndReceipt(t *testing
 			}
 			assertNoPromptText(t, "fast-death record command", rec.Command)
 			assertNoPromptText(t, "fast-death display", rec.FormatForDisplay())
-			if !strings.Contains(rec.Command, "[prompt redacted]") {
+			if !strings.Contains(rec.Command, spawnPromptCutMarker) {
 				t.Errorf("record command does not mark the redacted prompt:\n%s", rec.Command)
 			}
 		})
@@ -166,7 +166,7 @@ func TestSpawnDiagnostics_DeepSeekReplayedTaskRedactedFromTmuxStartFailure(t *te
 	}
 	assertNoPromptText(t, "spawn-failure record command", rec.Command)
 	assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
-	if !strings.Contains(rec.Command, "[prompt redacted]") {
+	if !strings.Contains(rec.Command, spawnPromptCutMarker) {
 		t.Errorf("record command does not mark the redacted prompt:\n%s", rec.Command)
 	}
 }
@@ -210,7 +210,7 @@ func TestSpawnDiagnostics_StartupQueryRedactedUnderAnyWrapper(t *testing.T) {
 				assertNoPromptText(t, "spawn-failure record output", rec.DyingOutput)
 				assertNoPromptText(t, "spawn-failure display", rec.FormatForDisplay())
 				assertNoPromptText(t, "lifecycle log", readLifecycleLog(t))
-				if !strings.Contains(rec.Command, "[prompt redacted]") || !strings.Contains(rec.Command, "--session-id") {
+				if !strings.Contains(rec.Command, spawnPromptCutMarker) || !strings.Contains(rec.Command, "--session-id") {
 					t.Errorf("record command should keep the command and mark the prompt:\n%s", rec.Command)
 				}
 			})
@@ -321,14 +321,14 @@ func TestSpawnDiagnostics_ShortStartupQueryRedactsOnlyThePrompt(t *testing.T) {
 			if rec == nil {
 				t.Fatal("precondition: no record written")
 			}
-			if !strings.HasSuffix(rec.Command, ` '[prompt redacted]'`) {
+			if !strings.HasSuffix(rec.Command, " "+spawnPromptRedactedMarker) {
 				t.Errorf("the prompt is not the redacted word:\n%s", rec.Command)
 			}
 			if !strings.Contains(rec.Command, "claude") || !strings.Contains(rec.Command, "--session-id") {
 				t.Errorf("redaction changed the rest of the command:\n%s", rec.Command)
 			}
 			asWord := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(query) + `($|[^\pL\pN])`)
-			if rest := strings.ReplaceAll(rec.Command, "[prompt redacted]", ""); asWord.MatchString(rest) {
+			if rest := strings.ReplaceAll(rec.Command, spawnPromptCutMarker, ""); asWord.MatchString(rest) {
 				t.Errorf("the query still stands as a word in the command:\n%s", rec.Command)
 			}
 		})
@@ -826,7 +826,7 @@ func TestSpawnDiagnostics_ShortPromptsInCommandAreCut(t *testing.T) {
 			if strings.Contains(got, tc.prompt) || bounded.MatchString(got) {
 				t.Errorf("the prompt %q is still in the command: %q", tc.prompt, got)
 			}
-			if !strings.Contains(got, "[prompt redacted]") {
+			if !strings.Contains(got, spawnPromptCutMarker) {
 				t.Errorf("the cut is not marked: %q", got)
 			}
 			for _, k := range tc.keep {
