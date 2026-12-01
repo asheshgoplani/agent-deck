@@ -105,13 +105,12 @@ func (g *inputPromptSessions) lock(key string) func() {
 	return l.Unlock
 }
 
-// observe records what one read of the pane showed ("" for no prompt). It
+// observe records a read of the pane that showed the prompt fingerprint. It
 // returns the occurrence number of that prompt and whether an unconfirmed
-// answer was already sent to it. A read that shows no prompt, or another
-// prompt, ends the occurrence, so the same text read again later is a new
-// occurrence with a new number. A prompt cleared and asked again between two
-// reads keeps its number. Unconfirmed markers are dropped only after two
-// reads in a row show no prompt, so one missed frame does not free them.
+// answer was already sent to it. A read that shows no prompt (observeNone),
+// or another prompt, ends the occurrence, so the same text read again later
+// is a new occurrence with a new number. A prompt cleared and asked again
+// between two reads keeps its number.
 func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -126,8 +125,24 @@ func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	g.seen[key] = last
 
 	markers := g.unconfirmed[key]
+	for _, marker := range markers {
+		marker.misses = 0
+	}
+	return last.number, fingerprint != "" && markers[fingerprint] != nil
+}
+
+// observeNone records a read that showed no prompt and ends the current
+// occurrence. Unconfirmed markers are dropped only after two clear reads in a
+// row (no part of an overlay on screen, Codex's composer back, as
+// send.ReadCodexApprovalPrompt reports). A read that shows any part of an
+// overlay, or no composer, is not a miss and restarts the count.
+func (g *inputPromptSessions) observeNone(key string, clearRead bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.retireLocked(key)
+	markers := g.unconfirmed[key]
 	for fp, marker := range markers {
-		if fingerprint != "" {
+		if !clearRead {
 			marker.misses = 0
 		} else if marker.misses++; marker.misses >= 2 {
 			delete(markers, fp)
@@ -136,7 +151,6 @@ func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	if len(markers) == 0 {
 		delete(g.unconfirmed, key)
 	}
-	return last.number, fingerprint != "" && markers[fingerprint] != nil
 }
 
 // markUnconfirmed records an answer to fingerprint whose key may have reached
@@ -322,13 +336,13 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	prompt, err := send.InspectCodexApprovalPrompt(target)
+	prompt, clearRead, err := send.ReadCodexApprovalPrompt(target)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read the session pane")
 		return
 	}
 	if prompt == nil {
-		inputPromptGate.observe(gateKey, "")
+		inputPromptGate.observeNone(gateKey, clearRead)
 		if choosing {
 			writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 			return

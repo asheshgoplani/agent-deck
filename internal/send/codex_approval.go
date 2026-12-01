@@ -62,30 +62,40 @@ type CodexApprovalPromptOption struct {
 // a cursor row is on screen but the menu cannot be parsed, it returns a prompt
 // that is not Answerable, fingerprinted by the whole capture.
 func InspectCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, error) {
+	prompt, _, err := ReadCodexApprovalPrompt(target)
+	return prompt, err
+}
+
+// ReadCodexApprovalPrompt is InspectCodexApprovalPrompt that also reports
+// whether the read was clear: no part of an approval overlay on screen and
+// Codex's composer back (the rule ApproveCodexPrompt's verify loop uses). A
+// nil prompt with clear false is a partial or busy frame, not proof that the
+// prompt has gone.
+func ReadCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, bool, error) {
 	if target == nil {
-		return nil, fmt.Errorf("approval target is nil")
+		return nil, false, fmt.Errorf("approval target is nil")
 	}
 	raw, err := target.CapturePaneFresh()
 	if err != nil {
-		return nil, fmt.Errorf("capture Codex pane: %w", err)
+		return nil, false, fmt.Errorf("capture Codex pane: %w", err)
 	}
 	content := tmux.StripANSI(raw)
 	prompt := parseCodexApprovalCapture(content)
 	if prompt == nil {
 		if codexApprovalWaiting(content) {
-			return &CodexApprovalPrompt{Fingerprint: fingerprintHash(strings.TrimRight(content, " \t\n"))}, nil
+			return &CodexApprovalPrompt{Fingerprint: fingerprintHash(strings.TrimRight(content, " \t\n"))}, false, nil
 		}
-		return nil, nil
+		return nil, codexApprovalClear(raw, content), nil
 	}
 	out := &CodexApprovalPrompt{Fingerprint: fingerprintHash(prompt.fingerprint)}
 	if !prompt.answerable {
-		return out, nil
+		return out, false, nil
 	}
 	out.Answerable, out.Question = true, prompt.request
 	for _, option := range prompt.options {
 		out.Options = append(out.Options, CodexApprovalPromptOption{Number: option.number, Label: option.label})
 	}
-	return out, nil
+	return out, false, nil
 }
 
 // CodexApprovalResult describes the option selected and whether the original
@@ -193,8 +203,10 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		}
 		// With ExpectedFingerprint only a full read confirms: two clear reads
 		// in a row (no part of an overlay, Codex's composer back), or an
-		// answerable request with another fingerprint. A partial frame
-		// confirms nothing.
+		// answerable request whose request block (header to menu) differs.
+		// The same request block shifted on screen (history scrolled, so the
+		// whole-capture fingerprint changed) is still the pending request. A
+		// partial frame confirms nothing.
 		if captureErr != nil {
 			cleared = 0
 		} else if opts.ExpectedFingerprint != "" {
@@ -208,7 +220,7 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 				// Part of an overlay the parser refuses, or no composer yet:
 				// neither clear nor another request.
 				cleared = 0
-			case current.answerable && fingerprintHash(current.fingerprint) != opts.ExpectedFingerprint:
+			case current.answerable && codexApprovalRequestKey(current) != codexApprovalRequestKey(first):
 				result.Verified = true
 				result.NextPromptSeen = true
 				return result, nil
@@ -253,8 +265,26 @@ func readCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, 
 	if prompt := parseCodexApprovalCapture(content); prompt != nil {
 		return prompt, false, nil
 	}
+	return nil, codexApprovalClear(raw, content), nil
+}
+
+// codexApprovalClear reports a read with no part of an approval overlay on
+// screen and Codex's normal composer visible.
+func codexApprovalClear(raw, content string) bool {
 	_, composer := CodexComposerDraft(raw, tmux.StripANSI)
-	return nil, composer && !codexApprovalOverlayVisible(content), nil
+	return composer && !codexApprovalOverlayVisible(content)
+}
+
+// codexApprovalRequestKey names a request by what Codex draws for it: the
+// request text from the header down to the menu and the option labels, not
+// where on screen it sits.
+func codexApprovalRequestKey(prompt *codexApprovalPrompt) string {
+	var b strings.Builder
+	b.WriteString(prompt.request)
+	for _, option := range prompt.options {
+		b.WriteString("\n" + strconv.Itoa(option.number) + ". " + option.label)
+	}
+	return b.String()
 }
 
 // parseCodexApprovalCapture is detectCodexApprovalPrompt plus the request

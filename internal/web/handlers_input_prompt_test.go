@@ -829,3 +829,29 @@ func TestInputPromptHeaderAboveTheCaptureIsNotAnswerable(t *testing.T) {
 		t.Fatalf("real capture = %+v", got)
 	}
 }
+
+// Reads that show part of the overlay (only the No row) or no composer are not
+// misses: they never free an unconfirmed answer. Only two clear reads in a row
+// do.
+func TestInputPromptPartialReadsKeepTheMarker(t *testing.T) {
+	pane := &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneA}
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane)
+	wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeAnswerUnconfirmed)
+	show := func(panes ...string) { pane.keys, pane.captures, pane.panes = nil, 0, panes }
+
+	partial := "• Running curl\n  3. No, and tell Codex what to do differently (esc)\n"
+	busy := "• Working (12s • esc to interrupt)\n"
+	show(partial, partial, approvalPaneIdle, busy, approvalPaneIdle, partial, approvalPaneA)
+	for i := 0; i < 6; i++ {
+		if got := env.read(t); got != nil {
+			t.Fatalf("read %d showed a prompt: %+v", i, got)
+		}
+	}
+	if got := env.read(t); got == nil || !got.Answered {
+		t.Fatalf("partial or busy reads freed the unconfirmed answer: %+v", got)
+	}
+	wantAPIError(t, env.choose(env.read(t).ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+	if len(pane.keys) != 0 {
+		t.Fatalf("sent keys %v", pane.keys)
+	}
+}

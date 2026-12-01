@@ -3,6 +3,7 @@ package send
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"regexp"
 	"strings"
 )
 
@@ -73,9 +74,16 @@ func codexApprovalWaiting(content string) bool {
 	return false
 }
 
+// codexApprovalChoiceLabel matches an option label as Codex draws it: the
+// whole word Yes or No, then the end, a comma or a " (" shortcut hint ("Yes,
+// proceed (y)", "No, and tell Codex ...", "No (esc)"). A list item such as
+// "Notify the team" or "Yesterday's build" does not match.
+var codexApprovalChoiceLabel = regexp.MustCompile(`^(?i)(yes|no)($|,| \()`)
+
 // codexApprovalOverlayVisible reports whether any part of an approval overlay
-// is on screen: a header line, a selected "› N." row, or a numbered "Yes..." or
-// "No..." option row. An ordinary numbered list in the chat is not a menu row.
+// is on screen: a header line, a selected "› N." row, or a numbered Yes or No
+// option row (codexApprovalChoiceLabel). An ordinary numbered list in the
+// chat is not a menu row.
 func codexApprovalOverlayVisible(content string) bool {
 	for _, line := range strings.Split(content, "\n") {
 		if codexApprovalHeaders[strings.TrimSpace(line)] {
@@ -85,8 +93,7 @@ func codexApprovalOverlayVisible(content string) bool {
 		if match == nil {
 			continue
 		}
-		label := strings.ToLower(match[3])
-		if strings.TrimSpace(match[1]) != "" || strings.HasPrefix(label, "yes") || strings.HasPrefix(label, "no") {
+		if strings.TrimSpace(match[1]) != "" || codexApprovalChoiceLabel.MatchString(match[3]) {
 			return true
 		}
 	}

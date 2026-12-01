@@ -262,12 +262,16 @@ func TestDetectCodexApprovalPrompt_FingerprintBlanksOnlyMenuCursor(t *testing.T)
 func TestCodexApprovalOverlayVisible(t *testing.T) {
 	for pane, want := range map[string]bool{
 		"": false,
-		"• Done.\n  1. Install deps\n  2. Run tests\n": false,
-		codexIdleComposerFrame:                         false,
-		"  " + codexApprovalHeader + "\n":              true,
-		"› 1. Yes, proceed (y)\n":                      true,
-		"  3. No, and tell Codex (esc)\n":              true,
-		"  2. Yes, and don't ask again (p)\n":          true,
+		"• Done.\n  1. Install deps\n  2. Run tests\n":                  false,
+		codexIdleComposerFrame:                                          false,
+		"  " + codexApprovalHeader + "\n":                               true,
+		"› 1. Yes, proceed (y)\n":                                       true,
+		"  3. No, and tell Codex (esc)\n":                               true,
+		"  2. Yes, and don't ask again (p)\n":                           true,
+		"• Next steps:\n  1. Notify the team\n  2. Yesterday's build\n": false,
+		"  1. Nothing to change\n":                                      false,
+		"  3. No (esc)\n":                                               true,
+		"  1. Yes\n":                                                    true,
 	} {
 		if got := codexApprovalOverlayVisible(pane); got != want {
 			t.Errorf("codexApprovalOverlayVisible(%q) = %v, want %v", pane, got, want)
@@ -295,6 +299,50 @@ func TestInspectCodexApprovalPrompt_RefusedMenuIsNotAnswerable(t *testing.T) {
 	for _, pane := range []string{codexIdleComposerFrame, "• Next steps:\n  1. No changes needed\n  2. Yes, ship it\n"} {
 		if prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}}); err != nil || prompt != nil {
 			t.Fatalf("%q: prompt = %+v, err = %v; want none", pane, prompt, err)
+		}
+	}
+}
+
+// The same pending request drawn lower or higher on screen (history above it
+// changed, so the whole-capture fingerprint differs) is not another request:
+// the answer stays unconfirmed.
+func TestApproveCodexPrompt_ShiftedRequestIsStillPending(t *testing.T) {
+	x := longCodexApproval("rm -rf /tmp/a <<'EOF'")
+	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{x}})
+	if err != nil || inspected == nil || !inspected.Answerable {
+		t.Fatalf("inspect: %+v %v", inspected, err)
+	}
+	for name, shifted := range map[string]string{
+		"more history above": "• Ran ls\n\n  a.go b.go\n\n" + x,
+		"history scrolled":   "\n\n\n" + strings.Replace(x, "• Running bash", "• Running bash now", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _, err := ReadCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{shifted}})
+			if err != nil || p == nil || !p.Answerable || p.Fingerprint == inspected.Fingerprint || p.Question != inspected.Question {
+				t.Fatalf("fixture must be the same request at another place: %+v", p)
+			}
+			target := &fakeCodexApprovalTarget{captures: []string{x, x, shifted}}
+			result, err := ApproveCodexPrompt(target, "1", CodexApprovalOptions{
+				VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond, ExpectedFingerprint: inspected.Fingerprint,
+			})
+			if err == nil || !result.KeySent || result.Verified || result.NextPromptSeen {
+				t.Fatalf("a shifted pending request confirmed the answer: err=%v result=%+v", err, result)
+			}
+		})
+	}
+}
+
+func TestReadCodexApprovalPrompt_ReportsClearReads(t *testing.T) {
+	for pane, wantClear := range map[string]bool{
+		codexIdleComposerFrame: true,
+		"• Next steps:\n  1. Notify the team\n\n› Ask Codex to do anything\n": true,
+		"• Running\n  3. No, and tell Codex what to do differently (esc)\n":   false,
+		"": false,
+		"• Working (12s • esc to interrupt)\n": false,
+	} {
+		prompt, clearRead, err := ReadCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
+		if err != nil || prompt != nil || clearRead != wantClear {
+			t.Errorf("%q: prompt=%+v clear=%v err=%v, want clear=%v", pane, prompt, clearRead, err, wantClear)
 		}
 	}
 }
