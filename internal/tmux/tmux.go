@@ -1070,8 +1070,8 @@ func (s *Session) Start(command string) error {
 		if !s.WorkDirIsPlaceholder {
 			statusLog.Warn("tmux_start_refused_bad_workdir",
 				slog.String("session", logging.SanitizeValue(s.Name)),
-				slog.String("requested_workdir", logging.SanitizeValue(s.diagnostic(s.WorkDir))),
-				slog.String("error", s.diagnostic(workDirErr.Error())))
+				slog.String("requested_workdir", logValue(s.diagnostic(s.WorkDir))),
+				slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
 			return workDirErr
 		}
 		// An SSH session's local path is a placeholder: the pane only runs an
@@ -1079,8 +1079,8 @@ func (s *Session) Start(command string) error {
 		// Keep tmux's historical $HOME landing, but say so instead of hiding it.
 		statusLog.Warn("tmux_start_placeholder_workdir_fallback",
 			slog.String("session", logging.SanitizeValue(s.Name)),
-			slog.String("requested_workdir", logging.SanitizeValue(s.diagnostic(workDir))),
-			slog.String("error", s.diagnostic(workDirErr.Error())))
+			slog.String("requested_workdir", logValue(s.diagnostic(workDir))),
+			slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
 		home, homeErr := resolveStartWorkDir(os.Getenv("HOME"))
 		if homeErr != nil {
 			return workDirErr
@@ -1436,6 +1436,15 @@ func (s *Session) Start(command string) error {
 }
 
 // diagnostic passes text through DiagnosticRedactor when one is set.
+// logValue keeps a user-provided value (a path, or an error text that
+// repeats one) on one log line: control characters are escaped by
+// logging.SanitizeValue, and no raw CR or LF is left either way.
+func logValue(v string) string {
+	v = logging.SanitizeValue(v)
+	v = strings.ReplaceAll(v, "\n", "")
+	return strings.ReplaceAll(v, "\r", "")
+}
+
 func (s *Session) diagnostic(text string) string {
 	if s == nil || s.DiagnosticRedactor == nil {
 		return text

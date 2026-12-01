@@ -623,7 +623,12 @@ func unescapeSpawnPromptBackslashes(line string) string {
 			return 0, false
 		}
 		v, err := strconv.ParseUint(line[k:k+n], 16, 32)
-		return rune(v), err == nil
+		if err != nil || v > unicode.MaxRune {
+			// Past the last code point the value is not a character: it is
+			// not decoded, so it never wraps into a negative rune.
+			return 0, false
+		}
+		return rune(v), true
 	}
 	for k := 0; k < len(line); {
 		if line[k] != '\\' || k+1 >= len(line) {
@@ -675,7 +680,15 @@ func unescapeSpawnPromptBackslashes(line string) string {
 			for end < len(line) && end < k+4 && line[end] >= '0' && line[end] <= '7' {
 				end++
 			}
-			v, _ := strconv.ParseUint(line[k+1:end], 8, 16)
+			v, err := strconv.ParseUint(line[k+1:end], 8, 8)
+			if err != nil {
+				// Past \377 an octal escape is not one byte: it is not
+				// decoded, and its digits read as text.
+				flush()
+				b.WriteByte(c)
+				k += 2
+				continue
+			}
 			pending = append(pending, byte(v))
 			k = end
 		default:
