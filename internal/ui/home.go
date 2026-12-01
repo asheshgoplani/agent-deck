@@ -8372,7 +8372,8 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 			}
 		}
 		// Routed as the remote message so the terminal cleanup after
-		// tea.Exec (mouse, keyboard mode, resize) runs on failure too.
+		// tea.Exec (mouse, resize) runs on failure too; the keyboard mode is
+		// restored in the exec callback (restoreKeyboardAfterExec).
 		return remoteSessionCreatedMsg{err: fmt.Errorf("on %s: %w", remoteName, err)}
 	}
 	if createdID == "" {

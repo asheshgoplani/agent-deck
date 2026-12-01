@@ -297,18 +297,18 @@ func TestHomeUpdateResize(t *testing.T) {
 	}
 }
 
-// TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore is a regression guard for
+// TestHomeUpdateStatusUpdateMsgBatchesAttachReturnCmds is a regression guard for
 // PR #613 (Bug 2 from issue #472): statusUpdateMsg's non-reload path must
 // return a tea.Batch (mouse + resize + sync). The keyboard restore itself now
 // runs in the exec callback; TestEveryExecReturnRestoresLegacyKeyboard and
 // TestEveryAttachReturnHandlerRestoresTerminal check what actually reaches the
 // terminal on every way back into the TUI.
-func TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore(t *testing.T) {
+func TestHomeUpdateStatusUpdateMsgBatchesAttachReturnCmds(t *testing.T) {
 	home := NewHome()
 
 	_, cmd := home.Update(statusUpdateMsg{})
 	if cmd == nil {
-		t.Fatal("statusUpdateMsg returned nil cmd; keyboard-restore batch removed?")
+		t.Fatal("statusUpdateMsg returned nil cmd; attach-return batch removed?")
 	}
 
 	msg := cmd()

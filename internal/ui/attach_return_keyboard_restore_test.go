@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,8 +84,12 @@ func (m *execReturnModel) Init() tea.Cmd { return m.start }
 func (m *execReturnModel) View() string  { return "" }
 
 func (m *execReturnModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// Only the messages an exec callback brings back. Bubble Tea also hands
+	// Update its own messages (the exec request itself, sizes, repaints).
 	switch msg.(type) {
-	case tea.WindowSizeMsg, tea.KeyMsg, tea.MouseMsg:
+	case statusUpdateMsg, openSwitcherMsg, openScrollbackMsg,
+		remoteSessionCreatedMsg, remoteCreateDirNeededMsg, execReturnDoneMsg:
+	default:
 		return m, nil
 	}
 	if m.handled {
@@ -262,6 +267,34 @@ func TestEveryAttachReturnHandlerRestoresTerminal(t *testing.T) {
 				t.Fatalf("returning via %T: mouse re-enabled=%v, size re-polled=%v; want both (attachReturnTerminalCmds). Got messages %T", tc.msg, mouse, size, msgs)
 			}
 		})
+	}
+}
+
+// The exec callback restores the keyboard only when the program ran. When
+// Bubble Tea fails to release the terminal it still calls the callback, but
+// the TUI never gave the terminal up, so it must not write to it.
+func TestExecReturnCallbackRestoresOnlyWhenTheProgramRan(t *testing.T) {
+	for _, ran := range []bool{true, false} {
+		buf := captureExecReturnKeyboard(t)
+		var ranFlag atomic.Bool
+		ranFlag.Store(ran)
+		released := false
+		var gotErr error
+		releaseErr := errors.New("release failed")
+		msg := execReturnCallback(&ranFlag, func() { released = true }, func(err error) tea.Msg {
+			gotErr = err
+			return execReturnDoneMsg{}
+		})(releaseErr)
+		if _, ok := msg.(execReturnDoneMsg); !ok || gotErr != releaseErr || !released {
+			t.Fatalf("ran=%v: callback returned %T, passed err %v, released=%v; want fn's message, the exec error and the input hold released", ran, msg, gotErr, released)
+		}
+		want := ""
+		if ran {
+			want = kittyPop
+		}
+		if got := buf.String(); got != want {
+			t.Fatalf("ran=%v: the exec callback wrote %q to the terminal, want %q", ran, got, want)
+		}
 	}
 }
 
