@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -353,5 +355,45 @@ func TestPushApprovalDenyOverHTTPWithTokenCookie(t *testing.T) {
 	}
 	if fmt.Sprint(pane.keys) != "[3]" {
 		t.Fatalf("keys = %v, want exactly [3]", pane.keys)
+	}
+}
+
+// TestPushApprovalLogHoldsNoRequestText: CodeQL go/log-injection on the
+// push_answer line. The log is built only from server-held values: the
+// ticket appears as a label derived when the server minted it (never any
+// part of the ticket the client sent, which is a bearer secret), and the
+// session id and option come from the stored ticket.
+func TestPushApprovalLogHoldsNoRequestText(t *testing.T) {
+	var buf bytes.Buffer
+	old := inputPromptLog
+	inputPromptLog = slog.New(slog.NewJSONHandler(&buf, nil))
+	t.Cleanup(func() { inputPromptLog = old })
+
+	pane := &approvalPane{panes: []string{approvalPaneA}, afterKey: approvalPaneIdle}
+	env := newPushApprovalEnv(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane, codexMenuSession())
+	env.messages(t)
+	ticket, choice := env.ticketFor(t, pushEndpointA)
+	if code, errCode := env.answer(pushAnswer{ticket: ticket, choice: choice, endpoint: pushEndpointA}); code != http.StatusOK {
+		t.Fatalf("Deny = %d %s", code, errCode)
+	}
+
+	var line map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(l), &entry); err == nil && entry["msg"] == "push_answer" {
+			line = entry
+		}
+	}
+	if line == nil {
+		t.Fatalf("no push_answer log line in %q", buf.String())
+	}
+	if line["outcome"] != "answered" || line["option"] != choice {
+		t.Fatalf("log line = %v", line)
+	}
+	if strings.Contains(buf.String(), ticket[:6]) {
+		t.Fatalf("log holds part of the ticket the client sent: %s", buf.String())
+	}
+	if label, _ := line["ticket"].(string); label != pushTicketLabel(ticket) || len(label) != 8 {
+		t.Fatalf("ticket label = %v, want %q", line["ticket"], pushTicketLabel(ticket))
 	}
 }

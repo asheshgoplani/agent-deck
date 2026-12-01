@@ -2,6 +2,8 @@ package web
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -53,7 +55,9 @@ type pushApproval struct {
 type pushTicket struct {
 	profile, sessionID, promptID string
 	endpoint, choice             string
-	expires                      time.Time
+	// label names the ticket in logs (pushTicketLabel), set by mint.
+	label   string
+	expires time.Time
 	// seen is the last read of the pane that showed promptID.
 	seen time.Time
 	used bool
@@ -65,6 +69,14 @@ type pushTicketStore struct {
 	tickets map[string]*pushTicket
 }
 
+// pushTicketLabel names a ticket in logs: 8 hex characters of its SHA-256,
+// so a log line never holds any part of the ticket itself (a bearer secret)
+// and never text the client sent (CodeQL go/log-injection).
+func pushTicketLabel(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:4])
+}
+
 func (st *pushTicketStore) mint(t pushTicket) string {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -73,6 +85,7 @@ func (st *pushTicketStore) mint(t pushTicket) string {
 		st.tickets = make(map[string]*pushTicket)
 	}
 	id := rand.Text() // 26 base32 characters, 130 random bits
+	t.label = pushTicketLabel(id)
 	st.tickets[id] = &t
 	return id
 }
@@ -279,7 +292,7 @@ func (s *Server) handlePushAnswer(w http.ResponseWriter, r *http.Request) {
 			slog.String("session_id", ticket.sessionID),
 			slog.String("option", ticket.choice),
 			slog.String("outcome", outcome),
-			slog.String("ticket", req.Ticket[:min(6, len(req.Ticket))]))
+			slog.String("ticket", ticket.label))
 	}()
 	if req.Choice != ticket.choice || strings.TrimSpace(req.Endpoint) != ticket.endpoint {
 		writeAPIError(w, http.StatusConflict, ErrCodeTicketMismatch, "this button is not for this answer"+pushAnswerElsewhere)
