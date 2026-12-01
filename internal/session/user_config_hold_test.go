@@ -153,6 +153,39 @@ func TestHoldUserConfigStalenessIsBounded(t *testing.T) {
 	}
 }
 
+// TestHoldUserConfigIgnoresWallClockSteps: the hold window is measured on
+// the monotonic clock, so a wall-clock step back (NTP, a manual change)
+// cannot make an old check look fresh. A check whose stamp lies ahead of
+// the clock (the shape a step back gave the old wall-clock stamps) counts as
+// stale, never as fresh for ever.
+func TestHoldUserConfigIgnoresWallClockSteps(t *testing.T) {
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	start := time.Now() // carries a monotonic reading
+	now := start
+	userConfigNow = func() time.Time { return now }
+	t.Cleanup(func() { userConfigNow = time.Now })
+	writeHoldConfig(t, "[tmux]\nsocket_name = \"one\"\n", start.Add(-time.Minute))
+
+	release := HoldUserConfig()
+	defer release()
+	writeHoldConfig(t, "[tmux]\nsocket_name = \"two\"\n", start.Add(time.Minute))
+
+	// Past the window on the monotonic clock: the edit is read.
+	now = start.Add(2 * userConfigHoldMaxAge)
+	if got := GetTmuxSettings().GetSocketName(); got != "two" {
+		t.Fatalf("socket after the window = %q, want two", got)
+	}
+
+	// A check stamped in the future (reading out of order) is stale, not
+	// fresh for ever.
+	writeHoldConfig(t, "[tmux]\nsocket_name = \"three\"\n", start.Add(2*time.Minute))
+	userConfigValidatedAt.Store(int64(userConfigClock() + time.Hour))
+	if got := GetTmuxSettings().GetSocketName(); got != "three" {
+		t.Fatalf("socket with a check stamped in the future = %q, want three (negative age must count as stale)", got)
+	}
+}
+
 // BenchmarkLoadWithGroupsConfigReads: LoadWithGroups over 500 stored
 // sessions with a config.toml on disk.
 func BenchmarkLoadWithGroupsConfigReads(b *testing.B) {

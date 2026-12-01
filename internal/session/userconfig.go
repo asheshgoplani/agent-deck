@@ -4733,12 +4733,28 @@ var (
 var (
 	userConfigHolds         atomic.Int32
 	userConfigRevalidations atomic.Uint64
-	// userConfigValidatedAt is when LoadUserConfig last checked config.toml
-	// (unix nanoseconds); a hold serves the cache only while that check is
+	// userConfigValidatedAt is when LoadUserConfig last checked config.toml,
+	// as userConfigClock; a hold serves the cache only while that check is
 	// younger than userConfigHoldMaxAge.
 	userConfigValidatedAt atomic.Int64
 	userConfigNow         = time.Now
+	userConfigClockBase   = time.Now()
 )
+
+// userConfigClock is the time since process start on the monotonic clock
+// (time.Time.Sub uses the monotonic reading), so a wall-clock step cannot
+// make a stale check look fresh.
+func userConfigClock() time.Duration {
+	return userConfigNow().Sub(userConfigClockBase)
+}
+
+// userConfigHeldFresh reports whether the last config.toml check is recent
+// enough for a hold to serve the cache: 0 <= age < userConfigHoldMaxAge. A
+// negative age (clock read out of order) counts as stale.
+func userConfigHeldFresh() bool {
+	age := userConfigClock() - time.Duration(userConfigValidatedAt.Load())
+	return age >= 0 && age < userConfigHoldMaxAge
+}
 
 // userConfigHoldMaxAge bounds how stale a held config can be. Holds are
 // process-wide and can overlap (a web server answering several pollers), so
@@ -4786,7 +4802,7 @@ func GetUserConfigPath() (string, error) {
 // picked up on the next call without a manual ClearUserConfigCache.
 func LoadUserConfig() (*UserConfig, error) {
 	userConfigLoads.Add(1)
-	if userConfigHolds.Load() > 0 && userConfigNow().Sub(time.Unix(0, userConfigValidatedAt.Load())) < userConfigHoldMaxAge {
+	if userConfigHolds.Load() > 0 && userConfigHeldFresh() {
 		userConfigCacheMu.RLock()
 		cfg, err := userConfigCache, userConfigCacheErr
 		userConfigCacheMu.RUnlock()
@@ -4797,7 +4813,7 @@ func LoadUserConfig() (*UserConfig, error) {
 	userConfigRevalidations.Add(1)
 	// Whatever this call returns reflects config.toml as of now: stamp it on
 	// the way out, after any reload below has replaced the cache.
-	defer userConfigValidatedAt.Store(userConfigNow().UnixNano())
+	defer userConfigValidatedAt.Store(int64(userConfigClock()))
 	configPath, pathErr := GetUserConfigPath()
 
 	// Stat the file once up front so both the fast-path and the slow-path
