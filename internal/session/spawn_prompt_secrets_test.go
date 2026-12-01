@@ -240,7 +240,7 @@ func TestSpawnDiagnostics_StartWithMessageSendFailureErrorWithholdsMessage(t *te
 	installClaudeHooks(t, home)
 	prev := startMessageSender
 	startMessageSender = func(_ *Instance, message string) error {
-		return fmt.Errorf("failed to send message: composer still shows %q", message)
+		return fmt.Errorf("failed to send message: the composer did not clear\ncomposer still shows %q", message)
 	}
 	t.Cleanup(func() { startMessageSender = prev })
 
