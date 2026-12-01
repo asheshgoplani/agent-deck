@@ -98,7 +98,7 @@ func TestUnattendedUpdate_CheckDisabled_RepointsTheTimer(t *testing.T) {
 	if !session.TimerConfigUpdatesOff(xdg, cfg.Home) {
 		t.Fatal("the timer's config.toml should now turn updates off")
 	}
-	if !strings.Contains(out.String(), "Automatic updates are off") || !strings.Contains(out.String(), "repoint") {
+	if !strings.Contains(out.String(), "Automatic updates are off") || !strings.Contains(out.String(), "now reads this run's config.toml") {
 		t.Fatalf("output %q; want the off line and the repoint line", out.String())
 	}
 

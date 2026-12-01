@@ -122,4 +122,3 @@ func runHeadlessRepoint(t *testing.T, p *headlessTimerRepoint, wait time.Duratio
 		t.Fatal("the timer repoint did not stop with its context")
 	}
 }
-
