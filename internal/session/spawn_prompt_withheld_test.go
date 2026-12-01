@@ -335,3 +335,54 @@ func TestSpawnDiagnostics_RedactedErrorDoesNotHandOutTypedCauses(t *testing.T) {
 		})
 	}
 }
+
+// A restart of a live Claude session with a known conversation id respawns
+// its pane: the session layer logs the respawn command (respawn_pane_claude)
+// and the tmux layer logs the arguments it hands to tmux
+// (respawn_pane_executing). For a session with a prompt both log the withheld
+// marker, and the debug log carries no word of the credential value.
+func TestSpawnDiagnostics_RestartRespawnLogWithholdsCommand(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	home := isolatedHomeDir(t)
+	installClaudeHooks(t, home)
+	inst := newGuardInstance(t, home)
+	inst.ID = "prompt-withheld-respawn"
+	inst.ClaudeSessionID = "aaaaaaaa-1111-4222-8333-444444444444"
+	inst.StartupQuery = quotedCredentialPrompt
+	inst.tmuxSession = tmux.NewSession(inst.Title, inst.ProjectPath)
+	t.Cleanup(func() {
+		_ = inst.Kill()
+		_ = inst.AbandonOwnership()
+		clearSpawnFailureRecord(inst.ID)
+	})
+	if err := inst.tmuxSession.Start("sleep 60"); err != nil {
+		t.Fatalf("tmux start: %v", err)
+	}
+	readLog := captureDebugLog(t)
+	if err := inst.Restart(); err != nil {
+		t.Logf("restart returned %v", err)
+	}
+	// RespawnPane hands escalation to a goroutine; let it settle before the
+	// log is swapped back.
+	time.Sleep(200 * time.Millisecond)
+	got := readLog()
+	for _, event := range []string{`"respawn_pane_claude"`, `"respawn_pane_executing"`} {
+		var found bool
+		for _, line := range strings.Split(got, "\n") {
+			if !strings.Contains(line, event) {
+				continue
+			}
+			found = true
+			if !strings.Contains(line, wantWithheldCommand) {
+				t.Errorf("%s does not log the withheld marker:\n%s", event, line)
+			}
+			if strings.Contains(line, "--resume") || strings.Contains(line, "--session-id") {
+				t.Errorf("%s logs part of the command:\n%s", event, line)
+			}
+		}
+		if !found {
+			t.Fatalf("precondition: %s was not logged:\n%s", event, got)
+		}
+	}
+	assertNoCredentialWords(t, "debug log", got)
+}

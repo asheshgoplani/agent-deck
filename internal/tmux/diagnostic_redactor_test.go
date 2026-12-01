@@ -114,3 +114,44 @@ func TestDiagnosticRedactor_RespawnPaneLogs(t *testing.T) {
 		t.Errorf("a respawn log line carries the secret:\n%s", got)
 	}
 }
+
+// With DiagnosticCommand set, RespawnPane logs it in place of the command it
+// hands to tmux: no part of that command reaches the log, whatever the line
+// redactor would leave of it.
+func TestDiagnosticRedactor_RespawnPaneLogsWithheldCommand(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skipf("no tmux binary available: %v", err)
+	}
+	const marker = "[command-withheld]"
+	s := NewSession("test-diagredact-"+randomServerSuffix(t), "/tmp")
+	t.Cleanup(func() { _ = exec.Command("tmux", "kill-session", "-t", s.Name).Run() })
+	s.DiagnosticRedactor = func(text string) string { return text }
+	s.DiagnosticCommand = marker
+	if err := s.Start(""); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	readLog := diagRedactorCaptureLog(t)
+	if err := s.RespawnPane("sleep 30 # login with PASSWORD='hunter2 SECRET'"); err != nil {
+		t.Fatalf("respawn: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	got := readLog()
+	var found bool
+	for _, line := range strings.Split(got, "\n") {
+		if !strings.Contains(line, "respawn_pane_executing") {
+			continue
+		}
+		found = true
+		if !strings.Contains(line, marker) {
+			t.Errorf("respawn_pane_executing does not log the withheld marker:\n%s", line)
+		}
+	}
+	if !found {
+		t.Fatalf("precondition: the respawn was not logged:\n%s", got)
+	}
+	for _, w := range []string{"hunter2", "SECRET", "sleep 30"} {
+		if strings.Contains(got, w) {
+			t.Errorf("a respawn log line carries %q:\n%s", w, got)
+		}
+	}
+}
