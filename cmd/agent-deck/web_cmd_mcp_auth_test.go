@@ -194,7 +194,7 @@ func TestBuildWebServer_MCPRoutesUnavailableWithoutToken(t *testing.T) {
 		name string
 		args []string
 	}{
-		{"loopback default", []string{"--listen", "127.0.0.1:0"}},
+		{"loopback --no-auth", []string{"--listen", "127.0.0.1:0", "--no-auth"}},
 		{"non-loopback with --insecure-bind", []string{"--listen", "0.0.0.0:0", "--insecure-bind"}},
 	} {
 		t.Run(bind.name, func(t *testing.T) {
