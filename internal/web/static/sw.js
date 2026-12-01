@@ -93,11 +93,56 @@ self.addEventListener("push", (event) => {
     },
   }
 
+  // An approval push: Deny (only with a ticket) answers the "No" option
+  // from the lock screen; Review, or a tap, opens the session's card.
+  // Approve always needs the app. Without action buttons (iOS) a tap opens it.
+  const approval = payload.approval
+  if (approval && typeof approval === "object") {
+    options.requireInteraction = true
+    options.actions = [{ action: "review", title: "Review" }]
+    const deny = Array.isArray(approval.options) ? approval.options[0] : null
+    if (approval.ticket && deny && deny.choice) {
+      options.actions.unshift({ action: "deny", title: "Deny" })
+      options.data.ticket = approval.ticket
+      options.data.choice = deny.choice
+    }
+  }
+
   event.waitUntil(self.registration.showNotification(title, options))
 })
 
+// denyFromPush posts the push's ticket with the owner's cookie. The server
+// re-reads the pane and sends nothing on any doubt; the push is then
+// replaced by one saying what happened.
+async function denyFromPush(notification) {
+  const data = notification.data || {}
+  let ok = false
+  try {
+    const sub = await self.registration.pushManager.getSubscription()
+    const res = await fetch("/api/push/answer", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket: data.ticket, choice: data.choice, endpoint: sub ? sub.endpoint : "" }),
+    })
+    ok = res.ok
+  } catch (_err) {
+    ok = false
+  }
+  return self.registration.showNotification(notification.title || "Agent Deck", {
+    body: ok ? "Denied." : "Not sent. Answer in the app.",
+    tag: notification.tag,
+    icon: DEFAULT_NOTIFICATION_ICON,
+    data: { path: data.path || "/", sessionId: data.sessionId || "" },
+  })
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close()
+  if (event.action === "deny") {
+    event.waitUntil(denyFromPush(event.notification))
+    return
+  }
   const data = event.notification.data || {}
   const relativePath = typeof data.path === "string" && data.path ? data.path : "/"
   const targetURL = new URL(relativePath, self.location.origin).toString()
