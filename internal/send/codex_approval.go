@@ -43,9 +43,15 @@ var (
 // true only when the whole request, from Codex's own header down to the menu,
 // is on screen (codexApprovalRequest). Otherwise Question and Options are
 // empty and the prompt must be answered in the terminal.
+//
+// RequestKey names the request regardless of where it sits on screen or how
+// it wraps (a hash of codexApprovalRequestKey), the same key the verify loop
+// uses to tell another request from the pending one. When not Answerable it
+// equals Fingerprint.
 type CodexApprovalPrompt struct {
 	Answerable  bool
 	Fingerprint string
+	RequestKey  string
 	Question    string
 	Options     []CodexApprovalPromptOption
 }
@@ -83,15 +89,18 @@ func ReadCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, 
 	prompt := parseCodexApprovalCapture(content)
 	if prompt == nil {
 		if codexApprovalWaiting(content) {
-			return &CodexApprovalPrompt{Fingerprint: fingerprintHash(strings.TrimRight(content, " \t\n"))}, false, nil
+			fingerprint := fingerprintHash(strings.TrimRight(content, " \t\n"))
+			return &CodexApprovalPrompt{Fingerprint: fingerprint, RequestKey: fingerprint}, false, nil
 		}
 		return nil, codexApprovalClear(content), nil
 	}
 	out := &CodexApprovalPrompt{Fingerprint: fingerprintHash(prompt.fingerprint)}
+	out.RequestKey = out.Fingerprint
 	if !prompt.answerable {
 		return out, false, nil
 	}
 	out.Answerable, out.Question = true, prompt.request
+	out.RequestKey = fingerprintHash(codexApprovalRequestKey(prompt))
 	for _, option := range prompt.options {
 		out.Options = append(out.Options, CodexApprovalPromptOption{Number: option.number, Label: option.label})
 	}

@@ -107,11 +107,13 @@ func (g *inputPromptSessions) lock(key string) func() {
 
 // observe records a read of the pane that showed the prompt fingerprint. It
 // returns the occurrence number of that prompt and whether an unconfirmed
-// answer was already sent to it. A read that shows no prompt (observeNone),
+// answer was already sent to its request (requestKey, send's
+// CodexApprovalPrompt.RequestKey: the same request shifted or rewrapped on
+// screen keeps it, as the verify loop sees it). A read that shows no prompt (observeNone),
 // or another prompt, ends the occurrence, so the same text read again later
 // is a new occurrence with a new number. A prompt cleared and asked again
 // between two reads keeps its number.
-func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
+func (g *inputPromptSessions) observe(key, fingerprint, requestKey string) (uint64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.seen == nil {
@@ -128,7 +130,7 @@ func (g *inputPromptSessions) observe(key, fingerprint string) (uint64, bool) {
 	for _, marker := range markers {
 		marker.misses = 0
 	}
-	return last.number, fingerprint != "" && markers[fingerprint] != nil
+	return last.number, requestKey != "" && markers[requestKey] != nil
 }
 
 // observeNone records a read that showed no prompt and ends the current
@@ -153,9 +155,9 @@ func (g *inputPromptSessions) observeNone(key string, clearRead bool) {
 	}
 }
 
-// markUnconfirmed records an answer to fingerprint whose key may have reached
-// the pane.
-func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
+// markUnconfirmed records an answer to the request requestKey whose key may
+// have reached the pane.
+func (g *inputPromptSessions) markUnconfirmed(key, requestKey string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.unconfirmed == nil {
@@ -167,7 +169,7 @@ func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
 		g.unconfirmed[key] = markers
 	}
 	g.marked++
-	markers[fingerprint] = &inputPromptUnconfirmed{order: g.marked}
+	markers[requestKey] = &inputPromptUnconfirmed{order: g.marked}
 	for len(markers) > inputPromptMaxUnconfirmed {
 		oldest := ""
 		for fp, marker := range markers {
@@ -179,14 +181,14 @@ func (g *inputPromptSessions) markUnconfirmed(key, fingerprint string) {
 	}
 }
 
-// answered records an answer to fingerprint whose prompt was seen to clear:
-// that prompt's unconfirmed marker goes (another prompt's stays) and the same
-// text asked again is a new occurrence.
-func (g *inputPromptSessions) answered(key, fingerprint string) {
+// answered records an answer to the request requestKey whose prompt was seen
+// to clear: that request's unconfirmed marker goes (another one's stays) and
+// the same text asked again is a new occurrence.
+func (g *inputPromptSessions) answered(key, requestKey string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if markers := g.unconfirmed[key]; markers != nil {
-		delete(markers, fingerprint)
+		delete(markers, requestKey)
 		if len(markers) == 0 {
 			delete(g.unconfirmed, key)
 		}
@@ -351,7 +353,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	occurrence, answered := inputPromptGate.observe(gateKey, prompt.Fingerprint)
+	occurrence, answered := inputPromptGate.observe(gateKey, prompt.Fingerprint, prompt.RequestKey)
 	view := &inputPrompt{
 		ID:         inputPromptID(profile, inst.ID, prompt.Fingerprint, occurrence),
 		Kind:       "codex_approval",
@@ -424,7 +426,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	case err != nil:
 		// The key may have reached the pane: never answer this prompt again.
-		inputPromptGate.markUnconfirmed(gateKey, prompt.Fingerprint)
+		inputPromptGate.markUnconfirmed(gateKey, prompt.RequestKey)
 		if result.KeySent {
 			outcome = "unconfirmed"
 			writeAPIError(w, http.StatusConflict, ErrCodeAnswerUnconfirmed, "the answer was sent, but the prompt was not seen to clear; it will not be sent again")
@@ -434,7 +436,7 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to answer the prompt; it will not be sent again")
 		return
 	}
-	inputPromptGate.answered(gateKey, prompt.Fingerprint)
+	inputPromptGate.answered(gateKey, prompt.RequestKey)
 	outcome = "answered"
 	if result.NextPromptSeen {
 		outcome = "next_prompt"

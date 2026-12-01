@@ -785,19 +785,19 @@ func TestInputPromptUnconfirmedMarkersAreCapped(t *testing.T) {
 	if n := len(gate.unconfirmed[key]); n != inputPromptMaxUnconfirmed {
 		t.Fatalf("markers = %d, want %d", n, inputPromptMaxUnconfirmed)
 	}
-	if _, answered := gate.observe(key, "fp-0"); answered {
+	if _, answered := gate.observe(key, "fp-0", "fp-0"); answered {
 		t.Fatal("the oldest marker was kept past the cap")
 	}
 	for _, fp := range []string{"fp-1", fmt.Sprintf("fp-%d", inputPromptMaxUnconfirmed)} {
-		if _, answered := gate.observe(key, fp); !answered {
+		if _, answered := gate.observe(key, fp, fp); !answered {
 			t.Fatalf("marker %s was dropped", fp)
 		}
 	}
 	gate.answered(key, "fp-1")
-	if _, answered := gate.observe(key, "fp-1"); answered {
+	if _, answered := gate.observe(key, "fp-1", "fp-1"); answered {
 		t.Fatal("a confirmed answer kept its own marker")
 	}
-	if _, answered := gate.observe(key, "fp-2"); !answered {
+	if _, answered := gate.observe(key, "fp-2", "fp-2"); !answered {
 		t.Fatal("a confirmed answer cleared another prompt's marker")
 	}
 }
@@ -856,26 +856,70 @@ func TestInputPromptPartialReadsKeepTheMarker(t *testing.T) {
 	}
 }
 
-// Another Codex box that shares the numbered menu (here a send-input box)
-// whose body copies the command header is not answerable, and a POST sends
-// no key. Built from the real Codex 0.167 capture.
+// Other Codex boxes share the numbered menu. When such a box's body holds a
+// line reading exactly like the command header, that line is not the first
+// row under the history row, so the prompt is not answerable and a tap sends
+// nothing. The box headers are not in this repo's captures: the send-input
+// and permissions headers are Codex's own wording as the maintainer gave it,
+// the network one is a plausible stand-in. Built from the real Codex 0.167
+// capture, whose own command header is replaced by the box.
 func TestInputPromptOtherBoxWithHeaderShapedBodyIsNotAnswerable(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	header := "  Would you like to run the following command?\n"
-	pane := strings.Replace(tmux.StripANSI(string(raw)), header,
-		"  Codex wants to send input to the running terminal\n\n  Input:\n"+header, 1)
-	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
-	got := env.read(t)
-	if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
-		t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+	for name, box := range map[string]string{
+		"send input":           "  Would you like to send input to the existing terminal?\n\n  Input:\n",
+		"send input, no label": "  Would you like to send input to the existing terminal?\n\n",
+		"grant permissions":    "  Would you like to grant these permissions?\n\n  Permissions:\n",
+		"network access":       "  Would you like to allow network access to api.example.com?\n\n  Host: api.example.com\n",
+		"unlisted wording":     "  Codex wants to send input to the running terminal\n\n  Input:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pane := strings.Replace(tmux.StripANSI(string(raw)), header, box+header, 1)
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+			got := env.read(t)
+			if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+				t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+			}
+			for _, choice := range []string{"1", "2", "3"} {
+				wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+			}
+			if len(env.pane.keys) != 0 {
+				t.Fatalf("sent keys %v", env.pane.keys)
+			}
+		})
 	}
-	for _, choice := range []string{"1", "2", "3"} {
-		wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+}
+
+// An unconfirmed answer locks its request, not one screen layout of it: the
+// same request shifted (history above it changed) or rewrapped (a resize)
+// is still answered, and a POST sends nothing.
+func TestInputPromptAnsweredMarkerFollowsTheRequest(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(env.pane.keys) != 0 {
-		t.Fatalf("sent keys %v", env.pane.keys)
+	capture := tmux.StripANSI(string(raw))
+	shifted := "• Ran ls\n\n  a.go b.go\n\n" + capture
+	rewrapped := strings.Replace(capture, "  Reason: probe approval menu\n", "  Reason: probe approval\n  menu\n", 1)
+	for name, moved := range map[string]string{"shifted": shifted, "rewrapped": rewrapped} {
+		t.Run(name, func(t *testing.T) {
+			pane := &approvalPane{panes: []string{capture}, afterKey: capture}
+			env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane)
+			first := env.read(t)
+			wantAPIError(t, env.choose(first.ID, "1"), http.StatusConflict, ErrCodeAnswerUnconfirmed)
+
+			pane.keys, pane.captures, pane.panes, pane.afterKey = nil, 0, []string{moved}, moved
+			got := env.read(t)
+			if got == nil || !got.Answerable || got.ID == first.ID || !got.Answered {
+				t.Fatalf("the same request %s = %+v, want a new id that is already answered", name, got)
+			}
+			wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeAlreadyAnswered)
+			if len(pane.keys) != 0 {
+				t.Fatalf("sent keys %v", pane.keys)
+			}
+		})
 	}
 }
