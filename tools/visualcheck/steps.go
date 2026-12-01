@@ -689,9 +689,11 @@ func stepFork(w *widthRun) error {
 		if w.spec.width == 80 {
 			// The 24-line preview has no room to show the client's output.
 			return strings.Contains(pane, "claude-waiting (fork)  ◐ waiting") &&
+				forkRowWaiting(pane) &&
 				strings.Contains(pane, "Status:  clean"), nil
 		}
 		return strings.Contains(pane, "claude-waiting (fork)  ◐ waiting") &&
+			forkRowWaiting(pane) &&
 			strings.Contains(pane, "Claude Code synthetic fixture") &&
 			!strings.Contains(pane, "Starting Claude session..."), nil
 	}, 30*time.Second); err != nil {
@@ -740,6 +742,23 @@ func stepTriggers(w *widthRun) error {
 	}
 	w.capture("22-triggers")
 	return closeScreen(w, "NOISE")
+}
+
+// forkRowWaiting reports whether the selected fork's row in the session list
+// shows the waiting glyph. The preview header reads the fork's status on its
+// own path and can say "◐ waiting" while the row and the status counters
+// still show it idle, so a frame taken on the preview alone can carry the
+// idle row (seen at 80x24 on a loaded machine).
+func forkRowWaiting(pane string) bool {
+	for _, line := range strings.Split(pane, "\n") {
+		// Only the list column: the preview column on the same line can
+		// carry its own "◐ waiting".
+		list, _, _ := strings.Cut(line, "│")
+		if strings.Contains(list, "▶") && strings.Contains(list, "[for") {
+			return strings.Contains(list, "◐")
+		}
+	}
+	return false
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
