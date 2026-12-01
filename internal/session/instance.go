@@ -2053,6 +2053,10 @@ func (i *Instance) Start() (startErr error) {
 	return nil
 }
 
+// startMessageSender delivers StartWithMessage's message once the agent is
+// ready. Tests replace it to make the delivery fail.
+var startMessageSender = (*Instance).sendMessageWhenReady
+
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt
 // This approach is more reliable than embedding send logic in the tmux command
@@ -2069,6 +2073,12 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return i.Start()
 	}
 	defer func() { i.recordTelemetryStartError(startErr) }()
+	// Every error this start returns may quote the message (or the startup
+	// query): a delivery failure, a wrapper or fork error. Callers log it,
+	// show it and write it to switch journals, so it is a spawn diagnostic
+	// and leaves with the prompt withheld. Deferred after the telemetry
+	// defer, so it runs first and telemetry records the redacted error too.
+	defer func() { startErr = i.spawnPromptError(startErr, message) }()
 	if i.leftQueue() {
 		defer func() {
 			if startErr == nil {
@@ -2457,7 +2467,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 	if message != "" && !promptEmbeddedInCommand {
-		return i.sendMessageWhenReady(message)
+		return i.spawnPromptError(startMessageSender(i, message), message)
 	}
 
 	return nil

@@ -1306,7 +1306,7 @@ func redactEmbeddedSpawnPrompt(command, prompt string) string {
 		}
 		quoted := shellescape.Quote(candidate)
 		if strings.HasSuffix(command, " "+quoted) {
-			return strings.TrimSuffix(command, " "+quoted) + " '[prompt redacted]'"
+			return strings.TrimSuffix(command, " "+quoted) + " " + spawnPromptRedactedMarker
 		}
 	}
 	return command
