@@ -58,22 +58,35 @@ agent-deck web
 # Web owner token: kept in ~/.local/share/agent-deck/web-default-token (reused on restart; delete the file to make a new one)
 ```
 
-The web server always requires an owner token. With no `--token` or
+The web server requires an owner token by default. With no `--token` or
 `--token-file` on a loopback `--listen` (the default), it generates a random
 one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in
 `web-default-token` in the agent-deck data directory (`~/.local/share/agent-deck`, or
 `~/.agent-deck` on the legacy layout), and prints the `/?token=` link to open
-on stdout; the TUI also shows that link in its footer for a few seconds. The
-token is printed nowhere else, and the TUI debug log records the link with the
-token redacted. Open the link once: the browser keeps a 30-day cookie (below).
+on stdout. The TUI also shows that link on its own footer row until you press
+Esc; on a terminal too narrow for the whole link it shows the token file path
+instead (never a cut token), and the full link is on the screen the TUI
+covers, so quit to see what `agent-deck web` printed. The token is printed
+nowhere else: no log record (the TUI debug log and its crash-dump buffer)
+contains it, they show `<redacted>` instead. With `--push`, notification
+links carry the token, encrypted to the subscribed browser.
+Open the link once: the browser keeps a 30-day cookie (below).
 The file is created with mode 0600 (its directory 0700) and reused on every
 start, so bookmarks and signed-in browsers keep working. A missing file, or
-one that does not hold a valid token, is replaced by a new token. A token file
-that is a symlink, not a regular file, or group- or world-accessible is
-refused and the server does not start: remove it (a new token is written) or
-`chmod 600` it. Delete the file to rotate the token; every browser then has to
-open the new link. One file serves every profile and port, because the auth
-cookie belongs to the host, not the port.
+one that does not hold a valid token, is replaced by a new token; agent-deck
+processes that start at the same time agree on one token. A token file
+that is a symlink, not a regular file, group- or world-accessible, or owned by
+another user is refused and the server does not start: remove it (a new token
+is written) or `chmod 600` it. Delete the file to rotate the token; every
+browser then has to open the new link. One file serves every profile and
+port, because the auth cookie belongs to the host, not the port.
+
+Scripts that call the web API now need the token, as an
+`Authorization: Bearer` header. With a token set, a request that changes
+something (POST, PUT, PATCH, DELETE) must also send an `Origin` or `Referer`
+header that matches the server, or it gets 403. Assistant tokens minted on
+the `/connect` page while the server ran without an owner token are refused
+once it has one; mint them again.
 
 To keep the old no-token behaviour on a loopback bind, pass `--no-auth`. It
 is unsafe: any local user or process on the machine can read your sessions,

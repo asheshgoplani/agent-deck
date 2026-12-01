@@ -1450,10 +1450,11 @@ func main() {
 		if server.WeakOwnerToken() {
 			homeModel.AddStartupNotice(weakOwnerTokenWarning)
 		}
-		// OLD-W-1: the /?token= link and the --no-auth warning. The link
-		// carries the token, which the debug log must not record.
-		for _, n := range webStartupTUINotices(server.Addr(), webStart) {
-			homeModel.AddSecretStartupNotice(n.text, n.secret)
+		// OLD-W-1: the /?token= link or the --no-auth warning, on its own
+		// footer row until Esc hides it. The link carries the token, which
+		// no log may record.
+		if notice, ok := webStartupTUINotice(server.Addr(), webStart); ok {
+			homeModel.SetWebAccessNotice(notice)
 		}
 		if notice := refusedTokenNotice(server.RefusedAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
