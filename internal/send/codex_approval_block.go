@@ -7,9 +7,16 @@ import (
 	"strings"
 )
 
-// codexApprovalHeaders are the first lines Codex draws for an approval
-// request (Codex 0.167, testdata/codex-approval-0.167.ansi). A request with
-// any other header is not shown, and is answered in the terminal.
+// codexApprovalHeaders is the allowlist of request headers the web card
+// shows: the first row Codex draws in an approval box, right under the
+// box's history row. "Would you like to run the following command?" is the
+// command approval box, seen in the real Codex 0.167 capture
+// (testdata/codex-approval-0.167.ansi). "Would you like to make the
+// following edits?" is the patch (edit) approval box; no capture of it is in
+// this repo, the text is from Codex's approval overlay. Every other box that
+// shares the numbered menu (send input to a running terminal, grant
+// permissions, network access, ...) has another header and is answered in
+// the terminal.
 var codexApprovalHeaders = map[string]bool{
 	"Would you like to run the following command?": true,
 	"Would you like to make the following edits?":  true,
@@ -19,16 +26,18 @@ var codexApprovalHeaders = map[string]bool{
 // from the header line down to the menu (lines[menuStart] is the first menu
 // row), and whether that is provably the whole request.
 //
-// The header must be Codex's own, not a command line that copies it. Codex
-// draws every row of the overlay above the menu indented, while its history
-// rows ("• Running ...", "› your message") start in column 0. So the request
-// is shown only when:
+// The header must be Codex's own, the first row of its box, not a body line
+// that copies it. Codex draws every row of the box above the menu indented,
+// while its history rows ("• Running ...", "› your message") start in column
+// 0. So the request is shown only when:
 //   - exactly one header-shaped line sits above the menu (a second one means
 //     a command line copies the header),
-//   - a Codex history row in column 0 sits above that header, which proves
-//     the overlay, and so its real header, starts below the top of the
-//     capture (a request taller than the pane fails here, header-shaped
-//     command line or not),
+//   - the first non-blank row above that header is a column-0 history row,
+//     with only blank rows between them: the header is the first row of the
+//     box under its history row. A body line of another box (send input,
+//     permissions, ...) has that box's own header and body rows above it,
+//     and a request taller than the pane has only body rows above it, so
+//     both fail here,
 //   - every non-blank line from the header to the menu is indented.
 func codexApprovalRequest(lines []string, menuStart int) (string, bool) {
 	header := -1
@@ -43,11 +52,11 @@ func codexApprovalRequest(lines []string, menuStart int) (string, bool) {
 	if header < 0 {
 		return "", false
 	}
-	anchored := false
-	for _, line := range lines[:header] {
-		anchored = anchored || strings.HasPrefix(line, "•") || strings.HasPrefix(line, codexPromptGlyph)
+	anchor := header - 1
+	for anchor >= 0 && strings.TrimSpace(lines[anchor]) == "" {
+		anchor--
 	}
-	if !anchored {
+	if anchor < 0 || !(strings.HasPrefix(lines[anchor], "•") || strings.HasPrefix(lines[anchor], codexPromptGlyph)) {
 		return "", false
 	}
 	for _, line := range lines[header:menuStart] {
@@ -133,4 +142,34 @@ func dedent(lines []string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// codexLiveComposer reports whether Codex's live composer is on screen: the
+// last column-0 "›" cell of the frame (as codexCells reads it) with nothing
+// but indented rows after it, and at least one of them, its model/context
+// footer. An old "› message" history row is followed by transcript rows
+// ("• ...") or has no footer under it, so it does not count.
+func codexLiveComposer(content string) bool {
+	rows := strings.Split(content, "\n")
+	last := -1
+	for i := len(rows) - 1; i >= 0; i-- {
+		if strings.HasPrefix(rows[i], codexPromptGlyph) {
+			last = i
+			break
+		}
+	}
+	if last < 0 {
+		return false
+	}
+	footer := false
+	for _, row := range rows[last+1:] {
+		if strings.TrimSpace(row) == "" {
+			continue
+		}
+		if !startsIndented(row) {
+			return false
+		}
+		footer = true
+	}
+	return footer
 }

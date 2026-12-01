@@ -119,8 +119,15 @@ func TestInspectCodexApprovalPrompt_HeaderMustBeCodexs(t *testing.T) {
 		// The real header is on screen and a command line copies it.
 		"header-shaped command line under the real header": strings.Replace(capture, "$ touch /etc/menuprobe\n", "$ touch /etc/menuprobe\n    "+codexApprovalHeader+"\n", 1),
 		// The capture starts at the header: nothing proves it is Codex's.
-		"no history above the header":  capture[strings.Index(capture, "  "+codexApprovalHeader):],
-		"unknown header":               strings.Replace(capture, codexApprovalHeader, "Would you like to do something else?", 1),
+		"no history above the header": capture[strings.Index(capture, "  "+codexApprovalHeader):],
+		"unknown header":              strings.Replace(capture, codexApprovalHeader, "Would you like to do something else?", 1),
+		// Another box that shares the numbered menu, whose body copies the
+		// header: the header-shaped line is not the box's first row.
+		"send-input box with a header-shaped body line": strings.Replace(capture, "  "+codexApprovalHeader+"\n",
+			"  Codex wants to send input to the running terminal\n\n  Input:\n  "+codexApprovalHeader+"\n", 1),
+		// An indented row between the history row and the header.
+		"indented row between history and header": strings.Replace(capture, "• Running touch /etc/menuprobe\n",
+			"• Running touch /etc/menuprobe\n  └ waiting for approval\n", 1),
 		"column-0 line in the request": strings.Replace(capture, "  Reason:", "Reason:", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -196,7 +203,7 @@ func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *test
 		{name: "two reads with no overlay and no composer", after: []string{"", "• Ran the command\n"}},
 		{name: "header and the selected row only", after: []string{"• Running\n\n  " + codexApprovalHeader + "\n\n› 1. Yes, proceed (y)\n"}},
 		{name: "a lone Yes or No row", after: []string{"• Running\n  2. No, and tell Codex what to do differently (esc)\n"}},
-		{name: "two reads of an ordinary numbered list", after: []string{"• Next steps:\n  1. Install deps\n  2. Run tests\n\n› Ask Codex to do anything\n"}, wantVerified: true},
+		{name: "two reads of an ordinary numbered list", after: []string{"• Next steps:\n  1. Install deps\n  2. Run tests\n\n› Ask Codex to do anything\n\n  gpt-5.4 · ~/work/proj\n"}, wantVerified: true},
 		{name: "another full request", after: []string{other}, wantVerified: true, wantNext: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -335,8 +342,10 @@ func TestApproveCodexPrompt_ShiftedRequestIsStillPending(t *testing.T) {
 func TestReadCodexApprovalPrompt_ReportsClearReads(t *testing.T) {
 	for pane, wantClear := range map[string]bool{
 		codexIdleComposerFrame: true,
-		"• Next steps:\n  1. Notify the team\n\n› Ask Codex to do anything\n": true,
-		"• Running\n  3. No, and tell Codex what to do differently (esc)\n":   false,
+		"• Next steps:\n  1. Notify the team\n\n› Ask Codex to do anything\n\n  gpt-5.4 · ~/work/proj\n": true,
+		"• Ran\n\n› old message\n\n• Working (3s • esc to interrupt)\n":                                  false,
+		"• Ran\n\n› old message\n":                                          false,
+		"• Running\n  3. No, and tell Codex what to do differently (esc)\n": false,
 		"": false,
 		"• Working (12s • esc to interrupt)\n": false,
 	} {
@@ -344,5 +353,43 @@ func TestReadCodexApprovalPrompt_ReportsClearReads(t *testing.T) {
 		if err != nil || prompt != nil || clearRead != wantClear {
 			t.Errorf("%q: prompt=%+v clear=%v err=%v, want clear=%v", pane, prompt, clearRead, err, wantClear)
 		}
+	}
+}
+
+func TestCodexLiveComposer(t *testing.T) {
+	for pane, want := range map[string]bool{
+		codexIdleComposerFrame:           true,
+		"› \n  gpt-5.4 · /tmp/project\n": true,
+		"• Ran\n\n› old message\n\n• Working (3s • esc to interrupt)\n": false,
+		"• Ran\n\n› old message\n":                                      false,
+		"":                                                              false,
+	} {
+		if got := codexLiveComposer(pane); got != want {
+			t.Errorf("codexLiveComposer(%q) = %v, want %v", pane, got, want)
+		}
+	}
+}
+
+// The same request after a resize: Codex rewraps the reason and an option
+// label, so the request text and the whole-capture fingerprint change, but it
+// is still the pending request and does not confirm the answer.
+func TestApproveCodexPrompt_RewrappedRequestIsStillPending(t *testing.T) {
+	capture := realCodexApproval(t)
+	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{capture}})
+	if err != nil || inspected == nil || !inspected.Answerable {
+		t.Fatalf("inspect: %+v %v", inspected, err)
+	}
+	narrow := strings.Replace(capture, "  Reason: probe approval menu\n", "  Reason: probe approval\n  menu\n", 1)
+	narrow = strings.Replace(narrow, "start with `touch /etc/menuprobe` (p)", "start with `touch\n     /etc/menuprobe` (p)", 1)
+	p, _, err := ReadCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{narrow}})
+	if err != nil || p == nil || !p.Answerable || p.Fingerprint == inspected.Fingerprint || p.Question == inspected.Question {
+		t.Fatalf("fixture must be the same request rewrapped: %+v", p)
+	}
+	target := &fakeCodexApprovalTarget{captures: []string{capture, capture, narrow}}
+	result, err := ApproveCodexPrompt(target, "1", CodexApprovalOptions{
+		VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond, ExpectedFingerprint: inspected.Fingerprint,
+	})
+	if err == nil || !result.KeySent || result.Verified || result.NextPromptSeen {
+		t.Fatalf("a rewrapped pending request confirmed the answer: err=%v result=%+v", err, result)
 	}
 }

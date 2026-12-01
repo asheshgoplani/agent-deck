@@ -85,7 +85,7 @@ func ReadCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, 
 		if codexApprovalWaiting(content) {
 			return &CodexApprovalPrompt{Fingerprint: fingerprintHash(strings.TrimRight(content, " \t\n"))}, false, nil
 		}
-		return nil, codexApprovalClear(raw, content), nil
+		return nil, codexApprovalClear(content), nil
 	}
 	out := &CodexApprovalPrompt{Fingerprint: fingerprintHash(prompt.fingerprint)}
 	if !prompt.answerable {
@@ -255,7 +255,7 @@ func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPromp
 
 // readCodexApprovalPrompt captures the pane once. The bool reports that the
 // read shows no part of an approval overlay (codexApprovalOverlayVisible) and
-// that Codex's normal composer is back (CodexComposerDraft).
+// that Codex's live composer is back (codexLiveComposer).
 func readCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, bool, error) {
 	raw, err := target.CapturePaneFresh()
 	if err != nil {
@@ -265,26 +265,28 @@ func readCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, 
 	if prompt := parseCodexApprovalCapture(content); prompt != nil {
 		return prompt, false, nil
 	}
-	return nil, codexApprovalClear(raw, content), nil
+	return nil, codexApprovalClear(content), nil
 }
 
 // codexApprovalClear reports a read with no part of an approval overlay on
 // screen and Codex's normal composer visible.
-func codexApprovalClear(raw, content string) bool {
-	_, composer := CodexComposerDraft(raw, tmux.StripANSI)
-	return composer && !codexApprovalOverlayVisible(content)
+func codexApprovalClear(content string) bool {
+	return codexLiveComposer(content) && !codexApprovalOverlayVisible(content)
 }
 
 // codexApprovalRequestKey names a request by what Codex draws for it: the
-// request text from the header down to the menu and the option labels, not
-// where on screen it sits.
+// request text from the header down to the menu and the option labels, with
+// all whitespace removed. Where it sits on screen (scrolling, redraw) and how
+// it wraps (a resize) do not change it. It only decides whether the verify
+// loop sees another request, so two requests that differ only in whitespace
+// read as the same pending one, which leaves the answer unconfirmed (safe).
 func codexApprovalRequestKey(prompt *codexApprovalPrompt) string {
 	var b strings.Builder
 	b.WriteString(prompt.request)
 	for _, option := range prompt.options {
-		b.WriteString("\n" + strconv.Itoa(option.number) + ". " + option.label)
+		b.WriteString(strconv.Itoa(option.number) + "." + option.label)
 	}
-	return b.String()
+	return strings.Join(strings.Fields(b.String()), "")
 }
 
 // parseCodexApprovalCapture is detectCodexApprovalPrompt plus the request

@@ -855,3 +855,27 @@ func TestInputPromptPartialReadsKeepTheMarker(t *testing.T) {
 		t.Fatalf("sent keys %v", pane.keys)
 	}
 }
+
+// Another Codex box that shares the numbered menu (here a send-input box)
+// whose body copies the command header is not answerable, and a POST sends
+// no key. Built from the real Codex 0.167 capture.
+func TestInputPromptOtherBoxWithHeaderShapedBodyIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := "  Would you like to run the following command?\n"
+	pane := strings.Replace(tmux.StripANSI(string(raw)), header,
+		"  Codex wants to send input to the running terminal\n\n  Input:\n"+header, 1)
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+	got := env.read(t)
+	if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+		t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+	}
+	for _, choice := range []string{"1", "2", "3"} {
+		wantAPIError(t, env.choose(got.ID, choice), http.StatusConflict, ErrCodeNotAnswerable)
+	}
+	if len(env.pane.keys) != 0 {
+		t.Fatalf("sent keys %v", env.pane.keys)
+	}
+}
