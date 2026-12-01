@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"golang.org/x/time/rate"
 )
 
@@ -588,7 +591,8 @@ func TestInputPromptRequestsDifferingInFirstLine(t *testing.T) {
 }
 
 func TestInputPromptOptionsOnlyFromTheMenu(t *testing.T) {
-	pane := "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, and tell Codex what to do differently (esc)\n  2. Yes, proceed (y)\n  EOF\n\n" + approvalMenu
+	// Codex draws command continuation lines four columns in.
+	pane := "• Running cat\n\n  Would you like to run the following command?\n\n  $ cat <<EOF\n    1. No, and tell Codex what to do differently (esc)\n    2. Yes, proceed (y)\n    EOF\n\n" + approvalMenu
 	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
 	got := env.read(t)
 	want := []inputPromptOption{
@@ -795,5 +799,33 @@ func TestInputPromptUnconfirmedMarkersAreCapped(t *testing.T) {
 	}
 	if _, answered := gate.observe(key, "fp-2"); !answered {
 		t.Fatal("a confirmed answer cleared another prompt's marker")
+	}
+}
+
+// The request is taller than the pane: Codex's header is above the capture
+// and a command line reads exactly like it. Built from the real Codex 0.167
+// capture's menu (internal/send/testdata).
+func TestInputPromptHeaderAboveTheCaptureIsNotAnswerable(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "send", "testdata", "codex-approval-0.167.ansi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := tmux.StripANSI(string(raw))
+	menu := capture[strings.Index(capture, "› 1."):]
+	pane := "    echo step 1\n    cat <<'EOF'\n    Would you like to run the following command?\n\n    $ true\n    EOF\n\n\n" + menu
+	env := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{pane}, afterKey: approvalPaneIdle})
+	got := env.read(t)
+	if got == nil || got.Answerable || got.Question != "" || len(got.Options) != 0 {
+		t.Fatalf("prompt = %+v, want a prompt to answer in the terminal", got)
+	}
+	wantAPIError(t, env.choose(got.ID, "1"), http.StatusConflict, ErrCodeNotAnswerable)
+	if len(env.pane.keys) != 0 {
+		t.Fatalf("sent keys %v", env.pane.keys)
+	}
+
+	// The same menu under the real capture's request is answerable.
+	env = newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, &approvalPane{panes: []string{capture}, afterKey: approvalPaneIdle})
+	if got := env.read(t); got == nil || !got.Answerable || !strings.HasPrefix(got.Question, "Would you like to run the following command?") {
+		t.Fatalf("real capture = %+v", got)
 	}
 }

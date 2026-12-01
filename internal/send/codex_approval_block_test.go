@@ -2,6 +2,7 @@ package send
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,11 +18,16 @@ const codexApprovalMenu = `› 1. Yes, proceed (y)
   Press enter to confirm or esc to cancel
 `
 
-// longCodexApproval is a request whose command runs over 12 lines, so its
-// first line is outside the detector's 12-line context window.
+// codexIdleComposer is Codex's normal composer, as drawn once an approval
+// overlay has gone.
+const codexIdleComposer = "• Ran the command\n\n› Ask Codex to do anything\n\n  gpt-5.4 · ~/work/proj\n"
+
+const codexApprovalHeader = "Would you like to run the following command?"
+
+// longCodexApproval is a request whose command runs over 12 lines.
 func longCodexApproval(firstLine string) string {
 	var b strings.Builder
-	b.WriteString("• Running bash\n\n  Would you like to run the following command?\n\n  Reason: cleanup\n\n")
+	b.WriteString("• Running bash\n\n  " + codexApprovalHeader + "\n\n  Reason: cleanup\n\n")
 	b.WriteString("  $ " + firstLine + "\n")
 	for i := 0; i < 14; i++ {
 		b.WriteString("      echo step " + string(rune('a'+i)) + "\n")
@@ -30,98 +36,107 @@ func longCodexApproval(firstLine string) string {
 	return b.String() + codexApprovalMenu
 }
 
-func TestParseCodexApprovalBlock(t *testing.T) {
-	fixture, err := os.ReadFile("../../cmd/agent-deck/testdata/issue3085/terra-approval.txt")
+// realCodexApproval is #3387's real Codex 0.167 capture, without ANSI.
+func realCodexApproval(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", "codex-approval-0.167.ansi"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	injected := "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, and tell Codex what to do differently (esc)\n  2. Yes, proceed (y)\n  EOF\n\n" + codexApprovalMenu
-	for _, tc := range []struct {
-		name         string
-		pane         string
-		wantQuestion []string
-		wantOptions  []string
-	}{
-		{
-			name:         "real Codex 0.167 capture",
-			pane:         tmux.StripANSI(string(fixture)),
-			wantQuestion: []string{"Would you like to run the following command?", "Environment: local", "Reason: probe approval menu", "$ touch /etc/menuprobe"},
-			wantOptions:  []string{"Yes, proceed (y)", "Yes, and don't ask again for commands that start with `touch /etc/menuprobe` (p)", "No, and tell Codex what to do differently (esc)"},
-		},
-		{
-			name:         "command over 12 lines",
-			pane:         longCodexApproval("bash <<'EOF' # first line"),
-			wantQuestion: []string{"Would you like to run the following command?", "$ bash <<'EOF' # first line", "    echo step a", "    echo step n", "EOF"},
-			wantOptions:  []string{"Yes, proceed (y)", "Yes, and don't ask again for commands that start with `bash` (p)", "No, and tell Codex what to do differently (esc)"},
-		},
-		{
-			name:         "command lines that look like options",
-			pane:         injected,
-			wantQuestion: []string{"$ cat <<EOF", "1. No, and tell Codex what to do differently (esc)", "2. Yes, proceed (y)"},
-			wantOptions:  []string{"Yes, proceed (y)", "Yes, and don't ask again for commands that start with `bash` (p)", "No, and tell Codex what to do differently (esc)"},
-		},
-		{
-			name:        "wrapped option label",
-			pane:        "  Would you like to make the following edits?\n\n  M src/a.go\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for these\n     files (a)\n  3. No, and tell Codex what to do differently (esc)\n",
-			wantOptions: []string{"Yes, proceed (y)", "Yes, and don't ask again for these files (a)", "No, and tell Codex what to do differently (esc)"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			block := parseCodexApprovalBlock(tc.pane)
-			if block == nil {
-				t.Fatal("block not read")
-			}
-			for _, want := range tc.wantQuestion {
-				if !strings.Contains(block.question, want) {
-					t.Fatalf("question lacks %q:\n%s", want, block.question)
-				}
-			}
-			if !strings.HasPrefix(block.question, "Would you like to") {
-				t.Fatalf("question does not start at the header:\n%s", block.question)
-			}
-			var labels []string
-			for i, option := range block.options {
-				if option.number != i+1 {
-					t.Fatalf("options = %+v", block.options)
-				}
-				labels = append(labels, option.label)
-			}
-			if strings.Join(labels, "|") != strings.Join(tc.wantOptions, "|") {
-				t.Fatalf("options = %q, want %q", labels, tc.wantOptions)
-			}
-		})
+	return tmux.StripANSI(string(raw))
+}
+
+// realCodexMenu is the real capture from its menu down: the menu rows and the
+// footer exactly as Codex 0.167 draws them.
+func realCodexMenu(t *testing.T) string {
+	t.Helper()
+	capture := realCodexApproval(t)
+	return capture[strings.Index(capture, "› 1."):]
+}
+
+func TestInspectCodexApprovalPrompt_RealCapture(t *testing.T) {
+	capture := realCodexApproval(t)
+	prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{capture}})
+	if err != nil || prompt == nil || !prompt.Answerable {
+		t.Fatalf("prompt = %+v, err = %v", prompt, err)
+	}
+	if !strings.HasPrefix(prompt.Question, codexApprovalHeader) {
+		t.Fatalf("question does not start at the header:\n%s", prompt.Question)
+	}
+	for _, want := range []string{"Environment: local", "Reason: probe approval menu", "$ touch /etc/menuprobe"} {
+		if !strings.Contains(prompt.Question, want) {
+			t.Fatalf("question lacks %q:\n%s", want, prompt.Question)
+		}
+	}
+	var labels []string
+	for i, option := range prompt.Options {
+		if option.Number != i+1 {
+			t.Fatalf("options = %+v", prompt.Options)
+		}
+		labels = append(labels, option.Label)
+	}
+	want := "Yes, proceed (y)|Yes, and don't ask again for commands that start with `touch /etc/menuprobe` (p)|No, and tell Codex what to do differently (esc)"
+	if strings.Join(labels, "|") != want {
+		t.Fatalf("options = %q", labels)
+	}
+	if prompt.Fingerprint != fingerprintHash(detectCodexApprovalPrompt(capture).fingerprint) {
+		t.Fatal("the fingerprint is not the shared parser's")
 	}
 }
 
-func TestParseCodexApprovalBlockRefuses(t *testing.T) {
-	header := "  Would you like to run the following command?\n\n  $ make\n\n"
+func TestInspectCodexApprovalPrompt_WholeLongRequest(t *testing.T) {
+	prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{longCodexApproval("bash <<'EOF' # first line")}})
+	if err != nil || prompt == nil || !prompt.Answerable {
+		t.Fatalf("prompt = %+v, err = %v", prompt, err)
+	}
+	for _, want := range []string{codexApprovalHeader, "$ bash <<'EOF' # first line", "    echo step a", "    echo step n", "EOF"} {
+		if !strings.Contains(prompt.Question, want) {
+			t.Fatalf("question lacks %q:\n%s", want, prompt.Question)
+		}
+	}
+}
+
+// TestInspectCodexApprovalPrompt_HeaderMustBeCodexs builds each frame from
+// the real 0.167 capture: its menu, with the request above it changed. The
+// shared parser still sees a live menu in every frame, but none of them
+// proves the whole request with Codex's own header is on screen, so none is
+// answerable on the web.
+func TestInspectCodexApprovalPrompt_HeaderMustBeCodexs(t *testing.T) {
+	capture, menu := realCodexApproval(t), realCodexMenu(t)
+	tallCommand := func(lines ...string) string {
+		var b strings.Builder
+		for _, line := range lines {
+			b.WriteString("    " + line + "\n")
+		}
+		return b.String() + "\n\n" + menu
+	}
 	for name, pane := range map[string]string{
-		"no header":                 "  $ make\n\n" + codexApprovalMenu,
-		"unknown header":            "  Would you like to do something else?\n\n  $ make\n\n" + codexApprovalMenu,
-		"two headers":               header + "  Would you like to run the following command?\n\n" + codexApprovalMenu,
-		"option-like lines abut":    "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, stop\n" + codexApprovalMenu,
-		"numbers repeat":            header + "› 1. Yes, proceed (y)\n  1. Yes, again (p)\n  2. No, and tell Codex (esc)\n",
-		"numbers out of order":      header + "› 1. Yes, proceed (y)\n  3. Yes, always (p)\n  2. No, and tell Codex (esc)\n",
-		"numbers do not start at 1": header + "› 2. Yes, proceed (y)\n  3. No, and tell Codex (esc)\n",
-		"no negative option":        header + "› 1. Yes, proceed (y)\n  2. Yes, always (p)\n",
+		// The request is taller than the pane: Codex's header is above the
+		// capture and a command line reads exactly like it.
+		"header above the capture, header-shaped command line": tallCommand("echo step 1", "cat <<'EOF'", codexApprovalHeader, "", "$ true", "EOF"),
+		// Taller than the pane, no header-shaped line at all.
+		"header above the capture": tallCommand("echo step 1", "echo step 2", "echo step 3"),
+		// The real header is on screen and a command line copies it.
+		"header-shaped command line under the real header": strings.Replace(capture, "$ touch /etc/menuprobe\n", "$ touch /etc/menuprobe\n    "+codexApprovalHeader+"\n", 1),
+		// The capture starts at the header: nothing proves it is Codex's.
+		"no history above the header":  capture[strings.Index(capture, "  "+codexApprovalHeader):],
+		"unknown header":               strings.Replace(capture, codexApprovalHeader, "Would you like to do something else?", 1),
+		"column-0 line in the request": strings.Replace(capture, "  Reason:", "Reason:", 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if block := parseCodexApprovalBlock(pane); block != nil {
-				t.Fatalf("read %+v, want nothing", block)
+			if detectCodexApprovalPrompt(pane) == nil {
+				t.Fatal("fixture lost the live menu")
+			}
+			prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
+			if err != nil || prompt == nil || prompt.Answerable || prompt.Question != "" || len(prompt.Options) != 0 {
+				t.Fatalf("prompt = %+v, err = %v; want not answerable", prompt, err)
+			}
+			// The web's pre-key check refuses it too.
+			target := &fakeCodexApprovalTarget{captures: []string{pane}}
+			if _, err := ApproveCodexPrompt(target, "1", CodexApprovalOptions{ExpectedFingerprint: prompt.Fingerprint}); err != ErrCodexApprovalPromptChanged || len(target.sent) != 0 {
+				t.Fatalf("err=%v sent=%v", err, target.sent)
 			}
 		})
-	}
-}
-
-func TestParseCodexApprovalBlockFingerprintsWholeRequest(t *testing.T) {
-	a := parseCodexApprovalBlock(longCodexApproval("rm -rf /tmp/a <<'EOF'"))
-	b := parseCodexApprovalBlock(longCodexApproval("rm -rf /tmp/b <<'EOF'"))
-	if a == nil || b == nil || a.fingerprint == b.fingerprint {
-		t.Fatalf("requests that differ in their first line share a fingerprint: %+v %+v", a, b)
-	}
-	highlight := strings.Replace(strings.Replace(longCodexApproval("rm -rf /tmp/a <<'EOF'"), "› 1.", "  1.", 1), "  2. Yes, and", "› 2. Yes, and", 1)
-	if c := parseCodexApprovalBlock(highlight); c == nil || c.fingerprint != a.fingerprint {
-		t.Fatalf("moving the highlight changed the fingerprint: %+v", c)
 	}
 }
 
@@ -130,9 +145,6 @@ func TestApproveCodexPrompt_ExpectedFingerprintCoversWholeRequest(t *testing.T) 
 	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{x}})
 	if err != nil || inspected == nil || !inspected.Answerable {
 		t.Fatalf("inspect: %+v %v", inspected, err)
-	}
-	if detectCodexApprovalPrompt(x).fingerprint != detectCodexApprovalPrompt(y).fingerprint {
-		t.Fatal("fixture does not reach past the detector's context window")
 	}
 	for name, captures := range map[string][]string{
 		"first read":  {y},
@@ -149,7 +161,7 @@ func TestApproveCodexPrompt_ExpectedFingerprintCoversWholeRequest(t *testing.T) 
 }
 
 func TestInspectCodexApprovalPrompt_NotAnswerableWithoutHeader(t *testing.T) {
-	pane := "  $ make\n\n" + codexApprovalMenu
+	pane := "• Running make\n\n  $ make\n\n" + codexApprovalMenu
 	prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
 	if err != nil || prompt == nil || prompt.Answerable || prompt.Question != "" || len(prompt.Options) != 0 || prompt.Fingerprint == "" {
 		t.Fatalf("prompt = %+v, err = %v", prompt, err)
@@ -161,30 +173,16 @@ func TestInspectCodexApprovalPrompt_NotAnswerableWithoutHeader(t *testing.T) {
 	}
 }
 
-func TestParseCodexApprovalBlockKeepsInnerWhitespace(t *testing.T) {
-	pane := func(command string) string {
-		return "  Would you like to run the following command?\n\n  $ " + command + "\n\n" + codexApprovalMenu
-	}
-	one, two := parseCodexApprovalBlock(pane("printf 'a b'")), parseCodexApprovalBlock(pane("printf 'a  b'"))
-	if one == nil || two == nil || one.fingerprint == two.fingerprint {
-		t.Fatalf("commands that differ in inner spacing share a fingerprint: %+v %+v", one, two)
-	}
-	if !strings.Contains(two.question, "$ printf 'a  b'") {
-		t.Fatalf("question lost inner spacing:\n%s", two.question)
-	}
-	indented := "  " + strings.ReplaceAll(pane("printf 'a  b'"), "\n", "\n  ")
-	if moved := parseCodexApprovalBlock(indented); moved == nil || moved.fingerprint != two.fingerprint {
-		t.Fatalf("the overlay's own indent changed the fingerprint: %+v", moved)
-	}
-}
-
+// Fails without round 4's rule that a web answer is confirmed only by two
+// clear reads in a row (or by another full request), and without this
+// round's rule that a clear read shows Codex's composer.
 func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *testing.T) {
 	x := longCodexApproval("rm -rf /tmp/a <<'EOF'")
 	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{x}})
 	if err != nil || inspected == nil {
 		t.Fatalf("inspect: %+v %v", inspected, err)
 	}
-	partial := "  $ something else\n\n" + codexApprovalMenu
+	partial := "• Running\n\n  $ something else\n\n" + codexApprovalMenu
 	other := longCodexApproval("rm -rf /tmp/b <<'EOF'")
 	for _, tc := range []struct {
 		name         string
@@ -192,12 +190,13 @@ func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *test
 		wantVerified bool
 		wantNext     bool
 	}{
-		{name: "partial frame with another detector fingerprint", after: []string{partial}},
-		{name: "one empty read, then the prompt again", after: []string{"", x}},
-		{name: "two empty reads", after: []string{"", ""}, wantVerified: true},
-		{name: "header and the selected row only", after: []string{"  Would you like to run the following command?\n\n› 1. Yes, proceed (y)\n"}},
-		{name: "a lone Yes or No row", after: []string{"  2. No, and tell Codex what to do differently (esc)\n"}},
-		{name: "two reads of an ordinary numbered list", after: []string{"• Next steps:\n  1. Install deps\n  2. Run tests\n"}, wantVerified: true},
+		{name: "partial frame with another fingerprint", after: []string{partial}},
+		{name: "one clear read, then the prompt again", after: []string{codexIdleComposer, x}},
+		{name: "two clear reads", after: []string{codexIdleComposer, codexIdleComposer}, wantVerified: true},
+		{name: "two reads with no overlay and no composer", after: []string{"", "• Ran the command\n"}},
+		{name: "header and the selected row only", after: []string{"• Running\n\n  " + codexApprovalHeader + "\n\n› 1. Yes, proceed (y)\n"}},
+		{name: "a lone Yes or No row", after: []string{"• Running\n  2. No, and tell Codex what to do differently (esc)\n"}},
+		{name: "two reads of an ordinary numbered list", after: []string{"• Next steps:\n  1. Install deps\n  2. Run tests\n\n› Ask Codex to do anything\n"}, wantVerified: true},
 		{name: "another full request", after: []string{other}, wantVerified: true, wantNext: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -212,11 +211,17 @@ func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *test
 	}
 }
 
+// A web answer takes both the digit and the label from the strict menu, never
+// from option-shaped lines in the command (Codex draws command continuation
+// lines indented four columns, as in #3387's tests).
 func TestApproveCodexPrompt_ExpectedFingerprintChoosesFromTheStrictMenu(t *testing.T) {
-	pane := "  Would you like to run the following command?\n\n  $ cat <<EOF\n  1. No, and tell Codex what to do differently (esc)\n  2. Yes, proceed (y)\n  EOF\n\n" + codexApprovalMenu
+	pane := "• Running cat\n\n  " + codexApprovalHeader + "\n\n  $ cat <<EOF\n    1. No, and tell Codex what to do differently (esc)\n    2. Yes, proceed (y)\n    EOF\n\n" + codexApprovalMenu
 	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
-	if err != nil || inspected == nil || !inspected.Answerable {
+	if err != nil || inspected == nil || !inspected.Answerable || len(inspected.Options) != 3 {
 		t.Fatalf("inspect: %+v %v", inspected, err)
+	}
+	if !strings.Contains(inspected.Question, "1. No, and tell Codex") {
+		t.Fatalf("question lost the command's own lines:\n%s", inspected.Question)
 	}
 	for choice, want := range map[string]struct {
 		number int
@@ -226,7 +231,7 @@ func TestApproveCodexPrompt_ExpectedFingerprintChoosesFromTheStrictMenu(t *testi
 		"3":    {3, "No, and tell Codex what to do differently (esc)"},
 		"once": {1, "Yes, proceed (y)"},
 	} {
-		target := &fakeCodexApprovalTarget{captures: []string{pane, pane, ""}}
+		target := &fakeCodexApprovalTarget{captures: []string{pane, pane, codexIdleComposer}}
 		result, err := ApproveCodexPrompt(target, choice, CodexApprovalOptions{
 			VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond, ExpectedFingerprint: inspected.Fingerprint,
 		})
@@ -236,18 +241,60 @@ func TestApproveCodexPrompt_ExpectedFingerprintChoosesFromTheStrictMenu(t *testi
 	}
 }
 
+// Only a menu row's cursor is blanked in the fingerprint. A "›" history row
+// above the menu stays as drawn.
+func TestDetectCodexApprovalPrompt_FingerprintBlanksOnlyMenuCursor(t *testing.T) {
+	capture := realCodexApproval(t)
+	history := strings.Replace(capture, "› MENUPROBE please", "  MENUPROBE please", 1)
+	if history == capture {
+		t.Fatal("fixture has no history row to change")
+	}
+	a, b := detectCodexApprovalPrompt(capture), detectCodexApprovalPrompt(history)
+	if a == nil || b == nil || a.fingerprint == b.fingerprint {
+		t.Fatal("a history row's cursor was blanked into another frame's fingerprint")
+	}
+	moved := strings.Replace(strings.Replace(capture, "› 1. Yes", "  1. Yes", 1), "  2. Yes", "› 2. Yes", 1)
+	if c := detectCodexApprovalPrompt(moved); c == nil || c.fingerprint != a.fingerprint {
+		t.Fatal("moving the menu highlight changed the fingerprint")
+	}
+}
+
 func TestCodexApprovalOverlayVisible(t *testing.T) {
 	for pane, want := range map[string]bool{
 		"": false,
-		"• Done.\n  1. Install deps\n  2. Run tests\n":     false,
-		"› \n  gpt-5.4 · /tmp/project\n":                   false,
-		"  Would you like to run the following command?\n": true,
-		"› 1. Yes, proceed (y)\n":                          true,
-		"  3. No, and tell Codex (esc)\n":                  true,
-		"  2. Yes, and don't ask again (p)\n":              true,
+		"• Done.\n  1. Install deps\n  2. Run tests\n": false,
+		codexIdleComposer:                     false,
+		"  " + codexApprovalHeader + "\n":     true,
+		"› 1. Yes, proceed (y)\n":             true,
+		"  3. No, and tell Codex (esc)\n":     true,
+		"  2. Yes, and don't ask again (p)\n": true,
 	} {
 		if got := codexApprovalOverlayVisible(pane); got != want {
 			t.Errorf("codexApprovalOverlayVisible(%q) = %v, want %v", pane, got, want)
+		}
+	}
+}
+
+func TestInspectCodexApprovalPrompt_RefusedMenuIsNotAnswerable(t *testing.T) {
+	header := "• Running make\n\n  " + codexApprovalHeader + "\n\n  $ make\n\n"
+	for name, pane := range map[string]string{
+		"numbers repeat":       header + "› 1. Yes, proceed (y)\n  1. Yes, again (p)\n  2. No, and tell Codex (esc)\n",
+		"numbers out of order": header + "› 1. Yes, proceed (y)\n  3. Yes, always (p)\n  2. No, and tell Codex (esc)\n",
+		"rows above the menu":  "• Running cat\n\n  " + codexApprovalHeader + "\n\n  $ cat <<EOF\n  1. No, stop\n\n" + codexApprovalMenu,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if detectCodexApprovalPrompt(pane) != nil {
+				t.Fatal("the shared parser accepted the fixture")
+			}
+			prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}})
+			if err != nil || prompt == nil || prompt.Answerable || len(prompt.Options) != 0 || prompt.Fingerprint == "" {
+				t.Fatalf("prompt = %+v, err = %v; want a prompt to answer in the terminal", prompt, err)
+			}
+		})
+	}
+	for _, pane := range []string{codexIdleComposer, "• Next steps:\n  1. No changes needed\n  2. Yes, ship it\n"} {
+		if prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}}); err != nil || prompt != nil {
+			t.Fatalf("%q: prompt = %+v, err = %v; want none", pane, prompt, err)
 		}
 	}
 }

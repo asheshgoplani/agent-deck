@@ -242,7 +242,7 @@ func TestApproveCodexPrompt_ExpectedFingerprint(t *testing.T) {
 		wantErr  error
 		wantSent []string
 	}{
-		{name: "same prompt", captures: []string{codexExecApprovalPrompt, codexExecApprovalPrompt, ""}, expected: inspected.Fingerprint, wantSent: []string{"1"}},
+		{name: "same prompt", captures: []string{codexExecApprovalPrompt, codexExecApprovalPrompt, codexIdleComposer}, expected: inspected.Fingerprint, wantSent: []string{"1"}},
 		{name: "different prompt", captures: []string{other}, expected: inspected.Fingerprint, wantErr: ErrCodexApprovalPromptChanged},
 		{name: "prompt gone", captures: []string{""}, expected: inspected.Fingerprint, wantErr: ErrNoCodexApprovalPrompt},
 	} {
