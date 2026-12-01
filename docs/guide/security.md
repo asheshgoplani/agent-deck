@@ -26,14 +26,14 @@ On a loopback address (the default) with no `--token` or `--token-file`, `agent-
 
 - It is 32 random bytes from the operating system (`crypto/rand`), written as 64 hex characters.
 - It is kept in `web-default-token` in the data folder (`~/.local/share/agent-deck/web-default-token`, or `~/.agent-deck/web-default-token` on older installs). The file is written at mode `0600`, and a data folder that agent-deck creates gets mode `0700`.
-- Every start reuses it, so a bookmark and a signed-in browser keep working after a restart. A missing file, or one that does not hold a valid token, is replaced with a new token.
-- agent-deck refuses to start when that file is a symlink, is not a regular file, or is group- or world-accessible: someone else may know the token. Delete the file (a new token is written on the next start) or `chmod 600` it.
-- At start it prints the link to open on standard output, `Web server: http://127.0.0.1:8420/?token=<token>`, and the line `Web owner token: kept in <file> ...`. The TUI shows the same link in its footer for a few seconds. The token is not printed anywhere else; the TUI debug log writes the link with `<redacted>` in place of the token.
+- Every start reuses it, so a bookmark and a signed-in browser keep working after a restart. A missing file, or one that does not hold a valid token, is replaced with a new token. Several agent-deck processes that start at the same time agree on one token.
+- agent-deck refuses to start when that file is a symlink, is not a regular file, is group- or world-accessible, or belongs to another user account: someone else may know the token. Delete the file (a new token is written on the next start) or `chmod 600` it.
+- At start it prints the link to open on standard output, `Web server: http://127.0.0.1:8420/?token=<token>`, and the line `Web owner token: kept in <file> ...`. The TUI shows the same link on its own footer row until you press Esc. On a terminal too narrow for the whole link, that row names the token file instead and never shows part of the token; quit the TUI to see the link `agent-deck web` printed before it. The token is not printed anywhere else, and no log record holds it: the debug log and the crash dump write `<redacted>` in its place. If you turn on push notifications, their links carry the token, encrypted for the browser that subscribed.
 - To change the token, delete the file and restart `agent-deck web`. Every signed-in device is signed out and has to open the new link.
 
 One file serves every profile and port, because the sign-in cookie belongs to the host, not the port. It is a different file from the `web-token` file you create for `--token-file` below, and agent-deck never writes to that one.
 
-A program that calls the web API on loopback without the token now gets HTTP 401. Give it the token from the file, as an `Authorization: Bearer` header.
+A program that calls the web API on loopback without the token now gets HTTP 401. Give it the token from the file, as an `Authorization: Bearer` header. A request that changes something (POST, PUT, PATCH or DELETE) must also send an `Origin` or `Referer` header that matches the server's address, or it gets HTTP 403. Assistant tokens made on the `/connect` page while the server had no token are refused once it has one: make them again.
 
 ### Turning the token off: **--no-auth**
 
@@ -41,7 +41,7 @@ A program that calls the web API on loopback without the token now gets HTTP 401
 
 **--no-auth** together with `--token` or `--token-file` is an error. So is **--no-auth** with a non-loopback `--listen`, with or without `--insecure-bind`.
 
-agent-deck refuses to listen on a non-loopback address without a token. The MCP admin routes of the HTTP API stay off when there is no token. `--insecure-bind` turns the first check off, and such a server has no token at all. Do not use it. On a loopback address `--insecure-bind` changes nothing: the token agent-deck made is still required.
+agent-deck refuses to listen on a non-loopback address without a token. The MCP admin routes of the HTTP API stay off when there is no token. `--insecure-bind` turns the first check off. Such a server has no token at all and anyone who can reach it over the network can read your sessions, type into them and run commands as you. Do not use it, and never on a network you do not fully control. On a loopback address `--insecure-bind` changes nothing: the token agent-deck made is still required.
 
 ### Set your own token
 
