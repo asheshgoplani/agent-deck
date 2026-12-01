@@ -18,9 +18,9 @@ const codexApprovalMenu = `› 1. Yes, proceed (y)
   Press enter to confirm or esc to cancel
 `
 
-// codexIdleComposer is Codex's normal composer, as drawn once an approval
+// codexIdleComposerFrame is Codex's normal composer, as drawn once an approval
 // overlay has gone.
-const codexIdleComposer = "• Ran the command\n\n› Ask Codex to do anything\n\n  gpt-5.4 · ~/work/proj\n"
+const codexIdleComposerFrame = "• Ran the command\n\n› Ask Codex to do anything\n\n  gpt-5.4 · ~/work/proj\n"
 
 const codexApprovalHeader = "Would you like to run the following command?"
 
@@ -191,8 +191,8 @@ func TestApproveCodexPrompt_ExpectedFingerprintConfirmsOnlyFromFullReads(t *test
 		wantNext     bool
 	}{
 		{name: "partial frame with another fingerprint", after: []string{partial}},
-		{name: "one clear read, then the prompt again", after: []string{codexIdleComposer, x}},
-		{name: "two clear reads", after: []string{codexIdleComposer, codexIdleComposer}, wantVerified: true},
+		{name: "one clear read, then the prompt again", after: []string{codexIdleComposerFrame, x}},
+		{name: "two clear reads", after: []string{codexIdleComposerFrame, codexIdleComposerFrame}, wantVerified: true},
 		{name: "two reads with no overlay and no composer", after: []string{"", "• Ran the command\n"}},
 		{name: "header and the selected row only", after: []string{"• Running\n\n  " + codexApprovalHeader + "\n\n› 1. Yes, proceed (y)\n"}},
 		{name: "a lone Yes or No row", after: []string{"• Running\n  2. No, and tell Codex what to do differently (esc)\n"}},
@@ -231,7 +231,7 @@ func TestApproveCodexPrompt_ExpectedFingerprintChoosesFromTheStrictMenu(t *testi
 		"3":    {3, "No, and tell Codex what to do differently (esc)"},
 		"once": {1, "Yes, proceed (y)"},
 	} {
-		target := &fakeCodexApprovalTarget{captures: []string{pane, pane, codexIdleComposer}}
+		target := &fakeCodexApprovalTarget{captures: []string{pane, pane, codexIdleComposerFrame}}
 		result, err := ApproveCodexPrompt(target, choice, CodexApprovalOptions{
 			VerifyTimeout: 20 * time.Millisecond, PollInterval: time.Millisecond, ExpectedFingerprint: inspected.Fingerprint,
 		})
@@ -263,11 +263,11 @@ func TestCodexApprovalOverlayVisible(t *testing.T) {
 	for pane, want := range map[string]bool{
 		"": false,
 		"• Done.\n  1. Install deps\n  2. Run tests\n": false,
-		codexIdleComposer:                     false,
-		"  " + codexApprovalHeader + "\n":     true,
-		"› 1. Yes, proceed (y)\n":             true,
-		"  3. No, and tell Codex (esc)\n":     true,
-		"  2. Yes, and don't ask again (p)\n": true,
+		codexIdleComposerFrame:                         false,
+		"  " + codexApprovalHeader + "\n":              true,
+		"› 1. Yes, proceed (y)\n":                      true,
+		"  3. No, and tell Codex (esc)\n":              true,
+		"  2. Yes, and don't ask again (p)\n":          true,
 	} {
 		if got := codexApprovalOverlayVisible(pane); got != want {
 			t.Errorf("codexApprovalOverlayVisible(%q) = %v, want %v", pane, got, want)
@@ -292,7 +292,7 @@ func TestInspectCodexApprovalPrompt_RefusedMenuIsNotAnswerable(t *testing.T) {
 			}
 		})
 	}
-	for _, pane := range []string{codexIdleComposer, "• Next steps:\n  1. No changes needed\n  2. Yes, ship it\n"} {
+	for _, pane := range []string{codexIdleComposerFrame, "• Next steps:\n  1. No changes needed\n  2. Yes, ship it\n"} {
 		if prompt, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{pane}}); err != nil || prompt != nil {
 			t.Fatalf("%q: prompt = %+v, err = %v; want none", pane, prompt, err)
 		}

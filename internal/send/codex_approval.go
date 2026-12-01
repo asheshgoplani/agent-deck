@@ -204,7 +204,11 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 					result.Verified = true
 					return result, nil
 				}
-			case current != nil && current.answerable && fingerprintHash(current.fingerprint) != opts.ExpectedFingerprint:
+			case current == nil:
+				// Part of an overlay the parser refuses, or no composer yet:
+				// neither clear nor another request.
+				cleared = 0
+			case current.answerable && fingerprintHash(current.fingerprint) != opts.ExpectedFingerprint:
 				result.Verified = true
 				result.NextPromptSeen = true
 				return result, nil
