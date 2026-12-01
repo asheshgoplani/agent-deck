@@ -37,9 +37,14 @@ func TestWebStartup_PrintsTokenLinkOnStdoutOnly(t *testing.T) {
 		t.Fatal("the token went to stderr")
 	}
 
-	notices := webStartupTUINotices(srv.Addr(), startup)
-	if len(notices) != 1 || !strings.Contains(notices[0].text, wantLink) || notices[0].secret != token {
-		t.Fatalf("TUI notices = %+v, want one with the link and the token marked secret", notices)
+	notice, ok := webStartupTUINotice(srv.Addr(), startup)
+	if !ok || !strings.Contains(notice.Text, wantLink) || notice.Secret != token || notice.Warning {
+		t.Fatalf("TUI notice = %+v, want the link with the token marked secret", notice)
+	}
+	// The short line for a narrow footer says where the token is, never
+	// any part of it.
+	if strings.Contains(notice.Short, token[:8]) || !strings.Contains(notice.Short, "web-default-token") || !strings.Contains(notice.Short, "agent-deck web") {
+		t.Fatalf("TUI short line = %q, want the token file and where the link was printed", notice.Short)
 	}
 }
 
@@ -59,8 +64,8 @@ func TestWebStartup_ExplicitTokenNotPrinted(t *testing.T) {
 	if stdout.String() != "Web server: http://127.0.0.1:8420\n" || strings.Contains(stderr.String(), tok) {
 		t.Fatalf("stdout = %q stderr = %q; an operator-given token is not printed", stdout.String(), stderr.String())
 	}
-	if n := webStartupTUINotices(srv.Addr(), startup); len(n) != 0 {
-		t.Fatalf("TUI notices = %+v, want none", n)
+	if n, ok := webStartupTUINotice(srv.Addr(), startup); ok {
+		t.Fatalf("TUI notice = %+v, want none", n)
 	}
 }
 
@@ -84,9 +89,9 @@ func TestWebNoAuth_WarnsLoudlyOnEveryStart(t *testing.T) {
 		if strings.Count(warn, "WARNING") < 3 || !strings.Contains(warn, "--no-auth") || !strings.Contains(warn, "any local user or process") {
 			t.Fatalf("start %d: stderr = %q, want a loud multi-line --no-auth warning", start, warn)
 		}
-		notices := webStartupTUINotices(srv.Addr(), startup)
-		if len(notices) != 1 || !strings.Contains(notices[0].text, "WARNING") || !strings.Contains(notices[0].text, "--no-auth") {
-			t.Fatalf("TUI notices = %+v, want the --no-auth warning", notices)
+		notice, ok := webStartupTUINotice(srv.Addr(), startup)
+		if !ok || !notice.Warning || notice.Secret != "" || !strings.Contains(notice.Text, "WARNING") || !strings.Contains(notice.Text, "--no-auth") {
+			t.Fatalf("TUI notice = %+v, want the --no-auth warning", notice)
 		}
 	}
 }
