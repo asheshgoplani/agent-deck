@@ -102,6 +102,9 @@ func (r TimerEnsureResult) line() string {
 		}
 		return "migrated legacy timer " + r.Migrated + " -> " + SystemdTimerTimer
 	case TimerActionStopped:
+		if r.Reason != "" {
+			return "stopped legacy timer " + LegacySystemdTimerTimer + ": " + r.Reason
+		}
 		return "stopped legacy timer " + LegacySystemdTimerTimer + "; " + SystemdTimerTimer + " runs the updates"
 	case TimerActionInstalled:
 		return fmt.Sprintf("installed update timer (%s): %s", r.Status.Kind, r.Status.Path)
@@ -211,6 +214,12 @@ func planEnsureSystemd(c TimerConfig, r Runner, auto bool) TimerEnsurePlan {
 		switch {
 		case !fileExists(c.ServicePath()) || pinnedBinaryMissing(c.ServicePath(), c.Exe):
 			action = TimerActionInstalled
+			// Repairing the pin never points the timer away from a
+			// config.toml that turns updates off: the rewritten
+			// service keeps passing the one the old service did.
+			if offHome, ok := c.installedOffConfigHome(); ok {
+				c.ConfigHome = offHome
+			}
 		case c.repointWhenOn():
 			steps, backups := repointSteps(c, st, stamp, true)
 			p.Steps = append(p.Steps, steps...)
@@ -593,6 +602,24 @@ func (c TimerConfig) repointWhenOn() bool {
 	return err == nil && carried == "" && !c.ConfigOff("")
 }
 
+// installedOffConfigHome returns the XDG_CONFIG_HOME the installed
+// service passes when it differs from this run's and the config.toml it
+// names turns updates off (ConfigOff); ok is false otherwise, or when the
+// value cannot be read or carried.
+func (c TimerConfig) installedOffConfigHome() (string, bool) {
+	if c.ConfigOff == nil {
+		return "", false
+	}
+	carried, err := InstalledTimerConfigHome(c)
+	if err != nil || sameConfigHome(carried, timerConfigHome(c.ConfigHome)) || !c.ConfigOff(carried) {
+		return "", false
+	}
+	if (TimerConfig{ConfigHome: carried}).configHomeErr() != nil {
+		return "", false
+	}
+	return carried, true
+}
+
 // repointWhenOff reports whether, with automatic updates off in this run's
 // config.toml, the installed timer must be pointed at it: it reads another
 // config.toml that does not turn updates off, or which one it reads cannot
@@ -618,7 +645,9 @@ func (c TimerConfig) repointWhenOff() bool {
 // does not turn updates off (ConfigOff). It never installs a missing
 // timer, never loads or enables one that is not, never migrates a legacy
 // unit, never pins an unpinnable build and on macOS never reloads the
-// timer from inside its own job. Read-only, like PlanEnsureTimer.
+// timer from inside its own job. An active hand-made legacy timer that
+// reads another, updates-on config.toml is stopped, its files kept (see
+// withLegacyStopWhenOff). Read-only, like PlanEnsureTimer.
 func PlanRepointWhenOff(c TimerConfig, r Runner) (TimerEnsurePlan, error) {
 	if err := c.configHomeErr(); err != nil {
 		return TimerEnsurePlan{}, err
@@ -637,11 +666,11 @@ func PlanRepointWhenOff(c TimerConfig, r Runner) (TimerEnsurePlan, error) {
 	p := TimerEnsurePlan{Result: TimerEnsureResult{Action: TimerActionSkipped, Status: QueryTimerStatus(c, nil)}}
 	if !c.repointWhenOff() {
 		p.Result.Reason = "no update timer reads a config.toml that allows updates"
-		return p, nil
+		return c.withLegacyStopWhenOff(r, p, false), nil
 	}
 	if c.Unpinnable != "" {
 		p.Result.Reason = c.Unpinnable
-		return p, nil
+		return c.withLegacyStopWhenOff(r, p, false), nil
 	}
 	if c.GOOS == "linux" {
 		if reason := systemdUserBusUnavailable(r); reason != "" {
@@ -660,7 +689,49 @@ func PlanRepointWhenOff(c TimerConfig, r Runner) (TimerEnsurePlan, error) {
 	}
 	steps, backups := repointSteps(c, st, c.now().UTC().Format("20060102-150405"), false)
 	p.Steps, p.Result.Backups, p.Result.Action = steps, backups, TimerActionRepointed
-	return p, nil
+	return c.withLegacyStopWhenOff(r, p, true), nil
+}
+
+// legacyStopWhenOffReason is why the off-mode heal stopped a legacy timer.
+const legacyStopWhenOffReason = "automatic updates are off in this run's config.toml"
+
+// withLegacyStopWhenOff adds to an off-mode plan (PlanRepointWhenOff) the
+// stop of a hand-made legacy agentdeck-autoupdate.timer (Linux) that is
+// active and whose service reads another config.toml that does not turn
+// updates off, or one that cannot be told. The legacy unit cannot be
+// pointed at this config.toml (its service is hand-made), so it is
+// stopped (`disable --now`) and its files are kept: nothing is installed,
+// enabled or moved. busChecked says the caller already asked whether a
+// systemd user manager is there.
+func (c TimerConfig) withLegacyStopWhenOff(r Runner, p TimerEnsurePlan, busChecked bool) TimerEnsurePlan {
+	if c.GOOS != "linux" || r == nil {
+		return p
+	}
+	if !busChecked && systemdUserBusUnavailable(r) != "" {
+		return p
+	}
+	path, _ := findLegacySystemdTimer(c, r)
+	if path == "" {
+		return p
+	}
+	if data, err := os.ReadFile(filepath.Join(filepath.Dir(path), LegacySystemdTimerService)); err == nil {
+		if v, ok := systemdServiceConfigHome(string(data)); ok {
+			carried := timerConfigHome(v)
+			if sameConfigHome(carried, timerConfigHome(c.ConfigHome)) || (c.ConfigOff != nil && c.ConfigOff(carried)) {
+				return p
+			}
+		}
+	}
+	if active, _ := systemdUnitActive(r, LegacySystemdTimerTimer); !active {
+		return p
+	}
+	p.Steps = append(p.Steps, Step{Desc: "stop legacy timer", Argv: []string{"systemctl", "--user", "disable", "--now", LegacySystemdTimerTimer}})
+	if p.Result.Action == TimerActionSkipped {
+		p.Result.Action, p.Result.Reason = TimerActionStopped, legacyStopWhenOffReason
+	} else {
+		p.Result.Note = "stopped legacy timer " + LegacySystemdTimerTimer + ": " + legacyStopWhenOffReason
+	}
+	return p
 }
 
 // repointSteps rewrites the installed systemd service (the timer unit and

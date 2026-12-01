@@ -12,9 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/unitenv"
 )
 
 // Names of the scheduled-update units on each platform.
@@ -39,7 +39,7 @@ const (
 	TriggerEnv = "AGENTDECK_UPDATE_TRIGGER"
 	// ConfigHomeEnv is carried into the timer's environment when this run
 	// uses a custom one, so the timer reads the same config.toml.
-	ConfigHomeEnv = "XDG_CONFIG_HOME"
+	ConfigHomeEnv = unitenv.ConfigHomeEnv
 )
 
 // Timer kinds as TimerStatus.Kind reports them.
@@ -146,26 +146,13 @@ func DefaultTimerConfig() (TimerConfig, error) {
 // trimmed value when absolute, "" otherwise (the rule agentpaths applies,
 // so the timer resolves the same config dir as this run).
 func timerConfigHome(v string) string {
-	v = strings.TrimSpace(v)
-	if v == "" || !filepath.IsAbs(v) {
-		return ""
-	}
-	return v
+	return unitenv.Normalize(v)
 }
 
-// configHomeErr refuses a ConfigHome no unit file can carry as one value:
-// a control character (a newline above all) would end the systemd line,
-// and bytes that are not UTF-8 would be written as another path.
+// configHomeErr refuses a ConfigHome no unit file can carry as one value
+// (see unitenv.Check).
 func (c TimerConfig) configHomeErr() error {
-	if !utf8.ValidString(c.ConfigHome) {
-		return fmt.Errorf("%s is not valid UTF-8; the update timer cannot carry it (set a plain path or unset it)", ConfigHomeEnv)
-	}
-	for _, r := range c.ConfigHome {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("%s contains a control character; the update timer cannot carry it (set a plain path or unset it)", ConfigHomeEnv)
-		}
-	}
-	return nil
+	return unitenv.Check(ConfigHomeEnv, c.ConfigHome, "the update timer")
 }
 
 // TimerInstallDirs lists the directories a timer may pin the binary in:
@@ -336,39 +323,15 @@ WantedBy=timers.target
 // launchdConfigHomeEntry is the plist EnvironmentVariables entry carrying
 // ConfigHome, "" when there is none. The value is XML-escaped.
 func (c TimerConfig) launchdConfigHomeEntry() string {
-	if c.ConfigHome == "" {
-		return ""
-	}
-	var sb strings.Builder
-	_ = xml.EscapeText(&sb, []byte(c.ConfigHome))
-	return "\n        <key>" + ConfigHomeEnv + "</key>\n        <string>" + sb.String() + "</string>"
+	return unitenv.LaunchdConfigHomeEntry(c.ConfigHome)
 }
 
 // systemdConfigHomeLine is the service's Environment= line carrying
-// ConfigHome (with its newline), "" when there is none. The whole
-// assignment is one double-quoted word: backslash and quote are escaped,
-// % is doubled so no specifier expands, and any control character is a
-// C escape, so the value can never end the line or add a setting.
+// ConfigHome (with its newline), "" when there is none, quoted and escaped
+// by unitenv.SystemdLine so the value can never end the line or add a
+// setting.
 func (c TimerConfig) systemdConfigHomeLine() string {
-	if c.ConfigHome == "" {
-		return ""
-	}
-	var sb strings.Builder
-	for _, r := range ConfigHomeEnv + "=" + c.ConfigHome {
-		switch {
-		case r == '\\':
-			sb.WriteString(`\\`)
-		case r == '"':
-			sb.WriteString(`\"`)
-		case r == '%':
-			sb.WriteString("%%")
-		case r < 0x20 || r == 0x7f:
-			fmt.Fprintf(&sb, `\x%02x`, r)
-		default:
-			sb.WriteRune(r)
-		}
-	}
-	return `Environment="` + sb.String() + "\"\n"
+	return unitenv.SystemdConfigHomeLine(c.ConfigHome)
 }
 
 // ErrTimerConfigHomeUnknown is InstalledTimerConfigHome's answer for a unit
