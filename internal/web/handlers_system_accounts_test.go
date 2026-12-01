@@ -94,8 +94,8 @@ func TestHandleSystemStats_AccountsBlock(t *testing.T) {
 }
 
 // TestHandleSystemStats_AccountsAbsentWithoutConfig: when the user config
-// cannot be loaded the loader returns nil and the key is left out; a config
-// with no slots sends an empty list.
+// cannot be loaded (or has no slots) the loader returns nil and the key is
+// left out; a non-nil empty result is sent as an empty list.
 func TestHandleSystemStats_AccountsAbsentWithoutConfig(t *testing.T) {
 	s := &Server{cfg: Config{}, accountUsage: func(time.Time) []session.AccountUsage { return nil }}
 	if _, ok := getSystemStats(t, s)["accounts"]; ok {
@@ -121,5 +121,33 @@ func TestHandleSystemStats_AccountsNeedAuth(t *testing.T) {
 	s.handleSystemStats(w, req)
 	if w.Code != http.StatusUnauthorized || called {
 		t.Fatalf("status = %d, loader called = %v; want 401 and no read", w.Code, called)
+	}
+}
+
+// TestMemoAccountUsage_OneCollectionPerWindow: many tabs polling within the
+// stats window cost one collection; the next window (or a clock that went
+// backwards) collects again.
+func TestMemoAccountUsage_OneCollectionPerWindow(t *testing.T) {
+	loads := 0
+	memo := memoAccountUsage(5*time.Second, func(time.Time) []session.AccountUsage {
+		loads++
+		return []session.AccountUsage{{Name: "personal"}}
+	})
+	t0 := time.Unix(1_800_000_000, 0)
+	for i := 0; i < 10; i++ {
+		if got := memo(t0.Add(time.Duration(i) * 400 * time.Millisecond)); len(got) != 1 {
+			t.Fatalf("memo returned %v", got)
+		}
+	}
+	if loads != 1 {
+		t.Fatalf("loads within one window = %d, want 1", loads)
+	}
+	memo(t0.Add(5 * time.Second))
+	if loads != 2 {
+		t.Fatalf("loads after the window = %d, want 2", loads)
+	}
+	memo(t0)
+	if loads != 3 {
+		t.Fatalf("loads after the clock went back = %d, want 3", loads)
 	}
 }

@@ -1,8 +1,10 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -298,5 +300,39 @@ func TestUsageLevel_Thresholds(t *testing.T) {
 		if got := UsageLevel(c.percent); got != c.want {
 			t.Errorf("UsageLevel(%v) = %q, want %q", c.percent, got, c.want)
 		}
+	}
+}
+
+// TestAccountUsageCache_ConcurrentGets: one cache shared by many concurrent
+// callers (the web server's polling tabs) returns each slot's own numbers.
+// Run with -race to check the lock-free file read.
+func TestAccountUsageCache_ConcurrentGets(t *testing.T) {
+	newAccountUsageTestHome(t)
+	now := time.Now()
+	for i, name := range []string{"a", "b", "c"} {
+		saveClaudeSnapshot(t, name, quota.Snapshot{
+			Windows:   []quota.Window{{Kind: quota.WindowFiveHour, Label: "5h", UsedPercentage: float64(10 * (i + 1))}},
+			UpdatedAt: now.Unix(),
+		})
+	}
+	cache := NewAccountUsageCache()
+	var wg sync.WaitGroup
+	errs := make(chan error, 96)
+	for g := 0; g < 32; g++ {
+		for i, name := range []string{"a", "b", "c"} {
+			wg.Add(1)
+			go func(name string, want float64) {
+				defer wg.Done()
+				got := cache.Get(name, now)
+				if !got.FiveHour.Known || got.FiveHour.Percent != want {
+					errs <- fmt.Errorf("%s: FiveHour = %+v, want %v", name, got.FiveHour, want)
+				}
+			}(name, float64(10*(i+1)))
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }

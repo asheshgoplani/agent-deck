@@ -166,18 +166,28 @@ func (c *AccountUsageCache) Get(name string, now time.Time) AccountUsage {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if statErr != nil {
 		delete(c.entries, name)
+		c.mu.Unlock()
 		return AccountUsage{Name: name, UnknownReason: AccountUsageNoData}
 	}
 	if entry, ok := c.entries[name]; ok && entry.mtime.Equal(info) {
+		c.mu.Unlock()
 		return entry.at(now)
 	}
+	c.mu.Unlock()
 
+	// Read and parse outside the lock: the web server shares one cache across
+	// every polling tab, and one slot's file read must not hold up the others.
+	// Two concurrent misses may both load; each stores an entry keyed by the
+	// mtime it saw, so a slower, older load is replaced on the next Get.
 	entry := loadAccountUsage(store, name)
 	entry.mtime = info
-	c.entries[name] = entry
+	c.mu.Lock()
+	if cur, ok := c.entries[name]; !ok || !cur.mtime.After(info) {
+		c.entries[name] = entry
+	}
+	c.mu.Unlock()
 	return entry.at(now)
 }
 

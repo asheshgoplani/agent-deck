@@ -1,6 +1,7 @@
 package web
 
 import (
+	"sync"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -16,14 +17,37 @@ type accountUsageLoader func(now time.Time) []session.AccountUsage
 // defaultAccountUsageLoader backs the web footer's usage meter with the same
 // slots and cache the TUI "accounts" header field uses. The cache re-parses a
 // slot's file only when its mtime changes, so the 5 s stats poll stays cheap.
+//
+// The result is memoised for systemStatsMaxAge, like the other stats fields,
+// so many polling tabs cost one collection per window rather than one each
+// (a slot without data also stats its Claude settings.json for the reason).
 func defaultAccountUsageLoader() accountUsageLoader {
 	cache := session.NewAccountUsageCache()
-	return func(now time.Time) []session.AccountUsage {
+	return memoAccountUsage(systemStatsMaxAge, func(now time.Time) []session.AccountUsage {
 		config, err := session.LoadUserConfig()
 		if err != nil || config == nil {
 			return nil
 		}
 		return session.CollectAccountUsage(config, cache, now)
+	})
+}
+
+// memoAccountUsage serves load's last result while it is younger than maxAge
+// (judged on the caller's now), and calls load at most once at a time.
+func memoAccountUsage(maxAge time.Duration, load accountUsageLoader) accountUsageLoader {
+	var (
+		mu     sync.Mutex
+		last   []session.AccountUsage
+		loaded time.Time
+	)
+	return func(now time.Time) []session.AccountUsage {
+		mu.Lock()
+		defer mu.Unlock()
+		if !loaded.IsZero() && now.Sub(loaded) >= 0 && now.Sub(loaded) < maxAge {
+			return last
+		}
+		last, loaded = load(now), now
+		return last
 	}
 }
 
@@ -57,9 +81,9 @@ func accountUsageWindow(w session.AccountUsageWindow) *accountUsageWindowJSON {
 	return &accountUsageWindowJSON{Percent: w.Percent, ResetsAt: w.ResetsAt, Level: session.UsageLevel(w.Percent)}
 }
 
-// accountsJSON shapes the loader's result for the stats response. It returns
-// an empty (non-nil) slice for a config with no account slots, so the web UI
-// can tell "no slots" from "accounts not reported".
+// accountsJSON shapes the loader's result for the stats response. A non-nil
+// empty loader result is sent as []; session.CollectAccountUsage returns nil
+// for a config with no slots, so in practice the key is then left out.
 func accountsJSON(usage []session.AccountUsage, now time.Time) []accountUsageJSON {
 	out := make([]accountUsageJSON, 0, len(usage))
 	for _, u := range usage {

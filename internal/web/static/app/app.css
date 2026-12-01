@@ -742,9 +742,10 @@ body[data-rail="hidden"] .rightrail { display: none; }
 }
 
 /* version + update hint: secondary, never alarming */
-.footer .fusage.lvl-unknown, .footer .fusage.stale { color: var(--muted); }
 .footer .fusage.lvl-warn { color: var(--tn-yellow); }
 .footer .fusage.lvl-critical { color: var(--tn-red); font-weight: 600; }
+/* After the levels: a stale or unknown number never keeps a live warning colour. */
+.footer .fusage.lvl-unknown, .footer .fusage.stale { color: var(--muted); font-weight: normal; }
 .footer .fversion { background: transparent; border: 0; padding: 0; font: inherit; color: var(--muted); cursor: pointer; }
 .footer .fversion:hover { color: var(--text); }
 .footer .fversion .fupdate { color: var(--tn-yellow); }
