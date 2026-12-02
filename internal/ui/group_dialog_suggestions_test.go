@@ -185,6 +185,13 @@ func TestGroupDialogSuggestions_DropdownOpensBelowPathRow(t *testing.T) {
 		}},
 		{"remote subgroup", func(g *GroupDialog) { g.ShowCreateRemoteWithContext("work", "Work", "box") }},
 		{"remote root with toggle", func(g *GroupDialog) { g.ShowCreateRemoteWithContextDefaultRoot("work", "Work", "box") }},
+		// Names up to the 50-character limit wrap inside the 44-cell dialog.
+		{"long parent name wraps", func(g *GroupDialog) {
+			g.ShowCreateSubgroup("work", strings.Repeat("parent", 8))
+		}},
+		{"long remote name wraps", func(g *GroupDialog) {
+			g.ShowCreateRemoteWithContext("work", "Work", strings.Repeat("remote", 8))
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
