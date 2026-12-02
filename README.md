@@ -25,6 +25,8 @@ https://github.com/user-attachments/assets/e4f55917-435c-45ba-92cc-89737d0d1401
 
 Works on macOS, Linux and Windows (WSL).
 
+On Windows, open your WSL distribution and run the installer in its terminal.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash
 ```
