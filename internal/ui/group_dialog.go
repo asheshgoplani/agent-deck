@@ -688,17 +688,12 @@ func (g *GroupDialog) View() string {
 	}
 
 	// Content line of the Default Path row (for anchoring the suggestion
-	// dropdown overlay): title + blank, then the optional toggle tabs block
-	// (2 lines) and parent info block (2 lines), then the Name row.
+	// dropdown overlay): title + blank, then the create content, whose last
+	// line is the Default Path row whatever header blocks (toggle tabs, remote,
+	// parent) sit above it.
 	g.pathDropdownLineOffset = 2
 	if g.mode == GroupDialogCreate {
-		if g.CanToggle() {
-			g.pathDropdownLineOffset += 2
-		}
-		if g.parentName != "" {
-			g.pathDropdownLineOffset += 2
-		}
-		g.pathDropdownLineOffset += 1 // Name row
+		g.pathDropdownLineOffset += lipgloss.Height(content) - 1
 	}
 
 	titleStyle := DialogTitleStyle.Width(titleWidth)

@@ -177,8 +177,14 @@ func TestGroupDialogSuggestions_DropdownOpensBelowPathRow(t *testing.T) {
 		show func(g *GroupDialog)
 	}{
 		{"root", func(g *GroupDialog) { g.Show() }},
-		{"subgroup with toggle and parent", func(g *GroupDialog) { g.ShowCreateSubgroup("work", "Work") }},
+		{"subgroup with parent, no toggle", func(g *GroupDialog) { g.ShowCreateSubgroup("work", "Work") }},
 		{"root with toggle", func(g *GroupDialog) { g.ShowCreateWithContextDefaultRoot("work", "Work") }},
+		{"subgroup with toggle and parent", func(g *GroupDialog) {
+			g.ShowCreateWithContextDefaultRoot("work", "Work")
+			g.ToggleRootSubgroup()
+		}},
+		{"remote subgroup", func(g *GroupDialog) { g.ShowCreateRemoteWithContext("work", "Work", "box") }},
+		{"remote root with toggle", func(g *GroupDialog) { g.ShowCreateRemoteWithContextDefaultRoot("work", "Work", "box") }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
