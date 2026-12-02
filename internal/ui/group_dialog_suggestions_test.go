@@ -168,3 +168,46 @@ func TestGroupDialogSuggestions_ResetOnRenameMode(t *testing.T) {
 		t.Fatal("no dropdown in rename mode")
 	}
 }
+
+// The path dropdown opens under the Default Path row and never covers it, in
+// every layout of the create dialog (toggle tabs and parent info shift the row).
+func TestGroupDialogSuggestions_DropdownOpensBelowPathRow(t *testing.T) {
+	tests := []struct {
+		name string
+		show func(g *GroupDialog)
+	}{
+		{"root", func(g *GroupDialog) { g.Show() }},
+		{"subgroup with toggle and parent", func(g *GroupDialog) { g.ShowCreateSubgroup("work", "Work") }},
+		{"root with toggle", func(g *GroupDialog) { g.ShowCreateWithContextDefaultRoot("work", "Work") }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGroupDialog()
+			g.SetSize(100, 40)
+			tt.show(g)
+			g.SetPathSuggestions([]string{"/home/me/agent-deck"})
+			g.focusPath()
+			if !g.IsPathDropdownVisible() {
+				t.Fatal("dropdown should be visible with the path field focused")
+			}
+
+			lines := strings.Split(stripAnsi(g.View()), "\n")
+			pathRow, menuTop := -1, -1
+			for i, line := range lines {
+				if pathRow < 0 && strings.Contains(line, "Default Path:") {
+					pathRow = i
+				}
+				if menuTop < 0 && strings.Contains(line, "╭") && i > 0 && strings.Contains(lines[i+1], "/home/me/agent-deck") {
+					menuTop = i
+				}
+			}
+			if pathRow < 0 {
+				t.Fatalf("Default Path row is covered by the dropdown:\n%s", strings.Join(lines, "\n"))
+			}
+			if menuTop != pathRow+1 {
+				t.Fatalf("dropdown top border on row %d, want %d (right under Default Path):\n%s",
+					menuTop, pathRow+1, strings.Join(lines, "\n"))
+			}
+		})
+	}
+}

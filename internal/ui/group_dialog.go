@@ -765,7 +765,8 @@ func (g *GroupDialog) View() string {
 		}
 		overlayCol := leftCol + leading
 
-		placed = overlayDropdown(placed, suggestionsOverlay, overlayRow, overlayCol)
+		// Open under the Default Path row, never over the input being typed.
+		placed = overlayDropdown(placed, suggestionsOverlay, overlayRow+1, overlayCol)
 	}
 
 	return placed
