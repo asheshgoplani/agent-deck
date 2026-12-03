@@ -1,5 +1,5 @@
 -- =============================================================================
--- agent-deck Unified Observability, Logs, Evals & Asks Schema (Draft v2)
+-- agent-deck Unified Central Ops Observability, Logs, Evals & Asks Schema (v3)
 -- =============================================================================
 -- Target engine : SQLite 3.45+ (WAL mode).
 -- Per-connection pragmas (MUST be set by every opener, not persisted in DDL):
@@ -7,18 +7,37 @@
 --   PRAGMA busy_timeout = 5000;
 --   PRAGMA query_only = ON;  -- mandatory on all read-only / --sql connections
 --
--- Topology (no duplicate DBs):
---   1. Per-profile product DB : <profileDir>/trace.db (extends existing internal/trace
---                               SchemaVersion 1 -> 2, mode 0600, opt-in)
---   2. Central ops DB         : ~/agent-deck-work/trace/trace.db (extends existing 21
---                               tables additively; dir 0700, file 0600; team dashboard
---                               copy stripped via team_publish.py)
+-- Scope (two distinct DBs, zero duplication):
+--   1. This file = Central ops ~/agent-deck-work/trace/trace.db (dir 0700, file 0600;
+--      extends existing 21 ops tables additively; team dashboard copy stripped via
+--      team_publish.py).
+--   2. Per-profile product <profileDir>/trace.db (internal/trace/store.go, mode 0600,
+--      SchemaVersion 1 -> 2): keeps its existing schema_version + traces/spans/events
+--      tables, populates spans token/cost columns, and adds ONLY the 3 product-local
+--      tables (obs_status_transition, obs_token_cost, obs_log_entry). It does NOT
+--      load ops-only tables (host, install, test_run, item, ask_meta, obs_voice_event).
 --
 -- Privacy rule  : Metadata, counts, durations, enum/error codes, SHA-256 hashes ONLY.
 --                 Raw speech/prompts/logs are scrubbed ON THE SOURCE BOX before SSH.
 --                 Zero credentials/tokens/API keys/PII/prompt bodies stored.
 -- Compatibility : Forward-only via obs_schema_migrations (NEVER overwrites SQLite's
 --                 PRAGMA user_version on an existing DB).
+--
+-- UPGRADE MIGRATION (run idempotently by migrator BEFORE applying views on an
+-- existing trace.db; ignore "duplicate column name" errors):
+--   MIGRATE_ALTER: ALTER TABLE host ADD COLUMN sync_mode TEXT DEFAULT 'pull';
+--   MIGRATE_ALTER: ALTER TABLE host ADD COLUMN last_seen_at TEXT;
+--   MIGRATE_ALTER: ALTER TABLE host ADD COLUMN app_version TEXT;
+--   MIGRATE_ALTER: ALTER TABLE host ADD COLUMN cli_version TEXT;
+--   MIGRATE_ALTER: ALTER TABLE install ADD COLUMN target TEXT DEFAULT 'cli';
+--   MIGRATE_ALTER: ALTER TABLE install ADD COLUMN commit_sha TEXT;
+--   MIGRATE_ALTER: ALTER TABLE install ADD COLUMN verified_at TEXT;
+--   MIGRATE_ALTER: ALTER TABLE install ADD COLUMN rollback_ref TEXT;
+--   MIGRATE_ALTER: ALTER TABLE test_run ADD COLUMN host TEXT DEFAULT 'deckbox';
+--   MIGRATE_ALTER: ALTER TABLE test_run ADD COLUMN workflow TEXT DEFAULT 'deck-test';
+--   MIGRATE_ALTER: ALTER TABLE test_run ADD COLUMN pr_number INT;
+--   MIGRATE_ALTER: ALTER TABLE test_run ADD COLUMN queue_wait_s REAL;
+--   MIGRATE_ALTER: ALTER TABLE test_run ADD COLUMN flaky_rerun INT DEFAULT 0;
 -- =============================================================================
 
 PRAGMA journal_mode = WAL;
@@ -36,18 +55,13 @@ CREATE TABLE IF NOT EXISTS obs_schema_migrations (
 );
 
 INSERT OR IGNORE INTO obs_schema_migrations (version, name, checksum_sha)
-VALUES (1, '001_unified_observability_v2', 'draft-v2');
+VALUES (1, '001_unified_observability_v3', 'draft-v3');
 
 -- Canonical ops tables already in ~/agent-deck-work/trace/schema.sql are REUSED,
 -- never duplicated: host, ingest_cursor (multi-box keys: "<capturer>:<host>"),
 -- capture_run, install, item, item_link, event, span (delivery), pr, release,
 -- test_run, test_run_extra, lane, defect, bm_job, cycle_round, cycle_step.
--- Fresh-DB definitions below match ops trace/schema.sql + additive columns.
--- Upgrade migration on live trace.db executes idempotent ALTER TABLE ADD COLUMN
--- (ignoring "duplicate column name") for:
---   host     : sync_mode, last_seen_at, app_version, cli_version
---   install  : target, commit_sha, verified_at, rollback_ref
---   test_run : host, workflow, pr_number, queue_wait_s, flaky_rerun
+-- Fresh-DB definitions below match ops trace/schema.sql + MIGRATE_ALTER columns above.
 
 CREATE TABLE IF NOT EXISTS host (
     name         TEXT PRIMARY KEY,
@@ -181,9 +195,11 @@ INSERT OR IGNORE INTO obs_event_registry (event_kind, domain, target_table, priv
     ('ask.lifecycle',      'ask',     'ask_meta',              'owner_redacted', 'v_unfinished_asks'),
     ('eval.run',           'eval',    'obs_eval_run',          'metadata',       'v_eval_trends_30d');
 
--- Exact-name safe-view allow-list for `agent-deck stats --sql` authorizer.
--- Authorizer checks exact membership in obs_safe_view (NEVER a v_*/q_* prefix),
--- and NEVER opens crm.db.
+-- Exact-name safe-view allow-list for `agent-deck stats --sql` & dashboard export.
+-- Default agent `--sql` materializes ONLY `privacy_class = 'team_safe'` views into a
+-- per-invocation read-only in-memory SQLite snapshot (base tables are ABSENT, preventing
+-- CTE name-shadowing bypasses), denies WITH/PRAGMA/ATTACH, enforces SQLITE_LIMIT_*,
+-- and NEVER opens crm.db. `owner_redacted` views require explicit `--owner` on deckbox.
 CREATE TABLE IF NOT EXISTS obs_safe_view (
     view_name     TEXT PRIMARY KEY,
     privacy_class TEXT NOT NULL CHECK (privacy_class IN ('team_safe', 'owner_redacted')),
@@ -431,14 +447,16 @@ CREATE INDEX IF NOT EXISTS idx_obs_log_host_at
 -- 6. OWNER ASKS EXTENSION (1:1 WITH CANONICAL `item` + MINED BACKLOG)
 -- -----------------------------------------------------------------------------
 
--- Title redacted via tracelib.redact() (strips CRM company/person/money);
--- team_publish.py omits owner-ask titles from public /srv/deck/monitoring/.
+-- Canonical ask lifecycle table (1:1 with `item.code`; ask_meta.status is authoritative
+-- and synced back to `item.state`). All text fields pass tracelib.redact() + trace-lint.
+-- Default agent/team view (v_unfinished_asks) omits title_redacted and source_ref;
+-- owner-only view (v_unfinished_asks_owner) requires explicit `--owner` on deckbox.
 CREATE TABLE IF NOT EXISTS ask_meta (
     ask_code       TEXT PRIMARY KEY,            -- matches item.code ('ASK-229' or 'MINED-<src>-<hash8>')
     source_system  TEXT NOT NULL CHECK (source_system IN (
         'crm_ask', 'todo_md', 'ship_ledger', 'task_log', 'macapp_asks', 'owner_ideas', 'lane_prompt', 'discord'
     )),
-    source_ref     TEXT NOT NULL,
+    source_ref     TEXT NOT NULL CHECK (length(source_ref) <= 64), -- normalized ref only (e.g. 'crm#229', 'todo#L242')
     channel        TEXT,
     kind           TEXT NOT NULL DEFAULT 'other' CHECK (kind IN ('feature', 'bug', 'process', 'observability', 'evals', 'question', 'other')),
     title_redacted TEXT NOT NULL CHECK (length(title_redacted) <= 160),
@@ -453,9 +471,11 @@ CREATE TABLE IF NOT EXISTS ask_meta (
     installed_at   TEXT,
     done_at        TEXT,
     linked_pr      INTEGER,
-    linked_lane    TEXT,
+    linked_lane    TEXT CHECK (linked_lane IS NULL OR length(linked_lane) <= 80),
     linked_session TEXT,
-    blocker_code   TEXT,
+    blocker_code   TEXT CHECK (blocker_code IS NULL OR blocker_code IN (
+        'usage_limit', 'owner_decision', 'external_dep', 'ci_red', 'review_rework', 'auth', 'other'
+    )),
     dedup_parent   TEXT,
     updated_at     TEXT NOT NULL
 );
@@ -622,8 +642,25 @@ FROM (
 WHERE rn = 1
 ORDER BY CASE kind WHEN 'blocked' THEN 1 WHEN 'auth_401' THEN 2 WHEN 'critical_95' THEN 3 WHEN 'warn_80' THEN 4 ELSE 5 END, host, account_slot;
 
--- 7) Unfinished & mined owner asks ranked by age
+-- 7) Unfinished & mined owner asks ranked by age (team/agent-safe: NO title, NO source_ref)
 CREATE VIEW IF NOT EXISTS v_unfinished_asks AS
+SELECT
+    ask_code, source_system, kind, status,
+    linked_pr, linked_lane, blocker_code, said_at,
+    ROUND(julianday('now') - julianday(said_at), 1) AS age_days,
+    CASE
+        WHEN status IN ('released', 'installed', 'verified') THEN 'shipped_not_closed'
+        WHEN linked_pr IS NULL AND linked_lane IS NULL THEN 'unlinked_orphan'
+        WHEN blocker_code IS NOT NULL THEN 'blocked'
+        ELSE 'in_flight'
+    END AS attention_bucket
+FROM ask_meta
+WHERE status NOT IN ('done', 'answered', 'dropped', 'superseded')
+  AND dedup_parent IS NULL
+ORDER BY age_days DESC, ask_code;
+
+-- 7b) Owner-only unfinished asks view (adds redacted title & normalized source_ref; NOT agent-default)
+CREATE VIEW IF NOT EXISTS v_unfinished_asks_owner AS
 SELECT
     ask_code, source_system, source_ref, kind, status, title_redacted,
     linked_pr, linked_lane, blocker_code, said_at,
@@ -776,7 +813,8 @@ FROM ask_meta
 HAVING COUNT(*) > 0
 ORDER BY ok ASC, age_minutes DESC;
 
--- Populate exact-name safe-view allow-list (ONLY these 16 views are readable via --sql)
+-- Populate exact-name safe-view allow-list (16 team_safe views for default agent --sql,
+-- plus 1 owner_redacted view gated behind explicit --owner on deckbox only)
 INSERT OR REPLACE INTO obs_safe_view (view_name, privacy_class, description) VALUES
     ('v_overview_24h',              'team_safe',      '24h fleet KPIs'),
     ('v_harness_activity_7d',       'team_safe',      '7d all-harness sessions, turns, tokens, cost & limits'),
@@ -784,7 +822,8 @@ INSERT OR REPLACE INTO obs_safe_view (view_name, privacy_class, description) VAL
     ('v_lane_cost_30d',             'team_safe',      '30d cost & tokens per lane'),
     ('v_time_today',                'team_safe',      'Today dwell minutes by host, harness, lane & status/substate'),
     ('v_account_limits_current',    'team_safe',      'Current quota/limit state per host, harness, account & window'),
-    ('v_unfinished_asks',           'owner_redacted', 'Open & mined unfinished owner asks ranked by age'),
+    ('v_unfinished_asks',           'team_safe',      'Open & mined unfinished asks metadata ranked by age (no titles/source_ref)'),
+    ('v_unfinished_asks_owner',     'owner_redacted', 'Owner-only unfinished asks with redacted title & source_ref (--owner only)'),
     ('v_ask_cycle_time',            'team_safe',      'Owner ask -> start/merge/release/install/done hours'),
     ('v_pr_review_stats_30d',       'team_safe',      '30d review pass/rework rates & finding counts by reviewer family'),
     ('v_failed_reviews_30d',        'team_safe',      '30d non-passed reviews with file:line findings'),
@@ -795,21 +834,22 @@ INSERT OR REPLACE INTO obs_safe_view (view_name, privacy_class, description) VAL
     ('v_eval_trends_30d',           'team_safe',      '30d eval suite pass rates & regression counts'),
     ('v_ingest_freshness',          'team_safe',      'Per-capturer freshness plus owner_ask intake blackout monitor');
 
--- Seed 16 saved queries for `agent-deck stats <name>` & conductor reports
+-- Seed 16 agent-safe saved queries + 1 owner-only saved query
 INSERT OR REPLACE INTO obs_saved_query (name, view_name, description, sql_text, safe_for_agents) VALUES
-    ('overview',        'v_overview_24h',              '24h fleet KPIs', 'SELECT * FROM v_overview_24h;', 1),
-    ('harnesses',       'v_harness_activity_7d',       '7d all-harness activity, latency, cost & limits', 'SELECT * FROM v_harness_activity_7d;', 1),
-    ('costs',           'v_cost_by_account_model_30d', '30d tokens & USD cost by host, account, harness, model', 'SELECT * FROM v_cost_by_account_model_30d;', 1),
-    ('lane-cost',       'v_lane_cost_30d',             'What did each lane cost (30d)', 'SELECT * FROM v_lane_cost_30d LIMIT 50;', 1),
-    ('time-today',      'v_time_today',                'Where did time go today (UTC day)', 'SELECT * FROM v_time_today LIMIT 50;', 1),
-    ('limits',          'v_account_limits_current',    'Latest quota % & block/reset state per host & account', 'SELECT * FROM v_account_limits_current;', 1),
-    ('unfinished-asks', 'v_unfinished_asks',           'Open & mined unfinished asks ranked by age', 'SELECT * FROM v_unfinished_asks LIMIT 50;', 1),
-    ('ask-cycle',       'v_ask_cycle_time',            'Owner ask -> release/install/done hours', 'SELECT * FROM v_ask_cycle_time ORDER BY said_at DESC LIMIT 50;', 1),
-    ('reviews',         'v_pr_review_stats_30d',       '30d sealed review pass/rework rates & findings', 'SELECT * FROM v_pr_review_stats_30d;', 1),
-    ('failed-reviews',  'v_failed_reviews_30d',        'Which reviews failed and why (30d)', 'SELECT * FROM v_failed_reviews_30d LIMIT 50;', 1),
-    ('ci',              'v_ci_health_7d',              '7d CI & deck-test health by workflow', 'SELECT * FROM v_ci_health_7d;', 1),
-    ('voice',           'v_voice_health_24h',          '24h Studio voice latency & drops', 'SELECT * FROM v_voice_health_24h;', 1),
-    ('errors',          'v_errors_recent_24h',         '24h grouped scrubbed errors across all boxes', 'SELECT * FROM v_errors_recent_24h LIMIT 50;', 1),
-    ('logs',            'v_logs_recent_24h',           '24h scrubbed structured log timeline', 'SELECT * FROM v_logs_recent_24h LIMIT 100;', 1),
-    ('evals',           'v_eval_trends_30d',           '30d eval suite pass rates & regressions', 'SELECT * FROM v_eval_trends_30d;', 1),
-    ('freshness',       'v_ingest_freshness',          'Capturer & ask-intake freshness monitor', 'SELECT * FROM v_ingest_freshness;', 1);
+    ('overview',              'v_overview_24h',              '24h fleet KPIs', 'SELECT * FROM v_overview_24h;', 1),
+    ('harnesses',             'v_harness_activity_7d',       '7d all-harness activity, latency, cost & limits', 'SELECT * FROM v_harness_activity_7d;', 1),
+    ('costs',                 'v_cost_by_account_model_30d', '30d tokens & USD cost by host, account, harness, model', 'SELECT * FROM v_cost_by_account_model_30d;', 1),
+    ('lane-cost',             'v_lane_cost_30d',             'What did each lane cost (30d)', 'SELECT * FROM v_lane_cost_30d LIMIT 50;', 1),
+    ('time-today',            'v_time_today',                'Where did time go today (UTC day)', 'SELECT * FROM v_time_today LIMIT 50;', 1),
+    ('limits',                'v_account_limits_current',    'Latest quota % & block/reset state per host & account', 'SELECT * FROM v_account_limits_current;', 1),
+    ('unfinished-asks',       'v_unfinished_asks',           'Open & mined unfinished asks metadata ranked by age (team-safe)', 'SELECT * FROM v_unfinished_asks LIMIT 50;', 1),
+    ('unfinished-asks-owner', 'v_unfinished_asks_owner',     'Owner-only unfinished asks with redacted title & source_ref', 'SELECT * FROM v_unfinished_asks_owner LIMIT 50;', 0),
+    ('ask-cycle',             'v_ask_cycle_time',            'Owner ask -> release/install/done hours', 'SELECT * FROM v_ask_cycle_time ORDER BY said_at DESC LIMIT 50;', 1),
+    ('reviews',               'v_pr_review_stats_30d',       '30d sealed review pass/rework rates & findings', 'SELECT * FROM v_pr_review_stats_30d;', 1),
+    ('failed-reviews',        'v_failed_reviews_30d',        'Which reviews failed and why (30d)', 'SELECT * FROM v_failed_reviews_30d LIMIT 50;', 1),
+    ('ci',                    'v_ci_health_7d',              '7d CI & deck-test health by workflow', 'SELECT * FROM v_ci_health_7d;', 1),
+    ('voice',                 'v_voice_health_24h',          '24h Studio voice latency & drops', 'SELECT * FROM v_voice_health_24h;', 1),
+    ('errors',                'v_errors_recent_24h',         '24h grouped scrubbed errors across all boxes', 'SELECT * FROM v_errors_recent_24h LIMIT 50;', 1),
+    ('logs',                  'v_logs_recent_24h',           '24h scrubbed structured log timeline', 'SELECT * FROM v_logs_recent_24h LIMIT 100;', 1),
+    ('evals',                 'v_eval_trends_30d',           '30d eval suite pass rates & regressions', 'SELECT * FROM v_eval_trends_30d;', 1),
+    ('freshness',             'v_ingest_freshness',          'Capturer & ask-intake freshness monitor', 'SELECT * FROM v_ingest_freshness;', 1);
