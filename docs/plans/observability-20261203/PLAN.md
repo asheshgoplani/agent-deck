@@ -2,125 +2,103 @@
 
 ## Recommendation: Boring-Tech SQLite on Top of What Exists
 
-**Lead recommendation (Option A):** Extend what already runs — **one append-only SQLite (WAL) per box** (`obs.db`, opt-in, `0600`) merged every 15 minutes into **one central SQLite (WAL) on deckbox** (evolving existing `~/agent-deck-work/trace/trace.db`, already 46 MB with a systemd timer and `trace-lint` privacy gate), exposed through **12 plain SQL read-only views**, **one `agent-deck stats` CLI + agent skill**, and **one consolidated Observability page** inside the existing zero-npm `metrics-dashboard`. Total infra cost: **~$0/month**, zero new always-on servers, zero open network ports.
+**Lead recommendation (Option A):** Extend the two SQLite (WAL) stores that already run — **per-profile product `<profileDir>/trace.db`** (extending existing `internal/trace` `SchemaVersion 1 -> 2`, `0600`, opt-in) and **one central ops `~/agent-deck-work/trace/trace.db` on deckbox** (46 MB WAL, 15m systemd timer, `trace-lint`, tightened to `0700`/`0600`). Expose everything — all harnesses, sessions, logs, voice, phone, web, CI, accounts, reviews, asks, evals — through **16 exact-name allow-listed SQL views**, **`agent-deck stats` CLI + agent skill** (so the conductor answers any question and writes reports straight from SQL), and **one consolidated Observability page** inside existing `metrics-dashboard`. Cost: **~$0/mo**, zero new daemons, zero open ports.
 
 **What we will NOT build:**
-- **No** Prometheus, Grafana, Loki, ClickHouse, Postgres, Kafka, or OTel Collector daemon (unnecessary RAM/ops burden; `trace.db` is 46 MB after a year).
-- **No** second dashboard web server or second CRM (`crm.db` stays private CRM; `trace.db` is the single team/ops DB; we add one tab/page to `metrics-dashboard` and retire frozen `time-ledger/index.html`).
-- **No** LLM-in-the-loop ingest or raw prompt/speech/email storage in any team-visible DB.
-- **No** mixing with `internal/telemetry/` (PostHog EU anonymous product analytics stays strictly separate).
+- **No** Prometheus, Grafana, Loki, ClickHouse, Postgres, Kafka, or OTel Collector daemon (`trace.db` is 46 MB after a year).
+- **No** third product DB (`obs.db`) or duplicate ops tables: reuse per-profile `internal/trace` `trace.db` and existing ops `host`, `ingest_cursor`, `capture_run`, `install`, `item`, `test_run`.
+- **No** new web server or second CRM (`crm.db` stays private CRM; one new tab/page in `metrics-dashboard` replaces frozen `time-ledger/index.html`).
+- **No** LLM-in-the-loop ingest, no raw prompts/speech/logs crossing SSH, and no mixing with `internal/telemetry/` (PostHog EU anonymous analytics stays separate).
 
-**Stretch goal (owner "aim higher" rule):** Turn any slow/failed session, rate-limit stall, or voice drop into both a queryable SQL timeline and an anonymized replay eval fixture in <60 s — with zero silent harness drift enforced in CI.
+**Stretch goal (aim higher):** Turn any slow/failed session, rate-limit stall, or voice drop into both a queryable SQL timeline and an anonymized replay eval fixture in <60 s — with zero silent harness drift enforced in CI.
 
 ---
 
-## 1. What Exists Today & Mined Unfinished Asks (Don't Duplicate)
+## 1. Existing Systems & Mined Unfinished Asks (Don't Duplicate)
 
-We audited all existing stores, logs, repo packages, and historical ask lists (`task-log.md`, `tasks/todo.md`, `WORKFLOW-METRICS.md`, `time-ledger-20261026`, `metrics-dashboard-20261018`, `backlog-sweep-20261026`, `agent-tracing-plan-20261026`, `skill-evals-20261102`, `perf-metrics-20261020`, `crm.db`). Six half-finished observability asks already exist and are folded directly into this plan:
+Auditing `trace.db`, `metrics-dashboard`, `crm.db`, repo packages, `task-log.md`, `tasks/todo.md`, `WORKFLOW-METRICS.md`, `time-ledger-20261026`, `backlog-sweep-20261026`, `agent-tracing-plan-20261026`, `skill-evals-20261102`, and `perf-metrics-20261020` uncovered six half-finished asks folded into this plan:
 
-| Existing Piece / Old Ask | Current State (Verified 2026-12-03) | Unfinished Gap Folded Into This Plan |
+| Existing Piece / Old Ask | Verified State (2026-12-03) | Unfinished Gap Folded In |
 |---|---|---|
-| **Ops `trace.db` + `trace time`** (`ASK-121/134/204`) | 46 MB WAL, 21 tables, 8 ingesters on 15m timer, `trace-lint` | `bm_job`/`cycle_round` stale since Nov 22; `DOCUMENTED_FREEZES` open since Oct 25 misclassifies waits as `freeze`; `views.sql` not auto-applied; 78k row rewrites/15m; `cache/` 605 MB unpruned; only 2 of 10+ hosts; zero AI harness metrics. |
-| **Product `internal/trace` + `state.db` + `events.Bus`** (`ASK-129`) | `state.db` (18 tables), `internal/trace` (`SchemaVersion=1`), durable NDJSON `events.Bus` | `state.db.cost_events` has **0 live rows** (1,233 orphaned `cost-events/*.json`!); `status_changes` keeps latest only; `session.status`/`turn` bus events gated off behind `[macapp] status_events`; `trace` only normalizes Claude/Codex, leaves token/cost NULL, no TTL. |
-| **Multi-harness usage & limits** (`limit-watch` v1, `internal/recall/reader`) | `recall/reader` already extracts `Usage` for 6 harnesses; `quota` covers Claude + Z.ai | `costs sync` scans Claude only; `CostPoller` is dead code; `limit-watch` v1 scrapes 938 panes, alerts the rate-limited conductor itself, persists nothing; `telemetry` `toolBits` omits `antigravity`/`omp`/`muse`. |
-| **Metrics dashboard & `crm.db`** (`metrics-dashboard-20261018`) | Zero-npm ECharts `unified_build.py`, 2m lights + 30m full, 15 `q_*` views, dual owner/team publish | `90-delivery-analyze` times out under load (180s); `crm.db` mixes private CRM with 1.75M `test_result` + 56k `delivery_check_run`; `deck-gotest` JSON log patch (`todo.md:L317`) never applied -> 12,139/17,073 local test runs have `result=NULL`; `report-to-release` metric (`task-log:L1920`) has no view. |
-| **Owner asks & old backlog** (`crm.db:owner_ask`, `todo.md`, `SHIP-LEDGER.md`) | 229 asks in `crm.db` (159 open, min age 27d); `todo.md` 563 `[ ]`; `SHIP-LEDGER` 129 rows | **27-day blackout**: zero `owner_ask` rows since Nov 6 (`ASK-229`); 89/159 open asks are already `released`/`installed`/`verified` (never closed); 70/159 pre-ship have 0 linked PRs; pre-Oct-17 asks (`MACAPP-ASHESH-ASKS`, `owner-ideas`) unindexed. |
-| **Evals, seals & Studio voice** (`ASK-175`, `ASK-133 #7`, `ASK-106`, `voice-live`) | 38 `eval_smoke` Go tests, 0 `eval_full`; 323 skill promises + `flows.sh`; 1,051 sealed `REVIEW-*.json`; Studio `parse-log.ts` replay + `optiming` | `flows.sh` & `check.py --binary` not in CI; `model-run.sh` parked on `CLAUDE_DEMO_TOKEN`; 4 team-skill evals sit as proposals; nightly workflows emit no failure alerts; 1,051 review seals & Studio voice (`changes.log`, `live.jsonl` 256 KB rolling, `pane-*.log`) & `tsgate.log` never ingested. *(Note: `todo.md:L242` VPS telemetry receiver is superseded by PostHog EU v3 and closed.)* |
+| **Ops `trace.db` (`ASK-121/134/204`)** | 46 MB WAL, 21 tables, 8 ingesters (15m), `trace-lint` | `bm_job`/`cycle_round` stale since Nov 22; `DOCUMENTED_FREEZES` open since Oct 25 misclassifies waits as `freeze`; `views.sql` not auto-applied; 78k rewrites/15m; `cache/` 605 MB; 2 of 10+ hosts; zero harness/log/voice rows. |
+| **Product `internal/trace` + `state.db` + `events.Bus` (`ASK-129`)** | Per-profile `trace.db` (`SchemaVersion=1`, `0600`), `state.db` (18 tables), durable `events.Bus` | `state.db.cost_events` has **0 rows** (1,233 orphaned `cost-events/*.json`); `status_changes` keeps latest only; `session.status`/`turn` gated off behind `[macapp] status_events`; `trace` covers Claude/Codex only, token/cost NULL, no TTL. |
+| **Usage, limits & logs (`limit-watch` v1, `recall/reader`, `optiming`)** | `recall/reader` parses `Usage` for 6 harnesses; `quota` covers Claude + Z.ai; `optiming` (`ASK-106`) logs timings | `costs sync` scans Claude only; `CostPoller` dead; `limit-watch` v1 scrapes 938 panes, alerts the blocked conductor itself, persists nothing; daemon/web/tsgate/voice logs unindexed. |
+| **Dashboard & `crm.db` (`metrics-dashboard`)** | Zero-npm ECharts `unified_build.py`, 2m lights + 30m full, dual publish | `90-delivery-analyze` times out under load (180s); `deck-gotest` JSON log patch (`todo.md:L317`) unapplied -> 12,139/17,073 runs have `result=NULL`; `report-to-release` (`task-log:L1920`) has no view. |
+| **Owner asks (`crm.db:owner_ask`, `todo.md`, `SHIP-LEDGER`)** | 229 asks (159 open, min age 27d); `todo.md` 563 `[ ]`; `SHIP-LEDGER` 129 rows | **27-day blackout**: zero asks recorded since Nov 6 (`ASK-229`); 89/159 open are already shipped (`released`/`installed`/`verified`); 70/159 pre-ship have 0 linked PRs; pre-Oct-17 asks unindexed. |
+| **Evals, seals & voice (`ASK-175`, `ASK-133 #7`, `voice-live`)** | 38 `eval_smoke` Go tests, 0 `eval_full`; 323 skill promises + `flows.sh`; 1,051 `REVIEW-*.json`; Studio `parse-log.ts` | `flows.sh` & `check.py --binary` not in CI; `model-run.sh` parked on `CLAUDE_DEMO_TOKEN`; 4 team-skill evals unmerged; nightly suites lack failure alerts; 1,051 seals & Studio voice logs never ingested. *(Note: `todo.md:L242` VPS telemetry receiver is superseded by PostHog EU v3.)* |
 
 ---
 
 ## 2. Options Compared
 
-| Dimension | Option A: SQLite WAL per Box + Central `trace.db` *(Recommended)* | Option B: SQLite per Box + DuckDB / Parquet Lake | Option C: OTel Collector + ClickHouse / Prometheus + Grafana |
+| Option | Stack & Cost | Pros / Cons | Verdict |
 |---|---|---|---|
-| **Stack & ops** | Built-in `modernc.org/sqlite` + Python `sqlite3` + existing `trace-ingest.timer` & `metrics-dashboard`. Zero new daemons. | Adds DuckDB CLI/Python + Parquet export cron + SQL dialect split (SQLite vs DuckDB) for views & CLI. | 3–4 new containers/services, 2–4 GB RAM on deckbox, separate auth/CSP/sync for owner Mac. |
-| **Scale fit** | 46 MB today; ~200–400 MB/yr with 30–180d TTLs + forever daily rollups. Sub-50 ms indexed queries. | Shines past ~5 GB / 50M rows. Overkill today; **clean upgrade path** from Option A via nightly `COPY TO parquet` later. | Enterprise scale; fails owner "simplest, most robust on top" rule. |
-| **Agent queryability** | Native single file, `SQLITE_OPEN_READONLY` + `query_only=1`, trivial `agent-deck stats --sql`. | Needs DuckDB binary on every querying box. | Requires HTTP API tokens & PromQL/LogQL/ClickHouse SQL. |
-| **Cost** | **$0/mo**, <50 µs hook overhead. | $0/mo, extra glue code & maintenance. | $0–$30/mo + high maintenance/RAM tax. |
-
-**Decision:** Ship **Option A** now. Only add a nightly Parquet export to DuckDB (Option B) if central `trace.db` ever crosses 5 GB.
+| **A. SQLite WAL per box + central `trace.db`** | Built-in `modernc.org/sqlite` + Python `sqlite3` + existing timers; **$0/mo** | Zero new services; fits 46 MB -> ~300 MB/yr easily; native RO `--sql` for agents. Single-writer WAL (mitigated by batched 15m/5m upserts). | **Recommended** |
+| **B. SQLite + DuckDB/Parquet lake** | Adds DuckDB + Parquet export + dialect split; $0/mo | Great past ~5 GB / 50M rows; unnecessary glue today. Easy future upgrade via nightly Parquet dump. | Defer until >5 GB |
+| **C. OTel Collector + ClickHouse + Grafana** | 3–4 containers, 2–4 GB RAM, separate auth/Mac sync; $0–$30/mo | High ops/RAM tax on deckbox; duplicates `metrics-dashboard`. | Reject |
 
 ---
 
-## 3. What to Capture — All Harnesses, Logs, Ops & Unfinished Asks
+## 3. Complete Monitoring: All Harnesses, Logs, Ops & Unfinished Asks
 
-### All-Harness Coverage (Keyed off `internal/session/builtins.go` Registry + Custom Tools)
-Every harness agent-deck runs maps through one collector interface rather than ad-hoc scripts:
+### All Harnesses (Registry-Driven via `internal/session/builtins.go` + Custom Tools)
+- **Hook + Transcript (`claude`, `codex`, `hermes`, `pi`, `gemini`):** widened `hook_handler` + `events.Bus` transitions/turns; `internal/recall/reader/` for tokens/cost + fixed `cost_events` watcher + Claude Stop full-turn sum; `internal/quota` + `limit-watch v2` events.
+- **SSE + Transcript (`opencode`):** `opencode_sse.go` -> `events.Bus` + `recall/reader`.
+- **Transcript / Pane (`antigravity`/Neon/`agy`, `cursor`, `copilot`, `kimi`):** `hook_handler` (Cursor/Kimi) or `status_bus` transitions (`agy`, Copilot) + `agy` transcript usage parser + `limit-watch v2`.
+- **External / Custom (`devin`, `[tools.<name>]`, `omp`, `crush`, `muse`, `deepseek`, `aider`, `shell`):** `status_bus` pane transitions + `turn-journal` + optional `[tools.<name>] usage_cmd` / Devin API log sync. Ingesters auto-upsert unknown custom tools into `obs_harness_registry` (`managed=0`) before inserting rows.
 
-| Harness Group | Harnesses | Status & Turns | Tokens / Cost / Model | Limits & Errors |
-|---|---|---|---|---|
-| **Hook + Transcript** | **Claude**, **Codex**, **Hermes**, **Pi**, Gemini | Widened `hook_handler` + `events.Bus` (`session.status`, `session.turn`) | `internal/recall/reader/` (already parses all 5!) + fixed `cost_events` watcher + Claude Stop full-turn sum | `internal/quota` (Claude/Z.ai) + structured `limit-watch v2` pane/substate events |
-| **SSE + Transcript** | OpenCode | `opencode_sse.go` -> `events.Bus` | `internal/recall/reader/` (`opencode` parser) | Substate + HTTP/SSE error code |
-| **Transcript / Pane** | **Antigravity (Neon / `agy`)**, Cursor, Copilot, Kimi | `hook_handler` (Cursor/Kimi) or `status_bus` transitions (`agy`, Copilot) | Local transcript/JSONL usage parser (add `agy` reader) + model tag from command/config | `limit-watch v2` + `auth_401` / `usage_limit` substates |
-| **External / Custom** | **Devin**, `[tools.<name>]`, `omp`, `crush`, `muse`, `deepseek`, `aider`, `shell` | `status_bus` pane-poll transitions + `session.send` / `turn-journal` | Optional `[tools.<name>] usage_cmd` or `api_log` adapter (Devin API usage sync) | Substate + exit/API error codes |
-
-### Full Signal Coverage (All Mapped in `SCHEMA.sql`)
-1. **Sessions, transitions & spans** (`obs_session`, `obs_status_transition`, `obs_span`): full append-only transition history with `dwell_ms` & Honest-Status-v2 substates (`usage_limit`, `auth_401`, `hook_lag`, `background_work`), turns, tool calls, and `internal/optiming` op timings.
-2. **Tokens, cost & limits** (`obs_token_cost`, `obs_limit_event`): per-account-slot, per-harness, per-model tokens + integer `cost_microdollars`; quota samples, `warn_80`/`critical_95`/`blocked`/`auth_401`/`cleared` transitions with `resets_at` across all boxes.
-3. **CI, local tests, PR reviews & deploys** (`obs_ci_run`, `obs_pr_review`, `obs_pr_review_finding`, `obs_deploy`): GitHub Actions + `deck-test` (after applying `deck-gotest` JSON exit logging to eliminate the 12k `result=NULL` gap) + buildmac/studiobox lab runs; all 1,051+ sealed `REVIEW-*.json` files normalized by `reviewer_family` (`claude|codex|fable|neon|human`), rounds, seal validity, and finding severities; releases & installs across all fleet hosts (`deckbox`, `studiobox`, `buildmac`, `g14`, `macbook`, `buddibox`, `sbbox`, `innobox`, `agentbox`).
-4. **Voice & phone/web/daemon logs** (`obs_voice_event`, `obs_error_event`): Studio `changes.log`, `live.jsonl` (tailed every 5m before its 256 KB rotation drops history!), and `pane-*.log` parsed into **scrubbed numeric/enum rows only** (barge-in `onset_to_pause_ms`, TTS `sent_to_audible_ms`, STT ms, cut/kept/held_dropped/reply_unheard/mic_drop/speaker_sim — zero speech text); structured errors from `tsgate.log`, `internal/web` error middleware, daemon logs, and opt-in phone Trail summaries.
-5. **Owner asks & mining old unfinished asks** (`obs_owner_ask`):
-   - **Auto-capture going forward**: conductor hook / `ask-add` wrapper logs every owner ask automatically (ending the 27-day blackout since Nov 6); `v_ingest_freshness` alerts if `max(said_at)` exceeds 7 days with active conductor turns.
-   - **One-time + nightly unfinished-ask miner (`ingest/asks_mine.py`)**: scans `crm.db:owner_ask` (159 open), `tasks/todo.md` (563 `[ ]`), `SHIP-LEDGER.md` (129 rows), `task-log.md` (5,923 lines), `docs/MACAPP-ASHESH-ASKS.md` (20 items), and `tasks/owner-ideas.md`, normalizes `lane` paths, cross-matches against merged PRs / releases / `RESULTS.md` to auto-flag the 89 `shipped_not_closed` rows and surface true `unlinked_orphan` / `in_flight` unfinished asks in `v_unfinished_asks` (deduped via `dedup_parent`).
+### Unified Signals (Mapped in `SCHEMA.sql`)
+1. **Sessions, transitions, spans & costs (`obs_session`, `obs_status_transition`, `obs_span`, `obs_token_cost`):** append-only transition history with `dwell_ms` & Honest-Status-v2 substates, turns/tool calls/`optiming` ops, and per-host/account/harness/model microdollar costs.
+2. **Account limits (`obs_limit_event`):** quota %, `warn_80`, `critical_95`, `blocked`, `auth_401`, `payment`, `cleared` with `resets_at`, partitioned by `(host, harness, account_slot, window)`.
+3. **Logs & errors across all boxes (`obs_log_entry`):** source-scrubbed structured `fatal`/`error`/`warn`/`info` lines (`<=200` chars) from `agent-deck` daemon, `transition-notifier.log`, `auto-update.log`, `tsgate.log`, `internal/web` API errors, phone Trail summaries, `limit-watch`, ingest health, and conductor milestones (raw verbose files stay rotated locally on disk).
+4. **Studio voice (`obs_voice_event`):** source-scrubbed numeric/enum metrics from `changes.log`, `live.jsonl` (tailed every 5m before 256 KB rotation), and `pane-*.log` (barge-in `onset_to_pause_ms`, TTS `sent_to_audible_ms`, STT ms, cut/kept/drops/speaker_sim — zero speech text).
+5. **CI, local tests, PR reviews & deploys (`test_run`, `obs_pr_review`, `obs_pr_review_finding`, `install`):** extends existing `test_run` + `install` additively (fixing 12k `result=NULL` via `deck-gotest` JSON exit log); ingests all 1,051+ sealed `REVIEW-*.json` files normalized by `reviewer_family` (`claude|codex|fable|neon|human`), rounds, and file:line findings.
+6. **Owner asks & mining old unfinished asks (`item` + `ask_meta`):** conductor hook auto-logs new asks (ending the 27-day blackout; `v_ingest_freshness` alerts when `MAX(said_at) > 7d`). Nightly `ingest/asks_mine.py` scans `crm.db:owner_ask` (159 open), `tasks/todo.md` (563 `[ ]`), `SHIP-LEDGER.md`, `task-log.md`, `MACAPP-ASHESH-ASKS.md`, and `owner-ideas.md`, cross-matching merged PRs/releases to flag the 89 `shipped_not_closed` items and surface true unfinished asks in `v_unfinished_asks`.
 
 ---
 
-## 4. Ingestion, Retention, Privacy & Long-Term Consistency
+## 4. Ingestion, Privacy, Retention & Zero-Drift Maintenance
 
-- **How data gets there (near-zero cost):**
-  - **Per-box (product):** Decouple `statedb.SetStatusChangeObserver` / `status_bus.go` from `[macapp] status_events` so `[observability] enabled = true` activates `internal/events.Bus` followers. One lightweight async follower drains `events.Bus` + `hook_handler` spool (<50 µs hook cost) + `cost-events/*.json` + `recall/reader` cursor into local WAL `obs.db` (`0600`).
-  - **Multi-box -> deckbox (owner ops):** Extend existing `trace-ingest.timer` (15m; 5m lightweight tick for Studio `live.jsonl` + limits) using existing forced-command SSH aliases (`*-telemetry`, `studiobox`, `buildmac-direct`) to pull cursor-bounded JSONL/SQLite deltas from each box into `trace.db`. Owner MacBook pushes deltas opportunistically when awake (same receipt pattern as `/srv/deck/builds/receipts/owner-mac`); **never** violates read-only Mac SSH or Studio account-split rules.
-  - **Kill write amplification:** Replace full-table `DELETE`+reinsert in `trace/ingest/*.py` with `obs_ingest_cursor` incremental upserts (cuts 78k row rewrites/15m by >95% and unblocks `90-delivery-analyze`).
-- **Retention:** `obs_span` (`tool_call`/`wait`) 30d; `obs_voice_event` & `obs_error_event` 90d; `obs_status_transition`, `obs_token_cost`, `obs_limit_event`, `obs_eval_case` 180d; `obs_capture_run` 14d; `trace/cache/` 7d (reclaims ~550 MB); `obs_daily_rollup`, `obs_owner_ask`, `obs_pr_review`, `obs_deploy`, `obs_eval_run` **kept forever**. Weekly `PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum;`.
-- **Privacy & security invariants:**
-  1. **Zero raw content in team DB:** No prompt bodies, spoken text, email/CRM PII, paths, or credentials ever enter `trace.db` or `obs.db` by default. Every text column passes compiled redaction (`internal/issuereport` scrubber + `trace-lint`, extended to cover `obs_capture_run` and `source` columns).
-  2. **Strict file perms & audience split:** Local `obs.db` is `0600`; team `trace.db` & `/srv/deck/monitoring/` remain redacted (`team_publish.py` + CSP assertions).
-  3. **No shared auth tokens in evals:** Model-graded evals strictly require dedicated `deck-secret` `conductor/CLAUDE_DEMO_TOKEN` (enforcing the Nov 2 OAuth-race guard).
-- **Stays current automatically (zero silent drift):**
-  1. **Registry-driven collectors:** Collectors enumerate `internal/session/builtins.go` (`builtinTools()`) + `harness_registry` instead of hardcoded tool switches.
-  2. **Schema versioning:** Forward-only `schema_migrations` + `PRAGMA user_version`; additive-only columns keep older co-resident binaries working.
-  3. **CI drift gate (blocks PRs):** New Go test `TestObservabilityRegistryCoverage` + `tests/ci/observability-drift.test.sh` in `go-test.yml` / `eval-smoke.yml` fails CI if any harness added to `builtinTools()` / `internal/harness/table.go`, any `internal/events` event kind, or any `SCHEMA.sql` table lacks a collector mapping, privacy-lint classification, or `v_*` view entry (also closes `telemetry` `toolBits` drift for `antigravity`/`omp`/`muse`).
+- **Ingestion (near-zero cost):**
+  - *Per-profile product:* decouple `status_bus.go` from `[macapp] status_events` so `[observability] enabled = true` drives one async `events.Bus` follower into `<profileDir>/trace.db` (`SchemaVersion 2`, `0600`). Hook spooling measured 38.6 µs median in `ASK-129`; implementation PRs must include before/after hot-path benchmarks per `AGENTS.md`.
+  - *Multi-box -> deckbox ops:* extend `trace-ingest.timer` (15m; 5m lightweight tick for Studio voice + limits). **Scrubbing runs ON THE SOURCE BOX** via narrow read-only forced-command SSH aliases (`*-telemetry`, `studiobox`, `buildmac-direct`) so **only scrubbed numeric/enum NDJSON crosses SSH** — raw Studio `live.jsonl`/`pane-*.log` never land in deckbox `trace/cache/`. Owner MacBook pushes scrubbed receipts opportunistically when awake (preserving read-only Mac SSH & Studio account split).
+  - *Write-amplification fix:* switch ingesters to `ingest_cursor` (`<capturer>:<host>`) incremental upserts (eliminating 78k rewrites/15m).
+- **Privacy & permissions:** Central `~/agent-deck-work/trace/` is `0700`, `trace.db` is `0600`, `trace/cache/` is `0700`. Every opener sets `PRAGMA foreign_keys=ON; busy_timeout=5000;` per connection. `obs_log_entry` and `ask_meta.title_redacted` pass `tracelib.redact()` (scrubs CRM client/person/money) + `internal/issuereport` path/host scrubbing; `trace-lint` is extended to `capture_run.error` and `source` columns; `team_publish.py` strips `owner_redacted` views/tabs before publishing `/srv/deck/monitoring/`.
+- **Retention:** `obs_span` (`tool_call`/`wait`) & `obs_log_entry` 30d; `obs_voice_event` 90d; `obs_status_transition`, `obs_token_cost`, `obs_limit_event`, `obs_eval_case` 180d; `capture_run` 14d; `trace/cache/` 7d (~550 MB reclaimed); `obs_daily_rollup`, `ask_meta`, `obs_pr_review`, `install`, `obs_eval_run` **forever**. Weekly `wal_checkpoint(TRUNCATE)` + `incremental_vacuum`.
+- **Stays current automatically:**
+  1. Collectors enumerate `internal/session/builtins.go` + `obs_harness_registry` (no hardcoded switches).
+  2. Forward-only `obs_schema_migrations` + additive columns (never overwrites SQLite `user_version` on live DBs).
+  3. **CI drift gate (`TestObservabilityRegistryCoverage` + `tests/ci/observability-drift.test.sh`):** fails PR CI if any harness in `builtinTools()`/`internal/harness/table.go`, any `internal/events` event kind in `obs_event_registry`, or any `obs_safe_view` entry lacks a collector, privacy class, or view. *(Separate optional follow-up: append `antigravity`/`omp`/`muse` to `internal/telemetry/buckets.go` `toolBits` at end of bitmask only.)*
 
 ---
 
-## 5. Agent-Explorable CLI, Saved Queries, Skill & One Dashboard Page
+## 5. Conductor Reports, Agent-Explorable CLI, Skill & One Dashboard Page
 
-- **Unified `agent-deck stats` CLI** (`cmd/agent-deck/stats_cmd.go`, replaces hunting across 9 subcommands):
-  - **12 saved queries** (seeded in `obs_saved_query` in `SCHEMA.sql`): `agent-deck stats [overview|harnesses|costs|limits|unfinished-asks|ask-cycle|reviews|ci|voice|errors|evals|freshness] [--since 7d] [--harness X] [--host Y] [--json]`.
-  - **Safe ad-hoc SQL for agents & humans:** `agent-deck stats --sql "SELECT ..." --json` opens the DB with `mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)`, enforces single-statement `SELECT` restricted to `v_*` / `q_*` safe views (SQLite authorizer + allow-list parser blocking `ATTACH`, `PRAGMA`, writes, and base/PII tables), wraps output with a 500-row cap, and cancels via `context.WithTimeout` at 5 s.
-- **Agent Skill (`skills/observability/SKILL.md`):** Installed into the agent-deck skill pool so any Claude, Codex, Antigravity/Neon, Hermes, Pi, or Devin session knows the 12 saved queries, view columns, and safe `--sql` recipes (e.g. "find why PR #N stalled", "list unfinished asks >14d", "check which account slot has quota left").
-- **ONE Unified Dashboard Page:** Add one **Observability** page/tab inside existing `metrics-dashboard-20261018/dashboard/unified_build.py` (zero-npm ECharts, strict CSP, static `file://` + 5m Mac sync) reading the 12 `v_*` views via a single JSON export (`obs_data.js`), replacing frozen `time-ledger/index.html`. Six compact panels on one page: (1) Fleet & Account Limits, (2) All-Harness Turns & Cost, (3) Unfinished Asks & Cycle Time (`report-to-release`), (4) Voice & Phone/Web Errors, (5) PR Reviews & CI Health, (6) Eval Pass/Regression Trends.
+- **Unified `agent-deck stats` CLI (`cmd/agent-deck/stats_cmd.go`):**
+  - **16 saved queries** (`obs_saved_query`), directly answering owner/conductor reports: `lane-cost` (*"what did each lane cost?"*), `time-today` (*"where did time go today?"*), `failed-reviews` (*"which reviews failed and why?"*), `logs`, `errors`, `overview`, `harnesses`, `costs`, `limits`, `unfinished-asks`, `ask-cycle`, `reviews`, `ci`, `voice`, `evals`, `freshness`. Output: table, `--json`, or `--markdown` (so the conductor pastes reports straight from SQL).
+  - **Parameterized filtering:** default zero-arg runs query the 16 fixed-window views; `--since`, `--harness`, and `--host` run parameterized Go query builders over allow-listed read-only views with explicit `host`/`at` columns (never string-splicing fixed views).
+  - **Hardened ad-hoc `--sql` for agents:** opens ONLY `trace.db` (never `crm.db`), with `mode=ro&_pragma=query_only(1)`, **exact-name** `obs_safe_view` allow-list (never `v_*`/`q_*` prefix — keeps `v_event_flag.payload_json` & `crm.db` inaccessible), strict SQL function allow-list (blocking `zeroblob`, `randomblob`, `load_extension`, `printf`), `SQLITE_LIMIT_LENGTH=1MiB`, `SQLITE_LIMIT_SQL_LENGTH=16KiB`, `SQLITE_LIMIT_COMPOUND_SELECT=5`, `sqlite3_progress_handler` (500k VM op cap) + `sqlite3_interrupt` on 5 s timeout, and 500-row cap. Saved `sql_text` runs through the same authorizer.
+- **Agent Skill (`skills/observability/SKILL.md`):** Documents the 16 saved queries, view columns, and safe `--sql` recipes so conductors and workers on any harness answer operational questions without grepping logs.
+- **ONE Consolidated Dashboard Page:** One new **Observability** page/tab inside existing `metrics-dashboard-20261018/dashboard/unified_build.py` (zero-npm ECharts, strict CSP, static `file://` + 5m Mac sync) driven by one JSON dump of the 16 views, retiring frozen `time-ledger/index.html`. Six panels on one page: Fleet & Limits, All-Harness Cost/Lane Spend, Unfinished Asks & Cycle Time (`report-to-release`), Voice & Fleet Logs/Errors, PR Reviews & CI Health, and Eval Trends.
 
 ---
 
 ## 6. Evals Pipeline: Real-Run Datasets, Schedule & Regression Alerts
 
-1. **Datasets mined from real runs (anonymized, versioned by manifest SHA-256):**
-   - **Voice replays:** Export Studio `pane-*.log` incidents weekly via existing `parse-log.ts` word-allowlist anonymizer (`voice-replay/v1`) into `fixtures/studio-*.json`.
-   - **Status-detection corpus:** Add `agent-deck eval capture-pane <id> --anonymize` appending to `internal/tmux/testdata/status-corpus/corpus.json` across all 16 harnesses under the existing shrinking cross-tool no-false-running ratchet.
-   - **Session/conductor timeline replays:** Export anonymized fault windows from `sessions-YYYYMMDD.jsonl` into `internal/health/testdata/replay/` (modeled on `voice-replay/v1`).
-   - **Review calibration:** Aggregate 1,051+ `REVIEW-*.json` seals (`obs_pr_review` + `obs_pr_review_finding`) to measure rework rate, split-verdict rate, and finding yield by reviewer family & file area.
-2. **Scheduled runs -> `obs_eval_run` / `obs_eval_case`:**
-   - **PR CI:** `eval-smoke.yml` + `skills/agent-deck/evals/check.py static --binary` (closes CLI flag drift gap) + `TestObservabilityRegistryCoverage`.
-   - **Nightly (`03:00 UTC`):** `eval_smoke`, `skills/agent-deck/evals/run.sh --binary --flows` (8 real-tmux flows), voice replay suite, and `eval_full` (`*.eval.sh`, `verify-tui-eval-seam-c.sh`, session timeline replays — finally giving `release.yml` real `eval_full` coverage).
-   - **Weekly (Sun `04:00 UTC`):** `skills/agent-deck/evals/model-run.sh` (including the 4 promoted team-skill evals) using dedicated `conductor/CLAUDE_DEMO_TOKEN`, logging pass rate, flaky count, and token spend to `obs_eval_run`.
-3. **Regression alerts:** Reuse `weekly-regression.yml`'s idempotent GitHub issue pattern (`regression,automated`) for all nightly suites + direct Discord/ntfy alert (same path as `limit-watch v2`, never via the conductor) if pass rate drops >5% or p95 latency regresses >25% vs 14d baseline.
+1. **Real-run anonymized datasets (manifest SHA-256 versioned):** Studio `pane-*.log` -> `voice-replay/v1` via `parse-log.ts` word-allowlist; `agent-deck eval capture-pane <id> --anonymize` -> `status-corpus/corpus.json` (all 16 harnesses under shrinking cross-tool ratchet); anonymized `sessions-YYYYMMDD.jsonl` windows -> `internal/health/testdata/replay/`; 1,051+ sealed `REVIEW-*.json` -> reviewer calibration metrics.
+2. **Schedule -> `obs_eval_run` / `obs_eval_case`:** PR CI runs `eval-smoke.yml` + `check.py static --binary` + `TestObservabilityRegistryCoverage`; nightly (`03:00 UTC`) runs `eval_smoke`, `run.sh --binary --flows` (8 tmux flows), voice replays, and populated `eval_full` (`*.eval.sh`, seam-C, session replays — giving `release.yml` real `eval_full` coverage); weekly (`Sun 04:00 UTC`) runs `model-run.sh` (+ 4 promoted team-skill evals) using **only** dedicated `deck-secret` `conductor/CLAUDE_DEMO_TOKEN` (never shared OAuth logins).
+3. **Regression alerts:** Idempotent GitHub issue (`regression,automated`, matching `weekly-regression.yml`) for all nightly suites + direct Discord/ntfy alert (never via conductor) on >5% pass drop or >25% p95 latency regression vs 14d baseline.
 
 ---
 
-## 7. Product (Ships in `agent-deck`) vs Owner-Only Ops
+## 7. Product (`agent-deck`) vs Owner-Only Ops & 3-Week Plan (~10–13 Worker-Days)
 
-| Ships in `agent-deck` (All Users — Opt-In, Local-Only) | Owner-Only Ops (`~/agent-deck-work/` on Deckbox) |
+| Ships in `agent-deck` (Opt-In, Local-Only) | Owner-Only Ops (`~/agent-deck-work/`) |
 |---|---|
-| Local WAL `obs.db` (`[observability] enabled = false` default, `0600`, TTL pruning) | Central merged `~/agent-deck-work/trace/trace.db` + 15m/5m systemd pull from all fleet boxes |
-| Decoupled `status_bus` + `cost_events` watcher fix + `recall/reader` 6-harness usage sync + `agy`/custom adapter hook | Studio voice (`changes.log`, `live.jsonl`, `pane-*.log`) & `tsgate.log` / phone Trail ingest |
-| `agent-deck stats` (12 saved queries + safe read-only `--sql`/`--json`) + `skills/observability/SKILL.md` | `crm.db` ask/defect sync + `asks_mine.py` unfinished-ask reconciliation (`todo.md`, `SHIP-LEDGER`, `task-log`) |
-| `TestObservabilityRegistryCoverage` CI drift gate + `eval capture-pane --anonymize` + `eval_full` wiring | 1,051+ sealed `REVIEW-*.json` ingest + ONE Observability page in `metrics-dashboard` + Discord/ntfy alerts |
+| Extended per-profile `<profileDir>/trace.db` (v2, `0600`, TTL) + decoupled `status_bus` + `cost_events` fix + 6-harness `recall/reader` + `agy`/custom adapter | Central `~/agent-deck-work/trace/trace.db` (`0700`/`0600`) + source-scrubbed 15m/5m SSH delta pulls from all fleet boxes |
+| `agent-deck stats` (16 saved queries, hardened `--sql`, `--json`/`--markdown`) + `skills/observability/SKILL.md` | Studio voice + `tsgate`/phone logs ingest; `crm.db` ask sync + `asks_mine.py` (`todo.md`/`SHIP-LEDGER`/`task-log`) |
+| `TestObservabilityRegistryCoverage` CI drift gate + `eval capture-pane --anonymize` + `eval_full` CI wiring | 1,051+ `REVIEW-*.json` ingest + ONE Observability page in `metrics-dashboard` + Discord/ntfy regression alerts |
 
----
-
-## 8. Phased Rollout (3 Weeks, ~9–11 Worker-Days Total)
-
-- **Week 1 — Fix Broken Pipes, Unify DB & Ship Agent Querying (~3.5 worker-days):** Apply `SCHEMA.sql` migrations to `trace.db`; fix `DOCUMENTED_FREEZES`, Nov-22 stale lab ingest, `views.sql` wiring, `cost_events=0` bug, and `deck-gotest` JSON exit log; switch ingesters to `obs_ingest_cursor`; add `reviews.py`, `limits.py`, `voice.py` (5m tail), and `asks_mine.py` (reconciling the 159 `crm.db` open asks + `todo.md`); ship `agent-deck stats` (saved queries + read-only `--sql`/`--json`) and `skills/observability/SKILL.md`.
-- **Week 2 — All-Harness Parity, CI Drift Gate & One Dashboard Page (~3.5 worker-days):** Wire `recall/reader` 6-harness usage into `costs`/`obs_token_cost`; add Antigravity & Devin/custom adapters; decouple `status_bus` for local opt-in `obs.db`; ship `TestObservabilityRegistryCoverage` + `observability-drift.test.sh` CI gate (and fix `telemetry` `toolBits`); build the **ONE Observability page** in `metrics-dashboard` and retire frozen `time-ledger/index.html`; enable multi-box delta pull for Studio, buildmac, g14, buddibox, and owner MacBook receipts.
-- **Week 3 — Closed-Loop Evals, Regression Alerts & Pruning (~2.5 worker-days):** Wire `flows.sh` + `check.py --binary` + `eval_full` into nightly/release CI; schedule weekly `model-run.sh` (dedicated `CLAUDE_DEMO_TOKEN`) + promote 4 team-skill evals; ship `eval capture-pane --anonymize` + weekly Studio voice replay ingest into `obs_eval_run`; enable idempotent GH issue + Discord regression alerts; turn on TTL pruning (reclaiming ~550 MB in `trace/cache/`).
+- **Week 1 (~4 worker-days) — Fix Pipes, Unify DB & Conductor Querying:** Apply additive migrations (`SCHEMA.sql`) to `trace.db` (`0700`/`0600`); fix `DOCUMENTED_FREEZES`, Nov-22 stale lab ingest, `views.sql`, `cost_events=0`, and `deck-gotest` JSON exit log; switch to `ingest_cursor` incremental upserts; add `reviews.py`, `limits.py`, `logs.py`, source-scrubbed `voice.py` (5m), and `asks_mine.py`; ship `agent-deck stats` (16 saved queries + hardened `--sql`) and `skills/observability/SKILL.md`.
+- **Week 2 (~4.5 worker-days) — All-Harness Parity, CI Drift Gate & One Dashboard Page:** Extend per-profile `internal/trace` `trace.db` to v2 + decouple `status_bus` (with hot-path benchmarks); wire `recall/reader` 6-harness usage + `agy`/Devin adapters; ship `TestObservabilityRegistryCoverage` CI gate; build the **ONE Observability page** in `metrics-dashboard` (retiring `time-ledger/index.html`); enable source-scrubbed multi-box pulls (`studiobox`, `buildmac`, `g14`, `buddibox`, MacBook receipts).
+- **Week 3 (~3.5 worker-days) — Closed-Loop Evals, Alerts & Pruning:** Wire `flows.sh` + `check.py --binary` + `eval_full` into nightly/release CI; schedule weekly `model-run.sh` (dedicated `CLAUDE_DEMO_TOKEN`) + promote 4 team-skill evals; ship `eval capture-pane --anonymize` + weekly voice replay ingest; enable idempotent GH issue + Discord alerts; activate TTL pruning (~550 MB reclaimed).
