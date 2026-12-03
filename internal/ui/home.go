@@ -3753,7 +3753,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 		h.dropRemoteSession(msg.remoteName, msg.sessionID)
-		h.setError(fmt.Errorf("removed '%s' from the registry on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "remove", msg.sessionID)))
+		h.setNotice("removed '%s' from the registry on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "remove", msg.sessionID))
 		return h, h.fetchRemoteSessions
 
 	case remoteSessionClosedMsg:
