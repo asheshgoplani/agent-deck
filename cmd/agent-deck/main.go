@@ -1550,6 +1550,11 @@ func main() {
 	// clients vs the macOS kern.tty.ptmx_max=511 cap, blocking all new
 	// terminals). This server-wide sweep clears the whole backlog once at
 	// startup; live sibling TUIs (allow_multiple=true) are preserved.
+	// Keep macOS libmalloc messages printed by forked children off the
+	// screen (#3412). Before the sweep below, which already forks tmux.
+	restoreStderr := guardTUIStderr()
+	defer restoreStderr()
+
 	tmux.SweepStaleControlClients(tmux.DefaultSocketName())
 
 	programOptions := []tea.ProgramOption{tea.WithAltScreen()}
@@ -1618,6 +1623,8 @@ func main() {
 	// still does there is no TUI to go back to, so say so and exit non-zero.
 	if exe, ok := homeModel.RestartTarget(); ok {
 		maintenanceCancel()
+		// The new process must inherit the real terminal as descriptor 2.
+		restoreStderr()
 		if err := execSelfRestart(os.Stdout, session.GetTmuxSettings(), exe, homeModel.RestartHandoff()); err != nil {
 			fmt.Fprintf(os.Stderr, "Could not restart in place (%v). Run `agent-deck` again.\n", err)
 			exitCLI(1)
