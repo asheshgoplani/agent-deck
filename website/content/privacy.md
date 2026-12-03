@@ -9,14 +9,14 @@ This page covers agent-deck.com. The Agent Deck program itself is covered by
 
 ## Browsing this site
 
-- No cookies, no analytics, no tracking scripts, no third-party fonts. The only script is this
-  site's own sign-up script; the site's security policy lets pages send data nowhere except
-  the sign-up provider below, and nowhere at all while sign-up is closed.
+- No cookies, no analytics, no tracking scripts, no third-party fonts. The only scripts are this
+  site's own static scripts (the home page's install/preview switcher and the sign-up form script);
+  the site's security policy lets pages send data nowhere except the sign-up provider below, and
+  nowhere at all while sign-up is closed.
 - The site is static and hosted on GitHub Pages. GitHub receives the usual web request data
   (IP address, browser, the page you asked for) to serve it; see GitHub's privacy statement.
-- Some pages show images and a video hosted elsewhere: GitHub (screenshots, the demo video),
-  shields.io (badges) and star-history.com (the star chart). Your browser fetches those from
-  them directly, which tells them your IP address and the page you came from.
+- All screenshots, diagrams, and demo media on this site are self-hosted alongside the static pages,
+  so browsing this site does not fetch badges, charts, or media from third-party hosts.
 
 ## The early-access sign-up
 

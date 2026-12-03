@@ -44,8 +44,8 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[comms] Section](#comms-section)
 - [[send] Section](#send-section)
 - [[costs.budgets] and [costs.run_budget]](#costsbudgets-and-costsrun_budget)
-- [[remotes.<name>] Talkback](#remotesname-talkback)
-- [[providers.<name>] Sandbox providers](#providersname-sandbox-providers)
+- [[remotes.*] Talkback](#remotes-talkback)
+- [[providers.*] Sandbox providers](#providers-sandbox-providers)
 - [[sandbox] Section](#sandbox-section)
 - [[health] Section](#health-section)
 - [[status] Section](#status-section)
@@ -1389,7 +1389,7 @@ goal setting and applies whether or not `budgets.enforce` is on.
 These keys are also readable and settable with `agent-deck config get|set costs.budgets.enforce` and `costs.run_budget.<key>`.
 The values above are the prime-agent defaults for short autonomous runs; long goals want larger caps.
 
-## [remotes.<name>] Talkback
+## [remotes.*] Talkback
 
 Remotes are added with `agent-deck remote add <name> <user@host>`; this key makes the notify-daemon pull a remote's child records on its own instead of waiting for a conductor to run `agent-deck remote drain`.
 
@@ -1403,7 +1403,7 @@ talkback_interval_secs = 30   # 0 / unset = off
 |-----|------|---------|-------------|
 | `talkback_interval_secs` | int | `0` (off) | Every N seconds the notify-daemon runs the same incremental drain as `agent-deck remote drain <name> --into <conductor>` for every local `conductor-*` session enrolled with that remote (it has a cursor for it, i.e. it drained it once, or it holds a pending record from it). 30 is a good value. The drain runs off the poll loop, bounded at 60 s, and a remote with a drain in flight is skipped. A failure backs off from 1 min to 10 min; after 3 consecutive failures each enrolled conductor gets ONE urgent record (`remote <name>: talkback failing for N min: <last error>`), and a success clears the streak. An ingested urgent record wakes an idle conductor exactly like a local one; info records ride its next turn. |
 
-## [providers.<name>] Sandbox providers
+## [providers.*] Sandbox providers
 
 A sandbox provider is a command that creates, lists, inspects and destroys sandboxes for agent-deck (protocol 1). `agent-deck remote add --provider <name> [--name x]` and `agent-deck launch --provider <name> [--name x] <path> [launch flags]` create a sandbox and register it as a remote; `agent-deck remote destroy <name> [--yes] [--force]` stops its sessions, destroys it and removes the remote; `agent-deck provider list [--json]` and `agent-deck provider test <name> [--create]` check a provider.
 

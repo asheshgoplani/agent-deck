@@ -333,4 +333,5 @@ HUGO ?= $(shell scripts/install-hugo.sh build/bin >/dev/null 2>&1 && echo build/
 site:
 	rm -rf build/site
 	go run ./tools/docsgen -site build/site/src
-	$(HUGO) --source build/site/src --destination ../public --minify --panicOnWarning
+	$(HUGO) --source build/site/src --destination "$(CURDIR)/build/site/public" --minify --panicOnWarning
+	python3 scripts/check-site-links.py build/site/public
