@@ -62,7 +62,7 @@ The narrowly path-filtered suites (`eval-smoke`, `session-persistence`,
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `release.yml` | push tag `v*` | Validates the tag matches `cmd/agent-deck/main.go`'s `Version`, gates on a green race suite for the tag commit (the `reuse` job reuses a green `Go tests` run on that commit, or on the release PR head with the same tree and parent, including a version-only release PR run on a fully green base (rule R); otherwise the `tests` job runs the `go-test.yml` shards on the tag), runs the blocking eval harness beside it (integration tests run beside it too, informational), runs `goreleaser --clean` to build Darwin/Linux × amd64/arm64 tarballs into a **draft** release, asserts the four tarballs + `checksums.txt` landed, verifies every tarball against its published SHA-256, signs SLSA build provenance — and only then publishes the release. Finally it pushes the Homebrew formula, best-effort. Replaces the pre-#332 manual `make release-local` step. |
-| `homebrew-verify.yml` | `workflow_run` after `release.yml` completes successfully (plus weekly cron, `workflow_dispatch`, and PRs touching install docs) | Probes the live tap: formula exists, its version matches `/releases/latest`, and every URL in it resolves. Moved off the tag-push trigger in #1759 because it used to race the release it was verifying. |
+| `homebrew-verify.yml` | `workflow_run` after `release.yml` completes successfully, or `release: published` when a release is published by hand (plus weekly cron, `workflow_dispatch`, and PRs touching install docs) | Probes the live tap: formula exists, its version matches `/releases/latest`, and every URL in it resolves. Moved off the tag-push trigger in #1759 because it used to race the release it was verifying. |
 
 ### The release tests the tag commit once, in the PR-gate shards (#2929)
 
@@ -105,7 +105,9 @@ release visible — after asset presence and checksum verification pass. If any
 step fails, the draft is never published, so `agent-deck update`, `brew`, and
 `agent-deck remote update` keep resolving the previous good release instead of
 an empty one. A leftover draft is adopted by the next run of the workflow for
-that tag (`release.use_existing_draft: true`).
+that tag (`release.use_existing_draft: true`), and assets the failed run already
+uploaded are replaced rather than failing the re-run with `422 already_exists`
+(`release.replace_existing_artifacts: true`).
 
 **Cutting a release therefore means pushing the tag — nothing else.** Never
 create the GitHub release yourself, and never with `gh release create` without
