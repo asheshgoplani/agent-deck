@@ -49,12 +49,11 @@ type GroupDialog struct {
 	// suggestProvider supplies the candidate corpus (recents + group defaults)
 	// each time the dialog opens; typing fuzzy-filters it live, and path-shaped
 	// queries additionally pull filesystem subdirectory completions.
-	suggestProvider        func() []string
-	allPathSuggestions     []string // full candidate corpus from the provider
-	pathSuggestions        []string // filtered subset shown in the dropdown
-	pathSuggestionCursor   int      // highlighted index into pathSuggestions (-1 = none)
-	pathSuggestionsHidden  bool     // true after Esc until the user types again
-	pathDropdownLineOffset int      // content line of the Default Path row (View-computed)
+	suggestProvider       func() []string
+	allPathSuggestions    []string // full candidate corpus from the provider
+	pathSuggestions       []string // filtered subset shown in the dropdown
+	pathSuggestionCursor  int      // highlighted index into pathSuggestions (-1 = none)
+	pathSuggestionsHidden bool     // true after Esc until the user types again
 }
 
 // groupDialogInputWidth is the text inputs' width when the dialog has room.
@@ -687,20 +686,6 @@ func (g *GroupDialog) View() string {
 		content = g.nameInput.View()
 	}
 
-	// Content line of the Default Path row (for anchoring the suggestion
-	// dropdown overlay): title + blank, then the optional toggle tabs block
-	// (2 lines) and parent info block (2 lines), then the Name row.
-	g.pathDropdownLineOffset = 2
-	if g.mode == GroupDialogCreate {
-		if g.CanToggle() {
-			g.pathDropdownLineOffset += 2
-		}
-		if g.parentName != "" {
-			g.pathDropdownLineOffset += 2
-		}
-		g.pathDropdownLineOffset += 1 // Name row
-	}
-
 	titleStyle := DialogTitleStyle.Width(titleWidth)
 	hintStyle := lipgloss.NewStyle().Foreground(ColorComment)
 	// The hint stays on one row no wider than the dialog. A wider hint used
@@ -753,19 +738,23 @@ func (g *GroupDialog) View() string {
 	// Default Path row, so its appearance/disappearance never shifts layout.
 	if suggestionsOverlay := g.renderPathDropdown(); suggestionsOverlay != "" {
 		topRow, leftCol := dialogOrigin(g.width, g.height, lipgloss.Width(dialog), lipgloss.Height(dialog))
-		// Rows: border (1) + vertical padding (1) + content offset. Columns:
-		// measure the rendered row's own leading spaces so JoinVertical's
-		// centering can never skew the anchor.
-		overlayRow := topRow + 1 + 1 + g.pathDropdownLineOffset
+		// Find the Default Path row in the rendered box rather than counting
+		// the lines above it: the header blocks (toggle tabs, remote, parent)
+		// vary per mode and long names wrap. The last match is the row, as
+		// the field comes after every header. Columns: measure the row's own
+		// leading spaces so JoinVertical's centering can never skew the anchor.
 		dialogLines := strings.Split(dialog, "\n")
-		lineIdx := overlayRow - topRow
-		leading := 0
-		if lineIdx >= 0 && lineIdx < len(dialogLines) {
-			leading = leadingVisibleSpaces(stripAnsi(dialogLines[lineIdx]))
+		lineIdx := -1
+		for i, line := range dialogLines {
+			if strings.Contains(stripAnsi(line), "Default Path:") {
+				lineIdx = i
+			}
 		}
-		overlayCol := leftCol + leading
-
-		placed = overlayDropdown(placed, suggestionsOverlay, overlayRow, overlayCol)
+		if lineIdx >= 0 {
+			overlayCol := leftCol + leadingVisibleSpaces(stripAnsi(dialogLines[lineIdx]))
+			// Open under the Default Path row, never over the input being typed.
+			placed = overlayDropdown(placed, suggestionsOverlay, topRow+lineIdx+1, overlayCol)
+		}
 	}
 
 	return placed
