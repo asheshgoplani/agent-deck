@@ -1440,6 +1440,17 @@ func (i *Instance) consumeForkStartCommand() string {
 	return command
 }
 
+// consumeClaudeForkStartCommand returns a Claude fork's first-start command:
+// the env prelude every other Claude launch gets (buildEnvSourceCommand: env
+// files, init_script, group/tool/conductor env, the telegram and job-dir
+// strips, the identity export) in front of the fork command
+// buildClaudeForkCommandForTarget baked, which has none of its own (#3359).
+// The prelude is built here, at start, like the fresh-start and resume
+// builders do, so it sees the instance as it is when it runs.
+func (i *Instance) consumeClaudeForkStartCommand() string {
+	return i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+}
+
 // cursorTrustWorkspacePath returns the workspace path Cursor should trust for
 // this instance: container /workspace for sandboxes, SSHRemotePath for remote
 // sessions, otherwise the effective local working directory.
