@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -307,13 +308,20 @@ func PreAcceptCursorTrustInContainer(containerName, workspacePath string) error 
 	return err
 }
 
+// SSHConnectTimeoutSeconds bounds ssh's dial to a remote. An offline host
+// (Tailscale peer gone, laptop asleep) answers with "connect ... timed out"
+// after this long, so it is kept short: every background poll and probe of
+// such a host waits this long before backing off. A live host connects in
+// well under a second, even over a relayed tailnet path.
+const SSHConnectTimeoutSeconds = 5
+
 // sessionSSHConnOpts returns SSH connection options shared with SSHRunner paths.
 func sessionSSHConnOpts() []string {
 	return []string{
 		"-o", "ControlMaster=auto",
 		"-o", "ControlPath=" + sshcontrol.ControlPath(),
 		"-o", "ControlPersist=600",
-		"-o", "ConnectTimeout=10",
+		"-o", "ConnectTimeout=" + strconv.Itoa(SSHConnectTimeoutSeconds),
 		"-o", "BatchMode=yes",
 	}
 }

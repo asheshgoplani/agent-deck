@@ -571,6 +571,9 @@ func (h *Home) remoteUpdatingNote(name string) string {
 type remoteRowView struct {
 	// unavailable: "?" glyph and "last known" (host unreachable).
 	unavailable bool
+	// offline: with unavailable, the host's last poll never reached it and
+	// its link is down: the offline glyph and "offline" instead.
+	offline bool
 	// slow: dimmed glyph and "updating, last good <age>" (poll timed out,
 	// link up).
 	slow bool
@@ -593,7 +596,8 @@ func (h *Home) remoteRowViewFor(name, id string) remoteRowView {
 		return remoteRowView{slow: true, stale: true, age: age}
 	}
 	if h.remotePollUnavailable(name) {
-		return remoteRowView{unavailable: true}
+		_, offline := h.remoteOffline(name)
+		return remoteRowView{unavailable: true, offline: offline}
 	}
 	age, stale := h.remoteRowStale(name)
 	return remoteRowView{stale: stale, age: age}
@@ -602,6 +606,8 @@ func (h *Home) remoteRowViewFor(name, id string) remoteRowView {
 // note is the row's freshness suffix text ("" for a live row).
 func (v remoteRowView) note() string {
 	switch {
+	case v.offline:
+		return "· offline"
 	case v.unavailable:
 		return "· last known"
 	case v.slow && v.age > 0:
@@ -612,6 +618,14 @@ func (v remoteRowView) note() string {
 		return "· status " + formatRemoteAge(v.age) + " old"
 	}
 	return ""
+}
+
+// glyph is the status glyph an unavailable row shows in place of its own.
+func (v remoteRowView) glyph() string {
+	if v.offline {
+		return remoteOfflineGlyph
+	}
+	return "?"
 }
 
 // remoteArchivedViewOpenedCmd polls every remote at once when the archived

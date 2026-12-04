@@ -227,12 +227,14 @@ func stepRemoteUnreachable(w *widthRun) error {
 		if err != nil {
 			return false, err
 		}
-		return strings.Contains(pane, "Unreachable: host down") &&
+		// The lab host never resolves: once its poll and its link probe
+		// have both failed it is offline (internal/ui/remote_offline.go).
+		return strings.Contains(pane, "Offline (never reached)") &&
 			!strings.Contains(pane, "(last checked never)"), nil
 	}, 15*time.Second); err != nil {
 		return fmt.Errorf("remote poll and version check never both settled: %w", err)
 	}
-	if err := waitScreen(w, 5*time.Second, "Unreachable: host down"); err != nil {
+	if err := waitScreen(w, 5*time.Second, "Offline (never reached)"); err != nil {
 		return err
 	}
 	w.capture("18-remote-unreachable")
