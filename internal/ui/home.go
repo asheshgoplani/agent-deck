@@ -410,7 +410,7 @@ type Home struct {
 	errTime             time.Time  // When error occurred (for auto-dismiss)
 	isReloading           bool       // Visual feedback during auto-reload
 	storageReloadInFlight bool       // True while a watcher-driven full load is in flight (issue #3420)
-	storageReloadSeq      uint64     // sessionLoadSequence of the active watcher-driven reload
+	storageReloadSeq      uint64     // sessionLoadSequence owning the active reload gate (handed over if superseded)
 	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight load into one trailing reload
 	initialLoading        bool       // True until first loadSessionsMsg received (shows splash screen)
 	isQuitting          bool       // True when user pressed q, shows quitting splash
@@ -418,6 +418,9 @@ type Home struct {
 	reloadVersion       uint64     // Incremented on each reload to prevent stale background saves
 	reloadMu            sync.Mutex // Protects reloadVersion, isReloading, and lastLoadMtime for thread-safe access
 	lastLoadMtime       time.Time  // File mtime when we last loaded (for external change detection)
+
+	// Optional test seam notified when sessionLoadCmd constructs a load command (nil in production).
+	onSessionLoadCmd func(tea.Cmd)
 
 	// Session reference pick/drop (ASK-111, session_ref_pick.go).
 	sessionRef sessionRefState
@@ -2595,9 +2598,10 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		staleTicket := msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket)
 		if staleSeq || staleWatcher || staleTicket {
 			// Clear the in-flight reload gate whenever this stale completion
-			// corresponds to the active watcher-driven load so the gate can
-			// never remain stuck ignoring future reloads (issue #3420).
-			if h.storageReloadInFlight && (msg.loadSequence == 0 || msg.loadSequence == h.storageReloadSeq) {
+			// owns (or is at least as new as) the active reload gate so the
+			// gate can never remain stuck ignoring future reloads while still
+			// protecting any newer reload that took over ownership (issue #3420).
+			if h.storageReloadInFlight && (msg.loadSequence == 0 || msg.loadSequence >= h.storageReloadSeq) {
 				h.storageReloadInFlight = false
 				h.storageReloadSeq = 0
 				trailingReload := h.storageReloadDirty

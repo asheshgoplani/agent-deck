@@ -111,9 +111,7 @@ func (h *Home) startWatcherReload() tea.Cmd {
 	h.reloadVersion++
 	h.reloadMu.Unlock()
 	state := h.preserveState()
-	cmd := h.sessionLoadCmd(&state, false)
-	h.storageReloadSeq = h.sessionLoadSequence
-	return cmd
+	return h.sessionLoadCmd(&state, false)
 }
 
 // loadSessions loads sessions from storage and initializes the pool
@@ -126,12 +124,19 @@ func (h *Home) loadSessions() tea.Msg {
 func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd {
 	h.sessionLoadSequence++
 	sequence := h.sessionLoadSequence
+	if h.storageReloadInFlight {
+		// Any newer load supersedes an in-flight watcher reload (making the
+		// earlier sequence stale). Transfer gate ownership to this load so the
+		// older load cannot clear the gate prematurely and this load's
+		// completion (normal, error, or stale) clears/drains the gate (issue #3420).
+		h.storageReloadSeq = sequence
+	}
 	storage, watcher := h.storage, h.storageWatcher
 	var issuedTicket storageLoadTicket
 	if watcher != nil {
 		issuedTicket = watcher.issueLoad()
 	}
-	return func() tea.Msg {
+	cmd := func() tea.Msg {
 		ticket := issuedTicket
 		msg := loadSessionsMsg{loadSequence: sequence, loadWatcher: watcher, restoreState: restore}
 		if storage == nil {
@@ -172,6 +177,10 @@ func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd
 		}
 		return msg
 	}
+	if h.onSessionLoadCmd != nil {
+		h.onSessionLoadCmd(cmd)
+	}
+	return cmd
 }
 
 // SetHeadless marks this Home as backing a headless (`web --no-tui`) server.

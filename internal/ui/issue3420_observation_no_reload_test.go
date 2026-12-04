@@ -7,8 +7,6 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -21,73 +19,71 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
-// isReloadListenerCmd identifies listenForReloads without invoking it
-// (invoking it when ReloadChannel is empty would block indefinitely).
-func isReloadListenerCmd(cmd tea.Cmd) bool {
-	if cmd == nil {
-		return false
-	}
-	fn := runtime.FuncForPC(reflect.ValueOf(cmd).Pointer())
-	return fn != nil && strings.Contains(fn.Name(), "listenForReloads")
+// issue3420LoadCapture observes tea.Cmds constructed by Home.sessionLoadCmd via
+// Home's explicit onSessionLoadCmd test seam (issue #3420 round 3 MINOR). This
+// lets tests run each load command in isolation and verify the loadSessionsMsg
+// it produces without relying on function-name reflection or executing sibling
+// batch commands (such as blocking reload listeners, preview fetches, or remote
+// session polls).
+type issue3420LoadCapture struct {
+	h    *Home
+	cmds []tea.Cmd
 }
 
-// extractFullLoadMsg unpacks a tea.Cmd (single or nested tea.BatchMsg), skips
-// blocking reload listeners, executes non-listener commands, and verifies that
-// a loadSessionsMsg is actually produced (issue #3420 MINOR).
-func extractFullLoadMsg(t *testing.T, cmd tea.Cmd) (loadSessionsMsg, bool) {
-	t.Helper()
-	if cmd == nil || isReloadListenerCmd(cmd) {
-		return loadSessionsMsg{}, false
+func newIssue3420LoadCapture(h *Home) *issue3420LoadCapture {
+	c := &issue3420LoadCapture{h: h}
+	h.onSessionLoadCmd = func(cmd tea.Cmd) {
+		c.cmds = append(c.cmds, cmd)
 	}
+	return c
+}
+
+// update delivers msg to Home.Update and returns every sessionLoadCmd emitted
+// during that Update call. Whenever a load command is issued, it also verifies
+// Home.Update returned a non-nil tea.Cmd.
+func (c *issue3420LoadCapture) update(t *testing.T, msg tea.Msg) []tea.Cmd {
+	t.Helper()
+	before := len(c.cmds)
+	_, retCmd := c.h.Update(msg)
+	emitted := append([]tea.Cmd(nil), c.cmds[before:]...)
+	if len(emitted) > 0 {
+		require.NotNil(t, retCmd, "Home.Update(%T) issued %d sessionLoadCmd(s) but returned nil tea.Cmd", msg, len(emitted))
+	}
+	return emitted
+}
+
+// runLoadCmd executes a captured sessionLoadCmd in isolation and asserts it
+// yields a loadSessionsMsg.
+func runLoadCmd(t *testing.T, cmd tea.Cmd) loadSessionsMsg {
+	t.Helper()
+	require.NotNil(t, cmd, "expected non-nil sessionLoadCmd")
 	msg := cmd()
-	if loadMsg, ok := msg.(loadSessionsMsg); ok {
-		return loadMsg, true
-	}
-	if batch, ok := msg.(tea.BatchMsg); ok {
-		for _, sub := range batch {
-			if loadMsg, found := extractFullLoadMsg(t, sub); found {
-				return loadMsg, true
-			}
-		}
-	}
-	return loadSessionsMsg{}, false
+	loadMsg, ok := msg.(loadSessionsMsg)
+	require.True(t, ok, "sessionLoadCmd must yield loadSessionsMsg, got %T", msg)
+	return loadMsg
 }
 
-// extractFullLoadCmd verifies that cmd yields a loadSessionsMsg (via
-// extractFullLoadMsg) and returns a tea.Cmd delivering that verified message,
-// or nil if cmd does not produce a loadSessionsMsg.
-func extractFullLoadCmd(t *testing.T, cmd tea.Cmd) tea.Cmd {
+// runFullLoadToCompletion executes cmd (and any trailing reload emitted while
+// delivering its loadSessionsMsg), asserting every load completes without error
+// and leaves Home's reload gate and indicators clear.
+func (c *issue3420LoadCapture) runFullLoadToCompletion(t *testing.T, cmd tea.Cmd) {
 	t.Helper()
-	loadMsg, ok := extractFullLoadMsg(t, cmd)
-	if !ok {
-		return nil
-	}
-	return func() tea.Msg { return loadMsg }
-}
-
-// runFullLoadToCompletion extracts and verifies a loadSessionsMsg from cmd,
-// asserts it succeeded without error, delivers it to h.Update (draining any
-// trailing reload), and asserts that h's reload gate and indicators cleared
-// cleanly before callers inspect post-reload state (issue #3420 MINOR).
-func runFullLoadToCompletion(t *testing.T, h *Home, cmd tea.Cmd) {
-	t.Helper()
-	loadMsg, ok := extractFullLoadMsg(t, cmd)
-	require.True(t, ok, "expected command to yield loadSessionsMsg")
+	loadMsg := runLoadCmd(t, cmd)
 	require.NoError(t, loadMsg.err, "loadSessionsMsg must complete without error")
 
 	for step := 0; step < 8; step++ {
-		_, followCmd := h.Update(loadMsg)
-		require.Nil(t, h.err, "Home.Update(loadSessionsMsg) must not record an error")
-		nextMsg, hasTrailing := extractFullLoadMsg(t, followCmd)
-		if !hasTrailing {
+		nextCmds := c.update(t, loadMsg)
+		require.Nil(t, c.h.err, "Home.Update(loadSessionsMsg) must not record an error")
+		require.LessOrEqual(t, len(nextCmds), 1, "at most one trailing reload may be scheduled per completion")
+		if len(nextCmds) == 0 {
 			break
 		}
-		require.NoError(t, nextMsg.err, "trailing loadSessionsMsg must complete without error")
-		loadMsg = nextMsg
+		loadMsg = runLoadCmd(t, nextCmds[0])
+		require.NoError(t, loadMsg.err, "trailing loadSessionsMsg must complete without error")
 	}
-	require.False(t, h.storageReloadInFlight, "storageReloadInFlight must clear when reload completes")
-	require.False(t, h.storageReloadDirty, "storageReloadDirty must clear when reload completes")
-	require.False(t, h.isReloading, "isReloading must clear when reload completes")
+	require.False(t, c.h.storageReloadInFlight, "storageReloadInFlight must clear when reload completes")
+	require.False(t, c.h.storageReloadDirty, "storageReloadDirty must clear when reload completes")
+	require.False(t, c.h.isReloading, "isReloading must clear when reload completes")
 }
 
 // setupIssue3420Home creates an isolated Home with two fixture instances
@@ -362,6 +358,7 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h, storage, w, errInst, activeInst, callsPath := setupIssue3420Home(t)
+			loads := newIssue3420LoadCapture(h)
 			// Warm errInst's error throttle before the structural reload.
 			require.NoError(t, errInst.UpdateStatus())
 			require.NoError(t, os.WriteFile(callsPath, nil, 0o600))
@@ -371,10 +368,11 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 
 			w.checkAndNotify()
 			requireWatcherSignal(t, w)
-			_, cmd := h.Update(storageChangedMsg{})
+			emitted := loads.update(t, storageChangedMsg{})
 			require.Greater(t, h.sessionLoadSequence, seqBefore, "structural change %s must trigger full reload", tc.name)
+			require.Len(t, emitted, 1, "structural change %s must issue exactly one load command", tc.name)
 
-			runFullLoadToCompletion(t, h, cmd)
+			loads.runFullLoadToCompletion(t, emitted[0])
 
 			tc.verify(t, h, errInst, activeInst)
 
@@ -389,6 +387,7 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 
 	t.Run("spawn_change_invalidates_probe_throttle", func(t *testing.T) {
 		h, storage, w, errInst, _, callsPath := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
 		require.NoError(t, errInst.UpdateStatus())
 		require.NoError(t, os.WriteFile(callsPath, nil, 0o600))
 
@@ -401,9 +400,10 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 		seqBefore := h.sessionLoadSequence
 		w.checkAndNotify()
 		requireWatcherSignal(t, w)
-		_, cmd := h.Update(storageChangedMsg{})
+		emitted := loads.update(t, storageChangedMsg{})
 		require.Greater(t, h.sessionLoadSequence, seqBefore, "spawn change must trigger full reload")
-		runFullLoadToCompletion(t, h, cmd)
+		require.Len(t, emitted, 1)
+		loads.runFullLoadToCompletion(t, emitted[0])
 
 		reloadedErr := h.getInstanceByID(errInst.ID)
 		require.NotNil(t, reloadedErr)
@@ -420,6 +420,7 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 // in-flight load completes, propagating changes committed during the load.
 func TestIssue3420_CoalescesInvalidationsDuringInFlightLoad(t *testing.T) {
 	h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+	loads := newIssue3420LoadCapture(h)
 	db := storage.GetDB()
 
 	// Structural change #1 starts Load #1.
@@ -429,12 +430,12 @@ func TestIssue3420_CoalescesInvalidationsDuringInFlightLoad(t *testing.T) {
 	requireWatcherSignal(t, w)
 
 	seq0 := h.sessionLoadSequence
-	_, batch1 := h.Update(storageChangedMsg{})
+	emitted1 := loads.update(t, storageChangedMsg{})
 	require.Equal(t, seq0+1, h.sessionLoadSequence, "first structural change should launch Load #1")
+	require.Len(t, emitted1, 1, "Load #1 must issue exactly one sessionLoadCmd")
 	// Execute Load #1's DB read BEFORE change #2 lands (simulating an in-flight
 	// load held behind a barrier before delivering loadSessionsMsg to Home).
-	load1Msg, ok := extractFullLoadMsg(t, batch1)
-	require.True(t, ok, "Load #1 batch must yield loadSessionsMsg")
+	load1Msg := runLoadCmd(t, emitted1[0])
 	require.NoError(t, load1Msg.err)
 
 	// While Load #1 is still in flight, commit structural change #2 and fire N=6
@@ -446,26 +447,25 @@ func TestIssue3420_CoalescesInvalidationsDuringInFlightLoad(t *testing.T) {
 
 	const nInvalidations = 6
 	for i := 0; i < nInvalidations; i++ {
-		_, _ = h.Update(storageChangedMsg{})
+		emittedDuring := loads.update(t, storageChangedMsg{})
+		require.Empty(t, emittedDuring, "invalidation %d during in-flight load must not emit a load command", i+1)
 		require.Equal(t, seq0+1, h.sessionLoadSequence,
 			"invalidation %d during in-flight load must NOT spawn another concurrent load", i+1)
 	}
 
 	// Now Load #1 completes and delivers its loadSessionsMsg.
 	// Home must apply Load #1 AND return exactly ONE trailing load command.
-	_, afterLoad1Cmd := h.Update(load1Msg)
+	trailingCmds := loads.update(t, load1Msg)
 	require.Equal(t, seq0+2, h.sessionLoadSequence, "completing Load #1 with dirty flag must schedule exactly ONE trailing load")
-	require.NotNil(t, afterLoad1Cmd, "expected trailing load command after Load #1")
+	require.Len(t, trailingCmds, 1, "expected exactly one trailing load command after Load #1")
 
-	// Extract and execute the single trailing load (Load #2).
-	load2Msg, ok := extractFullLoadMsg(t, afterLoad1Cmd)
-	require.True(t, ok, "trailing command must yield loadSessionsMsg")
+	// Execute the single trailing load (Load #2).
+	load2Msg := runLoadCmd(t, trailingCmds[0])
 	require.NoError(t, load2Msg.err)
 
-	_, afterLoad2Cmd := h.Update(load2Msg)
+	afterLoad2Cmds := loads.update(t, load2Msg)
 	require.Equal(t, seq0+2, h.sessionLoadSequence, "must NOT schedule a third load after trailing load settles")
-	_, hasThird := extractFullLoadMsg(t, afterLoad2Cmd)
-	require.False(t, hasThird, "no extra trailing load should be emitted once settled")
+	require.Empty(t, afterLoad2Cmds, "no extra trailing load should be emitted once settled")
 	require.False(t, h.storageReloadInFlight)
 	require.False(t, h.storageReloadDirty)
 	require.False(t, h.isReloading)
@@ -478,13 +478,15 @@ func TestIssue3420_CoalescesInvalidationsDuringInFlightLoad(t *testing.T) {
 }
 
 // TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload verifies that
-// when an in-flight watcher-driven load completes with a stale watcher ticket
-// (or error), storageReloadInFlight is always cleared and any coalesced
+// when an in-flight watcher-driven load completes with a stale watcher ticket,
+// replaced watcher, error, or is superseded by a newer non-watcher load,
+// storageReloadInFlight always clears cleanly and any coalesced
 // storageReloadDirty invalidation launches its trailing reload rather than
-// leaving the gate permanently stuck (issue #3420 MAJOR1).
+// leaving the gate permanently stuck (issue #3420 MAJOR).
 func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.T) {
 	t.Run("stale_watcher_ticket_with_dirty_runs_trailing_reload", func(t *testing.T) {
 		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
 		db := storage.GetDB()
 
 		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "before-stale", activeInst.ID)
@@ -493,12 +495,11 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		requireWatcherSignal(t, w)
 
 		seq0 := h.sessionLoadSequence
-		_, batch1 := h.Update(storageChangedMsg{})
+		emitted1 := loads.update(t, storageChangedMsg{})
 		require.True(t, h.storageReloadInFlight, "in-flight gate must be armed")
 		require.Equal(t, seq0+1, h.sessionLoadSequence)
-		load1Cmd := extractFullLoadCmd(t, batch1)
-		require.NotNil(t, load1Cmd)
-		load1Msg := load1Cmd()
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
 
 		// Advance the watcher's sequence so load1Msg's watcherTicket is now stale.
 		_ = w.issueLoad()
@@ -507,19 +508,17 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		// load1 is in flight (marks storageReloadDirty = true).
 		_, err = db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "after-stale-recovery", activeInst.ID)
 		require.NoError(t, err)
-		_, _ = h.Update(storageChangedMsg{})
+		require.Empty(t, loads.update(t, storageChangedMsg{}))
 		require.True(t, h.storageReloadDirty, "invalidation during in-flight load must set dirty flag")
 
 		// Deliver the stale load1Msg. Gate must clear and launch trailing reload!
-		_, trailingCmd := h.Update(load1Msg)
-		require.NotNil(t, trailingCmd, "stale load with dirty flag must launch trailing reload instead of sticking gate")
+		trailingCmds := loads.update(t, load1Msg)
+		require.Len(t, trailingCmds, 1, "stale load with dirty flag must launch trailing reload instead of sticking gate")
 		require.Equal(t, seq0+2, h.sessionLoadSequence, "trailing reload must advance sessionLoadSequence")
 
-		trailingMsg := trailingCmd()
-		load2, ok := trailingMsg.(loadSessionsMsg)
-		require.True(t, ok, "trailing command must yield loadSessionsMsg, got %T", trailingMsg)
+		load2 := runLoadCmd(t, trailingCmds[0])
 		require.NoError(t, load2.err)
-		_, _ = h.Update(load2)
+		require.Empty(t, loads.update(t, load2))
 
 		require.False(t, h.storageReloadInFlight, "gate must be clear after trailing reload completes")
 		require.False(t, h.storageReloadDirty, "dirty flag must be clear after trailing reload completes")
@@ -529,6 +528,7 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 
 	t.Run("stale_watcher_ticket_without_dirty_clears_gate_for_next_change", func(t *testing.T) {
 		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
 		db := storage.GetDB()
 
 		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "stale-no-dirty", activeInst.ID)
@@ -537,14 +537,13 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		requireWatcherSignal(t, w)
 
 		seq0 := h.sessionLoadSequence
-		_, batch1 := h.Update(storageChangedMsg{})
-		load1Cmd := extractFullLoadCmd(t, batch1)
-		require.NotNil(t, load1Cmd)
-		load1Msg := load1Cmd()
+		emitted1 := loads.update(t, storageChangedMsg{})
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
 
 		// Make load1's ticket stale without setting dirty.
 		_ = w.issueLoad()
-		_, _ = h.Update(load1Msg)
+		require.Empty(t, loads.update(t, load1Msg))
 
 		require.False(t, h.storageReloadInFlight, "stale load must clear storageReloadInFlight so future reloads are not ignored")
 		require.False(t, h.isReloading, "stale load must clear isReloading")
@@ -554,14 +553,16 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		require.NoError(t, err)
 		w.checkAndNotify()
 		requireWatcherSignal(t, w)
-		_, batch2 := h.Update(storageChangedMsg{})
+		emitted2 := loads.update(t, storageChangedMsg{})
 		require.Greater(t, h.sessionLoadSequence, seq0+1, "subsequent change after stale load must launch a reload")
-		runFullLoadToCompletion(t, h, batch2)
+		require.Len(t, emitted2, 1)
+		loads.runFullLoadToCompletion(t, emitted2[0])
 		require.Equal(t, "next-after-stale", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
 	})
 
 	t.Run("failed_load_clears_gate_and_runs_trailing_reload", func(t *testing.T) {
 		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
 		db := storage.GetDB()
 
 		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "before-err", activeInst.ID)
@@ -570,15 +571,15 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		requireWatcherSignal(t, w)
 
 		seq0 := h.sessionLoadSequence
-		_, batch1 := h.Update(storageChangedMsg{})
+		emitted1 := loads.update(t, storageChangedMsg{})
 		require.True(t, h.storageReloadInFlight)
-		load1Msg, ok := extractFullLoadMsg(t, batch1)
-		require.True(t, ok)
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
 
 		// Commit a newer change and mark dirty while Load #1 is in flight.
 		_, err = db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "recovered-after-err", activeInst.ID)
 		require.NoError(t, err)
-		_, _ = h.Update(storageChangedMsg{})
+		require.Empty(t, loads.update(t, storageChangedMsg{}))
 		require.True(t, h.storageReloadDirty)
 
 		// Deliver a failed loadSessionsMsg for Load #1.
@@ -586,15 +587,17 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		failedMsg.err = errors.New("injected sqlite busy error")
 		failedMsg.instances = nil
 		failedMsg.persistedSnapshot = nil
-		_, trailingCmd := h.Update(failedMsg)
+		trailingCmds := loads.update(t, failedMsg)
 		require.Equal(t, seq0+2, h.sessionLoadSequence, "failed load with dirty flag must launch trailing reload")
+		require.Len(t, trailingCmds, 1)
 		h.err = nil
-		runFullLoadToCompletion(t, h, trailingCmd)
+		loads.runFullLoadToCompletion(t, trailingCmds[0])
 		require.Equal(t, "recovered-after-err", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
 	})
 
 	t.Run("replaced_watcher_stale_load_clears_gate", func(t *testing.T) {
 		h, storage, w1, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
 		db := storage.GetDB()
 
 		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "before-swap", activeInst.ID)
@@ -602,10 +605,10 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		w1.checkAndNotify()
 		requireWatcherSignal(t, w1)
 
-		_, batch1 := h.Update(storageChangedMsg{})
+		emitted1 := loads.update(t, storageChangedMsg{})
 		require.True(t, h.storageReloadInFlight)
-		load1Msg, ok := extractFullLoadMsg(t, batch1)
-		require.True(t, ok)
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
 
 		// Swap storageWatcher while Load #1 is in flight.
 		w2, err := NewStorageWatcher(db)
@@ -613,9 +616,147 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		t.Cleanup(func() { _ = w2.Close() })
 		h.storageWatcher = w2
 
-		_, _ = h.Update(load1Msg)
+		require.Empty(t, loads.update(t, load1Msg))
 		require.False(t, h.storageReloadInFlight, "stale load from replaced watcher must clear gate")
 		require.False(t, h.isReloading, "stale load from replaced watcher must clear isReloading")
+	})
+
+	t.Run("superseded_by_newer_non_watcher_load_stale_ticket_clears_gate", func(t *testing.T) {
+		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
+		db := storage.GetDB()
+
+		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "before-supersede", activeInst.ID)
+		require.NoError(t, err)
+		w.checkAndNotify()
+		requireWatcherSignal(t, w)
+
+		seq0 := h.sessionLoadSequence
+		emitted1 := loads.update(t, storageChangedMsg{})
+		require.True(t, h.storageReloadInFlight, "watcher load must arm gate")
+		require.Equal(t, seq0+1, h.sessionLoadSequence)
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
+
+		// Supersede the in-flight watcher load with a newer non-watcher load.
+		emitted2 := loads.update(t, importReloadMsg{})
+		require.Equal(t, seq0+2, h.sessionLoadSequence, "non-watcher load must advance sessionLoadSequence")
+		require.Len(t, emitted2, 1)
+		load2Msg := runLoadCmd(t, emitted2[0])
+
+		// Advance watcher sequence so load2's watcherTicket is also stale.
+		_ = w.issueLoad()
+
+		// Deliver the superseding load2 (stale ticket) and the superseded load1.
+		require.Empty(t, loads.update(t, load2Msg))
+		require.False(t, h.storageReloadInFlight, "superseding non-watcher load completion must clear watcher reload gate")
+		require.False(t, h.isReloading, "superseding non-watcher load completion must clear isReloading")
+
+		// Late arrival of superseded load1 must remain a harmless no-op.
+		require.Empty(t, loads.update(t, load1Msg))
+		require.False(t, h.storageReloadInFlight)
+
+		// A later storage change must start a fresh reload and converge.
+		_, err = db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "after-superseded-recovery", activeInst.ID)
+		require.NoError(t, err)
+		w.checkAndNotify()
+		requireWatcherSignal(t, w)
+		seqBeforeNext := h.sessionLoadSequence
+		emittedNext := loads.update(t, storageChangedMsg{})
+		require.Greater(t, h.sessionLoadSequence, seqBeforeNext, "later storage change must start a new reload after gate clears")
+		require.Len(t, emittedNext, 1)
+		loads.runFullLoadToCompletion(t, emittedNext[0])
+		require.Equal(t, "after-superseded-recovery", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
+	})
+
+	t.Run("superseded_watcher_load_hands_over_gate_until_newer_completes", func(t *testing.T) {
+		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
+		db := storage.GetDB()
+
+		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "watcher-v1", activeInst.ID)
+		require.NoError(t, err)
+		w.checkAndNotify()
+		requireWatcherSignal(t, w)
+
+		seq0 := h.sessionLoadSequence
+		emitted1 := loads.update(t, storageChangedMsg{})
+		require.True(t, h.storageReloadInFlight)
+		require.Equal(t, seq0+1, h.sessionLoadSequence)
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
+
+		// Supersede with a newer non-watcher load (ctrl+r). The explicit load
+		// capture isolates sessionLoadCmd without invoking fetchRemoteSessions.
+		emitted2 := loads.update(t, tea.KeyMsg{Type: tea.KeyCtrlR})
+		require.Equal(t, seq0+2, h.sessionLoadSequence)
+		require.Len(t, emitted2, 1)
+		load2Msg := runLoadCmd(t, emitted2[0])
+
+		// Commit a newer structural change and send storageChangedMsg while load2 is in flight.
+		_, err = db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "during-superseding-load", activeInst.ID)
+		require.NoError(t, err)
+		require.Empty(t, loads.update(t, storageChangedMsg{}))
+		require.True(t, h.storageReloadInFlight, "gate must stay armed while superseding load is in flight")
+		require.True(t, h.storageReloadDirty, "invalidation during superseding load must set dirty")
+		require.Equal(t, seq0+2, h.sessionLoadSequence, "must not spawn concurrent load while superseding load is in flight")
+
+		// Superseded load1 arrives first: must NOT clear gate early or invalidate load2.
+		require.Empty(t, loads.update(t, load1Msg), "superseded watcher load must not start trailing reload while newer load is in flight")
+		require.True(t, h.storageReloadInFlight, "gate must stay armed until superseding load completes")
+		require.True(t, h.storageReloadDirty, "dirty flag must be preserved for superseding load")
+		require.Equal(t, seq0+2, h.sessionLoadSequence)
+
+		// Now superseding load2 completes: clears gate and runs the single trailing reload.
+		trailingCmds := loads.update(t, load2Msg)
+		require.Equal(t, seq0+3, h.sessionLoadSequence, "superseding load completion must launch trailing reload when dirty")
+		require.Len(t, trailingCmds, 1)
+		loads.runFullLoadToCompletion(t, trailingCmds[0])
+		require.Equal(t, "during-superseding-load", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
+
+		// A later storage change still starts a fresh load cleanly.
+		_, err = db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "after-handover-change", activeInst.ID)
+		require.NoError(t, err)
+		w.checkAndNotify()
+		requireWatcherSignal(t, w)
+		seqBeforeNext := h.sessionLoadSequence
+		emittedNext := loads.update(t, storageChangedMsg{})
+		require.Greater(t, h.sessionLoadSequence, seqBeforeNext)
+		require.Len(t, emittedNext, 1)
+		loads.runFullLoadToCompletion(t, emittedNext[0])
+		require.Equal(t, "after-handover-change", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
+	})
+
+	t.Run("earlier_non_watcher_load_does_not_clear_newer_watcher_gate", func(t *testing.T) {
+		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+		loads := newIssue3420LoadCapture(h)
+		db := storage.GetDB()
+
+		// Start a non-watcher load first while no watcher reload is active.
+		emitted1 := loads.update(t, importReloadMsg{})
+		require.False(t, h.storageReloadInFlight)
+		require.Len(t, emitted1, 1)
+		load1Msg := runLoadCmd(t, emitted1[0])
+
+		// Now a structural change starts a newer watcher reload.
+		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "newer-watcher-load", activeInst.ID)
+		require.NoError(t, err)
+		w.checkAndNotify()
+		requireWatcherSignal(t, w)
+		emitted2 := loads.update(t, storageChangedMsg{})
+		require.True(t, h.storageReloadInFlight)
+		require.Len(t, emitted2, 1)
+		load2Msg := runLoadCmd(t, emitted2[0])
+
+		// Earlier non-watcher load arrives stale: must NOT clear the newer watcher gate.
+		require.Empty(t, loads.update(t, load1Msg))
+		require.True(t, h.storageReloadInFlight, "older non-watcher load must not clear newer watcher gate")
+
+		// Newer watcher load completes and clears gate.
+		require.Empty(t, loads.update(t, load2Msg))
+		require.False(t, h.storageReloadInFlight)
+		require.False(t, h.isReloading)
+		require.Equal(t, "newer-watcher-load", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
 	})
 }
 
@@ -692,6 +833,7 @@ func TestIssue3420_HookLagOnlyObservationRefreshesRenderSnapshot(t *testing.T) {
 // injecting an invalid status directly into in-memory state (issue #3420 MINOR).
 func TestIssue3420_UnknownPersistedStatusFallsBackToFullReload(t *testing.T) {
 	h, storage, w, errInst, activeInst, _ := setupIssue3420Home(t)
+	loads := newIssue3420LoadCapture(h)
 	db := storage.GetDB()
 
 	origErrStatus := errInst.GetStatusThreadSafe()
@@ -703,14 +845,15 @@ func TestIssue3420_UnknownPersistedStatusFallsBackToFullReload(t *testing.T) {
 	seqBefore := h.sessionLoadSequence
 	w.checkAndNotify()
 	requireWatcherSignal(t, w)
-	_, cmd := h.Update(storageChangedMsg{})
+	emitted := loads.update(t, storageChangedMsg{})
 
 	require.Greater(t, h.sessionLoadSequence, seqBefore,
 		"unknown persisted status must be rejected by in-place path and fall back to full reload")
+	require.Len(t, emitted, 1)
 	// Before the full reload completes, errInst must not have been partially mutated in place.
 	require.Equal(t, origErrStatus, errInst.GetStatusThreadSafe(),
 		"validation must reject unknown status before mutating any sibling instance")
-	runFullLoadToCompletion(t, h, cmd)
+	loads.runFullLoadToCompletion(t, emitted[0])
 }
 
 // TestIssue3420_InPlaceStatusReconciliation verifies that valid in-place status
@@ -742,19 +885,70 @@ func TestIssue3420_InPlaceStatusReconciliation(t *testing.T) {
 	require.Equal(t, session.StatusRunning, activeInst.GetStatusThreadSafe())
 	require.False(t, activeInst.GetTmuxSession().IsAcknowledged(), "in-place transition to running must clear acknowledgment")
 	require.Equal(t, session.StatusRunning, h.getSessionRenderState(activeInst).status)
+
+	// Unchanged status = idle, but tmux session drifted to unacknowledged:
+	// an observation-only write must still reconcile acknowledgment to true.
+	_, err = db.DB().Exec("UPDATE instances SET status = ? WHERE id = ?", string(session.StatusIdle), activeInst.ID)
+	require.NoError(t, err)
+	w.checkAndNotify()
+	requireWatcherSignal(t, w)
+	_, _ = h.Update(storageChangedMsg{})
+	require.Equal(t, session.StatusIdle, activeInst.GetStatusThreadSafe())
+	require.True(t, activeInst.GetTmuxSession().IsAcknowledged())
+
+	// Simulate acknowledgment drift while status stays idle.
+	activeInst.GetTmuxSession().ResetAcknowledged()
+	require.False(t, activeInst.GetTmuxSession().IsAcknowledged(), "precondition: drifted to unacknowledged")
+
+	// Commit an observation-only change with status still idle.
+	obsAccessed := time.Now().Add(time.Minute).Truncate(time.Second)
+	_, err = db.DB().Exec("UPDATE instances SET last_accessed = ? WHERE id = ?", obsAccessed.Unix(), activeInst.ID)
+	require.NoError(t, err)
+	w.checkAndNotify()
+	requireWatcherSignal(t, w)
+	_, _ = h.Update(storageChangedMsg{})
+	require.Equal(t, seqBefore, h.sessionLoadSequence, "unchanged-status observation must stay on in-place path")
+	require.True(t, activeInst.GetTmuxSession().IsAcknowledged(),
+		"unchanged StatusIdle observation must still reconcile tmux acknowledgment")
+
+	// Unchanged status = running, but tmux session drifted to acknowledged:
+	// an observation-only write must still clear acknowledgment.
+	_, err = db.DB().Exec("UPDATE instances SET status = ? WHERE id = ?", string(session.StatusRunning), activeInst.ID)
+	require.NoError(t, err)
+	w.checkAndNotify()
+	requireWatcherSignal(t, w)
+	_, _ = h.Update(storageChangedMsg{})
+	require.Equal(t, session.StatusRunning, activeInst.GetStatusThreadSafe())
+	require.False(t, activeInst.GetTmuxSession().IsAcknowledged())
+
+	activeInst.GetTmuxSession().Acknowledge()
+	require.True(t, activeInst.GetTmuxSession().IsAcknowledged(), "precondition: drifted to acknowledged")
+
+	obsAccessed2 := obsAccessed.Add(time.Minute)
+	_, err = db.DB().Exec("UPDATE instances SET last_accessed = ? WHERE id = ?", obsAccessed2.Unix(), activeInst.ID)
+	require.NoError(t, err)
+	w.checkAndNotify()
+	requireWatcherSignal(t, w)
+	_, _ = h.Update(storageChangedMsg{})
+	require.Equal(t, seqBefore, h.sessionLoadSequence)
+	require.False(t, activeInst.GetTmuxSession().IsAcknowledged(),
+		"unchanged StatusRunning observation must still clear tmux acknowledgment")
 }
 
 // runIssue3420RandomConvergenceSequence drives a random interleaved sequence of
-// observation writes, structural writes, session additions/deletions, watcher
-// polls, in-order and out-of-order loads, stale-ticket loads, and failed loads,
-// then drains and asserts that:
+// observation writes, unchanged-status acknowledgment drift observations,
+// structural writes, session additions/deletions, watcher polls, superseding
+// non-watcher loads, in-order and out-of-order loads, stale-ticket loads, and
+// failed loads, then drains and asserts that:
 //  1. storageReloadInFlight, storageReloadDirty, and isReloading all clear;
 //  2. the watcher settles with no lingering signal;
-//  3. final in-memory state matches a fresh full load from SQLite field-for-field;
+//  3. final in-memory state (including tmux acknowledgment and render snapshot)
+//     matches a fresh full load from SQLite;
 //  4. a subsequent structural write still reloads cleanly (gate is not stuck).
 func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte) {
 	t.Helper()
 	h, storage, w, _, _, _ := setupIssue3420Home(t)
+	loads := newIssue3420LoadCapture(h)
 	db := storage.GetDB()
 	rng := rand.New(rand.NewSource(seed))
 
@@ -771,6 +965,24 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 		msg *loadSessionsMsg
 	}
 	var pendingLoads []inflightLoad
+	enqueueEmitted := func(emitted []tea.Cmd) {
+		for _, c := range emitted {
+			// Half the time capture DB read now (simulating an in-flight read
+			// before later writes); half defer DB read until delivery.
+			if rng.Intn(2) == 0 {
+				m := runLoadCmd(t, c)
+				pendingLoads = append(pendingLoads, inflightLoad{msg: &m})
+			} else {
+				pendingLoads = append(pendingLoads, inflightLoad{cmd: c})
+			}
+		}
+	}
+	materialize := func(item inflightLoad) loadSessionsMsg {
+		if item.msg != nil {
+			return *item.msg
+		}
+		return runLoadCmd(t, item.cmd)
+	}
 	knownIDs := func() []string {
 		rows, err := db.LoadInstances()
 		require.NoError(t, err)
@@ -794,7 +1006,7 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 	}
 
 	for step, opByte := range ops {
-		op := int(opByte) % 11
+		op := int(opByte) % 13
 		switch op {
 		case 0: // Observation write: last_activity_at
 			if id := pickID(); id != "" {
@@ -856,19 +1068,7 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 			w.checkAndNotify()
 			select {
 			case <-w.ReloadChannel():
-				seqBefore := h.sessionLoadSequence
-				_, cmd := h.Update(storageChangedMsg{})
-				if h.sessionLoadSequence > seqBefore {
-					// Half the time capture DB read now (simulating an in-flight
-					// read before later writes); half defer DB read until delivery.
-					if rng.Intn(2) == 0 {
-						m, ok := extractFullLoadMsg(t, cmd)
-						require.True(t, ok, "expected loadSessionsMsg when sessionLoadSequence advanced")
-						pendingLoads = append(pendingLoads, inflightLoad{msg: &m})
-					} else {
-						pendingLoads = append(pendingLoads, inflightLoad{cmd: cmd})
-					}
-				}
+				enqueueEmitted(loads.update(t, storageChangedMsg{}))
 			default:
 			}
 		case 8: // Deliver a pending load (in-order or out-of-order)
@@ -876,58 +1076,52 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 				idx := rng.Intn(len(pendingLoads))
 				item := pendingLoads[idx]
 				pendingLoads = append(pendingLoads[:idx], pendingLoads[idx+1:]...)
-				var loadMsg loadSessionsMsg
-				if item.msg != nil {
-					loadMsg = *item.msg
-				} else {
-					var ok bool
-					loadMsg, ok = extractFullLoadMsg(t, item.cmd)
-					require.True(t, ok)
-				}
-				_, followCmd := h.Update(loadMsg)
-				if nextMsg, ok := extractFullLoadMsg(t, followCmd); ok {
-					pendingLoads = append(pendingLoads, inflightLoad{msg: &nextMsg})
-				}
+				loadMsg := materialize(item)
+				enqueueEmitted(loads.update(t, loadMsg))
 			}
 		case 9: // Inject stale watcher ticket before delivering a pending load
 			if len(pendingLoads) > 0 {
 				idx := rng.Intn(len(pendingLoads))
 				item := pendingLoads[idx]
 				pendingLoads = append(pendingLoads[:idx], pendingLoads[idx+1:]...)
-				var loadMsg loadSessionsMsg
-				if item.msg != nil {
-					loadMsg = *item.msg
-				} else {
-					var ok bool
-					loadMsg, ok = extractFullLoadMsg(t, item.cmd)
-					require.True(t, ok)
-				}
+				loadMsg := materialize(item)
 				_ = w.issueLoad() // Makes loadMsg's watcherTicket stale.
-				_, followCmd := h.Update(loadMsg)
-				if nextMsg, ok := extractFullLoadMsg(t, followCmd); ok {
-					pendingLoads = append(pendingLoads, inflightLoad{msg: &nextMsg})
-				}
+				enqueueEmitted(loads.update(t, loadMsg))
 			}
 		case 10: // Inject a failed load completion for a pending load
 			if len(pendingLoads) > 0 {
 				idx := rng.Intn(len(pendingLoads))
 				item := pendingLoads[idx]
 				pendingLoads = append(pendingLoads[:idx], pendingLoads[idx+1:]...)
-				var loadMsg loadSessionsMsg
-				if item.msg != nil {
-					loadMsg = *item.msg
-				} else {
-					var ok bool
-					loadMsg, ok = extractFullLoadMsg(t, item.cmd)
-					require.True(t, ok)
-				}
+				loadMsg := materialize(item)
 				loadMsg.err = errors.New("injected transient load failure")
 				loadMsg.instances = nil
 				loadMsg.persistedSnapshot = nil
-				_, followCmd := h.Update(loadMsg)
-				if nextMsg, ok := extractFullLoadMsg(t, followCmd); ok {
-					pendingLoads = append(pendingLoads, inflightLoad{msg: &nextMsg})
+				enqueueEmitted(loads.update(t, loadMsg))
+			}
+		case 11: // Superseded load: start a non-watcher load (importReloadMsg or ctrl+r)
+			if step%2 == 0 {
+				enqueueEmitted(loads.update(t, importReloadMsg{}))
+			} else {
+				enqueueEmitted(loads.update(t, tea.KeyMsg{Type: tea.KeyCtrlR}))
+			}
+		case 12: // Unchanged-status observation with drifted tmux acknowledgment
+			if len(h.instances) > 0 {
+				inst := h.instances[rng.Intn(len(h.instances))]
+				if ts := inst.GetTmuxSession(); ts != nil {
+					switch inst.GetStatusThreadSafe() {
+					case session.StatusIdle:
+						ts.ResetAcknowledged()
+					case session.StatusRunning, session.StatusStarting, session.StatusWaiting:
+						ts.Acknowledge()
+					}
 				}
+				// Write an observation-only last_accessed bump WITHOUT changing
+				// persisted status so the watcher takes the unchanged-status path.
+				nextBaseTime = nextBaseTime.Add(time.Second)
+				_, err := db.DB().Exec("UPDATE instances SET last_accessed = ? WHERE id = ?",
+					nextBaseTime.Unix(), inst.ID)
+				require.NoError(t, err)
 			}
 		}
 	}
@@ -937,18 +1131,8 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 		require.Less(t, drain, 64, "drain loop did not terminate (possible reload livelock)")
 		item := pendingLoads[0]
 		pendingLoads = pendingLoads[1:]
-		var loadMsg loadSessionsMsg
-		if item.msg != nil {
-			loadMsg = *item.msg
-		} else {
-			var ok bool
-			loadMsg, ok = extractFullLoadMsg(t, item.cmd)
-			require.True(t, ok)
-		}
-		_, followCmd := h.Update(loadMsg)
-		if nextMsg, ok := extractFullLoadMsg(t, followCmd); ok {
-			pendingLoads = append(pendingLoads, inflightLoad{msg: &nextMsg})
-		}
+		loadMsg := materialize(item)
+		enqueueEmitted(loads.update(t, loadMsg))
 	}
 
 	// Convergence phase 2: settle watcher until quiescent.
@@ -956,11 +1140,11 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 		w.checkAndNotify()
 		select {
 		case <-w.ReloadChannel():
-			seqBefore := h.sessionLoadSequence
-			_, cmd := h.Update(storageChangedMsg{})
-			if h.sessionLoadSequence > seqBefore {
+			emitted := loads.update(t, storageChangedMsg{})
+			if len(emitted) > 0 {
+				require.Len(t, emitted, 1)
 				h.err = nil
-				runFullLoadToCompletion(t, h, cmd)
+				loads.runFullLoadToCompletion(t, emitted[0])
 			}
 		default:
 			goto converged
@@ -997,6 +1181,14 @@ converged:
 		require.Equal(t, want.ClaudeSessionID, got.ClaudeSessionID, "ClaudeSessionID mismatch on %s", got.ID)
 		require.Equal(t, want.LastAccessedAt.Unix(), got.GetLastAccessedAtThreadSafe().Unix(), "LastAccessedAt mismatch on %s", got.ID)
 		require.Equal(t, want.LastActivityAt().Unix(), got.LastActivityAt().Unix(), "LastActivityAt mismatch on %s", got.ID)
+		// Tmux acknowledgment parity for all statuses reconciled by ApplyObservedStatus.
+		if want.GetTmuxSession() != nil && got.GetTmuxSession() != nil {
+			switch want.Status {
+			case session.StatusIdle, session.StatusRunning, session.StatusStarting, session.StatusWaiting:
+				require.Equal(t, want.GetTmuxSession().IsAcknowledged(), got.GetTmuxSession().IsAcknowledged(),
+					"tmux acknowledgment mismatch on %s (status=%s)", got.ID, want.Status)
+			}
+		}
 		// Render snapshot parity: UI render state must not lag behind in-memory status/title.
 		rs := h.getSessionRenderState(got)
 		require.Equal(t, want.Status, rs.status, "render snapshot status mismatch on %s", got.ID)
@@ -1011,16 +1203,18 @@ converged:
 		w.checkAndNotify()
 		requireWatcherSignal(t, w)
 		seqBefore := h.sessionLoadSequence
-		_, cmd := h.Update(storageChangedMsg{})
+		emitted := loads.update(t, storageChangedMsg{})
 		require.Greater(t, h.sessionLoadSequence, seqBefore, "post-convergence structural write must still trigger reload")
+		require.Len(t, emitted, 1)
 		h.err = nil
-		runFullLoadToCompletion(t, h, cmd)
+		loads.runFullLoadToCompletion(t, emitted[0])
 		require.Equal(t, finalTitle, h.getInstanceByID(id).GetTitleThreadSafe())
 	}
 }
 
 // TestIssue3420_PropertyRandomSequenceAlwaysConverges exercises 20 randomized
-// 40-step sequences of interleaved observation writes, structural writes,
+// 40-step sequences of interleaved observation writes, unchanged-status
+// acknowledgment drift, structural writes, superseding non-watcher loads,
 // stale-ticket loads, out-of-order loads, and failed loads (issue #3420 STRETCH).
 func TestIssue3420_PropertyRandomSequenceAlwaysConverges(t *testing.T) {
 	for seed := int64(1); seed <= 20; seed++ {
@@ -1042,6 +1236,7 @@ func FuzzIssue3420_RandomSequenceAlwaysConverges(f *testing.F) {
 	f.Add(int64(1), []byte{0, 7, 3, 7, 9, 1, 7, 8, 10, 7, 8})
 	f.Add(int64(2), []byte{3, 7, 5, 7, 10, 6, 7, 9, 2, 7, 8})
 	f.Add(int64(3), []byte{1, 2, 0, 7, 4, 7, 9, 3, 7, 8, 8})
+	f.Add(int64(4), []byte{3, 7, 11, 3, 7, 8, 9, 12, 7, 11, 8, 8})
 	f.Fuzz(func(t *testing.T, seed int64, ops []byte) {
 		if len(ops) > 64 {
 			ops = ops[:64]

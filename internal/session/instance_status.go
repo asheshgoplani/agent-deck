@@ -785,7 +785,9 @@ func ParsePersistedStatus(raw string) (Status, bool) {
 // onto an existing Instance without reconstructing the registry (issue #3420),
 // reconciling tmux acknowledgment and transient probe clocks to match the full
 // load path (LoadWithGroupsSnapshot / convertToInstances / CarryOverReloadState).
-// Reports whether the instance status changed.
+// Even when the persisted status matches i.Status, tmux acknowledgment is
+// reconciled so drifted acknowledgment state is restored. Reports whether
+// status or tmux acknowledgment changed.
 func (i *Instance) ApplyObservedStatus(next Status) bool {
 	if i == nil {
 		return false
@@ -795,32 +797,43 @@ func (i *Instance) ApplyObservedStatus(next Status) bool {
 	}
 	i.mu.Lock()
 	prev := i.Status
-	if prev == next {
-		i.mu.Unlock()
-		return false
-	}
-	i.Status = next
-	if next != StatusError && next != StatusStopped {
-		i.lastErrorCheck = time.Time{}
-	}
-	if next != StatusIdle {
-		i.lastIdleCheck = time.Time{}
+	statusChanged := prev != next
+	if statusChanged {
+		i.Status = next
+		if next != StatusError && next != StatusStopped {
+			i.lastErrorCheck = time.Time{}
+		}
+		if next != StatusIdle {
+			i.lastIdleCheck = time.Time{}
+		}
 	}
 	tmuxSess := i.tmuxSession
 	i.mu.Unlock()
 
+	ackChanged := false
 	if tmuxSess != nil {
 		switch next {
 		case StatusRunning, StatusStarting, StatusWaiting:
-			// Running/starting is authoritative (never acknowledged); a newly
-			// observed waiting transition rebuilds unseen (matching
-			// convertToInstances).
-			tmuxSess.ResetAcknowledged()
+			// Running/starting is authoritative (never acknowledged); a
+			// waiting observation reconciles to unseen (matching
+			// convertToInstances), including when status is unchanged but
+			// tmux acknowledgment drifted.
+			wasAck := tmuxSess.IsAcknowledged()
+			if statusChanged || wasAck {
+				tmuxSess.ResetAcknowledged()
+				ackChanged = wasAck
+			}
 		case StatusIdle:
-			tmuxSess.Acknowledge()
+			// Idle reconciles to acknowledged even when status is unchanged so
+			// an unacknowledged tmux session matches the full-load path.
+			wasAck := tmuxSess.IsAcknowledged()
+			if statusChanged || !wasAck {
+				tmuxSess.Acknowledge()
+				ackChanged = !wasAck
+			}
 		}
 	}
-	return true
+	return statusChanged || ackChanged
 }
 
 // ApplyObservedLastAccessed updates LastAccessedAt in place from a persisted
