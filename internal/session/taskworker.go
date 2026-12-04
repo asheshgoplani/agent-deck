@@ -207,6 +207,11 @@ func deriveCompletion(childID, profile, title, output string, exitCode int) Comp
 		rec.Summary = sig.Summary
 		return rec
 	}
+	if sig, ok := scanJSONOutputForDone(output); ok {
+		rec.Status = sig.Status
+		rec.Summary = sig.Summary
+		return rec
+	}
 	if exitCode == 0 {
 		rec.Status = "ok"
 	} else {
@@ -364,4 +369,89 @@ func ShouldRecycleForVersion(running, onDisk string) bool {
 		return false
 	}
 	return r != d
+}
+
+// scanJSONOutputForDone finds the sentinel in a one-shot worker's JSON output
+// (claude -p --output-format json|stream-json, codex exec --json): there the
+// worker's text, and its own done line, sits inside a JSON string and starts
+// a line only once decoded. Only the worker's own reply is scanned, with the
+// same own-line rule (#3338), last wins: a result's "result", an assistant
+// message's text blocks, a Codex agent_message. Tool results, command output
+// and reasoning quote other text (a child's done line, the kickoff) and are
+// not this worker's done.
+func scanJSONOutputForDone(output string) (DoneSignal, bool) {
+	if !strings.Contains(output, DoneSentinelMarker) {
+		return DoneSignal{}, false
+	}
+	var found DoneSignal
+	var ok bool
+	scan := func(text string) {
+		if sig, valid := ScanDoneSentinel(text); valid {
+			found, ok = sig, true
+		}
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") || !strings.Contains(line, DoneSentinelMarker) {
+			continue
+		}
+		var rec workerJSONRecord
+		if json.Unmarshal([]byte(line), &rec) != nil {
+			continue
+		}
+		for _, text := range rec.ownText() {
+			scan(text)
+		}
+	}
+	return found, ok
+}
+
+// workerJSONRecord is the part of a one-shot worker's JSON output line that
+// carries the worker's own reply.
+type workerJSONRecord struct {
+	Type    string `json:"type"`
+	Result  string `json:"result"` // claude -p: {"type":"result","result":...}
+	Message struct {
+		Content json.RawMessage `json:"content"` // claude stream-json assistant record
+	} `json:"message"`
+	Item struct { // codex exec --json: {"type":"item.completed","item":{...}}
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"item"`
+	Msg struct { // older codex exec --json: {"msg":{"type":"agent_message","message":...}}
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"msg"`
+}
+
+func (r workerJSONRecord) ownText() []string {
+	var out []string
+	switch r.Type {
+	case "result":
+		out = append(out, r.Result)
+	case "assistant":
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(r.Message.Content, &blocks) == nil {
+			for _, b := range blocks {
+				if b.Type == "text" {
+					out = append(out, b.Text)
+				}
+			}
+		} else {
+			var text string
+			if json.Unmarshal(r.Message.Content, &text) == nil {
+				out = append(out, text)
+			}
+		}
+	}
+	if r.Item.Type == "agent_message" {
+		out = append(out, r.Item.Text)
+	}
+	if r.Msg.Type == "agent_message" {
+		out = append(out, r.Msg.Message)
+	}
+	return out
 }
