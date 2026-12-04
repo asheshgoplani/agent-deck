@@ -579,6 +579,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
 		return errRestartLostSpawn
 	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(err) }()
 	// #1873: the case this issue reports IS a restart — a pane that died during
 	// startup, a wrapped tree that escaped it, and a later legitimate restart
 	// that spawns a second one. The gate runs before the generation bump and

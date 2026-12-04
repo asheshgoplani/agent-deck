@@ -205,6 +205,10 @@ var completionTree = []completionNode{
 		},
 	},
 	{
+		name: "secret",
+		subs: []string{"set", "list", "rm", "push"},
+	},
+	{
 		name: "group",
 		subs: []string{"list", "show", "create", "update", "delete", "move", "change", "reorder"},
 		args: map[string][]argKind{
