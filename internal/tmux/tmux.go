@@ -333,12 +333,14 @@ func toolForExecutable(base string) string {
 }
 
 // setupCommands are what agent-deck runs around a tool launch: cd -- <project>,
-// env files ([ -f … ] && source …), unset and export of its variables, the
-// per-session directory (mkdir), and the exit-receipt trailer (umask, printf,
-// exit). Their arguments are paths and variable names, never the tool.
+// env files ({ if [ -f … ]; then source … || :; else printf …; fi; }), unset
+// and export of its variables, the per-session directory (mkdir), and the
+// exit-receipt trailer (umask, printf, exit). Their arguments are paths and
+// variable names, never the tool.
 var setupCommands = map[string]bool{
 	"cd": true, "export": true, "unset": true, "source": true, ".": true,
 	"[": true, "mkdir": true, "umask": true, "printf": true, "exit": true,
+	":": true,
 }
 
 // launchCommands drops agent-deck's setup commands from a launch chain and
@@ -400,15 +402,23 @@ func shellScript(words []string) (string, bool) {
 
 // isSetupCommand reports whether a simple command only prepares the pane: a
 // bare assignment (session_dir=…, code=$?) or one of setupCommands, ignoring a
-// subshell's opening parenthesis.
+// subshell's opening parenthesis and the shell words that open or close a
+// group or an if (an env file step is
+// `{ if [ -f F ]; then source F || :; else printf … >&2; fi; }`).
 func isSetupCommand(words []string) bool {
 	for _, word := range words {
-		if isShellAssignmentToken(word) {
+		if isShellAssignmentToken(word) || shellGroupWords[word] {
 			continue
 		}
 		return setupCommands[strings.TrimLeft(word, "({")]
 	}
 	return true
+}
+
+// shellGroupWords are reserved words that only open or close a group or an
+// if; the command after them decides.
+var shellGroupWords = map[string]bool{
+	"{": true, "}": true, "if": true, "then": true, "elif": true, "else": true, "fi": true,
 }
 
 // isOMPCommand recognizes only supported OMP launchers in command position.
