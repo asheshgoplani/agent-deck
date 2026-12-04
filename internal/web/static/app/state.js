@@ -258,6 +258,10 @@ export function applySettings(data) {
   if (typeof data.webMutations === 'boolean') {
     mutationsEnabledSignal.value = data.webMutations
   }
+  // A read-only server refuses every write, whatever webMutations says.
+  if (data.readOnly === true) {
+    mutationsEnabledSignal.value = false
+  }
   if (typeof data.toolFilter === 'boolean') {
     toolFilterSignal.value = data.toolFilter
   }
