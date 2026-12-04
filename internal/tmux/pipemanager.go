@@ -318,6 +318,44 @@ func (pm *PipeManager) RefreshAllPaneInfo() (map[string]PaneInfo, map[string]map
 	return result, windowTools, nil
 }
 
+// RefreshAllPaneAndActivityInfo sends a single list-panes command per distinct
+// socket through live control pipes to populate session activity, pane info,
+// and per-window tool caches in one round-trip.
+func (pm *PipeManager) RefreshAllPaneAndActivityInfo() (map[string]int64, map[string]PaneInfo, map[string]map[int]string, error) {
+	pm.mu.RLock()
+	pipes := selectPipesPerSocket(pm.pipes)
+	pm.mu.RUnlock()
+
+	if len(pipes) == 0 {
+		return nil, nil, nil, fmt.Errorf("no alive pipes available")
+	}
+
+	sessionCache := make(map[string]int64)
+	paneCache := make(map[string]PaneInfo)
+	windowTools := make(map[string]map[int]string)
+	var firstErr error
+	gotAny := false
+	cmd := `list-panes -a -F "` + tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}") + `"`
+	for _, pipe := range pipes {
+		output, err := pipe.SendCommand(cmd)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		gotAny = true
+		sc, pc, wt := parseListPanesWithActivityOutput(output)
+		maps.Copy(sessionCache, sc)
+		maps.Copy(paneCache, pc)
+		maps.Copy(windowTools, wt)
+	}
+	if !gotAny {
+		return nil, nil, nil, fmt.Errorf("list-panes via pipe: %w", firstErr)
+	}
+	return sessionCache, paneCache, windowTools, nil
+}
+
 // LastOutputTime returns the last output time for a session from its pipe.
 // Returns zero time if no pipe or no output recorded.
 func (pm *PipeManager) LastOutputTime(sessionName string) time.Time {

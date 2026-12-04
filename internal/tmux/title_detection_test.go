@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,4 +314,21 @@ func TestUpdateWindowToolCache(t *testing.T) {
 	windowToolCacheMu.Lock()
 	windowToolCacheData = nil
 	windowToolCacheMu.Unlock()
+}
+
+func TestParseListPanesWithActivityOutput(t *testing.T) {
+	out := strings.Join([]string{
+		"sess_a|1700000100|claude|0|0|0|✳ Task | with pipe",
+		"sess_a|1700000250|bash|0|1|0|second window",
+		"sess_b|1700000050|zsh|1|0|0|dead pane",
+		"malformed_line",
+	}, "\n")
+
+	sessions, panes, tools := parseListPanesWithActivityOutput(out)
+
+	assert.Equal(t, int64(1700000250), sessions["sess_a"], "session activity should be max across windows")
+	assert.Equal(t, int64(1700000050), sessions["sess_b"])
+	assert.Equal(t, PaneInfo{Title: "✳ Task | with pipe", CurrentCommand: "claude", Dead: false}, panes["sess_a"])
+	assert.Equal(t, PaneInfo{Title: "dead pane", CurrentCommand: "zsh", Dead: true}, panes["sess_b"])
+	assert.Equal(t, "claude", tools["sess_a"][0])
 }

@@ -191,6 +191,133 @@ func RefreshPaneInfoCache() {
 	updateWindowToolCache(windowTools)
 }
 
+// RefreshSessionAndPaneCaches updates session existence/activity, pane
+// title/command/dead state, and per-window tool caches in a SINGLE
+// `tmux list-panes -a -F ...` call (issue #3419). Callers that do not need
+// windowCacheData (such as `agent-deck web` menu snapshots) avoid spawning
+// both `list-windows -a` and `list-panes -a` on every tick.
+//
+// Tries PipeManager first (zero subprocess), falls back to subprocess.
+func RefreshSessionAndPaneCaches() {
+	if pm := GetPipeManager(); pm != nil {
+		if activities, info, windowTools, err := pm.RefreshAllPaneAndActivityInfo(); err == nil && len(info) > 0 {
+			now := time.Now()
+			sessionCacheMu.Lock()
+			sessionCacheData = activities
+			sessionCacheTime = now
+			sessionCacheMu.Unlock()
+
+			paneCacheMu.Lock()
+			paneCacheData = info
+			paneCacheTime = now
+			paneCacheMu.Unlock()
+
+			updateWindowToolCache(windowTools)
+			return
+		}
+		statusLog.Debug("session_pane_cache_subprocess_fallback")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
+	// other field is a sanitized name, integer, or 0/1 flag that cannot
+	// contain tmuxFieldSep.
+	cmd := tmuxExecContext(ctx, DefaultSocketName(),
+		"list-panes", "-a", "-F",
+		tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
+	output, err := commandOutput(cmd)
+	if err != nil && ctx.Err() == nil {
+		noteNoServer(DefaultSocketName(), err)
+	}
+	if err != nil && ctx.Err() == nil && isEmptyTmuxServerResult(err) {
+		output, err = nil, nil
+	}
+	if err != nil {
+		statusLog.Debug("session_pane_cache_refresh_failed", "error", err)
+		sessionCacheMu.Lock()
+		sessionCacheData = nil
+		sessionCacheTime = time.Time{}
+		sessionCacheMu.Unlock()
+		return
+	}
+
+	newSessions, newPanes, windowTools := parseListPanesWithActivityOutput(string(output))
+	now := time.Now()
+
+	sessionCacheMu.Lock()
+	sessionCacheData = newSessions
+	sessionCacheTime = now
+	sessionCacheMu.Unlock()
+
+	paneCacheMu.Lock()
+	paneCacheData = newPanes
+	paneCacheTime = now
+	paneCacheMu.Unlock()
+
+	updateWindowToolCache(windowTools)
+}
+
+// parseListPanesWithActivityOutput parses `tmux list-panes -a` output in the
+// 7-field format tmuxFmt("#{session_name}", "#{window_activity}",
+// "#{pane_current_command}", "#{pane_dead}", "#{window_index}",
+// "#{pane_index}", "#{pane_title}"). pane_title is last so a tmuxFieldSep
+// inside it survives SplitN. Returns session-level max activity, per-session
+// primary PaneInfo, and the session→windowIndex→tool map.
+func parseListPanesWithActivityOutput(output string) (map[string]int64, map[string]PaneInfo, map[string]map[int]string) {
+	sessionCache := make(map[string]int64)
+	paneCache := make(map[string]PaneInfo)
+	windowTools := make(map[string]map[int]string)
+	seenWindowTool := make(map[string]bool)
+
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, tmuxFieldSep, 7)
+		if len(parts) != 7 {
+			continue
+		}
+		name := parts[0]
+		var activity int64
+		_, _ = fmt.Sscanf(parts[1], "%d", &activity)
+		paneCommand := parts[2]
+		paneDead := parts[3]
+		windowIndex := parts[4]
+		paneTitle := parts[6]
+
+		if existing, ok := sessionCache[name]; !ok || activity > existing {
+			sessionCache[name] = activity
+		}
+
+		windowKey := name + tmuxFieldSep + windowIndex
+		if !seenWindowTool[windowKey] {
+			seenWindowTool[windowKey] = true
+			var winIdx int
+			_, _ = fmt.Sscanf(windowIndex, "%d", &winIdx)
+			tool := detectToolFromCommand(paneCommand)
+			if tool == "" {
+				tool = detectToolFromCommand(paneTitle)
+			}
+			if tool != "" {
+				if windowTools[name] == nil {
+					windowTools[name] = make(map[int]string)
+				}
+				windowTools[name][winIdx] = tool
+			}
+		}
+
+		if _, seen := paneCache[name]; !seen {
+			paneCache[name] = PaneInfo{
+				Title:          paneTitle,
+				CurrentCommand: paneCommand,
+				Dead:           paneDead == "1",
+			}
+		}
+	}
+	return sessionCache, paneCache, windowTools
+}
+
 // parseListPanesOutput parses `tmux list-panes -a` output in the format
 // tmuxFmt("#{session_name}", "#{pane_current_command}", "#{pane_dead}",
 // "#{window_index}", "#{pane_index}", "#{pane_title}"). pane_title is last so a

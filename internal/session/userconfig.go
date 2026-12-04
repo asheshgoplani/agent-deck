@@ -1147,6 +1147,20 @@ type WebSettings struct {
 	// instead of the desktop panes. nil (omitted) defaults to false. The
 	// --phone-view flag, when given, overrides it for one run.
 	PhoneView *bool `toml:"phone_view,omitempty"`
+
+	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
+	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
+	// default 10 s, which backs off exponentially up to 60 s while unchanged.
+	QuietRecheckSeconds int `toml:"quiet_recheck_s,omitempty"`
+}
+
+// GetQuietRecheckInterval resolves [web].quiet_recheck_s; returns 0 when unset
+// or non-positive so callers use the default backoff floor (10 s).
+func (w WebSettings) GetQuietRecheckInterval() time.Duration {
+	if w.QuietRecheckSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(w.QuietRecheckSeconds) * time.Second
 }
 
 // SecuritySettings is the [security] table.
