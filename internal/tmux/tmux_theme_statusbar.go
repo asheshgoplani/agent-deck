@@ -10,7 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
-	dark "github.com/thiagokokada/dark-mode-go"
+	"github.com/asheshgoplani/agent-deck/internal/darkmode"
 )
 
 type tmuxThemeStyle struct {
@@ -64,7 +64,7 @@ func resolvedAgentDeckTheme() string {
 		}
 	}
 
-	isDark, err := dark.IsDarkMode()
+	isDark, err := darkmode.IsDarkMode()
 	if err != nil {
 		return "dark"
 	}
