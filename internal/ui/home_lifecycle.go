@@ -741,8 +741,18 @@ type remoteSessionRestartedMsg struct {
 	remoteName string
 	sessionID  string
 	title      string
+	action     remoteRestartAction
 	err        error
 }
+
+type remoteRestartAction int
+
+const (
+	remoteRestartNormally remoteRestartAction = iota
+	remoteRestartAndOpen
+	remoteRestartAndAttachSSH
+	remoteRestartFresh
+)
 
 func remoteRestartAnimationID(remoteName, sessionID string) string {
 	return "remote:" + remoteName + ":" + sessionID
@@ -972,33 +982,31 @@ func (h *Home) forkRemoteSession(remoteName, sessionID, title string) tea.Cmd {
 }
 
 // restartRemoteSession restarts a remote session.
-func (h *Home) restartRemoteSession(remoteName, sessionID, title string) tea.Cmd {
+func (h *Home) restartRemoteSession(remoteName, sessionID, title string, action remoteRestartAction) tea.Cmd {
+	restartID := remoteRestartAnimationID(remoteName, sessionID)
+	if _, restarting := h.remoteRestarting[restartID]; restarting {
+		h.setError(fmt.Errorf("remote session is restarting, please wait..."))
+		return nil
+	}
+	h.remoteRestarting[restartID] = struct{}{}
+	h.resumingSessions[restartID] = time.Now()
 	h.markRemoteAction(remoteName, "restart", sessionID)
 	h.setRemotePending(sessionID, "restarting…")
 	return func() tea.Msg {
-		config, err := session.LoadUserConfig()
-		if err != nil || config == nil || config.Remotes == nil {
-			return remoteSessionRestartedMsg{
-				remoteName: remoteName,
-				sessionID:  sessionID,
-				title:      title,
-				err:        fmt.Errorf("failed to load remote config"),
-			}
+		msg := remoteSessionRestartedMsg{remoteName: remoteName, sessionID: sessionID, title: title, action: action}
+		runner, err := remoteRunnerFor(remoteName)
+		if err != nil {
+			msg.err = err
+			return msg
 		}
-		rc, ok := config.Remotes[remoteName]
-		if !ok {
-			return remoteSessionRestartedMsg{
-				remoteName: remoteName,
-				sessionID:  sessionID,
-				title:      title,
-				err:        fmt.Errorf("remote '%s' not found", remoteName),
-			}
-		}
-		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(h.ctx, 20*time.Second)
 		defer cancel()
-		err = runner.RestartSession(ctx, sessionID)
-		return remoteSessionRestartedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
+		if action == remoteRestartNormally {
+			msg.err = runner.RestartSession(ctx, sessionID)
+		} else {
+			msg.err = runner.RestartStoppedSession(ctx, sessionID, action == remoteRestartFresh)
+		}
+		return msg
 	}
 }
 

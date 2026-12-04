@@ -121,24 +121,23 @@ func (h *Home) SelectRemoteSession(remote, id string) bool {
 }
 
 // openRemoteSessionRow is Enter on a remote session row, shared by the Enter
-// key and `session focus --remote --attach`. The classic layout attaches over
-// SSH. The embedded layout restarts a stopped session first (the row
-// refreshes when the remote confirms), then opens it in the embedded pane,
-// falling back to the SSH attach.
+// key and `session focus --remote --attach`. A stopped row must restart before
+// either layout can attach.
 func (h *Home) openRemoteSessionRow(remoteName string, rs *session.RemoteSessionInfo) tea.Cmd {
 	if rs == nil || h.showRemoteQueueNotice(remoteName, rs) {
 		return nil
 	}
-	if !h.embeddedLayout {
-		return h.attachRemoteSession(remoteName, rs.ID)
+	if remoteSessionIsStopped(rs) {
+		return h.restartRemoteSession(remoteName, rs.ID, rs.Title, remoteRestartAndOpen)
 	}
-	if strings.EqualFold(rs.Status, string(session.StatusStopped)) {
-		return h.restartRemoteSession(remoteName, rs.ID, rs.Title)
-	}
-	if h.enterEmbeddedMode() {
+	if h.embeddedLayout && h.enterEmbeddedMode() {
 		return h.startEmbeddedModeCmd()
 	}
 	return h.attachRemoteSession(remoteName, rs.ID)
+}
+
+func remoteSessionIsStopped(rs *session.RemoteSessionInfo) bool {
+	return rs != nil && strings.EqualFold(rs.Status, string(session.StatusStopped))
 }
 
 func remoteSessionIsQueued(rs *session.RemoteSessionInfo) bool {

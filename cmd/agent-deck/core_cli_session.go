@@ -205,6 +205,8 @@ func cliSessionRestart(profile string, args []string) {
 	force := fs.Bool("force", false, "Restart even if the session is already healthy and fresh (bypasses issue #30 guard)")
 	all := fs.Bool("all", false, "Restart all active sessions")
 	ifIdle := fs.Bool("if-idle", false, "Restart only if the session is idle at an empty prompt, checked under the send lock (skipped otherwise); a conductor gets no recovery turn")
+	ifStopped := fs.Bool("if-stopped", false, "Restart only if the session has no live pane and is not queued")
+	fresh := fs.Bool("fresh", false, "Start a new conversation (requires --if-stopped)")
 	envFlags := newEnvVarFlags()
 	fs.Var(envFlags, "env", "Environment variable in KEY=VALUE format for the restarted process (can be repeated)")
 
@@ -257,12 +259,14 @@ func cliSessionRestart(profile string, args []string) {
 	}
 
 	res := runCore(profile, &jsonOutput, core.IDSessionRestart, core.SessionRestartIn{
-		Profile: profile,
-		Session: fs.Arg(0),
-		All:     *all,
-		Force:   *force,
-		Env:     envFlags.Map(),
-		IfIdle:  *ifIdle,
+		Profile:   profile,
+		Session:   fs.Arg(0),
+		All:       *all,
+		Force:     *force,
+		Env:       envFlags.Map(),
+		IfIdle:    *ifIdle,
+		IfStopped: *ifStopped,
+		Fresh:     *fresh,
 	}, func(ev core.Event) {
 		if !human {
 			return

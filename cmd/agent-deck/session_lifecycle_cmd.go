@@ -829,6 +829,8 @@ func handleSessionRestart(profile string, args []string) {
 	force := fs.Bool("force", false, "Restart even if the session is already healthy and fresh (bypasses issue #30 guard)")
 	all := fs.Bool("all", false, "Restart all active sessions")
 	ifIdle := fs.Bool("if-idle", false, "Restart only if the session is idle at an empty prompt, checked under the send lock (skipped otherwise); a conductor gets no recovery turn")
+	ifStopped := fs.Bool("if-stopped", false, "Restart only if the session has no live pane and is not queued")
+	fresh := fs.Bool("fresh", false, "Start a new conversation (requires --if-stopped)")
 	envFlags := newEnvVarFlags()
 	fs.Var(envFlags, "env", "Environment variable in KEY=VALUE format for the restarted process (can be repeated)")
 
@@ -873,6 +875,11 @@ func handleSessionRestart(profile string, args []string) {
 	quietMode := *quiet || *quietShort
 	out := NewCLIOutput(*jsonOutput, quietMode)
 
+	if *ifStopped && (*all || *ifIdle) || *fresh && (!*ifStopped || len(envFlags.Map()) != 0) {
+		out.Error(session.StoppedRestartFlagError, ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+
 	// Load sessions
 	storage, instances, groups, err := loadSessionData(profile)
 	if err != nil {
@@ -912,6 +919,12 @@ func handleSessionRestart(profile string, args []string) {
 	// must not tear down the fresh scope. It reads the status list shows,
 	// not the stored one.
 	refreshLiveStatus([]*session.Instance{inst})
+	if *ifStopped {
+		if err := inst.CheckStoppedRestart(*fresh); err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
 	if skip, reason := session.ShouldSkipRestart(inst, time.Now(), *force || len(envFlags.Map()) > 0); skip {
 		data := map[string]interface{}{
 			"success": true,
@@ -959,7 +972,13 @@ func handleSessionRestart(profile string, args []string) {
 	// a failed restart restores the exact archive timestamp.
 	var spawnErr error
 	unarchived, err := session.UnarchiveAround(inst, "restart", storage.PersistArchived, func() error {
-		if restartErr := inst.RestartWithEnv(envFlags.Map()); restartErr != nil {
+		var restartErr error
+		if *fresh {
+			restartErr = inst.RestartFresh()
+		} else {
+			restartErr = inst.RestartWithEnv(envFlags.Map())
+		}
+		if restartErr != nil {
 			return restartErr
 		}
 		// #2099: confirm the new pane is actually there before reporting success.
