@@ -64,6 +64,7 @@ func (c Config) confirmLinkOpen() bool {
 type Server struct {
 	stateServerFields
 	remoteForwardFields
+	staticTreeState
 
 	cfg         Config
 	httpServer  *http.Server
