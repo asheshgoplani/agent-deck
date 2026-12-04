@@ -7,7 +7,19 @@
 # resolve or explain every WARN in the PR body.
 #
 # Usage:   scripts/self-check.sh [pr-body.md]
+#          scripts/self-check.sh --pr-body [pr-body.md]
+#          scripts/self-check.sh --in-docker [pr-body.md]
+#          scripts/self-check.sh --pr-body --marker-only pr-body.md
 #          (run from anywhere inside the agent-deck repo)
+#          --in-docker runs the Docker command below (the one the host run
+#          prints) instead of printing it: the whole check, go test included,
+#          inside a throwaway container. pr-ready.sh uses it for its tests step.
+#          --marker-only (with --pr-body) refreshes the marker and stops.
+#          --pr-body writes or refreshes the gate marker line (last line) in the
+#          PR body draft from `node .github/scripts/pr-check.mjs marker`, creating
+#          the draft from .github/PULL_REQUEST_TEMPLATE.md when it is missing, then
+#          runs the full check. The PR-body lint runs pr-check.mjs check-body (the
+#          same rules the server pr-check applies) when node is installed.
 # Env:     BASE_REF=origin/main   comparison base
 #          REPRO_REPORT=<json>   validate a repro evidence manifest (references/repro-contract.md) for a bug fix
 #          FULL_TESTS=1           run the whole suite, not just touched packages
@@ -30,6 +42,17 @@
 
 set -u
 
+PR_BODY_MODE=0
+MARKER_ONLY=0
+IN_DOCKER=0
+if [ "${1:-}" = "--pr-body" ]; then
+  PR_BODY_MODE=1
+  shift
+  if [ "${1:-}" = "--marker-only" ]; then MARKER_ONLY=1; shift; fi
+elif [ "${1:-}" = "--in-docker" ]; then
+  IN_DOCKER=1
+  shift
+fi
 BODY_FILE="${1:-pr-body.md}"
 BASE_REF="${BASE_REF:-origin/main}"
 
@@ -41,6 +64,30 @@ SKIP() { printf 'skip  %-24s %s\n' "$1" "${2:-}"; skip=$((skip+1)); }
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not inside a git repo"; exit 2; }
 cd "$ROOT" || exit 2
+PR_CHECK_JS="$ROOT/.github/scripts/pr-check.mjs"
+HAVE_NODE=0
+command -v node >/dev/null 2>&1 && [ -f "$PR_CHECK_JS" ] && HAVE_NODE=1
+
+# --pr-body: write or refresh the gate marker as the last line of the draft.
+# The marker carries facts with a source (model from the session transcript or
+# ANTHROPIC_MODEL, tool, agent-deck version); every value is allowlisted by
+# pr-check.mjs. The AI box itself stays the human's claim.
+if [ "$PR_BODY_MODE" = 1 ]; then
+  if [ "$HAVE_NODE" != 1 ]; then
+    echo "--pr-body needs node (to run .github/scripts/pr-check.mjs); install node or add the marker by hand"; exit 2
+  fi
+  if [ ! -f "$BODY_FILE" ]; then
+    grep -v '^<!-- gate:' "$ROOT/.github/PULL_REQUEST_TEMPLATE.md" >"$BODY_FILE" || { echo "cannot create $BODY_FILE"; exit 2; }
+    echo "created $BODY_FILE from .github/PULL_REQUEST_TEMPLATE.md: fill every section"
+  fi
+  NEW_MARKER=$(node "$PR_CHECK_JS" marker "$BODY_FILE") || { echo "pr-check.mjs marker failed"; exit 2; }
+  # $(...) drops trailing blank lines; the old marker line(s) go, the new one is last.
+  KEPT=$(grep -v '^[[:space:]]*<!--[[:space:]]*gate:' "$BODY_FILE")
+  printf '%s\n\n%s\n' "$KEPT" "$NEW_MARKER" >"$BODY_FILE"
+  echo "marker written to $BODY_FILE: $NEW_MARKER"
+  [ "$MARKER_ONLY" = 1 ] && exit 0
+fi
+
 MB=$(git merge-base HEAD "$BASE_REF" 2>/dev/null) || { echo "no merge-base with $BASE_REF — run: git fetch origin main"; exit 2; }
 
 CHANGED_ALL=$(git diff --name-only "$MB" HEAD)
@@ -72,34 +119,69 @@ in_container && IN_CONTAINER=1
 TESTS_GATED=0
 NO_CONTAINER_MSG="not run: no container detected; go test only runs in a container, use the Docker command printed below"
 
-# Print a copy-paste command that reruns this script inside a throwaway container:
-# read-only source mount copied to /tmp, throwaway HOME and XDG dirs.
-docker_command() {
-  local img gover body_mount="" body_arg="" common_mount="" envs="" v
+# The command that reruns this script inside a throwaway container: read-only
+# source mount copied to /tmp, throwaway HOME and XDG dirs. It is built as an
+# argument array (DOCKER_ARGV), so --in-docker runs it with no eval and no
+# value (SELF_CHECK_IMAGE, BASE_REF, paths) is ever read as shell code.
+docker_argv() {
+  local img gover v gitdir commondir
   gover=$(awk '$1 == "go" { split($2, p, "."); print p[1] "." p[2]; exit }' "$ROOT/go.mod" 2>/dev/null)
   img="${SELF_CHECK_IMAGE:-golang:${gover:-latest}}"
-  if [ -f "$BODY_FILE" ]; then
-    body_mount=" --mount type=bind,src=$(printf '%q' "$(cd "$(dirname "$BODY_FILE")" && pwd)/$(basename "$BODY_FILE")"),dst=/tmp/pr-body.md,readonly"
-    body_arg=" /tmp/pr-body.md"
-  fi
+  local mounts="type=bind,src=$ROOT,dst=/src,readonly" body_arg=""
+  DOCKER_ARGV=(docker run --rm --mount "$mounts")
   # A linked worktree's .git file points into the main clone's git dir: mount it at the same path.
-  local gitdir commondir
   gitdir=$(cd "$(git rev-parse --git-dir)" && pwd); commondir=$(cd "$(git rev-parse --git-common-dir)" && pwd)
   if [ "$gitdir" != "$commondir" ]; then
-    common_mount=" --mount type=bind,src=$(printf '%q' "$commondir"),dst=$(printf '%q' "$commondir"),readonly"
+    DOCKER_ARGV+=(--mount "type=bind,src=$commondir,dst=$commondir,readonly")
   fi
+  if [ -f "$BODY_FILE" ]; then
+    DOCKER_ARGV+=(--mount "type=bind,src=$(cd "$(dirname "$BODY_FILE")" && pwd)/$(basename "$BODY_FILE"),dst=/tmp/pr-body.md,readonly")
+    body_arg=" /tmp/pr-body.md"
+  fi
+  DOCKER_ARGV+=(-e AGENTDECK_TEST_CONTAINER=1 -e HOME=/tmp/home -e XDG_CONFIG_HOME=/tmp/xdg/config
+    -e XDG_DATA_HOME=/tmp/xdg/data -e XDG_CACHE_HOME=/tmp/xdg/cache -e XDG_STATE_HOME=/tmp/xdg/state
+    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e "GIT_CONFIG_VALUE_0=*"
+    -e "BASE_REF=$BASE_REF")
   for v in FULL_TESTS LINKED_ISSUE SKIP_REVERT_CHECK; do
-    [ -n "${!v:-}" ] && envs="$envs -e $v=$(printf '%q' "${!v}")"
+    [ -n "${!v:-}" ] && DOCKER_ARGV+=(-e "$v=${!v}")
   done
-  printf '  docker run --rm \\\n'
-  printf '    --mount type=bind,src=%s,dst=/src,readonly%s%s \\\n' "$(printf '%q' "$ROOT")" "$common_mount" "$body_mount"
-  printf '    -e AGENTDECK_TEST_CONTAINER=1 -e HOME=/tmp/home -e XDG_CONFIG_HOME=/tmp/xdg/config \\\n'
-  printf '    -e XDG_DATA_HOME=/tmp/xdg/data -e XDG_CACHE_HOME=/tmp/xdg/cache -e XDG_STATE_HOME=/tmp/xdg/state \\\n'
-  printf "    -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \\\\\n"
-  printf '    -e BASE_REF=%s%s \\\n' "$(printf '%q' "$BASE_REF")" "$envs"
-  printf "    %s bash -c 'mkdir -p \"\$HOME\" && cp -R /src /tmp/src && cd /tmp/src && (command -v tmux >/dev/null || (apt-get update -qq && apt-get install -y -qq tmux >/dev/null)) && %s%s'\n" \
-    "$img" "$SELF_REL" "$body_arg"
+  # The inner script is a fixed string: no value above is spliced into it.
+  DOCKER_IMG_AT=${#DOCKER_ARGV[@]}
+  DOCKER_ARGV+=("$img" bash -c "mkdir -p \"\$HOME\" && cp -R /src /tmp/src && cd /tmp/src && (command -v tmux >/dev/null || (apt-get update -qq && apt-get install -y -qq tmux >/dev/null)) && $SELF_REL$body_arg")
 }
+
+# shq: one word, quoted for a POSIX shell only when it needs it.
+shq() {
+  case "$1" in
+    *[!A-Za-z0-9_./:=,@+%-]*|'') printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Print DOCKER_ARGV as a copy-paste command, one option per line.
+docker_command() {
+  local i a out="  docker"
+  docker_argv
+  for ((i = 1; i < ${#DOCKER_ARGV[@]}; i++)); do
+    a=${DOCKER_ARGV[$i]}
+    if [ "$a" = --mount ] || [ "$a" = -e ] || [ "$i" = "$DOCKER_IMG_AT" ]; then
+      out="$out \\"$'\n'"    $(shq "$a")"
+    else
+      out="$out $(shq "$a")"
+    fi
+  done
+  printf '%s\n' "$out"
+}
+
+# --in-docker: run that command here instead of printing it. Its exit status
+# is the in-container self-check's.
+if [ "$IN_DOCKER" = 1 ]; then
+  command -v docker >/dev/null 2>&1 || { echo "--in-docker: docker is not installed"; exit 3; }
+  echo "== running the self-check inside a throwaway container =="
+  docker_argv
+  "${DOCKER_ARGV[@]}"
+  exit $?
+fi
 
 # Sandbox: throwaway HOME + cleared XDG, but keep Go caches so runs stay fast.
 SANDBOX_HOME=$(mktemp -d)
@@ -164,8 +246,10 @@ if [ -n "$GO_CHANGED" ] && [ "$HAVE_GO" = 1 ]; then
   if [ -n "$GO_PROD_CHANGED" ] && [ -n "$GO_TESTS_CHANGED" ] && [ "${SKIP_REVERT_CHECK:-0}" != 1 ] && [ "$IN_CONTAINER" != 1 ]; then
     WARN revert-check "$NO_CONTAINER_MSG"; TESTS_GATED=1
   elif [ -n "$GO_PROD_CHANGED" ] && [ -n "$GO_TESTS_CHANGED" ] && [ "${SKIP_REVERT_CHECK:-0}" != 1 ]; then
+    # The base tree comes from git archive, not git worktree add: in the
+    # container a linked worktree's git dir is mounted read-only.
     WT=$(mktemp -d)/wt
-    if git worktree add -q "$WT" "$MB" 2>/dev/null; then
+    if mkdir -p "$WT" && git archive --format=tar -o "$WT.tar" "$MB" 2>/dev/null && tar -xf "$WT.tar" -C "$WT"; then
       RC_OK=1
       for f in $GO_TESTS_CHANGED; do
         mkdir -p "$WT/$(dirname "$f")"; cp "$f" "$WT/$f"
@@ -178,10 +262,11 @@ if [ -n "$GO_CHANGED" ] && [ "$HAVE_GO" = 1 ]; then
         if echo "$OUT" | grep -q 'build failed\|cannot find\|undefined:'; then
           WARN revert-check "tests do not compile on base (new symbols) — acceptable, but note it in Evidence"
         else
-          PASS revert-check "tests fail without the change, as they should"
+          RED_TESTS=$(printf '%s\n' "$OUT" | sed -nE 's/^[[:space:]]*--- FAIL: ([A-Za-z0-9_/]+).*/\1/p' | sort -u | head -5 | tr '\n' ' ')
+          PASS revert-check "tests fail without the change, as they should${RED_TESTS:+: ${RED_TESTS% }}"
         fi
       fi
-      git worktree remove -f "$WT" 2>/dev/null; rm -rf "$(dirname "$WT")" 2>/dev/null
+      rm -rf "$(dirname "$WT")" 2>/dev/null
       : "$RC_OK"
     else
       WARN revert-check "could not create base worktree — run manually: revert non-test hunks, re-run tests, expect failure"
@@ -274,10 +359,54 @@ HITS=$(printf '%s\n' "$PROD_ADDED" | grep -nE 'exec\.Command(Context)?\([^)]*(\+
 if [ -n "$HITS" ]; then WARN constructed-exec "exec of a constructed string — pass validated argv, never a shell-interpolated string: $HITS"; fi
 
 # --------------------------------------------------------------- PR-body lint
-# Mirrors .github/workflows/pr-intake.yml checks 1-3 + the INTAKE.md marker contract.
+# With node: .github/scripts/pr-check.mjs check-body, the same parser and rules
+# as the server pr-check. Without node: the bash lint below, which mirrors
+# .github/workflows/pr-intake.yml checks 1-3 + the INTAKE.md marker contract.
 if [ ! -f "$BODY_FILE" ]; then
   WARN pr-body "no PR body draft at '$BODY_FILE' — write one from skills/agent-deck/references/contributing-pr-body-template.md, then re-run: self-check.sh $BODY_FILE"
+elif [ "$HAVE_NODE" = 1 ]; then
+  BODY=$(cat "$BODY_FILE")
+  meaningful() {  # strip HTML comments, checkbox lines, blanks
+    printf '%s\n' "$1" | perl -0pe 's/<!--.*?-->//gs' | grep -vE '^[-*][[:space:]]*\[[ xX]\]' | grep -q '[^[:space:]]'
+  }
+  PC_OUT=$(node "$PR_CHECK_JS" check-body "$BODY_FILE" 2>&1); PC_RC=$?
+  if [ "$PC_RC" -gt 1 ]; then
+    FAIL pr-check "pr-check.mjs check-body failed: $(printf '%s' "$PC_OUT" | head -2 | tr '\n' ' ')"
+  else
+    while IFS= read -r pc_line; do
+      pc_status=${pc_line%% *}; pc_rest=${pc_line#* }; pc_id=${pc_rest%% *}; pc_msg=${pc_rest#* }
+      case "$pc_status" in
+        ok) PASS "pr-check/$pc_id" ;;
+        return) FAIL "pr-check/$pc_id" "$pc_msg" ;;
+        ai) AI_KIND=$pc_id ;;
+      esac
+    done <<<"$PC_OUT"
+  fi
+  # Section content beyond pr-check: evidence is a WARN for behaviour changes.
+  EVIDENCE=$(printf '%s\n' "$BODY" | awk '/^## / { f = ($0 == "## Evidence") ? 1 : 0; next } f { print }')
+  if meaningful "$EVIDENCE"; then PASS evidence
+  else WARN evidence "empty — required for behavior changes: real output, capture, or before/after logs (mock-only proof is insufficient)"; fi
+  # Marker hygiene (self-check only: the server reads the marker as
+  # information and never fails on it). Same FAILs as the bash lint below.
+  MARKER=$(printf '%s\n' "$BODY" | grep -E '^[[:space:]]*<!--[[:space:]]*gate:' | tail -1 | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  LAST_LINE=$(printf '%s\n' "$BODY" | grep -v '^[[:space:]]*$' | tail -1 | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  M_AI=$(printf '%s' "$MARKER" | sed -nE 's/.*gate:ai=([^ ]+).*/\1/p')
+  if [ -n "$MARKER" ] && printf '%s' "$MARKER" | grep -q '<[a-z|-]*>'; then
+    FAIL gate-marker "marker still has template placeholders — run: $SELF_REL --pr-body $BODY_FILE"
+  elif [ -z "$MARKER" ] || ! printf '%s' "$MARKER" | grep -q 'model_src='; then
+    WARN gate-marker "no gate marker with model_src — run: $SELF_REL --pr-body $BODY_FILE"
+  elif [ -n "${AI_KIND:-}" ] && [ -n "$M_AI" ] && [ "$M_AI" != "$AI_KIND" ]; then
+    FAIL gate-marker "marker says ai=$M_AI but the checked box says $AI_KIND — run: $SELF_REL --pr-body $BODY_FILE (visible sections are authoritative)"
+  elif [ "$LAST_LINE" != "$MARKER" ]; then
+    WARN gate-marker "marker present but not the last line of the body — run: $SELF_REL --pr-body $BODY_FILE"
+  else
+    PASS gate-marker
+  fi
+  if printf '%s\n' "$BODY" | grep -qE 'CRITICAL|URGENT|\bSECURITY\b'; then
+    WARN urgency-language "urgency language in the body — without a concrete repro this trips the slop check; real vulnerabilities go through SECURITY.md privately"
+  fi
 else
+  WARN pr-check "node not found: using the bash PR-body lint, which can disagree with the server pr-check; install node for the same result"
   BODY=$(cat "$BODY_FILE")
   section() {  # text of "## <h>" up to next "## "
     printf '%s\n' "$BODY" | awk -v h="## $1" '
