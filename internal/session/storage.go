@@ -1812,6 +1812,9 @@ func (s *Storage) GetFileMtime() (time.Time, error) {
 
 // convertToInstances converts StorageData to Instance slice
 func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupData, error) {
+	// Every session below reads config.toml through several helpers; check
+	// the file once for the whole conversion.
+	defer HoldUserConfig()()
 
 	// ═══════════════════════════════════════════════════════════════════
 	// MIGRATION: Convert old "My Sessions" paths to normalized "my-sessions"
