@@ -1861,7 +1861,7 @@ func (i *Instance) Start() (startErr error) {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
 		i.recordPrepareFailure(command, err)
-		return err
+		return i.spawnPromptError(err)
 	}
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -1888,18 +1888,22 @@ func (i *Instance) Start() (startErr error) {
 	if err != nil {
 		return err
 	}
+	// Spawn diagnostics keep no part of the command when the session carries
+	// a startup query or a replayed task (spawnDiagnosticCommand).
+	diagnosticCommand := i.spawnDiagnosticCommand(command)
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
+	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
-		i.recordTmuxStartFailure(command, err)
-		return fmt.Errorf("failed to start tmux session: %w", err)
+		i.recordTmuxStartFailure(diagnosticCommand, err)
+		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
@@ -1913,7 +1917,7 @@ func (i *Instance) Start() (startErr error) {
 	// #1873: record the durable ownership receipt — the pane process's pid
 	// bound to its start identity — before anything can die. This is the only
 	// moment at which the claim is provable.
-	i.claimOwnershipAtSpawn(command, gen, wake)
+	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake)
 
 	// #1580: watch for a fast death of the initial process (broken command,
 	// bad PATH, immediate non-zero exit). tmux tears the pane down on exit for
@@ -1936,7 +1940,7 @@ func (i *Instance) Start() (startErr error) {
 		// calling goroutine) makes the watcher's writes land in the HOME that
 		// was live when this session started, never whichever HOME happens to
 		// be live when the ticker next fires.
-		i.startFastDeathWatcher(command, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
+		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
 	}
 
 	// CFG-07: emit a single-shot log line documenting which priority level
@@ -2047,6 +2051,10 @@ func (i *Instance) Start() (startErr error) {
 	return nil
 }
 
+// startMessageSender delivers StartWithMessage's message once the agent is
+// ready. Tests replace it to make the delivery fail.
+var startMessageSender = (*Instance).sendMessageWhenReady
+
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt
 // This approach is more reliable than embedding send logic in the tmux command
@@ -2063,6 +2071,12 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return i.Start()
 	}
 	defer func() { i.recordTelemetryStartError(startErr) }()
+	// Every error this start returns may quote the message (or the startup
+	// query): a delivery failure, a wrapper or fork error. Callers log it,
+	// show it and write it to switch journals, so it is a spawn diagnostic
+	// and leaves with the prompt withheld. Deferred after the telemetry
+	// defer, so it runs first and telemetry records the redacted error too.
+	defer func() { startErr = i.spawnPromptError(startErr, message) }()
 	if i.leftQueue() {
 		defer func() {
 			if startErr == nil {
@@ -2290,10 +2304,10 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 
-	diagnosticCommand := command
-	if promptEmbeddedInCommand {
-		diagnosticCommand = redactEmbeddedSpawnPrompt(command, message)
-	}
+	// Spawn diagnostics keep no part of the command when the session carries
+	// a message, a startup query or a replayed task (spawnDiagnosticCommand),
+	// whether or not the message is embedded in it.
+	diagnosticCommand := i.spawnDiagnosticCommand(command, message)
 	probeTool, probeMarker := i.spawnToolLookup(command)
 	var containerName string
 	var err error
@@ -2301,8 +2315,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if err != nil {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
-		i.recordPrepareFailure(diagnosticCommand, err)
-		return err
+		i.recordPrepareFailure(diagnosticCommand, err, message)
+		return i.spawnPromptError(err, message)
 	}
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -2334,11 +2348,12 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.captureAntigravityForkKnownConversations()
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
+	i.armTmuxDiagnosticRedaction(message)
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
-		i.recordTmuxStartFailure(diagnosticCommand, err)
-		return fmt.Errorf("failed to start tmux session: %w", err)
+		i.recordTmuxStartFailure(diagnosticCommand, err, message)
+		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 
@@ -2349,13 +2364,13 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// #1873: claim the ownership receipt at spawn (sister path to Start()).
 	// The receipt is an on-disk diagnostic like the spawn-failure sidecar, so
 	// it records the prompt-redacted command (#2232), never the raw prompt.
-	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake)
+	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake, message)
 
 	// #1580: fast-death watcher (sister path to Start()).
 	if command != "" && !i.expectsFastExit() {
 		// See the matching comment in Start(): resolve the write targets — and
 		// subscribe to the wake — here, not inside the never-joined goroutine.
-		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
+		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker, message)
 	}
 
 	// CFG-07: emit a single-shot log line documenting which priority level
@@ -2448,7 +2463,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 	if message != "" && !promptEmbeddedInCommand {
-		return i.sendMessageWhenReady(message)
+		return i.spawnPromptError(startMessageSender(i, message), message)
 	}
 
 	return nil
