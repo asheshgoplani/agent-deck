@@ -581,6 +581,16 @@ func (i *Instance) buildAntigravityResumeCommand() string {
 	return command
 }
 
+// buildAntigravityLaunchCommand wraps an Antigravity command with the
+// configured env sources plus AGENTDECK_INSTANCE_ID / AGENTDECK_PROFILE exports
+// so agy and any lifecycle hooks it spawns inherit them even when tmux starts
+// the command as the initial pane process before SetEnvironment runs (#3416).
+func (i *Instance) buildAntigravityLaunchCommand(cmd string) string {
+	envPrefix := fmt.Sprintf("export AGENTDECK_INSTANCE_ID=%s; export AGENTDECK_PROFILE=%s; ",
+		shellescape.Quote(i.ID), shellescape.Quote(sessionProfileEnvValue()))
+	return i.buildEnvSourceCommand() + envPrefix + cmd
+}
+
 func antigravityDataDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {

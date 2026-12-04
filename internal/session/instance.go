@@ -1743,7 +1743,7 @@ func (i *Instance) Start() (startErr error) {
 	case i.Tool == "antigravity":
 		i.AntigravityStartedAt = time.Now().UnixMilli()
 		if i.IsForkAwaitingStart {
-			command = i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
@@ -1751,7 +1751,7 @@ func (i *Instance) Start() (startErr error) {
 				slog.String("reason", "fork_awaiting_start"))
 			break
 		}
-		command = i.buildEnvSourceCommand() + i.buildAntigravityResumeCommand()
+		command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
 	case i.Tool == "copilot":
 		command = buildCopilotCommand(i)
 		// Record start time for session ID detection (Unix millis)
@@ -2186,7 +2186,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		command = i.buildGeminiCommand(i.Command)
 	case i.Tool == "antigravity":
 		if i.IsForkAwaitingStart {
-			command = i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
 			i.AntigravityStartedAt = time.Now().UnixMilli()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
@@ -2196,7 +2196,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			break
 		}
 		command, promptEmbeddedInCommand = i.buildAntigravityCommandWithPrompt(message)
-		command = i.buildEnvSourceCommand() + command
+		command = i.buildAntigravityLaunchCommand(command)
 	case i.Tool == "opencode":
 		if i.IsForkAwaitingStart {
 			command = i.buildOpenCodeCommand(i.consumeForkStartCommand())
@@ -2837,6 +2837,24 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.Status = StatusError
 		}
 		i.applyHookSessionIDLocked()
+		// Keep Antigravity conversation ID discovery alive even when fresh hooks
+		// take the fast path, so resume/fork bindings are not starved while the
+		// session is actively emitting hooks (#3416).
+		if syncMetadata && pass.IsAntigravityCompatible(i.Tool) && (i.Status == StatusRunning || i.Status == StatusWaiting) {
+			interval := 2 * time.Second
+			if i.AntigravitySessionID == "" {
+				interval = 500 * time.Millisecond
+			}
+			if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
+				i.lastSessionMetaSync = time.Now()
+				i.mu.Unlock()
+				i.UpdateAntigravitySession()
+				i.mu.Lock()
+				if i.Status == StatusStopped {
+					return nil
+				}
+			}
+		}
 		// A1: For Hermes, run the gateway reachability check even on the fast path.
 		// Without this, a dead gateway can still report running/waiting for the full
 		// hook freshness window because the check below is skipped.
