@@ -768,6 +768,61 @@ func (i *Instance) CachedSubstate() Substate {
 	return i.reconcileSubstate(tmuxSess.CachedSubstate())
 }
 
+// ParsePersistedStatus validates a persisted row.Status string against the
+// known Status enum (issue #3420). Unknown or empty values return ("", false)
+// so callers can reject them and fall back to a full reload rather than
+// injecting unexpected values into in-memory state.
+func ParsePersistedStatus(raw string) (Status, bool) {
+	switch Status(raw) {
+	case StatusRunning, StatusWaiting, StatusIdle, StatusError, StatusStarting, StatusStopped:
+		return Status(raw), true
+	default:
+		return "", false
+	}
+}
+
+// ApplyObservedStatus applies a validated persisted runtime status in place
+// onto an existing Instance without reconstructing the registry (issue #3420),
+// reconciling tmux acknowledgment and transient probe clocks to match the full
+// load path (LoadWithGroupsSnapshot / convertToInstances / CarryOverReloadState).
+// Reports whether the instance status changed.
+func (i *Instance) ApplyObservedStatus(next Status) bool {
+	if i == nil {
+		return false
+	}
+	if _, ok := ParsePersistedStatus(string(next)); !ok {
+		return false
+	}
+	i.mu.Lock()
+	prev := i.Status
+	if prev == next {
+		i.mu.Unlock()
+		return false
+	}
+	i.Status = next
+	if next != StatusError && next != StatusStopped {
+		i.lastErrorCheck = time.Time{}
+	}
+	if next != StatusIdle {
+		i.lastIdleCheck = time.Time{}
+	}
+	tmuxSess := i.tmuxSession
+	i.mu.Unlock()
+
+	if tmuxSess != nil {
+		switch next {
+		case StatusRunning, StatusStarting, StatusWaiting:
+			// Running/starting is authoritative (never acknowledged); a newly
+			// observed waiting transition rebuilds unseen (matching
+			// convertToInstances).
+			tmuxSess.ResetAcknowledged()
+		case StatusIdle:
+			tmuxSess.Acknowledge()
+		}
+	}
+	return true
+}
+
 // ApplyObservedLastAccessed updates LastAccessedAt in place from a persisted
 // runtime observation without reconstructing the Instance (issue #3420).
 // Monotonic: an older timestamp never rewinds a newer local access. Reports

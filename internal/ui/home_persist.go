@@ -37,8 +37,9 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 // tool_data.hook_lag) from an observation-only watcher snapshot directly onto
 // existing in-memory Instances without reconstructing the registry or resetting
 // transient probe throttles (issue #3420). Returns false if the snapshot's
-// instance membership does not match h.instances, signaling the caller to fall
-// back to a full reload.
+// instance membership does not match h.instances or if any row carries an
+// unknown/invalid persisted status, signaling the caller to fall back to a
+// full reload before mutating any in-memory state.
 func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult) bool {
 	if snap == nil {
 		return false
@@ -49,6 +50,7 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 		return false
 	}
 	targets := make([]*session.Instance, len(snap.Instances))
+	statuses := make([]session.Status, len(snap.Instances))
 	for i, row := range snap.Instances {
 		if row == nil {
 			h.instancesMu.RUnlock()
@@ -59,7 +61,13 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 			h.instancesMu.RUnlock()
 			return false
 		}
+		parsedStatus, valid := session.ParsePersistedStatus(row.Status)
+		if !valid {
+			h.instancesMu.RUnlock()
+			return false
+		}
 		targets[i] = inst
+		statuses[i] = parsedStatus
 	}
 	snapshotInstances := make([]*session.Instance, len(h.instances))
 	copy(snapshotInstances, h.instances)
@@ -68,12 +76,8 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 	changed := false
 	for i, row := range snap.Instances {
 		inst := targets[i]
-		if row.Status != "" {
-			nextStatus := session.Status(row.Status)
-			if nextStatus != inst.GetStatusThreadSafe() {
-				inst.SetStatusThreadSafe(nextStatus)
-				changed = true
-			}
+		if inst.ApplyObservedStatus(statuses[i]) {
+			changed = true
 		}
 		if inst.ApplyObservedLastAccessed(row.LastAccessed) {
 			changed = true
@@ -84,7 +88,9 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 			}
 		}
 		if hookLagRaw := extractRawToolDataField(row.ToolData, "hook_lag"); len(hookLagRaw) > 0 {
-			inst.ApplyPersistedHookLag(hookLagRaw)
+			if inst.ApplyPersistedHookLag(hookLagRaw) {
+				changed = true
+			}
 		}
 	}
 	if changed {
@@ -92,6 +98,22 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 		h.cachedStatusCounts.valid.Store(false)
 	}
 	return true
+}
+
+// startWatcherReload arms the watcher reload gate, marks the UI reloading,
+// bumps reloadVersion to invalidate in-flight background saves, and issues one
+// ordered sessionLoadCmd (issue #3420).
+func (h *Home) startWatcherReload() tea.Cmd {
+	h.storageReloadInFlight = true
+	h.storageReloadDirty = false
+	h.reloadMu.Lock()
+	h.isReloading = true
+	h.reloadVersion++
+	h.reloadMu.Unlock()
+	state := h.preserveState()
+	cmd := h.sessionLoadCmd(&state, false)
+	h.storageReloadSeq = h.sessionLoadSequence
+	return cmd
 }
 
 // loadSessions loads sessions from storage and initializes the pool

@@ -410,6 +410,7 @@ type Home struct {
 	errTime             time.Time  // When error occurred (for auto-dismiss)
 	isReloading           bool       // Visual feedback during auto-reload
 	storageReloadInFlight bool       // True while a watcher-driven full load is in flight (issue #3420)
+	storageReloadSeq      uint64     // sessionLoadSequence of the active watcher-driven reload
 	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight load into one trailing reload
 	initialLoading        bool       // True until first loadSessionsMsg received (shows splash screen)
 	isQuitting          bool       // True when user pressed q, shows quitting splash
@@ -2589,13 +2590,29 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, tea.Batch(h.fetchPreview(inst, key, winIdx), h.scheduleEmbeddedRefresh())
 
 	case loadSessionsMsg:
-		if msg.loadSequence != 0 && (msg.loadSequence != h.sessionLoadSequence || msg.loadWatcher != h.storageWatcher) {
-			return h, nil
-		}
-		if msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket) {
+		staleSeq := msg.loadSequence != 0 && msg.loadSequence != h.sessionLoadSequence
+		staleWatcher := msg.loadSequence != 0 && msg.loadWatcher != h.storageWatcher
+		staleTicket := msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket)
+		if staleSeq || staleWatcher || staleTicket {
+			// Clear the in-flight reload gate whenever this stale completion
+			// corresponds to the active watcher-driven load so the gate can
+			// never remain stuck ignoring future reloads (issue #3420).
+			if h.storageReloadInFlight && (msg.loadSequence == 0 || msg.loadSequence == h.storageReloadSeq) {
+				h.storageReloadInFlight = false
+				h.storageReloadSeq = 0
+				trailingReload := h.storageReloadDirty
+				h.storageReloadDirty = false
+				h.reloadMu.Lock()
+				h.isReloading = false
+				h.reloadMu.Unlock()
+				if trailingReload {
+					return h, h.startWatcherReload()
+				}
+			}
 			return h, nil
 		}
 		h.storageReloadInFlight = false
+		h.storageReloadSeq = 0
 		trailingReload := h.storageReloadDirty
 		h.storageReloadDirty = false
 		if msg.watcherTicket != nil && h.storageWatcher != nil {
@@ -2910,13 +2927,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				followUpCmds = append(followUpCmds, h.fetchPreview(selected, selected.ID, -1))
 			}
 			if trailingReload {
-				h.storageReloadInFlight = true
-				h.reloadMu.Lock()
-				h.isReloading = true
-				h.reloadVersion++
-				h.reloadMu.Unlock()
-				state := h.preserveState()
-				followUpCmds = append(followUpCmds, h.sessionLoadCmd(&state, false))
+				followUpCmds = append(followUpCmds, h.startWatcherReload())
 			}
 			if len(followUpCmds) == 1 {
 				return h, followUpCmds[0]
@@ -2927,13 +2938,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 		if trailingReload {
-			h.storageReloadInFlight = true
-			h.reloadMu.Lock()
-			h.isReloading = true
-			h.reloadVersion++
-			h.reloadMu.Unlock()
-			state := h.preserveState()
-			return h, h.sessionLoadCmd(&state, false)
+			return h, h.startWatcherReload()
 		}
 		return h, nil
 
@@ -4307,17 +4312,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Show reload indicator and increment version to invalidate in-flight background saves
-		h.storageReloadInFlight = true
-		h.storageReloadDirty = false
-		h.reloadMu.Lock()
-		h.isReloading = true
-		h.reloadVersion++
-		h.reloadMu.Unlock()
-
-		// Preserve UI state before reload
-		state := h.preserveState()
-
-		cmd := h.sessionLoadCmd(&state, false)
+		cmd := h.startWatcherReload()
 
 		// Continue listening for next change
 		return h, tea.Batch(cmd, listenForReloads(h.storageWatcher))
