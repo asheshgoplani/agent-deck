@@ -188,6 +188,67 @@ func newIssue3419Fixture(t *testing.T, n int, baseActivity int64) (*issue3419Fix
 	return f, hooks
 }
 
+func (f *issue3419Fixture) addShellSession(t *testing.T, id string, baseActivity int64) {
+	t.Helper()
+	dbPath, err := session.GetDBPathForProfile(f.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := statedb.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	home, _ := os.UserHomeDir()
+	tmuxName := "agentdeck_" + id
+	if err := db.SaveInstance(&statedb.InstanceRow{
+		ID:             id,
+		Title:          "shell " + id,
+		ProjectPath:    home,
+		GroupPath:      "work/g-0",
+		Order:          len(f.panes),
+		Tool:           "shell",
+		Command:        "",
+		Status:         "idle",
+		TmuxSession:    tmuxName,
+		TmuxSocketName: f.socket,
+		CreatedAt:      time.Now().Add(-time.Hour),
+		ToolData:       json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.panes = append(f.panes, fakePane3419{
+		name:     tmuxName,
+		activity: baseActivity,
+		cmd:      "bash",
+		dead:     0,
+		title:    "bash",
+		content:  "$ \n",
+	})
+	f.n = len(f.panes)
+	f.mu.Unlock()
+	f.writeFiles(t)
+}
+
+func enableShellRunningIndicatorForTest(t *testing.T) {
+	t.Helper()
+	isoHome := t.TempDir()
+	t.Setenv("HOME", isoHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	cfgDir := filepath.Join(isoHome, ".agent-deck")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[status]\nshell_running_indicator = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+}
+
 func (f *issue3419Fixture) writeFiles(t *testing.T) {
 	t.Helper()
 	f.mu.Lock()
@@ -317,6 +378,126 @@ func TestIssue3419_QuietRecheckBackoffAndReset(t *testing.T) {
 	}
 }
 
+// TestIssue3419_QuietRecheckBackoffThroughRefreshPath exercises the real
+// SessionDataService.LoadMenuSnapshot -> refreshStatuses path across the full
+// exponential backoff schedule (10s -> 20s -> 40s -> 60s cap), verifies
+// status and quiet-probe state preservation (0 capture-pane on unchanged
+// rechecks), and verifies immediate reset back to 10s when a key field changes
+// (issue #3419 MINOR).
+func TestIssue3419_QuietRecheckBackoffThroughRefreshPath(t *testing.T) {
+	simNow := time.Now().Truncate(time.Second)
+	t0 := simNow
+	baseActivity := simNow.Add(-30 * time.Second).Unix()
+	f, hooks := newIssue3419Fixture(t, 2, baseActivity)
+
+	svc := NewSessionDataService(f.profile)
+	svc.now = func() time.Time { return simNow }
+	svc.loadHookStatuses = func() map[string]*session.HookStatus { return hooks }
+
+	readEntry := func(id string) (quietStatusEntry, bool) {
+		svc.quietStatus.mu.Lock()
+		defer svc.quietStatus.mu.Unlock()
+		e, ok := svc.quietStatus.entries[id]
+		return e, ok
+	}
+
+	// Tick at t=0: initial real check populates memo with 10s interval.
+	snap, err := svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatalf("t=0 LoadMenuSnapshot: %v", err)
+	}
+	initialStatus := menuSessionStatuses(snap)["q-0001"]
+	if !strings.HasPrefix(initialStatus, string(session.StatusWaiting)+"/") {
+		t.Fatalf("t=0 q-0001 status = %q, want waiting/*", initialStatus)
+	}
+	e, ok := readEntry("q-0001")
+	if !ok || !e.checkedAt.Equal(t0) || e.recheckInterval != 10*time.Second {
+		t.Fatalf("t=0 memo entry = (ok=%v checkedAt=%v interval=%v), want (true, %v, 10s)",
+			ok, e.checkedAt, e.recheckInterval, t0)
+	}
+
+	f.resetCalls(t)
+
+	steps := []struct {
+		offset       time.Duration
+		wantChecked  time.Duration
+		wantInterval time.Duration
+		desc         string
+	}{
+		{9 * time.Second, 0, 10 * time.Second, "+9s reuse"},
+		{10 * time.Second, 10 * time.Second, 20 * time.Second, "+10s forced recheck -> 20s"},
+		{29 * time.Second, 10 * time.Second, 20 * time.Second, "+29s reuse at 20s backoff"},
+		{30 * time.Second, 30 * time.Second, 40 * time.Second, "+30s forced recheck -> 40s"},
+		{69 * time.Second, 30 * time.Second, 40 * time.Second, "+69s reuse at 40s backoff"},
+		{70 * time.Second, 70 * time.Second, 60 * time.Second, "+70s forced recheck -> 60s cap"},
+		{129 * time.Second, 70 * time.Second, 60 * time.Second, "+129s reuse at 60s cap"},
+		{130 * time.Second, 130 * time.Second, 60 * time.Second, "+130s forced recheck stays capped at 60s"},
+		{189 * time.Second, 130 * time.Second, 60 * time.Second, "+189s reuse at 60s cap"},
+		{190 * time.Second, 190 * time.Second, 60 * time.Second, "+190s forced recheck stays capped at 60s"},
+	}
+
+	for _, st := range steps {
+		simNow = t0.Add(st.offset)
+		snap, err := svc.LoadMenuSnapshot()
+		if err != nil {
+			t.Fatalf("%s: LoadMenuSnapshot: %v", st.desc, err)
+		}
+		if got := menuSessionStatuses(snap)["q-0001"]; got != initialStatus {
+			t.Fatalf("%s: q-0001 status/substate = %q, want %q", st.desc, got, initialStatus)
+		}
+		e, ok := readEntry("q-0001")
+		if !ok {
+			t.Fatalf("%s: expected memo entry for q-0001", st.desc)
+		}
+		if !e.checkedAt.Equal(t0.Add(st.wantChecked)) || e.recheckInterval != st.wantInterval {
+			t.Fatalf("%s: got (checkedAt=+%v, interval=%v), want (+%v, %v)",
+				st.desc, e.checkedAt.Sub(t0), e.recheckInterval, st.wantChecked, st.wantInterval)
+		}
+	}
+
+	for _, c := range f.readCalls(t) {
+		if strings.Contains(c, "capture-pane") {
+			t.Fatalf("unexpected capture-pane during unchanged backoff schedule: %s", c)
+		}
+	}
+
+	// Any key change (e.g. pane title updates while staying waiting) resets backoff to 10s.
+	simNow = t0.Add(195 * time.Second)
+	f.panes[1].title = "✳ Finished updated task"
+	f.writeFiles(t)
+	snap, err = svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatalf("+195s change LoadMenuSnapshot: %v", err)
+	}
+	if got := menuSessionStatuses(snap)["q-0001"]; !strings.HasPrefix(got, string(session.StatusWaiting)+"/") {
+		t.Fatalf("+195s q-0001 status = %q, want waiting/*", got)
+	}
+	e, ok = readEntry("q-0001")
+	if !ok || !e.checkedAt.Equal(t0.Add(195*time.Second)) || e.recheckInterval != 10*time.Second {
+		t.Fatalf("+195s after change: got (ok=%v checkedAt=+%v interval=%v), want (true, +195s, 10s)",
+			ok, e.checkedAt.Sub(t0), e.recheckInterval)
+	}
+
+	// Verify next forced recheck runs 10s after the reset (not 60s).
+	simNow = t0.Add(204 * time.Second)
+	if _, err := svc.LoadMenuSnapshot(); err != nil {
+		t.Fatal(err)
+	}
+	e, _ = readEntry("q-0001")
+	if !e.checkedAt.Equal(t0.Add(195 * time.Second)) {
+		t.Fatalf("+204s should reuse after reset, got checkedAt=+%v", e.checkedAt.Sub(t0))
+	}
+	simNow = t0.Add(205 * time.Second)
+	if _, err := svc.LoadMenuSnapshot(); err != nil {
+		t.Fatal(err)
+	}
+	e, _ = readEntry("q-0001")
+	if !e.checkedAt.Equal(t0.Add(205*time.Second)) || e.recheckInterval != 20*time.Second {
+		t.Fatalf("+205s after reset: got (checkedAt=+%v interval=%v), want (+205s, 20s)",
+			e.checkedAt.Sub(t0), e.recheckInterval)
+	}
+}
+
 // TestIssue3419_57SessionsSteadyStateTmuxLaunches simulates 57 quiet sessions
 // polled once per second using a fake tmux binary that counts every launch.
 // Steady-state tmux launches/s must stay under 2.0/s (one batched list-panes -a
@@ -327,9 +508,11 @@ func TestIssue3419_57SessionsSteadyStateTmuxLaunches(t *testing.T) {
 		steadyTicks  = 180 // 3 minutes of 1 Hz polling
 		maxLaunchesS = 2.0
 	)
+	enableShellRunningIndicatorForTest(t)
 	simNow := time.Now()
 	baseActivity := simNow.Add(-30 * time.Second).Unix()
-	f, hooks := newIssue3419Fixture(t, sessions, baseActivity)
+	f, hooks := newIssue3419Fixture(t, sessions-1, baseActivity)
+	f.addShellSession(t, "q-shell", baseActivity)
 
 	svc := NewSessionDataService(f.profile)
 	svc.now = func() time.Time { return simNow }
@@ -385,6 +568,71 @@ func TestIssue3419_57SessionsSteadyStateTmuxLaunches(t *testing.T) {
 		t.Fatalf("steady-state tmux launches/s = %.2f, want < %.2f (total=%d over %ds)",
 			launchesPerSec, maxLaunchesS, len(calls), steadyTicks)
 	}
+
+	// After 180s steady state (all 57 sessions backed off to 60s), verify every
+	// watched quietStatusKey field (hook, title, command, activity) is detected
+	// immediately on the very next 1s tick (issue #3419 MINOR).
+	// 1) Hook change.
+	simNow = simNow.Add(time.Second)
+	hooks["q-0000"] = &session.HookStatus{
+		Status: "running", SessionID: "claude-0", Event: "UserPromptSubmit", UpdatedAt: simNow,
+	}
+	snap, err := svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := menuSessionStatuses(snap)["q-0000"]; got != string(session.StatusRunning)+"/" {
+		t.Fatalf("post-steady-state hook change: q-0000 status = %q, want running/", got)
+	}
+
+	// 2) Pane title change.
+	simNow = simNow.Add(time.Second)
+	f.panes[1].title = "⠋ Working on task"
+	f.writeFiles(t)
+	snap, err = svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := menuSessionStatuses(snap)["q-0001"]; got != string(session.StatusRunning)+"/" {
+		t.Fatalf("post-steady-state title change: q-0001 status = %q, want running/", got)
+	}
+
+	// 3) Foreground command change (shell session: bash -> node with unchanged title & activity).
+	simNow = simNow.Add(time.Second)
+	shellIdx := len(f.panes) - 1
+	f.panes[shellIdx].cmd = "node"
+	f.writeFiles(t)
+	snap, err = svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := menuSessionStatuses(snap)["q-shell"]; got != string(session.StatusRunning)+"/" {
+		t.Fatalf("post-steady-state command change: q-shell status = %q, want running/", got)
+	}
+
+	// 4) Pane activity change (triggers capture-pane and surfaces error banner).
+	simNow = simNow.Add(time.Second)
+	f.panes[3].activity = simNow.Unix()
+	f.panes[3].content = "API Error: 401 unauthorized\nPlease run /login\n"
+	f.writeFiles(t)
+	f.resetCalls(t)
+	snap, err = svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := menuSessionStatuses(snap)["q-0003"]; !strings.HasPrefix(got, string(session.StatusError)+"/") {
+		t.Fatalf("post-steady-state activity change: q-0003 status = %q, want error/*", got)
+	}
+	activityCaptured := false
+	for _, c := range f.readCalls(t) {
+		if strings.Contains(c, "capture-pane") && strings.Contains(c, "agentdeck_q-0003") {
+			activityCaptured = true
+			break
+		}
+	}
+	if !activityCaptured {
+		t.Fatalf("post-steady-state activity change did not trigger capture-pane for agentdeck_q-0003")
+	}
 }
 
 // TestIssue3419_StatusFlipsImmediatelyOnChange proves that even after a quiet
@@ -393,9 +641,11 @@ func TestIssue3419_57SessionsSteadyStateTmuxLaunches(t *testing.T) {
 // next 1s tick (well within the old 10s bound).
 func TestIssue3419_StatusFlipsImmediatelyOnChange(t *testing.T) {
 	const sessions = 6
+	enableShellRunningIndicatorForTest(t)
 	simNow := time.Now()
 	baseActivity := simNow.Add(-30 * time.Second).Unix()
 	f, hooks := newIssue3419Fixture(t, sessions, baseActivity)
+	f.addShellSession(t, "q-shell", baseActivity)
 
 	svc := NewSessionDataService(f.profile)
 	svc.now = func() time.Time { return simNow }
@@ -460,6 +710,37 @@ func TestIssue3419_StatusFlipsImmediatelyOnChange(t *testing.T) {
 	}
 	if !captured {
 		t.Fatalf("expected capture-pane for pane whose activity changed (agentdeck_q-0003); calls=%v", calls)
+	}
+
+	// 4. Foreground command change flips shell session from idle to running on
+	// the very next 1s tick (with unchanged title and activity), and also breaks
+	// the quiet memo for a Claude session (triggering a fresh capture-pane).
+	simNow = simNow.Add(time.Second)
+	shellIdx := len(f.panes) - 1
+	f.panes[shellIdx].cmd = "node"
+	f.panes[5].cmd = "python3"
+	f.panes[5].content = "API Error: 401 unauthorized\nPlease run /login\n"
+	f.writeFiles(t)
+	f.resetCalls(t)
+	snap, err = svc.LoadMenuSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := menuSessionStatuses(snap)["q-shell"]; got != string(session.StatusRunning)+"/" {
+		t.Fatalf("after foreground command change at 60s backoff: q-shell status = %q, want running/", got)
+	}
+	if got := menuSessionStatuses(snap)["q-0005"]; !strings.HasPrefix(got, string(session.StatusError)+"/") {
+		t.Fatalf("after Claude foreground command change at 60s backoff: q-0005 status = %q, want error/*", got)
+	}
+	cmdCaptured := false
+	for _, c := range f.readCalls(t) {
+		if strings.Contains(c, "capture-pane") && strings.Contains(c, "agentdeck_q-0005") {
+			cmdCaptured = true
+			break
+		}
+	}
+	if !cmdCaptured {
+		t.Fatalf("expected capture-pane when pane_current_command changed on agentdeck_q-0005")
 	}
 }
 
