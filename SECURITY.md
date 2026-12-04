@@ -9,6 +9,15 @@ Please report security issues privately via one of:
 
 Do not file public issues for security reports. We will respond within 7 days and coordinate a fix + disclosure timeline.
 
+## Securing your setup
+
+agent-deck is a research preview, provided as is under its license. You are
+responsible for securing your own environment: tokens, proxies and Tailscale
+Funnel, remote hosts and keys. The user guide
+[Securing your agent-deck setup](docs/guide/security.md) covers web tokens,
+remotes and SSH, chat bridges, file modes, updates, hooks and MCP servers, and
+untrusted repositories.
+
 ## Scope
 
 In scope: code in this repository, official release artifacts (GitHub releases + brew tap).
