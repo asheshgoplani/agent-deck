@@ -550,6 +550,21 @@ type Session struct {
 	// Allows deferring non-essential tmux configuration until first attach
 	configured bool
 
+	// themeMu serializes every theme write to this live session (Start,
+	// ApplyThemeOptions, RefreshTheme via EnsureConfigured; see writeTheme)
+	// from the theme read through the tmux call to the record below.
+	// appliedThemeKey is the exact theme args of the last write that
+	// succeeded (window styles left out for OptionOverrides keys included);
+	// themeApplied is false until one succeeds and after any write fails.
+	themeMu         sync.Mutex
+	appliedThemeKey string
+	themeApplied    bool
+	// themeResolver and themeRunner are injected per session (tests): set
+	// right after construction, before the session is used, never later.
+	// nil means resolvedAgentDeckTheme and the session's own tmux call.
+	themeResolver func() string
+	themeRunner   func(args []string) error
+
 	// PERFORMANCE: Cache CapturePane content for short duration (500ms)
 	// Reduces subprocess spawns during rapid status checks/log events
 	cacheMu      sync.RWMutex
@@ -1263,15 +1278,10 @@ func (s *Session) Start(command string) error {
 	//
 	// Note: remain-on-exit is NOT set here — it is only enabled for sandbox sessions
 	// via OptionOverrides to avoid changing behaviour for non-sandbox sessions.
-	themeStyle := currentTmuxThemeStyle()
-
+	//
+	// The window styles go first in the batch through writeTheme (see
+	// below); startArgs holds the options that follow them.
 	startArgs := make([]string, 0, 40)
-	if _, ok := s.OptionOverrides["window-style"]; !ok && themeStyle.windowStyle != "" {
-		startArgs = append(startArgs, "set-option", "-t", s.Name, "window-style", themeStyle.windowStyle, ";")
-	}
-	if _, ok := s.OptionOverrides["window-active-style"]; !ok && themeStyle.windowActiveStyle != "" {
-		startArgs = append(startArgs, "set-option", "-t", s.Name, "window-active-style", themeStyle.windowActiveStyle, ";")
-	}
 	// #730: users opt out of mouse capture via [tmux].mouse = false so
 	// terminals like VS Code Linux can do native click-drag selection.
 	if s.mouse {
@@ -1297,7 +1307,28 @@ func (s *Session) Start(command string) error {
 	// those options (see installWindowPolicyHook). ApplySharedViewSize
 	// re-applies it before every attach (sharedview.go).
 	startArgs = append(startArgs, s.windowPolicyStartArgs()...)
-	_ = commandRun(s.tmuxCmd(startArgs...))
+	// One serialized theme write: the theme is recorded only if the whole
+	// batch succeeded. A failed batch on a live session fails Start: tmux
+	// stops a ;-chain at the first failing command, so the session would run
+	// without its theme, mouse, clipboard and key options. Every caller
+	// treats a Start error as "not started" (it records the failure; restart
+	// restores the previous binding), so the session just created is torn
+	// down rather than left running unowned. Nothing is recorded either way.
+	//
+	// A batch that failed because the session is already gone (its command
+	// exited at once) is not an option failure: Start goes on as before, so
+	// the caller's spawn check reports the death with its real cause (#2099).
+	if err := s.writeTheme(true, false, startArgs, func(args ...string) error {
+		return commandRun(s.tmuxCmd(args...))
+	}); err != nil {
+		statusLog.Warn("tmux_start_options_failed",
+			slog.String("session", logging.SanitizeValue(s.Name)),
+			slog.String("error", err.Error()),
+		)
+		if alive, probeErr := s.ProbeExists(); probeErr != nil || alive {
+			return s.killAfterStartFailure(fmt.Errorf("failed to apply tmux session options: %w", err))
+		}
+	}
 	s.installWindowPolicyHook()
 
 	// Bind Ctrl+Q to detach at the tmux level as fallback for terminals where
@@ -1433,6 +1464,19 @@ func (s *Session) killAfterPaneCwdFailure(cwdErr error) error {
 			slog.String("error", killErr.Error()))
 	}
 	return cwdErr
+}
+
+// killAfterStartFailure tears down the session Start just created when a
+// later Start step failed, and returns that step's error, so Start never
+// reports failure while leaving a live, unowned pane behind. A failure to
+// clean up is logged, never substituted for the real cause.
+func (s *Session) killAfterStartFailure(startErr error) error {
+	if killErr := s.Kill(); killErr != nil {
+		statusLog.Warn("start_failure_session_cleanup_failed",
+			slog.String("session", logging.SanitizeValue(s.Name)),
+			slog.String("error", killErr.Error()))
+	}
+	return startErr
 }
 
 // ProbeExists asks the tmux server on this session's own socket whether a
