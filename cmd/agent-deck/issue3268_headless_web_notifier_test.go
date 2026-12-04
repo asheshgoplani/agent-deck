@@ -41,6 +41,8 @@ func TestIssue3268_HeadlessWebDoesNotBlindTheNotifier(t *testing.T) {
 		return e.childStatus(child.id) == "running"
 	})
 
+	// This is a completed turn, not a silent settle at an empty prompt.
+	child.reply(t, "The task is complete.")
 	e.setPhaseNoHooks(child, "idle")
 	deadline := time.Now().Add(20 * time.Second)
 	for len(e.pendingFrom(parent.id, child.id)) == 0 {
@@ -51,7 +53,7 @@ func TestIssue3268_HeadlessWebDoesNotBlindTheNotifier(t *testing.T) {
 		time.Sleep(250 * time.Millisecond)
 	}
 	got := e.pendingFrom(parent.id, child.id)
-	if len(got) != 1 || got[0]["from_status"] != "running" || got[0]["to_status"] != "waiting" {
+	if len(got) != 1 || got[0]["from_status"] != "running" || got[0]["to_status"] != "waiting" || got[0]["text"] != "The task is complete." {
 		t.Fatalf("parent inbox holds %v, want one running -> waiting record", got)
 	}
 }
