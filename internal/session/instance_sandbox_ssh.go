@@ -115,8 +115,10 @@ func (i *Instance) wrapForSSH(command string) string {
 	// CanonicalRemotePath folds together ("", "~", "~/").
 	remoteCmd := RemoteCDPrefix(i.SSHRemotePath) + command
 
+	// "--" ends ssh's options, so the host is only ever read as a host.
+	// prepareCommand validates the host before this runs.
 	return fmt.Sprintf(
-		"ssh -t -o ControlMaster=auto -o ControlPath=%s -o ControlPersist=600 %s %s",
+		"ssh -t -o ControlMaster=auto -o ControlPath=%s -o ControlPersist=600 -- %s %s",
 		shellQuote(controlPath),
 		shellQuote(i.SSHHost),
 		shellQuote(remoteCmd),
@@ -353,6 +355,11 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	if i.hasEffectiveWrapper() || i.Account != "" || (i.Tool == "shell" && i.SubcommandPassthrough) || i.IsSSH() {
 		escaped := strings.ReplaceAll(wrapped, "'", "'\"'\"'")
 		wrapped = fmt.Sprintf("bash -c '%s'", escaped)
+	}
+	if i.IsSSH() {
+		if err := ValidateSSHHost(i.SSHHost); err != nil {
+			return "", "", err
+		}
 	}
 	wrapped = i.wrapForSSH(wrapped)
 	wrapped, containerName, err := i.wrapForSandbox(wrapped)

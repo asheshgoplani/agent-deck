@@ -2386,6 +2386,12 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 			exitCLI(2)
 		}
 	}
+	if *sshHost != "" {
+		if err := session.ValidateSSHHost(*sshHost); err != nil {
+			NewCLIOutput(*jsonOutput, false).Error("--ssh: "+err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
 	if *sshHost != "" && len(additionalPaths) > 0 {
 		NewCLIOutput(*jsonOutput, false).Error("--additional-path requires creation on the owning host; use remote add", ErrCodeInvalidOperation)
 		exitCLI(1)

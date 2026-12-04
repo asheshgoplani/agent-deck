@@ -799,6 +799,20 @@ func handleWorktreeFinish(profile string, args []string) {
 		out.Error(fmt.Sprintf("cannot merge branch '%s' into itself", worktreeBranch), ErrCodeInvalidOperation)
 		exitCLI(1)
 	}
+	// The source branch is stored state; it goes to git merge and git
+	// branch -d/-D, so refuse an option-shaped one before any git command.
+	if !*noMerge || (!*keepBranch && worktreeBranch != "") {
+		if err := git.ValidateBranchName(worktreeBranch); err != nil {
+			out.Error(fmt.Sprintf("invalid source branch %q: %v", worktreeBranch, err), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
+	if !*noMerge {
+		if err := git.ValidateBranchName(targetBranch); err != nil {
+			out.Error(fmt.Sprintf("invalid target branch %q: %v", targetBranch, err), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
 
 	// Show summary and confirm
 	if !*force && !*jsonOutput {
@@ -833,7 +847,7 @@ func handleWorktreeFinish(profile string, args []string) {
 		fmt.Printf("Merging %s into %s...\n", worktreeBranch, targetBranch)
 
 		// Checkout target branch in main repo
-		cmd := exec.Command("git", "-C", repoRoot, "checkout", targetBranch)
+		cmd := exec.Command("git", "-C", repoRoot, "checkout", targetBranch, "--")
 		checkoutOutput, err := cmd.CombinedOutput()
 		if err != nil {
 			out.Error(fmt.Sprintf("failed to checkout %s: %s", targetBranch, strings.TrimSpace(string(checkoutOutput))), ErrCodeInvalidOperation)

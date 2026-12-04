@@ -353,6 +353,10 @@ func handleRemoteAdd(args []string) {
 
 	name := remaining[0]
 	host := remaining[1]
+	if err := session.ValidateSSHHost(host); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		exitCLI(1)
+	}
 
 	// Validate name (no spaces, slashes, dots, or colons).
 	// Colon is reserved by the UI's internal remote session identifier format.

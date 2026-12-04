@@ -214,7 +214,8 @@ fi
 // host over SSH. The script is passed on stdin to avoid embedding it in argv.
 func runCursorTrustRemoteScript(host, script string) (bool, error) {
 	_ = sshcontrol.Dir()
-	args := append(sessionSSHConnOpts(), host, "sh", "-s")
+	// "--" ends ssh's options, so the host is only ever read as a host.
+	args := append(sessionSSHConnOpts(), "--", host, "sh", "-s")
 	ctx, cancel := context.WithTimeout(context.Background(), cursorTrustCommandTimeout)
 	defer cancel()
 	// #nosec G204 -- host is validated by ValidateSSHHost; script is generated

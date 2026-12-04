@@ -946,13 +946,13 @@ func TestRemoteStartArgs_NoWaitAndFallback(t *testing.T) {
 func TestSSHRunnerChannelArgs_AddServerAlive(t *testing.T) {
 	r := &SSHRunner{Host: "user@host"}
 	args := strings.Join(r.sshChannelArgs("cmd"), " ")
-	if !strings.Contains(args, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 user@host cmd") {
+	if !strings.Contains(args, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- user@host cmd") {
 		t.Fatalf("channel args = %q", args)
 	}
 	// One-shot execs carry the same keepalives (2026-10 orphaned remote
 	// lists): a poller may kill the CLI, leaving nothing else to bound ssh.
 	base := strings.Join(r.sshBaseArgs("cmd"), " ")
-	if !strings.Contains(base, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 user@host cmd") {
+	if !strings.Contains(base, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- user@host cmd") {
 		t.Fatalf("exec args = %q", base)
 	}
 	for _, opt := range []string{"ControlMaster=auto", "BatchMode=yes", "ConnectTimeout=10"} {
