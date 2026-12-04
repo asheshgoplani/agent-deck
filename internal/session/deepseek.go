@@ -886,7 +886,7 @@ func (i *Instance) buildDeepSeekCommandWithPrompt(baseCommand, prompt string) (s
 		return command, false
 	}
 	i.DeepSeekTask = trimmedPrompt
-	return command + " " + shellescape.Quote(trimmedPrompt), true
+	return command + " " + i.spawnPromptOperand(trimmedPrompt), true
 }
 
 // deepSeekHomeExport returns the `DSH_HOME=<path> ` inline assignment for this
