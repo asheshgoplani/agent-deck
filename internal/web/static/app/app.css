@@ -1622,3 +1622,21 @@ div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow:
 .phone-pending { padding: 12px; color: var(--muted); }
 /* Above the mobile tab bar (40), below the tweaks panel (55), dialog overlays (60) and toasts (70). */
 .phone-return { position: fixed; z-index: 50; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
+
+/* Codex approval card under the chat history (#3124 step 3). */
+.input-prompt-card {
+  flex-shrink: 0; max-height: 50%; overflow-y: auto; overflow-x: hidden; margin-top: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6); border: 1px solid var(--amber); border-radius: var(--radius); background: var(--card);
+}
+.input-prompt-question {
+  margin: 0 0 var(--sp-4); font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-hi);
+}
+.input-prompt-options { display: flex; flex-direction: column; gap: var(--sp-3); margin: 0; }
+ol.input-prompt-options { padding-left: var(--sp-8); }
+.input-prompt-options button {
+  min-height: 44px; width: 100%; padding: var(--sp-5) var(--sp-6); text-align: left; overflow-wrap: anywhere;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); color: var(--text); font: inherit; cursor: pointer;
+}
+.input-prompt-options button:disabled { opacity: 0.6; cursor: default; }
+.input-prompt-options button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.input-prompt-note { margin: var(--sp-4) 0 0; color: var(--muted); }
