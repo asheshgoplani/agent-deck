@@ -116,6 +116,10 @@ type Server struct {
 	// headless self-restart.
 	inFlight atomic.Int64
 
+	// weakTokenProxied is set once a weak owner token was in use while a
+	// request came through a local proxy (weak_token_notice.go).
+	weakTokenProxied atomic.Bool
+
 	// updateInfoLoader reads the local update-check cache for
 	// /api/settings (update.CachedUpdateInfo; never the network).
 	// remoteVersionLoader reads the cached remote versions for
@@ -228,7 +232,7 @@ func NewServer(cfg Config) *Server {
 	// themselves from their handlers_<feature>.go files; see routes.go.
 	s.mountFeatureRoutes(mux)
 
-	handler := frameProtect(s.allowHosts(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))
+	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux)))))))
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,
