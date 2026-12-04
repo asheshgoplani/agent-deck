@@ -30,7 +30,7 @@
                            │    Permission mode: >Always Ask   Ask When Needed   Never Ask  │
                            │                                                                │
                            │  UPDATES                                                       │
-                           │    [x] Check for updates on startup                            │
+                           │    [x] Automatic update checks                                 │
                            │    [ ] Offer to install on startup                             │
                            │    [x] Install updates automatically                           │
                            │    ▼ more below                                                │

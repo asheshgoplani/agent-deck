@@ -1918,9 +1918,16 @@ type UpdateSettings struct {
 	// Default: true (nil = true)
 	AutoRestart *bool `toml:"auto_restart,omitempty"`
 
-	// CheckEnabled enables automatic update checks on startup
-	// Default: true (nil = true)
+	// CheckEnabled enables automatic update checks and installs. False
+	// turns off every automatic path (update.AutomaticUpdatesOff); the
+	// explicit `agent-deck update` still works. Default: true (nil = true)
 	CheckEnabled *bool `toml:"check_enabled,omitempty"`
+
+	// configUnreadable is set by GetUpdateSettings when config.toml exists
+	// but could not be read or parsed, or its path could not be resolved
+	// (config dir not searchable, HOME unknown); the automatic update gate is then
+	// closed (AutomaticUpdatesOff). Never read from or written to TOML.
+	configUnreadable bool
 
 	// CheckIntervalHours is how often the startup remote sweep (see
 	// AutoUpdateRemotes/ShouldAutoUpdateRemotes) throttles itself, in hours.
@@ -5759,9 +5766,17 @@ func GetWorktreeSettings() WorktreeSettings {
 // GetUpdateSettings returns update settings with defaults applied
 func GetUpdateSettings() UpdateSettings {
 	config, err := LoadUserConfig()
+	if err == nil {
+		// LoadUserConfig falls back to defaults when the config path
+		// cannot be resolved (config dir not searchable, HOME unknown).
+		// config.toml may still say check_enabled = false there, so the
+		// update gate treats that as unreadable too.
+		_, err = GetUserConfigPath()
+	}
 	if err != nil || config == nil {
 		return UpdateSettings{
 			CheckIntervalHours: 24,
+			configUnreadable:   err != nil,
 		}
 	}
 
@@ -6229,7 +6244,8 @@ remove_orphans = true
 auto_install = true
 # Restart agent-deck in place once a newer binary is installed (default: true)
 auto_restart = true
-# Enable update checks on startup (default: true)
+# Automatic update checks and installs; false turns all of them off,
+# "agent-deck update" still works (default: true)
 check_enabled = true
 # How often to poll GitHub for a new release, e.g. "90s", "2m" (default: "90s").
 # Polls are conditional (ETag) so an unchanged answer (304) is nearly free.

@@ -146,6 +146,11 @@ type Installer struct {
 	// Interval between asks. Zero means RecheckInterval.
 	Interval time.Duration
 
+	// Off reports why automatic update work is turned off right now
+	// ([updates] check_enabled = false), or "". It is asked before every
+	// check, so nothing is checked or installed while it says off. Nil
+	// means never off.
+	Off func() string
 	// Enabled reports whether unattended installs are wanted right now
 	// ([updates].auto_install). Nil means always.
 	Enabled func() bool
@@ -207,6 +212,15 @@ func (in *Installer) Run(ctx context.Context) {
 // tick is one ask: skip while the last check is still fresh (or backing
 // off), otherwise check and install when everything lines up.
 func (in *Installer) tick(ctx context.Context, now time.Time) {
+	if in.Off != nil {
+		if reason := in.Off(); reason != "" {
+			if reason != in.lastSkip {
+				in.Log.Info("headless_update_check_off", slog.String("reason", reason))
+			}
+			in.lastSkip = reason
+			return
+		}
+	}
 	if now.Before(NextRecheckAfterFailures(in.lastCheck, in.consecutiveFailures)) {
 		return
 	}
