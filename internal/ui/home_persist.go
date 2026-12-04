@@ -32,6 +32,68 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 	}
 }
 
+// applyObservedSnapshotInPlace applies explicitly typed runtime observation
+// fields (status, last_accessed, tool_data.last_activity_at,
+// tool_data.hook_lag) from an observation-only watcher snapshot directly onto
+// existing in-memory Instances without reconstructing the registry or resetting
+// transient probe throttles (issue #3420). Returns false if the snapshot's
+// instance membership does not match h.instances, signaling the caller to fall
+// back to a full reload.
+func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult) bool {
+	if snap == nil {
+		return false
+	}
+	h.instancesMu.RLock()
+	if len(snap.Instances) != len(h.instances) {
+		h.instancesMu.RUnlock()
+		return false
+	}
+	targets := make([]*session.Instance, len(snap.Instances))
+	for i, row := range snap.Instances {
+		if row == nil {
+			h.instancesMu.RUnlock()
+			return false
+		}
+		inst, ok := h.instanceByID[row.ID]
+		if !ok || inst == nil {
+			h.instancesMu.RUnlock()
+			return false
+		}
+		targets[i] = inst
+	}
+	snapshotInstances := make([]*session.Instance, len(h.instances))
+	copy(snapshotInstances, h.instances)
+	h.instancesMu.RUnlock()
+
+	changed := false
+	for i, row := range snap.Instances {
+		inst := targets[i]
+		if row.Status != "" {
+			nextStatus := session.Status(row.Status)
+			if nextStatus != inst.GetStatusThreadSafe() {
+				inst.SetStatusThreadSafe(nextStatus)
+				changed = true
+			}
+		}
+		if inst.ApplyObservedLastAccessed(row.LastAccessed) {
+			changed = true
+		}
+		if at := session.ReadLastActivityAtFromToolData(row.ToolData); !at.IsZero() {
+			if inst.ApplyObservedLastActivity(at) {
+				changed = true
+			}
+		}
+		if hookLagRaw := extractRawToolDataField(row.ToolData, "hook_lag"); len(hookLagRaw) > 0 {
+			inst.ApplyPersistedHookLag(hookLagRaw)
+		}
+	}
+	if changed {
+		h.refreshSessionRenderSnapshot(snapshotInstances)
+		h.cachedStatusCounts.valid.Store(false)
+	}
+	return true
+}
+
 // loadSessions loads sessions from storage and initializes the pool
 func (h *Home) loadSessions() tea.Msg {
 	return h.sessionLoadCmd(nil, true)()

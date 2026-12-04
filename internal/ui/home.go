@@ -408,8 +408,10 @@ type Home struct {
 	sidebarDensity      string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
 	err                 error
 	errTime             time.Time  // When error occurred (for auto-dismiss)
-	isReloading         bool       // Visual feedback during auto-reload
-	initialLoading      bool       // True until first loadSessionsMsg received (shows splash screen)
+	isReloading           bool       // Visual feedback during auto-reload
+	storageReloadInFlight bool       // True while a watcher-driven full load is in flight (issue #3420)
+	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight load into one trailing reload
+	initialLoading        bool       // True until first loadSessionsMsg received (shows splash screen)
 	isQuitting          bool       // True when user pressed q, shows quitting splash
 	restartRequested    bool       // True when the quit sequence should end in an in-place exec (restart.go)
 	reloadVersion       uint64     // Incremented on each reload to prevent stale background saves
@@ -2593,8 +2595,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket) {
 			return h, nil
 		}
+		h.storageReloadInFlight = false
+		trailingReload := h.storageReloadDirty
+		h.storageReloadDirty = false
 		if msg.watcherTicket != nil && h.storageWatcher != nil {
-			h.storageWatcher.acknowledge(*msg.watcherTicket, msg.persistedSnapshot, msg.err == nil)
+			h.storageWatcher.acknowledgeWithSignal(*msg.watcherTicket, msg.persistedSnapshot, msg.err == nil, !trailingReload)
 		}
 		// Clear loading indicators and store file mtime for external change detection
 		h.reloadMu.Lock()
@@ -2896,18 +2901,39 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			// Trigger immediate preview fetch for initial selection (mutex-protected)
+			var followUpCmds []tea.Cmd
+			followUpCmds = append(followUpCmds, detectionCmds...)
 			if selected := h.getSelectedSession(); selected != nil {
 				h.previewCacheMu.Lock()
 				h.previewFetchingID = selected.ID
 				h.previewCacheMu.Unlock()
-				// Batch preview fetch with any OpenCode detection commands
-				allCmds := append(detectionCmds, h.fetchPreview(selected, selected.ID, -1))
-				return h, tea.Batch(allCmds...)
+				followUpCmds = append(followUpCmds, h.fetchPreview(selected, selected.ID, -1))
 			}
-			// No selection, but still run detection commands if any
-			if len(detectionCmds) > 0 {
-				return h, tea.Batch(detectionCmds...)
+			if trailingReload {
+				h.storageReloadInFlight = true
+				h.reloadMu.Lock()
+				h.isReloading = true
+				h.reloadVersion++
+				h.reloadMu.Unlock()
+				state := h.preserveState()
+				followUpCmds = append(followUpCmds, h.sessionLoadCmd(&state, false))
 			}
+			if len(followUpCmds) == 1 {
+				return h, followUpCmds[0]
+			}
+			if len(followUpCmds) > 1 {
+				return h, tea.Batch(followUpCmds...)
+			}
+			return h, nil
+		}
+		if trailingReload {
+			h.storageReloadInFlight = true
+			h.reloadMu.Lock()
+			h.isReloading = true
+			h.reloadVersion++
+			h.reloadMu.Unlock()
+			state := h.preserveState()
+			return h, h.sessionLoadCmd(&state, false)
 		}
 		return h, nil
 
@@ -4259,7 +4285,30 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case storageChangedMsg:
 		uiLog.Debug("reload_storage_changed", slog.String("profile", h.profile), slog.Int("instances", len(h.instances)))
 
+		// In-flight load gate (issue #3420): coalesce repeated invalidations
+		// arriving while a watcher-driven full load is already in flight into
+		// at most one trailing load after the active load completes.
+		if h.storageReloadInFlight {
+			h.storageReloadDirty = true
+			return h, listenForReloads(h.storageWatcher)
+		}
+
+		// Observation-only fast path (issue #3420): when StorageWatcher saw
+		// only runtime observation changes (status, last_accessed,
+		// tool_data.last_activity_at, tool_data.hook_lag), apply them in place
+		// on the existing Instances without reconstructing the registry or
+		// resetting transient probe throttles.
+		if h.storageWatcher != nil {
+			fullReload, obs, obsVer, obsEpoch := h.storageWatcher.peekPending()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs) {
+				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
+				return h, listenForReloads(h.storageWatcher)
+			}
+		}
+
 		// Show reload indicator and increment version to invalidate in-flight background saves
+		h.storageReloadInFlight = true
+		h.storageReloadDirty = false
 		h.reloadMu.Lock()
 		h.isReloading = true
 		h.reloadVersion++
