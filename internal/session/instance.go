@@ -2872,6 +2872,29 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		return nil
 	}
 
+	// OpenCode 2: ask the service whether this session is working. A background
+	// shell stays a running job after the turn leaves session.active, which
+	// the pane reads as idle. A miss keeps the event stream and the pane.
+	if i.Tool == "opencode" && i.OpenCodePort == 0 && i.OpenCodeSessionID != "" &&
+		!i.IsSSH() && !i.IsSandboxed() {
+		sessionID := i.OpenCodeSessionID
+		i.mu.Unlock()
+		running, apiOK := openCodeAPISessionRunning(sessionID)
+		i.mu.Lock()
+		if i.Status == StatusStopped {
+			return nil
+		}
+		if apiOK && running {
+			if i.Status != StatusRunning && i.tmuxSession != nil {
+				i.tmuxSession.ResetAcknowledged()
+			}
+			i.Status = StatusRunning
+			i.releaseAuthHoldIfHealthyLocked()
+			i.statusSampledLive = true
+			return nil
+		}
+	}
+
 	// SSE FAST PATH (issue #1614): OpenCode publishes session.status over its
 	// /event stream when launched with --port; OpenCodeSSEWatcher feeds the
 	// derived status here via UpdateOpenCodeSSEStatus. When the stream drops,
