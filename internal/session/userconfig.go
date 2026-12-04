@@ -5300,6 +5300,12 @@ func GetToolCommand(toolName string) string {
 		return toolName
 	}
 	switch toolName {
+	case "devin":
+		// There is no [devin] section: a [tools.devin] command, set while
+		// devin was a custom tool, stays the override now that it is built in.
+		if command := strings.TrimSpace(config.Tools["devin"].Command); command != "" {
+			return command
+		}
 	case "claude":
 		if config.Claude.Command != "" {
 			return config.Claude.Command
@@ -5393,6 +5399,8 @@ func GetToolIcon(toolName string) string {
 		return "🐋"
 	case "pi":
 		return "π"
+	case "devin":
+		return "◇"
 	case "omp":
 		return "⌥"
 	case "shell":

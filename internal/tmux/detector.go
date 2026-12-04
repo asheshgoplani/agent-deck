@@ -99,6 +99,9 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 	case "omp":
 		return d.hasOMPPrompt(content)
 
+	case "devin":
+		return d.hasDevinPrompt(content)
+
 	default:
 		// Generic shell - check for common prompts
 		return d.hasShellPrompt(content)
@@ -169,6 +172,50 @@ func (d *PromptDetector) hasOMPPrompt(content string) bool {
 }
 
 var ompApprovalPrompt = regexp.MustCompile(`(?m)^\s*Allow tool:\s`)
+
+// hasDevinPrompt detects a Devin CLI pane that is waiting for input.
+//
+// Without this arm devin fell through to hasShellPrompt, which looks for
+// "$ ", "# " and "% " — shell prompt glyphs a devin pane never prints (the
+// same failure deepseek had before its own arm). Busy is checked first so a
+// live status line ("… (esc twice to interrupt)") is never read as waiting
+// while an idle footer hint is still on screen. The waiting strings mirror
+// the devin preset's PromptPatterns (patterns.go) so the two cannot drift:
+// the idle composer hints, "blocked:kind=" (question/permission/auth), and
+// the needs-input banners. Anything unexplained falls through to the generic
+// shell heuristic rather than answering a hard "not ready".
+func (d *PromptDetector) hasDevinPrompt(content string) bool {
+	// Busy only from the live status line or busy composer near the bottom
+	// (devinLiveBusyRe), never from a status word in the transcript.
+	if devinLiveBusyRe.MatchString(strings.Join(lastNLines(content, 25), "\n")) {
+		return false
+	}
+	lower := strings.ToLower(content)
+	for _, marker := range devinWaitingCues {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return d.hasShellPrompt(content)
+}
+
+// devinWaitingCues mirror the devin preset's PromptPatterns in patterns.go;
+// its BusyPatterns are devinLiveBusyRe. Keep them in sync.
+var devinWaitingCues = []string{
+	"ask devin to build features, fix bugs, or work on your code",
+	"type @ to mention files",
+	"use /help to see all available slash commands",
+	"use shift+tab to cycle permission modes",
+	"send a message first so the agent can start",
+	"devin is awaiting instructions",
+	"devin finished",
+	"devin needs authentication",
+	"devin went to sleep",
+	"devin crashed. send a message to attempt recovery",
+	"devin encountered an error",
+	"blocked:kind=",
+	"↵ confirm · esc cancel",
+}
 
 // hasDeepSeekPrompt detects a DeepSeek Harness pane that is waiting.
 //

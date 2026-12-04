@@ -407,10 +407,13 @@ func stepEdit(w *widthRun) error {
 	}
 	markers := []string{"Edit Session", "Title:"}
 	if w.spec.width == 80 {
-		// This dialog is taller than 24 rows. Its lower fields (Extra args
-		// and below) sit past the "more below" fold, so wait only on rows
-		// that always render above it.
-		markers = []string{"same-harness resume", "Title:", "Auto mode"}
+		// This dialog is taller than 24 rows. Its lower fields sit past the
+		// "more below" fold, and how far down they start depends on how many
+		// rows the harness picker wraps to: each built-in added to it moves
+		// the permission toggles (Skip permissions, Auto mode) toward and
+		// then past the fold. Wait only on rows directly under the picker,
+		// which stay above it.
+		markers = []string{"same-harness resume", "Title:", "Pin position:"}
 	}
 	if err := waitScreen(w, 5*time.Second, markers...); err != nil {
 		return err
