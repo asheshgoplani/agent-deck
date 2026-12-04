@@ -6,6 +6,8 @@
 
 **Works on:** macOS, Linux, Windows (WSL)
 
+On Windows, open your WSL distribution and run the installer in its terminal.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash
 ```
