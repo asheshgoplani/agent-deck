@@ -234,6 +234,8 @@ details > summary { cursor: pointer; }
   background: var(--surface2);
 }
 .kicker .sep { color: var(--border-strong); }
+.kicker .kicker-release { color: var(--text); text-transform: none; text-decoration: none; }
+.kicker .kicker-release:hover { text-decoration: underline; }
 .hero h1 {
   font-size: clamp(32px, 5vw, 52px);
   line-height: 1.08;

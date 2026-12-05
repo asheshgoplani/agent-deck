@@ -517,6 +517,17 @@ func TestSiteStagingStaysInRepo(t *testing.T) {
 	}
 }
 
+func TestLatestRelease(t *testing.T) {
+	cl := "# Changelog\n\n## [Unreleased]\n\n- wip\n\n## [1.16.42] - 2026-11-29\n\n### Highlights\n\n## [1.16.41] - 2026-11-28\n"
+	v, d, ok := latestRelease(cl)
+	if !ok || v != "1.16.42" || d != "2026-11-29" {
+		t.Errorf("got %q %q %v", v, d, ok)
+	}
+	if _, _, ok := latestRelease("# Changelog\n\n## [Unreleased]\n"); ok {
+		t.Error("found a release in a changelog without one")
+	}
+}
+
 func TestStageSiteRefusesNonEmptyDir(t *testing.T) {
 	out := t.TempDir()
 	if err := os.WriteFile(filepath.Join(out, "stale.html"), []byte("x"), 0o644); err != nil {

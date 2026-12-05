@@ -11,6 +11,10 @@
           <span>Research preview</span>
           <span class="sep" aria-hidden="true">·</span>
           <span>MIT</span>
+          {{- with hugo.Data.release }}
+          <span class="sep" aria-hidden="true">·</span>
+          <a class="kicker-release" href="https://github.com/asheshgoplani/agent-deck/releases/tag/v{{ .version }}">v{{ .version }}</a>
+          {{- end }}
         </p>
         <h1>Run all your coding agents side by side, on your own machines.</h1>
         <p class="lead">
