@@ -4,6 +4,9 @@
 > gate matches each heading at line start, case-insensitively with punctuation
 > ignored, and the last line must be the gate marker. This
 > example is a realistic bug-fix PR; replace the content, keep every heading.
+> `self-check.sh --pr-body pr-body.md` creates the draft from the PR template when it
+> is missing and writes the marker; you still write the content and your human ticks
+> the AI box.
 
 ```markdown
 ## What problem does this solve?
@@ -83,6 +86,13 @@ they finish — can you fix the status so I stop attaching to dead sessions?"
 5. **Checklist boxes only where true.** An unchecked box with an honest note
    beats a false check every time.
 6. **Marker is the last line**, real values, agreeing with the checkboxes.
+   `self-check.sh --pr-body` writes the longer form, for example
+   `<!-- gate:ai=authored model=claude-opus-4-x model_src=session tool=claude-code agent-deck=1.16.42 intent=yes -->`.
+   `model_src` says where the model came from (`session`, `env`, `reported`, or `none`);
+   `tool` and `agent-deck` are captured by `self-check.sh --pr-body`. Every value
+   matches `^[a-z0-9._-]{1,40}$`. The older marker with only `ai`, `model` and
+   `intent` is still accepted; use it until your checkout's `self-check.sh` has
+   `--pr-body`.
 7. **Timing box checked because `status` is a hot path** — the before/after
    capture doubles as the timing evidence; for perf-sensitive diffs add
    explicit `time agent-deck list` runs.
