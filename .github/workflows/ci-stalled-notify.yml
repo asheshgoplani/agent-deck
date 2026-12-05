@@ -5,7 +5,7 @@ name: CI stalled notify
 # surfaces that state; the PR just looks like CI never reported. This workflow
 # listens to the gating workflows, labels the PR `ci:awaiting-approval` while a
 # gating run on the PR's current head is waiting for approval, posts to the
-# same ntfy topic pr-notify.yml uses, and clears the label only when no gating
+# conductor's ntfy topic, and clears the label only when no gating
 # run on that head is waiting any more. It never comments on the PR. The label
 # is distinct from `needs-ci`, which means the author still has to green CI.
 #
@@ -19,7 +19,7 @@ name: CI stalled notify
 #     has left action_required, not when any single run completes.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] reads only run metadata through the API; never checks out, downloads artifacts from or runs code of the triggering run
     workflows: ["Go tests", "golangci-lint", "CodeQL"]
     types: [requested, completed]
   pull_request:
@@ -30,9 +30,9 @@ on:
       - 'tests/ci/ci-stalled-notify.test.cjs'
       - 'tests/ci/ci-stalled-notify-workflow.test.sh'
 
+# Read-only by default; only the `stalled` job gets the label write it needs.
+# The pull_request `selftest` job runs the repo's own tests and never writes.
 permissions:
-  pull-requests: write
-  actions: read
   contents: read
 
 env:
@@ -48,6 +48,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
       - name: Unit test the reconciliation logic
         run: node --test tests/ci/ci-stalled-notify.test.cjs
       - name: Check the workflow event wiring
@@ -86,6 +88,10 @@ jobs:
     # cancel-in-progress is false, so a job is never killed between addLabels
     # and the ntfy step. The repo is part of the key so forks that reuse a
     # branch name (e.g. main) never share a queue.
+    permissions:
+      pull-requests: write
+      actions: read
+      contents: read
     concurrency:
       group: ci-stalled-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
       cancel-in-progress: false
@@ -94,6 +100,8 @@ jobs:
     steps:
       # The script is read from the default branch, never from the PR head.
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Find PR and reconcile label
         id: reconcile
@@ -200,7 +208,7 @@ jobs:
             }
 
             core.setOutput('notify', notify.length > 0 ? 'true' : 'false');
-            // Base64 so the JSON survives the outputs boundary unchanged, as pr-notify.yml does.
+            // Base64 so the JSON survives the outputs boundary unchanged.
             core.setOutput('context_b64', Buffer.from(JSON.stringify(notify)).toString('base64'));
 
       - name: Send to ntfy
