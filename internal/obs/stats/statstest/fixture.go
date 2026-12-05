@@ -1,0 +1,263 @@
+// Package statstest writes deterministic state.db fixtures for the stats
+// record: a small hand-made one for golden tests and a generated one of any
+// size for the performance budget. It is test support; nothing in the
+// product imports it.
+package statstest
+
+import (
+	"database/sql"
+	"fmt"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+)
+
+// Now is the fixed report time of the small fixture: Sunday 6 Dec 2026,
+// 12:00 UTC.
+var Now = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+// FixtureOptions shapes the small fixture.
+type FixtureOptions struct {
+	// WithHistory keeps a status_history table with hand-made rows. Without
+	// it the table is dropped (whether or not this build creates one), so a
+	// test sees a state.db from before status history existed.
+	WithHistory bool
+}
+
+type fixtureSession struct {
+	id, title, project, group, tool, status, branch, account, description string
+	lastAccessed, statusSince                                             time.Duration // before Now
+	archived                                                              bool
+	substate                                                              string
+}
+
+type fixtureCost struct {
+	session                                        string
+	ago                                            time.Duration
+	input, output, cacheRead, cacheWrite, costUSDm int64
+}
+
+type fixtureHistory struct {
+	session, status string
+	at              time.Time
+}
+
+// Sessions of the small fixture, by id:
+//
+//	s-alpha  claude      waiting  account acme, usage today and 3 days ago
+//	s-beta   codex       running  usage today only
+//	s-gamma  antigravity idle     no usage events at all (n/a)
+//	s-delta  claude      stopped  ARCHIVED, usage 5 days ago
+//	s-eps    shell       error    usage only 10 days ago (known, zero windows)
+var fixtureSessions = []fixtureSession{
+	{id: "s-alpha", title: "fix login flow", project: "/home/u/src/api", group: "work/api", tool: "claude", status: "waiting",
+		branch: "feat/login", account: "acme", description: "Fixing the OAuth login redirect",
+		lastAccessed: 10 * time.Minute, statusSince: 5 * time.Minute, substate: "permission"},
+	{id: "s-beta", title: "refactor store", project: "/home/u/src/core", group: "work/core", tool: "codex", status: "running",
+		lastAccessed: 1 * time.Minute, statusSince: 30 * time.Minute},
+	{id: "s-gamma", title: "agy explore", project: "/home/u/src/lab", group: "lab", tool: "antigravity", status: "idle",
+		lastAccessed: 3 * time.Hour, statusSince: 3 * time.Hour},
+	{id: "s-delta", title: "old archived", project: "/home/u/src/api", group: "work/api", tool: "claude", status: "stopped",
+		account: "acme", lastAccessed: 48 * time.Hour, statusSince: 48 * time.Hour, archived: true},
+	{id: "s-eps", title: "shell", project: "/home/u/src/lab", group: "lab", tool: "shell", status: "error",
+		lastAccessed: 26 * time.Hour, statusSince: 26 * time.Hour},
+}
+
+var fixtureCosts = []fixtureCost{
+	{session: "s-alpha", ago: 2 * time.Hour, input: 1000, output: 500, cacheRead: 20000, cacheWrite: 3000, costUSDm: 120000},
+	{session: "s-alpha", ago: 1 * time.Hour, input: 2000, output: 700, cacheRead: 30000, cacheWrite: 0, costUSDm: 80000},
+	{session: "s-alpha", ago: 72 * time.Hour, input: 5000, output: 1500, cacheRead: 0, cacheWrite: 10000, costUSDm: 300000},
+	{session: "s-beta", ago: 30 * time.Minute, input: 4000, output: 1000, cacheRead: 0, cacheWrite: 0, costUSDm: 50000},
+	{session: "s-delta", ago: 120 * time.Hour, input: 100, output: 100, cacheRead: 0, cacheWrite: 0, costUSDm: 1000},
+	{session: "s-eps", ago: 240 * time.Hour, input: 10, output: 10, cacheRead: 0, cacheWrite: 0, costUSDm: 100},
+}
+
+func at(h, m int) time.Time { return time.Date(2026, 12, 6, h, m, 0, 0, time.UTC) }
+
+var fixtureHistoryRows = []fixtureHistory{
+	{"s-alpha", "running", at(0, 0).Add(-2 * time.Hour)},
+	{"s-alpha", "idle", at(8, 0)},
+	{"s-alpha", "running", at(10, 0)},
+	{"s-alpha", "waiting", at(11, 55)},
+	{"s-beta", "running", at(11, 30)},
+}
+
+// WriteFixture creates the small fixture state.db at path.
+func WriteFixture(path string, opts FixtureOptions) error {
+	db, err := statedb.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening fixture state.db: %w", err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		return fmt.Errorf("migrating fixture state.db: %w", err)
+	}
+	conn := db.DB()
+	for _, s := range fixtureSessions {
+		var archivedAt int64
+		if s.archived {
+			archivedAt = Now.Add(-24 * time.Hour).Unix()
+		}
+		if err := insertInstance(conn, s.id, s.title, s.project, s.group, s.tool, s.status, s.branch, s.account,
+			s.description, Now.Add(-s.lastAccessed).Unix(), archivedAt); err != nil {
+			return err
+		}
+		if _, err := conn.Exec(`INSERT OR REPLACE INTO status_changes (id, status, changed_at) VALUES (?, ?, ?)`,
+			s.id, s.status, Now.Add(-s.statusSince).UnixMilli()); err != nil {
+			return fmt.Errorf("writing fixture status_changes: %w", err)
+		}
+		if s.substate != "" {
+			if _, err := conn.Exec(`INSERT INTO session_substates (id, substate, detail, changed_at, observed_at) VALUES (?, ?, '', ?, ?)`,
+				s.id, s.substate, Now.Add(-4*time.Minute).UnixMilli(), Now.Add(-time.Minute).UnixMilli()); err != nil {
+				return fmt.Errorf("writing fixture session_substates: %w", err)
+			}
+		}
+	}
+	for i, c := range fixtureCosts {
+		if err := insertCost(conn, fmt.Sprintf("ev-%d", i), c.session, Now.Add(-c.ago), c.input, c.output, c.cacheRead, c.cacheWrite, c.costUSDm); err != nil {
+			return err
+		}
+	}
+	if !opts.WithHistory {
+		if _, err := conn.Exec(`DROP TABLE IF EXISTS status_history`); err != nil {
+			return fmt.Errorf("dropping fixture status_history: %w", err)
+		}
+		return nil
+	}
+	cols, err := ensureHistoryTable(conn)
+	if err != nil {
+		return err
+	}
+	for _, h := range fixtureHistoryRows {
+		if err := insertHistory(conn, cols, h.session, h.status, h.at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WriteLargeFixture creates a state.db with n sessions, eventsPer usage
+// events each spread over the last 8 days, four status history rows each
+// and a status_changes stamp each, for the performance budget.
+func WriteLargeFixture(path string, now time.Time, n, eventsPer int) error {
+	db, err := statedb.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening large fixture state.db: %w", err)
+	}
+	defer db.Close()
+	if err := db.Migrate(); err != nil {
+		return fmt.Errorf("migrating large fixture state.db: %w", err)
+	}
+	conn := db.DB()
+	tx, err := conn.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning large fixture: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	tools := []string{"claude", "codex", "gemini", "shell", "opencode"}
+	statuses := []string{"running", "waiting", "idle", "error", "stopped"}
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("sess-%05d", i)
+		status := statuses[i%len(statuses)]
+		if err := insertInstance(tx, id, fmt.Sprintf("session %d", i), fmt.Sprintf("/home/u/src/p%d", i%40),
+			fmt.Sprintf("g%d", i%12), tools[i%len(tools)], status, fmt.Sprintf("b%d", i), fmt.Sprintf("acct%d", i%3),
+			"working on item", now.Add(-time.Duration(i)*time.Minute).Unix(), 0); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO status_changes (id, status, changed_at) VALUES (?, ?, ?)`,
+			id, status, now.Add(-time.Duration(i%300)*time.Minute).UnixMilli()); err != nil {
+			return fmt.Errorf("writing large fixture status_changes: %w", err)
+		}
+		for e := 0; e < eventsPer; e++ {
+			ts := now.Add(-time.Duration((e*977+i*31)%(8*24*60)) * time.Minute)
+			if err := insertCost(tx, fmt.Sprintf("%s-ev-%d", id, e), id, ts, 1000, 200, 5000, 100, 1234); err != nil {
+				return err
+			}
+		}
+	}
+	cols, err := ensureHistoryTable(tx)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM status_history`); err != nil {
+		return fmt.Errorf("clearing large fixture status_history: %w", err)
+	}
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("sess-%05d", i)
+		for k, st := range []string{"running", "waiting", "running", statuses[i%len(statuses)]} {
+			if err := insertHistory(tx, cols, id, st, now.Add(-time.Duration(4-k)*time.Duration(1+i%7)*time.Hour)); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing large fixture: %w", err)
+	}
+	return nil
+}
+
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+func insertInstance(e execer, id, title, project, group, tool, status, branch, account, description string, lastAccessed, archivedAt int64) error {
+	_, err := e.Exec(`INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed,
+			worktree_branch, account, auto_name_description, archived_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, title, project, group, tool, status, lastAccessed-3600, lastAccessed, branch, account, description, archivedAt)
+	if err != nil {
+		return fmt.Errorf("writing fixture instance %s: %w", id, err)
+	}
+	return nil
+}
+
+func insertCost(e execer, id, session string, ts time.Time, input, output, cacheRead, cacheWrite, cost int64) error {
+	_, err := e.Exec(`INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
+			cache_read_tokens, cache_write_tokens, cost_microdollars)
+		VALUES (?, ?, ?, 'fixture-model', ?, ?, ?, ?, ?)`,
+		id, session, ts.UTC().Format(time.RFC3339), input, output, cacheRead, cacheWrite, cost)
+	if err != nil {
+		return fmt.Errorf("writing fixture cost event %s: %w", id, err)
+	}
+	return nil
+}
+
+// ensureHistoryTable returns the status_history columns, creating the table
+// in a plausible shape when this build does not create one. Rows the
+// build's own triggers wrote while the fixture inserted instances (their
+// timestamps come from the real clock) are removed.
+func ensureHistoryTable(e execer) (stats.HistoryColumns, error) {
+	cols, ok, err := stats.DetectHistory(e)
+	if err != nil {
+		return cols, err
+	}
+	if !ok {
+		if _, err := e.Exec(`CREATE TABLE status_history (
+			seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+			instance_id TEXT NOT NULL,
+			status      TEXT NOT NULL,
+			changed_at  INTEGER NOT NULL
+		)`); err != nil {
+			return cols, fmt.Errorf("creating fixture status_history: %w", err)
+		}
+		if cols, ok, err = stats.DetectHistory(e); err != nil || !ok {
+			return cols, fmt.Errorf("detecting fixture status_history: ok=%v: %w", ok, err)
+		}
+	}
+	if _, err := e.Exec(`DELETE FROM status_history`); err != nil {
+		return cols, fmt.Errorf("clearing fixture status_history: %w", err)
+	}
+	return cols, nil
+}
+
+func insertHistory(e execer, cols stats.HistoryColumns, id, status string, ts time.Time) error {
+	v := ts.UnixMilli()
+	//nolint:gosec // G201: column names come from DetectHistory, which only returns names from a fixed allow-list
+	q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+	if _, err := e.Exec(q, id, status, v); err != nil {
+		return fmt.Errorf("writing fixture status_history: %w", err)
+	}
+	return nil
+}

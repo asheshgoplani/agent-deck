@@ -1,0 +1,417 @@
+package stats_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"flag"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats/statstest"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+)
+
+var update = flag.Bool("update", false, "rewrite testdata goldens (only for a reviewed, intended change)")
+
+// fixtureDB writes the small fixture and opens it the way the CLI does:
+// read-only, query_only.
+func fixtureDB(t *testing.T, opts statstest.FixtureOptions) (*sql.DB, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := statstest.WriteFixture(path, opts); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := statedb.OpenReadOnlyLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	return ro.DB(), path
+}
+
+// acmeQuota is the quota cache of the fixture: only account "acme" reports
+// plan limits (so it is a subscription).
+func acmeQuota(account string) (stats.Limit, bool) {
+	if account != "acme" {
+		return stats.Limit{}, false
+	}
+	five, seven := 42.0, 63.0
+	updated := statstest.Now.Add(-10 * time.Minute)
+	return stats.Limit{FiveHourPct: &five, SevenDayPct: &seven, UpdatedAt: &updated}, true
+}
+
+func build(t *testing.T, db *sql.DB, f stats.Filter) *stats.Report {
+	t.Helper()
+	r, err := stats.Build(context.Background(), stats.Options{
+		DB: db, Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC,
+		Filter: f, Quota: acmeQuota,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	return r
+}
+
+func render(t *testing.T, r *stats.Report, view string, f stats.Format) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := stats.Render(&buf, r, view, f); err != nil {
+		t.Fatalf("Render(%s): %v", view, err)
+	}
+	return buf.String()
+}
+
+func ids(r *stats.Report) []string {
+	out := []string{}
+	for _, s := range r.Sessions {
+		out = append(out, s.ID)
+	}
+	return out
+}
+
+func session(t *testing.T, r *stats.Report, id string) stats.Session {
+	t.Helper()
+	for _, s := range r.Sessions {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("session %s not in report: %v", id, ids(r))
+	return stats.Session{}
+}
+
+// The whole v1 record of the fixture, byte for byte. A diff here is a
+// schema or behaviour change and needs review; regenerate with -update
+// only for an intended one.
+func TestReportGoldenJSON(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{WithHistory: true})
+	got := render(t, build(t, db, stats.Filter{}), "sessions", stats.FormatJSON)
+	golden := filepath.Join("testdata", "report_v1.golden.json")
+	if *update {
+		if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(golden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Fatalf("stats JSON differs from %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
+	}
+	var decoded stats.Report
+	if err := json.Unmarshal([]byte(got), &decoded); err != nil {
+		t.Fatalf("JSON does not decode into stats.Report: %v", err)
+	}
+	if decoded.Schema != stats.SchemaV1 || stats.SchemaV1 != "agent-deck.stats/v1" {
+		t.Fatalf("schema = %q, want agent-deck.stats/v1", decoded.Schema)
+	}
+}
+
+// Unknown is not zero: a session with no usage events has nil windows in
+// JSON and "n/a" in every human format, never 0 or $0. A session whose
+// events are all older than 7 days is known, with real zero windows.
+func TestUnknownUsageIsNA(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	r := build(t, db, stats.Filter{})
+
+	gamma := session(t, r, "s-gamma")
+	if gamma.Usage.Known || gamma.Usage.Today != nil || gamma.Usage.Last7 != nil || gamma.Billing != stats.BillingUnknown {
+		t.Fatalf("s-gamma (no events) usage = %+v billing=%q, want unknown with nil windows", gamma.Usage, gamma.Billing)
+	}
+	eps := session(t, r, "s-eps")
+	if !eps.Usage.Known || eps.Usage.Last7 == nil || *eps.Usage.Last7 != (stats.TokenWindow{}) || eps.Usage.Today == nil {
+		t.Fatalf("s-eps (events 10 days old) usage = %+v, want known, zero windows", eps.Usage)
+	}
+
+	js := render(t, &stats.Report{Schema: r.Schema, Sessions: []stats.Session{gamma}}, "sessions", stats.FormatJSON)
+	if !strings.Contains(js, `"today": null`) || !strings.Contains(js, `"last_7d": null`) {
+		t.Fatalf("JSON of an unknown session must carry null windows:\n%s", js)
+	}
+
+	for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown} {
+		for _, view := range []string{"sessions", "costs"} {
+			out := render(t, r, view, f)
+			var line string
+			for _, l := range strings.Split(out, "\n") {
+				if strings.Contains(l, "agy explore") || (view == "costs" && strings.Contains(l, "antigravity")) {
+					line = l
+				}
+			}
+			if line == "" {
+				t.Fatalf("%s/%v: no row for the unknown session:\n%s", view, f, out)
+			}
+			if !strings.Contains(line, "n/a") || strings.Contains(line, "$0") {
+				t.Fatalf("%s/%v: unknown usage must print n/a, never 0 or $0: %q", view, f, line)
+			}
+		}
+	}
+}
+
+func TestArchivedExcludedByDefault(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	r := build(t, db, stats.Filter{})
+	for _, id := range ids(r) {
+		if id == "s-delta" {
+			t.Fatalf("archived s-delta in the default report: %v", ids(r))
+		}
+	}
+	if r.Totals.Sessions != 4 || r.Totals.Archived != 0 {
+		t.Fatalf("totals = %+v, want 4 sessions, 0 archived", r.Totals)
+	}
+	all := build(t, db, stats.Filter{IncludeArchived: true})
+	if d := session(t, all, "s-delta"); !d.Archived {
+		t.Fatalf("s-delta not marked archived with IncludeArchived: %+v", d)
+	}
+	if all.Totals.Sessions != 5 || all.Totals.Archived != 1 {
+		t.Fatalf("totals with archived = %+v, want 5 sessions, 1 archived", all.Totals)
+	}
+}
+
+func TestFiltersAndOrder(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	for _, tc := range []struct {
+		name   string
+		filter stats.Filter
+		want   []string
+	}{
+		// Sorted by status (waiting, error, running, starting, queued, idle,
+		// stopped), then most recent activity first.
+		{"default order", stats.Filter{}, []string{"s-alpha", "s-eps", "s-beta", "s-gamma"}},
+		{"tool", stats.Filter{Tools: []string{"claude"}}, []string{"s-alpha"}},
+		{"group and subgroups", stats.Filter{Groups: []string{"work"}}, []string{"s-alpha", "s-beta"}},
+		{"group exact", stats.Filter{Groups: []string{"work/core"}}, []string{"s-beta"}},
+		{"group prefix is not a path prefix", stats.Filter{Groups: []string{"wor"}}, []string{}},
+		{"account", stats.Filter{Accounts: []string{"acme"}}, []string{"s-alpha"}},
+		{"account archived", stats.Filter{Accounts: []string{"acme"}, IncludeArchived: true}, []string{"s-alpha", "s-delta"}},
+		{"statuses", stats.Filter{Statuses: []string{"idle", "error"}}, []string{"s-eps", "s-gamma"}},
+		{"since", stats.Filter{Since: 2 * time.Hour}, []string{"s-alpha", "s-beta"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := build(t, db, tc.filter)
+			if got := ids(r); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("ids = %v, want %v", got, tc.want)
+			}
+			if tc.filter.Since > 0 && r.Filter.SinceSeconds != int64(tc.filter.Since/time.Second) {
+				t.Fatalf("filter echo since_seconds = %d", r.Filter.SinceSeconds)
+			}
+		})
+	}
+}
+
+// Building the record never writes: the state.db bytes and mtime are
+// unchanged, and the handle the CLI uses is query_only.
+func TestBuildLeavesStateDBUnchanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := statstest.WriteFixture(path, statstest.FixtureOptions{WithHistory: true}); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := func() string {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		return info.ModTime().String() + string(sum[:])
+	}
+	before := fingerprint()
+	ro, err := statedb.OpenReadOnlyLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range stats.ViewNames() {
+		r := build(t, ro.DB(), stats.Filter{IncludeArchived: true})
+		for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown, stats.FormatJSON} {
+			render(t, r, view, f)
+		}
+	}
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if after := fingerprint(); after != before {
+		t.Fatal("building stats changed state.db")
+	}
+}
+
+// No state.db yet is an empty, valid record, not an error.
+func TestBuildWithoutStateDB(t *testing.T) {
+	r, err := stats.Build(context.Background(), stats.Options{Box: "box1", Profile: "p", Now: statstest.Now, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Schema != stats.SchemaV1 || r.Sources.StateDB || r.Sessions == nil || len(r.Sessions) != 0 {
+		t.Fatalf("empty report = %+v", r)
+	}
+	js := render(t, r, "sessions", stats.FormatJSON)
+	if !strings.Contains(js, `"sessions": []`) {
+		t.Fatalf("an empty report must carry sessions: [] not null:\n%s", js)
+	}
+}
+
+// Without a status_history table (a state.db from before it existed) the
+// record skips history instead of failing.
+func TestStatusHistoryOptional(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	r := build(t, db, stats.Filter{})
+	if r.Sources.StatusHistory || r.Status.HistoryAvailable {
+		t.Fatalf("sources = %+v, history_available = %v, want no status history", r.Sources, r.Status.HistoryAvailable)
+	}
+	for _, s := range r.Sessions {
+		if s.History != nil {
+			t.Fatalf("%s has history without a status_history table", s.ID)
+		}
+	}
+	for _, c := range r.Status.Counts {
+		if c.SecondsToday != nil {
+			t.Fatalf("status %s has seconds_today without history", c.Status)
+		}
+	}
+	if !r.Sources.StatusChanges || !r.Sources.CostEvents || !r.Sources.Substates || !r.Sources.StateDB {
+		t.Fatalf("sources = %+v, want state_db, status_changes, substates and cost_events", r.Sources)
+	}
+}
+
+func TestStatusHistoryTimeToday(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{WithHistory: true})
+	r := build(t, db, stats.Filter{})
+	alpha := session(t, r, "s-alpha")
+	if alpha.History == nil {
+		t.Fatal("s-alpha has no history")
+	}
+	wantTrans := []stats.Transition{
+		{Status: "idle", At: time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)},
+		{Status: "running", At: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)},
+		{Status: "waiting", At: time.Date(2026, 12, 6, 11, 55, 0, 0, time.UTC)},
+	}
+	if !reflect.DeepEqual(alpha.History.Transitions, wantTrans) {
+		t.Fatalf("transitions = %+v, want %+v", alpha.History.Transitions, wantTrans)
+	}
+	// running from midnight (carried from yesterday) to 08:00 and 10:00-11:55.
+	wantDwell := []stats.Dwell{{Status: "running", Seconds: 35700}, {Status: "idle", Seconds: 7200}, {Status: "waiting", Seconds: 300}}
+	if !reflect.DeepEqual(alpha.History.TimeToday, wantDwell) {
+		t.Fatalf("time today = %+v, want %+v", alpha.History.TimeToday, wantDwell)
+	}
+	gamma := session(t, r, "s-gamma")
+	if gamma.History == nil || len(gamma.History.Transitions) != 0 || len(gamma.History.TimeToday) != 0 {
+		t.Fatalf("s-gamma (no rows) history = %+v, want empty", gamma.History)
+	}
+	byStatus := map[string]*int64{}
+	for _, c := range r.Status.Counts {
+		byStatus[c.Status] = c.SecondsToday
+	}
+	if p := byStatus["running"]; p == nil || *p != 35700+1800 {
+		t.Fatalf("running seconds today = %v, want 37500", p)
+	}
+	if p := byStatus["error"]; p == nil || *p != 0 {
+		t.Fatalf("error seconds today = %v, want 0", p)
+	}
+	if out := render(t, r, "status", stats.FormatText); !strings.Contains(out, "waiting") || !strings.Contains(out, "10h25m") {
+		t.Fatalf("status view does not show time in state today:\n%s", out)
+	}
+}
+
+// Free-form metadata is scrubbed and working_on never carries more than
+// title, description, substate and branch.
+func TestWorkingOnIsScrubbedMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := statstest.WriteFixture(path, statstest.FixtureOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "sk-ant-api03-FIXTURESECRETVALUE1234567890"
+	if _, err := rw.DB().Exec(`UPDATE instances SET auto_name_description = ? WHERE id = 's-beta'`, "rotate key "+secret); err != nil {
+		t.Fatal(err)
+	}
+	_ = rw.Close()
+	ro, err := statedb.OpenReadOnlyLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	r := build(t, ro.DB(), stats.Filter{})
+	for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown, stats.FormatJSON} {
+		if out := render(t, r, "sessions", f); strings.Contains(out, secret) {
+			t.Fatalf("secret-shaped description reached %v output", f)
+		}
+	}
+	alpha := session(t, r, "s-alpha")
+	if alpha.WorkingOn != "Fixing the OAuth login redirect (permission)" {
+		t.Fatalf("working_on = %q", alpha.WorkingOn)
+	}
+	if beta := session(t, r, "s-beta"); beta.WorkingOn != "rotate key [redacted]" {
+		t.Fatalf("working_on = %q", beta.WorkingOn)
+	}
+}
+
+func TestBillingAndLimit(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	r := build(t, db, stats.Filter{})
+	alpha := session(t, r, "s-alpha")
+	if alpha.Billing != stats.BillingSubscription || alpha.Limit == nil || *alpha.Limit.FiveHourPct != 42 {
+		t.Fatalf("s-alpha billing=%q limit=%+v, want subscription with 42%% 5h", alpha.Billing, alpha.Limit)
+	}
+	if beta := session(t, r, "s-beta"); beta.Billing != stats.BillingEstimate || beta.Limit != nil {
+		t.Fatalf("s-beta billing=%q limit=%+v, want estimate, no limit", beta.Billing, beta.Limit)
+	}
+	if !r.Sources.Quota {
+		t.Fatal("sources.quota false with a quota lookup that answered")
+	}
+	// 7d window of s-alpha: three events (2h, 1h, 72h ago).
+	want := stats.TokenWindow{Input: 8000, Output: 2700, CacheRead: 50000, CacheWrite: 13000, Events: 3, CostMicrodollars: 500000}
+	if alpha.Usage.Last7 == nil || *alpha.Usage.Last7 != want {
+		t.Fatalf("s-alpha last_7d = %+v, want %+v", alpha.Usage.Last7, want)
+	}
+	if out := render(t, r, "sessions", stats.FormatText); !strings.Contains(out, "42%/63%") {
+		t.Fatalf("limit column missing:\n%s", out)
+	}
+}
+
+func TestViewsAndSections(t *testing.T) {
+	names := stats.ViewNames()
+	for _, want := range []string{"sessions", "costs", "status"} {
+		found := false
+		for _, n := range names {
+			found = found || n == want
+		}
+		if !found {
+			t.Fatalf("view %q missing from %v", want, names)
+		}
+	}
+	if names[0] != "sessions" {
+		t.Fatalf("default view = %q, want sessions", names[0])
+	}
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	r := build(t, db, stats.Filter{})
+	if err := stats.Render(&bytes.Buffer{}, r, "bogus", stats.FormatText); err == nil {
+		t.Fatal("unknown view rendered without error")
+	}
+	costs := render(t, r, "costs", stats.FormatText)
+	for _, want := range []string{"/home/u/src/api", "acme", "codex", "subscription"} {
+		if !strings.Contains(costs, want) {
+			t.Fatalf("costs view lacks %q:\n%s", want, costs)
+		}
+	}
+	md := render(t, r, "sessions", stats.FormatMarkdown)
+	if !strings.Contains(md, "| status |") || !strings.Contains(md, "| --- |") {
+		t.Fatalf("markdown view is not a table:\n%s", md)
+	}
+	text := render(t, r, "sessions", stats.FormatText)
+	if !strings.Contains(text, "box1/default") || !strings.Contains(text, "4 sessions") {
+		t.Fatalf("text view lacks the box/profile summary line:\n%s", text)
+	}
+}
