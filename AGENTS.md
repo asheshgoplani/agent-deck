@@ -75,9 +75,14 @@ Map of packages and data flow: [docs/architecture.md](docs/architecture.md). Sho
 - `skills/`: the product's agent skill. Its contributor workflow is
   [skills/agent-deck/references/contributing.md](skills/agent-deck/references/contributing.md)
   (not auto-loaded by any agent; read it before opening a PR).
-- User docs, all hand-edited (nothing generates them): `README.md`, `llms.txt`,
-  `llms-full.txt`, `site/index.html` (deployed by `pages.yml`), `docs/`,
-  `skills/agent-deck/references/`. A docs fact usually has copies in several of these.
+- User docs: `README.md`, `llms.txt`, `llms-full.txt`, `docs/`, `skills/agent-deck/references/`.
+  A docs fact usually has copies in several of these. Two files are generated, never
+  hand-edited: `docs/reference/cli.md` (every `--help`) and `docs/reference/config-keys.md`
+  (every `UserConfig` key); `make docs` rewrites them. The `Docs sync` check
+  (`go run ./tools/docsgen -check`) also fails when a doc names a command or flag the binary
+  lacks, a new config key is missing from the config reference, or a built-in tool has no row
+  in `docs/guide/tools.md`. The website (agent-deck.com, `pages.yml`) is built from these
+  files plus `website/`; see `website/README.md`.
 
 ## Conventions
 

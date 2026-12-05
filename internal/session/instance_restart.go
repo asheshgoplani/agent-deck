@@ -579,6 +579,9 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
 		return errRestartLostSpawn
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
 	// Secret launch env files built for this spawn: removed at once when it
 	// fails, handed to the tmux server for a timed delete when it succeeds
 	// (the spawn lock is held, so no other start of this instance uses them).

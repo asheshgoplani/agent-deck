@@ -581,6 +581,14 @@ def select_heartbeat_conductors(conductors: list[dict]) -> list[dict]:
 # stderr of the result run_cli returns after killing a CLI at its deadline.
 _CLI_DEADLINE_KILLED = "timeout"
 
+# How the bridge decodes what a child process (the agent-deck CLI, a hook)
+# prints. Session output is pane text: a stray non-UTF-8 byte (ANSI art, a
+# multibyte char cut in half, locale-encoded output) must not raise
+# UnicodeDecodeError and crash the bridge or fail the call (#920). Bad bytes
+# become U+FFFD instead. Pass these to every subprocess call in text mode.
+_CHILD_TEXT_ENCODING = "utf-8"
+_CHILD_TEXT_ERRORS = "replace"
+
 
 def run_cli(
     *args: str, profile: str | None = None, timeout: int = 120,
@@ -605,6 +613,8 @@ def run_cli(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding=_CHILD_TEXT_ENCODING,
+            errors=_CHILD_TEXT_ERRORS,  # #920: never crash on a non-UTF-8 byte
             start_new_session=True,  # own process group -> killpg kills grandchildren too
         )
         try:
@@ -2006,6 +2016,8 @@ def run_hook(
             input=payload,
             capture_output=True,
             text=True,
+            encoding=_CHILD_TEXT_ENCODING,
+            errors=_CHILD_TEXT_ERRORS,  # #920: a non-UTF-8 byte is not a hook failure
             timeout=timeout,
             env={
                 **os.environ,

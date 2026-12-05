@@ -1651,6 +1651,9 @@ func (i *Instance) Start() (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
 	// Secret launch env files built for this spawn: removed at once when it
 	// fails, handed to the tmux server for a timed delete when it succeeds
 	// (the spawn lock is held, so no other start of this instance uses them).
@@ -1709,7 +1712,7 @@ func (i *Instance) Start() (startErr error) {
 		// verbatim and clear the sentinel so a subsequent Restart() takes the
 		// normal resume path.
 		if i.IsForkAwaitingStart {
-			command = i.consumeForkStartCommand()
+			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),
@@ -2086,6 +2089,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
 	// Secret launch env files built for this spawn: removed at once when it
 	// fails, handed to the tmux server for a timed delete when it succeeds
 	// (the spawn lock is held, so no other start of this instance uses them).
@@ -2105,6 +2111,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// failure while leaving a running server behind is its own trap.
 	if message != "" {
 		if err := i.PromptDeliveryError(); err != nil {
+			return err
+		}
+		if err := i.deepSeekTaskError(message); err != nil {
 			return err
 		}
 	}
@@ -2157,7 +2166,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		// resume/fresh dispatch and run its first-start command verbatim, or
 		// the --resume <parent>/--fork-session flags are silently dropped.
 		if i.IsForkAwaitingStart {
-			command = i.consumeForkStartCommand()
+			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),

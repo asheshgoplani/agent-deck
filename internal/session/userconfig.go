@@ -2245,7 +2245,7 @@ type ShellSettings struct {
 	// (e.g., 'eval "$(direnv hook bash)"')
 	InitScript string `toml:"init_script,omitempty"`
 
-	// IgnoreMissingEnvFiles silently ignores missing .env files (default: true)
+	// IgnoreMissingEnvFiles skips missing .env files with a pane warning instead of failing (default: true)
 	// When false, sessions will error if an env_file doesn't exist
 	IgnoreMissingEnvFiles *bool `toml:"ignore_missing_env_files,omitempty"`
 
@@ -4741,6 +4741,61 @@ var (
 	userConfigLoads atomic.Uint64
 )
 
+// userConfigHolds counts open HoldUserConfig scopes; userConfigRevalidations
+// counts LoadUserConfig calls that resolved and stat'ed config.toml.
+var (
+	userConfigHolds         atomic.Int32
+	userConfigRevalidations atomic.Uint64
+	// userConfigValidatedAt is when LoadUserConfig last checked config.toml,
+	// as userConfigClock; a hold serves the cache only while that check is
+	// younger than userConfigHoldMaxAge.
+	userConfigValidatedAt atomic.Int64
+	userConfigNow         = time.Now
+	userConfigClockBase   = time.Now()
+)
+
+// userConfigClock is the time since process start on the monotonic clock
+// (time.Time.Sub uses the monotonic reading), so a wall-clock step cannot
+// make a stale check look fresh.
+func userConfigClock() time.Duration {
+	return userConfigNow().Sub(userConfigClockBase)
+}
+
+// userConfigHeldFresh reports whether the last config.toml check is recent
+// enough for a hold to serve the cache: 0 <= age < userConfigHoldMaxAge. A
+// negative age (clock read out of order) counts as stale.
+func userConfigHeldFresh() bool {
+	age := userConfigClock() - time.Duration(userConfigValidatedAt.Load())
+	return age >= 0 && age < userConfigHoldMaxAge
+}
+
+// userConfigHoldMaxAge bounds how stale a held config can be. Holds are
+// process-wide and can overlap (a web server answering several pollers), so
+// without a bound an external edit could wait as long as holds keep
+// overlapping. With it, an edit is read at most this long after it lands,
+// held or not, and a 500-session pass still checks the file only a few times.
+const userConfigHoldMaxAge = 500 * time.Millisecond
+
+// HoldUserConfig validates config.toml once and, until the returned release
+// runs, lets LoadUserConfig answer from that cached config without resolving
+// and stat'ing the file again. Bulk passes over every session (a storage load,
+// a CLI status refresh) read the config through many per-session helpers
+// (tool definitions, tmux settings, status patterns): ~11 reads and ~30 stat
+// calls per session at load, 17,000 for a 500-session list.
+//
+// A hold only skips the mtime re-check, and only for userConfigHoldMaxAge
+// after the last check: a save in this process clears the cache
+// (SaveUserConfigWithIntent -> ClearUserConfigCache) and the next read loads
+// the file again, and an external edit is read by the first read after the
+// last check is older than userConfigHoldMaxAge or after the last open hold
+// is released, whichever comes first. Release is idempotent; holds nest.
+func HoldUserConfig() (release func()) {
+	_, _ = LoadUserConfig()
+	userConfigHolds.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { userConfigHolds.Add(-1) }) }
+}
+
 // UserConfigLoadCount returns how many times LoadUserConfig has been called
 // in this process. It is a diagnostic counter for tests that pin how often a
 // hot path reads config.toml.
@@ -4760,6 +4815,18 @@ func GetUserConfigPath() (string, error) {
 // picked up on the next call without a manual ClearUserConfigCache.
 func LoadUserConfig() (*UserConfig, error) {
 	userConfigLoads.Add(1)
+	if userConfigHolds.Load() > 0 && userConfigHeldFresh() {
+		userConfigCacheMu.RLock()
+		cfg, err := userConfigCache, userConfigCacheErr
+		userConfigCacheMu.RUnlock()
+		if cfg != nil {
+			return cfg, err
+		}
+	}
+	userConfigRevalidations.Add(1)
+	// Whatever this call returns reflects config.toml as of now: stamp it on
+	// the way out, after any reload below has replaced the cache.
+	defer userConfigValidatedAt.Store(int64(userConfigClock()))
 	configPath, pathErr := GetUserConfigPath()
 
 	// Stat the file once up front so both the fast-path and the slow-path
@@ -4960,11 +5027,12 @@ func SaveUserConfigWithIntent(config *UserConfig, allowSectionDrop bool) error {
 	// ATOMIC + DURABLE WRITE: Prevents data corruption on crash/power loss
 	// and preserves a dotfiles-managed config.toml symlink. The temp file is
 	// fsync'd before the rename and the parent dir is fsync'd after (see
-	// internal/atomicfile.WriteFileDurable). A symlinked config.toml is written
-	// through to its real target rather than replaced with a regular file.
+	// internal/atomicfile.WritePrivate, which also keeps the file at 0600 or
+	// stricter). A symlinked config.toml is written through to its real target
+	// rather than replaced with a regular file.
 	// ═══════════════════════════════════════════════════════════════════
 
-	if err := atomicfile.WriteFileDurable(configPath, buf.Bytes(), 0o600); err != nil {
+	if err := atomicfile.WritePrivate(configPath, buf.Bytes()); err != nil {
 		return fmt.Errorf("failed to finalize config save: %w", err)
 	}
 

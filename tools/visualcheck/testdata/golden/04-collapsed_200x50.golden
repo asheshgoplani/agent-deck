@@ -8,7 +8,7 @@ SESSIONS                                                               │ PREVI
    ├─ ○ pi-idle pi                                                     │
    ├─ ◐ claude-i18n claude                                             │ ◐ 1 waiting  ○ 2 idle  ■ 1 stopped
    └─ ○ shell-live shell                                               │
-  ▾ remotes/lab (0) · unreachable: host down · poll <age>              │ ──────────────────────────────────────────────────────── Sessions ────────────────────────────────────────────────────────
+  ▾ remotes/lab (0) · offline                                          │ ──────────────────────────────────────────────────────── Sessions ────────────────────────────────────────────────────────
                                                                        │   ○ opencode-idle opencode
                                                                        │   ○ claude-idle claude
                                                                        │   ◐ claude-waiting claude
