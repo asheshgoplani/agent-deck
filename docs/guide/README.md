@@ -6,6 +6,8 @@
 
 **Agent Deck is mission control for your AI coding agents.** Running Claude Code on ten projects, OpenCode on five more, another agent somewhere in the background? One terminal shows every session — running, waiting, or done — and one keystroke switches between them. Groups, search, forking, git worktrees, cost tracking, and a phone-controlled [conductor](conductor.md) keep a whole fleet manageable.
 
+**Demo video:** [a short tour of the deck](https://github.com/user-attachments/assets/e4f55917-435c-45ba-92cc-89737d0d1401) (recorded on an older version; the screenshots in the README are current).
+
 ## Documentation
 
 **Onboarding** — five-minute walkthroughs for new users:
