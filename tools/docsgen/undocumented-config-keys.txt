@@ -17,7 +17,6 @@ conductors.<name>.deepseek.command
 conductors.<name>.deepseek.config_dir
 conductors.<name>.deepseek.env_file
 conductors.<name>.deepseek.profile
-conductors.<name>.hermes
 conductors.<name>.hermes.api_token_env
 conductors.<name>.hermes.command
 conductors.<name>.hermes.dashboard_url
@@ -63,7 +62,6 @@ groups.<name>.deepseek.config_dir
 groups.<name>.deepseek.env_file
 groups.<name>.deepseek.profile
 groups.<name>.default_path
-groups.<name>.hermes
 groups.<name>.hermes.api_token_env
 groups.<name>.hermes.command
 groups.<name>.hermes.dashboard_url
@@ -98,7 +96,6 @@ mcp_pool.port_start
 mcp_pool.shutdown_on_exit
 mcp_pool.socket_wait_timeout
 mcp_pool.start_on_demand
-openclaw
 openclaw.allow_insecure
 openclaw.auto_sync
 openclaw.gateway_url
@@ -167,8 +164,6 @@ ui.preview_orientation
 ui.preview_pct
 ui.remote_latency_refresh_secs
 ui.shell_split
-watcher
-watcher.alerts
 watcher.alerts.channels
 watcher.alerts.debounce_minutes
 watcher.alerts.enabled
