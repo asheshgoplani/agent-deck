@@ -134,8 +134,8 @@ func TestSuggestRow(t *testing.T) {
 	}
 }
 
-// TestCoverageMatrix pins the rows to MASTER-PLAN section 3 (harness capture
-// matrix). Changing a mode is a reviewed decision, so it changes here too.
+// TestCoverageMatrix pins the rows to the observability design's harness capture
+// matrix. Changing a mode is a reviewed decision, so it changes here too.
 func TestCoverageMatrix(t *testing.T) {
 	X, S, T, P, N := Exact, SSE, Transcript, Pane, None
 	want := map[string][7]Mode{
