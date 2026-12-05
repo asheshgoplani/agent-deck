@@ -149,7 +149,8 @@ formula with a stale checksum breaks `brew install` for everyone. A red-but-
 ignored tap step on a green release means the tap needs attention (usually the
 token), not that the release is bad.
 
-| `pages.yml` | push to `main` touching `site/**`, or `workflow_dispatch` | Deploys the static landing site under `site/` to GitHub Pages. |
+| `pages.yml` | every push to `main` (a release lands on main, so releases redeploy), or `workflow_dispatch` on main | Builds agent-deck.com from the repo (`tools/docsgen -site` + Hugo pinned and sha256-checked in `scripts/install-hugo.sh`) and deploys it to GitHub Pages. Both jobs refuse any ref but `main`; actions pinned by commit; the build job has `contents: read` only, the deploy job only `pages: write` and `id-token: write`. |
+| `docs-sync.yml` (`Docs in sync with code`, `Website builds`) | every PR, push to `main`, merge queue | Fails when generated docs are stale or hand-written docs name commands, flags, config keys or tools the code does not have (`go run ./tools/docsgen -check`; fix with `make docs`), and checks the site builds. No path filter, read-only token, so it can be added to the ruleset. |
 
 ## Notification-only (no gate, no build)
 

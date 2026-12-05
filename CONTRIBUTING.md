@@ -157,6 +157,33 @@ make run        # Run directly
 AGENTDECK_DEBUG=1 agent-deck
 ```
 
+## Docs stay in sync with the code
+
+Some docs come from the code, and CI checks the rest against it (`tools/docsgen`, the
+`Docs sync` workflow). One command fixes what can be fixed automatically:
+
+```bash
+make docs          # regenerate docs/reference/cli.md and config-keys.md, then report drift
+make docs-check    # what CI runs: fail on any drift, change nothing
+```
+
+- **Changed a command, subcommand, flag or help text?** Run `make docs` and commit
+  `docs/reference/cli.md`. It is every command's `--help`, crawled from a fresh build of the
+  binary in a temporary HOME (version string and paths scrubbed).
+- **Added a config key?** Document it in `skills/agent-deck/references/config-reference.md`,
+  then `make docs` (it rewrites `docs/reference/config-keys.md`). Keys that were undocumented
+  when the check began are listed in `tools/docsgen/undocumented-config-keys.txt`; that list
+  only shrinks. Never add a line to it.
+- **Added a built-in tool?** Give it a row, with its `-c` name, in the table in
+  `docs/guide/tools.md`.
+- **A doc names a command or flag that does not exist?** The check prints file:line. Fix the
+  doc. For text that only looks like a command (quoted output, a proposal, a diagram), put
+  `<!-- docsgen:ignore -->` on the line before it, or wrap a block in
+  `<!-- docsgen:ignore-start -->` / `<!-- docsgen:ignore-end -->`.
+
+The website at agent-deck.com is built from the same files on every push to main
+(`website/README.md`; `make site` builds it locally).
+
 ## Local-only files (per-developer)
 
 The root `AGENTS.md` and `CLAUDE.md` are tracked: they are the shared instructions for
