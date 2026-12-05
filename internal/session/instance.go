@@ -399,6 +399,33 @@ type Instance struct {
 	PiSessionID   string `json:"pi_session_id,omitempty"`
 	PiSessionPath string `json:"pi_session_path,omitempty"`
 
+	// Devin CLI integration. DevinSessionID is the id of the devin session
+	// this instance's run created, captured from Devin's own store
+	// (~/.local/share/devin/cli/sessions.db, devin_discovery.go) and resumed
+	// with `devin --resume <id>` on restart. It lives in the tool_data
+	// extras zone (devin_session_persist.go), not through this struct's JSON.
+	DevinSessionID  string    `json:"-"`
+	DevinDetectedAt time.Time `json:"-"`
+	// DevinStartedAt is unix millis when the current devin process was
+	// spawned; it lower-bounds the sessions.db scan so detection can only
+	// bind the session this run created. Not persisted.
+	DevinStartedAt int64 `json:"-"`
+	// devinMu guards devin id capture: the binding write in
+	// recordDevinSession and the status pass's scan rate limit (devin.go).
+	devinMu         sync.Mutex
+	lastDevinScanAt time.Time
+	devinScans      int // status-pass scans this spawn, capped (devinStatusScanCap)
+	// devinEpoch advances on every fresh devin spawn and fresh-restart clear;
+	// a discovery started under an older epoch cannot bind (devin.go).
+	devinEpoch uint64
+	// devinLifeMu is the binding's lifecycle guard: recordDevinSession holds
+	// it from its epoch check through publishing, clearDevinBinding and
+	// beginDevinSpawn while they advance the epoch. Taken before devinMu.
+	devinLifeMu sync.Mutex
+	// devinAwaitingSpawn is set by a fresh-restart clear and cleared by the
+	// next spawn stamp; discovery is refused in between (devinMu).
+	devinAwaitingSpawn bool
+
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly
 	// that id with --resume. Persisted in the tool_data extras zone
@@ -1801,6 +1828,10 @@ func (i *Instance) Start() (startErr error) {
 			break
 		}
 		command = i.buildPiCommand(i.Command)
+	case i.Tool == "devin":
+		// Resume the conversation this instance owns, else launch fresh and
+		// stamp the spawn that bounds detection (devinStartCommand).
+		command = i.devinStartCommand()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -2235,6 +2266,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			break
 		}
 		command = i.buildPiCommand(i.Command)
+	case i.Tool == "devin":
+		// Same as Start(): resume the owned conversation or launch fresh.
+		command = i.devinStartCommand()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -3172,6 +3206,15 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			if i.Tool == "antigravity" {
 				i.mu.Unlock()
 				i.UpdateAntigravitySession()
+				i.mu.Lock()
+			}
+
+			// Devin writes its sessions row only when the first prompt is
+			// submitted, so retry id capture here until it shows up. SQLite
+			// I/O, so outside i.mu; UpdateDevinSession rate-limits itself.
+			if i.Tool == "devin" && !i.devinSessionRecorded() {
+				i.mu.Unlock()
+				i.UpdateDevinSession()
 				i.mu.Lock()
 			}
 		}

@@ -246,6 +246,15 @@ func detectToolFromCommand(command string) string {
 		if isOMPCommand(fields) {
 			return "omp"
 		}
+		// Command-position match for "devin", same shape as isDeepSeekCommand:
+		// a bare substring would false-match paths and directory names
+		// containing it ("devin-tool", "~/.local/share/devin/"), and a
+		// whole-token-anywhere match would claim `grep devin f` or
+		// `echo devin` — incidental argument text is not evidence the pane
+		// runs devin.
+		if isDevinCommand(fields) {
+			return "devin"
+		}
 	}
 
 	switch {
@@ -326,6 +335,8 @@ func toolForExecutable(base string) string {
 		return "deepseek"
 	case "pi":
 		return "pi"
+	case "devin":
+		return "devin"
 	case "omp", "oh-my-pi":
 		return "omp"
 	}
@@ -448,6 +459,24 @@ func isDeepSeekCommand(fields []string) bool {
 		base := filepath.Base(strings.Trim(field, `"'`))
 		base = strings.TrimSuffix(strings.TrimSuffix(base, ".exe"), ".cmd")
 		return base == "dsh"
+	}
+	return false
+}
+
+// isDevinCommand reports whether the first COMMAND-position token of a
+// command line is the devin binary, skipping leading `VAR=value` assignments —
+// the same guard isDeepSeekCommand applies for dsh, for the same reason:
+// "devin" appears in path and directory names on Devin users' machines
+// (agent-deck's own devin worktrees included), so only the executable slot
+// classifies.
+func isDevinCommand(fields []string) bool {
+	for _, field := range fields {
+		if isShellAssignmentToken(field) {
+			continue
+		}
+		base := filepath.Base(strings.Trim(field, `"'`))
+		base = strings.TrimSuffix(strings.TrimSuffix(base, ".exe"), ".cmd")
+		return base == "devin"
 	}
 	return false
 }

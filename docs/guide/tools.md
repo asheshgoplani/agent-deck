@@ -23,6 +23,7 @@ Agent Deck works with any terminal-based AI tool:
 | **DeepSeek Harness** (`dsh`) | Status detection, organization, launch, restart, per-account `DSH_HOME` |
 | **Oh My Pi** (`omp`) | Status detection, organization, launch, restart, resume, fork, project skills |
 | **Kimi Code** (`kimi`) | Status detection (hook-driven with pane fallback), organization, launch, native session-ID persistence, restart/resume, model catalog |
+| **Devin CLI** (`devin`) | Status detection, organization, launch, native session-ID persistence, restart/resume |
 | **Custom tools** | Configurable via `[tools.*]` in config.toml |
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), then

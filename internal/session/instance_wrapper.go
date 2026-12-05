@@ -481,6 +481,10 @@ func (i *Instance) DisplaySessionID() string {
 		return i.CodexSessionID
 	case i.Tool == "kimi":
 		return i.KimiSessionID
+	case i.Tool == "devin":
+		// The generic id a legacy [tools.devin] resume_flag recorded counts
+		// when no Devin binding exists, as it does for restart.
+		return i.devinRecordedResumeID()
 	default:
 		return i.GetGenericSessionID()
 	}
@@ -505,6 +509,8 @@ func (i *Instance) applyWrapper(command string) (string, error) {
 	if wrapper == "" {
 		if toolDef := GetToolDef(i.Tool); toolDef != nil {
 			wrapper = toolDef.Wrapper
+		} else {
+			wrapper = builtinLegacyWrapper(i.Tool)
 		}
 	}
 	if wrapper == "" {

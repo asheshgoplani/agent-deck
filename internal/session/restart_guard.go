@@ -74,5 +74,10 @@ func isHealthyForFreshnessGuard(s Status) bool {
 // the single source of truth for the persisted start timestamp so tests and
 // callers don't drift.
 func (i *Instance) markStarted() {
+	// Also under devinMu: the devin status-pass scan reads LastStartedAt for
+	// its discovery bound with i.mu released (devinScanStart). Callers may
+	// hold i.mu, which devin.go takes before devinMu.
+	i.devinMu.Lock()
 	i.LastStartedAt = time.Now()
+	i.devinMu.Unlock()
 }

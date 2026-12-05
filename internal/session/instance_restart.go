@@ -89,7 +89,8 @@ func (i *Instance) ensureClaudeSessionIDFromDiskForRestart() {
 		slog.String("reason", "jsonl_discovery_restart"))
 }
 
-func (i *Instance) clearSessionBindingForFreshStart() {
+func (i *Instance) clearSessionBindingForFreshStart() error {
+	var devinErr error
 	if IsClaudeCompatible(i.Tool) {
 		i.ClaudeSessionID = ""
 		i.ClaudeDetectedAt = time.Time{}
@@ -143,6 +144,12 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		if hadBinding {
 			i.persistAntigravitySessionBinding("", time.Time{})
 		}
+	}
+
+	if i.Tool == "devin" {
+		// Drop the recorded resume ID so the next launch starts a new devin
+		// session; its sessions.db row is captured by detection after spawn.
+		devinErr = i.clearDevinBinding()
 	}
 
 	if i.Tool == "hermes" {
@@ -204,6 +211,7 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 			}
 		}
 	}
+	return devinErr
 }
 
 func (i *Instance) recreateTmuxSession() {
@@ -1105,6 +1113,18 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		} else {
 			command = i.buildMuseCommand(i.Command)
 		}
+	} else if i.Tool == "devin" {
+		// Resume the recorded devin session; with none recorded, re-discover
+		// the workspace's newest session bound since the last start, for the
+		// same self-healing reason as muse/deepseek: a pruned session yields
+		// the current newest, or "" — in which case the launch boots fresh
+		// instead of resuming a dead ID forever.
+		if sid := i.devinResumeTarget(); sid != "" {
+			command = i.buildDevinResumeCommand(sid)
+		} else {
+			i.beginDevinSpawn()
+			command = i.buildDevinCommand(i.Command)
+		}
 	} else {
 		// Route to appropriate command builder based on tool
 		switch {
@@ -1292,7 +1312,12 @@ func (i *Instance) RestartFresh() error {
 		i.hermesStartFresh = true
 	}
 
-	i.clearSessionBindingForFreshStart()
+	// A Devin binding that could not be durably cleared would be read back
+	// on the next load and resumed: fail the fresh restart before anything
+	// is torn down instead of reporting success.
+	if err := i.clearSessionBindingForFreshStart(); err != nil {
+		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+	}
 	restartFreshBindingCleared(i)
 
 	// #1775: same reasoning as the restart-fallback-recreate path above, and
@@ -1572,6 +1597,14 @@ func (i *Instance) CanRestart() bool {
 		return true
 	}
 
+	// Devin resumes its recorded session with `--resume <id>` and starts
+	// fresh when none is recorded, so a live Devin session can always restart.
+	// Without this it fell through to CanRestartGeneric, which has no
+	// definition for the built-in name, and a live session was refused.
+	if i.Tool == "devin" {
+		return true
+	}
+
 	// Custom tools: check if they have session resume support
 	if i.CanRestartGeneric() {
 		return true
@@ -1599,6 +1632,11 @@ func (i *Instance) CanRestartFresh() bool {
 	// Hermes and Kimi fresh-restart discard the resume binding and start a new session.
 	if i.Tool == "hermes" || i.Tool == "kimi" {
 		return true
+	}
+	// Devin fresh-restart, like Antigravity's, is only meaningful when there
+	// is a recorded conversation to discard.
+	if i.Tool == "devin" {
+		return i.devinRecordedResumeID() != ""
 	}
 	// Antigravity fresh-restart is only meaningful when a binding exists to
 	// discard; otherwise every restart already starts a new conversation.

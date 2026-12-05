@@ -841,6 +841,10 @@ func (i *Instance) SyncSessionIDsToTmux() {
 		_ = i.tmuxSession.SetEnvironment("COPILOT_SESSION_ID", i.CopilotSessionID)
 	}
 
+	// Sync DevinSessionID under the binding's lifecycle guard, so a fresh
+	// restart cannot clear the binding between the snapshot and the write.
+	i.publishDevinSessionIDToTmux()
+
 	// Custom [tools.*] resume id: re-publish so a restart that still has the
 	// old pane (or a respawn) sees the same id. The agent-deck-owned variable
 	// is written too, so a tool that exposes no env var of its own is still
@@ -895,6 +899,15 @@ func (i *Instance) SyncSessionIDsFromTmux() {
 		if i.CopilotDetectedAt.IsZero() {
 			i.CopilotDetectedAt = time.Now()
 		}
+	}
+
+	if id, err := i.tmuxSession.GetEnvironment("DEVIN_SESSION_ID"); err == nil && id != "" {
+		i.devinMu.Lock()
+		i.DevinSessionID = id
+		if i.DevinDetectedAt.IsZero() {
+			i.DevinDetectedAt = time.Now()
+		}
+		i.devinMu.Unlock()
 	}
 
 	// Custom tool: pull the live conversation id into GenericSessionID +

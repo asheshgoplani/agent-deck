@@ -163,6 +163,9 @@ var builtinAgentTools = map[string]bool{
 	// silently skipped them (issue #2556).
 	"pi":  true,
 	"omp": true,
+	// devin launches as the pane's initial process like the other agent CLIs;
+	// exit_to_shell needs it here or the flag silently skips it.
+	"devin": true,
 }
 
 // isBuiltinAgentTool reports whether tool is a first-party agent (or a custom
