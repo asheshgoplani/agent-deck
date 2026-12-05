@@ -2105,6 +2105,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		if err := i.PromptDeliveryError(); err != nil {
 			return err
 		}
+		if err := i.deepSeekTaskError(message); err != nil {
+			return err
+		}
 	}
 	var validatedDeepSeekCommand string
 	if i.Tool == "deepseek" && message == "" {
