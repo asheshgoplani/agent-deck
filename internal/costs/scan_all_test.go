@@ -168,7 +168,7 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 	go func() {
 		costs.RunBackgroundSync(ctx, store, costs.NewPricer(costs.PricerConfig{}),
 			func() []costs.ClaudeRoot { return costs.DiscoverClaudeRoots(home, nil) },
-			time.Millisecond, time.Hour, 48*time.Hour, 0)
+			time.Millisecond, time.Hour, 48*time.Hour)
 		close(done)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -179,6 +179,13 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("background sync recorded %v %+v", err, rows)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for store.LastSync().IsZero() {
+		if time.Now().After(deadline) {
+			t.Fatal("a completed run did not record its time")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -193,7 +200,7 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 func TestRunBackgroundSync_ZeroIntervalIsOff(t *testing.T) {
 	called := false
 	costs.RunBackgroundSync(context.Background(), testStore(t), costs.NewPricer(costs.PricerConfig{}),
-		func() []costs.ClaudeRoot { called = true; return nil }, 0, 0, time.Hour, 0)
+		func() []costs.ClaudeRoot { called = true; return nil }, 0, 0, time.Hour)
 	if called {
 		t.Fatal("interval 0 must not sync")
 	}

@@ -288,12 +288,48 @@ func (s *Store) ClaudeSessionOwners() (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// lastSyncKey is the metadata key of the last completed background sync.
+const lastSyncKey = "costs_transcript_sync_at"
+
+// LastSync returns when a background sync last completed (any process
+// sharing this database), or zero.
+func (s *Store) LastSync() time.Time {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM metadata WHERE key = ?`, lastSyncKey).Scan(&v); err != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func (s *Store) setLastSync(t time.Time) {
+	_, _ = s.db.Exec(`INSERT INTO metadata (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, lastSyncKey, t.UTC().Format(time.RFC3339))
+}
+
+// syncSince is where a background run starts: an hour before the last
+// completed run (any process), never further back than maxLookback.
+func syncSince(last, now time.Time, maxLookback time.Duration) time.Time {
+	floor := now.Add(-maxLookback)
+	if last.IsZero() {
+		return floor
+	}
+	if since := last.Add(-time.Hour); since.After(floor) {
+		return since
+	}
+	return floor
+}
+
 // RunBackgroundSync records new transcript usage every interval (first run
-// after delay) until ctx ends: SyncAllTranscripts over the last lookback;
-// the first run looks back firstLookback, to catch up on what was written
-// while no deck process ran. roots is called per run so a new account slot
-// is picked up.
-func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots func() []ClaudeRoot, delay, interval, lookback, firstLookback time.Duration) {
+// after delay) until ctx ends. Each run reads the transcripts changed since
+// an hour before the last completed run of any process sharing the
+// database (a TUI and a web server do not both catch up), and at most
+// maxLookback back, so a deck that was down for days catches up once.
+// roots is called per run so a new account slot is picked up.
+func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots func() []ClaudeRoot, delay, interval, maxLookback time.Duration) {
 	if interval <= 0 {
 		return
 	}
@@ -305,12 +341,12 @@ func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots 
 			return
 		case <-timer.C:
 		}
+		start := time.Now()
 		owners, _ := store.ClaudeSessionOwners()
-		back := lookback
-		if firstLookback > back {
-			back, firstLookback = firstLookback, 0
+		SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: syncSince(store.LastSync(), start, maxLookback), Instances: owners})
+		if ctx.Err() == nil {
+			store.setLastSync(start)
 		}
-		SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: time.Now().Add(-back), Instances: owners})
 		timer.Reset(interval)
 	}
 }

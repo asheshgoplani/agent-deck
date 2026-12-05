@@ -100,6 +100,10 @@ func withBusyRetry(op func() error) error {
 // Bump this when adding migrations.
 const SchemaVersion = 13
 
+// costMessageIDBackfillKey marks the one-time message_id backfill of legacy
+// cost_events rows as done.
+const costMessageIDBackfillKey = "cost_events_message_id_backfill_v1"
+
 // StateDB wraps a SQLite database for session/group persistence.
 // Thread-safe for concurrent use from multiple goroutines within one process.
 // Multiple OS processes can safely read/write via WAL mode + busy timeout.
@@ -743,14 +747,15 @@ func (s *StateDB) Migrate() error {
 	// transcript sync of the same message finds them instead of adding a
 	// second row. OR IGNORE keeps the first row of a message stored twice.
 	// Count first: Migrate runs on every open.
-	var legacyCost int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM cost_events WHERE message_id = '' AND instr(id, '_msg_') > 0`).Scan(&legacyCost); err != nil {
-		return fmt.Errorf("statedb: count legacy cost rows: %w", err)
-	}
-	if legacyCost > 0 {
+	// Once (metadata flag): Migrate runs on every open.
+	var backfilled string
+	if err := tx.QueryRow(`SELECT value FROM metadata WHERE key = ?`, costMessageIDBackfillKey).Scan(&backfilled); err != nil || backfilled == "" {
 		if _, err := tx.Exec(`UPDATE OR IGNORE cost_events SET message_id = substr(id, instr(id, '_msg_') + 1)
 			WHERE message_id = '' AND instr(id, '_msg_') > 0`); err != nil {
 			return fmt.Errorf("statedb: backfill cost_events message_id: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO metadata (key, value) VALUES (?, '1')`, costMessageIDBackfillKey); err != nil {
+			return fmt.Errorf("statedb: record cost_events message_id backfill: %w", err)
 		}
 	}
 

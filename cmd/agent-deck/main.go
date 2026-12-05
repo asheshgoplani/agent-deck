@@ -1423,7 +1423,7 @@ func main() {
 			home, _ := os.UserHomeDir()
 			go costs.RunBackgroundSync(syncCtx, costStore, pricer, func() []costs.ClaudeRoot {
 				return costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
-			}, time.Minute, syncInterval, 48*time.Hour, 30*24*time.Hour)
+			}, time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
 		// Run retention cleanup on startup
