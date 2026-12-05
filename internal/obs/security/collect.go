@@ -1,0 +1,55 @@
+package security
+
+import (
+	"context"
+	"errors"
+)
+
+// Probe names in Report.Probes.
+const (
+	probeLogins         = "logins"
+	probeFailedLogins   = "failed_logins"
+	probeAuthorizedKeys = "authorized_keys"
+	probeListenPorts    = "listen_ports"
+	probeSecretFiles    = "secret_files"
+)
+
+// Collect runs every probe and returns their signals plus one status per
+// probe. A probe that fails is reported unavailable with a fixed reason;
+// its error text (which may quote command output) is dropped.
+func Collect(ctx context.Context, env Env) Report {
+	rep := Report{Signals: []Signal{}}
+	add := func(name string, sigs []Signal, err error, unavailable string) {
+		st := ProbeStatus{Name: name, Status: ProbeOK}
+		switch {
+		case errors.Is(err, errNotSupported):
+			st = ProbeStatus{Name: name, Status: ProbeSkipped, Reason: "not collected on this OS"}
+		case err != nil:
+			st = ProbeStatus{Name: name, Status: ProbeUnavailable, Reason: unavailable}
+		}
+		rep.Probes = append(rep.Probes, st)
+		rep.Signals = append(rep.Signals, sigs...)
+	}
+
+	sigs, err := Logins(ctx, env)
+	add(probeLogins, sigs, err, "login history not readable")
+
+	sigs, count, err := FailedLogins(ctx, env)
+	rep.FailedLogins = count
+	add(probeFailedLogins, sigs, err, "sshd journal not readable")
+
+	sigs, err = ListeningPorts(ctx, env)
+	add(probeListenPorts, sigs, err, "socket table not readable")
+
+	if env.Home == "" {
+		for _, name := range []string{probeAuthorizedKeys, probeSecretFiles} {
+			rep.Probes = append(rep.Probes, ProbeStatus{Name: name, Status: ProbeSkipped, Reason: "no home directory"})
+		}
+		return rep
+	}
+	sigs, err = AuthorizedKeys(env)
+	add(probeAuthorizedKeys, sigs, err, "authorized_keys not readable")
+	sigs, err = SecretFiles(env)
+	add(probeSecretFiles, sigs, err, "secret files not readable")
+	return rep
+}

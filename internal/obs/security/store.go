@@ -1,0 +1,133 @@
+package security
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// schemaSQL is additive only (CREATE ... IF NOT EXISTS) so it can run on
+// every open of the per-profile trace.db. Times are unix seconds.
+const schemaSQL = `
+CREATE TABLE IF NOT EXISTS obs_security_signal (
+	kind       TEXT NOT NULL,
+	key        TEXT NOT NULL,
+	meta_json  TEXT NOT NULL DEFAULT '{}',
+	severity   TEXT NOT NULL CHECK (severity IN ('info','warn','high')),
+	first_seen INTEGER NOT NULL,
+	last_seen  INTEGER NOT NULL,
+	PRIMARY KEY (kind, key)
+);
+CREATE INDEX IF NOT EXISTS obs_security_signal_last_seen ON obs_security_signal(last_seen);
+`
+
+// EnsureSchema creates obs_security_signal in db (the caller's trace.db)
+// if it is missing. It is idempotent.
+func EnsureSchema(db *sql.DB) error {
+	if _, err := db.Exec(schemaSQL); err != nil {
+		return fmt.Errorf("creating obs_security_signal: %w", err)
+	}
+	return nil
+}
+
+// Upsert records signals as seen at now and returns those that were not in
+// the table before (new since the last run), with FirstSeen/LastSeen set.
+// A signal already present keeps its first_seen and severity; its
+// last_seen and meta are refreshed. Duplicates within one call count once.
+// On an empty table every signal is new: a caller that wants a quiet first
+// run checks List before the first Upsert.
+func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([]Signal, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("starting security signal upsert: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	at := now.Unix()
+	var fresh []Signal
+	inBatch := map[[2]string]bool{}
+	for _, s := range signals {
+		if s.Kind == "" || s.Key == "" {
+			return nil, errors.New("security signal without kind or key")
+		}
+		id := [2]string{string(s.Kind), s.Key}
+		if inBatch[id] {
+			continue
+		}
+		inBatch[id] = true
+		meta, err := json.Marshal(s.Meta)
+		if err != nil {
+			return nil, fmt.Errorf("encoding %s signal meta: %w", s.Kind, err)
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE obs_security_signal SET last_seen = ?, meta_json = ? WHERE kind = ? AND key = ?`,
+			at, string(meta), string(s.Kind), s.Key)
+		if err != nil {
+			return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
+		} else if n > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO obs_security_signal(kind, key, meta_json, severity, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
+			string(s.Kind), s.Key, string(meta), string(s.Severity), at, at); err != nil {
+			return nil, fmt.Errorf("inserting %s signal: %w", s.Kind, err)
+		}
+		s.FirstSeen, s.LastSeen = time.Unix(at, 0), time.Unix(at, 0)
+		fresh = append(fresh, s)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("committing security signals: %w", err)
+	}
+	return fresh, nil
+}
+
+// Prune deletes signals last seen before olderThan (retention: 90 days
+// after last_seen) and returns how many rows went.
+func Prune(ctx context.Context, db *sql.DB, olderThan time.Time) (int64, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM obs_security_signal WHERE last_seen < ?`, olderThan.Unix())
+	if err != nil {
+		return 0, fmt.Errorf("pruning security signals: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("pruning security signals: %w", err)
+	}
+	return n, nil
+}
+
+// List returns every stored signal, newest last_seen first.
+func List(ctx context.Context, db *sql.DB) ([]Signal, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT kind, key, meta_json, severity, first_seen, last_seen FROM obs_security_signal ORDER BY last_seen DESC, kind, key`)
+	if err != nil {
+		return nil, fmt.Errorf("listing security signals: %w", err)
+	}
+	defer rows.Close()
+	var out []Signal
+	for rows.Next() {
+		var (
+			s           Signal
+			kind, sev   string
+			meta        string
+			first, last int64
+		)
+		if err := rows.Scan(&kind, &s.Key, &meta, &sev, &first, &last); err != nil {
+			return nil, fmt.Errorf("reading security signal: %w", err)
+		}
+		if err := json.Unmarshal([]byte(meta), &s.Meta); err != nil {
+			return nil, fmt.Errorf("decoding %s signal meta: %w", kind, err)
+		}
+		s.Kind, s.Severity = Kind(kind), Severity(sev)
+		s.FirstSeen, s.LastSeen = time.Unix(first, 0), time.Unix(last, 0)
+		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing security signals: %w", err)
+	}
+	return out, nil
+}

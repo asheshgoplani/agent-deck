@@ -1,0 +1,188 @@
+package security
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// errNotSupported marks a probe that has no source on this OS.
+var errNotSupported = errors.New("not supported on this OS")
+
+// lastLongTime is a `last -F` login time ("Sat Dec  5 10:11:12 2026");
+// lastShortTime is plain BSD/macOS `last` ("Sat Dec  5 10:11", no year).
+var (
+	lastLongTime  = regexp.MustCompile(`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}`)
+	lastShortTime = regexp.MustCompile(`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}`)
+)
+
+// lastPseudoUsers are wtmp records that are not logins.
+var lastPseudoUsers = map[string]bool{"reboot": true, "shutdown": true, "runlevel": true, "wtmp": true}
+
+// Logins returns the remote logins recorded since env.Since, one signal per
+// login: user, source class (never the address itself) and time. Linux runs
+// `last -F -w`; macOS runs `last`. Local console and multiplexer logins are
+// skipped.
+func Logins(ctx context.Context, env Env) ([]Signal, error) {
+	args := []string{"-F", "-w"}
+	if env.goos() == "darwin" {
+		args = nil
+	} else if env.goos() != "linux" {
+		return nil, errNotSupported
+	}
+	out, err := env.runner().Run(ctx, "last", args...)
+	if err != nil {
+		return nil, fmt.Errorf("reading login history: %w", err)
+	}
+	return parseLast(out, env.location(), env.now(), env.Since), nil
+}
+
+// parseLast turns `last` output into login signals, oldest-first order is
+// not guaranteed (it keeps the source order).
+func parseLast(out []byte, loc *time.Location, now, since time.Time) []Signal {
+	var signals []Signal
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		line := sc.Text()
+		at, idx, ok := lastLineTime(line, loc, now)
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(line[:idx])
+		if len(fields) < 2 || lastPseudoUsers[fields[0]] {
+			continue
+		}
+		host := ""
+		if len(fields) >= 3 {
+			host = fields[2]
+		}
+		if !isRemoteHost(host) {
+			continue
+		}
+		if !since.IsZero() && at.Before(since) {
+			continue
+		}
+		class := classifyHost(host)
+		user := fields[0]
+		signals = append(signals, Signal{
+			Kind:     KindLogin,
+			Key:      user + "|" + class + "|" + strconv.FormatInt(at.Unix(), 10),
+			Severity: loginSeverity(class),
+			Meta:     Meta{User: user, SourceClass: class, At: at.Unix()},
+		})
+	}
+	return signals
+}
+
+// lastLineTime finds and parses the login time on a `last` line and
+// returns where it starts.
+func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, int, bool) {
+	if m := lastLongTime.FindStringIndex(line); m != nil {
+		t, err := time.ParseInLocation("Mon Jan _2 15:04:05 2006", line[m[0]:m[1]], loc)
+		return t, m[0], err == nil
+	}
+	m := lastShortTime.FindStringIndex(line)
+	if m == nil {
+		return time.Time{}, 0, false
+	}
+	t, err := time.ParseInLocation("Mon Jan _2 15:04", line[m[0]:m[1]], loc)
+	if err != nil {
+		return time.Time{}, 0, false
+	}
+	// No year: this year, unless that lands in the future (then last year).
+	nowIn := now.In(loc)
+	t = time.Date(nowIn.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, loc)
+	if t.After(nowIn.Add(24 * time.Hour)) {
+		t = t.AddDate(-1, 0, 0)
+	}
+	return t, m[0], true
+}
+
+// isRemoteHost reports whether a `last` host column is a remote source:
+// not empty (local tty), not an X display (":0") and not a multiplexer
+// pseudo-host.
+func isRemoteHost(host string) bool {
+	if host == "" || strings.HasPrefix(host, ":") {
+		return false
+	}
+	return !strings.HasPrefix(host, "tmux(") && !strings.HasPrefix(host, "screen")
+}
+
+// failedAuthLine matches an sshd log line for one failed authentication.
+// "Invalid user" and the "Failed password for invalid user" that may follow
+// it are both counted: the number is failed-auth log lines, an upper bound
+// on attempts.
+var failedAuthLine = regexp.MustCompile(`\bFailed (?:password|publickey|keyboard-interactive(?:/pam)?|none) for\b|\bInvalid user\b`)
+
+// failureWarnPerHour is the hourly failed-login count that raises the
+// hour's severity to warn.
+const failureWarnPerHour = 20
+
+// FailedLogins counts failed SSH logins since env.Since (last 24 h when
+// zero) from the systemd journal, one signal per UTC hour. The count is
+// unknown when the journal is not readable, and on macOS (no `log show`
+// scan, by design).
+func FailedLogins(ctx context.Context, env Env) ([]Signal, Count, error) {
+	if env.goos() != "linux" {
+		return nil, Count{}, errNotSupported
+	}
+	since := env.Since
+	if since.IsZero() {
+		since = env.now().Add(-24 * time.Hour)
+	}
+	out, err := env.runner().Run(ctx, "journalctl", "_COMM=sshd", "_COMM=sshd-session",
+		"--since", "@"+strconv.FormatInt(since.Unix(), 10), "-o", "short-iso", "--no-pager", "-q")
+	if err != nil {
+		return nil, Count{}, fmt.Errorf("reading the sshd journal: %w", err)
+	}
+	perHour := map[string]int{}
+	var order []string
+	total := 0
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		line := sc.Text()
+		if !failedAuthLine.MatchString(line) {
+			continue
+		}
+		ts, _, _ := strings.Cut(line, " ")
+		at, ok := parseJournalTime(ts)
+		if !ok {
+			continue
+		}
+		hour := at.UTC().Format("2006-01-02T15")
+		if _, seen := perHour[hour]; !seen {
+			order = append(order, hour)
+		}
+		perHour[hour]++
+		total++
+	}
+	signals := make([]Signal, 0, len(order))
+	for _, h := range order {
+		sev := SeverityInfo
+		if perHour[h] >= failureWarnPerHour {
+			sev = SeverityWarn
+		}
+		signals = append(signals, Signal{
+			Kind:     KindLoginFailures,
+			Key:      h,
+			Severity: sev,
+			Meta:     Meta{Hour: h, Count: perHour[h]},
+		})
+	}
+	return signals, Count{N: total, Known: true}, nil
+}
+
+func parseJournalTime(s string) (time.Time, bool) {
+	for _, layout := range []string{"2006-01-02T15:04:05-0700", "2006-01-02T15:04:05Z07:00"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}

@@ -1,0 +1,240 @@
+package security
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// tcpListen is the LISTEN state in /proc/net/tcp{,6}.
+const tcpListen = "0A"
+
+// ListeningPorts returns one signal per listening TCP port: family, bind
+// class (loopback, tailscale, private, any, public), port and owning
+// process name when readable. The bind address itself is not returned.
+// Linux reads procRoot/net/tcp and tcp6 and maps socket inodes to
+// processes through procRoot/*/fd; macOS runs lsof.
+func ListeningPorts(ctx context.Context, env Env) ([]Signal, error) {
+	switch env.goos() {
+	case "linux":
+		return procListeningPorts(env.procRoot())
+	case "darwin":
+		out, err := env.runner().Run(ctx, "lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fpctn")
+		if err != nil {
+			return nil, fmt.Errorf("listing listening sockets: %w", err)
+		}
+		return parseLsof(out), nil
+	default:
+		return nil, errNotSupported
+	}
+}
+
+type listener struct {
+	family string
+	addr   netip.Addr
+	port   int
+	inode  string
+}
+
+func procListeningPorts(procRoot string) ([]Signal, error) {
+	tcp4, err := os.ReadFile(filepath.Join(procRoot, "net", "tcp"))
+	if err != nil {
+		return nil, fmt.Errorf("reading /proc/net/tcp: %w", err)
+	}
+	ls := parseProcNet(tcp4, "tcp4")
+	// tcp6 is absent when IPv6 is disabled; that is not an error.
+	if tcp6, err := os.ReadFile(filepath.Join(procRoot, "net", "tcp6")); err == nil {
+		ls = append(ls, parseProcNet(tcp6, "tcp6")...)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("reading /proc/net/tcp6: %w", err)
+	}
+	procs := map[string]string{}
+	if len(ls) > 0 {
+		procs = socketOwners(procRoot)
+	}
+	var signals []Signal
+	seen := map[string]bool{}
+	for _, l := range ls {
+		s := portSignal(l.family, classifyAddr(l.addr), l.port, procs[l.inode])
+		if seen[s.Key] {
+			continue
+		}
+		seen[s.Key] = true
+		signals = append(signals, s)
+	}
+	return signals, nil
+}
+
+func portSignal(family, class string, port int, process string) Signal {
+	return Signal{
+		Kind:     KindListenPort,
+		Key:      family + "/" + class + "/" + strconv.Itoa(port),
+		Severity: bindSeverity(class),
+		Meta:     Meta{Family: family, BindClass: class, Port: port, Process: process},
+	}
+}
+
+// parseProcNet returns the LISTEN rows of a /proc/net/tcp{,6} table.
+func parseProcNet(data []byte, family string) []listener {
+	var out []listener
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) < 10 || f[3] != tcpListen {
+			continue
+		}
+		hexAddr, hexPort, ok := strings.Cut(f[1], ":")
+		if !ok {
+			continue
+		}
+		addr, ok := procHexAddr(hexAddr)
+		if !ok {
+			continue
+		}
+		port, err := strconv.ParseUint(hexPort, 16, 16)
+		if err != nil {
+			continue
+		}
+		out = append(out, listener{family: family, addr: addr, port: int(port), inode: f[9]})
+	}
+	return out
+}
+
+// procHexAddr decodes a /proc/net address: 4 or 16 bytes printed as
+// 32-bit words in host (little-endian) byte order.
+func procHexAddr(h string) (netip.Addr, bool) {
+	b, err := hex.DecodeString(h)
+	if err != nil || (len(b) != 4 && len(b) != 16) {
+		return netip.Addr{}, false
+	}
+	for i := 0; i < len(b); i += 4 {
+		b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+	}
+	addr, ok := netip.AddrFromSlice(b)
+	return addr, ok
+}
+
+// socketOwners maps socket inode -> process name by walking
+// procRoot/<pid>/fd. Processes it cannot read (other users without
+// privileges) are skipped, so their ports show no process name.
+func socketOwners(procRoot string) map[string]string {
+	owners := map[string]string{}
+	entries, err := os.ReadDir(procRoot)
+	if err != nil {
+		return owners
+	}
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		pidDir := filepath.Join(procRoot, e.Name())
+		fds, err := os.ReadDir(filepath.Join(pidDir, "fd"))
+		if err != nil {
+			continue
+		}
+		name := ""
+		for _, fd := range fds {
+			target, err := os.Readlink(filepath.Join(pidDir, "fd", fd.Name()))
+			if err != nil {
+				continue
+			}
+			inode, ok := strings.CutPrefix(target, "socket:[")
+			if !ok {
+				continue
+			}
+			inode = strings.TrimSuffix(inode, "]")
+			if _, done := owners[inode]; done {
+				continue
+			}
+			if name == "" {
+				comm, err := os.ReadFile(filepath.Join(pidDir, "comm"))
+				if err != nil {
+					break
+				}
+				name = strings.TrimSpace(string(comm))
+			}
+			owners[inode] = name
+		}
+	}
+	return owners
+}
+
+// parseLsof parses `lsof -F pctn` output: p<pid>, c<command>, then per
+// file f<fd>, t<IPv4|IPv6>, n<addr:port>.
+func parseLsof(out []byte) []Signal {
+	var signals []Signal
+	seen := map[string]bool{}
+	command, family := "", ""
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			continue
+		}
+		val := line[1:]
+		switch line[0] {
+		case 'p':
+			command, family = "", ""
+		case 'c':
+			command = val
+		case 'f':
+			family = ""
+		case 't':
+			switch val {
+			case "IPv4":
+				family = "tcp4"
+			case "IPv6":
+				family = "tcp6"
+			}
+		case 'n':
+			host, portStr, ok := cutHostPort(val)
+			if !ok {
+				continue
+			}
+			port, err := strconv.Atoi(portStr)
+			if err != nil {
+				continue
+			}
+			class, fam := ClassAny, family
+			if host != "*" {
+				addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+				if err != nil {
+					continue
+				}
+				class = classifyAddr(addr)
+				if fam == "" {
+					fam = "tcp4"
+					if addr.Is6() && !addr.Is4In6() {
+						fam = "tcp6"
+					}
+				}
+			}
+			if fam == "" {
+				fam = "tcp4"
+			}
+			s := portSignal(fam, class, port, command)
+			if !seen[s.Key] {
+				seen[s.Key] = true
+				signals = append(signals, s)
+			}
+		}
+	}
+	return signals
+}
+
+func cutHostPort(s string) (string, string, bool) {
+	i := strings.LastIndex(s, ":")
+	if i <= 0 || i == len(s)-1 {
+		return "", "", false
+	}
+	return s[:i], s[i+1:], true
+}
