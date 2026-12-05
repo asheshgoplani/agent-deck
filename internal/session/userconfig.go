@@ -1239,7 +1239,8 @@ type OpenClawSettings struct {
 	// --insecure to the openclaw commands). Prefer wss:// instead.
 	AllowInsecure bool `toml:"allow_insecure,omitempty"`
 
-	// AutoSync syncs OpenClaw agents as agent-deck sessions on TUI startup
+	// Ignored (deprecated): AutoSync was never wired to TUI startup and has no effect;
+	// it still parses so existing configs load (see ignoredConfigKeys).
 	AutoSync bool `toml:"auto_sync,omitempty"`
 
 	// GroupName is the agent-deck group name for OpenClaw sessions (default: "openclaw")
@@ -1663,10 +1664,12 @@ type GroupClaudeSettings struct {
 
 // GroupHermesSettings defines group-specific Hermes overrides.
 type GroupHermesSettings struct {
-	Command      string `toml:"command,omitempty"`
-	EnvFile      string `toml:"env_file,omitempty"`
-	YoloMode     bool   `toml:"yolo_mode,omitempty"`
-	GatewayURL   string `toml:"gateway_url,omitempty"`
+	Command    string `toml:"command,omitempty"`
+	EnvFile    string `toml:"env_file,omitempty"`
+	YoloMode   bool   `toml:"yolo_mode,omitempty"`
+	GatewayURL string `toml:"gateway_url,omitempty"`
+	// Ignored (deprecated): DashboardURL and APITokenEnv have no effect; they still
+	// parse so existing configs load (see ignoredConfigKeys).
 	DashboardURL string `toml:"dashboard_url,omitempty"`
 	APITokenEnv  string `toml:"api_token_env,omitempty"`
 }
@@ -1760,10 +1763,12 @@ type ConductorClaudeSettings struct {
 
 // ConductorHermesSettings defines conductor-specific Hermes overrides.
 type ConductorHermesSettings struct {
-	Command      string `toml:"command,omitempty"`
-	EnvFile      string `toml:"env_file,omitempty"`
-	YoloMode     bool   `toml:"yolo_mode,omitempty"`
-	GatewayURL   string `toml:"gateway_url,omitempty"`
+	Command    string `toml:"command,omitempty"`
+	EnvFile    string `toml:"env_file,omitempty"`
+	YoloMode   bool   `toml:"yolo_mode,omitempty"`
+	GatewayURL string `toml:"gateway_url,omitempty"`
+	// Ignored (deprecated): DashboardURL and APITokenEnv have no effect; they still
+	// parse so existing configs load (see ignoredConfigKeys).
 	DashboardURL string `toml:"dashboard_url,omitempty"`
 	APITokenEnv  string `toml:"api_token_env,omitempty"`
 }
@@ -1773,19 +1778,18 @@ type MCPPoolSettings struct {
 	// Enabled enables HTTP pool mode (default: false)
 	Enabled bool `toml:"enabled,omitempty"`
 
-	// AutoStart starts pool when agent-deck launches (default: true)
+	// Ignored (deprecated): AutoStart, PortStart, PortEnd, StartOnDemand, ShutdownOnExit,
+	// ShowStatus and SocketWaitTimeout have no effect: the pool starts when
+	// Enabled is true and quitting asks whether to stop it. They still parse
+	// so existing configs load (see ignoredConfigKeys).
 	AutoStart *bool `toml:"auto_start,omitempty"`
 
-	// PortStart is the first port in the pool range (default: 8001)
 	PortStart int `toml:"port_start,omitzero"`
 
-	// PortEnd is the last port in the pool range (default: 8050)
 	PortEnd int `toml:"port_end,omitzero"`
 
-	// StartOnDemand starts MCPs lazily on first attach (default: false)
 	StartOnDemand bool `toml:"start_on_demand,omitempty"`
 
-	// ShutdownOnExit stops HTTP servers when agent-deck quits (default: true)
 	ShutdownOnExit *bool `toml:"shutdown_on_exit,omitempty"`
 
 	// PoolMCPs is the list of MCPs to run in pool mode
@@ -1795,7 +1799,6 @@ type MCPPoolSettings struct {
 	// FallbackStdio uses stdio for MCPs without socket support (default: true)
 	FallbackStdio *bool `toml:"fallback_to_stdio,omitempty"`
 
-	// ShowStatus shows pool status in TUI (default: true)
 	ShowStatus *bool `toml:"show_pool_status,omitempty"`
 
 	// PoolAll pools all MCPs by default (default: false)
@@ -1804,22 +1807,7 @@ type MCPPoolSettings struct {
 	// ExcludeMCPs excludes specific MCPs from pool when pool_all = true
 	ExcludeMCPs []string `toml:"exclude_mcps,omitempty"`
 
-	// SocketWaitTimeout is seconds to wait for socket to become ready (default: 5)
 	SocketWaitTimeout int `toml:"socket_wait_timeout,omitzero"`
-}
-
-func (p MCPPoolSettings) GetAutoStart() bool {
-	if p.AutoStart == nil {
-		return true
-	}
-	return *p.AutoStart
-}
-
-func (p MCPPoolSettings) GetShutdownOnExit() bool {
-	if p.ShutdownOnExit == nil {
-		return true
-	}
-	return *p.ShutdownOnExit
 }
 
 func (p MCPPoolSettings) GetFallbackStdio() bool {
@@ -1827,13 +1815,6 @@ func (p MCPPoolSettings) GetFallbackStdio() bool {
 		return true
 	}
 	return *p.FallbackStdio
-}
-
-func (p MCPPoolSettings) GetShowStatus() bool {
-	if p.ShowStatus == nil {
-		return true
-	}
-	return *p.ShowStatus
 }
 
 // LogSettings defines log file management configuration
@@ -2232,7 +2213,7 @@ type ShellSettings struct {
 	// (e.g., 'eval "$(direnv hook bash)"')
 	InitScript string `toml:"init_script,omitempty"`
 
-	// IgnoreMissingEnvFiles silently ignores missing .env files (default: true)
+	// IgnoreMissingEnvFiles skips missing .env files with a pane warning instead of failing (default: true)
 	// When false, sessions will error if an env_file doesn't exist
 	IgnoreMissingEnvFiles *bool `toml:"ignore_missing_env_files,omitempty"`
 
@@ -3389,11 +3370,11 @@ type HermesSettings struct {
 	// GatewayURL is the WebSocket URL of the Hermes gateway for health checks.
 	// Default: "" (no gateway health check)
 	GatewayURL string `toml:"gateway_url,omitempty"`
-	// DashboardURL is the Hermes dashboard API endpoint.
-	// Default: "" (dashboard integration disabled)
+	// Ignored (deprecated): DashboardURL has no effect (no dashboard integration
+	// exists); it still parses so existing configs load (see ignoredConfigKeys).
 	DashboardURL string `toml:"dashboard_url,omitempty"`
-	// APITokenEnv is the environment variable name containing the Hermes API token.
-	// Default: "" (uses HERMES_API_TOKEN if set)
+	// Ignored (deprecated): APITokenEnv has no effect; it still parses so existing
+	// configs load (see ignoredConfigKeys).
 	APITokenEnv string `toml:"api_token_env,omitempty"`
 	// WorkspaceDir is the base directory for Hermes shared workspace sessions.
 	// Default: "" (uses os.TempDir()/hermes-workspaces)
@@ -4728,6 +4709,61 @@ var (
 	userConfigLoads atomic.Uint64
 )
 
+// userConfigHolds counts open HoldUserConfig scopes; userConfigRevalidations
+// counts LoadUserConfig calls that resolved and stat'ed config.toml.
+var (
+	userConfigHolds         atomic.Int32
+	userConfigRevalidations atomic.Uint64
+	// userConfigValidatedAt is when LoadUserConfig last checked config.toml,
+	// as userConfigClock; a hold serves the cache only while that check is
+	// younger than userConfigHoldMaxAge.
+	userConfigValidatedAt atomic.Int64
+	userConfigNow         = time.Now
+	userConfigClockBase   = time.Now()
+)
+
+// userConfigClock is the time since process start on the monotonic clock
+// (time.Time.Sub uses the monotonic reading), so a wall-clock step cannot
+// make a stale check look fresh.
+func userConfigClock() time.Duration {
+	return userConfigNow().Sub(userConfigClockBase)
+}
+
+// userConfigHeldFresh reports whether the last config.toml check is recent
+// enough for a hold to serve the cache: 0 <= age < userConfigHoldMaxAge. A
+// negative age (clock read out of order) counts as stale.
+func userConfigHeldFresh() bool {
+	age := userConfigClock() - time.Duration(userConfigValidatedAt.Load())
+	return age >= 0 && age < userConfigHoldMaxAge
+}
+
+// userConfigHoldMaxAge bounds how stale a held config can be. Holds are
+// process-wide and can overlap (a web server answering several pollers), so
+// without a bound an external edit could wait as long as holds keep
+// overlapping. With it, an edit is read at most this long after it lands,
+// held or not, and a 500-session pass still checks the file only a few times.
+const userConfigHoldMaxAge = 500 * time.Millisecond
+
+// HoldUserConfig validates config.toml once and, until the returned release
+// runs, lets LoadUserConfig answer from that cached config without resolving
+// and stat'ing the file again. Bulk passes over every session (a storage load,
+// a CLI status refresh) read the config through many per-session helpers
+// (tool definitions, tmux settings, status patterns): ~11 reads and ~30 stat
+// calls per session at load, 17,000 for a 500-session list.
+//
+// A hold only skips the mtime re-check, and only for userConfigHoldMaxAge
+// after the last check: a save in this process clears the cache
+// (SaveUserConfigWithIntent -> ClearUserConfigCache) and the next read loads
+// the file again, and an external edit is read by the first read after the
+// last check is older than userConfigHoldMaxAge or after the last open hold
+// is released, whichever comes first. Release is idempotent; holds nest.
+func HoldUserConfig() (release func()) {
+	_, _ = LoadUserConfig()
+	userConfigHolds.Add(1)
+	var once sync.Once
+	return func() { once.Do(func() { userConfigHolds.Add(-1) }) }
+}
+
 // UserConfigLoadCount returns how many times LoadUserConfig has been called
 // in this process. It is a diagnostic counter for tests that pin how often a
 // hot path reads config.toml.
@@ -4747,6 +4783,18 @@ func GetUserConfigPath() (string, error) {
 // picked up on the next call without a manual ClearUserConfigCache.
 func LoadUserConfig() (*UserConfig, error) {
 	userConfigLoads.Add(1)
+	if userConfigHolds.Load() > 0 && userConfigHeldFresh() {
+		userConfigCacheMu.RLock()
+		cfg, err := userConfigCache, userConfigCacheErr
+		userConfigCacheMu.RUnlock()
+		if cfg != nil {
+			return cfg, err
+		}
+	}
+	userConfigRevalidations.Add(1)
+	// Whatever this call returns reflects config.toml as of now: stamp it on
+	// the way out, after any reload below has replaced the cache.
+	defer userConfigValidatedAt.Store(int64(userConfigClock()))
 	configPath, pathErr := GetUserConfigPath()
 
 	// Stat the file once up front so both the fast-path and the slow-path
@@ -4805,7 +4853,8 @@ func LoadUserConfig() (*UserConfig, error) {
 	}
 
 	var config UserConfig
-	if _, err := toml.DecodeFile(configPath, &config); err != nil {
+	md, err := toml.DecodeFile(configPath, &config)
+	if err != nil {
 		// Cache default to prevent hot-looping on a broken file, and cache
 		// the error too so every call (not just the first after the mtime
 		// change) can surface that the on-disk config is being ignored.
@@ -4827,6 +4876,7 @@ func LoadUserConfig() (*UserConfig, error) {
 		config.Plugins = make(map[string]PluginDef)
 	}
 
+	warnIgnoredConfigKeys(md)
 	normalizeUIHiddenTools(&config.UI, config.Tools)
 	normalizeUIPreviewFields(&config.UI)
 	for _, socket := range misnamedTmuxBinarySockets(config.Tmux.Binaries) {
@@ -4947,11 +4997,12 @@ func SaveUserConfigWithIntent(config *UserConfig, allowSectionDrop bool) error {
 	// ATOMIC + DURABLE WRITE: Prevents data corruption on crash/power loss
 	// and preserves a dotfiles-managed config.toml symlink. The temp file is
 	// fsync'd before the rename and the parent dir is fsync'd after (see
-	// internal/atomicfile.WriteFileDurable). A symlinked config.toml is written
-	// through to its real target rather than replaced with a regular file.
+	// internal/atomicfile.WritePrivate, which also keeps the file at 0600 or
+	// stricter). A symlinked config.toml is written through to its real target
+	// rather than replaced with a regular file.
 	// ═══════════════════════════════════════════════════════════════════
 
-	if err := atomicfile.WriteFileDurable(configPath, buf.Bytes(), 0o600); err != nil {
+	if err := atomicfile.WritePrivate(configPath, buf.Bytes()); err != nil {
 		return fmt.Errorf("failed to finalize config save: %w", err)
 	}
 
@@ -6696,7 +6747,9 @@ func GetPluginDef(name string) *PluginDef {
 
 // CostsSettings configures cost tracking, budgets, and pricing overrides.
 type CostsSettings struct {
-	Enabled       *bool  `toml:"enabled,omitempty"`
+	Enabled *bool `toml:"enabled,omitempty"`
+	// Ignored (deprecated): Currency has no effect (costs are always USD); it still
+	// parses so existing configs load (see ignoredConfigKeys).
 	Currency      string `toml:"currency,omitempty"`
 	Timezone      string `toml:"timezone,omitempty"`
 	RetentionDays int    `toml:"retention_days,omitzero"`
@@ -6985,7 +7038,8 @@ type WatcherSettings struct {
 	// HealthCheckIntervalSeconds is the interval between health checks in seconds (default: 30)
 	HealthCheckIntervalSeconds int `toml:"health_check_interval_seconds,omitzero"`
 
-	// Alerts configures the health alerts bridge (opt-in). See WatcherAlertsSettings.
+	// Ignored (deprecated): Alerts ([watcher.alerts]) has no effect: no alerts bridge
+	// reads it. It still parses so existing configs load (see ignoredConfigKeys).
 	Alerts WatcherAlertsSettings `toml:"alerts,omitempty"`
 
 	// DeliveryDeadline bounds how long a routed event waits in the send
@@ -7036,8 +7090,8 @@ func (w WatcherSettings) GetHealthCheckIntervalSeconds() int {
 	return 30
 }
 
-// WatcherAlertsSettings configures the health alerts bridge (REQ-WF-3).
-// Opt-in via [watcher.alerts] in config.toml.
+// WatcherAlertsSettings is the deprecated [watcher.alerts] table. Nothing
+// reads it; it is kept so existing configs load and round-trip.
 type WatcherAlertsSettings struct {
 	// Enabled turns the bridge on. Default: false (no alerts emitted).
 	Enabled bool `toml:"enabled,omitempty"`
@@ -7049,12 +7103,4 @@ type WatcherAlertsSettings struct {
 
 	// DebounceMinutes is the per-(watcher x trigger) debounce window. Default: 15.
 	DebounceMinutes int `toml:"debounce_minutes,omitzero"`
-}
-
-// GetDebounceMinutes returns the debounce window in minutes (default: 15).
-func (a WatcherAlertsSettings) GetDebounceMinutes() int {
-	if a.DebounceMinutes > 0 {
-		return a.DebounceMinutes
-	}
-	return 15
 }

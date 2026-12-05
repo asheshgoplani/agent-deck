@@ -78,6 +78,7 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 	}
 
 	facts, classified := instanceTurnFacts(inst)
+	readableTranscript := classified
 	if classified && facts.Pending {
 		return event, false
 	}
@@ -158,6 +159,18 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 	}
 
 	if !classified {
+		// A readable Claude transcript with no reply and an empty prompt is
+		// a silent settle, not a finished turn. The flush window has already
+		// elapsed above; a later reply changes the transcript signal and is
+		// classified on the next poll. Keep unknown panes, missing transcripts
+		// and errors on the legacy attention path.
+		if readableTranscript && IsClaudeCompatible(inst.Tool) &&
+			event.Substate == string(SubstateIdleAtEmptyPrompt) &&
+			(to == string(StatusIdle) || to == string(StatusWaiting)) {
+			_ = BumpInboxStats(statsParent, func(s *InboxStats) { s.NoiseSuppressed++ })
+			event.DeliveryResult = transitionDeliveryDropped
+			return event, true
+		}
 		if selfConductor {
 			// Issue #2481: no transcript, so no sender to answer; the notifier
 			// would drop it as self_conductor after a registry load.

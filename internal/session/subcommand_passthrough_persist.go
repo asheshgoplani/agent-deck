@@ -27,14 +27,13 @@ const toolDataSubcommandPassthroughKey = "subcommand_passthrough"
 // (Codex review, PR #1821 follow-up). false is a meaningful assertion here,
 // not "nothing to say", so it must always round-trip explicitly.
 func WriteSubcommandPassthroughToToolData(td json.RawMessage, passthrough bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool { return applySubcommandPassthrough(m, passthrough) })
+}
+
+func applySubcommandPassthrough(m toolDataFields, passthrough bool) bool {
 	raw, _ := json.Marshal(passthrough)
 	m[toolDataSubcommandPassthroughKey] = raw
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadSubcommandPassthroughFromToolData extracts subcommand_passthrough

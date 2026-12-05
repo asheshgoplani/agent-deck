@@ -25,6 +25,15 @@ import (
 //
 // Regression test: TestWorktree_MergeBack_BareRepo_RegressionFor891.
 func MergeBack(projectRoot, sourceBranch, targetBranch string) error {
+	// Both branches are bare positionals to git below: targetBranch to
+	// `git checkout` and `git worktree add`, sourceBranch to `git rev-parse`,
+	// `git merge-base` and `git merge`.
+	if err := ValidateBranchName(sourceBranch); err != nil {
+		return fmt.Errorf("invalid source branch %q: %w", sourceBranch, err)
+	}
+	if err := ValidateBranchName(targetBranch); err != nil {
+		return fmt.Errorf("invalid target branch %q: %w", targetBranch, err)
+	}
 	if IsGitRepo(projectRoot) && !IsBareRepo(projectRoot) {
 		return mergeBackInWorktree(projectRoot, sourceBranch, targetBranch)
 	}
@@ -46,7 +55,8 @@ func MergeBack(projectRoot, sourceBranch, targetBranch string) error {
 }
 
 func mergeBackInWorktree(repoDir, sourceBranch, targetBranch string) error {
-	co := exec.Command("git", "-C", repoDir, "checkout", targetBranch)
+	// targetBranch is validated (no leading '-'); "--" keeps it a branch, not a path.
+	co := exec.Command("git", "-C", repoDir, "checkout", targetBranch, "--")
 	if out, err := co.CombinedOutput(); err != nil {
 		return fmt.Errorf("checkout %s: %s: %w", targetBranch, strings.TrimSpace(string(out)), err)
 	}
@@ -54,12 +64,12 @@ func mergeBackInWorktree(repoDir, sourceBranch, targetBranch string) error {
 }
 
 func mergeBackInBareRepo(bareDir, sourceBranch, targetBranch string) error {
-	sourceSHA, err := revParseInDir(bareDir, sourceBranch)
+	sourceSHA, err := revParseInDir(bareDir, "refs/heads/"+sourceBranch)
 	if err != nil {
 		return fmt.Errorf("resolve source branch %s: %w", sourceBranch, err)
 	}
 
-	ffPossible := exec.Command("git", "-C", bareDir, "merge-base", "--is-ancestor", targetBranch, sourceBranch).Run() == nil
+	ffPossible := exec.Command("git", "-C", bareDir, "merge-base", "--is-ancestor", "refs/heads/"+targetBranch, "refs/heads/"+sourceBranch).Run() == nil
 	if ffPossible {
 		out, err := exec.Command("git", "-C", bareDir, "update-ref",
 			"refs/heads/"+targetBranch, sourceSHA).CombinedOutput()
@@ -75,12 +85,12 @@ func mergeBackInBareRepo(bareDir, sourceBranch, targetBranch string) error {
 	}
 	tmpWT = filepath.Join(tmpWT, "wt")
 	defer func() {
-		_, _ = exec.Command("git", "-C", bareDir, "worktree", "remove", "--force", tmpWT).CombinedOutput()
+		_, _ = exec.Command("git", "-C", bareDir, "worktree", "remove", "--force", "--", tmpWT).CombinedOutput()
 		_, _ = exec.Command("git", "-C", bareDir, "worktree", "prune").CombinedOutput()
 		_ = os.RemoveAll(filepath.Dir(tmpWT))
 	}()
 
-	if out, err := exec.Command("git", "-C", bareDir, "worktree", "add", tmpWT, targetBranch).CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", bareDir, "worktree", "add", "--", tmpWT, targetBranch).CombinedOutput(); err != nil {
 		return fmt.Errorf("worktree add %s: %s: %w", targetBranch, strings.TrimSpace(string(out)), err)
 	}
 	return MergeBranch(tmpWT, sourceBranch)

@@ -127,7 +127,6 @@ const (
 	CountUnknownType
 	CountLineTooLong
 	CountBadJSON
-	CountTurnDurationMS
 )
 
 // Sink receives the decoded stream. Ingest implements it; tests use a

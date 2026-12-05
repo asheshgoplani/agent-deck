@@ -8,7 +8,7 @@ SESSIONS                     │ PREVIEW
    ├─ ○ pi-idle              │
    ├─ ◐ claude-i18n          │ ◐ 1 waiting  ○ 2 idle  ■ 1 stopped
    └─ ○ shell-live           │
-  ▾ remotes/lab (0) · host … │ ───────────────── Sessions ─────────────────
+  ▾ remotes/lab (0) · offli… │ ───────────────── Sessions ─────────────────
                              │   ○ opencode-idle opencode
                              │   ○ claude-idle claude
                              │   ◐ claude-waiting claude

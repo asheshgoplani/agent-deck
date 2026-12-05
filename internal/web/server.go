@@ -64,6 +64,7 @@ func (c Config) confirmLinkOpen() bool {
 type Server struct {
 	stateServerFields
 	remoteForwardFields
+	staticTreeState
 
 	cfg         Config
 	httpServer  *http.Server
@@ -96,6 +97,9 @@ type Server struct {
 	remoteTimelineSlots map[string]chan struct{}
 	mutationLimiter     *rate.Limiter
 	systemStats         *systemStatsCache
+	// accountUsage feeds the "accounts" block of /api/system/stats (the web
+	// footer's usage meter). nil leaves the block out; tests inject a fake.
+	accountUsage accountUsageLoader
 
 	// hookStatusLoader returns the latest hook payload for every instance
 	// whose hook file is present on disk. Defaults to defaultLoadHookStatuses
@@ -115,6 +119,10 @@ type Server struct {
 	// streams (see trackInFlight). It is what Idle reports for the
 	// headless self-restart.
 	inFlight atomic.Int64
+
+	// weakTokenProxied is set once a weak owner token was in use while a
+	// request came through a local proxy (weak_token_notice.go).
+	weakTokenProxied atomic.Bool
 
 	// updateInfoLoader reads the local update-check cache for
 	// /api/settings (update.CachedUpdateInfo; never the network).
@@ -153,6 +161,7 @@ func NewServer(cfg Config) *Server {
 		hookStatusLoader: defaultLoadHookStatuses,
 		annotationReader: &stateDBAnnotationReader{},
 		systemStats:      &systemStatsCache{},
+		accountUsage:     defaultAccountUsageLoader(),
 
 		updateInfoLoader:    update.CachedUpdateInfo,
 		remoteVersionLoader: session.LoadRemoteVersions,
@@ -228,7 +237,7 @@ func NewServer(cfg Config) *Server {
 	// themselves from their handlers_<feature>.go files; see routes.go.
 	s.mountFeatureRoutes(mux)
 
-	handler := frameProtect(s.allowHosts(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))
+	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux)))))))
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,

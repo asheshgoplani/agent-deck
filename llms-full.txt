@@ -775,7 +775,7 @@ agent-deck session unarchive <id|title>
 Archive stops the session and hides it from active lists; the row, transcript and data stay, and `session unarchive` restores it. The guarded form is for a parent cleaning up its own Claude or Codex worker: pass the parent's id and the `content_version` it read from `session output --json`. It archives only when the worker's parent (or report target) matches and the exact transcript version is unchanged, and the worker is either:
 
 - `waiting` with a completed, flushed terminal turn (`"outcome": "completed"`), or
-- definitely gone: its tmux session is proven absent on its own socket, every process its ownership receipt records is proven dead, it is not pinned, not queued, not `starting` within 5 minutes of its creation or last attach, and it was not created, attached or sent to in the last minute. Nothing is killed. The archive is written under the per-instance spawn lock with a compare-and-set on the row, so a start or restart since the worker was judged, or a send, attach, pin or re-parent before the write, makes it refuse. `"outcome"` is `gone`, or `gone_unfinished` when the worker died mid-turn (no completed terminal report).
+- definitely gone: its tmux session is proven absent on its own socket, every process its ownership receipt records is proven dead, it is not pinned, not queued, not `starting` within 5 minutes of its creation or last attach, and it was not created, attached or sent to in the last minute. Nothing is killed. The archive is written under the per-instance spawn lock with a compare-and-set on the row, so a start or restart since the worker was judged, or a send, attach, pin or re-parent before the write, makes it refuse. A start or restart that was waiting on that lock refuses once the archive is written, so the archived worker is not spawned. `"outcome"` is `gone`, or `gone_unfinished` when the worker died mid-turn (no completed terminal report).
 
 A worker whose tmux probe or ownership check is inconclusive counts as not gone, and a transcript or Codex submission marker that cannot be checked refuses rather than reporting `gone_unfinished`. A refusal exits 1 and changes nothing (an unknown id exits 2).
 
@@ -1121,11 +1121,9 @@ Share MCP processes across sessions via Unix sockets.
 ```toml
 [mcp_pool]
 enabled = false             # Enable socket pooling
-auto_start = true           # Start pool on launch
 pool_all = false            # Pool ALL MCPs
 exclude_mcps = []           # Exclude from pool_all
 fallback_to_stdio = true    # Fallback if socket fails
-show_pool_status = true     # Show 🔌 indicator
 ```
 
 | Key | Type | Default | Description |
@@ -1134,6 +1132,8 @@ show_pool_status = true     # Show 🔌 indicator
 | `pool_all` | bool | `false` | Pool all available MCPs. |
 | `exclude_mcps` | array | `[]` | MCPs to exclude when `pool_all=true`. |
 | `fallback_to_stdio` | bool | `true` | Use stdio if socket unavailable. |
+
+**Deprecated, no effect:** `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand` and `socket_wait_timeout` still load but change nothing (the pool starts whenever `enabled = true`, and quitting the TUI asks whether to stop it). Loading a config that sets one logs a `config_key_ignored` warning; remove them.
 
 **Benefits:** 30 sessions x 5 MCPs = 150 processes -> 5 shared processes (90% memory savings).
 
@@ -1519,8 +1519,8 @@ curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/unins
 **What gets removed:**
 - **Binary:** `~/.local/bin/agent-deck` or `/usr/local/bin/agent-deck`
 - **Homebrew:** `agent-deck` package (if installed via brew)
-- **tmux config:** The `# agent-deck configuration` block in `~/.tmux.conf`
-- **Data directory:** `~/.agent-deck/` (sessions, logs, config)
+- **tmux config:** The `# agent-deck configuration` block in `~/.tmux.conf` <!-- docsgen:ignore -->
+- **Data:** the XDG config/data/cache dirs (`~/.config/agent-deck/`, `~/.local/share/agent-deck/`, `~/.cache/agent-deck/`) and a legacy `~/.agent-deck/`
 
 Use `--keep-data` to preserve your sessions and configuration.
 

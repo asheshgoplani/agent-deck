@@ -26,18 +26,17 @@ const toolDataLastStartedAtKey = "last_started_at"
 // added but genuinely never started stays indistinguishable from one saved
 // by an older binary).
 func WriteLastStartedAtToToolData(td json.RawMessage, t time.Time) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool { return applyLastStartedAt(m, t) })
+}
+
+func applyLastStartedAt(m toolDataFields, t time.Time) bool {
 	if !t.IsZero() {
 		raw, _ := json.Marshal(t.Unix())
 		m[toolDataLastStartedAtKey] = raw
 	} else {
 		delete(m, toolDataLastStartedAtKey)
 	}
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadLastStartedAtFromToolData extracts last_started_at from the blob.
