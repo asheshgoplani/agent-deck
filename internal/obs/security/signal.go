@@ -1,0 +1,192 @@
+// Package security collects host security signals for agent-deck's
+// observability layer: SSH logins, authorized_keys fingerprints, listening
+// TCP ports and secret-file permissions. It records metadata only (classes,
+// counts, fingerprints, modes), never file contents, key material, full
+// paths outside HOME or raw source addresses.
+//
+// Every probe reads through an Env (procRoot, home, command runner) so tests
+// run against fixtures. The store half (EnsureSchema, Upsert, Prune, List)
+// writes obs_security_signal into a caller-provided *sql.DB, the per-profile
+// trace.db; Upsert reports which signals are new since the last run so only
+// changes alert.
+package security
+
+import (
+	"context"
+	"encoding/json"
+	"runtime"
+	"time"
+)
+
+// Severity of a signal when it is first seen.
+type Severity string
+
+const (
+	SeverityInfo Severity = "info"
+	SeverityWarn Severity = "warn"
+	SeverityHigh Severity = "high"
+)
+
+// Kind names one signal family; it is the first half of the table key.
+type Kind string
+
+const (
+	// KindLogin is one successful remote login (user, source class, time).
+	KindLogin Kind = "login"
+	// KindLoginFailures is the failed SSH login count for one UTC hour.
+	KindLoginFailures Kind = "login_failures"
+	// KindAuthorizedKey is one ~/.ssh/authorized_keys entry, keyed by its
+	// SHA256 fingerprint.
+	KindAuthorizedKey Kind = "authorized_key"
+	// KindListenPort is one listening TCP port, keyed by family, bind class
+	// and port.
+	KindListenPort Kind = "listen_port"
+	// KindSecretFileMode is a secret file whose mode is wider than 0600.
+	KindSecretFileMode Kind = "secret_file_mode"
+)
+
+// Address classes used for login sources and listen binds.
+const (
+	ClassLoopback  = "loopback"
+	ClassTailscale = "tailscale"
+	ClassPrivate   = "private"
+	ClassPublic    = "public"
+	ClassAny       = "any"
+	ClassUnknown   = "unknown"
+)
+
+// Meta is the allow-listed metadata of a signal. It is a closed struct (no
+// map) so a new field is a reviewed code change; nothing here may hold file
+// contents, key material, env values or a raw IP address.
+type Meta struct {
+	// login
+	User        string `json:"user,omitempty"`
+	SourceClass string `json:"source_class,omitempty"`
+	At          int64  `json:"at,omitempty"` // unix seconds
+	// login_failures
+	Hour  string `json:"hour,omitempty"` // UTC, "2006-01-02T15"
+	Count int    `json:"count,omitempty"`
+	// authorized_key
+	Fingerprint   string `json:"fingerprint,omitempty"` // "SHA256:..."
+	KeyType       string `json:"key_type,omitempty"`
+	Comment       string `json:"comment,omitempty"` // scrubbed, truncated
+	ForcedCommand *bool  `json:"forced_command,omitempty"`
+	// listen_port
+	Port      int    `json:"port,omitempty"`
+	Family    string `json:"family,omitempty"` // tcp4 | tcp6
+	BindClass string `json:"bind_class,omitempty"`
+	Process   string `json:"process,omitempty"` // process name only, "" if unknown
+	// secret_file_mode (and the file an authorized_key came from)
+	PathClass string `json:"path_class,omitempty"` // e.g. "~/.ssh/id_*"
+	Path      string `json:"path,omitempty"`       // "~/..." or "<agent-deck>/..."
+	Mode      string `json:"mode,omitempty"`       // octal, e.g. "0644"
+}
+
+// Signal is one security observation.
+type Signal struct {
+	Kind     Kind     `json:"kind"`
+	Key      string   `json:"key"`
+	Severity Severity `json:"severity"`
+	Meta     Meta     `json:"meta"`
+	// FirstSeen/LastSeen are set by the store (List, Upsert's result).
+	FirstSeen time.Time `json:"first_seen,omitzero"`
+	LastSeen  time.Time `json:"last_seen,omitzero"`
+}
+
+// Count is a number that may be unknown (the source was not readable). It
+// marshals as the number, or the string "unknown".
+type Count struct {
+	N     int
+	Known bool
+}
+
+// MarshalJSON writes N, or "unknown" when the count could not be read.
+func (c Count) MarshalJSON() ([]byte, error) {
+	if !c.Known {
+		return []byte(`"unknown"`), nil
+	}
+	return json.Marshal(c.N)
+}
+
+// Probe status values.
+const (
+	ProbeOK          = "ok"
+	ProbeUnavailable = "unavailable"
+	ProbeSkipped     = "skipped"
+)
+
+// ProbeStatus says whether one probe ran. Reason is a fixed phrase chosen by
+// this package (never command output or an error string that could carry
+// file contents).
+type ProbeStatus struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Report is one collection run.
+type Report struct {
+	Signals      []Signal      `json:"signals"`
+	FailedLogins Count         `json:"failed_logins"`
+	Probes       []ProbeStatus `json:"probes"`
+}
+
+// Runner runs a read-only probe command and returns its stdout.
+type Runner interface {
+	Run(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// Env is where the probes read from. Zero values fall back to the real
+// host: GOOS runtime.GOOS, ProcRoot "/proc", Runner ExecRunner, Now
+// time.Now, Location time.Local. Home empty skips the HOME probes.
+type Env struct {
+	GOOS     string
+	ProcRoot string
+	Home     string
+	// ConfigDirs are agent-deck directories whose files (top level and
+	// profiles/*/state.db, trace.db) are permission-checked. Paths outside
+	// Home are shown as "<agent-deck>/...".
+	ConfigDirs []string
+	Runner     Runner
+	Now        func() time.Time
+	// Location is the zone `last` prints times in.
+	Location *time.Location
+	// Since limits logins and failed logins to after this time (the last
+	// run). Zero means everything the source still holds.
+	Since time.Time
+}
+
+func (e Env) goos() string {
+	if e.GOOS != "" {
+		return e.GOOS
+	}
+	return runtime.GOOS
+}
+
+func (e Env) procRoot() string {
+	if e.ProcRoot != "" {
+		return e.ProcRoot
+	}
+	return "/proc"
+}
+
+func (e Env) runner() Runner {
+	if e.Runner != nil {
+		return e.Runner
+	}
+	return ExecRunner{}
+}
+
+func (e Env) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+func (e Env) location() *time.Location {
+	if e.Location != nil {
+		return e.Location
+	}
+	return time.Local
+}
