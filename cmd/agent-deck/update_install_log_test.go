@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,9 +40,9 @@ func readInstallLog(t *testing.T, path string) []string {
 func TestRecordUpdateAttempt_WritesOneInstallLogLine(t *testing.T) {
 	path := useTempInstallLog(t)
 
-	require.NoError(t, recordUpdateAttempt("1.16.29", "1.16.30", telemetry.UpdateManual, "manual", func() error { return nil }))
+	require.NoError(t, recordUpdateAttempt("1.16.29", "1.16.30", telemetry.UpdateManual, "manual", func(*update.FlipRecorder) error { return nil }))
 	boom := errors.New("download\nfailed")
-	require.ErrorIs(t, recordUpdateAttempt("1.16.29", "1.16.30", telemetry.UpdateManual, "manual-version", func() error { return boom }), boom)
+	require.ErrorIs(t, recordUpdateAttempt("1.16.29", "1.16.30", telemetry.UpdateManual, "manual-version", func(*update.FlipRecorder) error { return boom }), boom)
 
 	lines := readInstallLog(t, path)
 	require.Len(t, lines, 2)
@@ -97,4 +101,195 @@ func TestWriteInstallLogLineAppends(t *testing.T) {
 	data, err := os.ReadFile(path)
 	assert.NoError(t, err)
 	assert.Equal(t, "first\nsecond\n", string(data))
+}
+
+// The install line names the path the new binary was renamed onto and is
+// stamped with the flip time, so the update log says when and where a Mac
+// CLI was replaced instead of leaving it to the binary's mtime. The flip is
+// the one recorded on the recorder recordUpdateAttempt hands the install
+// (update.PerformVerifiedUpdate records it right after the rename).
+func TestRecordUpdateAttempt_InstallLogNamesFlipPathAndTime(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+	flipAt := time.Date(2026, 11, 29, 3, 14, 15, 0, time.FixedZone("CET", 3600))
+
+	require.NoError(t, recordUpdateAttempt("1.16.29", "1.16.30", telemetry.UpdateTimer, "timer", func(rec *update.FlipRecorder) error {
+		rec.Record("/Users/me/.local/bin/agent-deck", flipAt)
+		return nil
+	}))
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.True(t, strings.HasPrefix(lines[0], "2026-11-29T03:14:15+01:00 install 1.16.29 -> 1.16.30 ok source=timer pid="), lines[0])
+	assert.True(t, strings.HasSuffix(lines[0], " path=/Users/me/.local/bin/agent-deck"), lines[0])
+}
+
+// A path with spaces (~/Library/Application Support/...) stays one field.
+func TestRecordUpdateAttempt_QuotesPathWithSpaces(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+
+	require.NoError(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func(rec *update.FlipRecorder) error {
+		rec.Record("/Users/me/Application Support/agent-deck", time.Now())
+		return nil
+	}))
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.True(t, strings.HasSuffix(lines[0], ` path="/Users/me/Application Support/agent-deck"`), lines[0])
+}
+
+// An install that never flipped (failed, or a Homebrew upgrade) writes no
+// path, and a flip recorded by an earlier attempt is not reused.
+func TestRecordUpdateAttempt_NoFlipNoPath(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+	require.NoError(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func(rec *update.FlipRecorder) error {
+		rec.Record("/stale/agent-deck", time.Now())
+		return nil
+	}))
+
+	boom := errors.New("boom")
+	require.ErrorIs(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "manual", func(*update.FlipRecorder) error { return boom }), boom)
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 2)
+	assert.NotContains(t, lines[1], "path=", lines[1])
+}
+
+// Round 2 (codex MAJOR): each attempt gets its own recorder, so a flip made
+// by another attempt running at the same time is never in this attempt's
+// line. A flips, then B runs its whole attempt before A returns.
+func TestRecordUpdateAttempt_ConcurrentAttemptsLogTheirOwnPath(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+
+	aInside, bDone := make(chan struct{}), make(chan struct{})
+	errA := make(chan error, 1)
+	go func() {
+		errA <- recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "attempt-a", func(rec *update.FlipRecorder) error {
+			rec.Record("/a/agent-deck", time.Now())
+			close(aInside)
+			select {
+			case <-bDone:
+			case <-time.After(5 * time.Second):
+				return errors.New("attempt B never finished")
+			}
+			return nil
+		})
+	}()
+	select {
+	case <-aInside:
+	case <-time.After(5 * time.Second):
+		t.Fatal("attempt A never started")
+	}
+	require.NoError(t, recordUpdateAttempt("1.0.0", "1.0.1", telemetry.UpdateManual, "attempt-b", func(rec *update.FlipRecorder) error {
+		rec.Record("/b/agent-deck", time.Now())
+		return nil
+	}))
+	close(bDone)
+	select {
+	case err := <-errA:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("attempt A never returned")
+	}
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 2)
+	assert.Contains(t, lines[0], "source=attempt-b ", lines[0])
+	assert.True(t, strings.HasSuffix(lines[0], " path=/b/agent-deck"), lines[0])
+	assert.Contains(t, lines[1], "source=attempt-a ", lines[1])
+	assert.True(t, strings.HasSuffix(lines[1], " path=/a/agent-deck"), lines[1])
+}
+
+// The unattended path hands its recorder to d.install, so the timer's line
+// names the installed path too.
+func TestRunUnattendedUpdate_InstallLogNamesFlipPath(t *testing.T) {
+	path := useTempInstallLog(t)
+	t.Setenv("XPC_SERVICE_NAME", "")
+	h := newUnattendedHarness(t, availableInfo())
+	h.deps.trigger = "timer"
+	h.deps.install = func(_ string, rec *update.FlipRecorder) error {
+		rec.Record("/Users/me/.local/bin/agent-deck", time.Now())
+		return nil
+	}
+	require.Equal(t, exitUpdateOK, runUnattendedUpdate(h.deps))
+
+	lines := readInstallLog(t, path)
+	require.Len(t, lines, 1)
+	assert.True(t, strings.HasSuffix(lines[0], " path=/Users/me/.local/bin/agent-deck"), lines[0])
+}
+
+// Every update.PerformVerifiedUpdate call in this package passes on the
+// recorder of the install closure it runs in, so no install path logs its
+// line without the flip path (passing nil, or a recorder of its own, would
+// compile and silently drop path=).
+func TestEveryInstallPathPassesItsFlipRecorder(t *testing.T) {
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	calls := 0
+	var bad []string
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+		var stack []ast.Node
+		ast.Inspect(f, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			stack = append(stack, n)
+			if !isPkgFuncCall(n, "update", "PerformVerifiedUpdate") {
+				return true
+			}
+			calls++
+			call := n.(*ast.CallExpr)
+			pos := fset.Position(call.Pos()).String()
+			if len(call.Args) != 4 {
+				bad = append(bad, pos+": want 4 args")
+				return true
+			}
+			arg, ok := call.Args[3].(*ast.Ident)
+			if !ok || arg.Name != innermostFlipRecorderParam(stack) || arg.Name == "" {
+				bad = append(bad, pos+": recorder is not the install closure's *update.FlipRecorder parameter")
+			}
+			return true
+		})
+	}
+	assert.Equal(t, 4, calls, "PerformVerifiedUpdate call sites (startup prompt, update, update <version>, unattended)")
+	assert.Empty(t, bad)
+}
+
+// innermostFlipRecorderParam names the *update.FlipRecorder parameter of the
+// innermost func literal on stack, or "" when it has none.
+func innermostFlipRecorderParam(stack []ast.Node) string {
+	for i := len(stack) - 1; i >= 0; i-- {
+		lit, ok := stack[i].(*ast.FuncLit)
+		if !ok {
+			continue
+		}
+		for _, field := range lit.Type.Params.List {
+			star, ok := field.Type.(*ast.StarExpr)
+			if !ok || !isSelector(star.X, "update", "FlipRecorder") || len(field.Names) != 1 {
+				continue
+			}
+			return field.Names[0].Name
+		}
+		return ""
+	}
+	return ""
+}
+
+func isSelector(e ast.Expr, pkg, name string) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == pkg
 }

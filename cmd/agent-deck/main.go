@@ -266,13 +266,13 @@ func promptForUpdate() bool {
 	}
 
 	fmt.Println()
-	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "startup-prompt", func() error {
+	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "startup-prompt", func(rec *update.FlipRecorder) error {
 		release, err := update.FetchReleaseByTag(info.LatestVersion)
 		if err != nil {
 			return fmt.Errorf("failed to fetch release info: %w", err)
 		}
 		warnIfLaunchctlUnavailable()
-		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH)
+		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
 		return false
@@ -4843,7 +4843,7 @@ func handleUpdate(args []string) {
 	// Perform update (direct binary replacement or Homebrew upgrade)
 	fmt.Println()
 	warnIfLaunchctlUnavailable()
-	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "manual", func() error {
+	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "manual", func(rec *update.FlipRecorder) error {
 		if homebrewManaged {
 			if err := runHomebrewUpgradeWithRefresh(homebrewUpgradeCmd); err != nil {
 				fmt.Printf("Error installing update via Homebrew: %v\n", err)
@@ -4856,7 +4856,7 @@ func handleUpdate(args []string) {
 			fmt.Printf("Error installing update: failed to fetch release info: %v\n", err)
 			return err
 		}
-		if err := update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH); err != nil {
+		if err := update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec); err != nil {
 			fmt.Printf("Error installing update: %v\n", err)
 			return err
 		}
@@ -4957,8 +4957,8 @@ func handleUpdateToSpecificVersion(requested string, checkOnly bool) {
 
 	fmt.Println()
 	warnIfLaunchctlUnavailable()
-	if err := recordUpdateAttempt(Version, targetVersion, telemetry.UpdateManual, "manual-version", func() error {
-		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH)
+	if err := recordUpdateAttempt(Version, targetVersion, telemetry.UpdateManual, "manual-version", func(rec *update.FlipRecorder) error {
+		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 	}); err != nil {
 		fmt.Printf("Error installing v%s: %v\n", targetVersion, err)
 		exitCLI(1)
