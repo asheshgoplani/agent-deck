@@ -1,0 +1,322 @@
+package stats
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/mattn/go-runewidth"
+)
+
+// na is how every human format prints a value that is not known. Unknown
+// is never printed as 0 or $0.
+const na = "n/a"
+
+func writeJSON(w io.Writer, r *Report) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil {
+		return fmt.Errorf("encoding stats JSON: %w", err)
+	}
+	return nil
+}
+
+// table is a header plus rows, printed as an aligned text table or a
+// Markdown table.
+type table struct {
+	header []string
+	rows   [][]string
+}
+
+func (t table) write(w io.Writer, f Format) error {
+	if f == FormatMarkdown {
+		var b strings.Builder
+		b.WriteString("| " + strings.Join(mdCells(t.header), " | ") + " |\n")
+		b.WriteString("|" + strings.Repeat(" --- |", len(t.header)) + "\n")
+		for _, row := range t.rows {
+			b.WriteString("| " + strings.Join(mdCells(row), " | ") + " |\n")
+		}
+		b.WriteString("\n")
+		_, err := io.WriteString(w, b.String())
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	upper := make([]string, len(t.header))
+	for i, h := range t.header {
+		upper[i] = strings.ToUpper(h)
+	}
+	fmt.Fprintln(tw, strings.Join(upper, "\t"))
+	for _, row := range t.rows {
+		fmt.Fprintln(tw, strings.Join(row, "\t"))
+	}
+	return tw.Flush()
+}
+
+func mdCells(cells []string) []string {
+	out := make([]string, len(cells))
+	for i, c := range cells {
+		c = strings.ReplaceAll(c, "|", `\|`)
+		if c == "" {
+			c = " "
+		}
+		out[i] = c
+	}
+	return out
+}
+
+// cell shortens display text to max columns, on rune boundaries.
+func cell(s string, max int) string {
+	s = strings.ReplaceAll(s, "\t", " ")
+	if s == "" {
+		return "-"
+	}
+	if runewidth.StringWidth(s) <= max {
+		return s
+	}
+	return runewidth.Truncate(s, max, "...")
+}
+
+// heading prints a section title: a plain line in text, "## " in Markdown.
+func heading(w io.Writer, f Format, title string) {
+	if f == FormatMarkdown {
+		fmt.Fprintf(w, "## %s\n\n", title)
+		return
+	}
+	fmt.Fprintln(w, title)
+}
+
+func para(w io.Writer, f Format, line string) {
+	if f == FormatMarkdown {
+		fmt.Fprintf(w, "%s\n\n", line)
+		return
+	}
+	fmt.Fprintln(w, line)
+}
+
+func origin(r *Report) string {
+	switch {
+	case r.Box != "" && r.Profile != "":
+		return r.Box + "/" + r.Profile
+	case r.Box != "":
+		return r.Box
+	case r.Profile != "":
+		return r.Profile
+	}
+	return "local"
+}
+
+// summaryLine is the one line per box/profile.
+func summaryLine(r *Report) string {
+	var parts []string
+	for _, c := range r.Status.Counts {
+		if c.Sessions > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", c.Sessions, c.Status))
+		}
+	}
+	line := fmt.Sprintf("%s: %d sessions", origin(r), r.Totals.Sessions)
+	if len(parts) > 0 {
+		line += " (" + strings.Join(parts, ", ") + ")"
+	}
+	line += ", tokens today " + tokensOf(r.Totals.Usage.Today)
+	line += ", tokens 7d " + tokensOf(r.Totals.Usage.Last7)
+	line += ", est. cost 7d " + costOf(r.Totals.Usage.Last7)
+	if r.Totals.WithoutUsage > 0 {
+		line += fmt.Sprintf(", %d without usage data", r.Totals.WithoutUsage)
+	}
+	if r.Totals.Archived > 0 {
+		line += fmt.Sprintf(", %d archived", r.Totals.Archived)
+	}
+	if !r.Sources.StateDB {
+		line += " (no state.db yet)"
+	}
+	return line
+}
+
+// tokensOf is input+output tokens of a window (cache is in the costs view).
+func tokensOf(w *TokenWindow) string {
+	if w == nil {
+		return na
+	}
+	return compact(w.Input + w.Output)
+}
+
+func costOf(w *TokenWindow) string {
+	if w == nil {
+		return na
+	}
+	return fmt.Sprintf("$%.2f", float64(w.CostMicrodollars)/1_000_000)
+}
+
+// compact prints a count as 950, 15.7k, 3.2M, 1.1B.
+func compact(n int64) string {
+	f := float64(n)
+	switch {
+	case n < 1000:
+		return fmt.Sprintf("%d", n)
+	case n < 1_000_000:
+		return fmt.Sprintf("%.1fk", f/1e3)
+	case n < 1_000_000_000:
+		return fmt.Sprintf("%.1fM", f/1e6)
+	}
+	return fmt.Sprintf("%.1fB", f/1e9)
+}
+
+// age prints how long ago t was, relative to the report time.
+func age(t *time.Time, now time.Time) string {
+	if t == nil {
+		return na
+	}
+	d := now.Sub(*t)
+	switch {
+	case d < time.Minute:
+		return "<1m"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+}
+
+// duration prints seconds as 45s, 5m, 2h00m.
+func duration(sec int64) string {
+	switch {
+	case sec < 60:
+		return fmt.Sprintf("%ds", sec)
+	case sec < 3600:
+		return fmt.Sprintf("%dm", sec/60)
+	}
+	return fmt.Sprintf("%dh%02dm", sec/3600, (sec%3600)/60)
+}
+
+func pct(p *float64) string {
+	if p == nil {
+		return "-"
+	}
+	return fmt.Sprintf("%.0f%%", *p)
+}
+
+func limitOf(l *Limit) string {
+	if l == nil {
+		return na
+	}
+	s := pct(l.FiveHourPct) + "/" + pct(l.SevenDayPct)
+	if l.Stale {
+		s += " (stale)"
+	}
+	return s
+}
+
+func sessionCost(s Session) string {
+	c := costOf(s.Usage.Last7)
+	if s.Billing == BillingSubscription {
+		c += " sub"
+	}
+	return c
+}
+
+func renderSessions(w io.Writer, r *Report, f Format) error {
+	if f == FormatMarkdown {
+		heading(w, f, origin(r))
+	}
+	para(w, f, summaryLine(r))
+	if len(r.Sessions) == 0 {
+		para(w, f, "No sessions match.")
+		return nil
+	}
+	t := table{header: []string{"status", "for", "tool", "title", "working on", "group", "account", "branch",
+		"tokens today", "tokens 7d", "cost 7d", "limit 5h/7d", "active"}}
+	for _, s := range r.Sessions {
+		status := s.Status
+		if s.Archived {
+			status += " (archived)"
+		}
+		t.rows = append(t.rows, []string{
+			status, age(s.StatusSince, r.GeneratedAt), cell(s.Tool, 12), cell(s.Title, 28), cell(s.WorkingOn, 40),
+			cell(s.Group, 18), cell(s.Account, 12), cell(s.Branch, 20),
+			tokensOf(s.Usage.Today), tokensOf(s.Usage.Last7), sessionCost(s), limitOf(s.Limit),
+			age(s.LastActivity, r.GeneratedAt),
+		})
+	}
+	return t.write(w, f)
+}
+
+func renderCosts(w io.Writer, r *Report, f Format) error {
+	if f == FormatMarkdown {
+		heading(w, f, origin(r))
+	}
+	para(w, f, summaryLine(r))
+	for _, part := range []struct {
+		title  string
+		groups []CostGroup
+	}{
+		{"By project", r.Costs.ByProject},
+		{"By account", r.Costs.ByAccount},
+		{"By tool", r.Costs.ByTool},
+	} {
+		if f == FormatMarkdown {
+			fmt.Fprintf(w, "### %s\n\n", part.title)
+		} else {
+			fmt.Fprintln(w)
+			fmt.Fprintln(w, part.title)
+		}
+		t := table{header: []string{"key", "sessions", "with usage", "tokens today", "tokens 7d",
+			"cache r/w 7d", "cost today", "cost 7d", "billing"}}
+		for _, g := range part.groups {
+			key := g.Key
+			if key == "" {
+				key = "(none)"
+			}
+			cache, billing := na, na
+			if g.Usage.Known {
+				cache = compact(g.Usage.Last7.CacheRead) + "/" + compact(g.Usage.Last7.CacheWrite)
+				billing = "estimate"
+				if g.Subscription {
+					billing = "subscription"
+				}
+			}
+			t.rows = append(t.rows, []string{
+				cell(key, 48), fmt.Sprint(g.Sessions), fmt.Sprint(g.WithUsage),
+				tokensOf(g.Usage.Today), tokensOf(g.Usage.Last7), cache,
+				costOf(g.Usage.Today), costOf(g.Usage.Last7), billing,
+			})
+		}
+		if err := t.write(w, f); err != nil {
+			return err
+		}
+	}
+	if f == FormatText {
+		fmt.Fprintln(w)
+	}
+	para(w, f, "Costs are estimates at API prices; on a subscription account they are what the same tokens would cost, not what you pay. n/a: no usage events for that harness or session.")
+	return nil
+}
+
+func renderStatus(w io.Writer, r *Report, f Format) error {
+	if f == FormatMarkdown {
+		heading(w, f, origin(r))
+	}
+	para(w, f, summaryLine(r))
+	t := table{header: []string{"status", "sessions", "time today"}}
+	for _, c := range r.Status.Counts {
+		today := na
+		if c.SecondsToday != nil {
+			today = duration(*c.SecondsToday)
+		}
+		t.rows = append(t.rows, []string{c.Status, fmt.Sprint(c.Sessions), today})
+	}
+	if err := t.write(w, f); err != nil {
+		return err
+	}
+	if !r.Status.HistoryAvailable {
+		if f == FormatText {
+			fmt.Fprintln(w)
+		}
+		para(w, f, "Time in each status needs status history, which this state.db does not have yet.")
+	}
+	return nil
+}
