@@ -15,8 +15,6 @@
 package links
 
 import (
-	"context"
-	"database/sql"
 	"errors"
 	"time"
 )
@@ -79,28 +77,7 @@ type ErrorCount struct {
 	LastAt    time.Time
 }
 
-var errNotImplemented = errors.New("links: not implemented")
-
-// EnsureSchema creates the tables in db.
-func EnsureSchema(db *sql.DB) error { return errNotImplemented }
-
-// Scan reads the part of s's transcript not seen before.
-func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, err error) {
-	return 0, 0, errNotImplemented
-}
-
-// Links returns the links recorded for sessionID.
-func Links(db *sql.DB, sessionID string) ([]Link, error) { return nil, errNotImplemented }
-
-// Errors returns the error counts recorded for sessionID.
-func Errors(db *sql.DB, sessionID string) ([]ErrorCount, error) { return nil, errNotImplemented }
-
-// Prune deletes rows last seen before olderThan.
-func Prune(db *sql.DB, olderThan time.Time) (int64, error) { return 0, errNotImplemented }
-
-// extractLinks returns the canonical GitHub links in b.
-func extractLinks(b []byte) []parsedLink { return nil }
-
+// parsedLink is one link as extractLinks rebuilt it.
 type parsedLink struct {
 	Kind   LinkKind
 	Owner  string
