@@ -3,10 +3,12 @@ package tmux
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -559,4 +561,78 @@ func TestRefreshAllPaneAndActivityInfo_PartialPipeFailureAndPerSocketMerge(t *te
 	paneB, okB = GetCachedPaneInfo("sess_b")
 	assert.True(t, okB, "tick 3: recovered socket must repopulate pane cache")
 	assert.Equal(t, "✳ Sock B v2", paneB.Title)
+}
+
+// TestRefreshSessionAndPaneCaches_ConcurrentRefreshPublishesNewestMerge covers
+// #3419 rework F2: merge and publish must be one critical section. Refresh A
+// merges v1; a competing refresh B is started at that instant (via
+// socketPaneMergedHook) and fetches v2. If A published outside
+// socketPaneCacheMu, B would merge and publish v2 first and A's stale v1 would
+// then overwrite it, leaving the published caches behind the per-socket state.
+func TestRefreshSessionAndPaneCaches_ConcurrentRefreshPublishesNewestMerge(t *testing.T) {
+	oldPM := GetPipeManager()
+	oldHook := socketPaneMergedHook
+	t.Cleanup(func() {
+		socketPaneMergedHook = oldHook
+		SetPipeManager(oldPM)
+		invalidateSessionAndPaneCaches()
+	})
+	invalidateSessionAndPaneCaches()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pm := NewPipeManager(ctx, nil)
+
+	var fetches atomic.Int64
+	pipe := newFakeControlPipe("sess_a", "sock-a", func(string) commandResponse {
+		n := fetches.Add(1)
+		return commandResponse{output: fmt.Sprintf("sess_a|%d|claude|0|0|0|title v%d\n", 1700000000+n, n)}
+	})
+	pm.mu.Lock()
+	pm.pipes["sess_a"] = pipe
+	pm.mu.Unlock()
+	SetPipeManager(pm)
+
+	bDone := make(chan struct{})
+	var hookCalls atomic.Int64
+	socketPaneMergedHook = func() {
+		if hookCalls.Add(1) != 1 {
+			return
+		}
+		go func() {
+			defer close(bDone)
+			RefreshSessionAndPaneCaches()
+		}()
+		// Give B every chance to overtake A. With the fix B blocks on
+		// socketPaneCacheMu, so this wait simply times out.
+		select {
+		case <-bDone:
+		case <-time.After(300 * time.Millisecond):
+		}
+	}
+
+	RefreshSessionAndPaneCaches()
+	select {
+	case <-bDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("competing refresh did not finish within 10s (deadlock?)")
+	}
+	require.Equal(t, int64(2), fetches.Load(), "expected exactly two list-panes fetches")
+
+	socketPaneCacheMu.Lock()
+	entry := socketPaneCacheData["sock-a"]
+	socketPaneCacheMu.Unlock()
+	wantActivity := entry.sessions["sess_a"]
+	wantTitle := entry.panes["sess_a"].Title
+	require.Equal(t, int64(1700000002), wantActivity, "per-socket state should hold the newest (v2) merge")
+
+	sessionCacheMu.RLock()
+	gotActivity := sessionCacheData["sess_a"]
+	sessionCacheMu.RUnlock()
+	paneCacheMu.RLock()
+	gotTitle := paneCacheData["sess_a"].Title
+	paneCacheMu.RUnlock()
+
+	assert.Equal(t, wantActivity, gotActivity, "published session activity lags the merged per-socket state (stale publish won)")
+	assert.Equal(t, wantTitle, gotTitle, "published pane title lags the merged per-socket state (stale publish won)")
 }

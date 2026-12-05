@@ -548,7 +548,7 @@ type PerformanceSettings struct {
 	//	[performance]
 	//	claim_polling = true
 	ClaimPolling          *bool `toml:"claim_polling,omitempty"`
-	StatusIntervalSeconds int   `toml:"status_interval_seconds,omitempty"`
+	StatusIntervalSeconds int   `toml:"status_interval_seconds,omitzero"`
 }
 
 // StatusInterval bounds local TUI sweep frequency while preserving the two-second default.
@@ -1151,7 +1151,7 @@ type WebSettings struct {
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
 	// default 10 s, which backs off exponentially up to 60 s while unchanged.
-	QuietRecheckSeconds int `toml:"quiet_recheck_s,omitempty"`
+	QuietRecheckSeconds int `toml:"quiet_recheck_s,omitzero"`
 }
 
 // GetQuietRecheckInterval resolves [web].quiet_recheck_s; returns 0 when unset
@@ -1328,7 +1328,7 @@ type RemoteConfig struct {
 	// Raise it for remotes whose session fleets make `list --json` slow; the
 	// old hardcoded 10s silently killed fetches from hosts with many sessions,
 	// making the whole remote look unavailable (#1859 family).
-	CommandTimeoutSeconds int `toml:"command_timeout_seconds,omitempty"`
+	CommandTimeoutSeconds int `toml:"command_timeout_seconds,omitzero"`
 
 	// Transport carries interactive attaches: "ssh" (default) or "mosh".
 	// Mosh answers keystrokes locally and survives roaming, which matters on
@@ -1346,7 +1346,7 @@ type RemoteConfig struct {
 	// N seconds (0 = off, the default; 30 is a good value). A conductor is
 	// enrolled once it has drained the remote (`remote drain`), which leaves a
 	// cursor behind.
-	TalkbackIntervalSecs int `toml:"talkback_interval_secs,omitempty"`
+	TalkbackIntervalSecs int `toml:"talkback_interval_secs,omitzero"`
 
 	// RequireSameProfile lets this remote's records reach only a local
 	// conductor whose profile equals Profile (#2831): `remote drain` refuses
@@ -1442,10 +1442,10 @@ type ProviderConfig struct {
 
 	// CreateTimeoutSeconds bounds a create call (default 600: cold VMs can
 	// take several minutes).
-	CreateTimeoutSeconds int `toml:"create_timeout_seconds,omitempty"`
+	CreateTimeoutSeconds int `toml:"create_timeout_seconds,omitzero"`
 
 	// TimeoutSeconds bounds list, status and destroy calls (default 60).
-	TimeoutSeconds int `toml:"timeout_seconds,omitempty"`
+	TimeoutSeconds int `toml:"timeout_seconds,omitzero"`
 
 	// AgentDeckPath is the agent-deck path on this provider's sandboxes
 	// (default "agent-deck"), copied into each registered remote.

@@ -79,6 +79,10 @@ var (
 	// paneRefreshNow is the clock used for per-socket TTL tracking; overridden
 	// in unit tests to test expiration deterministically without sleeping.
 	paneRefreshNow = time.Now
+	// socketPaneMergedHook, when non-nil, runs after a merge and before its
+	// publish. Tests use it to start a competing refresh at the exact point
+	// where an unlocked publish could be overtaken.
+	socketPaneMergedHook func()
 )
 
 // GetCachedWindows returns cached window info for a session with tool data merged in.
@@ -216,10 +220,14 @@ func RefreshPaneInfoCache() {
 // invalidateSessionAndPaneCaches clears the session, pane, window-tool, and
 // per-socket caches together so a failed refresh never leaves stale pane or
 // window-tool metadata visible as fresh while sessionCacheData is cleared.
+//
+// socketPaneCacheMu is held across the whole clear so an invalidation can
+// never interleave with a merge+publish (lock order: socketPaneCacheMu, then
+// sessionCacheMu, paneCacheMu, windowToolCacheMu).
 func invalidateSessionAndPaneCaches() {
 	socketPaneCacheMu.Lock()
+	defer socketPaneCacheMu.Unlock()
 	socketPaneCacheData = nil
-	socketPaneCacheMu.Unlock()
 
 	sessionCacheMu.Lock()
 	sessionCacheData = nil
@@ -234,14 +242,35 @@ func invalidateSessionAndPaneCaches() {
 	updateWindowToolCache(nil)
 }
 
-// mergeSocketPaneCaches updates per-socket snapshots for every socket in
+// mergeAndPublishSocketPaneCaches merges updated into the per-socket
+// snapshots (see mergeSocketPaneCachesLocked) and publishes the merged
+// session, pane, and window-tool caches while still holding
+// socketPaneCacheMu, so two concurrent refreshes publish in the same order
+// they merged and an older merge can never overwrite a newer one (#3419 F2).
+// When requirePanes is true and the merged pane map is empty, nothing is
+// published and false is returned so the caller can fall back.
+func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool) bool {
+	socketPaneCacheMu.Lock()
+	defer socketPaneCacheMu.Unlock()
+	sessions, panes, tools := mergeSocketPaneCachesLocked(updated, keepOthers)
+	if socketPaneMergedHook != nil {
+		socketPaneMergedHook()
+	}
+	if requirePanes && len(panes) == 0 {
+		return false
+	}
+	publishSessionAndPaneCaches(sessions, panes, tools)
+	return true
+}
+
+// mergeSocketPaneCachesLocked updates per-socket snapshots for every socket in
 // updated, retains still-fresh snapshots for other sockets (when keepOthers is
 // true and within sessionCacheTTL), expires stale sockets across all three
-// caches, and returns fresh merged maps ready for publication.
-func mergeSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers bool) (map[string]int64, map[string]PaneInfo, map[string]map[int]string) {
+// caches, and returns fresh merged maps ready for publication. The caller must
+// hold socketPaneCacheMu.
+func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, keepOthers bool) (map[string]int64, map[string]PaneInfo, map[string]map[int]string) {
 	now := paneRefreshNow()
 
-	socketPaneCacheMu.Lock()
 	if !keepOthers || socketPaneCacheData == nil {
 		socketPaneCacheData = make(map[string]socketPaneCacheEntry, len(updated))
 	}
@@ -276,7 +305,6 @@ func mergeSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOther
 			mergedTools[sessName] = winCopy
 		}
 	}
-	socketPaneCacheMu.Unlock()
 	return mergedSessions, mergedPanes, mergedTools
 }
 
@@ -322,12 +350,8 @@ func RefreshSessionAndPaneCaches() {
 			}
 			statusLog.Debug("session_pane_cache_pipe_refresh_error", "error", err, "succeeded_sockets", len(bySocket))
 		}
-		if len(bySocket) > 0 {
-			mergedSessions, mergedPanes, mergedTools := mergeSocketPaneCaches(bySocket, true)
-			if len(mergedPanes) > 0 {
-				publishSessionAndPaneCaches(mergedSessions, mergedPanes, mergedTools)
-				return
-			}
+		if len(bySocket) > 0 && mergeAndPublishSocketPaneCaches(bySocket, true, true) {
+			return
 		}
 		statusLog.Debug("session_pane_cache_subprocess_fallback")
 	}
@@ -354,7 +378,7 @@ func RefreshSessionAndPaneCaches() {
 	}
 
 	newSessions, newPanes, windowTools := parseListPanesWithActivityOutput(string(output))
-	mergedSessions, mergedPanes, mergedTools := mergeSocketPaneCaches(
+	mergeAndPublishSocketPaneCaches(
 		map[string]SocketPaneRefreshResult{
 			DefaultSocketName(): {
 				Sessions:    newSessions,
@@ -363,8 +387,8 @@ func RefreshSessionAndPaneCaches() {
 			},
 		},
 		pipeFailedOtherSocket,
+		false,
 	)
-	publishSessionAndPaneCaches(mergedSessions, mergedPanes, mergedTools)
 }
 
 // parseListPanesWithActivityOutput parses `tmux list-panes -a` output in the
