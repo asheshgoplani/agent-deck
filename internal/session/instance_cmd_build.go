@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -1342,7 +1343,7 @@ func (i *Instance) buildAntigravityCommandWithPrompt(prompt string) (string, boo
 	if !antigravityBareLauncher(command) {
 		return command, false
 	}
-	return command + " --prompt-interactive " + shellescape.Quote(prompt), true
+	return command + " --prompt-interactive " + i.spawnPromptOperand(prompt), true
 }
 
 // antigravityBareLauncher reports whether command is exactly one simple
@@ -1388,7 +1389,57 @@ func (i *Instance) buildCodexCommandWithPrompt(baseCommand, prompt string) (stri
 	if i.CodexSessionID != "" {
 		return command, false
 	}
-	return command + " " + shellescape.Quote(prompt), true
+	return command + " " + i.spawnPromptOperand(prompt), true
+}
+
+// maxInlineSpawnPromptBytes caps a prompt carried inline in a launch command.
+// tmux sends a client command in one message of at most 16 KiB and rejects a
+// longer one with "command too long", so a prompt that rides the command line
+// (Codex's positional [PROMPT], agy's --prompt-interactive, the DeepSeek
+// headless task) failed to start the session at all once it neared that size.
+// The env prefix and flags around the prompt need room in the same budget.
+const maxInlineSpawnPromptBytes = 4 << 10
+
+// spawnPromptOperand returns the shell operand that delivers prompt as one
+// argv element of a launch command. A short prompt is quoted inline, exactly
+// as before. A longer one is written to a private per-instance file that the
+// launching shell reads back, "$(cat FILE && rm -f FILE)", so the tmux command
+// stays small: command-substitution output inside double quotes is one word
+// and is not re-parsed, and the file removes itself once read. The file is on
+// this host, so an SSH or sandboxed launch keeps the inline form, and so does
+// a failed write (logged); tmux's own limit then reports the failure.
+func (i *Instance) spawnPromptOperand(prompt string) string {
+	if len(prompt) <= maxInlineSpawnPromptBytes || i.identityRunsElsewhere() {
+		return shellescape.Quote(prompt)
+	}
+	path, err := writeSpawnPromptFile(i.ID, prompt)
+	if err != nil {
+		sessionLog.Warn("spawn_prompt_stage_failed",
+			slog.String("instance_id", i.ID),
+			slog.Int("prompt_bytes", len(prompt)),
+			slog.Any("error", err))
+		return shellescape.Quote(prompt)
+	}
+	quoted := shellescape.Quote(path)
+	return `"$(cat ` + quoted + ` && rm -f ` + quoted + `)"`
+}
+
+// writeSpawnPromptFile stores prompt under the runtime data dir, one file per
+// instance so a retry overwrites rather than accumulates. It holds
+// conversation text, hence 0600 in a 0700 directory.
+func writeSpawnPromptFile(instanceID, prompt string) (string, error) {
+	dir, err := runtimeDataPath("start-prompts")
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, sanitizeInboxName(instanceID)+".prompt")
+	if err := os.WriteFile(path, []byte(prompt), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // piAgentDeckSessionDirExpr returns a target-shell expression for the Pi session
