@@ -2654,9 +2654,11 @@ func (h *Home) curatedContextHints(item session.Item) []footerHint {
 			add(newQuick, "new")
 			break
 		}
-		// A remote session row attaches over SSH just like a local session;
-		// without this case the curated footer dropped the attach hint for
-		// remote rows (PR #1289 review nit 1).
+		if remoteSessionIsStopped(item.RemoteSession) {
+			add("⏎", "resume")
+			add(h.actionKey(hotkeyRestartFresh), "restart fresh")
+			break
+		}
 		add("⏎", "attach")
 	}
 

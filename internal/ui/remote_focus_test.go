@@ -162,8 +162,7 @@ func TestRemoteFocus_UnknownOrArchivedLeavesCursor(t *testing.T) {
 	}
 }
 
-// The focus path must produce what Enter on the same row produces, in the
-// classic layout (SSH attach) and the embedded layout (stopped → restart).
+// The focus path must produce what Enter on the same row produces.
 func TestRemoteFocus_AttachMatchesEnter(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -172,7 +171,7 @@ func TestRemoteFocus_AttachMatchesEnter(t *testing.T) {
 		want     string // pinned outcome: "dev" is not in the test config
 	}{
 		{"classic running", false, "run-1", "attach: cannot attach on dev: "},
-		{"classic stopped", false, "stop-1", "attach: cannot attach on dev: "},
+		{"classic stopped restarts", false, "stop-1", "restart dev/stop-1: "},
 		{"embedded stopped restarts", true, "stop-1", "restart dev/stop-1: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +197,30 @@ func TestRemoteFocus_AttachMatchesEnter(t *testing.T) {
 				t.Fatalf("outcome %q, want prefix %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRemoteCloseImmediatelyRoutesEnterThroughRestart(t *testing.T) {
+	home, _ := buildRemoteFocusHome(t)
+	home.embeddedLayout = false
+	if !home.SelectRemoteSession("dev", "run-1") {
+		t.Fatal("select failed")
+	}
+	home.Update(remoteSessionClosedMsg{remoteName: "dev", sessionID: "run-1"})
+	_, cmd := home.handleMainKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := cmdOutcome(cmd); !strings.HasPrefix(got, "restart dev/run-1: ") {
+		t.Fatalf("Enter immediately after close produced %s, want restart", got)
+	}
+}
+
+func TestRemoteStoppedRestartFreshKey(t *testing.T) {
+	home, _ := buildRemoteFocusHome(t)
+	if !home.SelectRemoteSession("dev", "stop-1") {
+		t.Fatal("select failed")
+	}
+	_, cmd := home.handleMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'T'}})
+	if got := cmdOutcome(cmd); !strings.HasPrefix(got, "restart dev/stop-1: ") {
+		t.Fatalf("T produced %s, want remote restart", got)
 	}
 }
 

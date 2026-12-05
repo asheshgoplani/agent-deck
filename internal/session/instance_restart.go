@@ -1268,6 +1268,29 @@ func (i *Instance) restart(env map[string]string) (err error) {
 // session binding, before the old process is killed. Tests replace it.
 var restartFreshBindingCleared = func(*Instance) {}
 
+const StoppedRestartFlagError = "--if-stopped cannot be combined with --all or --if-idle; --fresh requires --if-stopped and cannot be combined with --env"
+
+// CheckStoppedRestart checks the current pane on the session's host before
+// acting on a potentially stale stopped row from a remote dashboard.
+func (i *Instance) CheckStoppedRestart(fresh bool) error {
+	if i.GetStatusThreadSafe() == StatusQueued {
+		return fmt.Errorf("session %q is queued", i.Title)
+	}
+	if ts := i.GetTmuxSession(); ts != nil {
+		exists, err := ts.ProbeExists()
+		if err != nil {
+			return fmt.Errorf("checking whether session %q is stopped: %w", i.Title, err)
+		}
+		if exists && !ts.AllPanesDead() {
+			return fmt.Errorf("session %q is already running", i.Title)
+		}
+	}
+	if fresh && !i.CanRestartFresh() {
+		return fmt.Errorf("session %q has no saved %s conversation to drop", i.Title, i.Tool)
+	}
+	return nil
+}
+
 // RestartFresh restarts the current tool without resuming the existing tool session.
 // This recreates the tmux session and clears the stored tool session binding first,
 // so the next start gets a brand-new tool session ID.
@@ -1318,9 +1341,12 @@ func (i *Instance) RestartFresh() error {
 	// for, so reap what its receipt owns, identity-checked, as a stop does.
 	i.clearOwnershipAfterTeardown(false)
 
+	// A status file from the previous conversation can otherwise bind its
+	// old ID back as soon as a CLI process cold-loads the new session.
+	i.ClearHookStatus()
 	i.recreateTmuxSession()
 
-	if err := i.Start(); err != nil {
+	if err := i.start(true); err != nil {
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		i.hermesStartFresh = false // a failed start must not make a later one fresh
 		i.Status = StatusError

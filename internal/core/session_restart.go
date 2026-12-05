@@ -16,12 +16,14 @@ var ifIdleSendLockWait = 10 * time.Second
 
 // SessionRestartIn is the input of session.restart.
 type SessionRestartIn struct {
-	Profile string            `json:"profile" doc:"Profile whose store holds the session"`
-	Session string            `json:"session,omitempty" doc:"Session id, id prefix, title or path; empty with all"`
-	All     bool              `json:"all,omitempty" doc:"Restart every active session"`
-	Force   bool              `json:"force,omitempty" doc:"Restart even if the session is healthy and fresh"`
-	Env     map[string]string `json:"env,omitempty" doc:"Environment variables for the restarted process"`
-	IfIdle  bool              `json:"if_idle,omitempty" doc:"Restart only if the session is still idle at an empty prompt, checked under the send lock"`
+	Profile   string            `json:"profile" doc:"Profile whose store holds the session"`
+	Session   string            `json:"session,omitempty" doc:"Session id, id prefix, title or path; empty with all"`
+	All       bool              `json:"all,omitempty" doc:"Restart every active session"`
+	Force     bool              `json:"force,omitempty" doc:"Restart even if the session is healthy and fresh"`
+	Env       map[string]string `json:"env,omitempty" doc:"Environment variables for the restarted process"`
+	IfIdle    bool              `json:"if_idle,omitempty" doc:"Restart only if the session is still idle at an empty prompt, checked under the send lock"`
+	IfStopped bool              `json:"if_stopped,omitempty" doc:"Refuse to restart a queued session or one with a live pane"`
+	Fresh     bool              `json:"fresh,omitempty" doc:"Start a new conversation in a stopped session with a saved conversation"`
 }
 
 // SessionRestartOut is the output of session.restart. A single restart fills
@@ -69,6 +71,9 @@ type RestartRow struct {
 }
 
 func (deps Deps) sessionRestart(ctx context.Context, in SessionRestartIn) (SessionRestartOut, error) {
+	if in.IfStopped && (in.All || in.IfIdle) || in.Fresh && (!in.IfStopped || len(in.Env) != 0) {
+		return SessionRestartOut{}, Errorf(CodeInvalid, "%s", session.StoppedRestartFlagError)
+	}
 	d, err := loadSessionData(in.Profile)
 	if err != nil {
 		return SessionRestartOut{}, err
@@ -92,6 +97,11 @@ func (deps Deps) sessionRestart(ctx context.Context, in SessionRestartIn) (Sessi
 	// Issue #30 freshness guard: keep a healthy, just-started scope intact.
 	// It reads the status list shows, not the stored one.
 	session.RefreshLiveStatus([]*session.Instance{inst})
+	if in.IfStopped {
+		if err := inst.CheckStoppedRestart(in.Fresh); err != nil {
+			return SessionRestartOut{}, Errorf(CodeInvalid, "%v", err)
+		}
+	}
 	if skip, reason := session.ShouldSkipRestart(inst, time.Now(), in.Force || len(in.Env) > 0); skip {
 		out.Skipped = true
 		out.Reason = reason
@@ -120,7 +130,13 @@ func (deps Deps) sessionRestart(ctx context.Context, in SessionRestartIn) (Sessi
 	// restart (or spawn verification) restores the exact archive timestamp.
 	var spawnErr error
 	out.Unarchived, err = session.UnarchiveAround(inst, "restart", d.storage.PersistArchived, func() error {
-		if restartErr := inst.RestartWithEnv(in.Env); restartErr != nil {
+		var restartErr error
+		if in.Fresh {
+			restartErr = inst.RestartFresh()
+		} else {
+			restartErr = inst.RestartWithEnv(in.Env)
+		}
+		if restartErr != nil {
 			return restartErr
 		}
 		spawnErr = inst.VerifySpawned(SpawnVerifyWait)
