@@ -1,0 +1,743 @@
+// pr-check.mjs: the one PR check, shared by the pull_request_target workflow
+// (.github/workflows/pr-check.yml) and the contributor self-check
+// (skills/agent-deck/scripts/contributing/self-check.sh). "Passes locally"
+// means "passes pr-check" because both run this file.
+//
+// No dependencies. Pure functions plus a CLI:
+//   node .github/scripts/pr-check.mjs check-body <file>   exit 1 when the body would be returned
+//   node .github/scripts/pr-check.mjs marker [<file>]     print the gate marker line
+//
+// Security notes:
+//   - Everything read from a PR (body, file names, labels typed by outsiders)
+//     is data. The comment this file renders never echoes PR text; it uses
+//     only our own fixed strings, counts, PR numbers and marker values that
+//     pass VALUE_RE.
+//   - Marker values are informational only. No label, exemption, path or
+//     verdict depends on them.
+//   - makeMarker reads only the model field of the local session transcript
+//     and copies nothing else (no paths, account, profile, branch or host).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const COMMENT_MARKER = '<!-- pr-check -->';
+export const HOLD_MARKER = '<!-- pr-check:hold -->';
+export const SELF_CHECK_CMD = 'skills/agent-deck/scripts/contributing/self-check.sh --pr-body';
+export const VALUE_RE = /^[a-z0-9._-]{1,40}$/;
+export const REQUIRED_HEADINGS = [
+  'What problem does this solve?',
+  'Why this change',
+  'User impact',
+  'AI disclosure',
+  'What actually bothered you',
+  'Checklist',
+];
+export const INTENT = 'What actually bothered you';
+export const LABEL_ADVISORY = 'would-return';
+export const LABEL_ENFORCE = 'returned';
+export const LABEL_HOLD = 'maintainer-review';
+export const LABEL_OVERRIDE = 'bad-gate';
+export const LABEL_SIZE_OK = 'size-ok';
+export const SIZE_MAX_FILES = 50;
+export const SIZE_MAX_ADDED = 3000;
+export const ADVISORY_CHECK_NAME = 'pr-check (advisory)';
+export const BOT_LOGIN = 'github-actions[bot]';
+
+const MARKER_ENUMS = {
+  ai: ['human', 'assisted', 'authored'],
+  model_src: ['session', 'env', 'reported', 'none'],
+  intent: ['yes', 'no'],
+};
+const MARKER_KEYS = ['ai', 'model', 'model_src', 'tool', 'agent-deck', 'intent'];
+
+// ---------------------------------------------------------------- body parser
+
+// Ported verbatim from .github/workflows/pr-intake.yml so pr-check and intake
+// agree on every body. A heading is #, ## or ### at line start; its text is
+// compared lowercased with punctuation and emoji dropped. Lines inside ``` or
+// ~~~ fences are never headings. A section runs to the next heading of the
+// same or a higher level.
+export const norm = s => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, ' ').replace(/\s+/g, ' ').trim();
+const REQUIRED_KEYS = new Set(REQUIRED_HEADINGS.map(norm));
+
+function parseSections(body) {
+  const parsed = [];
+  let fence = null;
+  for (const line of body.split('\n')) {
+    const f = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+    }
+    const h = !fence && !f && line.match(/^\s{0,3}(#{1,3})(\s*)(.+?)\s*#*\s*$/);
+    const key = h ? norm(h[3]) : '';
+    if (h && key && (h[2] || REQUIRED_KEYS.has(key))) {
+      parsed.push({ level: h[1].length, key, lines: [] });
+    } else if (parsed.length) {
+      parsed[parsed.length - 1].lines.push(line);
+    }
+  }
+  return parsed;
+}
+
+function sectionOf(parsed, heading) {
+  const want = norm(heading);
+  const i = parsed.findIndex(p => p.key === want);
+  if (i < 0) return null;
+  const out = [...parsed[i].lines];
+  for (let j = i + 1; j < parsed.length && parsed[j].level > parsed[i].level; j++) {
+    out.push('#'.repeat(parsed[j].level) + ' ' + parsed[j].key, ...parsed[j].lines);
+  }
+  const text = out.join('\n');
+  return text.trim() ? text : null;
+}
+
+export function meaningful(text) {
+  if (!text) return false;
+  const stripped = text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^\s*[-*+]\s*\[[ xX]\]/gm, '')
+    .replace(/^#{1,3} .*$/gm, '')
+    .trim();
+  return stripped.length > 0;
+}
+
+function cleanValue(v, key) {
+  if (typeof v !== 'string' || !VALUE_RE.test(v)) return null;
+  if (MARKER_ENUMS[key] && !MARKER_ENUMS[key].includes(v)) return null;
+  return v;
+}
+
+// parseMarker returns only allowlisted keys whose values pass VALUE_RE (and
+// the enum, for ai/model_src/intent). Anything else is absent. Accepts the
+// old 3-field marker and the new 6-field one. Last marker in the body wins.
+export function parseMarker(body) {
+  const all = [...String(body || '').matchAll(/<!--[ \t]*gate:([^\n]*?)-->/gi)];
+  if (!all.length) return null;
+  const inner = all[all.length - 1][1];
+  const out = {};
+  for (const m of inner.matchAll(/(?:^|[ \t])([a-z_-]+)=([^ \t]*)/gi)) {
+    const key = m[1].toLowerCase();
+    if (!MARKER_KEYS.includes(key) || key in out) continue;
+    const v = cleanValue(m[2], key);
+    if (v !== null) out[key] = v;
+  }
+  return out;
+}
+
+function modelLineOf(aiSection) {
+  if (!aiSection) return { found: false, value: '' };
+  const lines = aiSection.split('\n');
+  const i = lines.findIndex(l => /model\(s\),?\s*if ai helped/i.test(l));
+  if (i < 0) return { found: false, value: '' };
+  const strip = s => s.replace(/<!--[\s\S]*?-->/g, '').replace(/[*_`]/g, '').trim();
+  let value = strip(lines[i].replace(/^[\s\S]*?if ai helped\s*:?/i, ''));
+  if (!value) {
+    // A value on the next non-blank line counts, unless that line is another
+    // field, a heading or a checkbox.
+    for (let j = i + 1; j < lines.length; j++) {
+      if (!lines[j].trim()) continue;
+      if (/^\s*(\*\*|__|#|[-*+]\s*\[)/.test(lines[j])) break;
+      value = strip(lines[j]);
+      break;
+    }
+  }
+  return { found: true, value };
+}
+
+export function parseBody(rawBody) {
+  const body = String(rawBody || '').replace(/\r\n?/g, '\n');
+  const parsed = parseSections(body);
+  const section = h => sectionOf(parsed, h);
+  const missingHeadings = REQUIRED_HEADINGS.filter(h => h !== INTENT && section(h) === null);
+  const aiSection = section('AI disclosure') || '';
+  const aiBoxes = (aiSection.match(/^\s*[-*+]\s*\[[xX]\]/gm) || []).length;
+  let aiKind = null;
+  if (aiBoxes === 1) {
+    const line = (aiSection.match(/^\s*[-*+]\s*\[[xX]\].*$/m) || [''])[0].toLowerCase();
+    if (line.includes('authored')) aiKind = 'authored';
+    else if (line.includes('assisted')) aiKind = 'assisted';
+    else if (line.includes('human')) aiKind = 'human';
+  }
+  const intentText = section(INTENT);
+  const model = modelLineOf(aiSection);
+  return {
+    section,
+    missingHeadings,
+    aiBoxes,
+    aiKind,
+    intentText,
+    intent: meaningful(intentText),
+    modelLine: model.value,
+    modelLineFound: model.found,
+    marker: parseMarker(body),
+  };
+}
+
+// ---------------------------------------------------------------- rules
+
+function item(id, why, fix) {
+  return { id, why, fix: fix + ' Then run `' + SELF_CHECK_CMD + '` and paste the refreshed body.' };
+}
+
+// Body rules only; shared by evaluate() and the check-body CLI.
+export function bodyReturns(p) {
+  const out = [];
+  if (p.missingHeadings.length) {
+    out.push(item('headings',
+      'The PR body is missing required section' + (p.missingHeadings.length > 1 ? 's' : '') + ' (or they are empty): ' +
+        p.missingHeadings.map(h => '`## ' + h + '`').join(', ') + '.',
+      'Add each section from .github/PULL_REQUEST_TEMPLATE.md with at least one line under it.'));
+  }
+  if (p.aiBoxes !== 1 || !p.aiKind) {
+    const why = p.aiBoxes === 0 ? 'No AI-disclosure box is ticked.'
+      : p.aiBoxes > 1 ? 'More than one AI-disclosure box is ticked.'
+      : 'The ticked AI-disclosure box is not one of the template lines.';
+    out.push(item('ai-box', why + ' AI PRs are welcome here with equal standing; this is a signal, not a filter.',
+      'Under `## AI disclosure`, tick exactly one of Human-written / AI-assisted / AI-authored. The human decides which one.'));
+  }
+  if (!p.intent) {
+    out.push(item('intent', '`## What actually bothered you` is missing or empty.',
+      'Write one real sentence of what the human hit or asked for. If an agent opened this PR, quote the human ask.'));
+  }
+  if ((p.aiKind === 'assisted' || p.aiKind === 'authored') && !p.modelLine) {
+    out.push(item('model', 'The AI box says AI helped, but the `Model(s), if AI helped:` line is empty.',
+      'Name the model on that line (for example claude-opus-4-x). `unsure` is fine.'));
+  }
+  return out;
+}
+
+const JUNK = [
+  [/(^|\/)__pycache__\//, '__pycache__/'],
+  [/\.pyc$/, '*.pyc'],
+  [/(^|\/)\.DS_Store$/, '.DS_Store'],
+  [/\.o$/, '*.o'],
+  [/\.exe$/i, '*.exe'],
+  [/\.test$/, '*.test'],
+  [/(^|\/)coverage\.out$/, 'coverage.out'],
+  [/\.profraw$/, '*.profraw'],
+  [/\.log$/, '*.log'],
+  [/(^|\/)DerivedData\//, 'DerivedData/'],
+  [/(^|\/)node_modules\//, 'node_modules/'],
+];
+
+const SENSITIVE = [
+  [/^\.github\//, '.github/'],
+  [/(^|\/)CODEOWNERS$/, 'CODEOWNERS'],
+  [/(^|\/)install\.sh$/, 'install.sh'],
+  [/^scripts\/release/, 'release scripts'],
+  [/^scripts\/changelog-release\.sh$/, 'release scripts'],
+  [/(^|\/)\.goreleaser/, 'release scripts'],
+  // GNU make reads GNUmakefile, makefile and Makefile, in that order.
+  [/(^|\/)(GNUmakefile|makefile|Makefile)$/, 'Makefile'],
+];
+
+const isTest = f => /(_test\.go$|(^|\/)tests?\/|(^|\/)__tests__\/|(^|\/)testdata\/|\.(test|spec)\.[a-z0-9]+$|(^|\/)test_[^/]*\.py$|_test\.py$)/i.test(f);
+const isDoc = f => /(\.(md|mdx|rst|adoc)$|(^|\/)docs?\/)/i.test(f);
+
+function filesOf(file) {
+  return [file && file.filename, file && file.previous_filename].filter(x => typeof x === 'string');
+}
+
+export function isFork(pr) {
+  const head = pr && pr.head && pr.head.repo && pr.head.repo.full_name;
+  const base = pr && pr.base && pr.base.repo && pr.base.repo.full_name;
+  // A deleted fork has no head repo: treat it as a fork.
+  return !head || !base || head.toLowerCase() !== base.toLowerCase();
+}
+
+export function exemptReason(pr) {
+  const assoc = (pr && pr.author_association) || '';
+  const login = (pr && pr.user && pr.user.login) || '';
+  if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(assoc)) return 'maintainer';
+  if ((pr && pr.user && pr.user.type === 'Bot') || login.endsWith('[bot]')) return 'bot';
+  if (((pr && pr.labels) || []).some(l => (l && l.name) === LABEL_OVERRIDE)) return LABEL_OVERRIDE;
+  return null;
+}
+
+// evaluate is pure: everything it needs is passed in.
+//   pr               the pull request object (REST shape)
+//   files            listed files [{filename, previous_filename, additions, status}]
+//   changedFiles     the PR's changed_files count (defaults to pr.changed_files)
+//   authorMergedCount merged PRs by the author in this repo. null = unknown
+//                    (the search failed or was rate-limited): then GitHub's own
+//                    pr.author_association decides. CONTRIBUTOR (has commits
+//                    here) gets a note; FIRST_TIME_CONTRIBUTOR, FIRST_TIMER,
+//                    NONE or anything else is treated as no merged PR, so an
+//                    exhausted search API never lets a huge first PR through.
+//   linkedIssues     [{number, labels: [name]}]
+//   openPrsSameIssue [{number, issue}] other open PRs linking the same issue
+export function evaluate({ pr, files = [], changedFiles, authorMergedCount = null, linkedIssues = [], openPrsSameIssue = [] } = {}) {
+  pr = pr || {};
+  const parsed = parseBody(pr.body);
+  const returns = bodyReturns(parsed);
+  const holds = [];
+  const notes = [];
+  const listed = Array.isArray(files) ? files : [];
+  const count = Math.max(Number.isFinite(changedFiles) ? changedFiles : Number(pr.changed_files) || 0, listed.length);
+  const truncated = count > listed.length;
+
+  if (truncated) {
+    returns.push(item('file-list-truncated',
+      'GitHub reports ' + count + ' changed files but lists only ' + listed.length + ', so this check cannot see the whole PR.',
+      'Split the PR into smaller PRs, each one problem, so every file can be checked.'));
+  }
+
+  const names = listed.flatMap(filesOf);
+  const junkKinds = [...new Set(names.flatMap(n => JUNK.filter(([re]) => re.test(n)).map(([, k]) => k)))];
+  if (junkKinds.length) {
+    const n = names.filter(f => JUNK.some(([re]) => re.test(f))).length;
+    returns.push(item('junk-files',
+      n + ' generated or binary file' + (n > 1 ? 's are' : ' is') + ' in the diff (' + junkKinds.map(k => '`' + k + '`').join(', ') + ').',
+      'Remove them from the branch (`git rm --cached <file>`) and add the pattern to .gitignore.'));
+  }
+
+  const added = listed.filter(f => !isTest(f.filename || '') && !isDoc(f.filename || ''))
+    .reduce((a, f) => a + (Number(f.additions) || 0), 0);
+  const big = count > SIZE_MAX_FILES || added > SIZE_MAX_ADDED;
+  if (big) {
+    const sizeOk = (linkedIssues || []).some(i => (i.labels || []).some(l => (typeof l === 'string' ? l : l && l.name) === LABEL_SIZE_OK));
+    const unknown = authorMergedCount === null || authorMergedCount === undefined || authorMergedCount === '' ||
+      !Number.isFinite(Number(authorMergedCount));
+    const pastContributor = unknown && pr.author_association === 'CONTRIBUTOR';
+    const merged = unknown ? 0 : Number(authorMergedCount);
+    const why = 'This PR changes ' + count + ' files and adds ' + added + ' non-test, non-doc lines (limits: ' +
+      SIZE_MAX_FILES + ' files, ' + SIZE_MAX_ADDED + ' lines).';
+    if (merged > 0 || sizeOk || pastContributor) {
+      const reason = sizeOk ? 'a linked issue carries `size-ok`.'
+        : merged > 0 ? 'you have merged PRs here.'
+        : 'GitHub lists you as an earlier contributor here; a maintainer will judge the size.';
+      notes.push({ id: 'size', why: why + ' Not returned: ' + reason });
+    } else {
+      returns.push(item('size', why + ' For a first PR here that is too large to review well.',
+        'Split it into smaller PRs, or open an issue to agree the shape first; a maintainer can label that issue `size-ok`, then link it with `Fixes #<n>`.'));
+    }
+  }
+
+  if (isFork(pr)) {
+    const kinds = [...new Set(names.flatMap(n => SENSITIVE.filter(([re]) => re.test(n)).map(([, k]) => k)))];
+    if (truncated) kinds.push('files this check cannot list');
+    if (kinds.length) {
+      holds.push({ id: 'sensitive-paths', why: 'This PR from a fork changes ' + kinds.map(k => '`' + k + '`').join(', ') +
+        '. A maintainer reads these first. Security fixes there are welcome; nothing for you to do.' });
+    }
+  }
+
+  const dups = [...new Set((openPrsSameIssue || []).map(d => Number(d.number)).filter(n => Number.isInteger(n) && n > 0 && n !== pr.number))];
+  if (dups.length) {
+    notes.push({ id: 'duplicate-issue', why: 'Another open PR links the same issue: ' + dups.map(n => '#' + n).join(', ') +
+      '. Please check you are not duplicating work.' });
+  }
+
+  const exempt = exemptReason(pr);
+  const result = { returns, holds, notes, marker: parsed.marker, exempt, aiKind: parsed.aiKind };
+  if (exempt) {
+    result.exemptReturns = returns;
+    result.returns = [];
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------- comment
+
+const EXEMPT_TEXT = {
+  maintainer: 'the author is a maintainer of this repo',
+  bot: 'the author is a bot',
+  [LABEL_OVERRIDE]: 'a maintainer added the `' + LABEL_OVERRIDE + '` label',
+};
+
+export function renderComment(result, mode, opts = {}) {
+  const enforce = mode === 'enforce';
+  const r = result || {};
+  const returns = r.returns || [];
+  const holds = r.holds || [];
+  const notes = r.notes || [];
+  const out = [];
+  if (opts.exempt) {
+    out.push('pr-check does not apply to this PR (' + (EXEMPT_TEXT[opts.exempt] || 'exempt') + '). Nothing for you to fix here.');
+  } else if (!returns.length && !holds.length) {
+    out.push('Thanks. pr-check is all clear: the PR body and file list pass. A maintainer review comes next.');
+  } else if (returns.length) {
+    out.push('Thanks for the PR. To the contributor and your agent: pr-check found ' + returns.length +
+      ' thing' + (returns.length > 1 ? 's' : '') + ' to fix before review. Nothing is closed; fix them and this check re-runs on every push and edit.');
+    if (!enforce) out.push('', '_Advisory week: this will become a required check. For now it only labels `' + LABEL_ADVISORY + '`._');
+    out.push('');
+    for (const x of returns) out.push('- **' + x.id + '**: ' + x.why + '\n  Fix: ' + x.fix);
+    out.push('', 'One command for your agent: `' + SELF_CHECK_CMD + '` (it runs this same check locally).');
+  } else {
+    out.push('Thanks for the PR. pr-check found nothing for you to fix.');
+  }
+  if (holds.length) {
+    out.push('', 'Held for a maintainer (label `' + LABEL_HOLD + '`):');
+    for (const x of holds) out.push('- **' + x.id + '**: ' + x.why);
+  }
+  if (notes.length) {
+    out.push('', 'Notes:');
+    for (const x of notes) out.push('- **' + x.id + '**: ' + x.why);
+  }
+  const m = r.marker;
+  if (m && Object.keys(m).length) {
+    const vals = MARKER_KEYS.filter(k => m[k] && VALUE_RE.test(m[k])).map(k => k + '=`' + m[k] + '`');
+    if (vals.length) out.push('', '<sub>gate marker read: ' + vals.join(' ') + '</sub>');
+  }
+  if (holds.length) out.push('', HOLD_MARKER);
+  out.push('', COMMENT_MARKER);
+  return out.join('\n');
+}
+
+// ---------------------------------------------------------------- marker
+
+function clean(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  return VALUE_RE.test(s) ? s : null;
+}
+
+// The tool field takes only agent-deck's built-in tool names
+// (internal/session/builtins.go). A custom tool name, or anything else from
+// AGENTDECK_TOOL (a hostname, a path), becomes unsure.
+export const KNOWN_TOOLS = ['antigravity', 'claude', 'opencode', 'gemini', 'codex', 'pi', 'omp', 'copilot', 'crush',
+  'muse', 'cursor', 'hermes', 'deepseek', 'aider', 'shell', 'kimi'];
+export function cleanTool(v) {
+  const s = clean(v);
+  return s && KNOWN_TOOLS.includes(s) ? s : null;
+}
+
+// The model field takes only a recognised model-id form: a known model
+// family (optionally with its version, qwen3, gpt-4.1), then up to 8
+// -segments, each one of
+//   a known model word          opus, sonnet, mini, pro, flash, codex, ...
+//   a short version number      4, 4o, 2.5, 3n (1-2 digits, one dot)
+//   a letter+number tag         k2, r1, v3.1, a3b, e4b
+//   a parameter size            70b, 8x7b
+//   a 4-digit or 8-digit date   2411, 20251101
+// and never more than 3 bare numbers in a row (no 10-0-0-1) or 12 digits in
+// a row. Free words (a hostname, a user name, ip, dev, laptop) are not
+// model words, so claude-ip-10-0-0-1, claude-dev or deckbox.local become
+// unsure. The same check runs for the transcript and for ANTHROPIC_MODEL.
+const MODEL_FAMILIES = ['claude', 'gpt', 'o1', 'o3', 'o4', 'codex', 'gemini', 'gemma', 'deepseek', 'kimi', 'moonshot',
+  'glm', 'qwen', 'grok', 'llama', 'mistral', 'mixtral', 'codestral', 'devstral', 'magistral', 'minimax', 'sonnet', 'opus', 'haiku', 'nova', 'phi'];
+const MODEL_WORDS = ['opus', 'sonnet', 'haiku', 'instant', 'mini', 'nano', 'pro', 'flash', 'lite', 'turbo', 'preview',
+  'codex', 'code', 'coder', 'coding', 'max', 'latest', 'high', 'low', 'medium', 'exp', 'chat', 'instruct', 'reasoner',
+  'reasoning', 'thinking', 'fast', 'large', 'small', 'plus', 'ultra', 'air', 'vision', 'vl', 'it', 'base', 'omni',
+  'premier', 'micro', 'image', 'audio', 'realtime', 'search', 'oss', 'distill'];
+const MODEL_HEAD_RE = new RegExp('^(?:' + MODEL_FAMILIES.join('|') + ')(?:\\d{1,2}(?:\\.\\d{1,2})?)?$');
+const MODEL_NUM_RE = /^\d{1,2}(?:\.\d{1,2})?[a-z]?$/;
+const MODEL_SEG_RES = [
+  MODEL_NUM_RE,
+  /^[a-z]\d{1,3}(?:\.\d{1,2})?[a-z]?$/,
+  /^\d{1,2}x\d{1,3}b$/,
+  /^\d{1,4}[bm]$/,
+  /^\d{4}$/,
+  /^\d{8}$/,
+];
+export function cleanModel(v) {
+  const s = clean(v);
+  if (!s || /\d{12}/.test(s)) return null;
+  const [head, ...segs] = s.split('-');
+  if (!MODEL_HEAD_RE.test(head) || segs.length > 8) return null;
+  let run = 0;
+  for (const seg of segs) {
+    if (MODEL_WORDS.includes(seg)) { run = 0; continue; }
+    if (!MODEL_SEG_RES.some(re => re.test(seg))) return null;
+    run = /^\d{1,2}$/.test(seg) ? run + 1 : 0;
+    if (run > 3) return null;
+  }
+  return s;
+}
+
+// reduceModelId turns ANTHROPIC_MODEL values into a bare model id:
+//   arn:aws:bedrock:<region>:<account>:inference-profile/us.anthropic.claude-x-v1:0 -> claude-x
+//   us.anthropic.claude-x-v1:0 -> claude-x;  claude-opus-4-6[1m] -> claude-opus-4-6
+// Anything else that is not a plain allowlisted id becomes null (unsure).
+export function reduceModelId(raw) {
+  let s = String(raw == null ? '' : raw).trim().toLowerCase();
+  if (!s || /[\s\n]/.test(s)) return null;
+  if (s.startsWith('arn:')) {
+    const m = s.match(/^arn:[a-z0-9-]+:bedrock:[a-z0-9-]*:[0-9]*:(inference-profile|foundation-model)\/([^/]+)$/);
+    if (!m) return null;
+    s = m[2];
+  }
+  s = s.replace(/\[[^\]]*\]$/, '');
+  s = s.replace(/^(us|eu|apac|global|us-gov|jp|au|ca|ap)\./, '');
+  s = s.replace(/^anthropic\./, '');
+  s = s.replace(/-v\d+(:\d+)?$/, '').replace(/:\d+$/, '');
+  if (/\d{12}/.test(s)) return null; // never an account-number-shaped value
+  return cleanModel(s);
+}
+
+// lastModelInFile reads a JSONL transcript backwards in 64 KiB chunks and
+// returns the model of the last assistant message that passes cleanModel. It
+// never loads the whole file (transcripts can be hundreds of MB).
+const CHUNK = 64 * 1024;
+function lastModelInFile(file) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return undefined; }
+  try {
+    let pos = fs.fstatSync(fd).size;
+    let tail = Buffer.alloc(0); // bytes after the last newline seen so far
+    const check = line => {
+      if (!line.includes('"assistant"')) return null;
+      let rec;
+      try { rec = JSON.parse(line); } catch { return null; }
+      if (!rec || rec.type !== 'assistant' || !rec.message || typeof rec.message.model !== 'string') return null;
+      return cleanModel(rec.message.model); // skips "<synthetic>" and other non-model values
+    };
+    while (pos > 0) {
+      const n = Math.min(CHUNK, pos);
+      pos -= n;
+      const buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, pos);
+      let data = Buffer.concat([buf, tail]);
+      let nl = data.lastIndexOf(0x0a);
+      while (nl >= 0) {
+        const v = check(data.subarray(nl + 1).toString('utf8'));
+        if (v) return v;
+        data = data.subarray(0, nl);
+        nl = data.lastIndexOf(0x0a);
+      }
+      tail = data;
+    }
+    return check(tail.toString('utf8')) || null;
+  } catch { return null; } finally { fs.closeSync(fd); }
+}
+
+function modelFromTranscript(env, home) {
+  const sid = String(env.CLAUDE_SESSION_ID || '');
+  if (!/^[A-Za-z0-9_-]{1,100}$/.test(sid)) return null;
+  const base = env.CLAUDE_CONFIG_DIR || path.join(home || os.homedir(), '.claude');
+  const projects = path.join(base, 'projects');
+  let dirs;
+  try { dirs = fs.readdirSync(projects, { withFileTypes: true }); } catch { return null; }
+  for (const d of dirs) {
+    if (!d.isDirectory()) continue;
+    const v = lastModelInFile(path.join(projects, d.name, sid + '.jsonl'));
+    if (v === undefined) continue; // no transcript in this project dir
+    return v;
+  }
+  return null;
+}
+
+export function parseAgentDeckVersion(out) {
+  // x.y.z plus only a pre-release tag of a known shape; any other suffix (a
+  // build host, a git describe) is dropped.
+  const m = String(out == null ? '' : out).match(/\bv?(\d+\.\d+\.\d+(?:-(?:rc|alpha|beta|dev|pre)(?:\.?\d+)?(?![0-9a-z]))?)/i);
+  return (m && clean(m[1])) || 'unsure';
+}
+
+// makeMarker(env, opts) builds the marker line locally.
+//   opts.agentDeckVersionOutput  stdout of `agent-deck --version`
+//   opts.ai                      human|assisted|authored from the body's ticked box
+//   opts.intent                  boolean: the intent section has content
+//   opts.home                    home dir (tests)
+export function makeMarker(env = {}, opts = {}) {
+  let model = modelFromTranscript(env, opts.home);
+  let src = model ? 'session' : null;
+  if (!model && env.ANTHROPIC_MODEL) {
+    model = reduceModelId(env.ANTHROPIC_MODEL);
+    if (model) src = 'env';
+  }
+  if (!model) { model = 'unsure'; src = 'none'; }
+  const tool = cleanTool(env.AGENTDECK_TOOL) || 'unsure';
+  const ad = parseAgentDeckVersion(opts.agentDeckVersionOutput);
+  const intent = opts.intent ? 'yes' : 'no';
+  const fields = { model, model_src: src, tool, 'agent-deck': ad, intent };
+  // ai is human|assisted|authored or left out (no box ticked yet): never a
+  // value outside its enum.
+  if (MARKER_ENUMS.ai.includes(opts.ai)) fields.ai = opts.ai;
+  for (const k of Object.keys(fields)) if (!VALUE_RE.test(fields[k])) fields[k] = 'unsure';
+  return '<!-- gate:' + MARKER_KEYS.filter(k => k in fields).map(k => k + '=' + fields[k]).join(' ') + ' -->';
+}
+
+// ---------------------------------------------------------------- workflow
+
+const CLOSING_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d{1,7})\b/gi;
+export function closingRefs(body) {
+  return [...new Set([...String(body || '').matchAll(CLOSING_RE)].map(m => Number(m[1])))].slice(0, 10);
+}
+
+// run is the github-script entry point of .github/workflows/pr-check.yml.
+// It reads fresh PR data via the API (the event payload can be stale when
+// runs overlap), never PR code.
+export async function run({ github, context, core, mode: rawMode }) {
+  const mode = rawMode === 'enforce' ? 'enforce' : 'advisory';
+  const { owner, repo } = context.repo;
+  const number = context.payload.pull_request.number;
+  const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+  if (pr.draft) { core.info('draft PR: not checked'); return { skipped: 'draft' }; }
+
+  const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+  const exempt = exemptReason(pr);
+
+  let authorMergedCount = null;
+  const linkedIssues = [];
+  const openPrsSameIssue = [];
+  if (!exempt) {
+    const login = (pr.user && pr.user.login) || '';
+    // GitHub logins, including enterprise-managed ones (name_shortcode). Any
+    // other shape is never put in a query; the count stays unknown (a note).
+    if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(login)) {
+      // Tried twice. If both fail, evaluate() falls back to the PR's
+      // author_association (see its comment): never a free pass for size.
+      const q = ['is:pr', 'is:merged', 'author:' + login, 'repo:' + owner + '/' + repo].join(' ');
+      for (let attempt = 1; attempt <= 2 && authorMergedCount === null; attempt++) {
+        try {
+          const { data } = await github.rest.search.issuesAndPullRequests({ q, per_page: 1 });
+          const n = Number(data && data.total_count);
+          if (data && data.total_count !== null && data.total_count !== undefined && Number.isFinite(n) && n >= 0) authorMergedCount = n;
+          else core.warning('merged-PR search returned no count (attempt ' + attempt + ')');
+        } catch (e) { core.warning('merged-PR search failed (attempt ' + attempt + '): ' + e.message); }
+      }
+    }
+    const nums = new Set(closingRefs(pr.body));
+    try {
+      const g = await github.graphql(
+        'query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){closingIssuesReferences(first:10){nodes{number repository{nameWithOwner} labels(first:50){nodes{name}}}}}}}',
+        { owner, repo, n: number });
+      const self = (owner + '/' + repo).toLowerCase();
+      for (const node of g.repository.pullRequest.closingIssuesReferences.nodes || []) {
+        // Only issues of this repo count: a size-ok label on an issue in the
+        // author's own repo (linked with Fixes other/repo#N) means nothing here.
+        const where = node && node.repository && node.repository.nameWithOwner;
+        if (typeof where !== 'string' || where.toLowerCase() !== self) continue;
+        nums.delete(node.number);
+        linkedIssues.push({ number: node.number, labels: (node.labels.nodes || []).map(l => l.name) });
+      }
+    } catch (e) { core.warning('closing-issue lookup failed: ' + e.message); }
+    for (const n of nums) {
+      try {
+        const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: n });
+        if (!issue.pull_request) linkedIssues.push({ number: n, labels: (issue.labels || []).map(l => (typeof l === 'string' ? l : l.name)) });
+      } catch (e) { core.info('linked issue #' + n + ' not readable: ' + e.message); }
+    }
+    if (linkedIssues.length) {
+      const want = new Set(linkedIssues.map(i => i.number));
+      const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+      for (const other of open) {
+        if (other.number === number) continue;
+        for (const n of closingRefs(other.body)) if (want.has(n)) openPrsSameIssue.push({ number: other.number, issue: n });
+      }
+    }
+  }
+
+  const result = evaluate({ pr, files, changedFiles: pr.changed_files, authorMergedCount, linkedIssues, openPrsSameIssue });
+  const current = new Set((pr.labels || []).map(l => l.name));
+  const addLabel = async name => {
+    if (current.has(name)) return;
+    try { await github.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [name] }); }
+    catch (e) { core.warning('addLabel ' + name + ': ' + e.message); }
+  };
+  const dropLabel = async name => {
+    if (!current.has(name)) return;
+    try { await github.rest.issues.removeLabel({ owner, repo, issue_number: number, name }); }
+    catch (e) { core.warning('removeLabel ' + name + ': ' + e.message); }
+  };
+
+  const findComment = async () => {
+    const all = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+    return all.find(c => c.user && c.user.login === BOT_LOGIN && (c.body || '').includes(COMMENT_MARKER));
+  };
+  const mine = await findComment();
+  const upsert = async (body, createIfMissing) => {
+    if (mine) {
+      if (mine.body === body) { core.info('comment unchanged'); return 'unchanged'; }
+      await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+      return 'updated';
+    }
+    if (!createIfMissing) return 'none';
+    await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+    return 'created';
+  };
+
+  // maintainer-review: added for a hold. Removed when the hold no longer
+  // applies, but only when pr-check itself put it there (its last comment
+  // carries HOLD_MARKER); a label a maintainer added by hand stays.
+  if (result.holds.length) await addLabel(LABEL_HOLD);
+  else if (mine && (mine.body || '').includes(HOLD_MARKER)) await dropLabel(LABEL_HOLD);
+
+  if (exempt) {
+    await dropLabel(LABEL_ADVISORY);
+    await dropLabel(LABEL_ENFORCE);
+    const ids = (result.exemptReturns || []).map(x => x.id);
+    core.notice('pr-check exempt (' + exempt + '): ' + (ids.length ? 'would return: ' + ids.join(', ') : 'clear'));
+    // An earlier "things to fix" comment must not stay up: rewrite it to say
+    // pr-check does not apply. A new comment is created only for a hold (a
+    // fork PR with bad-gate touching sensitive paths): it carries HOLD_MARKER,
+    // so the maintainer-review label can be removed when the hold goes away.
+    const comment = await upsert(renderComment({ ...result, returns: [] }, mode, { exempt }), result.holds.length > 0);
+    return { mode, result, exempt, comment };
+  }
+
+  const returned = result.returns.length > 0;
+  const onLabel = mode === 'enforce' ? LABEL_ENFORCE : LABEL_ADVISORY;
+  const offLabel = mode === 'enforce' ? LABEL_ADVISORY : LABEL_ENFORCE;
+  await dropLabel(offLabel);
+  if (returned) await addLabel(onLabel); else await dropLabel(onLabel);
+
+  const body = renderComment(result, mode);
+  const needsComment = returned || result.holds.length > 0 || result.notes.length > 0;
+  const comment = await upsert(body, needsComment);
+
+  const ids = result.returns.map(x => x.id);
+  if (mode === 'advisory') {
+    const summary = returned
+      ? 'Would return this PR (advisory week, nothing enforced):\n' + result.returns.map(x => '- ' + x.id + ': ' + x.why).join('\n')
+      : 'Would not return this PR.';
+    try {
+      await github.rest.checks.create({
+        owner, repo, name: ADVISORY_CHECK_NAME, head_sha: pr.head.sha, status: 'completed', conclusion: 'neutral',
+        output: { title: returned ? 'Would return: ' + ids.join(', ') : 'Would not return', summary },
+      });
+    } catch (e) { core.warning('advisory check run: ' + e.message); }
+    core.info('pr-check advisory: ' + (returned ? 'would return: ' + ids.join(', ') : 'clear'));
+  } else if (returned) {
+    core.setFailed('pr-check returned this PR: ' + ids.join(', ') + '. See the pr-check comment for the fix.');
+  } else {
+    core.info('pr-check: clear');
+  }
+  return { mode, result, comment };
+}
+
+// ---------------------------------------------------------------- CLI
+
+function agentDeckVersion() {
+  try {
+    return execFileSync('agent-deck', ['--version'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return ''; }
+}
+
+export function cli(argv, { env = process.env, stdout = s => process.stdout.write(s), stderr = s => process.stderr.write(s) } = {}) {
+  const [cmd, file] = argv;
+  if (cmd === 'check-body') {
+    if (!file) { stderr('usage: pr-check.mjs check-body <file>\n'); return 2; }
+    let body;
+    try { body = fs.readFileSync(file, 'utf8'); } catch (e) { stderr('cannot read ' + file + ': ' + e.code + '\n'); return 2; }
+    const parsed = parseBody(body);
+    const rets = bodyReturns(parsed);
+    const failed = new Set(rets.map(r => r.id));
+    // The ticked box kind, for self-check's marker/box agreement lint.
+    if (MARKER_ENUMS.ai.includes(parsed.aiKind)) stdout('ai ' + parsed.aiKind + '\n');
+    for (const id of ['headings', 'ai-box', 'intent', 'model']) if (!failed.has(id)) stdout('ok ' + id + '\n');
+    for (const r of rets) stdout('return ' + r.id + ' ' + r.why + ' Fix: ' + r.fix + '\n');
+    return rets.length ? 1 : 0;
+  }
+  if (cmd === 'marker') {
+    let ai, intent = false;
+    if (file) {
+      try {
+        const p = parseBody(fs.readFileSync(file, 'utf8'));
+        ai = p.aiKind; intent = p.intent;
+      } catch (e) { stderr('cannot read ' + file + ': ' + e.code + '\n'); return 2; }
+    }
+    stdout(makeMarker(env, { agentDeckVersionOutput: agentDeckVersion(), ai, intent }) + '\n');
+    return 0;
+  }
+  stderr('usage: pr-check.mjs check-body <file> | marker [<body-file>]\n');
+  return 2;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = cli(process.argv.slice(2));
+}

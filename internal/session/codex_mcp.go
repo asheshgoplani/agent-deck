@@ -281,7 +281,7 @@ func WriteCodexMCPConfig(codexHome string, enabledNames []string) error {
 	if err != nil {
 		return fmt.Errorf("marshal Codex config: %w", err)
 	}
-	if err := atomicfile.WriteFile(configFile, data, 0o600); err != nil {
+	if err := atomicfile.WritePrivate(configFile, data); err != nil {
 		return fmt.Errorf("save Codex config: %w", err)
 	}
 

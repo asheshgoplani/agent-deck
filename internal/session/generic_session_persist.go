@@ -52,10 +52,12 @@ const (
 //   - Empty sessionID + !intentionalClear: omits both keys so a stale full-table
 //     save cannot wipe a binding written concurrently via WriteGenericSessionBinding.
 func WriteGenericSessionIDToToolData(td json.RawMessage, sessionID string, detectedAt time.Time, intentionalClear bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool {
+		return applyGenericSessionID(m, sessionID, detectedAt, intentionalClear)
+	})
+}
+
+func applyGenericSessionID(m toolDataFields, sessionID string, detectedAt time.Time, intentionalClear bool) bool {
 	if sessionID == "" {
 		if intentionalClear {
 			m[toolDataGenericSessionIDKey] = json.RawMessage(`""`)
@@ -74,8 +76,7 @@ func WriteGenericSessionIDToToolData(td json.RawMessage, sessionID string, detec
 			delete(m, toolDataGenericDetectedAtKey)
 		}
 	}
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadGenericSessionIDFromToolData extracts generic_session_id from the blob.

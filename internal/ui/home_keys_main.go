@@ -473,6 +473,7 @@ func (h *Home) hasModalVisible() bool {
 		(h.telemetryDialog != nil && h.telemetryDialog.IsVisible()) ||
 		(h.feedbackDialog != nil && h.feedbackDialog.IsVisible()) ||
 		h.reportDialog.IsVisible() || h.whatsNewDialog.IsVisible() ||
+		h.askDialog.IsVisible() ||
 		h.zoxidePicker.IsVisible()
 }
 

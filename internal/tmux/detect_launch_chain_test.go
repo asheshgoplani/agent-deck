@@ -36,6 +36,11 @@ func TestDetectToolFromCommand_LaunchChain(t *testing.T) {
 			want:    "claude",
 		},
 		{
+			name:    "pi after an env file step whose path names claude",
+			command: `cd -- /src/project && { if [ -f '/cfg/claude.env' ]; then source '/cfg/claude.env'; else printf 'agent-deck: warning: env file not found, skipped: %s\n' '/cfg/claude.env' >&2; fi; } && export AGENTDECK_IDENTITY_FILE=/rt/identity.md && pi --continue`,
+			want:    "pi",
+		},
+		{
 			name:    "project path naming another tool",
 			command: `cd -- /src/claude-tools && export AGENTDECK_IDENTITY_FILE=/rt/identity.md && pi --continue`,
 			want:    "pi",

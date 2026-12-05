@@ -348,6 +348,8 @@ func refreshMenuTmuxCaches() {
 }
 
 func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
+	// One config.toml check for the whole pass (session.HoldUserConfig).
+	defer session.HoldUserConfig()()
 	// Keep tmux caches warm so per-instance status checks reflect current pane state.
 	refreshCaches := refreshMenuTmuxCaches
 	if s.refreshTmuxCaches != nil {

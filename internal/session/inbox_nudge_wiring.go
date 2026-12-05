@@ -45,7 +45,7 @@ type wakeNudgeWiring struct {
 	now    func() time.Time
 	isIdle func(target *Instance, targetKind string) bool
 	send   func(parent *Instance, profile, message string) error
-	// legs counts the pi doorbells this wiring's dispatch has in flight.
+	// legs counts the wake doorbells (pi and typed) this wiring's dispatch has in flight.
 	legs legTracker
 }
 
@@ -191,11 +191,12 @@ func wakeParentsHarness(tool string) bool {
 }
 
 // isWakeableCodexTool reports whether tool is the Codex harness this wake
-// path types into: exactly "codex", the one Codex tool whose input box the
-// composer-draft guard reads (composerDraftReaderFor in cmd/agent-deck). A
-// custom compatible_with = "codex" tool has no draft guard, and a Codex
-// prompt line with text in it still reads as a prompt, so a wake could be
-// submitted over a half-written message: it is not woken by wake_parents.
+// path types into: exactly "codex". A custom compatible_with = "codex" tool
+// is not woken by wake_parents (nor given the drain hint or recorded as a
+// report target). Its input box is now read by the composer-draft guard
+// (composerDraftReaderFor in cmd/agent-deck), so a typed wake into it, such
+// as a custom Codex conductor's, is held and refused over a half-written
+// message; widening wake_parents to it is a separate decision.
 func isWakeableCodexTool(tool string) bool {
 	return tool == "codex"
 }
@@ -229,7 +230,7 @@ func sendWakeNudge(parent *Instance, profile, message string) error {
 	return wakeDispatch(&strayLegs, parent, profile, message)
 }
 
-// dispatch is the wiring's own sendWakeNudge: its pi doorbells are counted on
+// dispatch is the wiring's own sendWakeNudge: its doorbells are counted on
 // this wiring, so its notifier's Flush waits for them and for no one else's.
 func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) error {
 	return wakeDispatch(&w.legs, parent, profile, message)
@@ -247,10 +248,9 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 // pane without an idle prompt, so a wake line never answers an approval.
 // It is deliberately wider than isWakeableCodexTool: a custom Codex-compatible
 // conductor is woken as a conductor (as before this change), and the guard
-// refuses an open menu or approval there. It does not protect a half-written
-// message in that conductor's input box: the composer-draft guard reads only
-// the codex tool. That gap predates the Codex-parent wake and is not widened
-// by it.
+// refuses an open menu or approval there. A half-written message in that
+// conductor's input box is protected by the composer-draft guard, which reads
+// every Codex-compatible tool's composer (composerDraftReaderFor).
 // Claude conductor wakes, and the typed fallback for other harnesses (a pi
 // doorbell with no extension listening), keep the send they always had.
 func wakeNeedsInputPrompt(target *Instance) bool {

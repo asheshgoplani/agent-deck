@@ -124,7 +124,7 @@ def parent_superseded(rig):
 def parent_removed(rig):
     rig.setup('claude', 'blocked')
     old_parent = rig.parent
-    rig.cli('remove', '--json', old_parent)
+    rig.cli('remove', '--force', '--json', old_parent)
     rig.emit('claude', 'info', turn='orphan-turn', text='Orphan completion must remain visible.')
     rig.tick()
     rig.tick()
@@ -300,7 +300,7 @@ def composer_blocked(rig):
               check('durable_queue_attempts_below_18_in_ci_window', attempts < 18, True), terminal]
     # Removal is cleanup only, not a passing retry-exhaustion event. It makes
     # the owned detached worker stop retrying and its bounded watcher settle.
-    rig.cli('remove', '--json', rig.parent)
+    rig.cli('remove', '--force', '--json', rig.parent)
     cleanup_status = None
     def cleaned():
         nonlocal cleanup_status
