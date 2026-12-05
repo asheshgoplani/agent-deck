@@ -32,6 +32,88 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 	}
 }
 
+// applyObservedSnapshotInPlace applies explicitly typed runtime observation
+// fields (status, last_accessed, tool_data.last_activity_at,
+// tool_data.hook_lag) from an observation-only watcher snapshot directly onto
+// existing in-memory Instances without reconstructing the registry or resetting
+// transient probe throttles (issue #3420). Returns false if the snapshot's
+// instance membership does not match h.instances or if any row carries an
+// unknown/invalid persisted status, signaling the caller to fall back to a
+// full reload before mutating any in-memory state.
+func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult) bool {
+	if snap == nil {
+		return false
+	}
+	h.instancesMu.RLock()
+	if len(snap.Instances) != len(h.instances) {
+		h.instancesMu.RUnlock()
+		return false
+	}
+	targets := make([]*session.Instance, len(snap.Instances))
+	statuses := make([]session.Status, len(snap.Instances))
+	for i, row := range snap.Instances {
+		if row == nil {
+			h.instancesMu.RUnlock()
+			return false
+		}
+		inst, ok := h.instanceByID[row.ID]
+		if !ok || inst == nil {
+			h.instancesMu.RUnlock()
+			return false
+		}
+		parsedStatus, valid := session.ParsePersistedStatus(row.Status)
+		if !valid {
+			h.instancesMu.RUnlock()
+			return false
+		}
+		targets[i] = inst
+		statuses[i] = parsedStatus
+	}
+	snapshotInstances := make([]*session.Instance, len(h.instances))
+	copy(snapshotInstances, h.instances)
+	h.instancesMu.RUnlock()
+
+	changed := false
+	for i, row := range snap.Instances {
+		inst := targets[i]
+		if inst.ApplyObservedStatus(statuses[i]) {
+			changed = true
+		}
+		if inst.ApplyObservedLastAccessed(row.LastAccessed) {
+			changed = true
+		}
+		if at := session.ReadLastActivityAtFromToolData(row.ToolData); !at.IsZero() {
+			if inst.ApplyObservedLastActivity(at) {
+				changed = true
+			}
+		}
+		if hookLagRaw := extractRawToolDataField(row.ToolData, "hook_lag"); len(hookLagRaw) > 0 {
+			if inst.ApplyPersistedHookLag(hookLagRaw) {
+				changed = true
+			}
+		}
+	}
+	if changed {
+		h.refreshSessionRenderSnapshot(snapshotInstances)
+		h.cachedStatusCounts.valid.Store(false)
+	}
+	return true
+}
+
+// startWatcherReload arms the watcher reload gate, marks the UI reloading,
+// bumps reloadVersion to invalidate in-flight background saves, and issues one
+// ordered sessionLoadCmd (issue #3420).
+func (h *Home) startWatcherReload() tea.Cmd {
+	h.storageReloadInFlight = true
+	h.storageReloadDirty = false
+	h.reloadMu.Lock()
+	h.isReloading = true
+	h.reloadVersion++
+	h.reloadMu.Unlock()
+	state := h.preserveState()
+	return h.sessionLoadCmd(&state, false)
+}
+
 // loadSessions loads sessions from storage and initializes the pool
 func (h *Home) loadSessions() tea.Msg {
 	return h.sessionLoadCmd(nil, true)()
@@ -42,12 +124,14 @@ func (h *Home) loadSessions() tea.Msg {
 func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd {
 	h.sessionLoadSequence++
 	sequence := h.sessionLoadSequence
+	h.lastStartedLoadSeq = sequence
+	h.storageReloadInFlight = h.lastFinishedLoadSeq < h.lastStartedLoadSeq
 	storage, watcher := h.storage, h.storageWatcher
 	var issuedTicket storageLoadTicket
 	if watcher != nil {
 		issuedTicket = watcher.issueLoad()
 	}
-	return func() tea.Msg {
+	cmd := func() tea.Msg {
 		ticket := issuedTicket
 		msg := loadSessionsMsg{loadSequence: sequence, loadWatcher: watcher, restoreState: restore}
 		if storage == nil {
@@ -88,6 +172,10 @@ func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd
 		}
 		return msg
 	}
+	if h.onSessionLoadCmd != nil {
+		h.onSessionLoadCmd(cmd)
+	}
+	return cmd
 }
 
 // SetHeadless marks this Home as backing a headless (`web --no-tui`) server.
