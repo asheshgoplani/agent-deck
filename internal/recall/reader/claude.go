@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
@@ -399,9 +400,11 @@ func claudeSubagentFiles(dir string) []string {
 	for _, d := range entries {
 		p := filepath.Join(dir, d.Name())
 		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			// Never follow a link out of the config dir.
 		case d.IsDir():
 			dirs = append(dirs, p)
-		case filepath.Ext(d.Name()) == ".jsonl":
+		case d.Type().IsRegular() && filepath.Ext(d.Name()) == ".jsonl":
 			files = append(files, p)
 		}
 	}
@@ -409,6 +412,18 @@ func claudeSubagentFiles(dir string) []string {
 		files = append(files, claudeSubagentFiles(d)...)
 	}
 	return files
+}
+
+// ScanClaudeSubagentUsage returns the usage of the subagent transcripts of
+// a session whose main transcript is gone (<project>/<session>/subagents/).
+func ScanClaudeSubagentUsage(ctx context.Context, sessionDir string) ([]Usage, error) {
+	var sink usageSink
+	for _, sub := range claudeSubagentFiles(filepath.Join(sessionDir, "subagents")) {
+		if _, err := (Claude{}).Ingest(ctx, SourceRef{Path: sub, IsSidechain: true}, 0, &sink, nil); err != nil {
+			return sink.out, err
+		}
+	}
+	return sink.out, nil
 }
 
 // ScanClaudeUsage returns every assistant usage record in one transcript

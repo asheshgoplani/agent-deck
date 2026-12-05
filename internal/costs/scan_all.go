@@ -135,19 +135,38 @@ func SyncAllTranscripts(ctx context.Context, store *Store, pricer *Pricer, roots
 				continue
 			}
 			for _, f := range files {
-				if f.IsDir() || filepath.Ext(f.Name()) != ".jsonl" {
-					continue
-				}
 				if err := ctx.Err(); err != nil {
 					result.Errors = append(result.Errors, err.Error())
 					return result
 				}
-				path := filepath.Join(projects, d.Name(), f.Name())
-				if !opts.Since.IsZero() && !touchedSince(path, opts.Since) {
+				name := f.Name()
+				path := filepath.Join(projects, d.Name(), name)
+				var scan func() ([]reader.Usage, error)
+				switch {
+				case f.Type()&fs.ModeSymlink != 0:
+					continue // never follow a link out of the config dir
+				case f.Type().IsRegular() && filepath.Ext(name) == ".jsonl":
+					if !opts.Since.IsZero() && !touchedSince(path, opts.Since) {
+						continue
+					}
+					scan = func() ([]reader.Usage, error) { return reader.ScanClaudeUsage(ctx, path) }
+				case f.IsDir():
+					// Subagents of a session whose main transcript is gone.
+					if _, err := os.Stat(path + ".jsonl"); err == nil {
+						continue // read with its main transcript
+					}
+					if _, err := os.Stat(filepath.Join(path, "subagents")); err != nil {
+						continue
+					}
+					if !opts.Since.IsZero() && !touchedSince(path+".jsonl", opts.Since) {
+						continue
+					}
+					scan = func() ([]reader.Usage, error) { return reader.ScanClaudeSubagentUsage(ctx, path) }
+				default:
 					continue
 				}
 				result.SessionsScanned++
-				events, err := reader.ScanClaudeUsage(ctx, path)
+				events, err := scan()
 				if err != nil {
 					result.Errors = append(result.Errors, fmt.Sprintf("scan %s: %v", path, err))
 				}

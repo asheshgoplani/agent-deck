@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -84,8 +85,14 @@ func (s *Store) UpsertUsageTx(x execer, ev CostEvent) (bool, error) {
 		}
 		return false, uerr
 	case errors.Is(err, sql.ErrNoRows):
-		_, ierr := x.Exec(insertCostEventSQL, costEventArgs(ev)...)
-		return ierr == nil, ierr
+		// OR IGNORE: another process (TUI and web server both sync) may
+		// store the same message between the SELECT and this INSERT.
+		res, ierr := x.Exec(strings.Replace(insertCostEventSQL, "INSERT INTO", "INSERT OR IGNORE INTO", 1), costEventArgs(ev)...)
+		if ierr != nil {
+			return false, ierr
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
 	default:
 		return false, err
 	}

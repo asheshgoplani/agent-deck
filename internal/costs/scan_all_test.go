@@ -198,3 +198,34 @@ func TestRunBackgroundSync_ZeroIntervalIsOff(t *testing.T) {
 		t.Fatal("interval 0 must not sync")
 	}
 }
+
+func TestSyncAllTranscripts_OrphanSubagentsAndNoSymlinks(t *testing.T) {
+	home := t.TempDir()
+	proj := filepath.Join(home, ".claude-work", "projects", "-home-x-work-proj")
+	// Subagents of a session whose main transcript was removed.
+	writeFile(t, filepath.Join(proj, "55555555-5555-4555-8555-555555555555", "subagents", "agent-1.jsonl"), subTranscript)
+	// A transcript linked in from outside the config dir is not read.
+	outside := filepath.Join(home, "elsewhere", "x.jsonl")
+	writeFile(t, outside, forkTranscript)
+	if err := os.Symlink(outside, filepath.Join(proj, "66666666-6666-4666-8666-666666666666.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	store := testStore(t)
+	res := costs.SyncAllTranscripts(context.Background(), store, costs.NewPricer(costs.PricerConfig{}),
+		costs.DiscoverClaudeRoots(home, nil), costs.SyncAllOptions{Since: time.Now().Add(-time.Hour)})
+	if res.EventsImported != 1 || len(res.Errors) != 0 {
+		t.Fatalf("want only the orphaned subagent message: %+v", res)
+	}
+}
+
+func TestUpsertUsage_SecondInsertOfSameMessageIsSkipNotError(t *testing.T) {
+	store := testStore(t)
+	ev := costs.CostEvent{ID: "a_msg_X", SessionID: "a", Timestamp: time.Now(), Model: "m", InputTokens: 1, MessageID: "msg_X"}
+	if ok, err := store.UpsertUsageTx(nil, ev); !ok || err != nil {
+		t.Fatalf("first %v %v", ok, err)
+	}
+	ev.ID = "b_msg_X"
+	if ok, err := store.UpsertUsageTx(nil, ev); ok || err != nil {
+		t.Fatalf("second %v %v", ok, err)
+	}
+}
