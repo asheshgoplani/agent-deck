@@ -285,9 +285,15 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 				DimStyle.Render("Slow: " + strings.TrimPrefix(h.remoteUpdatingNote(item.RemoteName), "· ")),
 			}, state.Body...)
 		} else if poll.LastPollError != "" {
+			status := "Unreachable: " + poll.LastPollError
+			if offline, ok := h.remoteOffline(item.RemoteName); ok {
+				// The same short status as the header; the
+				// poll error is in the log.
+				status = offline.previewNote(h.remoteClock())
+			}
 			state.Subtitle = ""
 			state.Body = append([]string{
-				ErrorStyle.Render("Unreachable: " + poll.LastPollError),
+				ErrorStyle.Render(status),
 				fmt.Sprintf("Host: %s · %d sessions", host, count),
 			}, state.Body...)
 		}
@@ -316,6 +322,9 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 	// a green "● running" for a remote whose poll failed or whose snapshot
 	// is stale (status-detection audit 2026-09-23).
 	switch view := h.remoteRowViewFor(item.RemoteName, rs.ID); {
+	case view.offline:
+		statusIcon, statusStyle = view.glyph(), DimStyle
+		statusLabel += " (offline)"
 	case view.unavailable:
 		statusIcon, statusStyle = "?", DimStyle
 		statusLabel += " (last known)"

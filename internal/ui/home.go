@@ -939,6 +939,8 @@ type Home struct {
 	// nil means a real SSHRunner; tests inject stubs to prove delivery
 	// timing without ssh.
 	newRemoteFetchRunner func(name string, rc session.RemoteConfig) remoteFetchRunner
+	// tailscalePeersFn replaces session.LoadTailscalePeers in tests.
+	tailscalePeersFn func(ctx context.Context) session.TailscalePeers
 	// remoteActionStarted records when each remote action was requested
 	// (keyed by remote, verb and target) so its footer line can report the
 	// time from keypress to the remote's confirmation, the number that
@@ -1527,6 +1529,9 @@ func (h *Home) openShellHere(inst *session.Instance) tea.Cmd {
 }
 
 func (h *Home) openRemoteShellHere(remoteName, sessionID string) tea.Cmd {
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
 	mode := resolveShellSplitMode()
 	if mode != session.ShellSplitITerm {
 		return h.attachRemoteSessionWithShell(remoteName, sessionID, mode)
@@ -3701,13 +3706,18 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if h.remoteLatency == nil {
 			h.remoteLatency = make(map[string]session.RemoteLatency)
 		}
+		// A host whose probe failed last time and answers now is back.
+		var backUp []string
 		for name, lat := range msg.latencies {
+			if prev, ok := h.remoteLatency[name]; ok && prev.Offline && !lat.Offline {
+				backUp = append(backUp, name)
+			}
 			h.remoteLatency[name] = lat
 		}
 		h.lastRemoteLatencyFetch = time.Now()
 		h.remoteLatencyFetchBusy = false
 		h.remoteLatencyMu.Unlock()
-		return h, nil
+		return h, h.resumeRemotesBackOnline(backUp)
 
 	case remoteUpdatedMsg:
 		if msg.err != nil {
@@ -5887,6 +5897,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil:
 				if h.showRemoteQueueNotice(item.RemoteName, item.RemoteSession) {
 					return h, nil
+				}
+				// The new window would only show ssh's dial timeout.
+				if cmd, refused := h.refuseOfflineAttach(item.RemoteName); refused {
+					return h, cmd
 				}
 				if req, ok := buildRemoteAttachRequest(item.RemoteName, item.RemoteSession.ID, openAs); ok {
 					// The window runs this machine's `agent-deck remote
@@ -8296,6 +8310,11 @@ func (r remoteCreateAndAttachCmd) SetStderr(writer io.Writer) {}
 // new-session dialog's choices (#1353), then auto-attaches to it. Zero values
 // fall back to remote defaults (shell, auto-generated name, remote CWD).
 func (h *Home) createRemoteSessionWithOptions(remoteName string, opts session.RemoteAddOptions) tea.Cmd {
+	// Creating also attaches; an offline host would suspend the TUI for
+	// the dial timeout first.
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
 	defer holdInputForExec()() // keys typed meanwhile belong to the remote pane
 	config, err := session.LoadUserConfig()
 	if err != nil || config == nil || config.Remotes == nil {
@@ -8419,6 +8438,11 @@ func (h *Home) attachRemoteSession(remoteName, sessionID string) tea.Cmd {
 }
 
 func (h *Home) attachRemoteSessionWithShell(remoteName, sessionID, shellMode string) tea.Cmd {
+	// An offline host answers at once: no ssh is handed the terminal to
+	// print its dial timeout over the screen.
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
 	defer holdInputForExec()() // keys typed meanwhile belong to the remote pane
 	runner, err := remoteRunnerFor(remoteName)
 	if err != nil {
