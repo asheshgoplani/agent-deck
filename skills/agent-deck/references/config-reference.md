@@ -1741,6 +1741,8 @@ fallback_to_stdio = true    # Fallback if socket fails
 | `pool_all` | bool | `false` | Pool all available MCPs. |
 | `exclude_mcps` | array | `[]` | MCPs to exclude when `pool_all=true`. |
 | `fallback_to_stdio` | bool | `true` | Use stdio if socket unavailable. |
+| `auto_start` | bool | | Deprecated, no effect (see below). |
+| `show_pool_status` | bool | | Deprecated, no effect (see below). |
 
 **Deprecated, no effect:** `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand` and `socket_wait_timeout` still load but change nothing (the pool starts whenever `enabled = true`, and quitting the TUI asks whether to stop it). Loading a config that sets one logs a `config_key_ignored` warning; remove them.
 
