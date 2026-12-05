@@ -1239,7 +1239,8 @@ type OpenClawSettings struct {
 	// --insecure to the openclaw commands). Prefer wss:// instead.
 	AllowInsecure bool `toml:"allow_insecure,omitempty"`
 
-	// AutoSync syncs OpenClaw agents as agent-deck sessions on TUI startup
+	// Ignored (deprecated): AutoSync was never wired to TUI startup and has no effect;
+	// it still parses so existing configs load (see ignoredConfigKeys).
 	AutoSync bool `toml:"auto_sync,omitempty"`
 
 	// GroupName is the agent-deck group name for OpenClaw sessions (default: "openclaw")
@@ -1663,10 +1664,12 @@ type GroupClaudeSettings struct {
 
 // GroupHermesSettings defines group-specific Hermes overrides.
 type GroupHermesSettings struct {
-	Command      string `toml:"command,omitempty"`
-	EnvFile      string `toml:"env_file,omitempty"`
-	YoloMode     bool   `toml:"yolo_mode,omitempty"`
-	GatewayURL   string `toml:"gateway_url,omitempty"`
+	Command    string `toml:"command,omitempty"`
+	EnvFile    string `toml:"env_file,omitempty"`
+	YoloMode   bool   `toml:"yolo_mode,omitempty"`
+	GatewayURL string `toml:"gateway_url,omitempty"`
+	// Ignored (deprecated): DashboardURL and APITokenEnv have no effect; they still
+	// parse so existing configs load (see ignoredConfigKeys).
 	DashboardURL string `toml:"dashboard_url,omitempty"`
 	APITokenEnv  string `toml:"api_token_env,omitempty"`
 }
@@ -1760,10 +1763,12 @@ type ConductorClaudeSettings struct {
 
 // ConductorHermesSettings defines conductor-specific Hermes overrides.
 type ConductorHermesSettings struct {
-	Command      string `toml:"command,omitempty"`
-	EnvFile      string `toml:"env_file,omitempty"`
-	YoloMode     bool   `toml:"yolo_mode,omitempty"`
-	GatewayURL   string `toml:"gateway_url,omitempty"`
+	Command    string `toml:"command,omitempty"`
+	EnvFile    string `toml:"env_file,omitempty"`
+	YoloMode   bool   `toml:"yolo_mode,omitempty"`
+	GatewayURL string `toml:"gateway_url,omitempty"`
+	// Ignored (deprecated): DashboardURL and APITokenEnv have no effect; they still
+	// parse so existing configs load (see ignoredConfigKeys).
 	DashboardURL string `toml:"dashboard_url,omitempty"`
 	APITokenEnv  string `toml:"api_token_env,omitempty"`
 }
@@ -1773,19 +1778,18 @@ type MCPPoolSettings struct {
 	// Enabled enables HTTP pool mode (default: false)
 	Enabled bool `toml:"enabled,omitempty"`
 
-	// AutoStart starts pool when agent-deck launches (default: true)
+	// Ignored (deprecated): AutoStart, PortStart, PortEnd, StartOnDemand, ShutdownOnExit,
+	// ShowStatus and SocketWaitTimeout have no effect: the pool starts when
+	// Enabled is true and quitting asks whether to stop it. They still parse
+	// so existing configs load (see ignoredConfigKeys).
 	AutoStart *bool `toml:"auto_start,omitempty"`
 
-	// PortStart is the first port in the pool range (default: 8001)
 	PortStart int `toml:"port_start,omitzero"`
 
-	// PortEnd is the last port in the pool range (default: 8050)
 	PortEnd int `toml:"port_end,omitzero"`
 
-	// StartOnDemand starts MCPs lazily on first attach (default: false)
 	StartOnDemand bool `toml:"start_on_demand,omitempty"`
 
-	// ShutdownOnExit stops HTTP servers when agent-deck quits (default: true)
 	ShutdownOnExit *bool `toml:"shutdown_on_exit,omitempty"`
 
 	// PoolMCPs is the list of MCPs to run in pool mode
@@ -1795,7 +1799,6 @@ type MCPPoolSettings struct {
 	// FallbackStdio uses stdio for MCPs without socket support (default: true)
 	FallbackStdio *bool `toml:"fallback_to_stdio,omitempty"`
 
-	// ShowStatus shows pool status in TUI (default: true)
 	ShowStatus *bool `toml:"show_pool_status,omitempty"`
 
 	// PoolAll pools all MCPs by default (default: false)
@@ -1804,22 +1807,7 @@ type MCPPoolSettings struct {
 	// ExcludeMCPs excludes specific MCPs from pool when pool_all = true
 	ExcludeMCPs []string `toml:"exclude_mcps,omitempty"`
 
-	// SocketWaitTimeout is seconds to wait for socket to become ready (default: 5)
 	SocketWaitTimeout int `toml:"socket_wait_timeout,omitzero"`
-}
-
-func (p MCPPoolSettings) GetAutoStart() bool {
-	if p.AutoStart == nil {
-		return true
-	}
-	return *p.AutoStart
-}
-
-func (p MCPPoolSettings) GetShutdownOnExit() bool {
-	if p.ShutdownOnExit == nil {
-		return true
-	}
-	return *p.ShutdownOnExit
 }
 
 func (p MCPPoolSettings) GetFallbackStdio() bool {
@@ -1827,13 +1815,6 @@ func (p MCPPoolSettings) GetFallbackStdio() bool {
 		return true
 	}
 	return *p.FallbackStdio
-}
-
-func (p MCPPoolSettings) GetShowStatus() bool {
-	if p.ShowStatus == nil {
-		return true
-	}
-	return *p.ShowStatus
 }
 
 // LogSettings defines log file management configuration
@@ -1918,9 +1899,16 @@ type UpdateSettings struct {
 	// Default: true (nil = true)
 	AutoRestart *bool `toml:"auto_restart,omitempty"`
 
-	// CheckEnabled enables automatic update checks on startup
-	// Default: true (nil = true)
+	// CheckEnabled enables automatic update checks and installs. False
+	// turns off every automatic path (update.AutomaticUpdatesOff); the
+	// explicit `agent-deck update` still works. Default: true (nil = true)
 	CheckEnabled *bool `toml:"check_enabled,omitempty"`
+
+	// configUnreadable is set by GetUpdateSettings when config.toml exists
+	// but could not be read or parsed, or its path could not be resolved
+	// (config dir not searchable, HOME unknown); the automatic update gate is then
+	// closed (AutomaticUpdatesOff). Never read from or written to TOML.
+	configUnreadable bool
 
 	// CheckIntervalHours is how often the startup remote sweep (see
 	// AutoUpdateRemotes/ShouldAutoUpdateRemotes) throttles itself, in hours.
@@ -3389,11 +3377,11 @@ type HermesSettings struct {
 	// GatewayURL is the WebSocket URL of the Hermes gateway for health checks.
 	// Default: "" (no gateway health check)
 	GatewayURL string `toml:"gateway_url,omitempty"`
-	// DashboardURL is the Hermes dashboard API endpoint.
-	// Default: "" (dashboard integration disabled)
+	// Ignored (deprecated): DashboardURL has no effect (no dashboard integration
+	// exists); it still parses so existing configs load (see ignoredConfigKeys).
 	DashboardURL string `toml:"dashboard_url,omitempty"`
-	// APITokenEnv is the environment variable name containing the Hermes API token.
-	// Default: "" (uses HERMES_API_TOKEN if set)
+	// Ignored (deprecated): APITokenEnv has no effect; it still parses so existing
+	// configs load (see ignoredConfigKeys).
 	APITokenEnv string `toml:"api_token_env,omitempty"`
 	// WorkspaceDir is the base directory for Hermes shared workspace sessions.
 	// Default: "" (uses os.TempDir()/hermes-workspaces)
@@ -4872,7 +4860,8 @@ func LoadUserConfig() (*UserConfig, error) {
 	}
 
 	var config UserConfig
-	if _, err := toml.DecodeFile(configPath, &config); err != nil {
+	md, err := toml.DecodeFile(configPath, &config)
+	if err != nil {
 		// Cache default to prevent hot-looping on a broken file, and cache
 		// the error too so every call (not just the first after the mtime
 		// change) can surface that the on-disk config is being ignored.
@@ -4894,6 +4883,7 @@ func LoadUserConfig() (*UserConfig, error) {
 		config.Plugins = make(map[string]PluginDef)
 	}
 
+	warnIgnoredConfigKeys(md)
 	normalizeUIHiddenTools(&config.UI, config.Tools)
 	normalizeUIPreviewFields(&config.UI)
 	for _, socket := range misnamedTmuxBinarySockets(config.Tmux.Binaries) {
@@ -5204,13 +5194,22 @@ func codexCompatible(toolName string, toolDef func(string) *ToolDef) bool {
 }
 
 // IsAntigravityCompatible reports whether sends must wait for the Antigravity
-// composer rather than accepting any waiting state (which includes menus).
+// composer rather than accepting any waiting state (which includes menus), and
+// whether a custom tool inherits Antigravity hook-status handling (#3416).
 func IsAntigravityCompatible(toolName string) bool {
-	if toolName == "antigravity" {
+	return antigravityCompatible(toolName, GetToolDef)
+}
+
+// antigravityCompatible is IsAntigravityCompatible with the custom-tool lookup
+// passed in (see claudeCompatible).
+func antigravityCompatible(toolName string, toolDef func(string) *ToolDef) bool {
+	if strings.EqualFold(strings.TrimSpace(toolName), "antigravity") {
 		return true
 	}
-	def := GetToolDef(toolName)
-	return def != nil && strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
+	if def := toolDef(toolName); def != nil {
+		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
+	}
+	return false
 }
 
 // IsDevinCompatible returns true if the tool is "devin" or a custom tool
@@ -5827,9 +5826,17 @@ func GetWorktreeSettings() WorktreeSettings {
 // GetUpdateSettings returns update settings with defaults applied
 func GetUpdateSettings() UpdateSettings {
 	config, err := LoadUserConfig()
+	if err == nil {
+		// LoadUserConfig falls back to defaults when the config path
+		// cannot be resolved (config dir not searchable, HOME unknown).
+		// config.toml may still say check_enabled = false there, so the
+		// update gate treats that as unreadable too.
+		_, err = GetUserConfigPath()
+	}
 	if err != nil || config == nil {
 		return UpdateSettings{
 			CheckIntervalHours: 24,
+			configUnreadable:   err != nil,
 		}
 	}
 
@@ -6297,7 +6304,8 @@ remove_orphans = true
 auto_install = true
 # Restart agent-deck in place once a newer binary is installed (default: true)
 auto_restart = true
-# Enable update checks on startup (default: true)
+# Automatic update checks and installs; false turns all of them off,
+# "agent-deck update" still works (default: true)
 check_enabled = true
 # How often to poll GitHub for a new release, e.g. "90s", "2m" (default: "90s").
 # Polls are conditional (ETag) so an unchanged answer (304) is nearly free.
@@ -6764,7 +6772,9 @@ func GetPluginDef(name string) *PluginDef {
 
 // CostsSettings configures cost tracking, budgets, and pricing overrides.
 type CostsSettings struct {
-	Enabled       *bool  `toml:"enabled,omitempty"`
+	Enabled *bool `toml:"enabled,omitempty"`
+	// Ignored (deprecated): Currency has no effect (costs are always USD); it still
+	// parses so existing configs load (see ignoredConfigKeys).
 	Currency      string `toml:"currency,omitempty"`
 	Timezone      string `toml:"timezone,omitempty"`
 	RetentionDays int    `toml:"retention_days,omitzero"`
@@ -7053,7 +7063,8 @@ type WatcherSettings struct {
 	// HealthCheckIntervalSeconds is the interval between health checks in seconds (default: 30)
 	HealthCheckIntervalSeconds int `toml:"health_check_interval_seconds,omitzero"`
 
-	// Alerts configures the health alerts bridge (opt-in). See WatcherAlertsSettings.
+	// Ignored (deprecated): Alerts ([watcher.alerts]) has no effect: no alerts bridge
+	// reads it. It still parses so existing configs load (see ignoredConfigKeys).
 	Alerts WatcherAlertsSettings `toml:"alerts,omitempty"`
 
 	// DeliveryDeadline bounds how long a routed event waits in the send
@@ -7104,8 +7115,8 @@ func (w WatcherSettings) GetHealthCheckIntervalSeconds() int {
 	return 30
 }
 
-// WatcherAlertsSettings configures the health alerts bridge (REQ-WF-3).
-// Opt-in via [watcher.alerts] in config.toml.
+// WatcherAlertsSettings is the deprecated [watcher.alerts] table. Nothing
+// reads it; it is kept so existing configs load and round-trip.
 type WatcherAlertsSettings struct {
 	// Enabled turns the bridge on. Default: false (no alerts emitted).
 	Enabled bool `toml:"enabled,omitempty"`
@@ -7117,12 +7128,4 @@ type WatcherAlertsSettings struct {
 
 	// DebounceMinutes is the per-(watcher x trigger) debounce window. Default: 15.
 	DebounceMinutes int `toml:"debounce_minutes,omitzero"`
-}
-
-// GetDebounceMinutes returns the debounce window in minutes (default: 15).
-func (a WatcherAlertsSettings) GetDebounceMinutes() int {
-	if a.DebounceMinutes > 0 {
-		return a.DebounceMinutes
-	}
-	return 15
 }

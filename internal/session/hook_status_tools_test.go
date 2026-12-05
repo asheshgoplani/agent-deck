@@ -10,13 +10,14 @@ import "testing"
 // miss fails CI instead of shipping.
 func TestHookStatusTool_MatchesInstallerSet(t *testing.T) {
 	installerBacked := []string{
-		"claude", // cmd/agent-deck: `hooks` command
-		"codex",  // cmd/agent-deck/codex_hooks_cmd.go
-		"gemini", // cmd/agent-deck/gemini_hooks_cmd.go
-		"hermes", // cmd/agent-deck/hermes_hooks_cmd.go
-		"kimi",   // cmd/agent-deck/kimi_hooks_cmd.go
-		"cursor", // cmd/agent-deck/cursor_hooks_cmd.go
-		"pi",     // cmd/agent-deck/pi_hooks_cmd.go
+		"claude",      // cmd/agent-deck: `hooks` command
+		"codex",       // cmd/agent-deck/codex_hooks_cmd.go
+		"gemini",      // cmd/agent-deck/gemini_hooks_cmd.go
+		"antigravity", // #3416: agy lifecycle hooks via `agent-deck hook-handler`
+		"hermes",      // cmd/agent-deck/hermes_hooks_cmd.go
+		"kimi",        // cmd/agent-deck/kimi_hooks_cmd.go
+		"cursor",      // cmd/agent-deck/cursor_hooks_cmd.go
+		"pi",          // cmd/agent-deck/pi_hooks_cmd.go
 	}
 	noInstaller := []string{"opencode", "crush", "muse", "copilot", "deepseek", "shell", "", "unknown-tool"}
 

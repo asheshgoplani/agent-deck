@@ -45,6 +45,9 @@ Thumbs.db
 # Agent Deck data (for development)
 .agent-deck/
 
+# make pr-ready output (self-review prompt and answers, logs)
+.pr-ready/
+
 # VS Code extensions data
 .serena/
 

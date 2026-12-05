@@ -706,6 +706,19 @@ type Session struct {
 	// from TmuxSettings.GetLaunchAs which already canonicalises.
 	LaunchAs string
 
+	// DiagnosticRedactor, when set, rewrites text before Start and RespawnPane
+	// write it to a log line: the working directory, an error, launcher
+	// output and the respawn command. The session layer sets it so these
+	// lines never carry the prompt a session was started with (a tmux error
+	// can quote a path or a command line that holds it).
+	DiagnosticRedactor func(string) string
+
+	// DiagnosticCommand, when set, is logged in place of the command
+	// RespawnPane hands to tmux. The session layer sets it to a fixed marker
+	// for a session that carries a prompt, so no part of that command reaches
+	// the log.
+	DiagnosticCommand string
+
 	// preEnterDelay widens the pause between delivering the message body and
 	// sending the submitting Enter in sendKeysAndEnterToTarget. The default
 	// (preEnterDelayDefault) is sized for Ink/curses composers processing a
@@ -1082,8 +1095,8 @@ func (s *Session) Start(command string) error {
 		if !s.WorkDirIsPlaceholder {
 			statusLog.Warn("tmux_start_refused_bad_workdir",
 				slog.String("session", logging.SanitizeValue(s.Name)),
-				slog.String("requested_workdir", logging.SanitizeValue(s.WorkDir)),
-				slog.String("error", workDirErr.Error()))
+				slog.String("requested_workdir", logValue(s.diagnostic(s.WorkDir))),
+				slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
 			return workDirErr
 		}
 		// An SSH session's local path is a placeholder: the pane only runs an
@@ -1091,8 +1104,8 @@ func (s *Session) Start(command string) error {
 		// Keep tmux's historical $HOME landing, but say so instead of hiding it.
 		statusLog.Warn("tmux_start_placeholder_workdir_fallback",
 			slog.String("session", logging.SanitizeValue(s.Name)),
-			slog.String("requested_workdir", logging.SanitizeValue(workDir)),
-			slog.String("error", workDirErr.Error()))
+			slog.String("requested_workdir", logValue(s.diagnostic(workDir))),
+			slog.String("error", logValue(s.diagnostic(workDirErr.Error()))))
 		home, homeErr := resolveStartWorkDir(os.Getenv("HOME"))
 		if homeErr != nil {
 			return workDirErr
@@ -1150,7 +1163,7 @@ func (s *Session) Start(command string) error {
 			if recovered, recoverErr := recoverFromStaleDefaultSocketIfNeeded(string(output)); recoverErr != nil {
 				statusLog.Warn("tmux_stale_socket_recovery_failed",
 					slog.String("session", logging.SanitizeValue(s.Name)),
-					slog.String("error", recoverErr.Error()),
+					slog.String("error", s.diagnostic(recoverErr.Error())),
 				)
 			} else if recovered {
 				statusLog.Warn("tmux_start_retry_after_socket_recovery",
@@ -1176,8 +1189,8 @@ func (s *Session) Start(command string) error {
 		// can triage via a single log grep.
 		statusLog.Warn("tmux_systemd_run_fallback",
 			slog.String("session", s.Name),
-			slog.String("error", err.Error()),
-			slog.String("output", string(output)))
+			slog.String("error", s.diagnostic(err.Error())),
+			slog.String("output", s.diagnostic(string(output))))
 
 		initialErr := err
 		initialOutput := output
@@ -1208,8 +1221,8 @@ func (s *Session) Start(command string) error {
 			} else {
 				statusLog.Warn("tmux_systemd_run_scope_fallback_failed",
 					slog.String("session", s.Name),
-					slog.String("error", scopeErr.Error()),
-					slog.String("output", string(scopeOutput)))
+					slog.String("error", s.diagnostic(scopeErr.Error())),
+					slog.String("output", s.diagnostic(string(scopeOutput))))
 			}
 		}
 
@@ -1461,6 +1474,23 @@ func (s *Session) Start(command string) error {
 	// The Stop hook (via Claude settings) handles instant YELLOW detection.
 
 	return nil
+}
+
+// logValue keeps a user-provided value (a path, or an error text that
+// repeats one) on one log line: control characters are escaped by
+// logging.SanitizeValue, and no raw CR or LF is left either way.
+func logValue(v string) string {
+	v = logging.SanitizeValue(v)
+	v = strings.ReplaceAll(v, "\n", "")
+	return strings.ReplaceAll(v, "\r", "")
+}
+
+// diagnostic passes text through DiagnosticRedactor when one is set.
+func (s *Session) diagnostic(text string) string {
+	if s == nil || s.DiagnosticRedactor == nil {
+		return text
+	}
+	return s.DiagnosticRedactor(text)
 }
 
 // killAfterPaneCwdFailure tears down a session whose pane provably landed in a
@@ -2312,6 +2342,7 @@ func (s *Session) RespawnPane(command string) error {
 	// command: New command to run
 	target := s.Name + ":" // Append colon to target the active pane
 	args := []string{"respawn-pane", "-k", "-t", target}
+	fixedArgs := len(args)
 	if command != "" {
 		wrapped, wrapErr := wrapRespawnCommand(command)
 		if wrapErr != nil {
@@ -2331,7 +2362,14 @@ func (s *Session) RespawnPane(command string) error {
 
 	// LOC-4: the respawn command carries the session's env prelude; log the
 	// variable names only, never their values.
-	mcpLog.Debug("respawn_pane_executing", slog.Any("args", logging.RedactCommandEnvArgs(args)))
+	loggedArgs := logging.RedactCommandEnvArgs(args)
+	if s.DiagnosticCommand != "" && len(loggedArgs) > fixedArgs {
+		loggedArgs = append(loggedArgs[:fixedArgs:fixedArgs], s.DiagnosticCommand)
+	}
+	for k := range loggedArgs {
+		loggedArgs[k] = s.diagnostic(loggedArgs[k])
+	}
+	mcpLog.Debug("respawn_pane_executing", slog.Any("args", loggedArgs))
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxMutationTimeout)
 	cmd := s.tmuxCmdContext(ctx, args...)
 	output, err := commandCombinedOutput(cmd)
@@ -2339,10 +2377,10 @@ func (s *Session) RespawnPane(command string) error {
 	err = annotateDeadline(ctx.Err(), err)
 	if err != nil {
 		s.mu.Unlock()
-		mcpLog.Debug("respawn_pane_error", slog.String("error", err.Error()), slog.String("output", string(output)))
+		mcpLog.Debug("respawn_pane_error", slog.String("error", s.diagnostic(err.Error())), slog.String("output", s.diagnostic(string(output))))
 		return fmt.Errorf("failed to respawn pane: %w (output: %s)", err, string(output))
 	}
-	mcpLog.Debug("respawn_pane_output", slog.String("output", string(output)))
+	mcpLog.Debug("respawn_pane_output", slog.String("output", s.diagnostic(string(output))))
 
 	// Publish the new generation before releasing the claim. A timeout poll can
 	// only proceed after it observes this fresh startup clock.

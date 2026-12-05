@@ -6,6 +6,8 @@
 // No dependencies. Pure functions plus a CLI:
 //   node .github/scripts/pr-check.mjs check-body <file>   exit 1 when the body would be returned
 //   node .github/scripts/pr-check.mjs marker [<file>]     print the gate marker line
+//   node .github/scripts/pr-check.mjs classify|write-evidence|check-evidence ...
+//                                    the pr-ready kit's helpers (see the pr-ready section)
 //
 // Security notes:
 //   - Everything read from a PR (body, file names, labels typed by outsiders)
@@ -16,6 +18,10 @@
 //     verdict depends on them.
 //   - makeMarker reads only the model field of the local session transcript
 //     and copies nothing else (no paths, account, profile, branch or host).
+//   - The pr-ready evidence line is a claim the contributor's machine writes.
+//     pr-check only checks that it is present, well formed and consistent. It
+//     is never used for anything security-relevant and never trusted over real
+//     CI: the Go test suite, the fix-PR regression gate and review still run.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -183,6 +189,11 @@ function item(id, why, fix) {
   return { id, why, fix: fix + ' Then run `' + SELF_CHECK_CMD + '` and paste the refreshed body.' };
 }
 
+// An evidence item: its fix is the pr-ready command, not self-check.
+function evidenceItem(id, why) {
+  return { id, why, fix: 'Run `' + PR_READY_CMD + '` and paste the refreshed body into the PR description.' };
+}
+
 // Body rules only; shared by evaluate() and the check-body CLI.
 export function bodyReturns(p) {
   const out = [];
@@ -270,7 +281,9 @@ export function exemptReason(pr) {
 //                    exhausted search API never lets a huge first PR through.
 //   linkedIssues     [{number, labels: [name]}]
 //   openPrsSameIssue [{number, issue}] other open PRs linking the same issue
-export function evaluate({ pr, files = [], changedFiles, authorMergedCount = null, linkedIssues = [], openPrsSameIssue = [] } = {}) {
+//   mode             'enforce' or advisory (anything else): only the pr-ready
+//                    stale-head rule differs (a note in advisory, a return in enforce)
+export function evaluate({ pr, files = [], changedFiles, authorMergedCount = null, linkedIssues = [], openPrsSameIssue = [], mode = 'advisory' } = {}) {
   pr = pr || {};
   const parsed = parseBody(pr.body);
   const returns = bodyReturns(parsed);
@@ -332,7 +345,14 @@ export function evaluate({ pr, files = [], changedFiles, authorMergedCount = nul
       '. Please check you are not duplicating work.' });
   }
 
+  // pr-ready evidence: a claim, checked for presence and consistency only
+  // (see the pr-ready section). Never weakens any rule above.
   const exempt = exemptReason(pr);
+  const removed = listed.filter(x => x && x.status === 'removed' && typeof x.filename === 'string').map(x => x.filename);
+  const ev = evidenceCheck({ body: pr.body, title: pr.title, files: names, removed, headSha: pr.head && pr.head.sha, mode });
+  returns.push(...ev.returns);
+  if (!exempt) notes.push(...ev.notes);
+
   const result = { returns, holds, notes, marker: parsed.marker, exempt, aiKind: parsed.aiKind };
   if (exempt) {
     result.exemptReturns = returns;
@@ -367,6 +387,9 @@ export function renderComment(result, mode, opts = {}) {
     out.push('');
     for (const x of returns) out.push('- **' + x.id + '**: ' + x.why + '\n  Fix: ' + x.fix);
     out.push('', 'One command for your agent: `' + SELF_CHECK_CMD + '` (it runs this same check locally).');
+    if (returns.some(x => x.id === 'evidence' || x.id === 'evidence-stale')) {
+      out.push('Before every push: `' + PR_READY_CMD + '` runs the local checks and the self-review, then writes the evidence into the body. Paste the result.');
+    }
   } else {
     out.push('Thanks for the PR. pr-check found nothing for you to fix.');
   }
@@ -551,9 +574,263 @@ export function makeMarker(env = {}, opts = {}) {
   return '<!-- gate:' + MARKER_KEYS.filter(k => k in fields).map(k => k + '=' + fields[k]).join(' ') + ' -->';
 }
 
+// capturedModelTool: the model and tool exactly as the gate marker captures
+// them (same sources, same allowlists), for the pr-ready evidence line.
+export function capturedModelTool(env = {}, opts = {}) {
+  const m = parseMarker(makeMarker(env, opts)) || {};
+  return { model: m.model || 'unsure', tool: m.tool || 'unsure' };
+}
+
+// ---------------------------------------------------------------- pr-ready evidence
+//
+// `make pr-ready PR_BODY=<file>` (skills/agent-deck/scripts/contributing/pr-ready.sh)
+// runs the contributor's local checks and writes, under `## Evidence`, a visible
+// `### pr-ready evidence` list plus one hidden machine line:
+//
+//   <!-- pr-ready:v1 head=<sha> base=<sha> steps=build:pass,vet:pass,lint:skipped,tests:pass,docs:pass,redtest:na,selfreview:ready model=<id> tool=<name> -->
+//
+// TRUST: this line is a claim by the contributor. pr-check checks that it is
+// present, well formed and consistent with the PR (head sha, fix or not, Go or
+// web changes), so a PR arrives properly made. It is never used for anything
+// security-relevant, never trusted over real CI, and never skips a check: the
+// Go suite, the fix-PR regression gate and review run regardless.
+
+export const PR_READY_CMD = 'make pr-ready PR_BODY=<file>';
+export const EVIDENCE_HEADING = 'pr-ready evidence';
+export const EVIDENCE_STEPS = ['build', 'vet', 'lint', 'tests', 'docs', 'redtest', 'selfreview'];
+const STEP_STATES = {
+  build: ['pass', 'fail', 'skipped', 'na'],
+  vet: ['pass', 'fail', 'skipped', 'na'],
+  lint: ['pass', 'fail', 'skipped', 'na'],
+  tests: ['pass', 'fail', 'skipped', 'na'],
+  docs: ['pass', 'fail', 'skipped'],
+  redtest: ['pass', 'fail', 'skipped', 'na'],
+  selfreview: ['ready', 'not-ready', 'missing'],
+};
+const EVIDENCE_KEYS = ['head', 'base', 'steps', 'model', 'tool'];
+export const EVIDENCE_VALUE_RE = /^[a-z0-9._:,-]{1,200}$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+
+// The fix classifier pr-ready and pr-check share: the title starts with fix,
+// bugfix or hotfix (the fix-PR regression gate's title rule), or the body says
+// `Fixes #N` / `Fixed #N` / `Fix #N`.
+const FIX_TITLE_RE = /^\s*(bug|hot)?fix\b/i;
+// Whitespace runs are bounded so a long run cannot make the match quadratic.
+const FIXES_RE = /\bfix(?:e[sd])?\s{0,16}:?\s{1,16}#\d{1,7}\b/i;
+export function isFixPr(title, body) {
+  return FIX_TITLE_RE.test(String(title || '')) || FIXES_RE.test(String(body || ''));
+}
+
+const isGo = f => /\.go$/.test(f);
+const isWeb = f => /^(internal\/web|tests\/web)\//.test(f);
+// Docs or CI only: the fix-PR regression gate asks such a fix for no test.
+const isDocOrCi = f => isDoc(f) || /^\.github\//.test(f) || /^LICENSE$/.test(f);
+
+// classify says which pr-ready steps a PR must pass, from its title, body and
+// changed file names. Shared by pr-ready.sh (classify CLI) and evaluate().
+// removed: the names the PR deletes. A PR that only deletes Go files must still
+// build, but has no Go package left to vet or test (the kit records na).
+export function classify({ title = '', body = '', files = [], removed = [] } = {}) {
+  const names = files.filter(x => typeof x === 'string' && x);
+  const gone = new Set((removed || []).filter(x => typeof x === 'string'));
+  const fix = isFixPr(title, body);
+  const go = names.some(isGo);
+  const goLive = names.some(x => isGo(x) && !gone.has(x));
+  const web = names.some(isWeb);
+  const docOnly = names.length > 0 && names.every(isDocOrCi);
+  return {
+    fix,
+    go,
+    goLive,
+    web,
+    tests: goLive || web ? 'required' : 'na',
+    redtest: fix && !docOnly ? 'required' : 'na',
+  };
+}
+
+// parseEvidence reads the LAST pr-ready line. Returns null when there is none,
+// { ok: false, why } when it is malformed (why is one of our fixed strings,
+// never PR text), or { ok: true, head, base, steps, model, tool }.
+// Lines inside ``` or ~~~ fences are examples and never count.
+export function parseEvidence(body) {
+  const all = [];
+  for (const l of unfencedLines(body)) {
+    for (const m of l.matchAll(/<!--[ \t]*pr-ready:([^\n]*?)-->/gi)) all.push(m);
+  }
+  if (!all.length) return null;
+  const bad = why => ({ ok: false, why });
+  const tokens = all[all.length - 1][1].trim().split(/[ \t]+/);
+  if (tokens.shift() !== 'v1') return bad('it is not a `pr-ready:v1` line');
+  const kv = {};
+  for (const t of tokens) {
+    const m = t.match(/^([a-z]+)=(.*)$/);
+    if (!m || !EVIDENCE_KEYS.includes(m[1]) || m[1] in kv) return bad('it has an unknown or repeated field');
+    if (!EVIDENCE_VALUE_RE.test(m[2])) return bad('a field value is not allowed');
+    kv[m[1]] = m[2];
+  }
+  for (const k of EVIDENCE_KEYS) if (!(k in kv)) return bad('a field is missing');
+  if (!SHA_RE.test(kv.head) || !SHA_RE.test(kv.base)) return bad('head or base is not a full commit sha');
+  const steps = {};
+  for (const pair of kv.steps.split(',')) {
+    const [name, state, extra] = pair.split(':');
+    if (extra !== undefined || !Object.hasOwn(STEP_STATES, name) || Object.hasOwn(steps, name) || !STEP_STATES[name].includes(state)) {
+      return bad('the steps list is malformed');
+    }
+    steps[name] = state;
+  }
+  if (EVIDENCE_STEPS.some(n => !Object.hasOwn(steps, n))) return bad('a step is missing');
+  const model = kv.model === 'unsure' ? 'unsure' : cleanModel(kv.model);
+  const tool = kv.tool === 'unsure' ? 'unsure' : cleanTool(kv.tool);
+  if (!model || !tool) return bad('model or tool is not an allowed value');
+  return { ok: true, head: kv.head, base: kv.base, steps, model, tool };
+}
+
+// unfencedLines: the body's lines outside ``` and ~~~ code fences (the same
+// fence rule parseBody uses for headings).
+function unfencedLines(body) {
+  const out = [];
+  let fence = null;
+  for (const l of String(body || '').replace(/\r\n?/g, '\n').split('\n')) {
+    const f = l.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (!fence) out.push(l);
+  }
+  return out;
+}
+
+// evidenceCheck: the pr-ready rules. returns go back to the contributor;
+// notes are information. mode 'enforce' turns a stale head into a return.
+export function evidenceCheck({ body, title, files = [], removed = [], headSha, mode = 'advisory' } = {}) {
+  const returns = [];
+  const notes = [];
+  const ev = parseEvidence(body);
+  if (!ev) {
+    returns.push(evidenceItem('evidence', 'The PR body has no pr-ready evidence. `make pr-ready` runs our local checks and a self-review with your agent, then writes the evidence under `## Evidence`.'));
+    return { returns, notes, evidence: ev };
+  }
+  if (!ev.ok) {
+    returns.push(evidenceItem('evidence', 'The pr-ready evidence line is malformed: ' + ev.why + '. Do not edit it by hand.'));
+    return { returns, notes, evidence: ev };
+  }
+  const c = classify({ title, body, files, removed });
+  const s = ev.steps;
+  const problems = [];
+  const failed = EVIDENCE_STEPS.filter(n => s[n] === 'fail');
+  if (failed.length) problems.push('these steps failed: ' + failed.join(', '));
+  if (c.goLive && (s.build !== 'pass' || s.vet !== 'pass')) problems.push('the PR changes Go code, so build and vet must pass');
+  else if (c.go && s.build !== 'pass') problems.push('the PR deletes Go files, so build must pass');
+  if (s.docs !== 'pass') problems.push('docs did not pass');
+  if (c.tests === 'required' && s.tests !== 'pass') {
+    problems.push('the PR changes ' + (c.goLive ? 'Go' : 'web') + ' code, so tests must pass (Go tests run in a container: install docker and re-run)');
+  }
+  if (c.redtest === 'required' && s.redtest !== 'pass') problems.push('this is a fix PR, so a red test must fail on the base and pass here (redtest)');
+  if (s.selfreview !== 'ready') problems.push('the self-review with your agent is ' + s.selfreview + ' (it must end `Verdict: ready`)');
+  if (problems.length) {
+    returns.push(evidenceItem('evidence', 'The pr-ready evidence is not complete: ' + problems.join('; ') + '.'));
+  }
+  const head = String(headSha || '').toLowerCase();
+  if (SHA_RE.test(head) && ev.head !== head) {
+    const why = 'The pr-ready evidence is from an older commit than the PR head. Re-run make pr-ready on the current head.';
+    if (mode === 'enforce') returns.push(evidenceItem('evidence-stale', why));
+    else notes.push({ id: 'evidence-stale', why: why + ' This becomes a return when pr-check is enforced.' });
+  }
+  return { returns, notes, evidence: ev };
+}
+
+// Visible text in the block. pr-ready.sh passes only our own fixed strings,
+// repo-relative paths and test names here. As a second line of defence a
+// value is replaced with "(not shown)" when it has a character outside a small
+// set, an absolute, home, drive or scheme path (/x, ~/x, c:/x, c:\x, file:/x),
+// a ../ step or an IPv4 address. A bare host name cannot be told apart from a
+// file name (doc-links.test.cjs), so that rests on the kit never passing one.
+const VISIBLE_RE = /^[A-Za-z0-9 ._:/=,+()'-]{0,240}$/;
+function visible(v) {
+  const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  if (!VISIBLE_RE.test(s) || /(^|[\s(=,'])[/~]/.test(s) || /\.\.\//.test(s) ||
+      /[A-Za-z]:[/\\]/.test(s) || /\b\d{1,3}(\.\d{1,3}){3}\b/.test(s)) return '(not shown)';
+  return s;
+}
+
+const STATUS_WORD = { pass: 'pass', fail: 'FAIL', skipped: 'skipped', na: 'n/a', ready: 'ready', 'not-ready': 'not ready', missing: 'missing' };
+
+// renderEvidence builds the visible block and the machine line from pr-ready's
+// results ([{ name, status, secs, cmd, reason }]). Unknown step names or states
+// are dropped; a missing step is recorded as fail (or missing for selfreview).
+export function renderEvidence(results, { head, base, model, tool } = {}) {
+  const by = {};
+  for (const r of results || []) {
+    if (r && Object.hasOwn(STEP_STATES, r.name) && STEP_STATES[r.name].includes(r.status) && !Object.hasOwn(by, r.name)) by[r.name] = r;
+  }
+  const lines = ['### ' + EVIDENCE_HEADING, ''];
+  const steps = [];
+  for (const n of EVIDENCE_STEPS) {
+    const r = by[n] || { name: n, status: n === 'selfreview' ? 'missing' : 'fail', reason: 'not run' };
+    steps.push(n + ':' + r.status);
+    const secs = r.secs !== undefined && r.secs !== '' && /^\d{1,6}$/.test(String(r.secs)) ? ' (' + Number(r.secs) + 's)' : '';
+    const cmd = r.cmd ? ' `' + visible(r.cmd) + '`' : '';
+    const reason = r.reason ? ': ' + visible(r.reason) : '';
+    lines.push('- ' + n + cmd + ': **' + STATUS_WORD[r.status] + '**' + secs + reason);
+  }
+  const m = model === 'unsure' ? 'unsure' : (cleanModel(model) || 'unsure');
+  const t = tool === 'unsure' ? 'unsure' : (cleanTool(tool) || 'unsure');
+  lines.push('- run by: model `' + m + '`, tool `' + t + '` (captured by pr-ready, not typed)');
+  const h = SHA_RE.test(String(head)) ? head : '0'.repeat(40);
+  const b = SHA_RE.test(String(base)) ? base : '0'.repeat(40);
+  const machine = '<!-- pr-ready:v1 head=' + h + ' base=' + b + ' steps=' + steps.join(',') + ' model=' + m + ' tool=' + t + ' -->';
+  lines.push('', machine);
+  return { block: lines.join('\n'), machine };
+}
+
+// writeEvidence puts the block under `## Evidence`, replacing an earlier block
+// and any stray pr-ready line. With no `## Evidence` section it adds one before
+// `## AI disclosure` (or at the end).
+export function writeEvidence(rawBody, block) {
+  const lines = String(rawBody || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let skipping = false;
+  let fence = null;
+  const blockHeading = new RegExp('^\\s{0,3}#{1,3}\\s*' + EVIDENCE_HEADING + '\\s*$', 'i');
+  const machine = /^\s*<!--[ \t]*pr-ready:/i;
+  for (const l of lines) {
+    // Fenced code (an example) is kept as is.
+    const f = !skipping && l.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
+      out.push(l);
+      continue;
+    }
+    if (fence) { out.push(l); continue; }
+    if (blockHeading.test(l)) { skipping = true; continue; }
+    if (skipping) {
+      if (machine.test(l)) { skipping = false; continue; }
+      if (/^\s{0,3}#{1,3}\s/.test(l)) skipping = false; else continue;
+    }
+    if (machine.test(l)) continue;
+    out.push(l);
+  }
+  const isH2 = l => /^\s{0,3}##?\s/.test(l);
+  let ev = out.findIndex(l => /^\s{0,3}##\s*Evidence\s*$/i.test(l));
+  if (ev < 0) {
+    let at = out.findIndex(l => /^\s{0,3}##\s*AI disclosure\s*$/i.test(l));
+    if (at < 0) at = out.length;
+    out.splice(at, 0, '## Evidence', '');
+    ev = at;
+  }
+  let end = out.findIndex((l, i) => i > ev && isH2(l));
+  if (end < 0) end = out.length;
+  while (end > ev + 1 && !out[end - 1].trim()) end--;
+  out.splice(end, 0, '', block, '');
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '');
+}
+
 // ---------------------------------------------------------------- workflow
 
-const CLOSING_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d{1,7})\b/gi;
+const CLOSING_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s{0,16}:?\s{1,16}#(\d{1,7})\b/gi;
 export function closingRefs(body) {
   return [...new Set([...String(body || '').matchAll(CLOSING_RE)].map(m => Number(m[1])))].slice(0, 10);
 }
@@ -622,7 +899,7 @@ export async function run({ github, context, core, mode: rawMode }) {
     }
   }
 
-  const result = evaluate({ pr, files, changedFiles: pr.changed_files, authorMergedCount, linkedIssues, openPrsSameIssue });
+  const result = evaluate({ pr, files, changedFiles: pr.changed_files, authorMergedCount, linkedIssues, openPrsSameIssue, mode });
   const current = new Set((pr.labels || []).map(l => l.name));
   const addLabel = async name => {
     if (current.has(name)) return;
@@ -734,8 +1011,72 @@ export function cli(argv, { env = process.env, stdout = s => process.stdout.writ
     stdout(makeMarker(env, { agentDeckVersionOutput: agentDeckVersion(), ai, intent }) + '\n');
     return 0;
   }
-  stderr('usage: pr-check.mjs check-body <file> | marker [<body-file>]\n');
+  if (cmd === 'classify' || cmd === 'write-evidence' || cmd === 'check-evidence') return prReadyCli(argv, { env, stdout, stderr });
+  stderr('usage: pr-check.mjs check-body <file> | marker [<body-file>] | classify | write-evidence | check-evidence\n');
   return 2;
+}
+
+// The pr-ready helpers (skills/agent-deck/scripts/contributing/pr-ready.sh):
+//   classify --title T [--body-file F] [--files-from F] [--removed-from F]
+//       prints fix, go, web (yes|no) and tests, redtest (required|na)
+//   write-evidence <body-file> <results.tsv> --head SHA --base SHA
+//       results.tsv rows: name<TAB>status<TAB>secs<TAB>command<TAB>reason.
+//       Writes the block under ## Evidence (creating the file when missing)
+//       and prints the machine line. Model and tool come from the environment
+//       through the gate marker's capture and allowlists.
+//   check-evidence <body-file> [--head SHA] [--title T] [--files-from F] [--removed-from F] [--mode advisory|enforce]
+//       --removed-from lists the deleted names (a PR that only deletes Go
+//       files needs build, not vet or tests).
+//       the server's evidence rules: prints `return <id> <why>` and
+//       `note <id> <why>` lines, or `ok evidence`; exit 1 when returned.
+function prReadyCli(argv, { env, stdout, stderr }) {
+  const [cmd, ...rest] = argv;
+  const pos = [];
+  const opt = {};
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (/^--(title|body-file|files-from|removed-from|head|base|mode)$/.test(a)) {
+      if (i + 1 >= rest.length) { stderr(a + ' needs a value\n'); return 2; }
+      opt[a.slice(2)] = rest[++i];
+    } else if (a.startsWith('--')) { stderr('unknown option ' + a + '\n'); return 2; } else pos.push(a);
+  }
+  const read = (f, missingOk) => {
+    try { return fs.readFileSync(f, 'utf8'); } catch (e) {
+      if (missingOk && e.code === 'ENOENT') return '';
+      throw new Error('cannot read ' + f + ': ' + e.code);
+    }
+  };
+  try {
+    const list = k => (opt[k] ? read(opt[k]).split('\n').map(x => x.trim()).filter(Boolean) : []);
+    const files = list('files-from');
+    const removed = list('removed-from');
+    if (cmd === 'classify') {
+      const c = classify({ title: opt.title || '', body: opt['body-file'] ? read(opt['body-file'], true) : '', files, removed });
+      const yn = b => (b ? 'yes' : 'no');
+      stdout('fix ' + yn(c.fix) + '\ngo ' + yn(c.go) + '\nweb ' + yn(c.web) + '\ntests ' + c.tests + '\nredtest ' + c.redtest + '\n');
+      return 0;
+    }
+    if (cmd === 'write-evidence') {
+      const [bodyFile, tsv] = pos;
+      if (!bodyFile || !tsv) { stderr('usage: pr-check.mjs write-evidence <body-file> <results.tsv> --head SHA --base SHA\n'); return 2; }
+      const results = read(tsv).split('\n').filter(Boolean).map(l => {
+        const [name, status, secs, cmdText, reason] = l.split('\t');
+        return { name, status, secs, cmd: cmdText, reason };
+      });
+      const { model, tool } = capturedModelTool(env);
+      const { block, machine } = renderEvidence(results, { head: opt.head, base: opt.base, model, tool });
+      fs.writeFileSync(bodyFile, writeEvidence(read(bodyFile, true), block));
+      stdout(machine + '\n');
+      return 0;
+    }
+    const [bodyFile] = pos;
+    if (!bodyFile) { stderr('usage: pr-check.mjs check-evidence <body-file> [--head SHA] [--title T] [--files-from F] [--mode M]\n'); return 2; }
+    const r = evidenceCheck({ body: read(bodyFile), title: opt.title || '', files, removed, headSha: opt.head, mode: opt.mode });
+    for (const x of r.returns) stdout('return ' + x.id + ' ' + x.why + '\n');
+    for (const x of r.notes) stdout('note ' + x.id + ' ' + x.why + '\n');
+    if (!r.returns.length) stdout('ok evidence\n');
+    return r.returns.length ? 1 : 0;
+  } catch (e) { stderr(e.message + '\n'); return 2; }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
