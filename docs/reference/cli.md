@@ -223,6 +223,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
     - [`skill source add`](#agent-deck-skill-source-add)
     - [`skill source list`](#agent-deck-skill-source-list)
     - [`skill source remove`](#agent-deck-skill-source-remove)
+- [`stats`](#agent-deck-stats)
 - [`status`](#agent-deck-status)
 - [`switch`](#agent-deck-switch)
 - [`system`](#agent-deck-system)
@@ -356,6 +357,7 @@ Commands:
   events           Follow, publish and count events: events follow|stats|publish [--jsonl]
   feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed
   costs            Spend per session and day: costs summary [--json]
+  stats            Every session at a glance: status, working on, tokens, cost, limits [sessions|costs|status] [--json]
   hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]
   whats-new        What changed since the version you last saw, your fixed reports first
   telemetry        Opt-in anonymous usage reports: status|enable|disable|preview|show-last|reset-id (see TELEMETRY.md)
@@ -5397,6 +5399,36 @@ Usage of skill source remove:
     	Minimal output
 ```
 
+## agent-deck stats
+
+```text
+Usage: agent-deck stats [sessions|costs|status] [flags]
+
+One read-only view of every session in this profile: its status and how
+long it has been in it, what it is working on (title, task description,
+substate, branch; never prompt text), tokens and estimated cost today and
+over 7 days, plan limit % per account, and time in each status today when
+status history exists. Local data only: state.db (opened read-only) and the
+quota cache. No network, no tmux. Unknown usage prints n/a, never 0 or $0.
+
+Views:
+  sessions   one line per session, sorted by status then last activity (default)
+  costs      tokens and estimated cost per project path, account and tool
+  status     sessions per status, and time in each status today
+
+Flags:
+  --json             the full agent-deck.stats/v1 record as JSON (same for every view)
+  --markdown         Markdown tables instead of the text table
+  --tool <list>      only these tools (comma-separated)
+  --group <list>     only these groups and their subgroups (comma-separated)
+  --account <list>   only these accounts (comma-separated)
+  --status <list>    only these statuses (comma-separated)
+  --all              include archived sessions
+  --since <dur>      only sessions active within this duration (30m, 24h, 7d)
+
+Reference: docs/reference/stats.md. Guide: docs/guide/observability.md.
+```
+
 ## agent-deck status
 
 ```text
@@ -5775,7 +5807,7 @@ Options:
   -dry-run
     	With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing
   -ensure-timer
-    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer
+    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer
   -install-timer
     	Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone
   -json
