@@ -52,7 +52,7 @@ func offUnattendedDeps(t *testing.T, trigger string) (unattendedDeps, *[]string,
 		*calls = append(*calls, "check")
 		return &update.UpdateInfo{Available: true, CurrentVersion: Version, LatestVersion: "99.0.0"}, nil
 	}
-	deps.install = func(string) error { *calls = append(*calls, "install"); return nil }
+	deps.install = func(string, *update.FlipRecorder) error { *calls = append(*calls, "install"); return nil }
 	deps.preflight = record("preflight")
 	deps.hygiene = record("hygiene")
 	deps.updateBridge = record("updateBridge")

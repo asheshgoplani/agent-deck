@@ -116,7 +116,7 @@ func TestUnattendedUpdate_CheckDisabled_DoesNothing(t *testing.T) {
 					calls = append(calls, "check")
 					return &update.UpdateInfo{Available: false, CurrentVersion: Version, LatestVersion: Version}, nil
 				}
-				deps.install = func(string) error { calls = append(calls, "install"); return nil }
+				deps.install = func(string, *update.FlipRecorder) error { calls = append(calls, "install"); return nil }
 				deps.ensureTimer = func() (update.TimerEnsureResult, error) {
 					calls = append(calls, "ensureTimer")
 					return update.TimerEnsureResult{Action: update.TimerActionNone}, nil
@@ -214,7 +214,7 @@ func TestUnattendedUpdate_UnsearchableConfigDir_DoesNothing(t *testing.T) {
 		calls = append(calls, "check")
 		return &update.UpdateInfo{Available: true, CurrentVersion: Version, LatestVersion: "99.0.0"}, nil
 	}
-	deps.install = func(string) error { calls = append(calls, "install"); return nil }
+	deps.install = func(string, *update.FlipRecorder) error { calls = append(calls, "install"); return nil }
 	deps.ensureTimer = func() (update.TimerEnsureResult, error) {
 		calls = append(calls, "ensureTimer")
 		return update.TimerEnsureResult{Action: update.TimerActionNone}, nil
