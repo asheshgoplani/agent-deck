@@ -1651,6 +1651,9 @@ func (i *Instance) Start() (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
@@ -2081,6 +2084,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	defer release()
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
+	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
 	}
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
