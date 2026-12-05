@@ -1,0 +1,151 @@
+# Session links and error kinds (`internal/obs/links`)
+
+Part of the observability layer. For each agent-deck session, this package
+records:
+
+- the GitHub pull requests, issues and reviews its transcript mentions, and
+- how often the session hit each kind of error: API errors, rate or usage
+  limits, auth failures and failed tool calls.
+
+It stores only metadata. A link is kept as owner, repo and number, plus a
+canonical URL rebuilt from those parts. An error is kept as a kind, a count
+and two timestamps. Prompt text, tool input and output, error messages and
+transcript lines are never stored.
+
+## What is read
+
+| tool | transcript | how it is read | errors detected |
+|---|---|---|---|
+| `claude` | `<config>/projects/<slug>/<uuid>.jsonl` | tailed from a byte offset | `tool_result` blocks with `is_error`; `system`/`api_error` records (one per retry); the synthetic assistant record with `isApiErrorMessage` (`apiErrorStatus` + `error`) |
+| `codex` | `rollout-*.jsonl` | tailed from a byte offset | `event_msg` `error` and `stream_error`; tool outputs that start with `Error:`/`failed:` or report a non-zero `Exit code:` |
+| `pi` | session `.jsonl` | tailed from a byte offset | `toolResult` messages with `isError`; assistant turns with `stopReason: "error"` |
+| `gemini` | `tmp/<hash>/chats/session-*.json` | whole document reparsed when its size or mtime changes; error counts are totals and replace the stored ones | messages of type `error`; tool calls with status `error` |
+| `hermes`, `opencode`, others | | not read yet: `Scan` returns `ErrUnsupportedTool` | |
+
+Transcripts are opened read-only. Scanning never writes, renames or deletes
+them.
+
+A record counts as an error only when its structure marks it as one (a flag,
+a record type or an HTTP status). Message text is read only to sort such a
+record into `rate_limit`, `auth` or `api_error` when it has no status code.
+That text is never kept.
+
+## Error kinds
+
+| kind | meaning |
+|---|---|
+| `api_error` | API error that is not a limit or auth failure (overloaded, 5xx, stream disconnect) |
+| `rate_limit` | rate limit or plan usage limit (HTTP 429, "usage limit", quota) |
+| `auth` | authentication or authorization failure (HTTP 401/403, login required) |
+| `tool_error` | a tool call that reported failure |
+
+## Links
+
+A link is accepted only if it matches this pattern:
+
+```
+https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][#pullrequestreview-<id>]
+```
+
+The parts must follow GitHub's naming rules. The owner is letters, digits and
+single dashes (at most 39 characters, no leading or trailing dash). The repo is
+letters, digits, `.`, `_` and `-` (at most 100 characters, not `.` or `..`).
+The number is 1 to 10 digits and greater than 0, with no letter or digit
+right after it.
+
+The stored URL is rebuilt from the parts as
+`https://github.com/<owner>/<repo>/pull/<n>`, `.../issues/<n>`, or, for a
+review, `.../pull/<n>#pullrequestreview-<id>`. Owner and repo are lowercased.
+Query strings, sub-pages and every other fragment (`#issuecomment-...`,
+`#discussion_r...`) are dropped, so no free text from the transcript is
+stored.
+
+| kind | from |
+|---|---|
+| `pr` | `/pull/<n>` |
+| `issue` | `/issues/<n>` |
+| `review` | `/pull/<n>#pullrequestreview-<id>` (`number` is the PR number) |
+
+`first_seen` is the timestamp of the transcript record the link was first
+seen in. If the record has no timestamp, or its timestamp is in the future,
+the scan time is used instead.
+
+## Incremental scanning
+
+Each session has one cursor row. It holds the transcript path, the byte
+offset reached, the file's device and inode, its size and mtime, and a 64-bit
+FNV hash of its first 256 bytes (only the hash is stored, never the bytes).
+
+A scan starts from 0 instead of the stored offset when any of these is true:
+
+- the path changed;
+- the inode changed (the file was rotated);
+- the file is now shorter than the offset (it was truncated);
+- the first bytes no longer hash the same (it was rewritten in place).
+
+A scan stops at the last complete line. A trailing line with no newline yet
+is read again on the next scan. A line over 4 MiB is skipped.
+
+The rows a scan adds and its new cursor are written in one transaction.
+
+## Tables
+
+The caller passes in the database, normally the per-profile `trace.db`.
+`EnsureSchema` creates the tables. It is additive only (`CREATE ... IF NOT
+EXISTS`), with no CHECK constraints, so adding a kind later needs no
+migration.
+
+```sql
+obs_session_link  (session_id, kind, owner, repo, number, url, first_seen,
+                   PRIMARY KEY (session_id, url))
+obs_session_error (session_id, kind, count, first_at, last_at,
+                   PRIMARY KEY (session_id, kind))
+obs_scan_cursor   (session_id PRIMARY KEY, path, byte_offset, dev, ino, size,
+                   mtime_ns, head_len, head_hash, scanned_at)
+```
+
+Times are unix seconds.
+
+## Go API
+
+```go
+links.EnsureSchema(db *sql.DB) error
+links.Scan(ctx, db, links.Session{ID, Tool, TranscriptPath}) (newLinks, newErrors int, err error)
+links.Links(db, sessionID) ([]links.Link, error)        // oldest first
+links.Errors(db, sessionID) ([]links.ErrorCount, error) // most recent first
+links.Prune(db, olderThan time.Time) (int64, error)
+links.Supported(tool string) bool
+```
+
+`Scan` returns `(0, 0, nil)` when the transcript does not exist. It returns
+`ErrUnsupportedTool` for a tool it does not read, and an error for an empty
+session id.
+
+## Retention
+
+The plan keeps these rows for 90 days (`links.DefaultRetention`).
+`Prune(db, now - DefaultRetention)` deletes:
+
+- links first seen before the cutoff;
+- error rows last seen before the cutoff;
+- cursors not scanned since the cutoff.
+
+A live session keeps its cursor, so a pruned row does not come back from an
+unchanged transcript.
+
+## Performance
+
+A cold scan of a 10 MB Claude transcript has a budget of 200 ms, multiplied
+by `PERF_BUDGET_MULTIPLIER` (`TestPerf_Scan10MBTranscript`,
+`BenchmarkScan10MBTranscript`). The scan stays fast because each line is
+checked with byte markers first, and only lines with a GitHub URL or an error
+marker are decoded.
+
+## Not yet
+
+- The integration slice still needs to wire this in: create the tables in
+  `trace.db`, call `Scan` from the collector, and show the results in the
+  stats views.
+- Hermes (rows in its own `state.db`) and OpenCode (a tree of JSON files per
+  session) are not read.
+- Claude subagent transcripts (`<uuid>/subagents/*.jsonl`) are not scanned.
