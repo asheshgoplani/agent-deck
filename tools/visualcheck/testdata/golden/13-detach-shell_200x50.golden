@@ -16,7 +16,8 @@ SESSIONS                                                               │ PREVI
    ├─ ○ pi-idle pi                                                     │
    ├─ ◐ claude-i18n claude                                             │
   ▶└─ ○ shell-live shell                                               │
-  ▾ remotes/lab (0) · unreachable: host down · poll <age>              │
+  ▾ remotes/lab (0) · offline                                          │
+                                                                       │
                                                                        │
                                                                        │
                                                                        │
@@ -47,4 +48,3 @@ SESSIONS                                                               │ PREVI
                                                                        │
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 Session:  Enter  Attach  n/N  New/Quick  g  Group  R  Restart  H  Shell  o  Send  Q  Queue  c  Copy  V  Copy pane  x  Send │  r  Rename  M  Move  d  Delete  D  Close       ↑↓ Nav │ +/- Move │ q Quit
-✓ restarted into <version> (was <version>) (auto-dismiss in <age>)

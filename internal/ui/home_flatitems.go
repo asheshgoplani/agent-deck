@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -397,7 +398,12 @@ func (h *Home) captureSelectedItemIdentity() selectedItemIdentity {
 		return selectedItemIdentity{windowIndex: -1}
 	}
 
-	item := h.flatItems[h.cursor]
+	return identityForItem(h.flatItems[h.cursor])
+}
+
+// identityForItem is the stable identity of one row: what the cursor (or a
+// jump hint) points at, independent of the row's index.
+func identityForItem(item session.Item) selectedItemIdentity {
 	identity := selectedItemIdentity{windowIndex: -1}
 	switch item.Type {
 	case session.ItemTypeGroup:
@@ -482,8 +488,19 @@ func (h *Home) rebuildFlatItemsAt(now time.Time) {
 	// (remote_sync.go), once this rebuild has settled the filters.
 	defer h.noteRemoteHotTargets()
 	h.nextTimeFilterExpiry = time.Time{}
-	h.jumpMode = false
-	h.jumpBuffer = ""
+	// Jump hints are handed out by row position. A background rebuild (a
+	// tick in a grouped view, a storage reload, a remote poll) that leaves
+	// every hint on the same row must not close jump mode or drop the letters
+	// typed so far; close it only when a hint would now select another row.
+	if h.jumpMode {
+		before := jumpTargetIdentities(h.flatItems)
+		defer func() {
+			if !slices.Equal(before, jumpTargetIdentities(h.flatItems)) {
+				h.jumpMode = false
+				h.jumpBuffer = ""
+			}
+		}()
+	}
 
 	startStatusFilter, startTimeFilter := h.statusFilter, h.timeFilter
 	parentFolds, foldsFiltered := h.partitionParentFolds(now)

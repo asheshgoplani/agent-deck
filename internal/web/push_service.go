@@ -53,6 +53,9 @@ func (s pushSubscription) validate() error {
 	if sub.Endpoint == "" {
 		return fmt.Errorf("endpoint is required")
 	}
+	if err := validatePushEndpoint(sub.Endpoint); err != nil {
+		return err
+	}
 	if sub.Keys.P256DH == "" {
 		return fmt.Errorf("keys.p256dh is required")
 	}
@@ -278,7 +281,9 @@ type webPushSender interface {
 // gateway that never answers would block every later subscriber.
 const pushSendTimeout = 10 * time.Second
 
-var pushHTTPClient = &http.Client{Timeout: pushSendTimeout}
+// pushHTTPClient refuses non-public addresses at dial time
+// (push_endpoint_guard.go).
+var pushHTTPClient = newPushHTTPClient()
 
 type vapidPushSender struct {
 	subject    string
@@ -611,6 +616,9 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 	}
 
 	for _, sub := range subs {
+		if !p.sendableSubscription(ctx, sub) {
+			continue
+		}
 		if !shouldNotifySubscription(sub, tr) {
 			pushLog.Debug("push_skipped",
 				slog.String("endpoint", endpointForLog(sub.Endpoint)),
@@ -640,6 +648,26 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
 	}
+}
+
+// storedPushSubscriptionCheck is the send-time check; a test that sends to
+// an httptest server on loopback swaps it along with pushDialAllowed.
+var storedPushSubscriptionCheck = pushSubscription.validate
+
+// sendableSubscription re-checks a stored subscription before a send. A
+// file written by an older release, before endpoints were validated at
+// subscribe time, can hold an http, loopback or private endpoint; such an
+// entry is never sent to and is removed from the store.
+func (p *pushService) sendableSubscription(ctx context.Context, sub pushSubscription) bool {
+	err := storedPushSubscriptionCheck(sub)
+	if err == nil {
+		return true
+	}
+	pushLog.Warn("push_subscription_dropped",
+		slog.String("endpoint", endpointForLog(sub.Endpoint)),
+		slog.String("reason", err.Error()))
+	_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
+	return false
 }
 
 func (p *pushService) sendTestPush(ctx context.Context) {
@@ -676,6 +704,9 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 
 	pushLog.Debug("push_test_sending", slog.Int("subscribers", len(subs)))
 	for _, sub := range subs {
+		if !p.sendableSubscription(ctx, sub) {
+			continue
+		}
 		if !shouldNotifySubscription(sub, pushTransition{Status: "test"}) {
 			pushLog.Debug("push_test_skipped",
 				slog.String("endpoint", endpointForLog(sub.Endpoint)),

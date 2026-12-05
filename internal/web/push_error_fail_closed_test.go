@@ -104,6 +104,7 @@ func TestPushErrorForLog_PlainErrorKeepsText(t *testing.T) {
 // Both send-failure log lines use the fail-closed form for a sender error that
 // wraps a *url.Error carrying an upper-case, percent-encoded endpoint.
 func TestPushSendFailedLogsGenericErrorForURLCause(t *testing.T) {
+	skipStoredPushSubscriptionCheck(t)
 	capture := logassert.NewCapture()
 	orig := pushLog
 	pushLog = slog.New(capture)

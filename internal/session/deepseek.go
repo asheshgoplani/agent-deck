@@ -843,6 +843,28 @@ func (i *Instance) deepSeekHeadlessTaskRequiredError() error {
 		i.resolveDeepSeekProfile())
 }
 
+// deepSeekTaskLooksLikeOption reports whether a headless task would be read as
+// a command-line option rather than as the task.
+func deepSeekTaskLooksLikeOption(task string) bool {
+	return strings.HasPrefix(strings.TrimSpace(task), "-")
+}
+
+// deepSeekTaskError refuses a headless task that starts with '-'. The task is
+// the only positional on the dsh command line, and the launcher hands
+// unrecognized tokens to the booted app's own parser, which agent-deck does
+// not control, so there is no end-of-options marker both are known to honour.
+// Every other profile receives its prompt through the pane and returns nil.
+func (i *Instance) deepSeekTaskError(task string) error {
+	if i == nil || i.Tool != "deepseek" || i.deepSeekPromptDelivery() != DeepSeekPromptCommandLine {
+		return nil
+	}
+	if !deepSeekTaskLooksLikeOption(task) {
+		return nil
+	}
+	return fmt.Errorf("deepseek profile %q takes the task on the command line, and a task starting with '-' would be read as an option; reword it so it does not start with '-'",
+		i.resolveDeepSeekProfile())
+}
+
 // deepSeekStartCommand builds the launch command for a start or restart, with no
 // caller-supplied prompt in hand.
 //
@@ -856,6 +878,9 @@ func (i *Instance) deepSeekStartCommand() (string, error) {
 	task := strings.TrimSpace(i.DeepSeekTask)
 	if task == "" {
 		return "", i.deepSeekHeadlessTaskRequiredError()
+	}
+	if err := i.deepSeekTaskError(task); err != nil {
+		return "", err
 	}
 	command, _ := i.buildDeepSeekCommandWithPrompt(i.Command, task)
 	return command, nil
@@ -883,6 +908,11 @@ func (i *Instance) buildDeepSeekCommandWithPrompt(baseCommand, prompt string) (s
 		return command, false
 	}
 	if DeepSeekProfileMode(i.resolveDeepSeekProfile()) != deepSeekModeHeadless {
+		return command, false
+	}
+	// A task starting with '-' would be read as an option by dsh or the
+	// headless app; callers refuse it first (deepSeekTaskError).
+	if deepSeekTaskLooksLikeOption(trimmedPrompt) {
 		return command, false
 	}
 	i.DeepSeekTask = trimmedPrompt
@@ -982,6 +1012,9 @@ func (i *Instance) deepSeekRestartCommand() (string, error) {
 	task := strings.TrimSpace(i.DeepSeekTask)
 	if task == "" {
 		return "", i.deepSeekHeadlessTaskRequiredError()
+	}
+	if err := i.deepSeekTaskError(task); err != nil {
+		return "", err
 	}
 	command, _ := i.buildDeepSeekCommandWithPrompt(i.Command, task)
 	return command, nil
