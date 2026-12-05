@@ -343,8 +343,10 @@ func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots 
 		}
 		start := time.Now()
 		owners, _ := store.ClaudeSessionOwners()
-		SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: syncSince(store.LastSync(), start, maxLookback), Instances: owners})
-		if ctx.Err() == nil {
+		res := SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: syncSince(store.LastSync(), start, maxLookback), Instances: owners})
+		// A run with errors (a busy database, an unreadable file) keeps the
+		// old start, so the next run reads those files again.
+		if ctx.Err() == nil && len(res.Errors) == 0 {
 			store.setLastSync(start)
 		}
 		timer.Reset(interval)
