@@ -2232,7 +2232,7 @@ type ShellSettings struct {
 	// (e.g., 'eval "$(direnv hook bash)"')
 	InitScript string `toml:"init_script,omitempty"`
 
-	// IgnoreMissingEnvFiles silently ignores missing .env files (default: true)
+	// IgnoreMissingEnvFiles skips missing .env files with a pane warning instead of failing (default: true)
 	// When false, sessions will error if an env_file doesn't exist
 	IgnoreMissingEnvFiles *bool `toml:"ignore_missing_env_files,omitempty"`
 
