@@ -121,7 +121,7 @@ func WriteGeminiMCPSettings(enabledNames []string) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	if err := atomicfile.WriteFile(configFile, newData, 0600); err != nil {
+	if err := atomicfile.WritePrivate(configFile, newData); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 

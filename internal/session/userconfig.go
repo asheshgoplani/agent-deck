@@ -4947,11 +4947,12 @@ func SaveUserConfigWithIntent(config *UserConfig, allowSectionDrop bool) error {
 	// ATOMIC + DURABLE WRITE: Prevents data corruption on crash/power loss
 	// and preserves a dotfiles-managed config.toml symlink. The temp file is
 	// fsync'd before the rename and the parent dir is fsync'd after (see
-	// internal/atomicfile.WriteFileDurable). A symlinked config.toml is written
-	// through to its real target rather than replaced with a regular file.
+	// internal/atomicfile.WritePrivate, which also keeps the file at 0600 or
+	// stricter). A symlinked config.toml is written through to its real target
+	// rather than replaced with a regular file.
 	// ═══════════════════════════════════════════════════════════════════
 
-	if err := atomicfile.WriteFileDurable(configPath, buf.Bytes(), 0o600); err != nil {
+	if err := atomicfile.WritePrivate(configPath, buf.Bytes()); err != nil {
 		return fmt.Errorf("failed to finalize config save: %w", err)
 	}
 
