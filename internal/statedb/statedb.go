@@ -575,7 +575,12 @@ func (s *StateDB) Migrate() error {
 			cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 			cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 			cost_microdollars INTEGER NOT NULL DEFAULT 0,
-			budget_stop_triggered INTEGER NOT NULL DEFAULT 0
+			budget_stop_triggered INTEGER NOT NULL DEFAULT 0,
+			message_id TEXT NOT NULL DEFAULT '',
+			harness_session_id TEXT NOT NULL DEFAULT '',
+			project_path TEXT NOT NULL DEFAULT '',
+			account TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT ''
 		)
 	`); err != nil {
 		return fmt.Errorf("statedb: create cost_events: %w", err)
@@ -706,6 +711,16 @@ func (s *StateDB) Migrate() error {
 		// Triggers view (#2702): unit_kind arrived after the first build of the
 		// triggers table; a DB made by that build lacks it.
 		"ALTER TABLE triggers ADD COLUMN unit_kind TEXT NOT NULL DEFAULT ''",
+		// Token tracking for every transcript, not only deck sessions: the
+		// API message id (one row per message, across sessions and accounts),
+		// the harness's own session id, the project (record cwd), the
+		// account (config dir slot) and where the row came from
+		// (transcript|hook). Defaults keep legacy rows as they were.
+		"ALTER TABLE cost_events ADD COLUMN message_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN harness_session_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN project_path TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN account TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN source TEXT NOT NULL DEFAULT ''",
 	}
 	for _, stmt := range alterMigrations {
 		if _, err := tx.Exec(stmt); err != nil {
@@ -714,6 +729,14 @@ func (s *StateDB) Migrate() error {
 				return fmt.Errorf("statedb: alter migration: %w", err)
 			}
 		}
+	}
+
+	// One row per API message: a forked or resumed transcript repeats the
+	// records of the conversation it came from, and a worker home links its
+	// projects/ back to the account's, so the same message is read twice.
+	// Legacy rows have message_id '' and are not constrained.
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_events_message ON cost_events(message_id) WHERE message_id != ''`); err != nil {
+		return fmt.Errorf("statedb: create cost_events message index: %w", err)
 	}
 
 	// Sessions marked seen before acknowledged_at existed (or by an older

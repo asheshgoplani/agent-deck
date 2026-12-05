@@ -3,6 +3,7 @@ package costs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -31,27 +32,68 @@ func (s *Store) DB() *sql.DB {
 
 // WriteCostEvent inserts a cost event.
 func (s *Store) WriteCostEvent(ev CostEvent) error {
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(insertCostEventSQL, costEventArgs(ev)...)
+	return err
+}
+
+const insertCostEventSQL = `
 		INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
-			cache_read_tokens, cache_write_tokens, cost_microdollars)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.ID, ev.SessionID, ev.Timestamp.UTC().Format(time.RFC3339), ev.Model,
+			cache_read_tokens, cache_write_tokens, cost_microdollars,
+			message_id, harness_session_id, project_path, account, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+func costEventArgs(ev CostEvent) []any {
+	return []any{ev.ID, ev.SessionID, ev.Timestamp.UTC().Format(time.RFC3339), ev.Model,
 		ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens,
 		ev.CostMicrodollars,
-	)
-	return err
+		ev.MessageID, ev.HarnessSessionID, ev.ProjectPath, ev.Account, ev.Source}
+}
+
+// execer is a *sql.DB or a *sql.Tx.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// UpsertUsageTx stores one usage row once. A row for the same API message
+// (message_id) or the same id already stored is kept, and only its blank
+// project, account and harness session are filled in (a Stop hook row
+// learns them from a later transcript scan). It reports whether a new row
+// was written.
+func (s *Store) UpsertUsageTx(x execer, ev CostEvent) (bool, error) {
+	if x == nil {
+		x = s.db
+	}
+	var existing string
+	err := x.QueryRow(`SELECT id FROM cost_events WHERE id = ? OR (message_id != '' AND message_id = ?) LIMIT 1`,
+		ev.ID, ev.MessageID).Scan(&existing)
+	switch {
+	case err == nil:
+		_, uerr := x.Exec(`UPDATE cost_events SET
+			project_path = CASE WHEN project_path = '' THEN ? ELSE project_path END,
+			account = CASE WHEN account = '' THEN ? ELSE account END,
+			harness_session_id = CASE WHEN harness_session_id = '' THEN ? ELSE harness_session_id END,
+			message_id = CASE WHEN message_id = '' THEN ? ELSE message_id END
+			WHERE id = ?`, ev.ProjectPath, ev.Account, ev.HarnessSessionID, ev.MessageID, existing)
+		if uerr != nil && ev.MessageID != "" {
+			// message_id already owned by another row: leave it.
+			_, uerr = x.Exec(`UPDATE cost_events SET
+				project_path = CASE WHEN project_path = '' THEN ? ELSE project_path END,
+				account = CASE WHEN account = '' THEN ? ELSE account END
+				WHERE id = ?`, ev.ProjectPath, ev.Account, existing)
+		}
+		return false, uerr
+	case errors.Is(err, sql.ErrNoRows):
+		_, ierr := x.Exec(insertCostEventSQL, costEventArgs(ev)...)
+		return ierr == nil, ierr
+	default:
+		return false, err
+	}
 }
 
 // WriteCostEventTx inserts a cost event within a transaction.
 func (s *Store) WriteCostEventTx(tx *sql.Tx, ev CostEvent) error {
-	_, err := tx.Exec(`
-		INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
-			cache_read_tokens, cache_write_tokens, cost_microdollars)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.ID, ev.SessionID, ev.Timestamp.UTC().Format(time.RFC3339), ev.Model,
-		ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens,
-		ev.CostMicrodollars,
-	)
+	_, err := tx.Exec(insertCostEventSQL, costEventArgs(ev)...)
 	return err
 }
 

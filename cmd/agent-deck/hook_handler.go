@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/quota"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -1682,6 +1683,10 @@ type costEventFile struct {
 	MessageUUID string `json:"message_uuid,omitempty"`
 	// MessageID is the API message id; the cost event is keyed on it.
 	MessageID string `json:"message_id,omitempty"`
+	// Account is the config dir slot the transcript lives under and
+	// ProjectPath the record's cwd, so the row groups by account and project.
+	Account     string `json:"account,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
 }
 
 // stopHookPayload extracts transcript_path from the Stop hook payload.
@@ -1695,6 +1700,7 @@ type transcriptMessage struct {
 	UUID        string `json:"uuid"`
 	Type        string `json:"type"`
 	IsSidechain bool   `json:"isSidechain"`
+	CWD         string `json:"cwd"`
 	Message     struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
@@ -1776,6 +1782,8 @@ func writeCostEvent(instanceID string, rawPayload []byte) {
 		Timestamp:        ts,
 		MessageUUID:      msg.UUID,
 		MessageID:        msg.Message.ID,
+		Account:          costs.AccountForTranscript(cleanPath),
+		ProjectPath:      msg.CWD,
 	}
 
 	jsonData, err := json.Marshal(cf)

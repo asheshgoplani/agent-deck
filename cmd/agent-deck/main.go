@@ -1392,10 +1392,32 @@ func main() {
 						CacheReadTokens:  raw.CacheReadTokens,
 						CacheWriteTokens: raw.CacheWriteTokens,
 						CostMicrodollars: pricer.ComputeCost(raw.Model, raw.InputTokens, raw.OutputTokens, raw.CacheReadTokens, raw.CacheWriteTokens),
+						MessageID:        raw.MessageID,
+						ProjectPath:      raw.ProjectPath,
+						Account:          raw.Account,
+						Source:           "hook",
 					}
-					_ = costStore.WriteCostEvent(ev)
+					// A transcript sync may already hold this message.
+					_, _ = costStore.UpsertUsageTx(nil, ev)
 				}
 			}()
+		}
+
+		// Background token sync: the Stop hook sees only the last message
+		// of a turn and nothing at all while no deck process runs, so read
+		// the transcripts of every account on a timer (files changed in the
+		// last two days; each message is stored once).
+		syncInterval := 30 * time.Minute
+		if userCfg != nil {
+			syncInterval = userCfg.Costs.GetSyncInterval()
+		}
+		if syncInterval > 0 {
+			syncCtx, syncCancel := context.WithCancel(context.Background())
+			defer syncCancel()
+			home, _ := os.UserHomeDir()
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, func() []costs.ClaudeRoot {
+				return costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
+			}, time.Minute, syncInterval, 48*time.Hour)
 		}
 
 		// Run retention cleanup on startup
