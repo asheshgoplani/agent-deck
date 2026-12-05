@@ -224,6 +224,11 @@ def ledger_parent_pi_child(rig):
     records, turns = tool_turns(rig, rig.child)
     stats = json.loads(rig.cli('inbox', 'stats', '--json', '--all').stdout)
     wakes = sum(s.get('wakeups_urgent', 0) for s in stats if s.get('parent') == rig.parent)
+    # Each run rings the parent once. The second run lands while the parent is
+    # mid-turn (UserPromptSubmit, no Stop), so the idle gate holds that wake
+    # back and counts it as gated (#3131); the run still reaches the parent in
+    # its next prompt, checked above. A wake that goes missing fails this.
+    gated = sum(s.get('wakeups_gated', 0) for s in stats if s.get('parent') == rig.parent)
     contexts = [after_first, after_second]
     return [check('parent_enrolled', enrolled, True),
             check('two_turns', [row.get('text') for row in turns], [first, second]),
@@ -234,7 +239,7 @@ def ledger_parent_pi_child(rig):
             check('ledger_first_run_shown_once', [shown(c) for c in contexts], [1, 1]),
             check('ledger_turn_ids_in_prompt', [('#' + row['id'].upper()[-6:]) in c for row, c in zip(turns, contexts)], [True, True]),
             check('nothing_repeats_later', shown(later), 0),
-            check('urgent_woken_twice', wakes, 2)], {
+            check('urgent_woken_once_then_gated_busy', [wakes, gated], [1, 1])], {
                 'records': records, 'stats': stats, 'markers': markers,
                 'contexts': {'after_first': after_first, 'after_second': after_second, 'later': later}}
 
