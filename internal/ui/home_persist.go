@@ -40,7 +40,11 @@ func (h *Home) applySavedLayoutSettings(ui session.UISettings) {
 // instance membership does not match h.instances or if any row carries an
 // unknown/invalid persisted status, signaling the caller to fall back to a
 // full reload before mutating any in-memory state.
-func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult) bool {
+//
+// acks is the acknowledged column per instance ID, read with the snapshot; a
+// waiting row follows it exactly as in the full load. A missing entry reads
+// as not acknowledged, which is also what the full load does.
+func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult, acks map[string]bool) bool {
 	if snap == nil {
 		return false
 	}
@@ -76,7 +80,7 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 	changed := false
 	for i, row := range snap.Instances {
 		inst := targets[i]
-		if inst.ApplyObservedStatus(statuses[i]) {
+		if inst.ApplyObservedStatus(statuses[i], acks[row.ID]) {
 			changed = true
 		}
 		if inst.ApplyObservedLastAccessed(row.LastAccessed) {
@@ -104,14 +108,16 @@ func (h *Home) applyObservedSnapshotInPlace(snap *statedb.RegistrySnapshotResult
 // bumps reloadVersion to invalidate in-flight background saves, and issues one
 // ordered sessionLoadCmd (issue #3420).
 func (h *Home) startWatcherReload() tea.Cmd {
-	h.storageReloadInFlight = true
 	h.storageReloadDirty = false
 	h.reloadMu.Lock()
 	h.isReloading = true
 	h.reloadVersion++
 	h.reloadMu.Unlock()
 	state := h.preserveState()
-	return h.sessionLoadCmd(&state, false)
+	cmd := h.sessionLoadCmd(&state, false)
+	h.storageReloadGateSeq = h.sessionLoadSequence
+	h.storageReloadInFlight = true
+	return cmd
 }
 
 // loadSessions loads sessions from storage and initializes the pool
@@ -125,7 +131,15 @@ func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd
 	h.sessionLoadSequence++
 	sequence := h.sessionLoadSequence
 	h.lastStartedLoadSeq = sequence
-	h.storageReloadInFlight = h.lastFinishedLoadSeq < h.lastStartedLoadSeq
+	// Only a watcher reload arms the reload gate (startWatcherReload). A load
+	// started while the gate is armed supersedes the watcher load, so it takes
+	// the gate over: the gate stays armed until the newest load completes. A
+	// load started with the gate clear (initial load, ctrl+r, import) does not
+	// arm it, so a later storage change still starts its own reload at once
+	// and the older load is dropped as stale when it arrives (issue #3420).
+	if h.storageReloadInFlight {
+		h.storageReloadGateSeq = sequence
+	}
 	storage, watcher := h.storage, h.storageWatcher
 	var issuedTicket storageLoadTicket
 	if watcher != nil {

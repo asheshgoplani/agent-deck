@@ -786,9 +786,15 @@ func ParsePersistedStatus(raw string) (Status, bool) {
 // reconciling tmux acknowledgment and transient probe clocks to match the full
 // load path (LoadWithGroupsSnapshot / convertToInstances / CarryOverReloadState).
 // Even when the persisted status matches i.Status, tmux acknowledgment is
-// reconciled so drifted acknowledgment state is restored. Reports whether
-// status or tmux acknowledgment changed.
-func (i *Instance) ApplyObservedStatus(next Status) bool {
+// reconciled so drifted acknowledgment state is restored.
+//
+// persistedAck is the row's acknowledged column (the user's "seen" mark, kept
+// outside the registry snapshot). As in the full load, it decides a waiting
+// row: acknowledged stays seen, unacknowledged becomes unseen. Ignoring it
+// would turn a waiting session the user just looked at back to waiting on the
+// next unrelated observation write. Reports whether status or tmux
+// acknowledgment changed.
+func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
 	if i == nil {
 		return false
 	}
@@ -813,12 +819,19 @@ func (i *Instance) ApplyObservedStatus(next Status) bool {
 	ackChanged := false
 	if tmuxSess != nil {
 		switch next {
-		case StatusRunning, StatusStarting, StatusWaiting:
-			// Running/starting is authoritative (never acknowledged); a
-			// waiting observation reconciles to unseen (matching
-			// convertToInstances), including when status is unchanged but
-			// tmux acknowledgment drifted.
+		case StatusRunning, StatusStarting:
+			// Running/starting is authoritative (never acknowledged), as in
+			// the full load, which ignores the acknowledged column for them.
 			ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
+		case StatusWaiting:
+			// A waiting row follows its persisted seen mark, matching the full
+			// load (convertToInstances rebuilds waiting as unseen, then
+			// ApplySharedAcknowledged(true) when the acknowledged column is set).
+			if persistedAck {
+				ackChanged = tmuxSess.ReconcileAcknowledged(true, false)
+			} else {
+				ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
+			}
 		case StatusIdle:
 			// Idle reconciles to acknowledged even when status is unchanged so
 			// an unacknowledged tmux session matches the full-load path.

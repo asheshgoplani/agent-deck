@@ -409,8 +409,9 @@ type Home struct {
 	err                   error
 	errTime               time.Time  // When error occurred (for auto-dismiss)
 	isReloading           bool       // Visual feedback during auto-reload
-	storageReloadInFlight bool       // Mirrors lastFinishedLoadSeq < lastStartedLoadSeq (issue #3420)
-	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight load into one trailing reload
+	storageReloadInFlight bool       // Mirrors lastFinishedLoadSeq < storageReloadGateSeq (issue #3420)
+	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight watcher reload into one trailing reload
+	storageReloadGateSeq  uint64     // Sequence of the load that owns the watcher reload gate; only a watcher reload (or a load superseding one) arms it
 	lastStartedLoadSeq    uint64     // Monotonic sequence of every full load start
 	lastFinishedLoadSeq   uint64     // Highest sequence whose completion has been delivered
 	initialLoading        bool       // True until first loadSessionsMsg received (shows splash screen)
@@ -2597,7 +2598,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.loadSequence > h.lastFinishedLoadSeq {
 			h.lastFinishedLoadSeq = msg.loadSequence
 		}
-		h.storageReloadInFlight = h.lastFinishedLoadSeq < h.lastStartedLoadSeq
+		h.storageReloadInFlight = h.lastFinishedLoadSeq < h.storageReloadGateSeq
 		trailingReload := false
 		if !h.storageReloadInFlight {
 			trailingReload = h.storageReloadDirty
@@ -4306,8 +4307,8 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// on the existing Instances without reconstructing the registry or
 		// resetting transient probe throttles.
 		if h.storageWatcher != nil {
-			fullReload, obs, obsVer, obsEpoch := h.storageWatcher.peekPending()
-			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs) {
+			fullReload, obs, obsAcks, obsVer, obsEpoch := h.storageWatcher.peekPending()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks) {
 				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
 				return h, listenForReloads(h.storageWatcher)
 			}

@@ -171,18 +171,31 @@ esac
 	return h, storage, w, loadedErr, loadedActive, callsPath
 }
 
-func countFakeTmuxCalls(t *testing.T, callsPath string) int {
+// fakeTmuxCallsFor returns the fake tmux invocations that target inst's own
+// tmux session. The calls file is shared by every tmux exec in the test
+// binary (the fake is found through PATH), so counting every line also
+// counted unrelated listings and leftover async calls; on CI that made the
+// warm-throttle assertions flaky (F3 of the #3425 review). Probes of inst
+// always name its unique session, so only those lines prove a probe.
+func fakeTmuxCallsFor(t *testing.T, callsPath string, inst *session.Instance) []string {
 	t.Helper()
+	require.NotNil(t, inst)
+	ts := inst.GetTmuxSession()
+	require.NotNil(t, ts, "instance %s has no tmux session to match probes against", inst.ID)
+	name := ts.TmuxName()
+	require.NotEmpty(t, name)
 	raw, err := os.ReadFile(callsPath)
 	if os.IsNotExist(err) {
-		return 0
+		return nil
 	}
 	require.NoError(t, err)
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return 0
+	var calls []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.Contains(line, name) {
+			calls = append(calls, line)
+		}
 	}
-	return len(strings.Split(trimmed, "\n"))
+	return calls
 }
 
 // TestIssue3420_ObservationOnlyChangeAppliesInPlaceWithoutFullReload verifies
@@ -198,7 +211,7 @@ func TestIssue3420_ObservationOnlyChangeAppliesInPlaceWithoutFullReload(t *testi
 	require.NoError(t, os.WriteFile(callsPath, nil, 0o600))
 	// Control: while throttle is warm, a second UpdateStatus spawns 0 probes.
 	require.NoError(t, errInst.UpdateStatus())
-	require.Equal(t, 0, countFakeTmuxCalls(t, callsPath), "control: warm error throttle should skip probes")
+	require.Empty(t, fakeTmuxCallsFor(t, callsPath, errInst), "control: warm error throttle should skip probes")
 
 	// 1. Commit an observation-only WriteLastActivityAt on activeInst.
 	obsActivity := time.Now().Truncate(time.Second)
@@ -218,7 +231,7 @@ func TestIssue3420_ObservationOnlyChangeAppliesInPlaceWithoutFullReload(t *testi
 	// Warm throttle on errInst must still skip probes.
 	require.NoError(t, os.WriteFile(callsPath, nil, 0o600))
 	require.NoError(t, errInst.UpdateStatus())
-	require.Equal(t, 0, countFakeTmuxCalls(t, callsPath), "warm error throttle was reset by observation-only write")
+	require.Empty(t, fakeTmuxCallsFor(t, callsPath, errInst), "warm error throttle was reset by observation-only write")
 
 	// Settled: no further signal until another write occurs.
 	w.checkAndNotify()
@@ -381,7 +394,7 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 			reloadedErr := h.getInstanceByID(errInst.ID)
 			require.NotNil(t, reloadedErr)
 			require.NoError(t, reloadedErr.UpdateStatus())
-			require.Equal(t, 0, countFakeTmuxCalls(t, callsPath), "unchanged error instance should retain warm throttle across unrelated structural reload")
+			require.Empty(t, fakeTmuxCallsFor(t, callsPath, reloadedErr), "unchanged error instance should retain warm throttle across unrelated structural reload")
 		})
 	}
 
@@ -410,7 +423,7 @@ func TestIssue3420_StructuralChangesTriggerFullReload(t *testing.T) {
 		// Because errInst had a genuine spawn change, old probe throttle must NOT
 		// carry over: UpdateStatus must probe tmux again.
 		require.NoError(t, reloadedErr.UpdateStatus())
-		require.Greater(t, countFakeTmuxCalls(t, callsPath), 0, "genuine spawn change must invalidate carried probe throttle")
+		require.NotEmpty(t, fakeTmuxCallsFor(t, callsPath, reloadedErr), "genuine spawn change must invalidate carried probe throttle")
 	})
 }
 
@@ -727,37 +740,42 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		require.Equal(t, "after-handover-change", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
 	})
 
-	t.Run("earlier_non_watcher_load_does_not_clear_newer_watcher_gate", func(t *testing.T) {
+	t.Run("earlier_non_watcher_load_does_not_gate_newer_watcher_reload", func(t *testing.T) {
 		h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
 		loads := newIssue3420LoadCapture(h)
 		db := storage.GetDB()
 
-		// Start a non-watcher load first while no watcher reload is active.
+		// A non-watcher load (import / ctrl+r / initial) does not arm the
+		// watcher reload gate (F1 of the #3425 review: arming it hung
+		// TestStorageWatcherAccountOneRefreshComposition and let the late
+		// old load apply as current).
 		emitted1 := loads.update(t, importReloadMsg{})
-		require.True(t, h.storageReloadInFlight, "every full load participates in the in-flight gate")
+		require.False(t, h.storageReloadInFlight, "a non-watcher load must not arm the watcher reload gate")
 		require.Len(t, emitted1, 1)
 		load1Msg := runLoadCmd(t, emitted1[0])
 
-		// Now a structural change starts a newer watcher reload.
+		// A structural change starts its own watcher reload right away.
 		_, err := db.DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "newer-watcher-load", activeInst.ID)
 		require.NoError(t, err)
 		w.checkAndNotify()
 		requireWatcherSignal(t, w)
 		emitted2 := loads.update(t, storageChangedMsg{})
+		require.Len(t, emitted2, 1, "storage change while only a non-watcher load is outstanding must start a reload")
 		require.True(t, h.storageReloadInFlight)
-		require.Empty(t, emitted2, "storage change during any load should be coalesced")
-		require.True(t, h.storageReloadDirty)
+		require.False(t, h.storageReloadDirty)
+		load2Msg := runLoadCmd(t, emitted2[0])
 
-		// The non-watcher completion drains the dirty episode into one watcher load.
-		trailing := loads.update(t, load1Msg)
-		require.Len(t, trailing, 1)
-		load2Msg := runLoadCmd(t, trailing[0])
-
-		// Newer watcher load completes and clears gate.
+		// The newer watcher load completes first and clears the gate.
 		require.Empty(t, loads.update(t, load2Msg))
 		require.False(t, h.storageReloadInFlight)
 		require.False(t, h.isReloading)
 		require.Equal(t, "newer-watcher-load", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
+
+		// The older non-watcher load arrives late: it is stale and must not
+		// revert the newer state or start another load.
+		require.Empty(t, loads.update(t, load1Msg))
+		require.False(t, h.storageReloadInFlight)
+		require.Equal(t, "newer-watcher-load", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe(), "late older load reverted newer state")
 	})
 }
 
@@ -1057,7 +1075,7 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 	}
 
 	for step, opByte := range ops {
-		op := int(opByte) % 13
+		op := int(opByte) % 14
 		switch op {
 		case 0: // Observation write: last_activity_at
 			if id := pickID(); id != "" {
@@ -1174,6 +1192,14 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 					nextBaseTime.Unix(), inst.ID)
 				require.NoError(t, err)
 			}
+		case 13: // The user looks at a waiting session (attach / notification switch)
+			for _, inst := range h.instances {
+				if inst.GetStatusThreadSafe() == session.StatusWaiting && inst.GetTmuxSession() != nil {
+					inst.AcknowledgeVisit()
+					require.NoError(t, db.SetAcknowledged(inst.ID, true))
+					break
+				}
+			}
 		}
 	}
 
@@ -1207,8 +1233,6 @@ converged:
 	// Invariant 1: reload gate and loading indicators are completely clear.
 	require.False(t, h.storageReloadInFlight, "storageReloadInFlight must clear after convergence")
 	require.Equal(t, h.lastStartedLoadSeq, h.lastFinishedLoadSeq, "every started full load must have a delivered completion")
-	require.Equal(t, h.lastFinishedLoadSeq < h.lastStartedLoadSeq, h.storageReloadInFlight,
-		"in-flight state must match the monotonic counter relation")
 	require.False(t, h.storageReloadDirty, "storageReloadDirty must clear after convergence")
 	require.False(t, h.isReloading, "isReloading must clear after convergence")
 
@@ -1291,10 +1315,50 @@ func FuzzIssue3420_RandomSequenceAlwaysConverges(f *testing.F) {
 	f.Add(int64(2), []byte{3, 7, 5, 7, 10, 6, 7, 9, 2, 7, 8})
 	f.Add(int64(3), []byte{1, 2, 0, 7, 4, 7, 9, 3, 7, 8, 8})
 	f.Add(int64(4), []byte{3, 7, 11, 3, 7, 8, 9, 12, 7, 11, 8, 8})
+	f.Add(int64(5), []byte{7, 13, 1, 7, 12, 7, 13, 0, 7, 8})
 	f.Fuzz(func(t *testing.T, seed int64, ops []byte) {
 		if len(ops) > 64 {
 			ops = ops[:64]
 		}
 		runIssue3420RandomConvergenceSequence(t, seed, ops)
 	})
+}
+
+// TestIssue3420_ObservationKeepsAcknowledgedWaitingSession covers F2 of the
+// #3425 review: the user looks at a waiting session (attach or notification
+// switch: AcknowledgeVisit plus the persisted acknowledged column). Before the
+// TUI persists idle, an unrelated observation-only write (here last_accessed)
+// runs the in-place path. The persisted row is still waiting, but its seen
+// mark is set, so the session must stay acknowledged, exactly as a full load
+// rebuilds it.
+func TestIssue3420_ObservationKeepsAcknowledgedWaitingSession(t *testing.T) {
+	h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+	db := storage.GetDB()
+	require.Equal(t, session.StatusWaiting, activeInst.GetStatusThreadSafe())
+	require.NotNil(t, activeInst.GetTmuxSession())
+
+	// The user acknowledges the waiting session (home.go attach path).
+	activeInst.AcknowledgeVisit()
+	require.NoError(t, db.SetAcknowledged(activeInst.ID, true))
+	require.True(t, activeInst.GetTmuxSession().IsAcknowledged(), "precondition: acknowledged")
+	// The ack write is not a registry change: no reload is pending.
+	w.checkAndNotify()
+	requireNoWatcherSignal(t, w)
+
+	// An observation-only write lands while the row is still waiting.
+	seqBefore := h.sessionLoadSequence
+	_, err := db.DB().Exec("UPDATE instances SET last_accessed = ? WHERE id = ?", time.Now().Add(time.Minute).Unix(), activeInst.ID)
+	require.NoError(t, err)
+	w.checkAndNotify()
+	requireWatcherSignal(t, w)
+	_, _ = h.Update(storageChangedMsg{})
+	require.Equal(t, seqBefore, h.sessionLoadSequence, "observation-only write must stay on the in-place path")
+	require.True(t, activeInst.GetTmuxSession().IsAcknowledged(),
+		"in-place waiting observation reset the user's acknowledgment (full load keeps it)")
+
+	// Parity: a fresh full load from the same rows also keeps it acknowledged.
+	_, _ = h.Update(h.sessionLoadCmd(nil, false)())
+	reloaded := h.getInstanceByID(activeInst.ID)
+	require.NotNil(t, reloaded)
+	require.True(t, reloaded.GetTmuxSession().IsAcknowledged(), "full load must keep the acknowledged waiting session seen")
 }
