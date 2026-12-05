@@ -216,7 +216,7 @@ agent-deck also edits your agent tools' own config files (see the next section).
 | `~/.kimi-code/config.toml` | `0600` |
 | `~/.hermes/config.yaml` | `0600` |
 
-If you keep API keys in them, also keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists.
+If you keep API keys in them, also keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists, and when it has to create one of these folders it creates it at `0755` (`~/.kimi-code` at `0700`). The files inside stay `0600`, so others can see their names but not read them.
 
 Check and fix modes:
 
