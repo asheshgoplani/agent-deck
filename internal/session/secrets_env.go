@@ -177,7 +177,7 @@ func (i *Instance) offloadEnvExportsSplit(kind string, e envExports) (load, appl
 
 // secretEnvFilePrefix starts the body of every launch env file that holds
 // secret values; sweepSecretLaunchEnvFiles finds them by it.
-const secretEnvFilePrefix = "__agentdeck_secret_env_"
+const secretEnvFilePrefix = "__agentdeck_secret_env_" //nolint:gosec // G101: file marker name, not a credential
 
 // secretEnvFileBody is the content of a secret launch env file: it only
 // defines fn, the layer's exports. Sourcing it changes no variable, so the

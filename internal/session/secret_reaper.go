@@ -10,7 +10,7 @@ import (
 // secretReaperScript sleeps for $1 seconds, then deletes the remaining
 // arguments. The paths are passed as separate argv words, never spliced into
 // the script, so nothing in them is interpreted.
-const secretReaperScript = `sleep "$1"; shift; command -p rm -f -- "$@"`
+const secretReaperScript = `sleep "$1"; shift; command -p rm -f -- "$@"` //nolint:gosec // G101: shell script text, not a credential
 
 // startDetachedSecretReaper starts a detached process (its own session, no
 // terminal, stdio closed) that deletes paths once delay has passed. It does
