@@ -1121,11 +1121,9 @@ Share MCP processes across sessions via Unix sockets.
 ```toml
 [mcp_pool]
 enabled = false             # Enable socket pooling
-auto_start = true           # Start pool on launch
 pool_all = false            # Pool ALL MCPs
 exclude_mcps = []           # Exclude from pool_all
 fallback_to_stdio = true    # Fallback if socket fails
-show_pool_status = true     # Show 🔌 indicator
 ```
 
 | Key | Type | Default | Description |
@@ -1134,6 +1132,8 @@ show_pool_status = true     # Show 🔌 indicator
 | `pool_all` | bool | `false` | Pool all available MCPs. |
 | `exclude_mcps` | array | `[]` | MCPs to exclude when `pool_all=true`. |
 | `fallback_to_stdio` | bool | `true` | Use stdio if socket unavailable. |
+
+**Deprecated, no effect:** `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand` and `socket_wait_timeout` still load but change nothing (the pool starts whenever `enabled = true`, and quitting the TUI asks whether to stop it). Loading a config that sets one logs a `config_key_ignored` warning; remove them.
 
 **Benefits:** 30 sessions x 5 MCPs = 150 processes -> 5 shared processes (90% memory savings).
 

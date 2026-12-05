@@ -62,6 +62,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[mcps.*] Section](#mcps-section)
 - [[tools.*] Section](#tools-section)
 - [Path Resolution](#path-resolution)
+- [Deprecated Keys](#deprecated-keys)
 - [Data Locations](#data-locations)
 
 ## Top-Level
@@ -1729,11 +1730,9 @@ Share MCP processes across sessions via Unix sockets.
 ```toml
 [mcp_pool]
 enabled = false             # Enable socket pooling
-auto_start = true           # Start pool on launch
 pool_all = false            # Pool ALL MCPs
 exclude_mcps = []           # Exclude from pool_all
 fallback_to_stdio = true    # Fallback if socket fails
-show_pool_status = true     # Show 🔌 indicator
 ```
 
 | Key | Type | Default | Description |
@@ -1742,6 +1741,8 @@ show_pool_status = true     # Show 🔌 indicator
 | `pool_all` | bool | `false` | Pool all available MCPs. |
 | `exclude_mcps` | array | `[]` | MCPs to exclude when `pool_all=true`. |
 | `fallback_to_stdio` | bool | `true` | Use stdio if socket unavailable. |
+
+**Deprecated, no effect:** `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand` and `socket_wait_timeout` still load but change nothing (the pool starts whenever `enabled = true`, and quitting the TUI asks whether to stop it). Loading a config that sets one logs a `config_key_ignored` warning; remove them.
 
 **Benefits:** 30 sessions x 5 MCPs = 150 processes -> 5 shared processes (90% memory savings).
 
@@ -1931,6 +1932,20 @@ All `env_file` and `env_files` path values support the following formats:
 | Relative path | `.env`, `config/.env` | Resolved relative to the session's working directory. Sourced only when that folder is trusted under [`[security]`](#security-section) (always true on an install from before v1.16.34, where `auto_trust_folders` stays on); otherwise skipped with a pane warning |
 
 Environment variable expansion (`$HOME`, `$USER`, `${VAR}`, etc.) is applied before determining whether a path is absolute or relative. This means `$HOME/.env` correctly resolves to an absolute path rather than being treated as relative.
+
+## Deprecated Keys
+
+These keys still load, so an older config.toml keeps working and saving the
+config keeps them, but they change nothing. Loading a config that sets one logs
+a `config_key_ignored` warning naming the key. Remove them.
+
+| Key | Why it has no effect |
+|-----|----------------------|
+| `[mcp_pool]` `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand`, `socket_wait_timeout` | The pool starts whenever `enabled = true`; quitting the TUI asks whether to stop it. |
+| `[hermes]` `dashboard_url`, `api_token_env` (also under `[groups.<name>.hermes]` and `[conductors.<name>.hermes]`) | No Hermes dashboard integration reads them. |
+| `[openclaw]` `auto_sync` | Never wired to TUI startup; run `agent-deck openclaw sync`. |
+| `[costs]` `currency` | Costs are always shown in USD. |
+| `[watcher.alerts]` (`enabled`, `channels`, `debounce_minutes`) | No alerts bridge reads it. |
 
 ## Complete Example
 
