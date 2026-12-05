@@ -121,7 +121,7 @@ func newUnattendedHarness(t *testing.T, info *update.UpdateInfo) *unattendedHarn
 			return "/usr/local/bin/agent-deck", "", false, nil
 		},
 		preflight: func() error { h.calls = append(h.calls, "preflight"); return nil },
-		install: func(latest string) error {
+		install: func(latest string, _ *update.FlipRecorder) error {
 			h.calls = append(h.calls, "install "+latest)
 			return nil
 		},

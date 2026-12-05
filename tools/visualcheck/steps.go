@@ -227,12 +227,14 @@ func stepRemoteUnreachable(w *widthRun) error {
 		if err != nil {
 			return false, err
 		}
-		return strings.Contains(pane, "Unreachable: host down") &&
+		// The lab host never resolves: once its poll and its link probe
+		// have both failed it is offline (internal/ui/remote_offline.go).
+		return strings.Contains(pane, "Offline (never reached)") &&
 			!strings.Contains(pane, "(last checked never)"), nil
 	}, 15*time.Second); err != nil {
 		return fmt.Errorf("remote poll and version check never both settled: %w", err)
 	}
-	if err := waitScreen(w, 5*time.Second, "Unreachable: host down"); err != nil {
+	if err := waitScreen(w, 5*time.Second, "Offline (never reached)"); err != nil {
 		return err
 	}
 	w.capture("18-remote-unreachable")
@@ -635,6 +637,14 @@ func stepDetachShell(w *widthRun) error {
 	}, 8*time.Second); err != nil {
 		return fmt.Errorf("preview never refreshed to shell-live's post-clear pane after detach: %w\nlast frame:\n%s", err, last)
 	}
+	// The "restarted into" toast from stepUpdateBanner auto-dismisses 5s after
+	// the restart. Steps 12 and 13 take anywhere from a few seconds to well
+	// over five depending on machine load, so a frame captured here either
+	// has the toast or does not. Wait for it to clear, as 14-fork does, so
+	// the golden never depends on how long the steps took.
+	if err := waitRestartToastGone(w, 15*time.Second); err != nil {
+		return err
+	}
 	w.capture("13-detach-shell")
 	return nil
 }
@@ -681,19 +691,20 @@ func stepFork(w *widthRun) error {
 		if w.spec.width == 80 {
 			// The 24-line preview has no room to show the client's output.
 			return strings.Contains(pane, "claude-waiting (fork)  ◐ waiting") &&
+				forkRowWaiting(pane) &&
 				strings.Contains(pane, "Status:  clean"), nil
 		}
 		return strings.Contains(pane, "claude-waiting (fork)  ◐ waiting") &&
+			forkRowWaiting(pane) &&
 			strings.Contains(pane, "Claude Code synthetic fixture") &&
 			!strings.Contains(pane, "Starting Claude session..."), nil
 	}, 30*time.Second); err != nil {
 		return fmt.Errorf("forked client did not settle: %w", err)
 	}
 	// The "restarted into" footer toast from stepUpdateBanner dismisses itself
-	// 5s after the restart. 13-detach-shell's golden is captured with it up and
-	// this one without; on a fast run the fork settles inside that window and
-	// the frame picks the toast up, on a slow one it does not. Wait for it to
-	// clear so the frame never depends on how long the steps took.
+	// 5s after the restart. On a fast run the fork settles inside that window
+	// and the frame would pick the toast up, on a slow one it would not. Wait
+	// for it to clear so the frame never depends on how long the steps took.
 	if err := waitRestartToastGone(w, 15*time.Second); err != nil {
 		return err
 	}
@@ -733,6 +744,23 @@ func stepTriggers(w *widthRun) error {
 	}
 	w.capture("22-triggers")
 	return closeScreen(w, "NOISE")
+}
+
+// forkRowWaiting reports whether the selected fork's row in the session list
+// shows the waiting glyph. The preview header reads the fork's status on its
+// own path and can say "◐ waiting" while the row and the status counters
+// still show it idle, so a frame taken on the preview alone can carry the
+// idle row (seen at 80x24 on a loaded machine).
+func forkRowWaiting(pane string) bool {
+	for _, line := range strings.Split(pane, "\n") {
+		// Only the list column: the preview column on the same line can
+		// carry its own "◐ waiting".
+		list, _, _ := strings.Cut(line, "│")
+		if strings.Contains(list, "▶") && strings.Contains(list, "[for") {
+			return strings.Contains(list, "◐")
+		}
+	}
+	return false
 }
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }

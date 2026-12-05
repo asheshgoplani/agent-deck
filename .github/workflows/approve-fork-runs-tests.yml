@@ -1,0 +1,47 @@
+# Tests for the fork-run approval: scripts/maintainer/approve-fork-runs.sh
+# against a stub gh, approve-fork-runs.yml with a stub script (a dry-run
+# report that can never pass --approve and has no write permission), and a
+# scan of every workflow proving each repo-local script it runs
+# is in the script's SENSITIVE_RE (so a new CI script cannot silently become
+# auto-approvable). Plain bash and node, no live GitHub calls, read-only token.
+#
+# Runs on any workflow change, because a new `run:` step anywhere can add a
+# script the regex must cover, plus nightly as a backstop.
+name: Approve fork runs tests
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'scripts/maintainer/approve-fork-runs.sh'
+      - 'tests/ci/approve-fork-runs.test.sh'
+      - 'tests/ci/approve-fork-runs-sensitive.test.cjs'
+      - 'tests/ci/approve-fork-runs-workflow.test.cjs'
+      - 'Makefile'
+      - '**/package.json'
+  workflow_dispatch: {}
+  schedule: [{ cron: '23 3 * * *' }]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: approve-fork-runs checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Script tests (stub gh)
+        run: bash tests/ci/approve-fork-runs.test.sh
+
+      - name: Workflow and sensitive-path tests
+        run: node --test tests/ci/approve-fork-runs-sensitive.test.cjs tests/ci/approve-fork-runs-workflow.test.cjs

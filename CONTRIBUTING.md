@@ -175,6 +175,33 @@ make run        # Run directly
 AGENTDECK_DEBUG=1 agent-deck
 ```
 
+## Docs stay in sync with the code
+
+Some docs come from the code, and CI checks the rest against it (`tools/docsgen`, the
+`Docs sync` workflow). One command fixes what can be fixed automatically:
+
+```bash
+make docs          # regenerate docs/reference/cli.md and config-keys.md, then report drift
+make docs-check    # what CI runs: fail on any drift, change nothing
+```
+
+- **Changed a command, subcommand, flag or help text?** Run `make docs` and commit
+  `docs/reference/cli.md`. It is every command's `--help`, crawled from a fresh build of the
+  binary in a temporary HOME (version string and paths scrubbed).
+- **Added a config key?** Document it in `skills/agent-deck/references/config-reference.md`,
+  then `make docs` (it rewrites `docs/reference/config-keys.md`). Keys that were undocumented
+  when the check began are listed in `tools/docsgen/undocumented-config-keys.txt`; that list
+  only shrinks. Never add a line to it.
+- **Added a built-in tool?** Give it a row, with its `-c` name, in the table in
+  `docs/guide/tools.md`.
+- **A doc names a command or flag that does not exist?** The check prints file:line. Fix the
+  doc. For text that only looks like a command (quoted output, a proposal, a diagram), put
+  `<!-- docsgen:ignore -->` on the line before it, or wrap a block in
+  `<!-- docsgen:ignore-start -->` / `<!-- docsgen:ignore-end -->`.
+
+The website at agent-deck.com is built from the same files on every push to main
+(`website/README.md`; `make site` builds it locally).
+
 ## Local-only files (per-developer)
 
 The root `AGENTS.md` and `CLAUDE.md` are tracked: they are the shared instructions for
@@ -217,7 +244,7 @@ agent-deck/
 
 ## Approving first-time contributor CI (maintainers)
 
-GitHub holds workflow runs from first-time fork contributors at "Approve and run". `scripts/maintainer/approve-fork-runs.sh` lists every held run on the current head of an open fork PR and marks PRs that touch CI plumbing (`.github/`, `Makefile`, lint and release config, `scripts/ci-*`, `tests/ci/`, `go.mod`, `go.sum`) as SENSITIVE. It is a dry run by default. `--approve` approves the safe PRs only; a SENSITIVE PR is approved only with `--include <pr>` after you have read its diff, and `--pr <n>` limits the run to one PR. Runs on superseded heads are never approved. Approved fork runs still get a read-only token and no repository secrets.
+GitHub holds workflow runs from first-time fork contributors at "Approve and run". `scripts/maintainer/approve-fork-runs.sh` lists every held run on the current head of an open fork PR and marks PRs that touch CI plumbing (`.github/`, any Makefile, lint and release config, `go.mod`/`go.sum` at any depth, package manifests and lockfiles, `.npmrc`, `.nvmrc`, `lefthook.yml`, `install.sh`, CI and release scripts, `tests/ci/`, and every other repo-local file a workflow runs) as SENSITIVE. A PR it cannot classify (its file list cannot be read in full, its head moved while checking, another open or closed PR shares its head commit) is UNCERTAIN. It is a dry run by default. Approvals run maintainer-side, on a schedule, with the maintainer's own gh login: `scripts/maintainer/approve-fork-runs.sh --approve --log <file>` from a default-branch checkout (GitHub API calls only; it never runs fork code locally). `.github/workflows/approve-fork-runs.yml` runs the same script every 30 minutes as a read-only dry-run report in the job summary; it never approves. `--approve` approves the safe PRs only; a SENSITIVE PR is approved only with `--include <pr>` after you have read its diff; an UNCERTAIN PR is never approved by the script, even with `--include` (approve it by hand in the GitHub UI after checking it), and `--pr <n>` limits the run to one PR. Runs on superseded heads are never approved. Approved fork runs still get a read-only token and no repository secrets.
 
 ## Cutting a release (maintainers)
 

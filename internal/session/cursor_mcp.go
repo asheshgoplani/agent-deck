@@ -261,7 +261,7 @@ func WriteCursorGlobalMCP(enabledNames []string) error {
 		return fmt.Errorf("marshal cursor mcp.json: %w", err)
 	}
 
-	if err := atomicfile.WriteFile(configFile, newData, 0o600); err != nil {
+	if err := atomicfile.WritePrivate(configFile, newData); err != nil {
 		return fmt.Errorf("save cursor mcp.json: %w", err)
 	}
 
