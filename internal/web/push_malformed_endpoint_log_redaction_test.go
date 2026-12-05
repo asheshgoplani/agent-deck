@@ -38,6 +38,7 @@ func TestEndpointForLog_MalformedEndpointHidesEverything(t *testing.T) {
 // endpoint must not carry any part of it, in the endpoint or error attribute.
 func TestPushLogsHideMalformedEndpoint(t *testing.T) {
 	const endpoint = "push.example/wp/SECRET123?auth=SECRET123"
+	skipStoredPushSubscriptionCheck(t)
 	capture := logassert.NewCapture()
 	orig := pushLog
 	pushLog = slog.New(capture)

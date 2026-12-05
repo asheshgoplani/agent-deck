@@ -506,6 +506,10 @@ jobs:
       # publish the verified draft by hand — the assets are already attached and
       # checksum-verified at this point:
       #   gh release edit <tag> --repo asheshgoplani/agent-deck --draft=false --latest
+      # That publish fires the release event, so homebrew-verify.yml still
+      # checks the tap for it. A plain re-run of this workflow also works: the
+      # leftover draft is adopted and its assets replaced
+      # (release.replace_existing_artifacts in .goreleaser.yml).
       - name: Attest build provenance
         timeout-minutes: 10
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -537,10 +541,31 @@ jobs:
           # "latest" on the releases page or the /releases/latest endpoint.
           if [[ "${REF_NAME}" == *-* ]]; then
             echo "Tag ${REF_NAME} carries a pre-release suffix — publishing as a pre-release, not latest."
-            gh release edit "${REF_NAME}" --repo "${REPO}" --draft=false --prerelease
+            EDIT_ARGS=(--draft=false --prerelease)
           else
-            gh release edit "${REF_NAME}" --repo "${REPO}" --draft=false --latest
+            EDIT_ARGS=(--draft=false --latest)
           fi
+
+          # A draft GoReleaser created moments ago is not always visible to the
+          # releases API yet, and `gh release edit` then answers "release not
+          # found". Retry only that error, a bounded number of times; anything
+          # else (auth, permissions) fails at once.
+          MAX_ATTEMPTS=5
+          attempt=1
+          until err=$(gh release edit "${REF_NAME}" --repo "${REPO}" "${EDIT_ARGS[@]}" 2>&1 >/dev/null); do
+            echo "${err}" >&2
+            if ! grep -qi 'release not found' <<<"${err}"; then
+              echo "ERROR: publishing ${REF_NAME} failed — failing closed"
+              exit 1
+            fi
+            if (( attempt >= MAX_ATTEMPTS )); then
+              echo "ERROR: release ${REF_NAME} still not found after ${MAX_ATTEMPTS} attempts — failing closed"
+              exit 1
+            fi
+            echo "Release ${REF_NAME} not found yet (attempt ${attempt}/${MAX_ATTEMPTS}); retrying in $(( attempt * 10 ))s..."
+            sleep $(( attempt * 10 ))
+            attempt=$(( attempt + 1 ))
+          done
 
           # Confirm the state we intended actually landed, so a silent no-op
           # cannot masquerade as a successful publish.

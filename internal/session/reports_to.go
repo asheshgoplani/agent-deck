@@ -71,19 +71,15 @@ func (inst *Instance) ClearReportsTo() {
 // so a save from a copy that never loaded it cannot erase it); cleared
 // writes an explicit empty value instead, which the merge honours.
 func WriteReportsToToToolData(td json.RawMessage, value string, cleared bool) json.RawMessage {
+	return editToolData(td, func(m toolDataFields) bool { return applyReportsTo(m, value, cleared) })
+}
+
+func applyReportsTo(m toolDataFields, value string, cleared bool) bool {
 	if value == "" && cleared {
-		m := map[string]json.RawMessage{}
-		if len(td) > 0 {
-			_ = json.Unmarshal(td, &m)
-		}
 		m[toolDataReportsToKey] = json.RawMessage(`""`)
-		out, err := json.Marshal(m)
-		if err != nil {
-			return td
-		}
-		return out
+		return true
 	}
-	return writeToolDataString(td, toolDataReportsToKey, value)
+	return applyToolDataString(m, toolDataReportsToKey, value)
 }
 
 // ReadReportsToFromToolData returns reports_to, or "" for missing, cleared,

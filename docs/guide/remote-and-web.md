@@ -100,6 +100,16 @@ printf '%s' "$(openssl rand -hex 32)" > ~/.config/agent-deck/web-token
 agent-deck web --no-tui --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token
 ```
 
+A long random token is what protects a server reachable from other
+machines: anyone who can reach it can try tokens. A non-loopback bind
+requires one (at least 32 characters, at least 8 of them different). A
+loopback bind accepts a short token, but Tailscale Serve, Funnel and other
+proxies make it reachable from other machines: with such a token the server
+warns at startup, in the TUI and, once a request comes through a proxy (a
+loopback peer that sends `X-Forwarded-For`), in its log and on the
+`/connect` page. The owner token is never accepted on the assistant routes
+(`/mcp`, `/api/assistant/v1`); they take assistant tokens only.
+
 `--token` and `--token-file` are mutually exclusive. Binding a non-loopback
 address without one of them is refused, because it would expose an
 unauthenticated remote-code-execution surface. MCP administration over the

@@ -179,7 +179,10 @@ func MoshArgsWithSSHConfig(host, moshServer, sshConfig string, argv []string) []
 	if server := strings.TrimSpace(moshServer); server != "" {
 		args = append(args, "--server="+server)
 	}
-	args = append(args, host, "--")
+	// mosh's grammar is `mosh [options] [--] host [command...]`: the "--"
+	// goes before the host so neither the host nor the remote command is
+	// ever read as one of mosh's own options.
+	args = append(args, "--", host)
 	return append(args, argv...)
 }
 
@@ -241,7 +244,8 @@ func BuildAttachCommand(req AttachRequest) string {
 // command string.
 func buildRemoteAttachCommand(remoteName string, r *RemoteAttach) string {
 	host := strings.TrimSpace(r.Host)
-	if host == "" {
+	if sshcontrol.ValidateHost(host) != nil {
+		// Empty, option-shaped or whitespace-bearing: no attach command.
 		return ""
 	}
 	if cli, remote := strings.TrimSpace(r.LocalCLI), strings.TrimSpace(r.RemoteName); cli != "" && remote != "" {
@@ -281,7 +285,7 @@ func buildRemoteAttachCommand(remoteName string, r *RemoteAttach) string {
 	// mosh's bootstrap errors. The probe reuses the ControlMaster, and both
 	// branches exec so the attach keeps the shell's pid (signals reach it).
 	probe := "ssh -n" + sshConfigFlag(sshConfig) + " -o ControlMaster=auto -o ControlPath=" + shellQuote(sshcontrol.ControlPathFor(sshConfig)) +
-		" -o ControlPersist=600 -o ConnectTimeout=10 -o BatchMode=yes " + shellQuote(host) + " " +
+		" -o ControlPersist=600 -o ConnectTimeout=10 -o BatchMode=yes -- " + shellQuote(host) + " " +
 		shellQuote(MoshServerProbe(r.MoshServer))
 	script := "if " + probe + " >/dev/null 2>&1; then exec " + strings.Join(parts, " ") + "; else exec " + sshCmd + "; fi"
 	return "/bin/sh -c " + shellQuote(script)
@@ -299,7 +303,8 @@ func buildRemoteSSHAttachCommand(host, agentDeckPath, profile, remoteName, sshCo
 	b.WriteString(" -o ControlPath=")
 	b.WriteString(shellQuote(sshcontrol.ControlPathFor(sshConfig)))
 	b.WriteString(" -o ControlPersist=600")
-	b.WriteString(" ")
+	// "--" ends ssh's options, so the host is only ever read as a host.
+	b.WriteString(" -- ")
 	b.WriteString(shellQuote(host))
 	b.WriteString(" ")
 	b.WriteString(shellQuote(agentDeckPath))

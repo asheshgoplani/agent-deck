@@ -83,6 +83,7 @@ grep -qE -- "-v $TREE:/src:ro " "$LOG" && pass "tree mounted read-only" || fail 
 grep -oE -- '-v [^ ]+' "$LOG" | grep -vE -- '-v /' >/dev/null && fail "a named volume is mounted" || pass "no named volumes"
 [ "$(grep -c 'GOTOOLCHAIN=local' "$LOG")" -ge 4 ] && pass "Go stages pin GOTOOLCHAIN=local" || fail "GOTOOLCHAIN=local missing"
 grep 'VERIFY_STAGE=test ' "$LOG" | grep -q 'setpriv --reuid=' && pass "tests run as a non-root uid" || fail "tests not dropped to a non-root uid"
+grep 'VERIFY_STAGE=test ' "$LOG" | grep -q 'useradd --create-home --shell /bin/bash ' && pass "test user gets a bash login shell" || fail "test user login shell is not bash"
 grep 'VERIFY_STAGE=test ' "$LOG" | grep -q -- 'VERIFY_PKGS=\./\.\.\. ' && pass "default packages ./..." || fail "default packages not ./..."
 grep 'VERIFY_STAGE=test ' "$LOG" | grep -q -- '--packages="$VERIFY_PKGS"' && pass "gotestsum gets the packages" || fail "gotestsum does not get the packages"
 grep 'VERIFY_STAGE=test ' "$LOG" | grep -q -- '-race -timeout 20m' && pass "test flags mirror go-test.yml" || fail "test flags differ from go-test.yml"

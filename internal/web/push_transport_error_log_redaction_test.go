@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -22,6 +23,13 @@ import (
 // endpoint's userinfo, path token or query.
 func TestPushSendFailedRedactsTransportErrorURL(t *testing.T) {
 	const endpoint = "https://user:PWSECRET@127.0.0.1:1/wp/SECRET123?auth=SECRET123"
+	// The send-time endpoint check and the dial guard would refuse this
+	// loopback endpoint before any connection; let it through so the HTTP
+	// client fails with a real connection error.
+	skipStoredPushSubscriptionCheck(t)
+	prevAllowed := pushDialAllowed
+	pushDialAllowed = func(netip.Addr) bool { return true }
+	t.Cleanup(func() { pushDialAllowed = prevAllowed })
 	capture := logassert.NewCapture()
 	orig := pushLog
 	pushLog = slog.New(capture)

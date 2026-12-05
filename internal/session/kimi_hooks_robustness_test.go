@@ -183,8 +183,9 @@ func TestKimiHooksPreserveExistingConfigMode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if info.Mode().Perm() != 0o644 {
-				t.Fatalf("config mode after %s = %04o, want 0644", operation, info.Mode().Perm())
+			// qa3: a rewrite never leaves config.toml wider than 0600.
+			if info.Mode().Perm() != 0o600 {
+				t.Fatalf("config mode after %s of a 0644 file = %04o, want 0600", operation, info.Mode().Perm())
 			}
 		})
 	}

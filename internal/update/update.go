@@ -785,8 +785,9 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 // PerformVerifiedUpdate downloads, verifies, extracts, and installs a release
 // binary for the requested platform. It fails closed: checksum download,
 // missing-entry, or hash mismatch errors occur before the installed binary is
-// touched.
-func PerformVerifiedUpdate(release *Release, goos, goarch string) (err error) {
+// touched. When it replaces the binary it records the path and time on rec
+// (nil records nothing), so the caller can log the flip it made.
+func PerformVerifiedUpdate(release *Release, goos, goarch string, rec *FlipRecorder) (err error) {
 	done := optiming.StartResult("update.install")
 	defer func() { done(err != nil) }()
 	execPath, upgradeCmd, managed, err := detectHomebrewManagedInstall()
@@ -803,7 +804,7 @@ func PerformVerifiedUpdate(release *Release, goos, goarch string) (err error) {
 		return fmt.Errorf("download/verify failed: %w", err)
 	}
 
-	return installSelfUpdateBinary(execPath, binaryData)
+	return installSelfUpdateBinary(execPath, binaryData, rec)
 }
 
 // InstallPathNotWritableError says the running user cannot replace the
@@ -831,7 +832,7 @@ func currentUserName() string {
 	return fmt.Sprintf("uid %d", os.Getuid())
 }
 
-func installSelfUpdateBinary(execPath string, binaryData []byte) (err error) {
+func installSelfUpdateBinary(execPath string, binaryData []byte, rec *FlipRecorder) (err error) {
 	// Serialize installers: a second caller waits for the first, then
 	// installs on top of it (or reports "update already in progress").
 	unlock, err := acquireInstallLock(execPath)
@@ -877,6 +878,7 @@ func installSelfUpdateBinary(execPath string, binaryData []byte) (err error) {
 		}
 		return fmt.Errorf("failed to install new binary: %w", err)
 	}
+	rec.Record(execPath, time.Now())
 
 	// Invalidate update cache so the banner dismisses in any running TUI
 	InvalidateCache()

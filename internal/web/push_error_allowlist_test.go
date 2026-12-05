@@ -56,6 +56,7 @@ func (e timeoutErr) Temporary() bool { return true }
 // records. Every record is checked for the endpoint secrets.
 func sendErrorLogs(t *testing.T, name string, status int, sendErr error) []string {
 	t.Helper()
+	skipStoredPushSubscriptionCheck(t)
 	capture := logassert.NewCapture()
 	orig := pushLog
 	pushLog = slog.New(capture)

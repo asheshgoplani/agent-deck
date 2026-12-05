@@ -16,6 +16,7 @@ import (
 // send must log only the push service host, like the success paths do.
 func TestPushSendFailedLogsOnlyEndpointHost(t *testing.T) {
 	const endpoint = "https://push.example/wp/SECRET123?auth=SECRET123"
+	skipStoredPushSubscriptionCheck(t)
 	capture := logassert.NewCapture()
 	orig := pushLog
 	pushLog = slog.New(capture)
@@ -55,4 +56,15 @@ func TestPushSendFailedLogsOnlyEndpointHost(t *testing.T) {
 			t.Errorf("no %s record captured", msg)
 		}
 	}
+}
+
+// skipStoredPushSubscriptionCheck turns off the send-time recheck of stored
+// subscriptions for one test. The log redaction tests store subscriptions a
+// real store would refuse (no keys, userinfo, no scheme) on purpose, to show
+// that a failed send to such an entry still logs nothing of its endpoint.
+func skipStoredPushSubscriptionCheck(t *testing.T) {
+	t.Helper()
+	prev := storedPushSubscriptionCheck
+	storedPushSubscriptionCheck = func(pushSubscription) error { return nil }
+	t.Cleanup(func() { storedPushSubscriptionCheck = prev })
 }
