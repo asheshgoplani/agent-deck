@@ -1,0 +1,22 @@
+{{ define "main" }}
+<main id="main">
+  <section class="hero">
+    <div class="wrap">
+      <img class="logo" src="/logo.svg" alt="" width="72" height="72">
+      <h1>Agent Deck</h1>
+      <p class="tagline">{{ with .Params.tagline }}{{ . }}{{ else }}One terminal for all your AI coding agents.{{ end }}</p>
+      <p class="badge">Research preview · MIT · macOS · Linux · Windows (WSL)</p>
+      <p class="actions">
+        <a class="btn primary" href="/guide/install/">Install</a>
+        <a class="btn" href="/guide/quick-start/">Quick start</a>
+        <a class="btn" href="{{ site.Params.repo }}">GitHub</a>
+        <a class="btn" href="/early-access/">Mac &amp; Android early access</a>
+      </p>
+    </div>
+  </section>
+  <div class="wrap readme">
+    {{ .Content }}
+    <p class="edit"><a href="{{ site.Params.editBase }}README.md">This page is the README</a>: edit it on GitHub and the site follows.</p>
+  </div>
+</main>
+{{ end }}

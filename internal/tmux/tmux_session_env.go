@@ -156,15 +156,37 @@ func ReconnectSessionLazy(tmuxName, displayName, workDir, command string, previo
 // PERFORMANCE: This should be called before attaching to a session or when
 // the session needs full functionality (e.g., status bar, mouse mode).
 //
-// Safe to call multiple times - does nothing if already configured or session doesn't exist.
+// Safe to call multiple times: the deferred configuration runs once; every
+// call then brings the theme options in line with the current config
+// (RefreshTheme), so a theme key removed or changed by hand reaches a live
+// session on its next use instead of only after a restart (QA-1). Does nothing
+// if the session doesn't exist yet.
 // Thread-safe via mutex protection.
 func (s *Session) EnsureConfigured() {
+	if !s.ensureConfiguredOnce() {
+		return
+	}
+	// Outside s.mu: IsConfigured (UI tick) must not wait on a theme write.
+	if err := s.RefreshTheme(); err != nil {
+		statusLog.Warn("theme_refresh_failed",
+			slog.String("session", s.DisplayName),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+// ensureConfiguredOnce runs the deferred configuration if not already done.
+// It reports false when the session is not configured and doesn't exist.
+func (s *Session) ensureConfiguredOnce() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Already configured or session doesn't exist - nothing to do
-	if s.configured || !s.Exists() {
-		return
+	if s.configured {
+		return true
+	}
+	// Session doesn't exist - nothing to do
+	if !s.Exists() {
+		return false
 	}
 
 	// Run deferred configuration
@@ -174,6 +196,7 @@ func (s *Session) EnsureConfigured() {
 
 	s.configured = true
 	statusLog.Debug("lazy_config_completed", slog.String("session", s.DisplayName))
+	return true
 }
 
 // IsConfigured returns whether the session has been fully configured.

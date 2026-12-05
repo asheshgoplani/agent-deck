@@ -579,6 +579,9 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
 		return errRestartLostSpawn
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
 	// #1873: the case this issue reports IS a restart — a pane that died during
 	// startup, a wrapped tree that escaped it, and a later legitimate restart
 	// that spawns a second one. The gate runs before the generation bump and

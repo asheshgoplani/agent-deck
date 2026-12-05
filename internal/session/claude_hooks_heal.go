@@ -99,7 +99,9 @@ func logHealOnce(msg, configDir, detail string) {
 }
 
 // backupSettingsOnce copies settings.json to settings.json.bak-agentdeck-<ts>
-// unless a backup from an earlier heal already exists.
+// unless a backup from an earlier heal already exists. The backup is a new
+// file holding settings.json content (env values, tokens), so it is 0600
+// whatever the source mode is.
 func backupSettingsOnce(configDir string) error {
 	if existing, _ := filepath.Glob(filepath.Join(configDir, healBackupPrefix+"*")); len(existing) > 0 {
 		return nil
@@ -109,7 +111,7 @@ func backupSettingsOnce(configDir string) error {
 		return fmt.Errorf("read settings.json for backup: %w", err)
 	}
 	backup := filepath.Join(configDir, healBackupPrefix+time.Now().Format("20060102-150405"))
-	if err := atomicfile.WriteFile(backup, data, 0o644); err != nil {
+	if err := atomicfile.WritePrivate(backup, data); err != nil {
 		return fmt.Errorf("write %s: %w", backup, err)
 	}
 	return nil

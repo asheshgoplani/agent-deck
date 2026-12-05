@@ -100,7 +100,7 @@ func PreAcceptCodexTrust(codexConfigPath, projectDir string) error {
 	if err := enc.Encode(cfg); err != nil {
 		return fmt.Errorf("marshal codex config: %w", err)
 	}
-	if err := atomicfile.WriteFile(codexConfigPath, buf.Bytes(), 0o600); err != nil {
+	if err := atomicfile.WritePrivate(codexConfigPath, buf.Bytes()); err != nil {
 		return fmt.Errorf("write %s: %w", codexConfigPath, err)
 	}
 	logFolderTrustGranted("codex", projectDir, "config", codexConfigPath)
