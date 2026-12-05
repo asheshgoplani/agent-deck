@@ -399,6 +399,7 @@ type Home struct {
 	groupScope          string                 // Limit TUI to a specific group path ("" = all groups)
 	initialSelect       string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
 	initialSelectDone   bool                   // Guard so preselection only fires once
+	startupNotices      []string               // Warnings for the footer once sessions first load (AddStartupNotice)
 	previewMode         PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
 	groupViewMode       session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
 	timeFilter          session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
@@ -2846,6 +2847,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				h.syncViewport()
 			} else {
 				h.rebuildFlatItems()
+				h.applyStartupNotice()
 				// #709: --select takes precedence over the persisted cursor for
 				// the very first load so users land on the session they asked for.
 				if h.applyInitialSelection() {

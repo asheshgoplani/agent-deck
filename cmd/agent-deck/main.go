@@ -1445,6 +1445,17 @@ func main() {
 		if costStore != nil {
 			server.SetCostStore(costStore)
 		}
+		// The TUI hides the startup warnings printed to stderr; show the
+		// weak-token and legacy-token ones in its footer too.
+		if server.WeakOwnerToken() {
+			homeModel.AddStartupNotice(weakOwnerTokenWarning)
+		}
+		if notice := refusedTokenNotice(server.RefusedAssistantTokens()); notice != "" {
+			homeModel.AddStartupNotice(notice)
+		}
+		if notice := legacyTokenNotice(server.LegacyAssistantTokens()); notice != "" {
+			homeModel.AddStartupNotice(notice)
+		}
 		// The web UI is up once it listens: count it then, not when the
 		// long-running server exits. A failure before that counts as failed.
 		server.SetOnListening(func() { finishCLITelemetry(0) })
@@ -5283,7 +5294,7 @@ func printHelp() {
 	fmt.Println("  agent-deck web                        # TUI + web server on 127.0.0.1:8420")
 	fmt.Println("  agent-deck web --listen 127.0.0.1:9000  # TUI + web on a custom loopback port")
 	fmt.Println("  agent-deck web --read-only            # TUI + web in read-only mode")
-	fmt.Println("  agent-deck web --token secret         # auth token (REQUIRED to bind a non-loopback address)")
+	fmt.Println("  agent-deck web --token-file FILE      # auth token (REQUIRED to bind a non-loopback address)")
 	fmt.Println("  agent-deck web --help                 # Show web command flags")
 	fmt.Println()
 	fmt.Println("Shell Completion:")

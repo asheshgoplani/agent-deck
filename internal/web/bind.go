@@ -14,16 +14,36 @@ import (
 // POST /api/sessions). When that combination is detected and the operator has
 // not explicitly acknowledged it via insecureBind, this returns an actionable
 // error so the server refuses to start. See /tmp/sec-web-REPORT.md finding #1.
+//
+// A token on a non-loopback bind must also pass ExposedTokenStrong (W-3):
+// anyone on the network can guess at it. --insecure-bind overrides only the
+// first rule, as its help says: it allows a bind with no token, never a
+// weak one.
 func CheckBindSecurity(listenAddr, token string, insecureBind bool) error {
-	if token != "" || insecureBind {
+	if insecureBind && token == "" {
 		return nil
 	}
 	loopback, err := bindIsLoopback(listenAddr)
 	if err != nil {
+		if token != "" && ExposedTokenStrong(token) {
+			return nil
+		}
 		return fmt.Errorf("invalid --listen address %q: %w", listenAddr, err)
 	}
 	if loopback {
 		return nil
+	}
+	if token != "" {
+		if ExposedTokenStrong(token) {
+			return nil
+		}
+		return fmt.Errorf(
+			"refusing to bind %q with a weak auth token: a token reachable from the network needs at least "+
+				"%d characters with at least %d different characters (about 128 bits when random).\n"+
+				"  Generate one:  (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)\n"+
+				"  and start with: --token-file ~/.config/agent-deck/web-token",
+			listenAddr, MinExposedTokenLength, minExposedTokenDistinct,
+		)
 	}
 	return fmt.Errorf(
 		"refusing to bind %q without an auth token: this exposes an unauthenticated "+
@@ -34,6 +54,29 @@ func CheckBindSecurity(listenAddr, token string, insecureBind bool) error {
 			"    - override (unsafe):   --insecure-bind",
 		listenAddr,
 	)
+}
+
+// MinExposedTokenLength is the shortest owner token accepted on a
+// non-loopback bind: 32 hex characters carry 128 random bits.
+const MinExposedTokenLength = 32
+
+// minExposedTokenDistinct rejects long but repetitive tokens ("aaaa...").
+// A random hex string of 32 characters practically always has more.
+const minExposedTokenDistinct = 8
+
+// ExposedTokenStrong is the simple strength rule for a token reachable from
+// the network: at least MinExposedTokenLength characters, of which at least
+// minExposedTokenDistinct are different. It cannot prove randomness; it
+// refuses the obviously guessable ("secret", a word, a short PIN).
+func ExposedTokenStrong(token string) bool {
+	if len(token) < MinExposedTokenLength {
+		return false
+	}
+	seen := map[rune]struct{}{}
+	for _, r := range token {
+		seen[r] = struct{}{}
+	}
+	return len(seen) >= minExposedTokenDistinct
 }
 
 // bindIsLoopback reports whether listenAddr binds to a loopback interface only.
