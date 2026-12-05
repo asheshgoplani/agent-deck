@@ -38,22 +38,19 @@ func ReadContextLevelFromToolData(td json.RawMessage) string {
 // blob, removing the key when value is empty (unset). Sibling keys are
 // preserved; a blob that cannot be re-encoded is returned unchanged.
 func writeToolDataString(td json.RawMessage, key, value string) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool { return applyToolDataString(m, key, value) })
+}
+
+// applyToolDataString is writeToolDataString's edit of the decoded blob.
+func applyToolDataString(m toolDataFields, key, value string) bool {
 	if value == "" {
 		delete(m, key)
-	} else {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return td
-		}
-		m[key] = raw
+		return true
 	}
-	out, err := json.Marshal(m)
+	raw, err := json.Marshal(value)
 	if err != nil {
-		return td
+		return false
 	}
-	return out
+	m[key] = raw
+	return true
 }

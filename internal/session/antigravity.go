@@ -55,34 +55,35 @@ var antigravitySessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-
 // process. An intentional clear writes explicit empty/zero values so sticky
 // merge clears the stored binding.
 func WriteAntigravitySessionIDToToolData(td json.RawMessage, sessionID string, detectedAt time.Time, intentionalClear bool) json.RawMessage {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" && !intentionalClear {
+	if strings.TrimSpace(sessionID) == "" && !intentionalClear {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool {
+		return applyAntigravitySessionID(m, sessionID, detectedAt, intentionalClear)
+	})
+}
+
+func applyAntigravitySessionID(m toolDataFields, sessionID string, detectedAt time.Time, intentionalClear bool) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" && !intentionalClear {
+		return false
 	}
 	if sessionID == "" {
 		m[toolDataAntigravitySessionIDKey] = json.RawMessage(`""`)
 		m[toolDataAntigravityDetectedAtKey] = json.RawMessage(`0`)
-	} else {
-		rawID, err := json.Marshal(sessionID)
-		if err != nil {
-			return td
-		}
-		m[toolDataAntigravitySessionIDKey] = rawID
-		if !detectedAt.IsZero() {
-			if rawAt, err := json.Marshal(detectedAt.Unix()); err == nil {
-				m[toolDataAntigravityDetectedAtKey] = rawAt
-			}
-		}
+		return true
 	}
-	out, err := json.Marshal(m)
+	rawID, err := json.Marshal(sessionID)
 	if err != nil {
-		return td
+		return false
 	}
-	return out
+	m[toolDataAntigravitySessionIDKey] = rawID
+	if !detectedAt.IsZero() {
+		if rawAt, err := json.Marshal(detectedAt.Unix()); err == nil {
+			m[toolDataAntigravityDetectedAtKey] = rawAt
+		}
+	}
+	return true
 }
 
 func stripAntigravityClearFromToolData(td json.RawMessage) json.RawMessage {
@@ -139,24 +140,23 @@ func ReadAntigravityDetectedAtFromToolData(td json.RawMessage) time.Time {
 // still excludes the parent. An empty parent leaves the blob untouched: the
 // value is tiny and is ignored once a binding exists.
 func WriteAntigravityForkParentToToolData(td json.RawMessage, parentID string) json.RawMessage {
-	parentID = strings.TrimSpace(parentID)
-	if parentID == "" {
+	if strings.TrimSpace(parentID) == "" {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyAntigravityForkParent(m, parentID) })
+}
+
+func applyAntigravityForkParent(m toolDataFields, parentID string) bool {
+	parentID = strings.TrimSpace(parentID)
+	if parentID == "" {
+		return false
 	}
 	raw, err := json.Marshal(parentID)
 	if err != nil {
-		return td
+		return false
 	}
 	m[toolDataAntigravityForkParentKey] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // antigravityForkParentForLoad applies a stored fork exclusion only while the

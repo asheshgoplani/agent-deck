@@ -17,6 +17,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[models] Section](#models-section)
 - [[copilot] Section](#copilot-section)
 - [[cursor] Section](#cursor-section)
+- [[deepseek] Section](#deepseek-section)
 - [[hermes] Section](#hermes-section)
 - [[muse] Section](#muse-section)
 - [[docker] Section](#docker-section)
@@ -30,6 +31,8 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[instances] Section](#instances-section)
 - [[interval_hooks.*] Section](#interval_hooks-section)
 - [[display] Section](#display-section)
+- [[preview] Section](#preview-section)
+- [[terminal] Section](#terminal-section)
 - [[ui] Section](#ui-section)
   - [[ui.remote_preview] Section](#uiremote_preview-section)
   - [[ui.header] Section](#uiheader-section)
@@ -80,6 +83,8 @@ send_transport = "tmux"     # `session send` delivery: "tmux" (default) or "auto
 | `push_title` | bool | `true` | Pass the exact deck title as `--name <title>` on supported Claude start/restart/resume commands. Case, punctuation, Unicode and long names are preserved; invalid UTF-8, control/bidirectional-control characters and line separators omit the default. An explicit `--name`/`-n` override wins. Missing settings default to enabled; configuration read/parse errors disable automatic naming. A deck rename applies on the next supported startup. No running prompt receives input. |
 | `group_sort` | string | `"creation"` | Order of sessions within a group. `"creation"` (default) keeps the order sessions were created in, and respects the `K`/`J` manual reorder. `"actionable"` restores the issue #857 sort that surfaces the most recently actionable sessions (error → waiting → running → idle → stopped, then recency) to the top of each group. `"alphabetical"` (#2451) orders sessions A→Z by title, case-insensitively; sessions whose titles match ignoring case keep their creation order. In `"actionable"` and `"alphabetical"` mode the sort is reapplied whenever the session list reloads, so a `K`/`J` move does not stick. Any other value falls back to `"creation"`. The setting orders the TUI and the web UI; `agent-deck list` prints sessions in storage order and does not apply it, and remote rows keep the remote's own listing order. Pin and Maestro rows are unaffected by this setting. |
 | `send_transport` | string | `"tmux"` | How `agent-deck session send` delivers to a Claude-compatible target (discussion #2089). `"tmux"` (default) is the historical keystroke path. `"auto"` opts in to Claude Code's own messaging socket when the target has one — a live process, `peerProtocol == 1`, a readable socket path, and a session record whose pid is in the target pane's process tree — and falls back to tmux keystrokes on anything that fails a check *before* a byte is written (dead pid, stale record, no socket, old protocol, ambiguous or out-of-tree record, etc). Once a write to the socket starts, it is never retried on tmux, even on failure, to avoid double delivery. Claude's own inbox sends no in-band acknowledgement or refusal on any path, so a socket send reports `delivery: "queued_socket"` with `submitted: false` and `acknowledged: false`: the bytes were written, and nothing confirms the target accepted them. With `--wait`, a socket send returns immediately with exit 0 and no output when the target cannot be shown to be idle: `wait_outcome: "unverified_busy_target"` when a pre-write probe (the same hook-driven status `--defer-if-busy` holds on) confirmed the target was mid-turn, and `wait_outcome: "unverified_busy_probe_failed"` when no status could be read at all. The write does not interrupt a running turn, so the next completion belongs to that turn and cannot be attributed to this message. When the probe reads idle, `--wait` runs normally and prints output, but tags it `wait_outcome: "observed_not_correlated"` and `verified: false`: the probe narrows the window rather than closing it, so a turn that started between the idle probe and the write would be reported the same way. Only an in-band receipt keyed to the message id could close that, and Claude's inbox provides none, so no socket `--wait` claims correlation (`verified: false` on all three outcomes). A tmux `--wait` carries neither key, because its submit verification is a real pane-observed signal for the message it just typed. `--stream` is NOT gated this way — on a busy target it will emit the running turn's events as if they were this message's; gating it is a follow-up, out of scope here. A message that is a bare slash command (starts with `/`) always routes to tmux, because the socket path sets `skipSlashCommands`, and Claude would otherwise render e.g. `/compact` as literal text instead of running it. Any unrecognized value (a typo'd `"AUTO"`) falls back to `"tmux"` with a one-line warning. |
+| `theme` | string | `"dark"` | Color scheme: `"dark"`, `"light"` or `"system"`. |
+| `hotkeys` | table of strings | `{}` | Overrides TUI shortcuts: action name = key binding (e.g. `delete = "backspace"`); `""` unbinds the action. |
 
 ### Startup naming boundaries
 
@@ -97,7 +102,7 @@ Shell environment configuration applied to all sessions.
 [shell]
 env_files = ["~/.agent-deck.env", ".env"]   # .env files to source for ALL sessions
 init_script = "~/.agent-deck/init.sh"       # Script or command to run before each session
-ignore_missing_env_files = true             # Silently skip missing .env files (default: true)
+ignore_missing_env_files = true             # Skip missing .env files with a warning (default: true)
 exit_to_shell = false                       # Drop to an interactive shell when an agent exits (default: false)
 launch_shell = false                        # Wrap commands with interactive shell startup to inherit env vars (default: false)
 ```
@@ -106,7 +111,7 @@ launch_shell = false                        # Wrap commands with interactive she
 |-----|------|---------|-------------|
 | `env_files` | array of strings | `[]` | List of .env files to source for ALL sessions, in order. Later files override earlier ones. See [Path Resolution](#path-resolution). |
 | `init_script` | string | `""` | Shell script or inline command to run before each session. Useful for direnv, nvm, pyenv, etc. File paths (starting with `/`, `~/`, `./`, `../`) are sourced; anything else is treated as an inline command. |
-| `ignore_missing_env_files` | bool | `true` | When `true`, missing .env files are silently skipped using `[ -f file ] && source file`. When `false`, sessions will error if an env file doesn't exist. |
+| `ignore_missing_env_files` | bool | `true` | When `true`, a missing .env file is skipped with a one-line warning in the pane and every other env layer is still applied. When `false`, sessions will error if an env file doesn't exist. |
 | `exit_to_shell` | bool | `false` | When `true`, exiting a built-in agent (e.g. `/exit` from Claude Code) drops the pane back to an interactive shell at the same cwd instead of dying / auto-restarting. Lets you do shell-only work (`aws-vault exec`, `direnv`) then `claude --resume` the same session. Opt-in; the session id is preserved so resume targets the same conversation. Per-session override via the session record. Excludes sandboxed sessions. Issue #1161. |
 | `launch_shell` | bool | `false` | When `true`, wraps agent spawn commands with an interactive shell startup (`$SHELL -il -c '<command>'`; bash also sources `~/.bashrc`) so that environment variables from `~/.zshrc`, `~/.bashrc`, etc. are available to the agent process. This helps when agents launched from the TUI do not inherit the interactive shell's environment. For the most reliable cross-platform behavior, prefer putting shared variables in `~/.agent-deck.env` via `env_files`. Opt-in; the default OFF preserves direct spawn behavior. Per-session override via the session record. Excludes sandboxed and SSH sessions. Issue #1218. |
 
@@ -151,6 +156,7 @@ prompt_suggestions = "on"          # Optional override of [launch].prompt_sugges
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `config_dir` | string | `~/.claude` | Claude config directory. Override with `CLAUDE_CONFIG_DIR` env. |
+| `default_model` | string | `""` | Model preselected for new Claude sessions (e.g. `"opus"` or a full model id). Empty leaves the model unset and Claude Code uses its own default. Mirrors `default_model` in `[gemini]`, `[opencode]` and `[copilot]`. |
 | `profiles.<name>.claude.config_dir` | string | none | Profile-specific Claude config directory. Takes precedence over `[claude].config_dir` when that profile is active. |
 | `default_account` | string | `""` | Named account slot (a `[profiles.<name>.claude]` block with a `config_dir`) that new Claude sessions start on when none is picked. The New Session dialog preselects it (its pill reads `<slot> (default)`; `←`/`→` still reaches `inherit` and every slot, and a one-off pick is not remembered), and `add` / `launch` without `--account` or `AGENTDECK_ACCOUNT` use it. It is applied at creation only: the slot is stored on the session, so changing the default never moves an existing session (use `session switch-account` for that). A group or parent conductor with its own `config_dir` keeps the session on `inherit`; a slot no longer configured falls back to `inherit` (logged as `default_account_not_configured`). This machine's default never travels to a remote target or `add --ssh` session; a remote server that has its own `default_account` applies that one when no slot is picked. In the CLI an ambient `CLAUDE_CONFIG_DIR` also wins, so a session that agent-deck started on an account (it exports that account's dir) creates children on the same account. In the dialog, moving the Parent row onto or off a conductor with its own `config_dir` re-applies the rule until you touch the Account row. Quick create (recent sessions, zoxide) stays on `inherit`. Empty keeps the conductor/group/env chain. Settable from Settings (`S`, Claude → Default account) or `agent-deck config set claude.default_account <slot>`. |
 | `dangerous_mode` | bool | `false` on new installs; `true` on installs from before v1.16.34 | Adds `--dangerously-skip-permissions`. Forces bypass on. Takes precedence over `auto_mode` and `allow_dangerous_mode`. Unset, it follows the [install kind](#safe-defaults-for-new-installs): an install that predates v1.16.34 keeps skipping permission prompts (the value is written into its config.toml once, with a one-time notice); a new install asks. Triage and conductor sessions follow the same value, so unattended ones on a new install need `dangerous_mode = true` (or `allow_dangerous_mode`/`auto_mode`). |
@@ -361,6 +367,7 @@ env_file = "~/.codex.env"
 | `command` | string | `codex` | Codex CLI command or alias to launch built-in Codex sessions. Examples: `codex-v2`, `CODEX_HOME=~/.codex-work codex`. |
 | `yolo_mode` | bool | `false` | Maps to `codex --yolo` (`--dangerously-bypass-approvals-and-sandbox`). Can be overridden per-session. |
 | `env_file` | string | `""` | A .env file sourced for Codex sessions only. See [Path Resolution](#path-resolution). |
+| `config_dir` | string | `~/.codex` (or `$CODEX_HOME`) | The Codex home directory. |
 
 ## [models] Section
 
@@ -399,6 +406,7 @@ command = "copilot"
 |-----|------|---------|-------------|
 | `env_file` | string | `""` | A .env file sourced for Copilot sessions only. See [Path Resolution](#path-resolution). |
 | `command` | string | `"copilot"` | Override the binary/invocation. |
+| `default_model` | string | `""` | Copilot model for new sessions, passed as `--model <value>`; can be overridden per session. |
 
 ## [cursor] Section
 
@@ -439,6 +447,36 @@ These values map to `--model`, `--profile`, `--approval-mode`, `--smol`,
 precedence. The panel also exposes session/no-session mode, `--models`,
 `--print-thoughts`, `--auto-approve`, `--max-time`, `--from-claude`, and
 `--from-codex` per session.
+
+## [deepseek] Section
+
+DeepSeek Harness (`dsh`) integration settings. The same table works per group
+(`[groups.<name>.deepseek]`), per conductor (`[conductors.<name>.deepseek]`) and per
+profile (`[profiles.<name>.deepseek]`).
+
+```toml
+[deepseek]
+command = "dsh"
+env_file = "~/.deepseek.env"
+config_dir = "~/.dsh"
+profile = "web"
+patches = ["~/dsh/overlay.toml"]
+host = "127.0.0.1"
+port = 3080
+trusted_hosts = ["deck.example.ts.net"]
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `command` | string | `"dsh"` | The dsh command or a wrapper. A value other than the bare binary name is a passthrough and gets no flag injection. |
+| `env_file` | string | `""` | A .env file sourced before `dsh` runs (where a `DEEPSEEK_API_KEY` belongs). |
+| `config_dir` | string | `""` | The `DSH_HOME` exported for DeepSeek sessions; empty lets dsh resolve `$DSH_HOME`, then `~/.dsh`. |
+| `profile` | string | `"web"` | The `$DSH_HOME/profiles/<name>` to boot: `web` (long-lived HTTP server) or `headless` (one task, then exit), or one you made with `dsh plugin --profile <name> add <package>`. |
+| `patches` | array of strings | `[]` | Extra `--patch <path>` overlay files applied after the profile's own layer, in order. |
+| `host`, `port` | string, int | unset | The `web` profile's `--host` / `--port`; ignored for other profiles. `port = 0` lets the OS pick a port; unset leaves it to the profile (3080). |
+| `trusted_hosts` | array of strings | `[]` | Repeatable `--trusted-host` authorities for the web profile's browser-trust fence. |
+| `resume_flag` | string | `""` | The app's flag for reopening a conversation on restart (e.g. `"--resume"`). Empty disables resume: neither shipped profile accepts one. |
+| `extra_args` | array of strings | `[]` | Appended verbatim after every flag agent-deck derives. |
 
 ## [hermes] Section
 
@@ -736,6 +774,14 @@ recovery_turn = true        # send one bounded recovery prompt after a conductor
 | `need_retire_cycles` | int | `3` | An unanswered `NEED:` / `[urgent]` / `URGENT:` heartbeat line is forwarded on cycles 1..N-1, replaced once on cycle N by `STILL BLOCKED (N cycles, no reply): <line>`, then dropped until it disappears from a reply. A cycle counts only once the bridge delivered that reply (`tier-filter --ack`), so a channel outage never retires a line unseen. Counts persist on disk (`runtime/human-outbox/<conductor>.need.json`). |
 | `permission_ask` | bool | `true` | Claude conductors (#1358): `conductor setup` writes the mutating agent-deck commands (`session send`/`start`/`stop`/`set`/`move`/`fork`/`remove`/`switch-account`, `launch`, `add`, `mcp attach`/`detach`) into the conductor's `.claude/settings.json` `permissions.ask`. Ask rules prompt in every permission mode, including auto mode. `false` writes no ask list and removes the entries setup wrote before, keeping any you added (a rule of yours that is identical to one of the managed entries, such as `Bash(agent-deck session send *)`, counts as managed and is removed too; write a narrower rule such as `Bash(agent-deck session send prod-*)` to keep a prompt for it); the commands stay off the allow list, so the default mode still prompts for them and auto mode leaves them to its classifier. Takes effect on the next `conductor setup`. |
 | `recovery_turn` | bool | `true` | After an actual start or restart of a Claude or Codex conductor (#2518), agent-deck types one bounded recovery prompt (drain the durable inbox, reconcile saved state with live children, continue only authorized unfinished work) once the composer is empty. It is sent at most once per spawn and never retried; when it cannot be sent safely the CLI prints a warning instead. Set `false` to skip it and wake conductors yourself. Hermes and Pi conductors never get it (warning only). |
+| `enabled` | bool | none | Deprecated and ignored; still accepted so old configs load. |
+| `heartbeat_interval` | int | unset (off) | Minutes between heartbeat checks; unset or `0` turns them off. |
+| `github_watcher.enabled`, `github_watcher.mode` | bool, string | `false`, `"log"` | The opt-in GitHub event watcher in `conductor/gh-watcher/` (#2134): `enabled` lets `conductor/setup.sh` install it; `mode` is `"log"` or `"dispatch"`. |
+| `telegram.token`, `telegram.user_id` | string, int | none | `[conductor.telegram]`: the bot token from @BotFather and the one user the bot obeys. |
+| `slack.bot_token`, `slack.app_token`, `slack.channel_id`, `slack.listen_mode`, `slack.allowed_user_ids`, `slack.allow_all_users`, `slack.default_conductor` | | none | `[conductor.slack]`: bot token (`xoxb-...`), Socket Mode app token, channel, when to respond (mentions or all), who may command it, and where unprefixed messages go. |
+| `discord.bot_token`, `discord.guild_id`, `discord.channel_id`, `discord.user_id`, `discord.listen_mode`, `discord.ignore_replies_to_others` | | none | `[conductor.discord]`: bot token, server, channel, the one user it obeys, when to respond, and whether to skip replies addressed to others. |
+| `mattermost.server_url`, `mattermost.bot_token`, `mattermost.channel_id`, `mattermost.user`, `mattermost.listen_mode`, `mattermost.allow_insecure_http` | | none | `[conductor.mattermost]`: server base URL, bot token, channel (empty: direct messages), the one person the bot obeys, what to respond to, and whether a plain-http server off localhost is allowed. |
+| `profiles` | []string | `[]` | Deprecated: kept for old configs and ignored; conductors are found through their `meta.json`. |
 
 > **Note:** Each conductor's `heartbeat.sh` honors `[conductor].dir` and self-heals — when you change `dir`, the script content is auto-refreshed by the migration that runs on the next `agent-deck conductor list` / `status` / `setup` / `teardown`. The surface that goes **stale** is the daemon, not the script: the launchd heartbeat plist (and the Linux systemd unit) bakes absolute script/log paths at install time and is regenerated only by `agent-deck conductor setup`. After changing `dir`, re-run `agent-deck conductor setup <name>` per conductor to regenerate and reload the daemon. (A `conductor migrate-dir` helper to automate this is planned.) A `conductor list`/`status` after a dir change will flag a stale heartbeat daemon in its `[migrated]` output.
 
@@ -1012,6 +1058,42 @@ agent-deck config set display.default_filter active --json
 | `include_cwd_prefix` | bool | `true` | Show the working-directory prefix (`[<cwd-basename>]`) on session rows/titles. Set `false` to show only the session title. (v1.9.46) |
 | `title_format` | string | `""` | Template for the outer terminal window/tab title using `{group}`, `{project}`, and `{name}` placeholders (e.g. `"{group}/{name}"`). Re-renders live on rename and move-to-group. When unset, the historical `[<project>] <name>` format (and the `include_cwd_prefix` toggle) applies; when set, it takes precedence over `include_cwd_prefix`. |
 
+## [preview] Section
+
+What the TUI's preview pane shows.
+
+```toml
+[preview]
+show_output = true
+show_notes = false
+show_analytics = false
+notes_output_split = 0.33
+
+[preview.analytics]
+show_context_bar = true
+show_tokens = false
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `show_output` | bool | `true` | Terminal output (and the launch animation) in the preview pane. |
+| `show_notes` | bool | `false` | The session notes section. |
+| `show_analytics` | bool | `false` | The analytics panel for Claude sessions. |
+| `notes_output_split` | float | `0.33` | Share of the pane reserved for notes when output is shown too (0.1-0.9). |
+| `analytics.show_context_bar` | bool | `true` | Context window usage bar. |
+| `analytics.show_tokens` | bool | `false` | Token breakdown (in, out, cache, total). |
+| `analytics.show_cost` | bool | `false` | Estimated cost. |
+| `analytics.show_session_info` | bool | `false` | Duration, turns and start time. |
+| `analytics.show_tools` | bool | `false` | Top tool calls. |
+
+## [terminal] Section
+
+Sequences agent-deck writes to your own terminal, outside tmux.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `iterm_badge` | bool | `false` (opt-in) | Sets the iTerm2 badge to the attached session's title while attached and follows Claude renames. No-op outside iTerm2. `AGENTDECK_ITERM_BADGE=1`/`0` overrides it. |
+
 ## [ui] Section
 
 TUI behavior settings, including new-session tool picker visibility (TUI + web). The picker keys are display filters only — CLI launch and existing sessions are unaffected.
@@ -1038,6 +1120,7 @@ active_includes_idle = true                   # Opt IN: active-on-top view keeps
 | `new_session_enter_advances` | bool | `false` | Controls what **Enter** does in the new-session dialog. Default `false`: Enter **creates** the session from any row with the defaults already filled in (an empty name becomes the folder name); Tab/↓ move between rows, and a wrong required field takes focus with the reason. Set `true` to walk the form instead: Enter advances to the next row and only the trailing **[ Create session ]** button creates. **Ctrl+S** creates from any field in both modes. |
 | `attach_on_create` | bool | `false` | When `true`, creating a session in the TUI (`n` new-session dialog) **immediately attaches** to the new session's pane instead of only moving the cursor to it — "instantly open". Default `false`: today's select-only behavior (press **Enter** to attach). Does not affect the CLI; `agent-deck add` / `session start` attach only with an explicit `--attach`. |
 | `active_includes_idle` | bool | `false` | Changes what the active-on-top view (`t`) treats as active. Default `false`: running, waiting and starting sessions sit on top and idle sessions sink below the `idle / done` divider. When `true` (#2452), an idle session whose tmux pane is still alive stays on top too, so the sessions you are juggling no longer jump to the bottom each time one goes idle; only sessions without a live pane (stopped, error, queued) sink, the divider reads `stopped / done`, and a group repeated below it is suffixed `(stopped)`. Pins still win over the split, and the populated-on-top view is unaffected. Read at startup. TUI only: the CLI and web UI have no active-on-top view. |
+| `remote_session_refresh_secs` | int | `15` | How often the TUI re-fetches each remote's session list over SSH, in seconds (5-300). |
 
 Filters compose: `hidden_tools` is applied first, then `show_only_installed_tools` (when enabled).
 
@@ -1548,6 +1631,7 @@ options = { "history-limit" = "50000" }   # raw tmux options, applied after agen
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `socket_name` | string | `""` | tmux `-L <name>` selector for every agent-deck spawn. Empty shares the user's default server at `$TMUX_TMPDIR/tmux-<uid>/default`. Set it to isolate agent-deck onto its own tmux server, so its global option and key-binding writes never touch the user's interactive tmux, and a `tmux kill-server` in a shell cannot take managed sessions down. Captured per session at creation time — changing it later does **not** migrate existing sessions. CLI `--tmux-socket <name>` wins over this value. See "Socket Isolation" in docs/guide/sessions.md. |
+| `indic_zero_width_marks` | bool | see the description | Gives Indic spacing vowel signs zero width on the tmux server so glibc tmux lays out Hindi, Bengali or Tamil text the way Claude Code does (#2334). Applied only on tmux versions that support it. |
 | `binaries` | table | — | tmux binary per `-L` socket name, e.g. `binaries = { deck36 = "/usr/local/opt/tmux-3.6/bin/tmux" }`. agent-deck runs that binary for every call on that socket (commands, new-session, attach, control pipes, the version probe that gates `indic_zero_width_marks`). Other sockets and the default server run `tmux` from PATH. A tmux client only talks to a server of its own version (a 3.4 client gets "server exited unexpectedly" from a 3.6a server), so this lets a newer tmux serve one socket while older servers keep running. Move a stopped session there with `agent-deck session set <id> tmux-socket <name>`, then start it. Name the file exactly `tmux`, in a directory of its own: that directory goes first on PATH in the socket's panes so a bare `tmux` there reaches the right server (config load warns otherwise). |
 | `mouse` | bool | `true` | `false` never sets tmux `mouse on`, so the terminal emulator keeps raw control of mouse events — required by the VS Code Linux integrated terminal for click-drag selection. Applies both at session creation and on the reconnect configuration pass. |
 | `inject_status_line` | bool | `true` | `false` leaves the tmux status bar alone, and also disables agent-deck's global tmux notification bar and key bindings, so the runtime stops mutating global tmux options. |

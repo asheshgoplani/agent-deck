@@ -431,7 +431,7 @@ func WriteOpenCodeGlobalMCP(enabledNames []string, nativeV2 ...bool) error {
 	if err != nil {
 		return fmt.Errorf("marshal opencode global mcp: %w", err)
 	}
-	if err := atomicfile.WriteFile(configFile, newData, 0o600); err != nil {
+	if err := atomicfile.WritePrivate(configFile, newData); err != nil {
 		return fmt.Errorf("save opencode global mcp: %w", err)
 	}
 

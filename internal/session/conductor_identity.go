@@ -342,20 +342,19 @@ func WriteConductorNameToToolData(td json.RawMessage, name string) json.RawMessa
 	if name == "" {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyConductorName(m, name) })
+}
+
+func applyConductorName(m toolDataFields, name string) bool {
+	if name == "" {
+		return false
 	}
 	raw, err := json.Marshal(name)
 	if err != nil {
-		return td
+		return false
 	}
 	m[toolDataConductorNameKey] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // ReadConductorNameFromToolData extracts conductor_name from the blob.

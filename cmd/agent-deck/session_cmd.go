@@ -454,6 +454,14 @@ func handleSessionFork(profile string, args []string) {
 			exitCLI(1)
 		}
 		wtBranch = wtSettings.ApplyBranchPrefix(wtBranch)
+		// The branch reaches git (and jj) as a bare positional and is stored
+		// as the fork's worktree branch, which finish later merges and
+		// deletes; refuse one git would read as an option, even when it
+		// already exists (a clone can check one out).
+		if err := git.ValidateBranchName(wtBranch); err != nil {
+			out.Error(fmt.Sprintf("invalid branch name: %v", err), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
 
 		// Destination gate (BUG-01/08). With-state forks create a NEW branch
 		// anchored at the parent's HEAD, so they must refuse any pre-existing
@@ -577,7 +585,7 @@ func handleSessionFork(profile string, args []string) {
 						cleanupErrs = append(cleanupErrs, fmt.Sprintf("worktree remove failed: %v", rmErr))
 					}
 					if createdBranch {
-						if brErr := exec.Command("git", "-C", repoRoot, "branch", "-D", wtBranch).Run(); brErr != nil {
+						if brErr := exec.Command("git", "-C", repoRoot, "branch", "-D", "--", wtBranch).Run(); brErr != nil {
 							cleanupErrs = append(cleanupErrs, fmt.Sprintf("branch delete failed: %v", brErr))
 						}
 					}
