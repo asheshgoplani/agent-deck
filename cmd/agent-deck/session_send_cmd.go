@@ -1524,7 +1524,7 @@ func noWaitSendTuning() sendExecTuning {
 //
 // Steps 1 and 4 are Claude-only: non-Claude tools gate readiness upstream.
 // Step 2 runs for every tool whose composer agent-deck can read: Claude, and
-// Codex since issue #2536 (composerDraftReaderFor).
+// Codex-compatible tools since issue #2536 (composerDraftReaderFor).
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
 	if tun.requireInputPrompt {
@@ -1620,13 +1620,15 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 
 // composerDraftReaderFor returns the composer-draft reader for tool and
 // whether the composer-draft guard (issue #1409) applies to it at all. Claude
-// tools read Claude's composer; Codex reads its last "›" cell (issue #2536).
+// tools read Claude's composer; Codex reads its last "›" cell (issue #2536),
+// and so does a custom compatible_with = "codex" tool: it runs the same Codex
+// TUI, and a conductor of that tool is woken by typed wakes (PR #3323 gap).
 // Other tools have no introspectable composer and stay unguarded.
 func composerDraftReaderFor(tool string) (send.ComposerDraftReader, bool) {
 	switch {
 	case session.IsClaudeCompatible(tool):
 		return send.ComposerDraft, true
-	case tool == "codex":
+	case session.IsCodexCompatible(tool):
 		return send.CodexComposerDraft, true
 	}
 	return nil, false

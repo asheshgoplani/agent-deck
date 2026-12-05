@@ -1,8 +1,10 @@
 package session
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -245,5 +247,92 @@ func TestAccountUsageCache_ExpiredWindowDropped(t *testing.T) {
 	}
 	if !got.Known || !got.FiveHour.Known || got.FiveHour.Percent != 30 {
 		t.Fatalf("after reset: got = %+v, want the live five-hour window kept", got)
+	}
+}
+
+// TestAccountUsageCache_CarriesResetsAt pins that each window keeps the
+// provider-reported reset (the web meter shows "resets in"), that a window
+// without one stays nil rather than a guessed time, and that a caller
+// mutating the returned pointer cannot change what the next Get serves.
+func TestAccountUsageCache_CarriesResetsAt(t *testing.T) {
+	newAccountUsageTestHome(t)
+	now := time.Now()
+	fiveReset := now.Add(90 * time.Minute).Unix()
+	saveClaudeSnapshot(t, "personal", quota.Snapshot{
+		Windows: []quota.Window{
+			{Kind: quota.WindowFiveHour, Label: "5h", UsedPercentage: 82, ResetsAt: &fiveReset},
+			{Kind: quota.WindowSevenDay, Label: "7d", UsedPercentage: 40},
+		},
+		UpdatedAt: now.Add(-time.Minute).Unix(),
+	})
+
+	cache := NewAccountUsageCache()
+	got := cache.Get("personal", now)
+	if got.FiveHour.ResetsAt == nil || *got.FiveHour.ResetsAt != fiveReset {
+		t.Fatalf("FiveHour.ResetsAt = %v, want %d", got.FiveHour.ResetsAt, fiveReset)
+	}
+	if got.SevenDay.ResetsAt != nil {
+		t.Fatalf("SevenDay.ResetsAt = %d, want nil (provider reported none)", *got.SevenDay.ResetsAt)
+	}
+	*got.FiveHour.ResetsAt = 1
+	again := cache.Get("personal", now)
+	if again.FiveHour.ResetsAt == nil || *again.FiveHour.ResetsAt != fiveReset {
+		t.Fatalf("second Get FiveHour.ResetsAt = %v, want %d (caller mutation leaked into cache)", again.FiveHour.ResetsAt, fiveReset)
+	}
+}
+
+// TestUsageLevel_Thresholds pins the meter's bands: below 80 ok, 80 up to
+// 95 warn, 95 and above (overage over 100 too) critical.
+func TestUsageLevel_Thresholds(t *testing.T) {
+	cases := []struct {
+		percent float64
+		want    string
+	}{
+		{0, UsageLevelOK},
+		{79.9, UsageLevelOK},
+		{80, UsageLevelWarn},
+		{94.9, UsageLevelWarn},
+		{95, UsageLevelCritical},
+		{100, UsageLevelCritical},
+		{130, UsageLevelCritical},
+	}
+	for _, c := range cases {
+		if got := UsageLevel(c.percent); got != c.want {
+			t.Errorf("UsageLevel(%v) = %q, want %q", c.percent, got, c.want)
+		}
+	}
+}
+
+// TestAccountUsageCache_ConcurrentGets: one cache shared by many concurrent
+// callers (the web server's polling tabs) returns each slot's own numbers.
+// Run with -race to check the lock-free file read.
+func TestAccountUsageCache_ConcurrentGets(t *testing.T) {
+	newAccountUsageTestHome(t)
+	now := time.Now()
+	for i, name := range []string{"a", "b", "c"} {
+		saveClaudeSnapshot(t, name, quota.Snapshot{
+			Windows:   []quota.Window{{Kind: quota.WindowFiveHour, Label: "5h", UsedPercentage: float64(10 * (i + 1))}},
+			UpdatedAt: now.Unix(),
+		})
+	}
+	cache := NewAccountUsageCache()
+	var wg sync.WaitGroup
+	errs := make(chan error, 96)
+	for g := 0; g < 32; g++ {
+		for i, name := range []string{"a", "b", "c"} {
+			wg.Add(1)
+			go func(name string, want float64) {
+				defer wg.Done()
+				got := cache.Get(name, now)
+				if !got.FiveHour.Known || got.FiveHour.Percent != want {
+					errs <- fmt.Errorf("%s: FiveHour = %+v, want %v", name, got.FiveHour, want)
+				}
+			}(name, float64(10*(i+1)))
+		}
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
 	}
 }

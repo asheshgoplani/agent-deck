@@ -28,7 +28,7 @@ func TestInstallSelfUpdateBinary_NotWritableReportsRemedy(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 
-	err := installSelfUpdateBinary(execPath, []byte("new"))
+	err := installSelfUpdateBinary(execPath, []byte("new"), nil)
 	var notWritable *InstallPathNotWritableError
 	if !errors.As(err, &notWritable) {
 		t.Fatalf("got %v, want InstallPathNotWritableError", err)

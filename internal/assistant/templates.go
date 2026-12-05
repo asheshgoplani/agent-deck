@@ -106,6 +106,11 @@ type ConnectOptions struct {
 	Profile string  // resolved agent-deck profile the token is bound to
 	URL     string  // web server base URL; "" means DefaultURL
 	Command string  // absolute path of the agent-deck binary
+	// NoOwnerAuth records that no owner credential authorized this mint
+	// (the web API on a server without an owner token); see Record.
+	NoOwnerAuth bool
+	// MintedVia is the record's provenance; "" means MintedViaCLI.
+	MintedVia string
 }
 
 // cloudNote explains the public HTTPS address a cloud-side client needs.
@@ -217,7 +222,7 @@ func Issue(store *Store, opts ConnectOptions) (*Connection, error) {
 	if len(scopes) == 0 {
 		scopes = DefaultScopes
 	}
-	token, rec, err := store.Create(name, kind.ID, scopes, opts.Profile)
+	token, rec, err := store.create(name, kind.ID, scopes, opts.Profile, opts.MintedVia, opts.NoOwnerAuth)
 	if err != nil {
 		return nil, err
 	}

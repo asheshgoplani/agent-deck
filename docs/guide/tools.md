@@ -6,24 +6,24 @@
 
 Agent Deck works with any terminal-based AI tool:
 
-| Tool | Integration Level |
-|------|-------------------|
-| **Claude Code** | Full (status, MCP, fork, resume) |
-| **Gemini CLI** | Full (status, MCP, resume) |
-| **Antigravity CLI** (`agy`) | Launch, terminal status detection, organization, resume, fork |
-| **OpenCode** | Status detection, MCP, organization, fork |
-| **OpenCode 2** (`opencode2`) | Status detection, MCP, model/agent selection, launch, resume, fork |
-| **Codex** | Status detection, MCP, organization, conductor, fork |
-| **Copilot** | Status detection, organization, launch |
-| **Crush** (charmbracelet/crush) | Status detection, organization, launch |
-| **Muse Code** (`muse`) | Status detection, organization, launch, resume |
-| **Cursor** (terminal) | Status detection (hook-driven), MCP, organization |
-| **Hermes Agent** | Status detection (hook-driven, `agent-deck hermes-hooks install`), organization, launch |
-| **pi** (`pi-coding-agent`) | Status detection (hook-driven), organization, launch, resume, fork |
-| **DeepSeek Harness** (`dsh`) | Status detection, organization, launch, restart, per-account `DSH_HOME` |
-| **Oh My Pi** (`omp`) | Status detection, organization, launch, restart, resume, fork, project skills |
-| **Kimi Code** (`kimi`) | Status detection (hook-driven with pane fallback), organization, launch, native session-ID persistence, restart/resume, model catalog |
-| **Custom tools** | Configurable via `[tools.*]` in config.toml |
+| Tool | `-c` name | Integration Level |
+|------|-----------|-------------------|
+| **Claude Code** | `claude` | Full (status, MCP, fork, resume) |
+| **Gemini CLI** | `gemini` | Full (status, MCP, resume) |
+| **Antigravity CLI** (`agy`) | `antigravity` | Launch, terminal status detection, organization, resume, fork |
+| **OpenCode** | `opencode` | Status detection, MCP, organization, fork |
+| **OpenCode 2** (`opencode2`) | `opencode2` | Status detection, MCP, model/agent selection, launch, resume, fork |
+| **Codex** | `codex` | Status detection, MCP, organization, conductor, fork |
+| **Copilot** | `copilot` | Status detection, organization, launch |
+| **Crush** (charmbracelet/crush) | `crush` | Status detection, organization, launch |
+| **Muse Code** (`muse`) | `muse` | Status detection, organization, launch, resume |
+| **Cursor** (terminal) | `cursor` | Status detection (hook-driven), MCP, organization |
+| **Hermes Agent** | `hermes` | Status detection (hook-driven, `agent-deck hermes-hooks install`), organization, launch |
+| **pi** (`pi-coding-agent`) | `pi` | Status detection (hook-driven), organization, launch, resume, fork |
+| **DeepSeek Harness** (`dsh`) | `deepseek` | Status detection, organization, launch, restart, per-account `DSH_HOME` |
+| **Oh My Pi** (`omp`) | `omp` | Status detection, organization, launch, restart, resume, fork, project skills |
+| **Kimi Code** (`kimi`) | `kimi` | Status detection (hook-driven with pane fallback), organization, launch, native session-ID persistence, restart/resume, model catalog |
+| **Custom tools** | your `[tools.<name>]` | Configurable via `[tools.*]` in config.toml |
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), then
 choose `antigravity` in the session picker or run `agent-deck launch -c antigravity .`.

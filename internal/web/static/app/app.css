@@ -742,6 +742,10 @@ body[data-rail="hidden"] .rightrail { display: none; }
 }
 
 /* version + update hint: secondary, never alarming */
+.footer .fusage.lvl-warn { color: var(--tn-yellow); }
+.footer .fusage.lvl-critical { color: var(--tn-red); font-weight: 600; }
+/* After the levels: a stale or unknown number never keeps a live warning colour. */
+.footer .fusage.lvl-unknown, .footer .fusage.stale { color: var(--muted); font-weight: normal; }
 .footer .fversion { background: transparent; border: 0; padding: 0; font: inherit; color: var(--muted); cursor: pointer; }
 .footer .fversion:hover { color: var(--text); }
 .footer .fversion .fupdate { color: var(--tn-yellow); }
@@ -1033,6 +1037,7 @@ body[data-rail="hidden"] .rightrail { display: none; }
 .tile .tdot.error   { background: var(--tn-red); box-shadow: 0 0 6px var(--tn-red); }
 .tile .tn { color: var(--text-hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .ttool { font-size: 10px; color: var(--muted); padding: 1px 5px; border: 1px solid var(--border); border-radius: 3px; }
+.tile.gc-more { display: block; color: var(--muted); text-align: center; border-style: dashed; }
 
 .gc-foot { display: flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); padding-top: 6px; border-top: 1px solid var(--border); }
 .gc-foot .cn { display: inline-flex; align-items: center; gap: 4px; }

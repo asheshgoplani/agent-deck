@@ -19,6 +19,7 @@ func ListedTranscriptPaths(instances []*Instance) map[*Instance]string {
 }
 
 func listedTranscriptPaths(instances []*Instance, walk func(string, fs.WalkDirFunc) error, head func(string) (codexRolloutHead, bool)) map[*Instance]string {
+	defer HoldUserConfig()() // tool checks below read config.toml per session
 	paths := make(map[*Instance]string)
 	homes := make(map[string]map[string][]*Instance)
 	for _, inst := range instances {

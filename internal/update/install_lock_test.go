@@ -51,7 +51,7 @@ func TestInstallSelfUpdateBinary_ConcurrentInstallsAreSafe(t *testing.T) {
 			defer done.Done()
 			ready.Done()
 			<-start
-			errs[i] = installSelfUpdateBinary(execPath, payload(i))
+			errs[i] = installSelfUpdateBinary(execPath, payload(i), nil)
 		}(i)
 	}
 	ready.Wait()
@@ -107,7 +107,7 @@ func TestInstallSelfUpdateBinary_LockHeldReportsInProgress(t *testing.T) {
 	installLockWait = 100 * time.Millisecond
 	t.Cleanup(func() { installLockWait = orig })
 
-	err = installSelfUpdateBinary(execPath, []byte("new"))
+	err = installSelfUpdateBinary(execPath, []byte("new"), nil)
 	if !errors.Is(err, ErrUpdateInProgress) {
 		t.Fatalf("got %v, want ErrUpdateInProgress", err)
 	}
