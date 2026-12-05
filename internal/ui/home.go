@@ -388,36 +388,37 @@ type Home struct {
 	contextReportCache map[string]contextReportEntry
 
 	// State
-	cursor              int                    // Selected item index in flatItems
-	viewOffset          int                    // First visible item index (for scrolling)
-	previewScrollOffset int                    // Lines scrolled up from tail in the preview pane (#574). 0 = tail (default). Reset on cursor move.
-	isAttaching         atomic.Bool            // Prevents View() output during attach (fixes Bubble Tea Issue #431) - atomic for thread safety
-	lastRenderedFrame   string                 // Last non-empty frame View produced; re-served while isAttaching so no frame is ever black (#1753). Event-loop goroutine only.
-	pendingFrameOp      string                 // optiming span (tui.first_frame, tui.detach) that ends at the next list frame; set only while timings are on. Event-loop goroutine only.
-	pendingFrameStart   time.Time              // start of pendingFrameOp
-	statusFilter        session.Status         // Filter sessions by status ("" = all, or specific status)
-	groupScope          string                 // Limit TUI to a specific group path ("" = all groups)
-	initialSelect       string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
-	initialSelectDone   bool                   // Guard so preselection only fires once
-	previewMode         PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
-	groupViewMode       session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
-	timeFilter          session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
-	sidebarMode         sidebarPresentation    // Session navigation: grouped (default) or flat
-	compactSidebar      bool                   // Narrow session rail; manual split resizing opts out
-	embeddedLayout      bool                   // Embedded terminal layout; false preserves classic interaction
-	sidebarDensity      string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
-	err                 error
-	errTime             time.Time  // When error occurred (for auto-dismiss)
+	cursor                int                    // Selected item index in flatItems
+	viewOffset            int                    // First visible item index (for scrolling)
+	previewScrollOffset   int                    // Lines scrolled up from tail in the preview pane (#574). 0 = tail (default). Reset on cursor move.
+	isAttaching           atomic.Bool            // Prevents View() output during attach (fixes Bubble Tea Issue #431) - atomic for thread safety
+	lastRenderedFrame     string                 // Last non-empty frame View produced; re-served while isAttaching so no frame is ever black (#1753). Event-loop goroutine only.
+	pendingFrameOp        string                 // optiming span (tui.first_frame, tui.detach) that ends at the next list frame; set only while timings are on. Event-loop goroutine only.
+	pendingFrameStart     time.Time              // start of pendingFrameOp
+	statusFilter          session.Status         // Filter sessions by status ("" = all, or specific status)
+	groupScope            string                 // Limit TUI to a specific group path ("" = all groups)
+	initialSelect         string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
+	initialSelectDone     bool                   // Guard so preselection only fires once
+	previewMode           PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
+	groupViewMode         session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
+	timeFilter            session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
+	sidebarMode           sidebarPresentation    // Session navigation: grouped (default) or flat
+	compactSidebar        bool                   // Narrow session rail; manual split resizing opts out
+	embeddedLayout        bool                   // Embedded terminal layout; false preserves classic interaction
+	sidebarDensity        string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
+	err                   error
+	errTime               time.Time  // When error occurred (for auto-dismiss)
 	isReloading           bool       // Visual feedback during auto-reload
-	storageReloadInFlight bool       // True while a watcher-driven full load is in flight (issue #3420)
-	storageReloadSeq      uint64     // sessionLoadSequence owning the active reload gate (handed over if superseded)
+	storageReloadInFlight bool       // Mirrors lastFinishedLoadSeq < lastStartedLoadSeq (issue #3420)
 	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight load into one trailing reload
+	lastStartedLoadSeq    uint64     // Monotonic sequence of every full load start
+	lastFinishedLoadSeq   uint64     // Highest sequence whose completion has been delivered
 	initialLoading        bool       // True until first loadSessionsMsg received (shows splash screen)
-	isQuitting          bool       // True when user pressed q, shows quitting splash
-	restartRequested    bool       // True when the quit sequence should end in an in-place exec (restart.go)
-	reloadVersion       uint64     // Incremented on each reload to prevent stale background saves
-	reloadMu            sync.Mutex // Protects reloadVersion, isReloading, and lastLoadMtime for thread-safe access
-	lastLoadMtime       time.Time  // File mtime when we last loaded (for external change detection)
+	isQuitting            bool       // True when user pressed q, shows quitting splash
+	restartRequested      bool       // True when the quit sequence should end in an in-place exec (restart.go)
+	reloadVersion         uint64     // Incremented on each reload to prevent stale background saves
+	reloadMu              sync.Mutex // Protects reloadVersion, isReloading, and lastLoadMtime for thread-safe access
+	lastLoadMtime         time.Time  // File mtime when we last loaded (for external change detection)
 
 	// Optional test seam notified when sessionLoadCmd constructs a load command (nil in production).
 	onSessionLoadCmd func(tea.Cmd)
@@ -2593,19 +2594,20 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, tea.Batch(h.fetchPreview(inst, key, winIdx), h.scheduleEmbeddedRefresh())
 
 	case loadSessionsMsg:
+		if msg.loadSequence > h.lastFinishedLoadSeq {
+			h.lastFinishedLoadSeq = msg.loadSequence
+		}
+		h.storageReloadInFlight = h.lastFinishedLoadSeq < h.lastStartedLoadSeq
+		trailingReload := false
+		if !h.storageReloadInFlight {
+			trailingReload = h.storageReloadDirty
+			h.storageReloadDirty = false
+		}
 		staleSeq := msg.loadSequence != 0 && msg.loadSequence != h.sessionLoadSequence
 		staleWatcher := msg.loadSequence != 0 && msg.loadWatcher != h.storageWatcher
 		staleTicket := msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket)
 		if staleSeq || staleWatcher || staleTicket {
-			// Clear the in-flight reload gate whenever this stale completion
-			// owns (or is at least as new as) the active reload gate so the
-			// gate can never remain stuck ignoring future reloads while still
-			// protecting any newer reload that took over ownership (issue #3420).
-			if h.storageReloadInFlight && (msg.loadSequence == 0 || msg.loadSequence >= h.storageReloadSeq) {
-				h.storageReloadInFlight = false
-				h.storageReloadSeq = 0
-				trailingReload := h.storageReloadDirty
-				h.storageReloadDirty = false
+			if !h.storageReloadInFlight {
 				h.reloadMu.Lock()
 				h.isReloading = false
 				h.reloadMu.Unlock()
@@ -2615,10 +2617,6 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return h, nil
 		}
-		h.storageReloadInFlight = false
-		h.storageReloadSeq = 0
-		trailingReload := h.storageReloadDirty
-		h.storageReloadDirty = false
 		if msg.watcherTicket != nil && h.storageWatcher != nil {
 			h.storageWatcher.acknowledgeWithSignal(*msg.watcherTicket, msg.persistedSnapshot, msg.err == nil, !trailingReload)
 		}

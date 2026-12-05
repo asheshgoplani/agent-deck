@@ -734,7 +734,7 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 
 		// Start a non-watcher load first while no watcher reload is active.
 		emitted1 := loads.update(t, importReloadMsg{})
-		require.False(t, h.storageReloadInFlight)
+		require.True(t, h.storageReloadInFlight, "every full load participates in the in-flight gate")
 		require.Len(t, emitted1, 1)
 		load1Msg := runLoadCmd(t, emitted1[0])
 
@@ -745,12 +745,13 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		requireWatcherSignal(t, w)
 		emitted2 := loads.update(t, storageChangedMsg{})
 		require.True(t, h.storageReloadInFlight)
-		require.Len(t, emitted2, 1)
-		load2Msg := runLoadCmd(t, emitted2[0])
+		require.Empty(t, emitted2, "storage change during any load should be coalesced")
+		require.True(t, h.storageReloadDirty)
 
-		// Earlier non-watcher load arrives stale: must NOT clear the newer watcher gate.
-		require.Empty(t, loads.update(t, load1Msg))
-		require.True(t, h.storageReloadInFlight, "older non-watcher load must not clear newer watcher gate")
+		// The non-watcher completion drains the dirty episode into one watcher load.
+		trailing := loads.update(t, load1Msg)
+		require.Len(t, trailing, 1)
+		load2Msg := runLoadCmd(t, trailing[0])
 
 		// Newer watcher load completes and clears gate.
 		require.Empty(t, loads.update(t, load2Msg))
@@ -758,6 +759,56 @@ func TestIssue3420_StaleAndFailedLoadClearsGateAndRunsTrailingReload(t *testing.
 		require.False(t, h.isReloading)
 		require.Equal(t, "newer-watcher-load", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
 	})
+}
+
+func TestIssue3420_ThreeLoadCompletionInterleavingsDrainDirtyEpisode(t *testing.T) {
+	finishOrders := [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
+	for _, order := range finishOrders {
+		for outcomeMask := 0; outcomeMask < 8; outcomeMask++ {
+			name := fmt.Sprintf("finish_%d%d%d_outcomes_%03b", order[0], order[1], order[2], outcomeMask)
+			t.Run(name, func(t *testing.T) {
+				h, storage, w, _, activeInst, _ := setupIssue3420Home(t)
+				loads := newIssue3420LoadCapture(h)
+				baseSeq := h.sessionLoadSequence
+				_, err := storage.GetDB().DB().Exec("UPDATE instances SET title = ? WHERE id = ?", "fresh-after-dirty", activeInst.ID)
+				require.NoError(t, err)
+
+				// A watcher load, a non-watcher load, then another watcher load.
+				h.startWatcherReload()
+				h.sessionLoadCmd(nil, false)
+				h.startWatcherReload()
+				require.Equal(t, baseSeq+3, h.lastStartedLoadSeq)
+				require.True(t, h.lastFinishedLoadSeq < h.lastStartedLoadSeq)
+				h.storageReloadDirty = true
+				cmds := append([]tea.Cmd(nil), loads.cmds...)
+				require.Len(t, cmds, 3)
+				msgs := make([]loadSessionsMsg, len(cmds))
+				for i, cmd := range cmds {
+					msgs[i] = runLoadCmd(t, cmd)
+					if outcomeMask&(1<<i) != 0 {
+						msgs[i].err = errors.New("injected load failure")
+						msgs[i].instances = nil
+						msgs[i].persistedSnapshot = nil
+					}
+				}
+				// Force stale watcher-ticket outcomes alongside the naturally stale
+				// sequence outcomes for the superseded A and B completions.
+				_ = w.issueLoad()
+
+				var trailing []tea.Cmd
+				for _, i := range order {
+					trailing = append(trailing, loads.update(t, msgs[i])...)
+				}
+				require.Len(t, trailing, 1, "one dirty episode must start exactly one trailing load")
+				require.Equal(t, baseSeq+4, h.lastStartedLoadSeq)
+				loads.runFullLoadToCompletion(t, trailing[0])
+				require.Equal(t, h.lastStartedLoadSeq, h.lastFinishedLoadSeq)
+				require.False(t, h.storageReloadInFlight)
+				require.False(t, h.storageReloadDirty)
+				require.Equal(t, "fresh-after-dirty", h.getInstanceByID(activeInst.ID).GetTitleThreadSafe())
+			})
+		}
+	}
 }
 
 // TestIssue3420_HookLagOnlyObservationRefreshesRenderSnapshot verifies that a
@@ -1155,6 +1206,9 @@ func runIssue3420RandomConvergenceSequence(t *testing.T, seed int64, ops []byte)
 converged:
 	// Invariant 1: reload gate and loading indicators are completely clear.
 	require.False(t, h.storageReloadInFlight, "storageReloadInFlight must clear after convergence")
+	require.Equal(t, h.lastStartedLoadSeq, h.lastFinishedLoadSeq, "every started full load must have a delivered completion")
+	require.Equal(t, h.lastFinishedLoadSeq < h.lastStartedLoadSeq, h.storageReloadInFlight,
+		"in-flight state must match the monotonic counter relation")
 	require.False(t, h.storageReloadDirty, "storageReloadDirty must clear after convergence")
 	require.False(t, h.isReloading, "isReloading must clear after convergence")
 

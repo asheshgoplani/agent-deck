@@ -818,19 +818,11 @@ func (i *Instance) ApplyObservedStatus(next Status) bool {
 			// waiting observation reconciles to unseen (matching
 			// convertToInstances), including when status is unchanged but
 			// tmux acknowledgment drifted.
-			wasAck := tmuxSess.IsAcknowledged()
-			if statusChanged || wasAck {
-				tmuxSess.ResetAcknowledged()
-				ackChanged = wasAck
-			}
+			ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
 		case StatusIdle:
 			// Idle reconciles to acknowledged even when status is unchanged so
 			// an unacknowledged tmux session matches the full-load path.
-			wasAck := tmuxSess.IsAcknowledged()
-			if statusChanged || !wasAck {
-				tmuxSess.Acknowledge()
-				ackChanged = !wasAck
-			}
+			ackChanged = tmuxSess.ReconcileAcknowledged(true, statusChanged)
 		}
 	}
 	return statusChanged || ackChanged
