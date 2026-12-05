@@ -124,6 +124,12 @@ type analyticsFetchedMsg struct {
 	err             error
 }
 
+// WebNoticeMsg is a notice from the web server for the footer (sent from
+// main.go via p.Send()), such as a failed-auth lock starting.
+type WebNoticeMsg struct {
+	Text string
+}
+
 // MaintenanceCompleteMsg is the exported type for sending from main.go via p.Send()
 type MaintenanceCompleteMsg struct {
 	Result session.MaintenanceResult
