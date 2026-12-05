@@ -47,8 +47,6 @@ const (
 	// ActionRestartModelSwitch — restart pinned to a safe model + re-issue last
 	// intent once (model_unavailable, §2.1).
 	ActionRestartModelSwitch Action = "restart_model_switch"
-	// ActionRestart — one bounded restart via the resume path (wedged_pane, §2.3).
-	ActionRestart Action = "restart"
 	// ActionResend — re-send the last intent once before any restart
 	// (idle_at_empty_prompt, §2.3).
 	ActionResend Action = "resend"

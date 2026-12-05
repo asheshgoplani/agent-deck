@@ -94,12 +94,6 @@ func (b *JJBackend) BranchExists(branchName string) bool {
 	return err == nil && exists
 }
 
-// Workspace represents a jj workspace parsed from `jj workspace list`.
-type Workspace struct {
-	Name string
-	Path string
-}
-
 // ListWorktrees returns all workspaces for the repository.
 func (b *JJBackend) ListWorktrees() ([]vcs.Worktree, error) {
 	cmd := exec.Command("jj", "workspace", "list", "-R", b.repoDir, "-T", "name ++ ':' ++ target.commit_id() ++ \"\\n\"", "--ignore-working-copy") // #nosec G204 -- jj invocations with slice args + internal repoDir/branch fields, not shell-formed
