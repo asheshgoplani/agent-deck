@@ -302,6 +302,10 @@ type UserConfig struct {
 	// Costs defines cost tracking and budget settings
 	Costs CostsSettings `toml:"costs,omitempty"`
 
+	// Observability defines retention for the local observability data
+	// ([observability]), such as the state.db status history.
+	Observability ObservabilitySettings `toml:"observability,omitempty"`
+
 	// SystemStats defines system stats display settings (CPU, RAM, etc.)
 	SystemStats SystemStatsSettings `toml:"system_stats,omitempty"`
 
@@ -6782,6 +6786,28 @@ type CostsSettings struct {
 	// RunBudget holds the per-run defaults every new autonomous run (a
 	// goal started by skills/agent-deck/scripts/goal/goal.sh) starts with.
 	RunBudget RunBudgetSettings `toml:"run_budget,omitempty"`
+}
+
+// ObservabilitySettings configures the local observability data agent-deck
+// keeps per profile.
+type ObservabilitySettings struct {
+	// StatusHistoryDays is how many days of session status history
+	// (state.db status_history) to keep. Older rows are pruned at startup,
+	// except each live session's newest row. 0 or unset means 30; a negative
+	// value turns pruning off.
+	StatusHistoryDays int `toml:"status_history_days,omitzero"`
+}
+
+// GetStatusHistoryDays returns the status history retention in days: 30 when
+// unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetStatusHistoryDays() int {
+	switch {
+	case o.StatusHistoryDays > 0:
+		return o.StatusHistoryDays
+	case o.StatusHistoryDays < 0:
+		return 0
+	}
+	return 30
 }
 
 // RunBudgetSettings are per-run caps for autonomous runs. 0 means no cap
