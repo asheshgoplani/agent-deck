@@ -41,7 +41,7 @@ func TestIssue3414_NotifyDaemon_SteadyStateDiskWriteRate(t *testing.T) {
 	updateInstanceStatus.Store(statusProbeFunc(func(inst *Instance) error { return nil }))
 	t.Cleanup(func() { updateInstanceStatus.Store(origProbe) })
 
-	projDir := filepath.Join(os.Getenv("HOME"), "proj-3414")
+	projDir := filepath.Join(t.TempDir(), "proj-3414")
 	if err := os.MkdirAll(projDir, 0o755); err != nil {
 		t.Fatalf("mkdir proj: %v", err)
 	}
