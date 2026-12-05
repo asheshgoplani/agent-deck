@@ -157,13 +157,13 @@ func (s *Session) GetStatus() (string, error) {
 			s.lastStableStatus = "active"
 			s.startupAt = time.Time{}
 			s.mu.Unlock()
-			statusLog.Debug("title_working", slog.String("session", shortName), slog.String("title", paneInfo.Title))
+			logging.Aggregate(logging.CompStatus, "title_working")
 			return "active", nil
 
 		case TitleStateDone:
 			// Done marker, Claude still alive. Fall through to existing detection
 			// for waiting vs idle (prompt detection + acknowledgment logic).
-			statusLog.Debug("title_done_fallthrough", slog.String("session", shortName))
+			logging.Aggregate(logging.CompStatus, "title_done_fallthrough")
 
 		default:
 			// Unknown title (non-Claude tools). Fall through to full detection.
@@ -277,19 +277,7 @@ func (s *Session) GetStatus() (string, error) {
 
 			// Check for explicit busy indicator (spinner, "ctrl+c to interrupt")
 			isExplicitlyBusy := s.hasBusyIndicator(content)
-			// Debug: show last line of content for this session
-			lines := strings.Split(content, "\n")
-			lastLine := ""
-			for i := len(lines) - 1; i >= 0; i-- {
-				if strings.TrimSpace(lines[i]) != "" {
-					lastLine = lines[i]
-					if len(lastLine) > 60 {
-						lastLine = lastLine[:60] + "..."
-					}
-					break
-				}
-			}
-			statusLog.Debug("needs_busy_check", slog.String("session", shortName), slog.Bool("busy", isExplicitlyBusy), slog.String("last_line", lastLine))
+			logging.Aggregate(logging.CompStatus, "needs_busy_check")
 
 			// Check for prompt indicators (AskUserQuestion, permission dialogs, etc.)
 			// BUSY indicator is AUTHORITATIVE: if spinner is active (or in grace period),
@@ -304,7 +292,7 @@ func (s *Session) GetStatus() (string, error) {
 				s.stateTracker.lastActivityTimestamp = currentTS
 				s.lastStableStatus = "active"
 				s.startupAt = time.Time{}
-				statusLog.Debug("busy_indicator_active", slog.String("session", shortName))
+				logging.Aggregate(logging.CompStatus, "busy_indicator_active")
 				return "active", nil
 			}
 
@@ -343,7 +331,7 @@ func (s *Session) GetStatus() (string, error) {
 					s.resetPromptNoBusyHoldLocked()
 					s.lastStableStatus = "idle"
 					s.startupAt = time.Time{}
-					statusLog.Debug("prompt_detected_idle", slog.String("session", shortName))
+					logging.Aggregate(logging.CompStatus, "prompt_detected_idle")
 					return "idle", nil
 				}
 				if s.shouldHoldActiveOnPromptLocked() {
@@ -359,7 +347,7 @@ func (s *Session) GetStatus() (string, error) {
 				}
 				s.lastStableStatus = "waiting"
 				s.startupAt = time.Time{}
-				statusLog.Debug("prompt_detected_waiting", slog.String("session", shortName))
+				logging.Aggregate(logging.CompStatus, "prompt_detected_waiting")
 				return "waiting", nil
 			}
 
@@ -1270,7 +1258,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 
 	if strings.EqualFold(tool, "codex") && codexLiveStatusLine(content) {
 		tracker.MarkBusy()
-		statusLog.Debug("busy_codex_status_line", slog.String("session", shortName))
+		logging.Aggregate(logging.CompStatus, "busy_codex_status_line")
 		return true
 	}
 
@@ -1286,11 +1274,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		for _, re := range patterns.BusyRegexps {
 			if re.MatchString(regexContent) {
 				tracker.MarkBusy()
-				statusLog.Debug(
-					"busy_pattern_match",
-					slog.String("session", shortName),
-					slog.String("pattern", re.String()),
-				)
+				logging.Aggregate(logging.CompStatus, "busy_pattern_match")
 				return true
 			}
 		}
@@ -1319,7 +1303,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 				}
 			}
 			tracker.MarkBusy()
-			statusLog.Debug("busy_string_match", slog.String("session", shortName), slog.String("pattern", str))
+			logging.Aggregate(logging.CompStatus, "busy_string_match")
 			return true
 		}
 	}
@@ -1342,7 +1326,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		hasActiveContext := strings.Contains(lineClean, "…") || strings.Contains(lineLower, "interrupt")
 		if !isClaude || isBrailleSpinnerChar(char) || hasActiveContext {
 			tracker.MarkBusy()
-			statusLog.Debug("busy_spinner_found", slog.String("session", shortName), slog.String("char", char))
+			logging.Aggregate(logging.CompStatus, "busy_spinner_found")
 			return true
 		}
 		statusLog.Debug("busy_spinner_ignored_no_active_context",
@@ -1358,7 +1342,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		return true
 	}
 
-	statusLog.Debug("busy_no_spinner", slog.String("session", shortName))
+	logging.Aggregate(logging.CompStatus, "busy_no_spinner")
 	return false
 }
 
