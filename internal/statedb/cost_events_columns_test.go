@@ -40,3 +40,24 @@ func TestMigrate_AddsCostEventTokenColumns(t *testing.T) {
 		t.Fatalf("second Migrate: %v", err)
 	}
 }
+
+// A row an earlier version stored as "<instance>_<message id>" gets its
+// message id, so a transcript sync of the same message does not add a
+// second row.
+func TestMigrate_BackfillsLegacyCostMessageID(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.db.Exec(`INSERT INTO cost_events (id, session_id, model) VALUES
+		('deck-1_msg_01AB', 'deck-1', 'm'), ('deck-2_msg_01AB', 'deck-2', 'm'), ('deck-1_1796157065059755908', 'deck-1', 'm')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	var n int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM cost_events WHERE message_id = 'msg_01AB'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("rows with msg_01AB = %d (%v), want exactly 1", n, err)
+	}
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM cost_events WHERE id = 'deck-1_1796157065059755908' AND message_id = ''`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("timestamp-keyed hook row changed: %d %v", n, err)
+	}
+}

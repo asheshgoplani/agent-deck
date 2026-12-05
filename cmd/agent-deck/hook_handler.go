@@ -1782,7 +1782,7 @@ func writeCostEvent(instanceID string, rawPayload []byte) {
 		Timestamp:        ts,
 		MessageUUID:      msg.UUID,
 		MessageID:        msg.Message.ID,
-		Account:          costs.AccountForTranscript(cleanPath),
+		Account:          costs.AccountForTranscript(resolvedTranscriptPath(cleanPath)),
 		ProjectPath:      msg.CWD,
 	}
 
@@ -1915,6 +1915,15 @@ func logCostDebug(format string, args ...any) {
 	}()
 	msg := fmt.Sprintf(format, args...)
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), msg)
+}
+
+// resolvedTranscriptPath follows links (a worker home's projects/ links to
+// the owning config dir) so the account is named after the real config dir.
+func resolvedTranscriptPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
 }
 
 // getCostEventsDir returns the path to the cost events directory.

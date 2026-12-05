@@ -738,6 +738,21 @@ func (s *StateDB) Migrate() error {
 	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_events_message ON cost_events(message_id) WHERE message_id != ''`); err != nil {
 		return fmt.Errorf("statedb: create cost_events message index: %w", err)
 	}
+	// Rows stored before message_id existed are keyed "<instance>_<message
+	// id>" (Claude ids start "msg_"): give them their message id so a later
+	// transcript sync of the same message finds them instead of adding a
+	// second row. OR IGNORE keeps the first row of a message stored twice.
+	// Count first: Migrate runs on every open.
+	var legacyCost int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM cost_events WHERE message_id = '' AND instr(id, '_msg_') > 0`).Scan(&legacyCost); err != nil {
+		return fmt.Errorf("statedb: count legacy cost rows: %w", err)
+	}
+	if legacyCost > 0 {
+		if _, err := tx.Exec(`UPDATE OR IGNORE cost_events SET message_id = substr(id, instr(id, '_msg_') + 1)
+			WHERE message_id = '' AND instr(id, '_msg_') > 0`); err != nil {
+			return fmt.Errorf("statedb: backfill cost_events message_id: %w", err)
+		}
+	}
 
 	// Sessions marked seen before acknowledged_at existed (or by an older
 	// binary sharing this database) have no visit time; use the last visit

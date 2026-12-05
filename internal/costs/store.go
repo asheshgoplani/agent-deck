@@ -75,7 +75,8 @@ func (s *Store) UpsertUsageTx(x execer, ev CostEvent) (bool, error) {
 			account = CASE WHEN account = '' THEN ? ELSE account END,
 			harness_session_id = CASE WHEN harness_session_id = '' THEN ? ELSE harness_session_id END,
 			message_id = CASE WHEN message_id = '' THEN ? ELSE message_id END
-			WHERE id = ?`, ev.ProjectPath, ev.Account, ev.HarnessSessionID, ev.MessageID, existing)
+			WHERE id = ? AND (project_path = '' OR account = '' OR harness_session_id = '' OR message_id = '')`,
+			ev.ProjectPath, ev.Account, ev.HarnessSessionID, ev.MessageID, existing)
 		if uerr != nil && ev.MessageID != "" {
 			// message_id already owned by another row: leave it.
 			_, uerr = x.Exec(`UPDATE cost_events SET
@@ -296,11 +297,25 @@ func (s *Store) RunningTotal(tx *sql.Tx, sessionID string, since time.Time) (int
 }
 
 // GlobalRunningTotal returns the sum of all costs within a time window (for use in a transaction).
+// deckSessionsOnly limits a budget sum to deck sessions: the transcript
+// sync also records conversations no deck session owns (plain `claude`
+// runs, other accounts) under "claude:<session id>", and those must not
+// spend the budgets that gate agent-deck's own sends and wakes.
+const deckSessionsOnly = `session_id NOT LIKE 'claude:%'`
+
+// DeckTotalSince is GlobalRunningTotal outside a transaction.
+func (s *Store) DeckTotalSince(since time.Time) int64 {
+	var total sql.NullInt64
+	_ = s.db.QueryRow(`SELECT SUM(cost_microdollars) FROM cost_events WHERE timestamp >= ? AND `+deckSessionsOnly,
+		since.UTC().Format(time.RFC3339)).Scan(&total)
+	return total.Int64
+}
+
 func (s *Store) GlobalRunningTotal(tx *sql.Tx, since time.Time) (int64, error) {
 	var total sql.NullInt64
 	err := tx.QueryRow(`
 		SELECT SUM(cost_microdollars) FROM cost_events
-		WHERE timestamp >= ?`, since.UTC().Format(time.RFC3339)).Scan(&total)
+		WHERE timestamp >= ? AND `+deckSessionsOnly, since.UTC().Format(time.RFC3339)).Scan(&total)
 	if err != nil {
 		return 0, err
 	}

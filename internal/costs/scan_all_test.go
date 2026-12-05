@@ -168,7 +168,7 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 	go func() {
 		costs.RunBackgroundSync(ctx, store, costs.NewPricer(costs.PricerConfig{}),
 			func() []costs.ClaudeRoot { return costs.DiscoverClaudeRoots(home, nil) },
-			time.Millisecond, time.Hour, 48*time.Hour)
+			time.Millisecond, time.Hour, 48*time.Hour, 0)
 		close(done)
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -193,7 +193,7 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 func TestRunBackgroundSync_ZeroIntervalIsOff(t *testing.T) {
 	called := false
 	costs.RunBackgroundSync(context.Background(), testStore(t), costs.NewPricer(costs.PricerConfig{}),
-		func() []costs.ClaudeRoot { called = true; return nil }, 0, 0, time.Hour)
+		func() []costs.ClaudeRoot { called = true; return nil }, 0, 0, time.Hour, 0)
 	if called {
 		t.Fatal("interval 0 must not sync")
 	}
@@ -227,5 +227,34 @@ func TestUpsertUsage_SecondInsertOfSameMessageIsSkipNotError(t *testing.T) {
 	ev.ID = "b_msg_X"
 	if ok, err := store.UpsertUsageTx(nil, ev); ok || err != nil {
 		t.Fatalf("second %v %v", ok, err)
+	}
+}
+
+// Conversations no deck session owns ("claude:<id>" rows from the transcript
+// sync) are shown in costs projects/accounts but never spend the budgets
+// that gate agent-deck's own sends and wakes.
+func TestBudgets_IgnoreRowsOfNonDeckConversations(t *testing.T) {
+	store := testStore(t)
+	now := time.Now()
+	for _, ev := range []costs.CostEvent{
+		{ID: "claude:x_msg_1", SessionID: "claude:x", Timestamp: now, Model: "m", CostMicrodollars: 90_000_000, MessageID: "msg_1"},
+		{ID: "deck-1_msg_2", SessionID: "deck-1", Timestamp: now, Model: "m", CostMicrodollars: 1_000_000, MessageID: "msg_2"},
+	} {
+		if err := store.WriteCostEvent(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := costs.NewBudgetChecker(costs.BudgetConfig{DailyLimit: 50_000_000}, store)
+	if r := b.Check("deck-1", ""); r.Action != costs.BudgetActionNone {
+		t.Fatalf("Check counted non-deck rows: %+v", r)
+	}
+	tx, err := store.DB().Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	r, err := b.CheckTx(tx, "deck-1", "", nil)
+	if err != nil || r.Action != costs.BudgetActionNone {
+		t.Fatalf("CheckTx counted non-deck rows: %v %+v", err, r)
 	}
 }

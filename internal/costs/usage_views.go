@@ -78,8 +78,7 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 		SELECT `+key+` AS k, ce.model,
 			COALESCE(SUM(ce.input_tokens), 0), COALESCE(SUM(ce.output_tokens), 0),
 			COALESCE(SUM(ce.cache_read_tokens), 0), COALESCE(SUM(ce.cache_write_tokens), 0),
-			COUNT(*), COALESCE(SUM(ce.cost_microdollars), 0),
-			COUNT(DISTINCT CASE WHEN ce.harness_session_id != '' THEN ce.harness_session_id ELSE ce.session_id END)
+			COUNT(*), COALESCE(SUM(ce.cost_microdollars), 0)
 		FROM cost_events ce LEFT JOIN instances i ON i.id = ce.session_id
 		`+where+`
 		GROUP BY k, ce.model`, args...)
@@ -90,8 +89,8 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 	byKey := map[string]*UsageTotal{}
 	for rows.Next() {
 		var k, model string
-		var in, out, cr, cw, n, stored, sess int64
-		if err := rows.Scan(&k, &model, &in, &out, &cr, &cw, &n, &stored, &sess); err != nil {
+		var in, out, cr, cw, n, stored int64
+		if err := rows.Scan(&k, &model, &in, &out, &cr, &cw, &n, &stored); err != nil {
 			return nil, err
 		}
 		t := byKey[k]
@@ -104,7 +103,6 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 		t.CacheReadTokens += cr
 		t.CacheWriteTokens += cw
 		t.Messages += n
-		_ = sess
 		if pricer != nil {
 			if _, ok := pricer.GetPrice(model); ok {
 				t.CostMicrodollars += pricer.ComputeCost(model, in, out, cr, cw)

@@ -289,9 +289,11 @@ func (s *Store) ClaudeSessionOwners() (map[string]string, error) {
 }
 
 // RunBackgroundSync records new transcript usage every interval (first run
-// after delay) until ctx ends: SyncAllTranscripts over the last lookback.
-// roots is called per run so a new account slot is picked up.
-func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots func() []ClaudeRoot, delay, interval, lookback time.Duration) {
+// after delay) until ctx ends: SyncAllTranscripts over the last lookback;
+// the first run looks back firstLookback, to catch up on what was written
+// while no deck process ran. roots is called per run so a new account slot
+// is picked up.
+func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots func() []ClaudeRoot, delay, interval, lookback, firstLookback time.Duration) {
 	if interval <= 0 {
 		return
 	}
@@ -304,7 +306,11 @@ func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots 
 		case <-timer.C:
 		}
 		owners, _ := store.ClaudeSessionOwners()
-		SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: time.Now().Add(-lookback), Instances: owners})
+		back := lookback
+		if firstLookback > back {
+			back, firstLookback = firstLookback, 0
+		}
+		SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: time.Now().Add(-back), Instances: owners})
 		timer.Reset(interval)
 	}
 }
