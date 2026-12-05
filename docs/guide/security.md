@@ -205,18 +205,18 @@ These files hold secrets. agent-deck writes the ones it creates with the modes s
 | `assistants/<name>.token` in the data folder | assistant tokens | `0600` |
 | `.mcp.json` in a project (also `.cursor/mcp.json`, `opencode.json`) | MCP `env` values for that project | `0600`, added to `.git/info/exclude` |
 
-agent-deck also edits your agent tools' own config files (see the next section). Some of them it writes back at `0644` each time it installs or repairs its hooks, even if you made the file `0600`:
+agent-deck also edits your agent tools' own config files (see the next section). It writes each of them back at `0600` when it installs or repairs its hooks, even if the file was more open before:
 
 | Tool file | Mode after agent-deck writes it |
 |-----------|---------------------------------|
-| `~/.claude/settings.json` | `0644` |
-| `~/.gemini/settings.json` | `0644` |
-| `~/.cursor/hooks.json` | `0644` |
-| `~/.codex/config.toml` | kept as it was |
-| `~/.kimi-code/config.toml` | kept as it was |
+| `~/.claude/settings.json` | `0600` |
+| `~/.gemini/settings.json` | `0600` |
+| `~/.cursor/hooks.json` | `0600` |
+| `~/.codex/config.toml` | `0600` |
+| `~/.kimi-code/config.toml` | `0600` |
 | `~/.hermes/config.yaml` | `0600` |
 
-So do not count on the mode of the `0644` files. If you keep API keys in them, keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists.
+If you keep API keys in them, also keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists.
 
 Check and fix modes:
 
