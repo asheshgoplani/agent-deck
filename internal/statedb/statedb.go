@@ -647,6 +647,10 @@ func (s *StateDB) Migrate() error {
 	if err := migrateStatusChanges(tx); err != nil {
 		return err
 	}
+	// Append-only status history (observability): additive, SchemaVersion unchanged.
+	if err := migrateStatusHistory(tx); err != nil {
+		return err
+	}
 	// Last observed substate per session (#3220): additive, SchemaVersion unchanged.
 	if err := migrateSessionSubstates(tx); err != nil {
 		return err
