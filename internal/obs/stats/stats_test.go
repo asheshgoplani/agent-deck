@@ -456,6 +456,10 @@ func TestCreatedAtCountsAsActivity(t *testing.T) {
 	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
 		mustExec(t, db, `INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed)
 			VALUES ('s-new', 'new one', '/home/u/src/new', 'lab', 'claude', 'idle', ?, 0)`, created.Unix())
+		// The insert trigger stamped status_changes with the real clock,
+		// which on the fixture's own date can fall between created_at and
+		// the report time: pin it to the creation time.
+		mustExec(t, db, `UPDATE status_changes SET changed_at = ? WHERE id = 's-new'`, created.UnixMilli())
 	})
 	r := build(t, db, stats.Filter{Since: time.Hour})
 	s := session(t, r, "s-new")
