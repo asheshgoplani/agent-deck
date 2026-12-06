@@ -52,7 +52,10 @@ stderr is discarded.
 Each run also reports one status per probe: `ok`, `unavailable` (with a fixed
 reason such as "sshd journal not readable", never the command's error text) or
 `skipped` (not collected on this OS, or no home directory). A missing source is
-never reported as "nothing found".
+never reported as "nothing found". A source that exists but cannot be read in
+full (an authorized_keys file over 1 MiB, a secret-file directory or file that
+cannot be listed or stat'ed) marks the probe `unavailable` while keeping the
+signals it could check.
 
 ## Storage and diffing
 
@@ -91,8 +94,13 @@ run on every open.
   keep the bind class, never the bind address.
 - authorized_keys: the key blob, options and forced command text are never
   kept, only "forced command: yes/no". Comments go through the trace scrubber
-  (`internal/trace/scrub.go`, which strips token-shaped strings) and are cut to
-  64 columns.
+  (`internal/trace/scrub.go`, which strips token-shaped strings), have control
+  characters replaced and the key blob removed, and are cut to 64 columns. The
+  comment is free text written by whoever added the key: the scrubber removes
+  secret-shaped strings but cannot guarantee that every private word is gone,
+  so do not put anything private in a key comment.
+- Login usernames and process names come from command output and `/proc`: control
+  characters are replaced and they are cut to 64 columns.
 - Secret files are checked with `stat` only; they are never opened. Paths are
   shown as `~/...` (under home), `<agent-deck>/...` (under a config dir outside
   home) or `<other>/<name>`.

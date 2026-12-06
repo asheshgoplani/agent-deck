@@ -54,6 +54,10 @@ func Collect(ctx context.Context, env Env) Report {
 	}
 	add(probeAuthorizedKeys, sigs, err, reason)
 	sigs, err = SecretFiles(env)
-	add(probeSecretFiles, sigs, err, "secret files not readable")
+	reason = "secret files not readable"
+	if errors.Is(err, errSecretFilesIncomplete) {
+		reason = "some secret files not readable, the rest was checked"
+	}
+	add(probeSecretFiles, sigs, err, reason)
 	return rep
 }

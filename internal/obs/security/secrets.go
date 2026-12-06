@@ -1,12 +1,19 @@
 package security
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+// errSecretFilesIncomplete reports that a secret-file source exists but
+// could not be read (directory listing or stat failed for a reason other
+// than not existing), so the result is not a complete check. It carries no
+// path: paths never leave the probe.
+var errSecretFilesIncomplete = errors.New("some secret files not readable")
 
 // secretFile is one candidate file and the class it is reported under.
 type secretFile struct {
@@ -21,16 +28,25 @@ type secretFile struct {
 // ~/.claude*/.credentials.json, ~/.codex/auth.json, the top-level files of
 // each agent-deck config dir and its profiles/*/state.db and trace.db. It
 // stats files only; it never opens them. Paths are reported as "~/..." or
-// "<agent-deck>/...", never absolute.
+// "<agent-deck>/...", never absolute. A source that exists but cannot be
+// read returns the signals it could check plus errSecretFilesIncomplete,
+// so an unreadable directory never looks like a clean result.
 func SecretFiles(env Env) ([]Signal, error) {
 	if env.Home == "" {
 		return nil, nil
 	}
 	var signals []Signal
 	seen := map[string]bool{}
-	for _, c := range secretCandidates(env) {
+	candidates, incomplete := secretCandidates(env)
+	for _, c := range candidates {
 		fi, err := os.Stat(c.path)
-		if err != nil || !fi.Mode().IsRegular() {
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				incomplete = true
+			}
+			continue
+		}
+		if !fi.Mode().IsRegular() {
 			continue
 		}
 		perm := fi.Mode().Perm()
@@ -54,29 +70,38 @@ func SecretFiles(env Env) ([]Signal, error) {
 			Meta:     Meta{PathClass: c.pathClass, Path: c.display, Mode: mode},
 		})
 	}
+	if incomplete {
+		return signals, errSecretFilesIncomplete
+	}
 	return signals, nil
 }
 
-func secretCandidates(env Env) []secretFile {
+// secretCandidates lists the files to check. incomplete is true when a
+// directory exists but could not be listed.
+func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 	home := env.Home
-	var out []secretFile
+	readDir := func(dir string) []os.DirEntry {
+		entries, err := os.ReadDir(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			incomplete = true
+		}
+		return entries
+	}
 	homeFile := func(path, class string) {
 		out = append(out, secretFile{path: path, display: displayPath(home, "", path), pathClass: class})
 	}
 
 	sshDir := filepath.Join(home, ".ssh")
-	if entries, err := os.ReadDir(sshDir); err == nil {
-		for _, e := range entries {
-			name := e.Name()
-			switch {
-			case strings.HasSuffix(name, ".pub"):
-			case strings.HasPrefix(name, "id_"):
-				homeFile(filepath.Join(sshDir, name), "~/.ssh/id_*")
-			case strings.HasSuffix(name, ".pem"):
-				homeFile(filepath.Join(sshDir, name), "~/.ssh/*.pem")
-			case strings.HasSuffix(name, ".key"):
-				homeFile(filepath.Join(sshDir, name), "~/.ssh/*.key")
-			}
+	for _, e := range readDir(sshDir) {
+		name := e.Name()
+		switch {
+		case strings.HasSuffix(name, ".pub"):
+		case strings.HasPrefix(name, "id_"):
+			homeFile(filepath.Join(sshDir, name), "~/.ssh/id_*")
+		case strings.HasSuffix(name, ".pem"):
+			homeFile(filepath.Join(sshDir, name), "~/.ssh/*.pem")
+		case strings.HasSuffix(name, ".key"):
+			homeFile(filepath.Join(sshDir, name), "~/.ssh/*.key")
 		}
 	}
 
@@ -94,11 +119,9 @@ func secretCandidates(env Env) []secretFile {
 		add := func(path, class string) {
 			out = append(out, secretFile{path: path, display: displayPath(home, dir, path), pathClass: class})
 		}
-		if entries, err := os.ReadDir(dir); err == nil {
-			for _, e := range entries {
-				if e.Type()&fs.ModeType == 0 { // regular files only
-					add(filepath.Join(dir, e.Name()), "<agent-deck>/*")
-				}
+		for _, e := range readDir(dir) {
+			if e.Type()&fs.ModeType == 0 { // regular files only
+				add(filepath.Join(dir, e.Name()), "<agent-deck>/*")
 			}
 		}
 		for _, db := range []string{"state.db", "trace.db"} {
@@ -108,7 +131,7 @@ func secretCandidates(env Env) []secretFile {
 			}
 		}
 	}
-	return out
+	return out, incomplete
 }
 
 // displayPath renders path relative to home ("~/...") when it is under
