@@ -79,7 +79,10 @@ func platformRelease(tag string) Release {
 	return Release{
 		TagName: tag,
 		HTMLURL: "https://example.invalid/releases/" + tag,
-		Assets:  []Asset{{Name: name, BrowserDownloadURL: "https://example.invalid/" + name}},
+		Assets: []Asset{
+			{Name: name, BrowserDownloadURL: "https://example.invalid/" + name},
+			{Name: "checksums.txt", BrowserDownloadURL: "https://example.invalid/checksums.txt"},
+		},
 	}
 }
 
@@ -898,4 +901,50 @@ func TestCheckForUpdate_ListingRateLimitedRechecksAfterReset(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), atomic.LoadInt32(&latestHits), "the first check after the listing's reset must poll")
 	assert.Equal(t, 2, info.ReleasesBehind, "and recount from the listing")
+}
+
+// Review round 5 (Codex): a release cached mid-publish (no binary for this
+// platform yet) while its listing was refused is fetched in full after the
+// reset, so the publish-window fallback runs against the listing instead of
+// a 304 keeping the release with no download URL.
+func TestCheckForUpdate_IncompleteAnswerIsRefetchedNotRevalidated(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	clock := useVirtualClock(t, time.Now())
+	reset := clock.Now().Add(10 * time.Minute)
+	publishing := Release{TagName: "v1.3.0", HTMLURL: "https://example.invalid/v1.3.0"} // no assets yet
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"v1.3.0"`)
+		if r.Header.Get("If-None-Match") == `"v1.3.0"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(publishing)
+	})
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		if clock.Now().Before(reset) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]Release{publishing, platformRelease("v1.2.0")})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	pointAPIAt(t, srv)
+
+	_, err := CheckForUpdate("1.0.0", true)
+	require.NoError(t, err)
+
+	clock.Sleep(context.Background(), 10*time.Minute+rateLimitResetSlack+time.Second)
+	info, err := CheckForUpdate("1.0.0", false)
+	require.NoError(t, err)
+	assert.Equal(t, "1.3.0", info.PublishingVersion, "the publish-window fallback must run after the reset")
+	assert.Equal(t, "1.2.0", info.LatestVersion)
+	assert.NotEmpty(t, info.DownloadURL, "an installable release must be offered")
 }

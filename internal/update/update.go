@@ -935,8 +935,11 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 	// Poll GitHub, conditionally: an unchanged release (304) does not spend
 	// the rate limit, so the near-event-driven interval (default 90s) stays
 	// cheap between releases (#update-pull-nudge).
+	// A cached answer marked incomplete (RecheckAt: the last poll or its
+	// listing was refused) is fetched in full, not revalidated: a 304 would
+	// keep it without redoing the listing and the publish-window fallback.
 	etag := ""
-	if haveCache {
+	if haveCache && cache.RecheckAt.IsZero() {
 		etag = cache.ETag
 	}
 	pollStarted := time.Now()
