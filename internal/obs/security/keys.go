@@ -174,31 +174,28 @@ func splitOptions(line string) (string, string) {
 
 // hasForcedCommand reports whether an options field sets command="...".
 func hasForcedCommand(opts string) bool {
+	isCommand := func(opt string) bool {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt)), "command=")
+	}
 	inQuote := false
 	start := 0
-	for i := 0; i <= len(opts); i++ {
-		if i < len(opts) {
-			switch opts[i] {
-			case '\\':
-				if inQuote {
-					i++
-				}
-				continue
-			case '"':
-				inQuote = !inQuote
-				continue
-			case ',':
-				if inQuote {
-					continue
-				}
-			default:
+	for i := 0; i < len(opts); i++ {
+		switch opts[i] {
+		case '\\':
+			if inQuote {
+				i++
+			}
+		case '"':
+			inQuote = !inQuote
+		case ',':
+			if inQuote {
 				continue
 			}
+			if isCommand(opts[start:i]) {
+				return true
+			}
+			start = i + 1
 		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts[start:min(i, len(opts))])), "command=") {
-			return true
-		}
-		start = i + 1
 	}
-	return false
+	return isCommand(opts[start:])
 }
