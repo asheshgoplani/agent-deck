@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,42 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 	}
 }
 
+// checkKeyLinesOrder checks keyLinesChange against edits whose effect is
+// known whatever the lines are: a key appearing from nothing widens; adding
+// one more restriction to every line in place narrows (it changes no
+// condition, so every login gets the same line, now with less), unless a
+// line is uncertain (then any change is high, fail safe); taking that
+// restriction away again widens.
+func checkKeyLinesOrder(t *testing.T, lines [][]string) {
+	t.Helper()
+	if len(lines) == 0 {
+		return
+	}
+	if _, widened := keyLinesChange(nil, lines); !widened {
+		t.Fatalf("a key from nothing must widen: %v", lines)
+	}
+	const extra = "r:command=0000000000000000"
+	narrowed := make([][]string, len(lines))
+	for i, l := range lines {
+		nl := append(append([]string{}, l...), extra)
+		sort.Strings(nl)
+		narrowed[i] = dedupeSorted(nl)
+	}
+	changed, widened := keyLinesChange(lines, narrowed)
+	if hasUncertainLine(lines) {
+		if !widened {
+			t.Fatalf("a change to a key with an uncertain line must widen: %v", lines)
+		}
+	} else if changed && widened {
+		t.Fatalf("one more restriction on every line must not widen: %v -> %v", lines, narrowed)
+	}
+	if changed {
+		if _, widened := keyLinesChange(narrowed, lines); !widened {
+			t.Fatalf("dropping a restriction from every line must widen: %v -> %v", narrowed, lines)
+		}
+	}
+}
+
 // The option scanners are also called directly: no input may panic them.
 func TestOptionScannersNoPanic(t *testing.T) {
 	inputs := []string{"", `\`, `"`, `"\`, `command="x\`, `command="x\\`, `,`, `,,,`, `command=`, `"\"`}
@@ -336,13 +373,7 @@ func FuzzParseAuthorizedKeysLine(f *testing.F) {
 		}
 		for _, s := range mergeAuthorizedKeys(nil, map[string]*keyState{}, []byte(line), "~/.ssh/authorized_keys", fixtureDigestKey) {
 			checkKeyLineTokens(t, s.Meta.KeyLines)
-			if changed, _ := keyLinesChange(s.Meta.KeyLines, s.Meta.KeyLines); changed {
-				t.Fatalf("lines differ from themselves: %v", s.Meta.KeyLines)
-			}
-			if _, widened := keyLinesChange(nil, s.Meta.KeyLines); !widened {
-				t.Fatalf("a key from nothing must widen: %v", s.Meta.KeyLines)
-			}
-			_, _ = keyLinesChange(s.Meta.KeyLines, nil)
+			checkKeyLinesOrder(t, s.Meta.KeyLines)
 		}
 	})
 }
@@ -528,8 +559,8 @@ func TestAuthorizedKeysForcedFlagFailsSafe(t *testing.T) {
 		data string
 		want want
 	}{
-		"only a rejected forced line":        {`no-such-option,command="x" ` + k + "\n", want{false, false}},
-		"only an accepted forced line":       {forced, want{true, true}},
+		"only a rejected forced line":  {`no-such-option,command="x" ` + k + "\n", want{false, false}},
+		"only an accepted forced line": {forced, want{true, true}},
 		// Fail safe: any line sshd may read differently (here options the
 		// parser rejects) makes the forced state unknown.
 		"accepted forced, rejected unforced": {forced + `bogus ` + k + "\n", want{false, false}},
