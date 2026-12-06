@@ -419,3 +419,49 @@ func TestFleetUnprobedBoxShowsNA(t *testing.T) {
 	require.True(t, strings.HasSuffix(strings.TrimSpace(aLine), "-"), aLine)
 	require.True(t, strings.HasSuffix(strings.TrimSpace(bLine), "n/a"), bLine)
 }
+
+// Every path class ProjectClass makes passes Validate, including names
+// whose character mapping turns them secret-shaped (spaces or "+" become
+// "_"), so one odd folder never blocks the whole snapshot.
+func TestProjectClassAlwaysValid(t *testing.T) {
+	home := "/home/u"
+	for _, p := range []string{
+		"/home/u/work/my very long project directory name here",
+		"/home/u/src/ghp+abcdefghijklmnop",
+		"/home/u/a b/" + strings.Repeat("x y", 30),
+		"/home/u/src/" + secretGH,
+	} {
+		requireClassValid(t, home, p)
+	}
+}
+
+func requireClassValid(t *testing.T, home, p string) {
+	t.Helper()
+	snap := &fleet.Snapshot{Schema: fleet.SnapshotSchemaV1, Box: "boxa", Profile: "default", TakenAt: testNow,
+		Sessions: []fleet.SnapshotSession{{ID: "s-1", Tool: "claude", Status: "idle", Billing: "estimate",
+			Project: fleet.ProjectClass(home, p)}}}
+	require.NoErrorf(t, fleet.Validate(snap), "path %q -> class %q", p, snap.Sessions[0].Project)
+}
+
+func FuzzProjectClassValid(f *testing.F) {
+	for _, s := range []string{"work/my very long project directory name here", "src/ghp+abcdefghijklmnop", "a/b", "x"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, rel string) {
+		requireClassValid(t, "/home/u", "/home/u/"+rel)
+	})
+}
+
+// The profile is required: an empty one is refused on read, and
+// FromReport writes "unknown" for it.
+func TestEmptyProfile(t *testing.T) {
+	m := validSnapshotMap()
+	m["profile"] = ""
+	data, err := json.Marshal(m)
+	require.NoError(t, err)
+	_, err = fleet.ParseSnapshot(data)
+	require.Error(t, err)
+	r := fixtureReport()
+	r.Profile = ""
+	require.Equal(t, "unknown", fleet.FromReport(r, fleet.Options{}).Profile)
+}
