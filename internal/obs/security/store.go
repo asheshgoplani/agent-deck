@@ -53,6 +53,7 @@ var reappearKinds = map[Kind]bool{
 	KindAuthorizedKeysOversize: true,
 	KindSecretFileMode:         true,
 	KindSecretFileLink:         true,
+	KindSecretDirOversize:      true,
 }
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
@@ -135,7 +136,7 @@ var uncheckedKinds = map[Kind]bool{
 // unknown, not cleared, so those rows are carried.
 var probeKinds = map[string][]Kind{
 	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink, KindAuthorizedKeysOversize},
-	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink},
+	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink, KindSecretDirOversize},
 	probeListenPorts:    {KindListenPort},
 }
 

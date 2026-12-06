@@ -1,8 +1,10 @@
 package security
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // Hostile and edge-case authorized_keys input. The parser must never panic,
@@ -25,13 +29,41 @@ var edBlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-ed25519", []byte(str
 // that the comment truncation alone cannot hide it.
 var tinyRSABlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa", []byte{1}))
 
+// p256Generator is the P-256 base point, uncompressed: a valid public
+// point, so fixture ECDSA and sk-ECDSA blobs parse as real keys.
+var p256Generator, _ = hex.DecodeString("04" +
+	"6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296" +
+	"4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
+
+// fixtureRSACert is a real, canonical ssh-rsa-cert-v01 blob: the fixture
+// RSA public key rsaCanonB64, signed by an ed25519 key from a fixed seed.
+func fixtureRSACert() []byte {
+	raw, err := base64.StdEncoding.DecodeString(rsaCanonB64)
+	if err != nil {
+		panic(err)
+	}
+	pub, err := ssh.ParsePublicKey(raw)
+	if err != nil {
+		panic(err)
+	}
+	signer, err := ssh.NewSignerFromKey(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
+	if err != nil {
+		panic(err)
+	}
+	cert := &ssh.Certificate{Key: pub, CertType: ssh.UserCert, KeyId: "fixture", ValidPrincipals: []string{"fixture"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(strings.NewReader(strings.Repeat("\x00", 64)), signer); err != nil {
+		panic(err)
+	}
+	return cert.Marshal()
+}
+
 // rsaRaw, skRaw and rsaCertRaw are blobs that sshd also accepts under the
 // signature-algorithm names rsa-sha2-256/512, webauthn-sk-... and
 // rsa-sha2-*-cert-v01.
 var (
 	rsaRaw     = keyBlob("ssh-rsa", []byte{1, 0, 1}, []byte(strings.Repeat("\x7e", 64)))
-	skRaw      = keyBlob("sk-ecdsa-sha2-nistp256@openssh.com", []byte("nistp256"), []byte(strings.Repeat("\x04", 65)), []byte("ssh:"))
-	rsaCertRaw = keyBlob("ssh-rsa-cert-v01@openssh.com", []byte(strings.Repeat("\x01", 32)))
+	skRaw      = keyBlob("sk-ecdsa-sha2-nistp256@openssh.com", []byte("nistp256"), p256Generator, []byte("ssh:"))
+	rsaCertRaw = fixtureRSACert()
 	edRaw      = keyBlob("ssh-ed25519", []byte(strings.Repeat("\x22", 32)))
 	rsaB64     = base64.StdEncoding.EncodeToString(rsaRaw)
 	sk384Raw   = keyBlob("sk-ecdsa-sha2-nistp384@openssh.com", []byte("nistp384"), []byte(strings.Repeat("\x04", 97)), []byte("ssh:"))

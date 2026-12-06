@@ -69,7 +69,7 @@ func Collect(ctx context.Context, env Env) Report {
 	sigs, err = SecretFiles(env)
 	reason = "secret files not readable"
 	if errors.Is(err, errSecretFilesIncomplete) {
-		reason = "some secret files not readable, the rest was checked"
+		reason = "some secret files not readable or a directory too large, the rest was checked"
 	}
 	add(probeSecretFiles, sigs, err, reason)
 	return rep

@@ -161,12 +161,17 @@ func procHexAddr(h string) (netip.Addr, bool) {
 	return addr, ok
 }
 
+// maxProcDirEntries caps each /proc listing of the socket-owner scan (the
+// pid directories, and each process's fd directory). Past the cap some
+// ports show no process name; nothing else depends on the scan.
+var maxProcDirEntries = 32768
+
 // socketOwners maps socket inode -> process name by walking
 // procRoot/<pid>/fd. Processes it cannot read (other users without
 // privileges) are skipped, so their ports show no process name.
 func socketOwners(procRoot string) map[string]string {
 	owners := map[string]string{}
-	entries, err := os.ReadDir(procRoot)
+	entries, _, err := readDirCapped(procRoot, maxProcDirEntries)
 	if err != nil {
 		return owners
 	}
@@ -175,7 +180,7 @@ func socketOwners(procRoot string) map[string]string {
 			continue
 		}
 		pidDir := filepath.Join(procRoot, e.Name())
-		fds, err := os.ReadDir(filepath.Join(pidDir, "fd"))
+		fds, _, err := readDirCapped(filepath.Join(pidDir, "fd"), maxProcDirEntries)
 		if err != nil {
 			continue
 		}

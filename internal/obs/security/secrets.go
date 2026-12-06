@@ -3,9 +3,11 @@ package security
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -49,7 +51,19 @@ func SecretFiles(env Env) ([]Signal, error) {
 	}
 	var signals []Signal
 	seen := map[string]bool{}
-	candidates, incomplete := secretCandidates(env)
+	candidates, oversize, incomplete := secretCandidates(env)
+	for _, d := range oversize {
+		if seen[string(KindSecretDirOversize)+"|"+d] {
+			continue
+		}
+		seen[string(KindSecretDirOversize)+"|"+d] = true
+		signals = append(signals, Signal{
+			Kind:     KindSecretDirOversize,
+			Key:      d,
+			Severity: SeverityWarn,
+			Meta:     Meta{Path: d, Note: NoteDirOversize},
+		})
+	}
 	roots := secretRoots(env)
 	for _, c := range candidates {
 		// Resolve every symlink (the file's and its directories') and only
@@ -133,12 +147,19 @@ func SecretFiles(env Env) ([]Signal, error) {
 
 // secretCandidates lists the files to check. incomplete is true when a
 // directory exists but could not be listed.
-func secretCandidates(env Env) (out []secretFile, incomplete bool) {
+func secretCandidates(env Env) (out []secretFile, oversize []string, incomplete bool) {
 	home := env.Home
-	readDir := func(dir string) []os.DirEntry {
-		entries, err := os.ReadDir(dir)
+	// readDir lists at most maxSecretDirEntries entries; a directory with
+	// more is reported (oversize, by display path) and the source counts as
+	// not fully checked.
+	readDir := func(dir, display string) []os.DirEntry {
+		entries, over, err := readDirCapped(dir, maxSecretDirEntries)
 		if err != nil && !isMissing(err) {
 			incomplete = true
+		}
+		if over {
+			incomplete = true
+			oversize = append(oversize, display)
 		}
 		return entries
 	}
@@ -147,7 +168,7 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 	}
 
 	sshDir := filepath.Join(home, ".ssh")
-	for _, e := range readDir(sshDir) {
+	for _, e := range readDir(sshDir, "~/.ssh") {
 		name := e.Name()
 		switch {
 		case strings.HasSuffix(name, ".pub"):
@@ -160,7 +181,7 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 		}
 	}
 
-	for _, e := range readDir(home) {
+	for _, e := range readDir(home, "~") {
 		if strings.HasPrefix(e.Name(), ".claude") {
 			homeFile(filepath.Join(home, e.Name(), ".credentials.json"), "~/.claude*/.credentials.json")
 		}
@@ -171,7 +192,7 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 		add := func(path, class string) {
 			out = append(out, secretFile{path: path, display: displayPath(home, dir, path), pathClass: class})
 		}
-		for _, e := range readDir(dir) {
+		for _, e := range readDir(dir, "<agent-deck>") {
 			// Regular files, and symlinks (resolved and checked above, or
 			// reported when they lead out of the roots).
 			if t := e.Type(); t&fs.ModeType == 0 || t&fs.ModeSymlink != 0 {
@@ -179,13 +200,36 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 			}
 		}
 		// Listed, not globbed: Glob drops a directory it cannot read.
-		for _, p := range readDir(filepath.Join(dir, "profiles")) {
+		for _, p := range readDir(filepath.Join(dir, "profiles"), "<agent-deck>/profiles") {
 			for _, db := range []string{"state.db", "trace.db"} {
 				add(filepath.Join(dir, "profiles", p.Name(), db), "<agent-deck>/profiles/*/"+db)
 			}
 		}
 	}
-	return out, incomplete
+	return out, oversize, incomplete
+}
+
+// maxSecretDirEntries caps one secret-file directory listing, so a huge
+// directory cannot make a run's memory and work unbounded.
+const maxSecretDirEntries = 4096
+
+// readDirCapped lists at most max entries of dir, sorted by name; over
+// reports that the directory has more (the rest is not listed).
+func readDirCapped(dir string, max int) (entries []os.DirEntry, over bool, err error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	entries, err = f.ReadDir(max + 1)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	if len(entries) > max {
+		entries, over = entries[:max], true
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	return entries, over, err
 }
 
 // maxPathWidth bounds a displayed secret-file path.
