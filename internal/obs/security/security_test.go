@@ -670,9 +670,10 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".ssh", "id_rsa"), privKey, 0o600)
 	ak := newAuthKeys("ci " + ghToken)
 	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content+"ssh-ed25519 "+edBlob+" "+privateWords+"\nssh-rsa "+tinyRSABlob+" "+labelToken+"\n", 0o600)
-	// A key-named symlink to a file outside home: never followed.
-	writeFile(t, filepath.Join(root, "outside", "vault.key"), privKey, 0o644)
-	if err := os.Symlink(filepath.Join(root, "outside", "vault.key"), filepath.Join(home, ".ssh", "id_vault")); err != nil {
+	// A key-named symlink to a file outside home: never followed, reported
+	// under its own in-home name only (secret_file_link), never the target.
+	writeFile(t, filepath.Join(root, "offhome", "vault.key"), privKey, 0o644)
+	if err := os.Symlink(filepath.Join(root, "offhome", "vault.key"), filepath.Join(home, ".ssh", "id_linked")); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), `{"claudeAiOauth":{"accessToken":"`+token+`"}}`, 0o644)
@@ -694,7 +695,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 	for _, s := range rep.Signals {
 		kinds[s.Kind] = true
 	}
-	for _, k := range []Kind{KindLogin, KindLoginFailures, KindAuthorizedKey, KindListenPort, KindSecretFileMode} {
+	for _, k := range []Kind{KindLogin, KindLoginFailures, KindAuthorizedKey, KindListenPort, KindSecretFileMode, KindSecretFileLink} {
 		if !kinds[k] {
 			t.Errorf("fixture must exercise kind %s", k)
 		}
@@ -724,7 +725,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		"json":   string(blob),
 		"db":     rows.String(),
 	}
-	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", labelToken, tinyRSABlob, "vault", "id_vault", "outside"}
+	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", labelToken, tinyRSABlob, "vault", "offhome"}
 	for name, text := range surfaces {
 		for _, f := range forbidden {
 			if strings.Contains(text, f) {
