@@ -417,7 +417,15 @@ func Open(dbPath string) (*StateDB, error) {
 // tightenPrivate): state.db holds session titles, paths and prompts, and
 // only its owner needs it. A symlink or anything else that is not a regular
 // file is left as it is, as before.
+//
+// createMu serializes it across goroutines: the new file's descriptor is
+// closed before createPrivateDB returns, and every Open calls this before
+// SQLite touches the path, so no SQLite connection in this process can hold
+// a lock on the file when that descriptor is closed (closing any descriptor
+// of a file drops the process's POSIX locks on it).
 func createPrivateDB(path string) error {
+	createMu.Lock()
+	defer createMu.Unlock()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		// The umask may have taken more than group/other bits.
@@ -436,6 +444,9 @@ func createPrivateDB(path string) error {
 	tightenPrivate(path)
 	return nil
 }
+
+// createMu guards createPrivateDB; see there.
+var createMu sync.Mutex
 
 // tightenPrivate sets a regular file that is group- or world-accessible to
 // 0600. It never opens the file: SQLite keeps its locks as POSIX fcntl
