@@ -88,6 +88,28 @@ func initUpdateSettings() {
 	update.SetCheckIntervalDuration(settings.GetCheckInterval())
 	update.SetBridgeScriptInstaller(session.InstallBridgeScript)
 	update.SetConductorDirResolver(session.ConductorDir)
+	update.SetGitHubTokenFallback(storedGitHubToken)
+}
+
+// storedGitHubToken is a GitHub token the user already stored with
+// `agent-deck secret set GITHUB_TOKEN` (or GH_TOKEN) in the effective
+// profile, "" when there is none. The update check asks it last, after
+// GITHUB_TOKEN, GH_TOKEN and gh: a background service (the notify daemon,
+// a controller's nudge over ssh) usually has none of those. The value is
+// never printed or logged; a missing or unreadable store is "no token".
+func storedGitHubToken() string {
+	store, err := session.OpenConfiguredSecretStore(session.GetEffectiveProfile(""))
+	if err != nil {
+		return ""
+	}
+	for _, name := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		if v, err := store.Get(name); err == nil {
+			if t := strings.TrimSpace(string(v)); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
 }
 
 // initTelemetrySettings passes the config.toml [telemetry] section to the

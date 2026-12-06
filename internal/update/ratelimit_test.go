@@ -1,0 +1,578 @@
+package update
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Rate-limit handling (v1.16.43 follow-up: deckbox's release nudge was
+// refused by the spent anonymous budget, was not retried, and the host
+// flipped 28 minutes late, only because a second nudge came).
+
+// pointAPIAt points the update checks at srv for the test.
+func pointAPIAt(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	orig := apiBaseURL
+	apiBaseURL = srv.URL
+	t.Cleanup(func() { apiBaseURL = orig })
+}
+
+// virtualClock is a test clock shared by timeNow, rateLimitSleep and
+// CheckWithRetry, so waits of minutes run instantly.
+type virtualClock struct {
+	mu    sync.Mutex
+	now   time.Time
+	slept []time.Duration
+}
+
+func (c *virtualClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *virtualClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.slept = append(c.slept, d)
+	if d > 0 {
+		c.now = c.now.Add(d)
+	}
+	return ctx.Err()
+}
+
+func (c *virtualClock) Slept() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]time.Duration(nil), c.slept...)
+}
+
+// useVirtualClock installs a virtual clock starting at start (whole seconds,
+// as X-RateLimit-Reset is).
+func useVirtualClock(t *testing.T, start time.Time) *virtualClock {
+	t.Helper()
+	c := &virtualClock{now: start.Truncate(time.Second)}
+	origNow, origSleep := timeNow, rateLimitSleep
+	timeNow, rateLimitSleep = c.Now, c.Sleep
+	t.Cleanup(func() { timeNow, rateLimitSleep = origNow, origSleep })
+	return c
+}
+
+func platformRelease(tag string) Release {
+	v := strings.TrimPrefix(tag, "v")
+	name := fmt.Sprintf("agent-deck_%s_%s_%s.tar.gz", v, runtime.GOOS, runtime.GOARCH)
+	return Release{
+		TagName: tag,
+		HTMLURL: "https://example.invalid/releases/" + tag,
+		Assets:  []Asset{{Name: name, BrowserDownloadURL: "https://example.invalid/" + name}},
+	}
+}
+
+// Item 1: a 429 or a 403 carrying rate-limit headers with a short wait is
+// retried in place and the check succeeds. Before the fix the first
+// refusal was the answer.
+func TestRateLimit_ShortWaitIsRetriedInPlace(t *testing.T) {
+	cases := []struct {
+		name    string
+		refuse  func(w http.ResponseWriter)
+		wantErr bool
+	}{
+		{"429 Retry-After", func(w http.ResponseWriter) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}, false},
+		{"403 secondary limit Retry-After", func(w http.ResponseWriter) {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit"}`))
+		}, false},
+		{"403 primary limit resetting now", func(w http.ResponseWriter) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Second).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GITHUB_TOKEN", "")
+			t.Setenv("GH_TOKEN", "")
+			t.Setenv("PATH", t.TempDir())
+			var hits int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if atomic.AddInt32(&hits, 1) == 1 {
+					tc.refuse(w)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(Release{TagName: "v9.9.9"})
+			}))
+			defer srv.Close()
+			pointAPIAt(t, srv)
+
+			rel, err := fetchLatestRelease()
+			require.NoError(t, err, "a short rate-limit wait must be retried, not returned")
+			assert.Equal(t, "v9.9.9", rel.TagName)
+			assert.Equal(t, int32(2), atomic.LoadInt32(&hits))
+		})
+	}
+}
+
+// Item 1: the in-place wait honors Retry-After / X-RateLimit-Reset and is
+// bounded: a long reset is not waited out in place (interactive callers
+// run the check in the foreground) but returned with its reset time.
+func TestRateLimit_InPlaceWaitHonorsHeadersAndIsBounded(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	clock := useVirtualClock(t, time.Now())
+
+	t.Run("Retry-After 2 waits about 2s", func(t *testing.T) {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if atomic.AddInt32(&hits, 1) == 1 {
+				w.Header().Set("Retry-After", "2")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(Release{TagName: "v1.0.0"})
+		}))
+		defer srv.Close()
+		pointAPIAt(t, srv)
+		before := len(clock.Slept())
+		_, err := fetchLatestRelease()
+		require.NoError(t, err)
+		slept := clock.Slept()[before:]
+		require.Len(t, slept, 1)
+		assert.GreaterOrEqual(t, slept[0], 2*time.Second)
+		assert.LessOrEqual(t, slept[0], 3*time.Second)
+	})
+
+	t.Run("reset 40 minutes away is returned, not waited", func(t *testing.T) {
+		reset := clock.Now().Add(40 * time.Minute).Truncate(time.Second)
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for 192.0.2.1"}`))
+		}))
+		defer srv.Close()
+		pointAPIAt(t, srv)
+		before := len(clock.Slept())
+		_, err := fetchLatestRelease()
+		require.Error(t, err)
+		rl, ok := AsRateLimit(err)
+		require.True(t, ok, "want a *RateLimitError, got %v", err)
+		assert.True(t, rl.ResetAt.Equal(reset), "ResetAt %v, want %v", rl.ResetAt, reset)
+		assert.Contains(t, err.Error(), "rate limit")
+		assert.Contains(t, err.Error(), "GITHUB_TOKEN")
+		assert.Equal(t, int32(1), atomic.LoadInt32(&hits))
+		assert.Empty(t, clock.Slept()[before:])
+	})
+
+	t.Run("unknown reset retries with bounded backoff", func(t *testing.T) {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hits, 1)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+		pointAPIAt(t, srv)
+		before := len(clock.Slept())
+		_, err := fetchLatestRelease()
+		_, ok := AsRateLimit(err)
+		require.True(t, ok, "want a *RateLimitError, got %v", err)
+		assert.Equal(t, int32(1+inlineRateLimitRetries), atomic.LoadInt32(&hits))
+		assert.Equal(t, []time.Duration{time.Second, 2 * time.Second}, clock.Slept()[before:])
+	})
+
+	t.Run("a plain authenticated 403 is not a rate limit", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
+		}))
+		defer srv.Close()
+		pointAPIAt(t, srv)
+		allowTokenFor(t, srv)
+		t.Setenv("GITHUB_TOKEN", "tok-plain-403")
+		_, err := fetchLatestRelease()
+		require.Error(t, err)
+		_, ok := AsRateLimit(err)
+		assert.False(t, ok, "plain authed 403 must not be a rate limit: %v", err)
+	})
+}
+
+// Item 2: recounting after an upgrade revalidates the /releases listing
+// with its ETag. Before the fix the listing was fetched in full (and
+// billed) every time, even when /releases/latest answered 304.
+func TestCheckForUpdate_ReleasesListingIsConditional(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+
+	const latestETag, listETag = `"latest-1"`, `"list-1"`
+	latest := Release{TagName: "v1.3.0", HTMLURL: "https://example.invalid/v1.3.0"}
+	list := []Release{{TagName: "v1.3.0"}, {TagName: "v1.2.0"}, {TagName: "v1.1.0"}}
+	var listFull, listNotModified int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", latestETag)
+		if r.Header.Get("If-None-Match") == latestETag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(latest)
+	})
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", listETag)
+		if r.Header.Get("If-None-Match") == listETag {
+			atomic.AddInt32(&listNotModified, 1)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		atomic.AddInt32(&listFull, 1)
+		_ = json.NewEncoder(w).Encode(list)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	pointAPIAt(t, srv)
+
+	first, err := CheckForUpdate("1.0.0", true)
+	require.NoError(t, err)
+	assert.Equal(t, 3, first.ReleasesBehind)
+	require.Equal(t, int32(1), atomic.LoadInt32(&listFull))
+
+	// The user upgrades to 1.1.0: the release is unchanged (304) and the
+	// count is redone, from a revalidated (304) listing.
+	second, err := CheckForUpdate("1.1.0", false)
+	require.NoError(t, err)
+	assert.Equal(t, 2, second.ReleasesBehind)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&listFull), "the unchanged listing must not be fetched in full again")
+	assert.Equal(t, int32(1), atomic.LoadInt32(&listNotModified), "the listing must be revalidated with If-None-Match")
+}
+
+// allowTokenFor lets the test's fake server receive the token, as
+// tokenAllowedFor otherwise allows only https://api.github.com.
+func allowTokenFor(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	orig := tokenAllowedFor
+	host := strings.TrimPrefix(srv.URL, "http://")
+	tokenAllowedFor = func(u *url.URL) bool { return u.Host == host || orig(u) }
+	t.Cleanup(func() { tokenAllowedFor = orig })
+}
+
+// Item 3 (security): the token only ever goes to https://api.github.com.
+// AGENTDECK_GITHUB_API_BASE_URL (or a test) can point the check at another
+// server, which must get an anonymous request. Before the fix the token
+// went to whatever apiBaseURL named.
+func TestGitHubToken_NeverSentToAnotherHost(t *testing.T) {
+	const token = "tok-must-not-leak-3c1e"
+	t.Setenv("GITHUB_TOKEN", token)
+	var gotAuth atomic.Value
+	gotAuth.Store("")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a := r.Header.Get("Authorization"); a != "" {
+			gotAuth.Store(a)
+		}
+		if strings.HasSuffix(r.URL.Path, "/releases") {
+			_ = json.NewEncoder(w).Encode([]Release{{TagName: "v1.0.0"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Release{TagName: "v1.0.0"})
+	}))
+	defer srv.Close()
+	pointAPIAt(t, srv)
+
+	_, err := fetchLatestRelease()
+	require.NoError(t, err)
+	_, err = FetchReleaseByTag("1.0.0")
+	require.NoError(t, err)
+	_, err = fetchRecentReleases(5)
+	require.NoError(t, err)
+	assert.Equal(t, "", gotAuth.Load(), "a token must never be sent to a host other than api.github.com")
+
+	for _, raw := range []string{"https://api.github.com/repos/x", "https://API.github.com:443/x"} {
+		u, _ := url.Parse(raw)
+		assert.True(t, tokenAllowedFor(u), raw)
+	}
+	for _, raw := range []string{"http://api.github.com/x", "https://api.github.com.evil.invalid/x", "https://github.com/x", "https://api.github.com:8443/x", srv.URL} {
+		u, _ := url.Parse(raw)
+		assert.False(t, tokenAllowedFor(u), raw)
+	}
+}
+
+// Item 3: a background service with no GITHUB_TOKEN, GH_TOKEN or gh login
+// uses a token the user already stored (the CLI wires the agent-deck
+// secret store in as the fallback); with none it stays anonymous.
+func TestGitHubToken_FallbackSourceIsUsedLast(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir()) // no gh
+	const token = "tok-from-secret-store"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Release{TagName: "v2.0.0"})
+	}))
+	defer srv.Close()
+	pointAPIAt(t, srv)
+	allowTokenFor(t, srv)
+
+	_, err := fetchLatestRelease()
+	require.Error(t, err, "no token source: anonymous and refused")
+
+	calls := 0
+	SetGitHubTokenFallback(func() string { calls++; return token })
+	t.Cleanup(func() { SetGitHubTokenFallback(nil) })
+	rel, err := fetchLatestRelease()
+	require.NoError(t, err)
+	assert.Equal(t, "v2.0.0", rel.TagName)
+	assert.Equal(t, 1, calls)
+
+	// An env token wins, and the fallback is not consulted.
+	t.Setenv("GITHUB_TOKEN", token)
+	calls = 0
+	_, err = fetchLatestRelease()
+	require.NoError(t, err)
+	assert.Equal(t, 0, calls)
+}
+
+// Item 4 (daemon path): a poll refused with a reset an hour-cache away
+// marks the cache, so the next ordinary check after the reset polls
+// instead of serving the stale cache until the interval runs out, and no
+// check spends a call before the reset.
+func TestCheckForUpdate_RateLimitedPollRechecksRightAfterReset(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	origInterval := checkInterval
+	checkInterval = time.Hour // deckbox's hourly cache
+	t.Cleanup(func() { checkInterval = origInterval })
+	clock := useVirtualClock(t, time.Now())
+
+	reset := clock.Now().Add(10 * time.Minute)
+	var hits int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		if clock.Now().Before(reset) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+			return
+		}
+		w.Header().Set("ETag", `"new"`)
+		_ = json.NewEncoder(w).Encode(platformRelease("v1.1.0"))
+	})
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode([]Release{platformRelease("v1.1.0")})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	pointAPIAt(t, srv)
+
+	// The hourly cache, written 12 minutes before the release, says 1.0.0.
+	require.NoError(t, saveCache(&UpdateCache{CheckedAt: time.Now().Add(-12 * time.Minute), LatestVersion: "1.0.0", CurrentVersion: "1.0.0", ETag: `"old"`}))
+
+	// The nudge's forced check is refused.
+	_, err := CheckForUpdate("1.0.0", true)
+	_, ok := AsRateLimit(err)
+	require.True(t, ok, "want a rate-limit error, got %v", err)
+	require.Equal(t, int32(1), atomic.LoadInt32(&hits))
+
+	// Before the reset an ordinary check does not spend a call.
+	clock.Sleep(context.Background(), 5*time.Minute)
+	info, err := CheckForUpdate("1.0.0", false)
+	require.NoError(t, err)
+	assert.False(t, info.Available)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "no poll before the reset")
+
+	// Right after the reset the next ordinary check (the daemon's
+	// per-minute installer) polls and finds the release, although the
+	// hourly cache is only 17 minutes old.
+	clock.Sleep(context.Background(), 5*time.Minute+rateLimitResetSlack+time.Second)
+	info, err = CheckForUpdate("1.0.0", false)
+	require.NoError(t, err)
+	assert.True(t, info.Available, "the first check after the reset must poll")
+	assert.Equal(t, "1.1.0", info.LatestVersion)
+	cache, err := loadCache()
+	require.NoError(t, err)
+	assert.True(t, cache.RecheckAt.IsZero(), "a successful poll clears RecheckAt")
+}
+
+// Item 4 (nudge path): CheckWithRetry schedules the next check after the
+// reset (or a backoff) and stops on success, at the budget, or at the
+// attempt cap.
+func TestCheckWithRetry_SchedulesRetryAfterFailure(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+
+	t.Run("rate limit waits for the reset, then succeeds", func(t *testing.T) {
+		clock := &virtualClock{now: start}
+		reset := start.Add(9 * time.Minute)
+		calls := 0
+		info, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+			calls++
+			if clock.Now().Before(reset) {
+				return nil, &RateLimitError{Status: 403, ResetAt: reset}
+			}
+			return &UpdateInfo{Available: true, LatestVersion: "1.1.0"}, nil
+		}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now})
+		require.NoError(t, err)
+		assert.True(t, info.Available)
+		assert.Equal(t, 2, attempts)
+		assert.Equal(t, []time.Duration{9*time.Minute + rateLimitResetSlack}, clock.Slept())
+	})
+
+	t.Run("other errors back off", func(t *testing.T) {
+		clock := &virtualClock{now: start}
+		calls := 0
+		_, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+			calls++
+			if calls < 3 {
+				return nil, errors.New("dial tcp: connection refused")
+			}
+			return &UpdateInfo{}, nil
+		}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now})
+		require.NoError(t, err)
+		assert.Equal(t, 3, attempts)
+		assert.Equal(t, []time.Duration{30 * time.Second, time.Minute}, clock.Slept())
+	})
+
+	t.Run("bounded by budget", func(t *testing.T) {
+		clock := &virtualClock{now: start}
+		_, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+			return nil, &RateLimitError{Status: 403, ResetAt: clock.Now().Add(50 * time.Minute)}
+		}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now, Budget: 70 * time.Minute})
+		require.Error(t, err)
+		assert.Equal(t, 2, attempts, "the second 50m wait would pass the 70m budget")
+	})
+
+	t.Run("bounded by attempts", func(t *testing.T) {
+		clock := &virtualClock{now: start}
+		_, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+			return nil, errors.New("boom")
+		}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now, MaxAttempts: 3, Budget: 24 * time.Hour})
+		require.Error(t, err)
+		assert.Equal(t, 3, attempts)
+	})
+
+	t.Run("stops when ctx is done", func(t *testing.T) {
+		clock := &virtualClock{now: start}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, attempts, err := CheckWithRetry(ctx, func() (*UpdateInfo, error) {
+			return nil, errors.New("boom")
+		}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now})
+		require.Error(t, err)
+		assert.Equal(t, 1, attempts)
+	})
+}
+
+// Stretch: a release appears while this host's address has spent its
+// anonymous budget (reset 4 minutes later). A controller's nudge reaches
+// the host at once; the check is refused, the nudge retries after the
+// reset, and the host sees the installable release within 5 minutes of
+// publishing (deckbox took 28m41s on v1.16.43). The whole HTTP path is
+// real: fake GitHub server, update cache, rate-limit headers.
+func TestIntegration_ReleaseWhileRateLimited_FlipsWithin5Minutes(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	origInterval := checkInterval
+	checkInterval = time.Hour
+	t.Cleanup(func() { checkInterval = origInterval })
+	clock := useVirtualClock(t, time.Now())
+
+	published := clock.Now()
+	reset := published.Add(4 * time.Minute)
+	var refused, served int32
+	limited := func(w http.ResponseWriter) bool {
+		if clock.Now().Before(reset) {
+			atomic.AddInt32(&refused, 1)
+			w.Header().Set("X-RateLimit-Limit", "60")
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for 192.0.2.7. (But here's the good news: Authenticated requests get a higher rate limit.)"}`))
+			return true
+		}
+		atomic.AddInt32(&served, 1)
+		return false
+	}
+	newRel := platformRelease("v1.16.44")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		if limited(w) {
+			return
+		}
+		w.Header().Set("ETag", `"v1.16.44"`)
+		_ = json.NewEncoder(w).Encode(newRel)
+	})
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		if limited(w) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]Release{newRel, platformRelease("v1.16.43")})
+	})
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases/tags/v1.16.44", func(w http.ResponseWriter, r *http.Request) {
+		if limited(w) {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(newRel)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	pointAPIAt(t, srv)
+
+	// The hourly cache from 12 minutes before publishing says 1.16.43.
+	require.NoError(t, saveCache(&UpdateCache{CheckedAt: time.Now().Add(-12 * time.Minute), LatestVersion: "1.16.43", CurrentVersion: "1.16.43", ETag: `"v1.16.43"`}))
+
+	// The nudge arrives 40s after publishing and runs its check with retry,
+	// exactly as `update --check-now --trigger nudge` does.
+	clock.Sleep(context.Background(), 40*time.Second)
+	info, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+		return CheckForUpdate("1.16.43", true)
+	}, RetryOptions{})
+	require.NoError(t, err)
+	require.True(t, info.Available, "the nudge must find the release")
+	assert.Equal(t, "1.16.44", info.LatestVersion)
+	assert.NotEmpty(t, info.DownloadURL)
+	assert.GreaterOrEqual(t, attempts, 2, "the first check must have been refused")
+	assert.Positive(t, atomic.LoadInt32(&refused))
+
+	// The install fetch goes through too, inside the window.
+	rel, err := FetchReleaseByTag(info.LatestVersion)
+	require.NoError(t, err)
+	assert.Equal(t, "v1.16.44", rel.TagName)
+
+	elapsed := clock.Now().Sub(published)
+	t.Logf("flip decided %s after publishing (reset at +%s), %d checks, %d refused", elapsed, reset.Sub(published), attempts, atomic.LoadInt32(&refused))
+	assert.LessOrEqual(t, elapsed, 5*time.Minute, "the host must flip within 5 minutes of publishing")
+}
