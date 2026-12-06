@@ -1588,6 +1588,7 @@ const (
 	// claudePromptScanCap bounds the first read of a transcript: the backward
 	// search reads at most this many bytes from the end. It also bounds the
 	// line length kept in memory: a longer line is skipped.
+	// issue3406_latest_prompt_test.go copies it as issue3406ScanCap.
 	claudePromptScanCap int64 = 16 << 20
 )
 

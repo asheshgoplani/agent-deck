@@ -17,6 +17,11 @@ import (
 
 const issue3406ClaudeSessionID = "3406aaaa-0000-4000-8000-000000000001"
 
+// issue3406ScanCap mirrors claudePromptScanCap, the bound on the first read
+// of a transcript. It is a copy so this file also builds on the base commit
+// and the fail-first tests run there.
+const issue3406ScanCap int64 = 16 << 20
+
 func issue3406UserLine(t *testing.T, text string) string {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
@@ -379,7 +384,7 @@ func issue3406ToolResultOfLen(t *testing.T, n int) string {
 	return line
 }
 
-// Review of #3445: a prompt followed by more than claudePromptScanCap bytes
+// Review of #3445: a prompt followed by more than issue3406ScanCap bytes
 // of tool output between two reads must not be skipped, and must stay found
 // on later reads.
 func TestIssue3406_ReadJSONLTail_PromptBeforeAppendOverScanCap(t *testing.T) {
@@ -391,7 +396,7 @@ func TestIssue3406_ReadJSONLTail_PromptBeforeAppendOverScanCap(t *testing.T) {
 	}
 
 	s := issue3406UserLine(t, "second prompt")
-	for n := int64(0); n*(4<<20) <= claudePromptScanCap; n++ {
+	for n := int64(0); n*(4<<20) <= issue3406ScanCap; n++ {
 		s += issue3406ToolResultLine(t, 4<<20)
 	}
 	issue3406Append(t, path, s)
@@ -457,7 +462,7 @@ func TestIssue3406_ReadJSONLTail_SameSizeRewrite(t *testing.T) {
 func TestIssue3406_ReadJSONLTail_PromptAtScanCapBoundary(t *testing.T) {
 	prompt := issue3406UserLine(t, "boundary prompt")
 	s := issue3406UserLine(t, "older prompt") + issue3406AssistantLine(t, "ok") + prompt +
-		issue3406ToolResultOfLen(t, int(claudePromptScanCap)-len(prompt))
+		issue3406ToolResultOfLen(t, int(issue3406ScanCap)-len(prompt))
 	path := filepath.Join(t.TempDir(), "s.jsonl")
 	issue3406Append(t, path, s)
 	inst := &Instance{}
@@ -467,9 +472,9 @@ func TestIssue3406_ReadJSONLTail_PromptAtScanCapBoundary(t *testing.T) {
 }
 
 // Review of #3445: a prompt before a single line longer than
-// claudePromptScanCap is found, on both the first and an incremental read.
+// issue3406ScanCap is found, on both the first and an incremental read.
 func TestIssue3406_ReadJSONLTail_PromptBeforeLineOverScanCap(t *testing.T) {
-	huge := issue3406ToolResultLine(t, int(claudePromptScanCap)+(1<<20))
+	huge := issue3406ToolResultLine(t, int(issue3406ScanCap)+(1<<20))
 
 	t.Run("incremental", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "s.jsonl")
@@ -485,7 +490,7 @@ func TestIssue3406_ReadJSONLTail_PromptBeforeLineOverScanCap(t *testing.T) {
 	})
 
 	t.Run("first read stays capped", func(t *testing.T) {
-		// The first read searches only the last claudePromptScanCap bytes,
+		// The first read searches only the last issue3406ScanCap bytes,
 		// so a prompt before a longer line is not found then (documented
 		// bound), and a later prompt is.
 		path := filepath.Join(t.TempDir(), "s.jsonl")
