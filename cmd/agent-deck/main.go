@@ -4031,6 +4031,7 @@ func handleRemove(profile string, args []string) {
 	// Failures are warned but do not block the rm — the SQLite removal is the
 	// user-visible contract.
 	warnRemovedSessionCleanup(session.CleanupRemovedSession(storage.Profile(), removedID), removedID, *jsonOutput)
+	recordDeletedSession(storage, inst, *jsonOutput)
 
 	out.Success(
 		fmt.Sprintf("Removed session: %s (from profile '%s')", removedTitle, storage.Profile()),
