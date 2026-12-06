@@ -18,6 +18,8 @@ func TestClassifyTextStatusCodes(t *testing.T) {
 		{"overloaded after 4013 ms", ErrAPI},
 		{"trace 0x403a overloaded", ErrAPI},
 		{"req_1401: internal server error", ErrAPI},
+		{"req_401_id: internal server error", ErrAPI},
+		{"retry_429 overloaded", ErrAPI},
 		{"", ErrAPI},
 	}
 	for _, tt := range tests {
