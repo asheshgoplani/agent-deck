@@ -330,6 +330,86 @@ func TestScanRefusesDirRenamedOutDuringRead(t *testing.T) {
 	assertNothingStored(t, db)
 }
 
+// recordFS wraps lstat and readlink to record every path the resolution
+// touches.
+func recordFS(t *testing.T) *[]string {
+	t.Helper()
+	var seen []string
+	oldL, oldR := lstat, readlink
+	lstat = func(p string) (os.FileInfo, error) { seen = append(seen, p); return oldL(p) }
+	readlink = func(p string) (string, error) { seen = append(seen, p); return oldR(p) }
+	t.Cleanup(func() { lstat, readlink = oldL, oldR })
+	return &seen
+}
+
+// TestScanNeverProbesOutsideRoots: resolving a path whose parent is a
+// symlink out of the root must not look at anything outside the root
+// (filepath.EvalSymlinks would stat the target, telling an existing
+// outside path from a missing one). The resolution goes one component at a
+// time through lstat and readlink, and every path it touches is inside the
+// root.
+func TestScanNeverProbesOutsideRoots(t *testing.T) {
+	outsideDir := filepath.Dir(copyFixture(t, "claude.jsonl"))
+	for _, target := range []string{outsideDir, filepath.Join(outsideDir, "missing")} {
+		t.Run(filepath.Base(target), func(t *testing.T) {
+			db := openTestDB(t)
+			root := t.TempDir()
+			realRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(root, "proj")
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			seen := recordFS(t)
+			mustRefuse(t, db, []Root{{Tool: "claude", Dir: root}}, Session{ID: "s1", Tool: "claude", TranscriptPath: filepath.Join(link, "claude.jsonl")}, ErrOutsideRoots)
+			if len(*seen) == 0 {
+				t.Fatal("resolution made no lstat/readlink call: it resolved through a path-following call")
+			}
+			for _, p := range *seen {
+				if !lexicallyWithin(realRoot, p) {
+					t.Fatalf("resolution touched %q outside the root %q", p, realRoot)
+				}
+			}
+		})
+	}
+}
+
+// TestScanUnchangedTranscriptMovedOutIsRefused: on a pass that finds
+// nothing new (the early returns), a transcript moved out of the root after
+// it was opened is refused too, and the cursor is not touched.
+func TestScanUnchangedTranscriptMovedOutIsRefused(t *testing.T) {
+	t.Cleanup(func() { afterOpen = nil })
+	for _, tc := range []struct{ tool, fixture string }{{"claude", "claude.jsonl"}, {"gemini", "gemini.json"}} {
+		t.Run(tc.tool, func(t *testing.T) {
+			db := openTestDB(t)
+			root := filepath.Join(t.TempDir(), "root")
+			dir := filepath.Join(root, "proj")
+			path := fixtureIn(t, dir, tc.fixture)
+			roots := []Root{{Tool: tc.tool, Dir: root}}
+			s := Session{ID: "s1", Tool: tc.tool, TranscriptPath: path}
+			mustScanIn(t, db, roots, s)
+			before := dumpTable(t, db, "obs_scan_cursor")
+			now = func() time.Time { return time.Now().Add(time.Hour) }
+			t.Cleanup(func() { now = time.Now })
+			afterOpen = func() {
+				afterOpen = nil
+				if err := os.Rename(dir, filepath.Join(t.TempDir(), "elsewhere")); err != nil {
+					t.Error(err)
+				}
+			}
+			_, _, err := Scan(context.Background(), db, roots, s)
+			if !errors.Is(err, ErrOutsideRoots) {
+				t.Fatalf("unchanged scan after move out: err = %v, want ErrOutsideRoots", err)
+			}
+			if after := dumpTable(t, db, "obs_scan_cursor"); !equalStrings(before, after) {
+				t.Fatalf("cursor changed by a refused scan:\n before %q\n after  %q", before, after)
+			}
+		})
+	}
+}
+
 func TestTranscriptRoots(t *testing.T) {
 	got := TranscriptRoots([]reader.Root{
 		{Harness: reader.HarnessClaude, Dir: "/h/.claude"},

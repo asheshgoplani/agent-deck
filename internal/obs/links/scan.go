@@ -43,6 +43,10 @@ var afterResolve func()
 // to move a directory meanwhile.
 var afterWalk func()
 
+// afterOpen, when set by a test, runs right after Scan opened the
+// transcript, to move it before any of Scan's later paths run.
+var afterOpen func()
+
 // format is how a harness's transcript is read.
 type format int
 
@@ -102,6 +106,9 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 		return 0, 0, fmt.Errorf("opening transcript of session %q: %w", s.ID, err)
 	}
 	defer f.Close()
+	if afterOpen != nil {
+		afterOpen()
+	}
 	info, err := f.Stat()
 	if err != nil {
 		return 0, 0, fmt.Errorf("reading transcript info of session %q: %w", s.ID, err)

@@ -35,6 +35,13 @@ import (
 //     resolved path, so a root or parent directory renamed out of the roots
 //     while the file was open is refused and nothing read from it is kept.
 
+// lstat and readlink are the only calls the path resolution makes (tests
+// wrap them to see every path it touches).
+var (
+	lstat    = os.Lstat
+	readlink = os.Readlink
+)
+
 // errMissing is a transcript path inside a root that does not exist (yet).
 var errMissing = errors.New("transcript does not exist")
 
