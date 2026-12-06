@@ -1673,7 +1673,10 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 			chunk *= 4
 		}
 
-		data := buf
+		// Both branches set data: the skip branch drops the bytes after the
+		// last newline (an unfinished or over-long line), the other joins
+		// the partial first line carried over from the later chunk.
+		var data []byte
 		if skip {
 			nl := bytes.LastIndexByte(buf, '\n')
 			if nl < 0 {
@@ -1738,7 +1741,10 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 // prompt's line, not on rereading every searched byte: a rewrite that keeps
 // all of them (same size, same mtime, the last record and the prompt record
 // unchanged, with a new prompt between them) is not seen until the file
-// changes again. Claude Code only appends to transcripts.
+// changes again. Claude Code only appends to transcripts, and the cost of a
+// miss is a stale preview string until the next change; checking every byte
+// between the cached prompt and the searched offset would mean rereading up
+// to claudePromptScanCap bytes on each poll.
 //
 // It returns the cached prompt when nothing newer is found.
 func (i *Instance) readJSONLTail(path string) string {
