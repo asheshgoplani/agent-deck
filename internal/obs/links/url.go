@@ -16,8 +16,37 @@ import (
 var githubPathRe = regexp.MustCompile(
 	`^/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/(pull|issues)/([0-9]{1,10})(?:/[a-z]+)?/?$`)
 
-// githubMarker is the cheap pre-filter: a line without it is never scanned.
+// githubMarker is the cheap pre-filter: a line without it (see
+// hasGitHubMarker) is never scanned.
 var githubMarker = []byte("github.com/")
+
+// hasGitHubMarker reports whether b may hold a GitHub URL. The host is
+// case-insensitive: the common lowercase form is one fast search, and a
+// ".com/" or ".COM/" is then checked for a "github" of any case before it.
+func hasGitHubMarker(b []byte) bool {
+	if bytes.Contains(b, githubMarker) {
+		return true
+	}
+	for _, tld := range [][]byte{[]byte(".com/"), []byte(".COM/")} {
+		for rest, off := b, 0; ; {
+			k := bytes.Index(rest, tld)
+			if k < 0 {
+				break
+			}
+			at := off + k
+			if at >= len("github") && bytes.EqualFold(b[at-len("github"):at], []byte("github")) {
+				return true
+			}
+			rest, off = rest[k+1:], at+1
+		}
+	}
+	return false
+}
+
+// hasPrefixFold is bytes.HasPrefix ignoring ASCII case.
+func hasPrefixFold(b []byte, prefix string) bool {
+	return len(b) >= len(prefix) && bytes.EqualFold(b[:len(prefix)], []byte(prefix))
+}
 
 const (
 	maxNumberDigits = 10
@@ -31,13 +60,14 @@ const (
 // review id is ever copied (no query string, no other fragment).
 //
 // A candidate is an "http://" or "https://" token that starts at the start
-// of b or right after a character that cannot be part of a URL (so a GitHub
-// URL inside another URL's path, query or fragment is never a candidate),
-// and that ends at the first whitespace, quote, bracket, backslash (JSON
-// escape) or non-ASCII byte. Each candidate is parsed with net/url and must
-// name exactly github.com or www.github.com, with no userinfo and no port.
+// of b or right after a character that cannot be part of a URL (see
+// leftBoundary; so a GitHub URL inside another URL's path, query or
+// fragment is never a candidate), and that ends at the first whitespace,
+// quote, bracket, '|', backslash (JSON escape) or non-ASCII byte. Each
+// candidate is parsed with net/url and must name github.com or
+// www.github.com (in any case), with no userinfo and no port.
 func extractLinks(b []byte) []parsedLink {
-	if !bytes.Contains(b, githubMarker) {
+	if !hasGitHubMarker(b) {
 		return nil
 	}
 	var out []parsedLink
@@ -59,7 +89,7 @@ func extractLinks(b []byte) []parsedLink {
 		}
 		end := start + tokenLen(b[start:])
 		i = end
-		if !leftBoundary(b, start) || !bytes.HasPrefix(rest, []byte("github.com/")) && !bytes.HasPrefix(rest, []byte("www.github.com/")) {
+		if !leftBoundary(b, start) || !hasPrefixFold(rest, "github.com/") && !hasPrefixFold(rest, "www.github.com/") {
 			continue
 		}
 		if l, ok := parseGitHubURL(trimTrailing(string(b[start:end]))); ok {
@@ -70,8 +100,14 @@ func extractLinks(b []byte) []parsedLink {
 }
 
 // leftBoundary reports whether a URL may start at b[i]: at the start of b,
-// after whitespace, a quote or an opening bracket, or after a JSON escape
-// for a newline, tab or carriage return.
+// after whitespace, a quote or an opening bracket, after a Markdown marker
+// that cannot end a URL's host or path here ('>' blockquote or closing tag,
+// '|' table cell, '*' emphasis), or after a JSON escape for a newline, tab
+// or carriage return. A GitHub URL embedded in another URL still never
+// qualifies: extractLinks skips the outer URL's whole token, which runs
+// past '*', and '>' or '|' cannot appear unescaped inside a URL, so what
+// follows them is a new token, as in Markdown ("a|https://...|") or HTML
+// ("<b>https://...</b>").
 func leftBoundary(b []byte, i int) bool {
 	if i == 0 {
 		return true
@@ -114,7 +150,7 @@ func parseGitHubURL(raw string) (parsedLink, bool) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return parsedLink{}, false
 	}
-	if u.Host != "github.com" && u.Host != "www.github.com" {
+	if host := strings.ToLower(u.Host); host != "github.com" && host != "www.github.com" {
 		return parsedLink{}, false
 	}
 	// The path must be exactly what was written: no percent-encoding.

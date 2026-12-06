@@ -19,7 +19,7 @@ transcript lines are never stored.
 | `claude` | `<config>/projects/<slug>/<uuid>.jsonl` | tailed from a byte offset | `tool_result` blocks with `is_error`; `system`/`api_error` records (one per retry); the synthetic assistant record with `isApiErrorMessage` (`apiErrorStatus` + `error`) |
 | `codex` | `rollout-*.jsonl` | tailed from a byte offset | `event_msg` `error` and `stream_error`; tool outputs that start with `Error:`/`failed:` or report a non-zero `Exit code:` |
 | `pi` | session `.jsonl` | tailed from a byte offset | `toolResult` messages with `isError`; assistant turns with `stopReason: "error"` |
-| `gemini` | `tmp/<hash>/chats/session-*.json` | whole document reparsed when its size or mtime changes; error counts are totals and replace the stored ones | messages of type `error`; tool calls with status `error` |
+| `gemini` | `tmp/<hash>/chats/session-*.json` | whole document reparsed when its size or mtime changes; error counts are totals and replace the stored ones; a document without a `messages` array, or cut short mid-rewrite, is an error and changes nothing | messages of type `error`; tool calls with status `error` |
 | `hermes`, `opencode`, others | | not read yet: `Scan` returns `ErrUnsupportedTool` | |
 
 Transcripts are opened read-only. Scanning never writes, renames or deletes
@@ -28,7 +28,8 @@ them.
 A record counts as an error only when its structure marks it as one (a flag,
 a record type or an HTTP status). Message text is read only to sort such a
 record into `rate_limit`, `auth` or `api_error` when it has no status code.
-That text is never kept.
+A status code in the text (`429`, `401`, `403`) counts only as a whole
+number, not inside a longer one such as `14290`. That text is never kept.
 
 ## Error kinds
 
@@ -48,11 +49,12 @@ https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][/][
 ```
 
 A candidate URL starts at the start of the text or right after whitespace, a
-quote, an opening bracket or a JSON `\n`/`\t`/`\r` escape, and ends at the
-first whitespace, quote, bracket or backslash; trailing `.,;:!?*` is dropped.
+quote, an opening bracket, a Markdown `>`, `|` or `*`, or a JSON
+`\n`/`\t`/`\r` escape, and ends at the first whitespace, quote, bracket,
+`|` or backslash; trailing `.,;:!?*` is dropped.
 So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`)
 is never a candidate. Each candidate is parsed as a URL and must have the
-host exactly `github.com` or `www.github.com`, no user name or password, no
+host `github.com` or `www.github.com` (in any letter case), no user name or password, no
 port and no percent-encoding in the path; the whole path must match the
 pattern above (the sub-page is one lowercase word such as `files`).
 
@@ -136,7 +138,8 @@ The plan keeps these rows for 90 days (`links.DefaultRetention`).
 
 - links first seen before the cutoff;
 - error rows last seen before the cutoff;
-- cursors not scanned since the cutoff.
+- cursors not scanned since the cutoff. Every `Scan` updates `scanned_at`,
+  also when the transcript has not changed.
 
 A live session keeps its cursor, so a pruned row does not come back from an
 unchanged transcript.

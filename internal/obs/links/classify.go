@@ -264,6 +264,8 @@ func classifyStatus(status int) ErrorKind {
 }
 
 var (
+	// Status codes ("429", "401", "403") match only as a whole number (see
+	// containsWord): "14290" or "0x403a" is not a status.
 	rateLimitWords = []string{"429", "rate_limit", "rate limit", "ratelimit", "usage limit", "too many requests",
 		"quota", "resource_exhausted", "limit reached", "out of usage credits", "hit your limit"}
 	authWords = []string{"401", "403", "unauthorized", "unauthenticated", "authentication", "invalid api key",
@@ -278,16 +280,48 @@ func classifyText(s string, fallback ErrorKind) ErrorKind {
 	}
 	t := strings.ToLower(s)
 	for _, w := range rateLimitWords {
-		if strings.Contains(t, w) {
+		if containsWord(t, w) {
 			return ErrRateLimit
 		}
 	}
 	for _, w := range authWords {
-		if strings.Contains(t, w) {
+		if containsWord(t, w) {
 			return ErrAuth
 		}
 	}
 	return fallback
+}
+
+// containsWord reports whether t contains w. A w that is all digits must
+// also not touch a letter or digit on either side.
+func containsWord(t, w string) bool {
+	if !isDigits(w) {
+		return strings.Contains(t, w)
+	}
+	for off := 0; ; {
+		k := strings.Index(t[off:], w)
+		if k < 0 {
+			return false
+		}
+		start, end := off+k, off+k+len(w)
+		if (start == 0 || !isAlnum(t[start-1])) && (end == len(t) || !isAlnum(t[end])) {
+			return true
+		}
+		off = start + 1
+	}
+}
+
+func isDigits(s string) bool {
+	for k := 0; k < len(s); k++ {
+		if s[k] < '0' || s[k] > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func isAlnum(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 var timestampKey = []byte(`"timestamp":"`)
