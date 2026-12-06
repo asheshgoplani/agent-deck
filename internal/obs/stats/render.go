@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/mattn/go-runewidth"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/coverage"
 )
 
 // na is how every human format prints a value that is not known. Unknown
@@ -133,6 +135,9 @@ func summaryLine(r *Report) string {
 	line += ", tokens today " + tokensOf(r.Totals.Usage.Today)
 	line += ", tokens 7d " + tokensOf(r.Totals.Usage.Last7)
 	line += ", est. cost 7d " + costOf(r.Totals.Usage.Last7)
+	if w := r.Totals.Usage.Last7; w != nil && w.UnpricedTokens > 0 {
+		line += ", unpriced tokens 7d " + compact(w.UnpricedTokens)
+	}
 	if r.Totals.WithoutUsage > 0 {
 		line += fmt.Sprintf(", %d without usage data", r.Totals.WithoutUsage)
 	}
@@ -153,11 +158,28 @@ func tokensOf(w *TokenWindow) string {
 	return compact(w.Input + w.Output)
 }
 
+// costOf is the window's estimated cost. Tokens of models with no price
+// are not in it: "+unpriced" flags them, and a window of unpriced tokens
+// only prints "unpriced", never $0.00.
 func costOf(w *TokenWindow) string {
 	if w == nil {
 		return na
 	}
+	if w.UnpricedTokens > 0 {
+		if w.CostMicrodollars == 0 {
+			return "unpriced"
+		}
+		return fmt.Sprintf("$%.2f+unpriced", float64(w.CostMicrodollars)/1_000_000)
+	}
 	return fmt.Sprintf("$%.2f", float64(w.CostMicrodollars)/1_000_000)
+}
+
+// unpricedOf is the window's unpriced token count.
+func unpricedOf(w *TokenWindow) string {
+	if w == nil {
+		return na
+	}
+	return compact(w.UnpricedTokens)
 }
 
 // compact prints a count as 950, 15.7k, 3.2M, 1.1B.
@@ -224,15 +246,24 @@ func limitOf(l *Limit) string {
 	return s
 }
 
+// sessionCost is the est. cost 7d cell. A subscription session pays its
+// plan, not API prices: it shows the plan's 7-day limit use ("63% 7d"), or
+// "-" when the quota cache has no 7-day figure, never a dollar estimate
+// (the JSON keeps the estimate).
 func sessionCost(s Session) string {
-	c := costOf(s.Usage.Last7)
 	if s.Billing == BillingSubscription {
-		c += " sub"
+		if s.Limit == nil || s.Limit.SevenDayPct == nil {
+			return "-"
+		}
+		return pct(s.Limit.SevenDayPct) + " 7d"
 	}
-	return c
+	return costOf(s.Usage.Last7)
 }
 
 func renderSessions(w io.Writer, r *Report, f Format) error {
+	if err := renderUnsafe(w, r, f); err != nil {
+		return err
+	}
 	if f == FormatMarkdown {
 		heading(w, f, origin(r))
 	}
@@ -241,21 +272,55 @@ func renderSessions(w io.Writer, r *Report, f Format) error {
 		para(w, f, "No sessions match.")
 		return nil
 	}
-	t := table{header: []string{"status", "for", "tool", "title", "working on", "group", "account", "branch",
-		"tokens today", "tokens 7d", "cost 7d", "limit 5h/7d", "active"}}
+	withHistory := r.Sources.StatusHistory
+	header := []string{"status", "for", "tool", "title", "working on", "group", "account", "branch",
+		"tokens today", "tokens 7d", "est. cost 7d", "limit 5h/7d", "active"}
+	if withHistory {
+		header = append(header, "time today")
+	}
+	t := table{header: header}
 	for _, s := range r.Sessions {
 		status := s.Status
 		if s.Archived {
 			status += " (archived)"
 		}
-		t.rows = append(t.rows, []string{
+		today, week, cost := tokensOf(s.Usage.Today), tokensOf(s.Usage.Last7), sessionCost(s)
+		// The coverage registry says this harness cannot report tokens or
+		// cost: n/a, whatever stray rows exist, never 0 or $0.
+		if sessionCannot(s, coverage.SignalTokens) {
+			today, week = na, na
+		}
+		if sessionCannot(s, coverage.SignalCost) {
+			cost = na
+		}
+		row := []string{
 			status, age(s.StatusSince, r.GeneratedAt), cell(s.Tool, 12), cell(s.Title, 28), cell(s.WorkingOn, 40),
 			cell(s.Group, 18), cell(s.Account, 12), cell(s.Branch, 20),
-			tokensOf(s.Usage.Today), tokensOf(s.Usage.Last7), sessionCost(s), limitOf(s.Limit),
+			today, week, cost, limitOf(s.Limit),
 			age(s.LastActivity, r.GeneratedAt),
-		})
+		}
+		if withHistory {
+			row = append(row, timeToday(s.History))
+		}
+		t.rows = append(t.rows, row)
 	}
 	return t.write(w, f)
+}
+
+// timeToday prints a session's two longest states today, e.g.
+// "running 9h55m, idle 2h00m"; "-" when it has none.
+func timeToday(h *History) string {
+	if h == nil || len(h.TimeToday) == 0 {
+		return "-"
+	}
+	var parts []string
+	for i, d := range h.TimeToday {
+		if i == 2 {
+			break
+		}
+		parts = append(parts, d.Status+" "+duration(d.Seconds))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func renderCosts(w io.Writer, r *Report, f Format) error {
@@ -264,12 +329,13 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 	}
 	para(w, f, summaryLine(r))
 	for _, part := range []struct {
-		title  string
-		groups []CostGroup
+		title     string
+		groups    []CostGroup
+		byAccount bool
 	}{
-		{"By project", r.Costs.ByProject},
-		{"By account", r.Costs.ByAccount},
-		{"By tool", r.Costs.ByTool},
+		{"By project", r.Costs.ByProject, false},
+		{"By account", r.Costs.ByAccount, true},
+		{"By tool", r.Costs.ByTool, false},
 	} {
 		if f == FormatMarkdown {
 			fmt.Fprintf(w, "### %s\n\n", part.title)
@@ -278,13 +344,19 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 			fmt.Fprintln(w, part.title)
 		}
 		t := table{header: []string{"key", "sessions", "with usage", "tokens today", "tokens 7d",
-			"cache r/w 7d", "cost today", "cost 7d", "billing"}}
+			"cache r/w 7d", "est. cost today", "est. cost 7d", "unpriced 7d", "billing"}}
 		for _, g := range part.groups {
 			key := g.Key
 			if key == "" {
 				key = "(none)"
 			}
 			cache, billing := na, na
+			costToday, cost7 := costOf(g.Usage.Today), costOf(g.Usage.Last7)
+			if part.byAccount && g.Subscription {
+				// An account on a plan pays the plan: its limit use is in
+				// the sessions view, not a dollar estimate.
+				costToday, cost7 = "-", "-"
+			}
 			if g.Usage.Known {
 				cache = compact(g.Usage.Last7.CacheRead) + "/" + compact(g.Usage.Last7.CacheWrite)
 				billing = "estimate"
@@ -295,7 +367,7 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 			t.rows = append(t.rows, []string{
 				cell(key, 48), fmt.Sprint(g.Sessions), fmt.Sprint(g.WithUsage),
 				tokensOf(g.Usage.Today), tokensOf(g.Usage.Last7), cache,
-				costOf(g.Usage.Today), costOf(g.Usage.Last7), billing,
+				costToday, cost7, unpricedOf(g.Usage.Last7), billing,
 			})
 		}
 		if err := t.write(w, f); err != nil {
@@ -305,7 +377,7 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 	if f == FormatText {
 		fmt.Fprintln(w)
 	}
-	para(w, f, "Costs are estimates at API prices; on a subscription account they are what the same tokens would cost, not what you pay. n/a: no usage events for that harness or session.")
+	para(w, f, "Tokens are counted; costs are estimates at API prices (est.). Tokens of a model with no known price are unpriced, never $0. A subscription account pays its plan: it shows \"-\" here and its limit use in the sessions view; the JSON keeps the estimate. n/a: no usage events for that harness or session.")
 	return nil
 }
 

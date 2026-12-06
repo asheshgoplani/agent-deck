@@ -1631,10 +1631,13 @@ Commands accept:
 `agent-deck stats` is one read-only view of every session in the selected
 profile: status and time in it, what it is working on (metadata only, never
 prompt text), tokens and estimated cost today and over 7 days, Claude plan
-limit % per account. No network, no tmux; unknown usage prints `n/a`, never `0`.
+limit % per account, time in each state today, PR links and error kinds,
+and an UNSAFE block when a new high host security signal is active. No
+network, no tmux; unknown usage prints `n/a`, never `0`. Only `stats
+security` probes the host (and writes the signals to `trace.db`).
 
 ```bash
-agent-deck stats [sessions|costs|status] [--json|--markdown]
+agent-deck stats [sessions|costs|status|security|harnesses|errors] [--json|--markdown]
 agent-deck stats --tool claude,codex --group work --account acme --status waiting,error --since 24h
 agent-deck stats --all --json      # include archived sessions
 ```

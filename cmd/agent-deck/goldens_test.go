@@ -318,7 +318,7 @@ func helpSpecs() []goldenSpec {
 		"events follow", "events publish",
 		"triggers list", "triggers scan", "triggers mute", "triggers unmute", "triggers run", "triggers fires",
 		"connect list", "connect revoke", "connect audit", "connect serve", "connect test",
-		"stats sessions", "stats costs", "stats status",
+		"stats sessions", "stats costs", "stats status", "stats security", "stats harnesses", "stats errors",
 	}
 
 	all := append(append([]string{}, topLevel...), subcommands...)

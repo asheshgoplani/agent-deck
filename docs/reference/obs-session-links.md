@@ -219,7 +219,9 @@ may be read"), and an error for an empty session id.
 The plan keeps these rows for 90 days (`links.DefaultRetention`).
 `Prune(db, now - DefaultRetention)` deletes:
 
-- links first seen before the cutoff;
+- links first seen before the cutoff, unless their session's cursor was
+  scanned since the cutoff (a scan reads only new data, so a live session's
+  old links would never come back);
 - error rows last seen before the cutoff;
 - cursors not scanned since the cutoff. Every `Scan` updates `scanned_at`,
   also when the transcript has not changed.
@@ -270,10 +272,11 @@ are rare. A worst case where every record is a failed tool result takes about
 
 ## Not yet
 
-- The integration slice still needs to wire this in: create the tables in
-  `trace.db`, call `Scan` from the collector with
-  `TranscriptRoots(session.RecallRoots())`, and show the results in the
-  stats views.
+- The tables are created by `trace.db` schema v2, pruned by the startup
+  retention run (`[observability] links_days`), and shown by `agent-deck
+  stats errors` and in each session's `stats --json` record (read in bulk
+  with `AllLinks` and `AllErrors`). What still has to call `Scan` is the
+  collector (`stats collect`), with `TranscriptRoots(session.RecallRoots())`.
 - Hermes (rows in its own `state.db`) and OpenCode (a tree of JSON files per
   session) are not read.
 - Claude subagent transcripts (`<uuid>/subagents/*.jsonl`) are not scanned.

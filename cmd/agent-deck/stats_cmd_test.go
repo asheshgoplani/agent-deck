@@ -180,11 +180,11 @@ func TestStatsCLIEmptyProfileCreatesNothing(t *testing.T) {
 
 func TestStatsHelp(t *testing.T) {
 	home := t.TempDir()
-	for _, args := range [][]string{{"stats", "--help"}, {"stats", "-h"}, {"stats", "help"}, {"stats", "costs", "--help"}} {
+	for _, args := range [][]string{{"stats", "--help"}, {"stats", "-h"}, {"stats", "help"}, {"stats", "costs", "--help"}, {"stats", "security", "--help"}} {
 		stdout, stderr, code := runAgentDeck(t, home, args...)
 		require.Equal(t, 0, code, "%v: stderr=%s", args, stderr)
 		require.Empty(t, stderr, "%v", args)
-		for _, want := range []string{"Usage: agent-deck stats", "--json", "--markdown", "--tool", "--group", "--account", "--status", "--all", "--since", "sessions", "costs", "status"} {
+		for _, want := range []string{"Usage: agent-deck stats", "--json", "--markdown", "--tool", "--group", "--account", "--status", "--all", "--since", "sessions", "costs", "status", "security", "harnesses", "errors"} {
 			require.Contains(t, stdout, want, "%v", args)
 		}
 	}
@@ -215,6 +215,9 @@ func TestParseStatsSince(t *testing.T) {
 		// 213504 days wraps to a positive 25 minutes without a bound.
 		{"213504d", 0, true},
 		{"9999999999999d", 0, true},
+		// -213504 days wraps to a positive duration without a lower bound.
+		{"-213504d", 0, true},
+		{"-9999999999999d", 0, true},
 	} {
 		got, err := parseStatsSince(tc.in)
 		if tc.wantErr {

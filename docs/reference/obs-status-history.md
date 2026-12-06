@@ -116,7 +116,8 @@ the table exists.
 
 `[observability] status_history_days` (default `30`) sets how many days to
 keep. agent-deck prunes once when the TUI or web server starts, next to the
-cost-event purge. A process that stays up for weeks does not prune again until
+cost-event purge, in the same retention run that prunes `trace.db`
+(`internal/obs/retention`, see the [observability guide](../guide/observability.md#retention)). A process that stays up for weeks does not prune again until
 it restarts; the table grows by a few rows per status change, so this is
 small. `0` or unset means 30; a negative value turns pruning off.
 

@@ -3,20 +3,54 @@
 [Back to the README](../../README.md) . [Observability guide](../guide/observability.md) . [CLI reference](cli.md)
 
 ```text
-agent-deck [-p profile] stats [sessions|costs|status] [flags]
+agent-deck [-p profile] stats [sessions|costs|status|security|harnesses|errors] [flags]
 ```
 
-Read-only. Opens the profile's `state.db` with a read-only, `query_only`
-handle and reads the quota cache from disk. No network, no tmux. A profile
-with no `state.db` yet gives an empty record (exit 0).
+Read-only, except `stats security`. Opens the profile's `state.db` and
+`trace.db` with read-only, `query_only` handles (never creating either) and
+reads the quota cache from disk. No network, no tmux. A profile with no
+`state.db` yet gives an empty record (exit 0); one with no `trace.db`, or a
+`trace.db` from before schema v2, has no security, link or error data.
+
+`stats security` is the one view that probes and writes: it runs the host
+security probes, stores the signals in `trace.db` (creating it, or migrating
+it to schema v2, when needed) and the option digest key in
+`<profile>/obs/security-digest.key`, then prints the record. Every other
+view reads what the last probe run stored.
+
+A new `trace.db` is created `0600` without following a link at its own path
+(an existing one is tightened to `0600`, anything other than a regular file is
+refused). The profile directory itself is trusted like `state.db` beside it:
+a process of the same user that replaces the profile directory, or a parent of
+it, with a symlink can redirect where `trace.db` is opened. That needs write
+access the user's own processes already have, and crosses no user or
+privilege boundary.
 
 ## Views
 
 | view | shows |
 |---|---|
 | `sessions` (default) | one line per session, sorted by status then last activity, with a summary line for the box and profile |
-| `costs` | tokens and estimated cost per project path, account and tool |
+| `costs` | tokens, estimated cost (`est.`) and unpriced tokens per project path, account and tool |
 | `status` | sessions per status, and time in each status today when status history exists |
+| `security` | probes the host now; then the UNSAFE block, what changed since the last run (`NEW`), the probe outcomes and every signal the run saw. The first run is the baseline: nothing in it is new or unsafe |
+| `harnesses` | the capture coverage registry: per harness, the mode of each signal (exact, sse, transcript, pane, none) and how many sessions use it |
+| `errors` | sessions with recorded error kinds or PR/issue/review links: kinds with counts, time since the last error, links as `owner/repo#N` |
+
+`stats errors`, and the `links` and `errors` of each session in the JSON,
+only read what is already stored in `trace.db`'s `obs_session_link` and
+`obs_session_error`. Nothing in this build scans transcripts into them yet:
+until the collector (`stats collect`) is in your build, these stay empty.
+`stats errors` says so when nothing is stored.
+
+The default view starts with an `UNSAFE` block when a security signal is
+active: severity `high`, first seen after the baseline run and within the
+alert window (`[observability] security_alert_hours`, 24 by default), and
+still seen by the latest run (a login, one moment in time, stays active for
+the whole window). The sessions view prints `n/a` for tokens and cost when
+the coverage registry says the session's harness cannot report them, and
+adds a TIME TODAY column (the two longest states since midnight) when the
+profile has status history.
 
 ## Flags
 
@@ -35,7 +69,17 @@ Filters match the values as printed (control characters removed), so a
 value copied from the output selects its sessions.
 
 Exit status: 0 on success, 2 for a bad flag or view, 1 when the `state.db`
-cannot be read.
+or `trace.db` cannot be read (or, for `stats security`, written).
+
+## `GET /api/stats`
+
+The web server (`agent-deck web`) serves the same JSON record for its
+profile at `GET /api/stats`, behind the same auth as `/api/costs/*` (bearer
+token or signed-in cookie; never a query-string token; 401 without it). Only
+`GET`; other methods get 405. It never probes. Query parameters mirror the
+flags: `tool`, `group`, `account`, `status` (comma-separated), `all`
+(`1`/`true`) and `since` (`30m`, `24h`, `7d`); a bad value is a 400. Without a
+stats source (a server built without one) the answer is 503.
 
 ## JSON schema `agent-deck.stats/v1`
 
@@ -52,7 +96,8 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
   "filter": { "tools": ["claude"], "include_archived": false, "since_seconds": 86400 },
   "sources": {
     "state_db": true, "status_changes": true, "substates": true,
-    "status_history": false, "cost_events": true, "quota": true
+    "status_history": false, "cost_events": true, "quota": true,
+    "trace_db": true, "security_signals": true, "session_links": true
   },
   "sessions": [ { "...": "see Session" } ],
   "totals": {
@@ -60,7 +105,9 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
     "usage": { "known": true, "today": { "...": "TokenWindow" }, "last_7d": { "...": "TokenWindow" } }
   },
   "costs": { "by_project": [], "by_account": [], "by_tool": [] },
-  "status": { "history_available": false, "counts": [ { "status": "waiting", "sessions": 1, "seconds_today": null } ] }
+  "status": { "history_available": false, "counts": [ { "status": "waiting", "sessions": 1, "seconds_today": null } ] },
+  "security": { "...": "see Security; absent without security signals" },
+  "harnesses": [ { "...": "see Harnesses" } ]
 }
 ```
 
@@ -87,6 +134,8 @@ replaced by `[redacted]` (the trace scrubber).
 | `billing` | string | `subscription` (account reports plan limits), `estimate` (usage, no subscription evidence), `unknown` (no usage events) |
 | `limit` | Limit, optional | plan usage of the account |
 | `history` | History, optional | absent when `state.db` has no status history |
+| `links` | list of Link, optional | GitHub links seen in the session's transcript |
+| `errors` | list of ErrorCount, optional | error kinds the session's transcript recorded |
 
 ### Usage and TokenWindow
 
@@ -98,8 +147,21 @@ before `generated_at`. Both windows end at `generated_at`: an event dated
 later (a clock ahead of the reader) is left out.
 
 TokenWindow: `input`, `output`, `cache_read`, `cache_write`, `events`,
-`cost_microdollars` (integers; 1 USD = 1,000,000 microdollars, an estimate at
-API prices).
+`cost_microdollars`, `unpriced_tokens` (integers; 1 USD = 1,000,000
+microdollars). The cost is an estimate at API prices from the same price
+table and `[costs.pricing]` overrides as `agent-deck costs`: each event is
+priced by its model, not by the cost stored with it. `unpriced_tokens` are
+the tokens (all four kinds) of models with no known price; they are not in
+`cost_microdollars`, so an unknown model never shows as $0.
+
+In the text and markdown views tokens come first and every cost column is
+labelled `est.`. A cost cell with unpriced tokens reads `$1.20+unpriced`,
+or `unpriced` when no token of the window had a price; the summary line adds
+`unpriced tokens 7d`. A subscription session (billing `subscription`) shows
+its plan's 7-day limit use (`63% 7d`) in the `est. cost 7d` column, or `-`
+without a 7-day figure, never a dollar figure; in the costs view a
+subscription account shows `-` for cost. The JSON keeps the estimate for
+every session.
 
 ### Limit
 
@@ -135,3 +197,49 @@ account (or project).
 "seconds_today" }` in status order, one entry for every known status (at 0
 when no session has it) plus any other status a session has;
 `seconds_today` is `null` without status history.
+
+### Sources
+
+`state_db`, `status_changes`, `substates`, `status_history`, `cost_events`,
+`quota`: which `state.db` inputs and the quota cache were present.
+`trace_db`: the profile's `trace.db` exists and was read.
+`security_signals`: it has the security signal table (schema v2).
+`session_links`: it has the session link and error tables (schema v2).
+
+### Link and ErrorCount
+
+Link: `kind` (`pr`, `issue`, `review`), `owner`, `repo`, `number`, `url`
+(rebuilt from owner, repo and number, never copied from the transcript),
+`first_seen`. ErrorCount: `kind` (`api_error`, `rate_limit`, `auth`,
+`tool_error`), `count`, `first_at`, `last_at`. Never an error message.
+
+### Security
+
+Present when `trace.db` has the security signal table.
+
+| field | type | meaning |
+|---|---|---|
+| `live` | bool | true when this run probed the host (`stats security`) |
+| `last_run_at` | time, optional | when the probes last ran |
+| `baseline_at` | time, optional | when the first (baseline) run was |
+| `runs` | int | probe runs stored so far (1: only the baseline) |
+| `counts` | `{ "high", "warn", "info" }` | signals the latest run saw, per severity |
+| `unsafe` | list of SecuritySignal | the active high signals the UNSAFE block shows |
+| `new` | list of SecuritySignal, optional | what this run found changed; only when `live` |
+| `signals` | list of SecuritySignal | what the latest run saw, highest severity first, newest first |
+| `probes` | list of `{ "name", "status", "reason" }`, optional | probe outcomes (`ok`, `unavailable`, `skipped`); only when `live` |
+| `failed_logins` | int, optional | failed-login count of a live run, when readable |
+
+SecuritySignal: `kind`, `key`, `severity` (`info`, `warn`, `high`),
+`change` (only in `new`: `new`, `raised`, `widened`, `narrowed`,
+`reappeared`, `unverified`), `first_seen`, `last_seen`. Kinds and keys are
+listed in the [security signals reference](obs-security-signals.md); a
+signal's metadata (key option digests, process names) stays in `trace.db`.
+
+### Harnesses
+
+One entry per row of the [coverage registry](obs-harness-coverage.md):
+`harness`, then the capture mode of each signal (`status`, `transitions`,
+`tokens`, `cost`, `working_on`, `links`, `errors`: `exact`, `sse`,
+`transcript`, `pane` or `none`), and `sessions`, how many of the report's
+sessions use it (user-defined tools count under `custom`).

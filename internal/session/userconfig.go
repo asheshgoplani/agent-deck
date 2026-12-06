@@ -307,7 +307,9 @@ type UserConfig struct {
 	Costs CostsSettings `toml:"costs,omitempty"`
 
 	// Observability defines retention for the local observability data
-	// ([observability]), such as the state.db status history.
+	// ([observability]): the state.db status history and the trace.db
+	// security signals, session links and errors, and trace spans and
+	// events; and the stats UNSAFE alert window.
 	Observability ObservabilitySettings `toml:"observability,omitempty"`
 
 	// SystemStats defines system stats display settings (CPU, RAM, etc.)
@@ -6860,6 +6862,59 @@ type ObservabilitySettings struct {
 	// except each live session's newest row. 0 or unset means 30; a negative
 	// value turns pruning off.
 	StatusHistoryDays int `toml:"status_history_days,omitzero"`
+	// SecurityDays is how many days a security signal (trace.db
+	// obs_security_signal) is kept after it was last seen. 0 or unset means
+	// 90; a negative value turns pruning off.
+	SecurityDays int `toml:"security_days,omitzero"`
+	// LinksDays is how many days session PR/review links and error counts
+	// (trace.db obs_session_link, obs_session_error) are kept. 0 or unset
+	// means 90; a negative value turns pruning off.
+	LinksDays int `toml:"links_days,omitzero"`
+	// TraceDays is how many days of trace spans and events (trace.db) are
+	// kept. 0 or unset means 30; a negative value turns pruning off.
+	TraceDays int `toml:"trace_days,omitzero"`
+	// SecurityAlertHours is how long a new high security signal shows as
+	// UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24; at most 876000 (100 years).
+	SecurityAlertHours int `toml:"security_alert_hours,omitzero"`
+}
+
+// GetSecurityDays returns the security signal retention in days (after
+// last seen): 90 when unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetSecurityDays() int { return retentionDays(o.SecurityDays, 90) }
+
+// GetLinksDays returns the session link and error retention in days: 90
+// when unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetLinksDays() int { return retentionDays(o.LinksDays, 90) }
+
+// GetTraceDays returns the trace span and event retention in days: 30 when
+// unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetTraceDays() int { return retentionDays(o.TraceDays, 30) }
+
+// GetSecurityAlertHours returns how many hours a new high security signal
+// shows as UNSAFE: 24 when unset or not positive.
+func (o ObservabilitySettings) GetSecurityAlertHours() int {
+	switch {
+	case o.SecurityAlertHours > MaxSecurityAlertHours:
+		return MaxSecurityAlertHours
+	case o.SecurityAlertHours > 0:
+		return o.SecurityAlertHours
+	}
+	return 24
+}
+
+// MaxSecurityAlertHours caps security_alert_hours at 100 years, so the
+// alert window cannot overflow a time.Duration.
+const MaxSecurityAlertHours = 36500 * 24
+
+// retentionDays reads a retention key: def when 0, 0 (off) when negative.
+func retentionDays(v, def int) int {
+	switch {
+	case v > 0:
+		return v
+	case v < 0:
+		return 0
+	}
+	return def
 }
 
 // GetStatusHistoryDays returns the status history retention in days: 30 when

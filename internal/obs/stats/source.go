@@ -164,7 +164,13 @@ var usageColumns = []string{"session_id", "timestamp", "input_tokens", "output_t
 // bare date, widened by more than any UTC offset, keeps the timestamp
 // index useful. The bool is false when the table is missing or lacks a
 // column.
-func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageRow, bool, error) {
+//
+// With price (the cost store's pricer) and a model column, each window's
+// events are priced per model: the stored cost is ignored (an older binary
+// stored $0 for models it had no price for), and the tokens of a model
+// without a price are counted as UnpricedTokens, never as $0. Without
+// price, the stored cost is summed and nothing is counted as unpriced.
+func readUsage(q Querier, dayStart, weekStart, now time.Time, price PriceFunc) (map[string]usageRow, bool, error) {
 	cols, err := tableColumns(q, "cost_events")
 	if err != nil || cols == nil {
 		return nil, false, err
@@ -184,7 +190,13 @@ func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageR
 	// A bare date: every written form of a time on that day ("T" or space
 	// separated, any fraction or offset) sorts at or after it.
 	pre := weekStart.Add(-usagePrefilterSlack).UTC().Format("2006-01-02")
-	rows, err := q.Query(`SELECT session_id,
+	// The model is a bound-free constant expression or the column itself.
+	modelExpr := "''"
+	if price != nil && cols["model"] {
+		modelExpr = "COALESCE(model, '')"
+	}
+	//nolint:gosec // G202: modelExpr is one of two literals above
+	rows, err := q.Query(`SELECT session_id, m,
 			SUM(CASE WHEN jd >= julianday(?1) THEN input_tokens ELSE 0 END),
 			SUM(CASE WHEN jd >= julianday(?1) THEN output_tokens ELSE 0 END),
 			SUM(CASE WHEN jd >= julianday(?1) THEN cache_read_tokens ELSE 0 END),
@@ -193,29 +205,52 @@ func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageR
 			SUM(CASE WHEN jd >= julianday(?1) THEN cost_microdollars ELSE 0 END),
 			SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
 			COUNT(*), SUM(cost_microdollars)
-		FROM (SELECT session_id, julianday(timestamp) AS jd, input_tokens, output_tokens,
+		FROM (SELECT session_id, `+modelExpr+` AS m, julianday(timestamp) AS jd, input_tokens, output_tokens,
 				cache_read_tokens, cache_write_tokens, cost_microdollars
 			FROM cost_events WHERE timestamp >= ?3)
-		WHERE jd >= julianday(?2) AND jd <= julianday(?4) GROUP BY session_id`, day, week, pre, end)
+		WHERE jd >= julianday(?2) AND jd <= julianday(?4) GROUP BY session_id, m`, day, week, pre, end)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
 	defer rows.Close()
 	usage := map[string]usageRow{}
 	for rows.Next() {
-		var id string
-		var u usageRow
-		if err := rows.Scan(&id,
-			&u.today.Input, &u.today.Output, &u.today.CacheRead, &u.today.CacheWrite, &u.today.Events, &u.today.CostMicrodollars,
-			&u.last7.Input, &u.last7.Output, &u.last7.CacheRead, &u.last7.CacheWrite, &u.last7.Events, &u.last7.CostMicrodollars); err != nil {
+		var id, model string
+		var td, l7 TokenWindow
+		if err := rows.Scan(&id, &model,
+			&td.Input, &td.Output, &td.CacheRead, &td.CacheWrite, &td.Events, &td.CostMicrodollars,
+			&l7.Input, &l7.Output, &l7.CacheRead, &l7.CacheWrite, &l7.Events, &l7.CostMicrodollars); err != nil {
 			return nil, false, fmt.Errorf("reading cost_events: %w", err)
 		}
+		if price != nil {
+			priceWindow(&td, model, price)
+			priceWindow(&l7, model, price)
+		}
+		u := usage[id]
+		addWindow(&u.today, &td)
+		addWindow(&u.last7, &l7)
 		usage[id] = u
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
 	return usage, true, nil
+}
+
+// PriceFunc prices one model's tokens in microdollars; ok is false when the
+// model has no known price. The CLI passes the cost store's pricer
+// (internal/costs), so stats and `agent-deck costs` agree.
+type PriceFunc func(model string, input, output, cacheRead, cacheWrite int64) (microdollars int64, ok bool)
+
+// priceWindow replaces w's stored cost by price's estimate for model, or
+// moves its tokens to UnpricedTokens when the model has no price.
+func priceWindow(w *TokenWindow, model string, price PriceFunc) {
+	if c, ok := price(model, w.Input, w.Output, w.CacheRead, w.CacheWrite); ok {
+		w.CostMicrodollars = c
+		return
+	}
+	w.CostMicrodollars = 0
+	w.UnpricedTokens = w.Input + w.Output + w.CacheRead + w.CacheWrite
 }
 
 // usagePrefilterSlack widens readUsage's string pre-filter beyond the
@@ -264,11 +299,17 @@ func knownUsage(q Querier, ids []string) (map[string]bool, error) {
 }
 
 // HistoryColumns names the columns of a status_history table: the session
-// id, the status entered and when (Unix milliseconds or seconds).
+// id, the status entered and when (Unix milliseconds or seconds), and the
+// status left when the table records it.
 type HistoryColumns struct {
 	ID     string
 	Status string
 	At     string
+	// Prev is the column holding the status left ("" when the table has
+	// none). A row whose Prev is NULL is a seed: the first row recorded for
+	// a session, written when it is created or first saved after the table
+	// appeared, so it states a status but is not a change of it.
+	Prev string
 }
 
 // Accepted column names, most specific first. status_history is created by
@@ -279,6 +320,7 @@ var (
 	historyIDColumns     = []string{"instance_id", "session_id", "id"}
 	historyStatusColumns = []string{"status", "to_status", "new_status"}
 	historyAtColumns     = []string{"changed_at", "at", "ts", "created_at"}
+	historyPrevColumns   = []string{"prev_status", "from_status", "old_status"}
 )
 
 // DetectHistory reports whether the state.db has a status_history table
@@ -297,17 +339,21 @@ func DetectHistory(q Querier) (HistoryColumns, bool, error) {
 		return ""
 	}
 	// instance_id/session_id win over "id", which next to them is a row id.
-	h := HistoryColumns{ID: pick(historyIDColumns), Status: pick(historyStatusColumns), At: pick(historyAtColumns)}
+	h := HistoryColumns{ID: pick(historyIDColumns), Status: pick(historyStatusColumns), At: pick(historyAtColumns),
+		Prev: pick(historyPrevColumns)}
 	if h.ID == "" || h.Status == "" || h.At == "" {
 		return HistoryColumns{}, false, nil
 	}
 	return h, true, nil
 }
 
-// historyEntry is one status_history row.
+// historyEntry is one status_history row. seed marks a row with no status
+// left (see HistoryColumns.Prev): it says what the status was at that time,
+// not that it changed then.
 type historyEntry struct {
 	status string
 	at     time.Time
+	seed   bool
 }
 
 // historyLookback bounds the search for the status a session was in at
@@ -332,6 +378,11 @@ func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []str
 	daySec, dayMs := dayStart.Unix(), dayStart.UnixMilli()
 	nowSec, nowMs := now.Unix(), now.UnixMilli()
 	from := dayStart.Add(-historyLookback)
+	// A table without a status-left column has no seeds: every row counts.
+	seedExpr := "0"
+	if h.Prev != "" {
+		seedExpr = h.Prev + " IS NULL"
+	}
 	today := map[string][]historyEntry{}
 	type priorRow struct {
 		status string
@@ -350,12 +401,12 @@ func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []str
 		}
 
 		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
-		todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s FROM status_history
+		todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s, %[5]s FROM status_history
 			WHERE %[1]s IN (%[4]s) AND typeof(%[3]s) = 'integer'
 				AND ((%[3]s >= ?1 AND %[3]s <= ?2) OR (%[3]s >= ?3 AND %[3]s <= ?4))
-			ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, numberedMarks(5, len(chunk)))
-		if err := scanHistory(q, todayQ, append([]any{daySec, nowSec, dayMs, nowMs}, idArgs...), func(id, st string, at time.Time) {
-			today[id] = append(today[id], historyEntry{status: st, at: at})
+			ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, numberedMarks(5, len(chunk)), seedExpr)
+		if err := scanHistory(q, todayQ, append([]any{daySec, nowSec, dayMs, nowMs}, idArgs...), func(id, st string, at time.Time, seed bool) {
+			today[id] = append(today[id], historyEntry{status: st, at: at, seed: seed})
 		}); err != nil {
 			return nil, nil, err
 		}
@@ -363,11 +414,11 @@ func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []str
 		// SQLite returns the bare status column from the row holding MAX().
 		// One query per unit; the later of the two wins.
 		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
-		priorQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, MAX(%[3]s) FROM status_history
+		priorQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, MAX(%[3]s), 0 FROM status_history
 			WHERE %[1]s IN (%[4]s) AND typeof(%[3]s) = 'integer' AND %[3]s >= ?1 AND %[3]s < ?2
 			GROUP BY %[1]s`, h.ID, h.Status, h.At, numberedMarks(3, len(chunk)))
 		for _, r := range [][2]int64{{from.Unix(), daySec}, {from.UnixMilli(), dayMs}} {
-			if err := scanHistory(q, priorQ, append([]any{r[0], r[1]}, idArgs...), func(id, st string, at time.Time) {
+			if err := scanHistory(q, priorQ, append([]any{r[0], r[1]}, idArgs...), func(id, st string, at time.Time, _ bool) {
 				if at.After(prior[id].at) {
 					prior[id] = priorRow{status: st, at: at}
 				}
@@ -401,9 +452,9 @@ func numberedMarks(first, n int) string {
 var historyRowHook func(id string)
 
 // scanHistory runs one status_history query and hands each row (id,
-// cleaned status, decoded time) to fn. Rows whose time is not an integer
+// cleaned status, decoded time, seed flag) to fn. Rows whose time is not an integer
 // or whose status is NULL are skipped.
-func scanHistory(q Querier, query string, args []any, fn func(id, status string, at time.Time)) error {
+func scanHistory(q Querier, query string, args []any, fn func(id, status string, at time.Time, seed bool)) error {
 	rows, err := q.Query(query, args...)
 	if err != nil {
 		return fmt.Errorf("reading status_history: %w", err)
@@ -413,7 +464,8 @@ func scanHistory(q Querier, query string, args []any, fn func(id, status string,
 		var id string
 		var st sql.NullString
 		var v any
-		if err := rows.Scan(&id, &st, &v); err != nil {
+		var seed bool
+		if err := rows.Scan(&id, &st, &v, &seed); err != nil {
 			return fmt.Errorf("reading status_history: %w", err)
 		}
 		if historyRowHook != nil {
@@ -425,7 +477,7 @@ func scanHistory(q Querier, query string, args []any, fn func(id, status string,
 		if !ok || !st.Valid {
 			continue
 		}
-		fn(id, cleanText(st.String), epochTime(at))
+		fn(id, cleanText(st.String), epochTime(at), seed)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("reading status_history: %w", err)

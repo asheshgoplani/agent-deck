@@ -41,8 +41,8 @@ type fixtureCost struct {
 }
 
 type fixtureHistory struct {
-	session, status string
-	at              time.Time
+	session, status, prev string
+	at                    time.Time
 }
 
 // Sessions of the small fixture, by id:
@@ -78,11 +78,11 @@ var fixtureCosts = []fixtureCost{
 func at(h, m int) time.Time { return time.Date(2026, 12, 6, h, m, 0, 0, time.UTC) }
 
 var fixtureHistoryRows = []fixtureHistory{
-	{"s-alpha", "running", at(0, 0).Add(-2 * time.Hour)},
-	{"s-alpha", "idle", at(8, 0)},
-	{"s-alpha", "running", at(10, 0)},
-	{"s-alpha", "waiting", at(11, 55)},
-	{"s-beta", "running", at(11, 30)},
+	{"s-alpha", "running", "idle", at(0, 0).Add(-2 * time.Hour)},
+	{"s-alpha", "idle", "running", at(8, 0)},
+	{"s-alpha", "running", "idle", at(10, 0)},
+	{"s-alpha", "waiting", "running", at(11, 55)},
+	{"s-beta", "running", "idle", at(11, 30)},
 }
 
 // WriteFixture creates the small fixture state.db at path.
@@ -129,7 +129,7 @@ func WriteFixture(path string, opts FixtureOptions) error {
 		return err
 	}
 	for _, h := range fixtureHistoryRows {
-		if err := insertHistory(conn, cols, h.session, h.status, h.at); err != nil {
+		if err := insertHistory(conn, cols, h.session, h.status, h.prev, h.at); err != nil {
 			return err
 		}
 	}
@@ -226,10 +226,12 @@ func WriteLargeFixture(path string, now time.Time, n, eventsPer int) error {
 	}
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("sess-%05d", i)
+		prev := "idle"
 		for k, st := range []string{"running", "waiting", "running", statuses[i%len(statuses)]} {
-			if err := insertHistory(tx, cols, id, st, now.Add(-time.Duration(4-k)*time.Duration(1+i%7)*time.Hour)); err != nil {
+			if err := insertHistory(tx, cols, id, st, prev, now.Add(-time.Duration(4-k)*time.Duration(1+i%7)*time.Hour)); err != nil {
 				return err
 			}
+			prev = st
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -299,11 +301,25 @@ func ensureHistoryTable(e execer) (stats.HistoryColumns, error) {
 	return cols, nil
 }
 
-func insertHistory(e execer, cols stats.HistoryColumns, id, status string, ts time.Time) error {
+// insertHistory writes one row; prev is the status left, stored when the
+// table has such a column ("" stores NULL: a seed row).
+func insertHistory(e execer, cols stats.HistoryColumns, id, status, prev string, ts time.Time) error {
 	v := ts.UnixMilli()
+	if cols.Prev == "" {
+		//nolint:gosec // G201: column names come from DetectHistory, which only returns names from a fixed allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		if _, err := e.Exec(q, id, status, v); err != nil {
+			return fmt.Errorf("writing fixture status_history: %w", err)
+		}
+		return nil
+	}
+	var p any
+	if prev != "" {
+		p = prev
+	}
 	//nolint:gosec // G201: column names come from DetectHistory, which only returns names from a fixed allow-list
-	q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
-	if _, err := e.Exec(q, id, status, v); err != nil {
+	q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s, %s) VALUES (?, ?, ?, ?)`, cols.ID, cols.Status, cols.At, cols.Prev)
+	if _, err := e.Exec(q, id, status, v, p); err != nil {
 		return fmt.Errorf("writing fixture status_history: %w", err)
 	}
 	return nil
@@ -333,7 +349,7 @@ func AddHistoryRows(path string, now time.Time, n, total int) error {
 	for k := 0; k < total; k++ {
 		id := fmt.Sprintf("sess-%05d", k%n)
 		ts := now.Add(-time.Duration(int64(k)*7919%span) * time.Millisecond)
-		if err := insertHistory(tx, cols, id, statuses[k%len(statuses)], ts); err != nil {
+		if err := insertHistory(tx, cols, id, statuses[k%len(statuses)], statuses[(k+1)%len(statuses)], ts); err != nil {
 			return err
 		}
 	}

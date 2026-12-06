@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/obs/security"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
@@ -50,6 +51,26 @@ type Options struct {
 	Quota QuotaFunc
 	// Sections overrides DefaultSections (tests and later slices).
 	Sections []Section
+	// TraceDB is the profile's trace.db, opened read-only. Nil means the
+	// profile has none: the security, links and errors parts are empty.
+	TraceDB *sql.DB
+	// SecurityAlertWindow is how long a new high security signal counts as
+	// unsafe (default 24h).
+	SecurityAlertWindow time.Duration
+	// Price prices usage per model (the cost store's pricer). Nil keeps
+	// the stored costs and counts no unpriced tokens.
+	Price PriceFunc
+	// LiveSecurity is the result of a probe run made just before Build
+	// (`stats security`); nil on every other path, which only reads.
+	LiveSecurity *LiveSecurity
+}
+
+// LiveSecurity is one probe run's outcome, already stored in trace.db.
+type LiveSecurity struct {
+	// Fresh are the signals the run reported as changed.
+	Fresh        []security.Signal
+	Probes       []security.ProbeStatus
+	FailedLogins security.Count
 }
 
 // Section is the extension point of the record. Each section fills its part
@@ -76,7 +97,9 @@ type Section interface {
 // time frame.
 type Input struct {
 	// DB is nil when the profile has no state.db.
-	DB        Querier
+	DB Querier
+	// TraceDB is nil when the profile has no trace.db.
+	TraceDB   *sql.DB
 	Options   Options
 	Now       time.Time
 	DayStart  time.Time
@@ -85,7 +108,7 @@ type Input struct {
 
 // DefaultSections are the built-in views, the default ("sessions") first.
 func DefaultSections() []Section {
-	return []Section{sessionsSection{}, costsSection{}, statusSection{}}
+	return []Section{sessionsSection{}, costsSection{}, statusSection{}, securitySection{}, harnessesSection{}, errorsSection{}}
 }
 
 // ViewNames lists the view names of DefaultSections, default first.
@@ -115,6 +138,10 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 	if opts.DB != nil {
 		in.DB = opts.DB
 	}
+	in.TraceDB = opts.TraceDB
+	if opts.SecurityAlertWindow <= 0 {
+		in.Options.SecurityAlertWindow = defaultSecurityAlertWindow
+	}
 	// The echoed filter, box and profile are printed too: cleaned copies.
 	filter := opts.Filter
 	filter.SinceSeconds = int64(filter.Since / time.Second)
@@ -128,7 +155,7 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 		Profile:     cleanText(opts.Profile),
 		GeneratedAt: in.Now,
 		Filter:      filter,
-		Sources:     Sources{StateDB: in.DB != nil},
+		Sources:     Sources{StateDB: in.DB != nil, TraceDB: in.TraceDB != nil},
 		Sessions:    []Session{},
 		Costs:       CostBreakdown{ByProject: []CostGroup{}, ByAccount: []CostGroup{}, ByTool: []CostGroup{}},
 		Status:      StatusBreakdown{Counts: []StatusCount{}},
@@ -251,7 +278,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	if err != nil {
 		return err
 	}
-	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart, in.Now)
+	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart, in.Now, in.Options.Price)
 	if err != nil {
 		return err
 	}
@@ -341,9 +368,14 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			if at, ok := changes[row.id]; prior == "" && ok && !at.IsZero() && at.Before(in.DayStart) {
 				prior = s.Status
 			}
-			s.History = buildHistory(prior, today[row.id], in.DayStart, in.Now)
-			if n := len(today[row.id]); n > 0 {
-				last = latest(last, today[row.id][n-1].at)
+			s.History = buildHistory(prior, today[row.id], changes[row.id], in.DayStart, in.Now)
+			// A seed row is stamped when a save first records a session's
+			// status (after an upgrade, every dormant session gets one): it
+			// is not activity. Only real changes move last activity.
+			for _, e := range today[row.id] {
+				if !e.seed {
+					last = latest(last, e.at)
+				}
 			}
 		}
 		if !since.IsZero() && (last.IsZero() || last.Before(since)) {
@@ -498,16 +530,15 @@ func workingOn(s Session) string {
 
 // buildHistory turns a session's rows into today's transitions and time in
 // each status. prior is the status in force at dayStart ("" if unknown:
-// time before the first row today is then not attributed).
-func buildHistory(prior string, entries []historyEntry, dayStart, now time.Time) *History {
+// time before the first row today is then not attributed). changedAt is the
+// session's status_changes stamp (zero if none).
+//
+// A seed row (no status left) is not a transition. When it repeats the
+// status in force it changes nothing; when nothing was known before it, the
+// status it states has held since the status_changes stamp if that is no
+// later than the seed (no change came between), else from the seed on.
+func buildHistory(prior string, entries []historyEntry, changedAt, dayStart, now time.Time) *History {
 	h := &History{Transitions: []Transition{}, TimeToday: []Dwell{}}
-	start := len(entries) - historyTransitions
-	if start < 0 {
-		start = 0
-	}
-	for _, e := range entries[start:] {
-		h.Transitions = append(h.Transitions, Transition{Status: e.status, At: e.at})
-	}
 	dwell := map[string]int64{}
 	cur, curStart := prior, dayStart
 	add := func(until time.Time) {
@@ -516,15 +547,32 @@ func buildHistory(prior string, entries []historyEntry, dayStart, now time.Time)
 		}
 		dwell[cur] += int64(until.Sub(curStart) / time.Second)
 	}
+	var trans []Transition
 	for _, e := range entries {
 		at := e.at
 		if at.After(now) {
 			at = now
 		}
+		if e.seed && cur == e.status {
+			continue
+		}
+		if e.seed && cur == "" {
+			start := at
+			if !changedAt.IsZero() && !changedAt.After(at) {
+				start = latest(dayStart, changedAt)
+			}
+			cur, curStart = e.status, start
+			continue
+		}
 		add(at)
 		cur, curStart = e.status, at
+		trans = append(trans, Transition{Status: e.status, At: e.at})
 	}
 	add(now)
+	if n := len(trans) - historyTransitions; n > 0 {
+		trans = trans[n:]
+	}
+	h.Transitions = append(h.Transitions, trans...)
 	for st, sec := range dwell {
 		if sec > 0 {
 			h.TimeToday = append(h.TimeToday, Dwell{Status: st, Seconds: sec})
@@ -564,6 +612,7 @@ func addWindow(dst, w *TokenWindow) {
 	dst.CacheWrite += w.CacheWrite
 	dst.Events += w.Events
 	dst.CostMicrodollars += w.CostMicrodollars
+	dst.UnpricedTokens += w.UnpricedTokens
 }
 
 // --- costs ------------------------------------------------------------

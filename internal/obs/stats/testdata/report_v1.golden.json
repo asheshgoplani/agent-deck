@@ -12,7 +12,10 @@
     "substates": true,
     "status_history": true,
     "cost_events": true,
-    "quota": true
+    "quota": true,
+    "trace_db": false,
+    "security_signals": false,
+    "session_links": false
   },
   "sessions": [
     {
@@ -38,7 +41,8 @@
           "cache_read": 50000,
           "cache_write": 3000,
           "events": 2,
-          "cost_microdollars": 200000
+          "cost_microdollars": 200000,
+          "unpriced_tokens": 0
         },
         "last_7d": {
           "input": 8000,
@@ -46,7 +50,8 @@
           "cache_read": 50000,
           "cache_write": 13000,
           "events": 3,
-          "cost_microdollars": 500000
+          "cost_microdollars": 500000,
+          "unpriced_tokens": 0
         }
       },
       "billing": "subscription",
@@ -106,7 +111,8 @@
           "cache_read": 0,
           "cache_write": 0,
           "events": 0,
-          "cost_microdollars": 0
+          "cost_microdollars": 0,
+          "unpriced_tokens": 0
         },
         "last_7d": {
           "input": 0,
@@ -114,7 +120,8 @@
           "cache_read": 0,
           "cache_write": 0,
           "events": 0,
-          "cost_microdollars": 0
+          "cost_microdollars": 0,
+          "unpriced_tokens": 0
         }
       },
       "billing": "estimate",
@@ -147,7 +154,8 @@
           "cache_read": 0,
           "cache_write": 0,
           "events": 1,
-          "cost_microdollars": 50000
+          "cost_microdollars": 50000,
+          "unpriced_tokens": 0
         },
         "last_7d": {
           "input": 4000,
@@ -155,7 +163,8 @@
           "cache_read": 0,
           "cache_write": 0,
           "events": 1,
-          "cost_microdollars": 50000
+          "cost_microdollars": 50000,
+          "unpriced_tokens": 0
         }
       },
       "billing": "estimate",
@@ -210,7 +219,8 @@
         "cache_read": 50000,
         "cache_write": 3000,
         "events": 3,
-        "cost_microdollars": 250000
+        "cost_microdollars": 250000,
+        "unpriced_tokens": 0
       },
       "last_7d": {
         "input": 12000,
@@ -218,7 +228,8 @@
         "cache_read": 50000,
         "cache_write": 13000,
         "events": 4,
-        "cost_microdollars": 550000
+        "cost_microdollars": 550000,
+        "unpriced_tokens": 0
       }
     }
   },
@@ -237,7 +248,8 @@
             "cache_read": 50000,
             "cache_write": 3000,
             "events": 2,
-            "cost_microdollars": 200000
+            "cost_microdollars": 200000,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 8000,
@@ -245,7 +257,8 @@
             "cache_read": 50000,
             "cache_write": 13000,
             "events": 3,
-            "cost_microdollars": 500000
+            "cost_microdollars": 500000,
+            "unpriced_tokens": 0
           }
         }
       },
@@ -262,7 +275,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 1,
-            "cost_microdollars": 50000
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 4000,
@@ -270,7 +284,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 1,
-            "cost_microdollars": 50000
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
           }
         }
       },
@@ -287,7 +302,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 0,
-            "cost_microdollars": 0
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 0,
@@ -295,7 +311,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 0,
-            "cost_microdollars": 0
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
           }
         }
       }
@@ -314,7 +331,8 @@
             "cache_read": 50000,
             "cache_write": 3000,
             "events": 2,
-            "cost_microdollars": 200000
+            "cost_microdollars": 200000,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 8000,
@@ -322,7 +340,8 @@
             "cache_read": 50000,
             "cache_write": 13000,
             "events": 3,
-            "cost_microdollars": 500000
+            "cost_microdollars": 500000,
+            "unpriced_tokens": 0
           }
         }
       },
@@ -339,7 +358,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 1,
-            "cost_microdollars": 50000
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 4000,
@@ -347,7 +367,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 1,
-            "cost_microdollars": 50000
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
           }
         }
       }
@@ -366,7 +387,8 @@
             "cache_read": 50000,
             "cache_write": 3000,
             "events": 2,
-            "cost_microdollars": 200000
+            "cost_microdollars": 200000,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 8000,
@@ -374,7 +396,8 @@
             "cache_read": 50000,
             "cache_write": 13000,
             "events": 3,
-            "cost_microdollars": 500000
+            "cost_microdollars": 500000,
+            "unpriced_tokens": 0
           }
         }
       },
@@ -391,7 +414,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 1,
-            "cost_microdollars": 50000
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 4000,
@@ -399,7 +423,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 1,
-            "cost_microdollars": 50000
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
           }
         }
       },
@@ -416,7 +441,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 0,
-            "cost_microdollars": 0
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
           },
           "last_7d": {
             "input": 0,
@@ -424,7 +450,8 @@
             "cache_read": 0,
             "cache_write": 0,
             "events": 0,
-            "cost_microdollars": 0
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
           }
         }
       },
@@ -480,5 +507,194 @@
         "seconds_today": 0
       }
     ]
-  }
+  },
+  "harnesses": [
+    {
+      "harness": "claude",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 1
+    },
+    {
+      "harness": "codex",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 1
+    },
+    {
+      "harness": "gemini",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 0
+    },
+    {
+      "harness": "hermes",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "pi",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 0
+    },
+    {
+      "harness": "opencode",
+      "status": "sse",
+      "transitions": "sse",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "sse",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "antigravity",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 1
+    },
+    {
+      "harness": "kimi",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "cursor",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "copilot",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "omp",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "crush",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "muse",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "deepseek",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "aider",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "shell",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 1
+    },
+    {
+      "harness": "custom",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    }
+  ]
 }

@@ -6,8 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// SchemaDB is what EnsureSchema runs against: a *sql.DB, or a *sql.Tx so
+// trace.db can run its migration steps and version bump in one
+// transaction.
+type SchemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
 
 // schemaSQL is additive only (CREATE ... IF NOT EXISTS) so it can run on
 // every open of the per-profile trace.db. Times are unix seconds.
@@ -49,7 +58,7 @@ var reappearKinds = map[Kind]bool{
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
 // if it is missing. It is idempotent.
-func EnsureSchema(db *sql.DB) error {
+func EnsureSchema(db SchemaDB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("creating obs_security_signal: %w", err)
 	}
@@ -60,7 +69,9 @@ func EnsureSchema(db *sql.DB) error {
 		return err
 	}
 	if !has {
-		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil {
+		// Another process may add it first: a duplicate column is done.
+		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column name") {
 			return fmt.Errorf("adding obs_security_signal.last_run: %w", err)
 		}
 	}
@@ -68,7 +79,7 @@ func EnsureSchema(db *sql.DB) error {
 }
 
 // hasColumn reports whether table has column (table is a constant name).
-func hasColumn(db *sql.DB, table, column string) (bool, error) {
+func hasColumn(db SchemaDB, table, column string) (bool, error) {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false, fmt.Errorf("reading %s columns: %w", table, err)
@@ -120,10 +131,13 @@ var uncheckedKinds = map[Kind]bool{
 	KindAuthorizedKeysLink:     true,
 }
 
-// probeKinds are the reappearKinds each home probe lists.
+// probeKinds are the lasting kinds each probe lists (not the point-in-time
+// logins): when the probe cannot read its source, what it listed before is
+// unknown, not cleared, so those rows are carried.
 var probeKinds = map[string][]Kind{
 	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink, KindAuthorizedKeysOversize},
 	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink, KindSecretDirOversize},
+	probeListenPorts:    {KindListenPort},
 }
 
 // UpsertReport is Upsert for one Collect run. A probe that did not run in

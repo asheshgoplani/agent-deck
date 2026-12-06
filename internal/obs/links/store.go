@@ -6,6 +6,14 @@ import (
 	"time"
 )
 
+// SchemaDB is what EnsureSchema runs against: a *sql.DB, or a *sql.Tx so
+// trace.db can run its migration steps and version bump in one
+// transaction.
+type SchemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
 // schemaSQL is additive only (CREATE ... IF NOT EXISTS), so EnsureSchema is
 // safe on every open and on a database an older binary shares. Kinds are
 // validated in Go, not by CHECK constraints, so a new kind never needs a
@@ -47,7 +55,7 @@ CREATE TABLE IF NOT EXISTS obs_scan_cursor (
 
 // EnsureSchema creates the link, error and cursor tables in db if they do
 // not exist. It never alters or drops anything.
-func EnsureSchema(db *sql.DB) error {
+func EnsureSchema(db SchemaDB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("creating session link tables: %w", err)
 	}
@@ -108,12 +116,14 @@ func Errors(db *sql.DB, sessionID string) ([]ErrorCount, error) {
 	return out, nil
 }
 
-// Prune deletes links first seen before olderThan and error counts last
-// seen before it, and returns how many link and error rows went. Cursors
-// not touched by a scan since olderThan go too (their session is gone or
-// idle; a later scan starts over and re-reads only what is still on disk).
-// A live session's cursor stays, so a pruned row is not re-added by the
-// next scan of an unchanged transcript.
+// Prune deletes error counts last seen before olderThan and links first
+// seen before it whose session has not been scanned since, and returns how
+// many link and error rows went. Cursors not touched by a scan since
+// olderThan go too (their session is gone or idle; a later scan starts
+// over and re-reads only what is still on disk). A live session's cursor
+// stays, so a pruned row is not re-added by the next scan of an unchanged
+// transcript; for the same reason its links stay: a scan reads only new
+// data and could never add them back.
 func Prune(db *sql.DB, olderThan time.Time) (int64, error) {
 	cut := olderThan.Unix()
 	tx, err := db.Begin()
@@ -123,8 +133,9 @@ func Prune(db *sql.DB, olderThan time.Time) (int64, error) {
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	var total int64
 	for _, q := range []string{
-		`DELETE FROM obs_session_link WHERE first_seen < ?`,
-		`DELETE FROM obs_session_error WHERE last_at < ?`,
+		`DELETE FROM obs_session_link WHERE first_seen < ?1
+			AND session_id NOT IN (SELECT session_id FROM obs_scan_cursor WHERE scanned_at >= ?1)`,
+		`DELETE FROM obs_session_error WHERE last_at < ?1`,
 	} {
 		res, err := tx.Exec(q, cut)
 		if err != nil {

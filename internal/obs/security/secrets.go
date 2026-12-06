@@ -34,11 +34,14 @@ type secretFile struct {
 // (and symlinks) of each agent-deck config dir and its profiles/*/state.db
 // and trace.db. It stats files only; it never opens them. Paths are
 // reported as "~/..." or "<agent-deck>/...", never absolute. Symlinks are
-// resolved; a candidate that resolves out of home and the config dirs is
-// not checked, and is reported as a warn secret_file_link signal under its
-// in-root name with the fixed note "symlink outside home" (the target path
-// and mode are never reported; a link to a directory is not a file and is
-// skipped). Relative config dirs are ignored. A source that exists but
+// resolved; a candidate that resolves out of home and the config dirs has
+// no mode check, and is reported as a warn secret_file_link signal under
+// its in-root name with the fixed note "symlink outside home". Resolving
+// reads the link chain's metadata (lstat, readlink) and one stat of the
+// out-of-root target tells a directory apart (a link to a directory is not
+// a file and is skipped); nothing from that is kept or reported: not the
+// target path, its mode or its contents, and it is never opened. Relative
+// config dirs are ignored. A source that exists but
 // cannot be read returns the signals it could check plus
 // errSecretFilesIncomplete, so an unreadable directory never looks like a
 // clean result.
@@ -64,8 +67,9 @@ func SecretFiles(env Env) ([]Signal, error) {
 	roots := secretRoots(env)
 	for _, c := range candidates {
 		// Resolve every symlink (the file's and its directories') and only
-		// check files that stay inside home or a config dir: a link out of
-		// the roots is never stat'ed or reported under its in-root name.
+		// check the mode of files that stay inside home or a config dir: a
+		// link out of the roots is reported as a link, never by its
+		// target's path or mode.
 		resolved, err := filepath.EvalSymlinks(c.path)
 		if err != nil {
 			if !isMissing(err) {
@@ -75,7 +79,8 @@ func SecretFiles(env Env) ([]Signal, error) {
 		}
 		if !underAny(roots, resolved) {
 			// The target is outside: only whether it is a directory is
-			// looked at (a link to a directory is not a secret file).
+			// looked at (a link to a directory is not a secret file); the
+			// answer decides skip or report and is not kept.
 			if fi, err := os.Stat(resolved); err == nil && fi.IsDir() {
 				continue
 			}

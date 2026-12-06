@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/assistant"
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
@@ -196,6 +198,12 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 	if mutator != nil {
 		server.SetMutator(mutator)
 	}
+	// GET /api/stats: the same read-only record as `agent-deck stats
+	// --json`, built per request (state.db and trace.db opened read-only,
+	// no probes).
+	server.SetStatsSource(func(ctx context.Context, filter stats.Filter) (*stats.Report, error) {
+		return buildStatsReport(ctx, effectiveProfile, filter, time.Now(), nil)
+	})
 	// The MCP routes (/api/mcps and /api/sessions/{id}/mcps...) read and
 	// rewrite .mcp.json and the Claude configs, i.e. they change which
 	// programs an agent session will launch. Server.authorize() short-circuits

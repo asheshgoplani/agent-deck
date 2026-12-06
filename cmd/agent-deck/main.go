@@ -1467,20 +1467,30 @@ func main() {
 		}
 	}
 
-	// Status history retention ([observability] status_history_days): one
-	// indexed DELETE at startup, next to the cost purge above.
-	if db := statedb.GetGlobal(); db != nil {
+	// Observability retention ([observability] status_history_days,
+	// security_days, links_days, trace_days): one prune run at startup of
+	// the TUI or web server (one-shot subcommands returned above), next to
+	// the cost purge above, over the state.db status history and the
+	// profile's trace.db (security signals, links, errors, spans and
+	// events) when it exists. Off the startup path: the first run after an
+	// upgrade may scan large tables. Each prune is one transaction, so a
+	// process that exits mid-run leaves the data as it was.
+	go func() {
 		var obs session.ObservabilitySettings
 		if obsCfg, _ := session.LoadUserConfig(); obsCfg != nil {
 			obs = obsCfg.Observability
 		}
-		if days := obs.GetStatusHistoryDays(); days > 0 {
-			cutoff := time.Now().AddDate(0, 0, -days)
-			if _, err := db.PruneStatusHistory(cutoff); err != nil {
-				slog.Warn("status_history_prune_failed", slog.String("error", err.Error()))
+		var profileDir string
+		if p, err := session.ResolveProfileForStorage(profile); err == nil {
+			if p == "" {
+				p = session.DefaultProfile
 			}
+			profileDir, _ = session.GetProfileDir(p)
 		}
-	}
+		if _, err := pruneObservability(statedb.GetGlobal(), profileDir, obs, time.Now()); err != nil {
+			slog.Warn("observability_prune_failed", slog.String("error", err.Error()))
+		}
+	}()
 
 	// Start web server alongside TUI if "web" subcommand was used.
 	// When --no-tui is also set, run the HTTP server in the foreground and
@@ -5340,7 +5350,7 @@ func printHelp() {
 	fmt.Println("  events           Follow, publish and count events: events follow|stats|publish [--jsonl]")
 	fmt.Println("  feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed")
 	fmt.Println("  costs            Spend per session and day: costs summary [--json]")
-	fmt.Println("  stats            Every session at a glance: status, working on, tokens, cost, limits [sessions|costs|status] [--json]")
+	fmt.Println("  stats            Every session at a glance: status, tokens, cost, limits, security, errors [<view>] [--json]")
 	fmt.Println("  hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]")
 	fmt.Println("  whats-new        What changed since the version you last saw, your fixed reports first")
 	fmt.Println("  telemetry        Opt-in anonymous usage reports: status|enable|disable|preview|show-last|reset-id (see TELEMETRY.md)")
