@@ -39,6 +39,7 @@ Commands:
   output <id>             Get the last response from a session
   context [id]            Show what is loaded into the agent's context, ranked by cost
   children [id]           List sub-sessions with status + last completion
+  wait <id>...            Wait for sessions to record a completion (ledger, not the pane; any session, parent or not)
   ownership <cmd> <id>    Inspect/reconcile the processes a session owns (#1873)
   window close <id> <window> --yes  Kill one tmux window in a session (CLI parity for the TUI's window-row 'd')
   search <query>          Search message content across Claude sessions

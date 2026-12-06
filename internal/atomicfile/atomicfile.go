@@ -214,11 +214,28 @@ func resolveDanglingLeaf(path string) (string, error) {
 // is fsync'd before the rename and the parent directory is best-effort fsync'd
 // after, so the contents and the rename survive a crash.
 func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) error {
+	return writeTemp(target, data, tempOpts{perm: perm, durable: durable, dirPerm: 0o755})
+}
+
+// tempOpts configures writeTemp, the one temp-file + rename body shared by
+// writeAtomic and writePrivate.
+type tempOpts struct {
+	perm    os.FileMode // set on the temp fd before any byte is written
+	durable bool        // fsync the temp before the rename, the dir after
+	dirPerm os.FileMode // mode for missing parent directories
+	// beforeRename, if set, runs after the temp is written and closed, right
+	// before the rename (a per-call test hook).
+	beforeRename func(tmpPath, target string)
+}
+
+func writeTemp(target string, data []byte, o tempOpts) error {
 	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, o.dirPerm); err != nil {
 		return fmt.Errorf("atomicfile: mkdir %s: %w", dir, err)
 	}
 
+	// os.CreateTemp opens with O_RDWR|O_CREATE|O_EXCL and mode 0600, so the
+	// temp file is private from the moment it exists.
 	tmp, err := os.CreateTemp(dir, ".atomicfile-*")
 	if err != nil {
 		return fmt.Errorf("atomicfile: create temp in %s: %w", dir, err)
@@ -231,7 +248,7 @@ func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) err
 		}
 	}()
 
-	if err := tmp.Chmod(perm); err != nil {
+	if err := tmp.Chmod(o.perm); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("atomicfile: chmod temp: %w", err)
 	}
@@ -239,7 +256,7 @@ func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) err
 		_ = tmp.Close()
 		return fmt.Errorf("atomicfile: write temp: %w", err)
 	}
-	if durable {
+	if o.durable {
 		if err := tmp.Sync(); err != nil {
 			_ = tmp.Close()
 			return fmt.Errorf("atomicfile: fsync temp: %w", err)
@@ -247,6 +264,9 @@ func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) err
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("atomicfile: close temp: %w", err)
+	}
+	if o.beforeRename != nil {
+		o.beforeRename(tmpPath, target)
 	}
 
 	if err := os.Rename(tmpPath, target); err != nil {
@@ -257,7 +277,7 @@ func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) err
 	}
 	committed = true
 
-	if durable {
+	if o.durable {
 		// Best-effort directory fsync so the rename itself is durable. Some
 		// filesystems reject directory fsync (EINVAL/ENOTSUP); the data fsync +
 		// atomic rename already give the core guarantee, so ignore the error.

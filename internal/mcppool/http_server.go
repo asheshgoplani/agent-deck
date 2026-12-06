@@ -355,7 +355,7 @@ func (s *HTTPServer) Start() error {
 	s.startedByUs = true
 	s.mu.Unlock()
 
-	httpLog.Info("server_ready", slog.String("mcp", s.name), slog.String("url", s.url))
+	httpLog.Info("server_ready", slog.String("mcp", s.name), slog.String("url", logging.RedactURL(s.url)))
 	return nil
 }
 

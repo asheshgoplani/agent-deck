@@ -89,13 +89,15 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 		fmt.Println("  agent-deck web --phone-view             # phone layout on phone-sized screens")
 		fmt.Println("  agent-deck web --no-tui                 # headless, perf win")
 		fmt.Println("  agent-deck web --no-tui --listen 127.0.0.1:9000")
-		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token secret  # expose to LAN (token REQUIRED)")
-		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token")
+		fmt.Println("  (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)")
+		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token  # expose to LAN (token REQUIRED)")
 		fmt.Println()
 		fmt.Println("Security: the server binds loopback (127.0.0.1) by default. Binding a")
 		fmt.Println("non-loopback address without --token or --token-file is refused — it would")
 		fmt.Println("expose an unauthenticated remote-code-execution surface. Override with")
 		fmt.Println("--insecure-bind (unsafe) only when you understand the risk.")
+		fmt.Println("A token on a non-loopback bind must have at least 32 characters, at least")
+		fmt.Println("8 of them different (openssl rand -hex 32 qualifies).")
 		fmt.Println("--token-file must be a regular file that is not group- or world-accessible")
 		fmt.Println("(chmod 600); it keeps the secret out of argv, where any local user can read")
 		fmt.Println("it from /proc. MCP administration over HTTP is only wired when a token is")
@@ -183,6 +185,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		PushVAPIDPrivateKey: resolvedPushPrivate,
 		PushVAPIDSubject:    resolvedPushSubject,
 		PushTestInterval:    options.pushTestEvery,
+		SignedInDevicesFile: web.SignedInDevicesPath(effectiveProfile),
 	})
 	if names, err := streamRemoteNames(options.streamRemotes); err != nil {
 		return nil, err
@@ -215,9 +218,69 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		fmt.Fprintf(os.Stderr, "Warning: assistant connections disabled: locating agent-deck binary: %v\n", err)
 	} else {
 		server.SetAssistantService(assistant.NewService(store, assistant.BinaryExecutor{Path: self}, Version), connectBinaryPath())
+		if resolvedToken != "" {
+			warnNoOwnerAuthTokens(os.Stderr, store)
+		}
+	}
+	if resolvedToken != "" && !web.ExposedTokenStrong(resolvedToken) {
+		fmt.Fprintln(os.Stderr, weakOwnerTokenWarning)
+	}
+	if resolvedToken == "" {
+		fmt.Fprintln(os.Stderr, "Warning: web server runs without an owner token: any local process or user on this machine can drive your sessions. Use --token-file to require one.")
 	}
 
 	return server, nil
+}
+
+// warnNoOwnerAuthTokens names assistant tokens this owner-token server
+// refuses (minted over the web API while it had no owner token) and legacy
+// ones from an older release that did not record where they were minted,
+// which are still accepted for now. The warning says how to re-issue or
+// revoke them.
+func warnNoOwnerAuthTokens(w io.Writer, store *assistant.Store) {
+	recs, err := store.List()
+	if err != nil {
+		return
+	}
+	for _, rec := range recs {
+		switch {
+		case rec.NoOwnerAuth:
+			fmt.Fprintf(w, "Warning: assistant token %q was created while the web server had no owner token; it is refused here. Re-issue it with `%s` or revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
+		case rec.NeedsReissue():
+			fmt.Fprintf(w, "Warning: assistant token %q was created by an older agent-deck that did not record whether an owner token authorized it; it is still accepted, but a later release will refuse it. If you created it, re-issue this token with `%s`; otherwise revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
+		}
+	}
+}
+
+// weakOwnerTokenWarning is printed at startup (and shown in the TUI footer)
+// when the owner token would be refused on a non-loopback bind. It is
+// accepted on loopback, but a proxy (Tailscale Serve or Funnel) exposes it.
+const weakOwnerTokenWarning = "Warning: the owner token is short or repetitive. That is fine on this machine only: if you reach this server through Tailscale Serve, Funnel or another proxy, use a long random token: (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token) and --token-file ~/.config/agent-deck/web-token."
+
+// legacyTokenNotice is the TUI footer notice for assistant tokens from an
+// older release that the web server still accepts ("" when there are none).
+func legacyTokenNotice(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Re-issue this token: assistant token %q is from an older agent-deck and a later release will refuse it (see agent-deck connect list)", names[0])
+	default:
+		return fmt.Sprintf("Re-issue these tokens: %d assistant tokens are from an older agent-deck and a later release will refuse them (see agent-deck connect list)", len(names))
+	}
+}
+
+// refusedTokenNotice is the TUI footer notice for assistant tokens this
+// owner-token web server refuses: minted while it had no owner token.
+func refusedTokenNotice(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Refused: assistant token %q was created while the web server had no owner token; re-issue it (see agent-deck connect list)", names[0])
+	default:
+		return fmt.Sprintf("Refused: %d assistant tokens were created while the web server had no owner token; re-issue them (see agent-deck connect list)", len(names))
+	}
 }
 
 // maxWebTokenFileSize bounds a --token-file read. A bearer token is a short

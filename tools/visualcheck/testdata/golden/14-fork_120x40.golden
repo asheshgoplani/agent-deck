@@ -17,7 +17,7 @@ SESSIONS                                   │ PREVIEW
    ├─ ○ pi-idle pi                         │ ─────────────────────────────── Claude ───────────────────────────────
    ├─ ◐ claude-i18n claude                 │ Status:  ● Connected
    └─ ○ shell-live shell                   │ Session: <uuid>
-  ▾ remotes/lab (0) · host down            │ Model:   tool default
+  ▾ remotes/lab (0) · offline              │ Model:   tool default
                                            │ Fork:    f quick fork, F fork with options
                                            │
                                            │ ─────────────────────────────── Output ───────────────────────────────

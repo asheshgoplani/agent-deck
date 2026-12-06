@@ -1,0 +1,96 @@
+# Fork CI approval report: GitHub holds the CI runs of first-time fork
+# contributors at "Approve and run". Every 30 minutes this job runs
+# scripts/maintainer/approve-fork-runs.sh as a DRY RUN and writes the table of
+# held fork PRs (safe, SENSITIVE or UNCERTAIN, and why) to the job summary. It never
+# approves anything: the script is called with no arguments, so never with
+# --approve, and the token is read-only.
+#
+# Approvals run maintainer-side, on a schedule, with the maintainer's own gh
+# login: `scripts/maintainer/approve-fork-runs.sh --approve --log <file>` from
+# a checkout of the default branch. That uses GitHub API calls only and never
+# checks out or runs fork code. This workflow is the visible report of what
+# that run approves or holds.
+#
+# Tests: tests/ci/approve-fork-runs.test.sh (the script, stub gh),
+# tests/ci/approve-fork-runs-sensitive.test.cjs (every script a workflow runs is
+# sensitive) and tests/ci/approve-fork-runs-workflow.test.cjs (this file: it
+# can never pass --approve and has no write permission).
+#
+# Trust model:
+#   * Triggers are schedule and workflow_dispatch (no inputs) only, never
+#     pull_request or pull_request_target. The job checks out the default
+#     branch (sparse: scripts/maintainer, no credentials kept) and runs that
+#     base-branch script. It never checks out, builds or runs fork code; its
+#     only work is GitHub API reads.
+#   * The token can only read: actions (held runs), pull-requests (open PRs
+#     and their changed files) and contents (the checkout and the compare of
+#     the exact head commit). It cannot approve, push, comment, label or
+#     merge. No secrets are used.
+#   * Fork-written text (PR titles, logins, paths) is printed with workflow
+#     commands switched off, and backticks are dropped before it reaches the
+#     markdown summary.
+name: Fork CI approval report
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch: {}
+
+permissions: {}
+
+# One run at a time; a slow run is never cancelled half way through.
+concurrency:
+  group: approve-fork-runs
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report held fork runs (dry run)
+    # The script must come from the default branch. A schedule always runs on
+    # the default branch (its event payload may carry no repository object, so the
+    # check is on the event name); a manual dispatch from any other ref is
+    # skipped. The full ref is compared, so a tag named like the default
+    # branch does not pass.
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # list held runs
+      pull-requests: read # read open PRs and their changed files
+      contents: read # check out the script; compare the exact head commit
+    steps:
+      - name: Check out the approval script from the default branch
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        # No ref: the job only runs on the default branch (see `if:` above),
+        # so the triggering ref is the default branch.
+        with:
+          sparse-checkout: scripts/maintainer
+          persist-credentials: false
+
+      # Every value from outside reaches the shell through env only. The PR
+      # titles and paths the script prints are fork-written text, so workflow
+      # commands are switched off while it runs. The script gets no
+      # arguments: a dry run, whatever the trigger.
+      - name: List held fork runs (dry run, nothing is approved)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          out="$RUNNER_TEMP/fork-approvals.txt"
+          stop="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+          echo "::stop-commands::$stop"
+          rc=0
+          bash scripts/maintainer/approve-fork-runs.sh > "$out" 2>&1 || rc=$?
+          cat "$out"
+          echo "::$stop::"
+          {
+            echo '## Fork CI approval report (dry run)'
+            echo
+            echo 'Nothing is approved here. Approvals run maintainer-side with the maintainer gh login:'
+            echo '`scripts/maintainer/approve-fork-runs.sh --approve --log <file>` (API only, never runs fork code).'
+            echo
+            echo '````text'
+            tr '`' "'" < "$out"
+            echo '````'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

@@ -186,7 +186,7 @@ func TestUpdatePrintsWhatsNew_UnattendedAfterSuccessOnly(t *testing.T) {
 
 	// A failed install prints no what's new.
 	h = newUnattendedHarness(t, info)
-	h.deps.install = func(string) error { return errors.New("boom") }
+	h.deps.install = func(string, *update.FlipRecorder) error { return errors.New("boom") }
 	got = nil
 	h.deps.whatsNew = func(from, to string) { got = append(got, from+"->"+to) }
 	if code := runUnattendedUpdate(h.deps); code == exitUpdateOK || len(got) != 0 {

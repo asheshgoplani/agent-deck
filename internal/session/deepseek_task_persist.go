@@ -25,25 +25,21 @@ const toolDataDeepSeekTaskKey = "deepseek_task"
 // WriteDeepSeekTaskToToolData merges the headless task into the given tool_data
 // blob, removing the key when the task is empty. Sibling keys are preserved.
 func WriteDeepSeekTaskToToolData(td json.RawMessage, task string) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool { return applyDeepSeekTask(m, task) })
+}
+
+func applyDeepSeekTask(m toolDataFields, task string) bool {
 	trimmed := strings.TrimSpace(task)
 	if trimmed == "" {
 		delete(m, toolDataDeepSeekTaskKey)
-	} else {
-		raw, err := json.Marshal(trimmed)
-		if err != nil {
-			return td
-		}
-		m[toolDataDeepSeekTaskKey] = raw
+		return true
 	}
-	out, err := json.Marshal(m)
+	raw, err := json.Marshal(trimmed)
 	if err != nil {
-		return td
+		return false
 	}
-	return out
+	m[toolDataDeepSeekTaskKey] = raw
+	return true
 }
 
 // ReadDeepSeekTaskFromToolData extracts the headless task from the blob.

@@ -98,12 +98,18 @@ func (h *Home) checkForUpdate() tea.Cmd {
 }
 
 // requestUpdateCheck is the one gate every check the TUI starts on its
-// own goes through (startup, the periodic tick, after an install): at most
-// one in flight, and each one stamps lastUpdateCheck so the periodic
-// schedule counts from the latest. Returns nil while one is running.
+// own goes through (startup, the periodic tick, after an install): none
+// while the shared update gate is closed (check_enabled = false or an
+// unreadable config.toml), at most one in flight, and each one stamps
+// lastUpdateCheck so the periodic schedule counts from the latest. Returns
+// nil while one is running. While the gate is closed it starts the timer
+// repoint instead (maybeRepointUpdateTimer, once per process).
 func (h *Home) requestUpdateCheck(now time.Time) tea.Cmd {
 	if h.updateCheckInFlight {
 		return nil
+	}
+	if loadUpdateSettings().AutomaticUpdatesOff() != "" {
+		return h.maybeRepointUpdateTimer()
 	}
 	h.lastUpdateCheck = now
 	h.updateCheckInFlight = true
@@ -113,16 +119,39 @@ func (h *Home) requestUpdateCheck(now time.Time) tea.Cmd {
 // periodicUpdateCheck is called on every tick. It starts a check when one
 // is due (update.NextRecheck: every update.RecheckInterval, longer after a
 // failure), through requestUpdateCheck, and not at all with check_enabled
-// = false or when the process is test-, CI- or script-driven (issue
-// #2251: such a process must not start polling GitHub on its own either).
+// = false (then only the one timer repoint, maybeRepointUpdateTimer) or
+// when the process is test-, CI- or script-driven (issue #2251: such a
+// process must not start polling GitHub on its own either).
 func (h *Home) periodicUpdateCheck(now time.Time) tea.Cmd {
 	if h.updateCheckInFlight || now.Before(update.NextRecheck(h.lastUpdateCheck, h.lastUpdateCheckFailed)) {
 		return nil
 	}
-	if h.autoUpdateSuppressedReason != "" || !loadUpdateSettings().GetCheckEnabled() {
+	if h.autoUpdateSuppressedReason != "" {
 		return nil
 	}
+	if loadUpdateSettings().AutomaticUpdatesOff() != "" {
+		return h.maybeRepointUpdateTimer()
+	}
 	return h.requestUpdateCheck(now)
+}
+
+// maybeRepointUpdateTimer is the timer heal while automatic updates are
+// off: once per TUI process, outside the check gate, never in a test-, CI-
+// or script-driven TUI. With updates off ensureUpdateTimer
+// (session.AutoEnsureUpdateTimer) checks and installs nothing; it only
+// points a timer that reads another, updates-on config.toml (one installed
+// before the timer carried XDG_CONFIG_HOME reads ~/.config) at this one,
+// so that timer stops installing every day. Its own flag, so turning
+// updates back on later still gets the normal heal after a check.
+func (h *Home) maybeRepointUpdateTimer() tea.Cmd {
+	if h.updateTimerRepointStarted || h.autoUpdateSuppressedReason != "" {
+		return nil
+	}
+	h.updateTimerRepointStarted = true
+	return func() tea.Msg {
+		res, err := ensureUpdateTimer(uiLog)
+		return updateTimerEnsuredMsg{result: res, err: err}
+	}
 }
 
 // handleUpdateCheck records a check result: the banner state, what the

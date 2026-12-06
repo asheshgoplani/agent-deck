@@ -1138,7 +1138,7 @@ func (s *SettingsPanel) View() string {
 	content.WriteString(sectionStyle.Render("UPDATES"))
 	content.WriteString("\n")
 
-	line = s.renderCheckbox("Check for updates on startup", s.checkForUpdates)
+	line = s.renderCheckbox("Automatic update checks", s.checkForUpdates)
 	if s.cursor == int(SettingCheckForUpdates) {
 		line = highlightStyle.Render(line)
 	}

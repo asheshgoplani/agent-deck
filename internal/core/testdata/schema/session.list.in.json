@@ -17,7 +17,7 @@
       "type": "boolean"
     },
     "live_status": {
-      "description": "Refresh status and fill the live fields (status, substate, viewers, model); single profile only",
+      "description": "Refresh status and fill the live fields (status, substate, viewers, model); per profile with all_profiles",
       "type": "boolean"
     },
     "profile": {
