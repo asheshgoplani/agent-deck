@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +67,6 @@ func TestStatsCollectWritesPrivateSnapshot(t *testing.T) {
 	require.NotContains(t, string(data), home, "snapshot carries a full path")
 	snap, err := fleet.ParseSnapshot(data)
 	require.NoError(t, err)
-	require.False(t, snap.TitlesIncluded)
 	require.NotNil(t, snap.Collect)
 	require.True(t, snap.Collect.SecurityProbed)
 	require.Len(t, snap.Sessions, 1)
@@ -82,32 +83,81 @@ func TestStatsCollectWritesPrivateSnapshot(t *testing.T) {
 	require.NotContains(t, stdout, fleetTitleFixture)
 }
 
-// [observability] snapshot_titles = true carries the title.
-func TestStatsCollectSnapshotTitlesOptIn(t *testing.T) {
+// There is no opt-in to put titles, groups or branches into the snapshot:
+// the [observability] snapshot_titles key is gone.
+func TestObservabilityHasNoSnapshotTitlesKey(t *testing.T) {
+	rt := reflect.TypeOf(session.ObservabilitySettings{})
+	for i := 0; i < rt.NumField(); i++ {
+		tag, _, _ := strings.Cut(rt.Field(i).Tag.Get("toml"), ",")
+		require.NotEqual(t, "snapshot_titles", tag, "field %s", rt.Field(i).Name)
+	}
+}
+
+// The link scan opens (and so creates) trace.db only when a live session
+// has a transcript of a harness the scanner supports.
+func TestScanSessionLinksNoTraceDBWithoutSupportedTranscript(t *testing.T) {
 	home := t.TempDir()
 	profileDir := seedFleetProfile(t, home)
-	cfgPath, err := session.GetUserConfigPath()
-	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o700))
-	require.NoError(t, os.WriteFile(cfgPath, []byte("[observability]\nsnapshot_titles = true\n"), 0o600))
+	transcript := filepath.Join(home, "gemini.json")
+	require.NoError(t, os.WriteFile(transcript, []byte("{}"), 0o600))
+	gem := &session.Instance{ID: "gem-1", Title: "g", Tool: "gemini", ProjectPath: home, Status: session.StatusIdle, CreatedAt: time.Now()}
+	shell := &session.Instance{ID: "sh-1", Title: "s", Tool: "shell", ProjectPath: home, Status: session.StatusIdle, CreatedAt: time.Now()}
+	old := listedTranscriptPaths
+	listedTranscriptPaths = func(insts []*session.Instance) map[*session.Instance]string {
+		out := map[*session.Instance]string{}
+		for _, i := range insts {
+			out[i] = transcript
+		}
+		return out
+	}
+	t.Cleanup(func() { listedTranscriptPaths = old })
 
-	_, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect")
-	require.Equal(t, 0, code, "stderr=%s", stderr)
-	snap, err := fleet.ReadSnapshot(filepath.Join(profileDir, "obs", "snapshot.json"))
+	scanned, failed, err := scanLiveSessionLinks(context.Background(), []*session.Instance{gem, shell}, profileDir)
 	require.NoError(t, err)
-	require.True(t, snap.TitlesIncluded)
-	require.Equal(t, fleetTitleFixture, snap.Sessions[0].Title)
+	require.Zero(t, scanned)
+	require.Zero(t, failed)
+	_, err = os.Lstat(trace.DBPath(profileDir))
+	require.True(t, os.IsNotExist(err), "trace.db created with no supported transcript")
+}
+
+// When this box's record cannot be built (here: a state.db that is not a
+// database), stats --fleet shows the local box as an error with a fixed
+// reason and does not use the cached snapshot.json as "local".
+func TestStatsFleetLocalBuildFailureNoCachedFallback(t *testing.T) {
+	home := t.TempDir()
+	profileDir := seedFleetProfile(t, home)
+	cached := &fleet.Snapshot{Schema: fleet.SnapshotSchemaV1, Box: "cached-local", Profile: "default", TakenAt: time.Now().UTC(),
+		Totals: fleet.SnapshotTotals{Sessions: 5}}
+	require.NoError(t, fleet.WriteSnapshot(filepath.Join(profileDir, "obs", "snapshot.json"), cached))
+	dbPath, err := session.GetDBPathForProfile("default")
+	require.NoError(t, err)
+	for _, p := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		_ = os.Truncate(p, 0)
+	}
+	require.NoError(t, os.WriteFile(dbPath, []byte(strings.Repeat("not a database ", 512)), 0o600))
+	empty := filepath.Join(home, "empty-fleet")
+	require.NoError(t, os.Mkdir(empty, 0o700))
+
+	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "--fleet", "--from", empty, "--json")
+	require.Equal(t, 0, code, "stderr=%s", stderr)
+	var v fleet.View
+	require.NoError(t, json.Unmarshal([]byte(stdout), &v), stdout)
+	require.NotContains(t, stdout, "cached-local", "the cached snapshot stood in for the local box")
+	require.Len(t, v.Boxes, 1, stdout)
+	require.True(t, v.Boxes[0].Local)
+	require.Equal(t, fleet.ReasonLocalBuildFailed, v.Boxes[0].Error)
+	require.Equal(t, 0, v.Totals.Sessions)
 }
 
 func writeFleetFixture(t *testing.T, dir, box string, takenAt time.Time, high bool) {
 	t.Helper()
 	s := &fleet.Snapshot{Schema: fleet.SnapshotSchemaV1, Box: box, Profile: "default", TakenAt: takenAt,
-		Sessions: []fleet.SnapshotSession{{ID: box + "-1", Tool: "codex", Status: "running", Project: "~/src/x",
+		Sessions: []fleet.SnapshotSession{{ID: box + "-1", Tool: "codex", Status: "running", Project: "~/src/x", Billing: "estimate",
 			Usage: fleet.Usage{Known: true, Today: &fleet.Tokens{Input: 7}, Last7: &fleet.Tokens{Input: 70, CostMicrodollars: 700}}}},
 		Totals: fleet.SnapshotTotals{Sessions: 1, WithUsage: 1,
 			Usage: fleet.Usage{Known: true, Today: &fleet.Tokens{Input: 7}, Last7: &fleet.Tokens{Input: 70, CostMicrodollars: 700}}}}
 	if high {
-		s.Security = &fleet.SnapshotSecurity{High: 1, Unsafe: []fleet.Signal{{Kind: "ssh_key", Severity: "high", Change: "new", FirstSeen: takenAt, LastSeen: takenAt}}}
+		s.Security = &fleet.SnapshotSecurity{High: 1, Unsafe: []fleet.Signal{{Kind: "authorized_key", Severity: "high", Change: "new", FirstSeen: takenAt, LastSeen: takenAt}}}
 	}
 	data, err := json.Marshal(s)
 	require.NoError(t, err)

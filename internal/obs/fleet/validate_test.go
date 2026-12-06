@@ -1,0 +1,318 @@
+package fleet_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/fleet"
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
+)
+
+const promptProse = "please refactor the billing module and keep the tests"
+
+// validSnapshotJSON is a small snapshot every field of which passes the
+// allow-list; the hostile cases below change one field each.
+func validSnapshotMap() map[string]any {
+	return map[string]any{
+		"schema":   fleet.SnapshotSchemaV1,
+		"box":      "boxz",
+		"profile":  "default",
+		"taken_at": "2026-12-06T12:00:00Z",
+		"collect":  map[string]any{"duration_ms": 12, "problems": []string{"security"}},
+		"sessions": []any{map[string]any{
+			"id": "s-1", "tool": "claude", "status": "running", "account": "acme", "billing": "estimate",
+			"project": "~/src/api", "status_since": "2026-12-06T11:00:00Z",
+			"usage":  map[string]any{"known": true, "today": map[string]any{"input": 1, "unpriced_tokens": 2}},
+			"limit":  map[string]any{"five_hour_pct": 12.5},
+			"links":  []any{map[string]any{"kind": "pr", "repo": "acme/api", "number": 12}},
+			"errors": []any{map[string]any{"kind": "rate_limit", "count": 1, "last_at": "2026-12-06T11:00:00Z"}},
+		}},
+		"totals": map[string]any{"sessions": 1, "by_status": []any{map[string]any{"status": "running", "sessions": 1}}},
+		"security": map[string]any{"high": 1, "unsafe": []any{
+			map[string]any{"kind": "listen_port", "severity": "high", "change": "new",
+				"first_seen": "2026-12-06T11:00:00Z", "last_seen": "2026-12-06T11:00:00Z"},
+		}},
+	}
+}
+
+func session0(m map[string]any) map[string]any { return m["sessions"].([]any)[0].(map[string]any) }
+
+func reasonOf(t *testing.T, err error) string {
+	t.Helper()
+	var rej *fleet.RejectError
+	require.Truef(t, errors.As(err, &rej), "error %v is not a RejectError", err)
+	require.Containsf(t, fleet.RejectReasons(), rej.Reason, "reason %q not in the fixed set", rej.Reason)
+	return rej.Reason
+}
+
+// Every string of a snapshot is held to a strict allow-list when it is
+// read: one bad field rejects the whole file with a fixed reason, and the
+// error never echoes what the file held.
+func TestParseSnapshotRejectsHostileFields(t *testing.T) {
+	data, err := json.Marshal(validSnapshotMap())
+	require.NoError(t, err)
+	_, err = fleet.ParseSnapshot(data)
+	require.NoError(t, err, "the base snapshot must be valid")
+
+	bidi := "s\u202e1"
+	cases := map[string]func(m map[string]any){
+		"profile prose":      func(m map[string]any) { m["profile"] = promptProse },
+		"id with space":      func(m map[string]any) { session0(m)["id"] = "s 1" },
+		"id with bidi":       func(m map[string]any) { session0(m)["id"] = bidi },
+		"id too long":        func(m map[string]any) { session0(m)["id"] = strings.Repeat("a", 129) },
+		"tool control":       func(m map[string]any) { session0(m)["tool"] = "claude\x1b[31m" },
+		"status not enum":    func(m map[string]any) { session0(m)["status"] = "hacked" },
+		"billing not enum":   func(m map[string]any) { session0(m)["billing"] = promptProse },
+		"account prose":      func(m map[string]any) { session0(m)["account"] = promptProse },
+		"project absolute":   func(m map[string]any) { session0(m)["project"] = "/etc/passwd" },
+		"project three segs": func(m map[string]any) { session0(m)["project"] = "~/a/b/c" },
+		"project dotdot":     func(m map[string]any) { session0(m)["project"] = "~/../x" },
+		"title smuggled":     func(m map[string]any) { session0(m)["title"] = promptProse },
+		"link kind":          func(m map[string]any) { session0(m)["links"].([]any)[0].(map[string]any)["kind"] = "commit" },
+		"link repo prose":    func(m map[string]any) { session0(m)["links"].([]any)[0].(map[string]any)["repo"] = promptProse },
+		"link number neg":    func(m map[string]any) { session0(m)["links"].([]any)[0].(map[string]any)["number"] = -1 },
+		"error kind prose":   func(m map[string]any) { session0(m)["errors"].([]any)[0].(map[string]any)["kind"] = promptProse },
+		"error count neg":    func(m map[string]any) { session0(m)["errors"].([]any)[0].(map[string]any)["count"] = -5 },
+		"tokens negative":    func(m map[string]any) { session0(m)["usage"].(map[string]any)["today"].(map[string]any)["input"] = -1 },
+		"limit negative":     func(m map[string]any) { session0(m)["limit"].(map[string]any)["five_hour_pct"] = -3.5 },
+		"time is prose":      func(m map[string]any) { session0(m)["status_since"] = promptProse },
+		"taken_at prose":     func(m map[string]any) { m["taken_at"] = promptProse },
+		"totals negative":    func(m map[string]any) { m["totals"].(map[string]any)["sessions"] = -100 },
+		"by_status not enum": func(m map[string]any) {
+			m["totals"].(map[string]any)["by_status"].([]any)[0].(map[string]any)["status"] = promptProse
+		},
+		"severity not enum": func(m map[string]any) {
+			m["security"].(map[string]any)["unsafe"].([]any)[0].(map[string]any)["severity"] = "critical"
+		},
+		"signal kind prose": func(m map[string]any) {
+			m["security"].(map[string]any)["unsafe"].([]any)[0].(map[string]any)["kind"] = promptProse
+		},
+		"change not enum": func(m map[string]any) {
+			m["security"].(map[string]any)["unsafe"].([]any)[0].(map[string]any)["change"] = promptProse
+		},
+		"security count neg": func(m map[string]any) { m["security"].(map[string]any)["high"] = -1 },
+		"collect problem":    func(m map[string]any) { m["collect"].(map[string]any)["problems"] = []string{promptProse} },
+		"collect duration":   func(m map[string]any) { m["collect"].(map[string]any)["duration_ms"] = -1 },
+		"box path":           func(m map[string]any) { m["box"] = "../../etc" },
+		"schema":             func(m map[string]any) { m["schema"] = "agent-deck.stats/v1" },
+		"wrong type for id":  func(m map[string]any) { session0(m)["id"] = map[string]any{"x": promptProse} },
+		"tokens float string": func(m map[string]any) {
+			session0(m)["usage"].(map[string]any)["today"].(map[string]any)["input"] = promptProse
+		},
+	}
+	for name, mutate := range cases {
+		m := validSnapshotMap()
+		mutate(m)
+		data, err := json.Marshal(m)
+		require.NoError(t, err)
+		snap, err := fleet.ParseSnapshot(data)
+		require.Errorf(t, err, "%s: accepted", name)
+		require.Nilf(t, snap, "%s: a rejected snapshot must not be returned", name)
+		reasonOf(t, err)
+		for _, leak := range []string{"refactor", "hacked", "critical", "commit", "\x1b", "\u202e", "passwd"} {
+			require.NotContainsf(t, err.Error(), leak, "%s: error echoes file content", name)
+		}
+	}
+	for name, raw := range map[string]string{"not json": "{", "array": "[]", "null": "null", "empty": ""} {
+		_, err := fleet.ParseSnapshot([]byte(raw))
+		require.Errorf(t, err, "%s accepted", name)
+		reasonOf(t, err)
+	}
+}
+
+// The local snapshot is held to the same allow-list when it is written: a
+// value outside it fails the write and nothing is written.
+func TestWriteSnapshotValidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "obs", "snapshot.json")
+	snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser})
+	snap.Sessions[0].Tool = promptProse
+	err := fleet.WriteSnapshot(path, snap)
+	require.Error(t, err)
+	require.Equal(t, fleet.ReasonInvalidField, reasonOf(t, err))
+	require.NotContains(t, err.Error(), "refactor")
+	_, statErr := os.Lstat(path)
+	require.True(t, os.IsNotExist(statErr), "an invalid snapshot was written")
+}
+
+// FromReport maps enum values it does not know to "unknown" rather than
+// copying them, so a stored oddity never makes a snapshot of free text.
+func TestFromReportNormalizesEnums(t *testing.T) {
+	r := fixtureReport()
+	r.Sessions[0].Status = promptProse
+	r.Status.Counts[0].Status = promptProse
+	r.Sessions[0].Billing = promptProse
+	snap := fleet.FromReport(r, fleet.Options{})
+	data, err := json.Marshal(snap)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "refactor")
+	require.Equal(t, "unknown", snap.Sessions[0].Status)
+	require.NoError(t, fleet.Validate(snap))
+}
+
+// Titles, "working on", descriptions, group names, branch names and
+// substates are never fields of the snapshot, and there is no opt-in.
+func TestSnapshotHasNoFreeTextFields(t *testing.T) {
+	forbidden := map[string]bool{"title": true, "group": true, "branch": true, "titles_included": true,
+		"working_on": true, "description": true, "substate": true}
+	for _, f := range fleet.PrivacyFields() {
+		leaf := f.Path[strings.LastIndex(f.Path, ".")+1:]
+		require.Falsef(t, forbidden[leaf], "snapshot field %s carries free text", f.Path)
+		require.NotEqualf(t, "owner_redacted", f.Class, "field %s is owner_redacted", f.Path)
+	}
+	_, ok := reflect.TypeOf(fleet.Options{}).FieldByName("Titles")
+	require.False(t, ok, "fleet.Options still has a Titles opt-in")
+	snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser})
+	data, err := json.Marshal(snap)
+	require.NoError(t, err)
+	for _, s := range []string{secretTitle, secretDesc, secretGroup, secretBranch, `"substate"`, `"title"`} {
+		require.NotContains(t, string(data), s)
+	}
+}
+
+// Tokens carry the unpriced token count of the stats record.
+func TestSnapshotCarriesUnpricedTokens(t *testing.T) {
+	r := fixtureReport()
+	r.Sessions[0].Usage.Last7.UnpricedTokens = 77
+	snap := fleet.FromReport(r, fleet.Options{})
+	require.Equal(t, int64(77), snap.Sessions[0].Usage.Last7.UnpricedTokens)
+}
+
+// The project path class is "~/<last two segments>" under the box's own
+// home and "(outside-home)" for anything else; segment characters outside
+// the allow-list become "_". Every class it returns passes Validate.
+func TestProjectClassHomeOrOutside(t *testing.T) {
+	home := "/home/u"
+	for _, tc := range []struct{ path, want string }{
+		{"", ""},
+		{"/home/u", "~"},
+		{"/home/u/", "~"},
+		{"/home/u/api", "~/api"},
+		{"/home/u/src/api", "~/src/api"},
+		{"/home/u/a/b/src/api", "~/src/api"},
+		{"/home/u/My Project/x", "~/My_Project/x"},
+		{"/home/u/src/\x1b[31m\u202e", "~/src/__31m_"},
+		{"/home/user2/src/api", "(outside-home)"},
+		{"/home/uu/src", "(outside-home)"},
+		{"/home/user2", "(outside-home)"},
+		{"/srv/x/y/z", "(outside-home)"},
+		{"/", "(outside-home)"},
+		{"relative/path/x", "(outside-home)"},
+		{"/home/u/../../etc/passwd", "(outside-home)"},
+		{"/home/u/../user2/x", "(outside-home)"},
+	} {
+		got := fleet.ProjectClass(home, tc.path)
+		require.Equalf(t, tc.want, got, "path %q", tc.path)
+		s := &fleet.Snapshot{Schema: fleet.SnapshotSchemaV1, Box: "boxa", TakenAt: testNow,
+			Sessions: []fleet.SnapshotSession{{ID: "s", Tool: "claude", Status: "idle", Billing: "unknown", Project: got}}}
+		require.NoErrorf(t, fleet.Validate(s), "class %q of %q does not validate", got, tc.path)
+	}
+	for _, h := range []string{"", "/", "relative"} {
+		require.Equalf(t, "(outside-home)", fleet.ProjectClass(h, "/home/u/src/api"), "home %q", h)
+	}
+}
+
+// WriteSnapshot makes the obs dir 0700 (tightening an existing one) and
+// refuses a symlinked obs dir.
+func TestWriteSnapshotObsDir(t *testing.T) {
+	snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser})
+
+	dir := filepath.Join(t.TempDir(), "obs")
+	require.NoError(t, os.Mkdir(dir, 0o755))
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.NoError(t, fleet.WriteSnapshot(filepath.Join(dir, "snapshot.json"), snap))
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "existing obs dir not tightened")
+
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), "obs")
+	require.NoError(t, os.Symlink(target, link))
+	err = fleet.WriteSnapshot(filepath.Join(link, "snapshot.json"), snap)
+	require.Error(t, err)
+	require.Equal(t, fleet.ReasonSymlink, reasonOf(t, err))
+	entries, err := os.ReadDir(target)
+	require.NoError(t, err)
+	require.Empty(t, entries, "wrote through a symlinked obs dir")
+}
+
+// LoadDir refuses a symlinked directory, and rejects symlinked files and
+// files others can read or write, each with a fixed reason. A file name
+// that is not a plain box name is not echoed.
+func TestLoadDirRefusesLinksAndWidePerms(t *testing.T) {
+	dir := t.TempDir()
+	writeSnap(t, dir, "ok.json", boxSnapshot("boxok", testNow, 1, false))
+	writeSnap(t, dir, "wide.json", boxSnapshot("boxw", testNow, 1, false))
+	require.NoError(t, os.Chmod(filepath.Join(dir, "wide.json"), 0o644))
+	writeSnap(t, dir, "gw.json", boxSnapshot("boxg", testNow, 1, false))
+	require.NoError(t, os.Chmod(filepath.Join(dir, "gw.json"), 0o620))
+	outside := t.TempDir()
+	writeSnap(t, outside, "x.json", boxSnapshot("boxx", testNow, 1, false))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "x.json"), filepath.Join(dir, "link.json")))
+	hostile := validSnapshotMap()
+	hostile["profile"] = promptProse
+	data, err := json.Marshal(hostile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hostile.json"), data, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, promptProse+".json"), []byte("{"), 0o600))
+
+	snaps, problems, err := fleet.LoadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, snaps, 1)
+	require.Equal(t, "boxok", snaps[0].Box)
+	got := map[string]string{}
+	for _, p := range problems {
+		require.Contains(t, fleet.RejectReasons(), p.Reason)
+		got[p.File] = p.Reason
+	}
+	require.Equal(t, map[string]string{
+		"wide.json":      fleet.ReasonBadPermissions,
+		"gw.json":        fleet.ReasonBadPermissions,
+		"link.json":      fleet.ReasonSymlink,
+		"hostile.json":   fleet.ReasonInvalidField,
+		"(invalid-name)": fleet.ReasonNotJSON,
+	}, got)
+
+	v := fleet.Merge(nil, snaps, problems, testNow, fleet.DefaultStaleAfter)
+	require.Equal(t, 1, v.Totals.Boxes, "rejected files must not count")
+	require.Equal(t, 1, v.Totals.Sessions)
+	for _, f := range []stats.Format{stats.FormatJSON, stats.FormatText, stats.FormatMarkdown} {
+		var buf bytes.Buffer
+		require.NoError(t, fleet.Render(&buf, v, f))
+		require.NotContains(t, buf.String(), "refactor")
+	}
+
+	link := filepath.Join(t.TempDir(), "fleet")
+	require.NoError(t, os.Symlink(dir, link))
+	_, _, err = fleet.LoadDir(link)
+	require.Error(t, err, "a symlinked fleet dir was read")
+	require.Equal(t, fleet.ReasonSymlink, reasonOf(t, err))
+}
+
+// When this box's own record cannot be built, the fleet view shows the
+// local box as an error with a fixed reason; no cached snapshot stands in.
+func TestFleetLocalErrorBox(t *testing.T) {
+	other := boxSnapshot("boxb", testNow, 2, false)
+	v := fleet.Merge(nil, []*fleet.Snapshot{other}, nil, testNow, fleet.DefaultStaleAfter)
+	v.AddLocalError("boxa", "default", fleet.ReasonLocalBuildFailed)
+	var local *fleet.Box
+	for i := range v.Boxes {
+		if v.Boxes[i].Local {
+			local = &v.Boxes[i]
+		}
+	}
+	require.NotNil(t, local)
+	require.Equal(t, fleet.ReasonLocalBuildFailed, local.Error)
+	require.Equal(t, 0, local.Sessions)
+	require.Equal(t, 2, v.Totals.Sessions)
+	var buf bytes.Buffer
+	require.NoError(t, fleet.Render(&buf, v, stats.FormatText))
+	require.Contains(t, buf.String(), "error: "+fleet.ReasonLocalBuildFailed)
+}

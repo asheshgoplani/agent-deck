@@ -66,7 +66,7 @@ func fixtureReport() *stats.Report {
 		Security: &stats.Security{
 			LastRunAt: ptrTime(testNow.Add(-2 * time.Minute)),
 			Counts:    stats.SecurityCounts{High: 1, Warn: 2, Info: 3},
-			Unsafe: []stats.SecuritySignal{{Kind: "ssh_key", Key: secretSigKey, Severity: "high", Change: "new",
+			Unsafe: []stats.SecuritySignal{{Kind: "authorized_key", Key: secretSigKey, Severity: "high", Change: "new",
 				FirstSeen: testNow.Add(-time.Hour), LastSeen: testNow}},
 			Signals: []stats.SecuritySignal{{Kind: "ssh_key", Key: secretSigKey, Severity: "high"}},
 		},
@@ -79,7 +79,7 @@ func fixtureReport() *stats.Report {
 func TestSnapshotPrivacyClasses(t *testing.T) {
 	valid := map[string]bool{
 		fleet.ClassMetadata: true, fleet.ClassNumber: true, fleet.ClassTime: true,
-		fleet.ClassPathClass: true, fleet.ClassOwnerRedacted: true, fleet.ClassContainer: true,
+		fleet.ClassPathClass: true, fleet.ClassContainer: true,
 	}
 	fields := fleet.PrivacyFields()
 	require.NotEmpty(t, fields)
@@ -133,17 +133,13 @@ func TestSnapshotDefaultDropsPrivateText(t *testing.T) {
 	require.Equal(t, "boxa", snap.Box)
 	require.Equal(t, "default", snap.Profile)
 	require.True(t, snap.TakenAt.Equal(testNow))
-	require.False(t, snap.TitlesIncluded)
 	require.Len(t, snap.Sessions, 2)
 	s := snap.Sessions[0]
 	require.Equal(t, "s-1", s.ID)
 	require.Equal(t, "claude", s.Tool)
 	require.Equal(t, "running", s.Status)
 	require.Equal(t, "acme", s.Account)
-	require.Equal(t, "~/…/work/api", s.Project)
-	require.Empty(t, s.Title)
-	require.Empty(t, s.Group)
-	require.Empty(t, s.Branch)
+	require.Equal(t, "~/work/api", s.Project)
 	require.NotNil(t, s.Usage.Today)
 	require.Equal(t, int64(100), s.Usage.Today.Input)
 	require.Equal(t, int64(15000), s.Usage.Last7.CostMicrodollars)
@@ -157,7 +153,7 @@ func TestSnapshotDefaultDropsPrivateText(t *testing.T) {
 	// Unknown usage stays unknown, never zero.
 	require.False(t, snap.Sessions[1].Usage.Known)
 	require.Nil(t, snap.Sessions[1].Usage.Today)
-	require.Equal(t, "/…/tree/lab", snap.Sessions[1].Project)
+	require.Equal(t, "(outside-home)", snap.Sessions[1].Project)
 
 	require.Equal(t, 2, snap.Totals.Sessions)
 	require.Equal(t, int64(1000), snap.Totals.Usage.Last7.Input)
@@ -165,67 +161,18 @@ func TestSnapshotDefaultDropsPrivateText(t *testing.T) {
 	require.NotNil(t, snap.Security)
 	require.Equal(t, 1, snap.Security.High)
 	require.Len(t, snap.Security.Unsafe, 1)
-	require.Equal(t, "ssh_key", snap.Security.Unsafe[0].Kind)
+	require.Equal(t, "authorized_key", snap.Security.Unsafe[0].Kind)
 	require.Equal(t, "high", snap.Security.Unsafe[0].Severity)
 }
 
-// With snapshot_titles on, titles, groups and branches are carried but
-// scrubbed: a key-shaped string in a title is redacted.
-func TestSnapshotTitlesOptInScrubbed(t *testing.T) {
-	snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser, Titles: true})
-	require.True(t, snap.TitlesIncluded)
-	s := snap.Sessions[0]
-	require.Contains(t, s.Title, secretTitle)
-	require.NotContains(t, s.Title, secretKey)
-	require.Equal(t, secretGroup, s.Group)
-	require.Equal(t, secretBranch, s.Branch)
+// "working on" is built from the session description, which an auto-namer
+// may have taken from the first prompt. It never goes into a snapshot.
+func TestSnapshotNeverCarriesWorkingOnOrDescription(t *testing.T) {
+	snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser})
 	data, err := json.Marshal(snap)
 	require.NoError(t, err)
-	require.NotContains(t, string(data), secretKey)
-	require.NotContains(t, string(data), secretUser)
-}
-
-// "working on" is built from the session description, which an auto-namer
-// may have taken from the first prompt. The scrubber keeps ordinary prose,
-// so it never goes into a snapshot, not even with snapshot_titles on.
-func TestSnapshotNeverCarriesWorkingOnOrDescription(t *testing.T) {
-	for _, titles := range []bool{false, true} {
-		snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser, Titles: titles})
-		data, err := json.Marshal(snap)
-		require.NoError(t, err)
-		require.NotContainsf(t, string(data), secretDesc, "titles=%v", titles)
-		require.NotContainsf(t, string(data), `"working_on"`, "titles=%v", titles)
-	}
-}
-
-func TestProjectClass(t *testing.T) {
-	home := "/home/u"
-	for _, tc := range []struct{ path, want string }{
-		{"", ""},
-		{"/home/u", "~"},
-		{"/home/u/", "~"},
-		{"/home/u/api", "~/api"},
-		{"/home/u/src/api", "~/src/api"},
-		{"/home/u/a/b/src/api", "~/…/src/api"},
-		{"/home/user2/src/api", "/home/…/src/api"},
-		// Another account's home never shows its user name.
-		{"/home/user2", "/home/…"},
-		{"/home/user2/api", "/home/…/api"},
-		{"/home/user2/a/b/c", "/home/…/…/b/c"},
-		{"/Users/bob", "/Users/…"},
-		{"/Users/bob/api", "/Users/…/api"},
-		{"/home", "/home"},
-		{"/srv/x/y/z", "/…/y/z"},
-		{"/srv", "/srv"},
-		{"/", "/"},
-		{"relative/path/x", "…/path/x"},
-		{"/home/u/../../etc/passwd", "/etc/passwd"},
-	} {
-		require.Equalf(t, tc.want, fleet.ProjectClass(home, tc.path), "path %q", tc.path)
-	}
-	// No home known: never "~", only the last two segments.
-	require.Equal(t, "/home/…/src/api", fleet.ProjectClass("", "/home/u/src/api"))
-	require.Equal(t, "/home/…", fleet.ProjectClass("", "/home/u"))
+	require.NotContains(t, string(data), secretDesc)
+	require.NotContains(t, string(data), `"working_on"`)
 }
 
 // The snapshot file is written atomically with mode 0600 and reads back

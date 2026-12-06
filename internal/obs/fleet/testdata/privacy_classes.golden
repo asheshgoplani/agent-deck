@@ -2,7 +2,6 @@ schema metadata
 box metadata
 profile metadata
 taken_at time
-titles_included metadata
 collect container
 collect.duration_ms number
 collect.security_probed metadata
@@ -15,7 +14,6 @@ sessions[].id metadata
 sessions[].tool metadata
 sessions[].status metadata
 sessions[].status_since time
-sessions[].substate metadata
 sessions[].account metadata
 sessions[].project path_class
 sessions[].archived metadata
@@ -30,6 +28,7 @@ sessions[].usage.today.cache_read number
 sessions[].usage.today.cache_write number
 sessions[].usage.today.events number
 sessions[].usage.today.cost_microdollars number
+sessions[].usage.today.unpriced_tokens number
 sessions[].usage.last_7d container
 sessions[].usage.last_7d.input number
 sessions[].usage.last_7d.output number
@@ -37,6 +36,7 @@ sessions[].usage.last_7d.cache_read number
 sessions[].usage.last_7d.cache_write number
 sessions[].usage.last_7d.events number
 sessions[].usage.last_7d.cost_microdollars number
+sessions[].usage.last_7d.unpriced_tokens number
 sessions[].limit container
 sessions[].limit.five_hour_pct number
 sessions[].limit.seven_day_pct number
@@ -49,9 +49,6 @@ sessions[].errors[] container
 sessions[].errors[].kind metadata
 sessions[].errors[].count number
 sessions[].errors[].last_at time
-sessions[].title owner_redacted
-sessions[].group owner_redacted
-sessions[].branch owner_redacted
 totals container
 totals.sessions number
 totals.archived number
@@ -66,6 +63,7 @@ totals.usage.today.cache_read number
 totals.usage.today.cache_write number
 totals.usage.today.events number
 totals.usage.today.cost_microdollars number
+totals.usage.today.unpriced_tokens number
 totals.usage.last_7d container
 totals.usage.last_7d.input number
 totals.usage.last_7d.output number
@@ -73,6 +71,7 @@ totals.usage.last_7d.cache_read number
 totals.usage.last_7d.cache_write number
 totals.usage.last_7d.events number
 totals.usage.last_7d.cost_microdollars number
+totals.usage.last_7d.unpriced_tokens number
 totals.by_status[] container
 totals.by_status[].status metadata
 totals.by_status[].sessions number
