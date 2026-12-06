@@ -169,7 +169,7 @@ const journalSSHD = `2026-12-06T10:01:02+0000 box sshd[11]: Failed password for 
 
 func TestFailedLoginsCountsPerHourFromJournal(t *testing.T) {
 	r := &fakeRunner{out: map[string]string{"journalctl": journalSSHD}}
-	env := Env{GOOS: "linux", Runner: r, Now: func() time.Time { return now }}
+	env := Env{GOOS: "linux", Runner: r, JournalDirs: journalFixture(t), Now: func() time.Time { return now }}
 	sigs, count, err := FailedLogins(context.Background(), env)
 	if err != nil {
 		t.Fatalf("FailedLogins: %v", err)
@@ -273,7 +273,7 @@ func TestAuthorizedKeysFingerprintsWithoutKeyMaterial(t *testing.T) {
 	}{
 		{f.ed, "ssh-ed25519", "deckbox-telemetry", true},
 		{f.rsa, "ssh-rsa", "ashesh@laptop", false},
-		{f.ecdsa, "ecdsa-sha2-nistp256", "laptop key two", false},
+		{f.ecdsa, "ecdsa-sha2-nistp256", commentRedacted, false},
 	}
 	for _, c := range cases {
 		fp := fingerprint(c.blob)
@@ -643,9 +643,11 @@ func TestCollectSkipsHomeProbesWithoutHome(t *testing.T) {
 	}
 }
 
-// TestNoSecretMaterialAnywhere plants a private key and key-like tokens in
-// every file the collector touches and asserts none of it reaches a
-// returned struct, its JSON or a DB row.
+// TestNoSecretMaterialAnywhere plants a private key, key-like tokens, a
+// free-text key comment and a key-named symlink out of home in the fixture
+// files and command output, and asserts none of it reaches a returned
+// struct, its JSON or a DB row. The package writes no log lines and drops
+// probe stderr (ExecRunner), so these are its only outputs.
 func TestNoSecretMaterialAnywhere(t *testing.T) {
 	const (
 		pemHead   = "-----BEGIN OPENSSH PRIVATE KEY-----"
@@ -654,6 +656,9 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		ghToken   = "ghp_PLANTEDGITHUBTOKEN1234567890abcdef"
 		publicIP  = "203.0.113.7"
 		publicIP2 = "203.0.113.9"
+		// privateWords is free text with no secret shape: only the comment
+		// allowlist keeps it out of the table.
+		privateWords = "my bank pin is 4921"
 	)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -662,7 +667,12 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".ssh", "id_ed25519"), privKey, 0o644)
 	writeFile(t, filepath.Join(home, ".ssh", "id_rsa"), privKey, 0o600)
 	ak := newAuthKeys("ci " + ghToken)
-	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content, 0o600)
+	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content+"ssh-ed25519 "+edBlob+" "+privateWords+"\n", 0o600)
+	// A key-named symlink to a file outside home: never followed.
+	writeFile(t, filepath.Join(root, "outside", "vault.key"), privKey, 0o644)
+	if err := os.Symlink(filepath.Join(root, "outside", "vault.key"), filepath.Join(home, ".ssh", "id_vault")); err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), `{"claudeAiOauth":{"accessToken":"`+token+`"}}`, 0o644)
 	writeFile(t, filepath.Join(home, ".codex", "auth.json"), `{"OPENAI_API_KEY":"`+token+`"}`, 0o640)
 	writeFile(t, filepath.Join(adDir, "config.toml"), "[telegram]\ntoken = \""+token+"\"\n", 0o644)
@@ -673,7 +683,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		"journalctl": journalSSHD,
 	}}
 	env := Env{GOOS: "linux", ProcRoot: fakeProc(t), Home: home, ConfigDirs: []string{adDir}, Runner: r,
-		Location: time.UTC, Now: func() time.Time { return now }}
+		JournalDirs: journalFixture(t), Location: time.UTC, Now: func() time.Time { return now }}
 	rep := Collect(context.Background(), env)
 	if len(rep.Signals) == 0 {
 		t.Fatal("collector returned no signals; the privacy check would be vacuous")
@@ -712,7 +722,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		"json":   string(blob),
 		"db":     rows.String(),
 	}
-	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, publicIP, publicIP2, root}
+	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", "vault", "id_vault", "outside"}
 	for name, text := range surfaces {
 		for _, f := range forbidden {
 			if strings.Contains(text, f) {

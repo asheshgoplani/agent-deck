@@ -45,17 +45,23 @@ type listener struct {
 	inode  string
 }
 
+// errTCP6NotReadable reports a /proc/net/tcp6 that exists but cannot be
+// read: the IPv4 listeners are returned, the IPv6 ones were not checked.
+var errTCP6NotReadable = errors.New("/proc/net/tcp6 not readable, IPv4 listeners were checked")
+
 func procListeningPorts(procRoot string) ([]Signal, error) {
 	tcp4, err := os.ReadFile(filepath.Join(procRoot, "net", "tcp"))
 	if err != nil {
 		return nil, fmt.Errorf("reading /proc/net/tcp: %w", err)
 	}
 	ls := parseProcNet(tcp4, "tcp4")
-	// tcp6 is absent when IPv6 is disabled; that is not an error.
+	// tcp6 is absent when IPv6 is disabled; that is not an error. Any other
+	// read error keeps the IPv4 rows and is reported.
+	var partial error
 	if tcp6, err := os.ReadFile(filepath.Join(procRoot, "net", "tcp6")); err == nil {
 		ls = append(ls, parseProcNet(tcp6, "tcp6")...)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("reading /proc/net/tcp6: %w", err)
+		partial = errTCP6NotReadable
 	}
 	procs := map[string]string{}
 	if len(ls) > 0 {
@@ -71,7 +77,7 @@ func procListeningPorts(procRoot string) ([]Signal, error) {
 		seen[s.Key] = true
 		signals = append(signals, s)
 	}
-	return signals, nil
+	return signals, partial
 }
 
 func portSignal(family, class string, port int, process string) Signal {

@@ -69,7 +69,7 @@ type Meta struct {
 	// authorized_key
 	Fingerprint   string `json:"fingerprint,omitempty"` // "SHA256:..."
 	KeyType       string `json:"key_type,omitempty"`
-	Comment       string `json:"comment,omitempty"` // scrubbed, truncated
+	Comment       string `json:"comment,omitempty"` // one label or user@host token, else "[redacted]"
 	ForcedCommand *bool  `json:"forced_command,omitempty"`
 	// listen_port
 	Port      int    `json:"port,omitempty"`
@@ -138,7 +138,8 @@ type Runner interface {
 
 // Env is where the probes read from. Zero values fall back to the real
 // host: GOOS runtime.GOOS, ProcRoot "/proc", Runner ExecRunner, Now
-// time.Now, Location time.Local. Home empty skips the HOME probes.
+// time.Now, Location time.Local, JournalDirs /var/log/journal and
+// /run/log/journal. Home empty skips the HOME probes.
 type Env struct {
 	GOOS     string
 	ProcRoot string
@@ -149,6 +150,11 @@ type Env struct {
 	ConfigDirs []string
 	Runner     Runner
 	Now        func() time.Time
+	// JournalDirs are the systemd journal directories checked for a
+	// readable system journal before journalctl's output is trusted (it
+	// exits 0 with no entries when the user may not read it). Empty means
+	// /var/log/journal and /run/log/journal.
+	JournalDirs []string
 	// Location is the zone `last` prints times in.
 	Location *time.Location
 	// Since limits logins and failed logins to after this time (the last
@@ -168,6 +174,13 @@ func (e Env) procRoot() string {
 		return e.ProcRoot
 	}
 	return "/proc"
+}
+
+func (e Env) journalDirs() []string {
+	if len(e.JournalDirs) > 0 {
+		return e.JournalDirs
+	}
+	return []string{"/var/log/journal", "/run/log/journal"}
 }
 
 func (e Env) runner() Runner {
