@@ -27,19 +27,40 @@ const maxAuthorizedKeysSize = 1 << 20
 
 // errAuthorizedKeysTooLarge reports an authorized_keys file past the read
 // limit: keys after it were not checked.
-var errAuthorizedKeysTooLarge = errors.New("authorized_keys larger than 1 MiB, the rest was not checked")
+var errAuthorizedKeysTooLarge = errors.New("authorized_keys file larger than 1 MiB, the rest was not checked")
 
-// AuthorizedKeys returns one signal per key in ~/.ssh/authorized_keys:
-// SHA256 fingerprint (as ssh-keygen -l prints it), key type, scrubbed
-// comment and whether a forced command is set. The key blob, the options
-// and the command itself are never returned. A missing file is no signals.
-// A file past maxAuthorizedKeysSize returns the keys before the limit and
-// errAuthorizedKeysTooLarge, so a padded file cannot hide a key silently.
+// authorizedKeysFiles are sshd's default AuthorizedKeysFile entries.
+var authorizedKeysFiles = []string{"authorized_keys", "authorized_keys2"}
+
+// AuthorizedKeys returns one signal per key in ~/.ssh/authorized_keys and
+// ~/.ssh/authorized_keys2 (sshd's default AuthorizedKeysFile): SHA256
+// fingerprint (as ssh-keygen -l prints it), key type, scrubbed comment and
+// whether a forced command is set. The key blob, the options and the
+// command itself are never returned. Missing files are no signals. A file
+// past maxAuthorizedKeysSize, or one that cannot be read, returns the keys
+// that were read plus an error, so a key is never hidden silently.
 func AuthorizedKeys(env Env) ([]Signal, error) {
 	if env.Home == "" {
 		return nil, nil
 	}
-	path := filepath.Join(env.Home, ".ssh", "authorized_keys")
+	var (
+		signals  []Signal
+		firstErr error
+	)
+	index := map[string]int{}
+	for _, name := range authorizedKeysFiles {
+		data, err := readAuthorizedKeys(filepath.Join(env.Home, ".ssh", name))
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+		signals = mergeAuthorizedKeys(signals, index, data, "~/.ssh/"+name)
+	}
+	return signals, firstErr
+}
+
+// readAuthorizedKeys reads at most maxAuthorizedKeysSize bytes of whole
+// lines. A missing file is nil, nil.
+func readAuthorizedKeys(path string) ([]byte, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -52,22 +73,24 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading authorized_keys: %w", err)
 	}
-	if len(data) > maxAuthorizedKeysSize {
-		// Drop the (possibly cut) last line: only whole lines are parsed.
-		data = data[:maxAuthorizedKeysSize]
-		if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
-			data = data[:i]
-		} else {
-			data = nil
-		}
-		return parseAuthorizedKeys(data, "~/.ssh/authorized_keys"), errAuthorizedKeysTooLarge
+	if len(data) <= maxAuthorizedKeysSize {
+		return data, nil
 	}
-	return parseAuthorizedKeys(data, "~/.ssh/authorized_keys"), nil
+	// Drop the (possibly cut) last line: only whole lines are parsed.
+	data = data[:maxAuthorizedKeysSize]
+	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
+		return data[:i], errAuthorizedKeysTooLarge
+	}
+	return nil, errAuthorizedKeysTooLarge
 }
 
 func parseAuthorizedKeys(data []byte, display string) []Signal {
-	var signals []Signal
-	index := map[string]int{}
+	return mergeAuthorizedKeys(nil, map[string]int{}, data, display)
+}
+
+// mergeAuthorizedKeys appends one signal per new fingerprint in data;
+// index maps a fingerprint to its position in signals.
+func mergeAuthorizedKeys(signals []Signal, index map[string]int, data []byte, display string) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -79,8 +102,9 @@ func parseAuthorizedKeys(data []byte, display string) []Signal {
 		}
 		if i, dup := index[e.fingerprint]; dup {
 			// sshd uses the first line for a key whose options it accepts
-			// (a from= that does not match moves on to the next line), so
-			// one unrestricted line makes the key unrestricted.
+			// (a from= that does not match moves on to the next line, and
+			// to the next file), so one unrestricted line makes the key
+			// unrestricted.
 			if !e.forced {
 				*signals[i].Meta.ForcedCommand = false
 			}
@@ -126,33 +150,80 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	return k, true
 }
 
-// parseKeyFields parses "keytype base64 [comment]".
+// cutSSHField returns the first field of s and the rest, splitting only on
+// spaces and tabs as sshd does (sshkey_read uses strcspn(" \t")).
+func cutSSHField(s string) (string, string) {
+	s = strings.TrimLeft(s, " \t")
+	i := strings.IndexAny(s, " \t")
+	if i < 0 {
+		return s, ""
+	}
+	return s[:i], strings.Trim(s[i:], " \t")
+}
+
+// minKeyBody is the least a key blob holds after its type: one more SSH
+// wire string length. A blob of only the type header is not a key.
+const minKeyBody = 4
+
+// parseKeyFields parses "keytype base64 [comment]". The type may be a
+// signature-algorithm alias sshd accepts (rsa-sha2-512 for an ssh-rsa key);
+// the reported type is the one inside the blob. Whitespace other than space
+// and tab inside the base64 field is skipped, as sshd's decoder does.
 func parseKeyFields(line string) (authorizedKey, bool) {
-	fields := strings.Fields(line)
-	if len(fields) < 2 || !isKeyType(fields[0]) {
+	typ, rest := cutSSHField(line)
+	b64, comment := cutSSHField(rest)
+	blobType, ok := blobKeyType(typ)
+	if !ok || b64 == "" {
 		return authorizedKey{}, false
 	}
-	blob, err := base64.StdEncoding.DecodeString(fields[1])
-	if err != nil || !blobHasType(blob, fields[0]) {
+	compact := strings.Map(func(r rune) rune {
+		switch r {
+		case '\n', '\v', '\f', '\r':
+			return -1
+		}
+		return r
+	}, b64)
+	blob, err := base64.StdEncoding.DecodeString(compact)
+	if err != nil || !blobHasType(blob, blobType) || len(blob) < 4+len(blobType)+minKeyBody {
 		return authorizedKey{}, false
 	}
 	sum := sha256.Sum256(blob)
-	comment := ""
-	if len(fields) > 2 {
-		comment = cleanComment(strings.Join(fields[2:], " "), fields[1])
+	if comment != "" {
+		comment = cleanComment(strings.Join(strings.Fields(comment), " "), b64, compact)
 	}
 	return authorizedKey{
-		keyType:     fields[0],
+		keyType:     blobType,
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
 		comment:     comment,
 	}, true
 }
 
+// blobKeyType maps an authorized_keys type field to the type the key blob
+// must carry: itself for a key type name, the key type for the signature
+// algorithm names sshd also accepts there.
+func blobKeyType(name string) (string, bool) {
+	if !isKeyType(name) {
+		return "", false
+	}
+	switch name {
+	case "rsa-sha2-256", "rsa-sha2-512":
+		return "ssh-rsa", true
+	case "rsa-sha2-256-cert-v01@openssh.com", "rsa-sha2-512-cert-v01@openssh.com":
+		return "ssh-rsa-cert-v01@openssh.com", true
+	case "webauthn-sk-ecdsa-sha2-nistp256@openssh.com":
+		return "sk-ecdsa-sha2-nistp256@openssh.com", true
+	}
+	return name, true
+}
+
 // cleanComment makes a key comment safe to show: control and format runes
 // (terminal escapes, NUL, bidi overrides) become '?', secret shapes are
 // scrubbed, the key blob itself is replaced and the width is bounded.
-func cleanComment(comment, blob string) string {
-	comment = strings.ReplaceAll(trace.Scrub(printable(comment)), blob, "[key]")
+func cleanComment(comment string, blobs ...string) string {
+	comment = trace.Scrub(printable(comment))
+	for _, b := range blobs {
+		comment = strings.ReplaceAll(comment, b, "[key]")
+	}
 	return runewidth.Truncate(comment, maxCommentWidth, "...")
 }
 
@@ -198,6 +269,8 @@ func isKeyType(s string) bool {
 	switch {
 	case s == "ssh-rsa", s == "ssh-dss", s == "ssh-ed25519", s == "ssh-ed448", s == "ssh-xmss@openssh.com":
 		return true
+	case s == "rsa-sha2-256", s == "rsa-sha2-512", s == "webauthn-sk-ecdsa-sha2-nistp256@openssh.com":
+		return true
 	case strings.HasPrefix(s, "ecdsa-sha2-"):
 		return true
 	case strings.HasPrefix(s, "sk-") && strings.HasSuffix(s, "@openssh.com"):
@@ -240,7 +313,7 @@ func splitOptions(line string) (string, string) {
 		case line[i] == '"':
 			inQuote = !inQuote
 		case (line[i] == ' ' || line[i] == '\t') && !inQuote:
-			return line[:i], strings.TrimSpace(line[i:])
+			return line[:i], strings.TrimLeft(line[i:], " \t")
 		}
 	}
 	return line, ""
