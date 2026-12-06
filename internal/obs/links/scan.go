@@ -35,6 +35,10 @@ var now = time.Now
 // writing it, to interleave a second Scan.
 var beforeCommit func()
 
+// afterResolve, when set by a test, runs between resolving the transcript
+// path and opening it, to swap the file or a parent directory meanwhile.
+var afterResolve func()
+
 // format is how a harness's transcript is read.
 type format int
 
@@ -74,7 +78,7 @@ func Supported(tool string) bool {
 // not an error (0, 0, nil); an unsupported tool returns ErrUnsupportedTool.
 // The tables must exist (EnsureSchema). Scans of one session may run at
 // once: the first to commit wins and the other writes nothing (0, 0, nil).
-func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, err error) {
+func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, newErrors int, err error) {
 	if s.ID == "" {
 		return 0, 0, errors.New("scanning session links: empty session id")
 	}

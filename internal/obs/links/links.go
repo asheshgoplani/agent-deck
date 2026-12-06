@@ -50,6 +50,23 @@ const DefaultRetention = 90 * 24 * time.Hour
 // this package does not read.
 var ErrUnsupportedTool = errors.New("links: unsupported tool")
 
+// ErrOutsideRoots is returned by Scan, before anything is read or stored,
+// for a transcript path that is not absolute or whose symlink-resolved path
+// is not inside one of the allowed roots for the session's tool.
+var ErrOutsideRoots = errors.New("links: transcript is outside the allowed transcript roots")
+
+// ErrNotRegular is returned by Scan for a transcript path that is not a
+// regular file (a directory, FIFO, socket or device).
+var ErrNotRegular = errors.New("links: transcript is not a regular file")
+
+// Root is one directory a tool keeps its transcripts under, such as
+// ~/.claude/projects or ~/.codex/sessions. Scan reads a session's transcript
+// only when its real path is inside a Root of the session's tool.
+type Root struct {
+	Tool string
+	Dir  string
+}
+
 // Session identifies one agent-deck session and its transcript.
 type Session struct {
 	ID             string

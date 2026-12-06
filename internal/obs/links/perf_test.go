@@ -74,7 +74,7 @@ func TestPerf_Scan10MBTranscript(t *testing.T) {
 		func() { resetScanState(t, db) },
 		func() {
 			var err error
-			nl, ne, err = Scan(context.Background(), db, s)
+			nl, ne, err = Scan(context.Background(), db, rootsOf(s), s)
 			if err != nil {
 				t.Fatalf("Scan: %v", err)
 			}
@@ -106,7 +106,7 @@ func BenchmarkScan10MBTranscript(b *testing.B) {
 		b.StopTimer()
 		resetScanState(b, db)
 		b.StartTimer()
-		if _, _, err := Scan(context.Background(), db, s); err != nil {
+		if _, _, err := Scan(context.Background(), db, rootsOf(s), s); err != nil {
 			b.Fatal(err)
 		}
 	}

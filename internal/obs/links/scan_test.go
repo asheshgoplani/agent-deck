@@ -60,9 +60,15 @@ func appendFile(t *testing.T, path, s string) {
 	}
 }
 
+// rootsOf allows exactly the directory s's transcript is in, for s's tool:
+// the tests keep each transcript in its own temp dir.
+func rootsOf(s Session) []Root {
+	return []Root{{Tool: s.Tool, Dir: filepath.Dir(s.TranscriptPath)}}
+}
+
 func mustScan(t *testing.T, db *sql.DB, s Session) (int, int) {
 	t.Helper()
-	nl, ne, err := Scan(context.Background(), db, s)
+	nl, ne, err := Scan(context.Background(), db, rootsOf(s), s)
 	if err != nil {
 		t.Fatalf("Scan(%+v): %v", s, err)
 	}
@@ -442,16 +448,19 @@ func TestScanNeverWritesTranscript(t *testing.T) {
 func TestScanUnsupportedAndMissing(t *testing.T) {
 	db := openTestDB(t)
 	for _, tool := range []string{"hermes", "opencode", "shell", ""} {
-		_, _, err := Scan(context.Background(), db, Session{ID: "x", Tool: tool, TranscriptPath: copyFixture(t, "claude.jsonl")})
+		s := Session{ID: "x", Tool: tool, TranscriptPath: copyFixture(t, "claude.jsonl")}
+		_, _, err := Scan(context.Background(), db, rootsOf(s), s)
 		if !errors.Is(err, ErrUnsupportedTool) {
 			t.Fatalf("Scan(tool=%q) err = %v, want ErrUnsupportedTool", tool, err)
 		}
 	}
-	nl, ne, err := Scan(context.Background(), db, Session{ID: "x", Tool: "claude", TranscriptPath: filepath.Join(t.TempDir(), "gone.jsonl")})
+	gone := Session{ID: "x", Tool: "claude", TranscriptPath: filepath.Join(t.TempDir(), "gone.jsonl")}
+	nl, ne, err := Scan(context.Background(), db, rootsOf(gone), gone)
 	if err != nil || nl != 0 || ne != 0 {
 		t.Fatalf("Scan(missing file) = (%d, %d, %v), want (0, 0, nil)", nl, ne, err)
 	}
-	if _, _, err := Scan(context.Background(), db, Session{Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}); err == nil {
+	noID := Session{Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}
+	if _, _, err := Scan(context.Background(), db, rootsOf(noID), noID); err == nil {
 		t.Fatal("Scan with empty session id: want an error")
 	}
 }
@@ -567,7 +576,7 @@ func TestScanGeminiIncompleteDocumentKeepsCounts(t *testing.T) {
 			if err := os.WriteFile(s.TranscriptPath, []byte(tt.mangle(string(data))), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := Scan(context.Background(), db, s); err == nil {
+			if _, _, err := Scan(context.Background(), db, rootsOf(s), s); err == nil {
 				t.Fatal("Scan of an incomplete gemini document succeeded, want an error")
 			}
 			if got := errorCounts(t, db, s.ID); !equalCounts(got, want) {
@@ -663,7 +672,7 @@ func TestScanGeminiDocumentEdgeCases(t *testing.T) {
 			s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
 			data, _ := os.ReadFile(s.TranscriptPath)
 			write(t, s.TranscriptPath, string(data)+"\n"+tail)
-			if _, _, err := Scan(context.Background(), db, s); err == nil {
+			if _, _, err := Scan(context.Background(), db, rootsOf(s), s); err == nil {
 				t.Fatalf("Scan of a document followed by %q succeeded, want an error", tail)
 			}
 			if got := errorCounts(t, db, s.ID); len(got) != 0 {
@@ -708,7 +717,7 @@ func TestScanGeminiDocumentEdgeCases(t *testing.T) {
 		db := openTestDB(t)
 		s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
 		write(t, s.TranscriptPath, `{"messages":[Z]}`)
-		_, _, err := Scan(context.Background(), db, s)
+		_, _, err := Scan(context.Background(), db, rootsOf(s), s)
 		if err == nil {
 			t.Fatal("Scan of a malformed document succeeded")
 		}
