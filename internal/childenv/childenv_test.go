@@ -120,3 +120,12 @@ func TestSelfReexecFilter_StripsMallocStackLogging(t *testing.T) {
 	out := SelfReexecFilter([]string{"MallocStackLogging=lite", "PATH=/bin"})
 	assert.Equal(t, []string{"PATH=/bin"}, out)
 }
+
+// libmalloc reads MallocStackLogging* by exact name and macOS env names are
+// case-sensitive, so only the exact-case names turn stack logging on. Other
+// spellings belong to other programs and pass through (#3412 review).
+func TestFilterEnv_MallocStackLoggingMatchIsCaseSensitive(t *testing.T) {
+	in := []string{"mallocstacklogging=1", "MALLOCSTACKLOGGING=1", "MallocStackLogging=1"}
+	out := FilterEnv(in, "")
+	assert.Equal(t, []string{"mallocstacklogging=1", "MALLOCSTACKLOGGING=1"}, out)
+}

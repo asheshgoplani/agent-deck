@@ -26,6 +26,12 @@ const mallocStackLoggingPrefix = "MallocStackLogging"
 
 // isMallocStackLoggingEntry reports whether the KEY=VALUE entry kv sets a
 // MallocStackLogging* variable.
+//
+// The match is case-sensitive on purpose: environment names are
+// case-sensitive on macOS and libmalloc looks the variables up by their
+// exact names, so "mallocstacklogging=1" does not turn stack logging on and
+// is some other program's setting, which is passed through
+// (TestFilterEnv_MallocStackLoggingMatchIsCaseSensitive).
 func isMallocStackLoggingEntry(kv string) bool {
 	if !strings.HasPrefix(kv, mallocStackLoggingPrefix) {
 		return false
