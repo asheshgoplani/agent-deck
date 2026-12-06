@@ -77,7 +77,8 @@ one that does not hold a valid token, is replaced by a new token; agent-deck
 processes that start at the same time agree on one token. A token file
 that is a symlink, not a regular file, group- or world-accessible, or owned by
 another user is refused and the server does not start: remove it (a new token
-is written) or `chmod 600` it. Delete the file to rotate the token; every
+is written), or `chmod 600` it if it is your own file and only its mode is
+too open. Delete the file to rotate the token; every
 browser then has to open the new link. One file serves every profile and
 port, because the auth cookie belongs to the host, not the port.
 
@@ -91,7 +92,8 @@ once it has one; mint them again.
 To keep the old no-token behaviour on a loopback bind, pass `--no-auth`. It
 is unsafe: any local user or process on the machine can read your sessions,
 type into them and start new ones. Every start with `--no-auth` prints a
-multi-line `WARNING` on stderr and a warning in the TUI footer. `--no-auth`
+multi-line `WARNING` on stderr and a warning on its own TUI footer row
+(until Esc). `--no-auth`
 together with `--token` or `--token-file` is an error, and so is `--no-auth`
 with a non-loopback `--listen`, with or without `--insecure-bind`.
 `--insecure-bind` is unchanged: it only allows a non-loopback bind without a
