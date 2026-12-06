@@ -1,0 +1,213 @@
+package security
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+)
+
+// Hostile and edge-case authorized_keys input. The parser must never panic,
+// must report the forced-command flag the way sshd(8) reads the options
+// (auth-options.c: inside a quoted string only \" is an escape), and must
+// never return the key blob, the options or the command text.
+
+// edBlob is a well-formed ssh-ed25519 public key blob (fixture, not a key).
+var edBlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-ed25519", []byte(strings.Repeat("\x22", 32))))
+
+// tinyRSABlob is the shortest blob that passes the type check, short enough
+// that the comment truncation alone cannot hide it.
+var tinyRSABlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))
+
+type keyLineCase struct {
+	name    string
+	line    string
+	ok      bool
+	forced  bool
+	comment string
+}
+
+func keyLineCases() []keyLineCase {
+	k := "ssh-ed25519 " + edBlob
+	return []keyLineCase{
+		{name: "empty line", line: ""},
+		{name: "whitespace only", line: " \t \r "},
+		{name: "options only, no key", line: `no-pty,command="x"`},
+		{name: "options only, trailing space", line: `no-pty,command="x" `},
+		{name: "unterminated quote", line: `command="never closed ` + k + ` c`},
+		{name: "quote ending in a backslash", line: `command="x\" ` + k},
+		{name: "lone backslash in options at end of line", line: `no-pty\`},
+		{name: "lone backslash at end of comment", line: k + ` laptop\`, ok: true, comment: `laptop\`},
+		{name: "trailing comma", line: `no-pty, ` + k, ok: true},
+		{name: "trailing comma after command", line: `command="x", ` + k, ok: true, forced: true},
+		{name: "leading comma", line: `,command="x" ` + k, ok: true, forced: true},
+		{name: "only commas", line: `,,, ` + k, ok: true},
+		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true},
+		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: strings.Repeat("ab ", maxCommentWidth)[:maxCommentWidth-3] + "..."},
+		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap?top"},
+		{name: "terminal escape in comment", line: k + " \x1b[2J\x1b[31mroot\x9b", ok: true, comment: "?[2J?[31mroot?"},
+		{name: "command with escaped quotes", line: `command="echo \"hi, there\"",no-pty ` + k + ` c`, ok: true, forced: true, comment: "c"},
+		{name: "environment before command", line: `environment="A=B",command="x" ` + k, ok: true, forced: true},
+		{name: "command= inside an environment value", line: `environment="A=B,command=x" ` + k, ok: true},
+		{name: "uppercase COMMAND", line: `COMMAND="x" ` + k, ok: true, forced: true},
+		{name: "mixed case Command after no-pty", line: `no-pty,Command="x" ` + k, ok: true, forced: true},
+		{name: "commandx is not command", line: `commandx="x" ` + k, ok: true},
+		{name: "key with no comment", line: k, ok: true},
+		{name: "comment containing quotes", line: k + ` "quoted" it's`, ok: true, comment: `"quoted" it's`},
+		{name: "options without quotes", line: `no-pty,no-agent-forwarding ` + k + ` c`, ok: true, comment: "c"},
+		{name: "backslash-backslash inside command", line: `command="a\\b" ` + k, ok: true, forced: true},
+		// sshd reads \\" as a literal backslash then an escaped quote, so the
+		// whole run below is one environment value and there is no command.
+		{name: "escaped quote fakes a command", line: `environment="A=\\",command=\"x" ` + k, ok: true},
+		// Same reading: the key is valid for sshd and must still be reported.
+		{name: "escaped quote hides the key", line: `environment="A=\\",command=",no-pty ` + k, ok: true},
+		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: "[key]"},
+		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
+		{name: "blob of another type", line: "ssh-rsa " + edBlob},
+		{name: "escape sequence in key type", line: "ecdsa-sha2-\x1b[2J " + base64.StdEncoding.EncodeToString(keyBlob("ecdsa-sha2-\x1b[2J"))},
+	}
+}
+
+func TestParseAuthorizedKeyLineHostileInput(t *testing.T) {
+	for _, c := range keyLineCases() {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := parseAuthorizedKeyLine(strings.TrimSpace(c.line))
+			if ok != c.ok {
+				t.Fatalf("ok: want %v, got %v (%+v)", c.ok, ok, got)
+			}
+			if !ok {
+				return
+			}
+			if got.forced != c.forced {
+				t.Errorf("forced command: want %v, got %v", c.forced, got.forced)
+			}
+			if got.comment != c.comment {
+				t.Errorf("comment: want %q, got %q", c.comment, got.comment)
+			}
+			checkNoKeyMaterial(t, c.line, got)
+		})
+	}
+}
+
+// The option scanners are also called directly: no input may panic them.
+func TestOptionScannersNoPanic(t *testing.T) {
+	inputs := []string{"", `\`, `"`, `"\`, `command="x\`, `command="x\\`, `,`, `,,,`, `command=`, `"\"`}
+	for _, c := range keyLineCases() {
+		inputs = append(inputs, c.line)
+	}
+	for _, in := range inputs {
+		_ = hasForcedCommand(in)
+		opts, rest := splitOptions(in)
+		if len(opts)+len(rest) > len(in) {
+			t.Errorf("splitOptions(%q) grew the input: %q + %q", in, opts, rest)
+		}
+	}
+}
+
+// A second line for the same key without a forced command (or one whose
+// from= sshd skips) gives unrestricted access: the signal must say so.
+func TestAuthorizedKeysDuplicateKeyNotForcedWins(t *testing.T) {
+	k := "ssh-ed25519 " + edBlob
+	for name, data := range map[string]string{
+		"forced first":   `command="x" ` + k + "\n" + k + "\n",
+		"unforced first": k + "\n" + `command="x" ` + k + "\n",
+	} {
+		got := parseAuthorizedKeys([]byte(data), "~/.ssh/authorized_keys")
+		if len(got) != 1 {
+			t.Fatalf("%s: want one signal per fingerprint, got %d", name, len(got))
+		}
+		if f := got[0].Meta.ForcedCommand; f == nil || *f {
+			t.Errorf("%s: an unrestricted line exists, forced_command must be false, got %v", name, f)
+		}
+	}
+}
+
+// Keys past the read limit are not silently dropped: the probe reports it
+// could not check the whole file, and still returns what it parsed.
+func TestAuthorizedKeysOversizeFileIsReported(t *testing.T) {
+	home := t.TempDir()
+	first := "ssh-ed25519 " + edBlob + " first\n"
+	junk := strings.Repeat("a", maxAuthorizedKeysSize) + "\n"
+	last := "ssh-rsa " + tinyRSABlob + " hidden\n"
+	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), first+junk+last, 0o600)
+
+	got, err := AuthorizedKeys(Env{Home: home})
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("oversize authorized_keys: want a larger-than-limit error, got %v", err)
+	}
+	if len(got) != 1 || got[0].Meta.Comment != "first" {
+		t.Fatalf("want the key before the limit, got %v", keysOf(got))
+	}
+
+	rep := Collect(t.Context(), Env{GOOS: "linux", ProcRoot: t.TempDir(), Home: home, Runner: &fakeRunner{}, Now: func() time.Time { return now }})
+	for _, p := range rep.Probes {
+		if p.Name == probeAuthorizedKeys && (p.Status != ProbeUnavailable || !strings.Contains(p.Reason, "larger than")) {
+			t.Errorf("authorized_keys probe: want unavailable/larger than, got %+v", p)
+		}
+	}
+}
+
+// checkNoKeyMaterial asserts no returned text field holds the line's key
+// blob (or the type field when it carries control characters).
+func checkNoKeyMaterial(t *testing.T, line string, got authorizedKey) {
+	t.Helper()
+	if !strings.HasPrefix(got.fingerprint, "SHA256:") || len(got.fingerprint) != len("SHA256:")+43 {
+		t.Errorf("fingerprint shape %q", got.fingerprint)
+	}
+	for _, field := range []string{got.keyType, got.comment} {
+		for _, r := range field {
+			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+				t.Errorf("returned field %q carries control rune %U", field, r)
+			}
+		}
+	}
+	for _, tok := range strings.Fields(line) {
+		blob, err := base64.StdEncoding.DecodeString(tok)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(blob)
+		if "SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]) != got.fingerprint {
+			continue
+		}
+		for _, field := range []string{got.keyType, got.comment} {
+			if strings.Contains(field, tok) {
+				t.Errorf("returned field %q contains the key blob", field)
+			}
+		}
+	}
+}
+
+func FuzzParseAuthorizedKeysLine(f *testing.F) {
+	for _, c := range keyLineCases() {
+		if len(c.line) <= 4096 {
+			f.Add(c.line)
+		}
+	}
+	f.Fuzz(func(t *testing.T, line string) {
+		_ = hasForcedCommand(line)
+		_, _ = splitOptions(line)
+		if got, ok := parseAuthorizedKeyLine(strings.TrimSpace(line)); ok {
+			checkNoKeyMaterial(t, line, got)
+		}
+		for _, s := range parseAuthorizedKeys([]byte(line), "~/.ssh/authorized_keys") {
+			checkNoKeyMaterial(t, line, authorizedKey{keyType: s.Meta.KeyType, fingerprint: s.Meta.Fingerprint, comment: s.Meta.Comment})
+		}
+	})
+}
+
+// IPv6 sources start with ':' like an X display (":0") but are remote
+// logins; an IPv4-mapped public address must not be dropped.
+func TestIsRemoteHostIPv6IsNotAnXDisplay(t *testing.T) {
+	for host, want := range map[string]bool{
+		":0": false, ":0.0": false, ":10": false, "": false, "tmux(1234).%0": false,
+		"::1": true, "::ffff:203.0.113.7": true, "2001:db8::1": true, "203.0.113.7": true,
+	} {
+		if got := isRemoteHost(host); got != want {
+			t.Errorf("isRemoteHost(%q): want %v, got %v", host, want, got)
+		}
+	}
+}
