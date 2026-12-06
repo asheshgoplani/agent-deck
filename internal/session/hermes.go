@@ -381,7 +381,7 @@ func (i *Instance) buildHermesCommand(baseCommand string) string {
 
 	envPrefix := i.buildEnvSourceCommand()
 	if i.HermesHookGeneration != "" {
-		envPrefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(i.HermesHookGeneration) + "; "
+		envPrefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(i.HermesHookGeneration) + " && "
 	}
 
 	// AGENTDECK_* env injection is required for the shell hooks Hermes spawns
@@ -395,8 +395,7 @@ func (i *Instance) buildHermesCommand(baseCommand string) string {
 	// it needs shellescape's single quotes. ID is quoted as well (it is loaded
 	// from stored state without a charset check); Tool is guaranteed "hermes"
 	// by the guard above.
-	agentdeckEnvPrefix := fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-		shellescape.Quote(i.ID), shellescape.Quote(i.Title), i.Tool, shellescape.Quote(sessionProfileEnvValue()))
+	agentdeckEnvPrefix := i.agentDeckEnvAssignments(i.Tool)
 	envPrefix += agentdeckEnvPrefix
 
 	// Passthrough: custom command from CLI (not the bare name)
