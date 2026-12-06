@@ -49,7 +49,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.42" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.43" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
@@ -88,6 +88,28 @@ func initUpdateSettings() {
 	update.SetCheckIntervalDuration(settings.GetCheckInterval())
 	update.SetBridgeScriptInstaller(session.InstallBridgeScript)
 	update.SetConductorDirResolver(session.ConductorDir)
+	update.SetGitHubTokenFallback(storedGitHubToken)
+}
+
+// storedGitHubToken is a GitHub token the user already stored with
+// `agent-deck secret set GITHUB_TOKEN` (or GH_TOKEN) in the effective
+// profile, "" when there is none. The update check asks it last, after
+// GITHUB_TOKEN, GH_TOKEN and gh: a background service (the notify daemon,
+// a controller's nudge over ssh) usually has none of those. The value is
+// never printed or logged; a missing or unreadable store is "no token".
+func storedGitHubToken() string {
+	store, err := session.OpenConfiguredSecretStore(session.GetEffectiveProfile(""))
+	if err != nil {
+		return ""
+	}
+	for _, name := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		if v, err := store.Get(name); err == nil {
+			if t := strings.TrimSpace(string(v)); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
 }
 
 // initTelemetrySettings passes the config.toml [telemetry] section to the
@@ -658,6 +680,9 @@ func main() {
 			return
 		case "skill":
 			handleSkill(profile, args[1:])
+			return
+		case "secret", "secrets":
+			handleSecret(profile, args[1:])
 			return
 		case "mcp-proxy":
 			if helpRequested(args[1:]) {
@@ -1459,6 +1484,13 @@ func main() {
 		if notice := legacyTokenNotice(server.LegacyAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
 		}
+		// Someone guessing the owner token (a shared failed-auth lock
+		// started): tell the owner in the footer too, not only the log.
+		server.SetAuthLockNotice(func(text string) {
+			if p := tuiProgram.Load(); p != nil {
+				p.Send(ui.WebNoticeMsg{Text: "Web: " + text})
+			}
+		})
 		// The web UI is up once it listens: count it then, not when the
 		// long-running server exits. A failure before that counts as failed.
 		server.SetOnListening(func() { finishCLITelemetry(0) })
@@ -1602,6 +1634,8 @@ func main() {
 		)
 	}
 	p := tea.NewProgram(homeModel, programOptions...)
+	tuiProgram.Store(p)
+	defer tuiProgram.Store(nil)
 	// Unapproved worktree hooks are asked about in a TUI dialog (the TUI owns
 	// the terminal, so the git layer cannot prompt on stdin here).
 	git.SetScriptConsentPrompter(ui.NewHookTrustPrompter(p.Send))
@@ -1843,7 +1877,7 @@ var storeRootQuietCommands = map[string]bool{
 var commandRegistry = map[string]bool{
 	"add": true, "accounts": true, "harness": true, "limits": true, "doctor": true, "perf": true, "health": true, "list": true, "ls": true, "remove": true, "rm": true,
 	"rename": true, "mv": true, "status": true, "profile": true, "update": true,
-	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "mcp-proxy": true,
+	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
@@ -3715,6 +3749,27 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 	return append(output, '\n'), nil
 }
 
+// listProfileJSONRows is one profile's `list --json` rows (status pass
+// included), split into the array elements so `list --all --json` can join
+// the profiles into one array.
+func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance) ([]json.RawMessage, error) {
+	started := time.Now()
+	tmuxBefore := tmux.SubprocessStarts()
+	refresh, cached := session.CLIStatusCandidates(instances)
+	session.RefreshInstancesForCLIStatus(refresh)
+	output, err := buildListJSONRows(profileName, instances, all, cached, core.ReadStatusStamps(storage))
+	// Recorded like the single-profile pass and the registry's (#2331).
+	health.RecordStatusPass(time.Since(started), len(instances), tmux.SubprocessStarts()-tmuxBefore)
+	if err != nil {
+		return nil, err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(output, &rows); err != nil {
+		return nil, fmt.Errorf("splitting the rows of profile %q: %w", profileName, err)
+	}
+	return rows, nil
+}
+
 // handleListAllProfiles lists sessions from all profiles
 func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 	profiles, err := session.ListProfiles()
@@ -3729,27 +3784,10 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 	}
 
 	if jsonOutput {
-		type sessionJSON struct {
-			ID                string    `json:"id"`
-			ParentSessionID   string    `json:"parent_session_id,omitempty"`
-			ParentProjectPath string    `json:"parent_project_path,omitempty"`
-			Title             string    `json:"title"`
-			Path              string    `json:"path"`
-			Group             string    `json:"group"`
-			Tool              string    `json:"tool"`
-			Account           string    `json:"account"`
-			Command           string    `json:"command,omitempty"`
-			Profile           string    `json:"profile"`
-			CreatedAt         time.Time `json:"created_at"`
-			SSHHost           string    `json:"ssh_host,omitempty"`
-			SSHRemotePath     string    `json:"ssh_remote_path,omitempty"`
-			CodexSessionID    string    `json:"codex_session_id,omitempty"`
-			ClaudeSessionID   string    `json:"claude_session_id,omitempty"`
-			TranscriptPath    string    `json:"transcript_path,omitempty"`
-			ResolvedCodexHome string    `json:"resolved_codex_home,omitempty"`
-		}
-		// Non-nil so an empty result marshals as [] rather than null.
-		allSessions := []sessionJSON{}
+		// Every profile's rows come from buildListJSONRows, the builder of
+		// `-p <profile> list --json`, so the two shapes and statuses cannot
+		// drift. Non-nil so an empty result marshals as [] rather than null.
+		allSessions := []json.RawMessage{}
 
 		for _, profileName := range profiles {
 			storage, err := session.NewStorageWithProfile(profileName)
@@ -3767,28 +3805,15 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			if noArchived {
 				instances = session.FilterInstancesByArchive(instances, false)
 			}
-			transcripts := session.ListedTranscriptPaths(instances)
-			for _, inst := range instances {
-				allSessions = append(allSessions, sessionJSON{
-					ID:                inst.ID,
-					ParentSessionID:   inst.ParentSessionID,
-					ParentProjectPath: listParentProjectPath(inst, all),
-					Title:             inst.Title,
-					Path:              inst.ProjectPath,
-					Group:             inst.GroupPath,
-					Tool:              inst.Tool,
-					Account:           inst.Account,
-					Command:           inst.Command,
-					Profile:           profileName,
-					CreatedAt:         inst.CreatedAt,
-					SSHHost:           inst.SSHHost,
-					SSHRemotePath:     inst.SSHRemotePath,
-					CodexSessionID:    inst.CodexSessionID,
-					ClaudeSessionID:   inst.ClaudeSessionID,
-					TranscriptPath:    transcripts[inst],
-					ResolvedCodexHome: inst.ResolvedCodexHome(),
-				})
+			if len(instances) == 0 {
+				continue
 			}
+			rows, err := listProfileJSONRows(storage, profileName, instances, all)
+			if err != nil {
+				fmt.Printf("Error: failed to format JSON output: %v\n", err)
+				exitCLI(1)
+			}
+			allSessions = append(allSessions, rows...)
 		}
 
 		output, err := json.MarshalIndent(allSessions, "", "  ")
@@ -5218,6 +5243,7 @@ func printHelp() {
 	fmt.Println("  fleet            Detect and recover from a fleet-wide session death")
 	fmt.Println("  mcp              Manage MCP servers")
 	fmt.Println("  skill            Manage project skills")
+	fmt.Println("  secret           Store API keys for sessions (env = { KEY = \"secret:NAME\" })")
 	fmt.Println("  codex-hooks      Manage Codex notify hook integration")
 	fmt.Println("  gemini-hooks     Manage Gemini hook integration")
 	fmt.Println("  hermes-hooks     Manage Hermes Agent hook integration")

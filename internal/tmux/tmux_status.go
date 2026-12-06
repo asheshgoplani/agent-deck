@@ -337,6 +337,9 @@ func (s *Session) GetStatus() (string, error) {
 			// Not busy. Check for prompt indicators to distinguish YELLOW vs fall-through.
 			hasPrompt := s.hasPromptIndicator(content)
 			if hasPrompt {
+				// Record the observed activity timestamp so subsequent polls with
+				// unchanged window_activity skip redundant CapturePane calls.
+				s.stateTracker.lastActivityTimestamp = currentTS
 				// Respect acknowledgment: if user already acknowledged (e.g. by attaching),
 				// keep idle status. The prompt is still visible but the user is looking at it.
 				if s.stateTracker.acknowledged {
@@ -876,6 +879,28 @@ func (s *Session) ResetAcknowledged() {
 	s.lastStableStatus = "waiting"
 }
 
+// ReconcileAcknowledged atomically aligns acknowledgment with an observed
+// persisted status. It returns whether the acknowledgment changed.
+func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ensureStateTrackerLocked()
+	changed := s.stateTracker.acknowledged != ack
+	if !changed && !force {
+		return false
+	}
+	s.stateTracker.acknowledged = ack
+	s.resetPromptNoBusyHoldLocked()
+	if ack {
+		s.lastStableStatus = "idle"
+	} else {
+		s.stateTracker.waitingSince = time.Now()
+		s.lastStableStatus = "waiting"
+	}
+	return changed
+}
+
 // ApplySharedAcknowledged applies acknowledgment state replicated from SQLite.
 // Unlike Acknowledge/ResetAcknowledged, this only synchronizes the ack flag and
 // does not force an immediate status transition. GetStatus() will naturally map
@@ -1004,16 +1029,23 @@ func (s *Session) BackgroundWorkPending() bool {
 // Safe to call WITHOUT holding s.mu (acquires it
 // internally; releases it for the slow capture).
 func (s *Session) BackgroundWorkSince(notBefore time.Time) (work BackgroundWork, blocked bool, foregroundBusy bool) {
+	currentActivity := s.GetCachedWindowActivity()
 	s.mu.Lock()
 	if !s.isClaudeTool() {
 		s.mu.Unlock()
 		return BackgroundWork{}, false, false
 	}
-	if !s.bgWorkCheckedAt.IsZero() && time.Since(s.bgWorkCheckedAt) < bgWorkCacheTTL &&
-		!s.bgWorkCheckedAt.Before(notBefore) {
-		work, blocked, foregroundBusy = s.bgWork, s.bgWorkBlocked, s.bgWorkForegroundBusy
-		s.mu.Unlock()
-		return work, blocked, foregroundBusy
+	if !s.bgWorkCheckedAt.IsZero() && !s.bgWorkCheckedAt.Before(notBefore) {
+		freshTTL := time.Since(s.bgWorkCheckedAt) < bgWorkCacheTTL
+		paneQuiet := !s.bgWork.InFlight() && !s.bgWorkForegroundBusy &&
+			s.bgWorkPaneActivity > 0 &&
+			currentActivity == s.bgWorkPaneActivity &&
+			s.bgWorkCheckedAt.Sub(time.Unix(s.bgWorkPaneActivity, 0)) >= 2*time.Second
+		if freshTTL || paneQuiet {
+			work, blocked, foregroundBusy = s.bgWork, s.bgWorkBlocked, s.bgWorkForegroundBusy
+			s.mu.Unlock()
+			return work, blocked, foregroundBusy
+		}
 	}
 	s.mu.Unlock()
 
@@ -1039,6 +1071,7 @@ func (s *Session) BackgroundWorkSince(notBefore time.Time) (work BackgroundWork,
 	s.bgWorkForegroundBusy = foregroundBusy
 	s.bgWork, s.bgWorkBlocked = work, blocked
 	s.bgWorkCheckedAt = time.Now()
+	s.bgWorkPaneActivity = currentActivity
 	s.lastBackgroundWork, s.lastBackgroundBlocked = work, blocked
 	s.mu.Unlock()
 	return work, blocked, foregroundBusy
@@ -1578,6 +1611,62 @@ func (s *Session) InheritCachedSubstate(prev *Session) {
 	defer s.mu.Unlock()
 	if s.lastSubstate == SubstateNone {
 		s.lastSubstate, s.lastSubstateDetail, s.lastSubstateAt = sub, detail, at
+	}
+}
+
+// InheritQuietProbeState carries over prev's cached substate, activity
+// tracker, tool detection, and background-work cache to a freshly constructed
+// Session representing the same quiet tmux session on an unchanged forced
+// recheck (issue #3419). Because callers invoke this only when the hook
+// record, pane activity, title, and command are unchanged, carrying the
+// tracker lets GetStatus and BackgroundWorkSince skip redundant capture-pane
+// calls while window_activity has not moved.
+func (s *Session) InheritQuietProbeState(prev *Session) {
+	if prev == nil || prev == s || prev.TmuxName() != s.TmuxName() {
+		return
+	}
+	prev.mu.Lock()
+	sub, detail, subAt := prev.lastSubstate, prev.lastSubstateDetail, prev.lastSubstateAt
+	stable := prev.lastStableStatus
+	var trackerCopy *StateTracker
+	if prev.stateTracker != nil {
+		tc := *prev.stateTracker
+		if prev.stateTracker.spinnerTracker != nil {
+			sc := *prev.stateTracker.spinnerTracker
+			tc.spinnerTracker = &sc
+		}
+		trackerCopy = &tc
+	}
+	bgWork, bgBlocked, bgBusy := prev.bgWork, prev.bgWorkBlocked, prev.bgWorkForegroundBusy
+	bgCheckedAt, bgActivity := prev.bgWorkCheckedAt, prev.bgWorkPaneActivity
+	lastBG, lastBGBlocked := prev.lastBackgroundWork, prev.lastBackgroundBlocked
+	detTool, detAt := prev.detectedTool, prev.toolDetectedAt
+	prev.mu.Unlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastSubstate == SubstateNone {
+		s.lastSubstate, s.lastSubstateDetail, s.lastSubstateAt = sub, detail, subAt
+	}
+	if trackerCopy != nil && (s.stateTracker == nil || s.stateTracker.lastActivityTimestamp == 0) {
+		if s.stateTracker != nil {
+			// Preserve any acknowledgment already applied by ReconnectSessionLazy
+			// or UpdateHookStatus before this forced recheck.
+			trackerCopy.acknowledged = s.stateTracker.acknowledged
+			trackerCopy.acknowledgedAt = s.stateTracker.acknowledgedAt
+		}
+		s.stateTracker = trackerCopy
+		if s.lastStableStatus == "" {
+			s.lastStableStatus = stable
+		}
+	}
+	if s.bgWorkCheckedAt.IsZero() && !bgCheckedAt.IsZero() {
+		s.bgWork, s.bgWorkBlocked, s.bgWorkForegroundBusy = bgWork, bgBlocked, bgBusy
+		s.bgWorkCheckedAt, s.bgWorkPaneActivity = bgCheckedAt, bgActivity
+		s.lastBackgroundWork, s.lastBackgroundBlocked = lastBG, lastBGBlocked
+	}
+	if s.detectedTool == "" && detTool != "" {
+		s.detectedTool, s.toolDetectedAt = detTool, detAt
 	}
 }
 

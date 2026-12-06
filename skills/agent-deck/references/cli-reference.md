@@ -13,6 +13,7 @@ Complete reference for all agent-deck CLI commands.
 - [Worktree Commands](#worktree-commands)
 - [MCP Commands](#mcp-commands)
 - [Skill Commands](#skill-commands)
+- [Secret Commands](#secret-commands)
 - [Group Commands](#group-commands)
 - [Profile Commands](#profile-commands)
 - [Inbox Commands](#inbox-commands)
@@ -131,6 +132,8 @@ agent-deck ls  # Alias
 ```
 
 `--no-archived` leaves archived sessions out before any status work, so a poller that only needs live sessions (a dashboard polling `list --json --no-archived`) pays neither their status pass nor their encoding. Without it every session is listed, archived ones with `"archived": true`; the single-profile table shows the same live status in a `STATUS` column, `archived` for an archived session. Every row carries `archived_at`; it is the zero time `0001-01-01T00:00:00Z` when the session is not archived.
+
+`list --all --json` prints one array with the rows of every profile, each row exactly as `-p <profile> list --json` prints it (live `status`, `substate`, `archived`, `last_activity_at`, `profile` and the rest), so one call lists a whole host. A profile that cannot be loaded is skipped. The `list --all` table stays storage-only and needs no tmux.
 
 A live `list --json` captures every live pane with one tmux call per socket. When that call times out (a host too loaded to answer it), the listing does not fall back to one `capture-pane` per session: those rows carry `"status_source": "stale"`: status is the last one observed in this process (the default for a fresh process), `substate` is the last one seen or absent, and `--stats` reports how many panes were skipped as `captures_skipped` (absent when none).
 
@@ -1111,6 +1114,26 @@ agent-deck mcp attach <session> <mcp> [--global] [--restart]
 ```bash
 agent-deck mcp detach <session> <mcp> [--global] [--restart]
 ```
+
+## Secret Commands
+
+Store API keys and tokens once and refer to them from any env map as `secret:NAME`. Guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md).
+
+```bash
+agent-deck secret set openai                       # hidden prompt, typed twice
+pbpaste | agent-deck secret set anthropic          # or the value on stdin (one trailing newline dropped)
+agent-deck secret set gh --from-env GH_TOKEN       # or from a variable in this shell
+agent-deck secret list [--json]                    # names, backend, date; never values
+agent-deck secret rm openai
+agent-deck secret push openai gpu-box [--as oa]    # copy to a remote over ssh stdin
+```
+
+```toml
+[tools.codex]
+env = { OPENAI_API_KEY = "secret:openai" }
+```
+
+`secret:NAME` works in `[tools.X].env`, `[groups.X.claude].env`, `[conductors.X.claude].env`, `conductor setup --env` and `session restart --env KEY=secret:NAME`. The value goes only into a 0600 launch env file that the pane sources and then deletes, never into a command line, log or JSON. A re-run of the pane command outside agent-deck (tmux respawn) gets no secrets; restart from agent-deck. A value given as an argument (`secret set NAME VALUE`) is refused. Secrets are per profile (`-p`). Storage: macOS Keychain, Linux Secret Service (`secret-tool`) or a 0600 file in the profile dir; see `[secrets] backend` in the config reference. A missing secret leaves the variable unset with a pane warning; ssh (`--ssh`) and Docker-sandboxed sessions do not get `secret:` values (pane warning). Exit codes: 0 ok, 2 bad usage, bad name, empty value or not found, 1 other errors.
 
 ## Skill Commands
 

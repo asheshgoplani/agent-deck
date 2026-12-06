@@ -2,9 +2,9 @@
 
 [Back to the README](../../README.md)
 
-**Your AI agent command center**
+**Agent session manager**
 
-**Agent Deck is mission control for your AI coding agents.** Running Claude Code on ten projects, OpenCode on five more, another agent somewhere in the background? One terminal shows every session — running, waiting, or done — and one keystroke switches between them. Groups, search, forking, git worktrees, cost tracking, and a phone-controlled [conductor](conductor.md) keep a whole fleet manageable.
+**Run all your coding agents side by side, on your own machines.** Running Claude Code on ten projects, OpenCode on five more, Codex or Gemini CLI in the background? One terminal shows every session — running, waiting, or idle — and one keystroke switches between them. Groups, search, forking, git worktrees, cost tracking, and a [conductor](conductor.md) that reports to your chat app keep a whole fleet manageable.
 
 ## Documentation
 
@@ -23,6 +23,7 @@
 | [Skills](../../documentation/SKILLS.md) | User-level vs pool skills, authoring, attach/detach, when to use which tier |
 | [Watchdog](../../documentation/WATCHDOG.md) | Optional Python daemon that auto-restarts critical sessions and nudges stuck children |
 | [Watchers](../../documentation/WATCHERS.md) | Event-forwarding framework: doorbell model, built-in adapters, custom watchers, gotchas |
+| [Securing your setup](security.md) | Web tokens, Tailscale and proxies, remotes and SSH, chat bridges, file modes, updates, hooks and MCP, untrusted repos |
 | [Plug in any machine](../../docs/PLUG-IN-ANY-MACHINE.md) | Sandbox providers: make a fresh machine (Docker, your VMs) per session, the JSON contract, security |
 
 **References** — drill into specifics:
@@ -31,6 +32,7 @@
 |-------|---------------|
 | [CLI Reference](../../skills/agent-deck/references/cli-reference.md) | Commands, flags, scripting examples |
 | [Configuration](../../skills/agent-deck/references/config-reference.md) | config.toml, MCP setup, custom tools, socket pool, skills registry paths, docker |
+| [Passing secrets to sessions](secrets.md) | `agent-deck secret set`, `env = { KEY = "secret:NAME" }`, where values are stored, what it protects |
 | [Docker Sandbox](../../skills/agent-deck/references/sandbox.md) | Containers, overlays, custom images, troubleshooting |
 | [TUI Reference](../../skills/agent-deck/references/tui-reference.md) | Keyboard shortcuts, status indicators, navigation |
 | [Troubleshooting](../../skills/agent-deck/references/troubleshooting.md) | Common issues, debugging, recovery, uninstalling |
