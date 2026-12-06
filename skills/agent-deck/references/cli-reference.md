@@ -1640,7 +1640,15 @@ security` probes the host (and writes the signals to `trace.db`).
 agent-deck stats [sessions|costs|status|security|harnesses|errors] [--json|--markdown]
 agent-deck stats --tool claude,codex --group work --account acme --status waiting,error --since 24h
 agent-deck stats --all --json      # include archived sessions
+agent-deck stats collect [--print] # probe, scan links/errors, prune, write <profile>/obs/snapshot.json (0600)
+agent-deck stats --fleet [--from DIR] [--json|--markdown]   # every box's snapshot merged; local files only
 ```
+
+`stats collect` writes a scrubbed snapshot (numbers and metadata only; titles
+only with `[observability] snapshot_titles = true`); `stats --fleet` merges
+this box with `<profile>/obs/fleet/*.json`, marks boxes older than 30 minutes
+stale and puts any box's unsafe signal first. Details:
+[docs/reference/obs-fleet.md](../../../docs/reference/obs-fleet.md).
 
 `--json` is the whole `agent-deck.stats/v1` record for every view. Flags and
 schema: [docs/reference/stats.md](../../../docs/reference/stats.md); what each

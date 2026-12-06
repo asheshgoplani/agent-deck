@@ -273,8 +273,10 @@ are rare. A worst case where every record is a failed tool result takes about
 - The tables are created by `trace.db` schema v2, pruned by the startup
   retention run (`[observability] links_days`), and shown by `agent-deck
   stats errors` and in each session's `stats --json` record (read in bulk
-  with `AllLinks` and `AllErrors`). What still has to call `Scan` is the
-  collector (`stats collect`), with `TranscriptRoots(session.RecallRoots())`.
+  with `AllLinks` and `AllErrors`). `agent-deck stats collect` calls `Scan`
+  for every live Claude and Codex session, with
+  `TranscriptRoots(session.RecallRoots())` ([fleet reference](obs-fleet.md)).
+  Gemini and Pi sessions are not scanned by it yet.
 - Hermes (rows in its own `state.db`) and OpenCode (a tree of JSON files per
   session) are not read.
 - Claude subagent transcripts (`<uuid>/subagents/*.jsonl`) are not scanned.

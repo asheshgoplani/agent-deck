@@ -1517,6 +1517,7 @@ security_days        = 90   # days a security signal is kept after it was last s
 links_days           = 90   # days of session PR/review links and error counts
 trace_days           = 30   # days of trace spans and events
 security_alert_hours = 24   # how long a new high security signal shows as UNSAFE in `agent-deck stats`
+snapshot_titles      = false # fleet snapshot (`stats collect`): include scrubbed titles, working-on, groups, branches
 ```
 
 | Key | Type | Default | Description |
@@ -1526,6 +1527,7 @@ security_alert_hours = 24   # how long a new high security signal shows as UNSAF
 | `links_days` | int | `90` | Days of session PR/issue/review links (by first seen) and error counts (by last seen) in `trace.db` (`obs_session_link`, `obs_session_error`, see [obs-session-links](../../../docs/reference/obs-session-links.md)). `0` or unset means 90; a negative value turns pruning off. |
 | `trace_days` | int | `30` | Days of trace spans (by start) and events in `trace.db`; a trace left with neither goes too. `0` or unset means 30; a negative value turns pruning off. |
 | `security_alert_hours` | int | `24` | How long a new high security signal (first seen after the first probe run, still present) shows in the UNSAFE block at the top of `agent-deck stats`. `0`, unset or negative means 24. |
+| `snapshot_titles` | bool | `false` | Put session titles, "working on", groups and branches into the snapshot `agent-deck stats collect` writes for `stats --fleet` (see [obs-fleet](../../../docs/reference/obs-fleet.md)). They pass the trace scrubber even then. Off: the snapshot carries ids, tools, statuses, project path classes, numbers and kinds only. |
 
 ## [status] Section
 

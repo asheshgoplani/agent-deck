@@ -152,8 +152,8 @@ read (read-only, incrementally, only inside the tool's transcript roots):
 
 `agent-deck stats errors` lists the sessions with errors or links, and every
 session's JSON carries `links` and `errors`. The scanner that fills these
-tables runs from the collector (`stats collect`, next part of this layer);
-until then the view reads whatever is stored.
+tables runs from the collector, `agent-deck stats collect` (live Claude and
+Codex sessions); the view reads whatever it stored.
 
 ## Privacy
 
@@ -171,6 +171,9 @@ until then the view reads whatever is stored.
   option digests, process names) stays in `trace.db` and is not in the
   record.
 - Links are rebuilt from owner, repo and number; errors are enum kinds.
+- The fleet snapshot is narrower still: no titles unless you opt in, project
+  paths cut to two segments, no signal keys, no link URLs
+  ([fleet reference](../reference/obs-fleet.md#privacy)).
 - The JSON record is a fixed Go struct (no free-form maps), so every field it
   can carry is listed in the [reference](../reference/stats.md).
 
@@ -211,6 +214,7 @@ security_days        = 90
 links_days           = 90
 trace_days           = 30
 security_alert_hours = 24
+snapshot_titles      = false   # fleet snapshot: titles/working-on/groups/branches only when true
 ```
 
 The prune opens `trace.db` only when it already exists. Read-only `stats`
@@ -223,10 +227,34 @@ views store nothing.
 - [Security signals](../reference/obs-security-signals.md): probes, sources per OS, severities, diffing, privacy.
 - [Session links and errors](../reference/obs-session-links.md): transcript scanning, link and error kinds.
 - [Harness coverage](../reference/obs-harness-coverage.md): capture mode per harness and signal, the CI drift gate.
+- [Snapshots and the fleet view](../reference/obs-fleet.md): `stats collect`, the snapshot schema and privacy classes, `stats --fleet`, timers.
 - [Config keys](../reference/config-keys.md) and the [config reference](../../skills/agent-deck/references/config-reference.md#observability-section) for `[observability]`.
 
-## Still to come
+## Fleet: every box in one view
 
-- `stats collect`: one idempotent run that scans transcripts for links and
-  errors, probes security, prunes, and writes a scrubbed `snapshot.json`.
-- `stats --fleet`: every box's snapshot merged, with its freshness.
+Each box can write a small scrubbed snapshot of its record, and one box can
+show all of them:
+
+```bash
+agent-deck stats collect            # probe, scan links/errors, prune, write <profile>/obs/snapshot.json
+agent-deck stats --fleet            # this box + every <profile>/obs/fleet/<box>.json
+agent-deck stats --fleet --from ~/snapshots --json
+```
+
+- `stats collect` is idempotent and meant for a timer every 10 minutes (a
+  systemd user timer or a launchd agent; examples in the
+  [fleet reference](../reference/obs-fleet.md#run-stats-collect-every-10-minutes)).
+  Nothing installs one for you.
+- The snapshot (`agent-deck.snapshot/v1`, mode 0600) carries numbers and
+  metadata only: session ids, tools, statuses, account slots, project paths
+  cut to `~/<last two segments>`, tokens and estimated cost, error kinds, PR
+  repo and number, security signal kinds and severities. Titles, "working
+  on", groups and branches only with `[observability] snapshot_titles =
+  true`, scrubbed even then. Every field has a privacy class, pinned by a
+  golden test.
+- `stats --fleet` reads local files only (never ssh, never network): one
+  line per box with the age of its snapshot, boxes older than 30 minutes
+  marked `stale`, tokens and cost summed over all boxes, and any box's
+  unsafe security signal at the top.
+- Copying the snapshots between boxes is up to you; the reference shows a
+  forced-command ssh key that can only print the snapshot.
