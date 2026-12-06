@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Issue #3451: a tool defined in [tools.*] started without
@@ -106,28 +107,54 @@ func TestIssue3451_CustomToolProcessGetsAgentDeckEnv(t *testing.T) {
 }
 
 // The live-pane restart of a resumable [tools.*] tool respawns the pane with
-// its own command, not buildGenericCommand; it must carry the same env.
-func TestIssue3451_CustomToolRespawnGetsAgentDeckEnv(t *testing.T) {
+// its own command line, not buildGenericCommand's; it must carry the same env.
+// Runs a real tmux session: Start, then Restart with a bound conversation id.
+// The respawned pane also inherits the tmux session env agent-deck set after
+// the first start, so the id alone cannot tell the respawn line apart; the
+// tool's own [tools.X].env can, and the old respawn line dropped it.
+func TestIssue3451_CustomToolRestartGetsAgentDeckEnv(t *testing.T) {
+	skipIfNoTmuxBinary(t)
 	out := filepath.Join(t.TempDir(), "env.out")
-	probe := envProbeScript(t, out)
-	writeToolsEnvConfig(t, "[tools.envprobe]\ncommand = \""+probe+"\"\nresume_flag = \"--resume\"\n")
-	toolDef := GetToolDef("envprobe")
-	if toolDef == nil {
-		t.Fatal("[tools.envprobe] not loaded")
+	script := filepath.Join(t.TempDir(), "envprobe")
+	body := "#!/bin/sh\nenv | grep -E '^(AGENTDECK_|PROBE_TOOL_ENV=)' >> '" + out + "'\necho '---' >> '" + out + "'\nexec sleep 600\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
 	}
+	writeToolsEnvConfig(t, "[tools.envprobe]\ncommand = \""+script+"\"\nresume_flag = \"--resume\"\nenv = { PROBE_TOOL_ENV = \"from-tools-env\" }\n")
 
-	inst := NewInstanceWithTool("respawn", t.TempDir(), "envprobe")
-	inst.ID = "inst-3451-respawn"
-	inst.Command = probe
-	runLaunchCommand(t, inst.buildGenericRespawnCommand(toolDef, "conv-1"))
-
-	got, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatalf("probe never ran: %v", err)
+	inst := NewInstanceWithTool("restart probe", t.TempDir(), "envprobe")
+	inst.Command = script
+	t.Cleanup(func() { _ = inst.Kill() })
+	if err := inst.Start(); err != nil {
+		t.Fatal(err)
 	}
-	for _, want := range []string{"AGENTDECK_INSTANCE_ID=inst-3451-respawn\n", "AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n"} {
-		if !strings.Contains(string(got), want) {
-			t.Errorf("respawned tool env lacks %q; got:\n%s", strings.TrimSpace(want), got)
+	waitRuns := func(n int) string {
+		t.Helper()
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			data, _ := os.ReadFile(out)
+			if strings.Count(string(data), "---\n") >= n {
+				return string(data)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the tool ran %d time(s), want %d; got:\n%s", strings.Count(string(data), "---\n"), n, data)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	waitRuns(1)
+
+	inst.GenericSessionID = "conv-1"
+	if err := inst.Restart(); err != nil {
+		t.Fatal(err)
+	}
+	runs := strings.Split(waitRuns(2), "---\n")
+	for i, run := range runs[:2] {
+		phase := []string{"start", "restart"}[i]
+		for _, want := range []string{"AGENTDECK_INSTANCE_ID=" + inst.ID + "\n", "AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n", "PROBE_TOOL_ENV=from-tools-env\n"} {
+			if !strings.Contains(run, want) {
+				t.Errorf("%s: tool process env lacks %q; got:\n%s", phase, strings.TrimSpace(want), run)
+			}
 		}
 	}
 }
@@ -207,30 +234,39 @@ func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 	}
 }
 
-// One builder: a plain shell session's launch env and a custom tool's command
-// carry the same AGENTDECK_* names and values (#2817 / #3451).
-func TestIssue3451_ShellAndCustomToolShareEnvBuilder(t *testing.T) {
-	writeToolsEnvConfig(t, "[launch]\ninject_identity = false\n")
-	inst := NewInstanceWithTool("shared", t.TempDir(), "shell")
-	inst.ID = "inst-shared"
-	pairs := inst.agentDeckSessionEnv()
-	names := make([]string, 0, len(pairs))
-	for _, kv := range pairs {
-		name, _, _ := strings.Cut(kv, "=")
-		names = append(names, name)
-	}
-	want := []string{"AGENTDECK_INSTANCE_ID", "AGENTDECK_TITLE", "AGENTDECK_TOOL", "AGENTDECK_PROFILE"}
-	if strings.Join(names, ",") != strings.Join(want, ",") {
-		t.Fatalf("agentDeckSessionEnv names = %v, want %v", names, want)
-	}
-	if inst.tmuxSession == nil {
+// One env: the AGENTDECK_* variables a plain shell session is launched with
+// (#2817) are the ones a custom tool process gets (#3451), same values.
+func TestIssue3451_ShellAndCustomToolShareEnv(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "env.out")
+	probe := envProbeScript(t, out)
+	writeToolsEnvConfig(t, "[launch]\ninject_identity = false\n\n[tools.envprobe]\ncommand = \""+probe+"\"\n")
+
+	shell := NewInstanceWithTool("shared", t.TempDir(), "shell")
+	if shell.tmuxSession == nil {
 		t.Fatal("NewInstanceWithTool left no tmux session")
 	}
-	shellEnv := strings.Join(inst.interactiveShellEnv(), "\n") + "\n"
-	for _, kv := range pairs {
-		if !strings.Contains(shellEnv, kv+"\n") {
-			t.Errorf("shell launch env lacks %q: %s", kv, shellEnv)
+	tool := NewInstanceWithTool("shared", t.TempDir(), "envprobe")
+	tool.ID = shell.ID
+	tool.Command = probe
+	runLaunchCommand(t, tool.buildGenericCommand(tool.Command))
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+	for _, kv := range shell.interactiveShellEnv() {
+		name, value, _ := strings.Cut(kv, "=")
+		if name == "AGENTDECK_TOOL" {
+			value = "envprobe" // the one value that differs by design
 		}
+		names = append(names, name)
+		if !strings.Contains(string(got), name+"="+value+"\n") {
+			t.Errorf("custom tool env lacks %s=%s that a shell session gets; got:\n%s", name, value, got)
+		}
+	}
+	if len(names) < 4 {
+		t.Fatalf("shell launch env has only %v", names)
 	}
 }
 
@@ -243,17 +279,16 @@ func TestIssue3451_FailedEnvLayerStillStopsLaunch(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "env.out")
 	probe := envProbeScript(t, out)
 	writeToolsEnvConfig(t, "[shell]\ninit_script = \"false\"\n\n[tools.envprobe]\ncommand = \""+probe+"\"\nresume_flag = \"--resume\"\n")
-	toolDef := GetToolDef("envprobe")
-	if toolDef == nil {
+	if GetToolDef("envprobe") == nil {
 		t.Fatal("[tools.envprobe] not loaded")
 	}
 
 	inst := NewInstanceWithTool("chain", t.TempDir(), "envprobe")
 	inst.ID = "inst-3451-chain"
 	inst.Command = probe
+	inst.GenericSessionID = "conv-1"
 	builders := map[string]string{
-		"start":   inst.buildGenericCommand(inst.Command),
-		"respawn": inst.buildGenericRespawnCommand(toolDef, "conv-1"),
+		"start": inst.buildGenericCommand(inst.Command),
 	}
 	// Siblings: Hermes and Kimi add AGENTDECK_HOOK_GENERATION after the
 	// prelude; it ended in ";" and broke the chain the same way (review

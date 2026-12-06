@@ -63,7 +63,9 @@ func (i *Instance) agentDeckEnvAssignments(tool string) string {
 // commands: a [tools.*] tool's capture-resume line, or a builder whose line may
 // start with a warning. It goes right after buildEnvSourceCommand, whose chain
 // ends in "&& ": joining with "&&" too keeps that chain whole, so a failing env
-// layer still stops the launch instead of starting the tool without its env.
+// layer still stops a launch line that is one command after the prelude. (The
+// capture-resume line falls through to its fresh start after a failed
+// prelude; that predates these exports and is not changed here.)
 func (i *Instance) agentDeckEnvExports() string {
 	return "export " + quotedEnvPairs(i.agentDeckSessionEnv()) + " && "
 }
