@@ -2049,6 +2049,49 @@ tests:
   run:
     command: cd scripts/watchdog && python3 -m unittest test_watchdog.TestWaitingTooLong.test_live_mode_invokes_session_send -v
     expected: pass
+- id: status-history-wal-frames-per-change
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryWALFramesPerStatusChangeWithinBudget
+  purpose: "a status change with status_history adds at most 2 WAL pages over the same write without it (v1.16.44 added about 4.3: table leaf, two index leaves, sqlite_sequence); keeps the #3414 disk-churn fix"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryWALFramesPerStatusChangeWithinBudget -count=1 -v
+    expected: pass
+- id: status-history-migrates-legacy-table
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryMigratesLegacyAutoincrementTable
+  purpose: "Migrate rebuilds a v1.16.44 AUTOINCREMENT status_history in place: rows, readers' answers and prev_status chaining are kept, the sqlite_sequence row is gone, a second Migrate is a no-op"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryMigratesLegacyAutoincrementTable -count=1 -v
+    expected: pass
+- id: status-history-migrated-legacy-wal
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryMigratedLegacyTableWALWithinBudget
+  purpose: "a v1.16.44 database migrated by this build meets the same WAL pages per status change budget as a new one"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryMigratedLegacyTableWALWithinBudget -count=1 -v
+    expected: pass
+- id: status-history-legacy-binary-compat
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryLegacyBinaryOnMigratedDatabase
+  purpose: "a v1.16.44 binary sharing the migrated state.db (its schema statements, trigger writes and prune) fails nothing, does not bring back the real indexes and keeps every live session's newest row"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryLegacyBinaryOnMigratedDatabase -count=1 -v
 - id: rq11644-statedb-new-db-private
   added: '2026-12-06'
   task: fix-stats-security-false-alarms
