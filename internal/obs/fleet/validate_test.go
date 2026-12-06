@@ -269,7 +269,7 @@ func TestWriteSnapshotObsDir(t *testing.T) {
 // that is not a plain box name is not echoed.
 func TestLoadDirRefusesLinksAndWidePerms(t *testing.T) {
 	dir := t.TempDir()
-	writeSnap(t, dir, "ok.json", boxSnapshot("boxok", testNow, 1, false))
+	writeSnap(t, dir, "boxok.json", boxSnapshot("boxok", testNow, 1, false))
 	writeSnap(t, dir, "wide.json", boxSnapshot("boxw", testNow, 1, false))
 	require.NoError(t, os.Chmod(filepath.Join(dir, "wide.json"), 0o644))
 	writeSnap(t, dir, "gw.json", boxSnapshot("boxg", testNow, 1, false))

@@ -121,7 +121,7 @@ func resolveStatsProfileDir(profile string) (string, string, error) {
 // scan or prune is recorded as a problem step and the snapshot is still
 // written; only resolving the profile, building the record or writing the
 // file fails the run.
-func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet.Snapshot, string, error) {
+func runStatsCollect(ctx context.Context, profile string, now time.Time) (snap *fleet.Snapshot, path string, err error) {
 	start := time.Now()
 	resolved, profileDir, err := resolveStatsProfileDir(profile)
 	if err != nil {
@@ -137,7 +137,11 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	if err != nil {
 		return nil, "", fmt.Errorf("opening sessions of profile %q: %w", resolved, err)
 	}
-	defer storage.Close()
+	defer func() {
+		if cerr := storage.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing sessions of profile %q: %w", resolved, cerr))
+		}
+	}()
 
 	// "Is anything unsafe" is always answered: the security probe runs and
 	// stores its run (creating trace.db 0600 in the 0700 obs dir if
@@ -171,13 +175,13 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 		run.Problems = append(run.Problems, "retention")
 	}
 
-	snap, err := localSnapshot(ctx, profile, now)
+	snap, err = localSnapshot(ctx, profile, now)
 	if err != nil {
 		return nil, "", err
 	}
 	run.DurationMS = time.Since(start).Milliseconds()
 	snap.Collect = run
-	path := filepath.Join(profileDir, "obs", snapshotFileName)
+	path = filepath.Join(profileDir, "obs", snapshotFileName)
 	if err := fleet.WriteSnapshot(path, snap); err != nil {
 		return nil, "", fmt.Errorf("%w: %w", errCollectWrite, err)
 	}
@@ -262,7 +266,7 @@ func liveLinkTargets(instances []*session.Instance) []linkScanTarget {
 
 // scanLinkTargets scans each target's transcript into trace.db, which it
 // opens only when there is a target.
-func scanLinkTargets(ctx context.Context, targets []linkScanTarget, profileDir string) (int, int, error) {
+func scanLinkTargets(ctx context.Context, targets []linkScanTarget, profileDir string) (scannedN, failedN int, err error) {
 	if len(targets) == 0 {
 		return 0, 0, nil
 	}
@@ -270,7 +274,12 @@ func scanLinkTargets(ctx context.Context, targets []linkScanTarget, profileDir s
 	if err != nil {
 		return 0, 0, fmt.Errorf("opening trace.db: %w", err)
 	}
-	defer st.Close()
+	// trace.db was written: a failed close is reported, not dropped.
+	defer func() {
+		if cerr := st.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing trace.db: %w", cerr))
+		}
+	}()
 	roots := links.TranscriptRoots(session.RecallRoots())
 	scanned, failed := 0, 0
 	var errs []error

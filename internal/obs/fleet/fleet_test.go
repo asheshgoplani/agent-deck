@@ -151,7 +151,7 @@ func TestFleetLoadDirRefusesOddFiles(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub.json"), 0o700))
 	big := bytes.Repeat([]byte(" "), fleet.MaxSnapshotBytes+1)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "big.json"), big, 0o600))
-	writeSnap(t, dir, "ok.json", boxSnapshot("boxok", testNow, 1, false))
+	writeSnap(t, dir, "boxok.json", boxSnapshot("boxok", testNow, 1, false))
 
 	snaps, problems, err := fleet.LoadDir(dir)
 	require.NoError(t, err)

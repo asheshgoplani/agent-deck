@@ -134,6 +134,13 @@ func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
 			problems = append(problems, LoadProblem{File: shown, Reason: reasonOf(err)})
 			continue
 		}
+		// The file name is the box: a file naming another box inside
+		// would otherwise replace that box's record (the newest wins) and
+		// hide its signals.
+		if name != snap.Box+".json" {
+			problems = append(problems, LoadProblem{File: shown, Reason: ReasonBoxMismatch})
+			continue
+		}
 		snaps = append(snaps, snap)
 	}
 	return snaps, problems, nil

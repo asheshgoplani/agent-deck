@@ -27,13 +27,16 @@ const (
 	ReasonUnreadable       = "unreadable"
 	ReasonLocalBuildFailed = "local_build_failed"
 	ReasonWriteFailed      = "write_failed"
+	// ReasonBoxMismatch: a fleet file whose name is not <box>.json of the
+	// box it names; it cannot stand in for another box.
+	ReasonBoxMismatch = "box_mismatch"
 )
 
 // RejectReasons lists every reason a RejectError may carry.
 func RejectReasons() []string {
 	return []string{ReasonNotJSON, ReasonBadSchema, ReasonBadBox, ReasonMissingTakenAt, ReasonInvalidField,
 		ReasonTooLarge, ReasonNotRegular, ReasonSymlink, ReasonBadPermissions, ReasonWrongOwner,
-		ReasonUnreadable, ReasonLocalBuildFailed, ReasonWriteFailed}
+		ReasonUnreadable, ReasonLocalBuildFailed, ReasonWriteFailed, ReasonBoxMismatch}
 }
 
 // RejectError is a refused snapshot, file or directory. Its text is the
@@ -251,7 +254,3 @@ func validSession(x *SnapshotSession) bool {
 	}
 	return true
 }
-
-// ReasonBoxMismatch: a fleet file whose name is not <box>.json of the box
-// it names. Red stub: not yet refused.
-const ReasonBoxMismatch = "box_mismatch"

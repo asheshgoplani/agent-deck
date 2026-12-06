@@ -156,7 +156,7 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
   One field outside its allow-list rejects the whole file, with a fixed
   reason (`not_json`, `bad_schema`, `bad_box`, `missing_taken_at`,
   `invalid_field`, `too_large`, `not_regular_file`, `symlink`,
-  `bad_permissions`, `wrong_owner`, `unreadable`; for this box's own record
+  `bad_permissions`, `wrong_owner`, `unreadable`, `box_mismatch`; for this box's own record
   also `local_build_failed` and `write_failed`); the reason never quotes
   the file. Fields this version does not know are ignored and never
   carried. So a hand-edited or foreign file cannot put free text into any
@@ -183,12 +183,12 @@ reason (`local_build_failed`, or the allow-list's reason); a cached
 - An `UNSAFE` block on top with every box's active new high security signal
   (box, kind, change, first seen); boxes with such a signal sort first,
   then boxes with any other high signal.
-- A box seen twice (by box name and profile) counts once, the newest
-  snapshot winning; this box's live record wins over an old copy of itself.
-  The match is by name: a copy of this box stored under another name (an
-  ssh alias that differs from the host name) shows as a second box, so a
-  hub collector should not copy the hub's own snapshot into the fleet
-  directory.
+- A fleet file must be named `<box>.json` after the `box` inside it;
+  any other file is refused with reason `box_mismatch`, so one box's file
+  cannot stand in for another box and hide its signals. Name each file
+  after the snapshot's `box` (the host name), not the ssh alias.
+- This box's live record wins over a copy of itself in the directory
+  (same box name and profile); the copy is not counted twice.
 - The directory must not be a symlink (`stats --fleet` exits 1 with reason
   `symlink`). It is opened once and every file is opened relative to it
   without following a symlink. Files that cannot be used (a symlink, not a
@@ -241,7 +241,8 @@ snapshot onto one hub box into `<profile>/obs/fleet/<box>.json`:
   itself refresh the snapshot.
 - On the hub, a collector that runs `ssh <box-alias>` with no command, checks
   the JSON is `agent-deck.snapshot/v1`, and writes it to
-  `<profile>/obs/fleet/<box>.json` with mode 0600 in a directory only it
+  `<profile>/obs/fleet/<box>.json`, `<box>` being the snapshot's own `box`
+  field (not the ssh alias; `stats --fleet` refuses a mismatch), with mode 0600 in a directory only it
   can write (`stats --fleet` rejects files that group or others can read
   or write, or that another user owns).
 
