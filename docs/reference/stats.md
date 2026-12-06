@@ -24,6 +24,14 @@ it to schema v2, when needed) and the option digest key in
 `<profile>/obs/security-digest.key`, then prints the record. Every other
 view reads what the last probe run stored.
 
+A new `trace.db` is created `0600` without following a link at its own path
+(an existing one is tightened to `0600`, anything other than a regular file is
+refused). The profile directory itself is trusted like `state.db` beside it:
+a process of the same user that replaces the profile directory, or a parent of
+it, with a symlink can redirect where `trace.db` is opened. That needs write
+access the user's own processes already have, and crosses no user or
+privilege boundary.
+
 ## Views
 
 | view | shows |

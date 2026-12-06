@@ -107,9 +107,14 @@ func TestHarnessesBlock(t *testing.T) {
 		t.Fatalf("antigravity tokens mode = %q, want none", got["antigravity"].Tokens)
 	}
 	out := render(t, r, "harnesses", stats.FormatText)
+	// Antigravity: status from hooks (#3416), no usage reader (none).
 	line := lineWith(out, "antigravity")
-	if line == "" || !strings.Contains(line, "none") || !strings.Contains(line, "pane") {
+	if line == "" || !strings.Contains(line, "none") || !strings.Contains(line, "exact") {
 		t.Fatalf("harnesses view row for antigravity = %q:\n%s", line, out)
+	}
+	// A pane-only tool shows its pane modes.
+	if line := lineWith(out, "shell"); line == "" || !strings.Contains(line, "pane") {
+		t.Fatalf("harnesses view row for shell = %q:\n%s", line, out)
 	}
 	js := render(t, r, "harnesses", stats.FormatJSON)
 	if !strings.Contains(js, `"harnesses"`) || !strings.Contains(js, `"working_on"`) {

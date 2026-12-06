@@ -24,8 +24,33 @@ var (
 	lastShortTime = regexp.MustCompile(`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}`)
 )
 
-// lastPseudoUsers are wtmp records that are not logins.
+// lastPseudoUsers are the user column of wtmp records that are not logins.
+// Such a record is skipped only in its own shape (isPseudoRecord): a real
+// account named "shutdown" or "reboot" that logs in from a tty still counts.
 var lastPseudoUsers = map[string]bool{"reboot": true, "shutdown": true, "runlevel": true, "wtmp": true}
+
+// isPseudoRecord reports a `last` system record: "reboot system boot",
+// "shutdown system down", "runlevel (to lvl 5)", "wtmp begins", and macOS
+// "reboot ~" / "shutdown ~".
+func isPseudoRecord(fields []string) bool {
+	if !lastPseudoUsers[fields[0]] {
+		return false
+	}
+	switch tty := fields[1]; {
+	case tty == "system", tty == "~", tty == "begins", strings.HasPrefix(tty, "(to"):
+		return true
+	}
+	return false
+}
+
+// multiplexerHost matches the exact pseudo-host tmux writes for a window,
+// "tmux(<pid>).%<pane>". GNU screen writes "<origin>:S.<window>": from a
+// local tty or display the origin starts with ':' (":pts/1:S.0") and
+// isRemoteHost already treats it as local; from a remote session the origin
+// is that remote host, a remote source. Only the exact tmux shape is
+// matched: a prefix or suffix match would let a remote host whose reverse
+// DNS starts with "screen" or "tmux(" (or ends in ":S.<n>") hide its login.
+var multiplexerHost = regexp.MustCompile(`^tmux\([0-9]+\)\.%[0-9]+$`)
 
 // Logins returns the remote logins recorded since env.Since, one signal per
 // login: user, source class (never the address itself) and time. Linux runs
@@ -57,12 +82,12 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		line := sc.Text()
-		at, idx, ok := lastLineTime(line, loc, now)
+		at, idx, minuteOnly, ok := lastLineTime(line, loc, now)
 		if !ok {
 			continue
 		}
 		fields := strings.Fields(line[:idx])
-		if len(fields) < 2 || lastPseudoUsers[fields[0]] {
+		if len(fields) < 2 || isPseudoRecord(fields) {
 			continue
 		}
 		host := ""
@@ -72,7 +97,17 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 		if !isRemoteHost(host) {
 			continue
 		}
-		if !since.IsZero() && at.Before(since) {
+		// A minute-only time (macOS `last`) reads as hh:mm:00: compare it
+		// with the start of since's minute, or a login later in that minute
+		// than the previous run falls between two runs. The key dedupes a
+		// login both runs list.
+		// Second-precision times likewise compare with the start of since's
+		// second.
+		cutoff := since.Truncate(time.Second)
+		if minuteOnly {
+			cutoff = since.Truncate(time.Minute)
+		}
+		if !since.IsZero() && at.Before(cutoff) {
 			continue
 		}
 		class := classifyHost(host)
@@ -91,19 +126,19 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 }
 
 // lastLineTime finds and parses the login time on a `last` line and
-// returns where it starts.
-func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, int, bool) {
+// returns where it starts and whether it has minute precision only.
+func lastLineTime(line string, loc *time.Location, now time.Time) (at time.Time, idx int, minuteOnly, ok bool) {
 	if m := lastLongTime.FindStringIndex(line); m != nil {
 		t, err := time.ParseInLocation("Mon Jan _2 15:04:05 2006", line[m[0]:m[1]], loc)
-		return t, m[0], err == nil
+		return t, m[0], false, err == nil
 	}
 	m := lastShortTime.FindStringIndex(line)
 	if m == nil {
-		return time.Time{}, 0, false
+		return time.Time{}, 0, false, false
 	}
 	t, err := time.ParseInLocation("Mon Jan _2 15:04", line[m[0]:m[1]], loc)
 	if err != nil {
-		return time.Time{}, 0, false
+		return time.Time{}, 0, false, false
 	}
 	// No year: this year, unless that lands in the future (then last year).
 	nowIn := now.In(loc)
@@ -111,13 +146,13 @@ func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, in
 	if t.After(nowIn.Add(24 * time.Hour)) {
 		t = t.AddDate(-1, 0, 0)
 	}
-	return t, m[0], true
+	return t, m[0], true, true
 }
 
 // isRemoteHost reports whether a `last` host column is a remote source:
 // not empty (local tty), not an X display (":0") and not a multiplexer
-// pseudo-host. An IP address is always remote: IPv6 sources ("::1",
-// "::ffff:203.0.113.7") also start with ':'.
+// pseudo-host in its exact shape (multiplexerHost). An IP address is always
+// remote: IPv6 sources ("::1", "::ffff:203.0.113.7") also start with ':'.
 func isRemoteHost(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return true
@@ -125,7 +160,7 @@ func isRemoteHost(host string) bool {
 	if host == "" || strings.HasPrefix(host, ":") {
 		return false
 	}
-	return !strings.HasPrefix(host, "tmux(") && !strings.HasPrefix(host, "screen")
+	return !multiplexerHost.MatchString(host)
 }
 
 // failedAuthLine matches an sshd log line for one failed authentication in

@@ -128,7 +128,7 @@ func TestDriftCatchesFakeHarness(t *testing.T) {
 }
 
 func TestSuggestRow(t *testing.T) {
-	want := `{Harness: "fakeharness", Status: Pane, Transitions: Pane, Tokens: None, Cost: None, WorkingOn: Pane, Links: None, Errors: Pane}`
+	want := `{Harness: "fakeharness", Status: Pane, Transitions: Pane, Tokens: None, Cost: None, WorkingOn: Pane, Links: None, Errors: None}`
 	if got := SuggestRow("fakeharness"); got != want {
 		t.Errorf("SuggestRow = %s\nwant %s", got, want)
 	}
@@ -140,18 +140,18 @@ func TestCoverageMatrix(t *testing.T) {
 	X, S, T, P, N := Exact, SSE, Transcript, Pane, None
 	want := map[string][7]Mode{
 		//            status transitions tokens cost working_on links errors
-		"claude":      {X, X, T, T, X, T, X},
-		"codex":       {X, X, T, T, X, T, X},
-		"gemini":      {X, X, T, T, X, T, P},
-		"hermes":      {X, X, T, T, X, T, P},
-		"pi":          {X, X, T, T, X, T, P},
-		"opencode":    {S, S, T, T, S, T, S},
-		"antigravity": {P, P, N, N, P, N, P},
-		"kimi":        {X, X, N, N, X, N, P},
-		"cursor":      {X, X, N, N, X, N, P},
-		"copilot":     {P, P, N, N, P, N, P},
-		CustomHarness: {P, P, N, N, P, N, P},
-		"shell":       {P, P, N, N, P, N, P},
+		"claude":      {X, X, T, T, X, T, T},
+		"codex":       {X, X, T, T, X, T, T},
+		"gemini":      {X, X, T, T, X, T, T},
+		"hermes":      {X, X, T, T, X, N, N},
+		"pi":          {X, X, T, T, X, T, T},
+		"opencode":    {S, S, T, T, S, N, N},
+		"antigravity": {X, X, N, N, X, N, N},
+		"kimi":        {X, X, N, N, X, N, N},
+		"cursor":      {X, X, N, N, X, N, N},
+		"copilot":     {P, P, N, N, P, N, N},
+		CustomHarness: {P, P, N, N, P, N, N},
+		"shell":       {P, P, N, N, P, N, N},
 	}
 	for name, modes := range want {
 		row, ok := Lookup(name)

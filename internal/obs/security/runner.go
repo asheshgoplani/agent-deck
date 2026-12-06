@@ -49,7 +49,7 @@ func lookProbe(name string) (string, error) {
 }
 
 // ExecRunner runs probe commands on the host with a minimal environment
-// (a fixed PATH, TZ and LC_ALL=C only): the probes are read-only system
+// (a fixed PATH, TZ=UTC and LC_ALL=C only): the probes are read-only system
 // tools looked up only in probeSearchPath, and nothing from the caller's
 // environment needs to reach them.
 type ExecRunner struct {
@@ -84,11 +84,10 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 		return nil, fmt.Errorf("running %s: %w", name, err)
 	}
 	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: fixed probe names (last, journalctl, lsof) chosen by this package, resolved in probeSearchPath only
-	env := []string{"LC_ALL=C", "PATH=" + probeSearchPath}
-	if tz, ok := os.LookupEnv("TZ"); ok {
-		env = append(env, "TZ="+tz)
-	}
-	cmd.Env = env
+	cmd.Env = probeEnv()
+	// After the timeout kills the probe, stop waiting for a child that
+	// still holds stdout open: the timeout bounds Run, not only the probe.
+	cmd.WaitDelay = probeWaitDelay
 	limit := r.MaxOutput
 	if limit <= 0 {
 		limit = maxProbeOutput
@@ -104,3 +103,16 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 	}
 	return out.buf.Bytes(), nil
 }
+
+// probeEnv is the whole environment of a probe command. TZ is always UTC,
+// never the caller's: `last` prints local wall-clock times with no zone,
+// which read back in another zone (a DST fall-back hour, or a POSIX TZ
+// string Go cannot load and silently treats as UTC) shift by hours and drop
+// logins as older than the previous run. Parsed in UTC (Env.location) they
+// are exact; journalctl's short-iso times carry their offset either way.
+func probeEnv() []string {
+	return []string{"LC_ALL=C", "PATH=" + probeSearchPath, "TZ=UTC"}
+}
+
+// probeWaitDelay bounds the wait for a killed probe's leftover children.
+const probeWaitDelay = time.Second
