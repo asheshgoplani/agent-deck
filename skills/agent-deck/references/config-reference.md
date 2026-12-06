@@ -1504,17 +1504,28 @@ Read the journal with `agent-deck session metrics <id> --json` (per session) or 
 
 ## [observability] Section
 
-Retention for the local observability data in the profile's `state.db`.
-Nothing leaves the machine.
+Retention for the local observability data of each profile: the status
+history in `state.db`, and the security signals, session links and errors,
+and trace spans and events in `trace.db`. agent-deck prunes once when the TUI
+or web server starts, next to the cost-event purge. Nothing leaves the
+machine. Guide: [observability](../../../docs/guide/observability.md).
 
 ```toml
 [observability]
-status_history_days = 30   # days of session status history to keep
+status_history_days  = 30   # days of session status history to keep
+security_days        = 90   # days a security signal is kept after it was last seen
+links_days           = 90   # days of session PR/review links and error counts
+trace_days           = 30   # days of trace spans and events
+security_alert_hours = 24   # how long a new high security signal shows as UNSAFE in `agent-deck stats`
 ```
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Older rows are pruned when the TUI or web server starts; each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
+| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
+| `security_days` | int | `90` | Days a host security signal (`trace.db` table `obs_security_signal`, see [obs-security-signals](../../../docs/reference/obs-security-signals.md)) is kept after the last probe run that saw it. `0` or unset means 90; a negative value turns pruning off. |
+| `links_days` | int | `90` | Days of session PR/issue/review links (by first seen) and error counts (by last seen) in `trace.db` (`obs_session_link`, `obs_session_error`, see [obs-session-links](../../../docs/reference/obs-session-links.md)). `0` or unset means 90; a negative value turns pruning off. |
+| `trace_days` | int | `30` | Days of trace spans (by start) and events in `trace.db`; a trace left with neither goes too. `0` or unset means 30; a negative value turns pruning off. |
+| `security_alert_hours` | int | `24` | How long a new high security signal (first seen after the first probe run, still present) shows in the UNSAFE block at the top of `agent-deck stats`. `0`, unset or negative means 24. |
 
 ## [status] Section
 

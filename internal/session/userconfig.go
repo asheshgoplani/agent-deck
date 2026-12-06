@@ -307,7 +307,9 @@ type UserConfig struct {
 	Costs CostsSettings `toml:"costs,omitempty"`
 
 	// Observability defines retention for the local observability data
-	// ([observability]), such as the state.db status history.
+	// ([observability]): the state.db status history and the trace.db
+	// security signals, session links and errors, and trace spans and
+	// events; and the stats UNSAFE alert window.
 	Observability ObservabilitySettings `toml:"observability,omitempty"`
 
 	// SystemStats defines system stats display settings (CPU, RAM, etc.)

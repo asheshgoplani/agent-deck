@@ -9,9 +9,13 @@ ports listen, and which secret files are readable by other users. It records
 file contents, key material, env values, raw source addresses or absolute paths
 outside your home directory.
 
-Status: the collector and its table ship first. Wiring it into the per-profile
-`trace.db`, the stats collect run and the security view of the planned stats
-command comes in later slices of the observability plan.
+The table lives in the per-profile `trace.db` (schema v2 creates it).
+`agent-deck stats security` runs the probes and stores their result
+(`StoreRun`); every other `stats` view and `GET /api/stats` read it without
+probing (`ReadSnapshot`), and the default view shows an UNSAFE block for new
+high signals. Retention: `[observability] security_days` (90 days after a
+run last saw a signal). How to read it:
+[observability guide](../guide/observability.md#security-signals).
 
 ## Signals
 

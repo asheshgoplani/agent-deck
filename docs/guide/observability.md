@@ -3,41 +3,157 @@
 [Back to the README](../../README.md) . [Guide index](README.md)
 
 `agent-deck stats` answers "what is every session doing, what did it use and
-cost, and how long has it been in its state" for one profile, from local data
-only. It is read-only, needs no network and never calls tmux. Flags and the
-JSON schema: [stats reference](../reference/stats.md).
+cost, how long has it been in its state, which PRs did it touch, what went
+wrong, and is anything on this host unsafe" for one profile, from local data
+only. Every view except `stats security` is read-only, needs no network and
+never calls tmux. Flags and the JSON schema: [stats reference](../reference/stats.md).
 
 ```bash
-agent-deck stats                 # one line per session, sorted by status then activity
+agent-deck stats                 # one line per session; an UNSAFE block first when needed
 agent-deck stats costs           # tokens and estimated cost per project, account and tool
 agent-deck stats status          # sessions per status, time in each status today
+agent-deck stats security        # probe the host now, store the signals, show what is new
+agent-deck stats harnesses       # what each harness can report
+agent-deck stats errors          # error kinds and PR/issue/review links per session
 agent-deck stats --json          # the whole record, schema agent-deck.stats/v1
 agent-deck -p work stats --tool claude --since 24h --markdown
 ```
 
+The web server serves the same record at `GET /api/stats` (see
+[Web API](#web-api)).
+
+## Where the data lives
+
+Each profile keeps two local SQLite files; nothing leaves the machine.
+
+| store | holds | written by |
+|---|---|---|
+| `state.db` | sessions, `cost_events` (tokens and cost), `status_changes` (latest status), `status_history` (every status change) | agent-deck as it runs |
+| `trace.db` (0600) | trace spans and events, and since schema v2 the security signals (`obs_security_signal`) and session links and errors (`obs_session_link`, `obs_session_error`) | `trace ingest`, `stats security`, the link scanner |
+
+`trace.db` moves from schema v1 to v2 the first time a writer opens it (an
+additive, forward-only migration that only creates tables). `stats` opens
+both files read-only and never creates them, so an older `trace.db` simply
+shows no security, link or error data until something writes to it.
+
 ## What is captured, per harness
 
 agent-deck learns about a session through hooks (or the pane, for tools
-without hooks), and reads token usage from the tool's own transcript. What
-each harness gives today:
+without hooks), and reads token usage from the tool's own transcript.
+`agent-deck stats harnesses` prints the registry behind this, with how many
+sessions use each harness; the full table and its CI drift gate are in
+[harness coverage](../reference/obs-harness-coverage.md).
 
-| harness | status and transitions | tokens and model | cost | "working on" | capture path |
+| harness | status and transitions | tokens and model | cost | links | errors |
 |---|---|---|---|---|---|
-| Claude | hooks (exact) | transcript usage | priced estimate; subscription accounts also show plan limit % | title, task description, substate, branch | hooks + transcript |
-| Codex | hooks + notify | transcript `token_count` | priced estimate | title, description | hooks + transcript |
-| Gemini | hooks | transcript usage | priced estimate | title | hooks + transcript |
-| Hermes | hooks | transcript usage | depends on the provider; may be tokens only | title | hooks + transcript |
-| Pi | hooks | transcript usage | depends on the provider | title | hooks + transcript |
-| OpenCode | SSE | transcript usage | priced estimate | title | SSE + transcript |
-| Antigravity | pane status | none yet | none | title | pane |
-| Kimi | hooks | none yet | none | title | hooks |
-| Cursor, Copilot | pane | none | none | title | pane |
-| custom tools, shell, others | pane | none | none | title | pane |
+| Claude | hooks (exact) | transcript usage | priced estimate; subscription accounts also show plan limit % | transcript | hooks |
+| Codex | hooks + notify | transcript `token_count` | priced estimate | transcript | hooks |
+| Gemini | hooks | transcript usage | priced estimate | transcript | pane |
+| Hermes, Pi | hooks | transcript usage | depends on the provider; may be tokens only | transcript | pane |
+| OpenCode | SSE | transcript usage | priced estimate | transcript | SSE |
+| Antigravity, Copilot | pane | none yet | none | none | pane |
+| Kimi, Cursor | hooks | none yet | none | none | pane |
+| custom tools, shell, others | pane | none | none | none | pane |
 
-Token counts reach `stats` through the cost store (`cost_events` in the
-profile's `state.db`). Where a harness has no usage source, its sessions show
-`n/a`, never `0` or `$0`: unknown is not zero. A session that did report usage
-but none in a window shows a real `0` for that window.
+"Working on" is always built from metadata: title, task description,
+substate and branch.
+
+Unknown is not zero. A session whose harness cannot report tokens or cost
+(the registry says `none`) prints `n/a` in those columns, whatever rows
+exist; so does a session with no usage events at all. A session that did
+report usage but none in a window shows a real `0` for that window.
+User-defined tools are not forced to `n/a`, because a wrapper declared with
+`compatible_with` reports like the harness it wraps.
+
+## How to read `stats`
+
+The first line is the summary for this box and profile: session counts per
+status, tokens today and over 7 days (input + output), the estimated 7-day
+cost, and how many sessions have no usage data. When a new high security
+signal is active, an `UNSAFE` block comes before it (see
+[Security signals](#security-signals)).
+
+Each session row then shows:
+
+| column | meaning |
+|---|---|
+| STATUS | waiting, error, running, starting, queued, idle, stopped (this is also the sort order) |
+| FOR | how long the session has been in that status |
+| TOOL, TITLE, GROUP, ACCOUNT, BRANCH | session metadata |
+| WORKING ON | task description (or title), substate and branch |
+| TOKENS TODAY, TOKENS 7D | input + output tokens; `n/a` when the harness reports none |
+| COST 7D | estimated cost at API prices; `sub` marks a subscription account, where the figure is what the tokens would cost, not what you pay; `n/a` when the harness has no cost |
+| LIMIT 5H/7D | Claude sessions only: plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
+| ACTIVE | time since the last activity (creation, access, send, status change); FOR and ACTIVE print `future` for a stored time after the report time |
+| TIME TODAY | only when the profile has status history: the two states the session spent longest in since local midnight, e.g. `running 9h55m, idle 2h00m` |
+
+`stats costs` groups the same numbers by project path, account and tool,
+including cache read/write tokens. `stats status` counts sessions per status
+(every status is listed, at 0 when no session has it) and, with status
+history, the time all selected sessions spent in each status since local
+midnight. Without status history that column is `n/a`.
+
+Archived sessions are left out unless you pass `--all`.
+
+## Status history
+
+Every status change is appended to `state.db`'s `status_history` by SQLite
+triggers, so `stats` can show the last transitions and the time in each
+state today (`history` in each session's JSON, the TIME TODAY column, the
+status view). Details: [status history](../reference/obs-status-history.md).
+
+## Security signals
+
+`agent-deck stats security` runs the host probes once and stores what they
+found in the profile's `trace.db`:
+
+- SSH logins since the last run, by source class (loopback, Tailscale,
+  private, public), and failed logins per hour;
+- `authorized_keys` keys by fingerprint, with their options class;
+- listening TCP ports by bind class and owning process name;
+- secret files (SSH private keys, agent-deck config and databases, Claude
+  and Codex credentials) readable or writable by others, by path and mode.
+
+Only metadata is stored: classes, counts, fingerprints, modes. Never file
+contents, key material, raw addresses or env values. What each probe reads
+on Linux and macOS, the severities and the diffing rules:
+[security signals reference](../reference/obs-security-signals.md).
+
+The first run is the baseline: it records the host as it is and reports
+nothing as new or unsafe. Each later run lists what changed (`NEW since the
+last run`: a new key, a new port bound to every address, a key whose access
+widened, a file whose mode got wider, a login from a public address).
+
+Only `stats security` probes. Every other view, and `GET /api/stats`, reads
+the signals the last run stored. When a high signal is active, the default
+view starts with an `UNSAFE` block. Active means all of these:
+
+- severity `high`;
+- first seen after the baseline run;
+- first seen within the alert window, 24 hours by default
+  (`[observability] security_alert_hours`);
+- still seen by the latest run. A login is a single moment that no later run
+  sees again, so it stays active for the whole window.
+
+To be warned, run `agent-deck stats security` on a schedule (a cron job or a
+systemd user timer, every 15 minutes is plenty). The digest key that lets a
+run notice changed `authorized_keys` options is kept in
+`<profile>/obs/security-digest.key` (0600), outside `trace.db`.
+
+## Session links and errors
+
+For each session, agent-deck can record the GitHub pull requests, issues and
+reviews its transcript mentions, and how often it hit each error kind
+(`api_error`, `rate_limit`, `auth`, `tool_error`). A link is kept as owner,
+repo and number, with a URL rebuilt from them; an error as a kind, a count
+and two times. Never the message or the transcript line. How transcripts are
+read (read-only, incrementally, only inside the tool's transcript roots):
+[session links reference](../reference/obs-session-links.md).
+
+`agent-deck stats errors` lists the sessions with errors or links, and every
+session's JSON carries `links` and `errors`. The scanner that fills these
+tables runs from the collector (`stats collect`, next part of this layer);
+until then the view reads whatever is stored.
 
 ## Privacy
 
@@ -50,59 +166,67 @@ but none in a window shows a real `0` for that window.
 - Titles and descriptions pass the trace scrubber, which redacts
   secret-shaped strings (API keys, tokens, JWTs, long opaque blobs) before
   they are printed.
+- Security signals carry kinds, keys (a key fingerprint, `tcp4/any/22`,
+  `~/.ssh/id_ed25519@0644`), severities and times. Their metadata blob (key
+  option digests, process names) stays in `trace.db` and is not in the
+  record.
+- Links are rebuilt from owner, repo and number; errors are enum kinds.
 - The JSON record is a fixed Go struct (no free-form maps), so every field it
   can carry is listed in the [reference](../reference/stats.md).
 
-## How to read `stats`
+## Web API
 
-The first line is the summary for this box and profile: session counts per
-status, tokens today and over 7 days (input + output), the estimated 7-day
-cost, and how many sessions have no usage data.
+`GET /api/stats` returns the same `agent-deck.stats/v1` JSON as
+`agent-deck stats --json` for the web server's profile. It sits behind the
+web server's auth exactly like `/api/costs/*` (a bearer token or the signed-in
+cookie; a token in the query string is refused), answers only `GET`, and
+never probes: its security block is what the last `stats security` run
+stored. The CLI filters are query parameters: `tool`, `group`, `account`,
+`status` (comma-separated), `all=1` and `since` (`30m`, `24h`, `7d`).
 
-Each session row then shows:
-
-| column | meaning |
-|---|---|
-| STATUS | waiting, error, running, starting, queued, idle, stopped (this is also the sort order) |
-| FOR | how long the session has been in that status |
-| TOOL, TITLE, GROUP, ACCOUNT, BRANCH | session metadata |
-| WORKING ON | task description (or title), substate and branch |
-| TOKENS TODAY, TOKENS 7D | input + output tokens; `n/a` when the harness reports none |
-| COST 7D | estimated cost at API prices; `sub` marks a subscription account, where the figure is what the tokens would cost, not what you pay |
-| LIMIT 5H/7D | Claude sessions only: plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
-| ACTIVE | time since the last activity (creation, access, send, status change); FOR and ACTIVE print `future` for a stored time after the report time |
-
-`stats costs` groups the same numbers by project path, account and tool,
-including cache read/write tokens. `stats status` counts sessions per status
-(every status is listed, at 0 when no session has it) and, when the profile's `state.db` has status history, the time all selected
-sessions spent in each status since local midnight. Without status history
-that column is `n/a`.
-
-Archived sessions are left out unless you pass `--all`.
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8420/api/stats?tool=claude&since=24h'
+```
 
 ## Retention
 
-| data | kept |
-|---|---|
-| `cost_events` (tokens, cost) | 90 days by default (`[costs] retention_days`) |
-| `status_changes` (latest status per session) | while the session exists |
-| `status_history` (every status change) | 30 days (coming with status history) |
-| security signals | 90 days after last seen (coming next) |
-| session links and errors | 90 days (coming next) |
-| trace spans and events (`trace.db`) | 30 days (coming next) |
-| `snapshot.json` | latest only; fleet copies 7 days (coming next) |
+agent-deck prunes once when the TUI or web server starts, in the same place
+as the cost-event purge. One entry point applies every window below; each
+key takes days (`0` or unset: the default; a negative value turns that
+prune off).
 
-`stats` itself stores nothing.
+| data | kept | key |
+|---|---|---|
+| `cost_events` (tokens, cost) | 90 days | `[costs] retention_days` |
+| `status_changes` (latest status per session) | while the session exists | |
+| `status_history` (every status change) | 30 days; each live session keeps its newest row | `[observability] status_history_days` |
+| security signals | 90 days after a run last saw them | `[observability] security_days` |
+| session links and errors | 90 days (links by first seen, errors by last seen) | `[observability] links_days` |
+| trace spans and events (`trace.db`) | 30 days | `[observability] trace_days` |
 
-## Coming next
+```toml
+[observability]
+status_history_days  = 30
+security_days        = 90
+links_days           = 90
+trace_days           = 30
+security_alert_hours = 24
+```
 
-- **Security signals**: logins, new SSH keys, new listening ports and secret
-  files with wide permissions, metadata only, as `stats security`.
-- **Session links and errors**: PR and review URLs a session produced and the
-  kinds of errors it hit, shown per session.
-- **Harness coverage**: `stats harnesses`, the table above generated from a
-  registry that CI keeps in step with the supported tools.
-- **Fleet snapshots**: `stats collect` writes a scrubbed snapshot per box;
-  `stats --fleet` merges every box's snapshot with its freshness.
-- **Status history**: an append-only record of every status change, which
-  fills the time-in-state columns.
+The prune opens `trace.db` only when it already exists. Read-only `stats`
+views store nothing.
+
+## Reference pages
+
+- [`agent-deck stats` reference](../reference/stats.md): every flag, view and JSON field.
+- [Status history](../reference/obs-status-history.md): the `status_history` table and its API.
+- [Security signals](../reference/obs-security-signals.md): probes, sources per OS, severities, diffing, privacy.
+- [Session links and errors](../reference/obs-session-links.md): transcript scanning, link and error kinds.
+- [Harness coverage](../reference/obs-harness-coverage.md): capture mode per harness and signal, the CI drift gate.
+- [Config keys](../reference/config-keys.md) and the [config reference](../../skills/agent-deck/references/config-reference.md#observability-section) for `[observability]`.
+
+## Still to come
+
+- `stats collect`: one idempotent run that scans transcripts for links and
+  errors, probes security, prunes, and writes a scrubbed `snapshot.json`.
+- `stats --fleet`: every box's snapshot merged, with its freshness.
