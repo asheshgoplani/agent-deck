@@ -2,6 +2,7 @@ package statedb
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -33,22 +34,68 @@ import (
 // Only status strings, the session id and a time are stored: no titles,
 // paths, prompt text or tool output. Additive (CREATE ... IF NOT EXISTS), so
 // SchemaVersion does not move and an older binary sharing the database keeps
-// working (its writes fire the triggers too). Readers return nothing on a
-// database that predates the table.
+// working (its writes fire the triggers too). The one exception is the
+// rebuild of the v1.16.44 table shape below, which keeps every row. Readers
+// return nothing on a database that predates the table.
 //
 // changed_at is Unix milliseconds from SQLite's clock (julianday('now')).
+//
+// Write volume (#3414 disk churn): a status change already writes 3 pages
+// (the instances leaf and status_changes with its key index). The history
+// must add as few as possible, because every dirty page is a 4 KB WAL frame
+// on each change. v1.16.44's shape added 4: a rowid table leaf, two index
+// leaves and the sqlite_sequence row AUTOINCREMENT bumps. This shape adds
+// one leaf, plus its share of B-tree splits (about 1.5 to 1.65 pages per
+// change in status_history_wal_test.go, against 4.1 to 4.6 before):
+//
+//   - WITHOUT ROWID with PRIMARY KEY (instance_id, changed_at, id): the
+//     table is its own per-session index, which every reader, the insert
+//     trigger's dedupe lookup and the stats report need. No AUTOINCREMENT,
+//     so no sqlite_sequence write.
+//   - id is a per-session tie-breaker, not a global row id. The BEFORE
+//     INSERT trigger assigns it when an insert leaves it out (the
+//     instances triggers and any other writer do): one more than both
+//     the session's newest row's id and every id the session has at or
+//     after the new row's changed_at, so it grows with each insert and the
+//     key stays unique even when the clock steps back.
+//   - The two v1.16.44 index names are kept as empty partial indexes
+//     (WHERE 0), which a write never touches. A v1.16.44 binary sharing the
+//     database runs CREATE INDEX IF NOT EXISTS with those names on every
+//     Migrate; with the names taken it creates nothing, so it cannot bring
+//     the extra index pages back.
+//
+// The time-only index is gone: RecentTransitions and PruneStatusHistory
+// scan the table instead. Prune runs once per TUI or web start, and the
+// stats report reads by session.
 var statusHistorySchemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS status_history (
-		id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		id          INTEGER NOT NULL,
 		instance_id TEXT NOT NULL,
 		status      TEXT NOT NULL,
 		prev_status TEXT,
-		changed_at  INTEGER NOT NULL
-	)`,
+		changed_at  INTEGER NOT NULL,
+		PRIMARY KEY (instance_id, changed_at, id)
+	) WITHOUT ROWID`,
 	`CREATE INDEX IF NOT EXISTS idx_status_history_instance_changed
-		ON status_history(instance_id, changed_at)`,
+		ON status_history(instance_id, changed_at) WHERE 0`,
 	`CREATE INDEX IF NOT EXISTS idx_status_history_changed
-		ON status_history(changed_at)`,
+		ON status_history(changed_at) WHERE 0`,
+	// RAISE(IGNORE) drops the original id-less row after the trigger has
+	// inserted it with an id; the statement that inserted it goes on. The
+	// inner insert has an id, so it does not fire this trigger again.
+	`CREATE TRIGGER IF NOT EXISTS status_history_assign_id
+		BEFORE INSERT ON status_history
+		WHEN NEW.id IS NULL
+		BEGIN
+			INSERT INTO status_history (id, instance_id, status, prev_status, changed_at)
+			VALUES (1 + COALESCE((SELECT MAX(id) FROM (
+					SELECT id FROM (SELECT id FROM status_history WHERE instance_id = NEW.instance_id
+						ORDER BY changed_at DESC, id DESC LIMIT 1)
+					UNION ALL
+					SELECT id FROM status_history WHERE instance_id = NEW.instance_id AND changed_at >= NEW.changed_at)), 0),
+				NEW.instance_id, NEW.status, NEW.prev_status, NEW.changed_at);
+			SELECT RAISE(IGNORE);
+		END`,
 	`CREATE TRIGGER IF NOT EXISTS status_history_after_update
 		AFTER UPDATE OF status ON instances
 		WHEN OLD.status IS NOT NEW.status
@@ -67,10 +114,51 @@ var statusHistorySchemaStatements = []string{
 		END`,
 }
 
-func migrateStatusHistory(e execer) error {
+// migrateStatusHistory creates the table, its placeholder indexes and its
+// triggers, first rebuilding a table in an older rowid shape (v1.16.44:
+// AUTOINCREMENT ids and two real indexes) into the current one. The
+// rebuild keeps every row and its id (v1.16.44 ids are unique, so they are
+// unique per session too); dropping the old table drops its indexes and its
+// sqlite_sequence row. Rows go back in their old id (insertion) order, so
+// the leaves are packed as they would have been: a key-order bulk load
+// fills every leaf, and each later status change would then split one. It
+// runs inside Migrate's transaction, so another
+// process never sees the table missing. The instances triggers are the same
+// in both shapes and stay in place.
+func migrateStatusHistory(tx *sql.Tx) error {
+	var tableSQL string
+	err := tx.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'status_history'`).Scan(&tableSQL)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("statedb: read status_history schema: %w", err)
+	case !strings.Contains(strings.ToUpper(tableSQL), "WITHOUT ROWID"):
+		if err := rebuildStatusHistory(tx); err != nil {
+			return err
+		}
+	}
 	for _, stmt := range statusHistorySchemaStatements {
-		if _, err := e.Exec(stmt); err != nil {
+		if _, err := tx.Exec(stmt); err != nil {
 			return fmt.Errorf("statedb: create status_history: %w", err)
+		}
+	}
+	return nil
+}
+
+func rebuildStatusHistory(tx *sql.Tx) error {
+	for _, stmt := range []string{
+		`DROP TABLE IF EXISTS temp.status_history_rebuild`,
+		`CREATE TEMP TABLE status_history_rebuild AS
+			SELECT id, instance_id, status, prev_status, changed_at FROM main.status_history`,
+		`DROP TABLE main.status_history`,
+		statusHistorySchemaStatements[0],
+		`INSERT INTO main.status_history (id, instance_id, status, prev_status, changed_at)
+			SELECT id, instance_id, status, prev_status, changed_at FROM temp.status_history_rebuild
+			ORDER BY id`,
+		`DROP TABLE temp.status_history_rebuild`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("statedb: rebuild status_history: %w", err)
 		}
 	}
 	return nil
@@ -247,13 +335,11 @@ func (s *StateDB) PruneStatusHistory(olderThan time.Time) (int64, error) {
 	err := withBusyRetry(func() error {
 		res, err := s.db.Exec(`DELETE FROM status_history
 			WHERE changed_at < ?
-			AND id NOT IN (
-				SELECT anchor FROM (
-					SELECT (SELECT h.id FROM status_history h
-						WHERE h.instance_id = i.id
-						ORDER BY h.changed_at DESC, h.id DESC LIMIT 1) AS anchor
-					FROM instances i)
-				WHERE anchor IS NOT NULL)`, olderThan.UnixMilli())
+			AND NOT (
+				EXISTS (SELECT 1 FROM instances i WHERE i.id = status_history.instance_id)
+				AND NOT EXISTS (SELECT 1 FROM status_history n
+					WHERE n.instance_id = status_history.instance_id
+					AND (n.changed_at, n.id) > (status_history.changed_at, status_history.id)))`, olderThan.UnixMilli())
 		if err != nil {
 			return err
 		}

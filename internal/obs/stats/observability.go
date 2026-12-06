@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -89,7 +90,7 @@ func (securitySection) Collect(ctx context.Context, in *Input, r *Report) error 
 func securitySignal(s security.Signal) SecuritySignal {
 	out := SecuritySignal{
 		Kind:     cleanText(string(s.Kind)),
-		Key:      cleanText(s.Key),
+		Key:      signalKey(s),
 		Severity: cleanText(string(s.Severity)),
 		Change:   cleanText(s.Change),
 	}
@@ -100,6 +101,24 @@ func securitySignal(s security.Signal) SecuritySignal {
 		out.LastSeen = s.LastSeen.UTC()
 	}
 	return out
+}
+
+// sha256FingerprintRe is exactly the SHA256 fingerprint ssh-keygen -l
+// prints and the authorized_keys probe computes: "SHA256:" and the unpadded
+// standard base64 of 32 bytes (43 characters).
+var sha256FingerprintRe = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+
+// signalKey is a signal's key as the views print it. Every key goes through
+// cleanText, except the key of an authorized_key signal that is exactly a
+// SHA256 fingerprint: the scrubber's long-base64 rule would redact it, but
+// it is the hash of a public key, not a secret, and the only way to tell
+// which key is new. Any other kind, and any other shape (longer, with text
+// around it), is still scrubbed.
+func signalKey(s security.Signal) string {
+	if s.Kind == security.KindAuthorizedKey && sha256FingerprintRe.MatchString(s.Key) {
+		return s.Key
+	}
+	return cleanText(s.Key)
 }
 
 // --- harnesses --------------------------------------------------------

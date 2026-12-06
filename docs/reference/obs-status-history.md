@@ -13,15 +13,27 @@ id and times, nothing else.
 
 ```sql
 CREATE TABLE status_history (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    id          INTEGER NOT NULL,  -- per-session tie-breaker, set by a trigger
     instance_id TEXT NOT NULL,     -- the session id (instances.id)
     status      TEXT NOT NULL,     -- the status the session changed to
     prev_status TEXT,              -- the status it left; NULL for its first row
-    changed_at  INTEGER NOT NULL   -- Unix milliseconds, SQLite's clock
-);
-CREATE INDEX idx_status_history_instance_changed ON status_history(instance_id, changed_at);
-CREATE INDEX idx_status_history_changed ON status_history(changed_at);
+    changed_at  INTEGER NOT NULL,  -- Unix milliseconds, SQLite's clock
+    PRIMARY KEY (instance_id, changed_at, id)
+) WITHOUT ROWID;
+-- Placeholders: empty, never written, kept so a v1.16.44 binary does not
+-- recreate the real indexes it had under these names.
+CREATE INDEX idx_status_history_instance_changed ON status_history(instance_id, changed_at) WHERE 0;
+CREATE INDEX idx_status_history_changed ON status_history(changed_at) WHERE 0;
 ```
+
+`id` is not a global row id. A `BEFORE INSERT` trigger fills it when an insert
+leaves it out: one more than the session's newest row's `id` and than every
+`id` the session has at or after the new row's time. It grows with each row of
+a session and keeps the key unique when the clock steps back.
+
+v1.16.44 created the table with `id INTEGER PRIMARY KEY AUTOINCREMENT` and two
+real indexes. `Migrate` rebuilds such a table into the shape above once,
+inside its transaction, keeping every row and its `id`.
 
 Status values are the ones `instances.status` holds (`running`, `waiting`,
 `idle`, `error`, `starting`, `stopped`, ...).
@@ -63,15 +75,23 @@ same `state.db` keeps working, and its status writes fire the triggers too.
 Sessions that existed before the table get their first row on their next
 status change or full save.
 
-Cost: one extra indexed `INSERT` per status change, inside the same statement
-as the write. The insert trigger also runs one indexed lookup (the session's
-newest history row) on every full-row `INSERT OR REPLACE` save, even when the
-status is unchanged. `BenchmarkWriteStatusStatusHistory` in
+Cost: one extra `INSERT` per status change, inside the same statement as the
+write. The insert trigger also runs one indexed lookup (the session's newest
+history row) on every full-row `INSERT OR REPLACE` save, even when the status
+is unchanged. `BenchmarkWriteStatusStatusHistory` in
 `internal/statedb/status_history_test.go` compares a status-changing
 `WriteStatus` with and without the triggers: on a desktop SSD the triggers
-added about 40 to 65 microseconds per write (115 to 157 us/op in one run,
-75 to 140 us/op in another). Status changes happen a few times a minute per
-session, so this does not show up in practice.
+added about 40 to 65 microseconds per write.
+
+Write volume matters more than time here, because every page a transaction
+changes is a 4 KB WAL frame. A status change without the history writes 3
+pages. The table is its own per-session index and has no `AUTOINCREMENT`, so
+the history adds one leaf page plus its share of B-tree splits: about 1.5 to
+1.65 pages per change (`TestStatusHistoryWALFramesPerStatusChangeWithinBudget`
+in `internal/statedb/status_history_wal_test.go` holds it under 2). The
+v1.16.44 shape added 4.1 to 4.6 (a table leaf, two index leaves and the
+`sqlite_sequence` row). There is no index on `changed_at` alone:
+`RecentTransitions` and the retention prune scan the table.
 
 ## Go API (`internal/statedb`)
 
