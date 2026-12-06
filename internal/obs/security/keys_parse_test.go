@@ -53,15 +53,15 @@ func keyLineCases() []keyLineCase {
 		{name: "unterminated quote", line: `command="never closed ` + k + ` c`},
 		{name: "quote ending in a backslash", line: `command="x\" ` + k},
 		{name: "lone backslash in options at end of line", line: `no-pty\`},
-		{name: "lone backslash at end of comment", line: k + ` laptop\`, ok: true, comment: `laptop\`},
+		{name: "lone backslash at end of comment", line: k + ` laptop\`, ok: true, comment: commentRedacted},
 		{name: "trailing comma", line: `no-pty, ` + k, ok: true},
 		{name: "trailing comma after command", line: `command="x", ` + k, ok: true, forced: true},
 		{name: "leading comma", line: `,command="x" ` + k, ok: true, forced: true},
 		{name: "only commas", line: `,,, ` + k, ok: true},
 		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true},
-		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: strings.Repeat("ab ", maxCommentWidth)[:maxCommentWidth-3] + "..."},
-		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap?top"},
-		{name: "terminal escape in comment", line: k + " \x1b[2J\x1b[31mroot\x9b", ok: true, comment: "?[2J?[31mroot?"},
+		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: commentRedacted},
+		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: commentRedacted},
+		{name: "terminal escape in comment", line: k + " \x1b[2J\x1b[31mroot\x9b", ok: true, comment: commentRedacted},
 		{name: "command with escaped quotes", line: `command="echo \"hi, there\"",no-pty ` + k + ` c`, ok: true, forced: true, comment: "c"},
 		{name: "environment before command", line: `environment="A=B",command="x" ` + k, ok: true, forced: true},
 		{name: "command= inside an environment value", line: `environment="A=B,command=x" ` + k, ok: true},
@@ -69,7 +69,7 @@ func keyLineCases() []keyLineCase {
 		{name: "mixed case Command after no-pty", line: `no-pty,Command="x" ` + k, ok: true, forced: true},
 		{name: "commandx is not command", line: `commandx="x" ` + k, ok: true},
 		{name: "key with no comment", line: k, ok: true},
-		{name: "comment containing quotes", line: k + ` "quoted" it's`, ok: true, comment: `"quoted" it's`},
+		{name: "comment containing quotes", line: k + ` "quoted" it's`, ok: true, comment: commentRedacted},
 		{name: "options without quotes", line: `no-pty,no-agent-forwarding ` + k + ` c`, ok: true, comment: "c"},
 		{name: "backslash-backslash inside command", line: `command="a\\b" ` + k, ok: true, forced: true},
 		// sshd reads \\" as a literal backslash then an escaped quote, so the
@@ -77,7 +77,7 @@ func keyLineCases() []keyLineCase {
 		{name: "escaped quote fakes a command", line: `environment="A=\\",command=\"x" ` + k, ok: true},
 		// Same reading: the key is valid for sshd and must still be reported.
 		{name: "escaped quote hides the key", line: `environment="A=\\",command=",no-pty ` + k, ok: true},
-		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: "[key]"},
+		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: commentRedacted},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
 		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
 		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: "c", fp: rsaRaw},
@@ -242,8 +242,8 @@ func TestIsRemoteHostIPv6IsNotAnXDisplay(t *testing.T) {
 func TestCommandOutputLabelsAreSanitized(t *testing.T) {
 	evil := "ev\x1b[2Jil‮" + strings.Repeat("x", 200)
 	out := evil + "   pts/3        203.0.113.7      Sun Dec  6 09:00:00 2026   still logged in\n"
-	logins := parseLast([]byte(out), time.UTC, now, time.Time{})
-	if len(logins) != 1 {
+	logins, err := parseLast([]byte(out), time.UTC, now, time.Time{})
+	if err != nil || len(logins) != 1 {
 		t.Fatalf("want one login, got %v", keysOf(logins))
 	}
 	s := portSignal("tcp", ClassAny, 8080, evil)
