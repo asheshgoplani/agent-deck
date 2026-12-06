@@ -67,12 +67,16 @@ on stdout. The TUI also shows that link on its own footer row until you press
 Esc; on a terminal too narrow for the whole link it shows the token file path
 instead (never a cut token), and the full link is on the screen the TUI
 covers, so quit to see what `agent-deck web` printed. The token is printed
-nowhere else: no log record (the TUI debug log and its crash-dump buffer)
-contains it, they show `<redacted>` instead. With `--push`, notification
+nowhere else: agent-deck's own logs (the TUI debug log and its crash-dump
+buffer) show `<redacted>` instead. Standard output is not one of those logs:
+if a service manager (systemd, launchd) or a script saves what
+`agent-deck web` prints, that saved output holds the link with the token,
+so keep it private. With `--push`, notification
 links carry the token, encrypted to the subscribed browser.
 Open the link once: the browser keeps a 30-day cookie (below).
 The file is created with mode 0600 (its directory 0700) and reused on every
-start, so bookmarks and signed-in browsers keep working. A missing file, or
+start, so signed-in browsers stay signed in and the printed link keeps
+working. A missing file, or
 one that does not hold a token in the generated format (64 lower-case hex
 characters; a hand-written token belongs in `--token-file`), is replaced by
 a new token; agent-deck
