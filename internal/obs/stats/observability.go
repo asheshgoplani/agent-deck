@@ -38,6 +38,11 @@ func (securitySection) Collect(ctx context.Context, in *Input, r *Report) error 
 	if err != nil || cols == nil {
 		return err
 	}
+	if !cols["last_run"] {
+		// A table from before last_run existed, opened read-only so not
+		// migrated: the next writer adds the column; until then no data.
+		return nil
+	}
 	snap, err := security.ReadSnapshot(ctx, in.TraceDB, in.Now.Add(-in.Options.SecurityAlertWindow))
 	if err != nil {
 		return err
