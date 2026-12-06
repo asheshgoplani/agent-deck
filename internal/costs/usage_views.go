@@ -43,45 +43,56 @@ func (u UsageTotal) BillableTokens() int64 {
 	return u.InputTokens + u.OutputTokens + u.CacheWriteTokens
 }
 
-// dimExpr returns the SQL key of a dimension. Rows written by the Stop hook
-// before a transcript scan carry no project or account: fall back to the
-// deck session's project, else "(unknown)".
-func dimExpr(dim UsageDim) (string, error) {
-	switch dim {
-	case DimProject:
-		return `COALESCE(NULLIF(ce.project_path, ''), NULLIF(i.project_path, ''), '(unknown)')`, nil
-	case DimAccount:
-		return `COALESCE(NULLIF(ce.account, ''), '(unknown)')`, nil
-	case DimModel:
-		return `COALESCE(NULLIF(ce.model, ''), '(unknown)')`, nil
-	case DimSession:
-		return `COALESCE(NULLIF(i.title, ''), ce.session_id)`, nil
-	}
-	return "", fmt.Errorf("unknown usage dimension %q", dim)
+// The SQL key of each dimension. Rows written by the Stop hook before a
+// transcript scan carry no project or account: fall back to the deck
+// session's project, else "(unknown)".
+const (
+	keyProject = `COALESCE(NULLIF(ce.project_path, ''), NULLIF(i.project_path, ''), '(unknown)')`
+	keyAccount = `COALESCE(NULLIF(ce.account, ''), '(unknown)')`
+	keyModel   = `COALESCE(NULLIF(ce.model, ''), '(unknown)')`
+	keySession = `COALESCE(NULLIF(i.title, ''), ce.session_id)`
+)
+
+// Both queries take the since bound twice: (”, ”) means all time.
+const (
+	usageFromWhere = `
+		FROM cost_events ce LEFT JOIN instances i ON i.id = ce.session_id
+		WHERE (? = '' OR ce.timestamp >= ?)`
+	totalsSelect = `
+		SELECT `
+	totalsCols = ` AS k, ce.model,
+			COALESCE(SUM(ce.input_tokens), 0), COALESCE(SUM(ce.output_tokens), 0),
+			COALESCE(SUM(ce.cache_read_tokens), 0), COALESCE(SUM(ce.cache_write_tokens), 0),
+			COUNT(*), COALESCE(SUM(ce.cost_microdollars), 0)` + usageFromWhere + `
+		GROUP BY k, ce.model`
+	sessionsCols = ` AS k,
+			COUNT(DISTINCT CASE WHEN ce.harness_session_id != '' THEN ce.harness_session_id ELSE ce.session_id END)` + usageFromWhere + `
+		GROUP BY k`
+)
+
+// usageQueries is the fixed table of queries per dimension. A dimension
+// only selects a whole constant query; no input is ever spliced into SQL.
+var usageQueries = map[UsageDim]struct{ totals, sessions string }{
+	DimProject: {totalsSelect + keyProject + totalsCols, totalsSelect + keyProject + sessionsCols},
+	DimAccount: {totalsSelect + keyAccount + totalsCols, totalsSelect + keyAccount + sessionsCols},
+	DimModel:   {totalsSelect + keyModel + totalsCols, totalsSelect + keyModel + sessionsCols},
+	DimSession: {totalsSelect + keySession + totalsCols, totalsSelect + keySession + sessionsCols},
 }
 
 // UsageBy returns token totals per dim for events at or after since (zero
 // since means all), largest total first. The cost is recomputed from the
 // pricer per model so the flag for unpriced tokens is exact.
 func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageTotal, error) {
-	key, err := dimExpr(dim)
-	if err != nil {
-		return nil, err
+	q, ok := usageQueries[dim]
+	if !ok {
+		return nil, fmt.Errorf("unknown usage dimension %q", dim)
 	}
-	where := ""
-	var args []any
+	bound := ""
 	if !since.IsZero() {
-		where = `WHERE ce.timestamp >= ?`
-		args = append(args, since.UTC().Format(time.RFC3339))
+		bound = since.UTC().Format(time.RFC3339)
 	}
-	rows, err := s.db.Query(`
-		SELECT `+key+` AS k, ce.model,
-			COALESCE(SUM(ce.input_tokens), 0), COALESCE(SUM(ce.output_tokens), 0),
-			COALESCE(SUM(ce.cache_read_tokens), 0), COALESCE(SUM(ce.cache_write_tokens), 0),
-			COUNT(*), COALESCE(SUM(ce.cost_microdollars), 0)
-		FROM cost_events ce LEFT JOIN instances i ON i.id = ce.session_id
-		`+where+`
-		GROUP BY k, ce.model`, args...)
+	args := []any{bound, bound}
+	rows, err := s.db.Query(q.totals, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +127,7 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.fillSessionCounts(key, where, args, byKey); err != nil {
+	if err := s.fillSessionCounts(q.sessions, args, byKey); err != nil {
 		return nil, err
 	}
 	out := make([]UsageTotal, 0, len(byKey))
@@ -132,14 +143,10 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 	return out, nil
 }
 
-// fillSessionCounts sets the distinct conversations behind each key.
-func (s *Store) fillSessionCounts(key, where string, args []any, byKey map[string]*UsageTotal) error {
-	rows, err := s.db.Query(`
-		SELECT `+key+` AS k,
-			COUNT(DISTINCT CASE WHEN ce.harness_session_id != '' THEN ce.harness_session_id ELSE ce.session_id END)
-		FROM cost_events ce LEFT JOIN instances i ON i.id = ce.session_id
-		`+where+`
-		GROUP BY k`, args...)
+// fillSessionCounts sets the distinct conversations behind each key. query
+// is one of the constant usageQueries.
+func (s *Store) fillSessionCounts(query string, args []any, byKey map[string]*UsageTotal) error {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return err
 	}
