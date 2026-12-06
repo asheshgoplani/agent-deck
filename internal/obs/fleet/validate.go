@@ -78,7 +78,7 @@ var (
 	errKindSet  = set("api_error", "rate_limit", "auth", "tool_error", Unknown)
 	severitySet = set("high", "warn", "info", Unknown)
 	sigKindSet  = set("login", "login_failures", "authorized_key", "listen_port", "secret_file_mode",
-		"authorized_keys_link", "authorized_keys_oversize", "secret_file_link", Unknown)
+		"authorized_keys_link", "authorized_keys_oversize", "secret_file_link", "secret_dir_oversize", Unknown)
 	changeSet  = set("", "new", "raised", "widened", "narrowed", "reappeared", "unverified", "unchecked", Unknown)
 	problemSet = set("security", "links", "retention")
 )
