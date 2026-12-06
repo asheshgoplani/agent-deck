@@ -63,7 +63,19 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 
 // readAuthorizedKeys reads at most maxAuthorizedKeysSize bytes of whole
 // lines. A missing file is nil, nil.
+// A path that is not a regular file (a FIFO, a directory) is skipped, as
+// sshd skips it; it is checked before opening so a FIFO cannot block.
 func readAuthorizedKeys(path string) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("checking authorized_keys: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil
+	}
 	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -72,6 +84,9 @@ func readAuthorizedKeys(path string) ([]byte, error) {
 		return nil, fmt.Errorf("opening authorized_keys: %w", err)
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, nil // replaced between the two checks
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading authorized_keys: %w", err)
@@ -140,7 +155,17 @@ type authorizedKey struct {
 // way sshd(8) does: the line is first read as a key; if that fails, the
 // options field (up to the first unquoted space or tab) is skipped and the
 // rest read as a key. Options are only inspected for command=.
+//
+// Where it cannot match sshd exactly, the parser errs toward reporting: the
+// keys reported are a superset of the keys sshd accepts. A line sshd rejects
+// (unknown option, key that fails sshd's own checks) may still be listed;
+// it grants no access, and its forced flag never hides an unrestricted
+// line for the same key (see mergeAuthorizedKeys). Rejecting more, e.g. by
+// full key validation, would risk hiding a key sshd accepts.
 func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
+	// sshd reads each line as a C string: nothing after a NUL counts.
+	line, _, _ = strings.Cut(line, "\x00")
+	line = strings.TrimSpace(line)
 	if k, ok := parseKeyFields(line); ok {
 		return k, true
 	}
@@ -201,18 +226,18 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 
 // blobKeyType maps an authorized_keys type field to the type the key blob
 // must carry: itself for a key type name, the key type for the signature
-// algorithm names sshd also accepts there.
+// algorithm names sshd also accepts there (rsa-sha2-256/512 for ssh-rsa,
+// "webauthn-" + an sk type). There is no list of known types, so a type a
+// newer OpenSSH adds is still read: the blob must start with the type.
 func blobKeyType(name string) (string, bool) {
 	if !isKeyType(name) {
 		return "", false
 	}
-	switch name {
-	case "rsa-sha2-256", "rsa-sha2-512":
-		return "ssh-rsa", true
-	case "rsa-sha2-256-cert-v01@openssh.com", "rsa-sha2-512-cert-v01@openssh.com":
-		return "ssh-rsa-cert-v01@openssh.com", true
-	case "webauthn-sk-ecdsa-sha2-nistp256@openssh.com":
-		return "sk-ecdsa-sha2-nistp256@openssh.com", true
+	name = strings.TrimPrefix(name, "webauthn-")
+	for _, alg := range []string{"rsa-sha2-256", "rsa-sha2-512"} {
+		if rest, ok := strings.CutPrefix(name, alg); ok && (rest == "" || rest == "-cert-v01@openssh.com") {
+			return "ssh-rsa" + rest, true
+		}
 	}
 	return name, true
 }
@@ -271,9 +296,10 @@ func label(s string) string {
 // sk-ecdsa-sha2-nistp256-cert-v01@openssh.com, is 43 bytes).
 const maxKeyTypeLen = 64
 
-// isKeyType reports whether s is an OpenSSH public key type name. Only
-// [a-z0-9.@-] is accepted, so a type shown in a table cannot carry
-// terminal control sequences.
+// isKeyType reports whether s can be an OpenSSH key type name: 1-64
+// bytes of [a-z0-9.@-], so a type shown in a table cannot carry terminal
+// control sequences. Whether it is a key is decided by the blob, which must
+// start with the same type.
 func isKeyType(s string) bool {
 	if s == "" || len(s) > maxKeyTypeLen {
 		return false
@@ -284,19 +310,7 @@ func isKeyType(s string) bool {
 			return false
 		}
 	}
-	switch {
-	case s == "ssh-rsa", s == "ssh-dss", s == "ssh-ed25519", s == "ssh-ed448", s == "ssh-xmss@openssh.com":
-		return true
-	case s == "rsa-sha2-256", s == "rsa-sha2-512", s == "webauthn-sk-ecdsa-sha2-nistp256@openssh.com":
-		return true
-	case strings.HasPrefix(s, "ecdsa-sha2-"):
-		return true
-	case strings.HasPrefix(s, "sk-") && strings.HasSuffix(s, "@openssh.com"):
-		return true
-	case strings.HasSuffix(s, "-cert-v01@openssh.com"):
-		return true
-	}
-	return false
+	return true
 }
 
 // blobHasType checks the decoded key blob starts with the declared type
