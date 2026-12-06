@@ -164,6 +164,16 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`rename`](#agent-deck-rename)
 - [`rm`](#agent-deck-rm)
 - [`run-task`](#agent-deck-run-task)
+- [`secret`](#agent-deck-secret)
+  - [`secret list`](#agent-deck-secret-list)
+  - [`secret push`](#agent-deck-secret-push)
+  - [`secret rm`](#agent-deck-secret-rm)
+  - [`secret set`](#agent-deck-secret-set)
+- [`secrets`](#agent-deck-secrets)
+  - [`secrets list`](#agent-deck-secrets-list)
+  - [`secrets push`](#agent-deck-secrets-push)
+  - [`secrets rm`](#agent-deck-secrets-rm)
+  - [`secrets set`](#agent-deck-secrets-set)
 - [`session`](#agent-deck-session)
   - [`session annotate`](#agent-deck-session-annotate)
   - [`session approve`](#agent-deck-session-approve)
@@ -326,6 +336,7 @@ Commands:
   fleet            Detect and recover from a fleet-wide session death
   mcp              Manage MCP servers
   skill            Manage project skills
+  secret           Store API keys for sessions (env = { KEY = "secret:NAME" })
   codex-hooks      Manage Codex notify hook integration
   gemini-hooks     Manage Gemini hook integration
   hermes-hooks     Manage Hermes Agent hook integration
@@ -3723,6 +3734,140 @@ then the configured default profile.
 
 Example (set as a session wrapper):
   agent-deck add -c claude --wrapper "agent-deck run-task -- {command}" .
+```
+
+## agent-deck secret
+
+```text
+Usage: agent-deck secret <command> [options]
+
+Store API keys and tokens for sessions without putting them in config.toml,
+shell history or command lines. Refer to a secret from any env map:
+
+  [tools.codex]
+  env = { OPENAI_API_KEY = "secret:openai" }
+
+The value is passed to the session's process only, through a private 0600
+file the pane sources. It is never printed, logged or shown in JSON.
+
+Commands:
+  set <name>            Store a value: hidden prompt on a terminal, else stdin
+  list                  List names (never values)
+  rm <name>             Delete a secret
+  push <name> <remote>  Copy a secret to a remote over ssh stdin
+
+Options:
+  set --from-env VAR    Take the value from this process's environment variable VAR
+  list --json           JSON output
+
+Examples:
+  agent-deck secret set openai                 # prompts, input hidden
+  pbpaste | agent-deck secret set anthropic    # from stdin
+  agent-deck secret list
+  agent-deck secret push openai gpu-box
+  agent-deck session restart my-session --env OPENAI_API_KEY=secret:openai
+
+Storage: macOS Keychain or Linux Secret Service when available, else a 0600
+file in the profile dir. Set [secrets] backend = "file" to force the file.
+```
+
+## agent-deck secret list
+
+```text
+Usage of secret list:
+  -json
+    	JSON output
+```
+
+## agent-deck secret push
+
+```text
+Usage of secret push:
+  -as string
+    	store under this name on the remote (default: the same name)
+```
+
+## agent-deck secret rm
+
+```text
+Usage of secret rm:
+```
+
+## agent-deck secret set
+
+```text
+Usage of secret set:
+  -from-env string
+    	read the value from this environment variable
+  -quiet
+    	print nothing on success
+```
+
+## agent-deck secrets
+
+```text
+Usage: agent-deck secret <command> [options]
+
+Store API keys and tokens for sessions without putting them in config.toml,
+shell history or command lines. Refer to a secret from any env map:
+
+  [tools.codex]
+  env = { OPENAI_API_KEY = "secret:openai" }
+
+The value is passed to the session's process only, through a private 0600
+file the pane sources. It is never printed, logged or shown in JSON.
+
+Commands:
+  set <name>            Store a value: hidden prompt on a terminal, else stdin
+  list                  List names (never values)
+  rm <name>             Delete a secret
+  push <name> <remote>  Copy a secret to a remote over ssh stdin
+
+Options:
+  set --from-env VAR    Take the value from this process's environment variable VAR
+  list --json           JSON output
+
+Examples:
+  agent-deck secret set openai                 # prompts, input hidden
+  pbpaste | agent-deck secret set anthropic    # from stdin
+  agent-deck secret list
+  agent-deck secret push openai gpu-box
+  agent-deck session restart my-session --env OPENAI_API_KEY=secret:openai
+
+Storage: macOS Keychain or Linux Secret Service when available, else a 0600
+file in the profile dir. Set [secrets] backend = "file" to force the file.
+```
+
+## agent-deck secrets list
+
+```text
+Usage of secret list:
+  -json
+    	JSON output
+```
+
+## agent-deck secrets push
+
+```text
+Usage of secret push:
+  -as string
+    	store under this name on the remote (default: the same name)
+```
+
+## agent-deck secrets rm
+
+```text
+Usage of secret rm:
+```
+
+## agent-deck secrets set
+
+```text
+Usage of secret set:
+  -from-env string
+    	read the value from this environment variable
+  -quiet
+    	print nothing on success
 ```
 
 ## agent-deck session
