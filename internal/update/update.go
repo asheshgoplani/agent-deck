@@ -300,6 +300,21 @@ func SetGitHubTokenFallback(f func() string) {
 	githubTokenFallback = f
 }
 
+// dropTokenOffGitHub is the API client's redirect policy: Go's default
+// (at most 10 redirects) plus no Authorization header on a hop to a URL
+// tokenAllowedFor refuses. Go itself keeps the header on a redirect to the
+// same host name (any port) or a subdomain of it, which is wider than
+// "only https://api.github.com".
+func dropTokenOffGitHub(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if !tokenAllowedFor(req.URL) {
+		req.Header.Del("Authorization")
+	}
+	return nil
+}
+
 // githubTokenHost is the only host a GitHub token is ever sent to.
 const githubTokenHost = "api.github.com" //nolint:gosec // G101: a host name, not a credential
 
@@ -347,7 +362,7 @@ func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) 
 			req.Header.Set("If-None-Match", etag)
 		}
 
-		client := &http.Client{Timeout: 10 * time.Second}
+		client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: dropTokenOffGitHub}
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, authed, err
@@ -369,7 +384,12 @@ func githubAPIGetConditional(rawURL, etag string) (*http.Response, bool, error) 
 
 // statusError is the error for a non-OK GitHub answer that is not a rate
 // limit (those come back from githubAPIGetConditional as *RateLimitError).
-func statusError(status int) error {
+// An anonymous 403 without rate-limit signals still says how to
+// authenticate.
+func statusError(status int, authed bool) error {
+	if status == http.StatusForbidden && !authed {
+		return fmt.Errorf("GitHub API returned status 403 to an anonymous request. Set GITHUB_TOKEN or install/login with the gh CLI to authenticate")
+	}
 	return fmt.Errorf("GitHub API returned status %d", status)
 }
 
@@ -389,7 +409,7 @@ func fetchRecentReleasesConditional(limit int, etag string) (releases []Release,
 	}
 	url := fmt.Sprintf("%s/repos/%s/releases?per_page=%d", apiBaseURL, GitHubRepo, limit)
 
-	resp, _, err := githubAPIGetConditional(url, etag)
+	resp, authed, err := githubAPIGetConditional(url, etag)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("failed to list releases: %w", err)
 	}
@@ -400,7 +420,7 @@ func fetchRecentReleasesConditional(limit int, etag string) (releases []Release,
 		return nil, newETag, true, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, newETag, false, statusError(resp.StatusCode)
+		return nil, newETag, false, statusError(resp.StatusCode, authed)
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
@@ -497,7 +517,7 @@ func fetchLatestReleaseConditional(etag string) (release *Release, newETag strin
 	defer func() { done(err != nil) }()
 	url := fmt.Sprintf("%s/repos/%s/releases/latest", apiBaseURL, GitHubRepo)
 
-	resp, _, err := githubAPIGetConditional(url, etag)
+	resp, authed, err := githubAPIGetConditional(url, etag)
 	if err != nil {
 		if _, ok := AsRateLimit(err); ok {
 			return nil, "", false, err
@@ -511,7 +531,7 @@ func fetchLatestReleaseConditional(etag string) (release *Release, newETag strin
 		return nil, newETag, true, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, newETag, false, statusError(resp.StatusCode)
+		return nil, newETag, false, statusError(resp.StatusCode, authed)
 	}
 
 	var r Release
@@ -567,7 +587,7 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 
 	url := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBaseURL, GitHubRepo, normalized)
 
-	resp, _, err := githubAPIGet(url)
+	resp, authed, err := githubAPIGet(url)
 	if err != nil {
 		if rl, ok := AsRateLimit(err); ok {
 			rl.What = "release " + normalized
@@ -581,7 +601,7 @@ func FetchReleaseByTag(tag string) (*Release, error) {
 		return nil, fmt.Errorf("release %s not found on GitHub", normalized)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub API returned status %d for release %s", resp.StatusCode, normalized)
+		return nil, fmt.Errorf("fetching release %s: %w", normalized, statusError(resp.StatusCode, authed))
 	}
 
 	var release Release
@@ -763,16 +783,33 @@ func cacheIsFresh(cache *UpdateCache, now time.Time) bool {
 	return now.Sub(cache.CheckedAt) < cacheFreshFor(checkInterval)
 }
 
-// recordRateLimitReset marks cache with the time a rate-limited poll may be
-// retried (see UpdateCache.RecheckAt) and saves it. Without a reset time
-// from GitHub it backs off a minute. Save errors are ignored like every
-// other cache write.
-func recordRateLimitReset(cache *UpdateCache, rl *RateLimitError) {
+// rateLimitPending reports whether cache carries a rate-limit reset that
+// has not come yet.
+func rateLimitPending(cache *UpdateCache, now time.Time) bool {
+	return !cache.RecheckAt.IsZero() && now.Before(cache.RecheckAt)
+}
+
+// recordRateLimitReset marks the update cache with the time a rate-limited
+// poll may be retried (see UpdateCache.RecheckAt). Without a reset time
+// from GitHub it backs off a minute. It re-reads the cache first, so a
+// newer answer another process saved while this poll was out
+// (CheckedAt at or after pollStarted) is kept, not overwritten with this
+// process's older copy; that answer is newer than the refusal, so nothing
+// is marked. With no cache at all it writes one holding only the mark, so
+// a fresh host is held too. Save errors are ignored like every other
+// cache write.
+func recordRateLimitReset(rl *RateLimitError, currentVersion string, pollStarted time.Time) {
 	at := rl.ResetAt
 	if at.IsZero() {
 		at = timeNow().Add(time.Minute)
 	}
-	marked := *cache
+	marked := UpdateCache{CurrentVersion: currentVersion}
+	if cache, err := loadCache(); err == nil && cache != nil {
+		if !cache.CheckedAt.Before(pollStarted) {
+			return
+		}
+		marked = *cache
+	}
 	marked.RecheckAt = at.Add(rateLimitResetSlack)
 	_ = saveCache(&marked)
 }
@@ -804,6 +841,14 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 		applyCacheToInfo(info, cache, currentVersion)
 		return info, nil
 	}
+	// A rate-limit reset still ahead holds every ordinary check, even one
+	// that would poll to recount after an upgrade: the poll would only be
+	// refused again, and a per-minute poller would spend the reset waiting
+	// on refusals.
+	if !forceCheck && haveCache && rateLimitPending(cache, timeNow()) {
+		applyCacheToInfo(info, cache, currentVersion)
+		return info, nil
+	}
 
 	// Poll GitHub, conditionally: an unchanged release (304) does not spend
 	// the rate limit, so the near-event-driven interval (default 90s) stays
@@ -812,10 +857,11 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 	if haveCache {
 		etag = cache.ETag
 	}
+	pollStarted := time.Now()
 	release, newETag, notModified, err := fetchLatestReleaseConditional(etag)
 	if err != nil {
-		if rl, ok := AsRateLimit(err); ok && haveCache {
-			recordRateLimitReset(cache, rl)
+		if rl, ok := AsRateLimit(err); ok {
+			recordRateLimitReset(rl, currentVersion, pollStarted)
 		}
 		return info, err
 	}

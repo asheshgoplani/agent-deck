@@ -66,6 +66,9 @@ const (
 	// rateLimitResetSlack is added to a reset time before trying again:
 	// X-RateLimit-Reset has one-second resolution and clocks drift.
 	rateLimitResetSlack = 2 * time.Second
+	// maxRateLimitWaitSecs caps a Retry-After so a huge value cannot
+	// overflow time.Duration (and turn into an immediate retry).
+	maxRateLimitWaitSecs = 24 * 60 * 60
 )
 
 // RateLimitError is a GitHub answer that refused the request for its rate
@@ -129,9 +132,7 @@ func rateLimitFromResponse(resp *http.Response, authed bool, now time.Time) (*Ra
 		}{io.MultiReader(bytes.NewReader(body), resp.Body), resp.Body}
 		signalled = strings.Contains(strings.ToLower(string(body)), "rate limit")
 	}
-	// An anonymous 403 is the anonymous budget running out in practice
-	// (GitHub's release endpoints are public); keep treating it as one.
-	if !signalled && !(resp.StatusCode == http.StatusForbidden && !authed) {
+	if !signalled {
 		return nil, false
 	}
 	return &RateLimitError{Status: resp.StatusCode, Authed: authed, ResetAt: rateLimitResetAt(h, now)}, true
@@ -142,7 +143,10 @@ func rateLimitFromResponse(resp *http.Response, authed bool, now time.Time) (*Ra
 // X-RateLimit-Reset (Unix seconds), else zero (unknown).
 func rateLimitResetAt(h http.Header, now time.Time) time.Time {
 	if ra := strings.TrimSpace(h.Get("Retry-After")); ra != "" {
-		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
+		if secs, err := strconv.ParseInt(ra, 10, 64); err == nil && secs >= 0 {
+			if secs > maxRateLimitWaitSecs {
+				secs = maxRateLimitWaitSecs
+			}
 			return now.Add(time.Duration(secs) * time.Second)
 		}
 		if t, err := http.ParseTime(ra); err == nil {

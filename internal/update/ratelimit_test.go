@@ -576,3 +576,155 @@ func TestIntegration_ReleaseWhileRateLimited_FlipsWithin5Minutes(t *testing.T) {
 	t.Logf("flip decided %s after publishing (reset at +%s), %d checks, %d refused", elapsed, reset.Sub(published), attempts, atomic.LoadInt32(&refused))
 	assert.LessOrEqual(t, elapsed, 5*time.Minute, "the host must flip within 5 minutes of publishing")
 }
+
+// rateLimitedServer answers every request with a primary rate limit
+// resetting at reset, counting requests.
+func rateLimitedServer(t *testing.T, reset time.Time, hits *int32, onHit func()) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(hits, 1)
+		if onHit != nil {
+			onHit()
+		}
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Review round 1: the reset mark must hold ordinary checks after an
+// upgrade (a cache written by another version is otherwise re-polled) and
+// on a host with no cache yet, so a per-minute poller does not spend the
+// wait on refusals.
+func TestCheckForUpdate_RateLimitMarkHoldsAfterUpgradeAndOnFreshHost(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	clock := useVirtualClock(t, time.Now())
+	reset := clock.Now().Add(20 * time.Minute)
+
+	for _, tc := range []struct {
+		name  string
+		seed  *UpdateCache
+		check string
+	}{
+		{"cache written by the previous version", &UpdateCache{CheckedAt: time.Now().Add(-2 * time.Hour), LatestVersion: "1.0.0", CurrentVersion: "0.9.0"}, "1.0.0"},
+		{"no cache yet", nil, "1.0.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateUpdatePaths(t)
+			var hits int32
+			pointAPIAt(t, rateLimitedServer(t, reset, &hits, nil))
+			if tc.seed != nil {
+				require.NoError(t, saveCache(tc.seed))
+			}
+			_, err := CheckForUpdate(tc.check, false)
+			_, ok := AsRateLimit(err)
+			require.True(t, ok, "want a rate-limit error, got %v", err)
+			require.Equal(t, int32(1), atomic.LoadInt32(&hits))
+			for i := 0; i < 5; i++ {
+				clock.Sleep(context.Background(), time.Minute)
+				_, err := CheckForUpdate(tc.check, false)
+				require.NoError(t, err)
+			}
+			assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "ordinary checks before the reset must not poll")
+		})
+	}
+}
+
+// Review round 1: marking the cache must not overwrite a newer answer
+// another process saved while this poll was out.
+func TestCheckForUpdate_RateLimitMarkKeepsNewerCache(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	require.NoError(t, saveCache(&UpdateCache{CheckedAt: time.Now().Add(-time.Hour), LatestVersion: "1.0.0", CurrentVersion: "1.0.0"}))
+	var hits int32
+	pointAPIAt(t, rateLimitedServer(t, time.Now().Add(30*time.Minute), &hits, func() {
+		// Another process polls successfully while this request is out.
+		_ = saveCache(&UpdateCache{CheckedAt: time.Now(), LatestVersion: "1.1.0", CurrentVersion: "1.0.0", ETag: `"other"`})
+	}))
+	_, err := CheckForUpdate("1.0.0", true)
+	_, ok := AsRateLimit(err)
+	require.True(t, ok, "want a rate-limit error, got %v", err)
+	cache, err := loadCache()
+	require.NoError(t, err)
+	assert.Equal(t, "1.1.0", cache.LatestVersion, "the other process's newer answer must survive")
+	assert.Equal(t, `"other"`, cache.ETag)
+	assert.True(t, cache.RecheckAt.IsZero(), "an answer newer than the refusal needs no mark")
+}
+
+// Review round 1 (security): Go keeps Authorization on a redirect to the
+// same host name on another port or to a subdomain; the token must still
+// only reach an allowed URL.
+func TestGitHubToken_DroppedOnRedirectToAnotherServer(t *testing.T) {
+	const token = "tok-redirect-check-7d2a"
+	t.Setenv("GITHUB_TOKEN", token)
+	var leaked int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			atomic.AddInt32(&leaked, 1)
+		}
+		_ = json.NewEncoder(w).Encode(Release{TagName: "v3.0.0"})
+	}))
+	defer other.Close()
+	var gotToken int32
+	allowed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+token {
+			atomic.AddInt32(&gotToken, 1)
+		}
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer allowed.Close()
+	pointAPIAt(t, allowed)
+	allowTokenFor(t, allowed)
+
+	rel, err := fetchLatestRelease()
+	require.NoError(t, err)
+	assert.Equal(t, "v3.0.0", rel.TagName)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&gotToken), "the allowed server gets the token")
+	assert.Equal(t, int32(0), atomic.LoadInt32(&leaked), "the redirect target must not get the token")
+}
+
+// Review round 1: an anonymous 403 with no rate-limit signal is a plain
+// refusal: no retry, but the error still says how to authenticate.
+func TestRateLimit_AnonymousPlain403IsNotRetried(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	var hits int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"Repository access blocked"}`))
+	}))
+	defer srv.Close()
+	pointAPIAt(t, srv)
+	for _, fetch := range []func() error{
+		func() error { _, err := fetchLatestRelease(); return err },
+		func() error { _, err := FetchReleaseByTag("1.0.0"); return err },
+	} {
+		atomic.StoreInt32(&hits, 0)
+		err := fetch()
+		require.Error(t, err)
+		_, ok := AsRateLimit(err)
+		assert.False(t, ok, "no rate-limit signal: %v", err)
+		assert.Contains(t, err.Error(), "GITHUB_TOKEN")
+		assert.Equal(t, int32(1), atomic.LoadInt32(&hits))
+	}
+}
+
+func TestRateLimitResetAt_HugeRetryAfterIsCapped(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h := http.Header{}
+	h.Set("Retry-After", "99999999999999999")
+	got := rateLimitResetAt(h, now)
+	assert.True(t, got.After(now), "a huge Retry-After must not wrap into the past: %v", got)
+	assert.LessOrEqual(t, got.Sub(now), 24*time.Hour)
+}

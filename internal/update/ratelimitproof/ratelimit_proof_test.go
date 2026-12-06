@@ -255,7 +255,9 @@ func TestUpdateCheck_TokenNeverSentToAnotherHost(t *testing.T) {
 // few seconds away while the hourly cache (12 minutes old) says the old
 // version. The first ordinary check after the reset (the notify daemon's
 // per-minute installer reads the cache this way) must poll and find the
-// release, not serve the stale cache until the hour runs out.
+// release, not serve the stale cache until the hour runs out. The child
+// never calls update.SetCheckIntervalDuration, so the package default
+// (update.DefaultCheckInterval, one hour) applies, as it did on the host.
 func TestUpdateCheck_RateLimitedNudge_NextCheckAfterResetPolls(t *testing.T) {
 	reset := time.Now().Add(5 * time.Second).Truncate(time.Second).Add(time.Second)
 	limited := func(w http.ResponseWriter) bool {
@@ -282,6 +284,9 @@ func TestUpdateCheck_RateLimitedNudge_NextCheckAfterResetPolls(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
+	if update.DefaultCheckInterval < time.Hour {
+		t.Fatalf("this proof assumes an hourly default check interval, got %s", update.DefaultCheckInterval)
+	}
 	env := newProofEnv(t, srv)
 	env.seedCache(update.UpdateCache{CheckedAt: time.Now().Add(-12 * time.Minute), LatestVersion: "1.0.0", CurrentVersion: "1.0.0", ETag: `"v1.0.0"`})
 
