@@ -127,7 +127,9 @@ func keyLineCases() []keyLineCase {
 		{name: "permitlisten service-name port", line: `permitlisten="h:abc",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "expiry-time with time and Z", line: `expiry-time="20300101123000Z",command="x" ` + k, ok: true, forced: true},
 		{name: "expiry-time with minutes", line: `expiry-time="203001011230",command="x" ` + k, ok: true, forced: true},
-		{name: "permitopen IPv6 and wildcard port", line: `permitopen="[::1]:*",command="x" ` + k, ok: true, forced: true},
+		// Bracketed hosts are split by sshd's hpdelim2, not copied here:
+		// uncertain (fail safe).
+		{name: "permitopen IPv6 and wildcard port", line: `permitopen="[::1]:*",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "permitlisten port only", line: `permitlisten="8080",command="x" ` + k, ok: true, forced: true},
 		{name: "permitlisten host and wildcard", line: `permitlisten="localhost:*",command="x" ` + k, ok: true, forced: true},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
@@ -308,7 +310,13 @@ func TestAuthorizedKeysOversizeFileIsReported(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("oversize authorized_keys: want a larger-than-limit error, got %v", err)
 	}
-	if len(got) != 1 || got[0].Meta.KeyType != "ssh-ed25519" {
+	var keys []Signal
+	for _, s := range got {
+		if s.Kind == KindAuthorizedKey {
+			keys = append(keys, s)
+		}
+	}
+	if len(keys) != 1 || keys[0].Meta.KeyType != "ssh-ed25519" {
 		t.Fatalf("want the key before the limit, got %v", keysOf(got))
 	}
 

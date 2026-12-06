@@ -23,6 +23,7 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
 | `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects, or when any line of the key is uncertain, see the fail-safe rule below), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
 | `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded |
+| `authorized_keys_oversize` | the file's own path | path, note `larger than 1 MiB, keys past it not checked` | `high`: only the first 1 MiB of whole lines is read, so keys past it are not listed; the file itself alerts |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 | `secret_file_link` | the link's own path, e.g. `~/.ssh/id_ed25519` | path class, path of the link (`~/...` or `<agent-deck>/...`), note `symlink outside home` | `warn`: the file is a symlink that resolves out of home and the config dirs, so its mode was not checked. The target path and mode are never recorded |
@@ -46,7 +47,10 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
 - options the parser cannot parse or validate (an unknown option, a bad
   value, a doubled `command=`/`from=`/`principals=`, a service-name or 0 port);
 - an sshd limit exceeded: more than 1024 `environment=`, more than 4096
-  `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more.
+  `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more;
+- a `permitopen=`/`permitlisten=` value with `/`, `[` or `]` (sshd splits it
+  with `hpdelim2`, at the first `:` or `/` with the brackets kept, which is not
+  copied here; an IPv6 `[::1]:22` entry is therefore uncertain too).
 
 An uncertain line makes the key's forced state unknown (`forced_command` left
 out), makes any change to that key a widening (`high`, never `info`), and never
@@ -181,7 +185,7 @@ CREATE TABLE IF NOT EXISTS obs_security_state (
   `new`, `raised` (higher severity), `widened` or `narrowed` (authorized_key
   options, see above), `unverified` (no digest key, see above) or `reappeared`; the stored row keeps its `first_seen`
   and its highest severity. `reappeared` is an `authorized_key`,
-  `authorized_keys_link`, `secret_file_mode` or `secret_file_link` row that
+  `authorized_keys_link`, `authorized_keys_oversize`, `secret_file_mode` or `secret_file_link` row that
   the previous upsert did not see (a key removed and added back, a file mode
   fixed and widened again): it alerts again at its own severity, within the
   retention window too. Upserts are counted (`run_seq` in
@@ -248,7 +252,7 @@ instead of probing on its own:
 |---|---|---|
 | new SSH login | `login` | public source = `high`; Tailscale and LAN = `info` |
 | failed SSH logins / brute force | `login_failures` | per-hour count; `unknown` on macOS |
-| new authorized key | `authorized_key`, `authorized_keys_link` | any new fingerprint = `high`; access widened = `high` again; authorized_keys linked out of home = `high` |
+| new authorized key | `authorized_key`, `authorized_keys_link`, `authorized_keys_oversize` | any new fingerprint = `high`; access widened = `high` again; authorized_keys linked out of home or over 1 MiB = `high` |
 | new listening port | `listen_port` | any/public bind = `high` |
 | secret file permissions | `secret_file_mode`, `secret_file_link` | group/world readable = `high`; symlink out of home = `warn` |
 

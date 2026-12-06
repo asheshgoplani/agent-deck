@@ -62,6 +62,16 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
+		if errors.Is(err, errAuthorizedKeysTooLarge) {
+			// Keys past the read limit are not listed: the file itself
+			// is a high signal, so padding it to hide a key still alerts.
+			signals = append(signals, Signal{
+				Kind:     KindAuthorizedKeysOversize,
+				Key:      display,
+				Severity: SeverityHigh,
+				Meta:     Meta{Path: display, Note: NoteOversize},
+			})
+		}
 		if errors.Is(err, errAuthorizedKeysOutsideHome) {
 			// Not read, so its keys are unknown: a high signal under the
 			// in-home name, never the target path.
@@ -465,6 +475,16 @@ func optionValueValid(name, v string) bool {
 	case "environment":
 		envName, _, ok := strings.Cut(v, "=")
 		return ok && validEnvName(envName)
+	case "permitopen", "permitlisten":
+		// sshd splits with hpdelim2 (at the first ':' or '/', the host
+		// keeping its brackets, which count toward NI_MAXHOST). That is
+		// not copied: a value with '/', '[' or ']' is uncertain (fail
+		// safe; see the fail-safe rule in the docs).
+		if strings.ContainsAny(v, "/[]") {
+			return false
+		}
+	}
+	switch name {
 	case "permitopen":
 		host, port, ok := cutOptionHostPort(v)
 		return ok && host != "" && len(host) < sshMaxHost && validOptionPort(port)

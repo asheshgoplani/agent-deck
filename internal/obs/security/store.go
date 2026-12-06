@@ -39,10 +39,11 @@ const stateRunSeq = "run_seq"
 // Logins and failed-login hours are unique per time; listening ports come
 // and go with normal use.
 var reappearKinds = map[Kind]bool{
-	KindAuthorizedKey:      true,
-	KindAuthorizedKeysLink: true,
-	KindSecretFileMode:     true,
-	KindSecretFileLink:     true,
+	KindAuthorizedKey:          true,
+	KindAuthorizedKeysLink:     true,
+	KindAuthorizedKeysOversize: true,
+	KindSecretFileMode:         true,
+	KindSecretFileLink:         true,
 }
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
@@ -112,7 +113,7 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 
 // probeKinds are the reappearKinds each home probe lists.
 var probeKinds = map[string][]Kind{
-	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink},
+	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink, KindAuthorizedKeysOversize},
 	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink},
 }
 
