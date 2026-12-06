@@ -21,6 +21,14 @@ on:
     workflows: ['Release']
     types:
       - completed
+  # A release published by hand (the documented recovery when the Release run
+  # failed after the assets were verified, e.g. a Sigstore outage) ends no
+  # successful Release run, so workflow_run above never verifies it. The
+  # normal path does not double-run: release.yml publishes with GITHUB_TOKEN,
+  # and events caused by GITHUB_TOKEN never start workflows.
+  release:
+    types:
+      - published
   schedule:
     # Weekly probe so a broken tap is detected even without commits.
     - cron: '0 9 * * 1'
@@ -37,7 +45,11 @@ jobs:
     # A failed release deliberately leaves the previous version published and
     # the tap untouched, which is a consistent state — nothing to verify, and
     # verifying it would just add a second red check to an already-red release.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # A hand-published pre-release does not move /releases/latest or the tap,
+    # so there is nothing new to verify for it.
+    if: >-
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+      && (github.event_name != 'release' || !github.event.release.prerelease)
     steps:
       - uses: actions/checkout@v7
       - name: Verify homebrew tap publishes a working formula

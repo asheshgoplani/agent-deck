@@ -16,9 +16,9 @@ SESSIONS                     │ PREVIEW
    ├─ ○ pi-idle              │
    ├─ ◐ claude-i18n          │
   ▶└─ ○ shell-live           │
-  ▾ remotes/lab (0) · host … │
+  ▾ remotes/lab (0) · offli… │
+                             │
                              │
                              │
 ────────────────────────────────────────────────────────────────────────────────
 ⏎ Attach n/N New R Restart o Send │    ↑↓ Nav / Search S Settings ? Help q Quit
-✓ restarted into <version> (was <version>) (auto-dismiss in <age>)

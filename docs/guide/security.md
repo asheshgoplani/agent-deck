@@ -223,18 +223,18 @@ These files hold secrets. agent-deck writes the ones it creates with the modes s
 | `assistants/<name>.token` in the data folder | assistant tokens | `0600` |
 | `.mcp.json` in a project (also `.cursor/mcp.json`, `opencode.json`) | MCP `env` values for that project | `0600`, added to `.git/info/exclude` |
 
-agent-deck also edits your agent tools' own config files (see the next section). Some of them it writes back at `0644` each time it installs or repairs its hooks, even if you made the file `0600`:
+agent-deck also edits your agent tools' own config files (see the next section). It writes each of them back at `0600` when it installs or repairs its hooks, even if the file was more open before:
 
 | Tool file | Mode after agent-deck writes it |
 |-----------|---------------------------------|
-| `~/.claude/settings.json` | `0644` |
-| `~/.gemini/settings.json` | `0644` |
-| `~/.cursor/hooks.json` | `0644` |
-| `~/.codex/config.toml` | kept as it was |
-| `~/.kimi-code/config.toml` | kept as it was |
+| `~/.claude/settings.json` | `0600` |
+| `~/.gemini/settings.json` | `0600` |
+| `~/.cursor/hooks.json` | `0600` |
+| `~/.codex/config.toml` | `0600` |
+| `~/.kimi-code/config.toml` | `0600` |
 | `~/.hermes/config.yaml` | `0600` |
 
-So do not count on the mode of the `0644` files. If you keep API keys in them, keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists.
+If you keep API keys in them, also keep their folder at `0700` (`chmod 700 ~/.claude ~/.gemini ~/.cursor`). agent-deck does not change the mode of a folder that already exists, and when it has to create one of these folders it creates it at `0755` (`~/.kimi-code` at `0700`). The files inside stay `0600`, so others can see their names but not read them.
 
 Check and fix modes:
 
@@ -273,7 +273,7 @@ By default agent-deck checks for a new release about every 90 seconds and instal
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `[updates] check_enabled` | `true` | the TUI's release check (and so its installs) and the CLI's update notice; not the daily timer, `web --no-tui` or `notify-daemon` |
+| `[updates] check_enabled` | `true` | every automatic check and install: the TUI, the CLI's update notice, the daily timer, `web --no-tui` and `notify-daemon` |
 | `[updates] auto_install` | `true` | install new releases unattended: from the TUI, the daily timer, `web --no-tui` and `notify-daemon` |
 | `[updates] auto_restart` | `true` | restart agent-deck in place after an install |
 | `[updates] auto_update` | `false` | ask on TUI startup to install |
@@ -315,7 +315,7 @@ agent-deck update --timer-status
 
 `auto_install = false` plus removing the timer stops unattended installs everywhere, `web --no-tui` and `notify-daemon` included. Those two still check for new releases; they just do not install them.
 
-`[updates] check_enabled = false` is not enough on its own. It stops only the TUI's check and the CLI's update notice. The daily timer, `web --no-tui` and `notify-daemon` do not read it, and they still check and install while `auto_install` is on.
+To stop the checks too, set `[updates] check_enabled = false`. It turns off every automatic check and install: the TUI, the CLI's update notice, the daily timer, `web --no-tui`, `notify-daemon` and the automatic update of older remotes. A timer you have not removed still runs, but checks and installs nothing. A `config.toml` that does not parse keeps them off too. `agent-deck update` and `agent-deck remote update` still work when you run them, and an `agent-deck update` you run still updates older remotes unless `auto_update_remotes = false`.
 
 You can also set the switches from the CLI, for example `agent-deck config set updates.auto_install false`. Update by hand with `agent-deck update`: it shows what changed and asks first. `agent-deck update --check` only looks.
 

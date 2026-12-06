@@ -129,6 +129,9 @@ func (h *Home) openRemoteSessionRow(remoteName string, rs *session.RemoteSession
 	if rs == nil || h.showRemoteQueueNotice(remoteName, rs) {
 		return nil
 	}
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
+	}
 	if !h.embeddedLayout {
 		return h.attachRemoteSession(remoteName, rs.ID)
 	}

@@ -457,8 +457,8 @@ func mapEventToStatus(event string) string {
 		// long multi-step turn doesn't outlive the hook freshness window
 		// and fade to idle mid-work.
 		return "running"
-	case "userpromptsubmit", "beforesubmitprompt":
-		return "running" // user sent prompt, agent is processing
+	case "userpromptsubmit", "beforesubmitprompt", "preinvocation":
+		return "running" // user sent prompt or agent invocation started, agent is processing
 	case "stop":
 		return "waiting" // agent finished, back at prompt waiting for user
 	case "permissionrequest":

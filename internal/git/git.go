@@ -301,6 +301,12 @@ func ValidateBranchName(name string) error {
 		return errors.New("branch name cannot contain '..'")
 	}
 
+	// A leading '-' is refused by git itself, and on a command line the
+	// name would be read as an option.
+	if strings.HasPrefix(name, "-") {
+		return errors.New("branch name cannot start with '-'")
+	}
+
 	// Check for starting with dot
 	if strings.HasPrefix(name, ".") {
 		return errors.New("branch name cannot start with '.'")
@@ -504,11 +510,11 @@ func CreateWorktreeWithOptions(repoDir, worktreePath, branchName string, opts Wo
 	switch resolution.Mode {
 	case worktreeBranchLocal:
 		// Reuse an existing local branch.
-		spec.args = []string{worktreePath, branchName}
+		spec.args = []string{"--", worktreePath, branchName}
 	case worktreeBranchRemote:
 		// Create a local tracking branch from the default remote.
 		remoteRef := resolution.Remote + "/" + branchName
-		spec.args = []string{"--track", "-b", branchName, worktreePath, remoteRef}
+		spec.args = []string{"--track", "-b", branchName, "--", worktreePath, remoteRef}
 		spec.createdBranch = true
 	default:
 		// Create a new local branch. Regression #973: if an origin remote
@@ -517,9 +523,9 @@ func CreateWorktreeWithOptions(repoDir, worktreePath, branchName string, opts Wo
 		// (the 414-file near-miss). Fetch is best-effort: offline / no remote
 		// falls through to a HEAD-based branch.
 		if base, ok := freshOriginDefaultBranchRef(repoDir); ok {
-			spec.args = []string{"-b", branchName, worktreePath, base}
+			spec.args = []string{"-b", branchName, "--", worktreePath, base}
 		} else {
-			spec.args = []string{"-b", branchName, worktreePath}
+			spec.args = []string{"-b", branchName, "--", worktreePath}
 		}
 		spec.createdBranch = true
 	}
@@ -528,7 +534,8 @@ func CreateWorktreeWithOptions(repoDir, worktreePath, branchName string, opts Wo
 }
 
 // worktreeAddSpec describes one `git worktree add` invocation for
-// runWorktreeAdd. args are the arguments AFTER "worktree add".
+// runWorktreeAdd. args are the arguments AFTER "worktree add"; each spec
+// puts "--" before the path and commit-ish so neither is read as an option.
 type worktreeAddSpec struct {
 	repoDir      string
 	worktreePath string
@@ -643,7 +650,7 @@ func CreateWorktreeAtStartPointWithOptions(repoDir, worktreePath, branchName, st
 		repoDir:       repoDir,
 		worktreePath:  worktreePath,
 		branchName:    branchName,
-		args:          []string{"-b", branchName, worktreePath, startPoint},
+		args:          []string{"-b", branchName, "--", worktreePath, startPoint},
 		sparse:        sparse,
 		gitConfig:     opts.GitConfig,
 		createdBranch: true,
@@ -787,7 +794,7 @@ func RemoveWorktree(repoDir, worktreePath string, force bool) error {
 	if force {
 		args = append(args, "--force")
 	}
-	args = append(args, worktreePath)
+	args = append(args, "--", worktreePath)
 
 	cmd := exec.Command("git", args...)
 	output, err := cmd.CombinedOutput()
@@ -988,13 +995,18 @@ func freshOriginDefaultBranchRef(repoDir string) (string, bool) {
 	if err != nil || remote == "" {
 		return "", false
 	}
+	// GetDefaultBranch validates the name (the remote chooses it); check
+	// again here since it reaches git fetch.
 	defaultBranch, err := GetDefaultBranch(repoDir)
-	if err != nil || defaultBranch == "" {
+	if err != nil || ValidateBranchName(defaultBranch) != nil {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultBranchFetchTimeout)
 	defer cancel()
-	fetch := exec.CommandContext(ctx, "git", "-C", repoDir, "fetch", "--quiet", remote, defaultBranch)
+	// "--" ends fetch's options, and the branch goes as a full refspec, so
+	// neither the remote name nor the branch can be read as an option.
+	refspec := "+refs/heads/" + defaultBranch + ":refs/remotes/" + remote + "/" + defaultBranch
+	fetch := exec.CommandContext(ctx, "git", "-C", repoDir, "fetch", "--quiet", "--", remote, refspec)
 	// Killing git can leave its transport child (ssh) holding inherited
 	// descriptors; WaitDelay keeps Run from waiting on that orphan.
 	fetch.WaitDelay = 5 * time.Second
@@ -1199,6 +1211,12 @@ func GetDefaultBranch(repoDir string) (string, error) {
 		ref := strings.TrimSpace(string(output))
 		branch := strings.TrimPrefix(ref, "refs/remotes/origin/")
 		if branch != ref && branch != "" {
+			// The remote repository chooses this name. Callers pass it to
+			// git fetch, merge and checkout, so one git would read as an
+			// option (or that git refuses as a branch) is an error.
+			if err := ValidateBranchName(branch); err != nil {
+				return "", fmt.Errorf("origin default branch %q is not a usable branch name: %w", branch, err)
+			}
 			return branch, nil
 		}
 	}
@@ -1216,7 +1234,10 @@ func GetDefaultBranch(repoDir string) (string, error) {
 
 // MergeBranch merges the given branch into the current branch of the repository
 func MergeBranch(repoDir, branchName string) error {
-	cmd := exec.Command("git", "-C", repoDir, "merge", branchName)
+	if err := ValidateBranchName(branchName); err != nil {
+		return fmt.Errorf("invalid branch name %q: %w", branchName, err)
+	}
+	cmd := exec.Command("git", "-C", repoDir, "merge", "--", branchName)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("merge failed: %s: %w", strings.TrimSpace(string(output)), err)
@@ -1226,11 +1247,14 @@ func MergeBranch(repoDir, branchName string) error {
 
 // DeleteBranch deletes a local branch. If force is true, uses -D (force delete).
 func DeleteBranch(repoDir, branchName string, force bool) error {
+	if err := ValidateBranchName(branchName); err != nil {
+		return fmt.Errorf("invalid branch name %q: %w", branchName, err)
+	}
 	flag := "-d"
 	if force {
 		flag = "-D"
 	}
-	cmd := exec.Command("git", "-C", repoDir, "branch", flag, branchName)
+	cmd := exec.Command("git", "-C", repoDir, "branch", flag, "--", branchName)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to delete branch: %s: %w", strings.TrimSpace(string(output)), err)

@@ -89,14 +89,16 @@ instead of the generic `[EVENT] … is waiting`. This is by-construction: comple
 ```
 ## Final step — assert completion
 When the task is fully done, print exactly this as the last line of your final message:
-  ===AGENTDECK_DONE=== status=ok summary=<what you accomplished, one line>
-Use status=fail if you could not complete it; put the blocker in the summary.
+  ===AGENTDECK_DONE=== status=<ok|fail> summary=<what you accomplished, one line>
+Write ok when it is done, or fail if you could not complete it and put the blocker in the summary.
 ```
 
 Notes:
 - Fires once per distinct completion (idempotent per task): re-reading the same sentinel across polls — or repeating an identical sentinel on a later `Stop` — does not re-emit. A genuinely new completion (different summary) emits again.
 - Absent on ordinary mid-task `Stop` edges, so existing `waiting` behavior is unchanged.
 - Malformed sentinel lines (missing/invalid `status`) are ignored, not guessed at.
+- **Don't scrape a pane for the sentinel.** A session on the alternate screen (Codex, Claude Code's fullscreen TUI) keeps no tmux scrollback, so a done line that scrolled off is gone. The notify-daemon records every session's completion, with or without a parent: read it with `agent-deck session show <id> --json` (`done_status`, `done_summary`, `done_at`) or block on it with `agent-deck session wait <id>... [--since now|any|<rfc3339>] [--timeout 1h] [--json]` (exit 0 all ok, 4 one or more `status=fail`, 5 a session stayed error/stopped or was removed for 10s with no new completion, 6 timeout). `--since now` (the default, to the second) ignores a completion recorded before the wait started, so take the time before you launch or send and pass it. A later turn that repeats the same done line counts at its own time. Both read the done line from the ledger, which needs a running `notify-daemon`.
+- The marker counts only at the **start of its own line** (leading spaces are fine). A marker after other text, inside quotes or backticks, or inside a fenced code block is a quote, not this session's done (#3338), so a coordinator can relay a worker's record verbatim without asserting its own completion. Close every code fence you open: a sentinel after an unclosed fence is inside it and does not count.
 
 ## Consult Another Agent (Codex, Gemini)
 

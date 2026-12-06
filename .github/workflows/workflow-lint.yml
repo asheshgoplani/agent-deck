@@ -1,0 +1,130 @@
+name: Workflow lint
+
+# Lints the GitHub Actions workflows with actionlint and zizmor, so the
+# workflow security rules hold on every change instead of only at audit time:
+#   - a pull_request_target job never checks out or runs PR code;
+#   - untrusted text reaches a shell only through env:, never ${{ }} in run:;
+#   - every checkout sets persist-credentials: false;
+#   - least permissions, actions pinned to a commit sha.
+#
+# Both tools come from their GitHub release tarballs at a pinned version and
+# are checked against the sha256 below before they run. No pip or npm installs.
+# To bump a version, download the new tarball, run sha256sum on it, compare
+# with the upstream checksums file or release digest, and update both lines.
+#
+# actionlint runs over every workflow and must pass.
+# zizmor on a PR runs over the workflow files that PR changes and fails on any
+# finding of severity low or higher. On push to main and workflow_dispatch it
+# reports over every workflow as an advisory summary (it does not fail), until
+# the repo-wide unpinned-uses findings are fixed and the PR gate covers all
+# files. An accepted finding needs an inline `# zizmor: ignore[<rule>] <reason>`
+# on the flagged line; today only the intended pull_request_target and
+# workflow_run triggers carry one.
+#
+# Security posture: plain pull_request trigger, read-only token, no secrets.
+# A fork PR runs its own copy of this file, which is fine: nothing here can
+# write to the repo or read a secret.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/actions/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/**'
+      - '.github/actions/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: actionlint + zizmor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ACTIONLINT_VERSION: 1.7.7
+      ACTIONLINT_SHA256: 023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757
+      ZIZMOR_VERSION: 1.33.1
+      ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+    steps:
+      # fetch-depth 2: on a PR the checkout is the merge commit, and its first
+      # parent is the base the PR is tested against.
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Install actionlint and zizmor (pinned, sha256 checked)
+        run: |
+          set -euo pipefail
+          dl="${RUNNER_TEMP}/workflow-lint-dl"
+          bin="${RUNNER_TEMP}/workflow-lint-bin"
+          mkdir -p "$dl" "$bin"
+          fetch() {
+            curl --fail --silent --show-error --location --retry 3 --proto '=https' --tlsv1.2 -o "$1" "$2"
+          }
+          fetch "$dl/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          fetch "$dl/zizmor.tar.gz" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          # A mismatch stops the job before anything from the tarball runs.
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "$dl/actionlint.tar.gz" "$ZIZMOR_SHA256" "$dl/zizmor.tar.gz" \
+            | sha256sum --check --strict -
+          tar -xzf "$dl/actionlint.tar.gz" -C "$bin" actionlint
+          tar -xzf "$dl/zizmor.tar.gz" -C "$bin" zizmor
+          "$bin/actionlint" -version
+          "$bin/zizmor" --version
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: actionlint (all workflows)
+        run: actionlint -color
+
+      - name: zizmor (workflow files changed by this PR)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          base="$(git rev-parse --verify HEAD^1)"
+          files=()
+          while IFS= read -r f; do
+            case "$f" in
+              .github/workflows/*.yml|.github/workflows/*.yaml|.github/actions/*/action.yml|.github/actions/*/action.yaml)
+                files+=("$f") ;;
+            esac
+          done < <(git diff --name-only --diff-filter=d "$base" HEAD --)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "No workflow or action files changed; nothing for zizmor to check."
+            exit 0
+          fi
+          printf 'zizmor checks:\n'
+          printf '  %s\n' "${files[@]}"
+          zizmor --offline --min-severity low --format plain -- "${files[@]}"
+
+      - name: zizmor (all workflows, advisory)
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          report="${RUNNER_TEMP}/zizmor-report.txt"
+          rc=0
+          zizmor --offline --min-severity low --format plain .github/workflows > "$report" 2>&1 || rc=$?
+          cat "$report"
+          {
+            echo "## zizmor advisory report (all workflows)"
+            echo
+            echo "Advisory only: this run does not fail on findings. PRs fail on findings in the files they change."
+            echo
+            echo '```'
+            grep -E '^(error|warning|help|info|note)\[|findings|No findings' "$report" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
