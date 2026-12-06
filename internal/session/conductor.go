@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/platform"
+	"github.com/asheshgoplani/agent-deck/internal/unitenv"
 )
 
 const (
@@ -1406,7 +1407,25 @@ func GenerateHeartbeatPlist(name string, intervalMinutes int) (string, error) {
 	plist = strings.ReplaceAll(plist, "__INTERVAL__", fmt.Sprintf("%d", intervalSeconds))
 	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
 
-	return plist, nil
+	return withServiceConfigHome(plist, true, "the conductor heartbeat")
+}
+
+// withServiceConfigHome fills a generated unit's (launchd false) or plist's
+// __CONFIG_HOME_ENV__ placeholder with this run's XDG_CONFIG_HOME, so the
+// service reads the same config.toml (and its [updates] check_enabled) as
+// the run that wrote it. Without a custom one nothing is added. A value no
+// unit can carry is refused. It runs last, so no other substituted value
+// can change the one carried.
+func withServiceConfigHome(content string, launchd bool, what string) (string, error) {
+	configHome, err := unitenv.CarriedConfigHome(what)
+	if err != nil {
+		return "", err
+	}
+	entry := unitenv.SystemdConfigHomeLine(configHome)
+	if launchd {
+		entry = unitenv.LaunchdConfigHomeEntry(configHome)
+	}
+	return strings.Replace(content, "__CONFIG_HOME_ENV__", entry, 1), nil
 }
 
 // HeartbeatPlistPath returns the path where a conductor's heartbeat plist should be installed
@@ -1756,7 +1775,7 @@ const conductorHeartbeatPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
         <key>PATH</key>
         <string>__PATH__</string>
         <key>HOME</key>
-        <string>__HOME__</string>
+        <string>__HOME__</string>__CONFIG_HOME_ENV__
     </dict>
 
     <key>LowPriorityIO</key>
@@ -2365,16 +2384,21 @@ func GenerateLaunchdPlist() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := unitenv.Check(unitenv.ConfigHomeEnv, configBase, "the conductor bridge"); err != nil {
+		return "", err
+	}
 
 	plist := strings.ReplaceAll(conductorPlistTemplate, "__PYTHON3__", python3Path)
 	plist = strings.ReplaceAll(plist, "__BRIDGE_PATH__", bridgePath)
 	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
 	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
-	plist = strings.ReplaceAll(plist, "__XDG_DATA_HOME__", dataBase)
-	plist = strings.ReplaceAll(plist, "__XDG_CONFIG_HOME__", configBase)
-	plist = strings.ReplaceAll(plist, "__CONDUCTOR_DIR__", condDir)
+	plist = strings.ReplaceAll(plist, "__XDG_DATA_HOME__", unitenv.XMLText(dataBase))
+	plist = strings.ReplaceAll(plist, "__CONDUCTOR_DIR__", unitenv.XMLText(condDir))
 	agentDeckPath := FindAgentDeck()
 	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
+	// Last, so no other value can change the one the bridge reads its
+	// config.toml from.
+	plist = strings.ReplaceAll(plist, "__XDG_CONFIG_HOME__", unitenv.XMLText(configBase))
 
 	return plist, nil
 }
@@ -2530,7 +2554,7 @@ const transitionNotifierPlistTemplate = `<?xml version="1.0" encoding="UTF-8"?>
         <key>PATH</key>
         <string>__PATH__</string>
         <key>HOME</key>
-        <string>__HOME__</string>
+        <string>__HOME__</string>__CONFIG_HOME_ENV__
     </dict>
 
     <key>ThrottleInterval</key>
@@ -2637,7 +2661,7 @@ StandardOutput=append:__LOG_PATH__
 StandardError=append:__LOG_PATH__
 Environment="PATH=__PATH__"
 Environment="HOME=__HOME__"
-
+__CONFIG_HOME_ENV__
 [Install]
 WantedBy=default.target
 `
@@ -2662,7 +2686,7 @@ ExecStart=/bin/bash "__SCRIPT_PATH__"
 WorkingDirectory=__HOME__
 Environment="PATH=__PATH__"
 Environment="HOME=__HOME__"
-`
+__CONFIG_HOME_ENV__`
 
 // --- Systemd path helpers ---
 
@@ -2747,11 +2771,16 @@ func GenerateSystemdBridgeService() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Quote each value: systemd splits Environment= on unquoted whitespace, so a
-	// conductor/XDG path containing spaces would otherwise corrupt the unit.
-	xdgEnv := `Environment="XDG_DATA_HOME=` + dataBase + `"` +
-		"\n" + `Environment="XDG_CONFIG_HOME=` + configBase + `"` +
-		"\n" + `Environment="AGENT_DECK_CONDUCTOR_DIR=` + condDir + `"`
+	if err := unitenv.Check(unitenv.ConfigHomeEnv, configBase, "the conductor bridge"); err != nil {
+		return "", err
+	}
+	// Each value is one quoted, escaped word (unitenv.SystemdLine): systemd
+	// splits Environment= on unquoted whitespace and expands % specifiers,
+	// so a conductor/XDG path containing either would otherwise corrupt the
+	// unit or name another directory.
+	xdgEnv := unitenv.SystemdLine("XDG_DATA_HOME", dataBase) +
+		unitenv.SystemdLine(unitenv.ConfigHomeEnv, configBase) +
+		strings.TrimSuffix(unitenv.SystemdLine("AGENT_DECK_CONDUCTOR_DIR", condDir), "\n")
 
 	unit := strings.ReplaceAll(systemdBridgeServiceTemplate, "__PYTHON3__", python3Path)
 	unit = strings.ReplaceAll(unit, "__BRIDGE_PATH__", bridgePath)
@@ -2783,7 +2812,7 @@ func GenerateTransitionNotifierLaunchdPlist() (string, error) {
 	plist = strings.ReplaceAll(plist, "__LOG_PATH__", logPath)
 	plist = strings.ReplaceAll(plist, "__HOME__", homeDir)
 	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(agentDeckPath))
-	return plist, nil
+	return withServiceConfigHome(plist, true, "the notify daemon")
 }
 
 // TransitionNotifierLaunchdPlistPath returns the launchd plist path for transition notifier.
@@ -2815,7 +2844,7 @@ func GenerateSystemdTransitionNotifierService() (string, error) {
 	unit = strings.ReplaceAll(unit, "__LOG_PATH__", logPath)
 	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
 	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
-	return unit, nil
+	return withServiceConfigHome(unit, false, "the notify daemon")
 }
 
 // GenerateSystemdHeartbeatTimer returns a systemd timer unit for a conductor heartbeat
@@ -2842,7 +2871,7 @@ func GenerateSystemdHeartbeatService(name string) (string, error) {
 	unit = strings.ReplaceAll(unit, "__HOME__", homeDir)
 	agentDeckPath := FindAgentDeck()
 	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(agentDeckPath))
-	return unit, nil
+	return withServiceConfigHome(unit, false, "the conductor heartbeat")
 }
 
 // --- Platform-aware daemon management ---

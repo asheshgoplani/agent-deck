@@ -162,8 +162,10 @@ func TestServiceWorkerServed(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "CACHE_VERSION") {
 		t.Fatalf("expected service worker payload, got: %s", rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), `agentdeck-shell-v26`) {
-		t.Fatalf("expected bumped service worker cache version, got: %s", rr.Body.String())
+	// The cache name is derived from the build version and the static tree
+	// hash at serve time (see serviceWorkerCacheVersion), never hand-bumped.
+	if !strings.Contains(rr.Body.String(), `const CACHE_VERSION = "agentdeck-shell-`) || strings.Contains(rr.Body.String(), "{{SW_BUILD_ID}}") {
+		t.Fatalf("expected a substituted service worker cache version, got: %s", rr.Body.String())
 	}
 }
 

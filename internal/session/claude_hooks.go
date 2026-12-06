@@ -337,7 +337,7 @@ func InjectClaudeHooks(configDir string) (bool, error) {
 		return false, fmt.Errorf("create config dir: %w", err)
 	}
 
-	if err := atomicfile.WriteFile(settingsPath, finalData, 0644); err != nil {
+	if err := atomicfile.WritePrivate(settingsPath, finalData); err != nil {
 		return false, fmt.Errorf("write settings.json: %w", err)
 	}
 
@@ -425,7 +425,7 @@ func RemoveClaudeHooks(configDir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("marshal settings: %w", err)
 	}
-	if err := atomicfile.WriteFile(settingsPath, finalData, 0644); err != nil {
+	if err := atomicfile.WritePrivate(settingsPath, finalData); err != nil {
 		return false, fmt.Errorf("write settings.json: %w", err)
 	}
 

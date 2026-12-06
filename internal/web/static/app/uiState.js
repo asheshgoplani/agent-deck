@@ -50,9 +50,6 @@ persist(rightRailPanelsSignal, 'agentdeck.rightRailPanels')
 // Sidebar status filter chips (running/waiting/error/idle).
 export const statusFiltersSignal = signal([])
 
-// Mobile bottom tab (mirror of activeTab on phones).
-export const mobileTabSignal = signal('fleet')
-
 // Sidebar column show/hide menu state.
 // Options added after a viewer persisted their choice are merged in with
 // their default, so the menu checkbox matches what the row renders; an

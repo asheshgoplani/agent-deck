@@ -206,6 +206,8 @@ func LiveSessionRows(ctx context.Context, profile string, instances, all []*sess
 // are recovered from; instances may be a subset of it.
 func liveSessionRows(ctx context.Context, profile string, instances, all []*session.Instance, cached map[*session.Instance]bool, transcripts map[*session.Instance]string, stamps map[string]statedb.StatusStamp) []SessionRow {
 	rows := make([]SessionRow, len(instances))
+	// One config.toml check for the whole listing (session.HoldUserConfig).
+	defer session.HoldUserConfig()()
 	viewers := session.ViewersByTmuxSession(ctx, instances)
 	var pass session.StatusUpdatePass
 	for i, inst := range instances {

@@ -16,7 +16,7 @@ SESSIONS                                                               │ PREVI
    ├─ ○ pi-idle pi                                                     │
    ├─ ◐ claude-i18n claude                                             │ Tab toggle • r rename • d delete • g subgroup
    └─ ○ shell-live shell                                               │
-  ▾ remotes/lab (0) · unreachable: host down · poll <age>              │
+  ▾ remotes/lab (0) · offline                                          │
                                                                        │
                                                                        │
                                                                        │

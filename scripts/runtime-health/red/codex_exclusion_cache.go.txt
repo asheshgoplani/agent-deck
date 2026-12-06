@@ -23,7 +23,8 @@ var codexBootstrapMu sync.Mutex
 
 // StatusUpdatePass carries no shared Codex ownership evidence on the red side.
 // The remaining fields belong to other files (instance_status.go's per-pass
-// tmux listing, codex_process_snapshot.go's process table) and must match
+// tmux listing, codex_process_snapshot.go's process table,
+// status_pass_config.go's per-pass config read) and must match
 // codex_exclusion_cache.go so the red side compiles.
 type StatusUpdatePass struct {
 	mu      sync.Mutex
@@ -32,6 +33,8 @@ type StatusUpdatePass struct {
 
 	procsOnce sync.Once
 	procs     processSnapshot
+
+	config passConfig // status_pass_config.go: config.toml read once per pass
 }
 
 // UpdateStatus refreshes one instance.

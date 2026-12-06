@@ -83,13 +83,47 @@
       th.textContent = h
       head.appendChild(th)
     })
+    var reissue = []
     tokens.forEach(function (t) {
       var row = table.insertRow()
-      row.insertCell().textContent = t.name
+      row.insertCell().textContent = t.needs_reissue ? t.name + ' (re-issue this token)' : t.name
       row.insertCell().textContent = t.assistant
       row.insertCell().textContent = (t.scopes || []).join(', ')
+      if (t.needs_reissue) reissue.push(t)
     })
     box.appendChild(table)
+    // Tokens from an older agent-deck that did not record where they were
+    // made: still accepted, but a later release will refuse them.
+    reissue.forEach(function (t) {
+      var p = document.createElement('p')
+      p.className = 'reissue-notice'
+      p.textContent = 'Re-issue this token: "' + t.name + '" was made by an older agent-deck and a later release will refuse it. Run: ' + t.reissue_command
+      box.appendChild(p)
+    })
+  }
+
+  // A short or repetitive owner token used through a proxy (Tailscale
+  // Serve or Funnel): it can be guessed from other machines.
+  function renderWeakTokenNotice(weak) {
+    var old = document.getElementById('weak-token-notice')
+    if (old) old.remove()
+    if (!weak) return
+    var p = document.createElement('p')
+    p.id = 'weak-token-notice'
+    p.className = 'reissue-notice'
+    p.textContent = 'Your owner token is short or repetitive, and this server is reached through a proxy, where it can be guessed. Use a long random token: (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token) and restart with --token-file ~/.config/agent-deck/web-token.'
+    $('tokens').parentNode.insertBefore(p, $('tokens'))
+  }
+
+  function renderAuthLockNotice(active) {
+    var old = document.getElementById('auth-lock-notice')
+    if (old) old.remove()
+    if (!active) return
+    var p = document.createElement('p')
+    p.id = 'auth-lock-notice'
+    p.className = 'reissue-notice'
+    p.textContent = 'Someone is guessing your web token right now. Devices that have not signed in recently wait until it stops; this machine and your signed-in devices still work. Use a strong token: (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token) and restart with --token-file ~/.config/agent-deck/web-token.'
+    $('tokens').parentNode.insertBefore(p, $('tokens'))
   }
 
   function selectedScopes() {
@@ -136,6 +170,8 @@
         kind.appendChild(opt)
       })
       renderTokens(info.tokens)
+      renderWeakTokenNotice(info.weak_owner_token_proxied)
+      renderAuthLockNotice(info.auth_lock_active)
     }).catch(function (err) {
       setStatus($('status'), err.message, 'bad')
       $('tokens').textContent = ''

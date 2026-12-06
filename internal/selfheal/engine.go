@@ -1,18 +1,11 @@
 package selfheal
 
 import (
-	"errors"
 	"sync"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
-
-// ErrActionInGuardedMode is returned if an action executor is ever invoked while
-// the engine is in a guarded mode (single_action / full). Stages 2-3 are HELD
-// pending Ashesh re-approval + the three §9 gap-fixes, so those modes refuse to
-// act. observe never reaches an executor at all.
-var ErrActionInGuardedMode = errors.New("selfheal: actions are HELD (Stages 2-3 not re-approved)")
 
 // ActionExecutor performs a real recovery. STAGE 1 NEVER CONSTRUCTS ONE — the
 // observe-mode engine has a nil executor and a guarded mode refuses to call it.
@@ -73,13 +66,6 @@ type confirmState struct {
 type substateEntry struct {
 	substate tmux.Substate
 	since    time.Time
-}
-
-// Config configures a new Engine.
-type Config struct {
-	Mode Mode
-	Caps Caps
-	Sink EventSink
 }
 
 // NewObserveEngine builds the Stage-1 observe-only engine. It has NO action

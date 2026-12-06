@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `[updates] check_enabled = false` now turns off every automatic update check and install: the TUI, `web --no-tui`, the notify daemon, the daily timer, a controller's nudge, the timer heal and the remote sweep. A config.toml that cannot be read keeps them off too. `agent-deck update` still works. The settings label now reads "Automatic update checks".
+- The daily update timer now carries a custom `XDG_CONFIG_HOME`, so it reads the same `config.toml` (and its `check_enabled`) as the run that set it up. With `check_enabled = false`, the TUI and `web --no-tui` (once per process), the timer's own run, the heal at notify-daemon start and `--ensure-timer` point a timer that reads another, updates-on `config.toml` at this one (service or plist only, with a backup); an automatic run never points the timer away from a `config.toml` that turns updates off.
+- The notify daemon, conductor bridge and heartbeat, and standing-orders units and plists now carry a custom `XDG_CONFIG_HOME` too (escaped; a value with a control character is refused), so with `check_enabled = false` the notify daemon no longer checks or installs from the default `config.toml`. With updates off, an active hand-made `agentdeck-autoupdate.timer` in `~/.config/systemd/user` that reads an updates-on `config.toml` is stopped (files kept).
+- With `check_enabled = false`, the same heal also points a notify daemon, conductor heartbeat or standing-orders unit or plist written by an older version at this `config.toml` (one line added, backup kept, nothing installed; only a running unit or loaded plist is reloaded). The timer check reads systemd drop-ins too. After turning updates off under a custom config folder, run `agent-deck conductor setup` once, then restart the notify daemon so it picks up the new environment (Linux: `systemctl --user restart agent-deck-transition-notifier`; macOS: `launchctl kickstart -k gui/$(id -u)/com.agentdeck.transition-notifier`).
+
 ## [1.16.42] - 2026-11-29
 
 ### Highlights

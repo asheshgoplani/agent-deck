@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -49,6 +52,9 @@ func (s pushSubscription) validate() error {
 	sub := s.normalize()
 	if sub.Endpoint == "" {
 		return fmt.Errorf("endpoint is required")
+	}
+	if err := validatePushEndpoint(sub.Endpoint); err != nil {
+		return err
 	}
 	if sub.Keys.P256DH == "" {
 		return fmt.Errorf("keys.p256dh is required")
@@ -275,7 +281,9 @@ type webPushSender interface {
 // gateway that never answers would block every later subscriber.
 const pushSendTimeout = 10 * time.Second
 
-var pushHTTPClient = &http.Client{Timeout: pushSendTimeout}
+// pushHTTPClient refuses non-public addresses at dial time
+// (push_endpoint_guard.go).
+var pushHTTPClient = newPushHTTPClient()
 
 type vapidPushSender struct {
 	subject    string
@@ -608,6 +616,9 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 	}
 
 	for _, sub := range subs {
+		if !p.sendableSubscription(ctx, sub) {
+			continue
+		}
 		if !shouldNotifySubscription(sub, tr) {
 			pushLog.Debug("push_skipped",
 				slog.String("endpoint", endpointForLog(sub.Endpoint)),
@@ -628,15 +639,35 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 		}
 
 		pushLog.Error("push_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
 			slog.String("session", tr.Session.ID),
 			slog.String("status_change", tr.Status),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err, sub.Endpoint)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
 	}
+}
+
+// storedPushSubscriptionCheck is the send-time check; a test that sends to
+// an httptest server on loopback swaps it along with pushDialAllowed.
+var storedPushSubscriptionCheck = pushSubscription.validate
+
+// sendableSubscription re-checks a stored subscription before a send. A
+// file written by an older release, before endpoints were validated at
+// subscribe time, can hold an http, loopback or private endpoint; such an
+// entry is never sent to and is removed from the store.
+func (p *pushService) sendableSubscription(ctx context.Context, sub pushSubscription) bool {
+	err := storedPushSubscriptionCheck(sub)
+	if err == nil {
+		return true
+	}
+	pushLog.Warn("push_subscription_dropped",
+		slog.String("endpoint", endpointForLog(sub.Endpoint)),
+		slog.String("reason", err.Error()))
+	_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
+	return false
 }
 
 func (p *pushService) sendTestPush(ctx context.Context) {
@@ -673,6 +704,9 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 
 	pushLog.Debug("push_test_sending", slog.Int("subscribers", len(subs)))
 	for _, sub := range subs {
+		if !p.sendableSubscription(ctx, sub) {
+			continue
+		}
 		if !shouldNotifySubscription(sub, pushTransition{Status: "test"}) {
 			pushLog.Debug("push_test_skipped",
 				slog.String("endpoint", endpointForLog(sub.Endpoint)),
@@ -689,9 +723,9 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 		}
 
 		pushLog.Error("push_test_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err, sub.Endpoint)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -738,16 +772,180 @@ func shouldNotifySubscription(sub pushSubscription, tr pushTransition) bool {
 	return !*sub.ClientFocused
 }
 
+// endpointForLog returns only the push service host of a subscription
+// endpoint. The endpoint path is the subscription's capability token, so an
+// endpoint that does not parse as a URL with a host is replaced entirely by
+// logging.RedactedURL rather than logged in part.
 func endpointForLog(endpoint string) string {
+	if strings.TrimSpace(endpoint) == "" {
+		return ""
+	}
 	u, err := url.Parse(endpoint)
 	if err == nil && u.Host != "" {
 		return u.Host
 	}
-	endpoint = strings.TrimSpace(endpoint)
-	if len(endpoint) <= 48 {
-		return endpoint
+	return logging.RedactedURL
+}
+
+// pushErrorForLog returns the text to log for a failed push send. Redaction
+// fails closed: the endpoint path is the subscription's capability token, and
+// HTTP transport failures (*url.Error) repeat the full request URL, possibly
+// in other encodings or in nested causes. The original message is kept only
+// when it cannot carry a URL or any part of the endpoint; otherwise only the
+// error classes and the redacted host are logged (pushErrorWithheld).
+func pushErrorForLog(err error, endpoint string) string {
+	if err == nil {
+		return ""
 	}
-	return endpoint[:48] + "..."
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return pushErrorWithheld(err, endpoint)
+	}
+	msg := err.Error()
+	if pushErrorTextMayCarryURL(msg, endpoint) {
+		return pushErrorWithheld(err, endpoint)
+	}
+	return logging.SanitizeValue(msg)
+}
+
+// pushErrorWithheld builds the generic message: the Go types of the unwrap
+// chain plus fixed operation names (HTTP method, dial op and network, errno
+// text, timeout) that cannot hold user data, and the host-only endpoint.
+func pushErrorWithheld(err error, endpoint string) string {
+	var parts []string
+	timeout := false
+	for e, depth := err, 0; e != nil && depth < 8; e, depth = errors.Unwrap(e), depth+1 {
+		part := fmt.Sprintf("%T", e)
+		switch v := e.(type) {
+		case *url.Error:
+			if isLogWord(v.Op) {
+				part += " " + v.Op
+			}
+		case *net.OpError:
+			if isLogWord(v.Op) {
+				part += " " + v.Op
+			}
+			if isLogWord(v.Net) {
+				part += " " + v.Net
+			}
+		case syscall.Errno:
+			part += " " + strconv.Quote(v.Error())
+		}
+		if t, ok := e.(interface{ Timeout() bool }); ok && t.Timeout() {
+			timeout = true
+		}
+		parts = append(parts, part)
+	}
+	class := strings.Join(parts, " > ")
+	if timeout {
+		class += "; timeout"
+	}
+	host := endpointForLog(endpoint)
+	if host == "" {
+		host = logging.RedactedURL
+	}
+	return "push send error (" + class + ") host=" + host + "; details withheld"
+}
+
+// isLogWord reports whether s is a short fixed token such as "Post", "dial"
+// or "tcp4", safe to log as-is.
+func isLogWord(s string) bool {
+	if s == "" || len(s) > 16 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// pushErrorTextMayCarryURL reports whether msg, in its raw form or after
+// percent-decoding, compared case-insensitively, contains a scheme separator,
+// a query string, userinfo, the endpoint, or any token of the endpoint that is
+// not part of its host. Text that cannot be decoded reliably counts as unsafe.
+func pushErrorTextMayCarryURL(msg, endpoint string) bool {
+	forms, ok := decodedLogForms(msg)
+	if !ok {
+		return true
+	}
+	needles := endpointLogNeedles(endpoint)
+	for _, f := range forms {
+		for _, marker := range []string{"://", `:\/\/`, "?", "@"} {
+			if strings.Contains(f, marker) {
+				return true
+			}
+		}
+		for _, n := range needles {
+			if strings.Contains(f, n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// decodedLogForms returns s lower-cased, plus every form reached by repeated
+// path and query unescaping. ok is false when an escape is malformed or the
+// text is still changing after several rounds.
+func decodedLogForms(s string) ([]string, bool) {
+	cur := strings.ToLower(s)
+	forms := []string{cur}
+	for round := 0; round < 4; round++ {
+		p, err := url.PathUnescape(cur)
+		if err != nil {
+			return nil, false
+		}
+		q, err := url.QueryUnescape(cur)
+		if err != nil {
+			return nil, false
+		}
+		p, q = strings.ToLower(p), strings.ToLower(q)
+		forms = append(forms, p, q)
+		if p == cur {
+			return forms, true
+		}
+		cur = p
+	}
+	return nil, false
+}
+
+// endpointLogNeedles returns lower-case strings whose presence in an error
+// text means it may expose the endpoint: the endpoint itself (raw, decoded,
+// without a trailing slash) and each token of 6 or more characters that is
+// not part of its host.
+func endpointLogNeedles(endpoint string) []string {
+	endpoint = strings.ToLower(strings.TrimSpace(endpoint))
+	if endpoint == "" {
+		return nil
+	}
+	host := ""
+	if u, err := url.Parse(endpoint); err == nil {
+		host = strings.ToLower(u.Host)
+	}
+	var needles []string
+	add := func(s string) {
+		if s != "" && (host == "" || !strings.Contains(host, s)) {
+			needles = append(needles, s)
+		}
+	}
+	forms := []string{endpoint}
+	if d, err := url.PathUnescape(endpoint); err == nil {
+		forms = append(forms, strings.ToLower(d))
+	}
+	for _, f := range forms {
+		add(f)
+		add(strings.TrimRight(f, "/"))
+		for _, tok := range strings.FieldsFunc(f, func(r rune) bool {
+			return strings.ContainsRune("/?#&=@:;,+% \t\n", r)
+		}) {
+			if len(tok) >= 6 && tok != "https" {
+				add(tok)
+			}
+		}
+	}
+	return needles
 }
 
 func focusStateForLog(sub pushSubscription) string {

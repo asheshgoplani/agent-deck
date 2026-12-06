@@ -68,6 +68,13 @@ agent-deck connect revoke hermes     # cut it off; effective on its next call
 agent-deck connect audit -n 50       # who called what, allowed or not (never message text)
 ```
 
+Tokens from agent-deck v1.16.42 and earlier do not record whether an owner token authorized them. An `agent-deck web` with an
+owner token still accepts them, but logs one warning per token, shows "Re-issue this token" on the `/connect` page, in
+`agent-deck connect list` and in the TUI footer, and prints the command to re-issue it at startup. Re-issue them (`agent-deck connect <kind>
+--name <name>`, which rotates the token: update the client) or revoke them; a later release will refuse them under an
+owner token. A token made on the `/connect` page while the server had no owner token is refused there already; `agent-deck
+connect list` and the TUI footer name such tokens too (`--json`: `refused_under_owner_token`, next to `needs_reissue`).
+
 Limits per token: 120 read and 10 write calls per minute. Tokens are stored only as a hash in `assistants.json`; the token
 itself is in `assistants/<name>.token` (0600) in the agent-deck data directory.
 
@@ -113,7 +120,7 @@ Any client that speaks Streamable HTTP: URL `http://127.0.0.1:8420/mcp`, header 
 | Symptom | Fix |
 |---|---|
 | `agent-deck: command not found` from the client | use the absolute path the block prints |
-| `401` | token rotated or revoked: run `agent-deck connect <kind>` again |
+| `401` | token rotated or revoked, or made on `/connect` while the server had no owner token: run `agent-deck connect <kind>` again |
 | `403` "scope missing" | run the command in the answer, only if you want that |
 | `429` | rate limit, wait a minute |
 | connection refused over HTTP | start `agent-deck web --no-tui` (default `127.0.0.1:8420`) |

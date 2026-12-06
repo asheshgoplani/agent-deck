@@ -712,6 +712,7 @@ func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item
 	rc := h.remotePollConfig[item.RemoteName]
 	h.remoteSessionsMu.RUnlock()
 	slowLinkUp := hasPoll && poll.LastPollError != "" && h.remotePollSlowLinkUp(item.RemoteName)
+	offlineInfo, offline := h.remoteOffline(item.RemoteName)
 	// refreshingNote is what an in-flight poll says: "refreshing…" at
 	// first, "updating" once it has run past remotePollUpdatingAfter.
 	refreshingNote := "· refreshing…"
@@ -734,6 +735,10 @@ func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item
 		// The poll timed out but the link answers: the host is slow, not
 		// gone. Its last good rows stay, dimmed (DESIGN decision 8).
 		trailer += " " + DimStyle.Render(h.remoteUpdatingNote(item.RemoteName))
+	} else if offline {
+		// One short status for a host that is gone; the poll error and
+		// ssh's own text are in the log.
+		trailer = " " + ErrorStyle.Render("· "+offlineInfo.headerNote(h.remoteClock()))
 	} else if hasPoll && poll.LastPollError != "" {
 		if listWidth > 0 && listWidth < 60 {
 			trailer = " " + ErrorStyle.Render("· "+poll.LastPollError)
@@ -761,7 +766,7 @@ func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item
 		trailer += " " + DimStyle.Render(refreshingNote)
 	}
 
-	if hasPoll && poll.LastPollMS != nil && (poll.LastPollError == "" || slowLinkUp || listWidth == 0 || listWidth >= 60) {
+	if hasPoll && poll.LastPollMS != nil && !offline && (poll.LastPollError == "" || slowLinkUp || listWidth == 0 || listWidth >= 60) {
 		trailer += " " + DimStyle.Render(fmt.Sprintf("· poll %dms", *poll.LastPollMS))
 	}
 	if selected && (!hasPoll || poll.LastPollStatus != "auth_failed") {
@@ -915,7 +920,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		// Match the classic row's freshness markers for failed and aging polls.
 		staleNote := ""
 		if unavailable {
-			statusIcon, statusStyle = "?", DimStyle
+			statusIcon, statusStyle = view.glyph(), DimStyle
 		} else if stale {
 			statusStyle = DimStyle
 		}
@@ -979,7 +984,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 
 	statusIcon, sStyle := remoteRowStatusGlyph(rs.Status, rs.Substate, rs.Archived)
 	if unavailable {
-		statusIcon, sStyle = "?", DimStyle
+		statusIcon, sStyle = view.glyph(), DimStyle
 	}
 	if selected {
 		sStyle = SessionStatusSelStyle

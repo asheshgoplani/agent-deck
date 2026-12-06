@@ -1,0 +1,74 @@
+name: PR check
+
+# One server check for outside PRs (pr-check). It returns an incomplete PR with
+# one kind comment that tells the contributor and their agent exactly what to
+# fix. It never closes a PR, never converts it to draft, and holds no secrets.
+#
+# All rules live in .github/scripts/pr-check.mjs, the same file the contributor
+# runs locally through `self-check.sh --pr-body`, so "passes locally" means
+# "passes pr-check". Tests: tests/ci/pr-check.test.mjs (pr-check-tests.yml).
+#
+# Mode (repo variable PR_CHECK_MODE):
+#   unset or anything but "enforce"  advisory: label `would-return`, comment
+#                                    says the check is advisory, a neutral
+#                                    "pr-check (advisory)" check run lists the
+#                                    would-return items, and this job succeeds.
+#   "enforce"                        label `returned`, comment, and this job
+#                                    fails (the red required check is the gate).
+# Fork PRs touching .github/, CODEOWNERS, install.sh, release scripts or
+# a Makefile (Makefile, makefile, GNUmakefile) get the `maintainer-review` label (a hold, never a return).
+#
+# Security posture: pull_request_target runs in the base-repo context so it can
+# label and comment on fork PRs. It checks out ONLY the base repo's default
+# branch, sparse (.github/scripts), without persisted credentials, and never
+# the head ref. PR text, file names and labels are read through the API as
+# data in JavaScript; none of it reaches a shell. No secrets are used.
+#
+# Bot edits (for example a review bot editing the body) are not skipped: a
+# skipped run would count as a pass of a red required check. All runs of one PR
+# share one concurrency group, so they never overlap and the last one to finish
+# is the newest. A bot run never cancels a running one (it waits); a human
+# event cancels whatever is running, bot or not. A waiting run may be replaced
+# by a newer one, which is safe because every run reads the PR fresh from the
+# API. Runs do not rewrite an unchanged comment.
+
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] metadata only, base checkout, no PR code
+    types: [opened, edited, reopened, synchronize, ready_for_review, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.sender.type != 'Bot' }}
+
+jobs:
+  pr-check:
+    # The required-check context is this name; keep it equal to the job id.
+    name: pr-check
+    runs-on: ubuntu-latest
+    if: github.event.pull_request.draft == false
+    timeout-minutes: 10
+    permissions:
+      contents: read # sparse checkout of the base branch scripts
+      pull-requests: write # read the PR and its file list
+      issues: write # labels and the one pr-check comment
+      checks: write # the neutral "pr-check (advisory)" check run
+    steps:
+      - name: Check out the base branch scripts only
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - name: Evaluate the PR
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PR_CHECK_MODE: ${{ vars.PR_CHECK_MODE }}
+        with:
+          script: |
+            const { pathToFileURL } = await import('node:url');
+            const mod = pathToFileURL(process.env.GITHUB_WORKSPACE + '/.github/scripts/pr-check.mjs').href;
+            const { run } = await import(mod);
+            await run({ github, context, core, mode: process.env.PR_CHECK_MODE });

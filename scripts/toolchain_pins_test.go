@@ -31,7 +31,6 @@ var operationalPinFiles = []string{
 	".github/workflows/bench-fleet.yml",
 	".flox/env/manifest.toml",
 	".flox/env/manifest.lock",
-	"scripts/verify-preview-ansi-bleed.sh",
 	"scripts/verify-watcher-framework.sh",
 	"tests/comms_matrix/Dockerfile",
 	"bench/Dockerfile",
