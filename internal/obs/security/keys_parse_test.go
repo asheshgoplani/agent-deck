@@ -3,6 +3,7 @@ package security
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -232,5 +233,44 @@ func TestCommandOutputLabelsAreSanitized(t *testing.T) {
 				t.Errorf("label %q carries control rune %U", field, r)
 			}
 		}
+	}
+}
+
+// A secret-file source that exists but cannot be read must not look like a
+// clean result: the probe returns what it could check plus an error, and
+// Collect reports it unavailable. Missing files and dirs stay a clean
+// result. (A file in place of ~/.ssh and a symlink loop fail even as root.)
+func TestSecretFilesUnreadableSourceIsReported(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".ssh"), "not a dir", 0o600)
+	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), "x", 0o644)
+	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	loop := filepath.Join(home, ".codex", "auth.json")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := SecretFiles(Env{Home: home})
+	if err == nil || !strings.Contains(err.Error(), "not readable") {
+		t.Fatalf("unreadable ~/.ssh and auth.json: want a not-readable error, got %v", err)
+	}
+	if strings.Contains(err.Error(), home) {
+		t.Errorf("error must not carry absolute paths: %v", err)
+	}
+	if len(got) != 1 || got[0].Meta.Path != "~/.claude/.credentials.json" {
+		t.Errorf("want the readable finding kept, got %v", keysOf(got))
+	}
+
+	rep := Collect(t.Context(), Env{GOOS: "linux", ProcRoot: t.TempDir(), Home: home, Runner: &fakeRunner{}, Now: func() time.Time { return now }})
+	for _, p := range rep.Probes {
+		if p.Name == probeSecretFiles && p.Status != ProbeUnavailable {
+			t.Errorf("secret_files probe: want unavailable, got %+v", p)
+		}
+	}
+
+	if got, err := SecretFiles(Env{Home: t.TempDir(), ConfigDirs: []string{filepath.Join(t.TempDir(), "missing")}}); err != nil || len(got) != 0 {
+		t.Errorf("missing files and dirs: want clean result, got %v, %v", got, err)
 	}
 }
