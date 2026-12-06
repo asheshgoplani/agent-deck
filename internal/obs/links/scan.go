@@ -133,6 +133,9 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 	switch h.format {
 	case formatDocument:
 		if had && from > 0 && prev.size == cur.size && prev.mtimeNS == cur.mtimeNS {
+			if !contained() {
+				return 0, 0, fmt.Errorf("transcript of session %q: %w", s.ID, ErrOutsideRoots)
+			}
 			return 0, 0, touchCursor(db, s.ID, now().UTC()) // unchanged
 		}
 		if err := scanDocument(ctx, f, res); err != nil {
@@ -141,6 +144,9 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 		cur.offset = cur.size
 	default:
 		if had && from == cur.size {
+			if !contained() {
+				return 0, 0, fmt.Errorf("transcript of session %q: %w", s.ID, ErrOutsideRoots)
+			}
 			return 0, 0, touchCursor(db, s.ID, now().UTC()) // nothing appended
 		}
 		end, err := scanJSONL(ctx, f, from, h.errors, res)

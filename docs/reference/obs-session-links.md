@@ -44,14 +44,19 @@ anything is read or stored, and the error does not include the path:
 
 1. The path must be absolute. A path that is not under a root, as written
    or as the root resolves, is refused without touching the filesystem.
-2. The path is resolved through every symlink (`filepath.EvalSymlinks`).
-   The real path must be inside a root's real path, compared by whole path
-   components (`/a/b` does not contain `/a/bc`). A symlink or symlinked
-   parent directory inside a root that leads outside is refused, and so is
-   a dangling symlink. A symlink that stays inside the roots is followed, and
-   so is a root that is itself a symlink (worker-scratch homes link
-   `projects` back into a config dir). A root that is relative, missing, or
-   resolves to `/` is ignored.
+2. The path is resolved through its symlinks one component at a time,
+   starting at the root (`lstat`, then `readlink` for a symlink). A symlink's
+   target must itself be under a root before anything below it is looked
+   at, so a symlink or symlinked parent directory inside a root that leads
+   outside is refused without its target being touched, and an existing
+   outside path cannot be told from a missing one. The real path must be
+   inside a root's real path, compared by whole path components (`/a/b`
+   does not contain `/a/bc`). A symlink that stays inside the roots is
+   followed (at most 40 per path), and so is a root that is itself a
+   symlink (worker-scratch homes link `projects` back into a config dir).
+   A root that is relative, missing, or resolves to `/` is ignored.
+   A directory swapped for a symlink while step 2 runs can let one `lstat`
+   pass through it; step 3 still refuses to open anything through it.
 3. The real path is opened one component at a time from `/` with
    `openat` and `O_NOFOLLOW` (`O_DIRECTORY` for directories), the file
    with `O_NONBLOCK` and `O_NOCTTY` too. If the root, a parent directory
@@ -69,12 +74,15 @@ anything is read or stored, and the error does not include the path:
 
 A refused path returns `links.ErrOutsideRoots`; a directory, FIFO, socket
 or device returns `links.ErrNotRegular`. A transcript that does not exist
-returns `(0, 0, nil)` when its nearest existing parent resolves inside a
-root, or when a path component disappears during the walk in step 3. Any
-other failure to open a component (a permission error, say) is refused as
-`ErrOutsideRoots`. A root directory that does not exist yet is ignored, so a
-transcript under it is refused until the directory exists. Errors carry the
-session id, never the transcript path. The cursor keeps the path as given.
+returns `(0, 0, nil)` when step 2 reaches a missing component (or a file
+where a directory is needed) inside a root, or when a component disappears
+during the walk in step 3. A dangling symlink whose target is outside the
+roots is refused. Any other failure to look at or open a component (a
+permission error, say) is refused as `ErrOutsideRoots`. A root directory
+that does not exist yet is ignored, so a transcript under it is refused
+until the directory exists. The check in step 5 also runs on a scan that
+finds nothing new, before its cursor is touched. Errors carry the session
+id, never the transcript path. The cursor keeps the path as given.
 
 A record counts as an error only when its structure marks it as one (a flag,
 a record type or an HTTP status). Message text is read only to sort such a

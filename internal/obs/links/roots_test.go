@@ -410,6 +410,37 @@ func TestScanUnchangedTranscriptMovedOutIsRefused(t *testing.T) {
 	}
 }
 
+// TestScanResolvesSymlinksInsideRoots: relative and chained symlinks that
+// stay inside the roots are followed; a loop and a relative link climbing
+// out are refused.
+func TestScanResolvesSymlinksInsideRoots(t *testing.T) {
+	root := t.TempDir()
+	roots := []Root{{Tool: "claude", Dir: root}}
+	fixtureIn(t, filepath.Join(root, "real"), "claude.jsonl")
+	mk := func(target, link string) string {
+		t.Helper()
+		p := filepath.Join(root, link)
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	mk("real", "rel-dir")
+	mk("rel-dir", "chain")
+	mk("loop-b", "loop-a")
+	mk("loop-a", "loop-b")
+	mk(filepath.Join("..", filepath.Base(root)+"-x"), "climb")
+
+	for _, p := range []string{filepath.Join(root, "rel-dir", "claude.jsonl"), filepath.Join(root, "chain", "claude.jsonl")} {
+		db := openTestDB(t)
+		mustScanIn(t, db, roots, Session{ID: "s1", Tool: "claude", TranscriptPath: p})
+		assertLinkCount(t, db, "s1", 3)
+	}
+	for _, p := range []string{filepath.Join(root, "loop-a", "claude.jsonl"), filepath.Join(root, "climb", "claude.jsonl")} {
+		mustRefuse(t, openTestDB(t), roots, Session{ID: "s1", Tool: "claude", TranscriptPath: p}, ErrOutsideRoots)
+	}
+}
+
 func TestTranscriptRoots(t *testing.T) {
 	got := TranscriptRoots([]reader.Root{
 		{Harness: reader.HarnessClaude, Dir: "/h/.claude"},

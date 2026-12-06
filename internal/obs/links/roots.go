@@ -19,10 +19,11 @@ import (
 //
 //  1. The path must be absolute. A path not lexically under a configured
 //     or resolved root is refused without touching the filesystem.
-//  2. filepath.EvalSymlinks resolves the path; the real path must be inside
-//     a real root (each Root.Dir resolved the same way) by whole path
-//     components. A symlink, or a symlinked parent directory, that leads
-//     out of the roots is refused, as is a dangling one.
+//  2. resolveInRoots resolves the path through symlinks one component at a
+//     time, never touching anything outside the real roots (each Root.Dir
+//     resolved with filepath.EvalSymlinks): a symlink, or a symlinked parent
+//     directory, whose target leads out of the roots is refused without the
+//     target being looked at.
 //  3. The resolved path is opened one component at a time from "/" with
 //     openat and O_NOFOLLOW (O_DIRECTORY for directories): the root, a
 //     parent or the file swapped for a symlink after step 2 fails the open
@@ -100,13 +101,9 @@ func openTranscript(roots []Root, tool, path string) (*os.File, func() bool, err
 	}
 	path = filepath.Clean(path)
 	configured, realRoots := toolRoots(roots, tool)
-	base, ok := lexicalBase(path, configured, realRoots)
-	if !ok {
-		return nil, nil, ErrOutsideRoots
-	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := resolveInRoots(path, configured, realRoots)
 	if err != nil {
-		return nil, nil, missingAnswer(path, base, realRoots)
+		return nil, nil, err
 	}
 	for _, realRoot := range realRoots {
 		if rel, ok := within(realRoot, resolved); ok && rel != "." {
@@ -119,42 +116,89 @@ func openTranscript(roots []Root, tool, path string) (*os.File, func() bool, err
 	return nil, nil, ErrOutsideRoots
 }
 
-// lexicalBase returns the configured or resolved root the cleaned path is
-// lexically under, without touching the filesystem.
-func lexicalBase(path string, sets ...[]string) (string, bool) {
-	for _, set := range sets {
-		for _, root := range set {
-			if lexicallyWithin(root, path) {
-				return root, true
-			}
-		}
+// maxSymlinks bounds the symlinks one resolution follows (the kernel's
+// own limit is 40).
+const maxSymlinks = 40
+
+// resolveInRoots resolves the cleaned absolute path through symlinks, as
+// filepath.EvalSymlinks does, without ever touching a path outside the
+// roots. It starts at the real root the path is lexically under (as
+// written or under a configured root, which maps to that root's real
+// path) and takes one component at a time with lstat. A symlink is read
+// with readlink and its target, joined to the current directory and
+// cleaned, must again be lexically under a root before anything below it
+// is looked at; resolution then goes on from there. So a symlink that
+// leads out of the roots is refused without its target being stat'ed, and
+// an existing outside path cannot be told from a missing one. It returns
+// errMissing for a component that does not exist (or a file where a
+// directory is needed) inside the roots, ErrOutsideRoots otherwise.
+func resolveInRoots(path string, configured, realRoots []string) (string, error) {
+	cur, rest, ok := startIn(path, configured, realRoots)
+	if !ok {
+		return "", ErrOutsideRoots
 	}
-	return "", false
+	links := 0
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		if name == "" || name == "." || name == ".." {
+			// Cleaned paths under a root have none of these.
+			return "", ErrOutsideRoots
+		}
+		next := filepath.Join(cur, name)
+		info, err := lstat(next)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+				return "", errMissing
+			}
+			return "", ErrOutsideRoots
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			if len(rest) > 0 && !info.IsDir() {
+				return "", errMissing // a file where a directory is needed
+			}
+			cur = next
+			continue
+		}
+		links++
+		if links > maxSymlinks {
+			return "", ErrOutsideRoots
+		}
+		target, err := readlink(next)
+		if err != nil || target == "" || strings.ContainsRune(target, 0) {
+			return "", ErrOutsideRoots
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(cur, target)
+		}
+		root, more, ok := startIn(filepath.Clean(target), configured, realRoots)
+		if !ok {
+			return "", ErrOutsideRoots
+		}
+		cur, rest = root, append(more, rest...)
+	}
+	return cur, nil
 }
 
-// missingAnswer answers for a path that does not resolve: errMissing only
-// when the nearest existing parent resolves inside a root and the path
-// itself does not exist; anything that exists but will not resolve (a
-// dangling symlink at any depth) or leads outside is ErrOutsideRoots. The
-// walk never leaves base.
-func missingAnswer(path, base string, realRoots []string) error {
-	for p := path; lexicallyWithin(base, p); p = filepath.Dir(p) {
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			if p == path {
-				return ErrOutsideRoots
+// startIn returns the real root that the cleaned absolute path p is
+// lexically under, either as that real root or as the configured root it
+// was resolved from, and p's components below it. It never touches the
+// filesystem.
+func startIn(p string, configured, realRoots []string) (string, []string, bool) {
+	sep := string(filepath.Separator)
+	for i, realRoot := range realRoots {
+		for _, base := range []string{realRoot, configured[i]} {
+			if !lexicallyWithin(base, p) {
+				continue
 			}
-			for _, realRoot := range realRoots {
-				if _, ok := within(realRoot, real); ok {
-					return errMissing
-				}
+			rel := strings.TrimPrefix(p[len(base):], sep)
+			if rel == "" {
+				return realRoot, nil, true
 			}
-			return ErrOutsideRoots
-		}
-		if _, err := os.Lstat(p); err == nil || !errors.Is(err, fs.ErrNotExist) {
-			return ErrOutsideRoots
+			return realRoot, strings.Split(rel, sep), true
 		}
 	}
-	return ErrOutsideRoots
+	return "", nil, false
 }
 
 // lexicallyWithin reports whether the cleaned path p is base or below it,
