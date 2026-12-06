@@ -18,6 +18,14 @@ import (
 
 const promptProse = "please refactor the billing module and keep the tests"
 
+// Secret-shaped values that match the id character set: the allow-list
+// refuses them too (anything the trace scrubber would redact).
+var (
+	secretGH  = "ghp_" + strings.Repeat("A1b2C3d4E5", 3) + "f6G7h8"
+	secretAnt = "sk-ant-api03-" + strings.Repeat("Zy9Xw8Vu7T", 4)
+	secretAWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+)
+
 // validSnapshotJSON is a small snapshot every field of which passes the
 // allow-list; the hostile cases below change one field each.
 func validSnapshotMap() map[string]any {
@@ -103,6 +111,15 @@ func TestParseSnapshotRejectsHostileFields(t *testing.T) {
 		"box path":           func(m map[string]any) { m["box"] = "../../etc" },
 		"schema":             func(m map[string]any) { m["schema"] = "agent-deck.stats/v1" },
 		"wrong type for id":  func(m map[string]any) { session0(m)["id"] = map[string]any{"x": promptProse} },
+		"tool not a harness": func(m map[string]any) { session0(m)["tool"] = "notatool" },
+		"tool secret":        func(m map[string]any) { session0(m)["tool"] = secretGH },
+		"profile secret":     func(m map[string]any) { m["profile"] = secretAnt },
+		"account secret":     func(m map[string]any) { session0(m)["account"] = secretAWS },
+		"id secret":          func(m map[string]any) { session0(m)["id"] = secretGH },
+		"repo secret": func(m map[string]any) {
+			session0(m)["links"].([]any)[0].(map[string]any)["repo"] = "acme/" + secretGH
+		},
+		"project secret seg": func(m map[string]any) { session0(m)["project"] = "~/src/" + secretGH },
 		"tokens float string": func(m map[string]any) {
 			session0(m)["usage"].(map[string]any)["today"].(map[string]any)["input"] = promptProse
 		},
@@ -116,7 +133,7 @@ func TestParseSnapshotRejectsHostileFields(t *testing.T) {
 		require.Errorf(t, err, "%s: accepted", name)
 		require.Nilf(t, snap, "%s: a rejected snapshot must not be returned", name)
 		reasonOf(t, err)
-		for _, leak := range []string{"refactor", "hacked", "critical", "commit", "\x1b", "\u202e", "passwd"} {
+		for _, leak := range []string{"refactor", "hacked", "critical", "commit", "\x1b", "\u202e", "passwd", secretGH, secretAnt, secretAWS, "notatool"} {
 			require.NotContainsf(t, err.Error(), leak, "%s: error echoes file content", name)
 		}
 	}
@@ -316,4 +333,29 @@ func TestFleetLocalErrorBox(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, fleet.Render(&buf, v, stats.FormatText))
 	require.Contains(t, buf.String(), "error: "+fleet.ReasonLocalBuildFailed)
+}
+
+// FromReport keeps no secret-shaped id: the tool becomes its harness name
+// (custom for anything not built in), and an account slot, profile or link
+// repo the allow-list would refuse becomes "unknown", so the snapshot is
+// still written and still valid.
+func TestFromReportMapsToolsAndSecretShapedIDs(t *testing.T) {
+	r := fixtureReport()
+	r.Profile = secretAnt
+	r.Sessions[0].Tool = secretGH
+	r.Sessions[0].Account = secretAWS
+	r.Sessions[1].Tool = "Claude "
+	r.Sessions[0].Links = []stats.Link{{Kind: "pr", Owner: "acme", Repo: secretGH, Number: 3}}
+	snap := fleet.FromReport(r, fleet.Options{})
+	require.NoError(t, fleet.Validate(snap))
+	require.Equal(t, "custom", snap.Sessions[0].Tool)
+	require.Equal(t, "claude", snap.Sessions[1].Tool)
+	require.Equal(t, "unknown", snap.Sessions[0].Account)
+	require.Equal(t, "unknown", snap.Profile)
+	require.Equal(t, "unknown", snap.Sessions[0].Links[0].Repo)
+	data, err := json.Marshal(snap)
+	require.NoError(t, err)
+	for _, sec := range []string{secretGH, secretAnt, secretAWS} {
+		require.NotContains(t, string(data), sec)
+	}
 }
