@@ -720,3 +720,179 @@ func TestMarkdownCellsStayOnOneLine(t *testing.T) {
 		t.Fatalf("title cell not joined onto one line:\n%s", out)
 	}
 }
+
+// Key-shaped values planted in every stored metadata field never reach any
+// view in any format: not only title and description pass the scrubber, but
+// id, tool, group, account, project path, status, substate, branch and the
+// status history too.
+func TestEveryStoredFieldIsSecretScrubbed(t *testing.T) {
+	gh := "ghp_" + strings.Repeat("A1b2C3d4E5", 3) + "f6G7h8"
+	ant := "sk-ant-api03-" + strings.Repeat("Zy9Xw8Vu7T", 4)
+	aws := "AKIA" + "ABCDEFGHIJKLMNOP"
+	if len(gh) != 40 {
+		t.Fatalf("ghp_ token is %d chars, want 4+36", len(gh))
+	}
+	secrets := []string{gh, ant, aws}
+	id := "s-" + gh
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		mustExec(t, db, `UPDATE instances SET tool = ?, group_path = ?, account = ?, project_path = ?, status = ?, worktree_branch = ?
+			WHERE id = 's-gamma'`,
+			"agy "+ant, "lab/"+gh, "acct "+aws, "/home/u/"+gh+"/src", "idle "+gh, "feat/"+ant)
+		mustExec(t, db, `INSERT INTO session_substates (id, substate, detail, changed_at, observed_at) VALUES ('s-gamma', ?, '', 0, 0)`,
+			"think "+aws)
+		mustExec(t, db, `INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed)
+			VALUES (?, 'planted id', '/home/u/src/x', 'lab', 'shell', 'idle', ?, ?)`,
+			id, statstest.Now.Add(-time.Hour).Unix(), statstest.Now.Add(-time.Hour).Unix())
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		// One row before midnight (the prior status) and one today.
+		mustExec(t, db, q, "s-gamma", "running "+ant, statstest.Now.Add(-20*time.Hour).UnixMilli())
+		mustExec(t, db, q, "s-gamma", "waiting "+gh, statstest.Now.Add(-2*time.Hour).UnixMilli())
+	})
+	for _, f := range []stats.Filter{{}, {IncludeArchived: true}} {
+		r := build(t, db, f)
+		if len(r.Sessions) < 5 {
+			t.Fatalf("report has %d sessions: %v", len(r.Sessions), ids(r))
+		}
+		for _, view := range stats.ViewNames() {
+			for _, format := range []stats.Format{stats.FormatText, stats.FormatMarkdown, stats.FormatJSON} {
+				out := render(t, r, view, format)
+				for _, s := range secrets {
+					if strings.Contains(out, s) {
+						t.Fatalf("%s/%v output carries planted secret %q:\n%s", view, format, s[:8], out)
+					}
+				}
+				if !strings.Contains(out, "[redacted]") {
+					t.Fatalf("%s/%v output shows no [redacted] marker:\n%s", view, format, out)
+				}
+			}
+		}
+	}
+}
+
+// Status strings read from status_history are cleaned like every other
+// printed field: no control or escape sequences reach the terminal.
+func TestHistoryStatusesAreCleaned(t *testing.T) {
+	const esc = "\x1b[2J"
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		mustExec(t, db, q, "s-gamma", "idle"+esc, statstest.Now.Add(-20*time.Hour).UnixMilli())
+		mustExec(t, db, q, "s-gamma", "think"+esc, statstest.Now.Add(-time.Hour).UnixMilli())
+	})
+	r := build(t, db, stats.Filter{})
+	for _, view := range stats.ViewNames() {
+		for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown, stats.FormatJSON} {
+			if out := render(t, r, view, f); strings.Contains(out, "\x1b") || strings.Contains(out, `\u001b`) {
+				t.Fatalf("%s/%v output carries an escape sequence:\n%q", view, f, out)
+			}
+		}
+	}
+}
+
+// cost_events timestamps with fractional seconds count by their real time:
+// an event half a second after the start of today or of the 7-day window is
+// inside it, and one just before midnight is in the 7 days but not today.
+func TestUsageWindowsFractionalSeconds(t *testing.T) {
+	dayStart := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	weekStart := statstest.Now.Add(-7 * 24 * time.Hour)
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		for i, ts := range []string{
+			dayStart.Add(500 * time.Millisecond).Format(time.RFC3339Nano),   // today
+			dayStart.Format("2006-01-02T15:04:05.000Z"),                     // today, exactly at the bound
+			dayStart.Add(-100 * time.Millisecond).Format(time.RFC3339Nano),  // 7d only
+			weekStart.Add(500 * time.Millisecond).Format(time.RFC3339Nano),  // 7d only
+			weekStart.Add(-500 * time.Millisecond).Format(time.RFC3339Nano), // outside
+		} {
+			mustExec(t, db, `INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
+					cache_read_tokens, cache_write_tokens, cost_microdollars)
+				VALUES (?, 's-gamma', ?, 'fixture-model', 1, 1, 0, 0, 10)`, fmt.Sprintf("frac-%d", i), ts)
+		}
+	})
+	g := session(t, build(t, db, stats.Filter{}), "s-gamma")
+	if !g.Usage.Known || g.Usage.Today == nil || g.Usage.Last7 == nil {
+		t.Fatalf("s-gamma usage = %+v, want known", g.Usage)
+	}
+	if g.Usage.Today.Events != 2 || g.Usage.Last7.Events != 4 {
+		t.Fatalf("s-gamma events today=%d 7d=%d, want 2 and 4", g.Usage.Today.Events, g.Usage.Last7.Events)
+	}
+}
+
+// History is read only for the sessions the filters select: a row of an
+// unselected session that cannot even be decoded is never scanned.
+func TestHistoryReadOnlyForSelectedSessions(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		// A text time sorts after every integer, so it is inside today's range.
+		mustExec(t, db, q, "s-gamma", "idle", "not-a-time")
+	})
+	r, err := stats.Build(context.Background(), stats.Options{
+		DB: db, Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC,
+		Filter: stats.Filter{Tools: []string{"claude"}}, Quota: acmeQuota,
+	})
+	if err != nil {
+		t.Fatalf("Build with --tool claude read an unselected session's history: %v", err)
+	}
+	if got := ids(r); !reflect.DeepEqual(got, []string{"s-alpha"}) {
+		t.Fatalf("ids = %v, want [s-alpha]", got)
+	}
+	if a := session(t, r, "s-alpha"); a.History == nil || len(a.History.Transitions) == 0 {
+		t.Fatalf("s-alpha lost its history: %+v", a.History)
+	}
+}
+
+// The no-history fixture stands for a state.db from before status_history.
+// When this build's schema also adds triggers on instances that write to
+// status_history (the status history slice), dropping the table must not
+// leave them behind: later writes to instances still work.
+func TestNoHistoryFixtureSurvivesHistoryTriggers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	pre, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pre.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS status_history (id INTEGER PRIMARY KEY AUTOINCREMENT, instance_id TEXT NOT NULL,
+			status TEXT NOT NULL, prev_status TEXT, changed_at INTEGER NOT NULL)`,
+		`CREATE TRIGGER IF NOT EXISTS sim_history_after_update AFTER UPDATE OF status ON instances
+			WHEN NEW.status IS NOT OLD.status
+			BEGIN INSERT INTO status_history (instance_id, status, prev_status, changed_at) VALUES (NEW.id, NEW.status, OLD.status, 1); END`,
+		`CREATE TRIGGER IF NOT EXISTS sim_history_after_insert AFTER INSERT ON instances
+			BEGIN INSERT INTO status_history (instance_id, status, changed_at) VALUES (NEW.id, NEW.status, 1); END`,
+	} {
+		mustExec(t, pre.DB(), q)
+	}
+	if err := pre.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := statstest.WriteFixture(path, statstest.FixtureOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	mustExec(t, rw.DB(), `INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed)
+		VALUES ('s-later', 'later', '/p', 'lab', 'shell', 'idle', 1, 1)`)
+	mustExec(t, rw.DB(), `UPDATE instances SET status = 'running' WHERE id = 's-gamma'`)
+	if _, ok, err := stats.DetectHistory(rw.DB()); err != nil || ok {
+		t.Fatalf("no-history fixture has status_history: ok=%v err=%v", ok, err)
+	}
+}

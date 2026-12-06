@@ -115,12 +115,17 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 	if opts.DB != nil {
 		in.DB = opts.DB
 	}
+	// The echoed filter, box and profile are printed too: cleaned copies.
 	filter := opts.Filter
 	filter.SinceSeconds = int64(filter.Since / time.Second)
+	filter.Tools = cleanList(filter.Tools)
+	filter.Groups = cleanList(filter.Groups)
+	filter.Accounts = cleanList(filter.Accounts)
+	filter.Statuses = cleanList(filter.Statuses)
 	r := &Report{
 		Schema:      SchemaV1,
-		Box:         opts.Box,
-		Profile:     opts.Profile,
+		Box:         cleanText(opts.Box),
+		Profile:     cleanText(opts.Profile),
 		GeneratedAt: in.Now,
 		Filter:      filter,
 		Sources:     Sources{StateDB: in.DB != nil},
@@ -196,10 +201,25 @@ func lessStatus(a, b string) bool {
 	return a < b
 }
 
-// cleanText makes a stored free-form string safe to print and share: no
-// control or bidi characters, and secret-shaped substrings redacted.
+// cleanText makes a stored string safe to print and share: no control or
+// bidi characters, and secret-shaped substrings redacted. Every string the
+// record carries from state.db (ids, titles, tool, group, account, project
+// path, status, substate, branch, description, history statuses) and every
+// echoed option goes through it.
 func cleanText(s string) string {
 	return trace.Scrub(termtext.Clean(s))
+}
+
+// cleanList returns a cleaned copy of list (nil stays nil).
+func cleanList(list []string) []string {
+	if list == nil {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, v := range list {
+		out[i] = cleanText(v)
+	}
+	return out
 }
 
 // --- sessions ---------------------------------------------------------
@@ -237,13 +257,6 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	if err != nil {
 		return err
 	}
-	var before map[string]string
-	var today map[string][]historyEntry
-	if okHist {
-		if before, today, err = readHistory(in.DB, hcols, in.DayStart); err != nil {
-			return err
-		}
-	}
 	r.Sources.StatusChanges, r.Sources.Substates, r.Sources.CostEvents, r.Sources.StatusHistory = okChanges, okSub, okUsage, okHist
 
 	// The quota cache holds Claude plan usage only, so only Claude sessions
@@ -267,23 +280,25 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		return lp
 	}
 
-	since := time.Time{}
-	if f.Since > 0 {
-		since = in.Now.Add(-f.Since)
+	// First pass: the filters on stored fields, so status history is read
+	// only for the sessions they select.
+	type candidate struct {
+		row instanceRow
+		s   Session
 	}
-	activity := make(map[string]time.Time, len(rows))
+	var cands []candidate
 	for _, row := range rows {
 		s := Session{
 			ID:          row.id,
 			Title:       cleanText(row.title),
-			Tool:        termtext.Clean(row.tool),
-			Group:       termtext.Clean(row.group),
-			Account:     termtext.Clean(row.account),
-			ProjectPath: termtext.Clean(row.project),
-			Status:      termtext.Clean(row.status),
-			Substate:    termtext.Clean(substates[row.id]),
+			Tool:        cleanText(row.tool),
+			Group:       cleanText(row.group),
+			Account:     cleanText(row.account),
+			ProjectPath: cleanText(row.project),
+			Status:      cleanText(row.status),
+			Substate:    cleanText(substates[row.id]),
 			Description: cleanText(row.description),
-			Branch:      termtext.Clean(row.branch),
+			Branch:      cleanText(row.branch),
 			Archived:    row.archivedAt != 0,
 		}
 		// Filters match what the output shows, so a value copied from it
@@ -291,6 +306,27 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		if !matchFilter(s, f) {
 			continue
 		}
+		cands = append(cands, candidate{row: row, s: s})
+	}
+	var before map[string]string
+	var today map[string][]historyEntry
+	if okHist && len(cands) > 0 {
+		sel := make([]string, len(cands))
+		for i, c := range cands {
+			sel[i] = c.row.id
+		}
+		if before, today, err = readHistory(in.DB, hcols, in.DayStart, sel); err != nil {
+			return err
+		}
+	}
+
+	since := time.Time{}
+	if f.Since > 0 {
+		since = in.Now.Add(-f.Since)
+	}
+	activity := make(map[string]time.Time, len(cands))
+	for _, c := range cands {
+		row, s := c.row, c.s
 		last := latest(epochTime(row.createdAt), latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt)))
 		if at, ok := changes[row.id]; ok && !at.IsZero() {
 			s.StatusSince = &at
@@ -368,6 +404,12 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		}
 		return a.ID < b.ID
 	})
+
+	// The id is stored metadata too. It stays raw above, where it keys the
+	// usage and activity lookups, and is cleaned for output here.
+	for i := range r.Sessions {
+		r.Sessions[i].ID = cleanText(r.Sessions[i].ID)
+	}
 
 	t := &r.Totals
 	for _, s := range r.Sessions {

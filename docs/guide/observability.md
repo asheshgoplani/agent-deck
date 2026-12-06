@@ -23,8 +23,8 @@ each harness gives today:
 
 | harness | status and transitions | tokens and model | cost | "working on" | capture path |
 |---|---|---|---|---|---|
-| Claude | hooks (exact) | transcript usage | priced estimate; subscription accounts also show plan limit % | title, task description, substate, branch | hooks + transcript |
-| Codex | hooks + notify | transcript `token_count` | priced estimate | title, description | hooks + transcript |
+| Claude | hooks (exact) | transcript usage | priced estimate; subscription accounts also show plan limit % | title (task description for auto-named sessions), substate, branch | hooks + transcript |
+| Codex | hooks + notify | transcript `token_count` | priced estimate | title (task description for auto-named sessions) | hooks + transcript |
 | Gemini | hooks | transcript usage | priced estimate | title | hooks + transcript |
 | Hermes | hooks | transcript usage | depends on the provider; may be tokens only | title | hooks + transcript |
 | Pi | hooks | transcript usage | depends on the provider | title | hooks + transcript |
@@ -47,9 +47,11 @@ but none in a window shows a real `0` for that window.
   agent-deck captured for auto-named sessions, the substate (for example a
   permission prompt) and the git branch. Never prompt text, tool input or
   output, transcript lines, file contents or environment values.
-- Titles and descriptions pass the trace scrubber, which redacts
-  secret-shaped strings (API keys, tokens, JWTs, long opaque blobs) before
-  they are printed.
+- Every string `stats` prints from `state.db` (id, title, description,
+  tool, group, account, project path, status, substate, branch and status
+  history) passes the trace scrubber, which redacts secret-shaped strings
+  (API keys, tokens, JWTs, long opaque blobs) with `[redacted]`, and has
+  control characters removed.
 - The JSON record is a fixed Go struct (no free-form maps), so every field it
   can carry is listed in the [reference](../reference/stats.md).
 

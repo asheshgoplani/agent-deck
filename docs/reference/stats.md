@@ -66,15 +66,19 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
 
 ### Session
 
+Every string field read from `state.db` (here and in `history`, `costs` and
+`status`) has control characters removed and secret-shaped substrings
+replaced by `[redacted]` (the trace scrubber).
+
 | field | type | meaning |
 |---|---|---|
-| `id`, `title`, `tool`, `group` | string | session metadata; `title` is scrubbed |
+| `id`, `title`, `tool`, `group` | string | session metadata |
 | `account` | string, optional | named account slot; empty for a session on the default login |
 | `project_path` | string | project directory |
 | `status` | string | `waiting`, `error`, `running`, `starting`, `queued`, `idle`, `stopped` |
 | `status_since` | time, optional | when the status last changed |
 | `substate` | string, optional | last observed substate (for example a permission prompt) |
-| `description` | string, optional | auto-name task description, scrubbed |
+| `description` | string, optional | auto-name task description |
 | `working_on` | string | description (or title), then substate in parentheses, then `on <branch>`; metadata only, never prompt text |
 | `branch` | string, optional | worktree branch |
 | `archived` | bool | archived session (only with `--all`) |

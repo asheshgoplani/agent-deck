@@ -88,3 +88,66 @@ func BenchmarkBuild1000Sessions(b *testing.B) {
 		}
 	}
 }
+
+// largeHistoryRows models a box that keeps a large status history (deckbox
+// retains weeks of it): 200,000 rows over the last 7 days.
+const largeHistoryRows = 200_000
+
+// TestBuildFilteredWithLargeHistory: a narrow filter over 1,000 sessions
+// with a 200,000-row status_history reads history for the selected sessions
+// only, so it stays within the same budget as the unfiltered fixture, and
+// the unfiltered record stays within the CLI's 1 s budget.
+func TestBuildFilteredWithLargeHistory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large fixture")
+	}
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := statstest.WriteLargeFixture(path, statstest.Now, largeSessions, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := statstest.AddHistoryRows(path, statstest.Now, largeSessions, largeHistoryRows); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := statedb.OpenReadOnlyLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	run := func(f stats.Filter) (*stats.Report, time.Duration) {
+		best := time.Duration(1<<63 - 1)
+		var r *stats.Report
+		for i := 0; i < 3; i++ {
+			start := time.Now()
+			got, err := stats.Build(context.Background(), stats.Options{
+				DB: ro.DB(), Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC, Filter: f,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := time.Since(start); d < best {
+				best = d
+			}
+			r = got
+		}
+		return r, best
+	}
+	scale := testutil.BudgetMultiplier(t)
+	if testutil.RaceEnabled {
+		scale *= 8
+	}
+	r, filtered := run(stats.Filter{Groups: []string{"g3"}})
+	if len(r.Sessions) == 0 || len(r.Sessions) > largeSessions/10 {
+		t.Fatalf("filtered report has %d sessions", len(r.Sessions))
+	}
+	_, all := run(stats.Filter{})
+	fBudget := time.Duration(float64(buildBudget) * scale)
+	aBudget := time.Duration(float64(time.Second) * scale)
+	t.Logf("%d history rows: filtered (%d sessions) best %v (budget %v); unfiltered best %v (budget %v)",
+		largeHistoryRows, len(r.Sessions), filtered, fBudget, all, aBudget)
+	if filtered > fBudget {
+		t.Fatalf("filtered build with %d history rows took %v, budget %v", largeHistoryRows, filtered, fBudget)
+	}
+	if all > aBudget {
+		t.Fatalf("unfiltered build with %d history rows took %v, budget %v", largeHistoryRows, all, aBudget)
+	}
+}

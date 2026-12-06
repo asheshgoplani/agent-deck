@@ -10,7 +10,9 @@
 // Privacy: the record carries numbers and metadata only. "Working on" is
 // built from the session title, its auto-name description, status/substate
 // and branch, never from prompt text, tool input/output or transcript lines.
-// Free-form strings (titles, descriptions) pass the trace scrubber.
+// Every string read from state.db (ids, titles, descriptions, tool, group,
+// account, project path, status, substate, branch, history statuses)
+// passes the trace scrubber.
 //
 // Unknown is not zero: a session with no usage events has a nil usage
 // window, rendered "n/a" (never "0" or "$0").
