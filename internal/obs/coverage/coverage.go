@@ -69,11 +69,13 @@ func paneOnly(name string) Row {
 // live part (status, substate and, with hooks, the current tool name), so it
 // follows the status mode.
 var rows = []Row{
-	// Hooks for status and error kinds; transcript usage via
-	// internal/recall/reader and the costs watcher.
-	{Harness: "claude", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Exact},
-	// Hooks + notify; transcript token_count.
-	{Harness: "codex", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Exact},
+	// Hooks for status; transcript usage via internal/recall/reader and the
+	// costs watcher; error kinds from the transcript scan (internal/obs/links),
+	// since no hook agent-deck installs carries an error kind.
+	{Harness: "claude", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
+	// Hooks + notify for status (notify sends turn completion only);
+	// transcript token_count and error kinds.
+	{Harness: "codex", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
 	// Hooks for status; error kinds from the transcript scan (internal/obs/links).
 	{Harness: "gemini", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
 	// Cost depends on the provider: priced when the model is in the price

@@ -140,8 +140,8 @@ func TestCoverageMatrix(t *testing.T) {
 	X, S, T, P, N := Exact, SSE, Transcript, Pane, None
 	want := map[string][7]Mode{
 		//            status transitions tokens cost working_on links errors
-		"claude":      {X, X, T, T, X, T, X},
-		"codex":       {X, X, T, T, X, T, X},
+		"claude":      {X, X, T, T, X, T, T},
+		"codex":       {X, X, T, T, X, T, T},
 		"gemini":      {X, X, T, T, X, T, T},
 		"hermes":      {X, X, T, T, X, N, P},
 		"pi":          {X, X, T, T, X, T, T},

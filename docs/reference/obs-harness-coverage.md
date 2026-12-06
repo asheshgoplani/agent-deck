@@ -34,8 +34,8 @@ table to paste between the markers.
 <!-- coverage-table:start -->
 | harness | status | transitions | tokens | cost | working_on | links | errors |
 |---|---|---|---|---|---|---|---|
-| `claude` | exact | exact | transcript | transcript | exact | transcript | exact |
-| `codex` | exact | exact | transcript | transcript | exact | transcript | exact |
+| `claude` | exact | exact | transcript | transcript | exact | transcript | transcript |
+| `codex` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `gemini` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `hermes` | exact | exact | transcript | transcript | exact | none | pane |
 | `pi` | exact | exact | transcript | transcript | exact | transcript | transcript |
@@ -67,6 +67,8 @@ Notes:
   Gemini and Pi transcripts. Hermes keeps its messages in its own SQLite store and OpenCode
   in a per-session JSON tree; neither is scanned yet, so their links are `n/a`. OpenCode's
   event stream carries status only, so its errors come from the pane.
+- Error kinds and counts come from the same transcript scan. No hook agent-deck installs
+  carries an error kind, and `pane` gives an error status only, not a kind or count.
 - `TestLinksModeMatchesScanner` fails when the links or errors column disagrees with the
   tools the scanner reads.
 
