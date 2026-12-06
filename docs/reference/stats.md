@@ -94,7 +94,8 @@ replaced by `[redacted]` (the trace scrubber).
 `known` is false when the session has no usage events at all, or when
 `state.db` has no `cost_events` table with the token and cost columns
 (`sources.cost_events` is then false); both windows are then `null`. "today" starts at local midnight; "last_7d" is the 7 days
-before `generated_at`.
+before `generated_at`. Both windows end at `generated_at`: an event dated
+later (a clock ahead of the reader) is left out.
 
 TokenWindow: `input`, `output`, `cache_read`, `cache_write`, `events`,
 `cost_microdollars` (integers; 1 USD = 1,000,000 microdollars, an estimate at

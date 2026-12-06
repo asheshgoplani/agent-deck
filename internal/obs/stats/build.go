@@ -249,7 +249,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	if err != nil {
 		return err
 	}
-	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart)
+	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart, in.Now)
 	if err != nil {
 		return err
 	}

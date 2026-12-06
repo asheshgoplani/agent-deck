@@ -153,17 +153,18 @@ type usageRow struct {
 var usageColumns = []string{"session_id", "timestamp", "input_tokens", "output_tokens",
 	"cache_read_tokens", "cache_write_tokens", "cost_microdollars"}
 
-// readUsage sums cost_events per session for today and the last 7 days.
-// cost_events timestamps are RFC3339 strings (internal/costs writes whole
-// seconds in UTC, other writers may add fractional seconds or an offset),
-// so a plain string comparison against the bounds is wrong at the edges:
+// readUsage sums cost_events per session for today and the last 7 days,
+// both ending at now (an event dated after the report time, from a clock
+// ahead of the reader, is not usage yet). cost_events timestamps are
+// RFC3339 strings (internal/costs writes whole seconds in UTC; other
+// writers may add fractional seconds, an offset or a space separator), so
+// a plain string comparison against the bounds is wrong at the edges:
 // "...:00.5Z" sorts before "...:00Z". Each row's time is therefore decoded
-// with julianday() and compared numerically. A string pre-filter, widened
-// by more than any UTC offset and without the "Z" so a fractional or
-// offset form of the same instant sorts after it, keeps the timestamp
+// with julianday() and compared numerically. A string pre-filter on the
+// bare date, widened by more than any UTC offset, keeps the timestamp
 // index useful. The bool is false when the table is missing or lacks a
 // column.
-func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, bool, error) {
+func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageRow, bool, error) {
 	cols, err := tableColumns(q, "cost_events")
 	if err != nil || cols == nil {
 		return nil, false, err
@@ -179,7 +180,10 @@ func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, b
 	const boundLayout = "2006-01-02T15:04:05.000Z"
 	day := dayStart.UTC().Format(boundLayout)
 	week := weekStart.UTC().Format(boundLayout)
-	pre := weekStart.Add(-usagePrefilterSlack).UTC().Format("2006-01-02T15:04:05")
+	end := now.UTC().Format(boundLayout)
+	// A bare date: every written form of a time on that day ("T" or space
+	// separated, any fraction or offset) sorts at or after it.
+	pre := weekStart.Add(-usagePrefilterSlack).UTC().Format("2006-01-02")
 	rows, err := q.Query(`SELECT session_id,
 			SUM(CASE WHEN jd >= julianday(?1) THEN input_tokens ELSE 0 END),
 			SUM(CASE WHEN jd >= julianday(?1) THEN output_tokens ELSE 0 END),
@@ -192,7 +196,7 @@ func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, b
 		FROM (SELECT session_id, julianday(timestamp) AS jd, input_tokens, output_tokens,
 				cache_read_tokens, cache_write_tokens, cost_microdollars
 			FROM cost_events WHERE timestamp >= ?3)
-		WHERE jd >= julianday(?2) GROUP BY session_id`, day, week, pre)
+		WHERE jd >= julianday(?2) AND jd <= julianday(?4) GROUP BY session_id`, day, week, pre, end)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
@@ -347,7 +351,8 @@ func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []str
 
 		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
 		todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s FROM status_history
-			WHERE %[1]s IN (%[4]s) AND ((%[3]s >= ?1 AND %[3]s <= ?2) OR (%[3]s >= ?3 AND %[3]s <= ?4))
+			WHERE %[1]s IN (%[4]s) AND typeof(%[3]s) = 'integer'
+				AND ((%[3]s >= ?1 AND %[3]s <= ?2) OR (%[3]s >= ?3 AND %[3]s <= ?4))
 			ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, numberedMarks(5, len(chunk)))
 		if err := scanHistory(q, todayQ, append([]any{daySec, nowSec, dayMs, nowMs}, idArgs...), func(id, st string, at time.Time) {
 			today[id] = append(today[id], historyEntry{status: st, at: at})
@@ -359,7 +364,8 @@ func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []str
 		// One query per unit; the later of the two wins.
 		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
 		priorQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, MAX(%[3]s) FROM status_history
-			WHERE %[1]s IN (%[4]s) AND %[3]s >= ?1 AND %[3]s < ?2 GROUP BY %[1]s`, h.ID, h.Status, h.At, numberedMarks(3, len(chunk)))
+			WHERE %[1]s IN (%[4]s) AND typeof(%[3]s) = 'integer' AND %[3]s >= ?1 AND %[3]s < ?2
+			GROUP BY %[1]s`, h.ID, h.Status, h.At, numberedMarks(3, len(chunk)))
 		for _, r := range [][2]int64{{from.Unix(), daySec}, {from.UnixMilli(), dayMs}} {
 			if err := scanHistory(q, priorQ, append([]any{r[0], r[1]}, idArgs...), func(id, st string, at time.Time) {
 				if at.After(prior[id].at) {
@@ -390,8 +396,13 @@ func numberedMarks(first, n int) string {
 	return strings.Join(marks, ",")
 }
 
+// historyRowHook, when set (tests only), sees the session id of every
+// status_history row scanned.
+var historyRowHook func(id string)
+
 // scanHistory runs one status_history query and hands each row (id,
-// cleaned status, decoded time) to fn.
+// cleaned status, decoded time) to fn. Rows whose time is not an integer
+// or whose status is NULL are skipped.
 func scanHistory(q Querier, query string, args []any, fn func(id, status string, at time.Time)) error {
 	rows, err := q.Query(query, args...)
 	if err != nil {
@@ -399,12 +410,22 @@ func scanHistory(q Querier, query string, args []any, fn func(id, status string,
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, st string
-		var v int64
+		var id string
+		var st sql.NullString
+		var v any
 		if err := rows.Scan(&id, &st, &v); err != nil {
 			return fmt.Errorf("reading status_history: %w", err)
 		}
-		fn(id, cleanText(st), epochTime(v))
+		if historyRowHook != nil {
+			historyRowHook(id)
+		}
+		// The queries keep integer times only; a row that still is not one
+		// (or has no status) is skipped rather than failing the report.
+		at, ok := v.(int64)
+		if !ok || !st.Valid {
+			continue
+		}
+		fn(id, cleanText(st.String), epochTime(at))
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("reading status_history: %w", err)

@@ -826,8 +826,8 @@ func TestUsageWindowsFractionalSeconds(t *testing.T) {
 	}
 }
 
-// History is read only for the sessions the filters select: a row of an
-// unselected session that cannot even be decoded is never scanned.
+// History is read only for the sessions the filters select: no row of an
+// unselected session is scanned, even one that cannot be decoded.
 func TestHistoryReadOnlyForSelectedSessions(t *testing.T) {
 	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
 		cols, ok, err := stats.DetectHistory(db)
@@ -836,21 +836,76 @@ func TestHistoryReadOnlyForSelectedSessions(t *testing.T) {
 		}
 		//nolint:gosec // G201: column names come from DetectHistory's allow-list
 		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
-		// A text time sorts after every integer, so it is inside today's range.
+		mustExec(t, db, q, "s-gamma", "idle", statstest.Now.Add(-time.Hour).UnixMilli())
 		mustExec(t, db, q, "s-gamma", "idle", "not-a-time")
 	})
-	r, err := stats.Build(context.Background(), stats.Options{
-		DB: db, Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC,
-		Filter: stats.Filter{Tools: []string{"claude"}}, Quota: acmeQuota,
-	})
-	if err != nil {
-		t.Fatalf("Build with --tool claude read an unselected session's history: %v", err)
-	}
+	scanned := map[string]int{}
+	defer stats.SetHistoryRowHook(func(id string) { scanned[id]++ })()
+	r := build(t, db, stats.Filter{Tools: []string{"claude"}})
 	if got := ids(r); !reflect.DeepEqual(got, []string{"s-alpha"}) {
 		t.Fatalf("ids = %v, want [s-alpha]", got)
 	}
 	if a := session(t, r, "s-alpha"); a.History == nil || len(a.History.Transitions) == 0 {
 		t.Fatalf("s-alpha lost its history: %+v", a.History)
+	}
+	for id, n := range scanned {
+		if id != "s-alpha" {
+			t.Fatalf("--tool claude scanned %d status_history rows of unselected session %s", n, id)
+		}
+	}
+	if scanned["s-alpha"] == 0 {
+		t.Fatalf("hook saw no rows of s-alpha: %v", scanned)
+	}
+}
+
+// A status_history row whose time is not an integer (another writer, a
+// damaged row) is skipped; it does not fail the report or drop the
+// session's other rows.
+func TestHistorySkipsUndecodableTime(t *testing.T) {
+	plain := build(t, fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(*sql.DB) {}), stats.Filter{})
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		mustExec(t, db, q, "s-alpha", "error", "not-a-time")
+		mustExec(t, db, q, "s-alpha", "error", float64(statstest.Now.Add(-30*time.Minute).UnixMilli())+0.5)
+		mustExec(t, db, q, "s-beta", "idle", []byte{0x01, 0x02})
+	})
+	r := build(t, db, stats.Filter{})
+	for _, id := range []string{"s-alpha", "s-beta"} {
+		if got, want := session(t, r, id).History, session(t, plain, id).History; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s history with undecodable rows = %+v, want %+v", id, got, want)
+		}
+	}
+}
+
+// cost_events after the report time (a writer's clock ahead of the reader)
+// are not usage yet, and a space-separated timestamp on the first day of the
+// 7-day window still counts.
+func TestUsageWindowBounds(t *testing.T) {
+	weekStart := statstest.Now.Add(-7 * 24 * time.Hour)
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		for i, ts := range []string{
+			statstest.Now.Add(time.Hour).Format(time.RFC3339),             // future: left out
+			statstest.Now.Add(time.Second).Format(time.RFC3339),           // future: left out
+			statstest.Now.Format(time.RFC3339),                            // at the report time: counts
+			weekStart.Add(30 * time.Minute).Format("2006-01-02 15:04:05"), // 7d, space form
+			weekStart.Add(-time.Minute).Format("2006-01-02 15:04:05"),     // outside
+		} {
+			mustExec(t, db, `INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
+					cache_read_tokens, cache_write_tokens, cost_microdollars)
+				VALUES (?, 's-gamma', ?, 'fixture-model', 1, 1, 0, 0, 10)`, fmt.Sprintf("bound-%d", i), ts)
+		}
+	})
+	g := session(t, build(t, db, stats.Filter{}), "s-gamma")
+	if !g.Usage.Known || g.Usage.Today == nil || g.Usage.Last7 == nil {
+		t.Fatalf("s-gamma usage = %+v, want known", g.Usage)
+	}
+	if g.Usage.Today.Events != 1 || g.Usage.Last7.Events != 2 {
+		t.Fatalf("s-gamma events today=%d 7d=%d, want 1 and 2", g.Usage.Today.Events, g.Usage.Last7.Events)
 	}
 }
 
