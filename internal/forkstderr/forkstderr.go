@@ -38,6 +38,7 @@ package forkstderr
 
 import (
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"runtime/debug"
@@ -57,6 +58,9 @@ var (
 	// setCrashOutput is debug.SetCrashOutput; tests swap it to make the
 	// crash-output setup fail.
 	setCrashOutput = debug.SetCrashOutput
+
+	// dupCloexecFn is dupCloexec; tests swap it to make Prepare fail.
+	dupCloexecFn = dupCloexec
 )
 
 // ErrNotPrepared is returned by Divert when Prepare did not install a
@@ -69,6 +73,10 @@ var ErrNotPrepared = errors.New("forkstderr: Prepare did not run or stderr is no
 // It must be called before any goroutine that may use os.Stderr starts (the
 // top of main): it assigns os.Stderr. When fd 2 is not a terminal it changes
 // nothing. Calling it again is a no-op.
+//
+// An error means the duplicate could not be made, so Divert will refuse and
+// fd 2 stays on the terminal. The caller should say so on stderr: it cannot
+// be retried later, once other goroutines run.
 func Prepare() error {
 	if saved != nil || !term.IsTerminal(stderrFD) {
 		return nil
@@ -82,9 +90,9 @@ func prepare() error {
 	if saved != nil {
 		return nil
 	}
-	fd, err := dupCloexec(stderrFD)
+	fd, err := dupCloexecFn(stderrFD)
 	if err != nil {
-		return err
+		return fmt.Errorf("duplicating stderr: %w", err)
 	}
 	dup := os.NewFile(uintptr(fd), "/dev/stderr") // #nosec G115 -- fd from fcntl, >= 3
 	orig := os.Stderr
@@ -101,22 +109,40 @@ func prepare() error {
 // Divert points fd 2 at os.DevNull and returns a func that puts it back.
 // It needs Prepare to have installed the duplicate; otherwise it returns
 // ErrNotPrepared and changes nothing. restore is never nil, is safe to call
-// more than once, and is safe to defer.
-func Divert() (restore func(), err error) {
+// more than once (later calls return the first call's result), and is safe
+// to defer.
+//
+// restore returns an error when fd 2 could not be put back. fd 2 then still
+// points at os.DevNull, so the crash-output copy on the duplicate is kept:
+// a later fatal crash stays visible. os.Stderr writes are unaffected either
+// way, since os.Stderr is the duplicate, so the caller can report the error
+// there; it must not exec itself in place, as the new image would inherit
+// /dev/null as fd 2.
+//
+// Crash output: the runtime has no getter for debug.SetCrashOutput, so this
+// package owns the process-wide setting. Divert sets it to the duplicate and
+// restore clears it again (the runtime default). TestOnlyForkstderrSetsCrashOutput
+// fails if any other non-test code in the module calls SetCrashOutput. A fatal
+// crash of any goroutine while diverted does print on the terminal over the
+// TUI; that is on purpose: the process is dying and the crash must be seen.
+func Divert() (restore func() error, err error) {
 	return divertTo(os.DevNull)
 }
 
+// dup2Fn is dup2; tests swap it to make restore fail.
+var dup2Fn = dup2
+
 // divertTo points fd 2 at sinkPath. It is split from Divert so tests can
 // use a file as the sink.
-func divertTo(sinkPath string) (func(), error) {
-	noop := func() {}
+func divertTo(sinkPath string) (func() error, error) {
+	noop := func() error { return nil }
 	if saved == nil {
 		return noop, ErrNotPrepared
 	}
 	// #nosec G304 -- sinkPath is os.DevNull, or a test's temp file.
 	sink, err := os.OpenFile(sinkPath, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
-		return noop, err
+		return noop, fmt.Errorf("opening %s for fd 2: %w", sinkPath, err)
 	}
 	defer sink.Close()
 
@@ -124,19 +150,34 @@ func divertTo(sinkPath string) (func(), error) {
 	// original fd 2 so a crash stays visible. Without that copy, diverting
 	// would hide crashes, so give up instead.
 	if err := setCrashOutput(saved, debug.CrashOptions{}); err != nil {
-		return noop, err
+		return noop, fmt.Errorf("copying crash output to the original stderr: %w", err)
 	}
-	syscall.ForkLock.Lock()
-	err = dup2(int(sink.Fd()), stderrFD) // #nosec G115 -- small fd
-	syscall.ForkLock.Unlock()
-	if err != nil {
+	if err := setFD2(int(sink.Fd())); err != nil { // #nosec G115 -- small fd
 		_ = setCrashOutput(nil, debug.CrashOptions{})
-		return noop, err
+		return noop, fmt.Errorf("pointing fd 2 at %s: %w", sinkPath, err)
 	}
-	return sync.OnceFunc(func() {
-		syscall.ForkLock.Lock()
-		_ = dup2(int(saved.Fd()), stderrFD) // #nosec G115 -- small fd
-		syscall.ForkLock.Unlock()
+	return sync.OnceValue(func() error {
+		if err := setFD2(int(saved.Fd())); err != nil { // #nosec G115 -- small fd
+			// fd 2 is still the sink: keep the crash-output copy.
+			return fmt.Errorf("restoring fd 2 to the original stderr: %w", err)
+		}
+		// Clearing never fails: SetCrashOutput(nil) only drops the copy.
 		_ = setCrashOutput(nil, debug.CrashOptions{})
+		return nil
 	}), nil
+}
+
+// setFD2 points fd 2 at fd while holding syscall.ForkLock, so no fork or
+// exec runs in the middle of the swap. dup2 can fail with EINTR on some
+// systems; that is retried.
+func setFD2(fd int) error {
+	syscall.ForkLock.Lock()
+	defer syscall.ForkLock.Unlock()
+	var err error
+	for i := 0; i < 8; i++ {
+		if err = dup2Fn(fd, stderrFD); !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+	return err
 }

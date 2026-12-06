@@ -41,6 +41,12 @@ func TestMain(m *testing.M) {
 		helperUnprepared(os.Getenv(sinkEnv))
 	case "concurrent":
 		helperConcurrent(os.Getenv(sinkEnv))
+	case "restore-fails":
+		helperRestoreFails(os.Getenv(sinkEnv))
+	case "prepare-fails":
+		helperPrepareFails(os.Getenv(sinkEnv))
+	case "no-terminal":
+		helperNoTerminal()
 	}
 	os.Exit(3)
 }
@@ -83,8 +89,12 @@ func helperForkChild(sink string) {
 	if _, err := syscall.Wait4(pid, &ws, 0, nil); err != nil {
 		os.Exit(6)
 	}
-	restore()
-	restore() // must be safe to call twice
+	if err := restore(); err != nil {
+		os.Exit(10)
+	}
+	if err := restore(); err != nil { // must be safe to call twice
+		os.Exit(10)
+	}
 	_, _ = syscall.Write(stderrFD, []byte("raw-after-restore\n"))
 	_, _ = os.Stderr.WriteString("os-stderr-after-restore\n")
 	os.Exit(0)
@@ -112,7 +122,7 @@ func helperCrashOutputFails(sink string) {
 	if err == nil {
 		os.Exit(4)
 	}
-	restore()
+	_ = restore()
 	_, _ = syscall.Write(stderrFD, []byte("raw-after-failed-divert\n"))
 	os.Exit(0)
 }
@@ -124,9 +134,76 @@ func helperUnprepared(sink string) {
 	if !errors.Is(err, ErrNotPrepared) {
 		os.Exit(4)
 	}
-	restore()
+	_ = restore()
 	_, _ = syscall.Write(stderrFD, []byte("raw-unprepared\n"))
 	_, _ = os.Stderr.WriteString("os-stderr-unprepared\n")
+	os.Exit(0)
+}
+
+// helperRestoreFails makes restore's dup2 fail: restore must return the
+// error (not drop it), fd 2 stays on the sink, and the crash-output copy
+// must stay in place, so the crash that follows still reaches the original
+// stderr.
+func helperRestoreFails(sink string) {
+	if err := prepare(); err != nil {
+		os.Exit(8)
+	}
+	restore, err := divertTo(sink)
+	if err != nil {
+		os.Exit(4)
+	}
+	dup2Fn = func(int, int) error { return syscall.EBADF }
+	if err := restore(); !errors.Is(err, syscall.EBADF) {
+		os.Exit(11)
+	}
+	if err := restore(); !errors.Is(err, syscall.EBADF) {
+		os.Exit(12) // later calls must report the same failure
+	}
+	_, _ = syscall.Write(stderrFD, []byte("raw-after-failed-restore\n"))
+	_, _ = os.Stderr.WriteString("os-stderr-after-failed-restore\n")
+	panic("forkstderr-crash-after-failed-restore-3412")
+}
+
+// helperPrepareFails makes the stderr duplicate fail: prepare must return
+// the error, leave os.Stderr alone, and divertTo must then refuse.
+func helperPrepareFails(sink string) {
+	orig := os.Stderr
+	dupCloexecFn = func(int) (int, error) { return -1, syscall.EMFILE }
+	if err := prepare(); !errors.Is(err, syscall.EMFILE) {
+		os.Exit(11)
+	}
+	if os.Stderr != orig || saved != nil {
+		os.Exit(12)
+	}
+	if _, err := divertTo(sink); !errors.Is(err, ErrNotPrepared) {
+		os.Exit(13)
+	}
+	_, _ = syscall.Write(stderrFD, []byte("raw-after-failed-prepare\n"))
+	os.Exit(0)
+}
+
+// helperNoTerminal runs with fd 2 on a pipe and fresh package state:
+// Prepare must not duplicate fd 2 and Divert must refuse and change nothing.
+func helperNoTerminal() {
+	if term.IsTerminal(stderrFD) || saved != nil {
+		os.Exit(11)
+	}
+	before, err := os.Stderr.Stat()
+	if err != nil {
+		os.Exit(12)
+	}
+	if err := Prepare(); err != nil || saved != nil {
+		os.Exit(13)
+	}
+	restore, err := Divert()
+	if !errors.Is(err, ErrNotPrepared) || restore == nil || restore() != nil {
+		os.Exit(14)
+	}
+	after, err := os.Stderr.Stat()
+	if err != nil || !os.SameFile(before, after) {
+		os.Exit(15)
+	}
+	_, _ = syscall.Write(stderrFD, []byte("raw-no-terminal\n"))
 	os.Exit(0)
 }
 
@@ -170,7 +247,9 @@ func helperConcurrent(sink string) {
 		if err != nil {
 			os.Exit(4)
 		}
-		restore()
+		if restore() != nil {
+			os.Exit(10)
+		}
 	}
 	close(stop)
 	wg.Wait()
@@ -260,21 +339,76 @@ func tail(s string) string {
 	return s
 }
 
-// With fd 2 not on a terminal (here a pipe or file from the test runner),
-// Divert must change nothing.
+// With fd 2 not on a terminal, Prepare and Divert must change nothing. The
+// check runs in a child test process whose fd 2 is always a pipe and whose
+// package state is fresh, so it neither skips on a terminal nor depends on
+// what other tests did to the package globals.
 func TestDivert_NoTerminalIsNoop(t *testing.T) {
-	if term.IsTerminal(stderrFD) {
-		t.Skip("stderr is a terminal here; the helper tests cover the diverting path")
-	}
-	before, err := os.Stderr.Stat()
+	stderr, sink, err := runHelper(t, "no-terminal")
+	require.NoError(t, err, "helper failed; stderr:\n%s", stderr)
+	assert.Contains(t, stderr, "raw-no-terminal")
+	assert.Empty(t, sink)
+}
+
+// #3412 review: a failed restore must be returned, and while fd 2 is still
+// diverted a fatal crash must still reach the original stderr.
+func TestDivert_RestoreFailureIsReportedAndKeepsCrashOutput(t *testing.T) {
+	stderr, sink, err := runHelper(t, "restore-fails")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 2, exitErr.ExitCode(), "helper was expected to die of the panic (exit 2); stderr:\n%s", stderr)
+	assert.Contains(t, sink, "raw-after-failed-restore", "fd 2 should still be on the sink after a failed restore")
+	assert.Contains(t, stderr, "os-stderr-after-failed-restore")
+	assert.Contains(t, stderr, "forkstderr-crash-after-failed-restore-3412",
+		"a failed restore dropped the crash-output copy; the crash was hidden")
+}
+
+// #3412 review: a failed duplicate must be returned (so main can warn) and
+// must leave stderr untouched.
+func TestPrepare_FailureIsReturnedAndLeavesStderr(t *testing.T) {
+	stderr, sink, err := runHelper(t, "prepare-fails")
+	require.NoError(t, err, "helper failed; stderr:\n%s", stderr)
+	assert.Contains(t, stderr, "raw-after-failed-prepare")
+	assert.Empty(t, sink)
+}
+
+// The runtime has no getter for debug.SetCrashOutput, so restore clears it
+// to the default instead of putting a previous value back. That is only
+// correct while this package is the one non-test caller in the module; this
+// test fails as soon as another one appears (#3412 review).
+func TestOnlyForkstderrSetsCrashOutput(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
 	require.NoError(t, err)
-	require.NoError(t, Prepare())
-	require.Nil(t, saved, "Prepare duplicated fd 2 although it is not a terminal")
-	restore, err := Divert()
-	require.ErrorIs(t, err, ErrNotPrepared)
-	require.NotNil(t, restore)
-	after, err := os.Stderr.Stat()
+	_, err = os.Stat(filepath.Join(root, "go.mod"))
+	require.NoError(t, err, "module root not found at %s", root)
+	self := filepath.Join(root, "internal", "forkstderr")
+	var offenders []string
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			if path == self {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		data, err := os.ReadFile(path) // #nosec G304,G122 -- walking the module's own sources
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(data, []byte("SetCrashOutput(")) {
+			offenders = append(offenders, path)
+		}
+		return nil
+	})
 	require.NoError(t, err)
-	restore()
-	assert.True(t, os.SameFile(before, after), "Divert changed fd 2 while it was not a terminal")
+	assert.Empty(t, offenders, "only internal/forkstderr may call debug.SetCrashOutput; restore resets it to the default")
 }

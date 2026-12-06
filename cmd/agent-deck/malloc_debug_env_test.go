@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -148,8 +149,8 @@ func TestMainWiresMallocStackLoggingGuards(t *testing.T) {
 	run := topLevelCall("runWithForkChildStderrDiverted")
 	require.GreaterOrEqual(t, run, 0, "main() must run the TUI through runWithForkChildStderrDiverted as a top-level statement")
 	runCall := mainFn.Body.List[run].(*ast.AssignStmt).Rhs[0].(*ast.CallExpr)
-	require.Len(t, runCall.Args, 1)
-	arg, ok := runCall.Args[0].(*ast.SelectorExpr)
+	require.Len(t, runCall.Args, 2)
+	arg, ok := runCall.Args[1].(*ast.SelectorExpr)
 	require.True(t, ok, "runWithForkChildStderrDiverted must be passed p.Run")
 	assert.Equal(t, "p.Run", arg.X.(*ast.Ident).Name+"."+arg.Sel.Name)
 	ast.Inspect(mainFn, func(n ast.Node) bool {
@@ -158,55 +159,111 @@ func TestMainWiresMallocStackLoggingGuards(t *testing.T) {
 		}
 		return true
 	})
+	// The maintenance worker forks (#3412 review): it must start inside the
+	// diverted window, i.e. only in the start func passed to
+	// runWithForkChildStderrDiverted.
+	assert.True(t, stmtCalls(&ast.ExprStmt{X: runCall.Args[0]}, "session.StartMaintenanceWorker"),
+		"the maintenance worker must start in runWithForkChildStderrDiverted's start func")
+	workerCalls := 0
+	ast.Inspect(mainFn, func(n ast.Node) bool {
+		if c, ok := n.(*ast.CallExpr); ok && callName(c) == "session.StartMaintenanceWorker" {
+			workerCalls++
+		}
+		return true
+	})
+	assert.Equal(t, 1, workerCalls, "main() starts the maintenance worker outside the diverted window")
+	// A failed restore must block the in-place restart.
+	assert.Greater(t, firstTopLevel(func(s ast.Stmt) bool { return stmtCalls(s, "reportStderrRestoreError") }), run,
+		"main() must report a failed fd 2 restore after the TUI run")
 	assert.Less(t, run, firstTopLevel(func(s ast.Stmt) bool { return stmtCalls(s, "reportTUIRunError") }),
 		"main() must run (and so restore fd 2) before it reports a run error")
 }
 
 // fakeDivert replaces divertStderrForTUI for one test and records whether
-// fd 2 is diverted.
-func fakeDivert(t *testing.T) *bool {
+// fd 2 is diverted. restoreErr is what restore returns.
+func fakeDivert(t *testing.T, restoreErr error) *bool {
 	t.Helper()
 	diverted := new(bool)
 	orig := divertStderrForTUI
-	divertStderrForTUI = func() func() {
+	divertStderrForTUI = func() func() error {
 		*diverted = true
-		return func() { *diverted = false }
+		return func() error { *diverted = false; return restoreErr }
 	}
 	t.Cleanup(func() { divertStderrForTUI = orig })
 	return diverted
 }
 
 func TestRunWithForkChildStderrDiverted_DivertsDuringRunAndRestoresAfter(t *testing.T) {
-	diverted := fakeDivert(t)
+	diverted := fakeDivert(t, nil)
 	runErr := errors.New("tui failed")
-	var during bool
-	_, err := runWithForkChildStderrDiverted(func() (tea.Model, error) {
-		during = *diverted
+	var duringStart, duringRun bool
+	_, err, restoreErr := runWithForkChildStderrDiverted(func() {
+		duringStart = *diverted
+	}, func() (tea.Model, error) {
+		duringRun = *diverted
 		return nil, runErr
 	})
 	assert.ErrorIs(t, err, runErr, "the run error must reach the caller")
-	assert.True(t, during, "fd 2 was not diverted while the TUI ran")
+	assert.NoError(t, restoreErr)
+	assert.True(t, duringStart, "fd 2 was not diverted while the background workers started")
+	assert.True(t, duringRun, "fd 2 was not diverted while the TUI ran")
 	assert.False(t, *diverted, "fd 2 not restored after the TUI returned an error")
 }
 
+// #3412 review: a failed restore must reach the caller, which then reports
+// it and must not restart in place.
+func TestRunWithForkChildStderrDiverted_ReturnsRestoreError(t *testing.T) {
+	failed := errors.New("restoring fd 2 to the original stderr: bad file descriptor")
+	fakeDivert(t, failed)
+	_, err, restoreErr := runWithForkChildStderrDiverted(func() {}, func() (tea.Model, error) { return nil, nil })
+	assert.NoError(t, err)
+	assert.ErrorIs(t, restoreErr, failed, "the restore error was dropped")
+
+	var out bytes.Buffer
+	assert.True(t, reportStderrRestoreError(&out, restoreErr))
+	assert.Contains(t, out.String(), "bad file descriptor")
+	out.Reset()
+	assert.False(t, reportStderrRestoreError(&out, nil))
+	assert.Empty(t, out.String())
+}
+
 func TestRunWithForkChildStderrDiverted_RestoresOnPanic(t *testing.T) {
-	diverted := fakeDivert(t)
+	diverted := fakeDivert(t, nil)
 	assert.Panics(t, func() {
-		_, _ = runWithForkChildStderrDiverted(func() (tea.Model, error) { panic("tui panic") })
+		_, _, _ = runWithForkChildStderrDiverted(func() {}, func() (tea.Model, error) { panic("tui panic") })
 	})
 	assert.False(t, *diverted, "fd 2 left diverted after the TUI panicked")
 }
 
 func TestRunWithForkChildStderrDiverted_RestoresOnGoexit(t *testing.T) {
-	diverted := fakeDivert(t)
+	diverted := fakeDivert(t, nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = runWithForkChildStderrDiverted(func() (tea.Model, error) {
+		_, _, _ = runWithForkChildStderrDiverted(func() {}, func() (tea.Model, error) {
 			runtime.Goexit()
 			return nil, nil
 		})
 	}()
 	<-done
 	assert.False(t, *diverted, "fd 2 left diverted after runtime.Goexit in the TUI")
+}
+
+// #3412 review: when the stderr duplicate cannot be made, the guard is off
+// for the run; that must be said on stderr, not dropped.
+func TestPrepareForkChildStderr_ReportsFailure(t *testing.T) {
+	origGuarded, origPrepare := forkChildStderrGuarded, prepareStderrDuplicate
+	t.Cleanup(func() { forkChildStderrGuarded, prepareStderrDuplicate = origGuarded, origPrepare })
+	forkChildStderrGuarded = true
+	prepareStderrDuplicate = func() error { return errors.New("duplicating stderr: too many open files") }
+
+	var out bytes.Buffer
+	prepareForkChildStderr(&out)
+	assert.Contains(t, out.String(), "too many open files")
+	assert.Contains(t, out.String(), "MallocStackLogging")
+
+	out.Reset()
+	prepareStderrDuplicate = func() error { return nil }
+	prepareForkChildStderr(&out)
+	assert.Empty(t, out.String(), "a successful prepare must print nothing")
 }

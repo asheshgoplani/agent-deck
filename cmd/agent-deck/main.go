@@ -469,7 +469,7 @@ func main() {
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
 	// #3412: before any goroutine starts, so os.Stderr is only reassigned
 	// while main is the only goroutine. A no-op off macOS.
-	prepareForkChildStderr()
+	prepareForkChildStderr(os.Stderr)
 	// The hosted dashboard (#3253) drops the host server's $TMUX before
 	// anything reads it. A no-op everywhere else.
 	enterDashboardHostChild()
@@ -1623,20 +1623,26 @@ func main() {
 	git.SetScriptConsentPrompter(ui.NewHookTrustPrompter(p.Send))
 	defer git.SetScriptConsentPrompter(nil)
 
-	// Start maintenance worker (background goroutine, respects config toggle)
 	maintenanceCtx, maintenanceCancel := context.WithCancel(context.Background())
 	defer maintenanceCancel()
-	session.StartMaintenanceWorker(maintenanceCtx, func(result session.MaintenanceResult) {
-		p.Send(ui.MaintenanceCompleteMsg{Result: result})
-	})
 
 	// #3412: fork children (every tmux poll) must not print onto the TUI's
-	// terminal through the fd 2 they inherit before exec. fd 2 is back on
-	// the terminal when this returns, before the run error is reported or
-	// the process restarts in place.
+	// terminal through the fd 2 they inherit before exec. fd 2 is diverted
+	// before the maintenance worker starts and back on the terminal when
+	// this returns, before the run error is reported or the process
+	// restarts in place. Children forked before the divert cannot print
+	// over the TUI: the divert waits on syscall.ForkLock for every fork in
+	// flight to exec, and Bubble Tea switches to the alternate screen only
+	// inside p.Run.
 	tuiRunning.Store(true)
-	_, runErr := runWithForkChildStderrDiverted(p.Run)
+	_, runErr, stderrRestoreErr := runWithForkChildStderrDiverted(func() {
+		// Start maintenance worker (background goroutine, respects config toggle)
+		session.StartMaintenanceWorker(maintenanceCtx, func(result session.MaintenanceResult) {
+			p.Send(ui.MaintenanceCompleteMsg{Result: result})
+		})
+	}, p.Run)
 	tuiRunning.Store(false)
+	stderrNotRestored := reportStderrRestoreError(os.Stderr, stderrRestoreErr)
 	printDeferredInstallNotice()
 	homeModel.CloseTelemetryAfterRun(runErr)
 	if runErr != nil {
@@ -1653,6 +1659,11 @@ func main() {
 	// still does there is no TUI to go back to, so say so and exit non-zero.
 	if exe, ok := homeModel.RestartTarget(); ok {
 		maintenanceCancel()
+		if stderrNotRestored {
+			// The new image would inherit /dev/null as its stderr.
+			fmt.Fprintln(os.Stderr, "Could not restart in place (stderr was not restored). Run `agent-deck` again.")
+			exitCLI(1)
+		}
 		if err := execSelfRestart(os.Stdout, session.GetTmuxSettings(), exe, homeModel.RestartHandoff()); err != nil {
 			fmt.Fprintf(os.Stderr, "Could not restart in place (%v). Run `agent-deck` again.\n", err)
 			exitCLI(1)
