@@ -134,13 +134,18 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 	for _, t := range byKey {
 		out = append(out, *t)
 	}
+	sortUsage(out)
+	return out, nil
+}
+
+// sortUsage orders rows largest total first, then by key.
+func sortUsage(out []UsageTotal) {
 	sort.Slice(out, func(a, b int) bool {
 		if out[a].TotalTokens() != out[b].TotalTokens() {
 			return out[a].TotalTokens() > out[b].TotalTokens()
 		}
 		return out[a].Key < out[b].Key
 	})
-	return out, nil
 }
 
 // fillSessionCounts sets the distinct conversations behind each key. query

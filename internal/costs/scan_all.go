@@ -35,17 +35,108 @@ func AccountForConfigDir(dir string) string {
 	return strings.TrimPrefix(base, ".")
 }
 
+// AccountForConfigDirIn names the account of a Claude config dir like
+// AccountForConfigDir, except that a dir a configured account slot owns
+// (slots maps the cleaned dir to the slot name) is named after the slot:
+// [profiles.team.claude] config_dir = "~/teamdir" is "team", as stats and
+// sessions call it, not "teamdir".
+func AccountForConfigDirIn(dir string, slots map[string]string) string {
+	if name := slots[filepath.Clean(dir)]; name != "" {
+		return name
+	}
+	return AccountForConfigDir(dir)
+}
+
 // AccountForTranscript names the account of a transcript at
 // <configdir>/projects/<slug>/<id>.jsonl (or deeper, for subagents), or ""
 // when the path has no projects/ segment.
 func AccountForTranscript(path string) string {
+	return AccountForTranscriptIn(path, nil)
+}
+
+// AccountForTranscriptIn is AccountForTranscript with the configured slot
+// names of AccountForConfigDirIn.
+func AccountForTranscriptIn(path string, slots map[string]string) string {
 	clean := filepath.Clean(path)
 	for dir := filepath.Dir(clean); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		if filepath.Base(dir) == "projects" {
-			return AccountForConfigDir(filepath.Dir(dir))
+			return AccountForConfigDirIn(filepath.Dir(dir), slots)
 		}
 	}
 	return ""
+}
+
+// NameClaudeRoots renames each root after the configured slot that owns
+// its dir (see AccountForConfigDirIn).
+func NameClaudeRoots(roots []ClaudeRoot, slots map[string]string) []ClaudeRoot {
+	for i := range roots {
+		roots[i].Account = AccountForConfigDirIn(roots[i].Dir, slots)
+	}
+	return roots
+}
+
+// LegacyAccountAliases maps the account name an older version stored for
+// a configured slot's dir (its base name, see AccountForConfigDir) to the
+// slot name, where the two differ. A legacy name that is itself a slot
+// name, or that two slots share, is left alone: its rows cannot be told
+// apart.
+func LegacyAccountAliases(slots map[string]string) map[string]string {
+	names := map[string]bool{}
+	for _, name := range slots {
+		names[name] = true
+	}
+	out := map[string]string{}
+	ambiguous := map[string]bool{}
+	for dir, name := range slots {
+		legacy := AccountForConfigDir(dir)
+		if legacy == name || names[legacy] || ambiguous[legacy] {
+			continue
+		}
+		if prev, ok := out[legacy]; ok && prev != name {
+			delete(out, legacy)
+			ambiguous[legacy] = true
+			continue
+		}
+		out[legacy] = name
+	}
+	return out
+}
+
+// MergeAccountAliases folds rows keyed by a legacy account name into the
+// row of the name it maps to, in UsageBy's order. Session counts are
+// added, so a conversation with rows under both names counts twice.
+func MergeAccountAliases(rows []UsageTotal, aliases map[string]string) []UsageTotal {
+	if len(aliases) == 0 {
+		return rows
+	}
+	byKey := map[string]*UsageTotal{}
+	var keys []string
+	for _, r := range rows {
+		if to, ok := aliases[r.Key]; ok {
+			r.Key = to
+		}
+		t := byKey[r.Key]
+		if t == nil {
+			c := r
+			byKey[r.Key] = &c
+			keys = append(keys, r.Key)
+			continue
+		}
+		t.InputTokens += r.InputTokens
+		t.OutputTokens += r.OutputTokens
+		t.CacheReadTokens += r.CacheReadTokens
+		t.CacheWriteTokens += r.CacheWriteTokens
+		t.Messages += r.Messages
+		t.CostMicrodollars += r.CostMicrodollars
+		t.UnpricedTokens += r.UnpricedTokens
+		t.Sessions += r.Sessions
+	}
+	out := make([]UsageTotal, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, *byKey[k])
+	}
+	sortUsage(out)
+	return out
 }
 
 // DiscoverClaudeRoots returns the Claude config dirs to scan: the

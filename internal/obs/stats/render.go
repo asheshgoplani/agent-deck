@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -89,6 +90,48 @@ func cell(s string, max int) string {
 		return s
 	}
 	return runewidth.Truncate(s, max, "...")
+}
+
+// pathCell shows a project path in max columns: the home dir becomes ~ and
+// a path still too long loses its middle, so its start and its last
+// segments (the project's own name) both stay visible. Cutting the end
+// made every project under one long parent look the same.
+func pathCell(s string, max int) string {
+	s = oneLine.Replace(s)
+	if home, err := os.UserHomeDir(); err == nil && home != "" && home != "/" {
+		home = strings.TrimSuffix(home, "/")
+		if s == home {
+			s = "~"
+		} else if strings.HasPrefix(s, home+"/") {
+			s = "~" + strings.TrimPrefix(s, home)
+		}
+	}
+	if s == "" {
+		return "-"
+	}
+	if runewidth.StringWidth(s) <= max {
+		return s
+	}
+	const ellipsis = "..."
+	room := max - len(ellipsis)
+	if room <= 0 {
+		return runewidth.Truncate(s, max, "")
+	}
+	headWidth := room / 4
+	head := runewidth.Truncate(s, headWidth, "")
+	// The tail: as many trailing runes as fit in the rest.
+	runes := []rune(s)
+	tailWidth := room - runewidth.StringWidth(head)
+	i, w := len(runes), 0
+	for i > 0 {
+		rw := runewidth.RuneWidth(runes[i-1])
+		if w+rw > tailWidth {
+			break
+		}
+		w += rw
+		i--
+	}
+	return head + ellipsis + string(runes[i:])
 }
 
 // heading prints a section title: a plain line in text, "## " in Markdown.
@@ -332,10 +375,11 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 		title     string
 		groups    []CostGroup
 		byAccount bool
+		byProject bool
 	}{
-		{"By project", r.Costs.ByProject, false},
-		{"By account", r.Costs.ByAccount, true},
-		{"By tool", r.Costs.ByTool, false},
+		{"By project", r.Costs.ByProject, false, true},
+		{"By account", r.Costs.ByAccount, true, false},
+		{"By tool", r.Costs.ByTool, false, false},
 	} {
 		if f == FormatMarkdown {
 			fmt.Fprintf(w, "### %s\n\n", part.title)
@@ -346,9 +390,12 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 		t := table{header: []string{"key", "sessions", "with usage", "tokens today", "tokens 7d",
 			"cache r/w 7d", "est. cost today", "est. cost 7d", "unpriced 7d", "billing"}}
 		for _, g := range part.groups {
-			key := g.Key
-			if key == "" {
+			key := cell(g.Key, 48)
+			switch {
+			case g.Key == "":
 				key = "(none)"
+			case part.byProject:
+				key = pathCell(g.Key, 48)
 			}
 			cache, billing := na, na
 			costToday, cost7 := costOf(g.Usage.Today), costOf(g.Usage.Last7)
@@ -365,7 +412,7 @@ func renderCosts(w io.Writer, r *Report, f Format) error {
 				}
 			}
 			t.rows = append(t.rows, []string{
-				cell(key, 48), fmt.Sprint(g.Sessions), fmt.Sprint(g.WithUsage),
+				key, fmt.Sprint(g.Sessions), fmt.Sprint(g.WithUsage),
 				tokensOf(g.Usage.Today), tokensOf(g.Usage.Last7), cache,
 				costToday, cost7, unpricedOf(g.Usage.Last7), billing,
 			})

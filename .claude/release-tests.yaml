@@ -2049,3 +2049,47 @@ tests:
   run:
     command: cd scripts/watchdog && python3 -m unittest test_watchdog.TestWaitingTooLong.test_live_mode_invokes_session_send -v
     expected: pass
+- id: qa11644-costs-summary-unpriced-model
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: cmd/agent-deck/costs_display_gaps_test.go
+  test_name: TestCostsSummaryUnpricedModelIsNotZeroDollars
+  purpose: "costs summary 'Cost by Model' prints 'unpriced' for a model with no known price, never $0.00; a priced model keeps its cost"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./cmd/agent-deck/ -run TestCostsSummaryUnpricedModelIsNotZeroDollars -count=1 -v
+    expected: pass
+- id: qa11644-cost-dashboard-unpriced-model
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: internal/ui/cost_dashboard_unpriced_test.go
+  test_name: TestCostDashboardUnpricedModelIsNotZeroDollars
+  purpose: "the TUI cost dashboard 'Cost by Model' prints 'unpriced' for a model with no known price, never $0.00"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run TestCostDashboardUnpricedModelIsNotZeroDollars -count=1 -v
+    expected: pass
+- id: qa11644-costs-accounts-slot-name
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: cmd/agent-deck/costs_display_gaps_test.go
+  test_name: TestCostsAccountsUsesConfiguredSlotName
+  purpose: "costs accounts names a slot whose config_dir is not ~/.claude-<slot> by its slot name (team, as stats and sessions do), not the dir base name (teamdir), for a fresh sync and for rows stored under the old name"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./cmd/agent-deck/ -run TestCostsAccountsUsesConfiguredSlotName -count=1 -v
+    expected: pass
+- id: qa11644-stats-costs-project-key-distinct
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: internal/obs/stats/costs_key_test.go
+  test_name: TestCostsProjectKeysStayDistinct
+  purpose: "stats costs text and markdown show a long project key with ~ for home and a middle ellipsis, so the project name at its end stays visible and projects under one long parent do not look the same"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run TestCostsProjectKeysStayDistinct -count=1 -v
+    expected: pass
