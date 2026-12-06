@@ -155,10 +155,9 @@ func createPrivate(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		if err := privateChmod(f); err != nil { // the umask may have masked less
-			privateClose(f)
-			return fmt.Errorf("trace: chmod: %w", err)
+			return errors.Join(fmt.Errorf("trace: chmod: %w", err), closeErr(privateClose(f)))
 		}
-		return privateClose(f)
+		return closeErr(privateClose(f))
 	}
 	if !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("trace: create: %w", err)
@@ -185,6 +184,14 @@ var (
 	privateChmod = func(f *os.File) error { return f.Chmod(0o600) }
 	privateClose = func(f *os.File) error { return f.Close() }
 )
+
+// closeErr wraps a failed close of the new trace.db handle (nil stays nil).
+func closeErr(err error) error {
+	if err != nil {
+		return fmt.Errorf("trace: close: %w", err)
+	}
+	return nil
+}
 
 // walWait bounds how long Open retries switching a file to WAL while
 // another opener holds it (the same 5 s as busy_timeout).
