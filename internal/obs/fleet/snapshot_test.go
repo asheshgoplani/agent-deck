@@ -140,7 +140,7 @@ func TestSnapshotDefaultDropsPrivateText(t *testing.T) {
 	require.Equal(t, "claude", s.Tool)
 	require.Equal(t, "running", s.Status)
 	require.Equal(t, "acme", s.Account)
-	require.Equal(t, "~/work/api", s.Project)
+	require.Equal(t, "~/…/work/api", s.Project)
 	require.Empty(t, s.Title)
 	require.Empty(t, s.WorkingOn)
 	require.Empty(t, s.Group)
