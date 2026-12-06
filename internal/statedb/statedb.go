@@ -413,10 +413,10 @@ func Open(dbPath string) (*StateDB, error) {
 // so nothing put there first is opened through; SQLite treats an empty file
 // as a new database and gives its -wal and -shm files the same mode). An
 // existing regular file wider than 0600, such as one an older release
-// created 0644, is tightened best-effort: state.db holds session titles,
-// paths and prompts, and only its owner needs it. A symlink or anything
-// else that is not a regular file is left exactly as it is (never chmodded
-// through), as before.
+// created 0644, is tightened best-effort without being opened (see
+// tightenPrivate): state.db holds session titles, paths and prompts, and
+// only its owner needs it. A symlink or anything else that is not a regular
+// file is left as it is, as before.
 func createPrivateDB(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -438,21 +438,21 @@ func createPrivateDB(path string) error {
 }
 
 // tightenPrivate sets a regular file that is group- or world-accessible to
-// 0600. The file is opened without following a final symlink or blocking
-// on a FIFO, and checked and changed on the open handle, so a path swapped
-// for a link is never chmodded through. Errors are ignored: a file it
-// cannot change keeps working, and the security probe still reports it.
+// 0600. It never opens the file: SQLite keeps its locks as POSIX fcntl
+// locks, and closing any other descriptor of the database or its -shm in
+// this process would drop the locks every open connection here holds. So
+// it checks the path with Lstat (a symlink, FIFO or other non-regular file
+// is left alone) and changes the mode by path, only when it is wider than
+// 0600. The path is in agent-deck's own data dir, which only its owner can
+// write, so only the owner could swap the file between Lstat and chmod. Errors are ignored:
+// a file it cannot change keeps working, and the security probe still
+// reports it.
 func tightenPrivate(path string) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	fi, err := f.Stat()
+	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 == 0 {
 		return
 	}
-	_ = f.Chmod(0o600)
+	_ = os.Chmod(path, 0o600)
 }
 
 // OpenReadOnly opens an existing database without creating files, changing
