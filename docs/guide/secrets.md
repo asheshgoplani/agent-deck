@@ -118,7 +118,7 @@ agent-deck: warning: OPENAI_API_KEY: secret "openai" not found in profile "defau
 Secrets do not sync. A session runs with the secrets of the machine it runs
 on:
 
-- On a remote agent-deck (`agent-deck remote ...`), store the secret on that
+- On a remote agent-deck (`agent-deck remote add`), store the secret on that
   machine (`ssh box agent-deck secret set openai`), or copy one from here:
   `agent-deck secret push openai box`. The value goes over ssh's stdin; the
   remote command line only carries the name. If the push fails, the remote's
