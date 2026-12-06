@@ -17,6 +17,9 @@ import (
 
 const fleetTitleFixture = "FLEET-TITLE-PRIVATE-5e7d"
 
+// The binary runs with AGENTDECK_PROFILE set by runAgentDeck, so every
+// call passes -p default, the profile seeded here.
+
 // seedFleetProfile saves one live session with a private title in a temp
 // HOME's default profile and returns its profile dir.
 func seedFleetProfile(t *testing.T, home string) string {
@@ -24,6 +27,9 @@ func seedFleetProfile(t *testing.T, home string) string {
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("AGENTDECK_PROFILE", "")
+	// The same XDG dirs runAgentDeck gives the binary.
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	project := filepath.Join(home, "src", "proj")
 	require.NoError(t, os.MkdirAll(project, 0o700))
 	storage, err := session.NewStorageWithProfile("default")
@@ -45,7 +51,7 @@ func TestStatsCollectWritesPrivateSnapshot(t *testing.T) {
 	home := t.TempDir()
 	profileDir := seedFleetProfile(t, home)
 
-	stdout, stderr, code := runAgentDeck(t, home, "stats", "collect")
+	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect")
 	require.Equal(t, 0, code, "stdout=%s stderr=%s", stdout, stderr)
 	require.NotContains(t, stdout+stderr, fleetTitleFixture)
 
@@ -68,7 +74,7 @@ func TestStatsCollectWritesPrivateSnapshot(t *testing.T) {
 	_, err = os.Stat(trace.DBPath(profileDir))
 	require.NoError(t, err, "collect stores the security run in trace.db")
 
-	stdout, stderr, code = runAgentDeck(t, home, "stats", "collect", "--print")
+	stdout, stderr, code = runAgentDeck(t, home, "-p", "default", "stats", "collect", "--print")
 	require.Equal(t, 0, code, "stderr=%s", stderr)
 	printed, err := fleet.ParseSnapshot([]byte(stdout))
 	require.NoError(t, err, stdout)
@@ -85,7 +91,7 @@ func TestStatsCollectSnapshotTitlesOptIn(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Dir(cfgPath), 0o700))
 	require.NoError(t, os.WriteFile(cfgPath, []byte("[observability]\nsnapshot_titles = true\n"), 0o600))
 
-	_, stderr, code := runAgentDeck(t, home, "stats", "collect")
+	_, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect")
 	require.Equal(t, 0, code, "stderr=%s", stderr)
 	snap, err := fleet.ReadSnapshot(filepath.Join(profileDir, "obs", "snapshot.json"))
 	require.NoError(t, err)
@@ -120,7 +126,7 @@ func TestStatsFleetCLI(t *testing.T) {
 	writeFleetFixture(t, from, "remote-fresh", now.Add(-2*time.Minute), true)
 	writeFleetFixture(t, from, "remote-old", now.Add(-2*time.Hour), false)
 
-	stdout, stderr, code := runAgentDeck(t, home, "stats", "--fleet", "--from", from, "--json")
+	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "--fleet", "--from", from, "--json")
 	require.Equal(t, 0, code, "stderr=%s", stderr)
 	require.NotContains(t, stdout, fleetTitleFixture)
 	var v fleet.View
@@ -138,17 +144,17 @@ func TestStatsFleetCLI(t *testing.T) {
 	}
 	require.Equal(t, 1, local, "the local box is merged in")
 
-	stdout, stderr, code = runAgentDeck(t, home, "stats", "--fleet", "--from", from)
+	stdout, stderr, code = runAgentDeck(t, home, "-p", "default", "stats", "--fleet", "--from", from)
 	require.Equal(t, 0, code, "stderr=%s", stderr)
 	require.Less(t, strings.Index(stdout, "UNSAFE"), strings.Index(stdout, "remote-old"))
 	require.Contains(t, stdout, "stale")
 
 	writeFleetFixture(t, filepath.Join(profileDir, "obs", "fleet"), "cached-box", now.Add(-time.Minute), false)
-	stdout, stderr, code = runAgentDeck(t, home, "stats", "--fleet", "--json")
+	stdout, stderr, code = runAgentDeck(t, home, "-p", "default", "stats", "--fleet", "--json")
 	require.Equal(t, 0, code, "stderr=%s", stderr)
 	require.NoError(t, json.Unmarshal([]byte(stdout), &v), stdout)
 	require.Equal(t, 2, v.Totals.Boxes, stdout)
 
-	_, _, code = runAgentDeck(t, home, "stats", "--from", from)
+	_, _, code = runAgentDeck(t, home, "-p", "default", "stats", "--from", from)
 	require.Equal(t, 2, code, "--from without --fleet must be a usage error")
 }
