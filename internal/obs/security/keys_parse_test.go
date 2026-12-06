@@ -96,6 +96,7 @@ func keyLineCases() []keyLineCase {
 		{name: "from twice", line: `from="a",from="b" ` + k, ok: true, badOpts: true},
 		{name: "principals twice", line: `principals="a",PRINCIPALS="b" ` + k, ok: true, badOpts: true},
 		{name: "permitopen twice is fine", line: `permitopen="h:1",permitopen="h:2" ` + k, ok: true},
+		{name: "expiry-time lowercase z", line: `expiry-time="20300101z",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "tunnel any", line: `tunnel="any",command="x" ` + k, ok: true, forced: true},
 		{name: "every option sshd knows", line: `agent-forwarding,cert-authority,command="x",environment="A=B",expiry-time="20300101",from="10.0.0.0/8",no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-x11-forwarding,permitopen="h:1",permitlisten="2",port-forwarding,principals="p",pty,restrict,tunnel="0",user-rc,X11-forwarding,no-touch-required,touch-required,verify-required ` + k, ok: true, forced: true},
 		{name: "expiry-time not a date", line: `expiry-time="not-a-date",command="x" ` + k, ok: true, forced: true, badOpts: true},
