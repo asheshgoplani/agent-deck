@@ -165,8 +165,8 @@ read (read-only, incrementally, only inside the tool's transcript roots):
 
 `agent-deck stats errors` lists the sessions with errors or links, and every
 session's JSON carries `links` and `errors`. The scanner that fills these
-tables runs from the collector (`stats collect`, next part of this layer);
-until then the view reads whatever is stored.
+tables runs from the collector, `agent-deck stats collect` (live Claude and
+Codex sessions); the view reads whatever it stored.
 
 ## Privacy
 
@@ -186,6 +186,11 @@ until then the view reads whatever is stored.
   option digests, process names) stays in `trace.db` and is not in the
   record.
 - Links are rebuilt from owner, repo and number; errors are enum kinds.
+- The fleet snapshot is narrower still: never a title, group, branch or
+  "working on" (there is no opt-in), project paths reduced to a class under
+  your home, no signal keys, no link URLs, every field held to a strict
+  allow-list
+  ([fleet reference](../reference/obs-fleet.md#privacy)).
 - The JSON record is a fixed Go struct (no free-form maps), so every field it
   can carry is listed in the [reference](../reference/stats.md).
 
@@ -244,10 +249,41 @@ views store nothing.
 - [Security signals](../reference/obs-security-signals.md): probes, sources per OS, severities, diffing, privacy.
 - [Session links and errors](../reference/obs-session-links.md): transcript scanning, link and error kinds.
 - [Harness coverage](../reference/obs-harness-coverage.md): capture mode per harness and signal, the CI drift gate.
+- [Snapshots and the fleet view](../reference/obs-fleet.md): `stats collect`, the snapshot schema and privacy classes, `stats --fleet`, timers.
 - [Config keys](../reference/config-keys.md) and the [config reference](../../skills/agent-deck/references/config-reference.md#observability-section) for `[observability]`.
 
-## Still to come
+## Fleet: every box in one view
 
-- `stats collect`: one idempotent run that scans transcripts for links and
-  errors, probes security, prunes, and writes a scrubbed `snapshot.json`.
-- `stats --fleet`: every box's snapshot merged, with its freshness.
+Each box can write a small scrubbed snapshot of its record, and one box can
+show all of them:
+
+```bash
+agent-deck stats collect            # probe, scan links/errors, prune, write <profile>/obs/snapshot.json
+agent-deck stats --fleet            # this box + every <profile>/obs/fleet/<box>.json
+agent-deck stats --fleet --from ~/snapshots --json
+```
+
+- `stats collect` is idempotent and meant for a timer every 10 minutes (a
+  systemd user timer or a launchd agent; examples in the
+  [fleet reference](../reference/obs-fleet.md#run-stats-collect-every-10-minutes)).
+  Nothing installs one for you.
+- The snapshot (`agent-deck.snapshot/v1`, mode 0600, in a 0700 `obs`
+  directory) carries numbers and metadata only: session ids, tools,
+  statuses, account slots, a project path class (`~/<last two segments>`
+  under your home, `(outside-home)` for anything else), tokens, unpriced
+  tokens and estimated cost, error kinds, PR repo and number, security
+  signal kinds, severities and changes with counts. Never a title,
+  "working on", description, group, branch or substate, and no setting
+  adds one. Every field has a privacy class pinned by a golden test, and
+  is checked against a strict allow-list before the file is written.
+- `stats --fleet` reads local files only (never ssh, never network): one
+  line per box with the age of its snapshot, boxes older than 30 minutes
+  marked `stale`, tokens and cost summed over all boxes, any box's
+  unsafe security signal at the top and boxes with a high signal first.
+  Snapshot files are checked field by field when read: one field outside
+  the allow-list, a symlink, or a file others can read or write rejects
+  the whole file with a fixed reason, so a foreign file cannot put free
+  text into the view. If this box's own record cannot be built, it shows
+  as an error; an old snapshot never stands in.
+- Copying the snapshots between boxes is up to you; the reference shows a
+  forced-command ssh key that can only print the snapshot.

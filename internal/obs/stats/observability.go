@@ -365,7 +365,7 @@ func renderErrors(w io.Writer, r *Report, f Format) error {
 		t.rows = append(t.rows, []string{s.Status, cell(s.Tool, 12), cell(s.Title, 28), cell(errCell, 48), lastCell, cell(linkCell, 60)})
 	}
 	if len(t.rows) == 0 {
-		para(w, f, "No session has recorded errors or links. They are filled by the transcript scan of the collector (`agent-deck stats collect`), which is not in this build yet; until a scan has run, nothing is stored.")
+		para(w, f, "No session has recorded errors or links. They are filled by the transcript scan of `agent-deck stats collect`; until it has run, nothing is stored.")
 	} else if err := t.write(w, f); err != nil {
 		return err
 	}

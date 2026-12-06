@@ -4,9 +4,15 @@
 
 ```text
 agent-deck [-p profile] stats [sessions|costs|status|security|harnesses|errors] [flags]
+agent-deck [-p profile] stats collect [--print]
+agent-deck [-p profile] stats --fleet [--from DIR] [--json|--markdown]
 ```
 
-Read-only, except `stats security`. Opens the profile's `state.db` and
+`stats collect` (probe, scan transcripts, prune, write the scrubbed
+`<profile>/obs/snapshot.json`) and `stats --fleet` (every box's snapshot
+merged) are described in the [fleet reference](obs-fleet.md).
+
+Read-only, except `stats security` and `stats collect`. Opens the profile's `state.db` and
 `trace.db` with read-only, `query_only` handles (never creating either) and
 reads the quota cache from disk. No network, no tmux. A profile with no
 `state.db` yet gives an empty record (exit 0); one with no `trace.db`, or a
@@ -39,9 +45,9 @@ privilege boundary.
 
 `stats errors`, and the `links` and `errors` of each session in the JSON,
 only read what is already stored in `trace.db`'s `obs_session_link` and
-`obs_session_error`. Nothing in this build scans transcripts into them yet:
-until the collector (`stats collect`) is in your build, these stay empty.
-`stats errors` says so when nothing is stored.
+`obs_session_error`. `agent-deck stats collect` fills them (its transcript
+scan of live Claude and Codex sessions); until it has run, they stay
+empty, and `stats errors` says so.
 
 The default view starts with an `UNSAFE` block when a security signal is
 active: severity `high`, first seen after the baseline run and within the
@@ -64,6 +70,8 @@ profile has status history.
 | `--status <list>` | only these statuses (`waiting,error`) |
 | `--all` | include archived sessions |
 | `--since <dur>` | only sessions active within this duration: a Go duration (`30m`, `24h`) or whole days (`7d`, at most `36500d`) |
+| `--fleet` | the fleet view (`agent-deck.fleet/v1` with `--json`) instead of this profile's sessions; no view or filters |
+| `--from <dir>` | with `--fleet`: read box snapshots from this directory instead of `<profile>/obs/fleet` |
 
 Filters match the values as printed (control characters removed), so a
 value copied from the output selects its sessions.

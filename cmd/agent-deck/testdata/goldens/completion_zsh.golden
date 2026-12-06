@@ -279,7 +279,7 @@ _agent_deck() {
         ;;
     stats)
         if (( CURRENT == start + 1 )); then
-            subs=(sessions costs status security harnesses errors)
+            subs=(sessions costs status security harnesses errors collect)
             compadd -a subs
             return
         fi

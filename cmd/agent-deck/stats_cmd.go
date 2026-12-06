@@ -22,6 +22,8 @@ import (
 // statsUsage is the whole `agent-deck stats --help` text. It is pinned by
 // testdata/goldens/help_stats*.golden and docs/reference/cli.md.
 const statsUsage = `Usage: agent-deck stats [sessions|costs|status|security|harnesses|errors] [flags]
+       agent-deck stats collect [--print]
+       agent-deck stats --fleet [--from DIR] [--json|--markdown]
 
 One read-only view of every session in this profile: its status and how
 long it has been in it, what it is working on (title, task description,
@@ -41,8 +43,15 @@ Views:
   harnesses  what each harness can report (capture coverage), with session counts
   errors     per-session error kinds and PR/issue/review links
 
-Only "stats security" probes and writes (to trace.db); every other view
-reads the signals the last probe run stored.
+Only "stats security" and "stats collect" probe and write (trace.db, and
+for collect the snapshot); every view reads what the last run stored.
+
+  collect    probe, scan transcripts for links and errors, prune, and write
+             the scrubbed <profile>/obs/snapshot.json (see stats collect --help)
+  --fleet    every box at once: this profile merged with the snapshots in
+             <profile>/obs/fleet (or --from DIR), each box's age, stale boxes
+             (older than 30m) flagged, tokens and cost summed, unsafe first.
+             Local files only, never SSH or network.
 
 Flags:
   --json             the full agent-deck.stats/v1 record as JSON (same for every view)
@@ -53,8 +62,11 @@ Flags:
   --status <list>    only these statuses (comma-separated)
   --all              include archived sessions
   --since <dur>      only sessions active within this duration (30m, 24h, 7d)
+  --fleet            the fleet view instead of this profile's sessions
+  --from <dir>       with --fleet: read box snapshots from this directory
 
-Reference: docs/reference/stats.md. Guide: docs/guide/observability.md.
+Reference: docs/reference/stats.md, docs/reference/obs-fleet.md.
+Guide: docs/guide/observability.md.
 `
 
 // handleStats prints the stats record of one profile. It only reads: the
@@ -63,6 +75,10 @@ Reference: docs/reference/stats.md. Guide: docs/guide/observability.md.
 func handleStats(profile string, args []string) {
 	if len(args) > 0 && args[0] == "help" {
 		fmt.Print(statsUsage)
+		return
+	}
+	if len(args) > 0 && args[0] == "collect" {
+		handleStatsCollect(profile, args[1:])
 		return
 	}
 	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
@@ -75,8 +91,37 @@ func handleStats(profile string, args []string) {
 	statuses := fs.String("status", "", "only these statuses (comma-separated)")
 	all := fs.Bool("all", false, "include archived sessions")
 	since := fs.String("since", "", "only sessions active within this duration")
+	fleetView := fs.Bool("fleet", false, "the fleet view of every box")
+	from := fs.String("from", "", "with --fleet: directory of box snapshots")
 	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
 		exitCLI(2)
+	}
+
+	if *from != "" && !*fleetView {
+		fmt.Fprintln(os.Stderr, "Error: --from needs --fleet")
+		exitCLI(2)
+	}
+	if *fleetView {
+		if fs.NArg() > 0 || *tools != "" || *groups != "" || *accounts != "" || *statuses != "" || *all || *since != "" {
+			fmt.Fprintln(os.Stderr, "Error: --fleet takes no view and no filters (only --from, --json, --markdown)")
+			exitCLI(2)
+		}
+		if *jsonOut && *markdown {
+			fmt.Fprintln(os.Stderr, "Error: --json and --markdown cannot be combined")
+			exitCLI(2)
+		}
+		format := stats.FormatText
+		switch {
+		case *jsonOut:
+			format = stats.FormatJSON
+		case *markdown:
+			format = stats.FormatMarkdown
+		}
+		if err := runStatsFleet(os.Stdout, profile, *from, format, time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			exitCLI(1)
+		}
+		return
 	}
 
 	view := "sessions"

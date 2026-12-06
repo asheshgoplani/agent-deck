@@ -47,8 +47,9 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 
 	dbPath, err := session.GetDBPathForProfile("default")
 	require.NoError(t, err)
-	// The status_changes trigger stamped cli-sub's status at insert time;
-	// move it back to its creation so the session is inactive for 10 days.
+	// The status_changes and status_history triggers stamped cli-sub's
+	// status at insert time; move both back to its creation so the session
+	// is inactive for 10 days.
 	rw, err := statedb.Open(dbPath)
 	require.NoError(t, err)
 	_, err = rw.DB().Exec(`UPDATE status_changes SET changed_at = ? WHERE id = 'cli-sub'`, old.UnixMilli())

@@ -1,0 +1,25 @@
+Usage: agent-deck stats collect [--print]
+
+One idempotent collector run for this profile, for the fleet view:
+
+  1. probes the host security signals (as "stats security") and stores them
+  2. scans the transcripts of live Claude and Codex sessions for PR/issue/
+     review links and error kinds (read-only, inside the tool's transcript
+     roots)
+     (skipped, without opening trace.db, when no live session has such a
+     transcript; step 1 always runs and creates trace.db 0600 if needed)
+  3. prunes old observability rows ([observability] retention keys)
+  4. writes <profile>/obs/snapshot.json (0600, written atomically): the
+     agent-deck.snapshot/v1 record, numbers and metadata only
+
+The snapshot never carries prompt text, transcript lines or paths, file
+contents, env values or key material, and never a title, "working on",
+description, group, branch or substate. Project paths are reduced to
+"~/<last two segments>" under your home and "(outside-home)" elsewhere.
+Every field is checked against a strict allow-list before the file is
+written. No network: an ops collector copies the file off the box.
+
+Flags:
+  --print   also write the snapshot JSON to stdout (nothing else on stdout)
+
+Run it from a timer every 10 minutes: docs/reference/obs-fleet.md.

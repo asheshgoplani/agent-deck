@@ -324,6 +324,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			Group:       cleanText(row.group),
 			Account:     cleanText(row.account),
 			ProjectPath: cleanText(row.project),
+			projectRaw:  row.project,
 			Status:      cleanText(row.status),
 			Substate:    cleanText(substates[row.id]),
 			Description: cleanText(row.description),
