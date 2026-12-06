@@ -229,7 +229,13 @@ func TestWebStartup_PortTakenTUIShowsErrorNotLink(t *testing.T) {
 	stopTUI()
 	out := output()
 	assertTokenNowhere(t, home, out)
-	if !strings.Contains(out, portTakenMessage) || !strings.Contains(out, addr) {
+	// The error must be on the TUI's own screen (after it switched to the
+	// alternate screen), not only on the stderr the TUI covers.
+	screen := out
+	if i := strings.LastIndex(out, "\x1b[?1049h"); i >= 0 {
+		screen = out[i:]
+	}
+	if !strings.Contains(screen, portTakenMessage) || !strings.Contains(screen, addr) {
 		t.Errorf("the TUI did not show an error naming %s and saying the port is %s; its output ends %q", addr, portTakenMessage, tailForTest(redactTokenForTest(home, out)))
 	}
 }
