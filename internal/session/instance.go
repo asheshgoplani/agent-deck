@@ -3171,26 +3171,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// This path can perform filesystem and tmux env reads while i.mu is held, so
 	// rate-limit it to reduce intermittent render/key handling stalls under load.
 	if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
-		interval := 2 * time.Second
-		// Bootstrap unknown IDs faster for newly-started sessions.
-		switch {
-		case pass.IsClaudeCompatible(i.Tool):
-			if i.ClaudeSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case i.Tool == "gemini":
-			if i.GeminiSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case i.Tool == "antigravity":
-			if i.AntigravitySessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case pass.IsCodexCompatible(i.Tool):
-			if i.CodexSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		}
+		interval := i.sessionMetaSyncIntervalLocked(pass.IsClaudeCompatible(i.Tool), i.Tool == "gemini",
+			i.Tool == "antigravity", pass.IsCodexCompatible(i.Tool))
 		if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
 			i.lastSessionMetaSync = time.Now()
 
@@ -3233,14 +3215,40 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	return nil
 }
 
+// sessionMetaSyncIntervalLocked is the rate limit of the metadata sync, shared
+// by the pane path and the hook fast path so both poll alike: 500ms while the
+// session ID of the tool's kind is still unknown (to bind a newly started
+// session quickly), 2s otherwise. A tool of more than one kind is rated by the
+// first one in the order Claude, Gemini, Antigravity, Codex. Caller holds i.mu.
+func (i *Instance) sessionMetaSyncIntervalLocked(claude, gemini, antigravity, codex bool) time.Duration {
+	var bound bool
+	switch {
+	case claude:
+		bound = i.ClaudeSessionID != ""
+	case gemini:
+		bound = i.GeminiSessionID != ""
+	case antigravity:
+		bound = i.AntigravitySessionID != ""
+	case codex:
+		bound = i.CodexSessionID != ""
+	default:
+		return 2 * time.Second
+	}
+	if bound {
+		return 2 * time.Second
+	}
+	return 500 * time.Millisecond
+}
+
 // syncHookFastPathMetadataLocked is the metadata sync for a status the hook
 // fast path decided, rate limited like the pane path's sync. The hook already
 // bound the session ID (applyHookSessionIDLocked), so Claude and Gemini only
 // refresh what is read from their transcripts: the latest prompt and Gemini's
 // analytics. Without this a session that keeps emitting hooks kept the
 // preview from before hooks took over (#3406). Antigravity still needs its
-// conversation discovery here (#3416). Caller holds i.mu; it reports true
-// when a concurrent Kill() stopped the session while i.mu was released.
+// conversation discovery here (#3416). A tool of more than one kind gets the
+// refresh of each. Caller holds i.mu; it reports true when a concurrent Kill()
+// stopped the session while i.mu was released.
 func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopped bool) {
 	claude := pass.IsClaudeCompatible(i.Tool)
 	gemini := i.Tool == "gemini"
@@ -3248,27 +3256,24 @@ func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopp
 	if !claude && !gemini && !antigravity {
 		return false
 	}
-	interval := 2 * time.Second
-	if antigravity && i.AntigravitySessionID == "" {
-		interval = 500 * time.Millisecond
-	}
+	interval := i.sessionMetaSyncIntervalLocked(claude, gemini, antigravity, false)
 	if !i.lastSessionMetaSync.IsZero() && time.Since(i.lastSessionMetaSync) < interval {
 		return false
 	}
 	i.lastSessionMetaSync = time.Now()
-	// Antigravity first: before #3406 its discovery ran on the fast path
-	// whatever else the tool was compatible with.
-	switch {
-	case antigravity:
+	if claude {
+		i.refreshClaudeLatestPrompt()
+	}
+	if gemini {
+		i.updateGeminiAnalytics()
+		i.updateGeminiLatestPrompt()
+	}
+	// Last, since it releases i.mu.
+	if antigravity {
 		i.mu.Unlock()
 		i.UpdateAntigravitySession()
 		i.mu.Lock()
 		return i.Status == StatusStopped
-	case claude:
-		i.refreshClaudeLatestPrompt()
-	case gemini:
-		i.updateGeminiAnalytics()
-		i.updateGeminiLatestPrompt()
 	}
 	return false
 }

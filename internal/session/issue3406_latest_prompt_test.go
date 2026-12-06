@@ -430,6 +430,10 @@ func TestIssue3406_ReadJSONLTail_SameSizeRewrite(t *testing.T) {
 		}
 		tmp := filepath.Join(dir, "s.jsonl.tmp")
 		issue3406Append(t, tmp, content("bravo prompt"))
+		// os.Rename replaces an existing file on every platform ("If newpath
+		// already exists and is not a directory, Rename replaces it"); on
+		// Windows it is MoveFileEx with MOVEFILE_REPLACE_EXISTING. readJSONLTail
+		// closed the file before returning, so nothing holds it open here.
 		if err := os.Rename(tmp, path); err != nil {
 			t.Fatalf("rename: %v", err)
 		}
