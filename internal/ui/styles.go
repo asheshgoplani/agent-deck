@@ -311,11 +311,6 @@ var (
 	ColorPrimary  lipgloss.Color
 )
 
-// LogoFrames kept for backward compatibility (empty state default)
-var LogoFrames = [][]string{
-	{"●", "◐", "○"},
-}
-
 // initStyles initializes all style variables with current theme colors
 // Called by InitTheme after color variables are set
 func initStyles() {

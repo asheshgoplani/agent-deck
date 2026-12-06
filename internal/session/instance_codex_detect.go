@@ -1017,10 +1017,15 @@ func (i *Instance) updateCodexSessionForPass(excludeIDs map[string]bool, forcePr
 	if i.tmuxSession != nil {
 		if sessionID, err := i.tmuxSession.GetEnvironment("CODEX_SESSION_ID"); err == nil && sessionID != "" {
 			envSessionID = sessionID
-			if i.CodexSessionID != sessionID {
+			changed := i.CodexSessionID != sessionID
+			if changed {
 				i.CodexSessionID = sessionID
 			}
-			i.CodexDetectedAt = time.Now()
+			// Only stamp CodexDetectedAt on a new/changed binding so steady-state
+			// polls do not dirty tool_data.codex_detected_at (#3414).
+			if changed || i.CodexDetectedAt.IsZero() {
+				i.CodexDetectedAt = time.Now()
+			}
 			i.recordCodexOwnership(i.CodexSessionID)
 		}
 	}
@@ -1040,7 +1045,9 @@ func (i *Instance) updateCodexSessionForPass(excludeIDs map[string]bool, forcePr
 				)
 			}
 			i.CodexSessionID = sessionID
-			i.CodexDetectedAt = time.Now()
+			if changed || i.CodexDetectedAt.IsZero() {
+				i.CodexDetectedAt = time.Now()
+			}
 			i.recordCodexOwnership(i.CodexSessionID)
 			if i.tmuxSession != nil && i.tmuxSession.Exists() && (changed || envSessionID == "") {
 				_ = i.tmuxSession.SetEnvironment("CODEX_SESSION_ID", i.CodexSessionID)
@@ -1184,7 +1191,9 @@ func (i *Instance) publishCodexBootstrapSession(sessionID, envSessionID string) 
 		)
 	}
 	i.CodexSessionID = sessionID
-	i.CodexDetectedAt = time.Now()
+	if changed || i.CodexDetectedAt.IsZero() {
+		i.CodexDetectedAt = time.Now()
+	}
 	i.recordCodexOwnership(i.CodexSessionID)
 
 	// Sync back to tmux environment for future restarts

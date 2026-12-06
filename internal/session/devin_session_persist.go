@@ -27,24 +27,23 @@ const toolDataDevinSessionIDKey = "devin_session_id"
 // value already on disk, so a writer that never observed the binding cannot
 // wipe it.
 func WriteDevinSessionIDToToolData(td json.RawMessage, sessionID string) json.RawMessage {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if strings.TrimSpace(sessionID) == "" {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyDevinSessionID(m, sessionID) })
+}
+
+func applyDevinSessionID(m toolDataFields, sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false
 	}
 	raw, err := json.Marshal(sessionID)
 	if err != nil {
-		return td
+		return false
 	}
 	m[toolDataDevinSessionIDKey] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // WriteDevinDetectedAtToToolData merges the detection timestamp into
@@ -54,20 +53,19 @@ func WriteDevinDetectedAtToToolData(td json.RawMessage, at time.Time) json.RawMe
 	if at.IsZero() {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyDevinDetectedAt(m, at) })
+}
+
+func applyDevinDetectedAt(m toolDataFields, at time.Time) bool {
+	if at.IsZero() {
+		return false
 	}
 	raw, err := json.Marshal(at.Unix())
 	if err != nil {
-		return td
+		return false
 	}
 	m["devin_detected_at"] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // ReadDevinSessionIDFromToolData returns the recorded Devin session id, or ""

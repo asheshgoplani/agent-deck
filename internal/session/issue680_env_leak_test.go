@@ -75,7 +75,7 @@ func configWithConductorAndGroup(name, envFilePath string) *UserConfig {
 		},
 	}
 	// IgnoreMissingEnvFiles default: true. Leave Shell zero so
-	// buildSourceCmd uses the `[ -f ... ] && source ...` form.
+	// buildSourceCmd uses the `{ if [ -f ... ]; then source ...; else <warning>; fi; }` form.
 	return cfg
 }
 

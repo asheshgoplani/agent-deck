@@ -115,6 +115,11 @@ type Usage struct {
 	Out       int64
 	CacheR    int64
 	CacheW    int64
+	// SessionID is the harness's own conversation id and CWD the working
+	// directory of the record (Claude), so usage can be grouped by project
+	// without the deck knowing the session.
+	SessionID string
+	CWD       string
 }
 
 // Counter names the structural events that only bump a number.
@@ -127,7 +132,6 @@ const (
 	CountUnknownType
 	CountLineTooLong
 	CountBadJSON
-	CountTurnDurationMS
 )
 
 // Sink receives the decoded stream. Ingest implements it; tests use a

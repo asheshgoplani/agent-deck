@@ -6,25 +6,25 @@
 
 Agent Deck works with any terminal-based AI tool:
 
-| Tool | Integration Level |
-|------|-------------------|
-| **Claude Code** | Full (status, MCP, fork, resume) |
-| **Gemini CLI** | Full (status, MCP, resume) |
-| **Antigravity CLI** (`agy`) | Launch, terminal status detection, organization, resume, fork |
-| **OpenCode** | Status detection, MCP, organization, fork |
-| **OpenCode 2** (`opencode2`) | Status detection, MCP, model/agent selection, launch, resume, fork |
-| **Codex** | Status detection, MCP, organization, conductor, fork |
-| **Copilot** | Status detection, organization, launch |
-| **Crush** (charmbracelet/crush) | Status detection, organization, launch |
-| **Muse Code** (`muse`) | Status detection, organization, launch, resume |
-| **Cursor** (terminal) | Status detection (hook-driven), MCP, organization |
-| **Hermes Agent** | Status detection (hook-driven, `agent-deck hermes-hooks install`), organization, launch |
-| **pi** (`pi-coding-agent`) | Status detection (hook-driven), organization, launch, resume, fork |
-| **DeepSeek Harness** (`dsh`) | Status detection, organization, launch, restart, per-account `DSH_HOME` |
-| **Oh My Pi** (`omp`) | Status detection, organization, launch, restart, resume, fork, project skills |
-| **Kimi Code** (`kimi`) | Status detection (hook-driven with pane fallback), organization, launch, native session-ID persistence, restart/resume, model catalog |
-| **Devin CLI** (`devin`) | Status detection, organization, launch, native session-ID persistence, restart/resume |
-| **Custom tools** | Configurable via `[tools.*]` in config.toml |
+| Tool | `-c` name | Integration Level |
+|------|-----------|-------------------|
+| **Claude Code** | `claude` | Full (status, MCP, fork, resume) |
+| **Gemini CLI** | `gemini` | Full (status, MCP, resume) |
+| **Antigravity CLI** (`agy`) | `antigravity` | Launch, terminal status detection, organization, resume, fork |
+| **OpenCode** | `opencode` | Status detection, MCP, organization, fork |
+| **OpenCode 2** (`opencode2`) | `opencode2` | Status detection, MCP, model/agent selection, launch, resume, fork |
+| **Codex** | `codex` | Status detection, MCP, organization, conductor, fork |
+| **Copilot** | `copilot` | Status detection, organization, launch |
+| **Crush** (charmbracelet/crush) | `crush` | Status detection, organization, launch |
+| **Muse Code** (`muse`) | `muse` | Status detection, organization, launch, resume |
+| **Cursor** (terminal) | `cursor` | Status detection (hook-driven), MCP, organization |
+| **Hermes Agent** | `hermes` | Status detection (hook-driven, `agent-deck hermes-hooks install`), organization, launch |
+| **pi** (`pi-coding-agent`) | `pi` | Status detection (hook-driven), organization, launch, resume, fork |
+| **DeepSeek Harness** (`dsh`) | `deepseek` | Status detection, organization, launch, restart, per-account `DSH_HOME` |
+| **Oh My Pi** (`omp`) | `omp` | Status detection, organization, launch, restart, resume, fork, project skills |
+| **Kimi Code** (`kimi`) | `kimi` | Status detection (hook-driven with pane fallback), organization, launch, native session-ID persistence, restart/resume, model catalog |
+| **Devin CLI** (`devin`) | `devin` | Status detection, organization, launch, native session-ID persistence, restart/resume |
+| **Custom tools** | your `[tools.<name>]` | Configurable via `[tools.*]` in config.toml |
 
 Install [Antigravity CLI](https://antigravity.google/docs/getting-started/), then
 choose `antigravity` in the session picker or run `agent-deck launch -c antigravity .`.
@@ -131,14 +131,16 @@ Default is `false`: agent-deck never touches `settings.json` for this. When on, 
 Track token usage and costs across all your AI agent sessions in real-time.
 
 - **Automatic collection** — Claude Code hook integration reads transcript files on each turn. Gemini/Codex/MiniMax support via output parsing (untested)
-- **15 models priced** — Claude Opus 4.6/4.7, Sonnet 4.6, Haiku 4.5, Gemini Pro/Flash, GPT-4o/4.1, o3, o4-mini, MiniMax M3/M2.7/M2.7-highspeed/M2.5/M2.5-highspeed with daily price refresh
+- **19 models priced** — Claude Fable 5.2, Opus 5.5/4.6/4.7, Sonnet 5.5/4.6, Haiku 5.5/4.5, Gemini Pro/Flash, GPT-4o/4.1, o3, o4-mini, MiniMax M3/M2.7/M2.7-highspeed/M2.5/M2.5-highspeed with daily price refresh
 - **TUI dashboard** — press `$` to view today/week/month costs, top sessions, model breakdown
 - **Web dashboard** — `/costs` page with Chart.js charts, group drill-down, session detail views, SSE live updates
 - **Budget limits** — configurable daily/weekly/monthly/per-group/per-session limits with 80% warning and 100% hard stop (untested)
-- **Historical sync** — `agent-deck costs sync` backfills cost data from existing Claude transcript files
+- **Token tracking for every transcript** — `agent-deck costs sync [--days N]` (and a background sync every 30 minutes in the TUI/web server, `[costs] sync_interval_minutes`) records input, output, cache read and cache write tokens per message, model, session, project and account from the Claude transcripts of every config dir (`~/.claude`, `~/.claude-<slot>`), deck sessions or not, subagents and workflow agents included. Each API message counts once.
+- **Per project and per account** — `agent-deck costs projects` and `agent-deck costs accounts` (`--days N`, `--json`) show tokens and an estimated cost at API list prices; subscription logins are not billed per token, and `costs accounts` adds each account's 5h/7d limit use when `agent-deck limits` is on. Tokens of a model with no known price are flagged, never shown as $0.
 - **Recompute costs** — `agent-deck costs recompute` recalculates `cost_microdollars` for every cost event using current pricing data. Useful after a pricing-data update to retroactively price events that landed at $0 because the model was missing from the pricer. Pass `--dry-run` to preview.
 - **Export** — CSV/JSON export from web dashboard
 - **Dashboard data from the CLI** — `agent-deck costs daily|sessions|models|groups|budgets --json` returns the same figures and shapes as the web dashboard (`sessions`, `models` and `groups` take `--period today|7d|30d|all`). See the CLI reference for the JSON fields.
+- **Coverage per harness** — which harnesses report tokens, cost, status, links and errors, and how: [harness capture coverage](../reference/obs-harness-coverage.md). A signal a harness cannot report is shown as `n/a`, not `0`
 
 ```toml
 # Optional config ($XDG_CONFIG_HOME/agent-deck/config.toml;

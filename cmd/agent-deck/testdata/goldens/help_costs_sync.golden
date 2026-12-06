@@ -1,1 +1,5 @@
-Usage: agent-deck costs sync
+Usage: agent-deck costs sync [--days N]
+
+Reads the Claude transcripts of every config dir (~/.claude, ~/.claude-<slot>,
+configured account slots) and records input, output, cache read and cache write
+tokens per message, model, session, project and account. Read-only on transcripts.

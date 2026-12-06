@@ -41,9 +41,10 @@ A launcher is recorded as `reports_to` (`reportsToLauncher`,
 records: a Claude-compatible launcher (it drains an inbox at prompt time and
 can be woken), or, since the second-ask follow-up, the `codex` tool when it
 is a wake target (a conductor, or `[inbox] wake_parents = true`). A custom
-`compatible_with = "codex"` tool is not: the composer-draft guard reads only
-the `codex` tool's input box, so a wake into it could be submitted over a
-half-written message. Its wake line names
+`compatible_with = "codex"` tool is not (it is not woken by `wake_parents`);
+the composer-draft guard does read its input box, so a typed wake into a
+custom Codex conductor is held and refused over a half-written message.
+The `codex` tool's wake line names
 `agent-deck inbox drain --json <id>` and always runs the input-prompt guard.
 This is decided once, at launch: turning `wake_parents` off later leaves the
 recorded `reports_to` in place, and those records wait in the Codex inbox for

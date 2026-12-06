@@ -1,0 +1,711 @@
+{
+  "schema": "agent-deck.stats/v1",
+  "box": "box1",
+  "profile": "default",
+  "generated_at": "2026-12-06T12:00:00Z",
+  "filter": {
+    "include_archived": false
+  },
+  "sources": {
+    "state_db": true,
+    "status_changes": true,
+    "substates": true,
+    "status_history": true,
+    "cost_events": true,
+    "quota": true,
+    "trace_db": false,
+    "security_signals": false,
+    "session_links": false
+  },
+  "sessions": [
+    {
+      "id": "s-alpha",
+      "title": "fix login flow",
+      "tool": "claude",
+      "group": "work/api",
+      "account": "acme",
+      "project_path": "/home/u/src/api",
+      "status": "waiting",
+      "status_since": "2026-12-06T11:55:00Z",
+      "substate": "permission",
+      "description": "Fixing the OAuth login redirect",
+      "working_on": "Fixing the OAuth login redirect (permission) on feat/login",
+      "branch": "feat/login",
+      "archived": false,
+      "last_activity": "2026-12-06T11:55:00Z",
+      "usage": {
+        "known": true,
+        "today": {
+          "input": 3000,
+          "output": 1200,
+          "cache_read": 50000,
+          "cache_write": 3000,
+          "events": 2,
+          "cost_microdollars": 200000,
+          "unpriced_tokens": 0
+        },
+        "last_7d": {
+          "input": 8000,
+          "output": 2700,
+          "cache_read": 50000,
+          "cache_write": 13000,
+          "events": 3,
+          "cost_microdollars": 500000,
+          "unpriced_tokens": 0
+        }
+      },
+      "billing": "subscription",
+      "limit": {
+        "five_hour_pct": 42,
+        "seven_day_pct": 63,
+        "stale": false,
+        "updated_at": "2026-12-06T11:50:00Z"
+      },
+      "history": {
+        "transitions": [
+          {
+            "status": "idle",
+            "at": "2026-12-06T08:00:00Z"
+          },
+          {
+            "status": "running",
+            "at": "2026-12-06T10:00:00Z"
+          },
+          {
+            "status": "waiting",
+            "at": "2026-12-06T11:55:00Z"
+          }
+        ],
+        "time_today": [
+          {
+            "status": "running",
+            "seconds": 35700
+          },
+          {
+            "status": "idle",
+            "seconds": 7200
+          },
+          {
+            "status": "waiting",
+            "seconds": 300
+          }
+        ]
+      }
+    },
+    {
+      "id": "s-eps",
+      "title": "shell",
+      "tool": "shell",
+      "group": "lab",
+      "project_path": "/home/u/src/lab",
+      "status": "error",
+      "status_since": "2026-12-05T10:00:00Z",
+      "working_on": "shell",
+      "archived": false,
+      "last_activity": "2026-12-05T10:00:00Z",
+      "usage": {
+        "known": true,
+        "today": {
+          "input": 0,
+          "output": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "events": 0,
+          "cost_microdollars": 0,
+          "unpriced_tokens": 0
+        },
+        "last_7d": {
+          "input": 0,
+          "output": 0,
+          "cache_read": 0,
+          "cache_write": 0,
+          "events": 0,
+          "cost_microdollars": 0,
+          "unpriced_tokens": 0
+        }
+      },
+      "billing": "estimate",
+      "history": {
+        "transitions": [],
+        "time_today": [
+          {
+            "status": "error",
+            "seconds": 43200
+          }
+        ]
+      }
+    },
+    {
+      "id": "s-beta",
+      "title": "refactor store",
+      "tool": "codex",
+      "group": "work/core",
+      "project_path": "/home/u/src/core",
+      "status": "running",
+      "status_since": "2026-12-06T11:30:00Z",
+      "working_on": "refactor store",
+      "archived": false,
+      "last_activity": "2026-12-06T11:59:00Z",
+      "usage": {
+        "known": true,
+        "today": {
+          "input": 4000,
+          "output": 1000,
+          "cache_read": 0,
+          "cache_write": 0,
+          "events": 1,
+          "cost_microdollars": 50000,
+          "unpriced_tokens": 0
+        },
+        "last_7d": {
+          "input": 4000,
+          "output": 1000,
+          "cache_read": 0,
+          "cache_write": 0,
+          "events": 1,
+          "cost_microdollars": 50000,
+          "unpriced_tokens": 0
+        }
+      },
+      "billing": "estimate",
+      "history": {
+        "transitions": [
+          {
+            "status": "running",
+            "at": "2026-12-06T11:30:00Z"
+          }
+        ],
+        "time_today": [
+          {
+            "status": "running",
+            "seconds": 1800
+          }
+        ]
+      }
+    },
+    {
+      "id": "s-gamma",
+      "title": "agy explore",
+      "tool": "antigravity",
+      "group": "lab",
+      "project_path": "/home/u/src/lab",
+      "status": "idle",
+      "status_since": "2026-12-06T09:00:00Z",
+      "working_on": "agy explore",
+      "archived": false,
+      "last_activity": "2026-12-06T09:00:00Z",
+      "usage": {
+        "known": false,
+        "today": null,
+        "last_7d": null
+      },
+      "billing": "unknown",
+      "history": {
+        "transitions": [],
+        "time_today": []
+      }
+    }
+  ],
+  "totals": {
+    "sessions": 4,
+    "archived": 0,
+    "with_usage": 3,
+    "without_usage": 1,
+    "usage": {
+      "known": true,
+      "today": {
+        "input": 7000,
+        "output": 2200,
+        "cache_read": 50000,
+        "cache_write": 3000,
+        "events": 3,
+        "cost_microdollars": 250000,
+        "unpriced_tokens": 0
+      },
+      "last_7d": {
+        "input": 12000,
+        "output": 3700,
+        "cache_read": 50000,
+        "cache_write": 13000,
+        "events": 4,
+        "cost_microdollars": 550000,
+        "unpriced_tokens": 0
+      }
+    }
+  },
+  "costs": {
+    "by_project": [
+      {
+        "key": "/home/u/src/api",
+        "sessions": 1,
+        "with_usage": 1,
+        "subscription": true,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 3000,
+            "output": 1200,
+            "cache_read": 50000,
+            "cache_write": 3000,
+            "events": 2,
+            "cost_microdollars": 200000,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 8000,
+            "output": 2700,
+            "cache_read": 50000,
+            "cache_write": 13000,
+            "events": 3,
+            "cost_microdollars": 500000,
+            "unpriced_tokens": 0
+          }
+        }
+      },
+      {
+        "key": "/home/u/src/core",
+        "sessions": 1,
+        "with_usage": 1,
+        "subscription": false,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 1,
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 1,
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
+          }
+        }
+      },
+      {
+        "key": "/home/u/src/lab",
+        "sessions": 2,
+        "with_usage": 1,
+        "subscription": false,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 0,
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 0,
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
+          }
+        }
+      }
+    ],
+    "by_account": [
+      {
+        "key": "acme",
+        "sessions": 1,
+        "with_usage": 1,
+        "subscription": true,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 3000,
+            "output": 1200,
+            "cache_read": 50000,
+            "cache_write": 3000,
+            "events": 2,
+            "cost_microdollars": 200000,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 8000,
+            "output": 2700,
+            "cache_read": 50000,
+            "cache_write": 13000,
+            "events": 3,
+            "cost_microdollars": 500000,
+            "unpriced_tokens": 0
+          }
+        }
+      },
+      {
+        "key": "",
+        "sessions": 3,
+        "with_usage": 2,
+        "subscription": false,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 1,
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 1,
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
+          }
+        }
+      }
+    ],
+    "by_tool": [
+      {
+        "key": "claude",
+        "sessions": 1,
+        "with_usage": 1,
+        "subscription": true,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 3000,
+            "output": 1200,
+            "cache_read": 50000,
+            "cache_write": 3000,
+            "events": 2,
+            "cost_microdollars": 200000,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 8000,
+            "output": 2700,
+            "cache_read": 50000,
+            "cache_write": 13000,
+            "events": 3,
+            "cost_microdollars": 500000,
+            "unpriced_tokens": 0
+          }
+        }
+      },
+      {
+        "key": "codex",
+        "sessions": 1,
+        "with_usage": 1,
+        "subscription": false,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 1,
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 1,
+            "cost_microdollars": 50000,
+            "unpriced_tokens": 0
+          }
+        }
+      },
+      {
+        "key": "shell",
+        "sessions": 1,
+        "with_usage": 1,
+        "subscription": false,
+        "usage": {
+          "known": true,
+          "today": {
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 0,
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
+          },
+          "last_7d": {
+            "input": 0,
+            "output": 0,
+            "cache_read": 0,
+            "cache_write": 0,
+            "events": 0,
+            "cost_microdollars": 0,
+            "unpriced_tokens": 0
+          }
+        }
+      },
+      {
+        "key": "antigravity",
+        "sessions": 1,
+        "with_usage": 0,
+        "subscription": false,
+        "usage": {
+          "known": false,
+          "today": null,
+          "last_7d": null
+        }
+      }
+    ]
+  },
+  "status": {
+    "history_available": true,
+    "counts": [
+      {
+        "status": "waiting",
+        "sessions": 1,
+        "seconds_today": 300
+      },
+      {
+        "status": "error",
+        "sessions": 1,
+        "seconds_today": 43200
+      },
+      {
+        "status": "running",
+        "sessions": 1,
+        "seconds_today": 37500
+      },
+      {
+        "status": "starting",
+        "sessions": 0,
+        "seconds_today": 0
+      },
+      {
+        "status": "queued",
+        "sessions": 0,
+        "seconds_today": 0
+      },
+      {
+        "status": "idle",
+        "sessions": 1,
+        "seconds_today": 7200
+      },
+      {
+        "status": "stopped",
+        "sessions": 0,
+        "seconds_today": 0
+      }
+    ]
+  },
+  "harnesses": [
+    {
+      "harness": "claude",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 1
+    },
+    {
+      "harness": "codex",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 1
+    },
+    {
+      "harness": "gemini",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 0
+    },
+    {
+      "harness": "hermes",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "pi",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "transcript",
+      "sessions": 0
+    },
+    {
+      "harness": "opencode",
+      "status": "sse",
+      "transitions": "sse",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "sse",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "antigravity",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 1
+    },
+    {
+      "harness": "kimi",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "cursor",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "copilot",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "devin",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "omp",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "crush",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "muse",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "deepseek",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "aider",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "shell",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 1
+    },
+    {
+      "harness": "custom",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    }
+  ]
+}

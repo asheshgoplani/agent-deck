@@ -6,15 +6,6 @@ import (
 	"unicode/utf8"
 )
 
-// SessionState represents the detected state of a session
-type SessionState string
-
-const (
-	StateIdle    SessionState = "idle"    // No activity, waiting for user
-	StateBusy    SessionState = "busy"    // Actively working (output changing)
-	StateWaiting SessionState = "waiting" // Showing a prompt, needs input
-)
-
 // =============================================================================
 // Prompt Detector - Detects tool-specific prompts (from Claude Squad source)
 // =============================================================================

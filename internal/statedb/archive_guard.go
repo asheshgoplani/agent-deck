@@ -87,3 +87,17 @@ func (s *StateDB) ArchiveIfUnchanged(guard ArchiveGuard, at time.Time, status st
 	}
 	return true, nil
 }
+
+// RowArchived reports whether id's row is archived (archived_at non-zero).
+// found is false when the row does not exist.
+func (s *StateDB) RowArchived(id string) (archived, found bool, err error) {
+	var at sql.NullInt64
+	err = s.db.QueryRow(`SELECT archived_at FROM instances WHERE id = ?`, id).Scan(&at)
+	if err == sql.ErrNoRows {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return at.Valid && at.Int64 != 0, true, nil
+}

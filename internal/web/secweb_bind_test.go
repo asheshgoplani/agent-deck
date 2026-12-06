@@ -40,7 +40,7 @@ func TestCheckBindSecurity_LoopbackEmptyToken_Allowed(t *testing.T) {
 }
 
 func TestCheckBindSecurity_NonLoopbackWithToken_Allowed(t *testing.T) {
-	srv := NewServer(Config{ListenAddr: "0.0.0.0:8420", Token: "secret"})
+	srv := NewServer(Config{ListenAddr: "0.0.0.0:8420", Token: strongTestToken})
 	if err := srv.checkBindSecurity(); err != nil {
 		t.Errorf("non-loopback bind with token set: expected allowed, got %v", err)
 	}

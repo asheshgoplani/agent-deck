@@ -258,14 +258,13 @@ Tests must never resolve any of these under a real home: `agentpaths` and
 | `conductor/` | Conductor setup/teardown scripts, launchd plist, templates |
 | `scripts/` | Release checks, CI helpers, verification scripts, `check-fix-has-test` |
 | `tests/` | Suites outside `go test ./internal/...`: `capability` (Go E2E), `e2e` (Playwright web), `eval`, `web`, `comms_matrix`, `ci` (workflow tests), `lighthouse` |
-| `tools/` | Dev commands: `bench`, `capability-report`, `dist-local`, `funccheck`, `replay2469`, `visualcheck` |
+| `tools/` | Dev commands: `bench`, `benchops`, `capability-report`, `dist-local`, `funccheck`, `visualcheck` |
 | `bench/` | Synthetic fleet benchmark harness and reports |
 | `sandbox/` | Dockerfile of the container image for sandboxed sessions |
 | `assets/` | Watcher templates |
 | `site/` | Static landing page (published by `.github/workflows/pages.yml`) |
 | `demos/` | Demo GIFs/videos and their VHS `.tape` sources |
 | `bin/` | Gitignored; only `stress-matrix.sh` is tracked. `make build` writes to `build/` |
-| `tasks/` | Tracked working notes (`todo.md`, `lessons.md`) left from one branch; not project docs |
 | `.github/` | Workflows, PR/issue templates, intake rules (`INTAKE.md`) |
 | `.claude/` | Maintainer Claude Code commands and plans |
 | Root files | `Makefile`, `.goreleaser.yml`, `lefthook.yml`, `.golangci.yml`, `install.sh`, `uninstall.sh`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `TELEMETRY.md`, `llms.txt`, `llms-full.txt` |

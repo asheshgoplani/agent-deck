@@ -16,7 +16,8 @@ SESSIONS                                   │ PREVIEW
    ├─ ○ pi-idle pi                         │
    ├─ ◐ claude-i18n claude                 │
   ▶└─ ○ shell-live shell                   │
-  ▾ remotes/lab (0) · host down            │
+  ▾ remotes/lab (0) · offline              │
+                                           │
                                            │
                                            │
                                            │
@@ -37,4 +38,3 @@ SESSIONS                                   │ PREVIEW
                                            │
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 Session:  ⏎  Attach  n/N  New  g  Grp  R  Restart  H  Shell  o  Send  Q  Queue  c  Copy …     ↑↓ Nav │ ? Help │ q Quit
-✓ restarted into <version> (was <version>) (auto-dismiss in <age>)
