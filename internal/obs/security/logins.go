@@ -80,7 +80,7 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		line := sc.Text()
-		at, idx, ok := lastLineTime(line, loc, now)
+		at, idx, minuteOnly, ok := lastLineTime(line, loc, now)
 		if !ok {
 			continue
 		}
@@ -95,7 +95,15 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 		if !isRemoteHost(host) {
 			continue
 		}
-		if !since.IsZero() && at.Before(since) {
+		// A minute-only time (macOS `last`) reads as hh:mm:00: compare it
+		// with the start of since's minute, or a login later in that minute
+		// than the previous run falls between two runs. The key dedupes a
+		// login both runs list.
+		cutoff := since
+		if minuteOnly {
+			cutoff = since.Truncate(time.Minute)
+		}
+		if !since.IsZero() && at.Before(cutoff) {
 			continue
 		}
 		class := classifyHost(host)
@@ -114,19 +122,19 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 }
 
 // lastLineTime finds and parses the login time on a `last` line and
-// returns where it starts.
-func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, int, bool) {
+// returns where it starts and whether it has minute precision only.
+func lastLineTime(line string, loc *time.Location, now time.Time) (at time.Time, idx int, minuteOnly, ok bool) {
 	if m := lastLongTime.FindStringIndex(line); m != nil {
 		t, err := time.ParseInLocation("Mon Jan _2 15:04:05 2006", line[m[0]:m[1]], loc)
-		return t, m[0], err == nil
+		return t, m[0], false, err == nil
 	}
 	m := lastShortTime.FindStringIndex(line)
 	if m == nil {
-		return time.Time{}, 0, false
+		return time.Time{}, 0, false, false
 	}
 	t, err := time.ParseInLocation("Mon Jan _2 15:04", line[m[0]:m[1]], loc)
 	if err != nil {
-		return time.Time{}, 0, false
+		return time.Time{}, 0, false, false
 	}
 	// No year: this year, unless that lands in the future (then last year).
 	nowIn := now.In(loc)
@@ -134,7 +142,7 @@ func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, in
 	if t.After(nowIn.Add(24 * time.Hour)) {
 		t = t.AddDate(-1, 0, 0)
 	}
-	return t, m[0], true
+	return t, m[0], true, true
 }
 
 // isRemoteHost reports whether a `last` host column is a remote source:
