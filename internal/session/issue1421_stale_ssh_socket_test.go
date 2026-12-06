@@ -97,7 +97,7 @@ func TestIssue1421_SSHConnOptsStillUseControlMaster(t *testing.T) {
 	for _, o := range opts {
 		joined += o + " "
 	}
-	for _, want := range []string{"ControlMaster=auto", "ControlPersist=600", "ConnectTimeout=10"} {
+	for _, want := range []string{"ControlMaster=auto", "ControlPersist=600", "ConnectTimeout=5"} {
 		found := false
 		for _, o := range opts {
 			if o == want {

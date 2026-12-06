@@ -1,0 +1,16 @@
+{{- $p := .RelPermalink }}
+<header class="site-header">
+  <div class="wrap">
+    <a class="mark" href="/" aria-label="Agent Deck home"><span class="b">[</span><span class="g">●</span><span class="b">|</span><span class="y">◐</span><span class="b">|</span><span class="o">○</span><span class="b">]</span><span class="name">Agent Deck</span></a>
+    <nav aria-label="Main">
+      <ul>
+        <li><a href="/guide/install/"{{ if eq $p "/guide/install/" }} aria-current="page"{{ end }}>Install</a></li>
+        <li><a href="/guide/"{{ if and (hasPrefix $p "/guide/") (ne $p "/guide/install/") }} aria-current="page"{{ end }}>Guide</a></li>
+        <li><a href="/reference/"{{ if hasPrefix $p "/reference/" }} aria-current="page"{{ end }}>Reference</a></li>
+        <li><a href="/notes/"{{ if hasPrefix $p "/notes/" }} aria-current="page"{{ end }}>Notes</a></li>
+        <li><a href="{{ site.Params.repo }}">GitHub</a></li>
+      </ul>
+    </nav>
+    <a class="header-cta" href="/early-access/"{{ if eq $p "/early-access/" }} aria-current="page"{{ end }}>Early access</a>
+  </div>
+</header>

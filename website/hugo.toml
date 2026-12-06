@@ -1,0 +1,52 @@
+# agent-deck.com. Content comes from the repository (README, docs/, skills/,
+# CHANGELOG): `go run ./tools/docsgen -site <dir>` stages it next to these
+# layouts, then `hugo --source <dir>` builds. See website/README.md.
+baseURL = "https://agent-deck.com/"
+locale = "en"
+title = "Agent Deck"
+disableKinds = ["taxonomy", "term", "RSS"]
+enableRobotsTXT = false
+enableGitInfo = false
+disableHugoGeneratorInject = true
+
+[params]
+  description = "Run all your coding agents (Claude Code, Codex, Gemini CLI, OpenCode, Pi and more) side by side on your own machines. A self-hosted agent session manager in research preview."
+  repo = "https://github.com/asheshgoplani/agent-deck"
+  editBase = "https://github.com/asheshgoplani/agent-deck/edit/main/"
+
+[markup.goldmark.renderer]
+  # The README carries a little HTML (centered logo, images). The content is
+  # this repository's own files, built only from main.
+  unsafe = true
+
+[markup.goldmark.parser]
+  autoHeadingID = true
+  autoHeadingIDType = "github"
+
+[markup.highlight]
+  noClasses = false
+  codeFences = true
+  guessSyntax = false
+
+[markup.tableOfContents]
+  startLevel = 2
+  endLevel = 3
+
+[sitemap]
+  changeFreq = "weekly"
+
+# Early-access sign-up (layouts/_default/early-access.html, static/early-access.js).
+[params.earlyAccess]
+  # THE ONE LINE that turns the form on and picks the provider: the action URL
+  # of the provider's form, copied from its embed code. "" = off.
+  #   MailerLite: https://assets.mailerlite.com/jsonp/<account>/forms/<form>/subscribe
+  #   Buttondown: https://buttondown.com/api/emails/embed-subscribe/<username>
+  #   Formspree:  https://formspree.io/f/<form-id>
+  # Its origin becomes the only outside address the site's Content-Security-
+  # Policy lets a page send data to (connect-src, form-action). A host not in
+  # `providers` fails the build.
+  action = ""
+  # true once content/privacy.md names the controller (website/README.md).
+  privacyReady = false
+  # The hosts the form may post to. Adding one is a reviewed code change.
+  providers = ["assets.mailerlite.com", "buttondown.com", "formspree.io"]

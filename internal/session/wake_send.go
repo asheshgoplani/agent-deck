@@ -290,7 +290,10 @@ func notePiWakeRun(f *comms.ConsumerFile, out wakeOutcome, now int64) {
 // wakeDispatch is the nudge senders' entry to the leg for a doorbell that must
 // not sit on the producer's commit path: it resolves the route once, reserves a
 // pi doorbell synchronously so a ledger pass of the same poll does not ring a
-// second one, and rings in a goroutine counted in legs.
+// second one, and rings in a goroutine counted in legs. The typed leg is
+// counted too, as typedDoorbell counts its own: the goroutine that starts the
+// `session send` child runs in this process, so a Flush that did not wait for
+// it let `notify-daemon --once` exit before the wake was ever typed.
 func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) error {
 	if parent == nil {
 		return nil
@@ -301,12 +304,12 @@ func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) e
 	rides := ridesPiSocket(parent)
 	if rides {
 		reserveWake(parent)
-		legs.Add(1)
 	}
+	legs.Add(1)
 	go func() {
+		defer legs.Done()
 		var err error
 		if rides {
-			defer legs.Done()
 			wakeNudgeGoroutineGate()
 			_, err = wakeSendOpt(wakeOpts{legs: legs, resolved: true, socket: true}, parent, profile, message, comms.NewID(time.Now()), inboxDoorbellIDs(parent.ID, message))
 		} else {

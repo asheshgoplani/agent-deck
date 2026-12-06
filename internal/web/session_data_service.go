@@ -347,6 +347,8 @@ func refreshMenuTmuxCaches() {
 }
 
 func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
+	// One config.toml check for the whole pass (session.HoldUserConfig).
+	defer session.HoldUserConfig()()
 	nowFn := s.now
 	if nowFn == nil {
 		nowFn = time.Now

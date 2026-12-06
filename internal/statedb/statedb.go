@@ -1389,9 +1389,10 @@ func (s *StateDB) WriteStatus(id, status, tool string) error {
 	observe := loadStatusChangeObserver()
 	if observe == nil {
 		// Only read the prior value when someone listens: the write path
-		// stays one statement for every caller otherwise.
+		// stays one statement for every caller otherwise. Guard against
+		// no-op rewrites so unchanged rows dirty zero WAL pages (#3414).
 		return withBusyRetry(func() error {
-			_, err := s.db.Exec(writeStatusSQL, status, tool, status, status, id)
+			_, err := s.db.Exec(writeStatusSQL+writeStatusChangeGuard, status, tool, status, status, id, status, tool, status)
 			return err
 		})
 	}
@@ -1413,8 +1414,9 @@ func (s *StateDB) WriteStatus(id, status, tool string) error {
 		n, _ := res.RowsAffected()
 		changed = n > 0 && from != status
 		if n == 0 {
-			// Same status: still refresh tool and the acknowledged reset.
-			_, err = s.db.Exec(writeStatusSQL, status, tool, status, status, id)
+			// Same status: only write when tool changed or running needs to
+			// clear an existing acknowledged stamp (skip pure no-op writes).
+			_, err = s.db.Exec(writeStatusSQL+writeStatusChangeGuard, status, tool, status, status, id, status, tool, status)
 		}
 		return err
 	})
@@ -1463,6 +1465,11 @@ const writeStatusSQL = `UPDATE instances
 	     acknowledged_at = CASE WHEN ? = 'running' THEN 0 ELSE acknowledged_at END
 	 WHERE id = ?`
 
+// writeStatusChangeGuard skips the UPDATE when status, tool, and (for running)
+// acknowledged/acknowledged_at already hold the target values, avoiding no-op
+// WAL frames and fsyncs (#3414).
+const writeStatusChangeGuard = ` AND (status IS NOT ? OR tool IS NOT ? OR (? = 'running' AND (acknowledged <> 0 OR acknowledged_at <> 0)))`
+
 // StatusChange is one status row transition written through WriteStatus.
 type StatusChange struct {
 	DBPath      string
@@ -1507,8 +1514,8 @@ func loadStatusChangeObserver() func(StatusChange) {
 func (s *StateDB) WriteAutoNameDescription(id, description string) error {
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(
-			`UPDATE instances SET auto_name_description = ? WHERE id = ?`,
-			description, id,
+			`UPDATE instances SET auto_name_description = ? WHERE id = ? AND auto_name_description IS NOT ?`,
+			description, id, description,
 		)
 		return err
 	})
@@ -1671,16 +1678,23 @@ func (s *StateDB) writeHarnessSessionBinding(id, sessionID, harness string, dete
 			detectedAt = time.Now()
 			detectedUnix = detectedAt.Unix()
 		}
+		idPath := "$." + harness + "_session_id"
+		detectedPath := "$." + harness + "_detected_at"
 		if _, err := tx.Exec(
 			`UPDATE instances
 			   SET tool_data = json_set(
 			         COALESCE(tool_data, '{}'),
 			         ?, ?,
 			         ?, ?)
-			 WHERE id = ?`,
-			"$."+harness+"_session_id", sessionID,
-			"$."+harness+"_detected_at", detectedUnix,
+			 WHERE id = ?
+			   AND (NOT json_valid(COALESCE(tool_data, '{}'))
+			        OR json_extract(COALESCE(tool_data, '{}'), ?) IS NOT ?
+			        OR json_extract(COALESCE(tool_data, '{}'), ?) IS NOT ?)`,
+			idPath, sessionID,
+			detectedPath, detectedUnix,
 			id,
+			idPath, sessionID,
+			detectedPath, detectedUnix,
 		); err != nil {
 			return err
 		}
@@ -1689,7 +1703,7 @@ func (s *StateDB) writeHarnessSessionBinding(id, sessionID, harness string, dete
 				return err
 			}
 		} else if _, err := tx.Exec(
-			`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND harness = ?`,
+			`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND harness = ? AND authoritative <> 0`,
 			id, harness,
 		); err != nil {
 			return err
@@ -1815,14 +1829,16 @@ func (s *StateDB) WriteGenericSessionBinding(id, sessionID, tool, command, locat
 // attach-return) has no save cycle it can rely on to flush the in-memory
 // value before the evidence behind it is gone.
 func (s *StateDB) WriteLastActivityAt(id string, at time.Time) error {
+	unixAt := at.Unix()
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(
 			`UPDATE instances
 			   SET tool_data = json_set(
 			         COALESCE(tool_data, '{}'),
 			         '$.last_activity_at', ?)
-			 WHERE id = ?`,
-			at.Unix(), id,
+			 WHERE id = ?
+			   AND COALESCE(CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.last_activity_at') END, 0) <> ?`,
+			unixAt, id, unixAt,
 		)
 		return err
 	})
@@ -1833,10 +1849,11 @@ func (s *StateDB) WriteLastActivityAt(id string, at time.Time) error {
 // on its own instead of waiting for a full saveInstances that may never run
 // before the TUI exits.
 func (s *StateDB) WriteLastAccessed(id string, at time.Time) error {
+	unixAt := at.Unix()
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(
-			`UPDATE instances SET last_accessed = ? WHERE id = ?`,
-			at.Unix(), id,
+			`UPDATE instances SET last_accessed = ? WHERE id = ? AND last_accessed <> ?`,
+			unixAt, id, unixAt,
 		)
 		return err
 	})

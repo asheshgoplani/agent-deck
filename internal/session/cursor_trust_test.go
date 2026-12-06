@@ -327,6 +327,10 @@ while [ "$#" -gt 0 ]; do
     -o)
       shift 2
       ;;
+    --)
+      shift
+      break
+      ;;
     *)
       break
       ;;
@@ -385,6 +389,10 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     -o)
       shift 2
+      ;;
+    --)
+      shift
+      break
       ;;
     *)
       break

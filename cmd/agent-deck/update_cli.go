@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,9 +52,22 @@ func updateTrigger(flagValue string) string {
 // Every attempt also appends one line to auto-update.log naming source (the
 // unattended trigger, or the manual path), so a swapped binary always says
 // which path replaced it, whatever the telemetry consent.
-func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func() error) error {
-	err := install()
-	appendInstallLogLine(time.Now(), from, to, source, err)
+//
+// install gets this attempt's own recorder, to pass to
+// update.PerformVerifiedUpdate. When the install renamed a new binary into
+// place, the line is stamped with that flip time and ends with the
+// installed path (even if a later step failed: the binary was still
+// replaced). The recorder is per attempt, so an install made by anything
+// else, concurrent or not, is never reported as this attempt's.
+func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source string, install func(rec *update.FlipRecorder) error) error {
+	rec := &update.FlipRecorder{}
+	err := install(rec)
+	flip, flipped := rec.Flip()
+	now, binPath := time.Now(), ""
+	if flipped {
+		now, binPath = flip.At, flip.Path
+	}
+	appendInstallLogLineWithPath(now, from, to, source, binPath, err)
 	if err != nil {
 		telemetry.UpdateAttempted(from, to, kind, telemetry.UpdateError, false)
 		telemetry.ErrorOccurred(telemetry.AreaUpdate, telemetry.KindOther, "")
@@ -78,6 +92,14 @@ var installLogPath = func() (string, error) {
 // "2026-10-19T00:27:35+02:00 install 1.16.29 -> 1.16.30 ok source=web pid=1 ppid=2".
 // Best effort: a log that cannot be written never fails the install.
 func appendInstallLogLine(now time.Time, from, to, source string, installErr error) {
+	appendInstallLogLineWithPath(now, from, to, source, "", installErr)
+}
+
+// appendInstallLogLineWithPath is appendInstallLogLine that also names
+// binPath, the path the new binary was installed at, when it is set:
+// "... ppid=2 path=/Users/me/.local/bin/agent-deck" (quoted when it holds
+// spaces, so it stays one field).
+func appendInstallLogLineWithPath(now time.Time, from, to, source, binPath string, installErr error) {
 	path, err := installLogPath()
 	if err != nil || path == "" {
 		return
@@ -92,6 +114,12 @@ func appendInstallLogLine(now time.Time, from, to, source string, installErr err
 	line := fmt.Sprintf("%s install %s -> %s %s source=%s pid=%d ppid=%d", now.Format(time.RFC3339), from, to, outcome, source, os.Getpid(), os.Getppid())
 	if svc := os.Getenv("XPC_SERVICE_NAME"); svc != "" && svc != "0" {
 		line += " service=" + svc
+	}
+	if binPath != "" {
+		if strings.ContainsAny(binPath, " \t\n\r\"") {
+			binPath = strconv.Quote(binPath)
+		}
+		line += " path=" + binPath
 	}
 	if err := writeInstallLogLine(path, line); err != nil {
 		// Strip line breaks from the logged values (go/log-injection).
@@ -220,8 +248,12 @@ type unattendedDeps struct {
 	version     string
 	trigger     string
 	autoInstall bool
-	lockDir     string
-	out         io.Writer
+	// off is why automatic update work is turned off ([updates]
+	// check_enabled = false), or "". When set the run does nothing at all:
+	// no timer heal, no check, no install, no remote sweep.
+	off     string
+	lockDir string
+	out     io.Writer
 	// log is the run's logger (update.log + debug log, tagged with the
 	// run's identity); nil falls back to the debug log tagged with trigger.
 	log *slog.Logger
@@ -229,7 +261,7 @@ type unattendedDeps struct {
 	check          func() (*update.UpdateInfo, error)
 	detectHomebrew func() (execPath, upgradeCmd string, managed bool, err error)
 	preflight      func() error
-	install        func(latest string) error
+	install        func(latest string, rec *update.FlipRecorder) error
 	updateBridge   func() error
 	hygiene        func() error
 	// drainPending re-registers launch agents an earlier run left pending
@@ -241,6 +273,8 @@ type unattendedDeps struct {
 	// ensureTimer installs or heals this host's update timer (#2472:
 	// install on first unattended use, migrate a legacy unit). It runs
 	// first, whatever the run then finds, and never changes the exit code.
+	// With automatic updates off it still runs, and then only points a
+	// timer that reads another, updates-on config.toml at this one.
 	ensureTimer func() (update.TimerEnsureResult, error)
 	// sweepRemotes pushes the new version to older remotes when
 	// [updates] auto_update_remotes is on (#2166); it never prompts and
@@ -259,21 +293,20 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	if log == nil {
 		log = unattendedLogger(d.trigger)
 	}
+	if d.off != "" {
+		fmt.Fprintf(d.out, "Automatic updates are off (%s); nothing checked or installed (run `agent-deck update` to update by hand)\n", d.off)
+		log.Info("unattended_skipped", slog.String("reason", d.off))
+		// The timer heal still runs: with updates off it checks and
+		// installs nothing and only points a timer that reads another,
+		// updates-on config.toml at this one. On macOS a run inside the
+		// timer's own launchd job leaves the plist as it is (it would
+		// unload itself); the next run outside the job rewrites it.
+		ensureTimerForUnattendedRun(d, log)
+		return exitUpdateOK
+	}
 	log.Info("unattended_update_start", slog.String("current", d.version))
 
-	if d.ensureTimer != nil {
-		res, err := d.ensureTimer()
-		switch {
-		case err != nil:
-			fmt.Fprintf(d.out, "Warning: %s failed: %v\n", res.Line(), err)
-			log.Warn("unattended_timer_ensure_failed", slog.String("action", res.Action), slog.String("err", err.Error()))
-		case res.Changed():
-			fmt.Fprintln(d.out, res.Line())
-			log.Info("unattended_timer_ensured", slog.String("action", res.Action), slog.String("kind", res.Status.Kind))
-		default:
-			log.Info("unattended_timer_unchanged", slog.String("action", res.Action), slog.String("reason", res.Reason))
-		}
-	}
+	ensureTimerForUnattendedRun(d, log)
 
 	info, err := d.check()
 	if err != nil {
@@ -346,8 +379,8 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	}
 
 	log.Info("unattended_install_start", slog.String("latest", info.LatestVersion))
-	if err := recordUpdateAttempt(d.version, info.LatestVersion, updateKindForTrigger(d.trigger), d.trigger, func() error {
-		return d.install(info.LatestVersion)
+	if err := recordUpdateAttempt(d.version, info.LatestVersion, updateKindForTrigger(d.trigger), d.trigger, func(rec *update.FlipRecorder) error {
+		return d.install(info.LatestVersion, rec)
 	}); err != nil {
 		fmt.Fprintf(d.out, "Error installing v%s: %v\n", info.LatestVersion, err)
 		log.Error("unattended_install_failed", slog.String("err", err.Error()))
@@ -382,6 +415,25 @@ func runUnattendedUpdate(d unattendedDeps) int {
 	return exitUpdateOK
 }
 
+// ensureTimerForUnattendedRun runs d.ensureTimer, when set, and reports
+// the outcome; it never changes the run's exit code.
+func ensureTimerForUnattendedRun(d unattendedDeps, log *slog.Logger) {
+	if d.ensureTimer == nil {
+		return
+	}
+	res, err := d.ensureTimer()
+	switch {
+	case err != nil:
+		fmt.Fprintf(d.out, "Warning: %s failed: %v\n", res.Line(), err)
+		log.Warn("unattended_timer_ensure_failed", slog.String("action", res.Action), slog.String("err", err.Error()))
+	case res.Changed():
+		fmt.Fprintln(d.out, res.Line())
+		log.Info("unattended_timer_ensured", slog.String("action", res.Action), slog.String("kind", res.Status.Kind))
+	default:
+		log.Info("unattended_timer_unchanged", slog.String("action", res.Action), slog.String("reason", res.Reason))
+	}
+}
+
 // unattendedLogger tags every line of an unattended run with its trigger.
 func unattendedLogger(trigger string) *slog.Logger {
 	return updateCLILog.With(slog.String("trigger", trigger), slog.String("mode", "unattended"))
@@ -405,6 +457,7 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 		version:        Version,
 		trigger:        trigger,
 		autoInstall:    session.GetUpdateSettings().GetAutoInstall(),
+		off:            session.AutomaticUpdatesOff(),
 		lockDir:        lockDir,
 		out:            os.Stdout,
 		log:            log,
@@ -413,12 +466,12 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 		preflight: func() error {
 			return update.PreflightLaunchctl(update.RebootstrapOptions{Logger: log})
 		},
-		install: func(latest string) error {
+		install: func(latest string, rec *update.FlipRecorder) error {
 			release, err := update.FetchReleaseByTag(latest)
 			if err != nil {
 				return fmt.Errorf("failed to fetch release info: %w", err)
 			}
-			return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH)
+			return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 		},
 		updateBridge: update.UpdateBridgePy,
 		hygiene:      func() error { return rebootstrapLaunchAgentsAfterInstall(log) },
@@ -694,9 +747,12 @@ func runTimerCommandOpts(cfg update.TimerConfig, r update.Runner, action string,
 }
 
 // runTimerEnsure is --install-timer (explicit: rewrites a stale timer, a
-// skip is a failure) and --ensure-timer (automatic: honours manage_timer,
-// a skip is not a failure). Both leave an active, current timer alone and
-// migrate a legacy agentdeck-autoupdate pair (#2472).
+// skip is a failure) and --ensure-timer (automatic: honours manage_timer
+// and the shared update gate (check_enabled): with updates off it only
+// points a timer that reads another, updates-on config.toml at this one;
+// a skip is not a failure).
+// Both leave an active, current timer alone and migrate a legacy
+// agentdeck-autoupdate pair (#2472).
 func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts timerCommandOptions, log *slog.Logger, out io.Writer) int {
 	report := func(res update.TimerEnsureResult, err error) int {
 		code := 0
@@ -729,10 +785,32 @@ func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts tim
 		}
 		return code
 	}
-	if auto && !opts.ManageTimer {
-		return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: "[updates] manage_timer = false", Status: update.QueryTimerStatus(cfg, nil)}, nil)
+	var plan update.TimerEnsurePlan
+	var err error
+	off := ""
+	if auto {
+		// The automatic heal asks the shared gate first; --install-timer
+		// is a command a person typed and does not.
+		off = session.AutomaticUpdatesOff()
+		if !opts.ManageTimer {
+			reason := "[updates] manage_timer = false"
+			if off != "" {
+				reason = off
+			}
+			return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: reason, Status: update.QueryTimerStatus(cfg, nil)}, nil)
+		}
 	}
-	plan, err := update.PlanEnsureTimer(cfg, r, auto)
+	switch {
+	case off != "":
+		// Updates are off here: check and install nothing, only point a
+		// timer that reads another, updates-on config.toml at this one.
+		plan, err = session.PlanUpdateTimerRepoint(cfg, r, off)
+	case auto:
+		cfg.ConfigOff = func(configHome string) bool { return session.TimerConfigUpdatesOff(configHome, cfg.Home) }
+		plan, err = update.PlanEnsureTimer(cfg, r, auto)
+	default:
+		plan, err = update.PlanEnsureTimer(cfg, r, auto)
+	}
 	if err != nil {
 		log.Error("timer_plan_failed", slog.String("err", err.Error()))
 		return report(update.TimerEnsureResult{Action: update.TimerActionSkipped, Reason: err.Error()}, err)
@@ -748,7 +826,7 @@ func runTimerEnsure(cfg update.TimerConfig, r update.Runner, auto bool, opts tim
 			}
 			return 0
 		}
-		verb := map[string]string{update.TimerActionMigrated: "migrate", update.TimerActionLoaded: "load", update.TimerActionStopped: "stop the legacy timer beside"}[plan.Result.Action]
+		verb := map[string]string{update.TimerActionMigrated: "migrate", update.TimerActionLoaded: "load", update.TimerActionStopped: "stop the legacy timer beside", update.TimerActionRepointed: "repoint"}[plan.Result.Action]
 		if verb == "" {
 			verb = "install"
 		}

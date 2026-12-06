@@ -70,6 +70,7 @@ jobs:
         with:
           path: pr
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Checkout base ref
         uses: actions/checkout@v7
@@ -77,6 +78,7 @@ jobs:
           ref: ${{ github.base_ref }}
           path: base
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Ensure ack label exists in repo
         env:
@@ -181,9 +183,11 @@ jobs:
         if: steps.delta_gate.outcome == 'failure'
         env:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          # The author login is user text: it reaches the shell only via env.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if echo ",${PR_LABELS}," | grep -q ",${ACK_LABEL},"; then
-            echo "::notice title=Lighthouse delta override::Regression acknowledged via '${ACK_LABEL}' label by ${{ github.event.pull_request.user.login }} or a maintainer. Check is intentionally green."
+            echo "::notice title=Lighthouse delta override::Regression acknowledged via '${ACK_LABEL}' label by ${PR_AUTHOR} or a maintainer. Check is intentionally green."
             echo ""
             echo "Override active. The bundle delta exceeded MAX_*_DELTA_PCT but the maintainer"
             echo "applied the '${ACK_LABEL}' label to acknowledge this is intentional."
