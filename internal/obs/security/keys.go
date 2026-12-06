@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -19,7 +20,8 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
-// maxCommentWidth bounds an authorized_keys comment in a signal.
+// maxCommentWidth bounds an authorized_keys comment in a signal (bytes; a
+// kept comment is ASCII).
 const maxCommentWidth = 64
 
 // maxAuthorizedKeysSize bounds how much of authorized_keys is read.
@@ -34,7 +36,8 @@ var authorizedKeysFiles = []string{"authorized_keys", "authorized_keys2"}
 
 // AuthorizedKeys returns one signal per key in ~/.ssh/authorized_keys and
 // ~/.ssh/authorized_keys2 (sshd's default AuthorizedKeysFile): SHA256
-// fingerprint (as ssh-keygen -l prints it), key type, scrubbed comment and
+// fingerprint (as ssh-keygen -l prints it), key type, comment (one label
+// or user@host token, else "[redacted]") and
 // whether a forced command is set. The key blob, the options and the
 // command itself are never returned. Missing files are no signals. A file
 // past maxAuthorizedKeysSize, or one that cannot be read, returns the keys
@@ -188,9 +191,7 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		return authorizedKey{}, false
 	}
 	sum := sha256.Sum256(blob)
-	if comment != "" {
-		comment = cleanComment(strings.Join(strings.Fields(comment), " "), b64, compact)
-	}
+	comment = allowComment(comment, b64, compact)
 	return authorizedKey{
 		keyType:     blobType,
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
@@ -216,15 +217,32 @@ func blobKeyType(name string) (string, bool) {
 	return name, true
 }
 
-// cleanComment makes a key comment safe to show: control and format runes
-// (terminal escapes, NUL, bidi overrides) become '?', secret shapes are
-// scrubbed, the key blob itself is replaced and the width is bounded.
-func cleanComment(comment string, blobs ...string) string {
-	comment = trace.Scrub(printable(comment))
-	for _, b := range blobs {
-		comment = strings.ReplaceAll(comment, b, "[key]")
+// commentRedacted replaces an authorized_keys comment that is not a
+// single label or user@host token.
+const commentRedacted = "[redacted]"
+
+// commentToken is the only comment shape kept: one label or user@host
+// token, as ssh-keygen writes by default (no spaces, no free text).
+var commentToken = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*(?:@[A-Za-z0-9][A-Za-z0-9.-]*)?$`)
+
+// allowComment keeps a key comment only when it is one commentToken of at
+// most maxCommentWidth bytes that the trace scrubber leaves unchanged and
+// that does not hold the key blob; anything else is commentRedacted. The
+// comment is free text written by whoever added the key, so the allowlist
+// is what keeps private words out of the table.
+func allowComment(comment string, blobs ...string) string {
+	if comment == "" {
+		return ""
 	}
-	return runewidth.Truncate(comment, maxCommentWidth, "...")
+	if len(comment) > maxCommentWidth || !commentToken.MatchString(comment) || trace.Scrub(comment) != comment {
+		return commentRedacted
+	}
+	for _, b := range blobs {
+		if b != "" && strings.Contains(comment, b) {
+			return commentRedacted
+		}
+	}
+	return comment
 }
 
 // maxLabelWidth bounds a user or process name taken from command or /proc

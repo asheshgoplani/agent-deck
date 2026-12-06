@@ -39,7 +39,11 @@ func Collect(ctx context.Context, env Env) Report {
 	add(probeFailedLogins, sigs, err, "sshd journal not readable")
 
 	sigs, err = ListeningPorts(ctx, env)
-	add(probeListenPorts, sigs, err, "socket table not readable")
+	reason := "socket table not readable"
+	if errors.Is(err, errTCP6NotReadable) {
+		reason = "IPv6 socket table not readable, IPv4 was checked"
+	}
+	add(probeListenPorts, sigs, err, reason)
 
 	if env.Home == "" {
 		for _, name := range []string{probeAuthorizedKeys, probeSecretFiles} {
@@ -48,7 +52,7 @@ func Collect(ctx context.Context, env Env) Report {
 		return rep
 	}
 	sigs, err = AuthorizedKeys(env)
-	reason := "authorized_keys not readable"
+	reason = "authorized_keys not readable"
 	if errors.Is(err, errAuthorizedKeysTooLarge) {
 		reason = "authorized_keys larger than 1 MiB, the rest was not checked"
 	}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -41,12 +43,17 @@ func Logins(ctx context.Context, env Env) ([]Signal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("reading login history: %w", err)
 	}
-	return parseLast(out, env.location(), env.now(), env.Since), nil
+	return parseLast(out, env.location(), env.now(), env.Since)
 }
 
+// errOutputLineTooLong reports command output with a line past the scanner
+// buffer: the rest was not read, so the result would be incomplete.
+var errOutputLineTooLong = errors.New("command output line too long, the rest was not read")
+
 // parseLast turns `last` output into login signals, oldest-first order is
-// not guaranteed (it keeps the source order).
-func parseLast(out []byte, loc *time.Location, now, since time.Time) []Signal {
+// not guaranteed (it keeps the source order). A line past the scanner
+// buffer is an error: the logins after it were not read.
+func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, error) {
 	var signals []Signal
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
@@ -78,7 +85,10 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) []Signal {
 			Meta:     Meta{User: user, SourceClass: class, At: at.Unix()},
 		})
 	}
-	return signals
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("reading login history: %w", errOutputLineTooLong)
+	}
+	return signals, nil
 }
 
 // lastLineTime finds and parses the login time on a `last` line and
@@ -129,27 +139,69 @@ var failedAuthLine = regexp.MustCompile(`\bFailed (?:password|publickey|keyboard
 // hour's severity to warn.
 const failureWarnPerHour = 20
 
+// errJournalNotReadable reports that no system journal file could be
+// opened: journalctl would then exit 0 with no entries, which is not "no
+// failed logins".
+var errJournalNotReadable = errors.New("system journal not readable")
+
+// maxJournalLine bounds one journal output line.
+const maxJournalLine = 1 << 20
+
 // FailedLogins counts failed SSH logins since env.Since (last 24 h when
 // zero) from the systemd journal, one signal per UTC hour. The count is
-// unknown when the journal is not readable, and on macOS (no `log show`
-// scan, by design).
+// unknown when no system journal file is readable (journalctl -q exits 0
+// with no entries for a user outside adm/systemd-journal), when journalctl
+// fails, and on macOS (no `log show` scan, by design).
 func FailedLogins(ctx context.Context, env Env) ([]Signal, Count, error) {
 	if env.goos() != "linux" {
 		return nil, Count{}, errNotSupported
+	}
+	if !systemJournalReadable(env.journalDirs()) {
+		return nil, Count{}, errJournalNotReadable
 	}
 	since := env.Since
 	if since.IsZero() {
 		since = env.now().Add(-24 * time.Hour)
 	}
+	// Matches on the same field are ORed by journalctl, so this reads the
+	// sshd and the sshd-session (OpenSSH 9.8+) lines.
 	out, err := env.runner().Run(ctx, "journalctl", "_COMM=sshd", "_COMM=sshd-session",
 		"--since", "@"+strconv.FormatInt(since.Unix(), 10), "-o", "short-iso", "--no-pager", "-q")
 	if err != nil {
 		return nil, Count{}, fmt.Errorf("reading the sshd journal: %w", err)
 	}
+	signals, total, err := parseJournal(out)
+	if err != nil {
+		return nil, Count{}, err
+	}
+	return signals, Count{N: total, Known: true}, nil
+}
+
+// systemJournalReadable reports whether at least one system journal file
+// (<dir>/<machine-id>/system*.journal) can be opened. The file is opened
+// and closed, never read.
+func systemJournalReadable(dirs []string) bool {
+	for _, dir := range dirs {
+		matches, _ := filepath.Glob(filepath.Join(dir, "*", "system*.journal"))
+		for _, m := range matches {
+			f, err := os.Open(m) //nolint:gosec // G304: fixed journal dirs; opened to test access, never read
+			if err == nil {
+				_ = f.Close()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// parseJournal counts failed-auth lines per UTC hour in `journalctl -o
+// short-iso` output. A line past maxJournalLine is an error.
+func parseJournal(out []byte) ([]Signal, int, error) {
 	perHour := map[string]int{}
 	var order []string
 	total := 0
 	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 0, 64*1024), maxJournalLine)
 	for sc.Scan() {
 		line := sc.Text()
 		if !failedAuthLine.MatchString(line) {
@@ -167,6 +219,9 @@ func FailedLogins(ctx context.Context, env Env) ([]Signal, Count, error) {
 		perHour[hour]++
 		total++
 	}
+	if err := sc.Err(); err != nil {
+		return nil, 0, fmt.Errorf("reading the sshd journal: %w", errOutputLineTooLong)
+	}
 	signals := make([]Signal, 0, len(order))
 	for _, h := range order {
 		sev := SeverityInfo
@@ -180,12 +235,18 @@ func FailedLogins(ctx context.Context, env Env) ([]Signal, Count, error) {
 			Meta:     Meta{Hour: h, Count: perHour[h]},
 		})
 	}
-	return signals, Count{N: total, Known: true}, nil
+	return signals, total, nil
 }
 
+// parseJournalTime parses a short-iso journal timestamp. Times whose UTC
+// year is outside 1970-9999 are rejected so an hour key is always
+// "2006-01-02T15" shaped.
 func parseJournalTime(s string) (time.Time, bool) {
 	for _, layout := range []string{"2006-01-02T15:04:05-0700", "2006-01-02T15:04:05Z07:00"} {
 		if t, err := time.Parse(layout, s); err == nil {
+			if y := t.UTC().Year(); y < 1970 || y > 9999 {
+				return time.Time{}, false
+			}
 			return t, true
 		}
 	}

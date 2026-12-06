@@ -54,6 +54,8 @@ func FuzzParseLast(f *testing.F) {
 func FuzzParseJournal(f *testing.F) {
 	f.Add(journalSSHD)
 	f.Add("2026-12-06T10:01:02Z Invalid user")
+	// Year 0 at +0100 is year -1 in UTC: not a valid hour key.
+	f.Add("0000-01-01T00:00:00+0100 box sshd[1]: Invalid user x")
 	f.Fuzz(func(t *testing.T, out string) {
 		sigs, total, err := parseJournal([]byte(out))
 		if err != nil {

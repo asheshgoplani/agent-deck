@@ -21,7 +21,7 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 |---|---|---|---|
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
-| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (scrubbed, at most 64 columns), forced command yes/no (`no` when any line for the key has none), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
+| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (kept only when it is one label or `user@host` token of at most 64 characters, else `[redacted]`), forced command yes/no (`no` when any line for the key has none), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 
@@ -31,21 +31,29 @@ fd7a:115c:a1e0::/48), `private` (RFC 1918, IPv6 ULA, link-local), `any`
 hostname, not an IP).
 
 The fingerprint is the SHA256 of the decoded key blob in unpadded base64, the
-same string `ssh-keygen -l` prints. A changed file mode is a new key, so a file
-going from `0600` to `0644` alerts even if it alerted before at another mode.
+same string `ssh-keygen -l` prints.
+
+The `secret_file_mode` key is the displayed path plus the mode. Only files wider
+than `0600` are signals, so a file that is fixed to `0600` stops producing one
+(its row ages out). A file whose mode changes between two wide modes (`0640` to
+`0644`) gets a new key and alerts again. Two candidates that display the same
+path (a `~/...` file also listed through a config dir) are one signal.
 
 ## Sources per OS
 
 | probe | Linux | macOS |
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
-| failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (last 24 h on the first run); `unknown` when the journal is not readable | not collected: reported as `unknown` (`log show` is not scanned, by design) |
+| failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
 | authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `rsa-sha2-*` type names) | same |
-| listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows; socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn` |
-| secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it | same |
+| listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn` |
+| secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved; a file that resolves outside home and the config dirs is skipped. Relative config dirs are ignored | same |
 
-Every probe reads through injectable roots (`/proc` root, home, agent-deck
-config dirs and a command runner), so tests run on fixtures. Probe commands run
+The probes take their roots from an `Env`: the `/proc` root, home, the
+agent-deck config dirs, the journal dirs and a command runner. The command
+probes go through the runner; the file probes (authorized keys, secret files,
+`/proc`) read the real filesystem under the given roots, so tests point the
+roots at fixture directories. Probe commands run
 with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`), a 5 s timeout, and their
 stderr is discarded.
 
@@ -54,8 +62,9 @@ reason such as "sshd journal not readable", never the command's error text) or
 `skipped` (not collected on this OS, or no home directory). A missing source is
 never reported as "nothing found". A source that exists but cannot be read in
 full (an authorized_keys file over 1 MiB, a secret-file directory or file that
-cannot be listed or stat'ed) marks the probe `unavailable` while keeping the
-signals it could check.
+cannot be listed or stat'ed, an unreadable `/proc/net/tcp6`) marks the probe
+`unavailable` while keeping the signals it could check. Command output with a
+line too long to scan is an error, not a short list.
 
 ## Storage and diffing
 
@@ -93,22 +102,24 @@ run on every open.
 - Logins keep the source **class**, never the IP or hostname. Listening ports
   keep the bind class, never the bind address.
 - authorized_keys: the key blob, options and forced command text are never
-  kept, only "forced command: yes/no". Comments go through the trace scrubber
-  (`internal/trace/scrub.go`, which strips token-shaped strings), have control
-  characters replaced and the key blob removed, and are cut to 64 columns. The
-  comment is free text written by whoever added the key: the scrubber removes
-  secret-shaped strings but cannot guarantee that every private word is gone,
-  so do not put anything private in a key comment.
+  kept, only "forced command: yes/no". The comment is free text written by
+  whoever added the key, so it is kept only when it is a single label or
+  `user@host` token (letters, digits, `._+-`, one `@`), at most 64 characters,
+  that the trace scrubber (`internal/trace/scrub.go`) leaves unchanged and that
+  is not the key blob. Anything else, such as words with spaces, is stored as
+  `[redacted]`.
 - Login usernames and process names come from command output and `/proc`: control
   characters are replaced and they are cut to 64 columns.
-- Secret files are checked with `stat` only; they are never opened. Paths are
-  shown as `~/...` (under home), `<agent-deck>/...` (under a config dir outside
-  home) or `<other>/<name>`.
+- Secret files are checked with `stat` only; they are never opened. Symlinks
+  are not followed out of home and the config dirs. Paths are shown as `~/...`
+  (under home) or `<agent-deck>/...` (under a config dir outside home).
 - Failed logins are counted per hour; the log lines (usernames tried, source
   addresses) are not kept.
-- A test plants a private key and provider tokens in every file the collector
-  touches and asserts none of it, the key blobs, the public IPs or the fixture
+- A test plants a private key, provider tokens, a free-text key comment and a
+  key-named symlink to a file outside home in its fixture files and command
+  output, and asserts none of it, the key blobs, the public IPs or the fixture
   root path appear in the returned structs, their JSON or the database rows.
+  The package writes no log lines and discards probe stderr.
 
 ## Mapping from Studio sec-watch.py
 

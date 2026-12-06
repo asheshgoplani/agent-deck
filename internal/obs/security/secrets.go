@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // errSecretFilesIncomplete reports that a secret-file source exists but
@@ -28,7 +29,9 @@ type secretFile struct {
 // ~/.claude*/.credentials.json, ~/.codex/auth.json, the top-level files of
 // each agent-deck config dir and its profiles/*/state.db and trace.db. It
 // stats files only; it never opens them. Paths are reported as "~/..." or
-// "<agent-deck>/...", never absolute. A source that exists but cannot be
+// "<agent-deck>/...", never absolute. Symlinks are resolved and a file
+// outside home and the config dirs is skipped; relative config dirs are
+// ignored. A source that exists but cannot be
 // read returns the signals it could check plus errSecretFilesIncomplete,
 // so an unreadable directory never looks like a clean result.
 func SecretFiles(env Env) ([]Signal, error) {
@@ -38,10 +41,24 @@ func SecretFiles(env Env) ([]Signal, error) {
 	var signals []Signal
 	seen := map[string]bool{}
 	candidates, incomplete := secretCandidates(env)
+	roots := secretRoots(env)
 	for _, c := range candidates {
-		fi, err := os.Stat(c.path)
+		// Resolve every symlink (the file's and its directories') and only
+		// check files that stay inside home or a config dir: a link out of
+		// the roots is never stat'ed or reported under its in-root name.
+		resolved, err := filepath.EvalSymlinks(c.path)
 		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
+			if !isMissing(err) {
+				incomplete = true
+			}
+			continue
+		}
+		if !underAny(roots, resolved) {
+			continue
+		}
+		fi, err := os.Lstat(resolved)
+		if err != nil {
+			if !isMissing(err) {
 				incomplete = true
 			}
 			continue
@@ -112,10 +129,7 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 	}
 	homeFile(filepath.Join(home, ".codex", "auth.json"), "~/.codex/auth.json")
 
-	for _, dir := range env.ConfigDirs {
-		if dir == "" {
-			continue
-		}
+	for _, dir := range configDirs(env) {
 		add := func(path, class string) {
 			out = append(out, secretFile{path: path, display: displayPath(home, dir, path), pathClass: class})
 		}
@@ -132,6 +146,46 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 		}
 	}
 	return out, incomplete
+}
+
+// configDirs returns env.ConfigDirs that are absolute, cleaned; relative
+// or empty entries are ignored so a root never depends on the working
+// directory.
+func configDirs(env Env) []string {
+	var out []string
+	for _, dir := range env.ConfigDirs {
+		if dir != "" && filepath.IsAbs(dir) {
+			out = append(out, filepath.Clean(dir))
+		}
+	}
+	return out
+}
+
+// secretRoots are the directories a checked file must resolve into: home
+// and the config dirs, as given and with their own symlinks resolved.
+func secretRoots(env Env) []string {
+	roots := append([]string{filepath.Clean(env.Home)}, configDirs(env)...)
+	for _, r := range roots {
+		if real, err := filepath.EvalSymlinks(r); err == nil && real != r {
+			roots = append(roots, real)
+		}
+	}
+	return roots
+}
+
+func underAny(roots []string, path string) bool {
+	for _, r := range roots {
+		if _, ok := under(r, path); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// isMissing reports a candidate that does not exist, including one whose
+// parent is a file (~/.claude.json matched by the ~/.claude* glob).
+func isMissing(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // displayPath renders path relative to home ("~/...") when it is under
