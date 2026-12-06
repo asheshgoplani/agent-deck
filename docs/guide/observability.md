@@ -69,7 +69,8 @@ User-defined tools are not forced to `n/a`, because a wrapper declared with
 
 The first line is the summary for this box and profile: session counts per
 status, tokens today and over 7 days (input + output), the estimated 7-day
-cost, and how many sessions have no usage data. When a new high security
+cost (`est.`), the unpriced tokens when there are any, and how many
+sessions have no usage data. When a new high security
 signal is active, an `UNSAFE` block comes before it (see
 [Security signals](#security-signals)).
 
@@ -82,13 +83,14 @@ Each session row then shows:
 | TOOL, TITLE, GROUP, ACCOUNT, BRANCH | session metadata |
 | WORKING ON | task description (or title), substate and branch |
 | TOKENS TODAY, TOKENS 7D | input + output tokens; `n/a` when the harness reports none |
-| COST 7D | estimated cost at API prices; `sub` marks a subscription account, where the figure is what the tokens would cost, not what you pay; `n/a` when the harness has no cost |
+| EST. COST 7D | estimated cost at API prices, from the same price table as `agent-deck costs`; `+unpriced` (or `unpriced` alone) when some tokens are of a model with no known price, which are never counted as $0; a subscription session shows its plan's 7-day limit use (`63% 7d`) or `-` instead of a price; `n/a` when the harness has no cost |
 | LIMIT 5H/7D | Claude sessions only: plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
 | ACTIVE | time since the last activity (creation, access, send, status change); FOR and ACTIVE print `future` for a stored time after the report time |
 | TIME TODAY | only when the profile has status history: the two states the session spent longest in since local midnight, e.g. `running 9h55m, idle 2h00m` |
 
 `stats costs` groups the same numbers by project path, account and tool,
-including cache read/write tokens. `stats status` counts sessions per status
+including cache read/write tokens and unpriced tokens; a subscription
+account shows `-` for cost. `stats status` counts sessions per status
 (every status is listed, at 0 when no session has it) and, with status
 history, the time all selected sessions spent in each status since local
 midnight. Without status history that column is `n/a`.

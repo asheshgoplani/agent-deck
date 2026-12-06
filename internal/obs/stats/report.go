@@ -232,6 +232,10 @@ type TokenWindow struct {
 	CacheWrite       int64 `json:"cache_write"`
 	Events           int64 `json:"events"`
 	CostMicrodollars int64 `json:"cost_microdollars"`
+	// UnpricedTokens are the window's tokens (all four kinds) of models
+	// with no known price: not in CostMicrodollars, never counted as $0.
+	// Always 0 when the record was built without a pricer.
+	UnpricedTokens int64 `json:"unpriced_tokens"`
 }
 
 // Limit is an account's plan usage from the local quota cache.

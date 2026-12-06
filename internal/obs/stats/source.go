@@ -164,7 +164,13 @@ var usageColumns = []string{"session_id", "timestamp", "input_tokens", "output_t
 // bare date, widened by more than any UTC offset, keeps the timestamp
 // index useful. The bool is false when the table is missing or lacks a
 // column.
-func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageRow, bool, error) {
+//
+// With price (the cost store's pricer) and a model column, each window's
+// events are priced per model: the stored cost is ignored (an older binary
+// stored $0 for models it had no price for), and the tokens of a model
+// without a price are counted as UnpricedTokens, never as $0. Without
+// price, the stored cost is summed and nothing is counted as unpriced.
+func readUsage(q Querier, dayStart, weekStart, now time.Time, price PriceFunc) (map[string]usageRow, bool, error) {
 	cols, err := tableColumns(q, "cost_events")
 	if err != nil || cols == nil {
 		return nil, false, err
@@ -184,7 +190,13 @@ func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageR
 	// A bare date: every written form of a time on that day ("T" or space
 	// separated, any fraction or offset) sorts at or after it.
 	pre := weekStart.Add(-usagePrefilterSlack).UTC().Format("2006-01-02")
-	rows, err := q.Query(`SELECT session_id,
+	// The model is a bound-free constant expression or the column itself.
+	modelExpr := "''"
+	if price != nil && cols["model"] {
+		modelExpr = "COALESCE(model, '')"
+	}
+	//nolint:gosec // G202: modelExpr is one of two literals above
+	rows, err := q.Query(`SELECT session_id, m,
 			SUM(CASE WHEN jd >= julianday(?1) THEN input_tokens ELSE 0 END),
 			SUM(CASE WHEN jd >= julianday(?1) THEN output_tokens ELSE 0 END),
 			SUM(CASE WHEN jd >= julianday(?1) THEN cache_read_tokens ELSE 0 END),
@@ -193,29 +205,52 @@ func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageR
 			SUM(CASE WHEN jd >= julianday(?1) THEN cost_microdollars ELSE 0 END),
 			SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
 			COUNT(*), SUM(cost_microdollars)
-		FROM (SELECT session_id, julianday(timestamp) AS jd, input_tokens, output_tokens,
+		FROM (SELECT session_id, `+modelExpr+` AS m, julianday(timestamp) AS jd, input_tokens, output_tokens,
 				cache_read_tokens, cache_write_tokens, cost_microdollars
 			FROM cost_events WHERE timestamp >= ?3)
-		WHERE jd >= julianday(?2) AND jd <= julianday(?4) GROUP BY session_id`, day, week, pre, end)
+		WHERE jd >= julianday(?2) AND jd <= julianday(?4) GROUP BY session_id, m`, day, week, pre, end)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
 	defer rows.Close()
 	usage := map[string]usageRow{}
 	for rows.Next() {
-		var id string
-		var u usageRow
-		if err := rows.Scan(&id,
-			&u.today.Input, &u.today.Output, &u.today.CacheRead, &u.today.CacheWrite, &u.today.Events, &u.today.CostMicrodollars,
-			&u.last7.Input, &u.last7.Output, &u.last7.CacheRead, &u.last7.CacheWrite, &u.last7.Events, &u.last7.CostMicrodollars); err != nil {
+		var id, model string
+		var td, l7 TokenWindow
+		if err := rows.Scan(&id, &model,
+			&td.Input, &td.Output, &td.CacheRead, &td.CacheWrite, &td.Events, &td.CostMicrodollars,
+			&l7.Input, &l7.Output, &l7.CacheRead, &l7.CacheWrite, &l7.Events, &l7.CostMicrodollars); err != nil {
 			return nil, false, fmt.Errorf("reading cost_events: %w", err)
 		}
+		if price != nil {
+			priceWindow(&td, model, price)
+			priceWindow(&l7, model, price)
+		}
+		u := usage[id]
+		addWindow(&u.today, &td)
+		addWindow(&u.last7, &l7)
 		usage[id] = u
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
 	return usage, true, nil
+}
+
+// PriceFunc prices one model's tokens in microdollars; ok is false when the
+// model has no known price. The CLI passes the cost store's pricer
+// (internal/costs), so stats and `agent-deck costs` agree.
+type PriceFunc func(model string, input, output, cacheRead, cacheWrite int64) (microdollars int64, ok bool)
+
+// priceWindow replaces w's stored cost by price's estimate for model, or
+// moves its tokens to UnpricedTokens when the model has no price.
+func priceWindow(w *TokenWindow, model string, price PriceFunc) {
+	if c, ok := price(model, w.Input, w.Output, w.CacheRead, w.CacheWrite); ok {
+		w.CostMicrodollars = c
+		return
+	}
+	w.CostMicrodollars = 0
+	w.UnpricedTokens = w.Input + w.Output + w.CacheRead + w.CacheWrite
 }
 
 // usagePrefilterSlack widens readUsage's string pre-filter beyond the

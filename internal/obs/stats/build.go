@@ -57,6 +57,9 @@ type Options struct {
 	// SecurityAlertWindow is how long a new high security signal counts as
 	// unsafe (default 24h).
 	SecurityAlertWindow time.Duration
+	// Price prices usage per model (the cost store's pricer). Nil keeps
+	// the stored costs and counts no unpriced tokens.
+	Price PriceFunc
 	// LiveSecurity is the result of a probe run made just before Build
 	// (`stats security`); nil on every other path, which only reads.
 	LiveSecurity *LiveSecurity
@@ -275,7 +278,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	if err != nil {
 		return err
 	}
-	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart, in.Now)
+	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart, in.Now, in.Options.Price)
 	if err != nil {
 		return err
 	}
@@ -609,6 +612,7 @@ func addWindow(dst, w *TokenWindow) {
 	dst.CacheWrite += w.CacheWrite
 	dst.Events += w.Events
 	dst.CostMicrodollars += w.CostMicrodollars
+	dst.UnpricedTokens += w.UnpricedTokens
 }
 
 // --- costs ------------------------------------------------------------

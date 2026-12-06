@@ -23,7 +23,7 @@ view reads what the last probe run stored.
 | view | shows |
 |---|---|
 | `sessions` (default) | one line per session, sorted by status then last activity, with a summary line for the box and profile |
-| `costs` | tokens and estimated cost per project path, account and tool |
+| `costs` | tokens, estimated cost (`est.`) and unpriced tokens per project path, account and tool |
 | `status` | sessions per status, and time in each status today when status history exists |
 | `security` | probes the host now; then the UNSAFE block, what changed since the last run (`NEW`), the probe outcomes and every signal the run saw. The first run is the baseline: nothing in it is new or unsafe |
 | `harnesses` | the capture coverage registry: per harness, the mode of each signal (exact, sse, transcript, pane, none) and how many sessions use it |
@@ -133,8 +133,21 @@ before `generated_at`. Both windows end at `generated_at`: an event dated
 later (a clock ahead of the reader) is left out.
 
 TokenWindow: `input`, `output`, `cache_read`, `cache_write`, `events`,
-`cost_microdollars` (integers; 1 USD = 1,000,000 microdollars, an estimate at
-API prices).
+`cost_microdollars`, `unpriced_tokens` (integers; 1 USD = 1,000,000
+microdollars). The cost is an estimate at API prices from the same price
+table and `[costs.pricing]` overrides as `agent-deck costs`: each event is
+priced by its model, not by the cost stored with it. `unpriced_tokens` are
+the tokens (all four kinds) of models with no known price; they are not in
+`cost_microdollars`, so an unknown model never shows as $0.
+
+In the text and markdown views tokens come first and every cost column is
+labelled `est.`. A cost cell with unpriced tokens reads `$1.20+unpriced`,
+or `unpriced` when no token of the window had a price; the summary line adds
+`unpriced tokens 7d`. A subscription session (billing `subscription`) shows
+its plan's 7-day limit use (`63% 7d`) in the `est. cost 7d` column, or `-`
+without a 7-day figure, never a dollar figure; in the costs view a
+subscription account shows `-` for cost. The JSON keeps the estimate for
+every session.
 
 ### Limit
 

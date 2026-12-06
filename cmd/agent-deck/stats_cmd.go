@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
@@ -191,9 +192,22 @@ func buildStatsReport(ctx context.Context, profile string, filter stats.Filter, 
 		Now:                 now,
 		Filter:              filter,
 		Quota:               statsQuotaLookup(now),
+		Price:               statsPrice(newPricerFromConfig()),
 		SecurityAlertWindow: time.Duration(obs.GetSecurityAlertHours()) * time.Hour,
 		LiveSecurity:        live,
 	})
+}
+
+// statsPrice prices usage with the cost store's pricer (the same table and
+// [costs.pricing] overrides as `agent-deck costs`), so a model without a
+// price shows as unpriced tokens, never $0.
+func statsPrice(p *costs.Pricer) stats.PriceFunc {
+	return func(model string, in, out, cacheRead, cacheWrite int64) (int64, bool) {
+		if _, ok := p.GetPrice(model); !ok {
+			return 0, false
+		}
+		return p.ComputeCost(model, in, out, cacheRead, cacheWrite), true
+	}
 }
 
 func validStatsView(view string) bool {
