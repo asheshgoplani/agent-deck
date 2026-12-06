@@ -92,6 +92,10 @@ func keyLineCases() []keyLineCase {
 		{name: "text after the closing quote", line: `command="x"y ` + k, ok: true, forced: true, badOpts: true},
 		{name: "doubled commas and uppercase flag", line: `NO-PTY,,command="x" ` + k, ok: true, forced: true},
 		{name: "no-verify-required", line: `no-verify-required ` + k, ok: true},
+		{name: "command twice", line: `command="one",command="two" ` + k, ok: true, forced: true, badOpts: true},
+		{name: "from twice", line: `from="a",from="b" ` + k, ok: true, badOpts: true},
+		{name: "principals twice", line: `principals="a",PRINCIPALS="b" ` + k, ok: true, badOpts: true},
+		{name: "permitopen twice is fine", line: `permitopen="h:1",permitopen="h:2" ` + k, ok: true},
 		{name: "every option sshd knows", line: `agent-forwarding,cert-authority,command="x",environment="A=B",expiry-time="20300101",from="10.0.0.0/8",no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-x11-forwarding,permitopen="h:1",permitlisten="2",port-forwarding,principals="p",pty,restrict,tunnel="0",user-rc,X11-forwarding,no-touch-required,touch-required,verify-required ` + k, ok: true, forced: true},
 		{name: "expiry-time not a date", line: `expiry-time="not-a-date",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "expiry-time bad month", line: `expiry-time="20301301",command="x" ` + k, ok: true, forced: true, badOpts: true},
@@ -500,5 +504,22 @@ func TestSocketOwnersNeedsWholeSocketLink(t *testing.T) {
 	}
 	if got := socketOwners(root); len(got) != 0 {
 		t.Errorf("malformed socket links must not name owners, got %v", got)
+	}
+}
+
+// A command= line whose key blob sshd cannot parse grants nothing: it does
+// not make the key look forced (the key is still listed).
+func TestAuthorizedKeysForcedNeedsParsableKey(t *testing.T) {
+	bad := base64.StdEncoding.EncodeToString(keyBlob("ssh-ed25519", []byte{}))
+	got := parseAuthorizedKeys([]byte(`command="x" ssh-ed25519 `+bad+"\n"), "~/.ssh/authorized_keys")
+	if len(got) != 1 {
+		t.Fatalf("want the key listed, got %d signals", len(got))
+	}
+	if f := got[0].Meta.ForcedCommand; f != nil {
+		t.Errorf("unparsable key: forced command must be unknown, got %v", *f)
+	}
+	good := parseAuthorizedKeys([]byte(`command="x" ssh-ed25519 `+edBlob+"\n"), "~/.ssh/authorized_keys")
+	if len(good) != 1 || good[0].Meta.ForcedCommand == nil || !*good[0].Meta.ForcedCommand {
+		t.Errorf("valid key with command=: want forced true, got %+v", good)
 	}
 }
