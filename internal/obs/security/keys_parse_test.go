@@ -44,6 +44,7 @@ type keyLineCase struct {
 	forced  bool
 	comment string
 	fp      []byte // blob whose fingerprint must be reported, when set
+	badOpts bool   // options sshd would reject: forced command is unknown
 }
 
 func keyLineCases() []keyLineCase {
@@ -57,11 +58,11 @@ func keyLineCases() []keyLineCase {
 		{name: "quote ending in a backslash", line: `command="x\" ` + k},
 		{name: "lone backslash in options at end of line", line: `no-pty\`},
 		{name: "lone backslash at end of comment", line: k + ` laptop\`, ok: true, comment: commentRedacted},
-		{name: "trailing comma", line: `no-pty, ` + k, ok: true},
-		{name: "trailing comma after command", line: `command="x", ` + k, ok: true, forced: true},
-		{name: "leading comma", line: `,command="x" ` + k, ok: true, forced: true},
-		{name: "only commas", line: `,,, ` + k, ok: true},
-		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true},
+		{name: "trailing comma", line: `no-pty, ` + k, ok: true, badOpts: true},
+		{name: "trailing comma after command", line: `command="x", ` + k, ok: true, forced: true, badOpts: true},
+		{name: "leading comma", line: `,command="x" ` + k, ok: true, forced: true, badOpts: true},
+		{name: "only commas", line: `,,, ` + k, ok: true, badOpts: true},
+		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true, badOpts: true},
 		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: commentRedacted},
 		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap"},
 		{name: "control rune in comment", line: k + " lap\x01top", ok: true, comment: commentRedacted},
@@ -75,7 +76,7 @@ func keyLineCases() []keyLineCase {
 		{name: "command= inside an environment value", line: `environment="A=B,command=x" ` + k, ok: true},
 		{name: "uppercase COMMAND", line: `COMMAND="x" ` + k, ok: true, forced: true},
 		{name: "mixed case Command after no-pty", line: `no-pty,Command="x" ` + k, ok: true, forced: true},
-		{name: "commandx is not command", line: `commandx="x" ` + k, ok: true},
+		{name: "commandx is not command", line: `commandx="x" ` + k, ok: true, badOpts: true},
 		{name: "key with no comment", line: k, ok: true},
 		{name: "comment containing quotes", line: k + ` "quoted" it's`, ok: true, comment: commentRedacted},
 		{name: "options without quotes", line: `no-pty,no-agent-forwarding ` + k + ` c`, ok: true, comment: "c"},
@@ -86,6 +87,10 @@ func keyLineCases() []keyLineCase {
 		// Same reading: the key is valid for sshd and must still be reported.
 		{name: "escaped quote hides the key", line: `environment="A=\\",command=",no-pty ` + k, ok: true},
 		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: commentRedacted},
+		{name: "unknown option before command", line: `no-such-option,command="x" ` + k, ok: true, forced: true, badOpts: true},
+		{name: "command value not quoted", line: `command=x ` + k, ok: true, forced: true, badOpts: true},
+		{name: "text after the closing quote", line: `command="x"y ` + k, ok: true, forced: true, badOpts: true},
+		{name: "every option sshd knows", line: `agent-forwarding,cert-authority,command="x",environment="A=B",expiry-time="20300101",from="10.0.0.0/8",no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-x11-forwarding,permitopen="h:1",permitlisten="2",port-forwarding,principals="p",pty,restrict,tunnel="0",user-rc,X11-forwarding,no-touch-required,touch-required,verify-required ` + k, ok: true, forced: true},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
 		// StdEncoding without Strict accepts non-zero trailing bits, so
 		// ...AY== decodes like ...AQ==: another spelling of the same blob.
@@ -123,6 +128,9 @@ func TestParseAuthorizedKeyLineHostileInput(t *testing.T) {
 			}
 			if got.comment != c.comment {
 				t.Errorf("comment: want %q, got %q", c.comment, got.comment)
+			}
+			if got.optsValid == c.badOpts {
+				t.Errorf("options valid: want %v, got %v", !c.badOpts, got.optsValid)
 			}
 			if c.fp != nil && got.fingerprint != fingerprint(c.fp) {
 				t.Errorf("fingerprint: want %s, got %s", fingerprint(c.fp), got.fingerprint)
@@ -395,5 +403,70 @@ func TestSecretFilesFilesBesideDirsAreClean(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Meta.Path != "<agent-deck>/profiles/default/state.db" {
 		t.Errorf("want the 0644 state.db only, got %v", keysOf(got))
+	}
+}
+
+// The forced-command flag only comes from lines sshd accepts: a line with
+// options sshd rejects grants nothing, so it neither claims a forced
+// command nor clears one; with no accepted line the flag is unknown (nil).
+func TestAuthorizedKeysForcedOnlyFromAcceptedLines(t *testing.T) {
+	k := "ssh-ed25519 " + edBlob
+	type want struct{ known, forced bool }
+	for name, c := range map[string]struct {
+		data string
+		want want
+	}{
+		"only a rejected forced line":        {`no-such-option,command="x" ` + k + "\n", want{false, false}},
+		"accepted forced, rejected unforced": {`command="x" ` + k + "\n" + `bogus ` + k + "\n", want{true, true}},
+		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + `command="x" ` + k + "\n", want{true, true}},
+		"accepted forced, accepted unforced": {`command="x" ` + k + "\n" + k + "\n", want{true, false}},
+		"rejected forced, accepted unforced": {`command=x ` + k + "\n" + `no-pty ` + k + "\n", want{true, false}},
+		"only a rejected unforced line":      {`no-pty, ` + k + "\n", want{false, false}},
+	} {
+		got := parseAuthorizedKeys([]byte(c.data), "~/.ssh/authorized_keys")
+		if len(got) != 1 {
+			t.Fatalf("%s: want one signal, got %d", name, len(got))
+		}
+		f := got[0].Meta.ForcedCommand
+		switch {
+		case !c.want.known && f != nil:
+			t.Errorf("%s: forced command must be unknown (nil), got %v", name, *f)
+		case c.want.known && (f == nil || *f != c.want.forced):
+			t.Errorf("%s: forced command want %v, got %v", name, c.want.forced, f)
+		}
+	}
+}
+
+// lsof ports outside 0..65535 are not listeners.
+func TestParseLsofRejectsOutOfRangePorts(t *testing.T) {
+	out := "p1\ncevil\nf3\ntIPv4\nn*:70000\nf4\ntIPv4\nn*:-1\nf5\ntIPv4\nn*:+22\n"
+	if got := parseLsof([]byte(out)); len(got) != 0 {
+		t.Errorf("want no listeners, got %v", keysOf(got))
+	}
+}
+
+// A very long /proc/net/tcp line must not stop the scan of later rows.
+func TestParseProcNetLongLine(t *testing.T) {
+	row := "   1: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 22222 1 0000000000000000 100 0 0 10 0\n"
+	data := "header\n" + strings.Repeat("x", 128*1024) + "\n" + row
+	if got := parseProcNet([]byte(data), "tcp4"); len(got) != 1 || got[0].port != 22 {
+		t.Errorf("want the port 22 row after a long line, got %+v", got)
+	}
+}
+
+// Only a complete socket:[<digits>] link names a socket owner.
+func TestSocketOwnersNeedsWholeSocketLink(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "10", "comm"), "evil\n", 0o444)
+	if err := os.MkdirAll(filepath.Join(root, "10", "fd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for fd, target := range map[string]string{"3": "socket:[22222", "4": "socket:[abc]", "5": "socket:[]", "6": "socket:[33333]x"} {
+		if err := os.Symlink(target, filepath.Join(root, "10", "fd", fd)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := socketOwners(root); len(got) != 0 {
+		t.Errorf("malformed socket links must not name owners, got %v", got)
 	}
 }
