@@ -54,6 +54,9 @@ const (
 	// home and the agent-deck dirs: it is not followed, so its mode is not
 	// checked; the signal says so instead of staying silent.
 	KindSecretFileLink Kind = "secret_file_link"
+	// KindSecretDirOversize is a secret-file directory with more entries
+	// than the listing cap: entries past it are not checked; warn.
+	KindSecretDirOversize Kind = "secret_dir_oversize"
 )
 
 // Address classes used for login sources and listen binds.
@@ -112,6 +115,9 @@ const NoteSymlinkOutsideHome = "symlink outside home"
 
 // NoteOversize is the Note of an authorized_keys_oversize signal.
 const NoteOversize = "larger than 1 MiB, keys past it not checked"
+
+// NoteDirOversize is the note of a secret_dir_oversize signal.
+const NoteDirOversize = "more than 4096 entries, entries past it not checked"
 
 // Signal is one security observation.
 type Signal struct {
