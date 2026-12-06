@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/crashreport"
@@ -469,6 +470,9 @@ func main() {
 	// The hosted dashboard (#3253) drops the host server's $TMUX before
 	// anything reads it. A no-op everywhere else.
 	enterDashboardHostChild()
+	// #3412: no child may inherit macOS MallocStackLogging*; most children
+	// (tmux polls, the tmux server) inherit this process's env as is.
+	childenv.ScrubMallocDebugEnv()
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 
