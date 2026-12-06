@@ -247,129 +247,96 @@ func lineNoWider(n, o []string) bool {
 	return true
 }
 
-// unconditional reports whether sshd would use the line for every source:
-// options it accepts, no from=, no expiry-time= (both make sshd move on to
-// the next line) and not a cert-authority line (it matches certificates,
-// not the key). Lines after an unconditional line are never used.
-func unconditional(line []string) bool {
+func joinLine(l []string) string { return strings.Join(l, ",") }
+
+// lineCondition is the part of a line that decides whether sshd uses it
+// for a login, as one opaque key: from=, expiry-time= and principals= (a
+// non-matching one makes sshd move on to the next line), whether sshd
+// rejects the options (it then skips the line; the parser may be unsure,
+// so this is a condition too), and cert-authority (such a line matches
+// certificates, not the key). "" is a line every login matches.
+func lineCondition(line []string) string {
+	var parts []string
 	for _, t := range line {
 		name, _, _ := strings.Cut(t, "=")
 		switch name {
-		case "r:from", "r:expiry-time", "r:rejected", "g:cert-authority":
-			return false
+		case "r:from", "r:expiry-time", "r:principals", "r:rejected", "g:cert-authority":
+			parts = append(parts, t)
 		}
 	}
-	return true
+	return strings.Join(parts, ",")
 }
 
-func joinLine(l []string) string { return strings.Join(l, ",") }
+// maxLinePairs bounds the pairwise comparison; past it a change counts as
+// widened (on the safe side).
+const maxLinePairs = 1 << 20
 
 // keyLinesChange compares the stored and current option lines, both in
-// file order (sshd uses the first line whose from= and expiry-time= let
-// the login through). changed when the lists differ. The change is a
-// narrowing (not widened) only in these shapes, each checked for every
-// source:
-//   - same length, each line no wider than the line it replaces;
-//   - lines removed, the rest unchanged in order: a removed line that an
-//     earlier unconditional line already shadowed is fine, else every later
-//     remaining line must be no wider than it (its sources fall through);
-//   - lines inserted, the rest unchanged in order: an inserted line behind
-//     an unconditional line is never used, else it must be no wider than
-//     every later line, and a later line must be unconditional (otherwise
-//     sources that matched no line before now get in).
-//
-// Anything else (reordering, mixed edits) counts as widened, on the safe
-// side.
+// file order. changed when the lists differ. widened when some login could
+// get more than it did before. sshd uses the first line whose condition
+// (lineCondition) holds for the login. The conditions are opaque digests,
+// so each distinct condition is taken as true or false independently, a
+// superset of what a real login can meet; lines with the same condition
+// hold or fail together, in both lists. widened when, for some such choice,
+// the line a login gets now is wider than the line it got before
+// (lineNoWider), or it gets a line now and got none before.
 func keyLinesChange(before, after [][]string) (changed, widened bool) {
-	if len(before) == len(after) {
-		same, pointwise := true, true
-		for i := range after {
-			if joinLine(after[i]) != joinLine(before[i]) {
-				same = false
-				if !lineNoWider(after[i], before[i]) {
-					pointwise = false
-				}
+	changed = len(before) != len(after)
+	for i := 0; !changed && i < len(after); i++ {
+		changed = joinLine(after[i]) != joinLine(before[i])
+	}
+	if !changed {
+		return false, false
+	}
+	if (len(before)+1)*len(after) > maxLinePairs {
+		return true, true
+	}
+	conds := func(lines [][]string) ([]string, map[string]int) {
+		out := make([]string, len(lines))
+		first := map[string]int{}
+		for i, l := range lines {
+			out[i] = lineCondition(l)
+			if _, ok := first[out[i]]; !ok {
+				first[out[i]] = i
 			}
 		}
-		if same {
-			return false, false
+		return out, first
+	}
+	oldConds, oldFirst := conds(before)
+	newConds, newFirst := conds(after)
+	// mustFail reports whether cond is the condition of a line before
+	// position at, so it has to fail for the line at to be used.
+	mustFail := func(first map[string]int, cond string, at int) bool {
+		i, ok := first[cond]
+		return ok && i < at
+	}
+	for j, nc := range newConds {
+		// The new line j is used: its condition holds, every earlier new
+		// condition fails ("" never fails, and a condition cannot both).
+		if mustFail(newFirst, nc, j) || mustFail(newFirst, "", j) {
+			continue
 		}
-		return true, !pointwise
-	}
-	if len(after) < len(before) {
-		return true, !removalNoWider(before, after)
-	}
-	return true, !insertionNoWider(before, after)
-}
-
-// subsequence returns, for each line of short, its index in long, matching
-// identical lines in order; ok is false when short is not a subsequence.
-func subsequence(long, short [][]string) (idx []int, ok bool) {
-	j := 0
-	for i := 0; i < len(long) && j < len(short); i++ {
-		if joinLine(long[i]) == joinLine(short[j]) {
-			idx = append(idx, i)
-			j++
-		}
-	}
-	return idx, j == len(short)
-}
-
-func removalNoWider(before, after [][]string) bool {
-	idx, ok := subsequence(before, after)
-	if !ok {
-		return false
-	}
-	kept := make(map[int]bool, len(idx))
-	for _, i := range idx {
-		kept[i] = true
-	}
-	shadowed := false
-	for d := range before {
-		if !kept[d] && !shadowed {
-			for _, i := range idx {
-				if i > d && !lineNoWider(before[i], before[d]) {
-					return false
-				}
+		// Before, no line matched: every old condition failed.
+		if _, uncond := oldFirst[""]; !uncond {
+			if _, clash := oldFirst[nc]; !clash {
+				return true, true
 			}
 		}
-		if unconditional(before[d]) {
-			shadowed = true
-		}
-	}
-	return true
-}
-
-func insertionNoWider(before, after [][]string) bool {
-	idx, ok := subsequence(after, before)
-	if !ok {
-		return false
-	}
-	old := make(map[int]bool, len(idx))
-	for _, i := range idx {
-		old[i] = true
-	}
-	shadowed := false
-	for k := range after {
-		if !old[k] && !shadowed {
-			laterUnconditional := false
-			for j := k + 1; j < len(after); j++ {
-				if !lineNoWider(after[k], after[j]) {
-					return false
-				}
-				if unconditional(after[j]) {
-					laterUnconditional = true
-				}
+		for i, oc := range oldConds {
+			if mustFail(oldFirst, oc, i) || mustFail(oldFirst, "", i) {
+				continue // never used
 			}
-			if !laterUnconditional {
-				return false
+			// Both used: nc and oc hold; earlier conditions of each list
+			// fail, which must not include nc or oc.
+			if mustFail(oldFirst, nc, i) || mustFail(newFirst, oc, j) {
+				continue
+			}
+			if !lineNoWider(after[j], before[i]) {
+				return true, true
 			}
 		}
-		if unconditional(after[k]) {
-			shadowed = true
-		}
 	}
-	return true
+	return true, false
 }
 
 // unkeyedValueOption reports whether lines hold an option value token

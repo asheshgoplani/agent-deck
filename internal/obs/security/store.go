@@ -150,7 +150,7 @@ func upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal, ca
 			if reappearKinds[s.Kind] && lastRun < prevRun && (change == "" || change == ChangeNarrowed) {
 				change, s.Severity = ChangeReappeared, ownSev
 			}
-			if s.Kind == KindAuthorizedKey && change == "" && unkeyedValueOption(s.Meta.KeyLines) {
+			if s.Kind == KindAuthorizedKey && (change == "" || change == ChangeNarrowed) && unkeyedValueOption(s.Meta.KeyLines) {
 				change, s.Severity = ChangeUnverified, SeverityHigh
 			}
 			raised := change != ""

@@ -32,16 +32,15 @@ func TestRejectedLineBecomingAcceptedAlerts(t *testing.T) {
 }
 
 // sshd's a2port and a2tun read numbers with strtonum (leading "+" and
-// space allowed) and a2port falls back to a service name: such options are
-// accepted, so a forced command next to them is known.
+// space allowed). a2port also takes a service name, but the services
+// database is not read here: a name-shaped port, like port 0 (refused by
+// handle_permit), makes the line count as rejected, on the safe side.
 func TestPortAndTunnelValuesAsSSHDReadsThem(t *testing.T) {
 	for _, opts := range []string{
-		`permitopen="localhost:http",command="x"`,
 		`permitopen="localhost:+22",command="x"`,
 		`permitlisten="+8080",command="x"`,
-		`permitlisten="ssh",command="x"`,
+		`permitlisten=" 22",command="x"`,
 		`tunnel="+1",command="x"`,
-		`permitopen="h:0",command="x"`,
 	} {
 		if !optionsValid(opts) {
 			t.Errorf("%s: sshd accepts these options", opts)
@@ -49,6 +48,9 @@ func TestPortAndTunnelValuesAsSSHDReadsThem(t *testing.T) {
 	}
 	for _, opts := range []string{
 		`permitopen="localhost:",command="x"`,
+		`permitopen="localhost:http",command="x"`,
+		`permitlisten="ssh",command="x"`,
+		`permitopen="h:0",command="x"`,
 		`permitopen="localhost:99999",command="x"`,
 		`tunnel="-1",command="x"`,
 		`tunnel="x1",command="x"`,

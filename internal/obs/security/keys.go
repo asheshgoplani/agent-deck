@@ -544,7 +544,12 @@ func validOptionPort(p string) bool {
 	if p == "*" {
 		return true
 	}
-	return strtonumOK(p, 0, 65535) || maybeServiceName(p)
+	// a2port also resolves a service name (getservbyname); the services
+	// database is not read here, so a name is not taken as valid: the line
+	// then counts as rejected, which keeps it from shadowing later lines
+	// and makes a forced command on it unknown, both on the safe side.
+	// handle_permit refuses port 0.
+	return strtonumOK(p, 1, 65535)
 }
 
 // strtonumOK mirrors OpenBSD strtonum over strtoll in base 10: optional
@@ -559,23 +564,6 @@ func strtonumOK(s string, lo, hi int64) bool {
 		return false
 	}
 	return n >= lo && n <= hi
-}
-
-// maybeServiceName reports whether p could be a service name a2port
-// resolves with getservbyname. The services database is not read: any
-// name-shaped value is taken as valid, which errs toward accepting options
-// (the forced flag stays known) rather than calling a working line rejected.
-func maybeServiceName(p string) bool {
-	if p == "" || !(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z') {
-		return false
-	}
-	for i := 0; i < len(p); i++ {
-		c := p[i]
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '+') {
-			return false
-		}
-	}
-	return true
 }
 
 // sshFlagOptions and sshValueOptions are the authorized_keys options sshd

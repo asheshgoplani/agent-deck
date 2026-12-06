@@ -121,8 +121,9 @@ func keyLineCases() []keyLineCase {
 		{name: "permitopen without port", line: `permitopen="host",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "permitopen port out of range", line: `permitopen="h:99999",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "permitlisten bad port", line: `permitlisten="h:a/b",command="x" ` + k, ok: true, forced: true, badOpts: true},
-		// a2port falls back to getservbyname: a name-shaped port is taken as valid.
-		{name: "permitlisten service-name port", line: `permitlisten="h:abc",command="x" ` + k, ok: true, forced: true},
+		// a2port falls back to getservbyname, which is not read here: a
+		// name-shaped port counts as rejected (on the safe side).
+		{name: "permitlisten service-name port", line: `permitlisten="h:abc",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "expiry-time with time and Z", line: `expiry-time="20300101123000Z",command="x" ` + k, ok: true, forced: true},
 		{name: "expiry-time with minutes", line: `expiry-time="203001011230",command="x" ` + k, ok: true, forced: true},
 		{name: "permitopen IPv6 and wildcard port", line: `permitopen="[::1]:*",command="x" ` + k, ok: true, forced: true},
@@ -335,6 +336,13 @@ func FuzzParseAuthorizedKeysLine(f *testing.F) {
 		}
 		for _, s := range mergeAuthorizedKeys(nil, map[string]*keyState{}, []byte(line), "~/.ssh/authorized_keys", fixtureDigestKey) {
 			checkKeyLineTokens(t, s.Meta.KeyLines)
+			if changed, _ := keyLinesChange(s.Meta.KeyLines, s.Meta.KeyLines); changed {
+				t.Fatalf("lines differ from themselves: %v", s.Meta.KeyLines)
+			}
+			if _, widened := keyLinesChange(nil, s.Meta.KeyLines); !widened {
+				t.Fatalf("a key from nothing must widen: %v", s.Meta.KeyLines)
+			}
+			_, _ = keyLinesChange(s.Meta.KeyLines, nil)
 		}
 	})
 }

@@ -57,7 +57,8 @@ line's options (it then grants nothing; its digest covers the whole options
 field, so any edit to such a line, including the one that makes sshd accept
 it, is a widening). Ports in `permitopen=`/`permitlisten=` and `tunnel=` are
 read as sshd's `a2port`/`a2tun` read them (leading `+` or white space allowed;
-a name-shaped port is taken as a service name). Grants: each `environment=`,
+port 0 is refused). A service-name port is not resolved (the services database
+is not read), so such a line counts as rejected, on the safe side. Grants: each `environment=`,
 `cert-authority`, `no-touch-required`, and each on-by-default permission left on
 after `restrict`, `no-<flag>` and `<flag>` in order (`agent-forwarding`,
 `port-forwarding`, `pty`, `user-rc`, `x11-forwarding`). An option value appears
@@ -74,34 +75,31 @@ its digest. Without a key the tokens carry no values and value changes cannot be
 seen: the `authorized_keys` probe is `unavailable` with the reason "option
 values not compared: no digest key" (its keys are still listed and a new key
 still alerts), and every key with option values is returned as `high` with
-`change` = `unverified` on every run until a key is configured.
+`change` = `unverified` on every run until a key is configured, also in a run
+where it otherwise looks narrowed.
 
 The signal is keyed by fingerprint, so its row stays the same when the options
 change, but `Upsert` compares the class and the lines with the stored ones.
-sshd uses the first line, in file order, whose `from=` and `expiry-time=` let
-the login through, so the lines are compared in order. A change is a narrowing,
-returned as `info` with `change` = `narrowed`, only when the class did not widen
-and the lines changed in one of these ways:
-
-- same number of lines, each no wider than the line it replaces (a line is no
-  wider when it keeps every restriction, with the same value, and adds no
-  grant);
-- lines removed, the rest in the same order: each removed line was already
-  behind an unconditional line (no `from=`, no `expiry-time=`, not
-  cert-authority, options sshd accepts), or every later remaining line is no
-  wider than it;
-- lines inserted, the rest in the same order: each inserted line is behind an
-  unconditional line, or it is no wider than every later line and a later line
-  is unconditional.
-
-Every other change is a widening and returns the key again as `high` with
-`change` = `widened`: the class lost a restriction or gained `cert-authority`;
-a line lost a restriction or a restriction value changed (another forced
-command, `from=` or `expiry-time=`) or it gained a grant; lines were reordered;
-an earlier restricted line was removed so a wider later line applies; a line
-was added that sources may reach first. The comparison is against the last run,
-so widening again after a narrowing alerts again. A stored row that cannot be
-decoded, or one without `key_lines`, counts as widened.
+sshd uses the first line, in file order, whose condition lets the login
+through: `from=`, `expiry-time=` and `principals=` (a non-matching one makes
+sshd move on to the next line), options sshd rejects (the line is skipped), and
+`cert-authority` (the line matches certificates, not the key). The conditions
+are only digests, so the comparison takes each distinct condition as true or
+false independently (more combinations than a real login can meet) and checks
+every combination: the change is a widening when, for some combination, the
+line a login gets now is wider than the line it got before (it lacks a
+restriction the old line had, including one whose value changed, or has a grant
+the old line lacked), or a login gets a line now and got none before. Lines
+with the same condition hold or fail together in both lists. So reordering
+lines, removing an earlier restricted line, adding `from=` or `expiry-time=` to
+a line that shadowed a wider one, or adding a line a login can reach first, is a
+widening and returns the key again as `high` with `change` = `widened`, as is a
+class that lost a restriction or gained `cert-authority`. Any other change is a
+narrowing, returned as `info` with `change` = `narrowed`. A key with more than
+about a million line pairs to compare counts as widened. The comparison is
+against the last run, so widening again after a narrowing alerts again. A
+stored row that cannot be decoded, or one without `key_lines`, counts as
+widened.
 
 ### secret_file_mode keys
 
