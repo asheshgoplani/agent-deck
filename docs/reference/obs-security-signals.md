@@ -59,7 +59,11 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
 - a type field that is not exactly the blob's own type or one of sshd's
   aliases for it (`rsa-sha2-256`/`512` and their `-cert-v01@openssh.com`
   forms, `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`); there is no prefix
-  rule, so `webauthn-ssh-ed25519` is uncertain, not a line of the real key.
+  rule, so `webauthn-ssh-ed25519` is uncertain, not a line of the real key;
+- any line of an authorized_keys file that sshd with `StrictModes` may skip:
+  the file, or a directory from its own up to home, is group or world
+  writable or owned by someone other than the user and root (sshd then goes
+  on to the next file, so its lines must not shadow `authorized_keys2`).
 
 An uncertain line makes the key's forced state unknown (`forced_command` left
 out), makes any change to that key a widening (`high`, never `info`), and never
@@ -82,7 +86,9 @@ for a restriction, `g:<name>` for a grant. Restrictions: `command`, `from`,
 `expiry-time`, `principals`, `tunnel`, `permitopen` and `permitlisten` (allow
 lists: `r:<name>` marks that the line has one and each entry is a
 `p:<name>=<digest>` token; a line whose entries are a subset of another line's
-is no wider), `verify-required`, and `uncertain` for a line the fail-safe rule
+is no wider), `verify-required`, `restrict` (it also sets sshd's restricted
+flag, which refuses tunnel forwarding and covers future restrictions, and no
+per-flag option turns it back on), and `uncertain` for a line the fail-safe rule
 below covers (its digest covers the whole raw line, so any edit to it changes
 the token). Ports in `permitopen=`/`permitlisten=` and `tunnel=` are
 read as sshd's `a2port`/`a2tun` read them (leading `+` or white space allowed;

@@ -58,7 +58,7 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 	index := map[string]*keyState{}
 	for _, name := range authorizedKeysFiles {
 		display := "~/.ssh/" + name
-		data, err := readAuthorizedKeys(env.Home, filepath.Join(env.Home, ".ssh", name))
+		data, skippable, err := readAuthorizedKeys(env.Home, filepath.Join(env.Home, ".ssh", name))
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -82,7 +82,7 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 				Meta:     Meta{Path: display, Note: NoteSymlinkOutsideHome},
 			})
 		}
-		signals = mergeAuthorizedKeys(signals, index, data, display, env.DigestKey)
+		signals = mergeAuthorizedKeysFile(signals, index, data, display, env.DigestKey, skippable)
 	}
 	if firstErr == nil && len(env.DigestKey) == 0 && len(index) > 0 {
 		firstErr = errNoDigestKey
@@ -97,48 +97,92 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 // the open descriptor, so a path swapped for a link or a FIFO after the
 // check is never read and cannot block. A path that is not a regular file
 // (a FIFO, a directory) is skipped, as sshd skips it.
-func readAuthorizedKeys(home, path string) ([]byte, error) {
+//
+// skippable reports a file sshd with StrictModes may refuse (see
+// strictModesMayRefuse): its lines are then uncertain.
+func readAuthorizedKeys(home, path string) (data []byte, skippable bool, err error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if isMissing(err) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("checking authorized_keys: %w", err)
+		return nil, false, fmt.Errorf("checking authorized_keys: %w", err)
 	}
 	if !underAny(homeRoots(home), resolved) {
-		return nil, errAuthorizedKeysOutsideHome
+		return nil, false, errAuthorizedKeysOutsideHome
 	}
 	f, err := openNoFollow(resolved)
 	if isMissing(err) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("opening authorized_keys: %w", err)
+		return nil, false, fmt.Errorf("opening authorized_keys: %w", err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return nil, nil
+		return nil, false, nil
 	}
 	// O_NOFOLLOW guards only the last component: a parent directory
 	// swapped for a link between the check and the open could point the
 	// open elsewhere. Resolve again and require the same file, in home.
 	if err := verifyOpened(home, path, fi); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
+	skippable = strictModesMayRefuse(home, resolved, fi)
+	data, err = io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading authorized_keys: %w", err)
+		return nil, skippable, fmt.Errorf("reading authorized_keys: %w", err)
 	}
 	if len(data) <= maxAuthorizedKeysSize {
-		return data, nil
+		return data, skippable, nil
 	}
 	// Drop the (possibly cut) last line: only whole lines are parsed.
 	data = data[:maxAuthorizedKeysSize]
 	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
-		return data[:i], errAuthorizedKeysTooLarge
+		return data[:i], skippable, errAuthorizedKeysTooLarge
 	}
-	return nil, errAuthorizedKeysTooLarge
+	return nil, skippable, errAuthorizedKeysTooLarge
+}
+
+// strictModesMayRefuse reports whether sshd with StrictModes may skip the
+// authorized_keys file fi (at resolved): the file, or a directory from its
+// own up to home, is group or world writable or owned by someone other
+// than this user or root (sshd's safe_path), or its owner or mode cannot
+// be read. sshd then goes on to the next file, so the file's lines must
+// not be taken to shadow later ones (fail-safe rule).
+func strictModesMayRefuse(home, resolved string, fi os.FileInfo) bool {
+	if unsafeOwnerOrMode(fi) {
+		return true
+	}
+	roots := homeRoots(home)
+	for dir := filepath.Dir(resolved); ; dir = filepath.Dir(dir) {
+		di, err := os.Stat(dir)
+		if err != nil || unsafeOwnerOrMode(di) {
+			return true
+		}
+		for _, r := range roots {
+			if dir == r {
+				return false
+			}
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return false
+		}
+	}
+}
+
+// unsafeOwnerOrMode is sshd's per-path StrictModes test: a 022 mode bit,
+// or an owner other than this user and root.
+func unsafeOwnerOrMode(fi os.FileInfo) bool {
+	if fi.Mode().Perm()&0o022 != 0 {
+		return true
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return true
+	}
+	return st.Uid != 0 && int64(st.Uid) != int64(os.Getuid())
 }
 
 // errAuthorizedKeysChanged reports an authorized_keys path that resolved
@@ -327,6 +371,12 @@ func (st *keyState) forcedCommand() *bool {
 // index tracks each fingerprint's signal, forced-command state and option
 // lines. digestKey keys the option-value digests (nil: no values).
 func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte) []Signal {
+	return mergeAuthorizedKeysFile(signals, index, data, display, digestKey, false)
+}
+
+// mergeAuthorizedKeysFile is mergeAuthorizedKeys for one file; skippable
+// (a file sshd with StrictModes may refuse) makes every line uncertain.
+func mergeAuthorizedKeysFile(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte, skippable bool) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -339,7 +389,7 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		// sshd skips only spaces and tabs before a line; any other leading
 		// white space (\v, \f, \r, U+00A0, U+0085) is part of what it
 		// parses, so this parser cannot be sure it reads the line the same.
-		if afterTabs := strings.TrimLeft(raw, " \t"); strings.TrimLeftFunc(afterTabs, unicode.IsSpace) != afterTabs {
+		if afterTabs := strings.TrimLeft(raw, " \t"); strings.TrimLeftFunc(afterTabs, unicode.IsSpace) != afterTabs || skippable {
 			e.uncertain = true
 		}
 		st, dup := index[e.fingerprint]

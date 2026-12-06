@@ -219,7 +219,7 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 	t.Helper()
 	known := map[string]bool{"command": true, "from": true, "expiry-time": true, "principals": true, "tunnel": true,
 		"permitopen": true, "permitlisten": true, "environment": true, "cert-authority": true, "no-touch-required": true,
-		"verify-required": true, "uncertain": true}
+		"verify-required": true, "uncertain": true, "restrict": true}
 	for _, f := range permissionFlags {
 		known[f] = true
 	}

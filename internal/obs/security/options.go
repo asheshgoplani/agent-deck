@@ -146,6 +146,10 @@ func lineTokens(opts string, uncertain bool, rawLine string, key []byte) []strin
 				for f := range perm {
 					perm[f] = false
 				}
+				// restrict also sets sshd's restricted flag (no tunnel
+				// forwarding, future restrictions), which no per-flag
+				// option turns back on.
+				toks = append(toks, "r:restrict")
 			case "cert-authority":
 				certAuth = true
 			case "no-touch-required":
