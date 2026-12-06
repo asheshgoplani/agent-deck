@@ -1,6 +1,7 @@
 package send
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -63,6 +64,50 @@ type PromptGates struct {
 	ClaudeComposer      bool // IsClaudeCompatible tools: require ❯ composer line
 	CodexPrompt         bool // IsCodexCompatible tools: require codex>/› prompt
 	AntigravityComposer bool // IsAntigravityCompatible tools: require the composer, not a menu
+
+	// RefuseOpenMenu (with CodexPrompt) makes an open Codex menu or dialog
+	// end the wait with ErrMenuOpen at the point the session would otherwise
+	// read ready, instead of waiting for the operator to answer it. Set for
+	// a guarded `session send` (--require-input-prompt), which refuses rather
+	// than waits. The launch kickoff leaves it unset: it waits for a startup
+	// dialog to clear, then types once (issue #3463).
+	RefuseOpenMenu bool
+}
+
+// ErrMenuOpen is returned (wrapped) by WaitForAgentReady when
+// PromptGates.RefuseOpenMenu is set and the pane shows an open menu or
+// dialog. Nothing has been typed when it is returned.
+var ErrMenuOpen = errors.New("interactive menu open")
+
+// errMenuOpenNoKeys is the ErrMenuOpen WaitForAgentReady returns.
+var errMenuOpenNoKeys = fmt.Errorf("%w: input prompt unavailable; no keys typed", ErrMenuOpen)
+
+// codexPane is what a codex pane offers a sender.
+type codexPane int
+
+const (
+	codexPaneNotReady codexPane = iota // no composer (busy, drawing, unreadable)
+	codexPaneComposer                  // the composer, no menu open
+	codexPaneMenu                      // a picker or dialog is open
+)
+
+func classifyCodexPane(content string) codexPane {
+	if tmux.CodexMenuOpen(content) {
+		return codexPaneMenu
+	}
+	if tmux.NewPromptDetector("codex").HasPrompt(content) {
+		return codexPaneComposer
+	}
+	return codexPaneNotReady
+}
+
+// captureCodexPane classifies a fresh capture; an unreadable pane is not ready.
+func captureCodexPane(target AgentReadyChecker) codexPane {
+	raw, err := target.CapturePaneFresh()
+	if err != nil {
+		return codexPaneNotReady
+	}
+	return classifyCodexPane(tmux.StripANSI(raw))
 }
 
 // WaitForAgentReady waits until the agent accepts keyboard input.
@@ -85,6 +130,8 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 	sawActive := false
 	readyCount := 0
 	startupPromptSeen := 0
+	startupMenuSeen := 0
+	codex := gates.CodexPrompt || strings.EqualFold(tool, "codex")
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		time.Sleep(pollInterval)
@@ -95,12 +142,39 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 			// prompt is still up. Only an unbroken run of sightings counts,
 			// so an unreadable poll restarts it rather than carrying it.
 			startupPromptSeen = 0
+			startupMenuSeen = 0
 			readyCount = 0
 			continue
 		}
 
 		// Startup-window bypass: prompt visible in pane but GetStatus still
 		// "starting" because prompt detection only runs on activity changes.
+		if status == "starting" && codex {
+			// One capture answers both questions. A menu seen on as many
+			// polls in a row as a prompt needs ends a guarded wait.
+			switch captureCodexPane(target) {
+			case codexPaneComposer:
+				startupMenuSeen = 0
+				startupPromptSeen++
+				if startupPromptSeen >= startupPromptConfirmations {
+					time.Sleep(300 * time.Millisecond)
+					return nil
+				}
+			case codexPaneMenu:
+				startupPromptSeen = 0
+				if gates.RefuseOpenMenu {
+					startupMenuSeen++
+					if startupMenuSeen >= startupPromptConfirmations {
+						return errMenuOpenNoKeys
+					}
+				}
+			default:
+				startupPromptSeen = 0
+				startupMenuSeen = 0
+			}
+			readyCount = 0
+			continue
+		}
 		if status == "starting" {
 			if paneShowsReadyPrompt(target, tool, gates) {
 				startupPromptSeen++
@@ -121,6 +195,7 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 		// Out of the startup window. A later return to "starting" is a fresh
 		// startup, not a continuation of the run we were counting.
 		startupPromptSeen = 0
+		startupMenuSeen = 0
 
 		if status == "active" {
 			sawActive = true
@@ -150,10 +225,16 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 				}
 			}
 			if gates.CodexPrompt {
-				if rawContent, captureErr := target.CapturePaneFresh(); captureErr == nil {
-					if !codexComposerReady(tmux.StripANSI(rawContent)) {
-						continue
+				// An unreadable pane is not a composer: the kickoff and its
+				// Enter must never land on a dialog nobody saw.
+				switch captureCodexPane(target) {
+				case codexPaneMenu:
+					if gates.RefuseOpenMenu {
+						return errMenuOpenNoKeys
 					}
+					continue
+				case codexPaneNotReady:
+					continue
 				}
 			}
 			if tool == "cursor" {
@@ -166,6 +247,21 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 				}
 			}
 			time.Sleep(300 * time.Millisecond)
+			if gates.CodexPrompt {
+				// A second sighting, 300ms after the first and just before
+				// the caller types. One frame without a dialog's footer row
+				// (a capture taken mid-redraw) reads as a composer; the
+				// dialog is back on the next frame.
+				switch captureCodexPane(target) {
+				case codexPaneComposer:
+					return nil
+				case codexPaneMenu:
+					if gates.RefuseOpenMenu {
+						return errMenuOpenNoKeys
+					}
+				}
+				continue
+			}
 			return nil
 		}
 	}
@@ -202,9 +298,12 @@ func paneShowsReadyPrompt(target AgentReadyChecker, tool string, gates PromptGat
 // trust, update) draw their selected option as "› 1. ...", which the prompt
 // check alone reads as the "› " composer; typing a message there and pressing
 // Enter would pick that option (issue #3463).
+//
+// It asks tmux.CodexMenuOpen rather than the substate, where a usage-limit or
+// auth banner outranks the menu: the model-switch picker is drawn under such
+// a banner.
 func codexComposerReady(content string) bool {
-	detector := tmux.NewPromptDetector("codex")
-	return detector.HasPrompt(content) && detector.ClassifySubstate(content) != tmux.SubstateInteractiveMenu
+	return classifyCodexPane(content) == codexPaneComposer
 }
 
 func paneLooksBusy(content string) bool {

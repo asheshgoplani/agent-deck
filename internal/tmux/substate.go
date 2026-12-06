@@ -349,6 +349,15 @@ var codexDialogFooterRows = []string{
 	"press enter to continue",
 }
 
+// CodexMenuOpen reports whether a codex pane (ANSI stripped) shows an open
+// picker or dialog. Unlike ClassifySubstate it does not rank the menu below a
+// usage-limit or auth banner: the model-switch picker is drawn under such a
+// banner, and keys typed there still pick an option. Readiness and the send
+// guard ask this question, not the prioritised substate.
+func CodexMenuOpen(content string) bool {
+	return hasCodexInteractiveMenu(content)
+}
+
 // hasCodexInteractiveMenu reports whether a codex pane shows an open picker,
 // scoped to the recent tail like the Claude check.
 func hasCodexInteractiveMenu(content string) bool {
