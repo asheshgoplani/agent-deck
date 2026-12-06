@@ -2,13 +2,14 @@ package fleet
 
 import (
 	"errors"
-	"fmt"
 	"math"
 	"os"
-	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // ViewSchemaV1 is the value of View.Schema.
@@ -51,6 +52,9 @@ type Box struct {
 	// saw, new or not.
 	SecurityHigh  int        `json:"security_high"`
 	SecurityRunAt *time.Time `json:"security_run_at,omitempty"`
+	// Error is a fixed reason (RejectReasons) when the box has no usable
+	// record: today only the local box (AddLocalError).
+	Error string `json:"error,omitempty"`
 }
 
 // BoxSignal is one unsafe signal and the box it came from.
@@ -63,32 +67,57 @@ type BoxSignal struct {
 type FleetTotals struct {
 	Boxes        int   `json:"boxes"`
 	StaleBoxes   int   `json:"stale_boxes"`
+	ErrorBoxes   int   `json:"error_boxes"`
 	Sessions     int   `json:"sessions"`
 	WithUsage    int   `json:"with_usage"`
 	WithoutUsage int   `json:"without_usage"`
 	Usage        Usage `json:"usage"`
 }
 
-// LoadProblem is a snapshot file that could not be used.
+// LoadProblem is a snapshot file that could not be used: its name (or
+// InvalidFileName when the name is not a plain box name) and a fixed
+// reason from RejectReasons. Nothing the file held is shown.
 type LoadProblem struct {
 	File   string `json:"file"`
 	Reason string `json:"reason"`
 }
 
-// LoadDir reads every regular "*.json" file directly in dir as a snapshot.
-// A missing dir is an empty fleet. Subdirectories are skipped; a symlink, a
-// FIFO or device, an oversized file or one that does not parse is a
-// LoadProblem, never a failure of the whole view. Only the directory
-// listing failing is an error. No network: the files are what an ops
-// collector copied here.
+// InvalidFileName stands in for a fleet file name that is not a plain
+// "<box>.json" name.
+const InvalidFileName = "(invalid-name)"
+
+// fileNameRe is a fleet file name LoadProblem may show.
+var fileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$`)
+
+// LoadDir reads every "*.json" entry directly in dir as a snapshot. A
+// missing dir is an empty fleet. dir itself must not be a symlink (a
+// RejectError otherwise); it is opened once and every entry is opened
+// relative to it without following a symlink. Subdirectories and dot
+// files are skipped. A symlinked, non-regular, foreign-owned, group- or
+// world-accessible, oversized or invalid file is a LoadProblem with a
+// fixed reason and counts for nothing; it never fails the whole view.
+// No network: the files are what an ops collector copied here.
 func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
-	}
+	dfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reading fleet dir %s: %w", dir, err)
+		if errors.Is(err, unix.ENOENT) {
+			return nil, nil, nil
+		}
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			if info, lerr := os.Lstat(dir); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				return nil, nil, reject(ReasonSymlink)
+			}
+			return nil, nil, reject(ReasonNotRegular)
+		}
+		return nil, nil, reject(ReasonUnreadable)
 	}
+	d := os.NewFile(uintptr(dfd), dir)
+	defer d.Close()
+	entries, err := d.ReadDir(-1)
+	if err != nil {
+		return nil, nil, reject(ReasonUnreadable)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	var snaps []*Snapshot
 	var problems []LoadProblem
 	for _, e := range entries {
@@ -96,9 +125,13 @@ func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
 		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") || e.IsDir() {
 			continue
 		}
-		snap, err := ReadSnapshot(filepath.Join(dir, name))
+		shown := name
+		if !fileNameRe.MatchString(name) {
+			shown = InvalidFileName
+		}
+		snap, err := readAt(dfd, name)
 		if err != nil {
-			problems = append(problems, LoadProblem{File: name, Reason: problemReason(err)})
+			problems = append(problems, LoadProblem{File: shown, Reason: reasonOf(err)})
 			continue
 		}
 		snaps = append(snaps, snap)
@@ -106,13 +139,37 @@ func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
 	return snaps, problems, nil
 }
 
-// problemReason is a short reason that names no path.
-func problemReason(err error) string {
-	var pe *os.PathError
-	if errors.As(err, &pe) {
-		return pe.Op + ": " + pe.Err.Error()
+// readAt opens name relative to the directory fd without following a
+// symlink or blocking on a FIFO, then reads and validates it.
+func readAt(dfd int, name string) (*Snapshot, error) {
+	fd, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, openReject(err)
 	}
-	return err.Error()
+	data, err := readPrivateFD(fd, name)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSnapshot(data)
+}
+
+// AddLocalError puts this box into the view as an error with a fixed
+// reason (from RejectReasons), when its own record could not be built or
+// was refused. It has no sessions and no numbers; no cached snapshot
+// stands in for it.
+func (v *View) AddLocalError(box, profile, reason string) {
+	if !boxNameRe.MatchString(box) {
+		box = "local"
+	}
+	if !validOptionalID(profile) {
+		profile = ""
+	}
+	if !set(RejectReasons()...)[reason] {
+		reason = ReasonLocalBuildFailed
+	}
+	v.Boxes = append([]Box{{Box: box, Profile: profile, Local: true, Error: reason, ByStatus: []StatusCount{}}}, v.Boxes...)
+	v.Totals.Boxes++
+	v.Totals.ErrorBoxes++
 }
 
 // Merge builds the fleet view of the local snapshot (nil when there is
@@ -243,6 +300,7 @@ func addTokens(sum, w *Tokens) *Tokens {
 	sum.CacheWrite = satAdd(sum.CacheWrite, w.CacheWrite)
 	sum.Events = satAdd(sum.Events, w.Events)
 	sum.CostMicrodollars = satAdd(sum.CostMicrodollars, w.CostMicrodollars)
+	sum.UnpricedTokens = satAdd(sum.UnpricedTokens, w.UnpricedTokens)
 	return sum
 }
 

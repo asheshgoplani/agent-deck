@@ -10,10 +10,12 @@
 // without updating the reviewed golden list. Only numbers and metadata are
 // ever copied out of a stats.Report: never prompt text, tool input or
 // output, transcript lines or paths, file contents, env values or key
-// material. Descriptions and "working on" are never copied (they may hold
-// text an auto-namer took from a prompt). Titles, groups and branches are
-// owner_redacted: they are left empty unless the owner opts in ([observability]
-// snapshot_titles = true), and even then pass the trace scrubber.
+// material. Titles, "working on", descriptions, group names, branch names
+// and substates are never in a snapshot, and there is no opt-in: the
+// snapshot is ids, tool, status enum and times, account slot, a project
+// path class, numbers, error-kind and link enums, PR numbers and security
+// signal enums with counts. Every string is held to a strict allow-list
+// (Validate) when the snapshot is written and again when it is read.
 package fleet
 
 import (
@@ -34,12 +36,10 @@ const (
 	ClassNumber = "number"
 	// ClassTime: a timestamp.
 	ClassTime = "time"
-	// ClassPathClass: a path reduced to "~/<last two segments>" form, so no
-	// user name or full tree leaves the box.
+	// ClassPathClass: a path reduced to "~/<last two segments>" under the
+	// box's home, or "(outside-home)", so no user name or full tree leaves
+	// the box.
 	ClassPathClass = "path_class"
-	// ClassOwnerRedacted: user-written free text (titles, groups,
-	// branches). Empty unless the owner opted in; always scrubbed.
-	ClassOwnerRedacted = "owner_redacted"
 	// ClassContainer: a struct, pointer or slice whose own fields carry
 	// the classes.
 	ClassContainer = "container"
@@ -47,16 +47,13 @@ const (
 
 // Snapshot is the scrubbed record of one profile on one box.
 type Snapshot struct {
-	Schema  string    `json:"schema" privacy:"metadata"`
-	Box     string    `json:"box" privacy:"metadata"`
-	Profile string    `json:"profile" privacy:"metadata"`
-	TakenAt time.Time `json:"taken_at" privacy:"time"`
-	// TitlesIncluded says whether the owner_redacted fields were filled
-	// ([observability] snapshot_titles).
-	TitlesIncluded bool              `json:"titles_included" privacy:"metadata"`
-	Collect        *CollectRun       `json:"collect,omitempty" privacy:"container"`
-	Sessions       []SnapshotSession `json:"sessions" privacy:"container"`
-	Totals         SnapshotTotals    `json:"totals" privacy:"container"`
+	Schema   string            `json:"schema" privacy:"metadata"`
+	Box      string            `json:"box" privacy:"metadata"`
+	Profile  string            `json:"profile" privacy:"metadata"`
+	TakenAt  time.Time         `json:"taken_at" privacy:"time"`
+	Collect  *CollectRun       `json:"collect,omitempty" privacy:"container"`
+	Sessions []SnapshotSession `json:"sessions" privacy:"container"`
+	Totals   SnapshotTotals    `json:"totals" privacy:"container"`
 	// Security is nil when the box has no stored security signals.
 	Security *SnapshotSecurity `json:"security,omitempty" privacy:"container"`
 }
@@ -83,9 +80,8 @@ type SnapshotSession struct {
 	Tool        string     `json:"tool" privacy:"metadata"`
 	Status      string     `json:"status" privacy:"metadata"`
 	StatusSince *time.Time `json:"status_since,omitempty" privacy:"time"`
-	Substate    string     `json:"substate,omitempty" privacy:"metadata"`
 	Account     string     `json:"account,omitempty" privacy:"metadata"`
-	// Project is the project path as "~/<a>/<b>" (see ProjectClass).
+	// Project is the project path class (see ProjectClass).
 	Project      string     `json:"project" privacy:"path_class"`
 	Archived     bool       `json:"archived" privacy:"metadata"`
 	LastActivity *time.Time `json:"last_activity,omitempty" privacy:"time"`
@@ -94,12 +90,8 @@ type SnapshotSession struct {
 	Limit        *Limit     `json:"limit,omitempty" privacy:"container"`
 	Links        []Link     `json:"links,omitempty" privacy:"container"`
 	Errors       []Error    `json:"errors,omitempty" privacy:"container"`
-	// Owner-redacted: empty unless Snapshot.TitlesIncluded.
-	// There is no "working on" or description field: both may hold text
-	// an auto-namer took from a prompt, which the scrubber does not remove.
-	Title  string `json:"title,omitempty" privacy:"owner_redacted"`
-	Group  string `json:"group,omitempty" privacy:"owner_redacted"`
-	Branch string `json:"branch,omitempty" privacy:"owner_redacted"`
+	// There is no title, group, branch, substate, description or "working
+	// on" field: they are user-written or prompt-derived text.
 }
 
 // Usage is a session's token use in two windows; Known false means no
@@ -118,6 +110,9 @@ type Tokens struct {
 	CacheWrite       int64 `json:"cache_write" privacy:"number"`
 	Events           int64 `json:"events" privacy:"number"`
 	CostMicrodollars int64 `json:"cost_microdollars" privacy:"number"`
+	// UnpricedTokens are tokens of models with no known price (not in
+	// CostMicrodollars).
+	UnpricedTokens int64 `json:"unpriced_tokens" privacy:"number"`
 }
 
 // Limit is an account's plan usage.

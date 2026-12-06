@@ -6,35 +6,30 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
 // Options shapes FromReport.
 type Options struct {
-	// Home is the box user's home directory, for ProjectClass. Empty: no
-	// path is shown under "~".
+	// Home is the box user's own home directory, for ProjectClass. Empty
+	// (or not absolute): every project is OutsideHome.
 	Home string
-	// Titles fills the owner_redacted fields ([observability]
-	// snapshot_titles); they are scrubbed even then.
-	Titles bool
 }
 
 // FromReport copies the allow-listed part of a stats report into a
-// snapshot. It never copies the description or "working on" (either may
-// hold prompt text); it copies title, group and branch only if o.Titles,
-// and then only through the trace scrubber; project paths are reduced by
-// ProjectClass; links keep repo and number (no URL); security signals keep
-// kind, severity, change and times (no key, no metadata). Last, every
-// string is held to its privacy class (see sanitize).
+// snapshot. It never copies a title, description, "working on", group,
+// branch or substate; project paths are reduced by ProjectClass; links keep
+// kind, repo and number (no URL); security signals keep kind, severity,
+// change and times (no key, no metadata). Enum values outside their fixed
+// set become Unknown. Ids and slots are copied as they are: Validate (run
+// by WriteSnapshot) refuses the snapshot if one is not id-shaped.
 func FromReport(r *stats.Report, o Options) *Snapshot {
 	s := &Snapshot{
-		Schema:         SnapshotSchemaV1,
-		Box:            r.Box,
-		Profile:        r.Profile,
-		TakenAt:        r.GeneratedAt.UTC(),
-		TitlesIncluded: o.Titles,
-		Sessions:       make([]SnapshotSession, 0, len(r.Sessions)),
+		Schema:   SnapshotSchemaV1,
+		Box:      r.Box,
+		Profile:  r.Profile,
+		TakenAt:  r.GeneratedAt.UTC(),
+		Sessions: make([]SnapshotSession, 0, len(r.Sessions)),
 	}
 	for i := range r.Sessions {
 		s.Sessions = append(s.Sessions, snapshotSession(&r.Sessions[i], o))
@@ -47,8 +42,17 @@ func FromReport(r *stats.Report, o Options) *Snapshot {
 		Usage:        usage(r.Totals.Usage),
 		ByStatus:     make([]StatusCount, 0, len(r.Status.Counts)),
 	}
+	// Two unknown statuses both become Unknown: merge their counts.
+	byStatus := map[string]int{}
 	for _, c := range r.Status.Counts {
-		s.Totals.ByStatus = append(s.Totals.ByStatus, StatusCount{Status: c.Status, Sessions: c.Sessions})
+		st := enumOr(statusSet, c.Status)
+		if _, seen := byStatus[st]; !seen {
+			s.Totals.ByStatus = append(s.Totals.ByStatus, StatusCount{Status: st})
+		}
+		byStatus[st] += c.Sessions
+	}
+	for i := range s.Totals.ByStatus {
+		s.Totals.ByStatus[i].Sessions = byStatus[s.Totals.ByStatus[i].Status]
 	}
 	if sec := r.Security; sec != nil {
 		out := &SnapshotSecurity{
@@ -59,12 +63,11 @@ func FromReport(r *stats.Report, o Options) *Snapshot {
 			Unsafe:    make([]Signal, 0, len(sec.Unsafe)),
 		}
 		for _, u := range sec.Unsafe {
-			out.Unsafe = append(out.Unsafe, Signal{Kind: u.Kind, Severity: u.Severity, Change: u.Change,
-				FirstSeen: u.FirstSeen.UTC(), LastSeen: u.LastSeen.UTC()})
+			out.Unsafe = append(out.Unsafe, Signal{Kind: enumOr(sigKindSet, u.Kind), Severity: enumOr(severitySet, u.Severity),
+				Change: enumOr(changeSet, u.Change), FirstSeen: u.FirstSeen.UTC(), LastSeen: u.LastSeen.UTC()})
 		}
 		s.Security = out
 	}
-	sanitize(s)
 	return s
 }
 
@@ -72,37 +75,35 @@ func snapshotSession(in *stats.Session, o Options) SnapshotSession {
 	out := SnapshotSession{
 		ID:           in.ID,
 		Tool:         in.Tool,
-		Status:       in.Status,
+		Status:       enumOr(statusSet, in.Status),
 		StatusSince:  utc(in.StatusSince),
-		Substate:     in.Substate,
 		Account:      in.Account,
-		Project:      ProjectClass(o.Home, in.ProjectPath),
+		Project:      ProjectClass(o.Home, projectPath(in)),
 		Archived:     in.Archived,
 		LastActivity: utc(in.LastActivity),
-		Billing:      in.Billing,
+		Billing:      enumOr(billingSet, in.Billing),
 		Usage:        usage(in.Usage),
 	}
 	if l := in.Limit; l != nil {
 		out.Limit = &Limit{FiveHourPct: l.FiveHourPct, SevenDayPct: l.SevenDayPct, Stale: l.Stale}
 	}
 	for _, l := range in.Links {
-		out.Links = append(out.Links, Link{Kind: l.Kind, Repo: l.Owner + "/" + l.Repo, Number: l.Number})
+		out.Links = append(out.Links, Link{Kind: enumOr(linkKindSet, l.Kind), Repo: l.Owner + "/" + l.Repo, Number: l.Number})
 	}
 	for _, e := range in.Errors {
-		out.Errors = append(out.Errors, Error{Kind: e.Kind, Count: e.Count, LastAt: e.LastAt.UTC()})
-	}
-	if o.Titles {
-		out.Title = ownerText(in.Title)
-		out.Group = ownerText(in.Group)
-		out.Branch = ownerText(in.Branch)
+		out.Errors = append(out.Errors, Error{Kind: enumOr(errKindSet, e.Kind), Count: e.Count, LastAt: e.LastAt.UTC()})
 	}
 	return out
 }
 
-// ownerText is an owner_redacted value: scrubbed of secret-shaped strings
-// and terminal control sequences.
-func ownerText(s string) string {
-	return termtext.Clean(trace.Scrub(s))
+// projectPath is the session's stored project path: the raw one when the
+// report was built in this process (ProjectClass reduces and scrubs it per
+// segment), else the cleaned one.
+func projectPath(in *stats.Session) string {
+	if raw := in.RawProjectPath(); raw != "" {
+		return raw
+	}
+	return in.ProjectPath
 }
 
 func usage(u stats.Usage) Usage {
@@ -114,7 +115,7 @@ func tokens(w *stats.TokenWindow) *Tokens {
 		return nil
 	}
 	return &Tokens{Input: w.Input, Output: w.Output, CacheRead: w.CacheRead, CacheWrite: w.CacheWrite,
-		Events: w.Events, CostMicrodollars: w.CostMicrodollars}
+		Events: w.Events, CostMicrodollars: w.CostMicrodollars, UnpricedTokens: w.UnpricedTokens}
 }
 
 func utc(t *time.Time) *time.Time {
@@ -125,58 +126,61 @@ func utc(t *time.Time) *time.Time {
 	return &u
 }
 
-// ProjectClass reduces a project path to a class token that names no user
-// and no full tree: under home "~", "~/<a>", "~/<a>/<b>" or "~/…/<a>/<b>"
-// (the last two segments); under another account's home (/home/<user> or
-// /Users/<user>) "/home/…" followed by the same form, so the user name is
-// never shown; elsewhere "/<a>/<b>" or "/…/<a>/<b>"; a relative path
-// "…/<a>/<b>". The path is cleaned first, so ".." cannot walk a path back
-// under home. The result is scrubbed.
+// ProjectClass reduces a project path to a class that names no user and
+// no full tree: under home (the box user's own home directory) "~",
+// "~/<a>" or "~/<a>/<b>" (the last two segments); anything else, including
+// another account's home, a relative path and a path that ".." walks out
+// of home, OutsideHome. Within a kept segment every character outside
+// [A-Za-z0-9._@-] becomes "_", and a segment of dots only becomes "_", so
+// the class always passes Validate. Each kept segment first passes the
+// trace scrubber, so a secret-shaped directory name shows as "_redacted_".
+// Empty path: "".
 func ProjectClass(home, path string) string {
 	if path == "" {
 		return ""
 	}
+	if home == "" || !filepath.IsAbs(home) || !filepath.IsAbs(path) {
+		return OutsideHome
+	}
+	home = filepath.ToSlash(filepath.Clean(home))
 	path = filepath.ToSlash(filepath.Clean(path))
-	if home != "" {
-		home = filepath.ToSlash(filepath.Clean(home))
-		if home != "/" && filepath.IsAbs(home) {
-			if path == home {
-				return "~"
-			}
-			if rel, ok := strings.CutPrefix(path, home+"/"); ok {
-				return trace.Scrub(lastTwo("~/", rel))
-			}
-		}
+	if home == "/" {
+		return OutsideHome
 	}
-	if strings.HasPrefix(path, "/") {
-		if path == "/" {
-			return "/"
-		}
-		rel := strings.TrimPrefix(path, "/")
-		for _, root := range []string{"home", "Users"} {
-			if rest, ok := strings.CutPrefix(rel, root+"/"); ok {
-				// rest is "<user>" or "<user>/<tree>": drop the user.
-				_, tree, _ := strings.Cut(rest, "/")
-				if tree == "" {
-					return "/" + root + "/…"
-				}
-				return trace.Scrub(lastTwo("/"+root+"/…/", tree))
-			}
-		}
-		return trace.Scrub(lastTwo("/", rel))
+	if path == home {
+		return "~"
 	}
-	if path == "." {
-		return "."
+	rel, ok := strings.CutPrefix(path, home+"/")
+	if !ok || rel == "" {
+		return OutsideHome
 	}
-	return trace.Scrub(lastTwo("", path))
+	segs := strings.Split(rel, "/")
+	if len(segs) > 2 {
+		segs = segs[len(segs)-2:]
+	}
+	for i, seg := range segs {
+		segs[i] = safeSegment(trace.Scrub(seg))
+	}
+	return "~/" + strings.Join(segs, "/")
 }
 
-// lastTwo joins prefix and the last two "/"-segments of rel, marking any
-// dropped segments with "…/".
-func lastTwo(prefix, rel string) string {
-	segs := strings.Split(rel, "/")
-	if len(segs) <= 2 {
-		return prefix + rel
+// safeSegment maps a path segment onto [A-Za-z0-9._@-]{1,128}.
+func safeSegment(seg string) string {
+	var b strings.Builder
+	for _, r := range seg {
+		if b.Len() >= 128 {
+			break
+		}
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '@', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
 	}
-	return prefix + "…/" + strings.Join(segs[len(segs)-2:], "/")
+	out := b.String()
+	if out == "" || strings.Trim(out, ".") == "" {
+		return "_"
+	}
+	return out
 }

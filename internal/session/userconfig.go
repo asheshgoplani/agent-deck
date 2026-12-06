@@ -6876,12 +6876,6 @@ type ObservabilitySettings struct {
 	// SecurityAlertHours is how long a new high security signal shows as
 	// UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24.
 	SecurityAlertHours int `toml:"security_alert_hours,omitzero"`
-	// SnapshotTitles puts session titles, groups and branches (scrubbed)
-	// into the snapshot `agent-deck stats collect` writes for the fleet
-	// view; "working on" and descriptions are never in it. Default false:
-	// the snapshot carries ids, tools, statuses, project path classes,
-	// numbers and kinds only.
-	SnapshotTitles bool `toml:"snapshot_titles,omitempty"`
 }
 
 // GetSecurityDays returns the security signal retention in days (after

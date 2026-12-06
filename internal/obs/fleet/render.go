@@ -42,6 +42,9 @@ func Render(w io.Writer, v *View, f stats.Format) error {
 	if t.StaleBoxes > 0 {
 		line += fmt.Sprintf(" (%d stale, older than %s)", t.StaleBoxes, time.Duration(v.StaleAfterSeconds)*time.Second)
 	}
+	if t.ErrorBoxes > 0 {
+		line += fmt.Sprintf(" (%d with an error)", t.ErrorBoxes)
+	}
 	line += fmt.Sprintf(", %d sessions, tokens today %s, tokens 7d %s, est. cost 7d %s",
 		t.Sessions, tokensOf(t.Usage, true), tokensOf(t.Usage, false), costOf(t.Usage))
 	if t.WithoutUsage > 0 {
@@ -58,6 +61,10 @@ func Render(w io.Writer, v *View, f stats.Format) error {
 		fresh := "fresh"
 		if x.Stale {
 			fresh = "stale"
+		}
+		if x.Error != "" {
+			rows = append(rows, []string{name, x.Profile, na, "error: " + x.Error, na, "-", na, na, na, "-"})
+			continue
 		}
 		high := "-"
 		if n := max(x.SecurityHigh, x.HighSignals); n > 0 {
@@ -163,10 +170,18 @@ func tokensOf(u Usage, today bool) string {
 	return compact(satAdd(w.Input, w.Output))
 }
 
+// costOf is the 7-day estimated cost; "+unpriced" (or "unpriced" alone)
+// flags tokens of models with no known price, never shown as $0.
 func costOf(u Usage) string {
 	w := window(u, false)
 	if w == nil {
 		return na
+	}
+	if w.UnpricedTokens > 0 {
+		if w.CostMicrodollars == 0 {
+			return "unpriced"
+		}
+		return fmt.Sprintf("$%.2f+unpriced", float64(w.CostMicrodollars)/1_000_000)
 	}
 	return fmt.Sprintf("$%.2f", float64(w.CostMicrodollars)/1_000_000)
 }

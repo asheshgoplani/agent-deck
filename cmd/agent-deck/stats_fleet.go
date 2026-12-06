@@ -35,11 +35,11 @@ One idempotent collector run for this profile, for the fleet view:
      agent-deck.snapshot/v1 record, numbers and metadata only
 
 The snapshot never carries prompt text, transcript lines or paths, file
-contents, env values or key material. Project paths are reduced to
-"~/<last two segments>". Descriptions and "working on" are never in it;
-titles, groups and branches are left out unless [observability]
-snapshot_titles = true, and are scrubbed even then. No network: an ops
-collector copies the file off the box.
+contents, env values or key material, and never a title, "working on",
+description, group, branch or substate. Project paths are reduced to
+"~/<last two segments>" under your home and "(outside-home)" elsewhere.
+Every field is checked against a strict allow-list before the file is
+written. No network: an ops collector copies the file off the box.
 
 Flags:
   --print   also write the snapshot JSON to stdout (nothing else on stdout)
@@ -154,7 +154,7 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 		run.Problems = append(run.Problems, "retention")
 	}
 
-	snap, err := localSnapshot(ctx, profile, obs, now)
+	snap, err := localSnapshot(ctx, profile, now)
 	if err != nil {
 		return nil, "", err
 	}
@@ -169,7 +169,7 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 
 // localSnapshot builds this profile's stats record read-only and reduces it
 // to the allow-listed snapshot.
-func localSnapshot(ctx context.Context, profile string, obs session.ObservabilitySettings, now time.Time) (*fleet.Snapshot, error) {
+func localSnapshot(ctx context.Context, profile string, now time.Time) (*fleet.Snapshot, error) {
 	report, err := buildStatsReport(ctx, profile, stats.Filter{}, now, nil)
 	if err != nil {
 		return nil, err
@@ -178,8 +178,16 @@ func localSnapshot(ctx context.Context, profile string, obs session.Observabilit
 	// must not make the written snapshot unreadable.
 	report.Box = fleet.BoxName(report.Box)
 	home, _ := os.UserHomeDir()
-	return fleet.FromReport(report, fleet.Options{Home: home, Titles: obs.SnapshotTitles}), nil
+	snap := fleet.FromReport(report, fleet.Options{Home: home})
+	if err := fleet.Validate(snap); err != nil {
+		return nil, err
+	}
+	return snap, nil
 }
+
+// listedTranscriptPaths finds the local transcript of each session (a
+// variable for tests).
+var listedTranscriptPaths = session.ListedTranscriptPaths
 
 // scanSessionLinks scans the transcript of every live (not archived) local
 // Claude or Codex session for links and error kinds into trace.db. It
@@ -189,24 +197,27 @@ func scanSessionLinks(ctx context.Context, storage *session.Storage, profileDir 
 	if err != nil {
 		return 0, 0, fmt.Errorf("loading sessions: %w", err)
 	}
-	live := instances[:0]
+	return scanLiveSessionLinks(ctx, instances, profileDir)
+}
+
+// linkScanTarget is one live session the link scanner supports, with its
+// transcript.
+type linkScanTarget struct {
+	id, tool, path string
+}
+
+// scanLiveSessionLinks scans the live sessions among instances. The
+// supported sessions with a transcript are picked first, and trace.db is
+// opened (and so created) only when there is at least one.
+func scanLiveSessionLinks(ctx context.Context, instances []*session.Instance, profileDir string) (int, int, error) {
+	var live []*session.Instance
 	for _, inst := range instances {
 		if inst != nil && inst.ArchivedAt.IsZero() {
 			live = append(live, inst)
 		}
 	}
-	paths := session.ListedTranscriptPaths(live)
-	if len(paths) == 0 {
-		return 0, 0, nil
-	}
-	st, err := trace.Open(trace.DBPath(profileDir))
-	if err != nil {
-		return 0, 0, fmt.Errorf("opening trace.db: %w", err)
-	}
-	defer st.Close()
-	roots := links.TranscriptRoots(session.RecallRoots())
-	scanned, failed := 0, 0
-	var errs []error
+	paths := listedTranscriptPaths(live)
+	var targets []linkScanTarget
 	for _, inst := range live {
 		path, ok := paths[inst]
 		if !ok || path == "" {
@@ -219,10 +230,24 @@ func scanSessionLinks(ctx context.Context, storage *session.Storage, profileDir 
 		case session.IsCodexCompatible(inst.Tool):
 			tool = "codex"
 		}
-		if !links.Supported(tool) {
+		if tool == "" || !links.Supported(tool) {
 			continue
 		}
-		if _, _, err := links.Scan(ctx, st.DB(), roots, links.Session{ID: inst.ID, Tool: tool, TranscriptPath: path}); err != nil {
+		targets = append(targets, linkScanTarget{id: inst.ID, tool: tool, path: path})
+	}
+	if len(targets) == 0 {
+		return 0, 0, nil
+	}
+	st, err := trace.Open(trace.DBPath(profileDir))
+	if err != nil {
+		return 0, 0, fmt.Errorf("opening trace.db: %w", err)
+	}
+	defer st.Close()
+	roots := links.TranscriptRoots(session.RecallRoots())
+	scanned, failed := 0, 0
+	var errs []error
+	for _, tg := range targets {
+		if _, _, err := links.Scan(ctx, st.DB(), roots, links.Session{ID: tg.id, Tool: tg.tool, TranscriptPath: tg.path}); err != nil {
 			failed++
 			if len(errs) < 3 {
 				errs = append(errs, err)
@@ -242,29 +267,37 @@ func scanSessionLinks(ctx context.Context, storage *session.Storage, profileDir 
 // <profile>/obs/fleet). It reads local files only: no SSH, no network.
 func runStatsFleet(w io.Writer, profile, from string, format stats.Format, now time.Time) error {
 	ctx := context.Background()
-	_, profileDir, err := resolveStatsProfileDir(profile)
+	resolved, profileDir, err := resolveStatsProfileDir(profile)
 	if err != nil {
 		return err
 	}
 	if from == "" {
 		from = filepath.Join(profileDir, "obs", fleetDirName)
 	}
-	var obs session.ObservabilitySettings
-	if cfg, _ := session.LoadUserConfig(); cfg != nil {
-		obs = cfg.Observability
-	}
-	local, err := localSnapshot(ctx, profile, obs, now)
-	if err != nil {
-		// Fall back to the last snapshot collect wrote.
-		if snap, rerr := fleet.ReadSnapshot(filepath.Join(profileDir, "obs", snapshotFileName)); rerr == nil {
-			local = snap
-		} else {
-			return err
-		}
+	// This box's record is built now. If that fails (or the record does
+	// not pass the snapshot allow-list), the local box is shown as an
+	// error with a fixed reason: a cached snapshot.json never stands in.
+	local, localErr := localSnapshot(ctx, profile, now)
+	if localErr != nil {
+		statsLog.Warn("stats_fleet_local_failed", slog.String("reason", localFailReason(localErr)))
 	}
 	others, problems, err := fleet.LoadDir(from)
 	if err != nil {
 		return err
 	}
-	return fleet.Render(w, fleet.Merge(local, others, problems, now, fleet.DefaultStaleAfter), format)
+	v := fleet.Merge(local, others, problems, now, fleet.DefaultStaleAfter)
+	if localErr != nil {
+		v.AddLocalError(fleet.BoxName(statsBoxName()), resolved, localFailReason(localErr))
+	}
+	return fleet.Render(w, v, format)
+}
+
+// localFailReason is the fixed reason for a failed local snapshot: the
+// allow-list's own reason, or local_build_failed.
+func localFailReason(err error) string {
+	var rej *fleet.RejectError
+	if errors.As(err, &rej) {
+		return rej.Reason
+	}
+	return fleet.ReasonLocalBuildFailed
 }

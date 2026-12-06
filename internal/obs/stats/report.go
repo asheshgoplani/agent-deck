@@ -132,6 +132,10 @@ type Session struct {
 	// Errors are the error kinds the session's transcript recorded, with
 	// counts. Kinds only, never the message.
 	Errors []ErrorCount `json:"errors,omitempty"`
+	// projectRaw is the stored project path before cleaning, for in-process
+	// consumers that reduce it further (the fleet snapshot's path class).
+	// Unexported: never in JSON or any rendered view.
+	projectRaw string
 }
 
 // Link is one GitHub link of a session.
@@ -306,3 +310,8 @@ type StatusCount struct {
 	// SecondsToday is nil without status history.
 	SecondsToday *int64 `json:"seconds_today"`
 }
+
+// RawProjectPath returns the session's stored project path before the
+// scrubber ran (which may redact a long path run as a whole). Only for
+// in-process reduction to a path class; never print it.
+func (s Session) RawProjectPath() string { return s.projectRaw }
