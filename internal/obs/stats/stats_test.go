@@ -978,3 +978,30 @@ func TestStatusHistoryIgnoresRowsAfterReportTime(t *testing.T) {
 		}
 	}
 }
+
+// A state.db that another program damaged (text in a number column) fails
+// the report, and the error quotes the stored value: that value is scrubbed
+// like every other stored string before it can reach stderr.
+func TestBuildErrorsAreScrubbed(t *testing.T) {
+	gh := "ghp_" + strings.Repeat("K9j8H7g6F5", 3) + "d4S3a2"
+	for _, tc := range []struct{ name, q string }{
+		{"instances.last_accessed", `UPDATE instances SET last_accessed = ? WHERE id = 's-gamma'`},
+		{"status_changes.changed_at", `UPDATE status_changes SET changed_at = ? WHERE id = 's-gamma'`},
+	} {
+		db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+			mustExec(t, db, tc.q, "token "+gh)
+		})
+		_, err := stats.Build(context.Background(), stats.Options{
+			DB: db, Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC,
+		})
+		if err == nil {
+			t.Fatalf("%s: Build accepted text in a number column", tc.name)
+		}
+		if strings.Contains(err.Error(), gh) {
+			t.Fatalf("%s: error carries the stored secret unscrubbed", tc.name)
+		}
+		if strings.Contains(err.Error(), "\x1b") {
+			t.Fatalf("%s: error carries an escape sequence", tc.name)
+		}
+	}
+}

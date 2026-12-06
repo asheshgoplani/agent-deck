@@ -142,7 +142,9 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 			return nil, err
 		}
 		if err := s.Collect(ctx, in, r); err != nil {
-			return nil, fmt.Errorf("building stats %s: %w", s.Name(), err)
+			// A database error can quote a stored value (text in a damaged
+			// number column), so its text is cleaned like stored strings.
+			return nil, fmt.Errorf("building stats %s: %s", s.Name(), cleanText(err.Error()))
 		}
 	}
 	return r, nil
