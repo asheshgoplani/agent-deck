@@ -149,7 +149,8 @@ func Open(path string) (*Store, error) {
 // writes to it: a new file is created 0600 (O_EXCL, so a file or link put
 // there first is never opened through), and SQLite gives its -wal and -shm
 // files the mode of the database file. An existing regular file is
-// tightened to 0600.
+// tightened to 0600 (a failure stops the open); anything else at the path,
+// such as a symlink, is refused.
 func createPrivate(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
@@ -162,8 +163,18 @@ func createPrivate(path string) error {
 	if !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("trace: create: %w", err)
 	}
-	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm() != 0o600 {
-		_ = os.Chmod(path, 0o600)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("trace: stat: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		// SQLite would follow a symlink and use its target.
+		return fmt.Errorf("trace: %s is not a regular file", filepath.Base(path))
+	}
+	if info.Mode().Perm() != 0o600 {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return fmt.Errorf("trace: chmod: %w", err)
+		}
 	}
 	return nil
 }
