@@ -591,6 +591,8 @@ type Session struct {
 	// client on a host that just failed to answer one.
 	captureSkipUntil time.Time
 	captureSf        singleflight.Group // Deduplicates concurrent CapturePane subprocess calls
+	// A send can land inside the same window_activity second, so the next status poll must capture anyway.
+	statusCaptureDue atomic.Bool
 
 	// Content tracking for HasUpdated (separate from StateTracker)
 	lastHash    string
@@ -808,6 +810,12 @@ func (s *Session) invalidateCache() {
 	s.cacheTime = time.Time{}
 	s.cachePrimedUntil = time.Time{}
 	s.captureSkipUntil = time.Time{}
+}
+
+// invalidateAfterSend clears the capture cache and makes the next GetStatus capture the pane.
+func (s *Session) invalidateAfterSend() {
+	s.invalidateCache()
+	s.statusCaptureDue.Store(true)
 }
 
 // SetCustomPatterns sets custom patterns for generic tool support

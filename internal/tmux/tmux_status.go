@@ -182,7 +182,7 @@ func (s *Session) GetStatus() (string, error) {
 
 	// Skip expensive busy indicator check if no activity change and not in active state
 	// This is the key optimization: only call CapturePane() when activity detected
-	needsBusyCheck := false
+	needsBusyCheck := s.statusCaptureDue.Swap(false)
 	if s.stateTracker != nil {
 		// Check busy indicator if:
 		// Check busy indicator if:
