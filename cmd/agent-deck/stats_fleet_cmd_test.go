@@ -99,23 +99,27 @@ func TestObservabilityHasNoSnapshotTitlesKey(t *testing.T) {
 	}
 }
 
-// With no trace.db yet and no live session with a supported transcript,
-// `stats collect` creates no trace.db: it skips the security probe (which
-// would store into it) and the link scan, and still writes the snapshot.
-func TestStatsCollectNoTraceDBWithoutSupportedTranscript(t *testing.T) {
+// "Is anything unsafe" is a core ask: on a box with no supported
+// transcript and no trace.db yet, stats collect still runs the security
+// probe and stores its run, creating trace.db 0600 in the 0700 obs dir.
+// Only the transcript link/error scan is skipped.
+func TestStatsCollectAlwaysProbesSecurity(t *testing.T) {
 	home := t.TempDir()
 	profileDir := seedFleetProfile(t, home)
 	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect")
 	require.Equal(t, 0, code, "stdout=%s stderr=%s", stdout, stderr)
-	_, err := os.Lstat(trace.DBPath(profileDir))
-	require.True(t, os.IsNotExist(err), "stats collect created trace.db with no supported transcript")
+	info, err := os.Stat(trace.DBPath(profileDir))
+	require.NoError(t, err, "stats collect stored no security run")
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	data, err := os.ReadFile(filepath.Join(profileDir, "obs", "snapshot.json"))
 	require.NoError(t, err)
 	snap, err := fleet.ParseSnapshot(data)
 	require.NoError(t, err)
 	require.NotNil(t, snap.Collect)
-	require.False(t, snap.Collect.SecurityProbed)
-	require.Empty(t, snap.Collect.Problems)
+	require.True(t, snap.Collect.SecurityProbed)
+	require.Zero(t, snap.Collect.TranscriptsScanned)
+	require.NotNil(t, snap.Security, "the snapshot carries no security run")
+	require.NotNil(t, snap.Security.LastRunAt)
 }
 
 // The link scan opens (and so creates) trace.db only when a live session
