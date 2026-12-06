@@ -602,6 +602,12 @@ func validExpiryTime(v string) bool {
 			return false
 		}
 	}
+	// sshd refuses a time at or before the epoch; any local time zone
+	// could put a date before 1970-01-02 there, so it is refused here too
+	// (the line is then uncertain).
+	if v[:8] < "19700102" {
+		return false
+	}
 	field := func(i int) int { return int(v[i]-'0')*10 + int(v[i+1]-'0') }
 	if m, d := field(4), field(6); m < 1 || m > 12 || d < 1 || d > 31 {
 		return false
@@ -843,8 +849,18 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 	if typ != blobType && keyTypeAliases[typ] != blobType {
 		uncertain = true
 	}
+	// Fingerprint the key's canonical encoding, as ssh-keygen -l does: sshd
+	// compares key values, so one key spelled two ways (an RSA number
+	// padded with zero bytes) is one key. A blob that is not already
+	// canonical, or that does not parse, is uncertain (fail-safe rule).
+	pk, perr := ssh.ParsePublicKey(blob)
+	if perr != nil {
+		uncertain = true
+	} else if canon := pk.Marshal(); !bytes.Equal(canon, blob) {
+		uncertain = true
+		blob = canon
+	}
 	sum := sha256.Sum256(blob)
-	_, perr := ssh.ParsePublicKey(blob)
 	return authorizedKey{
 		uncertain:   uncertain,
 		keyParses:   perr == nil,

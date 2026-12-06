@@ -236,7 +236,7 @@ func newAuthKeys(comment string) authKeysFixture {
 	f := authKeysFixture{
 		ed:    keyBlob("ssh-ed25519", []byte(strings.Repeat("\x11", 32))),
 		rsa:   keyBlob("ssh-rsa", []byte{1, 0, 1}, []byte(strings.Repeat("\x7f", 256))),
-		ecdsa: keyBlob("ecdsa-sha2-nistp256", []byte("nistp256"), []byte(strings.Repeat("\x04", 65))),
+		ecdsa: keyBlob("ecdsa-sha2-nistp256", []byte("nistp256"), p256Generator),
 	}
 	f.b64ed = base64.StdEncoding.EncodeToString(f.ed)
 	f.b64rsa = base64.StdEncoding.EncodeToString(f.rsa)

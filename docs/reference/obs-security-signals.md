@@ -33,8 +33,12 @@ fd7a:115c:a1e0::/48), `private` (RFC 1918, IPv6 ULA, link-local), `any`
 (0.0.0.0, ::), `public` (everything else), `unknown` (a login source that is a
 hostname, not an IP).
 
-The fingerprint is the SHA256 of the decoded key blob in unpadded base64, the
-same string `ssh-keygen -l` prints.
+The fingerprint is the SHA256 of the key's canonical encoding (the blob
+parsed and encoded again) in unpadded base64, the same string `ssh-keygen -l`
+prints. sshd compares key values, so one key spelled two ways (an RSA number
+padded with zero bytes) is one key with one fingerprint. A blob the parser
+cannot parse (a key type it does not know) is fingerprinted as written; two
+spellings of such a key cannot be joined, but every line of it is uncertain.
 
 ### authorized_key options class and re-alerts
 
@@ -62,6 +66,10 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
   1025-byte host limit above is only checked on hosts without brackets);
 - a key blob that only a lenient base64 decoder reads (non-zero trailing bits,
   missing padding): sshd's decoder refuses it, but the key is still listed;
+- a key blob that is not already in canonical form (it is listed under the
+  canonical fingerprint) or that does not parse as a key;
+- an `expiry-time=` before 1970-01-02 (sshd refuses a time at or before the
+  epoch, and the local time zone moves that edge);
 - a type field that is not exactly the blob's own type or one of sshd's
   aliases for it (`rsa-sha2-256`/`512` and their `-cert-v01@openssh.com`
   forms, `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`); there is no prefix
