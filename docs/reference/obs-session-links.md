@@ -52,13 +52,15 @@ anything is read or stored, and the error does not include the path:
    so is a root that is itself a symlink (worker-scratch homes link
    `projects` back into a config dir). A root that is relative, missing, or
    resolves to `/` is ignored.
-3. The real path is opened relative to its real root through `os.OpenRoot`,
-   with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. A parent directory swapped
-   for a symlink after step 2 cannot lead the open out of the root, a final
-   symlink is not followed, and a FIFO swapped in does not block.
-4. The opened file must be a regular file, and the same file (`os.SameFile`,
-   device and inode) as a fresh `Lstat` of the real path. A file swapped
-   between the resolve and the open is refused.
+3. The real path is opened one component at a time from `/` with
+   `openat` and `O_NOFOLLOW` (`O_DIRECTORY` for directories), the file
+   with `O_NONBLOCK` and `O_NOCTTY` too. If the root, a parent directory
+   or the file is swapped for a symlink after step 2, the open fails
+   instead of following it, and a FIFO swapped in does not block.
+4. Before the open, `fstatat` on the already opened parent must show a
+   regular file; after it, `fstat` must show a regular file with the same
+   device and inode. A file swapped between the check and the open is
+   refused.
 
 A path that fails steps 1, 2, 3 or 4 returns `links.ErrOutsideRoots`. A
 directory, FIFO, socket or device returns `links.ErrNotRegular`. A missing

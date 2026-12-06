@@ -7,7 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 )
@@ -22,13 +23,13 @@ import (
 //     a real root (each Root.Dir resolved the same way) by whole path
 //     components. A symlink, or a symlinked parent directory, that leads
 //     out of the roots is refused, as is a dangling one.
-//  3. The file is opened through os.OpenRoot on that real root, relative
-//     to it, with O_NOFOLLOW and O_NONBLOCK: a parent directory swapped for
-//     a symlink after step 2 cannot lead the open out of the root, and a
-//     FIFO swapped in cannot block it.
-//  4. The opened file must be a regular file and os.SameFile with a fresh
-//     Lstat of the resolved path, so a file swapped after step 2 (for a
-//     symlink or another file) is refused rather than read.
+//  3. The resolved path is opened one component at a time from "/" with
+//     openat and O_NOFOLLOW (O_DIRECTORY for directories): the root, a
+//     parent or the file swapped for a symlink after step 2 fails the open
+//     instead of being followed. O_NONBLOCK keeps a FIFO from blocking.
+//  4. Before the open, fstatat on the anchored parent must show a regular
+//     file; after it, fstat must show a regular file with the same device
+//     and inode, so a file swapped in between is refused rather than read.
 
 // errMissing is a transcript path inside a root that does not exist (yet).
 var errMissing = errors.New("transcript does not exist")
@@ -158,46 +159,77 @@ func within(root, p string) (string, bool) {
 	return rel, true
 }
 
-// openUnder opens rel, already resolved, under realRoot and checks that the
-// open file is the regular file the resolved path names.
+// openUnder opens realRoot/rel, a path with no symlink in it at resolve
+// time, one component at a time from "/": every directory with openat
+// O_DIRECTORY|O_NOFOLLOW, the file with O_NOFOLLOW|O_NONBLOCK|O_NOCTTY. A
+// component (the root itself, a parent, or the file) swapped for a symlink
+// after the resolve fails the open instead of being followed, so nothing
+// outside the resolved path is ever opened. The file is checked with
+// fstatat on its anchored parent before the open (a device or FIFO is never
+// opened) and with fstat after it (regular, and the same file).
 func openUnder(realRoot, rel string) (*os.File, error) {
-	root, err := os.OpenRoot(realRoot)
-	if err != nil {
-		return nil, fmt.Errorf("opening transcript root: %w", ErrOutsideRoots)
-	}
-	defer root.Close()
-	// Refuse anything but a regular file before opening it, so a device's
-	// open-time side effects never run; the checks after the open decide.
-	if info, err := root.Lstat(rel); err == nil {
-		switch {
-		case info.Mode()&fs.ModeSymlink != 0:
-			return nil, ErrOutsideRoots // swapped in after resolving
-		case !info.Mode().IsRegular():
-			return nil, ErrNotRegular
-		}
-	}
-	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, errMissing
-		}
-		// os.Root refuses a path that escapes the root; O_NOFOLLOW refuses
-		// a final symlink.
+	full := filepath.Join(realRoot, rel)
+	if !filepath.IsAbs(full) {
 		return nil, ErrOutsideRoots
 	}
-	info, err := f.Stat()
+	parts := strings.Split(strings.TrimPrefix(full, string(filepath.Separator)), string(filepath.Separator))
+	dir, err := unix.Open(string(filepath.Separator), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("reading transcript info: %w", err)
+		return nil, fmt.Errorf("opening filesystem root: %w", err)
 	}
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
+	defer func() { _ = unix.Close(dir) }()
+	for _, name := range parts[:len(parts)-1] {
+		if name == "" || name == "." || name == ".." {
+			return nil, ErrOutsideRoots
+		}
+		next, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return nil, openError(err)
+		}
+		_ = unix.Close(dir)
+		dir = next
+	}
+	name := parts[len(parts)-1]
+	if name == "" || name == "." || name == ".." {
+		return nil, ErrOutsideRoots
+	}
+	var before unix.Stat_t
+	if err := unix.Fstatat(dir, name, &before, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, openError(err)
+	}
+	switch before.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+	case unix.S_IFLNK:
+		return nil, ErrOutsideRoots // swapped in after resolving
+	default:
 		return nil, ErrNotRegular
 	}
-	now, err := os.Lstat(filepath.Join(realRoot, rel))
-	if err != nil || !os.SameFile(info, now) {
-		_ = f.Close()
-		return nil, ErrOutsideRoots
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, openError(err)
 	}
-	return f, nil
+	var after unix.Stat_t
+	if err := unix.Fstat(fd, &after); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("reading transcript info: %w", err)
+	}
+	if after.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
+		return nil, ErrNotRegular
+	}
+	if after.Dev != before.Dev || after.Ino != before.Ino {
+		_ = unix.Close(fd)
+		return nil, ErrOutsideRoots // swapped between the check and the open
+	}
+	return os.NewFile(uintptr(fd), full), nil
+}
+
+// openError maps an openat failure: a missing component is errMissing; a
+// symlink where a directory or the file was (ELOOP, ENOTDIR) or anything
+// else is a refusal.
+func openError(err error) error {
+	if errors.Is(err, unix.ENOENT) {
+		return errMissing
+	}
+	return ErrOutsideRoots
 }
