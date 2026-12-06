@@ -44,6 +44,9 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
 
 - a leading character other than space or tab (sshd skips only those; `\v`,
   `\f`, `\r`, U+00A0, U+0085 and other white space are part of what it parses);
+- trailing white space other than ASCII (U+00A0, U+0085, U+2028, U+3000 and
+  the like): the parser trims it, but sshd splits fields only on space and tab
+  and its base64 decoder fails on those bytes, so it may reject the line;
 - options the parser cannot parse or validate (an unknown option, a bad
   value, a doubled `command=`/`from=`/`principals=`, more than one `tunnel=`, the same
   `environment=` name twice, a service-name or 0 port; sshd keeps the first or

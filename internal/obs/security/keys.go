@@ -392,6 +392,13 @@ func mergeAuthorizedKeysFile(signals []Signal, index map[string]*keyState, data 
 		if afterTabs := strings.TrimLeft(raw, " \t"); strings.TrimLeftFunc(afterTabs, unicode.IsSpace) != afterTabs || skippable {
 			e.uncertain = true
 		}
+		// The parser trims Unicode white space from the end too, but sshd
+		// splits fields only on space and tab and its base64 decoder skips
+		// only ASCII white space: a line ending in other white space
+		// (U+00A0, U+0085, U+3000, ...) may be rejected by sshd.
+		if tail := raw[len(strings.TrimRightFunc(raw, unicode.IsSpace)):]; strings.Trim(tail, " \t\n\v\f\r") != "" {
+			e.uncertain = true
+		}
 		st, dup := index[e.fingerprint]
 		if !dup {
 			st = &keyState{pos: len(signals), seen: map[string]bool{}}
