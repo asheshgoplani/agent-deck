@@ -374,6 +374,182 @@ func TestStatusHistoryReadersTolerateMissingTable(t *testing.T) {
 	}
 }
 
+// A transition dated after now (clock skew between writers, or a clock that
+// stepped back) must not stretch the time before it past now: TimeInStatus
+// covers since..now only, and no Dwell runs past now.
+func TestStatusHistoryFutureRowsCappedAtNow(t *testing.T) {
+	db := newTestDB(t)
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := t0.Add(30 * time.Minute)
+	fixNow(t, now)
+	insertHistory(t, db, "s1", "idle", "", t0.Add(-10*time.Minute))
+	insertHistory(t, db, "s1", "running", "idle", t0.Add(10*time.Minute))
+	insertHistory(t, db, "s1", "waiting", "running", t0.Add(time.Hour)) // future
+
+	got, err := db.TimeInStatus("s1", t0)
+	if err != nil {
+		t.Fatalf("TimeInStatus: %v", err)
+	}
+	want := map[string]time.Duration{
+		"idle":    10 * time.Minute,
+		"running": 20 * time.Minute, // until now, not until the future row
+	}
+	var total time.Duration
+	for _, d := range got {
+		total += d
+	}
+	if total > now.Sub(t0) {
+		t.Fatalf("TimeInStatus total %v exceeds the %v since..now interval: %v", total, now.Sub(t0), got)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("TimeInStatus = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("TimeInStatus[%q] = %v, want %v (all: %v)", k, got[k], v, got)
+		}
+	}
+
+	hist, err := db.StatusHistory("s1", t0)
+	if err != nil {
+		t.Fatalf("StatusHistory: %v", err)
+	}
+	if len(hist) != 2 || hist[0].Status != "running" || hist[0].Dwell != 20*time.Minute || hist[1].Dwell != 0 {
+		t.Fatalf("StatusHistory = %+v, want running dwell 20m (capped at now), future row dwell 0", hist)
+	}
+	recent, err := db.RecentTransitions(t0, 0)
+	if err != nil {
+		t.Fatalf("RecentTransitions: %v", err)
+	}
+	if len(recent) != 2 || recent[1].Status != "running" || recent[1].Dwell != 20*time.Minute {
+		t.Fatalf("RecentTransitions = %+v, want running dwell 20m (capped at now)", recent)
+	}
+}
+
+// INSERT OR REPLACE deletes the old instances row before the AFTER INSERT
+// trigger runs, so prev_status comes from the session's newest history row,
+// not from the replaced row. After a prune that row is the kept anchor; with
+// no history at all (a session older than the table, or every row lost) the
+// save records the session's first row with no prev_status.
+func TestStatusHistoryReplaceSavePrevStatus(t *testing.T) {
+	t.Run("after prune", func(t *testing.T) {
+		db := newTestDB(t)
+		r := ackRow("s1")
+		r.Status = "running"
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		clearHistory(t, db)
+		now := time.Now()
+		insertHistory(t, db, "s1", "idle", "", now.Add(-50*24*time.Hour))
+		insertHistory(t, db, "s1", "running", "idle", now.Add(-45*24*time.Hour))
+		if _, err := db.PruneStatusHistory(now.Add(-30 * 24 * time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		r.Status = "waiting"
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		got := readHistoryRows(t, db, "s1")
+		if len(got) != 2 || got[1].Status != "waiting" || got[1].Prev != "running" {
+			t.Fatalf("history = %+v, want the kept running anchor then waiting (prev running)", got)
+		}
+	})
+	t.Run("no history", func(t *testing.T) {
+		db := newTestDB(t)
+		r := ackRow("s1")
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		clearHistory(t, db)
+		r.Status = "waiting"
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		got := readHistoryRows(t, db, "s1")
+		if len(got) != 1 || got[0].Status != "waiting" || got[0].Prev != "" {
+			t.Fatalf("history = %+v, want one waiting row with no prev_status", got)
+		}
+		// The next same-status save dedupes against that first row.
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readHistoryRows(t, db, "s1"); len(got) != 1 {
+			t.Fatalf("same-status save added rows: %+v", got)
+		}
+	})
+	t.Run("re-created id", func(t *testing.T) {
+		db := newTestDB(t)
+		r := ackRow("s1")
+		r.Status = "running"
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.DeleteInstance("s1"); err != nil {
+			t.Fatal(err)
+		}
+		r.Status = "idle"
+		if err := db.SaveInstances([]*InstanceRow{r}); err != nil {
+			t.Fatal(err)
+		}
+		got := readHistoryRows(t, db, "s1")
+		if len(got) != 2 || got[1].Status != "idle" || got[1].Prev != "running" {
+			t.Fatalf("history = %+v, want the old session's running row then idle (prev running)", got)
+		}
+	})
+}
+
+// An older state.db opened read-only (OpenReadOnly, never migrated) has no
+// status_history table: every reader and the startup prune return nothing
+// and no error. A read-only handle on a current database never prunes.
+func TestStatusHistoryReadOnlyDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		oldTable bool
+	}{{"old schema", false}, {"current schema", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, path := newTestDBAtPath(t)
+			if err := db.SaveInstances([]*InstanceRow{ackRow("s1")}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.oldTable {
+				for _, stmt := range []string{
+					`DROP TRIGGER IF EXISTS status_history_after_update`,
+					`DROP TRIGGER IF EXISTS status_history_after_insert`,
+					`DROP TABLE IF EXISTS status_history`,
+				} {
+					if _, err := db.db.Exec(stmt); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				clearHistory(t, db)
+				insertHistory(t, db, "gone", "idle", "", time.Now().Add(-90*24*time.Hour))
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			ro, err := OpenReadOnly(path)
+			if err != nil {
+				t.Fatalf("OpenReadOnly: %v", err)
+			}
+			defer ro.Close()
+			if _, err := ro.StatusHistory("s1", time.Time{}); err != nil {
+				t.Fatalf("StatusHistory read-only: %v", err)
+			}
+			if _, err := ro.TimeInStatus("s1", time.Time{}); err != nil {
+				t.Fatalf("TimeInStatus read-only: %v", err)
+			}
+			if _, err := ro.RecentTransitions(time.Time{}, 10); err != nil {
+				t.Fatalf("RecentTransitions read-only: %v", err)
+			}
+			if n, err := ro.PruneStatusHistory(time.Now()); err != nil || n != 0 {
+				t.Fatalf("PruneStatusHistory read-only = %d, %v; want 0, nil", n, err)
+			}
+		})
+	}
+}
+
 func TestStatusHistoryMigrateIsIdempotent(t *testing.T) {
 	db := newTestDB(t)
 	if err := db.SaveInstances([]*InstanceRow{ackRow("s1")}); err != nil {
