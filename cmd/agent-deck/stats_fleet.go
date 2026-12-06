@@ -137,11 +137,6 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (snap *
 	if err != nil {
 		return nil, "", fmt.Errorf("opening sessions of profile %q: %w", resolved, err)
 	}
-	defer func() {
-		if cerr := storage.Close(); cerr != nil {
-			err = errors.Join(err, fmt.Errorf("closing sessions of profile %q: %w", resolved, cerr))
-		}
-	}()
 
 	// "Is anything unsafe" is always answered: the security probe runs and
 	// stores its run (creating trace.db 0600 in the 0700 obs dir if
@@ -170,7 +165,10 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (snap *
 
 	res, err := pruneObservability(storage.GetDB(), profileDir, obs, now)
 	run.Pruned = res.StatusHistory + res.Security + res.Links + res.TraceSpans + res.TraceEvents + res.Traces
-	if err != nil {
+	// The prune was the last write through storage: a failed close can
+	// lose it, so it is a failed retention step, recorded in the snapshot
+	// like any other step (not a failed run).
+	if cerr := storage.Close(); err != nil || cerr != nil {
 		statsLog.Warn("stats_collect_step_failed", slog.String("step", "retention"))
 		run.Problems = append(run.Problems, "retention")
 	}

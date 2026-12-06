@@ -40,8 +40,9 @@ One idempotent run, usually from a timer every 10 minutes:
    before it is written: one bad field and nothing is written (exit 1 with
    a fixed reason such as `invalid_field`).
 
-A failed probe, scan or prune does not stop the run: the snapshot is still
-written, its `collect.problems` names the step (`security`, `links`,
+A failed probe, scan or prune (or a failed close of the session storage
+after the prune, counted as `retention`) does not stop the run: the
+snapshot is still written, its `collect.problems` names the step (`security`, `links`,
 `retention`) and a warning goes to stderr. Exit 1 only when the profile
 cannot be resolved, its session storage cannot be opened, the record cannot
 be built or the file cannot be written. Errors and log lines carry only a
@@ -185,9 +186,11 @@ reason (`local_build_failed`, or the allow-list's reason); a cached
   (box, kind, change, first seen); boxes with such a signal sort first,
   then boxes with any other high signal.
 - A fleet file must be named `<box>.json` after the `box` inside it;
-  any other file is refused with reason `box_mismatch`, so one box's file
-  cannot stand in for another box and hide its signals. Name each file
-  after the snapshot's `box` (the host name), not the ssh alias.
+  any other file is refused with reason `box_mismatch`. That keeps a file
+  from standing in for another box; the collector must still choose the
+  file name itself (see "Getting snapshots to one box"). One directory
+  holds one snapshot per box name: two machines with the same host name,
+  or two profiles of one box, cannot both be shown from one directory.
 - This box's live record wins over a copy of itself in the directory
   (same box name and profile); the copy is not counted twice.
 - The directory must not be a symlink (`stats --fleet` exits 1 with reason
@@ -241,10 +244,16 @@ snapshot onto one hub box into `<profile>/obs/fleet/<box>.json`:
   printed.
   `command="agent-deck stats collect --print"` also works and makes the pull
   itself refresh the snapshot.
-- On the hub, a collector that runs `ssh <box-alias>` with no command, checks
-  the JSON is `agent-deck.snapshot/v1`, and writes it to
-  `<profile>/obs/fleet/<box>.json`, `<box>` being the snapshot's own `box`
-  field (not the ssh alias; `stats --fleet` refuses a mismatch), with mode 0600 in a directory only it
+- On the hub, a collector with a fixed list that maps each ssh alias to
+  the box name it expects (the host name `stats collect` on that box
+  prints). For each entry it runs `ssh <box-alias>` with no command,
+  checks the JSON is `agent-deck.snapshot/v1` and that its `box` field is
+  the expected name, and writes it to `<profile>/obs/fleet/<expected>.json`
+  (via a temp file and rename); a snapshot naming any other box is dropped,
+  never written. The pulled box controls everything in its snapshot, so
+  the file name must come from the hub's list, not from the snapshot:
+  otherwise a compromised box could overwrite another box's file and hide
+  its signals. Write each file with mode 0600 in a directory only it
   can write (`stats --fleet` rejects files that group or others can read
   or write, or that another user owns).
 
