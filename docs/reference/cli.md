@@ -5593,8 +5593,9 @@ long it has been in it, what it is working on (title, task description,
 substate, branch; never prompt text), tokens and estimated cost today and
 over 7 days, plan limit % per account, time in each status today when
 status history exists, PR links and error kinds. Local data only: state.db
-and trace.db (both opened read-only) and the quota cache. No network, no
-tmux. Unknown usage prints n/a, never 0 or $0; so does a signal the
+and trace.db (both opened read-only) and the quota cache. The status is
+live, as "agent-deck status" resolves it (tmux is only queried). No
+network. Unknown usage prints n/a, never 0 or $0; so does a signal the
 session's harness cannot report. An UNSAFE block heads the default view
 when a new high security signal is active.
 

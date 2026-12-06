@@ -37,8 +37,8 @@ func TestAPIStatsServesScrubbedRecord(t *testing.T) {
 	storage.Close()
 
 	srv := web.NewServer(web.Config{ListenAddr: "127.0.0.1:0", Token: "tok"})
-	srv.SetStatsSource(func(ctx context.Context, filter stats.Filter) (*stats.Report, error) {
-		return buildStatsReport(ctx, "default", filter, time.Now(), nil)
+	srv.SetStatsSource(func(ctx context.Context, filter stats.Filter, _ map[string]stats.LiveStatus) (*stats.Report, error) {
+		return buildStatsReport(ctx, "default", filter, time.Now(), nil, nil)
 	})
 	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
 	req.Host = "localhost"

@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,8 +31,9 @@ long it has been in it, what it is working on (title, task description,
 substate, branch; never prompt text), tokens and estimated cost today and
 over 7 days, plan limit % per account, time in each status today when
 status history exists, PR links and error kinds. Local data only: state.db
-and trace.db (both opened read-only) and the quota cache. No network, no
-tmux. Unknown usage prints n/a, never 0 or $0; so does a signal the
+and trace.db (both opened read-only) and the quota cache. The status is
+live, as "agent-deck status" resolves it (tmux is only queried). No
+network. Unknown usage prints n/a, never 0 or $0; so does a signal the
 session's harness cannot report. An UNSAFE block heads the default view
 when a new high security signal is active.
 
@@ -71,7 +73,8 @@ Guide: docs/guide/observability.md.
 
 // handleStats prints the stats record of one profile. It only reads: the
 // state.db is opened read-only (query_only) and the quota cache is read
-// from disk. No tmux, no network.
+// from disk. No network; the status of each session is resolved live
+// (statsLiveStatuses: tmux is only queried).
 func handleStats(profile string, args []string) {
 	if len(args) > 0 && args[0] == "help" {
 		fmt.Print(statsUsage)
@@ -178,7 +181,7 @@ func runStats(w io.Writer, profile, view string, format stats.Format, filter sta
 			return err
 		}
 	}
-	report, err := buildStatsReport(ctx, profile, filter, now, live)
+	report, err := buildStatsReport(ctx, profile, filter, now, live, statsLiveStatuses(profile))
 	if err != nil {
 		return err
 	}
@@ -189,8 +192,10 @@ func runStats(w io.Writer, profile, view string, format stats.Format, filter sta
 // state.db and trace.db are opened read-only (query_only) when they exist
 // and never created, and the quota cache is read from disk. No tmux, no
 // network, no probes (live is the result of a probe run made before, or
-// nil). GET /api/stats serves the same record.
-func buildStatsReport(ctx context.Context, profile string, filter stats.Filter, now time.Time, live *stats.LiveSecurity) (*stats.Report, error) {
+// nil). liveStatus is each session's status resolved now (statsLiveStatuses
+// for the CLI, the menu snapshot for GET /api/stats); nil shows the stored
+// statuses. GET /api/stats serves the same record.
+func buildStatsReport(ctx context.Context, profile string, filter stats.Filter, now time.Time, live *stats.LiveSecurity, liveStatus map[string]stats.LiveStatus) (*stats.Report, error) {
 	resolved, err := session.ResolveProfileForStorage(profile)
 	if err != nil {
 		return nil, fmt.Errorf("resolving profile: %w", err)
@@ -240,7 +245,42 @@ func buildStatsReport(ctx context.Context, profile string, filter stats.Filter, 
 		Price:               statsPrice(newPricerFromConfig()),
 		SecurityAlertWindow: time.Duration(obs.GetSecurityAlertHours()) * time.Hour,
 		LiveSecurity:        live,
+		LiveStatus:          liveStatus,
 	})
+}
+
+// statsLiveStatuses resolves the status of every session of the profile
+// the way `agent-deck status` and `list --json` do (session.RefreshLiveStatus:
+// tmux pane and hook files), so stats never shows a stored status those
+// commands contradict. The stored one goes stale when no TUI or notify
+// daemon writes the observed status back. It only reads: state.db is opened
+// read-only (never created) and tmux is only queried. Nil when there is no
+// state.db, no tmux, or loading fails; stats then shows the stored statuses.
+// A variable for tests.
+var statsLiveStatuses = func(profile string) map[string]stats.LiveStatus {
+	if err := ensureTmuxInPath(); err != nil {
+		return nil
+	}
+	storage, err := session.NewLiveReadOnlyStorageWithProfile(profile)
+	if err != nil {
+		return nil
+	}
+	defer storage.Close()
+	instances, _, err := storage.LoadWithGroups()
+	if err != nil {
+		statsLog.Warn("stats_live_status_load_failed", slog.String("error", err.Error()))
+		return nil
+	}
+	active := session.FilterInstancesByArchive(instances, false)
+	session.RefreshLiveStatus(active)
+	live := make(map[string]stats.LiveStatus, len(active))
+	for _, inst := range active {
+		if inst == nil {
+			continue
+		}
+		live[inst.ID] = stats.LiveStatus{Status: StatusString(inst.GetStatusThreadSafe()), Substate: string(inst.CachedSubstate())}
+	}
+	return live
 }
 
 // statsPrice prices usage with the cost store's pricer (the same table and

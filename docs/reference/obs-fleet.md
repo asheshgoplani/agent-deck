@@ -206,7 +206,8 @@ reason (`local_build_failed`, or the allow-list's reason); a cached
 - Every string read from a snapshot is stripped of control and bidi
   characters before it is printed.
 
-Local files only: no ssh, no network, no tmux. On 10 boxes x 200 sessions it
+Local files only: no ssh, no network. This box's sessions get their live
+status as in `stats` (tmux is only queried). On 10 boxes x 200 sessions it
 takes well under a second (tested). `--json` prints the `agent-deck.fleet/v1`
 record:
 
@@ -216,7 +217,7 @@ record:
 | `unsafe[]` | `box`, `kind`, `severity`, `change`, `first_seen`, `last_seen` |
 | `boxes[]` | `box`, `profile`, `local`, `taken_at`, `age_seconds`, `stale`, `sessions`, `with_usage`, `usage`, `by_status`, `high_signals` (active unsafe), `security_high` (all high), `security_run_at`, `error` (a fixed reason when the box has no usable record) |
 | `totals` | `boxes`, `stale_boxes`, `error_boxes`, `sessions`, `with_usage`, `without_usage`, `usage` |
-| `problems[]` | `file`, `reason` |
+| `problems[]` | `file`, `reason`; `[]` when every snapshot was readable |
 
 `--fleet` takes no view and no session filters; `--from` needs `--fleet`
 (exit 2 otherwise).

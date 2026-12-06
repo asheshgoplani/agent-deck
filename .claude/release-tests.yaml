@@ -2049,3 +2049,69 @@ tests:
   run:
     command: cd scripts/watchdog && python3 -m unittest test_watchdog.TestWaitingTooLong.test_live_mode_invokes_session_send -v
     expected: pass
+- id: stats-cli-live-status-like-status
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: cmd/agent-deck/stats_live_status_test.go
+  test_name: TestStatsCLIReportsLiveStatusLikeStatus
+  purpose: "agent-deck stats, its --status filter, its status counts and the stats --fleet local box report the status agent-deck status reports, not a stale stored state.db status, and stats still leaves state.db unchanged"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./cmd/agent-deck/ -run TestStatsCLIReportsLiveStatusLikeStatus -count=1 -v
+    expected: pass
+- id: stats-build-prefers-live-status
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/stats/live_status_test.go
+  test_name: TestBuildPrefersLiveStatus
+  purpose: "stats.Build shows the live status over a different stored one, drops the stale status_since and the open stretch of the stale status, and filters and counts on the live status"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run TestBuildPrefersLiveStatus -count=1 -v
+    expected: pass
+- id: api-stats-uses-menu-status
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/web/handlers_stats_live_test.go
+  test_name: TestAPIStatsUsesMenuStatus
+  purpose: "GET /api/stats shows the status /api/menu shows when the stored state.db status is stale (web --no-tui with no TUI writing status back)"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/web/ -run TestAPIStatsUsesMenuStatus -count=1 -v
+    expected: pass
+- id: security-unsafe-carries-change
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/security/unsafe_change_test.go
+  test_name: TestReadSnapshotUnsafeCarriesChange
+  purpose: "every unsafe signal ReadSnapshot returns carries change new; baseline signals in Latest carry none"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/security/ -run TestReadSnapshotUnsafeCarriesChange -count=1 -v
+    expected: pass
+- id: stats-unsafe-change-reaches-fleet
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/stats/unsafe_change_test.go
+  test_name: TestUnsafeChangeReachesFleet
+  purpose: "a stored unsafe signal has change new in the stats record and the fleet UNSAFE CHANGE column shows it instead of a dash"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run TestUnsafeChangeReachesFleet -count=1 -v
+    expected: pass
+- id: fleet-json-problems-empty-array
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/fleet/problems_json_test.go
+  test_name: TestFleetJSONProblemsIsEmptyArray
+  purpose: "stats --fleet --json always has a problems array, [] when every snapshot was readable"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/fleet/ -run TestFleetJSONProblemsIsEmptyArray -count=1 -v
+    expected: pass

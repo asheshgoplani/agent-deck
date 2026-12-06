@@ -13,8 +13,11 @@ import (
 
 // StatsSource builds the stats record of the server's profile, read-only,
 // the same record `agent-deck stats --json` prints. It must not probe the
-// host or write anything.
-type StatsSource func(ctx context.Context, filter stats.Filter) (*stats.Report, error)
+// host or write anything. live holds the statuses /api/menu shows, by
+// session id (nil when the menu could not be loaded): the record shows
+// them instead of the stored ones, which go stale when nothing writes the
+// observed status back (web --no-tui with no TUI or notify daemon).
+type StatsSource func(ctx context.Context, filter stats.Filter, live map[string]stats.LiveStatus) (*stats.Report, error)
 
 // SetStatsSource injects the stats record builder behind GET /api/stats.
 func (s *Server) SetStatsSource(src StatsSource) {
@@ -45,7 +48,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_ARGUMENT", err.Error())
 		return
 	}
-	report, err := s.statsSource(r.Context(), filter)
+	report, err := s.statsSource(r.Context(), filter, s.menuLiveStatuses())
 	if err != nil {
 		slog.Warn("api_stats_build_failed", slog.String("error", err.Error()))
 		writeAPIError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to build stats")
@@ -60,6 +63,32 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
+}
+
+// menuLiveStatuses returns the status and substate of every session as
+// /api/menu reports them: the same snapshot load and hook overlay, so no
+// tmux beyond what a menu refresh runs. Nil when the menu cannot be loaded;
+// the record then shows the stored statuses.
+func (s *Server) menuLiveStatuses() map[string]stats.LiveStatus {
+	if s.menuData == nil {
+		return nil
+	}
+	snapshot, err := s.menuData.LoadMenuSnapshot()
+	if err != nil || snapshot == nil {
+		if err != nil {
+			slog.Warn("api_stats_menu_status_failed", slog.String("error", err.Error()))
+		}
+		return nil
+	}
+	refreshSnapshotHookStatuses(snapshot, s.hookStatusLoader)
+	live := make(map[string]stats.LiveStatus, len(snapshot.Items))
+	for _, item := range snapshot.Items {
+		if item.Type != MenuItemTypeSession || item.Session == nil || item.Session.ID == "" {
+			continue
+		}
+		live[item.Session.ID] = stats.LiveStatus{Status: string(item.Session.Status), Substate: item.Session.Substate}
+	}
+	return live
 }
 
 // statsFilterFromQuery reads the CLI's filters from the query string.
