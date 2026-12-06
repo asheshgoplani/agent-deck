@@ -27,7 +27,7 @@ func TestAuthorizedKeysSymlinkOutOfHomeIsNotRead(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(home, ".ssh", "authorized_keys")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := AuthorizedKeys(Env{Home: home})
+	got, err := AuthorizedKeys(Env{Home: home, DigestKey: fixtureDigestKey})
 	for _, s := range got {
 		if s.Kind == KindAuthorizedKey {
 			t.Fatalf("a key read through a link out of home: %v", keysOf(got))
@@ -87,7 +87,7 @@ func TestAuthorizedKeysSymlinkInsideHomeIsRead(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(home, ".ssh", "authorized_keys")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := AuthorizedKeys(Env{Home: home})
+	got, err := AuthorizedKeys(Env{Home: home, DigestKey: fixtureDigestKey})
 	if err != nil || len(got) != 1 {
 		t.Fatalf("want the one key and no error, got %v, %v", keysOf(got), err)
 	}

@@ -83,6 +83,11 @@ type Meta struct {
 	// cert-authority, expiry, forced, from, no-port-forwarding, or "none"
 	// (never option values). A change that widens it alerts again.
 	KeyOptions string `json:"key_options,omitempty"`
+	// KeyLines are the key's distinct per-line option tokens, each list
+	// sorted: "r:<restriction>" or "g:<grant>", an option value only as
+	// "=<keyed digest>" (never the value). Upsert compares them with the
+	// stored ones to tell a widening from a narrowing.
+	KeyLines [][]string `json:"key_lines,omitempty"`
 	// listen_port
 	Port      int    `json:"port,omitempty"`
 	Family    string `json:"family,omitempty"` // tcp4 | tcp6
@@ -124,9 +129,13 @@ const (
 	// ChangeWidened: an authorized_key whose options class lost a
 	// restriction or gained cert-authority; always high.
 	ChangeWidened = "widened"
-	// ChangeNarrowed: an authorized_key whose options class changed
-	// without widening; info.
+	// ChangeNarrowed: an authorized_key whose options changed without
+	// widening; info.
 	ChangeNarrowed = "narrowed"
+	// ChangeReappeared: an authorized key, authorized_keys link, secret
+	// file mode or secret file link that was missing from an earlier run
+	// and is back; at its own severity.
+	ChangeReappeared = "reappeared"
 )
 
 // Count is a number that may be unknown (the source was not readable). It
@@ -193,6 +202,11 @@ type Env struct {
 	JournalDirs []string
 	// Location is the zone `last` prints times in.
 	Location *time.Location
+	// DigestKey keys the digests of authorized_keys option values (a
+	// secret kept outside the table, see LoadOrCreateDigestKey). Without
+	// it option values are not compared and the authorized_keys probe
+	// says so.
+	DigestKey []byte
 	// Since limits logins and failed logins to after this time (the last
 	// run). Zero means everything the source still holds.
 	Since time.Time

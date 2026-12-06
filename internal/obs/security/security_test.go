@@ -257,7 +257,7 @@ func TestAuthorizedKeysFingerprintsWithoutKeyMaterial(t *testing.T) {
 	f := newAuthKeys("ashesh@laptop")
 	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), f.content, 0o600)
 
-	got, err := AuthorizedKeys(Env{Home: home})
+	got, err := AuthorizedKeys(Env{Home: home, DigestKey: fixtureDigestKey})
 	if err != nil {
 		t.Fatalf("AuthorizedKeys: %v", err)
 	}
@@ -669,7 +669,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".ssh", "id_ed25519"), privKey, 0o644)
 	writeFile(t, filepath.Join(home, ".ssh", "id_rsa"), privKey, 0o600)
 	ak := newAuthKeys("ci " + ghToken)
-	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content+"ssh-ed25519 "+edBlob+" "+privateWords+"\nssh-rsa "+tinyRSABlob+" "+labelToken+"\n", 0o600)
+	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content+"ssh-ed25519 "+edBlob+" "+privateWords+"\nssh-rsa "+tinyRSABlob+" "+labelToken+"\n"+`command="/opt/FORCEDCMD --token `+token+`",from="198.51.100.77",environment="SECRETENV=1" ssh-ed25519 `+edBlob+"\n", 0o600)
 	// A key-named symlink to a file outside home: never followed, reported
 	// under its own in-home name only (secret_file_link), never the target.
 	writeFile(t, filepath.Join(root, "offhome", "vault.key"), privKey, 0o644)
@@ -685,7 +685,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		"last":       lastLinux,
 		"journalctl": journalSSHD,
 	}}
-	env := Env{GOOS: "linux", ProcRoot: fakeProc(t), Home: home, ConfigDirs: []string{adDir}, Runner: r,
+	env := Env{GOOS: "linux", ProcRoot: fakeProc(t), Home: home, ConfigDirs: []string{adDir}, Runner: r, DigestKey: fixtureDigestKey,
 		JournalDirs: journalFixture(t), Location: time.UTC, Now: func() time.Time { return now }}
 	rep := Collect(context.Background(), env)
 	if len(rep.Signals) == 0 {
@@ -725,7 +725,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		"json":   string(blob),
 		"db":     rows.String(),
 	}
-	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", labelToken, tinyRSABlob, "vault", "offhome"}
+	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", labelToken, tinyRSABlob, "vault", "offhome", "FORCEDCMD", "198.51.100.77", "SECRETENV"}
 	for name, text := range surfaces {
 		for _, f := range forbidden {
 			if strings.Contains(text, f) {

@@ -22,7 +22,26 @@ CREATE TABLE IF NOT EXISTS obs_security_signal (
 	PRIMARY KEY (kind, key)
 );
 CREATE INDEX IF NOT EXISTS obs_security_signal_last_seen ON obs_security_signal(last_seen);
+CREATE TABLE IF NOT EXISTS obs_security_state (
+	name  TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+);
 `
+
+// stateLastUpsert is the obs_security_state row holding the time of the
+// last Upsert, to tell a signal that was missing from a run.
+const stateLastUpsert = "last_upsert"
+
+// reappearKinds are the kinds whose return after a run without them
+// alerts again: access and exposure that can be removed and put back.
+// Logins and failed-login hours are unique per time; listening ports come
+// and go with normal use.
+var reappearKinds = map[Kind]bool{
+	KindAuthorizedKey:      true,
+	KindAuthorizedKeysLink: true,
+	KindSecretFileMode:     true,
+	KindSecretFileLink:     true,
+}
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
 // if it is missing. It is idempotent.
@@ -40,11 +59,14 @@ func EnsureSchema(db *sql.DB) error {
 // severity (a failed-login hour crossing the warn threshold) is stored at
 // that severity and returned too, with its original first_seen; a lower
 // severity keeps the stored one. Duplicates within one call count once.
-// An authorized_key whose options class (Meta.KeyOptions) changed since
-// the last run is returned too: as high when access widened (a restriction
-// such as the forced command was lost, or cert-authority gained), as info
-// when it narrowed; the stored row keeps its first_seen and severity.
-// Every returned signal has Change set. On an empty table every signal is
+// An authorized_key whose options (Meta.KeyOptions, Meta.KeyLines)
+// changed since the last run is returned too: as high when access widened
+// (a line grants something no earlier line did: a lost restriction or a
+// changed restriction value, a gained grant), as info when it narrowed; the
+// stored row keeps its first_seen and severity. A signal of a reappearKinds
+// kind whose row was not seen by the previous Upsert (it was gone and is
+// back) is returned at its own severity. Every returned signal has Change
+// set. On an empty table every signal is
 // new: a caller that wants a quiet first run checks List before the first
 // Upsert.
 func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([]Signal, error) {
@@ -54,6 +76,11 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	at := now.Unix()
+	var prevRun int64
+	err = tx.QueryRowContext(ctx, `SELECT value FROM obs_security_state WHERE name = ?`, stateLastUpsert).Scan(&prevRun)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("reading the last security upsert: %w", err)
+	}
 	var fresh []Signal
 	inBatch := map[[2]string]bool{}
 	for _, s := range signals {
@@ -71,14 +98,14 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		}
 		var (
 			oldSev, oldMeta string
-			first           int64
+			first, last     int64
 		)
 		err = tx.QueryRowContext(ctx,
-			`SELECT severity, first_seen, meta_json FROM obs_security_signal WHERE kind = ? AND key = ?`,
-			string(s.Kind), s.Key).Scan(&oldSev, &first, &oldMeta)
+			`SELECT severity, first_seen, last_seen, meta_json FROM obs_security_signal WHERE kind = ? AND key = ?`,
+			string(s.Kind), s.Key).Scan(&oldSev, &first, &last, &oldMeta)
 		switch {
 		case err == nil:
-			change := ""
+			change, ownSev := "", s.Severity
 			if severityRank(s.Severity) > severityRank(Severity(oldSev)) {
 				change = ChangeRaised
 			}
@@ -89,6 +116,9 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 				case changed && change == "":
 					change, s.Severity = ChangeNarrowed, SeverityInfo
 				}
+			}
+			if reappearKinds[s.Kind] && last < prevRun && (change == "" || change == ChangeNarrowed) {
+				change, s.Severity = ChangeReappeared, ownSev
 			}
 			raised := change != ""
 			sev := oldSev
@@ -118,6 +148,13 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		s.FirstSeen, s.LastSeen = time.Unix(at, 0), time.Unix(at, 0)
 		fresh = append(fresh, s)
 	}
+	if at > prevRun {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO obs_security_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
+			stateLastUpsert, at); err != nil {
+			return nil, fmt.Errorf("recording the security upsert: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("committing security signals: %w", err)
 	}
@@ -125,14 +162,18 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 }
 
 // authorizedKeyChange compares a stored authorized_key meta with a new one
-// by options class. A stored meta that cannot be decoded counts as widened,
-// so a damaged row never hides a change.
+// by options class and option lines; widened when either says so. A stored
+// meta that cannot be decoded counts as widened, so a damaged row never
+// hides a change; a row without option lines (written before they existed,
+// or with no lines) is widened by any current line.
 func authorizedKeyChange(stored string, now Meta) (changed, widened bool) {
 	var old Meta
 	if err := json.Unmarshal([]byte(stored), &old); err != nil {
 		return true, true
 	}
-	return keyAccessChange(keyOptionsOf(old), keyOptionsOf(now))
+	cc, cw := keyAccessChange(keyOptionsOf(old), keyOptionsOf(now))
+	lc, lw := keyLinesChange(old.KeyLines, now.KeyLines)
+	return cc || lc, cw || lw
 }
 
 // severityRank orders severities; an unknown one ranks below info.

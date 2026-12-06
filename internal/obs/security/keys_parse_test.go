@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -194,6 +195,30 @@ func checkKeyOptionsClass(t *testing.T, class string) {
 	}
 }
 
+// keyLineToken is the only shape an option token may have: a known-shape
+// name and at most a 16-hex digest, so no option text can reach it.
+var keyLineToken = regexp.MustCompile(`^[rg]:[a-z0-9-]+(=[0-9a-f]{16})?$`)
+
+// checkKeyLineTokens fails when a key line token is not of keyLineToken's
+// shape or its name is not one lineTokens emits.
+func checkKeyLineTokens(t *testing.T, lines [][]string) {
+	t.Helper()
+	known := map[string]bool{"command": true, "from": true, "expiry-time": true, "principals": true, "tunnel": true,
+		"permitopen": true, "permitlisten": true, "environment": true, "cert-authority": true, "no-touch-required": true,
+		"verify-required": true, "rejected": true}
+	for _, f := range permissionFlags {
+		known[f] = true
+	}
+	for _, l := range lines {
+		for _, tok := range l {
+			name, _, _ := strings.Cut(tok[min(2, len(tok)):], "=")
+			if !keyLineToken.MatchString(tok) || !known[name] {
+				t.Fatalf("key line token %q has an unexpected shape", tok)
+			}
+		}
+	}
+}
+
 // The option scanners are also called directly: no input may panic them.
 func TestOptionScannersNoPanic(t *testing.T) {
 	inputs := []string{"", `\`, `"`, `"\`, `command="x\`, `command="x\\`, `,`, `,,,`, `command=`, `"\"`}
@@ -239,7 +264,7 @@ func TestAuthorizedKeysOversizeFileIsReported(t *testing.T) {
 	last := "ssh-rsa " + tinyRSABlob + " hidden\n"
 	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), first+junk+last, 0o600)
 
-	got, err := AuthorizedKeys(Env{Home: home})
+	got, err := AuthorizedKeys(Env{Home: home, DigestKey: fixtureDigestKey})
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("oversize authorized_keys: want a larger-than-limit error, got %v", err)
 	}
@@ -304,6 +329,10 @@ func FuzzParseAuthorizedKeysLine(f *testing.F) {
 		for _, s := range parseAuthorizedKeys([]byte(line), "~/.ssh/authorized_keys") {
 			checkNoKeyMaterial(t, line, authorizedKey{keyType: s.Meta.KeyType, fingerprint: s.Meta.Fingerprint, comment: s.Meta.Comment})
 			checkKeyOptionsClass(t, s.Meta.KeyOptions)
+			checkKeyLineTokens(t, s.Meta.KeyLines)
+		}
+		for _, s := range mergeAuthorizedKeys(nil, map[string]*keyState{}, []byte(line), "~/.ssh/authorized_keys", fixtureDigestKey) {
+			checkKeyLineTokens(t, s.Meta.KeyLines)
 		}
 	})
 }
@@ -391,7 +420,7 @@ func TestAuthorizedKeys2IsRead(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), `command="x" ssh-ed25519 `+edBlob+" one\n", 0o600)
 	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys2"), "ssh-ed25519 "+edBlob+" one-again\nssh-rsa "+rsaB64+" two\n", 0o600)
 
-	got, err := AuthorizedKeys(Env{Home: home})
+	got, err := AuthorizedKeys(Env{Home: home, DigestKey: fixtureDigestKey})
 	if err != nil {
 		t.Fatalf("AuthorizedKeys: %v", err)
 	}

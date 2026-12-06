@@ -23,7 +23,7 @@ func TestAuthorizedKeysSkipsNonRegularFile(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		got, err := AuthorizedKeys(Env{Home: home})
+		got, err := AuthorizedKeys(Env{Home: home, DigestKey: fixtureDigestKey})
 		done <- result{len(got), err}
 	}()
 	select {

@@ -46,17 +46,39 @@ restriction (`expiry` for `expiry-time=`, `forced` for a forced command that is
 when every line has it; the grant `cert-authority` counts when any line has it.
 Option names match in any case, as in sshd; option values are never kept.
 
-The signal is keyed by fingerprint, so its row stays the same when the options
-change, but `Upsert` compares the class with the stored one. When the new class
-lost a restriction or gained `cert-authority` (a forced-command key that gains
-an unrestricted line, or whose forced command turns unknown; a key that loses
-`from=`), the key is returned again as `high` with `change` = `widened`. Any
-other class change is returned as `info` with `change` = `narrowed`. The
-comparison is against the last run, so widening again after a narrowing alerts
-again. A stored row that cannot be decoded counts as widened.
+`key_lines` holds the key's distinct lines as sorted option tokens: `r:<name>`
+for a restriction, `g:<name>` for a grant. Restrictions: `command`, `from`,
+`expiry-time`, `principals`, `tunnel`, `permitopen` and `permitlisten` (each
+set as one token), `verify-required`, and `rejected` when sshd would reject the
+line's options (it then grants nothing). Grants: each `environment=`,
+`cert-authority`, `no-touch-required`, and each on-by-default permission left on
+after `restrict`, `no-<flag>` and `<flag>` in order (`agent-forwarding`,
+`port-forwarding`, `pty`, `user-rc`, `x11-forwarding`). An option value appears
+only as `=<16 hex>`, an HMAC-SHA256 digest keyed by a local secret (`Env.DigestKey`),
+never as text.
 
-Options not in the class (`no-pty`, `permitopen=`, `principals=`, agent and X11
-forwarding, and the rest) do not trigger a re-alert.
+The digest key is 32 random bytes in a 0600 file that
+`LoadOrCreateDigestKey(path)` creates once and reads back (a symlink, a wider
+mode or a wrong size is refused). It must stay out of `trace.db` and any
+snapshot: with it, a short value such as a forced command could be guessed from
+its digest. Without a key the tokens carry no values, value changes cannot be
+seen, and the `authorized_keys` probe is `unavailable` with the reason "option
+values not compared: no digest key" (its keys are still listed and a new key
+still alerts).
+
+The signal is keyed by fingerprint, so its row stays the same when the options
+change, but `Upsert` compares the class and the lines with the stored ones. The
+key's access widened when the class lost a restriction or gained
+`cert-authority`, or when some current line is wider than every stored line: it
+lacks a restriction the stored line had (including a restriction whose value
+changed: another forced command, `from=` or `expiry-time=`) or has a grant the
+stored line lacked. Then the key is returned again as `high` with `change` =
+`widened`. Any other change (a line removed, a restriction added) is returned as
+`info` with `change` = `narrowed`. The comparison is against the last run, so
+widening again after a narrowing alerts again. A stored row that cannot be
+decoded, or one without `key_lines`, counts as widened. Line order is not
+modeled: sshd uses the first line whose `from=` matches, so removing an earlier
+line can widen access for some sources while it counts as a narrowing here.
 
 ### secret_file_mode keys
 
@@ -72,7 +94,7 @@ path (a `~/...` file also listed through a config dir) are one signal.
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
 | failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). Counted lines are sshd's own messages that start with `Failed <method> for ` or `Invalid user ` right after `sshd[pid]: ` (or `sshd-session[pid]: `); the phrase elsewhere in a line does not count. `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened as a regular file (opened without blocking, so a FIFO cannot stall the probe) (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
-| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
+| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case and fields range-checked as strptime reads them (a day past the month end is accepted, as in sshd), `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
 | listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
 | secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. Relative config dirs are ignored | same |
 
@@ -109,13 +131,24 @@ CREATE TABLE IF NOT EXISTS obs_security_signal (
 	last_seen  INTEGER NOT NULL,
 	PRIMARY KEY (kind, key)
 );
+CREATE TABLE IF NOT EXISTS obs_security_state (
+	name  TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+);
 ```
 
 - `Upsert` records a run and returns only the signals that were not in the
   table before, so only changes alert. Each returned signal has `change` set:
   `new`, `raised` (higher severity), `widened` or `narrowed` (authorized_key
-  options class, see above); the stored row keeps its `first_seen` and its
-  highest severity. A known signal keeps its `first_seen`
+  options, see above), or `reappeared`; the stored row keeps its `first_seen`
+  and its highest severity. `reappeared` is an `authorized_key`,
+  `authorized_keys_link`, `secret_file_mode` or `secret_file_link` row that
+  the previous upsert did not see (a key removed and added back, a file mode
+  fixed and widened again): it alerts again at its own severity, within the
+  retention window too. The time of the last upsert is kept in
+  `obs_security_state`. A run in which the probe failed also leaves its rows
+  unseen, so they alert as reappeared in the next run (on the safe side).
+  Logins, failed-login hours and listening ports do not reappear. A known signal keeps its `first_seen`
   and gets a fresh `last_seen` and metadata. Its severity only rises: a
   signal seen again at a higher severity (a failed-login hour that crosses 20
   in a later run) is stored at that severity and returned again, so the rise
@@ -136,8 +169,9 @@ run on every open.
 - Logins keep the source **class**, never the IP or hostname. Listening ports
   keep the bind class, never the bind address.
 - authorized_keys: the key blob, options and forced command text are never
-  kept, only "forced command: yes/no" and the options class (fixed tokens,
-  no option values). The comment is free text written by
+  kept, only "forced command: yes/no", the options class and the option
+  tokens (fixed names; values only as digests keyed by a secret that is not in
+  the table). The comment is free text written by
   whoever added the key, and no shape check can tell a label from a private
   word or a token the scrubber does not know, so its text is never kept: a key
   with a comment shows `[redacted]`, one without shows nothing. Keys are told

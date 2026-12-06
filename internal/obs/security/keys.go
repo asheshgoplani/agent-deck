@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 	"unicode"
 
 	"github.com/mattn/go-runewidth"
@@ -42,9 +41,12 @@ var authorizedKeysFiles = []string{"authorized_keys", "authorized_keys2"}
 // blob, the comment text, the options and the command itself are never
 // returned. A symlink is followed only while it stays inside home; one
 // that resolves out of home is not read and is a high authorized_keys_link
-// signal (plus errAuthorizedKeysOutsideHome). Missing files are no signals. A file
-// past maxAuthorizedKeysSize, or one that cannot be read, returns the keys
-// that were read plus an error, so a key is never hidden silently.
+// signal (plus errAuthorizedKeysOutsideHome). Missing files are no
+// signals. A file past maxAuthorizedKeysSize, or one that cannot be read,
+// returns the keys that were read plus an error, so a key is never hidden
+// silently. Each key also carries its per-line option tokens (KeyLines),
+// with option values as digests keyed by env.DigestKey; without a key the
+// values are left out and errNoDigestKey is returned with the keys.
 func AuthorizedKeys(env Env) ([]Signal, error) {
 	if env.Home == "" {
 		return nil, nil
@@ -70,7 +72,10 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 				Meta:     Meta{Path: display, Note: NoteSymlinkOutsideHome},
 			})
 		}
-		signals = mergeAuthorizedKeys(signals, index, data, display)
+		signals = mergeAuthorizedKeys(signals, index, data, display, env.DigestKey)
+	}
+	if firstErr == nil && len(env.DigestKey) == 0 && len(index) > 0 {
+		firstErr = errNoDigestKey
 	}
 	return signals, firstErr
 }
@@ -135,8 +140,10 @@ func openNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
+// parseAuthorizedKeys parses data without a digest key: option values are
+// not in the tokens.
 func parseAuthorizedKeys(data []byte, display string) []Signal {
-	return mergeAuthorizedKeys(nil, map[string]*keyState{}, data, display)
+	return mergeAuthorizedKeys(nil, map[string]*keyState{}, data, display, nil)
 }
 
 // keyState is what the lines seen so far say about one key.
@@ -150,6 +157,9 @@ type keyState struct {
 	// has no from=, no expiry-time=, port forwarding left on, or
 	// cert-authority.
 	unsourced, unexpiring, portForwarding, certAuthority bool
+	// lines is the set of distinct per-line option token lists, keyed by
+	// their joined form.
+	lines map[string][]string
 }
 
 // Key options class tokens (Meta.KeyOptions). The restrictions narrow what
@@ -266,8 +276,9 @@ func (st *keyState) forcedCommand() *bool {
 }
 
 // mergeAuthorizedKeys appends one signal per new fingerprint in data;
-// index tracks each fingerprint's signal and forced-command state.
-func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []byte, display string) []Signal {
+// index tracks each fingerprint's signal, forced-command state and option
+// lines. digestKey keys the option-value digests (nil: no values).
+func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -279,9 +290,11 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		}
 		st, dup := index[e.fingerprint]
 		if !dup {
-			st = &keyState{pos: len(signals)}
+			st = &keyState{pos: len(signals), lines: map[string][]string{}}
 			index[e.fingerprint] = st
 		}
+		toks := lineTokens(e.opts, e.optsValid, digestKey)
+		st.lines[strings.Join(toks, ",")] = toks
 		switch {
 		case !e.forced:
 			st.unforced = true
@@ -293,8 +306,6 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		st.portForwarding = st.portForwarding || !e.noPortForwarding
 		st.certAuthority = st.certAuthority || e.certAuthority
 		if dup {
-			signals[st.pos].Meta.ForcedCommand = st.forcedCommand()
-			signals[st.pos].Meta.KeyOptions = st.keyOptions()
 			continue
 		}
 		signals = append(signals, Signal{
@@ -311,6 +322,10 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 			},
 		})
 	}
+	for _, st := range index {
+		m := &signals[st.pos].Meta
+		m.ForcedCommand, m.KeyOptions, m.KeyLines = st.forcedCommand(), st.keyOptions(), st.keyLines()
+	}
 	return signals
 }
 
@@ -323,6 +338,9 @@ type authorizedKey struct {
 	// noPortForwarding: restrict or no-port-forwarding, not re-enabled by
 	// a later port-forwarding. certAuthority: the line is a CA key.
 	from, expiry, noPortForwarding, certAuthority bool
+	// opts is the raw options field, kept in memory only to derive the
+	// line's option tokens; it is never returned.
+	opts string
 	// keyParses: the blob parses as a public key of its type (x/crypto/ssh).
 	// Used only to trust a forced command: x/crypto is stricter than sshd
 	// in places (RSA exponent > 24 bits), so it never decides whether a key
@@ -355,6 +373,7 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	if !ok {
 		return authorizedKey{}, false
 	}
+	k.opts = opts
 	k.forced = hasForcedCommand(opts)
 	k.optsValid = optionsValid(opts)
 	for _, opt := range splitOptionList(opts) {
@@ -410,7 +429,10 @@ const sshTunIDMax = 0x7fffffff - 2
 
 // validExpiryTime mirrors parse_absolute_time: YYYYMMDD, YYYYMMDDHHMM or
 // YYYYMMDDHHMMSS, optionally followed by one Z or UTC suffix in any case
-// (sshd compares it with strcasecmp), and a real date and time.
+// (sshd compares it with strcasecmp). The fields are range-checked the way
+// glibc strptime reads them (month 1-12, day 1-31, hour 0-23, minute
+// 0-59, second 0-61); mktime then normalizes a day past the month's end,
+// so 20270231 is accepted, as sshd accepts it.
 func validExpiryTime(v string) bool {
 	switch {
 	case len(v) > 1 && asciiEqualFold(v[len(v)-1:], "z"):
@@ -418,8 +440,7 @@ func validExpiryTime(v string) bool {
 	case len(v) > 3 && asciiEqualFold(v[len(v)-3:], "utc"):
 		v = v[:len(v)-3]
 	}
-	layout := map[int]string{8: "20060102", 12: "200601021504", 14: "20060102150405"}[len(v)]
-	if layout == "" {
+	if len(v) != 8 && len(v) != 12 && len(v) != 14 {
 		return false
 	}
 	for i := 0; i < len(v); i++ {
@@ -427,8 +448,14 @@ func validExpiryTime(v string) bool {
 			return false
 		}
 	}
-	_, err := time.Parse(layout, v)
-	return err == nil
+	field := func(i int) int { return int(v[i]-'0')*10 + int(v[i+1]-'0') }
+	if m, d := field(4), field(6); m < 1 || m > 12 || d < 1 || d > 31 {
+		return false
+	}
+	if len(v) >= 12 && (field(8) > 23 || field(10) > 59) {
+		return false
+	}
+	return len(v) < 14 || field(12) <= 61
 }
 
 // asciiEqualFold compares s with the lowercase ASCII string lower,
