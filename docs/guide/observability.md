@@ -137,7 +137,10 @@ view starts with an `UNSAFE` block. Active means all of these:
 - first seen within the alert window, 24 hours by default
   (`[observability] security_alert_hours`);
 - still seen by the latest run. A login is a single moment that no later run
-  sees again, so it stays active for the whole window.
+  sees again, so it stays active for the whole window. When a probe cannot
+  read its source (the port table, say), what it saw before is unknown, not
+  cleared: its signals stay listed until a run that can read the source no
+  longer sees them.
 
 To be warned, run `agent-deck stats security` on a schedule (a cron job or a
 systemd user timer, every 15 minutes is plenty). The digest key that lets a
@@ -199,9 +202,11 @@ curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8420/api/stats?tool=
 ## Retention
 
 agent-deck prunes once when the TUI or web server starts, in the same place
-as the cost-event purge. One entry point applies every window below; each
-key takes days (`0` or unset: the default; a negative value turns that
-prune off).
+as the cost-event purge. One-shot commands such as `agent-deck stats` never
+prune. The prune runs in the background, so a large `trace.db` does not
+slow startup. One entry point applies every window below; each key takes
+days (`0` or unset: the default; a negative value turns that prune off;
+values above 36500, which is 100 years, count as 36500).
 
 | data | kept | key |
 |---|---|---|

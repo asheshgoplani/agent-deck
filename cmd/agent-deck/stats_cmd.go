@@ -222,6 +222,9 @@ func parseStatsSince(s string) (time.Duration, error) {
 		if err != nil {
 			return 0, fmt.Errorf("invalid duration %q (use 30m, 24h or 7d)", s)
 		}
+		if n <= 0 {
+			return 0, fmt.Errorf("duration %q must be positive", s)
+		}
 		if n > maxStatsSinceDays {
 			return 0, fmt.Errorf("duration %q is too long (at most %dd)", s, maxStatsSinceDays)
 		}

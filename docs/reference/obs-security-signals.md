@@ -217,10 +217,12 @@ CREATE TABLE IF NOT EXISTS obs_security_state (
   retention window too. Upserts are counted (`run_seq` in
   `obs_security_state`, `last_run` per row), so this holds for runs within the
   same second too. `UpsertReport(rep)` takes a whole `Collect` report: when
-  the `authorized_keys` or `secret_files` probe did not run in full
-  (`unavailable` or `skipped`, except the no-digest-key case, which still lists
-  every key), rows of its kinds seen by the previous run are carried into this
-  run, so a later good run does not call them reappeared. With plain `Upsert`, which does not know the probe
+  the `authorized_keys`, `secret_files` or `listen_ports` probe did not run in
+  full (`unavailable` or `skipped`, except the no-digest-key case, which still
+  lists every key), rows of its kinds seen by the previous run are carried into
+  this run: what the probe could not read is unknown, not cleared, so the rows
+  stay in the latest run (and in `UNSAFE` while inside the alert window), and
+  a later good run does not call them reappeared. With plain `Upsert`, which does not know the probe
   statuses, a run in which a probe failed leaves its rows unseen, so they alert
   as reappeared in the next run (on the safe side).
   Logins, failed-login hours and listening ports do not reappear. A known signal keeps its `first_seen`

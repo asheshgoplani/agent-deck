@@ -122,10 +122,13 @@ var uncheckedKinds = map[Kind]bool{
 	KindAuthorizedKeysLink:     true,
 }
 
-// probeKinds are the reappearKinds each home probe lists.
+// probeKinds are the lasting kinds each probe lists (not the point-in-time
+// logins): when the probe cannot read its source, what it listed before is
+// unknown, not cleared, so those rows are carried.
 var probeKinds = map[string][]Kind{
 	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink, KindAuthorizedKeysOversize},
 	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink},
+	probeListenPorts:    {KindListenPort},
 }
 
 // UpsertReport is Upsert for one Collect run. A probe that did not run in

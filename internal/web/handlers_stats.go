@@ -87,7 +87,7 @@ func statsFilterFromQuery(r *http.Request) (stats.Filter, error) {
 		var d time.Duration
 		if days, ok := strings.CutSuffix(v, "d"); ok {
 			n, err := strconv.Atoi(days)
-			if err != nil || n > maxStatsSinceDays {
+			if err != nil || n <= 0 || n > maxStatsSinceDays {
 				return f, fmt.Errorf("invalid since %q (use 30m, 24h or 7d)", v)
 			}
 			d = time.Duration(n) * 24 * time.Hour
