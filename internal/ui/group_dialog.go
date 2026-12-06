@@ -49,13 +49,16 @@ type GroupDialog struct {
 	// suggestProvider supplies the candidate corpus (recents + group defaults)
 	// each time the dialog opens; typing fuzzy-filters it live, and path-shaped
 	// queries additionally pull filesystem subdirectory completions.
-	suggestProvider        func() []string
-	allPathSuggestions     []string // full candidate corpus from the provider
-	pathSuggestions        []string // filtered subset shown in the dropdown
-	pathSuggestionCursor   int      // highlighted index into pathSuggestions (-1 = none)
-	pathSuggestionsHidden  bool     // true after Esc until the user types again
-	pathDropdownLineOffset int      // content line of the Default Path row (View-computed)
+	suggestProvider       func() []string
+	allPathSuggestions    []string // full candidate corpus from the provider
+	pathSuggestions       []string // filtered subset shown in the dropdown
+	pathSuggestionCursor  int      // highlighted index into pathSuggestions (-1 = none)
+	pathSuggestionsHidden bool     // true after Esc until the user types again
 }
+
+// groupDialogPathLabel labels the Default Path field. View also finds the
+// field's row by it to anchor the suggestions menu under the input.
+const groupDialogPathLabel = "Default Path: "
 
 // groupDialogInputWidth is the text inputs' width when the dialog has room.
 const groupDialogInputWidth = 30
@@ -616,7 +619,7 @@ func (g *GroupDialog) View() string {
 		g.nameInput.Width, g.pathInput.Width = inputWidth, inputWidth
 		// Issue #918: show "Name" + optional "Default Path" fields stacked.
 		nameRow := labelStyle.Render("Name:         ") + g.nameInput.View()
-		pathRow := labelStyle.Render("Default Path: ") + g.pathInput.View()
+		pathRow := labelStyle.Render(groupDialogPathLabel) + g.pathInput.View()
 		// Joined Left so both rows share one width: the dialog centres each
 		// line, and rows of equal width keep the two labels aligned.
 		fields := lipgloss.JoinVertical(lipgloss.Left, nameRow, pathRow)
@@ -687,20 +690,6 @@ func (g *GroupDialog) View() string {
 		content = g.nameInput.View()
 	}
 
-	// Content line of the Default Path row (for anchoring the suggestion
-	// dropdown overlay): title + blank, then the optional toggle tabs block
-	// (2 lines) and parent info block (2 lines), then the Name row.
-	g.pathDropdownLineOffset = 2
-	if g.mode == GroupDialogCreate {
-		if g.CanToggle() {
-			g.pathDropdownLineOffset += 2
-		}
-		if g.parentName != "" {
-			g.pathDropdownLineOffset += 2
-		}
-		g.pathDropdownLineOffset += 1 // Name row
-	}
-
 	titleStyle := DialogTitleStyle.Width(titleWidth)
 	hintStyle := lipgloss.NewStyle().Foreground(ColorComment)
 	// The hint stays on one row no wider than the dialog. A wider hint used
@@ -753,19 +742,26 @@ func (g *GroupDialog) View() string {
 	// Default Path row, so its appearance/disappearance never shifts layout.
 	if suggestionsOverlay := g.renderPathDropdown(); suggestionsOverlay != "" {
 		topRow, leftCol := dialogOrigin(g.width, g.height, lipgloss.Width(dialog), lipgloss.Height(dialog))
-		// Rows: border (1) + vertical padding (1) + content offset. Columns:
-		// measure the rendered row's own leading spaces so JoinVertical's
-		// centering can never skew the anchor.
-		overlayRow := topRow + 1 + 1 + g.pathDropdownLineOffset
+		// Issue #3402: find the Default Path row in the rendered box instead
+		// of counting the lines above it. The header blocks (toggle tabs,
+		// Remote, Parent) vary per mode and long names wrap, and a counted
+		// offset that pointed at the row itself drew the menu over the input.
+		// The field follows every header, so the last match is the row.
 		dialogLines := strings.Split(dialog, "\n")
-		lineIdx := overlayRow - topRow
-		leading := 0
-		if lineIdx >= 0 && lineIdx < len(dialogLines) {
-			leading = leadingVisibleSpaces(stripAnsi(dialogLines[lineIdx]))
+		pathLine := -1
+		for i, line := range dialogLines {
+			if strings.Contains(stripAnsi(line), groupDialogPathLabel) {
+				pathLine = i
+			}
 		}
-		overlayCol := leftCol + leading
-
-		placed = overlayDropdown(placed, suggestionsOverlay, overlayRow, overlayCol)
+		if pathLine >= 0 {
+			// Open on the row below the input, never over it. Columns:
+			// measure the row's own leading spaces so JoinVertical's
+			// centering can never skew the anchor.
+			overlayRow := topRow + pathLine + 1
+			overlayCol := leftCol + leadingVisibleSpaces(stripAnsi(dialogLines[pathLine]))
+			placed = overlayDropdown(placed, suggestionsOverlay, overlayRow, overlayCol)
+		}
 	}
 
 	return placed

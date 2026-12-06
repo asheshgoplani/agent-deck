@@ -20,6 +20,15 @@ type RemotePollState struct {
 	LastPollStatus string    `json:"last_poll_status"`
 	LastPollError  string    `json:"last_poll_error"`
 	CheckedAt      time.Time `json:"checked_at"`
+	// Unreachable is set when the last poll never reached the host's sshd
+	// (connect timed out, refused, no route, name not resolved): the host
+	// is offline, not slow. A poll whose remote command ran past its
+	// deadline is a timeout without it.
+	Unreachable bool `json:"unreachable,omitempty"`
+	// LastOKAt is when a poll of this host (same identity) last succeeded;
+	// zero when none has. It survives failed polls, so an offline host can
+	// say when it was last seen.
+	LastOKAt time.Time `json:"last_ok_at,omitempty"`
 }
 
 func (s RemotePollState) Matches(rc RemoteConfig) bool {
@@ -80,10 +89,19 @@ func RecordRemotePoll(name string, rc RemoteConfig, elapsed time.Duration, err e
 func RecordRemotePollSaved(name string, rc RemoteConfig, elapsed time.Duration, err error) (RemotePollState, bool) {
 	ms := max(int64(0), elapsed.Milliseconds())
 	status, reason := remotePollError(err)
-	state := RemotePollState{Host: rc.Host, Profile: rc.GetProfile(), AgentDeckPath: rc.GetAgentDeckPath(), LastPollMS: &ms, LastPollStatus: status, LastPollError: reason, CheckedAt: time.Now()}
+	now := time.Now()
+	state := RemotePollState{Host: rc.Host, Profile: rc.GetProfile(), AgentDeckPath: rc.GetAgentDeckPath(), LastPollMS: &ms, LastPollStatus: status, LastPollError: reason, CheckedAt: now, Unreachable: remotePollUnreachable(err)}
+	if err == nil {
+		state.LastOKAt = now
+	}
 	saveErr := updateRemoteVersionCache(func(cache *remoteVersionCache) {
 		if cache.Polls == nil {
 			cache.Polls = map[string]RemotePollState{}
+		}
+		// A failed poll keeps the identity's last success, so an offline
+		// host can still say when it was last seen.
+		if prev, ok := cache.Polls[name]; ok && err != nil && prev.Matches(rc) {
+			state.LastOKAt = prev.LastOKAt
 		}
 		cache.Polls[name] = state
 	})
@@ -96,6 +114,37 @@ func RecordRemotePollSaved(name string, rc RemoteConfig, elapsed time.Duration, 
 // ResetRemotePoll explicitly releases an authentication block for a new attempt.
 func ResetRemotePoll(name string) error {
 	return updateRemoteVersionCache(func(cache *remoteVersionCache) { delete(cache.Polls, name) })
+}
+
+// remotePollUnreachable reports whether err carries ssh's own report that
+// the dial failed: a line beginning "ssh: connect to host ..." (timed out,
+// refused, no route, network unreachable, host down) or "ssh: Could not
+// resolve hostname". Only lines ssh itself prints start with "ssh: "; the
+// remote command's own stderr ("Connection refused" from a tmux socket, a
+// reset mid-command) never marks the host offline.
+func remotePollUnreachable(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	for _, line := range strings.Split(strings.ToLower(err.Error()), "\n") {
+		line = strings.TrimSpace(line)
+		// run() prefixes the first line with its own wrap text.
+		if i := strings.LastIndex(line, ": ssh: "); i >= 0 {
+			line = line[i+2:]
+		}
+		if strings.HasPrefix(line, "ssh: could not resolve hostname ") {
+			return true
+		}
+		if !strings.HasPrefix(line, "ssh: connect to host ") {
+			continue
+		}
+		for _, cause := range []string{"timed out", "connection refused", "no route to host", "network is unreachable", "host is down"} {
+			if strings.HasSuffix(line, cause) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func remotePollError(err error) (string, string) {

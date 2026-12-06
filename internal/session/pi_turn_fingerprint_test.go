@@ -486,13 +486,12 @@ func TestPiSettle_ASyncOncePerObservationOnAFreshDaemonGivesOneRecordPerSettle(t
 	if err := storage.SaveWithGroups([]*Instance{f.parent, f.child}, nil); err != nil {
 		t.Fatal(err)
 	}
-	sends := 0
 	prevExec := wakeNudgeExec
-	wakeNudgeExec = func(context.Context, string, ...string) error { sends++; return nil }
+	wakeNudgeExec = func(context.Context, string, ...string) error { return nil }
 	t.Cleanup(func() { wakeNudgeExec = prevExec })
 	tmux.RefreshExistingSessions()
 
-	sync := func() { NewTransitionDaemon().SyncOnce(context.Background()) }
+	sync := syncOnceFlushed
 	w := newPiWriter(t, f.child.ID, true)
 	w.TurnStart("run-A").TurnEnd("run-A")
 	sync()
@@ -947,6 +946,15 @@ func syncOnceFixture(t *testing.T, f *turnTestFixture) {
 	tmux.RefreshExistingSessions()
 }
 
+// syncOnceFlushed runs one pass of a fresh daemon and Flushes it, as
+// `notify-daemon --once` does: Flush joins the pass's wake legs (a typed wake
+// reads wakeNudgeExec in a goroutine) before a test's cleanup restores the seam.
+func syncOnceFlushed() {
+	d := NewTransitionDaemon()
+	d.SyncOnce(context.Background())
+	d.Flush()
+}
+
 // One HookStatus snapshot per instance per pass, shared by the hook status lookup,
 // recordTerminalTurns and emitTurn: every read of the child's status goes through
 // readHookStatusForPass, once. A settle injected after that read neither changes the
@@ -975,14 +983,14 @@ func TestPiSettle_OneStatusSnapshotPerInstancePerPass(t *testing.T) {
 		w := newPiWriter(t, f.child.ID, true).Age(piFresh)
 		w.TurnStart("run-A").TurnEnd("run-A")
 		reads := piStatusReads(t, f.child.ID, func() { w.Settle("run-A", "entry-1") })
-		NewTransitionDaemon().SyncOnce(context.Background())
+		syncOnceFlushed()
 		if *reads != 1 {
 			t.Errorf("SyncOnce read the child's status %d times (every direct read must go through the pass's snapshot), want 1", *reads)
 		}
 		if got := f.inboxRecords(t); len(got) != 0 {
 			t.Fatalf("the pass acted on more than its snapshot: %d records", len(got))
 		}
-		NewTransitionDaemon().SyncOnce(context.Background())
+		syncOnceFlushed()
 		if got := f.inboxRecords(t); len(got) != 1 {
 			t.Fatalf("the settle injected mid-pass was lost: %d records after the next pass, want 1", len(got))
 		}
@@ -993,7 +1001,7 @@ func TestPiSettle_OneStatusSnapshotPerInstancePerPass(t *testing.T) {
 		syncOnceFixture(t, f)
 		newPiWriter(t, f.child.ID, true).Run("run-A", "entry-1")
 		reads := piStatusReads(t, f.child.ID, nil)
-		NewTransitionDaemon().SyncOnce(context.Background())
+		syncOnceFlushed()
 		if *reads > 1 {
 			t.Errorf("SyncOnce read the child's status snapshot %d times, want at most 1", *reads)
 		}

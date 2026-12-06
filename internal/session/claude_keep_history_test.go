@@ -86,9 +86,11 @@ func TestKeepHistory_RaisesLowerValue(t *testing.T) {
 	if !strings.Contains(khReadSettings(t, dir), `"cleanupPeriodDays": 36500`) {
 		t.Fatalf("not raised: %s", khReadSettings(t, dir))
 	}
+	// The rewrite narrows a world-readable settings.json to 0600 (qa3: user
+	// config files are never left wider than 0600).
 	info, _ := os.Stat(filepath.Join(dir, "settings.json"))
-	if info.Mode().Perm() != 0o644 {
-		t.Fatalf("existing file mode not preserved: %v", info.Mode().Perm())
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("existing 0644 file rewritten with mode %v, want 0600", info.Mode().Perm())
 	}
 }
 

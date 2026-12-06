@@ -27,6 +27,7 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	if len(instances) == 0 {
 		return
 	}
+	defer HoldUserConfig()()
 	// Warm the shared tmux caches so the title fast-path in GetStatus can
 	// read pane titles (braille spinner while Claude is working) without
 	// hitting a subprocess per instance.

@@ -986,10 +986,22 @@ func (m *WebMutator) FinishWorktree(id string, opts menudata.WorktreeFinishOptio
 	if !opts.NoMerge && targetBranch == worktreeBranch {
 		return menudata.WorktreeFinishResult{}, fmt.Errorf("cannot merge branch %q into itself", worktreeBranch)
 	}
+	// The source branch is stored state; it goes to git merge and git
+	// branch -d/-D, so refuse an option-shaped one before any git command.
+	if !opts.NoMerge || (!opts.KeepBranch && worktreeBranch != "") {
+		if vErr := git.ValidateBranchName(worktreeBranch); vErr != nil {
+			return menudata.WorktreeFinishResult{}, fmt.Errorf("invalid source branch %q: %w", worktreeBranch, vErr)
+		}
+	}
+	if !opts.NoMerge {
+		if vErr := git.ValidateBranchName(targetBranch); vErr != nil {
+			return menudata.WorktreeFinishResult{}, fmt.Errorf("invalid target branch %q: %w", targetBranch, vErr)
+		}
+	}
 
 	if !opts.NoMerge {
 		// Checkout target in main repo, then merge.
-		checkout := exec.Command("git", "-C", repoRoot, "checkout", targetBranch)
+		checkout := exec.Command("git", "-C", repoRoot, "checkout", targetBranch, "--")
 		if out, cErr := checkout.CombinedOutput(); cErr != nil {
 			return menudata.WorktreeFinishResult{}, fmt.Errorf("checkout %s: %s", targetBranch, strings.TrimSpace(string(out)))
 		}

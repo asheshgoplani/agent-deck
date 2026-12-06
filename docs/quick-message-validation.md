@@ -19,11 +19,13 @@ with `additionalProperties: false`. A nested `prompt` field is not accepted.
 
 A temporary session was created for this real CLI request:
 
+<!-- docsgen:ignore-start: an opencode2 command whose payload text mentions agent-deck -->
 ```sh
 opencode2 api session.prompt \
   --param sessionID=ses_ed37c3a35ffeP6BUM5EtERigzE \
   --data '{"text":"agent-deck queue schema validation (no model execution)","delivery":"queue","resume":false}'
 ```
+<!-- docsgen:ignore-end -->
 
 Captured reply:
 

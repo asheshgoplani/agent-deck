@@ -29,10 +29,16 @@ func writeLaunchDecisionToToolData(td json.RawMessage, tmuxSession, tool string,
 	if tool == "" || tmuxSession == "" {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyLaunchDecision(m, tmuxSession, tool, exported) })
+}
+
+// applyLaunchDecision sets all three keys or, when one cannot be encoded,
+// none of them.
+func applyLaunchDecision(m toolDataFields, tmuxSession, tool string, exported bool) bool {
+	if tool == "" || tmuxSession == "" {
+		return false
 	}
+	set := make(toolDataFields, 3)
 	for k, v := range map[string]any{
 		toolDataPiSocketExportedKey:  exported,
 		toolDataLaunchedToolKey:      tool,
@@ -40,15 +46,14 @@ func writeLaunchDecisionToToolData(td json.RawMessage, tmuxSession, tool string,
 	} {
 		raw, err := json.Marshal(v)
 		if err != nil {
-			return td
+			return false
 		}
+		set[k] = raw
+	}
+	for k, raw := range set {
 		m[k] = raw
 	}
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // ReadLaunchDecisionFromToolData extracts the launch decision of a row whose

@@ -803,16 +803,24 @@ func transcriptFileHasConversationData(path string) (bool, error) {
 		return false, err
 	}
 	defer file.Close()
+	return readerHasConversationData(file)
+}
+
+// readerHasConversationData is the scan behind
+// transcriptFileHasConversationData, taking any reader. It reads to the end
+// even after the marker is found, so a read error later in the file is still
+// returned: a copy that cannot be read in full is unreadable, not a good copy
+// to resume from (#3326, review round 5).
+func readerHasConversationData(r io.Reader) (bool, error) {
 	needle := []byte(`"sessionId"`)
 	buf := make([]byte, 64*1024)
 	var carry []byte
+	found := false
 	for {
-		n, readErr := file.Read(buf)
-		if n > 0 {
+		n, readErr := r.Read(buf)
+		if n > 0 && !found {
 			window := append(carry, buf[:n]...)
-			if bytes.Contains(window, needle) {
-				return true, nil
-			}
+			found = bytes.Contains(window, needle)
 			keep := len(needle) - 1
 			if len(window) < keep {
 				keep = len(window)
@@ -820,7 +828,7 @@ func transcriptFileHasConversationData(path string) (bool, error) {
 			carry = append(carry[:0], window[len(window)-keep:]...)
 		}
 		if readErr == io.EOF {
-			return false, nil
+			return found, nil
 		}
 		if readErr != nil {
 			return false, readErr
@@ -2285,6 +2293,11 @@ func sessionHasConversationData(inst *Instance, sessionID string) bool {
 		line := scanner.Text()
 		// Simple string search - faster than JSON parsing
 		if strings.Contains(line, `"sessionId"`) {
+			// Returning at the first match is deliberate, unlike
+			// readerHasConversationData (#3326): a read error below also
+			// returns true ("safe fallback to --resume"), so reading on
+			// could not change the answer. It would only add a full read
+			// of every live transcript on the status-pass rebind gates.
 			sessionLog.Debug("session_data_found_session_id", slog.String("result", "use_resume"))
 			emitDecision(true, "session_id_line_present")
 			return true // Found conversation data

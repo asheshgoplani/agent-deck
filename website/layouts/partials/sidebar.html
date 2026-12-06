@@ -1,0 +1,21 @@
+{{- $cur := . }}
+<nav class="sidebar" aria-label="Docs">
+  {{- range $sec := slice (dict "key" "guide" "title" "Guide") (dict "key" "reference" "title" "Reference") (dict "key" "skill" "title" "Agent skill") }}
+  {{- $pages := where site.RegularPages "Params.navsection" $sec.key }}
+  {{- $index := where site.Sections "Params.navsection" $sec.key }}
+  <details {{ if eq $cur.Params.navsection $sec.key }}open{{ end }}>
+    <summary>{{ $sec.title }}</summary>
+    <ul>
+      {{- range $index }}<li><a href="{{ .RelPermalink }}"{{ if eq .RelPermalink $cur.RelPermalink }} aria-current="page"{{ end }}>Overview</a></li>{{ end }}
+      {{- range $pages.ByWeight }}
+      <li><a href="{{ .RelPermalink }}"{{ if eq .RelPermalink $cur.RelPermalink }} aria-current="page"{{ end }}>{{ .Title }}</a></li>
+      {{- end }}
+    </ul>
+  </details>
+  {{- end }}
+  <ul class="flat">
+    <li><a href="/notes/"{{ if hasPrefix $cur.RelPermalink "/notes/" }} aria-current="page"{{ end }}>Notes</a></li>
+    <li><a href="/changelog/"{{ if eq $cur.RelPermalink "/changelog/" }} aria-current="page"{{ end }}>Changelog</a></li>
+    <li><a href="/contributing/"{{ if eq $cur.RelPermalink "/contributing/" }} aria-current="page"{{ end }}>Contributing</a></li>
+  </ul>
+</nav>

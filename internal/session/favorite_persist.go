@@ -13,10 +13,10 @@ const toolDataFavoriteKey = "favorite"
 // absent key forward from the stored row, so a bare removal would silently
 // revert an unset (same protocol as the generic session id clear).
 func WriteFavoriteToToolData(td json.RawMessage, favorite, cleared bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool { return applyFavorite(m, favorite, cleared) })
+}
+
+func applyFavorite(m toolDataFields, favorite, cleared bool) bool {
 	switch {
 	case favorite:
 		m[toolDataFavoriteKey] = json.RawMessage("true")
@@ -25,8 +25,7 @@ func WriteFavoriteToToolData(td json.RawMessage, favorite, cleared bool) json.Ra
 	default:
 		delete(m, toolDataFavoriteKey)
 	}
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadFavoriteFromToolData reports the favorite flag; false for legacy rows.
