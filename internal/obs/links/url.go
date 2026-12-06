@@ -106,24 +106,24 @@ func extractLinks(b []byte) []parsedLink {
 }
 
 // leftBoundary reports whether a URL may start at b[i]: at the start of b,
-// after whitespace or a quote, after a JSON escape for a newline, tab or
-// carriage return, or after an opening bracket or a Markdown marker ('>'
+// after whitespace or a JSON escape for a newline, tab or carriage return,
+// or after a quote, an opening bracket or a Markdown marker ('>'
 // blockquote or closing tag, '|' table cell, '*' emphasis) when no other
-// URL's "://" comes before it in the same word. A GitHub URL embedded in
-// another URL never qualifies: "[x](https://github.com/...)" and
-// "<b>https://github.com/...</b>" do, "https://evil/?u=(https://github.com/...)"
-// does not.
+// URL's "://" comes before it in the same word (afterScheme). A GitHub URL
+// embedded in another URL never qualifies: "[x](https://github.com/...)",
+// "<b>https://github.com/...</b>" and "\"https://github.com/...\"" do;
+// "https://evil/?u=(https://github.com/...)" and
+// "https://evil/?q=\"https://github.com/..." do not.
 func leftBoundary(b []byte, i int) bool {
 	if i == 0 {
 		return true
 	}
 	switch b[i-1] {
-	case ' ', '\t', '\r', '\n', '"', '\'', '`':
+	case ' ', '\t', '\r', '\n':
 		return true
-	case '(', '[', '<', '{', '>', '|', '*':
-		// These can also sit inside another URL's path or query
-		// ("https://evil/?next=(https://github.com/...)"): only a word
-		// with no other scheme before them starts a candidate.
+	case '"', '\'', '`', '(', '[', '<', '{', '>', '|', '*':
+		// These can also sit inside another URL's path or query: only a
+		// word with no other scheme before them starts a candidate.
 		return !afterScheme(b, i-1)
 	case 'n', 't', 'r':
 		return jsonEscapeAt(b, i-1)
@@ -131,14 +131,22 @@ func leftBoundary(b []byte, i int) bool {
 	return false
 }
 
-// afterScheme reports whether the word that b[i] is in (back to the last
-// whitespace, quote or JSON \n, \t, \r escape) holds a "://" before b[i],
-// that is, whether b[i] is inside another URL.
+// afterScheme reports whether the word that b[i] is in holds a "://"
+// before b[i], that is, whether b[i] is inside another URL. A word ends at
+// whitespace, a JSON \n, \t or \r escape, or an unescaped '"'. Every text
+// this package scans is JSON (a JSONL record or a Gemini message), where a
+// quote inside a string is escaped (\"), so an unescaped quote is always
+// the edge of a JSON string, never part of a URL; an escaped one, a single
+// quote or a backtick does not end the word.
 func afterScheme(b []byte, i int) bool {
 	for k := i - 1; k >= 0; k-- {
 		switch b[k] {
-		case ' ', '\t', '\r', '\n', '"', '\'', '`':
+		case ' ', '\t', '\r', '\n':
 			return false
+		case '"':
+			if !escapedAt(b, k) {
+				return false
+			}
 		case 'n', 't', 'r':
 			if jsonEscapeAt(b, k) {
 				return false
@@ -150,6 +158,15 @@ func afterScheme(b []byte, i int) bool {
 		}
 	}
 	return false
+}
+
+// escapedAt reports whether b[k] follows an odd number of backslashes.
+func escapedAt(b []byte, k int) bool {
+	n := 0
+	for j := k - 1; j >= 0 && b[j] == '\\'; j-- {
+		n++
+	}
+	return n%2 == 1
 }
 
 // jsonEscapeAt reports whether b[k] ('n', 't' or 'r') ends a JSON escape

@@ -100,13 +100,18 @@ A link is accepted only if it matches this pattern:
 https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][/][?<query>][#<fragment>]
 ```
 
-A candidate URL starts at the start of the text or right after whitespace, a
-quote or a JSON `\n`/`\t`/`\r` escape, or right after an opening bracket or
-a Markdown `>`, `|` or `*` when no other URL's `://` comes before it in the
-same word, and ends at the first whitespace, quote, bracket,
-`|` or backslash; trailing `.,;:!?*` is dropped.
-So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`
-or `https://evil.example/?u=(https://github.com/...)`) is never a candidate. The scheme is `http` or `https` in any letter case.
+A candidate URL starts at the start of the text, right after whitespace or a
+JSON `\n`/`\t`/`\r` escape, or right after a quote, an opening bracket or a
+Markdown `>`, `|` or `*` when no other URL's `://` comes before it in the
+same word. A word ends at whitespace, a JSON `\n`/`\t`/`\r` escape or an
+unescaped `"`: the scanned text is always JSON, where a quote inside a
+string is escaped (`\"`), so an unescaped quote is the edge of a JSON string.
+A candidate ends at the first whitespace, quote, bracket, `|` or backslash;
+trailing `.,;:!?*` is dropped.
+So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`,
+`https://evil.example/?u=(https://github.com/...)` or
+`https://evil.example/?q="https://github.com/...`) is never a candidate.
+The scheme is `http` or `https` in any letter case.
 Each candidate is parsed as a URL and must have the
 host `github.com` or `www.github.com` (in any letter case), no user name or password, no
 port and no percent-encoding in the path; the whole path must match the
