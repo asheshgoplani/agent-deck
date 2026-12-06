@@ -100,7 +100,11 @@ Archived sessions are left out unless you pass `--all`.
 Every status change is appended to `state.db`'s `status_history` by SQLite
 triggers, so `stats` can show the last transitions and the time in each
 state today (`history` in each session's JSON, the TIME TODAY column, the
-status view). Details: [status history](../reference/obs-status-history.md).
+status view). A session's first row (no previous status, written e.g. by
+the first save after an upgrade for every existing session) only records
+the status it was in: it is not counted as a transition or as activity, so
+upgrading does not make dormant sessions look active. Details:
+[status history](../reference/obs-status-history.md).
 
 ## Security signals
 
@@ -183,6 +187,10 @@ cookie; a token in the query string is refused), answers only `GET`, and
 never probes: its security block is what the last `stats security` run
 stored. The CLI filters are query parameters: `tool`, `group`, `account`,
 `status` (comma-separated), `all=1` and `since` (`30m`, `24h`, `7d`).
+The record carries metadata only, but that includes each session's project
+path (as the web session list already does) and the host's stored security
+signals (listening ports, key fingerprints, login users): give the web
+server a token whenever it listens beyond loopback.
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8420/api/stats?tool=claude&since=24h'
@@ -201,7 +209,7 @@ prune off).
 | `status_changes` (latest status per session) | while the session exists | |
 | `status_history` (every status change) | 30 days; each live session keeps its newest row | `[observability] status_history_days` |
 | security signals | 90 days after a run last saw them | `[observability] security_days` |
-| session links and errors | 90 days (links by first seen, errors by last seen) | `[observability] links_days` |
+| session links and errors | 90 days (links by first seen, kept while their session is still scanned; errors by last seen) | `[observability] links_days` |
 | trace spans and events (`trace.db`) | 30 days | `[observability] trace_days` |
 
 ```toml

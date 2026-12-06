@@ -108,7 +108,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	_ = os.Chmod(path, 0o600)
+	// The WAL side files hold the same rows until a checkpoint: same mode.
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
 	return s, nil
 }
 

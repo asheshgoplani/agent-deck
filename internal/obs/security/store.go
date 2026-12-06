@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -58,7 +59,9 @@ func EnsureSchema(db *sql.DB) error {
 		return err
 	}
 	if !has {
-		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil {
+		// Another process may add it first: a duplicate column is done.
+		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column name") {
 			return fmt.Errorf("adding obs_security_signal.last_run: %w", err)
 		}
 	}

@@ -95,17 +95,28 @@ func TestAPIStatsAuthenticated(t *testing.T) {
 	}
 }
 
-// The route is read-only: any other method is refused, and a bad filter
-// is a 400, not a build.
+// The route is read-only: any other method is refused (403 from the
+// server's CSRF guard when a tokened request carries no Origin, 405 from
+// the handler for a same-origin one), and a bad filter is a 400, not a
+// build.
 func TestAPIStatsReadOnlyAndValidation(t *testing.T) {
 	srv, f := statsServer(t, "secret")
-	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		req := newLocalRequest(m, "/api/stats", nil)
-		req.Header.Set("Authorization", "Bearer secret")
-		rr := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(rr, req)
-		if rr.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("%s /api/stats = %d, want 405", m, rr.Code)
+	for _, tc := range []struct {
+		name   string
+		origin string
+		want   int
+	}{{"no origin", "", http.StatusForbidden}, {"same origin", "http://localhost", http.StatusMethodNotAllowed}} {
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+			req := newLocalRequest(m, "/api/stats", nil)
+			req.Header.Set("Authorization", "Bearer secret")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("%s: %s /api/stats = %d, want %d", tc.name, m, rr.Code, tc.want)
+			}
 		}
 	}
 	req := newLocalRequest(http.MethodGet, "/api/stats?since=soon", nil)

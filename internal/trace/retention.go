@@ -14,8 +14,8 @@ type PruneResult struct {
 	Events int64
 }
 
-// PruneOlderThan deletes spans that started and events that happened
-// before cutoff, then traces older than cutoff left with neither. Times in
+// PruneOlderThan deletes spans that started (or, with no start time,
+// ended; with neither, always) and events that happened before cutoff, then traces older than cutoff left with neither. Times in
 // trace.db are Unix milliseconds. It is idempotent and runs in one
 // transaction.
 func (s *Store) PruneOlderThan(cutoff time.Time) (PruneResult, error) {
@@ -30,7 +30,7 @@ func (s *Store) PruneOlderThan(cutoff time.Time) (PruneResult, error) {
 		query string
 		n     *int64
 	}{
-		{`DELETE FROM spans WHERE started_at < ?`, &res.Spans},
+		{`DELETE FROM spans WHERE COALESCE(started_at, ended_at, 0) < ?`, &res.Spans},
 		{`DELETE FROM events WHERE at < ?`, &res.Events},
 		{`DELETE FROM traces WHERE COALESCE(ended_at, started_at, 0) < ?
 			AND NOT EXISTS (SELECT 1 FROM spans WHERE spans.trace_id = traces.trace_id)

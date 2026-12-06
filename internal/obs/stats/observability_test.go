@@ -312,6 +312,34 @@ func TestTraceDBV1IsUnavailable(t *testing.T) {
 	}
 }
 
+// A trace.db whose signal table predates the last_run column, opened
+// read-only (so not migrated), shows no security block and is not an
+// error: the next writer adds the column.
+func TestSecurityTableWithoutLastRunIsUnavailable(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	path := filepath.Join(t.TempDir(), trace.DBFileName)
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execT(t, raw, `CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (2)`)
+	execT(t, raw, `CREATE TABLE obs_security_signal (kind TEXT NOT NULL, key TEXT NOT NULL, meta_json TEXT NOT NULL DEFAULT '{}',
+		severity TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (kind, key))`)
+	execT(t, raw, `CREATE TABLE obs_security_state (name TEXT PRIMARY KEY, value INTEGER NOT NULL)`)
+	execT(t, raw, `INSERT INTO obs_security_signal (kind, key, severity, first_seen, last_seen) VALUES ('listen_port', 'tcp4/any/22', 'high', 1, 2)`)
+	execT(t, raw, `INSERT INTO obs_security_state (name, value) VALUES ('run_seq', 1)`)
+	raw.Close()
+	ro, err := trace.OpenReadOnly(path)
+	if err != nil {
+		t.Fatalf("trace.OpenReadOnly: %v", err)
+	}
+	defer ro.Close()
+	r := buildWith(t, db, ro.DB(), nil)
+	if r.Sources.SecuritySignals || r.Security != nil {
+		t.Fatalf("pre-last_run signal table: sources=%+v security=%+v, want no security block", r.Sources, r.Security)
+	}
+}
+
 // A live run (`stats security`) carries what changed and the probe
 // outcomes; the security view prints them.
 func TestLiveSecurityView(t *testing.T) {

@@ -497,20 +497,49 @@ func TestPrune(t *testing.T) {
 	if len(linkURLs(t, db, s.ID)) != 3 {
 		t.Fatal("links pruned too early")
 	}
+	// The session is still scanned (its cursor was just written): its
+	// links stay, since the scan reads only new data and could never add
+	// them back; its old error counts go.
 	n, err = Prune(db, time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("Prune: %v", err)
 	}
-	if n != 3+4 {
-		t.Fatalf("Prune removed %d rows, want 7 (3 links + 4 error kinds)", n)
+	if n != 4 {
+		t.Fatalf("Prune removed %d rows, want 4 (the error kinds; a live session keeps its links)", n)
 	}
-	if len(linkURLs(t, db, s.ID)) != 0 || len(errorCounts(t, db, s.ID)) != 0 {
-		t.Fatal("rows left after prune")
+	if len(linkURLs(t, db, s.ID)) != 3 || len(errorCounts(t, db, s.ID)) != 0 {
+		t.Fatalf("after prune: links %q errors %v, want 3 links and no errors", linkURLs(t, db, s.ID), errorCounts(t, db, s.ID))
 	}
-	// The cursor survives (it was just written): a rescan of the unchanged
-	// file does not bring pruned rows back.
+	// The cursor survives: a rescan of the unchanged file does not bring
+	// pruned rows back.
 	if nl, ne := mustScan(t, db, s); nl != 0 || ne != 0 {
 		t.Fatalf("rescan after prune = (%d, %d), want (0, 0)", nl, ne)
+	}
+}
+
+// A link first seen long ago in a session that is still scanned stays; a
+// session not scanned since the cutoff loses its links with its cursor.
+func TestPruneLinksFollowSessionActivity(t *testing.T) {
+	old := now
+	t.Cleanup(func() { now = old })
+	db := openTestDB(t)
+	live := Session{ID: "live", Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}
+	idle := Session{ID: "idle", Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}
+	now = func() time.Time { return time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC) }
+	mustScan(t, db, live)
+	mustScan(t, db, idle)
+
+	later := time.Date(2027, 3, 12, 0, 0, 0, 0, time.UTC)
+	now = func() time.Time { return later }
+	mustScan(t, db, live) // unchanged transcript, still scanned
+	if _, err := Prune(db, later.Add(-DefaultRetention)); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if got := linkURLs(t, db, live.ID); len(got) != 3 {
+		t.Fatalf("live session links after prune = %q, want its 3 links", got)
+	}
+	if got := linkURLs(t, db, idle.ID); len(got) != 0 {
+		t.Fatalf("idle session links after prune = %q, want none", got)
 	}
 }
 

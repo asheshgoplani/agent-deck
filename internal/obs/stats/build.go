@@ -327,9 +327,14 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			if at, ok := changes[row.id]; prior == "" && ok && !at.IsZero() && at.Before(in.DayStart) {
 				prior = s.Status
 			}
-			s.History = buildHistory(prior, today[row.id], in.DayStart, in.Now)
-			if n := len(today[row.id]); n > 0 {
-				last = latest(last, today[row.id][n-1].at)
+			s.History = buildHistory(prior, today[row.id], changes[row.id], in.DayStart, in.Now)
+			// A seed row is stamped when a save first records a session's
+			// status (after an upgrade, every dormant session gets one): it
+			// is not activity. Only real changes move last activity.
+			for _, e := range today[row.id] {
+				if !e.seed {
+					last = latest(last, e.at)
+				}
 			}
 		}
 		if !since.IsZero() && (last.IsZero() || last.Before(since)) {
@@ -478,16 +483,15 @@ func workingOn(s Session) string {
 
 // buildHistory turns a session's rows into today's transitions and time in
 // each status. prior is the status in force at dayStart ("" if unknown:
-// time before the first row today is then not attributed).
-func buildHistory(prior string, entries []historyEntry, dayStart, now time.Time) *History {
+// time before the first row today is then not attributed). changedAt is the
+// session's status_changes stamp (zero if none).
+//
+// A seed row (no status left) is not a transition. When it repeats the
+// status in force it changes nothing; when nothing was known before it, the
+// status it states has held since the status_changes stamp if that is no
+// later than the seed (no change came between), else from the seed on.
+func buildHistory(prior string, entries []historyEntry, changedAt, dayStart, now time.Time) *History {
 	h := &History{Transitions: []Transition{}, TimeToday: []Dwell{}}
-	start := len(entries) - historyTransitions
-	if start < 0 {
-		start = 0
-	}
-	for _, e := range entries[start:] {
-		h.Transitions = append(h.Transitions, Transition{Status: e.status, At: e.at})
-	}
 	dwell := map[string]int64{}
 	cur, curStart := prior, dayStart
 	add := func(until time.Time) {
@@ -496,15 +500,32 @@ func buildHistory(prior string, entries []historyEntry, dayStart, now time.Time)
 		}
 		dwell[cur] += int64(until.Sub(curStart) / time.Second)
 	}
+	var trans []Transition
 	for _, e := range entries {
 		at := e.at
 		if at.After(now) {
 			at = now
 		}
+		if e.seed && cur == e.status {
+			continue
+		}
+		if e.seed && cur == "" {
+			start := at
+			if !changedAt.IsZero() && !changedAt.After(at) {
+				start = latest(dayStart, changedAt)
+			}
+			cur, curStart = e.status, start
+			continue
+		}
 		add(at)
 		cur, curStart = e.status, at
+		trans = append(trans, Transition{Status: e.status, At: e.at})
 	}
 	add(now)
+	if n := len(trans) - historyTransitions; n > 0 {
+		trans = trans[n:]
+	}
+	h.Transitions = append(h.Transitions, trans...)
 	for st, sec := range dwell {
 		if sec > 0 {
 			h.TimeToday = append(h.TimeToday, Dwell{Status: st, Seconds: sec})

@@ -33,11 +33,19 @@ func TestStatsSecurityCLIProbesAndStores(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("AGENTDECK_PROFILE", "")
+	// The binary runs under agentDeckTestEnv, which points XDG_* under the
+	// temp home; resolve the profile directory here the same way, and name
+	// the profile on every run (that env also sets AGENTDECK_PROFILE).
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	run := func(args ...string) (string, string, int) {
+		return runAgentDeck(t, home, append([]string{"-p", "default", "stats"}, args...)...)
+	}
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".ssh"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".ssh", "id_ed25519"), []byte(secretFixture+"\n"), 0o644))
 	require.NoError(t, os.Chmod(filepath.Join(home, ".ssh", "id_ed25519"), 0o644))
 
-	stdout, stderr, code := runAgentDeck(t, home, "stats", "security", "--json")
+	stdout, stderr, code := run("security", "--json")
 	require.Equal(t, 0, code, "stdout=%s stderr=%s", stdout, stderr)
 	require.NotContains(t, stdout+stderr, secretFixture)
 	var report stats.Report
@@ -76,7 +84,7 @@ func TestStatsSecurityCLIProbesAndStores(t *testing.T) {
 	}
 	before := fingerprint()
 	for _, args := range [][]string{{"--json"}, {}, {"status"}, {"harnesses"}, {"errors"}, {"--markdown"}} {
-		out, errOut, code := runAgentDeck(t, home, append([]string{"stats"}, args...)...)
+		out, errOut, code := run(args...)
 		require.Equal(t, 0, code, "stats %v: stderr=%s", args, errOut)
 		require.NotContains(t, out+errOut, secretFixture)
 		if len(args) == 1 && args[0] == "--json" {

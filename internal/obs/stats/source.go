@@ -243,11 +243,17 @@ func knownUsage(q Querier, ids []string) (map[string]bool, error) {
 }
 
 // HistoryColumns names the columns of a status_history table: the session
-// id, the status entered and when (Unix milliseconds or seconds).
+// id, the status entered and when (Unix milliseconds or seconds), and the
+// status left when the table records it.
 type HistoryColumns struct {
 	ID     string
 	Status string
 	At     string
+	// Prev is the column holding the status left ("" when the table has
+	// none). A row whose Prev is NULL is a seed: the first row recorded for
+	// a session, written when it is created or first saved after the table
+	// appeared, so it states a status but is not a change of it.
+	Prev string
 }
 
 // Accepted column names, most specific first. status_history is created by
@@ -258,6 +264,7 @@ var (
 	historyIDColumns     = []string{"instance_id", "session_id", "id"}
 	historyStatusColumns = []string{"status", "to_status", "new_status"}
 	historyAtColumns     = []string{"changed_at", "at", "ts", "created_at"}
+	historyPrevColumns   = []string{"prev_status", "from_status", "old_status"}
 )
 
 // DetectHistory reports whether the state.db has a status_history table
@@ -276,17 +283,21 @@ func DetectHistory(q Querier) (HistoryColumns, bool, error) {
 		return ""
 	}
 	// instance_id/session_id win over "id", which next to them is a row id.
-	h := HistoryColumns{ID: pick(historyIDColumns), Status: pick(historyStatusColumns), At: pick(historyAtColumns)}
+	h := HistoryColumns{ID: pick(historyIDColumns), Status: pick(historyStatusColumns), At: pick(historyAtColumns),
+		Prev: pick(historyPrevColumns)}
 	if h.ID == "" || h.Status == "" || h.At == "" {
 		return HistoryColumns{}, false, nil
 	}
 	return h, true, nil
 }
 
-// historyEntry is one status_history row.
+// historyEntry is one status_history row. seed marks a row with no status
+// left (see HistoryColumns.Prev): it says what the status was at that time,
+// not that it changed then.
 type historyEntry struct {
 	status string
 	at     time.Time
+	seed   bool
 }
 
 // historyLookback bounds the search for the status a session was in at
@@ -307,9 +318,14 @@ func readHistory(q Querier, h HistoryColumns, dayStart time.Time) (map[string]st
 	daySec, dayMs := dayStart.Unix(), dayStart.UnixMilli()
 	from := dayStart.Add(-historyLookback)
 
+	// A table without a status-left column has no seeds: every row counts.
+	seedExpr := "0"
+	if h.Prev != "" {
+		seedExpr = h.Prev + " IS NULL"
+	}
 	//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists
-	todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s FROM status_history
-		WHERE (%[3]s >= ?1 AND %[3]s < ?2) OR %[3]s >= ?3 ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At)
+	todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s, %[4]s FROM status_history
+		WHERE (%[3]s >= ?1 AND %[3]s < ?2) OR %[3]s >= ?3 ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, seedExpr)
 	rows, err := q.Query(todayQ, daySec, epochMillisFloor, dayMs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading status_history: %w", err)
@@ -318,11 +334,12 @@ func readHistory(q Querier, h HistoryColumns, dayStart time.Time) (map[string]st
 	for rows.Next() {
 		var id, st string
 		var v int64
-		if err := rows.Scan(&id, &st, &v); err != nil {
+		var seed bool
+		if err := rows.Scan(&id, &st, &v, &seed); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("reading status_history: %w", err)
 		}
-		today[id] = append(today[id], historyEntry{status: st, at: epochTime(v)})
+		today[id] = append(today[id], historyEntry{status: st, at: epochTime(v), seed: seed})
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()

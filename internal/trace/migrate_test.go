@@ -217,6 +217,8 @@ func TestPruneOlderThan(t *testing.T) {
 		{`INSERT INTO traces(trace_id, tool, started_at) VALUES ('mixed', 'claude', ?)`, []any{old}},
 		{`INSERT INTO traces(trace_id, tool, started_at) VALUES ('new', 'codex', ?)`, []any{recent}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-old', 'old', 'turn', ?)`, []any{old}},
+		// No start time (an end seen without its start): aged by its end.
+		{`INSERT INTO spans(span_id, trace_id, kind, ended_at) VALUES ('s-old-nostart', 'old', 'turn', ?)`, []any{old}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-mixed-old', 'mixed', 'turn', ?)`, []any{old}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-mixed-new', 'mixed', 'turn', ?)`, []any{recent}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-new', 'new', 'turn', ?)`, []any{recent}},
@@ -232,8 +234,8 @@ func TestPruneOlderThan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res != (PruneResult{Traces: 1, Spans: 2, Events: 2}) {
-		t.Fatalf("PruneOlderThan = %+v, want 1 trace, 2 spans, 2 events", res)
+	if res != (PruneResult{Traces: 1, Spans: 3, Events: 2}) {
+		t.Fatalf("PruneOlderThan = %+v, want 1 trace, 3 spans, 2 events", res)
 	}
 	for table, want := range map[string]int{"traces": 2, "spans": 2, "events": 1} {
 		if got := rowCount(t, db, table); got != want {

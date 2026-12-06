@@ -139,3 +139,30 @@ func TestStoreRunBaselineAndUnsafe(t *testing.T) {
 		t.Fatalf("unsafe outside the alert window = %v", sortedKeys(snap.Unsafe))
 	}
 }
+
+// A clean first run is still the baseline: a high signal that appears on a
+// later run, while the table is still empty before it, is unsafe, and the
+// baseline does not move to that run.
+func TestStoreRunCleanBaselineThenExposure(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	t1 := now.Add(-2 * time.Hour)
+	if _, err := StoreRun(ctx, db, t1, runReport()); err != nil {
+		t.Fatalf("StoreRun 1 (clean): %v", err)
+	}
+	t2 := t1.Add(time.Hour)
+	wide := sig(KindListenPort, "tcp4/any/9000", SeverityHigh)
+	if _, err := StoreRun(ctx, db, t2, runReport(wide)); err != nil {
+		t.Fatalf("StoreRun 2: %v", err)
+	}
+	snap, err := ReadSnapshot(ctx, db, t2.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.BaselineAt.Equal(t1) {
+		t.Fatalf("baseline = %v, want the clean first run %v", snap.BaselineAt, t1)
+	}
+	if got := sortedKeys(snap.Unsafe); !equalKeys(got, []string{"tcp4/any/9000"}) {
+		t.Fatalf("unsafe after a clean baseline = %v, want the new port", got)
+	}
+}

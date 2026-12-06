@@ -473,11 +473,11 @@ func TestStatusHistoryMixedUnits(t *testing.T) {
 			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
 		}
 		//nolint:gosec // G201: column names come from DetectHistory's allow-list
-		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s, %s) VALUES (?, ?, ?, ?)`, cols.ID, cols.Status, cols.At, cols.Prev)
 		// Newest rowid, stored in seconds, earlier in the day than the
-		// millisecond row before it.
-		mustExec(t, db, q, "s-beta", "waiting", time.Date(2026, 12, 6, 11, 45, 0, 0, time.UTC).Unix())
-		mustExec(t, db, q, "s-beta", "idle", time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC).Unix())
+		// millisecond row before it. Real changes (a status left), not seeds.
+		mustExec(t, db, q, "s-beta", "waiting", time.Date(2026, 12, 6, 11, 45, 0, 0, time.UTC).Unix(), "running")
+		mustExec(t, db, q, "s-beta", "idle", time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC).Unix(), "stopped")
 	})
 	r := build(t, db, stats.Filter{})
 	beta := session(t, r, "s-beta")
@@ -718,5 +718,58 @@ func TestMarkdownCellsStayOnOneLine(t *testing.T) {
 	}
 	if !strings.Contains(out, `one two three four\|five`) {
 		t.Fatalf("title cell not joined onto one line:\n%s", out)
+	}
+}
+
+// A seed row (status_history row with no status left) is what a save writes
+// the first time it records a session, e.g. for every dormant session right
+// after an upgrade. It is not activity and not a transition: a session idle
+// for ten days stays out of --since 7d, and time in state comes from the
+// status_changes stamp, not from the seed's time.
+func TestStatusHistorySeedRowIsNotActivity(t *testing.T) {
+	dormant := statstest.Now.Add(-10 * 24 * time.Hour)
+	gammaSince := statstest.Now.Add(-3 * time.Hour)
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok || cols.Prev == "" {
+			t.Fatalf("DetectHistory: cols=%+v ok=%v err=%v, want a status-left column", cols, ok, err)
+		}
+		mustExec(t, db, `INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed)
+			VALUES ('s-dorm', 'dormant', '/home/u/src/old', 'lab', 'claude', 'idle', ?, ?)`, dormant.Unix(), dormant.Unix())
+		mustExec(t, db, `INSERT OR REPLACE INTO status_changes (id, status, changed_at) VALUES ('s-dorm', 'idle', ?)`, dormant.UnixMilli())
+		mustExec(t, db, `DELETE FROM status_history WHERE instance_id IN ('s-dorm', 's-gamma')`)
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s, %s) VALUES (?, ?, ?, NULL)`, cols.ID, cols.Status, cols.At, cols.Prev)
+		mustExec(t, db, q, "s-dorm", "idle", statstest.Now.Add(-time.Minute).UnixMilli())
+		mustExec(t, db, q, "s-gamma", "idle", statstest.Now.Add(-10*time.Minute).UnixMilli())
+	})
+
+	r := build(t, db, stats.Filter{Since: 7 * 24 * time.Hour})
+	for _, s := range r.Sessions {
+		if s.ID == "s-dorm" {
+			t.Fatalf("s-dorm (inactive 10 days, seed row a minute ago) in --since 7d: last_activity %v", s.LastActivity)
+		}
+	}
+
+	r = build(t, db, stats.Filter{})
+	dorm := session(t, r, "s-dorm")
+	if dorm.LastActivity == nil || !dorm.LastActivity.Equal(dormant.Truncate(time.Second)) {
+		t.Fatalf("s-dorm last_activity = %v, want %v", dorm.LastActivity, dormant)
+	}
+	if dorm.History == nil || len(dorm.History.Transitions) != 0 {
+		t.Fatalf("s-dorm transitions = %+v, want none", dorm.History)
+	}
+	if want := []stats.Dwell{{Status: "idle", Seconds: 12 * 3600}}; !reflect.DeepEqual(dorm.History.TimeToday, want) {
+		t.Fatalf("s-dorm time today = %+v, want %+v", dorm.History.TimeToday, want)
+	}
+	gamma := session(t, r, "s-gamma")
+	if gamma.History == nil || len(gamma.History.Transitions) != 0 {
+		t.Fatalf("s-gamma transitions = %+v, want none", gamma.History)
+	}
+	if want := []stats.Dwell{{Status: "idle", Seconds: int64(statstest.Now.Sub(gammaSince) / time.Second)}}; !reflect.DeepEqual(gamma.History.TimeToday, want) {
+		t.Fatalf("s-gamma time today = %+v, want %+v (since its status_changes stamp)", gamma.History.TimeToday, want)
+	}
+	if gamma.LastActivity == nil || gamma.LastActivity.After(gammaSince) {
+		t.Fatalf("s-gamma last_activity = %v, want no later than %v", gamma.LastActivity, gammaSince)
 	}
 }
