@@ -99,15 +99,19 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
 
 ### Session
 
+Every string field read from `state.db` (here and in `history`, `costs` and
+`status`) has control characters removed and secret-shaped substrings
+replaced by `[redacted]` (the trace scrubber).
+
 | field | type | meaning |
 |---|---|---|
-| `id`, `title`, `tool`, `group` | string | session metadata; `title` is scrubbed |
+| `id`, `title`, `tool`, `group` | string | session metadata |
 | `account` | string, optional | named account slot; empty for a session on the default login |
 | `project_path` | string | project directory |
 | `status` | string | `waiting`, `error`, `running`, `starting`, `queued`, `idle`, `stopped` |
 | `status_since` | time, optional | when the status last changed |
 | `substate` | string, optional | last observed substate (for example a permission prompt) |
-| `description` | string, optional | auto-name task description, scrubbed |
+| `description` | string, optional | auto-name task description |
 | `working_on` | string | description (or title), then substate in parentheses, then `on <branch>`; metadata only, never prompt text |
 | `branch` | string, optional | worktree branch |
 | `archived` | bool | archived session (only with `--all`) |
@@ -125,7 +129,8 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
 `known` is false when the session has no usage events at all, or when
 `state.db` has no `cost_events` table with the token and cost columns
 (`sources.cost_events` is then false); both windows are then `null`. "today" starts at local midnight; "last_7d" is the 7 days
-before `generated_at`.
+before `generated_at`. Both windows end at `generated_at`: an event dated
+later (a clock ahead of the reader) is left out.
 
 TokenWindow: `input`, `output`, `cache_read`, `cache_write`, `events`,
 `cost_microdollars` (integers; 1 USD = 1,000,000 microdollars, an estimate at
@@ -149,7 +154,8 @@ local midnight, largest first. Time before the first row today goes to the
 last status before midnight (from status history within 7 days, else from
 `status_changes` when the session's status last changed before midnight);
 when neither is known it is left out. Status history timestamps may be Unix
-seconds or milliseconds, even mixed in one table.
+seconds or milliseconds, even mixed in one table. A row dated after
+`generated_at` (a clock ahead of the reader) is left out.
 
 ### Costs
 

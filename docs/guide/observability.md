@@ -55,8 +55,8 @@ sessions use each harness; the full table and its CI drift gate are in
 | Kimi, Cursor | hooks | none yet | none | none | pane |
 | custom tools, shell, others | pane | none | none | none | pane |
 
-"Working on" is always built from metadata: title, task description,
-substate and branch.
+"Working on" is always built from metadata: the title (the task
+description for auto-named sessions), substate and branch.
 
 Unknown is not zero. A session whose harness cannot report tokens or cost
 (the registry says `none`) prints `n/a` in those columns, whatever rows
@@ -170,9 +170,11 @@ until then the view reads whatever is stored.
   agent-deck captured for auto-named sessions, the substate (for example a
   permission prompt) and the git branch. Never prompt text, tool input or
   output, transcript lines, file contents or environment values.
-- Titles and descriptions pass the trace scrubber, which redacts
-  secret-shaped strings (API keys, tokens, JWTs, long opaque blobs) before
-  they are printed.
+- Every string `stats` prints from `state.db` (id, title, description,
+  tool, group, account, project path, status, substate, branch and status
+  history) passes the trace scrubber, which redacts secret-shaped strings
+  (API keys, tokens, JWTs, long opaque blobs) with `[redacted]`, and has
+  control characters removed.
 - Security signals carry kinds, keys (a key fingerprint, `tcp4/any/22`,
   `~/.ssh/id_ed25519@0644`), severities and times. Their metadata blob (key
   option digests, process names) stays in `trace.db` and is not in the

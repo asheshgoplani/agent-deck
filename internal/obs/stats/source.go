@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -152,11 +153,18 @@ type usageRow struct {
 var usageColumns = []string{"session_id", "timestamp", "input_tokens", "output_tokens",
 	"cache_read_tokens", "cache_write_tokens", "cost_microdollars"}
 
-// readUsage sums cost_events per session for today and the last 7 days.
-// cost_events timestamps are RFC3339 UTC strings (internal/costs), so the
-// bounds are compared as strings in the same format, as the costs store
-// does. The bool is false when the table is missing or lacks a column.
-func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, bool, error) {
+// readUsage sums cost_events per session for today and the last 7 days,
+// both ending at now (an event dated after the report time, from a clock
+// ahead of the reader, is not usage yet). cost_events timestamps are
+// RFC3339 strings (internal/costs writes whole seconds in UTC; other
+// writers may add fractional seconds, an offset or a space separator), so
+// a plain string comparison against the bounds is wrong at the edges:
+// "...:00.5Z" sorts before "...:00Z". Each row's time is therefore decoded
+// with julianday() and compared numerically. A string pre-filter on the
+// bare date, widened by more than any UTC offset, keeps the timestamp
+// index useful. The bool is false when the table is missing or lacks a
+// column.
+func readUsage(q Querier, dayStart, weekStart, now time.Time) (map[string]usageRow, bool, error) {
 	cols, err := tableColumns(q, "cost_events")
 	if err != nil || cols == nil {
 		return nil, false, err
@@ -166,21 +174,29 @@ func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, b
 			return nil, false, nil
 		}
 	}
-	day := dayStart.UTC().Format(time.RFC3339)
-	week := weekStart.UTC().Format(time.RFC3339)
-	if day < week {
-		day = week
+	if dayStart.Before(weekStart) {
+		dayStart = weekStart
 	}
+	const boundLayout = "2006-01-02T15:04:05.000Z"
+	day := dayStart.UTC().Format(boundLayout)
+	week := weekStart.UTC().Format(boundLayout)
+	end := now.UTC().Format(boundLayout)
+	// A bare date: every written form of a time on that day ("T" or space
+	// separated, any fraction or offset) sorts at or after it.
+	pre := weekStart.Add(-usagePrefilterSlack).UTC().Format("2006-01-02")
 	rows, err := q.Query(`SELECT session_id,
-			SUM(CASE WHEN timestamp >= ?1 THEN input_tokens ELSE 0 END),
-			SUM(CASE WHEN timestamp >= ?1 THEN output_tokens ELSE 0 END),
-			SUM(CASE WHEN timestamp >= ?1 THEN cache_read_tokens ELSE 0 END),
-			SUM(CASE WHEN timestamp >= ?1 THEN cache_write_tokens ELSE 0 END),
-			SUM(CASE WHEN timestamp >= ?1 THEN 1 ELSE 0 END),
-			SUM(CASE WHEN timestamp >= ?1 THEN cost_microdollars ELSE 0 END),
+			SUM(CASE WHEN jd >= julianday(?1) THEN input_tokens ELSE 0 END),
+			SUM(CASE WHEN jd >= julianday(?1) THEN output_tokens ELSE 0 END),
+			SUM(CASE WHEN jd >= julianday(?1) THEN cache_read_tokens ELSE 0 END),
+			SUM(CASE WHEN jd >= julianday(?1) THEN cache_write_tokens ELSE 0 END),
+			SUM(CASE WHEN jd >= julianday(?1) THEN 1 ELSE 0 END),
+			SUM(CASE WHEN jd >= julianday(?1) THEN cost_microdollars ELSE 0 END),
 			SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
 			COUNT(*), SUM(cost_microdollars)
-		FROM cost_events WHERE timestamp >= ?2 GROUP BY session_id`, day, week)
+		FROM (SELECT session_id, julianday(timestamp) AS jd, input_tokens, output_tokens,
+				cache_read_tokens, cache_write_tokens, cost_microdollars
+			FROM cost_events WHERE timestamp >= ?3)
+		WHERE jd >= julianday(?2) AND jd <= julianday(?4) GROUP BY session_id`, day, week, pre, end)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
@@ -201,6 +217,11 @@ func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, b
 	}
 	return usage, true, nil
 }
+
+// usagePrefilterSlack widens readUsage's string pre-filter beyond the
+// largest UTC offset (+-14h), so a timestamp stored with an offset is never
+// cut before its exact numeric check.
+const usagePrefilterSlack = 15 * time.Hour
 
 // knownChunk bounds the bound parameters of one knownUsage query, well under
 // SQLite's limit.
@@ -306,87 +327,127 @@ type historyEntry struct {
 // change left unattributed rather than costing a scan of all history.
 const historyLookback = 7 * 24 * time.Hour
 
-// readHistory returns, per session, the status in force at dayStart (the
-// last row before it, within historyLookback) and the rows from dayStart
-// on, oldest first. The time column may hold Unix seconds or milliseconds,
-// even mixed in one table, so every bound is checked in both units (the
-// ranges cannot overlap: seconds stay below epochMillisFloor, milliseconds
-// above it) and rows are ordered by their decoded time, not the raw value.
-// Each query is a plain range on the time column, so an index on it (or on
-// id, time) bounds it to the window.
-func readHistory(q Querier, h HistoryColumns, dayStart time.Time) (map[string]string, map[string][]historyEntry, error) {
+// readHistory returns, per session of ids, the status in force at
+// dayStart (the last row before it, within historyLookback) and the rows
+// from dayStart up to now (the report time; a row dated later, from a
+// skewed clock, is not history yet), oldest first. Only the given sessions are read, in
+// chunks of bound parameters, so a narrow filter does not scan a large
+// retained history for unrelated sessions (an (id, time) index, which the
+// status history slice creates, bounds each lookup). The time column may
+// hold Unix seconds or milliseconds, even mixed in one table, so every
+// bound is checked in both units (the ranges cannot overlap: seconds stay
+// below epochMillisFloor, milliseconds above it) and rows are ordered by
+// their decoded time, not the raw value. Statuses are cleaned here, like
+// every stored string the record prints.
+func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []string) (map[string]string, map[string][]historyEntry, error) {
 	daySec, dayMs := dayStart.Unix(), dayStart.UnixMilli()
+	nowSec, nowMs := now.Unix(), now.UnixMilli()
 	from := dayStart.Add(-historyLookback)
-
 	// A table without a status-left column has no seeds: every row counts.
 	seedExpr := "0"
 	if h.Prev != "" {
 		seedExpr = h.Prev + " IS NULL"
 	}
-	//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists
-	todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s, %[4]s FROM status_history
-		WHERE (%[3]s >= ?1 AND %[3]s < ?2) OR %[3]s >= ?3 ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, seedExpr)
-	rows, err := q.Query(todayQ, daySec, epochMillisFloor, dayMs)
-	if err != nil {
-		return nil, nil, fmt.Errorf("reading status_history: %w", err)
-	}
 	today := map[string][]historyEntry{}
-	for rows.Next() {
-		var id, st string
-		var v int64
-		var seed bool
-		if err := rows.Scan(&id, &st, &v, &seed); err != nil {
-			rows.Close()
-			return nil, nil, fmt.Errorf("reading status_history: %w", err)
-		}
-		today[id] = append(today[id], historyEntry{status: st, at: epochTime(v), seed: seed})
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, nil, fmt.Errorf("reading status_history: %w", err)
-	}
-	rows.Close()
-	for _, entries := range today {
-		sort.SliceStable(entries, func(i, j int) bool { return entries[i].at.Before(entries[j].at) })
-	}
-
-	// SQLite returns the bare status column from the row holding MAX(). One
-	// query per unit; the later of the two wins.
-	//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists
-	priorQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, MAX(%[3]s) FROM status_history
-		WHERE %[3]s >= ?1 AND %[3]s < ?2 GROUP BY %[1]s`, h.ID, h.Status, h.At)
 	type priorRow struct {
 		status string
 		at     time.Time
 	}
 	prior := map[string]priorRow{}
-	for _, r := range [][2]int64{{from.Unix(), daySec}, {from.UnixMilli(), dayMs}} {
-		if err := func() error {
-			rows, err := q.Query(priorQ, r[0], r[1])
-			if err != nil {
-				return fmt.Errorf("reading status_history: %w", err)
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var id, st string
-				var v int64
-				if err := rows.Scan(&id, &st, &v); err != nil {
-					return fmt.Errorf("reading status_history: %w", err)
-				}
-				if at := epochTime(v); at.After(prior[id].at) {
-					prior[id] = priorRow{status: st, at: at}
-				}
-			}
-			return rows.Err()
-		}(); err != nil {
+
+	for len(ids) > 0 {
+		n := min(len(ids), knownChunk)
+		chunk := ids[:n]
+		ids = ids[n:]
+		// The time bounds are the first bound parameters; the ids follow.
+		idArgs := make([]any, len(chunk))
+		for i, id := range chunk {
+			idArgs[i] = id
+		}
+
+		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
+		todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s, %[5]s FROM status_history
+			WHERE %[1]s IN (%[4]s) AND typeof(%[3]s) = 'integer'
+				AND ((%[3]s >= ?1 AND %[3]s <= ?2) OR (%[3]s >= ?3 AND %[3]s <= ?4))
+			ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, numberedMarks(5, len(chunk)), seedExpr)
+		if err := scanHistory(q, todayQ, append([]any{daySec, nowSec, dayMs, nowMs}, idArgs...), func(id, st string, at time.Time, seed bool) {
+			today[id] = append(today[id], historyEntry{status: st, at: at, seed: seed})
+		}); err != nil {
 			return nil, nil, err
 		}
+
+		// SQLite returns the bare status column from the row holding MAX().
+		// One query per unit; the later of the two wins.
+		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
+		priorQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, MAX(%[3]s), 0 FROM status_history
+			WHERE %[1]s IN (%[4]s) AND typeof(%[3]s) = 'integer' AND %[3]s >= ?1 AND %[3]s < ?2
+			GROUP BY %[1]s`, h.ID, h.Status, h.At, numberedMarks(3, len(chunk)))
+		for _, r := range [][2]int64{{from.Unix(), daySec}, {from.UnixMilli(), dayMs}} {
+			if err := scanHistory(q, priorQ, append([]any{r[0], r[1]}, idArgs...), func(id, st string, at time.Time, _ bool) {
+				if at.After(prior[id].at) {
+					prior[id] = priorRow{status: st, at: at}
+				}
+			}); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	for _, entries := range today {
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].at.Before(entries[j].at) })
 	}
 	before := make(map[string]string, len(prior))
 	for id, p := range prior {
 		before[id] = p.status
 	}
 	return before, today, nil
+}
+
+// numberedMarks returns n numbered placeholders "?first,...", the only text
+// joined into a history query besides the allow-listed column names.
+func numberedMarks(first, n int) string {
+	marks := make([]string, n)
+	for i := range marks {
+		marks[i] = "?" + strconv.Itoa(first+i)
+	}
+	return strings.Join(marks, ",")
+}
+
+// historyRowHook, when set (tests only), sees the session id of every
+// status_history row scanned.
+var historyRowHook func(id string)
+
+// scanHistory runs one status_history query and hands each row (id,
+// cleaned status, decoded time, seed flag) to fn. Rows whose time is not an integer
+// or whose status is NULL are skipped.
+func scanHistory(q Querier, query string, args []any, fn func(id, status string, at time.Time, seed bool)) error {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return fmt.Errorf("reading status_history: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var st sql.NullString
+		var v any
+		var seed bool
+		if err := rows.Scan(&id, &st, &v, &seed); err != nil {
+			return fmt.Errorf("reading status_history: %w", err)
+		}
+		if historyRowHook != nil {
+			historyRowHook(id)
+		}
+		// The queries keep integer times only; a row that still is not one
+		// (or has no status) is skipped rather than failing the report.
+		at, ok := v.(int64)
+		if !ok || !st.Valid {
+			continue
+		}
+		fn(id, cleanText(st.String), epochTime(at), seed)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reading status_history: %w", err)
+	}
+	return nil
 }
 
 // epochMillisFloor splits stored Unix timestamps by unit: values below it

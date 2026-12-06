@@ -7,6 +7,7 @@ package statstest
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
@@ -20,8 +21,9 @@ var Now = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 // FixtureOptions shapes the small fixture.
 type FixtureOptions struct {
 	// WithHistory keeps a status_history table with hand-made rows. Without
-	// it the table is dropped (whether or not this build creates one), so a
-	// test sees a state.db from before status history existed.
+	// it the table and any trigger writing to it are dropped (whether or
+	// not this build creates them), so a test sees a state.db from before
+	// status history existed.
 	WithHistory bool
 }
 
@@ -120,18 +122,7 @@ func WriteFixture(path string, opts FixtureOptions) error {
 		}
 	}
 	if !opts.WithHistory {
-		// The triggers go with the table: they write into it, so leaving
-		// them would make every later instances write fail.
-		for _, stmt := range []string{
-			`DROP TRIGGER IF EXISTS status_history_after_update`,
-			`DROP TRIGGER IF EXISTS status_history_after_insert`,
-			`DROP TABLE IF EXISTS status_history`,
-		} {
-			if _, err := conn.Exec(stmt); err != nil {
-				return fmt.Errorf("dropping fixture status_history: %w", err)
-			}
-		}
-		return nil
+		return dropHistory(conn)
 	}
 	cols, err := ensureHistoryTable(conn)
 	if err != nil {
@@ -141,6 +132,48 @@ func WriteFixture(path string, opts FixtureOptions) error {
 		if err := insertHistory(conn, cols, h.session, h.status, h.prev, h.at); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// triggerName is the shape of a trigger name dropHistory will quote into
+// DROP TRIGGER (names come from sqlite_master of the fixture's own file).
+var triggerName = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+
+// dropHistory makes the fixture a state.db from before status history:
+// the status_history table goes, and so does every trigger that writes to
+// it. A build whose schema fills status_history from triggers on instances
+// (the status history slice) would otherwise leave them behind, and every
+// later write to instances would fail with "no such table".
+func dropHistory(conn *sql.DB) error {
+	rows, err := conn.Query(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%status_history%'`)
+	if err != nil {
+		return fmt.Errorf("listing fixture status_history triggers: %w", err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return fmt.Errorf("listing fixture status_history triggers: %w", err)
+		}
+		names = append(names, name)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return fmt.Errorf("listing fixture status_history triggers: %w", err)
+	}
+	for _, name := range names {
+		if !triggerName.MatchString(name) {
+			return fmt.Errorf("fixture trigger %q: unexpected name", name)
+		}
+		if _, err := conn.Exec(`DROP TRIGGER IF EXISTS "` + name + `"`); err != nil {
+			return fmt.Errorf("dropping fixture trigger %s: %w", name, err)
+		}
+	}
+	if _, err := conn.Exec(`DROP TABLE IF EXISTS status_history`); err != nil {
+		return fmt.Errorf("dropping fixture status_history: %w", err)
 	}
 	return nil
 }
@@ -235,7 +268,8 @@ func insertCost(e execer, id, session string, ts time.Time, input, output, cache
 }
 
 // ensureHistoryTable returns the status_history columns, creating the table
-// in a plausible shape when this build does not create one. Rows the
+// in the status history slice's shape (with its (id, time) index) when
+// this build does not create one. Rows the
 // build's own triggers wrote while the fixture inserted instances (their
 // timestamps come from the real clock) are removed.
 func ensureHistoryTable(e execer) (stats.HistoryColumns, error) {
@@ -251,6 +285,11 @@ func ensureHistoryTable(e execer) (stats.HistoryColumns, error) {
 			changed_at  INTEGER NOT NULL
 		)`); err != nil {
 			return cols, fmt.Errorf("creating fixture status_history: %w", err)
+		}
+		// The same (id, time) index the status history slice creates.
+		if _, err := e.Exec(`CREATE INDEX IF NOT EXISTS idx_status_history_instance_changed
+			ON status_history(instance_id, changed_at)`); err != nil {
+			return cols, fmt.Errorf("indexing fixture status_history: %w", err)
 		}
 		if cols, ok, err = stats.DetectHistory(e); err != nil || !ok {
 			return cols, fmt.Errorf("detecting fixture status_history: ok=%v: %w", ok, err)
@@ -282,6 +321,40 @@ func insertHistory(e execer, cols stats.HistoryColumns, id, status, prev string,
 	q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s, %s) VALUES (?, ?, ?, ?)`, cols.ID, cols.Status, cols.At, cols.Prev)
 	if _, err := e.Exec(q, id, status, v, p); err != nil {
 		return fmt.Errorf("writing fixture status_history: %w", err)
+	}
+	return nil
+}
+
+// AddHistoryRows appends total status_history rows, spread evenly over the
+// n sessions of WriteLargeFixture and over the 7 days before now, to the
+// state.db at path: a large retained history table.
+func AddHistoryRows(path string, now time.Time, n, total int) error {
+	db, err := statedb.Open(path)
+	if err != nil {
+		return fmt.Errorf("opening large fixture state.db: %w", err)
+	}
+	defer db.Close()
+	conn := db.DB()
+	tx, err := conn.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning large history: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	cols, ok, err := stats.DetectHistory(tx)
+	if err != nil || !ok {
+		return fmt.Errorf("detecting large fixture status_history: ok=%v: %w", ok, err)
+	}
+	statuses := []string{"running", "waiting", "idle"}
+	span := int64(7 * 24 * time.Hour / time.Millisecond)
+	for k := 0; k < total; k++ {
+		id := fmt.Sprintf("sess-%05d", k%n)
+		ts := now.Add(-time.Duration(int64(k)*7919%span) * time.Millisecond)
+		if err := insertHistory(tx, cols, id, statuses[k%len(statuses)], statuses[(k+1)%len(statuses)], ts); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing large history: %w", err)
 	}
 	return nil
 }
