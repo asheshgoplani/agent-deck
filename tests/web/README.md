@@ -37,7 +37,7 @@ tests/web/
 │                          # in-memory MenuDataLoader + SessionMutator binary
 ├── unit/                  # vitest unit tests
 │   ├── api.test.js        # apiFetch contract
-│   └── state.test.js      # signals + clampSidebarWidth
+│   └── state.test.js      # exported signals
 ├── e2e/                   # playwright tests
 │   ├── smoke.spec.js              # boot, asset serving, shell render
 │   ├── parity-actions.spec.js     # one test per parity-matrix action row

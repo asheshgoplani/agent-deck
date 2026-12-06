@@ -624,7 +624,3 @@ func hookPromptSenderForEndedTurn(instanceID string) string {
 	}
 	return from
 }
-
-// ClassifyTranscriptTailForReplay exposes the tail classifier for the
-// measurement tool under tools/; not used by the product.
-func ClassifyTranscriptTailForReplay(lines []string) TurnFacts { return classifyTranscriptTail(lines) }

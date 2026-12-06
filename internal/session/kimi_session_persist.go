@@ -110,24 +110,23 @@ func (i *Instance) clearKimiOwnedSessionID() {
 }
 
 func WriteKimiSessionIDToToolData(td json.RawMessage, sessionID string) json.RawMessage {
-	sessionID, ok := normalizeKimiSessionID(sessionID)
-	if !ok {
+	if _, ok := normalizeKimiSessionID(sessionID); !ok {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyKimiSessionID(m, sessionID) })
+}
+
+func applyKimiSessionID(m toolDataFields, sessionID string) bool {
+	sessionID, ok := normalizeKimiSessionID(sessionID)
+	if !ok {
+		return false
 	}
 	raw, err := json.Marshal(sessionID)
 	if err != nil {
-		return td
+		return false
 	}
 	m[toolDataKimiSessionIDKey] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 func ReadKimiSessionIDFromToolData(td json.RawMessage) string {

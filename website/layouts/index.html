@@ -1,0 +1,346 @@
+{{ define "main" }}
+<main id="main">
+
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-copy">
+        <p class="kicker">
+          <span class="dot g" aria-hidden="true">●</span>
+          <span>Agent session manager</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span>Research preview</span>
+          <span class="sep" aria-hidden="true">·</span>
+          <span>MIT</span>
+          {{- with hugo.Data.release }}
+          <span class="sep" aria-hidden="true">·</span>
+          <a class="kicker-release" href="https://github.com/asheshgoplani/agent-deck/releases/tag/v{{ .version }}">v{{ .version }}</a>
+          {{- end }}
+        </p>
+        <h1>Run all your coding agents side by side, on your own machines.</h1>
+        <p class="lead">
+          Claude Code, Codex, Gemini CLI, OpenCode, Pi and more &mdash; each in its own tmux session, all in one list.
+          See which ones are working, which ones are waiting on you, and let a conductor keep watch while you step away.
+        </p>
+
+        <div class="install-box" aria-label="Install Agent Deck">
+          <div class="install-bar">
+            <div class="install-tabs" role="group" aria-label="Install method">
+              <button type="button" class="tab is-active" aria-pressed="true"
+                data-install-tab="curl"
+                data-cmd="curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash">curl</button>
+              <button type="button" class="tab" aria-pressed="false"
+                data-install-tab="brew"
+                data-cmd="brew install asheshgoplani/tap/agent-deck">Homebrew</button>
+              <button type="button" class="tab" aria-pressed="false"
+                data-install-tab="go"
+                data-cmd="go install github.com/asheshgoplani/agent-deck/cmd/agent-deck@latest">go install</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-target="install-cmd">Copy</button>
+            <span class="sr-only" aria-live="polite" id="copy-status"></span>
+          </div>
+          <pre class="install-code"><span class="prompt" aria-hidden="true">$</span> <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash</code></pre>
+        </div>
+
+        <p class="hero-meta">
+          Single Go binary · macOS, Linux, Windows (WSL) · Needs tmux (the installer offers to add it). No account, no cloud relay.
+        </p>
+
+        <div class="hero-links">
+          <a class="text-link primary-link" href="/guide/quick-start/">Quick start guide <span aria-hidden="true">&rarr;</span></a>
+          <a class="text-link" href="/guide/">Read the docs <span aria-hidden="true">&rarr;</span></a>
+          <a class="text-link" href="{{ site.Params.repo }}">GitHub <span aria-hidden="true">&rarr;</span></a>
+          <a class="text-link" href="/early-access/">Mac &amp; Android early access <span aria-hidden="true">&rarr;</span></a>
+        </div>
+      </div>
+
+      <figure class="terminal-frame" id="hero-visual">
+        <div class="terminal-bar">
+          <div class="terminal-status">
+            <span class="term-title" id="hero-media-title">agent-deck · tui</span>
+            <span class="status-pill dim">tmux session manager</span>
+          </div>
+          <div class="media-toggle" role="group" aria-label="Preview mode">
+            <button type="button" class="media-btn is-active" aria-pressed="true"
+              data-media-tab="tui"
+              data-media-title="agent-deck · tui"
+              data-media-src="/img/tui.png"
+              data-media-height="943"
+              data-media-alt="Agent Deck terminal UI showing nine sessions across frontend, backend and ops groups running Claude Code, OpenCode, Codex and Gemini CLI, with live Claude output on the right">TUI screenshot</button>
+            <button type="button" class="media-btn" aria-pressed="false"
+              data-media-tab="gif"
+              data-media-title="agent-deck · live demo"
+              data-media-src="/img/hero.gif"
+              data-media-height="1007"
+              data-media-alt="Animated demo of eight harnesses running on one project in Agent Deck, stepping through live previews and handing a review task to a waiting Gemini session with agent-deck session send">Live demo (GIF)</button>
+          </div>
+        </div>
+        <div class="terminal-stage">
+          <img id="hero-media-img" src="/img/tui.png"
+            alt="Agent Deck terminal UI showing nine sessions across frontend, backend and ops groups running Claude Code, OpenCode, Codex and Gemini CLI, with live Claude output on the right"
+            width="1380" height="943">
+        </div>
+        <figcaption id="hero-media-caption">
+          <span data-caption-for="tui">Nine sessions across four harnesses in one tmux-backed deck. Arrow keys preview live output; <code>Enter</code> attaches; <code>Ctrl+Q</code> brings you back.</span>
+          <span data-caption-for="gif" hidden>Animated walkthrough: eight harnesses on one project, live preview switching, and handing a review task to a waiting Gemini session via <code>agent-deck session send</code>.</span>
+        </figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" id="why">
+    <div class="wrap">
+      <p class="eyebrow">Why Agent Deck</p>
+      <h2>Three things it actually does well</h2>
+      <div class="proof-grid">
+        <article class="card">
+          <p class="card-tag"><span class="g" aria-hidden="true">●</span> Multi-harness</p>
+          <h3>Every harness you already use, in one list</h3>
+          <p>
+            15 built-in harnesses plus any other CLI you add in <code>config.toml</code>.
+            Where a harness ships hooks, Agent Deck reads live state from them; otherwise it reads the screen.
+            Supported harnesses resume their conversation on restart, and you can fork a session to try another direction.
+          </p>
+          <p class="card-link"><a href="/guide/tools/">Supported harnesses &amp; depth &rarr;</a></p>
+        </article>
+
+        <article class="card">
+          <p class="card-tag"><span class="a" aria-hidden="true">●</span> Self-hosted</p>
+          <h3>Runs where your code already lives</h3>
+          <p>
+            Your laptop, your Linux servers over SSH (<code>agent-deck remote add</code>), or a browser and phone layout served straight from <code>agent-deck web</code>.
+            One Go binary, MIT licensed, no account, and no third-party relay sitting between you and your terminal.
+          </p>
+          <p class="card-link"><a href="/guide/remote-and-web/">Remote hosts &amp; web UI &rarr;</a></p>
+        </article>
+
+        <article class="card">
+          <p class="card-tag"><span class="y" aria-hidden="true">◐</span> Conductors</p>
+          <h3>A conductor keeps watch while you step away</h3>
+          <p>
+            Pin a long-running supervisor agent that tracks your other sessions and escalates to Telegram, Slack, Discord, or Mattermost when your policy says a decision is needed.
+            Like an air-traffic controller, except the planes are Claude and Codex asking to run <code>docker compose</code>.
+          </p>
+          <p class="card-link"><a href="/guide/conductor/">How conductors work &rarr;</a></p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="web-and-phone">
+    <div class="wrap">
+      <p class="eyebrow">Same binary, any screen</p>
+      <h2>Check in from a browser or your phone</h2>
+      <p class="section-intro">
+        Run <code>agent-deck web</code> to serve your local and SSH sessions at <code>127.0.0.1:8420</code> &mdash;
+        with a live terminal, fleet overview, and an opt-in phone layout for approving prompts away from your desk.
+        Works over Tailscale or SSH tunnels that you set up.
+      </p>
+      <div class="screens-grid">
+        <figure class="screen-card screen-web">
+          <img src="/img/web.png" alt="Agent Deck web UI showing the session list on the left, a waiting Claude Code permission prompt in the live terminal, and session details on the right" width="1440" height="900" loading="lazy">
+          <figcaption><strong>Web UI</strong> &mdash; session tree on the left, live waiting Claude Code prompt in the center, metadata rail on the right.</figcaption>
+        </figure>
+        <figure class="screen-card screen-phone">
+          <img src="/img/phone.png" alt="Agent Deck opt-in phone layout showing sessions grouped by frontend, backend and ops with running, waiting for you and needs decision indicators" width="780" height="1688" loading="lazy">
+          <figcaption><strong>Phone layout</strong> &mdash; grouped by project, showing exactly which sessions need a decision.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="harnesses">
+    <div class="wrap">
+      <p class="eyebrow">Multi-harness by default</p>
+      <h2>Bring the coding agents you already pay for</h2>
+      <p class="section-intro">
+        Pick a harness with <code>-c</code> (for example, <code>agent-deck launch . -c codex</code>) or from the new-session picker (<code>n</code>).
+        No wrapper lock-in, no extra model markup.
+      </p>
+
+      <div class="harness-grid">
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-claude" aria-hidden="true">CL</span>
+          <span class="h-body">
+            <strong>Claude Code</strong>
+            <span class="h-flag">-c claude</span>
+            <span class="h-caps">hooks · resume · fork · MCP</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-codex" aria-hidden="true">CX</span>
+          <span class="h-body">
+            <strong>Codex</strong>
+            <span class="h-flag">-c codex</span>
+            <span class="h-caps">notify hook · resume · fork · MCP</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-gemini" aria-hidden="true">GM</span>
+          <span class="h-body">
+            <strong>Gemini CLI</strong>
+            <span class="h-flag">-c gemini</span>
+            <span class="h-caps">hooks · resume · MCP</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-opencode" aria-hidden="true">OC</span>
+          <span class="h-body">
+            <strong>OpenCode</strong>
+            <span class="h-flag">-c opencode</span>
+            <span class="h-caps">screen · resume · fork · MCP</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-agy" aria-hidden="true">AG</span>
+          <span class="h-body">
+            <strong>Antigravity CLI</strong>
+            <span class="h-flag">-c antigravity</span>
+            <span class="h-caps">screen · resume · fork</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-kimi" aria-hidden="true">KM</span>
+          <span class="h-body">
+            <strong>Kimi Code</strong>
+            <span class="h-flag">-c kimi</span>
+            <span class="h-caps">hooks · resume · models</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-pi" aria-hidden="true">PI</span>
+          <span class="h-body">
+            <strong>Pi</strong>
+            <span class="h-flag">-c pi</span>
+            <span class="h-caps">hook extension · resume · fork</span>
+          </span>
+        </a>
+        <a class="harness-card" href="/guide/tools/">
+          <span class="h-badge h-hermes" aria-hidden="true">HM</span>
+          <span class="h-body">
+            <strong>Hermes Agent</strong>
+            <span class="h-flag">-c hermes</span>
+            <span class="h-caps">hooks · resume</span>
+          </span>
+        </a>
+      </div>
+
+      <p class="harness-more">
+        <strong>Also built in:</strong>
+        <code>opencode2</code> (OpenCode 2) · <code>omp</code> (Oh My Pi) · <code>cursor</code> (Cursor Agent) · <code>copilot</code> (Copilot CLI) · <code>crush</code> (Crush) · <code>muse</code> (Muse) · <code>deepseek</code> (DeepSeek Harness) · plus plain <code>shell</code> and any CLI via <code>[tools.&lt;name&gt;]</code>.
+      </p>
+      <p class="harness-note">
+        Cross-harness handoff (<code>session switch --to-harness</code>) currently supports Claude, Codex, and Pi via a lossy text summary.
+        <a href="/guide/tools/">See the full capability table &rarr;</a>
+      </p>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="quickstart">
+    <div class="wrap quick-grid">
+      <div>
+        <p class="eyebrow">Start in 30 seconds</p>
+        <h2>Three commands, no config file required</h2>
+        <p class="section-intro">
+          Point Agent Deck at any project directory, launch whichever harness you want, and open the deck.
+          Every session lives in tmux, so closing the TUI never kills your agents.
+        </p>
+        <p class="card-link"><a href="/guide/quick-start/">Full quick-start guide &amp; keybindings &rarr;</a></p>
+      </div>
+      <div class="quick-code-wrap">
+        <pre class="quick-code"><code><span class="c"># 1. Jump to any repo</span>
+cd ~/code/my-project
+
+<span class="c"># 2. Launch a session (or -c codex, -c gemini, -c opencode)</span>
+agent-deck launch . -c claude
+
+<span class="c"># 3. Open the deck</span>
+agent-deck</code></pre>
+        <p class="key-row">
+          <kbd>Enter</kbd> attach
+          <kbd>Ctrl+Q</kbd> detach
+          <kbd>n</kbd> new
+          <kbd>f</kbd> fork
+          <kbd>/</kbd> search
+          <kbd>?</kbd> all keys
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="notes">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Notes</p>
+          <h2>From the workshop</h2>
+        </div>
+        <a class="text-link" href="/notes/">All notes <span aria-hidden="true">&rarr;</span></a>
+      </div>
+      {{- $notes := first 2 (where site.RegularPages "Section" "notes") }}
+      <div class="notes-list">
+        {{- range $notes }}
+        <article class="note-card">
+          <p class="note-meta">{{ .Date.Format "2006-01-02" }}{{ with .Params.tag }} · {{ . }}{{ end }}</p>
+          <h3><a href="{{ .RelPermalink }}">{{ .Title }}</a></h3>
+          <p>{{ .Params.summary | default .Summary }}</p>
+          <p class="card-link"><a href="{{ .RelPermalink }}">Read note &rarr;</a></p>
+        </article>
+        {{- end }}
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-alt" id="early-access-band">
+    <div class="wrap split-cta">
+      <div>
+        <p class="eyebrow">Early access · native apps</p>
+        <h2>Want native Mac and Android apps?</h2>
+        <p>
+          The terminal UI, CLI, and web UI are MIT open source right here.
+          We are also building separate native Mac and Android apps for watching sessions, approving prompts, and jumping into a live terminal without opening a laptop shell.
+        </p>
+      </div>
+      <div class="cta-col">
+        <a class="btn primary" href="/early-access/">Mac &amp; Android early access &rarr;</a>
+        <p class="dim small">Invite-only early builds while we polish them. No spam, no waitlist games.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="security">
+    <div class="wrap">
+      <div class="caveat-box">
+        <p class="eyebrow">Honest caveats</p>
+        <h2>Research preview. You own your environment&rsquo;s security.</h2>
+        <p>
+          Agent Deck is a research preview provided as is under the MIT license. It runs coding agents with your permissions on your machines &mdash;
+          there is no hosted cloud to lock you into and no server reading your code.
+          You are responsible for securing your setup: web UI tokens, anything you expose over Tailscale or a reverse proxy,
+          SSH remotes you add, and chat bot tokens a conductor uses. Telemetry is opt-in and off by default.
+        </p>
+        <p class="caveat-links">
+          <a href="/guide/remote-and-web/">Securing remote &amp; web UI</a>
+          <a href="{{ site.Params.repo }}/blob/main/SECURITY.md">SECURITY.md</a>
+          <a href="{{ site.Params.repo }}/blob/main/TELEMETRY.md">TELEMETRY.md</a>
+          <a href="{{ site.Params.repo }}/blob/main/LICENSE">MIT License</a>
+        </p>
+      </div>
+
+      <nav class="docs-strip" aria-label="Documentation directory">
+        <span class="docs-strip-label">Docs from the repo:</span>
+        <a href="/guide/">Guide</a>
+        <a href="/guide/install/">Install</a>
+        <a href="/guide/sessions/">Sessions &amp; MCP</a>
+        <a href="/guide/worktrees/">Worktrees &amp; sandboxes</a>
+        <a href="/guide/conductor/">Conductors</a>
+        <a href="/reference/cli/">CLI reference</a>
+        <a href="/reference/config/">Config reference</a>
+        <a href="/skill/">Agent skill</a>
+        <a href="/guide/faq/">FAQ</a>
+        <a href="/changelog/">Changelog</a>
+      </nav>
+    </div>
+  </section>
+
+</main>
+{{ end }}

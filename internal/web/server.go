@@ -67,6 +67,7 @@ func (c Config) confirmLinkOpen() bool {
 type Server struct {
 	stateServerFields
 	remoteForwardFields
+	staticTreeState
 
 	cfg         Config
 	httpServer  *http.Server
@@ -99,6 +100,9 @@ type Server struct {
 	remoteTimelineSlots map[string]chan struct{}
 	mutationLimiter     *rate.Limiter
 	systemStats         *systemStatsCache
+	// accountUsage feeds the "accounts" block of /api/system/stats (the web
+	// footer's usage meter). nil leaves the block out; tests inject a fake.
+	accountUsage accountUsageLoader
 
 	// hookStatusLoader returns the latest hook payload for every instance
 	// whose hook file is present on disk. Defaults to defaultLoadHookStatuses
@@ -168,6 +172,7 @@ func NewServer(cfg Config) *Server {
 		annotationReader: &stateDBAnnotationReader{},
 		authThrottle:     newAuthThrottle(),
 		systemStats:      &systemStatsCache{},
+		accountUsage:     defaultAccountUsageLoader(),
 
 		updateInfoLoader:    update.CachedUpdateInfo,
 		remoteVersionLoader: session.LoadRemoteVersions,

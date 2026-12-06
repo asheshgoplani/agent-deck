@@ -17,6 +17,7 @@ Per conductor, in `~/.agent-deck/conductor/<name>/`:
 
 ## Architecture — 4 phases
 
+<!-- docsgen:ignore-start: a diagram, not commands -->
 ```
    PHASE 0  Manifest build       Python, no LLM         discover transcripts
    PHASE 1  Distill              Python, no LLM         ~30× compression
@@ -25,6 +26,7 @@ Per conductor, in `~/.agent-deck/conductor/<name>/`:
    PHASE 3  Synthesize           agent-deck session     merge → FINDINGS.md
    PHASE 4  Curate / file        manual + scripts       FINDINGS → issues
 ```
+<!-- docsgen:ignore-end -->
 
 All LLM work happens in spawned agent-deck sessions — never via direct Anthropic SDK. The orchestrator (`run-analyzers.sh`) drives sequential, paced spawning with `--wait` per session, manifest-based resume on failure, and 30s pacing between launches.
 

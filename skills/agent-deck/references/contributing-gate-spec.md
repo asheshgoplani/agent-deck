@@ -24,11 +24,40 @@ of `needs-info` and the comment.
 | Required headings | any of `## What problem does this solve?`, `## Why this change`, `## User impact`, `## AI disclosure`, `## What actually bothered you`, `## Checklist` absent or empty | `needs-info` | Use `.github/PULL_REQUEST_TEMPLATE.md` verbatim and copy its headings exactly (safe path). Intake matches a `#` to `###` heading at line start, case-insensitively with punctuation and emoji ignored, outside code fences |
 | AI-disclosure box | zero or 2+ checked `- [x]` boxes inside the `## AI disclosure` section | `needs-info` | Check exactly one of Human-written / AI-assisted / AI-authored |
 | Human intent | `## What actually bothered you` empty after stripping HTML comments and checkbox lines | `needs-info` | One real sentence. Agent-opened PR: quote the human's ask verbatim. This is the one field intake cannot accept blank |
-| Gate marker (informational) | trailing `<!-- gate:ai=... model=... intent=... -->` missing or placeholder | none (slows routing) | Last line of the body, real values, agreeing with the visible checkboxes |
+| Gate marker (informational) | trailing `<!-- gate:ai=... model=... intent=... -->` missing or placeholder | none (slows routing) | Last line of the body, real values, agreeing with the visible checkboxes. `self-check.sh --pr-body` writes it |
 | Clean | none of the above | `intake:clean` | — fast-lane into validation |
 
-Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> intent=<yes|no> -->`
+Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported|none> tool=<name> agent-deck=<version> intent=<yes|no> -->`
 (`model=none` when `ai=human`; visible sections are authoritative on any disagreement).
+`model_src` says where the model value came from; `tool` is the coding tool and
+`agent-deck` its version. These three values must match `^[a-z0-9._-]{1,40}$`, like
+`model`. The older three-field marker (`gate:ai=... model=... intent=...`) is still
+accepted. The three new fields are read once the `pr-check` change lands; before that,
+use the three-field form.
+
+### `pr-check` (replaces intake once it is on)
+
+One check that reads the body and the file list and never runs PR code. It **returns**
+a PR (label `returned`, one comment kept up to date, red `pr-check` check) for: a missing
+or empty required section, zero or several AI boxes, empty intent, a missing model; a
+first PR over the size rule (more than 50 files, or more than 3,000 added non-test,
+non-doc lines, from an author with no merged PR here, unless the linked issue has
+`size-ok`); a PR whose file count is larger than the file list GitHub returns; generated
+files. It **holds** a fork PR that changes `.github/`, `CODEOWNERS`, `install.sh`, release
+files or the `Makefile` (label `maintainer-review`) for the maintainer. Nothing
+auto-closes; a human closes. Each item and its fix: [contributing.md step 8](contributing.md#8-what-the-pr-check-bot-returns-and-how-to-fix-it).
+
+### Fix-PR regression gate (`.github/workflows/fix-regression-gate.yml`)
+
+| Check | Condition that fails it | Exact fix |
+|---|---|---|
+| Fix PR has a test | title starts with `fix`/`bugfix`/`hotfix`, or the PR closes a `bug` issue, and no test file gained lines (docs-only and `.github/`-only PRs exempt) | add a regression test (`*_test.go`, `tests/`, `testdata/`, `__tests__/`, `*.test.*`, `*.spec.*`) |
+| Go fix has a Go test | Go code changed but no `func TestXxx` added or changed | add a Go test that reproduces the bug |
+| Red on base | no changed Go test fails by assertion on the merge base (a build error is not red) | test through code that exists on the base, the path the user hit |
+| Green on head | a changed Go test fails on the head | fix the code or the test |
+
+`base-red-exempt` skips the gate only when a maintainer adds it, with a reason line and a
+tracking issue. Details: [contributing.md step 4](contributing.md#4-write-a-red-test-first).
 
 ## Layer 2 — review machine (four lenses, ~a day)
 
@@ -42,7 +71,7 @@ genuine no-human-behind-it submissions).
 | Check | Condition | Fix |
 |---|---|---|
 | Template gutted | no problem statement, no intent, no evidence content at all | fill the template; see Layer 1 |
-| Giant undiscussed diff | additions > 3000 AND no linked issue/Discussion | open a Discussion, agree the shape, link it — the check clears |
+| Giant undiscussed diff | additions > 3000 AND no linked issue/Discussion (server size rule: > 50 files or > 3,000 added non-test, non-doc lines from a first-time author, unless the linked issue has `size-ok`) | open an issue, agree the shape, ask for `size-ok`, link it — the check clears |
 | Urgency-scanner slop | `CRITICAL`/`URGENT`/`SECURITY` language + scanner-style output + zero repro | add a concrete reproduction, drop the urgency language; real vulns → `SECURITY.md` privately |
 
 ### Correctness lens
@@ -96,7 +125,7 @@ it does not establish reproduction or fixed status.
 | Rule | Number | Source |
 |---|---|---|
 | Open-PR cap | max 5 per author | CONTRIBUTING / INTAKE house rules |
-| Big-diff discussion | > 3000 added lines needs linked issue/Discussion | review pre-gate (Layer 2) and `self-check.sh` diff-size FAIL; `pr-intake.yml` does not check size |
+| Big-diff discussion | > 3000 added lines needs linked issue/Discussion; first PR over 50 files or 3,000 added non-test, non-doc lines needs `size-ok` | review pre-gate (Layer 2), `self-check.sh` diff-size FAIL and `pr-check`; `pr-intake.yml` does not check size |
 | One problem per PR | 1 | fit lens |
 | CHANGELOG untouched | always | house rules |
 | Hot-path timing | before/after timing when touching list, status, session output, startup, tmux layer | PR template checklist |

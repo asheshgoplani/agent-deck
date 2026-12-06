@@ -157,10 +157,12 @@ func fingerprintSessionID(id string) string {
 // call that wrote the id but left the scope stale is exactly the failure this
 // guards against.
 func WriteGenericSessionScopeToToolData(td json.RawMessage, tool, command, location string, intentionalClear bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+	return editToolData(td, func(m toolDataFields) bool {
+		return applyGenericSessionScope(m, tool, command, location, intentionalClear)
+	})
+}
+
+func applyGenericSessionScope(m toolDataFields, tool, command, location string, intentionalClear bool) bool {
 	if tool == "" && location == "" {
 		if intentionalClear {
 			m[toolDataGenericSessionToolKey] = json.RawMessage(`""`)
@@ -171,8 +173,7 @@ func WriteGenericSessionScopeToToolData(td json.RawMessage, tool, command, locat
 			delete(m, toolDataGenericSessionCommandKey)
 			delete(m, toolDataGenericSessionLocationKey)
 		}
-		out, _ := json.Marshal(m)
-		return out
+		return true
 	}
 	rawTool, _ := json.Marshal(tool)
 	rawCmd, _ := json.Marshal(command)
@@ -180,8 +181,7 @@ func WriteGenericSessionScopeToToolData(td json.RawMessage, tool, command, locat
 	m[toolDataGenericSessionToolKey] = rawTool
 	m[toolDataGenericSessionCommandKey] = rawCmd
 	m[toolDataGenericSessionLocationKey] = rawLoc
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadGenericSessionScopeFromToolData extracts the recorded scope. Missing,

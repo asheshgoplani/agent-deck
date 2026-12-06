@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // hintCharacters defines the character set for jump hints.
@@ -154,4 +156,16 @@ func findNameOffset(s string, name string) int {
 		return 0
 	}
 	return utf8.RuneCountInString(stripped[:idx])
+}
+
+// jumpTargetIdentities lists, in hint order, the rows the jump hints point
+// at: every row except dividers, as selectableItemIndices counts them.
+func jumpTargetIdentities(items []session.Item) []selectedItemIdentity {
+	targets := make([]selectedItemIdentity, 0, len(items))
+	for _, item := range items {
+		if item.Type != session.ItemTypeDivider {
+			targets = append(targets, identityForItem(item))
+		}
+	}
+	return targets
 }
