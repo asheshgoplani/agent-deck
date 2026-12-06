@@ -164,6 +164,16 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`rename`](#agent-deck-rename)
 - [`rm`](#agent-deck-rm)
 - [`run-task`](#agent-deck-run-task)
+- [`secret`](#agent-deck-secret)
+  - [`secret list`](#agent-deck-secret-list)
+  - [`secret push`](#agent-deck-secret-push)
+  - [`secret rm`](#agent-deck-secret-rm)
+  - [`secret set`](#agent-deck-secret-set)
+- [`secrets`](#agent-deck-secrets)
+  - [`secrets list`](#agent-deck-secrets-list)
+  - [`secrets push`](#agent-deck-secrets-push)
+  - [`secrets rm`](#agent-deck-secrets-rm)
+  - [`secrets set`](#agent-deck-secrets-set)
 - [`session`](#agent-deck-session)
   - [`session annotate`](#agent-deck-session-annotate)
   - [`session approve`](#agent-deck-session-approve)
@@ -211,6 +221,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session unset-parent`](#agent-deck-session-unset-parent)
   - [`session update`](#agent-deck-session-update)
   - [`session viewers`](#agent-deck-session-viewers)
+  - [`session wait`](#agent-deck-session-wait)
   - [`session window`](#agent-deck-session-window)
     - [`session window close`](#agent-deck-session-window-close)
     - [`session window kill`](#agent-deck-session-window-kill)
@@ -325,6 +336,7 @@ Commands:
   fleet            Detect and recover from a fleet-wide session death
   mcp              Manage MCP servers
   skill            Manage project skills
+  secret           Store API keys for sessions (env = { KEY = "secret:NAME" })
   codex-hooks      Manage Codex notify hook integration
   gemini-hooks     Manage Gemini hook integration
   hermes-hooks     Manage Hermes Agent hook integration
@@ -3724,6 +3736,140 @@ Example (set as a session wrapper):
   agent-deck add -c claude --wrapper "agent-deck run-task -- {command}" .
 ```
 
+## agent-deck secret
+
+```text
+Usage: agent-deck secret <command> [options]
+
+Store API keys and tokens for sessions without putting them in config.toml,
+shell history or command lines. Refer to a secret from any env map:
+
+  [tools.codex]
+  env = { OPENAI_API_KEY = "secret:openai" }
+
+The value is passed to the session's process only, through a private 0600
+file the pane sources. It is never printed, logged or shown in JSON.
+
+Commands:
+  set <name>            Store a value: hidden prompt on a terminal, else stdin
+  list                  List names (never values)
+  rm <name>             Delete a secret
+  push <name> <remote>  Copy a secret to a remote over ssh stdin
+
+Options:
+  set --from-env VAR    Take the value from this process's environment variable VAR
+  list --json           JSON output
+
+Examples:
+  agent-deck secret set openai                 # prompts, input hidden
+  pbpaste | agent-deck secret set anthropic    # from stdin
+  agent-deck secret list
+  agent-deck secret push openai gpu-box
+  agent-deck session restart my-session --env OPENAI_API_KEY=secret:openai
+
+Storage: macOS Keychain or Linux Secret Service when available, else a 0600
+file in the profile dir. Set [secrets] backend = "file" to force the file.
+```
+
+## agent-deck secret list
+
+```text
+Usage of secret list:
+  -json
+    	JSON output
+```
+
+## agent-deck secret push
+
+```text
+Usage of secret push:
+  -as string
+    	store under this name on the remote (default: the same name)
+```
+
+## agent-deck secret rm
+
+```text
+Usage of secret rm:
+```
+
+## agent-deck secret set
+
+```text
+Usage of secret set:
+  -from-env string
+    	read the value from this environment variable
+  -quiet
+    	print nothing on success
+```
+
+## agent-deck secrets
+
+```text
+Usage: agent-deck secret <command> [options]
+
+Store API keys and tokens for sessions without putting them in config.toml,
+shell history or command lines. Refer to a secret from any env map:
+
+  [tools.codex]
+  env = { OPENAI_API_KEY = "secret:openai" }
+
+The value is passed to the session's process only, through a private 0600
+file the pane sources. It is never printed, logged or shown in JSON.
+
+Commands:
+  set <name>            Store a value: hidden prompt on a terminal, else stdin
+  list                  List names (never values)
+  rm <name>             Delete a secret
+  push <name> <remote>  Copy a secret to a remote over ssh stdin
+
+Options:
+  set --from-env VAR    Take the value from this process's environment variable VAR
+  list --json           JSON output
+
+Examples:
+  agent-deck secret set openai                 # prompts, input hidden
+  pbpaste | agent-deck secret set anthropic    # from stdin
+  agent-deck secret list
+  agent-deck secret push openai gpu-box
+  agent-deck session restart my-session --env OPENAI_API_KEY=secret:openai
+
+Storage: macOS Keychain or Linux Secret Service when available, else a 0600
+file in the profile dir. Set [secrets] backend = "file" to force the file.
+```
+
+## agent-deck secrets list
+
+```text
+Usage of secret list:
+  -json
+    	JSON output
+```
+
+## agent-deck secrets push
+
+```text
+Usage of secret push:
+  -as string
+    	store under this name on the remote (default: the same name)
+```
+
+## agent-deck secrets rm
+
+```text
+Usage of secret rm:
+```
+
+## agent-deck secrets set
+
+```text
+Usage of secret set:
+  -from-env string
+    	read the value from this environment variable
+  -quiet
+    	print nothing on success
+```
+
 ## agent-deck session
 
 ```text
@@ -3768,6 +3914,7 @@ Commands:
   output <id>             Get the last response from a session
   context [id]            Show what is loaded into the agent's context, ranked by cost
   children [id]           List sub-sessions with status + last completion
+  wait <id>...            Wait for sessions to record a completion (ledger, not the pane; any session, parent or not)
   ownership <cmd> <id>    Inspect/reconcile the processes a session owns (#1873)
   window close <id> <window> --yes  Kill one tmux window in a session (CLI parity for the TUI's window-row 'd')
   search <query>          Search message content across Claude sessions
@@ -5208,6 +5355,40 @@ Options:
     	Output as JSON
 ```
 
+## agent-deck session wait
+
+```text
+Usage: agent-deck session wait <id|title>... [options]
+
+Wait until each session records a completion (its ===AGENTDECK_DONE=== line).
+The done line is read from the notify-daemon's completion ledger, never from
+the pane, so it works for sessions with no parent and on the alternate screen
+(Codex, fullscreen Claude).
+
+Exit codes: 0 all finished ok, 4 all finished and one or more with status=fail,
+5 a session stayed error/stopped or was removed for 10s without a new completion,
+6 timeout, 2 unknown session, 1 usage or load error.
+
+--since now (default) ignores a completion stamped before the second the wait
+started (a completion is stamped when its turn ended), so a worker that finished
+just before is missed: take the time before you launch or send and pass it, or
+use --since any for a session whose recorded completion is the one you want.
+
+Options:
+  -interval duration
+    	Poll interval (default 2s)
+  -json
+    	Print one JSON event per line (done, ended, removed, timeout)
+  -since string
+    	Count only a completion stamped at or after this: now (to the second), any, or an RFC 3339 time (default "now")
+  -timeout duration
+    	Give up after this long (exit 6); 0 waits without limit (default 1h0m0s)
+
+Examples:
+  t=$(date -u +%Y-%m-%dT%H:%M:%SZ); agent-deck launch . -t w1 -no-parent -c codex -m "..."
+  agent-deck session wait w1 --since "$t" --timeout 30m --json
+```
+
 ## agent-deck session window
 
 ```text
@@ -5775,7 +5956,7 @@ Options:
   -dry-run
     	With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing
   -ensure-timer
-    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer
+    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer
   -install-timer
     	Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone
   -json

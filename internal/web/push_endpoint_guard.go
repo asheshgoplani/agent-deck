@@ -139,19 +139,3 @@ func validatePushEndpoint(endpoint string) error {
 	}
 	return nil
 }
-
-// pushErrorForLog drops the request URL (a device capability) that
-// net/http puts into transport errors.
-func pushErrorForLog(err error) string {
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return ue.Op + ": " + ue.Err.Error()
-	}
-	msg := err.Error()
-	for _, scheme := range []string{"https://", "http://"} {
-		if i := strings.Index(msg, scheme); i >= 0 {
-			return msg[:i] + "[endpoint]"
-		}
-	}
-	return msg
-}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // sessionShowStatusFields is the status pass `session show` makes and the
@@ -169,6 +170,10 @@ func handleSessionShow(profile string, args []string) {
 	if archivedAt := inst.ArchivedAtThreadSafe(); !archivedAt.IsZero() {
 		jsonData["archived_at"] = archivedAt
 	}
+	// Issue #3338: the completion the daemon recorded for this session
+	// (the same fields as `session children --json`), linked or not, so a
+	// caller never has to read the pane for the done line.
+	done, hasDone := addDoneJSON(jsonData, profile, inst.ID)
 	// Issue #3165: the launcher this session reports to, when it has one.
 	if inst.ReportsTo != "" {
 		jsonData["reports_to"] = inst.ReportsTo
@@ -343,6 +348,16 @@ func handleSessionShow(profile string, args []string) {
 	sb.WriteString(fmt.Sprintf("Status:  %s %s\n", StatusSymbol(inst.Status), StatusString(inst.Status)))
 	if exitCode := inst.ExitCode(); exitCode != nil {
 		sb.WriteString(fmt.Sprintf("Exit:    process exited (%d)\n", *exitCode))
+	}
+	if hasDone {
+		line := fmt.Sprintf("Done:    %s", done.Status)
+		if at := doneAtString(done.At); at != "" {
+			line += " at " + at
+		}
+		if done.Summary != "" {
+			line += " - " + termtext.CleanField(done.Summary)
+		}
+		sb.WriteString(line + "\n")
 	}
 	sb.WriteString(fmt.Sprintf("Path:    %s\n", FormatPath(inst.ProjectPath)))
 

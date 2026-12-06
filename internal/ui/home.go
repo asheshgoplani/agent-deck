@@ -650,6 +650,10 @@ type Home struct {
 	// updateTimerEnsureStarted is set once this TUI has asked for the
 	// update timer to be installed or healed (#2472): once per process.
 	updateTimerEnsureStarted bool
+	// updateTimerRepointStarted is set once this TUI has asked the timer
+	// heal while automatic updates were off (maybeRepointUpdateTimer): once
+	// per process, and apart from updateTimerEnsureStarted.
+	updateTimerRepointStarted bool
 	// autoRestartLoggedAt rate-limits the "waiting for idle" log line.
 	autoRestartLoggedAt time.Time
 	// autoRestartHoldUntil pauses the auto path after the pre-arm check of
@@ -3915,6 +3919,10 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		h.hookTrustDialog.Show(msg.id, msg.reply)
 		h.hookTrustDialog.SetSize(h.width, h.height)
+		return h, nil
+
+	case WebNoticeMsg:
+		h.setError(errors.New(msg.Text))
 		return h, nil
 
 	case MaintenanceCompleteMsg:

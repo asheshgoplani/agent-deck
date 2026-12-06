@@ -218,7 +218,7 @@ func writeVersionJSONWith(w io.Writer, currentVersion string, cached func(string
 // Uses cache to avoid API calls - only prints if update was already detected
 func printUpdateNotice() {
 	settings := session.GetUpdateSettings()
-	if !settings.GetCheckEnabled() || !settings.GetNotifyInCLI() {
+	if settings.AutomaticUpdatesOff() != "" || !settings.GetNotifyInCLI() {
 		return
 	}
 
@@ -235,7 +235,7 @@ func printUpdateNotice() {
 // promptForUpdate checks for updates and prompts user if auto_update is enabled
 func promptForUpdate() bool {
 	settings := session.GetUpdateSettings()
-	if !settings.GetCheckEnabled() {
+	if settings.AutomaticUpdatesOff() != "" {
 		return false
 	}
 
@@ -658,6 +658,9 @@ func main() {
 			return
 		case "skill":
 			handleSkill(profile, args[1:])
+			return
+		case "secret", "secrets":
+			handleSecret(profile, args[1:])
 			return
 		case "mcp-proxy":
 			if helpRequested(args[1:]) {
@@ -1456,6 +1459,13 @@ func main() {
 		if notice := legacyTokenNotice(server.LegacyAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
 		}
+		// Someone guessing the owner token (a shared failed-auth lock
+		// started): tell the owner in the footer too, not only the log.
+		server.SetAuthLockNotice(func(text string) {
+			if p := tuiProgram.Load(); p != nil {
+				p.Send(ui.WebNoticeMsg{Text: "Web: " + text})
+			}
+		})
 		// The web UI is up once it listens: count it then, not when the
 		// long-running server exits. A failure before that counts as failed.
 		server.SetOnListening(func() { finishCLITelemetry(0) })
@@ -1481,6 +1491,7 @@ func main() {
 			watchCtx, stopWatch := context.WithCancel(context.Background())
 			defer stopWatch()
 			startHeadlessAutoInstall(watchCtx)
+			startHeadlessTimerRepoint(watchCtx)
 			startHeadlessSelfRestart(watchCtx, server.Idle)
 			if err := server.Start(); err != nil {
 				logging.ForComponent(logging.CompWeb).Error("web_server_error",
@@ -1598,6 +1609,8 @@ func main() {
 		)
 	}
 	p := tea.NewProgram(homeModel, programOptions...)
+	tuiProgram.Store(p)
+	defer tuiProgram.Store(nil)
 	// Unapproved worktree hooks are asked about in a TUI dialog (the TUI owns
 	// the terminal, so the git layer cannot prompt on stdin here).
 	git.SetScriptConsentPrompter(ui.NewHookTrustPrompter(p.Send))
@@ -1695,7 +1708,8 @@ func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 // web` (lock-protected, so a TUI or the timer doing the same is harmless).
 // startHeadlessSelfRestart then re-execs into the new file at the next
 // idle point. Same gates as the restart: nothing when the process is test-,
-// CI- or script-driven (issue #2251) or Homebrew owns the binary.
+// CI- or script-driven (issue #2251) or Homebrew owns the binary, and no
+// check at all while [updates] check_enabled = false (asked every tick).
 func startHeadlessAutoInstall(ctx context.Context) {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
@@ -1728,8 +1742,74 @@ func newHeadlessAutoInstaller(exe string, homebrewManaged func() bool) *update.I
 		RunningVersion: Version,
 		Trigger:        "web",
 		Interval:       session.GetUpdateSettings().GetCheckInterval(),
+		Off:            session.AutomaticUpdatesOff,
 		Enabled:        func() bool { return session.GetUpdateSettings().GetAutoInstall() },
 		Log:            webLog,
+	}
+}
+
+// headlessEnsureUpdateTimer is web --no-tui's timer heal; a seam so tests
+// never touch the host's launchd or systemd.
+var headlessEnsureUpdateTimer = session.AutoEnsureUpdateTimer
+
+// headlessTimerRepoint is web --no-tui's timer heal while automatic updates
+// are off: it asks the gate at start and every interval, and the first time
+// it says off it runs the heal once and stops. With updates off the heal
+// checks and installs nothing; it only points a timer that reads another,
+// updates-on config.toml (one installed before the timer carried
+// XDG_CONFIG_HOME reads ~/.config) at this one. With updates on it never
+// heals: the unattended child of an install does that, as before.
+type headlessTimerRepoint struct {
+	off      func() string
+	heal     func(*slog.Logger) (update.TimerEnsureResult, error)
+	interval time.Duration
+	log      *slog.Logger
+}
+
+// newHeadlessTimerRepoint builds it, or nil when the process is test-, CI-
+// or script-driven (update.AutoUpdateSuppressed).
+func newHeadlessTimerRepoint() *headlessTimerRepoint {
+	if reason := headlessAutoUpdateSuppressed(); reason != "" {
+		return nil
+	}
+	return &headlessTimerRepoint{
+		off:      session.AutomaticUpdatesOff,
+		heal:     headlessEnsureUpdateTimer,
+		interval: update.RecheckInterval,
+		log:      logging.ForComponent(logging.CompWeb),
+	}
+}
+
+// run blocks until ctx is done or the one heal has run.
+func (p *headlessTimerRepoint) run(ctx context.Context) {
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	for {
+		if p.off() != "" {
+			res, err := p.heal(p.log)
+			switch {
+			case err != nil:
+				p.log.Warn("headless_update_timer_repoint_failed", slog.String("action", res.Action), slog.String("error", err.Error()))
+			case res.Changed():
+				p.log.Info("headless_update_timer_repointed", slog.String("action", res.Action), slog.String("line", res.Line()))
+			default:
+				p.log.Info("headless_update_timer_repoint_skipped", slog.String("action", res.Action), slog.String("reason", res.Reason))
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// startHeadlessTimerRepoint runs headlessTimerRepoint on its own goroutine
+// until ctx (web --no-tui's watch context) is done.
+func startHeadlessTimerRepoint(ctx context.Context) {
+	if p := newHeadlessTimerRepoint(); p != nil {
+		go p.run(ctx)
 	}
 }
 
@@ -1772,7 +1852,7 @@ var storeRootQuietCommands = map[string]bool{
 var commandRegistry = map[string]bool{
 	"add": true, "accounts": true, "harness": true, "limits": true, "doctor": true, "perf": true, "health": true, "list": true, "ls": true, "remove": true, "rm": true,
 	"rename": true, "mv": true, "status": true, "profile": true, "update": true,
-	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "mcp-proxy": true,
+	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
@@ -4661,7 +4741,7 @@ func handleUpdate(args []string) {
 	checkNow := fs.Bool("check-now", false, "Same as --unattended, but for a controller's nudge: checks GitHub right away and never nudges this host's own remotes")
 	trigger := fs.String("trigger", "", "Who started this run, for the debug log: tui, timer or manual (default: $AGENTDECK_UPDATE_TRIGGER or manual)")
 	installTimer := fs.Bool("install-timer", false, "Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone")
-	ensureTimer := fs.Bool("ensure-timer", false, "Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer")
+	ensureTimer := fs.Bool("ensure-timer", false, "Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer")
 	uninstallTimer := fs.Bool("uninstall-timer", false, "Remove the daily unattended update timer")
 	timerStatus := fs.Bool("timer-status", false, "Show whether the daily update timer is installed and loaded (kinds: launchd, systemd, systemd-legacy, none)")
 	dryRun := fs.Bool("dry-run", false, "With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing")
@@ -5147,6 +5227,7 @@ func printHelp() {
 	fmt.Println("  fleet            Detect and recover from a fleet-wide session death")
 	fmt.Println("  mcp              Manage MCP servers")
 	fmt.Println("  skill            Manage project skills")
+	fmt.Println("  secret           Store API keys for sessions (env = { KEY = \"secret:NAME\" })")
 	fmt.Println("  codex-hooks      Manage Codex notify hook integration")
 	fmt.Println("  gemini-hooks     Manage Gemini hook integration")
 	fmt.Println("  hermes-hooks     Manage Hermes Agent hook integration")

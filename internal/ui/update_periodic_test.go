@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -82,8 +83,27 @@ func TestPeriodicUpdateCheck_Cadence(t *testing.T) {
 	h.updateCheckInFlight = false
 
 	stubUpdateSettings(t, session.UpdateSettings{CheckEnabled: boolPtr(false)})
-	if cmd := h.periodicUpdateCheck(now); cmd != nil {
-		t.Fatal("check_enabled = false must switch the periodic check off")
+	assertOnlyTimerRepoint(t, h, h.periodicUpdateCheck(now), "check_enabled = false must switch the periodic check off")
+}
+
+// assertOnlyTimerRepoint fails unless cmd, the answer to a check request
+// with check_enabled = false, started no check and is at most the one
+// timer repoint (maybeRepointUpdateTimer), run here against a stub.
+func assertOnlyTimerRepoint(t *testing.T, h *Home, cmd tea.Cmd, why string) {
+	t.Helper()
+	if h.updateCheckInFlight {
+		t.Fatal(why + ": a check is in flight")
+	}
+	if cmd == nil {
+		return
+	}
+	prev := ensureUpdateTimer
+	ensureUpdateTimer = func(*slog.Logger) (update.TimerEnsureResult, error) {
+		return update.TimerEnsureResult{Action: update.TimerActionSkipped}, nil
+	}
+	defer func() { ensureUpdateTimer = prev }()
+	if msg, ok := cmd().(updateTimerEnsuredMsg); !ok {
+		t.Fatalf("%s: started %T, want only the timer repoint", why, msg)
 	}
 }
 
@@ -111,9 +131,7 @@ func TestPeriodicUpdateCheck_StartupGate(t *testing.T) {
 
 	stubUpdateSettings(t, session.UpdateSettings{CheckEnabled: boolPtr(false)})
 	h3 := newRestartTestHome(t)
-	if cmd := h3.periodicUpdateCheck(time.Now()); cmd != nil {
-		t.Fatal("check_enabled = false must stop the startup check too")
-	}
+	assertOnlyTimerRepoint(t, h3, h3.periodicUpdateCheck(time.Now()), "check_enabled = false must stop the startup check too")
 }
 
 // TestUpdateCheckMsg_RecordsOutcome pins what the check result leaves
