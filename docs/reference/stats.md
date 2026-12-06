@@ -12,7 +12,7 @@ agent-deck [-p profile] stats --fleet [--from DIR] [--json|--markdown]
 `<profile>/obs/snapshot.json`) and `stats --fleet` (every box's snapshot
 merged) are described in the [fleet reference](obs-fleet.md).
 
-Read-only, except `stats security`. Opens the profile's `state.db` and
+Read-only, except `stats security` and `stats collect`. Opens the profile's `state.db` and
 `trace.db` with read-only, `query_only` handles (never creating either) and
 reads the quota cache from disk. No network, no tmux. A profile with no
 `state.db` yet gives an empty record (exit 0); one with no `trace.db`, or a

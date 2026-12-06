@@ -172,9 +172,22 @@ func (v *View) AddLocalError(box, profile, reason string) {
 	v.Totals.ErrorBoxes++
 }
 
+// ExceptBox returns snaps without the ones of box and profile: when this
+// box's live record failed, a copy under its name must not stand in.
+func ExceptBox(snaps []*Snapshot, box, profile string) []*Snapshot {
+	out := make([]*Snapshot, 0, len(snaps))
+	for _, s := range snaps {
+		if s != nil && s.Box == box && s.Profile == profile {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // Merge builds the fleet view of the local snapshot (nil when there is
 // none) and the others. A box (box name and profile) seen more than once
-// counts once, its newest snapshot winning; the local one wins a tie. A
+// counts once: the local one (built now) always wins, else the newest. A
 // snapshot older than staleAfter, or dated more than MaxClockSkew in the
 // future, is stale. Unsafe signals of every box head the view; boxes with
 // unsafe signals come first, then boxes with any high signal, then by
@@ -198,7 +211,9 @@ func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time
 		if !ok {
 			order = append(order, key)
 		}
-		if !ok || s.TakenAt.After(cur.snap.TakenAt) || (isLocal && !s.TakenAt.Before(cur.snap.TakenAt)) {
+		// The live local record always stands for this box; among copies
+		// the newest wins.
+		if !ok || isLocal || (!cur.local && s.TakenAt.After(cur.snap.TakenAt)) {
 			picked[key] = pick{snap: s, local: isLocal}
 		}
 	}

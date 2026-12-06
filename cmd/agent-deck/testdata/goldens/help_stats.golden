@@ -20,8 +20,8 @@ Views:
   harnesses  what each harness can report (capture coverage), with session counts
   errors     per-session error kinds and PR/issue/review links
 
-Only "stats security" probes and writes (to trace.db); every other view
-reads the signals the last probe run stored.
+Only "stats security" and "stats collect" probe and write (trace.db, and
+for collect the snapshot); every view reads what the last run stored.
 
   collect    probe, scan transcripts for links and errors, prune, and write
              the scrubbed <profile>/obs/snapshot.json (see stats collect --help)

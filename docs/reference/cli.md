@@ -5606,8 +5606,8 @@ Views:
   harnesses  what each harness can report (capture coverage), with session counts
   errors     per-session error kinds and PR/issue/review links
 
-Only "stats security" probes and writes (to trace.db); every other view
-reads the signals the last probe run stored.
+Only "stats security" and "stats collect" probe and write (trace.db, and
+for collect the snapshot); every view reads what the last run stored.
 
   collect    probe, scan transcripts for links and errors, prune, and write
              the scrubbed <profile>/obs/snapshot.json (see stats collect --help)
@@ -5643,6 +5643,8 @@ One idempotent collector run for this profile, for the fleet view:
   2. scans the transcripts of live Claude and Codex sessions for PR/issue/
      review links and error kinds (read-only, inside the tool's transcript
      roots)
+     (steps 1 and 2 are skipped when there is no trace.db yet and no live
+     session has such a transcript, so nothing creates trace.db)
   3. prunes old observability rows ([observability] retention keys)
   4. writes <profile>/obs/snapshot.json (0600, written atomically): the
      agent-deck.snapshot/v1 record, numbers and metadata only

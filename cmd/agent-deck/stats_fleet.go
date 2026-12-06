@@ -30,6 +30,8 @@ One idempotent collector run for this profile, for the fleet view:
   2. scans the transcripts of live Claude and Codex sessions for PR/issue/
      review links and error kinds (read-only, inside the tool's transcript
      roots)
+     (steps 1 and 2 are skipped when there is no trace.db yet and no live
+     session has such a transcript, so nothing creates trace.db)
   3. prunes old observability rows ([observability] retention keys)
   4. writes <profile>/obs/snapshot.json (0600, written atomically): the
      agent-deck.snapshot/v1 record, numbers and metadata only
@@ -127,24 +129,40 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	}
 	run := &fleet.CollectRun{}
 
-	if _, err := probeSecurity(ctx, profile, now); err != nil {
-		statsLog.Warn("stats_collect_security_failed", slog.String("error", err.Error()))
-		run.Problems = append(run.Problems, "security")
-	} else {
-		run.SecurityProbed = true
-	}
-
 	storage, err := session.NewStorageWithProfile(resolved)
 	if err != nil {
 		return nil, "", fmt.Errorf("opening sessions of profile %q: %w", resolved, err)
 	}
 	defer storage.Close()
 
-	scanned, scanErrs, err := scanSessionLinks(ctx, storage, profileDir)
-	run.TranscriptsScanned, run.ScanErrors = scanned, scanErrs
-	if err != nil {
-		statsLog.Warn("stats_collect_links_failed", slog.String("error", err.Error()))
+	// The sessions the link scanner supports, picked before trace.db is
+	// touched. With no trace.db yet and none of them, nothing here may
+	// create it: the security probe (which stores into it) and the scan
+	// are skipped.
+	targets, loadErr := sessionLinkTargets(storage)
+	_, statErr := os.Lstat(trace.DBPath(profileDir))
+	haveTraceDB := statErr == nil
+	if !haveTraceDB && len(targets) == 0 && loadErr == nil {
+		statsLog.Info("stats_collect_no_trace_db", slog.String("reason", "no supported transcript"))
+	} else {
+		if _, err := probeSecurity(ctx, profile, now); err != nil {
+			statsLog.Warn("stats_collect_security_failed", slog.String("error", err.Error()))
+			run.Problems = append(run.Problems, "security")
+		} else {
+			run.SecurityProbed = true
+		}
+	}
+
+	if loadErr != nil {
+		statsLog.Warn("stats_collect_links_failed", slog.String("error", loadErr.Error()))
 		run.Problems = append(run.Problems, "links")
+	} else {
+		scanned, scanErrs, err := scanLinkTargets(ctx, targets, profileDir)
+		run.TranscriptsScanned, run.ScanErrors = scanned, scanErrs
+		if err != nil {
+			statsLog.Warn("stats_collect_links_failed", slog.String("error", err.Error()))
+			run.Problems = append(run.Problems, "links")
+		}
 	}
 
 	res, err := pruneObservability(storage.GetDB(), profileDir, obs, now)
@@ -193,11 +211,21 @@ var listedTranscriptPaths = session.ListedTranscriptPaths
 // Claude or Codex session for links and error kinds into trace.db. It
 // returns how many transcripts were scanned and how many scans failed.
 func scanSessionLinks(ctx context.Context, storage *session.Storage, profileDir string) (int, int, error) {
+	targets, err := sessionLinkTargets(storage)
+	if err != nil {
+		return 0, 0, err
+	}
+	return scanLinkTargets(ctx, targets, profileDir)
+}
+
+// sessionLinkTargets loads the profile's sessions and picks the live ones
+// the link scanner supports.
+func sessionLinkTargets(storage *session.Storage) ([]linkScanTarget, error) {
 	instances, _, err := storage.LoadWithGroups()
 	if err != nil {
-		return 0, 0, fmt.Errorf("loading sessions: %w", err)
+		return nil, fmt.Errorf("loading sessions: %w", err)
 	}
-	return scanLiveSessionLinks(ctx, instances, profileDir)
+	return liveLinkTargets(instances), nil
 }
 
 // linkScanTarget is one live session the link scanner supports, with its
@@ -210,6 +238,12 @@ type linkScanTarget struct {
 // supported sessions with a transcript are picked first, and trace.db is
 // opened (and so created) only when there is at least one.
 func scanLiveSessionLinks(ctx context.Context, instances []*session.Instance, profileDir string) (int, int, error) {
+	return scanLinkTargets(ctx, liveLinkTargets(instances), profileDir)
+}
+
+// liveLinkTargets picks the live (not archived) sessions of a harness the
+// link scanner supports that have a transcript path.
+func liveLinkTargets(instances []*session.Instance) []linkScanTarget {
 	var live []*session.Instance
 	for _, inst := range instances {
 		if inst != nil && inst.ArchivedAt.IsZero() {
@@ -235,6 +269,12 @@ func scanLiveSessionLinks(ctx context.Context, instances []*session.Instance, pr
 		}
 		targets = append(targets, linkScanTarget{id: inst.ID, tool: tool, path: path})
 	}
+	return targets
+}
+
+// scanLinkTargets scans each target's transcript into trace.db, which it
+// opens only when there is a target.
+func scanLinkTargets(ctx context.Context, targets []linkScanTarget, profileDir string) (int, int, error) {
 	if len(targets) == 0 {
 		return 0, 0, nil
 	}
@@ -284,6 +324,10 @@ func runStatsFleet(w io.Writer, profile, from string, format stats.Format, now t
 	others, problems, err := fleet.LoadDir(from)
 	if err != nil {
 		return err
+	}
+	if localErr != nil {
+		// A copy under this box's own name is not this box's record.
+		others = fleet.ExceptBox(others, fleet.BoxName(statsBoxName()), resolved)
 	}
 	v := fleet.Merge(local, others, problems, now, fleet.DefaultStaleAfter)
 	if localErr != nil {

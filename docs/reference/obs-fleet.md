@@ -19,8 +19,12 @@ agent-deck [-p profile] stats --fleet [--from DIR] [--json|--markdown]
 One idempotent run, usually from a timer every 10 minutes:
 
 1. Probes the host security signals and stores them in `trace.db`, exactly
-   like `stats security` ([security signals](obs-security-signals.md));
-   this creates `trace.db` (0600) when it does not exist yet.
+   like `stats security` ([security signals](obs-security-signals.md)).
+   When `trace.db` does not exist yet and no live session has a transcript
+   the link scanner supports, this step and the next are skipped, so
+   `stats collect` never creates `trace.db` for nothing
+   (`collect.security_probed` is false; run `stats security` once to start
+   probing on such a box).
 2. Scans the transcript of every live (not archived) local Claude or Codex
    session for PR/issue/review links and error kinds, incrementally and
    read-only ([session links](obs-session-links.md)). Transcript paths come
@@ -137,7 +141,8 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
   One field outside its allow-list rejects the whole file, with a fixed
   reason (`not_json`, `bad_schema`, `bad_box`, `missing_taken_at`,
   `invalid_field`, `too_large`, `not_regular_file`, `symlink`,
-  `bad_permissions`, `wrong_owner`, `unreadable`); the reason never quotes
+  `bad_permissions`, `wrong_owner`, `unreadable`; for this box's own record
+  also `local_build_failed` and `write_failed`); the reason never quotes
   the file. Fields this version does not know are ignored and never
   carried. So a hand-edited or foreign file cannot put free text into any
   form of `stats --fleet`, `--json` included.
