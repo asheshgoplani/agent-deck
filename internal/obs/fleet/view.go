@@ -1,6 +1,15 @@
 package fleet
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
 
 // ViewSchemaV1 is the value of View.Schema.
 const ViewSchemaV1 = "agent-deck.fleet/v1"
@@ -58,10 +67,178 @@ type LoadProblem struct {
 	Reason string `json:"reason"`
 }
 
-// LoadDir reads every *.json snapshot in dir.
-func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) { return nil, nil, errNotImplemented }
+// LoadDir reads every regular "*.json" file directly in dir as a snapshot.
+// A missing dir is an empty fleet. Subdirectories are skipped; a symlink, a
+// FIFO or device, an oversized file or one that does not parse is a
+// LoadProblem, never a failure of the whole view. Only the directory
+// listing failing is an error. No network: the files are what an ops
+// collector copied here.
+func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading fleet dir %s: %w", dir, err)
+	}
+	var snaps []*Snapshot
+	var problems []LoadProblem
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") || e.IsDir() {
+			continue
+		}
+		snap, err := ReadSnapshot(filepath.Join(dir, name))
+		if err != nil {
+			problems = append(problems, LoadProblem{File: name, Reason: problemReason(err)})
+			continue
+		}
+		snaps = append(snaps, snap)
+	}
+	return snaps, problems, nil
+}
 
-// Merge builds the fleet view of the local snapshot and the others.
+// problemReason is a short reason that names no path.
+func problemReason(err error) string {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Op + ": " + pe.Err.Error()
+	}
+	return err.Error()
+}
+
+// Merge builds the fleet view of the local snapshot (nil when there is
+// none) and the others. A box (box name and profile) seen more than once
+// counts once, its newest snapshot winning; the local one wins a tie. A
+// snapshot older than staleAfter is stale. Unsafe signals of every box
+// head the view; boxes with unsafe signals come first, then by name.
 func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time.Time, staleAfter time.Duration) *View {
-	return &View{}
+	if staleAfter <= 0 {
+		staleAfter = DefaultStaleAfter
+	}
+	type pick struct {
+		snap  *Snapshot
+		local bool
+	}
+	picked := map[string]pick{}
+	var order []string
+	consider := func(s *Snapshot, isLocal bool) {
+		if s == nil {
+			return
+		}
+		key := s.Box + "\x00" + s.Profile
+		cur, ok := picked[key]
+		if !ok {
+			order = append(order, key)
+		}
+		if !ok || s.TakenAt.After(cur.snap.TakenAt) || (isLocal && !s.TakenAt.Before(cur.snap.TakenAt)) {
+			picked[key] = pick{snap: s, local: isLocal}
+		}
+	}
+	consider(local, true)
+	for _, s := range others {
+		consider(s, false)
+	}
+
+	v := &View{
+		Schema:            ViewSchemaV1,
+		GeneratedAt:       now.UTC(),
+		StaleAfterSeconds: int64(staleAfter / time.Second),
+		Unsafe:            []BoxSignal{},
+		Boxes:             make([]Box, 0, len(order)),
+		Problems:          problems,
+	}
+	var today, week *Tokens
+	for _, key := range order {
+		p := picked[key]
+		s := p.snap
+		age := now.Sub(s.TakenAt)
+		b := Box{
+			Box:        s.Box,
+			Profile:    s.Profile,
+			Local:      p.local,
+			TakenAt:    s.TakenAt.UTC(),
+			AgeSeconds: int64(age / time.Second),
+			Stale:      age > staleAfter,
+			Sessions:   s.Totals.Sessions,
+			WithUsage:  s.Totals.WithUsage,
+			Usage:      s.Totals.Usage,
+			ByStatus:   s.Totals.ByStatus,
+		}
+		if sec := s.Security; sec != nil {
+			b.SecurityRunAt = sec.LastRunAt
+			for _, u := range sec.Unsafe {
+				if u.Severity != "high" {
+					continue
+				}
+				b.HighSignals++
+				v.Unsafe = append(v.Unsafe, BoxSignal{Box: s.Box, Signal: u})
+			}
+		}
+		v.Boxes = append(v.Boxes, b)
+		v.Totals.Boxes++
+		if b.Stale {
+			v.Totals.StaleBoxes++
+		}
+		v.Totals.Sessions += s.Totals.Sessions
+		v.Totals.WithUsage += s.Totals.WithUsage
+		v.Totals.WithoutUsage += s.Totals.WithoutUsage
+		if s.Totals.Usage.Known {
+			v.Totals.Usage.Known = true
+			today = addTokens(today, s.Totals.Usage.Today)
+			week = addTokens(week, s.Totals.Usage.Last7)
+		}
+	}
+	v.Totals.Usage.Today, v.Totals.Usage.Last7 = today, week
+	if v.Totals.Usage.Known {
+		if v.Totals.Usage.Today == nil {
+			v.Totals.Usage.Today = &Tokens{}
+		}
+		if v.Totals.Usage.Last7 == nil {
+			v.Totals.Usage.Last7 = &Tokens{}
+		}
+	}
+	sort.SliceStable(v.Boxes, func(i, j int) bool {
+		a, b := v.Boxes[i], v.Boxes[j]
+		if (a.HighSignals > 0) != (b.HighSignals > 0) {
+			return a.HighSignals > 0
+		}
+		if a.Box != b.Box {
+			return a.Box < b.Box
+		}
+		return a.Profile < b.Profile
+	})
+	sort.SliceStable(v.Unsafe, func(i, j int) bool {
+		return v.Unsafe[i].FirstSeen.After(v.Unsafe[j].FirstSeen)
+	})
+	return v
+}
+
+// addTokens adds w into sum (allocated on first use); a nil w adds
+// nothing. Sums saturate instead of overflowing.
+func addTokens(sum, w *Tokens) *Tokens {
+	if w == nil {
+		return sum
+	}
+	if sum == nil {
+		sum = &Tokens{}
+	}
+	sum.Input = satAdd(sum.Input, w.Input)
+	sum.Output = satAdd(sum.Output, w.Output)
+	sum.CacheRead = satAdd(sum.CacheRead, w.CacheRead)
+	sum.CacheWrite = satAdd(sum.CacheWrite, w.CacheWrite)
+	sum.Events = satAdd(sum.Events, w.Events)
+	sum.CostMicrodollars = satAdd(sum.CostMicrodollars, w.CostMicrodollars)
+	return sum
+}
+
+func satAdd(a, b int64) int64 {
+	c := a + b
+	switch {
+	case a > 0 && b > 0 && c < 0:
+		return math.MaxInt64
+	case a < 0 && b < 0 && c >= 0:
+		return math.MinInt64
+	}
+	return c
 }

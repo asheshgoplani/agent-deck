@@ -255,7 +255,7 @@ _agent_deck_completion() {
             ;;
         stats)
             if ((cword == start + 1)); then
-                COMPREPLY=($(compgen -W 'sessions costs status security harnesses errors' -- "$cur"))
+                COMPREPLY=($(compgen -W 'sessions costs status security harnesses errors collect' -- "$cur"))
                 return 0
             fi
             sub=${words[start+1]}
