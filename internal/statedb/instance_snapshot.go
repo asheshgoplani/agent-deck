@@ -379,23 +379,56 @@ func (s *StateDB) MergeInstanceSnapshots(updates []InstanceSnapshot, groups []*G
 // LoadRegistrySnapshot reads both tables from one SQLite snapshot. A concurrent
 // group rename cannot produce old members paired with new group metadata.
 func (s *StateDB) LoadRegistrySnapshot() (*RegistrySnapshotResult, error) {
+	snap, _, _, err := s.loadRegistrySnapshot(false)
+	return snap, err
+}
+
+// LoadRegistrySnapshotWithStatuses is LoadRegistrySnapshot plus the
+// ReadAllStatuses columns (acknowledged, acknowledged_at, ...) read in the
+// same read transaction, so every row is paired with the seen mark committed
+// alongside it (#3425 review N1). A failed status read is reported in
+// statusErr and leaves the snapshot valid; err fails the whole load.
+func (s *StateDB) LoadRegistrySnapshotWithStatuses() (snap *RegistrySnapshotResult, statuses map[string]StatusRow, statusErr, err error) {
+	return s.loadRegistrySnapshot(true)
+}
+
+func (s *StateDB) loadRegistrySnapshot(withStatuses bool) (*RegistrySnapshotResult, map[string]StatusRow, error, error) {
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	snap, statuses, statusErr, err := readRegistrySnapshotTx(tx, s, withStatuses)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, nil, err
+	}
+	return snap, statuses, statusErr, nil
+}
+
+// readRegistrySnapshotTx reads instances, groups and (optionally) the status
+// columns through one read transaction. owner supplies the test seam.
+func readRegistrySnapshotTx(tx *sql.Tx, owner *StateDB, withStatuses bool) (*RegistrySnapshotResult, map[string]StatusRow, error, error) {
 	instances, err := loadInstances(tx.Query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load instances: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to load instances: %w", err)
 	}
 	groups, err := loadGroups(tx.Query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load groups: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to load groups: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	snap := &RegistrySnapshotResult{Instances: instances, Groups: groups}
+	if !withStatuses {
+		return snap, nil, nil, nil
 	}
-	return &RegistrySnapshotResult{Instances: instances, Groups: groups}, nil
+	owner.runRegistryStatusReadHook()
+	statuses, statusErr := readAllStatuses(tx.Query)
+	if statusErr != nil {
+		return snap, nil, fmt.Errorf("failed to read statuses: %w", statusErr), nil
+	}
+	return snap, statuses, nil, nil
 }
 
 // MergeRegistrySnapshots commits instance and group snapshots together. Both

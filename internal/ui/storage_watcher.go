@@ -26,7 +26,6 @@ const pollInterval = 2 * time.Second
 // entire session registry (issue #3420).
 type StorageWatcher struct {
 	observer          *statedb.RegistryObserver
-	db                *statedb.StateDB
 	reloadCh          chan struct{}
 	closeCh           chan struct{}
 	closeOnce         sync.Once
@@ -66,7 +65,7 @@ func NewStorageWatcher(db *statedb.StateDB) (*StorageWatcher, error) {
 		_ = observer.Close()
 		return nil, err
 	}
-	return &StorageWatcher{observer: observer, db: db, reloadCh: make(chan struct{}, 1), closeCh: make(chan struct{}), acknowledged: snapshot, scannedVersion: after, pending: true}, nil
+	return &StorageWatcher{observer: observer, reloadCh: make(chan struct{}, 1), closeCh: make(chan struct{}), acknowledged: snapshot, scannedVersion: after, pending: true}, nil
 }
 func (sw *StorageWatcher) Start() { go sw.pollLoop() }
 func (sw *StorageWatcher) pollLoop() {
@@ -119,11 +118,11 @@ func (sw *StorageWatcher) checkAndNotify() {
 	}
 	sw.mu.Unlock()
 
-	snapshot, before, after, err := sw.observer.Snapshot()
-	var acks map[string]bool
-	if err == nil {
-		acks, err = sw.readAcknowledged()
-	}
+	// Rows and the acknowledged column come from one read transaction, so the
+	// in-place apply never pairs a row with a seen mark from a later commit
+	// (#3425 review N1).
+	snapshot, statuses, before, after, err := sw.observer.SnapshotWithStatuses()
+	acks := acknowledgedByID(statuses)
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	if sw.closed {
@@ -163,21 +162,17 @@ func (sw *StorageWatcher) peekPending() (fullReload bool, obs *statedb.RegistryS
 	return sw.pending, sw.pendingObs, sw.pendingObsAcks, sw.pendingObsVersion, sw.pendingObsEpoch
 }
 
-// readAcknowledged reads the acknowledged column of every instance row, the
-// same source the full load uses for the "seen" mark.
-func (sw *StorageWatcher) readAcknowledged() (map[string]bool, error) {
-	if sw.db == nil {
-		return nil, nil
+// acknowledgedByID extracts the acknowledged column (the full load's source
+// for the "seen" mark) per instance ID.
+func acknowledgedByID(statuses map[string]statedb.StatusRow) map[string]bool {
+	if statuses == nil {
+		return nil
 	}
-	rows, err := sw.db.ReadAllStatuses()
-	if err != nil {
-		return nil, err
-	}
-	acks := make(map[string]bool, len(rows))
-	for id, row := range rows {
+	acks := make(map[string]bool, len(statuses))
+	for id, row := range statuses {
 		acks[id] = row.Acknowledged
 	}
-	return acks, nil
+	return acks
 }
 
 // acknowledgeObservation advances acknowledged to snap after Home applies an

@@ -123,6 +123,27 @@ type StateDB struct {
 	// profile is the profile BindProfile confirmed this database belongs to;
 	// empty when the handle was never bound.
 	profile string
+	// registryStatusReadHook is a test seam (#3425 review N1): it runs inside
+	// a registry load's read transaction, after the registry rows and before
+	// the status/acknowledged columns, so a test can commit a concurrent write
+	// between the two reads. Nil outside tests.
+	registryStatusReadHook atomic.Pointer[func()]
+}
+
+// SetRegistryStatusReadHookForTest installs f as the registry status-read
+// seam and returns a func that removes it. Tests only.
+func (s *StateDB) SetRegistryStatusReadHookForTest(f func()) (restore func()) {
+	s.registryStatusReadHook.Store(&f)
+	return func() { s.registryStatusReadHook.Store(nil) }
+}
+
+func (s *StateDB) runRegistryStatusReadHook() {
+	if s == nil {
+		return
+	}
+	if f := s.registryStatusReadHook.Load(); f != nil && *f != nil {
+		(*f)()
+	}
 }
 
 // newOwnerToken builds a claim-ownership token unique to this process
@@ -1865,7 +1886,13 @@ func (s *StateDB) WriteLastAccessed(id string, at time.Time) error {
 // abort the whole query and silently blank every session's shared status;
 // the json_valid guard turns such a row into a NULL hook_lag instead.
 func (s *StateDB) ReadAllStatuses() (map[string]StatusRow, error) {
-	rows, err := s.db.Query(`SELECT id, status, tool, acknowledged, acknowledged_at,
+	return readAllStatuses(s.db.Query)
+}
+
+// readAllStatuses runs the ReadAllStatuses query through query, so a registry
+// load can read it inside the same read transaction as the rows (#3425 N1).
+func readAllStatuses(query func(string, ...any) (*sql.Rows, error)) (map[string]StatusRow, error) {
+	rows, err := query(`SELECT id, status, tool, acknowledged, acknowledged_at,
 		CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.hook_lag') ELSE NULL END
 		FROM instances`)
 	if err != nil {
