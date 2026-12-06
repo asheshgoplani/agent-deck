@@ -29,6 +29,12 @@ view reads what the last probe run stored.
 | `harnesses` | the capture coverage registry: per harness, the mode of each signal (exact, sse, transcript, pane, none) and how many sessions use it |
 | `errors` | sessions with recorded error kinds or PR/issue/review links: kinds with counts, time since the last error, links as `owner/repo#N` |
 
+`stats errors`, and the `links` and `errors` of each session in the JSON,
+only read what is already stored in `trace.db`'s `obs_session_link` and
+`obs_session_error`. Nothing in this build scans transcripts into them yet:
+until the collector (`stats collect`) is in your build, these stay empty.
+`stats errors` says so when nothing is stored.
+
 The default view starts with an `UNSAFE` block when a security signal is
 active: severity `high`, first seen after the baseline run and within the
 alert window (`[observability] security_alert_hours`, 24 by default), and
