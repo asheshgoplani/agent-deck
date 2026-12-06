@@ -746,5 +746,63 @@ func TestCheckForUpdate_RecheckAtIsCappedAtAnHour(t *testing.T) {
 	require.True(t, ok, "want a rate-limit error, got %v", err)
 	cache, err := loadCache()
 	require.NoError(t, err)
-	assert.LessOrEqual(t, cache.RecheckAt.Sub(clock.Now()), time.Hour+rateLimitResetSlack)
+	assert.LessOrEqual(t, cache.RecheckAt.Sub(clock.Now()), time.Hour)
+}
+
+// Review round 2 (Claude): a reset already past by this host's clock (a
+// clock ahead of GitHub's) backs off instead of retrying every 2s and
+// spending the attempts before the real reset.
+func TestCheckWithRetry_PastResetBacksOff(t *testing.T) {
+	clock := &virtualClock{now: time.Unix(1_800_000_000, 0)}
+	calls := 0
+	_, _, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+		calls++
+		if calls < 3 {
+			return nil, &RateLimitError{Status: 403, ResetAt: clock.Now().Add(-30 * time.Second)}
+		}
+		return &UpdateInfo{}, nil
+	}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now})
+	require.NoError(t, err)
+	assert.Equal(t, []time.Duration{30 * time.Second, time.Minute}, clock.Slept())
+}
+
+// Review round 2 (Codex): the mark is a read-modify-write under the cache
+// write lock, so another writer holding the lock is waited for, and its
+// newer answer is seen and kept.
+func TestCheckForUpdate_RateLimitMarkWaitsForCacheLock(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the cache lock is a no-op on Windows")
+	}
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	require.NoError(t, saveCache(&UpdateCache{CheckedAt: time.Now().Add(-time.Hour), LatestVersion: "1.0.0", CurrentVersion: "1.0.0"}))
+	released := make(chan struct{})
+	var wroteUnderLock atomic.Bool
+	var hits int32
+	pointAPIAt(t, rateLimitedServer(t, time.Now().Add(30*time.Minute), &hits, func() {
+		// Another writer takes the lock while this request is out and
+		// saves a newer answer just after this process would have re-read.
+		unlock := lockCacheWrites()
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			if c, err := loadCache(); err == nil && !c.RecheckAt.IsZero() {
+				wroteUnderLock.Store(true) // the mark did not wait for the lock
+			}
+			_ = saveCacheLocked(&UpdateCache{CheckedAt: time.Now(), LatestVersion: "1.1.0", CurrentVersion: "1.0.0"})
+			unlock()
+			close(released)
+		}()
+	}))
+	_, err := CheckForUpdate("1.0.0", true)
+	_, ok := AsRateLimit(err)
+	require.True(t, ok, "want a rate-limit error, got %v", err)
+	<-released
+	assert.False(t, wroteUnderLock.Load(), "the mark wrote the cache while another writer held the lock")
+	cache, err := loadCache()
+	require.NoError(t, err)
+	assert.Equal(t, "1.1.0", cache.LatestVersion, "the newer answer saved under the lock must survive the mark")
+	assert.True(t, cache.RecheckAt.IsZero())
 }

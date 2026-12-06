@@ -259,7 +259,10 @@ func TestUpdateCheck_TokenNeverSentToAnotherHost(t *testing.T) {
 // never calls update.SetCheckIntervalDuration, so the package default
 // (update.DefaultCheckInterval, one hour) applies, as it did on the host.
 func TestUpdateCheck_RateLimitedNudge_NextCheckAfterResetPolls(t *testing.T) {
-	reset := time.Now().Add(5 * time.Second).Truncate(time.Second).Add(time.Second)
+	// The reset is far enough ahead (8-9s) that the first child's request,
+	// even after a slow start, sees a wait longer than the 3s the check
+	// waits out in place, and is refused.
+	reset := time.Now().Add(8 * time.Second).Truncate(time.Second).Add(time.Second)
 	limited := func(w http.ResponseWriter) bool {
 		if time.Now().Before(reset) {
 			w.Header().Set("X-RateLimit-Limit", "60")

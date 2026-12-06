@@ -235,6 +235,53 @@ func loadCache() (*UpdateCache, error) {
 
 // saveCache saves the update cache to disk
 func saveCache(cache *UpdateCache) error {
+	unlock := lockCacheWrites()
+	defer unlock()
+	return saveCacheLocked(cache)
+}
+
+// cacheLockFileName serializes writers of the update cache across
+// processes, so a rate-limit mark (a read-modify-write) cannot overwrite an
+// answer another process saves in between.
+const cacheLockFileName = "update-cache.lock"
+
+// cacheLockWait bounds how long a cache writer waits for the lock before it
+// writes without it: the cache is best-effort and a stuck holder must not
+// block an update check.
+const cacheLockWait = 2 * time.Second
+
+// lockCacheWrites takes the cache write lock (an flock on Unix; a no-op on
+// Windows), waiting at most cacheLockWait. The returned func releases it.
+// When the lock cannot be taken it returns a no-op and the caller writes
+// unlocked, as before the lock existed.
+func lockCacheWrites() func() {
+	cacheDir, err := getCacheDir()
+	if err != nil {
+		return func() {}
+	}
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return func() {}
+	}
+	f, err := os.OpenFile(filepath.Join(cacheDir, cacheLockFileName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	deadline := time.Now().Add(cacheLockWait)
+	for {
+		ok, lockErr := flockExclusiveNB(f)
+		if ok && lockErr == nil {
+			return func() { flockRelease(f); _ = f.Close() }
+		}
+		if lockErr != nil || time.Now().After(deadline) {
+			_ = f.Close()
+			return func() {}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// saveCacheLocked writes the cache; the caller holds lockCacheWrites.
+func saveCacheLocked(cache *UpdateCache) error {
 	cacheDir, err := getCacheDir()
 	if err != nil {
 		return err
@@ -807,11 +854,16 @@ func recordRateLimitReset(rl *RateLimitError, currentVersion string, pollStarted
 	if at.IsZero() {
 		at = now.Add(time.Minute)
 	}
+	at = at.Add(rateLimitResetSlack)
 	// GitHub's primary limit resets within the hour. A later time (a
 	// clock behind GitHub's, a bogus header) must not hold checks longer.
 	if limit := now.Add(maxRecheckHold); at.After(limit) {
 		at = limit
 	}
+	// Re-read and write under the cache lock, so no other writer's answer
+	// can land between the two.
+	unlock := lockCacheWrites()
+	defer unlock()
 	marked := UpdateCache{CurrentVersion: currentVersion}
 	if cache, err := loadCache(); err == nil && cache != nil {
 		if !cache.CheckedAt.Before(pollStarted) {
@@ -819,8 +871,8 @@ func recordRateLimitReset(rl *RateLimitError, currentVersion string, pollStarted
 		}
 		marked = *cache
 	}
-	marked.RecheckAt = at.Add(rateLimitResetSlack)
-	_ = saveCache(&marked)
+	marked.RecheckAt = at
+	_ = saveCacheLocked(&marked)
 }
 
 // cacheWrittenBy reports whether cache was last written by currentVersion.

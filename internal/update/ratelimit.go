@@ -245,13 +245,13 @@ func CheckWithRetry(ctx context.Context, check func() (*UpdateInfo, error), opts
 		now := opts.Now()
 		var wait time.Duration
 		reason := "error"
-		if rl, ok := AsRateLimit(err); ok && !rl.ResetAt.IsZero() {
+		if rl, ok := AsRateLimit(err); ok && rl.ResetAt.After(now) {
 			reason = "rate_limit"
 			wait = rl.ResetAt.Sub(now) + rateLimitResetSlack
-			if wait < rateLimitResetSlack {
-				wait = rateLimitResetSlack
-			}
 		} else {
+			// No reset time, or one already past by this host's clock (a
+			// clock ahead of GitHub's): back off rather than retry every
+			// few seconds and spend the attempts before the real reset.
 			if _, ok := AsRateLimit(err); ok {
 				reason = "rate_limit"
 			}
