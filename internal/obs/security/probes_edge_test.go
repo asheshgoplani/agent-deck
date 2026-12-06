@@ -269,23 +269,19 @@ func TestSecretFilesClaudeJSONFileIsNotUnreadable(t *testing.T) {
 }
 
 // An authorized_keys comment is free text written by whoever added the
-// key. Only a single user@host-style or label token is kept; anything else
-// becomes "[redacted]", so private words never reach the table.
-func TestAuthorizedKeyCommentIsAllowlisted(t *testing.T) {
+// key. No shape check can tell a private word or a token that the
+// scrubber misses from a label, so the comment text is never kept: a
+// present comment is "[redacted]", a missing one is empty.
+func TestAuthorizedKeyCommentIsNeverStored(t *testing.T) {
 	k := "ssh-ed25519 " + edBlob
 	for comment, want := range map[string]string{
-		"ashesh@laptop":                          "ashesh@laptop",
-		"deckbox-telemetry":                      "deckbox-telemetry",
-		"ci_bot+deploy@build-01.lan":             "ci_bot+deploy@build-01.lan",
-		"laptop key two":                         commentRedacted,
-		"my bank pin is 4921":                    commentRedacted,
-		"ghp_PLANTEDGITHUBTOKEN1234567890abcdef": commentRedacted,
-		"user@host:/srv/secret-path":             commentRedacted,
-		"pass=hunter2":                           commentRedacted,
-		`"quoted"`:                               commentRedacted,
-		strings.Repeat("a", 65):                  commentRedacted,
-		"lap\x01top":                             commentRedacted,
-		"":                                       "",
+		"ashesh@laptop":              commentRedacted,
+		"deckbox-telemetry":          commentRedacted,
+		"Xk3pQ9vL2mN8wR7tZq4H":       commentRedacted, // token shaped, scrubber does not match it
+		"laptop key two":             commentRedacted,
+		"user@host:/srv/secret-path": commentRedacted,
+		"lap\x01top":                 commentRedacted,
+		"":                           "",
 	} {
 		got, ok := parseAuthorizedKeyLine(strings.TrimSpace(k + " " + comment))
 		if !ok {
@@ -294,5 +290,62 @@ func TestAuthorizedKeyCommentIsAllowlisted(t *testing.T) {
 		if got.comment != want {
 			t.Errorf("comment %q: want %q, got %q", comment, want, got.comment)
 		}
+	}
+}
+
+// A regular file where ~/.ssh should be is a missing ~/.ssh, not an
+// unreadable source: the probe stays ok.
+func TestSecretFilesSSHPathIsAFileIsNotUnreadable(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".ssh"), "not a dir", 0o600)
+	got, err := SecretFiles(Env{Home: home})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("want no signals and no error, got %v, %v", keysOf(got), err)
+	}
+}
+
+// A file name under ~/.ssh is shown in the table: control and bidi runes
+// in it must not reach the terminal.
+func TestSecretFilePathIsPrintable(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".ssh", "id_\x1b[31mred\u202e"), "x", 0o644)
+	got, err := SecretFiles(Env{Home: home})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("want one signal, got %v, %v", keysOf(got), err)
+	}
+	for _, field := range []string{got[0].Key, got[0].Meta.Path} {
+		if field != printable(field) {
+			t.Errorf("path field carries control runes: %q", field)
+		}
+	}
+}
+
+// A signal whose severity rises while its row exists (a failed-login hour
+// crossing the warn threshold in a later run) is stored at the higher
+// severity and returned again, so the rise alerts. A fall keeps the row's
+// severity and does not alert.
+func TestStoreUpsertRaisesSeverity(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	t1 := now.Add(-time.Hour)
+	low := sig(KindLoginFailures, "2026-12-06T10", SeverityInfo)
+	if _, err := Upsert(ctx, db, t1, []Signal{low}); err != nil {
+		t.Fatalf("Upsert 1: %v", err)
+	}
+	high := sig(KindLoginFailures, "2026-12-06T10", SeverityWarn)
+	fresh, err := Upsert(ctx, db, now, []Signal{high})
+	if err != nil {
+		t.Fatalf("Upsert 2: %v", err)
+	}
+	if len(fresh) != 1 || fresh[0].Severity != SeverityWarn || !fresh[0].FirstSeen.Equal(t1) {
+		t.Fatalf("raised severity must be returned with the first first_seen, got %+v", fresh)
+	}
+	fresh, err = Upsert(ctx, db, now, []Signal{low})
+	if err != nil || len(fresh) != 0 {
+		t.Fatalf("a lower severity is not new, got %+v, %v", fresh, err)
+	}
+	all, _ := List(ctx, db)
+	if len(all) != 1 || all[0].Severity != SeverityWarn {
+		t.Fatalf("stored severity must stay warn, got %+v", all)
 	}
 }

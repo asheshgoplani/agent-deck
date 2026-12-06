@@ -69,7 +69,7 @@ type Meta struct {
 	// authorized_key
 	Fingerprint   string `json:"fingerprint,omitempty"` // "SHA256:..."
 	KeyType       string `json:"key_type,omitempty"`
-	Comment       string `json:"comment,omitempty"` // one label or user@host token, else "[redacted]"
+	Comment       string `json:"comment,omitempty"` // "[redacted]" when the key has a comment; the text is never kept
 	ForcedCommand *bool  `json:"forced_command,omitempty"`
 	// listen_port
 	Port      int    `json:"port,omitempty"`

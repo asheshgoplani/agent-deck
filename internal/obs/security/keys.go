@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,13 +17,7 @@ import (
 	"unicode"
 
 	"github.com/mattn/go-runewidth"
-
-	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
-
-// maxCommentWidth bounds an authorized_keys comment in a signal (bytes; a
-// kept comment is ASCII).
-const maxCommentWidth = 64
 
 // maxAuthorizedKeysSize bounds how much of authorized_keys is read.
 const maxAuthorizedKeysSize = 1 << 20
@@ -34,15 +26,20 @@ const maxAuthorizedKeysSize = 1 << 20
 // limit: keys after it were not checked.
 var errAuthorizedKeysTooLarge = errors.New("authorized_keys file larger than 1 MiB, the rest was not checked")
 
+// errAuthorizedKeysOutsideHome reports an authorized_keys path that is a
+// symlink resolving out of home: it was not read, so its keys were not
+// checked.
+var errAuthorizedKeysOutsideHome = errors.New("authorized_keys links outside home, it was not checked")
+
 // authorizedKeysFiles are sshd's default AuthorizedKeysFile entries.
 var authorizedKeysFiles = []string{"authorized_keys", "authorized_keys2"}
 
 // AuthorizedKeys returns one signal per key in ~/.ssh/authorized_keys and
 // ~/.ssh/authorized_keys2 (sshd's default AuthorizedKeysFile): SHA256
-// fingerprint (as ssh-keygen -l prints it), key type, comment (one label
-// or user@host token, else "[redacted]") and
-// whether a forced command is set. The key blob, the options and the
-// command itself are never returned. Missing files are no signals. A file
+// fingerprint (as ssh-keygen -l prints it), key type, "[redacted]" when
+// the key has a comment, and whether a forced command is set. The key
+// blob, the comment text, the options and the command itself are never
+// returned. A symlink is followed only while it stays inside home. Missing files are no signals. A file
 // past maxAuthorizedKeysSize, or one that cannot be read, returns the keys
 // that were read plus an error, so a key is never hidden silently.
 func AuthorizedKeys(env Env) ([]Signal, error) {
@@ -55,7 +52,7 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 	)
 	index := map[string]*keyState{}
 	for _, name := range authorizedKeysFiles {
-		data, err := readAuthorizedKeys(filepath.Join(env.Home, ".ssh", name))
+		data, err := readAuthorizedKeys(env.Home, filepath.Join(env.Home, ".ssh", name))
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -65,24 +62,25 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 }
 
 // readAuthorizedKeys reads at most maxAuthorizedKeysSize bytes of whole
-// lines. A missing file is nil, nil.
-// A path that is not a regular file (a FIFO, a directory) is skipped, as
-// sshd skips it; it is checked before opening so a FIFO cannot block.
-func readAuthorizedKeys(path string) ([]byte, error) {
-	fi, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+// lines. A missing file is nil, nil. Symlinks are resolved first and a
+// path that resolves out of home is not opened (errAuthorizedKeysOutsideHome).
+// The resolved path is opened with O_NOFOLLOW and O_NONBLOCK and checked on
+// the open descriptor, so a path swapped for a link or a FIFO after the
+// check is never read and cannot block. A path that is not a regular file
+// (a FIFO, a directory) is skipped, as sshd skips it.
+func readAuthorizedKeys(home, path string) ([]byte, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if isMissing(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("checking authorized_keys: %w", err)
 	}
-	if !fi.Mode().IsRegular() {
-		return nil, nil
+	if !underAny(homeRoots(home), resolved) {
+		return nil, errAuthorizedKeysOutsideHome
 	}
-	// O_NONBLOCK, as sshd opens it: a FIFO swapped in after the Stat
-	// cannot block the open; the fstat below then skips it.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, fs.ErrNotExist) {
+	f, err := openNoFollow(resolved)
+	if isMissing(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -90,7 +88,7 @@ func readAuthorizedKeys(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, nil // replaced between the two checks
+		return nil, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
 	if err != nil {
@@ -105,6 +103,22 @@ func readAuthorizedKeys(path string) ([]byte, error) {
 		return data[:i], errAuthorizedKeysTooLarge
 	}
 	return nil, errAuthorizedKeysTooLarge
+}
+
+// homeRoots is home as given and with its own symlinks resolved.
+func homeRoots(home string) []string {
+	roots := []string{filepath.Clean(home)}
+	if real, err := filepath.EvalSymlinks(home); err == nil && real != roots[0] {
+		roots = append(roots, real)
+	}
+	return roots
+}
+
+// openNoFollow opens path read-only without following a final symlink and
+// without blocking on a FIFO (O_NONBLOCK does not change reads of a
+// regular file).
+func openNoFollow(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
 func parseAuthorizedKeys(data []byte, display string) []Signal {
@@ -408,11 +422,10 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		return authorizedKey{}, false
 	}
 	sum := sha256.Sum256(blob)
-	comment = allowComment(comment, blob, b64, compact)
 	return authorizedKey{
 		keyType:     blobType,
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
-		comment:     comment,
+		comment:     redactComment(comment),
 	}, true
 }
 
@@ -434,36 +447,19 @@ func blobKeyType(name string) (string, bool) {
 	return name, true
 }
 
-// commentRedacted replaces an authorized_keys comment that is not a
-// single label or user@host token.
+// commentRedacted stands for an authorized_keys comment. The comment is
+// free text written by whoever added the key, and no shape check can tell
+// a label from a private word or a token the scrubber does not know, so
+// its text is never kept: only whether there is one.
 const commentRedacted = "[redacted]"
 
-// commentToken is the only comment shape kept: one label or user@host
-// token, as ssh-keygen writes by default (no spaces, no free text).
-var commentToken = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*(?:@[A-Za-z0-9][A-Za-z0-9.-]*)?$`)
-
-// allowComment keeps a key comment only when it is one commentToken of at
-// most maxCommentWidth bytes that the trace scrubber leaves unchanged and
-// that does not hold the key blob (in any base64 spelling); anything else
-// is commentRedacted. The
-// comment is free text written by whoever added the key, so the allowlist
-// is what keeps private words out of the table.
-func allowComment(comment string, blob []byte, spellings ...string) string {
+// redactComment returns commentRedacted for a present comment and "" for
+// none.
+func redactComment(comment string) string {
 	if comment == "" {
 		return ""
 	}
-	if len(comment) > maxCommentWidth || !commentToken.MatchString(comment) || trace.Scrub(comment) != comment {
-		return commentRedacted
-	}
-	if d, err := base64.StdEncoding.DecodeString(comment); err == nil && bytes.Equal(d, blob) {
-		return commentRedacted
-	}
-	for _, sp := range spellings {
-		if sp != "" && strings.Contains(comment, sp) {
-			return commentRedacted
-		}
-	}
-	return comment
+	return commentRedacted
 }
 
 // maxLabelWidth bounds a user or process name taken from command or /proc

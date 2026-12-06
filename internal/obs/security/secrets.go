@@ -101,7 +101,7 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 	home := env.Home
 	readDir := func(dir string) []os.DirEntry {
 		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && !isMissing(err) {
 			incomplete = true
 		}
 		return entries
@@ -196,7 +196,8 @@ func isMissing(err error) bool {
 // displayPath renders path relative to home ("~/...") when it is under
 // home, else relative to the agent-deck dir ("<agent-deck>/..."), else
 // only its base name under "<other>/" so no absolute path leaks. File
-// names are not trusted: control runes are replaced and the width bounded.
+// names are not trusted: control and bidi runes are replaced and the
+// width bounded, so a name cannot drive the terminal a table is printed on.
 func displayPath(home, adDir, path string) string {
 	return runewidth.Truncate(printable(rawDisplayPath(home, adDir, path)), maxPathWidth, "...")
 }

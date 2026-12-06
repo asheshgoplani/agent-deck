@@ -53,8 +53,11 @@ func Collect(ctx context.Context, env Env) Report {
 	}
 	sigs, err = AuthorizedKeys(env)
 	reason = "authorized_keys not readable"
-	if errors.Is(err, errAuthorizedKeysTooLarge) {
+	switch {
+	case errors.Is(err, errAuthorizedKeysTooLarge):
 		reason = "authorized_keys larger than 1 MiB, the rest was not checked"
+	case errors.Is(err, errAuthorizedKeysOutsideHome):
+		reason = "authorized_keys links outside home, it was not checked"
 	}
 	add(probeAuthorizedKeys, sigs, err, reason)
 	sigs, err = SecretFiles(env)
