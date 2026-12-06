@@ -247,6 +247,9 @@ func optionValueValid(name, v string) bool {
 	case "expiry-time":
 		return validExpiryTime(v)
 	case "tunnel":
+		if v == "any" { // a2tun: SSH_TUNID_ANY
+			return true
+		}
 		n, err := strconv.ParseUint(v, 10, 32)
 		return err == nil && n <= sshTunIDMax && v[0] != '+'
 	case "environment":
