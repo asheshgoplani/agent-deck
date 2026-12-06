@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"runtime"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -44,17 +46,33 @@ func prepareForkChildStderr(w io.Writer) {
 // divertStderrForTUI points fd 2 away from the terminal and returns the func
 // that puts it back. A variable so tests can watch the lifecycle.
 var divertStderrForTUI = func() func() error {
-	noop := func() error { return nil }
 	if !forkChildStderrGuarded {
-		return noop
+		return func() error { return nil }
 	}
-	restore, err := forkstderr.Divert()
-	if err != nil {
-		// Not fatal: the TUI runs as before, with fd 2 on the terminal.
-		// Divert only fails before changing anything (no duplicate from
-		// prepareForkChildStderr, which already warned, or an fd or
-		// crash-output setup error).
-		return noop
+	return divertForkChildStderr(os.Stderr, forkstderr.Divert)
+}
+
+// divertForkChildStderr runs divert and returns its restore func, which the
+// caller always calls (it is never nil, also on error).
+//
+// A failure is not fatal: the TUI runs as before, with fd 2 on the
+// terminal. It is said once on w (os.Stderr, the terminal), unless it is
+// forkstderr.ErrNotPrepared: then either stderr is not a terminal (nothing
+// to protect) or prepareForkChildStderr already warned.
+//
+// Children started with exec.Cmd.Stderr == nil are not affected by the
+// divert: os/exec connects a nil Stderr to os.DevNull, not to the parent's
+// fd 2 ("If either is nil, Run connects the corresponding file descriptor
+// to the null device (os.DevNull)", os/exec Cmd.Stdout/Stderr docs). Only
+// output written to the inherited fd 2 before exec is dropped (#3412).
+func divertForkChildStderr(w io.Writer, divert func() (func() error, error)) func() error {
+	restore, err := divert()
+	if err != nil && !errors.Is(err, forkstderr.ErrNotPrepared) {
+		fmt.Fprintf(w, "agent-deck: warning: %v; macOS messages printed by child processes "+
+			"(such as \"MallocStackLogging: can't turn off malloc stack logging\") may appear over the TUI (#3412)\n", err)
+	}
+	if restore == nil {
+		return func() error { return nil }
 	}
 	return restore
 }

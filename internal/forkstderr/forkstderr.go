@@ -110,7 +110,9 @@ func prepare() error {
 // It needs Prepare to have installed the duplicate; otherwise it returns
 // ErrNotPrepared and changes nothing. restore is never nil, is safe to call
 // more than once (later calls return the first call's result), and is safe
-// to defer.
+// to defer. Call it even when err is non-nil: on error it is usually a
+// no-op, but if the error came after fd 2 was repointed and fd 2 could not
+// be put back, restore returns that restore failure again.
 //
 // restore returns an error when fd 2 could not be put back. fd 2 then still
 // points at os.DevNull, so the crash-output copy on the duplicate is kept:
@@ -132,8 +134,23 @@ func Divert() (restore func() error, err error) {
 // dup2Fn is dup2; tests swap it to make restore fail.
 var dup2Fn = dup2
 
+// closeSinkFn closes divertTo's handle on the sink; tests swap it to make
+// the close fail.
+var closeSinkFn = (*os.File).Close
+
 // divertTo points fd 2 at sinkPath. It is split from Divert so tests can
 // use a file as the sink.
+//
+// The sink is opened write-only on purpose: fd 2 becomes a duplicate of it,
+// and a read-only fd 2 would make every write to fd 2 (fork children, C
+// code, runtime prints) fail with EBADF instead of being dropped. Since the
+// handle is writable, its Close error is checked like any other write path.
+//
+// Divert is all or nothing: on error fd 2 is the original stderr again,
+// with one exception. If the sink's close fails after fd 2 was repointed,
+// divertTo undoes the divert; if that undo itself fails, it returns the
+// restore func (still diverted, crash-output copy kept) along with the
+// error, so the caller must still call restore, as it always may.
 func divertTo(sinkPath string) (func() error, error) {
 	noop := func() error { return nil }
 	if saved == nil {
@@ -144,19 +161,25 @@ func divertTo(sinkPath string) (func() error, error) {
 	if err != nil {
 		return noop, fmt.Errorf("opening %s for fd 2: %w", sinkPath, err)
 	}
-	defer sink.Close()
+	// fail closes the sink on an early error and reports both errors.
+	fail := func(err error) (func() error, error) {
+		if cerr := closeSinkFn(sink); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("closing %s: %w", sinkPath, cerr))
+		}
+		return noop, err
+	}
 
 	// The runtime writes fatal crash output to fd 2; send a copy to the
 	// original fd 2 so a crash stays visible. Without that copy, diverting
 	// would hide crashes, so give up instead.
 	if err := setCrashOutput(saved, debug.CrashOptions{}); err != nil {
-		return noop, fmt.Errorf("copying crash output to the original stderr: %w", err)
+		return fail(fmt.Errorf("copying crash output to the original stderr: %w", err))
 	}
 	if err := setFD2(int(sink.Fd())); err != nil { // #nosec G115 -- small fd
 		_ = setCrashOutput(nil, debug.CrashOptions{})
-		return noop, fmt.Errorf("pointing fd 2 at %s: %w", sinkPath, err)
+		return fail(fmt.Errorf("pointing fd 2 at %s: %w", sinkPath, err))
 	}
-	return sync.OnceValue(func() error {
+	restore := sync.OnceValue(func() error {
 		if err := setFD2(int(saved.Fd())); err != nil { // #nosec G115 -- small fd
 			// fd 2 is still the sink: keep the crash-output copy.
 			return fmt.Errorf("restoring fd 2 to the original stderr: %w", err)
@@ -164,12 +187,27 @@ func divertTo(sinkPath string) (func() error, error) {
 		// Clearing never fails: SetCrashOutput(nil) only drops the copy.
 		_ = setCrashOutput(nil, debug.CrashOptions{})
 		return nil
-	}), nil
+	})
+	// fd 2 now holds its own reference to the sink; drop ours.
+	if err := closeSinkFn(sink); err != nil {
+		closeErr := fmt.Errorf("closing %s after pointing fd 2 at it: %w", sinkPath, err)
+		if rerr := restore(); rerr != nil {
+			return restore, errors.Join(closeErr, rerr)
+		}
+		return noop, closeErr
+	}
+	return restore, nil
 }
 
 // setFD2 points fd 2 at fd while holding syscall.ForkLock, so no fork or
 // exec runs in the middle of the swap. dup2 can fail with EINTR on some
 // systems; that is retried.
+//
+// syscall.ForkLock is declared on every GOOS, Windows included
+// ($GOROOT/src/syscall/exec_windows.go: "var ForkLock sync.RWMutex"), so
+// this file needs no build tag. On non-unix systems dup2 and dupCloexec are
+// stubs (fd_other.go), so Divert never reaches this; agent-deck only calls
+// the package on macOS anyway.
 func setFD2(fd int) error {
 	syscall.ForkLock.Lock()
 	defer syscall.ForkLock.Unlock()

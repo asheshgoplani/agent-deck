@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/asheshgoplani/agent-deck/internal/childenv"
+	"github.com/asheshgoplani/agent-deck/internal/forkstderr"
 )
 
 // Issue #3412: most of agent-deck's children (every tmux poll, the tmux
@@ -266,4 +268,35 @@ func TestPrepareForkChildStderr_ReportsFailure(t *testing.T) {
 	prepareStderrDuplicate = func() error { return nil }
 	prepareForkChildStderr(&out)
 	assert.Empty(t, out.String(), "a successful prepare must print nothing")
+}
+
+// #3412 review: a failed divert (fd or crash-output setup, or a failed sink
+// close) leaves fd 2 on the terminal; that must be said once on stderr, not
+// dropped. ErrNotPrepared stays quiet: not a terminal, or prepare warned.
+func TestDivertForkChildStderr_ReportsFailureOnce(t *testing.T) {
+	var out bytes.Buffer
+	restoreCalled := false
+	restore := divertForkChildStderr(&out, func() (func() error, error) {
+		return func() error { restoreCalled = true; return nil },
+			errors.New("opening /dev/null for fd 2: too many open files")
+	})
+	require.NotNil(t, restore)
+	assert.NoError(t, restore())
+	assert.True(t, restoreCalled, "the restore func from a failed divert must still be returned")
+	assert.Equal(t, 1, strings.Count(out.String(), "too many open files"), "the failure must be reported exactly once")
+	assert.Contains(t, out.String(), "MallocStackLogging")
+
+	out.Reset()
+	restore = divertForkChildStderr(&out, func() (func() error, error) {
+		return func() error { return nil }, forkstderr.ErrNotPrepared
+	})
+	assert.NoError(t, restore())
+	assert.Empty(t, out.String(), "ErrNotPrepared must not warn again")
+
+	out.Reset()
+	restore = divertForkChildStderr(&out, func() (func() error, error) {
+		return func() error { return nil }, nil
+	})
+	assert.NoError(t, restore())
+	assert.Empty(t, out.String(), "a successful divert must print nothing")
 }

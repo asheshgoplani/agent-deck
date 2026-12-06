@@ -47,6 +47,10 @@ func TestMain(m *testing.M) {
 		helperPrepareFails(os.Getenv(sinkEnv))
 	case "no-terminal":
 		helperNoTerminal()
+	case "close-fails":
+		helperCloseFails(os.Getenv(sinkEnv))
+	case "close-and-restore-fail":
+		helperCloseAndRestoreFail(os.Getenv(sinkEnv))
 	}
 	os.Exit(3)
 }
@@ -118,9 +122,14 @@ func helperCrashOutputFails(sink string) {
 		os.Exit(8)
 	}
 	setCrashOutput = func(*os.File, debug.CrashOptions) error { return errors.New("no crash output") }
+	// The sink's close fails too: both errors must be returned.
+	closeSinkFn = func(f *os.File) error { _ = f.Close(); return syscall.EIO }
 	restore, err := divertTo(sink)
 	if err == nil {
 		os.Exit(4)
+	}
+	if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "no crash output") {
+		os.Exit(11)
 	}
 	_ = restore()
 	_, _ = syscall.Write(stderrFD, []byte("raw-after-failed-divert\n"))
@@ -205,6 +214,49 @@ func helperNoTerminal() {
 	}
 	_, _ = syscall.Write(stderrFD, []byte("raw-no-terminal\n"))
 	os.Exit(0)
+}
+
+// helperCloseFails makes the close of divertTo's sink handle fail after fd 2
+// was repointed (CodeQL go/unhandled-writable-file-close): divertTo must
+// return the close error and undo the divert, so fd 2 is the original
+// stderr again and restore is a no-op.
+func helperCloseFails(sink string) {
+	if err := prepare(); err != nil {
+		os.Exit(8)
+	}
+	closeSinkFn = func(f *os.File) error { _ = f.Close(); return syscall.EIO }
+	restore, err := divertTo(sink)
+	if !errors.Is(err, syscall.EIO) {
+		os.Exit(11)
+	}
+	if restore == nil || restore() != nil {
+		os.Exit(12)
+	}
+	_, _ = syscall.Write(stderrFD, []byte("raw-after-failed-close\n"))
+	os.Exit(0)
+}
+
+// helperCloseAndRestoreFail makes the sink close fail and then the undo's
+// dup2 fail too: divertTo must return both errors and a restore that still
+// reports the failure, and the crash-output copy must stay in place.
+func helperCloseAndRestoreFail(sink string) {
+	if err := prepare(); err != nil {
+		os.Exit(8)
+	}
+	closeSinkFn = func(f *os.File) error {
+		_ = f.Close()
+		dup2Fn = func(int, int) error { return syscall.EBADF } // the undo's dup2
+		return syscall.EIO
+	}
+	restore, err := divertTo(sink)
+	if !errors.Is(err, syscall.EIO) || !errors.Is(err, syscall.EBADF) {
+		os.Exit(11)
+	}
+	if restore == nil || !errors.Is(restore(), syscall.EBADF) {
+		os.Exit(12)
+	}
+	_, _ = syscall.Write(stderrFD, []byte("raw-after-failed-undo\n"))
+	panic("forkstderr-crash-after-failed-undo-3412")
 }
 
 const concurrentWriters, concurrentRounds = 4, 50
@@ -361,6 +413,29 @@ func TestDivert_RestoreFailureIsReportedAndKeepsCrashOutput(t *testing.T) {
 	assert.Contains(t, stderr, "os-stderr-after-failed-restore")
 	assert.Contains(t, stderr, "forkstderr-crash-after-failed-restore-3412",
 		"a failed restore dropped the crash-output copy; the crash was hidden")
+}
+
+// CodeQL go/unhandled-writable-file-close: when closing the sink handle
+// fails after fd 2 was repointed, divertTo must return the error and put
+// fd 2 back, so a failed Divert never leaves fd 2 diverted.
+func TestDivert_SinkCloseFailureIsReturnedAndUndone(t *testing.T) {
+	stderr, sink, err := runHelper(t, "close-fails")
+	require.NoError(t, err, "helper failed; stderr:\n%s", stderr)
+	assert.Contains(t, stderr, "raw-after-failed-close", "fd 2 left diverted after the sink close failed")
+	assert.NotContains(t, sink, "raw-after-failed-close")
+}
+
+// If the undo after a failed sink close cannot put fd 2 back either, both
+// errors are returned, restore keeps reporting the failure, and a fatal
+// crash still reaches the original stderr.
+func TestDivert_SinkCloseAndUndoFailureKeepsCrashOutput(t *testing.T) {
+	stderr, sink, err := runHelper(t, "close-and-restore-fail")
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 2, exitErr.ExitCode(), "helper was expected to die of the panic (exit 2); stderr:\n%s", stderr)
+	assert.Contains(t, sink, "raw-after-failed-undo")
+	assert.Contains(t, stderr, "forkstderr-crash-after-failed-undo-3412",
+		"the crash-output copy was dropped while fd 2 stayed diverted")
 }
 
 // #3412 review: a failed duplicate must be returned (so main can warn) and
