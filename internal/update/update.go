@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 	"github.com/asheshgoplani/agent-deck/internal/optiming"
 )
 
@@ -296,8 +297,10 @@ func saveCacheLocked(cache *UpdateCache) error {
 		return err
 	}
 
+	// Temp file + rename: a reader in another process (readers take no
+	// lock) sees the old cache or the new one, never a torn write.
 	cachePath := filepath.Join(cacheDir, CacheFileName)
-	return os.WriteFile(cachePath, data, 0644)
+	return atomicfile.WriteFile(cachePath, data, 0644)
 }
 
 // resolveGitHubToken returns a GitHub token from (in order) GITHUB_TOKEN,

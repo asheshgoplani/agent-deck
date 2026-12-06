@@ -806,3 +806,38 @@ func TestCheckForUpdate_RateLimitMarkWaitsForCacheLock(t *testing.T) {
 	assert.Equal(t, "1.1.0", cache.LatestVersion, "the newer answer saved under the lock must survive the mark")
 	assert.True(t, cache.RecheckAt.IsZero())
 }
+
+// Review round 3 (Codex): readers take no lock, so a cache write must be
+// atomic: a concurrent reader sees the old cache or the new one, never a
+// torn or empty file.
+func TestSaveCache_ConcurrentReaderNeverSeesTornWrite(t *testing.T) {
+	isolateUpdatePaths(t)
+	big := make([]string, 4000)
+	for i := range big {
+		big[i] = fmt.Sprintf("v1.%d.0", i)
+	}
+	require.NoError(t, saveCache(&UpdateCache{LatestVersion: "1.0.0", RecentTags: big}))
+	stop := make(chan struct{})
+	var torn int32
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := loadCache(); err != nil {
+				atomic.AddInt32(&torn, 1)
+			}
+		}
+	}()
+	for i := 0; i < 300; i++ {
+		require.NoError(t, saveCache(&UpdateCache{LatestVersion: fmt.Sprintf("1.%d.0", i), RecentTags: big}))
+	}
+	close(stop)
+	wg.Wait()
+	assert.Equal(t, int32(0), atomic.LoadInt32(&torn), "a reader saw a partial cache file")
+}
