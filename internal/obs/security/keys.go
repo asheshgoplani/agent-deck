@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 
 	"github.com/mattn/go-runewidth"
@@ -217,6 +219,88 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	return k, true
 }
 
+// optionValueValid checks the values sshd parses when it reads the line
+// (auth-options.c); a bad one rejects the whole line. command, from and
+// principals take any string (from is matched at login, not parsed here).
+func optionValueValid(name, v string) bool {
+	switch name {
+	case "expiry-time":
+		return validExpiryTime(v)
+	case "tunnel":
+		n, err := strconv.ParseUint(v, 10, 32)
+		return err == nil && n <= sshTunIDMax && v[0] != '+'
+	case "environment":
+		envName, _, ok := strings.Cut(v, "=")
+		return ok && validEnvName(envName)
+	case "permitopen":
+		host, port, ok := cutOptionHostPort(v)
+		return ok && host != "" && validOptionPort(port)
+	case "permitlisten":
+		host, port, ok := cutOptionHostPort(v)
+		if !ok {
+			return validOptionPort(v)
+		}
+		return host != "" && validOptionPort(port)
+	}
+	return true
+}
+
+// sshTunIDMax is SSH_TUNID_MAX (misc.h).
+const sshTunIDMax = 0x7fffffff - 2
+
+// validExpiryTime mirrors parse_absolute_time: YYYYMMDD, YYYYMMDDHHMM or
+// YYYYMMDDHHMMSS, optionally followed by Z, and a real date and time.
+func validExpiryTime(v string) bool {
+	v = strings.TrimSuffix(strings.TrimSuffix(v, "Z"), "z")
+	layout := map[int]string{8: "20060102", 12: "200601021504", 14: "20060102150405"}[len(v)]
+	if layout == "" {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	_, err := time.Parse(layout, v)
+	return err == nil
+}
+
+// validEnvName mirrors valid_env_name: non-empty [A-Za-z0-9_].
+func validEnvName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// cutOptionHostPort splits "host:port" or "[v6]:port" the way sshd's
+// hpdelim does.
+func cutOptionHostPort(v string) (string, string, bool) {
+	if strings.HasPrefix(v, "[") {
+		end := strings.Index(v, "]")
+		if end < 0 || end+1 >= len(v) || v[end+1] != ':' {
+			return "", "", false
+		}
+		return v[1:end], v[end+2:], true
+	}
+	return strings.Cut(v, ":")
+}
+
+// validOptionPort is "*" or a decimal port 1..65535 (a2port).
+func validOptionPort(p string) bool {
+	if p == "*" {
+		return true
+	}
+	n, err := strconv.ParseUint(p, 10, 16)
+	return err == nil && n > 0 && p[0] != '+'
+}
+
 // sshFlagOptions and sshValueOptions are the authorized_keys options sshd
 // knows (auth-options.c sshauthopt_parse); names are case-insensitive.
 var (
@@ -254,16 +338,21 @@ func optionsValid(opts string) bool {
 				return false
 			}
 			j += 2
+			var value strings.Builder
 			for j < len(opts) && opts[j] != '"' {
 				if isEscapedQuote(opts, j) {
 					j++
 				}
+				value.WriteByte(opts[j])
 				j++
 			}
 			if j >= len(opts) {
 				return false // no closing quote
 			}
 			j++ // past the closing quote
+			if !optionValueValid(name, value.String()) {
+				return false
+			}
 		case !sshFlagOptions[name]:
 			return false
 		}

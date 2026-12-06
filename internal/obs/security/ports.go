@@ -2,6 +2,7 @@ package security
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -114,15 +115,22 @@ func parseProcNet(data []byte, family string) []listener {
 	return out
 }
 
+// nativeLittleEndian is true on little-endian hosts (amd64, arm64, ...).
+var nativeLittleEndian = binary.NativeEndian.Uint16([]byte{1, 0}) == 1
+
 // procHexAddr decodes a /proc/net address: 4 or 16 bytes printed as
-// 32-bit words in host (little-endian) byte order.
+// 32-bit words in host byte order.
 func procHexAddr(h string) (netip.Addr, bool) {
 	b, err := hex.DecodeString(h)
 	if err != nil || (len(b) != 4 && len(b) != 16) {
 		return netip.Addr{}, false
 	}
-	for i := 0; i < len(b); i += 4 {
-		b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+	// The kernel prints each 32-bit word as a native integer: the bytes are
+	// reversed on little-endian hosts and already in order on big-endian.
+	if nativeLittleEndian {
+		for i := 0; i < len(b); i += 4 {
+			b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+		}
 	}
 	addr, ok := netip.AddrFromSlice(b)
 	return addr, ok
