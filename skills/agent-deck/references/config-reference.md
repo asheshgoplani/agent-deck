@@ -37,6 +37,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
   - [[ui.remote_preview] Section](#uiremote_preview-section)
   - [[ui.header] Section](#uiheader-section)
 - [[security] Section](#security-section)
+- [[secrets] Section](#secrets-section)
 - [[global_search] Section](#global_search-section)
 - [[recall] Section](#recall-section)
 - [[notifications] Section](#notifications-section)
@@ -1207,6 +1208,24 @@ Always pre-trusted, whatever the keys say: folders agent-deck creates itself (co
 - An install is **new** when this release creates its first `config.toml` or `state.db`. Its unset switches are `false`.
 - An explicit value always wins. To turn a kept value off, set it to `false`.
 
+## [secrets] Section
+
+Where `agent-deck secret set` stores values that env maps refer to as `secret:NAME` (guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md)).
+
+```toml
+[secrets]
+backend = "auto"   # auto | file | keychain | libsecret
+
+[tools.codex]
+env = { OPENAI_API_KEY = "secret:openai" }
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `backend` | string | `"auto"` | `auto`: macOS Keychain when the `security` command exists, Linux Secret Service when `secret-tool` exists and a D-Bus session is running, else `file`. `file`: `<profile dir>/secrets/values.json`, mode 0600 in a 0700 dir, not encrypted. `keychain` / `libsecret`: always that store (an error when its command is missing). Applies to new values; a value keeps the store it was written to until set again. |
+
+An env value that is exactly `secret:NAME` is resolved at session start in `[tools.X].env`, `[groups.X.claude].env`, `[conductors.X.claude].env`, a conductor's `meta.json` env and `session restart --env`. Not in `[mcps.X].env`, `[docker] environment_values` or `env_file` contents (passed on as literal text).
+
 ## [global_search] Section
 
 Settings for the old in-memory global search index. The TUI `G` key no longer reads this section: it searches the Recall index and is gated by `[recall] enabled` (see the `[recall]` section). The keys are still parsed and shown in the Settings panel.
@@ -1892,7 +1911,7 @@ command = "my-ai-assistant"
 icon = "🧠"
 busy_patterns = ["thinking...", "processing..."]
 env_file = "~/.my-ai.env"
-env = { API_KEY = "token", BASE_URL = "https://api.example.com" }
+env = { API_KEY = "secret:my-ai", BASE_URL = "https://api.example.com" }   # secret:NAME: stored with `agent-deck secret set my-ai`
 # Optional: resume the same conversation after restart / reboot
 resume_flag = "--resume"
 # session_id_env = "MY_AI_SESSION_ID"   # optional live capture into tmux env

@@ -74,6 +74,10 @@ func (h HealthSettings) SessionEventsEnabled() bool {
 type UserConfig struct {
 	Health HealthSettings `toml:"health,omitempty"`
 
+	// Secrets configures where `agent-deck secret set` stores values that
+	// env maps refer to as "secret:NAME".
+	Secrets SecretsSettings `toml:"secrets,omitempty"`
+
 	// DefaultTool is the pre-selected AI tool when creating new sessions
 	// Valid values: "claude", "gemini", "opencode", "codex", "pi", "kimi", or any custom tool name
 	// If empty or invalid, defaults to "shell" (no pre-selection)
@@ -2205,6 +2209,15 @@ func (i *InstanceSettings) GetFollowCwdOnAttach() bool {
 		return false
 	}
 	return *i.FollowCwdOnAttach
+}
+
+// SecretsSettings defines the [secrets] section.
+type SecretsSettings struct {
+	// Backend is where new secret values are stored: "auto" (default:
+	// macOS Keychain when the security command exists, Linux Secret Service
+	// when secret-tool exists and a D-Bus session is running, else "file"),
+	// "file" (a 0600 file in the profile dir), "keychain" or "libsecret".
+	Backend string `toml:"backend,omitempty"`
 }
 
 // ShellSettings defines shell environment configuration for sessions

@@ -21,9 +21,25 @@ import (
 // This ensures we always know the session ID for fork/restart features
 // Respects: CLAUDE_CONFIG_DIR, dangerous_mode from user config, and [shell].env_files
 func (i *Instance) buildClaudeCommand(baseCommand string) string {
+	// A custom command (anything but the plain "claude") gets the env
+	// prelude from buildClaudeCommandWithMessage's custom-command branch.
+	// Adding it here too would run every env layer twice; with a
+	// "secret:NAME" value the second pass re-applies lower layers after the
+	// secret's one-time launch file was consumed, so a lower layer's value
+	// for the same key would win. Build the prelude exactly once.
+	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
+		return i.buildClaudeCommandWithMessage(baseCommand, "")
+	}
 	envPrefix := i.buildEnvSourceCommand()
 	cmd := i.buildClaudeCommandWithMessage(baseCommand, "")
 	return envPrefix + cmd
+}
+
+// claudeCommandHasOwnEnvPrelude reports whether buildClaudeCommandWithMessage
+// takes its custom-command branch for baseCommand, which prepends
+// buildEnvSourceCommand itself. Mirrors that function's branch choice.
+func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
+	return IsClaudeCompatible(i.Tool) && baseCommand != "" && baseCommand != "claude"
 }
 
 // buildClaudeCommandWithMessage builds the command with optional initial message
