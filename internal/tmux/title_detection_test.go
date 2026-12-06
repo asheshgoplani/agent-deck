@@ -569,6 +569,12 @@ func TestRefreshAllPaneAndActivityInfo_PartialPipeFailureAndPerSocketMerge(t *te
 // socketPaneMergedHook) and fetches v2. If A published outside
 // socketPaneCacheMu, B would merge and publish v2 first and A's stale v1 would
 // then overwrite it, leaving the published caches behind the per-socket state.
+//
+// The interleaving is forced, not timed: the hook probes socketPaneCacheMu
+// with TryLock from A's goroutine. If the lock is free between A's merge and
+// A's publish (the bug), B runs to completion right there, so B always
+// publishes v2 before A publishes v1. If A still holds the lock (the fix), B
+// starts in a goroutine and can only merge after A has published.
 func TestRefreshSessionAndPaneCaches_ConcurrentRefreshPublishesNewestMerge(t *testing.T) {
 	oldPM := GetPipeManager()
 	oldHook := socketPaneMergedHook
@@ -599,16 +605,20 @@ func TestRefreshSessionAndPaneCaches_ConcurrentRefreshPublishesNewestMerge(t *te
 		if hookCalls.Add(1) != 1 {
 			return
 		}
+		if socketPaneCacheMu.TryLock() {
+			// A released the lock before publishing: let B overtake it
+			// completely, the worst case an unlocked publish allows.
+			socketPaneCacheMu.Unlock()
+			defer close(bDone)
+			RefreshSessionAndPaneCaches()
+			return
+		}
+		// A holds the lock across merge and publish: B blocks on it until
+		// A has published, then merges and publishes v2.
 		go func() {
 			defer close(bDone)
 			RefreshSessionAndPaneCaches()
 		}()
-		// Give B every chance to overtake A. With the fix B blocks on
-		// socketPaneCacheMu, so this wait simply times out.
-		select {
-		case <-bDone:
-		case <-time.After(300 * time.Millisecond):
-		}
 	}
 
 	RefreshSessionAndPaneCaches()
