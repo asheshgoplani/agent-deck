@@ -363,3 +363,140 @@ func TestIssue3406_ParseClaudeLatestUserPrompt_SkipsInjectedUserRecords(t *testi
 		}
 	})
 }
+
+// issue3406ToolResultOfLen is a tool-result line exactly n bytes long,
+// newline included.
+func issue3406ToolResultOfLen(t *testing.T, n int) string {
+	t.Helper()
+	overhead := len(issue3406ToolResultLine(t, 0))
+	if n < overhead {
+		t.Fatalf("tool result line of %d bytes is under the %d-byte overhead", n, overhead)
+	}
+	line := issue3406ToolResultLine(t, n-overhead)
+	if len(line) != n {
+		t.Fatalf("tool result line is %d bytes, want %d", len(line), n)
+	}
+	return line
+}
+
+// Review of #3445: a prompt followed by more than claudePromptScanCap bytes
+// of tool output between two reads must not be skipped, and must stay found
+// on later reads.
+func TestIssue3406_ReadJSONLTail_PromptBeforeAppendOverScanCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	issue3406Append(t, path, issue3406UserLine(t, "first prompt")+issue3406AssistantLine(t, "ok"))
+	inst := &Instance{}
+	if got := inst.readJSONLTail(path); got != "first prompt" {
+		t.Fatalf("readJSONLTail = %q, want %q", got, "first prompt")
+	}
+
+	s := issue3406UserLine(t, "second prompt")
+	for n := int64(0); n*(4<<20) <= claudePromptScanCap; n++ {
+		s += issue3406ToolResultLine(t, 4<<20)
+	}
+	issue3406Append(t, path, s)
+	if got := inst.readJSONLTail(path); got != "second prompt" {
+		t.Fatalf("readJSONLTail after a %d-byte append = %q, want %q", len(s), got, "second prompt")
+	}
+
+	issue3406Append(t, path, issue3406AssistantLine(t, "done"))
+	if got := inst.readJSONLTail(path); got != "second prompt" {
+		t.Fatalf("readJSONLTail on the next read = %q, want %q", got, "second prompt")
+	}
+}
+
+// Review of #3445: a transcript replaced or rewritten at the same path with
+// the same size must not keep returning the old prompt.
+func TestIssue3406_ReadJSONLTail_SameSizeRewrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	content := func(prompt string) string {
+		return issue3406UserLine(t, prompt) + issue3406AssistantLine(t, "ok")
+	}
+
+	t.Run("atomic replace", func(t *testing.T) {
+		issue3406Append(t, path, content("alpha prompt"))
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "alpha prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "alpha prompt")
+		}
+		tmp := filepath.Join(dir, "s.jsonl.tmp")
+		issue3406Append(t, tmp, content("bravo prompt"))
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatalf("rename: %v", err)
+		}
+		if got := inst.readJSONLTail(path); got != "bravo prompt" {
+			t.Fatalf("readJSONLTail after same-size replace = %q, want %q", got, "bravo prompt")
+		}
+	})
+
+	t.Run("rewrite in place", func(t *testing.T) {
+		if err := os.WriteFile(path, []byte(content("delta prompt")), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "delta prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "delta prompt")
+		}
+		// Truncate and regrow to the same size between two reads.
+		if err := os.WriteFile(path, []byte(content("gamma prompt")), 0o600); err != nil {
+			t.Fatalf("rewrite: %v", err)
+		}
+		later := time.Now().Add(2 * time.Second)
+		if err := os.Chtimes(path, later, later); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		if got := inst.readJSONLTail(path); got != "gamma prompt" {
+			t.Fatalf("readJSONLTail after same-size rewrite = %q, want %q", got, "gamma prompt")
+		}
+	})
+}
+
+// Review of #3445: on the first read, a complete prompt line that starts
+// exactly where the capped backward search window starts is still read.
+func TestIssue3406_ReadJSONLTail_PromptAtScanCapBoundary(t *testing.T) {
+	prompt := issue3406UserLine(t, "boundary prompt")
+	s := issue3406UserLine(t, "older prompt") + issue3406AssistantLine(t, "ok") + prompt +
+		issue3406ToolResultOfLen(t, int(claudePromptScanCap)-len(prompt))
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	issue3406Append(t, path, s)
+	inst := &Instance{}
+	if got := inst.readJSONLTail(path); got != "boundary prompt" {
+		t.Fatalf("readJSONLTail = %q, want %q", got, "boundary prompt")
+	}
+}
+
+// Review of #3445: a prompt before a single line longer than
+// claudePromptScanCap is found, on both the first and an incremental read.
+func TestIssue3406_ReadJSONLTail_PromptBeforeLineOverScanCap(t *testing.T) {
+	huge := issue3406ToolResultLine(t, int(claudePromptScanCap)+(1<<20))
+
+	t.Run("incremental", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		issue3406Append(t, path, issue3406UserLine(t, "first prompt"))
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "first prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "first prompt")
+		}
+		issue3406Append(t, path, issue3406UserLine(t, "second prompt")+huge+issue3406AssistantLine(t, "ok"))
+		if got := inst.readJSONLTail(path); got != "second prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "second prompt")
+		}
+	})
+
+	t.Run("first read stays capped", func(t *testing.T) {
+		// The first read searches only the last claudePromptScanCap bytes,
+		// so a prompt before a longer line is not found then (documented
+		// bound), and a later prompt is.
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		issue3406Append(t, path, issue3406UserLine(t, "buried prompt")+huge)
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "" {
+			t.Fatalf("readJSONLTail = %q, want empty", got)
+		}
+		issue3406Append(t, path, issue3406UserLine(t, "next prompt"))
+		if got := inst.readJSONLTail(path); got != "next prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "next prompt")
+		}
+	})
+}

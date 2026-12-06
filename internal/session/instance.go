@@ -461,13 +461,17 @@ type Instance struct {
 	// changes rendering for users who don't set it.
 	Color string `json:"color,omitempty"`
 
-	// JSONL tail-read cache: skip re-reading if file hasn't grown
-	lastJSONLSize int64
+	// JSONL tail-read cache: skip re-reading if the file is unchanged
+	// (same file, size and modification time as lastJSONLInfo).
+	lastJSONLInfo os.FileInfo
 	lastJSONLPath string
 	cachedPrompt  string
 	// lastJSONLScanned is the offset just past the last complete transcript
 	// line readJSONLTail has searched; the next read starts there.
 	lastJSONLScanned int64
+	// lastJSONLMark holds the bytes just before lastJSONLScanned; if they
+	// change, the transcript was rewritten rather than appended to.
+	lastJSONLMark []byte
 
 	// Docker sandbox support.
 	Sandbox          *SandboxConfig `json:"sandbox,omitempty"`
@@ -3246,17 +3250,19 @@ func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopp
 		return false
 	}
 	i.lastSessionMetaSync = time.Now()
+	// Antigravity first: before #3406 its discovery ran on the fast path
+	// whatever else the tool was compatible with.
 	switch {
-	case claude:
-		i.refreshClaudeLatestPrompt()
-	case gemini:
-		i.updateGeminiAnalytics()
-		i.updateGeminiLatestPrompt()
 	case antigravity:
 		i.mu.Unlock()
 		i.UpdateAntigravitySession()
 		i.mu.Lock()
 		return i.Status == StatusStopped
+	case claude:
+		i.refreshClaudeLatestPrompt()
+	case gemini:
+		i.updateGeminiAnalytics()
+		i.updateGeminiLatestPrompt()
 	}
 	return false
 }
