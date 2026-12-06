@@ -189,7 +189,7 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (snap *
 // localSnapshot builds this profile's stats record read-only and reduces it
 // to the allow-listed snapshot.
 func localSnapshot(ctx context.Context, profile string, now time.Time) (*fleet.Snapshot, error) {
-	report, err := buildStatsReport(ctx, profile, stats.Filter{}, now, nil)
+	report, err := buildStatsReport(ctx, profile, stats.Filter{}, now, nil, statsLiveStatuses(profile))
 	if err != nil {
 		return nil, err
 	}

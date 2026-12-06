@@ -21,7 +21,10 @@ import (
 // `agent-deck stats` end to end on a seeded profile: JSON is the v1 record,
 // archived sessions are left out unless --all, unknown usage prints n/a,
 // every view and format exits 0, and nothing is written: state.db keeps its
-// bytes and mtime and tmux is never called.
+// bytes and mtime, and tmux is only asked (no session is created, changed
+// or killed). The status is the one `agent-deck status` resolves: neither
+// session has a pane, so the never-started one is idle and the waiting one
+// is an error, as status says.
 func TestStatsCLIReadOnlyRecord(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -115,7 +118,7 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 		require.Empty(t, stderr, "stats %v", args)
 	}
 
-	// Each filter flag selects the sessions it names (waiting sorts first).
+	// Each filter flag selects the sessions it names (error sorts first).
 	for _, tc := range []struct {
 		args []string
 		want []string
@@ -127,8 +130,9 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 		{[]string{"--group", "wor"}, []string{}},
 		{[]string{"--account", "x"}, []string{"cli-sub"}},
 		{[]string{"--account", "y"}, []string{}},
-		{[]string{"--status", "idle,waiting"}, []string{"cli-sub", "cli-live"}},
-		{[]string{"--status", "waiting"}, []string{"cli-sub"}},
+		{[]string{"--status", "idle,error"}, []string{"cli-sub", "cli-live"}},
+		{[]string{"--status", "error"}, []string{"cli-sub"}},
+		{[]string{"--status", "waiting"}, []string{}},
 		{[]string{"--since", "7d"}, []string{"cli-live"}},
 		{[]string{"--since", "7d", "--all"}, []string{"cli-live", "cli-arch"}},
 	} {
@@ -154,7 +158,12 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 	require.Equal(t, before, fingerprint(), "stats changed state.db")
 	calls, err := os.ReadFile(tmuxLog)
 	if err == nil {
-		require.Empty(t, strings.TrimSpace(string(calls)), "stats called tmux")
+		for _, line := range strings.Split(strings.TrimSpace(string(calls)), "\n") {
+			if line == "" {
+				continue
+			}
+			require.True(t, readOnlyTmuxCall(line), "stats ran a tmux command that is not a query: %q", line)
+		}
 	}
 }
 
@@ -258,4 +267,31 @@ func TestStatsQuotaLookupDefaultLogin(t *testing.T) {
 	require.True(t, ok, "default login quota not read")
 	require.NotNil(t, l.FiveHourPct)
 	require.InDelta(t, 17, *l.FiveHourPct, 0.001)
+}
+
+// readOnlyTmuxCall reports whether a logged tmux command line (its
+// arguments) only queries the server: the subcommand, after the global
+// flags, is a list, show, has, display or capture command.
+func readOnlyTmuxCall(line string) bool {
+	args := strings.Fields(line)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-V" {
+			return true
+		}
+		if strings.HasPrefix(a, "-") {
+			// Global flags with a value: -L socket, -S path, -f file.
+			if a == "-L" || a == "-S" || a == "-f" {
+				i++
+			}
+			continue
+		}
+		for _, prefix := range []string{"list-", "show-", "has-session", "display-message", "capture-pane"} {
+			if strings.HasPrefix(a, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }

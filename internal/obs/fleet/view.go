@@ -31,7 +31,7 @@ type View struct {
 	Unsafe            []BoxSignal   `json:"unsafe"`
 	Boxes             []Box         `json:"boxes"`
 	Totals            FleetTotals   `json:"totals"`
-	Problems          []LoadProblem `json:"problems,omitempty"`
+	Problems          []LoadProblem `json:"problems"`
 }
 
 // Box is one box's line of the fleet view.
@@ -249,7 +249,8 @@ func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time
 		StaleAfterSeconds: int64(staleAfter / time.Second),
 		Unsafe:            []BoxSignal{},
 		Boxes:             make([]Box, 0, len(order)),
-		Problems:          problems,
+		// [] when every snapshot was readable, never omitted.
+		Problems: append([]LoadProblem{}, problems...),
 	}
 	var today, week *Tokens
 	for _, key := range order {

@@ -5,8 +5,9 @@
 `agent-deck stats` answers "what is every session doing, what did it use and
 cost, how long has it been in its state, which PRs did it touch, what went
 wrong, and is anything on this host unsafe" for one profile, from local data
-only. Every view except `stats security` is read-only, needs no network and
-never calls tmux. Flags and the JSON schema: [stats reference](../reference/stats.md).
+only. Every view except `stats security` is read-only and needs no network;
+the status column is the live one `agent-deck status` shows (tmux is only
+queried). Flags and the JSON schema: [stats reference](../reference/stats.md).
 
 ```bash
 agent-deck stats                 # one line per session; an UNSAFE block first when needed
@@ -28,8 +29,11 @@ Each profile keeps two local SQLite files; nothing leaves the machine.
 
 | store | holds | written by |
 |---|---|---|
-| `state.db` | sessions, `cost_events` (tokens and cost), `status_changes` (latest status), `status_history` (every status change) | agent-deck as it runs |
+| `state.db` (0600) | sessions, `cost_events` (tokens and cost), `status_changes` (latest status), `status_history` (every status change) | agent-deck as it runs |
 | `trace.db` (0600) | trace spans and events, and since schema v2 the security signals (`obs_security_signal`) and session links and errors (`obs_session_link`, `obs_session_error`) | `trace ingest`, `stats security`, the link scanner |
+
+A `state.db` that an earlier release created 0644 is set to 0600 the next
+time agent-deck opens it to write.
 
 `trace.db` moves from schema v1 to v2 the first time a writer opens it (an
 additive, forward-only migration that only creates tables). `stats` opens
@@ -182,7 +186,10 @@ Codex sessions); the view reads whatever it stored.
   (API keys, tokens, JWTs, long opaque blobs) with `[redacted]`, and has
   control characters removed.
 - Security signals carry kinds, keys (a key fingerprint, `tcp4/any/22`,
-  `~/.ssh/id_ed25519@0644`), severities and times. Their metadata blob (key
+  `~/.ssh/id_ed25519@0644`), severities and times. Signal keys pass the
+  scrubber too, except an `authorized_key` key that is exactly a
+  `SHA256:` fingerprint as `ssh-keygen -l` prints it: that is the hash of
+  a public key, not a secret, and is shown as it is. The metadata blob (key
   option digests, process names) stays in `trace.db` and is not in the
   record.
 - Links are rebuilt from owner, repo and number; errors are enum kinds.

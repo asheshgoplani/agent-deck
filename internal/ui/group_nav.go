@@ -9,6 +9,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
@@ -45,8 +46,30 @@ func navHintAlreadyShown() bool {
 	if path == "" {
 		return true // fail closed — no spurious prompts
 	}
-	_, err := os.Stat(path)
-	return err == nil
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return false
+	}
+	if fi.Mode().IsRegular() && fi.Mode().Perm()&0o077 != 0 {
+		// Releases before v1.16.45 wrote it 0644. It sits among the
+		// agent-deck dir's top-level files, which the stats security probe
+		// checks for modes wider than 0600, so tighten it (best-effort).
+		tightenSentinel(path)
+	}
+	return true
+}
+
+// tightenSentinel sets the sentinel to 0600 on an open handle that did not
+// follow a symlink, so a link swapped in is never chmodded through.
+func tightenSentinel(path string) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil && fi.Mode().IsRegular() {
+		_ = f.Chmod(0o600)
+	}
 }
 
 // markNavHintShown creates the sentinel file so the hint is never shown again
@@ -57,8 +80,10 @@ func markNavHintShown() {
 	if path == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339)+"\n"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	// 0600: agent-deck's data dir files are owner-only, and the stats
+	// security probe reports any top-level file there wider than 0600.
+	_ = os.WriteFile(path, []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600)
 }
 
 // currentGroupPath returns the group path that the cursor is "inside of":
