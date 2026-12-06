@@ -3,7 +3,6 @@ package links
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -349,17 +348,33 @@ func swapCursor(tx *sql.Tx, sessionID string, prev *cursor, c cursor, now time.T
 }
 
 // dropOtherKinds deletes sessionID's error rows whose kind is not in keep.
+// The queries are fixed strings: the stored kinds are read, then each
+// stale one is deleted by parameter.
 func dropOtherKinds(tx *sql.Tx, sessionID string, keep map[ErrorKind]*errorAgg) error {
-	q := `DELETE FROM obs_session_error WHERE session_id = ?`
-	args := []any{sessionID}
-	if len(keep) > 0 {
-		q += ` AND kind NOT IN (?` + strings.Repeat(`, ?`, len(keep)-1) + `)`
-		for k := range keep {
-			args = append(args, string(k))
+	rows, err := tx.Query(`SELECT kind FROM obs_session_error WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return fmt.Errorf("reading session error kinds: %w", err)
+	}
+	var stale []string
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			rows.Close()
+			return fmt.Errorf("reading session error kinds: %w", err)
+		}
+		if _, ok := keep[ErrorKind(kind)]; !ok {
+			stale = append(stale, kind)
 		}
 	}
-	if _, err := tx.Exec(q, args...); err != nil {
-		return fmt.Errorf("dropping stale session error counts: %w", err)
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("reading session error kinds: %w", err)
+	}
+	rows.Close()
+	for _, kind := range stale {
+		if _, err := tx.Exec(`DELETE FROM obs_session_error WHERE session_id = ? AND kind = ?`, sessionID, kind); err != nil {
+			return fmt.Errorf("dropping stale session error counts: %w", err)
+		}
 	}
 	return nil
 }
