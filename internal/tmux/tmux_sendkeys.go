@@ -57,7 +57,7 @@ func (s *Session) SendKeysToPrimaryWindow(keys string) error {
 // session name (active window) or a "<session>:<windowIndex>" window target.
 // SendKeys delegates here against the active window.
 func (s *Session) sendKeysToTarget(target, keys string) error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	// The -l flag makes tmux treat the string as literal text, not key names
 	// This prevents issues like "Enter" being interpreted as the Enter key
 	// and provides a layer of safety against tmux special sequences
@@ -123,7 +123,7 @@ func (s *Session) sendEnterRaw() error {
 
 // sendEnterRawToTarget is sendEnterRaw against an explicit tmux target.
 func (s *Session) sendEnterRawToTarget(target string) error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	cmd := keySenderExec(s.SocketName, "send-keys", "-t", target, "Enter")
 	return runSendKeysBounded(cmd)
 }
@@ -173,14 +173,14 @@ func (s *Session) OpenKeySender() (KeySender, error) {
 // key name rather than literal text. Used by insert mode (#1094) to forward
 // Backspace, arrow keys, Tab, and Ctrl-{C,D} from the TUI to the focused pane.
 func (s *Session) SendNamedKey(key string) error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	cmd := keySenderExec(s.SocketName, "send-keys", "-t", s.Name, key)
 	return runSendKeysBounded(cmd)
 }
 
 // SendNamedKeyToPrimaryWindow sends a tmux key name to the managed agent window.
 func (s *Session) SendNamedKeyToPrimaryWindow(key string) error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	cmd := keySenderExec(s.SocketName, "send-keys", "-t", s.primaryWindowTarget(), key)
 	return runSendKeysBounded(cmd)
 }
@@ -241,7 +241,7 @@ func (s *Session) SendKeysAndEnterCheckedGuarded(keys string, capture func() (st
 // sendKeysAndEnterCheckedToTarget is the shared implementation behind
 // SendKeysAndEnter, SendKeysAndEnterToWindow and SendKeysAndEnterChecked.
 func (s *Session) sendKeysAndEnterCheckedToTarget(target, keys string, capture func() (string, error), check PostPasteCheck, before func() error) error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	// Pin the pane before anything else touches it. A session-name target is
 	// re-resolved by tmux on EVERY command, so the probe, the body and the
 	// Enter are three independent lookups: if the active window or pane
@@ -531,7 +531,7 @@ func pasteBufferName() string {
 //
 // before runs ahead of the paste (see beforeKeyBatch); nil skips the check.
 func (s *Session) pasteToTargetChecked(target, content string, before func() error) error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 
 	buf := pasteBufferName()
 	load := keySenderExec(s.SocketName, "load-buffer", "-b", buf, "-")
@@ -636,14 +636,14 @@ func splitIntoChunks(content string, maxSize int) []string {
 
 // SendCtrlC sends Ctrl+C (interrupt signal) to the tmux session
 func (s *Session) SendCtrlC() error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	cmd := s.tmuxCmd("send-keys", "-t", s.Name, "C-c")
 	return runSendKeysBounded(cmd)
 }
 
 // SendCtrlU sends Ctrl+U (clear line) to the tmux session
 func (s *Session) SendCtrlU() error {
-	s.invalidateCache()
+	s.invalidateAfterSend()
 	cmd := s.tmuxCmd("send-keys", "-t", s.Name, "C-u")
 	return runSendKeysBounded(cmd)
 }
