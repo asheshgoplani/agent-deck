@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -754,4 +755,41 @@ func TestScanGeminiDocumentEdgeCases(t *testing.T) {
 			t.Fatalf("error %q quotes the document", err)
 		}
 	})
+}
+
+// TestPruneNeverStrandsLinks: Prune never drops links that the cursor would
+// then skip. A session not scanned since the cutoff loses its links and its
+// cursor together, so its next scan re-reads the transcript from the start
+// and the links come back; a session still scanned keeps both.
+func TestPruneNeverStrandsLinks(t *testing.T) {
+	old := now
+	t.Cleanup(func() { now = old })
+	db := openTestDB(t)
+	idle := Session{ID: "idle", Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}
+	now = func() time.Time { return time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC) }
+	mustScan(t, db, idle)
+	want := linkURLs(t, db, idle.ID)
+	if len(want) == 0 {
+		t.Fatal("fixture yields no links")
+	}
+
+	later := time.Date(2027, 3, 12, 0, 0, 0, 0, time.UTC)
+	now = func() time.Time { return later }
+	if _, err := Prune(db, later.Add(-DefaultRetention)); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	var cursors int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM obs_scan_cursor WHERE session_id = ?`, idle.ID).Scan(&cursors); err != nil {
+		t.Fatal(err)
+	}
+	if got := linkURLs(t, db, idle.ID); len(got) != 0 || cursors != 0 {
+		t.Fatalf("idle session after prune: links %q cursors %d, want both gone", got, cursors)
+	}
+	// The session wakes up: the scan starts over and finds its links again.
+	if nl, _ := mustScan(t, db, idle); nl != len(want) {
+		t.Fatalf("rescan after prune found %d links, want %d", nl, len(want))
+	}
+	if got := linkURLs(t, db, idle.ID); !reflect.DeepEqual(got, want) {
+		t.Fatalf("links after rescan = %q, want %q", got, want)
+	}
 }
