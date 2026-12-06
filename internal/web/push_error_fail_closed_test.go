@@ -16,8 +16,8 @@ import (
 
 const failClosedEndpoint = "https://user:PWSECRET@push.example:8443/wp/SECRET123?auth=SECRET123"
 
-// assertWithheld checks that got is the generic fail-closed message: no part
-// of the endpoint secret in any case, the redacted host only, and the marker.
+// assertWithheld checks that got is the fixed send-error message with no part
+// of the endpoint in any case.
 func assertWithheld(t *testing.T, name, got string) {
 	t.Helper()
 	low := strings.ToLower(got)
@@ -26,14 +26,14 @@ func assertWithheld(t *testing.T, name, got string) {
 			t.Errorf("%s: pushErrorForLog leaked %q: %q", name, bad, got)
 		}
 	}
-	if !strings.HasPrefix(got, "push send error ") || !strings.HasSuffix(got, " host=push.example:8443; details withheld") {
-		t.Errorf("%s: pushErrorForLog = %q, want the generic message with host push.example:8443", name, got)
+	if !strings.HasPrefix(got, "push send failed: status=") || strings.Contains(low, "push.example") {
+		t.Errorf("%s: pushErrorForLog = %q, want the fixed send-error message", name, got)
 	}
 }
 
 // A *url.Error anywhere in a %w chain, with a nested *net.OpError whose text
 // repeats the URL, is never partly cleaned: only the error classes and the
-// redacted host are logged.
+// allow-listed op names are logged.
 func TestPushErrorForLog_FailsClosedOnWrappedURLError(t *testing.T) {
 	opErr := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("lookup " + failClosedEndpoint + ": no such host")}
 	cases := map[string]error{
@@ -44,21 +44,21 @@ func TestPushErrorForLog_FailsClosedOnWrappedURLError(t *testing.T) {
 		"upper-case URL":            &url.Error{Op: "Post", URL: strings.ToUpper(failClosedEndpoint), Err: opErr},
 	}
 	for name, err := range cases {
-		got := pushErrorForLog(err, failClosedEndpoint)
+		got := pushErrorForLog(err, 0)
 		assertWithheld(t, name, got)
-		if !strings.Contains(got, "*url.Error") {
-			t.Errorf("%s: pushErrorForLog = %q, want the error class *url.Error", name, got)
+		if !strings.Contains(got, "class=url_error") {
+			t.Errorf("%s: pushErrorForLog = %q, want the error class url_error", name, got)
 		}
 	}
-	got := pushErrorForLog(fmt.Errorf("send: %w", &url.Error{Op: "Post", URL: failClosedEndpoint, Err: opErr}), failClosedEndpoint)
-	if !strings.Contains(got, "*net.OpError dial tcp") || !strings.Contains(got, "*url.Error Post") {
-		t.Errorf("pushErrorForLog = %q, want the nested classes with their fixed op names", got)
+	got := pushErrorForLog(fmt.Errorf("send: %w", &url.Error{Op: "Post", URL: failClosedEndpoint, Err: opErr}), 0)
+	if want := "push send failed: status=none class=url_error,net_error url_op=Post net_op=dial net=tcp"; got != want {
+		t.Errorf("pushErrorForLog = %q, want %q", got, want)
 	}
 }
 
 // A plain error (not *url.Error) whose text carries the endpoint in any
 // encoding or normalisation, any scheme://, query string or userinfo is
-// replaced by the generic message.
+// logged as the fixed message only.
 func TestPushErrorForLog_FailsClosedOnURLVariants(t *testing.T) {
 	cases := map[string]string{
 		"full URL":              "send to " + failClosedEndpoint + " failed",
@@ -76,32 +76,39 @@ func TestPushErrorForLog_FailsClosedOnURLVariants(t *testing.T) {
 		"broken escape":         "gateway rejected %zzSECRET123",
 	}
 	for name, msg := range cases {
-		assertWithheld(t, name, pushErrorForLog(errors.New(msg), failClosedEndpoint))
-		assertWithheld(t, name+" wrapped", pushErrorForLog(fmt.Errorf("send: %w", errors.New(msg)), failClosedEndpoint))
+		for variant, err := range map[string]error{name: errors.New(msg), name + " wrapped": fmt.Errorf("send: %w", errors.New(msg))} {
+			got := pushErrorForLog(err, 0)
+			assertWithheld(t, variant, got)
+			if got != "push send failed: status=none class=other" {
+				t.Errorf("%s: pushErrorForLog = %q", variant, got)
+			}
+		}
 	}
 }
 
-// An error without any URL keeps its useful text unchanged.
-func TestPushErrorForLog_PlainErrorKeepsText(t *testing.T) {
-	for _, msg := range []string{
-		"push gateway status 500",
-		"dial tcp 10.0.0.1:443: connect: connection refused",
-		"push.example:8443 returned 410 Gone",
-	} {
-		if got := pushErrorForLog(errors.New(msg), failClosedEndpoint); got != msg {
-			t.Errorf("pushErrorForLog(%q) = %q, want it unchanged", msg, got)
+// An error without any URL is still logged as fixed text: the status code
+// and the class, never the error text.
+func TestPushErrorForLog_PlainErrorLogsOnlyStatusAndClass(t *testing.T) {
+	cases := []struct {
+		msg    string
+		status int
+		want   string
+	}{
+		{"push gateway status 500", 500, "push send failed: status=500 class=other"},
+		{"dial tcp 10.0.0.1:443: connect: connection refused", 0, "push send failed: status=none class=other"},
+		{"push.example:8443 returned 410 Gone", 410, "push send failed: status=410 class=other"},
+	}
+	for _, tc := range cases {
+		if got := pushErrorForLog(errors.New(tc.msg), tc.status); got != tc.want {
+			t.Errorf("pushErrorForLog(%q, %d) = %q, want %q", tc.msg, tc.status, got, tc.want)
 		}
 	}
-	wrapped := fmt.Errorf("send: %w", errors.New("push gateway status 410"))
-	if got := pushErrorForLog(wrapped, failClosedEndpoint); got != "send: push gateway status 410" {
-		t.Errorf("pushErrorForLog(wrapped plain) = %q", got)
-	}
-	if got := pushErrorForLog(nil, failClosedEndpoint); got != "" {
+	if got := pushErrorForLog(nil, 500); got != "" {
 		t.Errorf("pushErrorForLog(nil) = %q, want empty", got)
 	}
 }
 
-// Both send-failure log lines use the fail-closed form for a sender error that
+// Both send-failure log lines use the fixed form for a sender error that
 // wraps a *url.Error carrying an upper-case, percent-encoded endpoint.
 func TestPushSendFailedLogsGenericErrorForURLCause(t *testing.T) {
 	skipStoredPushSubscriptionCheck(t)

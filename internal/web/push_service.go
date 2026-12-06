@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -643,7 +645,7 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 			slog.Int("http_status", statusCode),
 			slog.String("session", tr.Session.ID),
 			slog.String("status_change", tr.Status),
-			slog.String("error", pushErrorForLog(err, sub.Endpoint)))
+			slog.String("error", pushErrorForLog(err, statusCode)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -725,7 +727,7 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 		pushLog.Error("push_test_send_failed",
 			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
-			slog.String("error", pushErrorForLog(err, sub.Endpoint)))
+			slog.String("error", pushErrorForLog(err, statusCode)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -787,165 +789,163 @@ func endpointForLog(endpoint string) string {
 	return logging.RedactedURL
 }
 
-// pushErrorForLog returns the text to log for a failed push send. Redaction
-// fails closed: the endpoint path is the subscription's capability token, and
-// HTTP transport failures (*url.Error) repeat the full request URL, possibly
-// in other encodings or in nested causes. The original message is kept only
-// when it cannot carry a URL or any part of the endpoint; otherwise only the
-// error classes and the redacted host are logged (pushErrorWithheld).
-func pushErrorForLog(err error, endpoint string) string {
+// pushErrorForLog returns the text to log for a failed push send. It never
+// contains any part of the error text: the endpoint path is the
+// subscription's capability token, and transport errors can repeat it in any
+// encoding, in nested causes or in their Op and Net fields. The text is built
+// only from the HTTP status code (status=none when there is none) and fixed
+// words: the error classes found in the chain (pushErrorClasses) and, for a
+// *url.Error or *net.OpError, its Op and Net when they are known constants
+// (pushLogOps), otherwise "other".
+func pushErrorForLog(err error, statusCode int) string {
 	if err == nil {
 		return ""
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return pushErrorWithheld(err, endpoint)
+	status := "none"
+	if statusCode > 0 {
+		status = strconv.Itoa(statusCode)
 	}
-	msg := err.Error()
-	if pushErrorTextMayCarryURL(msg, endpoint) {
-		return pushErrorWithheld(err, endpoint)
+	var (
+		classes        []string
+		urlOp, netOp   string
+		netName        string
+		hasURL, hasNet bool
+	)
+	add := func(c string) {
+		for _, have := range classes {
+			if have == c {
+				return
+			}
+		}
+		classes = append(classes, c)
 	}
-	return logging.SanitizeValue(msg)
-}
-
-// pushErrorWithheld builds the generic message: the Go types of the unwrap
-// chain plus fixed operation names (HTTP method, dial op and network, errno
-// text, timeout) that cannot hold user data, and the host-only endpoint.
-func pushErrorWithheld(err error, endpoint string) string {
-	var parts []string
-	timeout := false
-	for e, depth := err, 0; e != nil && depth < 8; e, depth = errors.Unwrap(e), depth+1 {
-		part := fmt.Sprintf("%T", e)
+	walkPushError(err, func(e error) {
 		switch v := e.(type) {
 		case *url.Error:
-			if isLogWord(v.Op) {
-				part += " " + v.Op
+			if !hasURL {
+				hasURL, urlOp = true, pushLogWord(v.Op, pushLogURLOps)
 			}
 		case *net.OpError:
-			if isLogWord(v.Op) {
-				part += " " + v.Op
+			if !hasNet {
+				hasNet = true
+				netOp = pushLogWord(v.Op, pushLogNetOps)
+				netName = pushLogWord(v.Net, pushLogNetworks)
 			}
-			if isLogWord(v.Net) {
-				part += " " + v.Net
-			}
-		case syscall.Errno:
-			part += " " + strconv.Quote(v.Error())
+		}
+	})
+	if hasURL {
+		add("url_error")
+	}
+	if hasNet {
+		add("net_error")
+	}
+	for _, c := range pushErrorClasses(err) {
+		add(c)
+	}
+	class := "other"
+	if len(classes) > 0 {
+		class = strings.Join(classes, ",")
+	}
+	out := "push send failed: status=" + status + " class=" + class
+	if hasURL {
+		out += " url_op=" + urlOp
+	}
+	if hasNet {
+		out += " net_op=" + netOp + " net=" + netName
+	}
+	return out
+}
+
+// pushErrorClasses returns the fixed class names that apply to err, in a
+// fixed order.
+func pushErrorClasses(err error) []string {
+	var (
+		dns, tlsErr, timeout bool
+	)
+	walkPushError(err, func(e error) {
+		switch e.(type) {
+		case *net.DNSError:
+			dns = true
+		case tls.RecordHeaderError, *tls.RecordHeaderError, tls.AlertError, *tls.AlertError, *tls.CertificateVerificationError,
+			x509.UnknownAuthorityError, *x509.UnknownAuthorityError,
+			x509.HostnameError, *x509.HostnameError,
+			x509.CertificateInvalidError, *x509.CertificateInvalidError:
+			tlsErr = true
 		}
 		if t, ok := e.(interface{ Timeout() bool }); ok && t.Timeout() {
 			timeout = true
 		}
-		parts = append(parts, part)
+	})
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		timeout = true
 	}
-	class := strings.Join(parts, " > ")
+	var out []string
+	if dns {
+		out = append(out, "dns")
+	}
+	if tlsErr {
+		out = append(out, "tls")
+	}
 	if timeout {
-		class += "; timeout"
+		out = append(out, "timeout")
 	}
-	host := endpointForLog(endpoint)
-	if host == "" {
-		host = logging.RedactedURL
+	if errors.Is(err, context.Canceled) {
+		out = append(out, "canceled")
 	}
-	return "push send error (" + class + ") host=" + host + "; details withheld"
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		out = append(out, "connection_refused")
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		out = append(out, "connection_reset")
+	}
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		out = append(out, "unreachable")
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		out = append(out, "eof")
+	}
+	return out
 }
 
-// isLogWord reports whether s is a short fixed token such as "Post", "dial"
-// or "tcp4", safe to log as-is.
-func isLogWord(s string) bool {
-	if s == "" || len(s) > 16 {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
-			return false
+// walkPushError calls fn for err and every error it wraps, through
+// Unwrap() error and Unwrap() []error, visiting at most 64 errors.
+func walkPushError(err error, fn func(error)) {
+	queue := []error{err}
+	for seen := 0; len(queue) > 0 && seen < 64; seen++ {
+		e := queue[0]
+		queue = queue[1:]
+		if e == nil {
+			continue
+		}
+		fn(e)
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			queue = append(queue, u.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, u.Unwrap()...)
 		}
 	}
-	return true
 }
 
-// pushErrorTextMayCarryURL reports whether msg, in its raw form or after
-// percent-decoding, compared case-insensitively, contains a scheme separator,
-// a query string, userinfo, the endpoint, or any token of the endpoint that is
-// not part of its host. Text that cannot be decoded reliably counts as unsafe.
-func pushErrorTextMayCarryURL(msg, endpoint string) bool {
-	forms, ok := decodedLogForms(msg)
-	if !ok {
-		return true
+// Known values of url.Error.Op, net.OpError.Op and net.OpError.Net. Any other
+// value is logged as "other".
+var (
+	pushLogURLOps = []string{
+		"Get", "Head", "Post", "Put", "Patch", "Delete", "Connect", "Options", "Trace",
+		"parse",
 	}
-	needles := endpointLogNeedles(endpoint)
-	for _, f := range forms {
-		for _, marker := range []string{"://", `:\/\/`, "?", "@"} {
-			if strings.Contains(f, marker) {
-				return true
-			}
-		}
-		for _, n := range needles {
-			if strings.Contains(f, n) {
-				return true
-			}
-		}
-	}
-	return false
-}
+	pushLogNetOps   = []string{"dial", "read", "write", "close", "accept", "listen", "proxyconnect", "remote error"}
+	pushLogNetworks = []string{"tcp", "tcp4", "tcp6", "udp", "udp4", "udp6", "ip", "ip4", "ip6", "unix", "unixgram", "unixpacket"}
+)
 
-// decodedLogForms returns s lower-cased, plus every form reached by repeated
-// path and query unescaping. ok is false when an escape is malformed or the
-// text is still changing after several rounds.
-func decodedLogForms(s string) ([]string, bool) {
-	cur := strings.ToLower(s)
-	forms := []string{cur}
-	for round := 0; round < 4; round++ {
-		p, err := url.PathUnescape(cur)
-		if err != nil {
-			return nil, false
-		}
-		q, err := url.QueryUnescape(cur)
-		if err != nil {
-			return nil, false
-		}
-		p, q = strings.ToLower(p), strings.ToLower(q)
-		forms = append(forms, p, q)
-		if p == cur {
-			return forms, true
-		}
-		cur = p
-	}
-	return nil, false
-}
-
-// endpointLogNeedles returns lower-case strings whose presence in an error
-// text means it may expose the endpoint: the endpoint itself (raw, decoded,
-// without a trailing slash) and each token of 6 or more characters that is
-// not part of its host.
-func endpointLogNeedles(endpoint string) []string {
-	endpoint = strings.ToLower(strings.TrimSpace(endpoint))
-	if endpoint == "" {
-		return nil
-	}
-	host := ""
-	if u, err := url.Parse(endpoint); err == nil {
-		host = strings.ToLower(u.Host)
-	}
-	var needles []string
-	add := func(s string) {
-		if s != "" && (host == "" || !strings.Contains(host, s)) {
-			needles = append(needles, s)
+// pushLogWord returns s when it is exactly one of allowed, otherwise "other".
+func pushLogWord(s string, allowed []string) string {
+	for _, a := range allowed {
+		if s == a {
+			return a
 		}
 	}
-	forms := []string{endpoint}
-	if d, err := url.PathUnescape(endpoint); err == nil {
-		forms = append(forms, strings.ToLower(d))
-	}
-	for _, f := range forms {
-		add(f)
-		add(strings.TrimRight(f, "/"))
-		for _, tok := range strings.FieldsFunc(f, func(r rune) bool {
-			return strings.ContainsRune("/?#&=@:;,+% \t\n", r)
-		}) {
-			if len(tok) >= 6 && tok != "https" {
-				add(tok)
-			}
-		}
-	}
-	return needles
+	return "other"
 }
 
 func focusStateForLog(sub pushSubscription) string {

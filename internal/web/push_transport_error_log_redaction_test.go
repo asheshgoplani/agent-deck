@@ -76,8 +76,11 @@ func TestPushSendFailedRedactsTransportErrorURL(t *testing.T) {
 		}
 		if rec.Message == "push_send_failed" || rec.Message == "push_test_send_failed" {
 			seen[rec.Message] = true
-			if got := rec.String("error"); !strings.Contains(got, "127.0.0.1:1") {
-				t.Errorf("%s error = %q, want a transport error naming the host", rec.Message, got)
+			if got := rec.String("endpoint"); got != "127.0.0.1:1" {
+				t.Errorf("%s endpoint = %q, want the host only", rec.Message, got)
+			}
+			if got := rec.String("error"); !strings.Contains(got, "class=url_error") || !strings.Contains(got, "connection_refused") {
+				t.Errorf("%s error = %q, want the transport error classes", rec.Message, got)
 			}
 		}
 	}
@@ -92,17 +95,16 @@ func TestPushErrorForLog_WrappedURLError(t *testing.T) {
 	const endpoint = "https://user:PWSECRET@push.example:8443/wp/SECRET123?auth=SECRET123#frag"
 	err := fmt.Errorf("send: %w", &url.Error{Op: "Post", URL: endpoint, Err: errors.New("connection reset")})
 
-	got := pushErrorForLog(err, endpoint)
+	got := pushErrorForLog(err, 0)
 	if strings.Contains(got, "SECRET123") || strings.Contains(got, "PWSECRET") {
 		t.Fatalf("pushErrorForLog leaked the endpoint: %q", got)
 	}
-	// Fail closed: a *url.Error is never partly cleaned; only the error
-	// classes and the redacted host are logged.
-	want := `push send error (*fmt.wrapError > *url.Error Post > *errors.errorString) host=push.example:8443; details withheld`
+	// Only the status, the error classes and the allow-listed op are logged.
+	want := `push send failed: status=none class=url_error url_op=Post`
 	if got != want {
 		t.Fatalf("pushErrorForLog = %q, want %q", got, want)
 	}
-	if got := pushErrorForLog(errors.New("push gateway status 500"), endpoint); got != "push gateway status 500" {
+	if got := pushErrorForLog(errors.New("push gateway status 500"), 500); got != "push send failed: status=500 class=other" {
 		t.Fatalf("plain error changed: %q", got)
 	}
 }
