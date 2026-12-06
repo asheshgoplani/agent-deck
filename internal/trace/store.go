@@ -38,6 +38,10 @@ type schemaDB interface {
 // before its version bump.
 var migrateStepHook func(v int)
 
+// beforeMigrateHook, when set (tests only), runs in Open just before the
+// schema is applied.
+var beforeMigrateHook func()
+
 // migrations[v] moves a database from version v-1 to v. Every step and its
 // version bump run in one BEGIN IMMEDIATE transaction (see migrate), so a
 // crash or a failed step leaves the file at the old version with nothing
@@ -122,6 +126,9 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("trace: wal: %w", err)
 	}
 	s := &Store{db: db, path: path}
+	if beforeMigrateHook != nil {
+		beforeMigrateHook()
+	}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
