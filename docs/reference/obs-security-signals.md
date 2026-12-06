@@ -21,7 +21,7 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 |---|---|---|---|
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
-| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
+| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects, or when any line of the key is uncertain, see the fail-safe rule below), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
 | `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
@@ -36,6 +36,23 @@ The fingerprint is the SHA256 of the decoded key blob in unpadded base64, the
 same string `ssh-keygen -l` prints.
 
 ### authorized_key options class and re-alerts
+
+**Fail-safe rule.** The collector does not try to predict exactly which line
+sshd picks when it cannot be sure how sshd reads a line. A line is
+*uncertain* when it has:
+
+- a leading character other than space or tab (sshd skips only those; `\v`,
+  `\f`, `\r`, U+00A0, U+0085 and other white space are part of what it parses);
+- options the parser cannot parse or validate (an unknown option, a bad
+  value, a doubled `command=`/`from=`/`principals=`, a service-name or 0 port);
+- an sshd limit exceeded: more than 1024 `environment=`, more than 4096
+  `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more.
+
+An uncertain line makes the key's forced state unknown (`forced_command` left
+out), makes any change to that key a widening (`high`, never `info`), and never
+hides later lines: it is treated as a line that may or may not match, so the
+lines after it are always compared. A false `high` is acceptable; a missed
+widening is not.
 
 `key_options` is the key's options class: a sorted comma list of
 `cert-authority`, `expiry`, `forced`, `from`, `no-port-forwarding`, or `none`.
@@ -52,13 +69,12 @@ for a restriction, `g:<name>` for a grant. Restrictions: `command`, `from`,
 `expiry-time`, `principals`, `tunnel`, `permitopen` and `permitlisten` (allow
 lists: `r:<name>` marks that the line has one and each entry is a
 `p:<name>=<digest>` token; a line whose entries are a subset of another line's
-is no wider), `verify-required`, and `rejected` when sshd would reject the
-line's options (it then grants nothing; its digest covers the whole options
-field, so any edit to such a line, including the one that makes sshd accept
-it, is a widening). Ports in `permitopen=`/`permitlisten=` and `tunnel=` are
+is no wider), `verify-required`, and `uncertain` for a line the fail-safe rule
+below covers (its digest covers the whole raw line, so any edit to it changes
+the token). Ports in `permitopen=`/`permitlisten=` and `tunnel=` are
 read as sshd's `a2port`/`a2tun` read them (leading `+` or white space allowed;
 port 0 is refused). A service-name port is not resolved (the services database
-is not read), so such a line counts as rejected, on the safe side. Grants: each `environment=`,
+is not read), so such a line is uncertain. Grants: each `environment=`,
 `cert-authority`, `no-touch-required`, and each on-by-default permission left on
 after `restrict`, `no-<flag>` and `<flag>` in order (`agent-forwarding`,
 `port-forwarding`, `pty`, `user-rc`, `x11-forwarding`). An option value appears
@@ -82,7 +98,7 @@ The signal is keyed by fingerprint, so its row stays the same when the options
 change, but `Upsert` compares the class and the lines with the stored ones.
 sshd uses the first line, in file order, whose condition lets the login
 through: `from=`, `expiry-time=` and `principals=` (a non-matching one makes
-sshd move on to the next line), options sshd rejects (the line is skipped), and
+sshd move on to the next line), an uncertain line (it may be skipped), and
 `cert-authority` (the line matches certificates, not the key). The conditions
 are only digests, so the comparison takes each distinct condition as true or
 false independently (more combinations than a real login can meet) and checks
@@ -94,7 +110,8 @@ with the same condition hold or fail together in both lists. So reordering
 lines, removing an earlier restricted line, adding `from=` or `expiry-time=` to
 a line that shadowed a wider one, or adding a line a login can reach first, is a
 widening and returns the key again as `high` with `change` = `widened`, as is a
-class that lost a restriction or gained `cert-authority`. Any other change is a
+class that lost a restriction or gained `cert-authority`, as is any change to a
+key with an uncertain line (fail-safe rule). Any other change is a
 narrowing, returned as `info` with `change` = `narrowed`. A key with more than
 about a million line pairs to compare counts as widened. The comparison is
 against the last run, so widening again after a narrowing alerts again. A
