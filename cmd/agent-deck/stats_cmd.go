@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -157,6 +158,10 @@ func validStatsView(view string) bool {
 	return false
 }
 
+// maxStatsSinceDays bounds --since Nd (100 years): any larger day count
+// would overflow time.Duration.
+const maxStatsSinceDays = 36500
+
 // parseStatsSince accepts a Go duration (30m, 24h) or whole days (7d).
 func parseStatsSince(s string) (time.Duration, error) {
 	s = strings.TrimSpace(s)
@@ -168,6 +173,9 @@ func parseStatsSince(s string) (time.Duration, error) {
 		n, err := strconv.Atoi(days)
 		if err != nil {
 			return 0, fmt.Errorf("invalid duration %q (use 30m, 24h or 7d)", s)
+		}
+		if n > maxStatsSinceDays {
+			return 0, fmt.Errorf("duration %q is too long (at most %dd)", s, maxStatsSinceDays)
 		}
 		d = time.Duration(n) * 24 * time.Hour
 	} else {
@@ -205,10 +213,17 @@ func statsBoxName() string {
 
 // statsQuotaLookup reads an account slot's plan usage from the quota cache
 // the Claude statusLine ingester fills (the same source as `limits`). A
-// slot with a readable cache is on a subscription. Local files only.
+// slot with a readable cache is on a subscription. Account "" is the
+// default Claude login. Local files only.
 func statsQuotaLookup(now time.Time) stats.QuotaFunc {
 	cache := session.NewAccountUsageCache()
 	return func(account string) (stats.Limit, bool) {
+		if account == "" {
+			cfg, _ := session.LoadUserConfig()
+			if account = statsDefaultClaudeFeed(cfg); account == "" {
+				return stats.Limit{}, false
+			}
+		}
 		u := cache.Get(account, now)
 		if !u.Known {
 			return stats.Limit{}, false
@@ -229,4 +244,24 @@ func statsQuotaLookup(now time.Time) stats.QuotaFunc {
 		}
 		return l, true
 	}
+}
+
+// statsDefaultClaudeFeed names the quota cache of the default Claude login:
+// the usage feed slot whose config directory is the active default one (a
+// named slot when one owns it, else "default"), as `limits` and `hooks
+// install` name it. "" when there is no default login.
+func statsDefaultClaudeFeed(cfg *session.UserConfig) string {
+	canonical := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	dir := canonical(session.GetClaudeConfigDir())
+	for _, slot := range session.ClaudeUsageFeedSlots(cfg) {
+		if canonical(slot.ConfigDir) == dir {
+			return slot.Name
+		}
+	}
+	return ""
 }

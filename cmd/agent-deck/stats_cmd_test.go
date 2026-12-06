@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
+	"github.com/asheshgoplani/agent-deck/internal/quota"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -141,4 +142,65 @@ func TestStatsHelp(t *testing.T) {
 	require.Contains(t, completionTopLevelNames(), "stats", "stats is not completable")
 	out := captureHelp(t)
 	require.Contains(t, out, "  stats ", "stats is not in the top-level help")
+}
+
+// --since accepts durations and whole days, and rejects a day count so
+// large it would overflow a time.Duration instead of wrapping negative or
+// to a small window.
+func TestParseStatsSince(t *testing.T) {
+	for _, tc := range []struct {
+		in      string
+		want    time.Duration
+		wantErr bool
+	}{
+		{"", 0, false},
+		{"30m", 30 * time.Minute, false},
+		{"7d", 7 * 24 * time.Hour, false},
+		{"3650d", 3650 * 24 * time.Hour, false},
+		{"0d", 0, true},
+		{"-1d", 0, true},
+		{"x", 0, true},
+		{"106752d", 0, true},
+		// 213504 days wraps to a positive 25 minutes without a bound.
+		{"213504d", 0, true},
+		{"9999999999999d", 0, true},
+	} {
+		got, err := parseStatsSince(tc.in)
+		if tc.wantErr {
+			require.Error(t, err, tc.in)
+			continue
+		}
+		require.NoError(t, err, tc.in)
+		require.Equal(t, tc.want, got, tc.in)
+	}
+}
+
+// A Claude session with no account slot runs on the default login, whose
+// quota cache the statusLine feed fills under the same name `limits` and
+// `hooks install` use ("default" when no slot owns ~/.claude). The stats
+// lookup reads it for account "".
+func TestStatsQuotaLookupDefaultLogin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	now := time.Now()
+
+	_, ok := statsQuotaLookup(now)("")
+	require.False(t, ok, "no default login yet: no limit")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o700))
+	store, err := quota.NewStore("default")
+	require.NoError(t, err)
+	require.NoError(t, store.Save(quota.Snapshot{
+		ID:        quota.ProviderClaude,
+		Windows:   []quota.Window{{Kind: quota.WindowFiveHour, Label: "5h", UsedPercentage: 17}},
+		UpdatedAt: now.Unix(),
+	}))
+	l, ok := statsQuotaLookup(now)("")
+	require.True(t, ok, "default login quota not read")
+	require.NotNil(t, l.FiveHourPct)
+	require.InDelta(t, 17, *l.FiveHourPct, 0.001)
 }
