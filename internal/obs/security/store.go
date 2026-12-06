@@ -51,7 +51,40 @@ func EnsureSchema(db *sql.DB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("creating obs_security_signal: %w", err)
 	}
+	// A table created before last_run existed keeps its old shape under
+	// CREATE TABLE IF NOT EXISTS: add the column.
+	has, err := hasColumn(db, "obs_security_signal", "last_run")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("adding obs_security_signal.last_run: %w", err)
+		}
+	}
 	return nil
+}
+
+// hasColumn reports whether table has column (table is a constant name).
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, fmt.Errorf("reading %s columns: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, fmt.Errorf("reading %s columns: %w", table, err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("reading %s columns: %w", table, err)
+	}
+	return false, nil
 }
 
 // Upsert records signals as seen at now and returns those that were not in

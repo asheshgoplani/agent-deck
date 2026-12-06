@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -208,7 +209,7 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 	t.Helper()
 	known := map[string]bool{"command": true, "from": true, "expiry-time": true, "principals": true, "tunnel": true,
 		"permitopen": true, "permitlisten": true, "environment": true, "cert-authority": true, "no-touch-required": true,
-		"verify-required": true, "rejected": true}
+		"verify-required": true, "uncertain": true}
 	for _, f := range permissionFlags {
 		known[f] = true
 	}
@@ -218,6 +219,42 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 			if !keyLineToken.MatchString(tok) || !known[name] {
 				t.Fatalf("key line token %q has an unexpected shape", tok)
 			}
+		}
+	}
+}
+
+// checkKeyLinesOrder checks keyLinesChange against edits whose effect is
+// known whatever the lines are: a key appearing from nothing widens; adding
+// one more restriction to every line in place narrows (it changes no
+// condition, so every login gets the same line, now with less), unless a
+// line is uncertain (then any change is high, fail safe); taking that
+// restriction away again widens.
+func checkKeyLinesOrder(t *testing.T, lines [][]string) {
+	t.Helper()
+	if len(lines) == 0 {
+		return
+	}
+	if _, widened := keyLinesChange(nil, lines); !widened {
+		t.Fatalf("a key from nothing must widen: %v", lines)
+	}
+	const extra = "r:command=0000000000000000"
+	narrowed := make([][]string, len(lines))
+	for i, l := range lines {
+		nl := append(append([]string{}, l...), extra)
+		sort.Strings(nl)
+		narrowed[i] = dedupeSorted(nl)
+	}
+	changed, widened := keyLinesChange(lines, narrowed)
+	if hasUncertainLine(lines) {
+		if !widened {
+			t.Fatalf("a change to a key with an uncertain line must widen: %v", lines)
+		}
+	} else if changed && widened {
+		t.Fatalf("one more restriction on every line must not widen: %v -> %v", lines, narrowed)
+	}
+	if changed {
+		if _, widened := keyLinesChange(narrowed, lines); !widened {
+			t.Fatalf("dropping a restriction from every line must widen: %v -> %v", narrowed, lines)
 		}
 	}
 }
@@ -336,13 +373,7 @@ func FuzzParseAuthorizedKeysLine(f *testing.F) {
 		}
 		for _, s := range mergeAuthorizedKeys(nil, map[string]*keyState{}, []byte(line), "~/.ssh/authorized_keys", fixtureDigestKey) {
 			checkKeyLineTokens(t, s.Meta.KeyLines)
-			if changed, _ := keyLinesChange(s.Meta.KeyLines, s.Meta.KeyLines); changed {
-				t.Fatalf("lines differ from themselves: %v", s.Meta.KeyLines)
-			}
-			if _, widened := keyLinesChange(nil, s.Meta.KeyLines); !widened {
-				t.Fatalf("a key from nothing must widen: %v", s.Meta.KeyLines)
-			}
-			_, _ = keyLinesChange(s.Meta.KeyLines, nil)
+			checkKeyLinesOrder(t, s.Meta.KeyLines)
 		}
 	})
 }
@@ -528,12 +559,14 @@ func TestAuthorizedKeysForcedFlagFailsSafe(t *testing.T) {
 		data string
 		want want
 	}{
-		"only a rejected forced line":        {`no-such-option,command="x" ` + k + "\n", want{false, false}},
-		"only an accepted forced line":       {forced, want{true, true}},
-		"accepted forced, rejected unforced": {forced + `bogus ` + k + "\n", want{true, false}},
-		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + forced, want{true, false}},
+		"only a rejected forced line":  {`no-such-option,command="x" ` + k + "\n", want{false, false}},
+		"only an accepted forced line": {forced, want{true, true}},
+		// Fail safe: any line sshd may read differently (here options the
+		// parser rejects) makes the forced state unknown.
+		"accepted forced, rejected unforced": {forced + `bogus ` + k + "\n", want{false, false}},
+		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + forced, want{false, false}},
 		"accepted forced, accepted unforced": {forced + k + "\n", want{true, false}},
-		"rejected forced, accepted unforced": {`command=x ` + k + "\n" + `no-pty ` + k + "\n", want{true, false}},
+		"rejected forced, accepted unforced": {`command=x ` + k + "\n" + `no-pty ` + k + "\n", want{false, false}},
 		"trailing comma, then forced":        {`no-pty, ` + k + "\n" + forced, want{true, false}},
 		"leading comma, then forced":         {`,no-pty ` + k + "\n" + forced, want{true, false}},
 		"doubled commas, then forced":        {`NO-PTY,, ` + k + "\n" + forced, want{true, false}},

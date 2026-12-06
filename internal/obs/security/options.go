@@ -112,9 +112,11 @@ var permissionFlags = []string{"agent-forwarding", "port-forwarding", "pty", "us
 // is a grant. The on-by-default permissions left
 // on after restrict / no-<flag> / <flag> (in order) are grants, as are
 // cert-authority and no-touch-required; verify-required is a restriction,
-// and so is "rejected" when sshd would reject the options (the line then
-// grants nothing).
-func lineTokens(opts string, optsValid bool, key []byte) []string {
+// and so is "uncertain" when the parser cannot be sure how sshd reads the
+// line (options it cannot parse or past an sshd limit, a leading character
+// other than space or tab; see authorizedKey.uncertain), digesting the
+// whole raw line.
+func lineTokens(opts string, uncertain bool, rawLine string, key []byte) []string {
 	perm := map[string]bool{}
 	for _, f := range permissionFlags {
 		perm[f] = true
@@ -188,11 +190,10 @@ func lineTokens(opts string, optsValid bool, key []byte) []string {
 	if verf {
 		toks = append(toks, "r:verify-required")
 	}
-	if !optsValid {
-		// The digest covers the whole options field, so any edit to a
-		// rejected line (the edit that makes sshd accept it included, even
-		// one this parser still cannot validate) changes the token.
-		toks = append(toks, "r:rejected"+optionDigest(key, "rejected", opts))
+	if uncertain {
+		// The digest covers the whole line as sshd sees it, so any edit to
+		// an uncertain line changes the token.
+		toks = append(toks, "r:uncertain"+optionDigest(key, "uncertain", rawLine))
 	}
 	sort.Strings(toks)
 	return dedupeSorted(toks)
@@ -260,7 +261,7 @@ func lineCondition(line []string) string {
 	for _, t := range line {
 		name, _, _ := strings.Cut(t, "=")
 		switch name {
-		case "r:from", "r:expiry-time", "r:principals", "r:rejected", "g:cert-authority":
+		case "r:from", "r:expiry-time", "r:principals", "r:uncertain", "g:cert-authority":
 			parts = append(parts, t)
 		}
 	}
@@ -287,6 +288,11 @@ func keyLinesChange(before, after [][]string) (changed, widened bool) {
 	}
 	if !changed {
 		return false, false
+	}
+	// Fail safe: any change to a key with a line the parser is not sure
+	// about is a widening.
+	if hasUncertainLine(before) || hasUncertainLine(after) {
+		return true, true
 	}
 	if (len(before)+1)*len(after) > maxLinePairs {
 		return true, true
@@ -339,6 +345,18 @@ func keyLinesChange(before, after [][]string) (changed, widened bool) {
 	return true, false
 }
 
+// hasUncertainLine reports whether any line carries the r:uncertain token.
+func hasUncertainLine(lines [][]string) bool {
+	for _, l := range lines {
+		for _, t := range l {
+			if name, _, _ := strings.Cut(t, "="); name == "r:uncertain" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // unkeyedValueOption reports whether lines hold an option value token
 // without a digest (collected without a digest key): a change of that
 // value cannot be seen.
@@ -347,7 +365,7 @@ func unkeyedValueOption(lines [][]string) bool {
 		for _, t := range l {
 			switch t {
 			case "r:command", "r:from", "r:expiry-time", "r:principals", "r:tunnel",
-				"p:permitopen", "p:permitlisten", "g:environment", "r:rejected":
+				"p:permitopen", "p:permitlisten", "g:environment", "r:uncertain":
 				return true
 			}
 		}
