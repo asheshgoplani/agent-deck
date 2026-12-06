@@ -37,20 +37,20 @@ table to paste between the markers.
 | `claude` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `codex` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `gemini` | exact | exact | transcript | transcript | exact | transcript | transcript |
-| `hermes` | exact | exact | transcript | transcript | exact | none | pane |
+| `hermes` | exact | exact | transcript | transcript | exact | none | none |
 | `pi` | exact | exact | transcript | transcript | exact | transcript | transcript |
-| `opencode` | sse | sse | transcript | transcript | sse | none | pane |
-| `antigravity` | exact | exact | none | none | exact | none | pane |
-| `kimi` | exact | exact | none | none | exact | none | pane |
-| `cursor` | exact | exact | none | none | exact | none | pane |
-| `copilot` | pane | pane | none | none | pane | none | pane |
-| `omp` | pane | pane | none | none | pane | none | pane |
-| `crush` | pane | pane | none | none | pane | none | pane |
-| `muse` | pane | pane | none | none | pane | none | pane |
-| `deepseek` | pane | pane | none | none | pane | none | pane |
-| `aider` | pane | pane | none | none | pane | none | pane |
-| `shell` | pane | pane | none | none | pane | none | pane |
-| `custom` | pane | pane | none | none | pane | none | pane |
+| `opencode` | sse | sse | transcript | transcript | sse | none | none |
+| `antigravity` | exact | exact | none | none | exact | none | none |
+| `kimi` | exact | exact | none | none | exact | none | none |
+| `cursor` | exact | exact | none | none | exact | none | none |
+| `copilot` | pane | pane | none | none | pane | none | none |
+| `omp` | pane | pane | none | none | pane | none | none |
+| `crush` | pane | pane | none | none | pane | none | none |
+| `muse` | pane | pane | none | none | pane | none | none |
+| `deepseek` | pane | pane | none | none | pane | none | none |
+| `aider` | pane | pane | none | none | pane | none | none |
+| `shell` | pane | pane | none | none | pane | none | none |
+| `custom` | pane | pane | none | none | pane | none | none |
 <!-- coverage-table:end -->
 
 `custom` covers every user-defined `[tools.<name>]` tool and any tool name not listed.
@@ -63,20 +63,20 @@ Notes:
   price table; otherwise the session shows tokens only and cost `n/a`.
 - Antigravity, Kimi, Cursor, Copilot and the other built-ins have no usage reader yet, so
   tokens and cost are `n/a`.
-- Links come from the transcript scan (`internal/obs/links`), which reads Claude, Codex,
-  Gemini and Pi transcripts. Hermes keeps its messages in its own SQLite store and OpenCode
-  in a per-session JSON tree; neither is scanned yet, so their links are `n/a`. OpenCode's
-  event stream carries status only, so its errors come from the pane.
-- Error kinds and counts come from the same transcript scan. No hook agent-deck installs
-  carries an error kind, and `pane` gives an error status only, not a kind or count.
+- Links and error kinds come from the transcript scan (`internal/obs/links`), which reads
+  Claude, Codex, Gemini and Pi transcripts. No hook agent-deck installs carries an error
+  kind, and the pane shows an error status at most, never a kind or count, so every other
+  harness shows errors as `n/a`. Hermes keeps its messages in its own SQLite store and
+  OpenCode in a per-session JSON tree; neither is scanned yet, and OpenCode's event stream
+  carries status only.
 - `TestLinksModeMatchesScanner` fails when the links or errors column disagrees with the
-  tools the scanner reads.
+  tools the scanner reads, and `TestNoPaneErrors` when a row claims errors from the pane.
 
 ## Adding a harness
 
 Adding a name to `internal/harness/table.go` or a built-in tool to
 `internal/session/builtins.go` without a coverage row fails `TestObservabilityCoverage`.
-The failure prints the row to add (pane-only by default); raise a signal's mode only when
+The failure prints the row to add (pane status only by default); raise a signal's mode only when
 agent-deck really captures it that way. Then update the table above.
 
 ## Privacy

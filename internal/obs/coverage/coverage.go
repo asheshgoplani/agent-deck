@@ -54,9 +54,10 @@ type Row struct {
 }
 
 // paneOnly is the row shape of a harness agent-deck only watches through its
-// tmux pane: status and errors from the pane, no tokens, cost or links.
+// tmux pane: status from the pane; no tokens, cost, links or error kinds
+// (the pane shows an error status at most, never a kind or count).
 func paneOnly(name string) Row {
-	return Row{Harness: name, Status: Pane, Transitions: Pane, Tokens: None, Cost: None, WorkingOn: Pane, Links: None, Errors: Pane}
+	return Row{Harness: name, Status: Pane, Transitions: Pane, Tokens: None, Cost: None, WorkingOn: Pane, Links: None, Errors: None}
 }
 
 // rows is the registry: the agent harnesses (claude first), then the other
@@ -81,21 +82,21 @@ var rows = []Row{
 	// Cost depends on the provider: priced when the model is in the price
 	// table, otherwise the session shows tokens only and cost n/a. Hermes keeps
 	// its messages in its own SQLite store, which the link scanner does not
-	// read yet: links n/a, errors from the pane.
-	{Harness: "hermes", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: None, Errors: Pane},
+	// read yet: links and error kinds n/a.
+	{Harness: "hermes", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: None, Errors: None},
 	{Harness: "pi", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
 	// Status from the OpenCode server's SSE stream. The stream handler reads
 	// status only, and OpenCode's per-session JSON tree is not scanned for
-	// links yet: links n/a, errors from the pane.
-	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: None, Errors: Pane},
+	// links yet: links and error kinds n/a.
+	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: None, Errors: None},
 	// Hooks for status through agent-deck hook-handler (#3416); no usage reader
 	// yet: tokens and cost are n/a.
-	{Harness: "antigravity", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: Pane},
+	{Harness: "antigravity", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
 	// Hooks for status (hookStatusToolNames); no usage reader yet.
-	{Harness: "kimi", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: Pane},
+	{Harness: "kimi", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
 	// Cursor emits hook events agent-deck consumes for status
 	// (hookStatusToolNames in internal/session/hook_status_tools.go).
-	{Harness: "cursor", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: Pane},
+	{Harness: "cursor", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
 	paneOnly("copilot"),
 	// Other built-in tools, watched through the pane only.
 	paneOnly("omp"),
