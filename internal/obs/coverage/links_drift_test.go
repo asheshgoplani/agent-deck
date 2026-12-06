@@ -24,3 +24,14 @@ func TestLinksModeMatchesScanner(t *testing.T) {
 		}
 	}
 }
+
+// TestNoPaneErrors: the errors signal is error kinds and counts. The pane
+// gives an error status at most, never a kind or count, so no row may claim
+// errors from the pane: a tool whose error kinds no reader records is n/a.
+func TestNoPaneErrors(t *testing.T) {
+	for _, r := range Rows() {
+		if r.Errors == Pane {
+			t.Errorf("%s: errors = pane, but the pane gives no error kind or count; use none", r.Harness)
+		}
+	}
+}
