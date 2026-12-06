@@ -2,7 +2,6 @@ package security
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 )
 
@@ -52,9 +51,6 @@ func TestOutsideByteAnywhereIsUncertain(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%q", pos, b), func(t *testing.T) {
 				if got, ok := parseAuthorizedKeyLine(line); ok && !got.uncertain {
 					t.Errorf("parsed as certain: %q", line)
-				}
-				if strings.Contains(b, "\n") {
-					return
 				}
 				after := parseKeyed([]byte(line+"\n"+k+"\n"), "~/.ssh/authorized_keys")
 				// The real key must alert high as widened; any other key a
