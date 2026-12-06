@@ -315,7 +315,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		for i, c := range cands {
 			sel[i] = c.row.id
 		}
-		if before, today, err = readHistory(in.DB, hcols, in.DayStart, sel); err != nil {
+		if before, today, err = readHistory(in.DB, hcols, in.DayStart, in.Now, sel); err != nil {
 			return err
 		}
 	}

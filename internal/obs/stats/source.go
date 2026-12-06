@@ -314,7 +314,8 @@ const historyLookback = 7 * 24 * time.Hour
 
 // readHistory returns, per session of ids, the status in force at
 // dayStart (the last row before it, within historyLookback) and the rows
-// from dayStart on, oldest first. Only the given sessions are read, in
+// from dayStart up to now (the report time; a row dated later, from a
+// skewed clock, is not history yet), oldest first. Only the given sessions are read, in
 // chunks of bound parameters, so a narrow filter does not scan a large
 // retained history for unrelated sessions (an (id, time) index, which the
 // status history slice creates, bounds each lookup). The time column may
@@ -323,8 +324,9 @@ const historyLookback = 7 * 24 * time.Hour
 // below epochMillisFloor, milliseconds above it) and rows are ordered by
 // their decoded time, not the raw value. Statuses are cleaned here, like
 // every stored string the record prints.
-func readHistory(q Querier, h HistoryColumns, dayStart time.Time, ids []string) (map[string]string, map[string][]historyEntry, error) {
+func readHistory(q Querier, h HistoryColumns, dayStart, now time.Time, ids []string) (map[string]string, map[string][]historyEntry, error) {
 	daySec, dayMs := dayStart.Unix(), dayStart.UnixMilli()
+	nowSec, nowMs := now.Unix(), now.UnixMilli()
 	from := dayStart.Add(-historyLookback)
 	today := map[string][]historyEntry{}
 	type priorRow struct {
@@ -345,9 +347,9 @@ func readHistory(q Querier, h HistoryColumns, dayStart time.Time, ids []string) 
 
 		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists; only numbered "?" placeholders are joined in
 		todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s FROM status_history
-			WHERE %[1]s IN (%[4]s) AND ((%[3]s >= ?1 AND %[3]s < ?2) OR %[3]s >= ?3)
-			ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, numberedMarks(4, len(chunk)))
-		if err := scanHistory(q, todayQ, append([]any{daySec, epochMillisFloor, dayMs}, idArgs...), func(id, st string, at time.Time) {
+			WHERE %[1]s IN (%[4]s) AND ((%[3]s >= ?1 AND %[3]s <= ?2) OR (%[3]s >= ?3 AND %[3]s <= ?4))
+			ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At, numberedMarks(5, len(chunk)))
+		if err := scanHistory(q, todayQ, append([]any{daySec, nowSec, dayMs, nowMs}, idArgs...), func(id, st string, at time.Time) {
 			today[id] = append(today[id], historyEntry{status: st, at: at})
 		}); err != nil {
 			return nil, nil, err

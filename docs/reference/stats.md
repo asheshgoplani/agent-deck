@@ -118,7 +118,8 @@ local midnight, largest first. Time before the first row today goes to the
 last status before midnight (from status history within 7 days, else from
 `status_changes` when the session's status last changed before midnight);
 when neither is known it is left out. Status history timestamps may be Unix
-seconds or milliseconds, even mixed in one table.
+seconds or milliseconds, even mixed in one table. A row dated after
+`generated_at` (a clock ahead of the reader) is left out.
 
 ### Costs
 

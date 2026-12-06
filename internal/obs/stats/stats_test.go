@@ -896,3 +896,30 @@ func TestNoHistoryFixtureSurvivesHistoryTriggers(t *testing.T) {
 		t.Fatalf("no-history fixture has status_history: ok=%v err=%v", ok, err)
 	}
 }
+
+// A status_history row dated after the report time (clock skew, a writer
+// ahead of the reader) is not part of today's history: it is not a
+// transition, does not change the time in each status and is not activity.
+func TestStatusHistoryIgnoresRowsAfterReportTime(t *testing.T) {
+	plain := build(t, fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(*sql.DB) {}), stats.Filter{})
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		mustExec(t, db, q, "s-beta", "idle", statstest.Now.Add(time.Hour).UnixMilli())
+		mustExec(t, db, q, "s-alpha", "error", statstest.Now.Add(2*time.Hour).Unix())
+	})
+	r := build(t, db, stats.Filter{})
+	for _, id := range []string{"s-alpha", "s-beta"} {
+		got, want := session(t, r, id), session(t, plain, id)
+		if !reflect.DeepEqual(got.History, want.History) {
+			t.Fatalf("%s history with a future row = %+v, want %+v", id, got.History, want.History)
+		}
+		if !reflect.DeepEqual(got.LastActivity, want.LastActivity) {
+			t.Fatalf("%s last_activity with a future row = %v, want %v", id, got.LastActivity, want.LastActivity)
+		}
+	}
+}
