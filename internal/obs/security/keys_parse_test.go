@@ -251,7 +251,7 @@ func TestIsRemoteHostIPv6IsNotAnXDisplay(t *testing.T) {
 // are command output a local user can shape: no control runes reach a
 // signal, and their length is bounded.
 func TestCommandOutputLabelsAreSanitized(t *testing.T) {
-	evil := "ev\x1b[2Jil‮" + strings.Repeat("x", 200)
+	evil := "ev\x1b[2Jil\u202e" + strings.Repeat("x", 200)
 	out := evil + "   pts/3        203.0.113.7      Sun Dec  6 09:00:00 2026   still logged in\n"
 	logins := parseLast([]byte(out), time.UTC, now, time.Time{})
 	if len(logins) != 1 {
@@ -332,5 +332,45 @@ func TestAuthorizedKeys2IsRead(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("want 2 keys, got %v", keysOf(got))
+	}
+}
+
+// File names under ~/.ssh or an agent-deck dir reach Meta.Path: control
+// runes are replaced and the length is bounded.
+func TestSecretFilePathsAreSanitized(t *testing.T) {
+	home := t.TempDir()
+	ad := filepath.Join(t.TempDir(), "agent-deck")
+	evil := "co\x1b[2Jnf\u202e" + strings.Repeat("y", 230)
+	writeFile(t, filepath.Join(ad, evil), "x", 0o644)
+	writeFile(t, filepath.Join(home, ".ssh", "id_\x1b]0;x\x07"), "x", 0o644)
+
+	got, err := SecretFiles(Env{Home: home, ConfigDirs: []string{ad}})
+	if err != nil {
+		t.Fatalf("SecretFiles: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 findings, got %v", keysOf(got))
+	}
+	for _, s := range got {
+		for _, field := range []string{s.Meta.Path, s.Key} {
+			if len(field) > 200 {
+				t.Errorf("path not bounded: %d bytes", len(field))
+			}
+			for _, r := range field {
+				if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+					t.Errorf("path %q carries control rune %U", field, r)
+				}
+			}
+		}
+	}
+}
+
+// An agent-deck profiles dir that exists but cannot be listed makes the
+// check incomplete, like an unreadable ~/.ssh.
+func TestSecretFilesUnreadableProfilesIsReported(t *testing.T) {
+	ad := filepath.Join(t.TempDir(), "agent-deck")
+	writeFile(t, filepath.Join(ad, "profiles"), "not a dir", 0o600)
+	if _, err := SecretFiles(Env{Home: t.TempDir(), ConfigDirs: []string{ad}}); err == nil {
+		t.Fatal("unreadable profiles dir: want an incomplete error, got nil")
 	}
 }
