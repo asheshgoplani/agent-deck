@@ -152,14 +152,30 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 // (terminal escapes, NUL, bidi overrides) become '?', secret shapes are
 // scrubbed, the key blob itself is replaced and the width is bounded.
 func cleanComment(comment, blob string) string {
-	comment = strings.Map(func(r rune) rune {
+	comment = strings.ReplaceAll(trace.Scrub(printable(comment)), blob, "[key]")
+	return runewidth.Truncate(comment, maxCommentWidth, "...")
+}
+
+// maxLabelWidth bounds a user or process name taken from command or /proc
+// output.
+const maxLabelWidth = 64
+
+// printable replaces control and format runes (terminal escapes, NUL, bidi
+// overrides) and invalid UTF-8 with '?', so text from a file or command
+// output cannot drive the terminal a table is printed on.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return '?'
 		}
 		return r
-	}, strings.ToValidUTF8(comment, "?"))
-	comment = strings.ReplaceAll(trace.Scrub(comment), blob, "[key]")
-	return runewidth.Truncate(comment, maxCommentWidth, "...")
+	}, strings.ToValidUTF8(s, "?"))
+}
+
+// label makes a user or process name from command or /proc output safe to
+// show: printable and width-bounded.
+func label(s string) string {
+	return runewidth.Truncate(printable(s), maxLabelWidth, "...")
 }
 
 // maxKeyTypeLen bounds a key type name (the longest OpenSSH one,

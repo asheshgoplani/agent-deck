@@ -79,7 +79,7 @@ func portSignal(family, class string, port int, process string) Signal {
 		Kind:     KindListenPort,
 		Key:      family + "/" + class + "/" + strconv.Itoa(port),
 		Severity: bindSeverity(class),
-		Meta:     Meta{Family: family, BindClass: class, Port: port, Process: process},
+		Meta:     Meta{Family: family, BindClass: class, Port: port, Process: label(process)},
 	}
 }
 

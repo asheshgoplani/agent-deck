@@ -70,7 +70,7 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) []Signal {
 			continue
 		}
 		class := classifyHost(host)
-		user := fields[0]
+		user := label(fields[0])
 		signals = append(signals, Signal{
 			Kind:     KindLogin,
 			Key:      user + "|" + class + "|" + strconv.FormatInt(at.Unix(), 10),
