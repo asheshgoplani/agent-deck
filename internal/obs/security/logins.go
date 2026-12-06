@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -106,8 +107,12 @@ func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, in
 
 // isRemoteHost reports whether a `last` host column is a remote source:
 // not empty (local tty), not an X display (":0") and not a multiplexer
-// pseudo-host.
+// pseudo-host. An IP address is always remote: IPv6 sources ("::1",
+// "::ffff:203.0.113.7") also start with ':'.
 func isRemoteHost(host string) bool {
+	if _, err := netip.ParseAddr(host); err == nil {
+		return true
+	}
 	if host == "" || strings.HasPrefix(host, ":") {
 		return false
 	}

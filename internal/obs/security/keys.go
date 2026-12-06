@@ -1,7 +1,6 @@
 package security
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -13,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/mattn/go-runewidth"
 
@@ -25,10 +25,16 @@ const maxCommentWidth = 64
 // maxAuthorizedKeysSize bounds how much of authorized_keys is read.
 const maxAuthorizedKeysSize = 1 << 20
 
+// errAuthorizedKeysTooLarge reports an authorized_keys file past the read
+// limit: keys after it were not checked.
+var errAuthorizedKeysTooLarge = errors.New("authorized_keys larger than 1 MiB, the rest was not checked")
+
 // AuthorizedKeys returns one signal per key in ~/.ssh/authorized_keys:
 // SHA256 fingerprint (as ssh-keygen -l prints it), key type, scrubbed
 // comment and whether a forced command is set. The key blob, the options
 // and the command itself are never returned. A missing file is no signals.
+// A file past maxAuthorizedKeysSize returns the keys before the limit and
+// errAuthorizedKeysTooLarge, so a padded file cannot hide a key silently.
 func AuthorizedKeys(env Env) ([]Signal, error) {
 	if env.Home == "" {
 		return nil, nil
@@ -42,28 +48,45 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 		return nil, fmt.Errorf("opening authorized_keys: %w", err)
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize))
+	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading authorized_keys: %w", err)
+	}
+	if len(data) > maxAuthorizedKeysSize {
+		// Drop the (possibly cut) last line: only whole lines are parsed.
+		data = data[:maxAuthorizedKeysSize]
+		if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
+			data = data[:i]
+		} else {
+			data = nil
+		}
+		return parseAuthorizedKeys(data, "~/.ssh/authorized_keys"), errAuthorizedKeysTooLarge
 	}
 	return parseAuthorizedKeys(data, "~/.ssh/authorized_keys"), nil
 }
 
 func parseAuthorizedKeys(data []byte, display string) []Signal {
 	var signals []Signal
-	seen := map[string]bool{}
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), maxAuthorizedKeysSize)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	index := map[string]int{}
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		e, ok := parseAuthorizedKeyLine(line)
-		if !ok || seen[e.fingerprint] {
+		if !ok {
 			continue
 		}
-		seen[e.fingerprint] = true
+		if i, dup := index[e.fingerprint]; dup {
+			// sshd uses the first line for a key whose options it accepts
+			// (a from= that does not match moves on to the next line), so
+			// one unrestricted line makes the key unrestricted.
+			if !e.forced {
+				*signals[i].Meta.ForcedCommand = false
+			}
+			continue
+		}
+		index[e.fingerprint] = len(signals)
 		forced := e.forced
 		signals = append(signals, Signal{
 			Kind:     KindAuthorizedKey,
@@ -86,14 +109,25 @@ type authorizedKey struct {
 	forced                        bool
 }
 
-// parseAuthorizedKeyLine parses "[options] keytype base64 [comment]" per
-// sshd(8). Options are a comma list that may hold quoted strings with
-// spaces; they are only inspected for command=.
+// parseAuthorizedKeyLine parses "[options] keytype base64 [comment]" the
+// way sshd(8) does: the line is first read as a key; if that fails, the
+// options field (up to the first unquoted space or tab) is skipped and the
+// rest read as a key. Options are only inspected for command=.
 func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
-	var opts string
-	if !isKeyType(firstField(line)) {
-		opts, line = splitOptions(line)
+	if k, ok := parseKeyFields(line); ok {
+		return k, true
 	}
+	opts, rest := splitOptions(line)
+	k, ok := parseKeyFields(rest)
+	if !ok {
+		return authorizedKey{}, false
+	}
+	k.forced = hasForcedCommand(opts)
+	return k, true
+}
+
+// parseKeyFields parses "keytype base64 [comment]".
+func parseKeyFields(line string) (authorizedKey, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 2 || !isKeyType(fields[0]) {
 		return authorizedKey{}, false
@@ -105,28 +139,48 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	sum := sha256.Sum256(blob)
 	comment := ""
 	if len(fields) > 2 {
-		comment = strings.Join(fields[2:], " ")
-		comment = runewidth.Truncate(trace.Scrub(comment), maxCommentWidth, "...")
+		comment = cleanComment(strings.Join(fields[2:], " "), fields[1])
 	}
 	return authorizedKey{
 		keyType:     fields[0],
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
 		comment:     comment,
-		forced:      hasForcedCommand(opts),
 	}, true
 }
 
-func firstField(s string) string {
-	if f := strings.Fields(s); len(f) > 0 {
-		return f[0]
-	}
-	return ""
+// cleanComment makes a key comment safe to show: control and format runes
+// (terminal escapes, NUL, bidi overrides) become '?', secret shapes are
+// scrubbed, the key blob itself is replaced and the width is bounded.
+func cleanComment(comment, blob string) string {
+	comment = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return '?'
+		}
+		return r
+	}, strings.ToValidUTF8(comment, "?"))
+	comment = strings.ReplaceAll(trace.Scrub(comment), blob, "[key]")
+	return runewidth.Truncate(comment, maxCommentWidth, "...")
 }
 
-// isKeyType reports whether s is an OpenSSH public key type name.
+// maxKeyTypeLen bounds a key type name (the longest OpenSSH one,
+// sk-ecdsa-sha2-nistp256-cert-v01@openssh.com, is 43 bytes).
+const maxKeyTypeLen = 64
+
+// isKeyType reports whether s is an OpenSSH public key type name. Only
+// [a-z0-9.@-] is accepted, so a type shown in a table cannot carry
+// terminal control sequences.
 func isKeyType(s string) bool {
+	if s == "" || len(s) > maxKeyTypeLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '.' && c != '@' {
+			return false
+		}
+	}
 	switch {
-	case s == "ssh-rsa", s == "ssh-dss", s == "ssh-ed25519", s == "ssh-ed448":
+	case s == "ssh-rsa", s == "ssh-dss", s == "ssh-ed25519", s == "ssh-ed448", s == "ssh-xmss@openssh.com":
 		return true
 	case strings.HasPrefix(s, "ecdsa-sha2-"):
 		return true
@@ -151,28 +205,33 @@ func blobHasType(blob []byte, keyType string) bool {
 	return string(rest[:len(keyType)]) == keyType
 }
 
+// isEscapedQuote reports whether s[i] is a backslash escaping a quote. As
+// in sshd (auth2-pubkeyfile.c, auth-options.c), \" is the only escape: any
+// other backslash is a literal character. i+1 is checked against len(s)
+// before s[i+1] is read.
+func isEscapedQuote(s string, i int) bool {
+	return s[i] == '\\' && i+1 < len(s) && s[i+1] == '"'
+}
+
 // splitOptions splits the leading options field (up to the first unquoted
-// space) from the rest of the line.
+// space or tab) from the rest of the line.
 func splitOptions(line string) (string, string) {
 	inQuote := false
 	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case '\\':
-			if inQuote {
-				i++
-			}
-		case '"':
+		switch {
+		case isEscapedQuote(line, i):
+			i++ // skip the escaped quote; i+1 < len(line) was checked
+		case line[i] == '"':
 			inQuote = !inQuote
-		case ' ', '\t':
-			if !inQuote {
-				return line[:i], strings.TrimSpace(line[i:])
-			}
+		case (line[i] == ' ' || line[i] == '\t') && !inQuote:
+			return line[:i], strings.TrimSpace(line[i:])
 		}
 	}
 	return line, ""
 }
 
-// hasForcedCommand reports whether an options field sets command="...".
+// hasForcedCommand reports whether an options field sets command="..."
+// (option names are case-insensitive, as in sshd).
 func hasForcedCommand(opts string) bool {
 	isCommand := func(opt string) bool {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt)), "command=")
@@ -180,17 +239,12 @@ func hasForcedCommand(opts string) bool {
 	inQuote := false
 	start := 0
 	for i := 0; i < len(opts); i++ {
-		switch opts[i] {
-		case '\\':
-			if inQuote {
-				i++
-			}
-		case '"':
+		switch {
+		case isEscapedQuote(opts, i):
+			i++ // skip the escaped quote; i+1 < len(opts) was checked
+		case opts[i] == '"':
 			inQuote = !inQuote
-		case ',':
-			if inQuote {
-				continue
-			}
+		case opts[i] == ',' && !inQuote:
 			if isCommand(opts[start:i]) {
 				return true
 			}
