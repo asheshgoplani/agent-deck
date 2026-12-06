@@ -109,8 +109,8 @@ func TestCostsAccountsUsesConfiguredSlotName(t *testing.T) {
 	if team == nil {
 		t.Fatalf("no account row named 'team':\n%s", out)
 	}
-	if team.InputTokens != 1010 || team.OutputTokens != 1010 {
-		t.Fatalf("team row = %+v, want the synced and the legacy row (1010 in / 1010 out)", *team)
+	if team.InputTokens != 1010 || team.OutputTokens != 1010 || team.Sessions != 2 {
+		t.Fatalf("team row = %+v, want the synced and the legacy row (1010 in / 1010 out, 2 sessions)", *team)
 	}
 	text := dashboardRun(t, bin, home, env, "accounts")
 	if strings.Contains(text, "teamdir") || !strings.Contains(text, "\nteam ") {

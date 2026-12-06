@@ -77,19 +77,23 @@ func NameClaudeRoots(roots []ClaudeRoot, slots map[string]string) []ClaudeRoot {
 
 // LegacyAccountAliases maps the account name an older version stored for
 // a configured slot's dir (its base name, see AccountForConfigDir) to the
-// slot name, where the two differ. A legacy name that is itself a slot
-// name, or that two slots share, is left alone: its rows cannot be told
-// apart.
-func LegacyAccountAliases(slots map[string]string) map[string]string {
-	names := map[string]bool{}
+// slot name, where the two differ. A legacy name that is a name in use
+// (a slot name, or an account name in inUse, such as a discovered
+// ~/.claude-<legacy> dir no slot owns) or that two slots share is left
+// alone: its rows cannot be told apart.
+func LegacyAccountAliases(slots map[string]string, inUse []string) map[string]string {
+	taken := map[string]bool{}
 	for _, name := range slots {
-		names[name] = true
+		taken[name] = true
+	}
+	for _, name := range inUse {
+		taken[name] = true
 	}
 	out := map[string]string{}
 	ambiguous := map[string]bool{}
 	for dir, name := range slots {
 		legacy := AccountForConfigDir(dir)
-		if legacy == name || names[legacy] || ambiguous[legacy] {
+		if legacy == name || taken[legacy] || ambiguous[legacy] {
 			continue
 		}
 		if prev, ok := out[legacy]; ok && prev != name {
@@ -99,43 +103,6 @@ func LegacyAccountAliases(slots map[string]string) map[string]string {
 		}
 		out[legacy] = name
 	}
-	return out
-}
-
-// MergeAccountAliases folds rows keyed by a legacy account name into the
-// row of the name it maps to, in UsageBy's order. Session counts are
-// added, so a conversation with rows under both names counts twice.
-func MergeAccountAliases(rows []UsageTotal, aliases map[string]string) []UsageTotal {
-	if len(aliases) == 0 {
-		return rows
-	}
-	byKey := map[string]*UsageTotal{}
-	var keys []string
-	for _, r := range rows {
-		if to, ok := aliases[r.Key]; ok {
-			r.Key = to
-		}
-		t := byKey[r.Key]
-		if t == nil {
-			c := r
-			byKey[r.Key] = &c
-			keys = append(keys, r.Key)
-			continue
-		}
-		t.InputTokens += r.InputTokens
-		t.OutputTokens += r.OutputTokens
-		t.CacheReadTokens += r.CacheReadTokens
-		t.CacheWriteTokens += r.CacheWriteTokens
-		t.Messages += r.Messages
-		t.CostMicrodollars += r.CostMicrodollars
-		t.UnpricedTokens += r.UnpricedTokens
-		t.Sessions += r.Sessions
-	}
-	out := make([]UsageTotal, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, *byKey[k])
-	}
-	sortUsage(out)
 	return out
 }
 
