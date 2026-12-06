@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
@@ -56,9 +55,23 @@ func (i *Instance) buildEnvSourceCommand() string {
 			slog.String("error", cfgErr.Error()))
 		sources = append(sources, paneWarning("config.toml error — overrides inactive: "+cfgErr.Error()))
 	}
+	secrets := &secretResolver{}
+	// Loaders of secret env layers (offloadEnvExportsSplit). They go in
+	// front of every other source, so a secret launch env file is read and
+	// deleted before any layer can stop the && chain or end the shell.
+	var secretLoads []string
+	addEnvLayer := func(kind string, e envExports) {
+		load, apply := i.offloadEnvExportsSplit(kind, e)
+		if load != "" {
+			secretLoads = append(secretLoads, load)
+		}
+		if apply != "" {
+			sources = append(sources, apply)
+		}
+	}
 	if config == nil {
-		if restartEnv := buildEnvExports(i.restartEnv); restartEnv != "" {
-			sources = append(sources, i.offloadInlineEnv(launchEnvKindRestart, restartEnv))
+		if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
+			addEnvLayer(launchEnvKindRestart, restartEnv)
 		} else {
 			pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
 		}
@@ -69,6 +82,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 		if identityExport := i.identityEnvExport(); identityExport != "" {
 			sources = append(sources, identityExport)
 		}
+		sources = append(secretLoads, sources...)
 		if len(sources) == 0 {
 			return ""
 		}
@@ -127,11 +141,13 @@ func (i *Instance) buildEnvSourceCommand() string {
 		// genuinely missing file), so an env_file the operator deliberately
 		// placed outside the probe roots skips the probe but is still sourced —
 		// no feature is lost.
+		toolEnvFileWarned := false
 		if probedPath, exists, probed := statEnvFileProbe(resolved, i.ProjectPath); probed && !exists {
 			// An explicitly configured env_file that is absent at spawn is a
-			// misconfiguration, not a soft default — the silent `[ -f ] &&`
-			// skip below is exactly how a typo'd env_file stanza goes
-			// unnoticed. Warn in the pane and the debug log; the
+			// misconfiguration, not a soft default — a quiet skip is exactly
+			// how a typo'd env_file stanza goes unnoticed. Warn in the pane
+			// and the debug log (the source step below then does not warn
+			// a second time); the
 			// ignore_missing_env_files=false hard-fail path is unchanged.
 			sessionLog.Warn("configured env_file missing at spawn",
 				slog.String("session", i.Title),
@@ -139,9 +155,10 @@ func (i *Instance) buildEnvSourceCommand() string {
 				slog.String("env_file", probedPath))
 			if ignoreMissing {
 				sources = append(sources, paneWarning("env_file not found: "+probedPath))
+				toolEnvFileWarned = true
 			}
 		}
-		sources = append(sources, buildSourceCmd(resolved, ignoreMissing))
+		sources = append(sources, sourceEnvFileCmd(resolved, ignoreMissing, !toolEnvFileWarned))
 	}
 
 	// 5. Per-group / per-conductor inline env for claude sessions
@@ -155,25 +172,25 @@ func (i *Instance) buildEnvSourceCommand() string {
 	//    gets the same group/conductor claude env a direct claude session
 	//    would.
 	if instInvokesClaudeBinary(i) {
-		if claudeEnv := i.getClaudeInlineEnv(config); claudeEnv != "" {
-			sources = append(sources, i.offloadInlineEnv(launchEnvKindClaude, claudeEnv))
+		if claudeEnv := i.claudeInlineEnvExports(config, secrets); !claudeEnv.empty() {
+			addEnvLayer(launchEnvKindClaude, claudeEnv)
 		}
 	}
 
 	// 6. Inline env vars from [tools.X].env
-	if inlineEnv := i.getToolInlineEnv(); inlineEnv != "" {
-		sources = append(sources, i.offloadInlineEnv(launchEnvKindTool, inlineEnv))
+	if inlineEnv := i.toolInlineEnvExports(secrets); !inlineEnv.empty() {
+		addEnvLayer(launchEnvKindTool, inlineEnv)
 	}
 
 	// 7. Conductor-specific env (highest priority, overrides tool env)
-	if conductorEnv := i.getConductorEnv(ignoreMissing); conductorEnv != "" {
-		sources = append(sources, i.offloadInlineEnv(launchEnvKindConductor, conductorEnv))
+	if conductorEnv := i.conductorEnvExports(ignoreMissing, secrets); !conductorEnv.empty() {
+		addEnvLayer(launchEnvKindConductor, conductorEnv)
 	}
 
 	// 8. Explicit restart overrides are applied after every configured source,
 	//    so the command-line value wins for this replacement process.
-	if restartEnv := buildEnvExports(i.restartEnv); restartEnv != "" {
-		sources = append(sources, i.offloadInlineEnv(launchEnvKindRestart, restartEnv))
+	if restartEnv := buildEnvMapExports("restart env", i.restartEnv, secrets); !restartEnv.empty() {
+		addEnvLayer(launchEnvKindRestart, restartEnv)
 	} else {
 		pruneLaunchEnvKind(i.ID, launchEnvKindRestart)
 	}
@@ -199,6 +216,7 @@ func (i *Instance) buildEnvSourceCommand() string {
 		sources = append(sources, identityExport)
 	}
 
+	sources = append(secretLoads, sources...)
 	if len(sources) == 0 {
 		return ""
 	}
@@ -297,16 +315,34 @@ func paneWarning(msg string) string {
 }
 
 // buildSourceCmd creates a shell command to source a file.
-// If ignoreMissing is true, wraps in a file existence check.
+// If ignoreMissing is true, a missing file is skipped with a one-line
+// warning in the pane (see sourceEnvFileCmd).
 // The path is single-quoted so $(...), backticks or quotes in it (from
 // config, env expansion or the project dir) stay literal.
 func buildSourceCmd(path string, ignoreMissing bool) string {
+	return sourceEnvFileCmd(path, ignoreMissing, true)
+}
+
+// sourceEnvFileCmd is buildSourceCmd. With ignoreMissing a missing file
+// never stops the && chain of the env prelude: it is skipped, and every later
+// layer (env files, inline env, the unsets, the identity export) is still
+// applied. It prints a one-line warning unless warnMissing is false (the
+// caller already warned). A file that exists keeps its exit status, as
+// before: a sourced env file or init_script that fails still stops the
+// chain, so a setup step that is meant to gate the launch still does.
+//
+// Without ignoreMissing (ignore_missing_env_files = false) it is a plain
+// `source`, so a missing file is an error as documented.
+func sourceEnvFileCmd(path string, ignoreMissing, warnMissing bool) string {
 	quoted := shellQuote(path)
-	if ignoreMissing {
-		// Use [ -f file ] && source file pattern for safe sourcing
-		return fmt.Sprintf(`[ -f %s ] && source %s`, quoted, quoted)
+	if !ignoreMissing {
+		return "source " + quoted
 	}
-	return "source " + quoted
+	missing := ":"
+	if warnMissing {
+		missing = `printf 'agent-deck: warning: env file not found, skipped: %s\n' ` + quoted + ` >&2`
+	}
+	return fmt.Sprintf(`{ if [ -f %s ]; then source %s; else %s; fi; }`, quoted, quoted, missing)
 }
 
 // resolvePath resolves a user-specified config file path:
@@ -520,84 +556,48 @@ func isFilePath(s string) bool {
 		strings.HasPrefix(s, "~")
 }
 
-// getToolInlineEnv returns shell export commands for inline env vars from [tools.X].env.
-// Returns empty string if the tool has no inline env vars defined.
-// Keys are sorted for deterministic output; invalid env names are skipped and
-// single quotes in values are escaped.
+// getToolInlineEnv returns shell export commands for inline env vars from
+// [tools.X].env, without "secret:NAME" entries (their values only ever go
+// through offloadEnvExports into a launch file). Returns "" when the tool has
+// no inline env. Keys are sorted; invalid env names are skipped and single
+// quotes in values are escaped.
 func (i *Instance) getToolInlineEnv() string {
-	def := GetToolDef(i.Tool)
-	if def == nil || len(def.Env) == 0 {
-		return ""
-	}
-
-	// Sort keys for deterministic ordering
-	keys := make([]string, 0, len(def.Env))
-	for k := range def.Env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	// Build export statements with single-quote escaping
-	exports := make([]string, 0, len(keys))
-	for _, k := range keys {
-		if !IsValidEnvKey(k) {
-			// LOC-4: the key is spliced into `export <key>=…` unquoted, so a
-			// name like "A=1; cmd; B" would run cmd. Never emit it.
-			warnInvalidEnvKey("tools."+i.Tool+".env", k)
-			continue
-		}
-		v := def.Env[k]
-		// Escape single quotes: replace ' with '\'' (end quote, escaped quote, start quote)
-		escaped := strings.ReplaceAll(v, "'", "'\\''")
-		exports = append(exports, fmt.Sprintf("export %s='%s'", k, escaped))
-	}
-
-	return strings.Join(exports, " && ")
+	return i.toolInlineEnvExports(nil).plain
 }
 
-// buildEnvExports returns deterministic, shell-quoted export statements.
-// Invalid keys are omitted defensively; public callers validate and report
-// them before a restart begins.
-func buildEnvExports(env map[string]string) string {
-	if len(env) == 0 {
-		return ""
+func (i *Instance) toolInlineEnvExports(res *secretResolver) envExports {
+	def := GetToolDef(i.Tool)
+	if def == nil || len(def.Env) == 0 {
+		return envExports{}
 	}
-	keys := make([]string, 0, len(env))
-	for key := range env {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	return buildEnvMapExports("tools."+i.Tool+".env", def.Env, res)
+}
 
-	exports := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if !IsValidEnvKey(key) {
-			warnInvalidEnvKey("restart env", key)
-			continue
-		}
-		escaped := strings.ReplaceAll(env[key], "'", "'\\''")
-		exports = append(exports, fmt.Sprintf("export %s='%s'", key, escaped))
-	}
-	return strings.Join(exports, " && ")
+// buildEnvExports returns deterministic, shell-quoted export statements,
+// without "secret:NAME" entries. Invalid keys are omitted defensively; public
+// callers validate and report them before a restart begins.
+func buildEnvExports(env map[string]string) string {
+	return buildEnvMapExports("restart env", env, nil).plain
 }
 
 func (i *Instance) buildRestartEnvPrefix() string {
-	exports := buildEnvExports(i.restartEnv)
-	if exports == "" {
+	exports := buildEnvMapExports("restart env", i.restartEnv, nil)
+	if exports.empty() {
 		return ""
 	}
-	return i.offloadInlineEnv(launchEnvKindRestart, exports) + " && "
+	return i.offloadEnvExports(launchEnvKindRestart, exports) + " && "
 }
 
-// getClaudeInlineEnv returns shell export statements for the merged
+// claudeInlineEnvExports returns the export statements for the merged
 // per-group / per-conductor inline env map ([groups.X.claude].env,
 // [conductors.X.claude].env). Merge order (later wins per key): ancestor
 // groups root-first → exact group → conductor block. Keys are sorted for
 // deterministic output; invalid env names are skipped and single quotes in
 // values are escaped — same rules as the conductor meta.json env
 // (getConductorEnv) and [tools.X].env (getToolInlineEnv).
-func (i *Instance) getClaudeInlineEnv(config *UserConfig) string {
+func (i *Instance) claudeInlineEnvExports(config *UserConfig, res *secretResolver) envExports {
 	if config == nil {
-		return ""
+		return envExports{}
 	}
 	merged := config.GetGroupClaudeEnv(i.GroupPath) // freshly allocated; safe to overlay
 	if name := conductorNameFromInstance(i); name != "" {
@@ -610,26 +610,7 @@ func (i *Instance) getClaudeInlineEnv(config *UserConfig) string {
 			}
 		}
 	}
-	if len(merged) == 0 {
-		return ""
-	}
-
-	keys := make([]string, 0, len(merged))
-	for k := range merged {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	exports := make([]string, 0, len(keys))
-	for _, k := range keys {
-		if !IsValidEnvKey(k) {
-			warnInvalidEnvKey("groups/conductors claude env", k)
-			continue // skip invalid env var names
-		}
-		escaped := strings.ReplaceAll(merged[k], "'", "'\\''")
-		exports = append(exports, fmt.Sprintf("export %s='%s'", k, escaped))
-	}
-	return strings.Join(exports, " && ")
+	return buildEnvMapExports("groups/conductors claude env", merged, res)
 }
 
 // getToolEnvFile returns the env_file setting for the current tool.
@@ -721,47 +702,49 @@ func (i *Instance) getToolEnvFile() string {
 // a possibly decorated "conductor-<name>" title) and loads env and env_file
 // from the conductor's meta.json.
 func (i *Instance) getConductorEnv(ignoreMissing bool) string {
+	return i.conductorEnvExports(ignoreMissing, nil).plain
+}
+
+func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) envExports {
 	name := i.ResolveConductorName()
 	if name == "" {
-		return "" // not a conductor session
+		return envExports{} // not a conductor session
 	}
 	meta, err := LoadConductorMeta(name)
 	if err != nil {
 		sessionLog.Warn("conductor_env_load_failed",
 			slog.String("conductor", name),
 			slog.String("error", err.Error()))
-		return ""
+		return envExports{}
 	}
 
-	var parts []string
-
-	// Conductor env_file
+	// Conductor env_file, sourced before the inline env.
+	var fileSource string
 	if meta.EnvFile != "" {
 		resolved := resolvePath(meta.EnvFile, i.ProjectPath)
 		if warning := i.untrustedProjectEnvFile(meta.EnvFile, resolved); warning != "" {
-			parts = append(parts, warning)
+			fileSource = warning
 		} else {
-			parts = append(parts, buildSourceCmd(resolved, ignoreMissing))
+			fileSource = buildSourceCmd(resolved, ignoreMissing)
 		}
 	}
 
-	// Conductor inline env vars
-	if len(meta.Env) > 0 {
-		keys := make([]string, 0, len(meta.Env))
-		for k := range meta.Env {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if !IsValidEnvKey(k) {
-				warnInvalidEnvKey("conductor "+name+" meta.json env", k)
-				continue // skip invalid env var names
-			}
-			parts = append(parts, fmt.Sprintf("export %s='%s'", k, strings.ReplaceAll(meta.Env[k], "'", "'\\''")))
-		}
+	out := buildEnvMapExports("conductor "+name+" meta.json env", meta.Env, res)
+	if fileSource != "" {
+		out.all = joinShell(fileSource, out.all)
+		out.plain = joinShell(fileSource, out.plain)
 	}
+	return out
+}
 
-	return strings.Join(parts, " && ")
+func joinShell(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + " && " + b
 }
 
 // IsValidEnvKey reports whether key is a valid POSIX-style environment

@@ -72,7 +72,7 @@ test.describe('settings panel', () => {
 
     await openSettingsDrawer(page)
     await expect(page.locator('[data-testid="settings-profile"] .v')).toHaveText('fixture')
-    await expect(page.locator('[data-testid="settings-version"] .v')).toHaveText(body.version)
+    await expect(page.locator('[data-testid="settings-version"] .v')).toHaveText(`agent-deck ${body.version}`)
     await expect(page.locator('[data-testid="settings-read-only"] .v')).toHaveText(body.readOnly ? 'yes' : 'no')
     await expect(page.locator('[data-testid="settings-web-mutations"] .v')).toHaveText('enabled')
     // SettingsPanel joins the arrays with ', ' and falls back to 'none'.

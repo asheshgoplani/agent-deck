@@ -378,17 +378,13 @@ func insertAfterTableHeader(content []byte, table, line string) ([]byte, bool) {
 }
 
 // writeConfigInPlace replaces config.toml with an in-place text edit of it:
-// config.toml.bak first, the file's permission bits kept, a symlink written
+// config.toml.bak first, the file kept at 0600 or stricter, a symlink written
 // through, atomic and durable.
 func writeConfigInPlace(configPath string, updated []byte) error {
 	if err := backupConfigFile(configPath); err != nil {
 		return fmt.Errorf("back up %s: %w", configPath, err)
 	}
-	perm := os.FileMode(0o600)
-	if info, err := os.Stat(configPath); err == nil {
-		perm = info.Mode().Perm()
-	}
-	if err := atomicfile.WriteFileDurable(configPath, updated, perm); err != nil {
+	if err := atomicfile.WritePrivate(configPath, updated); err != nil {
 		return fmt.Errorf("write %s: %w", configPath, err)
 	}
 	ClearUserConfigCache()

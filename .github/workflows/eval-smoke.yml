@@ -27,9 +27,14 @@ on:
       - 'tests/ci/structure-advisory-workflow.test.sh'
       - '.github/workflows/dependabot-automerge.yml'
       - 'tests/ci/dependabot-automerge-workflow.test.sh'
-      - '.github/workflows/pr-notify.yml'
-      - '.github/workflows/issue-notify.yml'
       - 'tests/ci/notify-workflows.test.sh'
+      - '.github/workflows/pr-intake.yml'
+      - 'tests/ci/pr-intake-workflow.test.cjs'
+      - '.github/workflows/workflow-lint.yml'
+      - 'tests/ci/workflow-lint-workflow.test.sh'
+      - '.github/workflows/lighthouse-ci.yml'
+      - '.github/workflows/ci-stalled-notify.yml'
+      - 'tests/ci/workflow-hardening-fixes.test.sh'
       - 'skills/agent-deck/scripts/contributing/self-check.sh'
       - 'tests/ci/self-check-container-guard.test.sh'
       - '.github/workflows/eval-smoke.yml'
@@ -138,8 +143,8 @@ jobs:
       - name: Run structure-advisory workflow static checks
         run: bash tests/ci/structure-advisory-workflow.test.sh
 
-  # Static lint over the Dependabot auto-merge workflow (#2131): plain bash,
-  # no Go, no live GitHub calls.
+  # The Dependabot auto-merge workflow (#2131): gate expression, plus the real
+  # decide step run against a fake gh (fail closed). No live GitHub calls.
   dependabot-automerge-workflow-lint:
     name: dependabot-automerge.yml static checks
     runs-on: ubuntu-latest
@@ -148,12 +153,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Run dependabot-automerge workflow static checks
+      # The test reads the workflow with Python's YAML parser.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-yaml; }
+
+      - name: Run dependabot-automerge workflow checks
         run: bash tests/ci/dependabot-automerge-workflow.test.sh
 
-  # Static and fake-curl checks over pr-notify.yml and issue-notify.yml:
-  # SHA pins, read-only token, timeout, CR/LF stripped from the ntfy Title
-  # header. Plain bash plus Ruby's YAML parser, no live GitHub calls.
+  # pr-notify.yml and issue-notify.yml stay deleted, and no
+  # pull_request_target workflow references a repository secret. Plain bash
+  # plus Python's YAML parser, no live GitHub calls.
   notify-workflows-lint:
     name: notify workflows static checks
     runs-on: ubuntu-latest
@@ -162,8 +171,78 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # The test reads the workflow with Python's YAML parser.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-yaml; }
+
       - name: Run notify workflows static checks
         run: bash tests/ci/notify-workflows.test.sh
+
+  # pr-intake.yml: the github-script body runs against stubbed github/context/
+  # core (a look-alike bot comment carrying the marker is never edited), and
+  # the job if/concurrency are evaluated for real events (bot body edits are
+  # skipped in their own group). node --test, no live GitHub calls.
+  pr-intake-workflow:
+    name: pr-intake.yml behaviour tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      # The test reads the workflow with Python's YAML parser.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-yaml; }
+
+      - name: Run pr-intake workflow tests
+        run: node --test tests/ci/pr-intake-workflow.test.cjs
+
+  # workflow-lint.yml: pinned tool install refuses a tampered tarball, the PR
+  # step lints exactly the changed workflow files and fails on findings, the
+  # push/dispatch report is advisory. Fake curl/zizmor, no network.
+  workflow-lint-workflow:
+    name: workflow-lint.yml behaviour tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      # The test reads the workflow with Python's YAML parser.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-yaml; }
+
+      - name: Run workflow-lint workflow tests
+        run: bash tests/ci/workflow-lint-workflow.test.sh
+
+  # lighthouse-ci.yml author login only via env:, ci-stalled-notify.yml write
+  # permission only on the job that labels, persist-credentials: false.
+  workflow-hardening-fixes:
+    name: workflow hardening checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      # The test reads the workflow with Python's YAML parser.
+      - name: Ensure PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y python3-yaml; }
+
+      - name: Run workflow hardening checks
+        run: bash tests/ci/workflow-hardening-fixes.test.sh
 
   # Contributor self-check container guard: go test only inside a container,
   # a printed Docker command everywhere else. The test builds a throwaway Go

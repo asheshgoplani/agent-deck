@@ -1,0 +1,164 @@
+package git
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func openTestRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("open root: %v", err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root
+}
+
+func includeRepo(t *testing.T, pattern string, files map[string]string) string {
+	t.Helper()
+	repoDir := t.TempDir()
+	initGitRepo(t, repoDir)
+	writeFile(t, filepath.Join(repoDir, ".gitignore"), pattern+"\n")
+	writeFile(t, filepath.Join(repoDir, ".worktreeinclude"), pattern+"\n")
+	gitAdd(t, repoDir, ".gitignore")
+	gitAdd(t, repoDir, ".worktreeinclude")
+	gitCommit(t, repoDir, "setup")
+	for name, content := range files {
+		writeFile(t, filepath.Join(repoDir, name), content)
+	}
+	return repoDir
+}
+
+// A copy that fails part way does not leave a file behind, because a later run
+// would keep it as already present.
+func TestCopyFile_RemovesPartialCopyOnError(t *testing.T) {
+	worktreeDir := t.TempDir()
+	root := openTestRoot(t, worktreeDir)
+
+	// Opening a directory succeeds, reading from it fails, so the destination
+	// is created and the copy then fails.
+	srcDir := t.TempDir()
+	if err := copyFile(root, srcDir, "partial.env", 0o600); err == nil {
+		t.Fatal("expected the copy to fail")
+	}
+	if _, err := os.Lstat(filepath.Join(worktreeDir, "partial.env")); !os.IsNotExist(err) {
+		t.Errorf("failed copy left partial.env behind (err=%v)", err)
+	}
+}
+
+// A destination whose parent is a regular file in the worktree is not written,
+// and the run reports it instead of failing.
+func TestProcessWorktreeInclude_RegularFileParentIsNotWrittenThrough(t *testing.T) {
+	repoDir := includeRepo(t, "conf/secret.env", map[string]string{"conf/secret.env": "S=1"})
+	worktreeDir := t.TempDir()
+	writeFile(t, filepath.Join(worktreeDir, "conf"), "tracked")
+
+	var stderr bytes.Buffer
+	if err := ProcessWorktreeInclude(repoDir, worktreeDir, &stderr); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(worktreeDir, "conf"))
+	if err != nil || string(got) != "tracked" {
+		t.Errorf("conf changed: %q, %v", got, err)
+	}
+	if !strings.Contains(stderr.String(), "conf/secret.env") {
+		t.Errorf("expected a warning for conf/secret.env, got %q", stderr.String())
+	}
+}
+
+// An existing destination that is a hard link to a file elsewhere is left as
+// it is, for a single file and for a file inside a copied directory.
+func TestProcessWorktreeInclude_LeavesExistingHardLinkedDestinations(t *testing.T) {
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "f")
+	outsideNested := filepath.Join(outsideDir, "n")
+	writeFile(t, outsideFile, "ORIGINAL")
+	writeFile(t, outsideNested, "ORIGINAL")
+
+	repoDir := includeRepo(t, ".env\n.claude/", map[string]string{
+		".env":                        "NEW",
+		".claude/settings.local.json": "NEW",
+	})
+	worktreeDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(worktreeDir, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outsideFile, filepath.Join(worktreeDir, ".env")); err != nil {
+		t.Skipf("cannot create hard link: %v", err)
+	}
+	if err := os.Link(outsideNested, filepath.Join(worktreeDir, ".claude", "settings.local.json")); err != nil {
+		t.Skipf("cannot create hard link: %v", err)
+	}
+
+	var stderr bytes.Buffer
+	if err := ProcessWorktreeInclude(repoDir, worktreeDir, &stderr); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	for _, p := range []string{outsideFile, outsideNested} {
+		if got, _ := os.ReadFile(p); string(got) != "ORIGINAL" {
+			t.Errorf("%s was written through a hard link: %q", p, got)
+		}
+	}
+}
+
+// Even when a parent component turns into a link after the checks ran, the
+// writes cannot leave the worktree: they all go through os.Root.
+func TestCopyHelpers_StayInsideRootWhenParentIsLink(t *testing.T) {
+	outsideDir := t.TempDir()
+	worktreeDir := t.TempDir()
+	if err := os.Symlink(outsideDir, filepath.Join(worktreeDir, "lnk")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	root := openTestRoot(t, worktreeDir)
+
+	srcFile := filepath.Join(t.TempDir(), "s")
+	writeFile(t, srcFile, "DATA")
+	if err := copyFile(root, srcFile, "lnk/x", 0o600); err == nil {
+		t.Error("expected copyFile through a link that leaves the root to fail")
+	}
+
+	srcDir := t.TempDir()
+	writeFile(t, filepath.Join(srcDir, "a"), "DATA")
+	var stderr bytes.Buffer
+	_ = copyDir(root, srcDir, "lnk/sub", &stderr)
+
+	assertNoEntries(t, outsideDir)
+}
+
+// A link in the main checkout is copied as the regular file it names, as
+// before this change: the worktree gets a plain file, never a link, and its
+// mode is no wider than the file's.
+func TestProcessWorktreeInclude_SourceLinkCopiedAsPlainFile(t *testing.T) {
+	shared := filepath.Join(t.TempDir(), "shared.env")
+	writeFile(t, shared, "SHARED=1")
+	if err := os.Chmod(shared, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := includeRepo(t, ".env", nil)
+	if err := os.Symlink(shared, filepath.Join(repoDir, ".env")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	worktreeDir := t.TempDir()
+
+	var stderr bytes.Buffer
+	if err := ProcessWorktreeInclude(repoDir, worktreeDir, &stderr); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	info, err := os.Lstat(filepath.Join(worktreeDir, ".env"))
+	if err != nil {
+		t.Fatalf("expected .env to be copied: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Errorf("copied .env is not a regular file: %v", info.Mode())
+	}
+	if perm := info.Mode().Perm(); perm&^0o600 != 0 {
+		t.Errorf("copied mode %o is wider than the source 0600", perm)
+	}
+	if got, _ := os.ReadFile(filepath.Join(worktreeDir, ".env")); string(got) != "SHARED=1" {
+		t.Errorf("content = %q", got)
+	}
+}

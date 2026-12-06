@@ -7,7 +7,8 @@ import { html } from 'htm/preact'
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import { apiFetch } from '../api.js'
 import { menuModelSignal } from '../dataModel.js'
-import { selectSession } from '../state.js'
+import { selectSession, settingsSignal } from '../state.js'
+import { newestKnownVersion, remoteVersionMark, displayVersion } from '../version.js'
 import { activeTabSignal, fleetViewSignal } from '../uiState.js'
 import { AnnotationLine } from '../annotations.js'
 import { useLazyComponent } from '../lazyModule.js'
@@ -41,7 +42,9 @@ function remoteAge(remote) {
   return `${Math.floor(seconds / 3600)}h ago`
 }
 
-function RemoteCard({ remote }) {
+function RemoteCard({ remote, newest }) {
+  const version = displayVersion(remote.version)
+  const mark = remoteVersionMark(remote, newest)
   const sessions = remoteSessions(remote)
   const health = remoteHealth(remote)
   const running = sessions.filter(s => s.status === 'running' || s.status === 'starting').length
@@ -54,6 +57,8 @@ function RemoteCard({ remote }) {
         <span class="t">${remote.name}</span>
         ${remote.kind ? html`<span class="fleet-remote-kind" data-testid="fleet-remote-kind">${remote.kind}</span>` : null}
         ${remote.owner ? html`<span class="fleet-remote-kind fleet-remote-owner" data-testid="fleet-remote-owner">owner: ${remote.owner}</span>` : null}
+        ${version ? html`<span class="fleet-remote-kind fleet-remote-version" data-testid="fleet-remote-version">${version}</span>` : null}
+        ${mark ? html`<span class="fleet-remote-outdated" data-testid="fleet-remote-outdated">${mark}</span>` : null}
         <span class="health"><span class=${`d ${health}`}/></span>
         <span class=${`fleet-remote-state ${remote.online ? 'online' : 'offline'}`}>
           ${remote.stale ? 'stale' : remote.online ? (remote.latencyMs ? `${remote.latencyMs}ms` : 'online') : 'offline'}
@@ -89,7 +94,14 @@ function RemoteCard({ remote }) {
   `
 }
 
+// A group card lists this many session tiles before it folds the rest
+// behind a "+N more" toggle.
+const GROUP_CARD_TILE_LIMIT = 6
+
 function GroupCard({ name, items, onSelect }) {
+  const [expanded, setExpanded] = useState(false)
+  const hidden = Math.max(0, items.length - GROUP_CARD_TILE_LIMIT)
+  const shown = expanded ? items : items.slice(0, GROUP_CARD_TILE_LIMIT)
   const running = items.filter(s => s.status === 'running').length
   const waiting = items.filter(s => s.status === 'waiting').length
   const errors  = items.filter(s => s.status === 'error').length
@@ -102,7 +114,7 @@ function GroupCard({ name, items, onSelect }) {
         <span class="cost"></span>
       </div>
       <div class="gc-tiles">
-        ${items.slice(0, 6).map(s => html`
+        ${shown.map(s => html`
           <button key=${s.id} class="tile" data-testid="fleet-session-tile" data-session-id=${s.id} onClick=${() => onSelect(s.id)}>
             <span class=${`tdot ${s.status}`}/>
             <span class="tn">${s.title}</span>
@@ -110,6 +122,12 @@ function GroupCard({ name, items, onSelect }) {
             <${AnnotationLine} s=${s} class="tile-annot"/>
           </button>
         `)}
+        ${hidden > 0 && html`
+          <button type="button" class="tile gc-more" data-testid="fleet-group-more"
+            aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>
+            ${expanded ? 'Show fewer' : `+${hidden} more`}
+          </button>
+        `}
       </div>
       <div class="gc-foot">
         <span class="cn"><span class="d running"/>${running}</span>
@@ -170,6 +188,7 @@ export function FleetPane() {
   const remoteCounts = remoteFleet?.counts || EMPTY_REMOTE_COUNTS
   const remotes = Array.isArray(remoteFleet?.remotes) ? remoteFleet.remotes : []
   const remoteTotal = remoteCounts.remotesOnline + remoteCounts.remotesOffline
+  const newestVersion = newestKnownVersion(settingsSignal.value, remotes)
   const counts = {
     running: localCounts.running + remoteCounts.running,
     waiting: localCounts.waiting + remoteCounts.waiting,
@@ -226,7 +245,7 @@ export function FleetPane() {
           ${remoteError
             ? html`<div class="fleet-remote-error">${remoteError}</div>`
             : html`<div class="fleet-grid">
-                ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote}/>`)}
+                ${remotes.map(remote => html`<${RemoteCard} key=${remote.name} remote=${remote} newest=${newestVersion}/>`)}
               </div>`}
         </div>
       `}

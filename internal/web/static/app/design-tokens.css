@@ -67,11 +67,9 @@
      glyph an archived or deliberately-stopped row gets there. */
   --status-stopped: var(--tn-muted);
   --status-start:   var(--tn-purple);
-  --phosphor:       var(--tn-green);
   --amber:          var(--tn-yellow);
   --red:            var(--tn-red);
   --purple:         var(--tn-purple);
-  --blue:           var(--tn-blue);
 
   /* === Typography: families === */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -79,76 +77,28 @@
   --sans: var(--font-sans);
   --mono: var(--font-mono);
 
-  /* === Typography: size scale (literal px steps observed in bundle) === */
-  --fs-10:   10px;
-  --fs-10-5: 10.5px;
-  --fs-11:   11px;
-  --fs-11-5: 11.5px;
+  /* === Typography: size === */
   --fs-12:   12px;
-  --fs-12-5: 12.5px;
-  --fs-13:   13px;
-  --fs-14:   14px;
-  --fs-16:   16px;
-  --fs-22:   22px;
-  --fs-26:   26px;
 
-  /* === Typography: weights === */
-  --fw-regular:  400;
-  --fw-medium:   500;
-  --fw-semibold: 600;
-  --fw-bold:     700;
-
-  /* === Typography: line-heights === */
-  --lh-tight: 1;
-  --lh-body:  1.45;
-  --lh-loose: 1.55;
-
-  /* === Spacing: 4-pt grid (with 2/6/10/14 micro-steps used by bundle) === */
-  --sp-1:  2px;
+  /* === Spacing: the 4-pt grid steps the components use === */
   --sp-2:  4px;
   --sp-3:  6px;
   --sp-4:  8px;
   --sp-5:  10px;
-  --sp-6:  12px;
-  --sp-7:  14px;
-  --sp-8:  16px;
-  --sp-10: 20px;
-  --sp-11: 22px;
-  --sp-14: 28px;
-  --sp-16: 32px;
-  --sp-20: 40px;
 
-  /* === Radii: corner radius scale === */
+  /* === Radii: corner radius scale (--radius-xs/-md also name Tailwind theme radii) === */
   --radius-xs:     1px;
   --radius-sm:     3px;
   --radius:        6px;
   --radius-md:     6px;
   --radius-lg:     10px;
-  --radius-pill:   999px;
-  --radius-circle: 50%;
 
-  /* === Shadows: elevation ramp + status glows + decorative === */
+  /* === Shadows === */
   --shadow-1:     0 20px 40px -10px rgba(0, 0, 0, 0.6);
-  --shadow-2:     0 20px 50px -15px rgba(0, 0, 0, 0.6);
-  --shadow-3:     0 20px 60px -20px rgba(0, 0, 0, 0.5);
-  --shadow-4:     0 30px 60px -20px rgba(0, 0, 0, 0.5);
-  --shadow-5:     0 40px 100px -20px rgba(0, 0, 0, 0.6);
-  --shadow-modal: 0 40px 100px -20px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--accent-soft);
-  --shadow-tab-underline: inset 0 -2px 0 0 var(--accent);
-  --glow-running: 0 0 6px rgba(115, 218, 202, 0.7);
-  --glow-waiting: 0 0 6px rgba(224, 175, 104, 0.7);
-  --glow-error:   0 0 6px rgba(247, 118, 142, 0.7);
 
-  /* === Motion: durations + easings === */
-  --dur-fast:       120ms;
-  --dur-base:       150ms;
-  --dur-slow:       200ms;
-  --dur-blink:      1s;
-  --dur-pulse-fast: 1.2s;
-  --dur-pulse:      2s;
+  /* === Motion: easings (same names as Tailwind's --ease-* theme vars) === */
   --ease-out:       cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out:    ease-in-out;
-  --ease-step:      steps(1);
 
   /* === Elevation: z-index ladder (aligned with styles.src.css scale) === */
   --z-base:           0;
@@ -157,9 +107,6 @@
   --z-topbar:         40;
   --z-topbar-primary: 45;
   --z-modal:          50;
-  --z-fab:            55;
-  --z-overlay:        60;
-  --z-fab-menu:       70;
   --z-toast:          100;
 
   /* === Layout: app-shell dimensions (from bundle) === */

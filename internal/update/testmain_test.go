@@ -1,8 +1,10 @@
 package update
 
 import (
+	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 )
@@ -33,5 +35,9 @@ func runTestMain(m *testing.M) int {
 	cleanupTmux := testutil.IsolateTmuxSocket()
 	defer cleanupTmux()
 	os.Unsetenv(launchdServiceEnv)
+	// Fake GitHub servers answer rate-limited requests in tests; their
+	// in-place retry waits (ratelimit.go) must not slow the suite. Tests
+	// that check the waits install a virtual clock.
+	rateLimitSleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	return m.Run()
 }

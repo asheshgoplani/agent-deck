@@ -67,7 +67,7 @@ var configKeys = []ConfigKey{
 	{Key: "kimi.permission_mode", Section: "Kimi", Label: "Permission mode", Help: "Kimi default: always-ask, ask-when-needed (--yolo), or never-ask (--auto)", Type: "enum", Values: []string{"always-ask", "ask-when-needed", "never-ask"},
 		get: func(c *UserConfig) any { return c.Kimi.PermissionMode },
 		set: func(c *UserConfig, v any) { c.Kimi.PermissionMode = v.(string) }},
-	{Key: "updates.check_enabled", Section: "Updates", Label: "Check for updates on startup", Help: "Check for a newer agent-deck on startup", Type: "bool",
+	{Key: "updates.check_enabled", Section: "Updates", Label: "Automatic update checks", Help: "Check for and install updates on its own (off: only agent-deck update)", Type: "bool",
 		get: func(c *UserConfig) any { return c.Updates.GetCheckEnabled() },
 		set: func(c *UserConfig, v any) { c.Updates.CheckEnabled = boolRef(v.(bool)) }},
 	{Key: "updates.auto_update", Section: "Updates", Label: "Offer to install on startup", Help: "Offer to install an available update on startup", Type: "bool",

@@ -24,7 +24,7 @@ import {
 import {
   selectedIdSignal, selectedGroupSignal, selectSession, selectGroup, createSessionDialogSignal, confirmDialogSignal,
   groupNameDialogSignal, mutationsEnabledSignal, infoDrawerOpenSignal, editSessionDialogSignal, toastHistoryOpenSignal,
-  profilesSignal, systemStatsSignal, sessionsLoadedSignal,
+  profilesSignal, systemStatsSignal, sessionsLoadedSignal, settingsSignal,
   applySettings,
 } from './state.js'
 import {
@@ -36,6 +36,7 @@ import { GroupNameDialog } from './GroupNameDialog.js'
 import { ToastContainer, addToast } from './Toast.js'
 import { ToastHistoryDrawer } from './ToastHistoryDrawer.js'
 import { SettingsPanel } from './SettingsPanel.js'
+import { WhatsNewPanel, checkWhatsNewOnLoad } from './version.js'
 import { KeyboardShortcuts } from './KeyboardShortcuts.js'
 import { apiFetch, authHeaders } from './api.js'
 import { shortcutsOverlaySignal } from './state.js'
@@ -221,20 +222,19 @@ export function AppShell() {
     return () => controller.abort()
   }, [])
 
-  // Hide the vanilla .app div from the legacy boot path (kept for back-compat
-  // until we delete it).
-  useEffect(() => {
-    const vanillaApp = document.querySelector('body > .app')
-    if (vanillaApp && vanillaApp.id !== 'app-root-grid') vanillaApp.style.display = 'none'
-    return () => { if (vanillaApp) vanillaApp.style.display = '' }
-  }, [])
-
   // WEB-P0-4 prevention layer: hydrate the settings signals (applySettings in
   // state.js) from /api/settings.
   useEffect(() => {
     fetch('/api/settings', { headers: authHeaders() })
       .then(r => r.ok ? r.json() : null)
-      .then(data => { if (data) applySettings(data) })
+      .then(data => {
+        if (!data) return
+        // Footer version + Settings read this; the what's-new check runs
+        // once per load (version.js).
+        settingsSignal.value = data
+        checkWhatsNewOnLoad(data)
+        applySettings(data)
+      })
       .catch(() => {})
   }, [])
 
@@ -530,6 +530,7 @@ export function AppShell() {
       <${CommandPalette}/>
       <${TweaksPanel}/>
       <${KeyboardShortcuts}/>
+      <${WhatsNewPanel}/>
       <${ToastContainer}/>
       <${ToastHistoryDrawer}/>
     </div>
