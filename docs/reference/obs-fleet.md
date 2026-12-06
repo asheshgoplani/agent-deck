@@ -46,7 +46,10 @@ A failed probe, scan or prune does not stop the run: the snapshot is still
 written, its `collect.problems` names the step (`security`, `links`,
 `retention`) and a warning goes to stderr. Exit 1 only when the profile
 cannot be resolved, its session storage cannot be opened, the record cannot
-be built or the file cannot be written.
+be built or the file cannot be written. Errors and log lines carry only a
+fixed reason or step name (`Error: stats collect failed (local_build_failed)`,
+`write_failed`, or the allow-list's reason), never an error string: one
+can hold a local path, and stderr of a forced-command pull leaves the box.
 
 The snapshot's `box` is the host name, made safe for a file name: a
 character outside `A-Z a-z 0-9 . _ -` becomes `-`, a name over 64

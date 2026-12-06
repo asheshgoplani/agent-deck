@@ -75,14 +75,18 @@ func handleStatsCollect(profile string, args []string) {
 	}
 	snap, path, err := runStatsCollect(context.Background(), profile, time.Now())
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		// A fixed reason only: an error string can carry local paths, and
+		// stderr of a forced-command pull leaves the box.
+		reason := collectFailReason(err)
+		statsLog.Warn("stats_collect_failed", slog.String("reason", reason))
+		fmt.Fprintf(os.Stderr, "Error: stats collect failed (%s)\n", reason)
 		exitCLI(1)
 	}
 	if *printSnap {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(snap); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: writing snapshot: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error: stats collect failed (%s)\n", fleet.ReasonWriteFailed)
 			exitCLI(1)
 		}
 	} else {
@@ -146,7 +150,7 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 		statsLog.Info("stats_collect_no_trace_db", slog.String("reason", "no supported transcript"))
 	} else {
 		if _, err := probeSecurity(ctx, profile, now); err != nil {
-			statsLog.Warn("stats_collect_security_failed", slog.String("error", err.Error()))
+			statsLog.Warn("stats_collect_step_failed", slog.String("step", "security"))
 			run.Problems = append(run.Problems, "security")
 		} else {
 			run.SecurityProbed = true
@@ -154,13 +158,13 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	}
 
 	if loadErr != nil {
-		statsLog.Warn("stats_collect_links_failed", slog.String("error", loadErr.Error()))
+		statsLog.Warn("stats_collect_step_failed", slog.String("step", "links"))
 		run.Problems = append(run.Problems, "links")
 	} else {
 		scanned, scanErrs, err := scanLinkTargets(ctx, targets, profileDir)
 		run.TranscriptsScanned, run.ScanErrors = scanned, scanErrs
 		if err != nil {
-			statsLog.Warn("stats_collect_links_failed", slog.String("error", err.Error()))
+			statsLog.Warn("stats_collect_step_failed", slog.String("step", "links"))
 			run.Problems = append(run.Problems, "links")
 		}
 	}
@@ -168,7 +172,7 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	res, err := pruneObservability(storage.GetDB(), profileDir, obs, now)
 	run.Pruned = res.StatusHistory + res.Security + res.Links + res.TraceSpans + res.TraceEvents + res.Traces
 	if err != nil {
-		statsLog.Warn("stats_collect_prune_failed", slog.String("error", err.Error()))
+		statsLog.Warn("stats_collect_step_failed", slog.String("step", "retention"))
 		run.Problems = append(run.Problems, "retention")
 	}
 
@@ -180,7 +184,7 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	snap.Collect = run
 	path := filepath.Join(profileDir, "obs", snapshotFileName)
 	if err := fleet.WriteSnapshot(path, snap); err != nil {
-		return nil, "", err
+		return nil, "", fmt.Errorf("%w: %w", errCollectWrite, err)
 	}
 	return snap, path, nil
 }
@@ -334,6 +338,23 @@ func runStatsFleet(w io.Writer, profile, from string, format stats.Format, now t
 		v.AddLocalError(fleet.BoxName(statsBoxName()), resolved, localFailReason(localErr))
 	}
 	return fleet.Render(w, v, format)
+}
+
+// errCollectWrite marks a failure to write the snapshot file.
+var errCollectWrite = errors.New("writing the snapshot")
+
+// collectFailReason is the fixed reason a stats collect run failed: the
+// allow-list's own reason, write_failed, or local_build_failed for
+// everything before the write (profile, sessions, record).
+func collectFailReason(err error) string {
+	var rej *fleet.RejectError
+	switch {
+	case errors.As(err, &rej):
+		return rej.Reason
+	case errors.Is(err, errCollectWrite):
+		return fleet.ReasonWriteFailed
+	}
+	return fleet.ReasonLocalBuildFailed
 }
 
 // localFailReason is the fixed reason for a failed local snapshot: the
