@@ -272,9 +272,15 @@ func optionValueValid(name, v string) bool {
 const sshTunIDMax = 0x7fffffff - 2
 
 // validExpiryTime mirrors parse_absolute_time: YYYYMMDD, YYYYMMDDHHMM or
-// YYYYMMDDHHMMSS, optionally followed by Z, and a real date and time.
+// YYYYMMDDHHMMSS, optionally followed by one Z or UTC suffix in any case
+// (sshd compares it with strcasecmp), and a real date and time.
 func validExpiryTime(v string) bool {
-	v = strings.TrimSuffix(v, "Z")
+	switch {
+	case len(v) > 1 && asciiEqualFold(v[len(v)-1:], "z"):
+		v = v[:len(v)-1]
+	case len(v) > 3 && asciiEqualFold(v[len(v)-3:], "utc"):
+		v = v[:len(v)-3]
+	}
 	layout := map[int]string{8: "20060102", 12: "200601021504", 14: "20060102150405"}[len(v)]
 	if layout == "" {
 		return false
@@ -286,6 +292,25 @@ func validExpiryTime(v string) bool {
 	}
 	_, err := time.Parse(layout, v)
 	return err == nil
+}
+
+// asciiEqualFold compares s with the lowercase ASCII string lower,
+// ignoring ASCII case only, as strcasecmp does in the C locale (no
+// Unicode folding: U+017F is not an s).
+func asciiEqualFold(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // validEnvName mirrors valid_env_name: non-empty [A-Za-z0-9_].
