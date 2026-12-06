@@ -106,8 +106,15 @@ func readAuthorizedKeys(home, path string) ([]byte, error) {
 		return nil, fmt.Errorf("opening authorized_keys: %w", err)
 	}
 	defer f.Close()
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
 		return nil, nil
+	}
+	// O_NOFOLLOW guards only the last component: a parent directory
+	// swapped for a link between the check and the open could point the
+	// open elsewhere. Resolve again and require the same file, in home.
+	if err := verifyOpened(home, path, fi); err != nil {
+		return nil, err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
 	if err != nil {
@@ -122,6 +129,30 @@ func readAuthorizedKeys(home, path string) ([]byte, error) {
 		return data[:i], errAuthorizedKeysTooLarge
 	}
 	return nil, errAuthorizedKeysTooLarge
+}
+
+// errAuthorizedKeysChanged reports an authorized_keys path that resolved
+// to another file after it was opened: what was opened is not read.
+var errAuthorizedKeysChanged = errors.New("authorized_keys changed while it was opened")
+
+// verifyOpened checks that path still resolves inside home to the file fi
+// describes (the open descriptor's file).
+func verifyOpened(home, path string, fi os.FileInfo) error {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return fmt.Errorf("checking authorized_keys: %w", err)
+	}
+	if !underAny(homeRoots(home), resolved) {
+		return errAuthorizedKeysOutsideHome
+	}
+	now, err := os.Stat(resolved)
+	if err != nil {
+		return fmt.Errorf("checking authorized_keys: %w", err)
+	}
+	if !os.SameFile(fi, now) {
+		return errAuthorizedKeysChanged
+	}
+	return nil
 }
 
 // homeRoots is home as given and with its own symlinks resolved.

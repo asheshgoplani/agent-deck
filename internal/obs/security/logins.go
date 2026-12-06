@@ -134,7 +134,7 @@ func isRemoteHost(host string) bool {
 // another message or program does not count. "Invalid user" and the
 // "Failed password for invalid user" that may follow it are both counted:
 // the number is failed-auth log lines, an upper bound on attempts.
-var failedAuthLine = regexp.MustCompile(`^\S+ \S+ sshd(?:-session)?\[[0-9]+\]: (?:Failed (?:password|publickey|keyboard-interactive(?:/pam)?|none) for |Invalid user )`)
+var failedAuthLine = regexp.MustCompile(`^\S+ \S+ sshd(?:-session)?\[[0-9]+\]: (?:Failed [a-z][a-z0-9/-]* for |Invalid user )`)
 
 // failureWarnPerHour is the hourly failed-login count that raises the
 // hour's severity to warn.

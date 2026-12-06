@@ -107,9 +107,9 @@ var permissionFlags = []string{"agent-forwarding", "port-forwarding", "pty", "us
 // "r:<name>" for a restriction (a line with more restrictions grants
 // less) and "g:<name>" for a grant. Value options carry "=<digest>" of the
 // raw value (never the value): command, from, expiry-time, principals and
-// tunnel are restrictions; permitopen and permitlisten are one
-// restriction over the sorted set of their values (another set may be
-// wider); each environment= is a grant. The on-by-default permissions left
+// tunnel are restrictions; permitopen and permitlisten are allow lists
+// ("r:<name>" plus one "p:<name>=<digest>" per entry); each environment=
+// is a grant. The on-by-default permissions left
 // on after restrict / no-<flag> / <flag> (in order) are grants, as are
 // cert-authority and no-touch-required; verify-required is a restriction,
 // and so is "rejected" when sshd would reject the options (the line then
@@ -166,8 +166,13 @@ func lineTokens(opts string, optsValid bool, key []byte) []string {
 		}
 	}
 	for name, values := range multi {
-		sort.Strings(values)
-		toks = append(toks, "r:"+name+optionDigest(key, name, strings.Join(values, "\x00")))
+		// An allow list: "r:<name>" says the line has one, and each entry
+		// is "p:<name>=<digest>"; a line is no wider when its entries are
+		// a subset of the other line's (lineNoWider).
+		toks = append(toks, "r:"+name)
+		for _, v := range values {
+			toks = append(toks, "p:"+name+optionDigest(key, name, v))
+		}
 	}
 	for f, on := range perm {
 		if on {
@@ -226,7 +231,16 @@ func lineNoWider(n, o []string) bool {
 		}
 	}
 	for t := range ns {
-		if !strings.HasPrefix(t, "r:") && !osSet[t] {
+		switch {
+		case strings.HasPrefix(t, "r:") || osSet[t]:
+		case strings.HasPrefix(t, "p:"):
+			// An allow-list entry o lacks widens only when o has that
+			// list; o without it allows everything.
+			name, _, _ := strings.Cut(t[2:], "=")
+			if osSet["r:"+name] {
+				return false
+			}
+		default:
 			return false // a grant, or a token of unknown shape
 		}
 	}
@@ -366,7 +380,7 @@ func unkeyedValueOption(lines [][]string) bool {
 		for _, t := range l {
 			switch t {
 			case "r:command", "r:from", "r:expiry-time", "r:principals", "r:tunnel",
-				"r:permitopen", "r:permitlisten", "g:environment", "r:rejected":
+				"p:permitopen", "p:permitlisten", "g:environment", "r:rejected":
 				return true
 			}
 		}

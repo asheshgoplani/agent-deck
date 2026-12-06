@@ -14,6 +14,10 @@ const (
 	probeSecretFiles    = "secret_files"
 )
 
+// reasonNoDigestKey is the authorized_keys probe reason when the keys were
+// listed but option values not compared.
+const reasonNoDigestKey = "option values not compared: no digest key"
+
 // Collect runs every probe and returns their signals plus one status per
 // probe. A probe that fails is reported unavailable with a fixed reason;
 // its error text (which may quote command output) is dropped.
@@ -59,7 +63,7 @@ func Collect(ctx context.Context, env Env) Report {
 	case errors.Is(err, errAuthorizedKeysOutsideHome):
 		reason = "authorized_keys links outside home, it was not checked"
 	case errors.Is(err, errNoDigestKey):
-		reason = "option values not compared: no digest key"
+		reason = reasonNoDigestKey
 	}
 	add(probeAuthorizedKeys, sigs, err, reason)
 	sigs, err = SecretFiles(env)

@@ -49,8 +49,10 @@ Option names match in any case, as in sshd; option values are never kept.
 `key_lines` holds the key's distinct lines, in file order (`authorized_keys`
 then `authorized_keys2`), each as sorted option tokens: `r:<name>`
 for a restriction, `g:<name>` for a grant. Restrictions: `command`, `from`,
-`expiry-time`, `principals`, `tunnel`, `permitopen` and `permitlisten` (each
-set as one token), `verify-required`, and `rejected` when sshd would reject the
+`expiry-time`, `principals`, `tunnel`, `permitopen` and `permitlisten` (allow
+lists: `r:<name>` marks that the line has one and each entry is a
+`p:<name>=<digest>` token; a line whose entries are a subset of another line's
+is no wider), `verify-required`, and `rejected` when sshd would reject the
 line's options (it then grants nothing; its digest covers the whole options
 field, so any edit to such a line, including the one that makes sshd accept
 it, is a widening). Ports in `permitopen=`/`permitlisten=` and `tunnel=` are
@@ -114,8 +116,8 @@ path (a `~/...` file also listed through a config dir) are one signal.
 | probe | Linux | macOS |
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
-| failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `<last run>` is moved back to the start of its UTC hour, so each hour's count covers the whole hour and an hour split over several runs still reaches the warn threshold (the row's count is replaced with the whole-hour count). Counted lines are sshd's own messages that start with `Failed <method> for ` or `Invalid user ` right after `sshd[pid]: ` (or `sshd-session[pid]: `); the phrase elsewhere in a line does not count. `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened as a regular file (opened without blocking, so a FIFO cannot stall the probe) (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
-| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case and fields range-checked as strptime reads them (a day past the month end is accepted, as in sshd), `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
+| failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `<last run>` is moved back to the start of its UTC hour, so each hour's count covers the whole hour and an hour split over several runs still reaches the warn threshold (the row's count is replaced with the whole-hour count). Counted lines are sshd's own messages that start with `Failed <method> for ` (any method: password, publickey, keyboard-interactive, hostbased, gssapi-with-mic, none) or `Invalid user ` right after `sshd[pid]: ` (or `sshd-session[pid]: `); the phrase elsewhere in a line does not count. `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened as a regular file (opened without blocking, so a FIFO cannot stall the probe) (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
+| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case and fields range-checked as strptime reads them (a day past the month end is accepted, as in sshd), `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, checked on the open file, and the path is resolved again after the open: it must still lead inside home to the same file, else the file is not read and the probe is `unavailable`; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
 | listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable. Each `/proc` file is read without following a final symlink, without blocking, and up to 64 MiB (more fails the probe) | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
 | secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. Relative config dirs are ignored | same |
 
@@ -169,8 +171,13 @@ CREATE TABLE IF NOT EXISTS obs_security_state (
   fixed and widened again): it alerts again at its own severity, within the
   retention window too. Upserts are counted (`run_seq` in
   `obs_security_state`, `last_run` per row), so this holds for runs within the
-  same second too. A run in which the probe failed also leaves its rows
-  unseen, so they alert as reappeared in the next run (on the safe side).
+  same second too. `UpsertReport(rep)` takes a whole `Collect` report: when
+  the `authorized_keys` or `secret_files` probe did not run in full
+  (`unavailable` or `skipped`, except the no-digest-key case, which still lists
+  every key), rows of its kinds seen by the previous run are carried into this
+  run, so a later good run does not call them reappeared. With plain `Upsert`, which does not know the probe
+  statuses, a run in which a probe failed leaves its rows unseen, so they alert
+  as reappeared in the next run (on the safe side).
   Logins, failed-login hours and listening ports do not reappear. A known signal keeps its `first_seen`
   and gets a fresh `last_seen` and metadata. Its severity only rises: a
   signal seen again at a higher severity (a failed-login hour that crosses 20

@@ -74,6 +74,31 @@ func EnsureSchema(db *sql.DB) error {
 // new: a caller that wants a quiet first run checks List before the first
 // Upsert.
 func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([]Signal, error) {
+	return upsert(ctx, db, now, signals, nil)
+}
+
+// probeKinds are the reappearKinds each home probe lists.
+var probeKinds = map[string][]Kind{
+	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink},
+	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink},
+}
+
+// UpsertReport is Upsert for one Collect run. A probe that did not run in
+// full (unavailable or skipped; not the no-digest-key case, which still
+// lists every key) did not see its rows, so rows of its kinds seen by the
+// previous run are carried into this one: a later good run does not call
+// them reappeared.
+func UpsertReport(ctx context.Context, db *sql.DB, now time.Time, rep Report) ([]Signal, error) {
+	var carry []Kind
+	for _, p := range rep.Probes {
+		if p.Status != ProbeOK && p.Reason != reasonNoDigestKey {
+			carry = append(carry, probeKinds[p.Name]...)
+		}
+	}
+	return upsert(ctx, db, now, rep.Signals, carry)
+}
+
+func upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal, carry []Kind) ([]Signal, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("starting security signal upsert: %w", err)
@@ -155,6 +180,13 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		s.Change = ChangeNew
 		s.FirstSeen, s.LastSeen = time.Unix(at, 0), time.Unix(at, 0)
 		fresh = append(fresh, s)
+	}
+	for _, k := range carry {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE obs_security_signal SET last_run = ? WHERE kind = ? AND last_run = ?`,
+			run, string(k), prevRun); err != nil {
+			return nil, fmt.Errorf("carrying %s signals: %w", k, err)
+		}
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO obs_security_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`,

@@ -88,6 +88,17 @@ func SecretFiles(env Env) ([]Signal, error) {
 		if !fi.Mode().IsRegular() {
 			continue
 		}
+		// A parent swapped for a link after the resolve could make the
+		// Lstat describe another file: resolve again and require the same
+		// path and file, else count the source as not fully checked.
+		if again, err := filepath.EvalSymlinks(c.path); err != nil || again != resolved {
+			incomplete = true
+			continue
+		}
+		if fi2, err := os.Lstat(resolved); err != nil || !os.SameFile(fi, fi2) {
+			incomplete = true
+			continue
+		}
 		perm := fi.Mode().Perm()
 		if perm&0o077 == 0 {
 			continue

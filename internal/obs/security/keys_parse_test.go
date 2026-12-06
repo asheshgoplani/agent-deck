@@ -199,7 +199,7 @@ func checkKeyOptionsClass(t *testing.T, class string) {
 
 // keyLineToken is the only shape an option token may have: a known-shape
 // name and at most a 16-hex digest, so no option text can reach it.
-var keyLineToken = regexp.MustCompile(`^[rg]:[a-z0-9-]+(=[0-9a-f]{16})?$`)
+var keyLineToken = regexp.MustCompile(`^[rgp]:[a-z0-9-]+(=[0-9a-f]{16})?$`)
 
 // checkKeyLineTokens fails when a key line token is not of keyLineToken's
 // shape or its name is not one lineTokens emits.
