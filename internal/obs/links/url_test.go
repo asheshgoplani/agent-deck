@@ -138,6 +138,12 @@ func TestExtractLinksHostileURLs(t *testing.T) {
 		"https://evil.example/a*https://github.com/o/r/pull/21",
 		"https://evil.example/a>https://github.com/o/r/pull/22",
 		`"see https://evil.example/?q=(https://github.com/o/r/pull/23)"`,
+		// Nor does a quote inside another URL, raw or JSON-escaped.
+		`https://evil.example/?q="https://github.com/o/r/pull/24`,
+		`https://evil.example/?q='https://github.com/o/r/pull/25`,
+		"https://evil.example/?q=`https://github.com/o/r/pull/26",
+		`{"text":"https://evil.example/?q=\"https://github.com/o/r/pull/27\""}`,
+		`{"text":"https://evil.example/?a=\"x\"(https://github.com/o/r/pull/28)"}`,
 	}
 	for _, in := range hostile {
 		if got := extractLinks([]byte(in)); len(got) != 0 {
@@ -166,6 +172,9 @@ func TestExtractLinksContexts(t *testing.T) {
 		{`{"text":"PR: \"https://github.com/o/r/pull/1\" done"}`, []parsedLink{pr(1)}},
 		{`{"text":"done\nhttps://github.com/o/r/pull/1\n"}`, []parsedLink{pr(1)}},
 		{`{"text":"done\thttps://github.com/o/r/pull/1"}`, []parsedLink{pr(1)}},
+		// A JSON string boundary (an unescaped quote) ends the previous word.
+		{`{"ci":"https://ci.example/1","pr":"https://github.com/o/r/pull/1"}`, []parsedLink{pr(1)}},
+		{`["https://ci.example/1","https://github.com/o/r/pull/1"]`, []parsedLink{pr(1)}},
 		{"see https://github.com/o/r/pull/1.", []parsedLink{pr(1)}},
 		{"see https://github.com/o/r/pull/1, then", []parsedLink{pr(1)}},
 		{"is it https://github.com/o/r/pull/1?", []parsedLink{pr(1)}},
