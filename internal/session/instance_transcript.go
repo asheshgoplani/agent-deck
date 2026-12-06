@@ -1503,40 +1503,60 @@ type claudePromptRecord struct {
 	} `json:"message"`
 }
 
-// claudeInjectedText reports user-role text that Claude Code writes itself
-// rather than the operator typing it (issue #3406): system reminders, task
-// notifications and local command output. turn_classify.go reads the same
-// markers to tell a human turn from a system one.
-func claudeInjectedText(text string) bool {
-	text = strings.TrimSpace(text)
-	return strings.HasPrefix(text, "<system-reminder>") ||
-		strings.HasPrefix(text, "<task-notification>") ||
-		strings.HasPrefix(text, "<local-command")
+// claudeInjectedOpeners are the element openers of user-role text that Claude
+// Code writes itself rather than the operator typing it (issue #3406): system
+// reminders, task notifications and local command output (<local-command-*>).
+// turn_classify.go reads the same markers to tell a human turn from a system
+// one.
+var claudeInjectedOpeners = []string{"<system-reminder>", "<task-notification>", "<local-command"}
+
+// claudeNextInjected returns the offset of the first injected element opener
+// in text, or -1.
+func claudeNextInjected(text string) int {
+	first := -1
+	for _, opener := range claudeInjectedOpeners {
+		if idx := strings.Index(text, opener); idx >= 0 && (first < 0 || idx < first) {
+			first = idx
+		}
+	}
+	return first
 }
 
-// claudeStripInjected returns text without the injected blocks it starts
-// with: each leading <system-reminder>, <task-notification> or
-// <local-command-*> element is removed through its closing tag, so operator
-// text that follows one in the same string is kept. Text that is injected
-// through its end (or whose closing tag is missing) yields "".
+// claudeStripInjected returns text without the injected elements in it: each
+// <system-reminder>, <task-notification> or <local-command-*> element is
+// removed through its closing tag, wherever it sits, so operator text before
+// or after one is kept. An element at the start whose closing tag is missing
+// makes the rest of the text injected (""); one later in the text without a
+// closing tag is kept as operator text, since the operator may have typed it.
 func claudeStripInjected(text string) string {
+	var out strings.Builder
 	for {
-		text = strings.TrimSpace(text)
-		if !claudeInjectedText(text) {
-			return text
+		idx := claudeNextInjected(text)
+		if idx < 0 {
+			out.WriteString(text)
+			break
 		}
 		// The element name runs from after '<' to the first '>' or space.
-		end := strings.IndexAny(text, "> \t\n")
-		if end < 0 {
-			return ""
+		end := strings.IndexAny(text[idx:], "> \t\n")
+		closeIdx := -1
+		closing := ""
+		if end >= 0 {
+			closing = "</" + text[idx+1:idx+end] + ">"
+			closeIdx = strings.Index(text[idx:], closing)
 		}
-		closing := "</" + text[1:end] + ">"
-		idx := strings.Index(text, closing)
-		if idx < 0 {
-			return ""
+		if closeIdx < 0 {
+			if strings.TrimSpace(out.String()+text[:idx]) == "" {
+				// Injected from the start through its end.
+				return ""
+			}
+			out.WriteString(text)
+			break
 		}
-		text = text[idx+len(closing):]
+		out.WriteString(text[:idx])
+		out.WriteString(" ")
+		text = text[idx+closeIdx+len(closing):]
 	}
+	return strings.TrimSpace(out.String())
 }
 
 // claudePromptFromLine returns the operator prompt one transcript line
@@ -1621,8 +1641,10 @@ const (
 // is the start of a line; when it is not, the line fragment at lo is dropped.
 // The bytes after the last newline in [lo, hi) are a record still being
 // written and are not parsed. scanned is the offset just past that newline
-// (lo when there is none), where the next incremental search starts.
-func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (prompt string, scanned int64, err error) {
+// (lo when there is none), where the next incremental search starts. When a
+// prompt is found, line is the offset and length of its line (newline
+// excluded).
+func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (prompt string, line claudeLineSpan, scanned int64, err error) {
 	scanned = -1
 	pos := hi
 	chunk := claudePromptTailWindow
@@ -1644,7 +1666,7 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 			if rerr == nil || errors.Is(rerr, io.EOF) {
 				rerr = io.ErrUnexpectedEOF
 			}
-			return "", 0, rerr
+			return "", claudeLineSpan{}, 0, rerr
 		}
 		pos -= c
 		if chunk < claudePromptMaxChunk {
@@ -1669,18 +1691,20 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 		// data ends with a newline. Unless pos is the start of a line, its
 		// first line continues before pos and is completed by a later chunk.
 		complete := data
+		completeAt := pos // file offset of complete[0]
 		tail = nil
 		if pos > lo || !loAtLineStart {
 			idx := bytes.IndexByte(data, '\n')
 			tail, complete = data[:idx+1], data[idx+1:]
+			completeAt += int64(idx + 1)
 		}
 		for len(complete) > 0 {
-			line := bytes.TrimSuffix(complete, []byte("\n"))
-			start := bytes.LastIndexByte(line, '\n') + 1
-			if p := claudePromptFromLine(line[start:]); p != "" {
-				return p, scanned, nil
+			rest := bytes.TrimSuffix(complete, []byte("\n"))
+			start := bytes.LastIndexByte(rest, '\n') + 1
+			if p := claudePromptFromLine(rest[start:]); p != "" {
+				return p, claudeLineSpan{off: completeAt + int64(start), n: int64(len(rest) - start)}, scanned, nil
 			}
-			complete = line[:start]
+			complete = rest[:start]
 		}
 		if int64(len(tail)) > claudePromptScanCap {
 			// Too long to keep for a prompt: skip the rest of this line.
@@ -1691,13 +1715,14 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 	if scanned < 0 {
 		scanned = lo
 	}
-	return "", scanned, nil
+	return "", claudeLineSpan{}, scanned, nil
 }
 
 // readJSONLTail returns the latest operator prompt of a Claude transcript
 // without rereading the whole file (it can be hundreds of MB):
-//  1. The file is stat'ed; the same file with the same size, modification
-//     time and bytes before the searched offset returns the cached prompt.
+//  1. The file is opened and the open file stat'ed. The same file with the
+//     same size and modification time, the same bytes before the searched
+//     offset and the same cached prompt line returns the cached prompt.
 //  2. The first read of a file (a new path, a replaced file, or one that was
 //     truncated or rewritten) searches backward from the end for a prompt,
 //     reading at most claudePromptScanCap bytes.
@@ -1708,9 +1733,23 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 //     byte is read at most once, in bounded chunks, so a large append can't
 //     hide a prompt.
 //
+// Rewrite detection rests on file identity, size, modification time, the
+// claudeTranscriptMarkLen bytes before the searched offset and the cached
+// prompt's line, not on rereading every searched byte: a rewrite that keeps
+// all of them (same size, same mtime, the last record and the prompt record
+// unchanged, with a new prompt between them) is not seen until the file
+// changes again. Claude Code only appends to transcripts.
+//
 // It returns the cached prompt when nothing newer is found.
 func (i *Instance) readJSONLTail(path string) string {
-	info, err := os.Stat(path)
+	f, err := os.Open(path) // #nosec G304 -- path comes from GetJSONLPath (Claude config dir)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	// Stat the open file rather than the path, so the metadata cached below
+	// is that of the bytes read even if the path is replaced meanwhile.
+	info, err := f.Stat()
 	if err != nil {
 		return ""
 	}
@@ -1719,44 +1758,45 @@ func (i *Instance) readJSONLTail(path string) string {
 	sameFile := path == i.lastJSONLPath && i.lastJSONLInfo != nil && os.SameFile(i.lastJSONLInfo, info)
 	unchanged := sameFile && size == i.lastJSONLInfo.Size() && info.ModTime().Equal(i.lastJSONLInfo.ModTime())
 
-	f, err := os.Open(path) // #nosec G304 -- path comes from GetJSONLPath (Claude config dir)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-
-	// The bytes just before the searched offset are unchanged; a rewrite
-	// changes them (Claude records end with ids and timestamps).
-	markOK := sameFile && size >= i.lastJSONLScanned &&
-		bytes.Equal(claudeMarkBefore(f, i.lastJSONLScanned), i.lastJSONLMark)
-	if unchanged && markOK {
-		// Same size and modification time. The mark is checked too, since a
-		// same-size rewrite within the filesystem's mtime granularity keeps
+	// The bytes the last read saw are still there: the ones just before the
+	// searched offset (Claude records end with ids and timestamps, so a
+	// rewrite changes them) and the cached prompt's line (a rewritten prompt
+	// changes it).
+	kept := sameFile && size >= i.lastJSONLScanned &&
+		bytes.Equal(claudeMarkBefore(f, i.lastJSONLScanned), i.lastJSONLMark) &&
+		bytes.Equal(claudeLineSum(f, i.lastJSONLPromptLine), i.lastJSONLPromptSum)
+	if unchanged && kept {
+		// Same size and modification time. The bytes are checked too, since
+		// a same-size rewrite within the filesystem's mtime granularity keeps
 		// both.
 		return i.cachedPrompt
 	}
 
-	// Appended-to since the last read: the same file grew and the mark
-	// matches. An append always grows the file, so the same size with a new
-	// modification time is a rewrite.
-	appended := markOK && size > i.lastJSONLInfo.Size()
+	// Appended-to since the last read: the same file grew and the checked
+	// bytes match. An append always grows the file, so the same size with a
+	// new modification time is a rewrite.
+	appended := kept && size > i.lastJSONLInfo.Size()
 
 	var prompt string
+	var line claudeLineSpan
 	var scanned int64
 	if appended {
 		// lastJSONLScanned is a line start unless the first read found no
 		// newline in its capped window (a single line longer than
 		// claudePromptScanCap): then the fragment before the next newline
 		// is dropped rather than parsed as a record.
-		prompt, scanned, err = scanClaudePromptBackward(f, i.lastJSONLScanned, size,
+		prompt, line, scanned, err = scanClaudePromptBackward(f, i.lastJSONLScanned, size,
 			claudeLineStartAt(f, i.lastJSONLScanned))
 	} else {
-		i.cachedPrompt = ""
 		lo := size - claudePromptScanCap
 		if lo < 0 {
 			lo = 0
 		}
-		prompt, scanned, err = scanClaudePromptBackward(f, lo, size, claudeLineStartAt(f, lo))
+		prompt, line, scanned, err = scanClaudePromptBackward(f, lo, size, claudeLineStartAt(f, lo))
+		if err == nil {
+			i.cachedPrompt = ""
+			i.lastJSONLPromptLine = claudeLineSpan{}
+		}
 	}
 	if err != nil {
 		// Leave the cache keys alone so the next read retries.
@@ -1764,12 +1804,52 @@ func (i *Instance) readJSONLTail(path string) string {
 	}
 	if prompt != "" {
 		i.cachedPrompt = prompt
+		i.lastJSONLPromptLine = line
 	}
+	i.lastJSONLPromptSum = claudeLineSum(f, i.lastJSONLPromptLine)
 	i.lastJSONLScanned = scanned
 	i.lastJSONLMark = claudeMarkBefore(f, scanned)
 	i.lastJSONLPath = path
 	i.lastJSONLInfo = info
 	return i.cachedPrompt
+}
+
+// claudeLineSpan is the offset and length of one transcript line, newline
+// excluded.
+type claudeLineSpan struct {
+	off, n int64
+}
+
+// claudeLineSumWhole is the longest line claudeLineSum hashes whole; of a
+// longer line it hashes the first and last claudeLineSumEdge bytes.
+const (
+	claudeLineSumWhole int64 = 256 << 10
+	claudeLineSumEdge  int64 = 4 << 10
+)
+
+// claudeLineSum returns a hash of the bytes of line (nil for an empty span,
+// or when they can't be read).
+func claudeLineSum(r io.ReaderAt, line claudeLineSpan) []byte {
+	if line.n <= 0 {
+		return nil
+	}
+	h := fnv.New128a()
+	hash := func(off, n int64) bool {
+		buf := make([]byte, n)
+		if got, _ := r.ReadAt(buf, off); int64(got) != n {
+			return false
+		}
+		_, _ = h.Write(buf)
+		return true
+	}
+	if line.n <= claudeLineSumWhole {
+		if !hash(line.off, line.n) {
+			return nil
+		}
+	} else if !hash(line.off, claudeLineSumEdge) || !hash(line.off+line.n-claudeLineSumEdge, claudeLineSumEdge) {
+		return nil
+	}
+	return h.Sum(nil)
 }
 
 // claudeTranscriptMarkLen is how many bytes before the searched offset

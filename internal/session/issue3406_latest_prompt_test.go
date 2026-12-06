@@ -395,13 +395,16 @@ func TestIssue3406_ReadJSONLTail_PromptBeforeAppendOverScanCap(t *testing.T) {
 		t.Fatalf("readJSONLTail = %q, want %q", got, "first prompt")
 	}
 
-	s := issue3406UserLine(t, "second prompt")
-	for n := int64(0); n*(4<<20) <= issue3406ScanCap; n++ {
-		s += issue3406ToolResultLine(t, 4<<20)
+	// One 4 MB line, appended repeatedly between the two reads.
+	chunk := issue3406ToolResultLine(t, 4<<20)
+	issue3406Append(t, path, issue3406UserLine(t, "second prompt"))
+	var appended int64
+	for appended <= issue3406ScanCap {
+		issue3406Append(t, path, chunk)
+		appended += int64(len(chunk))
 	}
-	issue3406Append(t, path, s)
 	if got := inst.readJSONLTail(path); got != "second prompt" {
-		t.Fatalf("readJSONLTail after a %d-byte append = %q, want %q", len(s), got, "second prompt")
+		t.Fatalf("readJSONLTail after a %d-byte append = %q, want %q", appended, got, "second prompt")
 	}
 
 	issue3406Append(t, path, issue3406AssistantLine(t, "done"))
@@ -623,6 +626,112 @@ func TestIssue3406_ParseClaudeLatestUserPrompt_StringWithInjectedPrefix(t *testi
 		{"local command output then prompt", "<local-command-stdout>ok</local-command-stdout>\nnow deploy", "now deploy"},
 		{"reminder only", "<system-reminder>todo</system-reminder>", "fix the login bug"},
 		{"unclosed reminder", "<system-reminder>todo list", "fix the login bug"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := issue3406UserLine(t, "fix the login bug") + issue3406UserLine(t, tc.content)
+			got, err := parseClaudeLatestUserPrompt([]byte(data))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("latest prompt = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Review round 3 of #3445: a read that ends inside an unfinished last record
+// leaves it for later, and an append that only completes it (no record after
+// it) is read: the next search starts at the start of that record.
+func TestIssue3406_ReadJSONLTail_AppendCompletesUnfinishedLastRecord(t *testing.T) {
+	prompt := issue3406UserLine(t, "second prompt")
+	for _, before := range []struct{ name, data, want string }{
+		{"after a complete prompt", issue3406UserLine(t, "first prompt"), "first prompt"},
+		{"as the only record", "", ""},
+	} {
+		t.Run(before.name, func(t *testing.T) {
+			// Every cut point in the record, the newline included.
+			for cut := 1; cut < len(prompt); cut++ {
+				path := filepath.Join(t.TempDir(), "s.jsonl")
+				issue3406Append(t, path, before.data+prompt[:cut])
+				inst := &Instance{}
+				if got := inst.readJSONLTail(path); got != before.want {
+					t.Fatalf("cut %d: readJSONLTail with unfinished record = %q, want %q", cut, got, before.want)
+				}
+				issue3406Append(t, path, prompt[cut:])
+				if got := inst.readJSONLTail(path); got != "second prompt" {
+					t.Fatalf("cut %d: readJSONLTail after completion = %q, want %q", cut, got, "second prompt")
+				}
+				if got := inst.readJSONLTail(path); got != "second prompt" {
+					t.Fatalf("cut %d: readJSONLTail on the next read = %q, want %q", cut, got, "second prompt")
+				}
+			}
+		})
+	}
+}
+
+// Review round 3 of #3445: a rewrite that changes the latest prompt but keeps
+// the last record (the bytes before the searched offset) is detected, whether
+// it keeps the size and modification time or grows the file.
+func TestIssue3406_ReadJSONLTail_RewriteKeepingLastRecord(t *testing.T) {
+	last := issue3406Record(t, map[string]any{
+		"type": "assistant", "uuid": "uuid-3406-last-record-kept-by-the-rewrite",
+		"message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "ok"}}},
+	})
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+
+	t.Run("same size and mtime", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		if err := os.WriteFile(path, []byte(issue3406UserLine(t, "alpha prompt")+last), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "alpha prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "alpha prompt")
+		}
+		if err := os.WriteFile(path, []byte(issue3406UserLine(t, "bravo prompt")+last), 0o600); err != nil {
+			t.Fatalf("rewrite: %v", err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+		if got := inst.readJSONLTail(path); got != "bravo prompt" {
+			t.Fatalf("readJSONLTail after rewrite = %q, want %q", got, "bravo prompt")
+		}
+	})
+
+	t.Run("grown", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		issue3406Append(t, path, issue3406UserLine(t, "alpha prompt")+last)
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "alpha prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "alpha prompt")
+		}
+		data := issue3406UserLine(t, "bravo prompt") + last + issue3406AssistantLine(t, "more")
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatalf("rewrite: %v", err)
+		}
+		if got := inst.readJSONLTail(path); got != "bravo prompt" {
+			t.Fatalf("readJSONLTail after growing rewrite = %q, want %q", got, "bravo prompt")
+		}
+	})
+}
+
+// Review round 3 of #3445: injected blocks are removed wherever they sit in
+// string content, not only at its start. Operator text naming a tag without
+// closing it is kept.
+func TestIssue3406_ParseClaudeLatestUserPrompt_InjectedAfterText(t *testing.T) {
+	cases := []struct {
+		name, content, want string
+	}{
+		{"prompt then reminder", "rename the handler\n<system-reminder>\nide selection\n</system-reminder>", "rename the handler"},
+		{"reminder between text", "add tests <system-reminder>todo</system-reminder> for the parser", "add tests for the parser"},
+		{"prompt then local command output", "now deploy <local-command-stdout>ok</local-command-stdout>", "now deploy"},
+		{"unclosed tag after text", "explain the <system-reminder> tag", "explain the <system-reminder> tag"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

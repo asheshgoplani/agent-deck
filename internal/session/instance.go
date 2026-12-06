@@ -462,8 +462,8 @@ type Instance struct {
 	Color string `json:"color,omitempty"`
 
 	// JSONL tail-read cache: skip re-reading if the file is unchanged
-	// (same file, size and modification time as lastJSONLInfo, and the same
-	// lastJSONLMark bytes).
+	// (same file, size and modification time as lastJSONLInfo, the same
+	// lastJSONLMark bytes and the same prompt line).
 	lastJSONLInfo os.FileInfo
 	lastJSONLPath string
 	cachedPrompt  string
@@ -473,6 +473,11 @@ type Instance struct {
 	// lastJSONLMark holds the bytes just before lastJSONLScanned; if they
 	// change, the transcript was rewritten rather than appended to.
 	lastJSONLMark []byte
+	// lastJSONLPromptLine is where cachedPrompt's line is, and
+	// lastJSONLPromptSum a hash of its bytes; if they change, the transcript
+	// was rewritten.
+	lastJSONLPromptLine claudeLineSpan
+	lastJSONLPromptSum  []byte
 
 	// Docker sandbox support.
 	Sandbox          *SandboxConfig `json:"sandbox,omitempty"`
