@@ -727,8 +727,7 @@ const minKeyBody = 4
 func parseKeyFields(line string) (authorizedKey, bool) {
 	typ, rest := cutSSHField(line)
 	b64, comment := cutSSHField(rest)
-	blobType, ok := blobKeyType(typ)
-	if !ok || b64 == "" {
+	if !isKeyType(typ) || b64 == "" {
 		return authorizedKey{}, false
 	}
 	compact := strings.Map(func(r rune) rune {
@@ -751,8 +750,19 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 			blob, err = base64.RawStdEncoding.DecodeString(compact)
 		}
 	}
-	if err != nil || !blobHasType(blob, blobType) || len(blob) < 4+len(blobType)+minKeyBody {
+	if err != nil {
 		return authorizedKey{}, false
+	}
+	blobType, ok := blobOwnType(blob)
+	if !ok || len(blob) < 4+len(blobType)+minKeyBody {
+		return authorizedKey{}, false
+	}
+	// Certain only when the type field is exactly the blob's own type or an
+	// alias sshd accepts for it. Any other name (webauthn-ssh-ed25519, a
+	// type of another key) may be refused by sshd, so the line is listed
+	// under the blob's key as uncertain and never hides later lines.
+	if typ != blobType && keyTypeAliases[typ] != blobType {
+		uncertain = true
 	}
 	sum := sha256.Sum256(blob)
 	_, perr := ssh.ParsePublicKey(blob)
@@ -765,22 +775,30 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 	}, true
 }
 
-// blobKeyType maps an authorized_keys type field to the type the key blob
-// must carry: itself for a key type name, the key type for the signature
-// algorithm names sshd also accepts there (rsa-sha2-256/512 for ssh-rsa,
-// "webauthn-" + an sk type). There is no list of known types, so a type a
-// newer OpenSSH adds is still read: the blob must start with the type.
-func blobKeyType(name string) (string, bool) {
-	if !isKeyType(name) {
+// keyTypeAliases are the type-field names sshd accepts for a key blob of
+// another type: the RSA signature algorithms and the one webauthn name.
+// The list is exact; there is no prefix rule.
+var keyTypeAliases = map[string]string{
+	"rsa-sha2-256":                                "ssh-rsa",
+	"rsa-sha2-512":                                "ssh-rsa",
+	"rsa-sha2-256-cert-v01@openssh.com":           "ssh-rsa-cert-v01@openssh.com",
+	"rsa-sha2-512-cert-v01@openssh.com":           "ssh-rsa-cert-v01@openssh.com",
+	"webauthn-sk-ecdsa-sha2-nistp256@openssh.com": "sk-ecdsa-sha2-nistp256@openssh.com",
+}
+
+// blobOwnType returns the type name a decoded key blob starts with (an SSH
+// wire string), when it has the shape of a type name, so random base64 is
+// not fingerprinted.
+func blobOwnType(blob []byte) (string, bool) {
+	if len(blob) < 4 {
 		return "", false
 	}
-	name = strings.TrimPrefix(name, "webauthn-")
-	for _, alg := range []string{"rsa-sha2-256", "rsa-sha2-512"} {
-		if rest, ok := strings.CutPrefix(name, alg); ok && (rest == "" || rest == "-cert-v01@openssh.com") {
-			return "ssh-rsa" + rest, true
-		}
+	n := binary.BigEndian.Uint32(blob)
+	if n == 0 || n > maxKeyTypeLen || int(n) > len(blob)-4 {
+		return "", false
 	}
-	return name, true
+	t := string(blob[4 : 4+int(n)])
+	return t, isKeyType(t)
 }
 
 // commentRedacted stands for an authorized_keys comment. The comment is
@@ -839,19 +857,6 @@ func isKeyType(s string) bool {
 		}
 	}
 	return true
-}
-
-// blobHasType checks the decoded key blob starts with the declared type
-// (an SSH wire string), so random base64 is not fingerprinted.
-func blobHasType(blob []byte, keyType string) bool {
-	if len(blob) < 4 {
-		return false
-	}
-	rest := blob[4:]
-	if binary.BigEndian.Uint32(blob) != uint32(len(keyType)) || len(rest) < len(keyType) { //nolint:gosec // G115: keyType is a short type name
-		return false
-	}
-	return string(rest[:len(keyType)]) == keyType
 }
 
 // isEscapedQuote reports whether s[i] is a backslash escaping a quote. As
