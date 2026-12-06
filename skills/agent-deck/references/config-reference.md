@@ -17,6 +17,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[models] Section](#models-section)
 - [[copilot] Section](#copilot-section)
 - [[cursor] Section](#cursor-section)
+- [[deepseek] Section](#deepseek-section)
 - [[hermes] Section](#hermes-section)
 - [[muse] Section](#muse-section)
 - [[docker] Section](#docker-section)
@@ -30,10 +31,13 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[instances] Section](#instances-section)
 - [[interval_hooks.*] Section](#interval_hooks-section)
 - [[display] Section](#display-section)
+- [[preview] Section](#preview-section)
+- [[terminal] Section](#terminal-section)
 - [[ui] Section](#ui-section)
   - [[ui.remote_preview] Section](#uiremote_preview-section)
   - [[ui.header] Section](#uiheader-section)
 - [[security] Section](#security-section)
+- [[secrets] Section](#secrets-section)
 - [[global_search] Section](#global_search-section)
 - [[recall] Section](#recall-section)
 - [[notifications] Section](#notifications-section)
@@ -59,6 +63,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[mcps.*] Section](#mcps-section)
 - [[tools.*] Section](#tools-section)
 - [Path Resolution](#path-resolution)
+- [Deprecated Keys](#deprecated-keys)
 - [Data Locations](#data-locations)
 
 ## Top-Level
@@ -79,7 +84,9 @@ send_transport = "tmux"     # `session send` delivery: "tmux" (default) or "auto
 | `sync_title` | bool | `true` | When `true`, agent-deck overwrites a session's title with the agent's own session-name (e.g. Claude's `--name` / `/rename`, issues #572/#697). Set `false` to keep the title you gave the session — globally, for every tool. A title you supply explicitly is already exempt: `add -t`, `launch -t`, the TUI New Session dialog, an explicit fork title, and `rename` all lock the title on creation (#1615/#1715), so only auto-derived folder-name titles follow the agent. The per-session title-lock (`agent-deck session set-title-lock <id> on|off`) remains as a finer-grained override. Also toggleable in the TUI Settings panel (`S`) under **SESSIONS**. |
 | `push_title` | bool | `true` | Pass the exact deck title as `--name <title>` on supported Claude start/restart/resume commands. Case, punctuation, Unicode and long names are preserved; invalid UTF-8, control/bidirectional-control characters and line separators omit the default. An explicit `--name`/`-n` override wins. Missing settings default to enabled; configuration read/parse errors disable automatic naming. A deck rename applies on the next supported startup. No running prompt receives input. |
 | `group_sort` | string | `"creation"` | Order of sessions within a group. `"creation"` (default) keeps the order sessions were created in, and respects the `K`/`J` manual reorder. `"actionable"` restores the issue #857 sort that surfaces the most recently actionable sessions (error → waiting → running → idle → stopped, then recency) to the top of each group. `"alphabetical"` (#2451) orders sessions A→Z by title, case-insensitively; sessions whose titles match ignoring case keep their creation order. In `"actionable"` and `"alphabetical"` mode the sort is reapplied whenever the session list reloads, so a `K`/`J` move does not stick. Any other value falls back to `"creation"`. The setting orders the TUI and the web UI; `agent-deck list` prints sessions in storage order and does not apply it, and remote rows keep the remote's own listing order. Pin and Maestro rows are unaffected by this setting. |
-| `send_transport` | string | `"tmux"` | How `agent-deck session send` delivers to a Claude-compatible target (discussion #2089). `"tmux"` (default) is the historical keystroke path. `"auto"` opts in to Claude Code's own messaging socket when the target has one — a live process, `peerProtocol == 1`, a readable socket path, and a session record whose pid is in the target pane's process tree — and falls back to tmux keystrokes on anything that fails a check *before* a byte is written (dead pid, stale record, no socket, old protocol, ambiguous or out-of-tree record, etc). Once a write to the socket starts, it is never retried on tmux, even on failure, to avoid double delivery. Claude's own inbox sends no in-band acknowledgement or refusal on any path, so a socket send reports `delivery: "queued_socket"` with `submitted: false` and `acknowledged: false`: the bytes were written, and nothing confirms the target accepted them. With `--wait`, a socket send returns immediately with exit 0 and no output when the target cannot be shown to be idle: `wait_outcome: "unverified_busy_target"` when a pre-write probe (the same hook-driven status `--defer-if-busy` holds on) confirmed the target was mid-turn, and `wait_outcome: "unverified_busy_probe_failed"` when no status could be read at all. The write does not interrupt a running turn, so the next completion belongs to that turn and cannot be attributed to this message. When the probe reads idle, `--wait` runs normally and prints output, but tags it `wait_outcome: "observed_not_correlated"` and `verified: false`: the probe narrows the window rather than closing it, so a turn that started between the idle probe and the write would be reported the same way. Only an in-band receipt keyed to the message id could close that, and Claude's inbox provides none, so no socket `--wait` claims correlation (`verified: false` on all three outcomes). A tmux `--wait` carries neither key, because its submit verification is a real pane-observed signal for the message it just typed. `--stream` is NOT gated this way — on a busy target it will emit the running turn's events as if they were this message's; gating it is a follow-up, out of scope here. A message that is a bare slash command (starts with `/`) always routes to tmux, because the socket path sets `skipSlashCommands`, and Claude would otherwise render e.g. `/compact` as literal text instead of running it. Any unrecognized value (a typo'd `"AUTO"`) falls back to `"tmux"` with a one-line warning. |
+| `send_transport` | string | `"tmux"` | How `agent-deck session send` delivers to a Claude-compatible target (discussion #2089). `"tmux"` (default) is the historical keystroke path. `"auto"` opts in to Claude Code's own messaging socket when the target has one — a live process, `peerProtocol == 1`, a readable socket path, and a session record whose pid is in the target pane's process tree — and falls back to tmux keystrokes on anything that fails a check *before* a byte is written (dead pid, stale record, no socket, old protocol, ambiguous or out-of-tree record, etc). Once a write to the socket starts, it is never retried on tmux, even on failure, to avoid double delivery. Claude's own inbox sends no in-band acknowledgement or refusal on any path, so a socket send reports `delivery: "queued_socket"` with `submitted: false` and `acknowledged: false`: the bytes were written, and nothing confirms the target accepted them. With `--wait`, a socket send returns immediately with exit 0 and no output when the target cannot be shown to be idle: `wait_outcome: "unverified_busy_target"` when a pre-write probe (the same hook-driven status `--defer-if-busy` holds on) confirmed the target was mid-turn, and `wait_outcome: "unverified_busy_probe_failed"` when no status could be read at all. The write does not interrupt a running turn, so the next completion belongs to that turn and cannot be attributed to this message. When the probe reads idle, `--wait` runs normally and prints output, but tags it `wait_outcome: "observed_not_correlated"` and `verified: false`: the probe narrows the window rather than closing it, so a turn that started between the idle probe and the write would be reported the same way. Only an in-band receipt keyed to the message id could close that, and Claude's inbox provides none, so no socket `--wait` claims correlation (`verified: false` on all three outcomes). A tmux `--wait` carries neither key, because its submit verification is a real pane-observed signal for the message it just typed. `--stream` is NOT gated this way — on a busy target it will emit the running turn's events as if they were this message's; gating it is a follow-up, out of scope here. A message that is a bare slash command (starts with `/`) always routes to tmux, because the socket path sets `skipSlashCommands`, and Claude would otherwise render e.g. `/compact` as literal text instead of running it. Any unrecognized value (a typo'd `"AUTO"`) falls back to `"tmux"` with a one-line warning. `"auto"` also covers the inbox wakes agent-deck types into a Claude parent (`[inbox] wake_parents`, kickoff replies; #3389): a wake goes over the socket when one resolves and is typed, guarded by `--require-input-prompt` where it was before, only otherwise. |
+| `theme` | string | `"dark"` | Color scheme: `"dark"`, `"light"` or `"system"`. |
+| `hotkeys` | table of strings | `{}` | Overrides TUI shortcuts: action name = key binding (e.g. `delete = "backspace"`); `""` unbinds the action. |
 
 ### Startup naming boundaries
 
@@ -97,7 +104,7 @@ Shell environment configuration applied to all sessions.
 [shell]
 env_files = ["~/.agent-deck.env", ".env"]   # .env files to source for ALL sessions
 init_script = "~/.agent-deck/init.sh"       # Script or command to run before each session
-ignore_missing_env_files = true             # Silently skip missing .env files (default: true)
+ignore_missing_env_files = true             # Skip missing .env files with a warning (default: true)
 exit_to_shell = false                       # Drop to an interactive shell when an agent exits (default: false)
 launch_shell = false                        # Wrap commands with interactive shell startup to inherit env vars (default: false)
 ```
@@ -106,7 +113,7 @@ launch_shell = false                        # Wrap commands with interactive she
 |-----|------|---------|-------------|
 | `env_files` | array of strings | `[]` | List of .env files to source for ALL sessions, in order. Later files override earlier ones. See [Path Resolution](#path-resolution). |
 | `init_script` | string | `""` | Shell script or inline command to run before each session. Useful for direnv, nvm, pyenv, etc. File paths (starting with `/`, `~/`, `./`, `../`) are sourced; anything else is treated as an inline command. |
-| `ignore_missing_env_files` | bool | `true` | When `true`, missing .env files are silently skipped using `[ -f file ] && source file`. When `false`, sessions will error if an env file doesn't exist. |
+| `ignore_missing_env_files` | bool | `true` | When `true`, a missing .env file is skipped with a one-line warning in the pane and every other env layer is still applied. When `false`, sessions will error if an env file doesn't exist. |
 | `exit_to_shell` | bool | `false` | When `true`, exiting a built-in agent (e.g. `/exit` from Claude Code) drops the pane back to an interactive shell at the same cwd instead of dying / auto-restarting. Lets you do shell-only work (`aws-vault exec`, `direnv`) then `claude --resume` the same session. Opt-in; the session id is preserved so resume targets the same conversation. Per-session override via the session record. Excludes sandboxed sessions. Issue #1161. |
 | `launch_shell` | bool | `false` | When `true`, wraps agent spawn commands with an interactive shell startup (`$SHELL -il -c '<command>'`; bash also sources `~/.bashrc`) so that environment variables from `~/.zshrc`, `~/.bashrc`, etc. are available to the agent process. This helps when agents launched from the TUI do not inherit the interactive shell's environment. For the most reliable cross-platform behavior, prefer putting shared variables in `~/.agent-deck.env` via `env_files`. Opt-in; the default OFF preserves direct spawn behavior. Per-session override via the session record. Excludes sandboxed and SSH sessions. Issue #1218. |
 
@@ -151,6 +158,7 @@ prompt_suggestions = "on"          # Optional override of [launch].prompt_sugges
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `config_dir` | string | `~/.claude` | Claude config directory. Override with `CLAUDE_CONFIG_DIR` env. |
+| `default_model` | string | `""` | Model preselected for new Claude sessions (e.g. `"opus"` or a full model id). Empty leaves the model unset and Claude Code uses its own default. Mirrors `default_model` in `[gemini]`, `[opencode]` and `[copilot]`. |
 | `profiles.<name>.claude.config_dir` | string | none | Profile-specific Claude config directory. Takes precedence over `[claude].config_dir` when that profile is active. |
 | `default_account` | string | `""` | Named account slot (a `[profiles.<name>.claude]` block with a `config_dir`) that new Claude sessions start on when none is picked. The New Session dialog preselects it (its pill reads `<slot> (default)`; `←`/`→` still reaches `inherit` and every slot, and a one-off pick is not remembered), and `add` / `launch` without `--account` or `AGENTDECK_ACCOUNT` use it. It is applied at creation only: the slot is stored on the session, so changing the default never moves an existing session (use `session switch-account` for that). A group or parent conductor with its own `config_dir` keeps the session on `inherit`; a slot no longer configured falls back to `inherit` (logged as `default_account_not_configured`). This machine's default never travels to a remote target or `add --ssh` session; a remote server that has its own `default_account` applies that one when no slot is picked. In the CLI an ambient `CLAUDE_CONFIG_DIR` also wins, so a session that agent-deck started on an account (it exports that account's dir) creates children on the same account. In the dialog, moving the Parent row onto or off a conductor with its own `config_dir` re-applies the rule until you touch the Account row. Quick create (recent sessions, zoxide) stays on `inherit`. Empty keeps the conductor/group/env chain. Settable from Settings (`S`, Claude → Default account) or `agent-deck config set claude.default_account <slot>`. |
 | `dangerous_mode` | bool | `false` on new installs; `true` on installs from before v1.16.34 | Adds `--dangerously-skip-permissions`. Forces bypass on. Takes precedence over `auto_mode` and `allow_dangerous_mode`. Unset, it follows the [install kind](#safe-defaults-for-new-installs): an install that predates v1.16.34 keeps skipping permission prompts (the value is written into its config.toml once, with a one-time notice); a new install asks. Triage and conductor sessions follow the same value, so unattended ones on a new install need `dangerous_mode = true` (or `allow_dangerous_mode`/`auto_mode`). |
@@ -361,6 +369,7 @@ env_file = "~/.codex.env"
 | `command` | string | `codex` | Codex CLI command or alias to launch built-in Codex sessions. Examples: `codex-v2`, `CODEX_HOME=~/.codex-work codex`. |
 | `yolo_mode` | bool | `false` | Maps to `codex --yolo` (`--dangerously-bypass-approvals-and-sandbox`). Can be overridden per-session. |
 | `env_file` | string | `""` | A .env file sourced for Codex sessions only. See [Path Resolution](#path-resolution). |
+| `config_dir` | string | `~/.codex` (or `$CODEX_HOME`) | The Codex home directory. |
 
 ## [models] Section
 
@@ -399,6 +408,7 @@ command = "copilot"
 |-----|------|---------|-------------|
 | `env_file` | string | `""` | A .env file sourced for Copilot sessions only. See [Path Resolution](#path-resolution). |
 | `command` | string | `"copilot"` | Override the binary/invocation. |
+| `default_model` | string | `""` | Copilot model for new sessions, passed as `--model <value>`; can be overridden per session. |
 
 ## [cursor] Section
 
@@ -439,6 +449,36 @@ These values map to `--model`, `--profile`, `--approval-mode`, `--smol`,
 precedence. The panel also exposes session/no-session mode, `--models`,
 `--print-thoughts`, `--auto-approve`, `--max-time`, `--from-claude`, and
 `--from-codex` per session.
+
+## [deepseek] Section
+
+DeepSeek Harness (`dsh`) integration settings. The same table works per group
+(`[groups.<name>.deepseek]`), per conductor (`[conductors.<name>.deepseek]`) and per
+profile (`[profiles.<name>.deepseek]`).
+
+```toml
+[deepseek]
+command = "dsh"
+env_file = "~/.deepseek.env"
+config_dir = "~/.dsh"
+profile = "web"
+patches = ["~/dsh/overlay.toml"]
+host = "127.0.0.1"
+port = 3080
+trusted_hosts = ["deck.example.ts.net"]
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `command` | string | `"dsh"` | The dsh command or a wrapper. A value other than the bare binary name is a passthrough and gets no flag injection. |
+| `env_file` | string | `""` | A .env file sourced before `dsh` runs (where a `DEEPSEEK_API_KEY` belongs). |
+| `config_dir` | string | `""` | The `DSH_HOME` exported for DeepSeek sessions; empty lets dsh resolve `$DSH_HOME`, then `~/.dsh`. |
+| `profile` | string | `"web"` | The `$DSH_HOME/profiles/<name>` to boot: `web` (long-lived HTTP server) or `headless` (one task, then exit), or one you made with `dsh plugin --profile <name> add <package>`. |
+| `patches` | array of strings | `[]` | Extra `--patch <path>` overlay files applied after the profile's own layer, in order. |
+| `host`, `port` | string, int | unset | The `web` profile's `--host` / `--port`; ignored for other profiles. `port = 0` lets the OS pick a port; unset leaves it to the profile (3080). |
+| `trusted_hosts` | array of strings | `[]` | Repeatable `--trusted-host` authorities for the web profile's browser-trust fence. |
+| `resume_flag` | string | `""` | The app's flag for reopening a conversation on restart (e.g. `"--resume"`). Empty disables resume: neither shipped profile accepts one. |
+| `extra_args` | array of strings | `[]` | Appended verbatim after every flag agent-deck derives. |
 
 ## [hermes] Section
 
@@ -736,6 +776,14 @@ recovery_turn = true        # send one bounded recovery prompt after a conductor
 | `need_retire_cycles` | int | `3` | An unanswered `NEED:` / `[urgent]` / `URGENT:` heartbeat line is forwarded on cycles 1..N-1, replaced once on cycle N by `STILL BLOCKED (N cycles, no reply): <line>`, then dropped until it disappears from a reply. A cycle counts only once the bridge delivered that reply (`tier-filter --ack`), so a channel outage never retires a line unseen. Counts persist on disk (`runtime/human-outbox/<conductor>.need.json`). |
 | `permission_ask` | bool | `true` | Claude conductors (#1358): `conductor setup` writes the mutating agent-deck commands (`session send`/`start`/`stop`/`set`/`move`/`fork`/`remove`/`switch-account`, `launch`, `add`, `mcp attach`/`detach`) into the conductor's `.claude/settings.json` `permissions.ask`. Ask rules prompt in every permission mode, including auto mode. `false` writes no ask list and removes the entries setup wrote before, keeping any you added (a rule of yours that is identical to one of the managed entries, such as `Bash(agent-deck session send *)`, counts as managed and is removed too; write a narrower rule such as `Bash(agent-deck session send prod-*)` to keep a prompt for it); the commands stay off the allow list, so the default mode still prompts for them and auto mode leaves them to its classifier. Takes effect on the next `conductor setup`. |
 | `recovery_turn` | bool | `true` | After an actual start or restart of a Claude or Codex conductor (#2518), agent-deck types one bounded recovery prompt (drain the durable inbox, reconcile saved state with live children, continue only authorized unfinished work) once the composer is empty. It is sent at most once per spawn and never retried; when it cannot be sent safely the CLI prints a warning instead. Set `false` to skip it and wake conductors yourself. Hermes and Pi conductors never get it (warning only). |
+| `enabled` | bool | none | Deprecated and ignored; still accepted so old configs load. |
+| `heartbeat_interval` | int | unset (off) | Minutes between heartbeat checks; unset or `0` turns them off. |
+| `github_watcher.enabled`, `github_watcher.mode` | bool, string | `false`, `"log"` | The opt-in GitHub event watcher in `conductor/gh-watcher/` (#2134): `enabled` lets `conductor/setup.sh` install it; `mode` is `"log"` or `"dispatch"`. |
+| `telegram.token`, `telegram.user_id` | string, int | none | `[conductor.telegram]`: the bot token from @BotFather and the one user the bot obeys. |
+| `slack.bot_token`, `slack.app_token`, `slack.channel_id`, `slack.listen_mode`, `slack.allowed_user_ids`, `slack.allow_all_users`, `slack.default_conductor` | | none | `[conductor.slack]`: bot token (`xoxb-...`), Socket Mode app token, channel, when to respond (mentions or all), who may command it, and where unprefixed messages go. |
+| `discord.bot_token`, `discord.guild_id`, `discord.channel_id`, `discord.user_id`, `discord.listen_mode`, `discord.ignore_replies_to_others` | | none | `[conductor.discord]`: bot token, server, channel, the one user it obeys, when to respond, and whether to skip replies addressed to others. |
+| `mattermost.server_url`, `mattermost.bot_token`, `mattermost.channel_id`, `mattermost.user`, `mattermost.listen_mode`, `mattermost.allow_insecure_http` | | none | `[conductor.mattermost]`: server base URL, bot token, channel (empty: direct messages), the one person the bot obeys, what to respond to, and whether a plain-http server off localhost is allowed. |
+| `profiles` | []string | `[]` | Deprecated: kept for old configs and ignored; conductors are found through their `meta.json`. |
 
 > **Note:** Each conductor's `heartbeat.sh` honors `[conductor].dir` and self-heals — when you change `dir`, the script content is auto-refreshed by the migration that runs on the next `agent-deck conductor list` / `status` / `setup` / `teardown`. The surface that goes **stale** is the daemon, not the script: the launchd heartbeat plist (and the Linux systemd unit) bakes absolute script/log paths at install time and is regenerated only by `agent-deck conductor setup`. After changing `dir`, re-run `agent-deck conductor setup <name>` per conductor to regenerate and reload the daemon. (A `conductor migrate-dir` helper to automate this is planned.) A `conductor list`/`status` after a dir change will flag a stale heartbeat daemon in its `[migrated]` output.
 
@@ -821,7 +869,7 @@ auto_update = false           # Offer to install on TUI startup
 auto_update_remotes = true    # Keep older remotes on the controller's version (false opts out)
 auto_install = true           # Install unattended (TUI check + timer)
 auto_restart = true           # Restart in place after an install
-check_enabled = true          # Check on startup
+check_enabled = true          # Automatic update checks and installs (false = none)
 check_interval_hours = 24     # Legacy throttle for the byte-pushing sweep only
 check_interval = "90s"        # How often every daemon/TUI polls GitHub for a new release
 sweep_remotes = false         # Push bytes to remotes after an install (default: nudge instead)
@@ -835,16 +883,16 @@ notify_in_cli = true          # Show in CLI commands
 | `auto_update` | bool | `false` | Offer to install an available update (Y/n prompt) before the TUI opens. |
 | `auto_install` | bool | `true` | Install an available update unattended, from the TUI's periodic check and from the `agent-deck update --install-timer` job (launchd on macOS, systemd on Linux). `false` opts out; `agent-deck update` then only runs by hand. |
 | `auto_restart` | bool | `true` | Once a newer binary is on disk, re-exec the running process in place (TUI: from the home screen when no dialog or session action is in flight; `web --no-tui` and daemons: at an idle point). `false` keeps the "installed, press ctrl+t to restart" notice instead. |
-| `check_enabled` | bool | `true` | Enable startup update checks. |
+| `check_enabled` | bool | `true` | Automatic update checks and installs. `false` turns off every automatic path (TUI, `web --no-tui`, `notify-daemon`, the daily timer, remote nudges, timer heal, remote sweep); `agent-deck update` still works. A `config.toml` that does not parse, or that agent-deck cannot reach (a config dir it cannot search, an unknown `HOME`), keeps them off too, until it can be read. The key is per host: what a controller pushes to its remotes follows the controller's `[updates]`, not the remote's. There is one daily timer per user, and it reads one `config.toml`: with a custom absolute `XDG_CONFIG_HOME`, `--install-timer` and a new install write it into the timer's environment (systemd `Environment=`, launchd `EnvironmentVariables`). With `false` (or an unreadable file), the automatic runs that still happen (the TUI and `web --no-tui` once per process, the timer's own run, notify-daemon start and `--ensure-timer`) check and install nothing, but when the installed timer reads another `config.toml` that does not turn updates off (for example `~/.config/agent-deck/config.toml` while you use a custom `XDG_CONFIG_HOME`, or the reverse), they rewrite its service (or plist) so it reads this one, keeping a backup of the old file; nothing else changes, and an inactive timer stays inactive. An automatic run never points the timer away from a `config.toml` that turns updates off; with updates on, the heal only adds a custom `XDG_CONFIG_HOME` to a timer that has none. `manage_timer = false`, a dev build and a test, CI or script-driven process leave the timer as it is; on macOS the timer's own run never rewrites its loaded plist (it would unload itself), so the next run outside it does. To choose by hand, run `agent-deck update --install-timer` from the environment you want, or remove the timer with `--uninstall-timer`. A value with a newline, another control character, a Unicode noncharacter or bytes that are not UTF-8 is refused and nothing is written. The other background services agent-deck writes (the notify daemon, the conductor bridge and heartbeat, and the standing-orders tick) carry a custom absolute `XDG_CONFIG_HOME` the same way, so they read the same `config.toml` as the run that set them up; With `false`, the same automatic runs also point one written by an older version (notify daemon, conductor heartbeat, standing-orders tick) that reads another, updates-on `config.toml` at this one: one `XDG_CONFIG_HOME` line or entry is added, the old file is kept as a backup, nothing is installed; systemd reloads and restarts only a unit that is running, launchd reloads only a loaded plist (never from inside that job, never from the Background domain). The timer check also reads the service's `<unit>.d/*.conf` drop-ins in the user unit dir, and a repoint moves a drop-in that overrides `XDG_CONFIG_HOME` to a backup. After turning updates off under a custom config folder, run `agent-deck conductor setup` once from that environment, so every service is written fresh, then restart the notify daemon so it picks up the new environment (Linux: `systemctl --user restart agent-deck-transition-notifier`; macOS: `launchctl kickstart -k gui/$(id -u)/com.agentdeck.transition-notifier`). With `false`, an active hand-made `agentdeck-autoupdate.timer` in `~/.config/systemd/user` whose service reads another, updates-on `config.toml` is stopped (`systemctl --user disable --now`, its files kept), since it cannot be pointed at this one; and an updates-on run that repairs a timer whose pinned binary is gone keeps the `XDG_CONFIG_HOME` the old service passed when that `config.toml` turns updates off. |
 | `check_interval_hours` | int | `24` | Hours between runs of the legacy byte-pushing sweep (`auto_update_remotes`'s throttle). Unrelated to `check_interval` below. |
 | `check_interval` | duration string | `"90s"` | How often every agent-deck daemon/TUI polls the GitHub releases endpoint for a new release. The poll is a conditional GET (`If-None-Match` against the last seen `ETag`): when nothing has changed, GitHub answers `304 Not Modified`, which does not spend the caller's API rate limit, so a short interval stays cheap between releases. A release is normally installed within one interval of publishing (plus install time), not on the next restart or the next daily timer run. |
 | `sweep_remotes` | bool | `false` | Push the controller's binary bytes onto every configured remote after an unattended install (the pre-nudge model, see "Nudging remotes" below). Off by default: remotes are nudged instead and pull the release themselves. `agent-deck remote update <host>` is unaffected either way — it always pulls onto the named remote by hand. |
-| `manage_timer` | bool | `true` | Let agent-deck install and heal its own update timer (launchd on macOS, systemd `--user` on Linux) without a separate `update --install-timer`: `update --unattended` (the timer, the TUI's install run, a controller's nudge), the TUI's periodic check (once per process), the notify daemon at start (once) and `remote update` (the remote's `update --ensure-timer`) install it where none is active, re-enable an inactive one and migrate a hand-made `agentdeck-autoupdate.timer` (see "Timer" below). Skipped on a host without a systemd user session or launchd GUI domain, for a binary outside an install directory (a dev build), and in a test, CI or script-driven process; on macOS the automatic path never replaces a loaded plist. `false` leaves the timer to `update --install-timer` / `--uninstall-timer` by hand (an uninstall with this on says the next run puts it back). |
+| `manage_timer` | bool | `true` | Let agent-deck install and heal its own update timer (launchd on macOS, systemd `--user` on Linux) without a separate `update --install-timer`: `update --unattended` (the timer, the TUI's install run, a controller's nudge), the TUI's periodic check (once per process), the notify daemon at start (once) and `remote update` (the remote's `update --ensure-timer`) install it where none is active, re-enable an inactive one and migrate a hand-made `agentdeck-autoupdate.timer` (see "Timer" below). Skipped on a host without a systemd user session or launchd GUI domain, for a binary outside an install directory (a dev build), and in a test, CI or script-driven process; on macOS the automatic path never replaces a loaded plist, except to point the timer at another `config.toml` as `check_enabled` describes (with a backup, never from inside the timer's own run). `false` leaves the timer to `update --install-timer` / `--uninstall-timer` by hand (an uninstall with this on says the next run puts it back). |
 | `notify_in_cli` | bool | `true` | Show updates in CLI (not just TUI). |
 
 **Nudging remotes instead of pushing bytes.** With `sweep_remotes` at its default of `false`, an unattended install (or a "nothing to install, already current" run) tells every configured remote to check for the release right now, over the same SSH connection `remote list`/`remote update` already use: `agent-deck update --check-now` runs on the remote, backgrounded (`nohup … & disown`) so the controller never waits on the remote's own download and never transfers any release bytes to it. A remote whose last known version predates `--check-now` (anything before this feature, e.g. v1.16.14/v1.16.15) gets the compatibility fallback instead — a blocking `agent-deck update --unattended` on that remote — so the bytes are still fetched BY the remote either way. Either path is best-effort: a remote that cannot be reached is reported (`agent-deck update`'s own output lists one line per remote) and never fails the local install. Set `sweep_remotes = true` to restore the old behavior of the controller pushing a verified binary onto every remote directly.
 
-**Timer.** `agent-deck update --install-timer` schedules `agent-deck update --unattended --trigger timer` once a day: a launchd agent (`~/Library/LaunchAgents/com.agentdeck.autoupdate.plist`, 07:MM local time with a minute drawn at random at install time, since launchd has no `RandomizedDelaySec`) on macOS, or a systemd user timer (`agent-deck-autoupdate.timer`, `OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`) on Linux. This daily run is now a backstop, not the primary path: any long-running agent-deck process (an open TUI, `web --no-tui`, `notify-daemon`) already polls every `check_interval` on its own and installs the moment a release appears. The unattended run honours `auto_install`, never runs Homebrew, takes `<cache dir>/update.lock` so it cannot collide with another run (single-flight; a run whose holder process has died is detected and the lock recovered automatically), and afterwards nudges every configured remote (falling back to a blocking pull for one that predates the nudge) and, only with `sweep_remotes` on, also runs the old push-based sweep. A hand-made `agentdeck-autoupdate.timer`/`.service` pair (no hyphen, found in `~/.config/systemd/user` or wherever `systemctl --user cat` says it lives) is reported as kind `systemd-legacy` with `legacy_unit`, never as "not installed", and `--install-timer` or the automatic heal (`manage_timer`) migrates it: the canonical pair is written, enabled and verified first, then the legacy timer is disabled (`systemctl --user disable --now`) and both legacy files are moved to `<file>.bak-agentdeck-<UTC timestamp>` beside them; one line is printed (`migrated legacy timer agentdeck-autoupdate.timer -> agent-deck-autoupdate.timer`). An active timer whose unit files match what this binary would write is left alone, so `--install-timer` and `--ensure-timer` are idempotent (on macOS the plist's existing minute is kept). The automatic heal never rewrites an active canonical timer, so an owner's edit to it survives; it rewrites the pair only when the service is missing or pins a binary that is gone, and every rewrite moves the replaced file to a `.bak-agentdeck-<UTC timestamp>` backup first. A legacy unit in a directory this user cannot write is stopped if active and otherwise left in place with a note, and a lone legacy `.service` is backed up like the pair. `--timer-status [--json]`, `--ensure-timer [--json]`, `--uninstall-timer` and `--dry-run` round it out; `agent-deck update --check --json` reports the timer state alongside these settings, plus `remote_nudges` (each configured remote's latest nudge: `remote`, `asked_version`, `ok`, `outcome` nudged/fallback/failed, `error`, `at`, from `runtime/remote-nudges.json`; omitted on a host that never nudged), `on_disk` (the version of the binary at the executable's path) and `running_tuis` (every open TUI's pid, version, `outdated`, `ticking`, `attached`, `attached_since`, `restart_state` and `block_reason`, from the heartbeat each TUI writes to `<cache dir>/tui/<pid>.json`; while a TUI is attached to a session its loop does not tick, so a worker off the loop keeps the file fresh and reports `attached: true` with `ticking: false`, and auto-update resumes on detach; not ticking and not attached means hung). Every unattended run also appends to `<cache dir>/update.log` (trigger, pid, ppid, launchd service, version on each line). On macOS the run re-registers the `com.agentdeck.*` launch agents that run the binary, except the one it runs inside itself, which goes to `<cache dir>/launchd-rebootstrap-pending.json` for the next run outside it (or is settled by that service itself when launchd starts it again on the new binary, as the notify daemon does at start); an agent that was booted out and never came back is kept there too (with its attempts) and retried by every later run, and `agent-deck update --check --json` lists the marker as `pending_launch_agents` (label, reason, since, attempts, last_error, and `disabled: true` with reason `disabled` for an agent launchd has disabled). An agent on launchd's disabled list (`launchctl print-disabled gui/<uid>`) is never booted out, bootstrapped or kept pending: the run prints one line with the `launchctl enable gui/<uid>/<label>` command that brings it back and drops any marker entry for it. **Stale PATH copies.** An older `agent-deck` earlier on `PATH` than the binary that updates (for example a root-owned `/usr/local/bin/agent-deck` symlink to an old build in front of `~/.local/bin`) keeps shells, hooks and scripts on the old release. `agent-deck update` after an interactive or `--version` install, `update --check`, `doctor` and a TUI that restarted into a new version each print one warning per copy with its path, symlink target, both versions and the fix: the `rm` command (with `sudo` when its directory is not writable by you, and only the symlink is removed), or for a copy that looks package-managed (Homebrew, Nix, asdf, mise, snap, `/usr/bin`) removing or upgrading it with that package manager, or the `export PATH=...` line that puts the updated binary first. `update --unattended` does not scan: the timer and a controller's nudge run with their own PATH, not your shell's. `update --check --json` and `doctor --json` list them as `shadowed_by` (`path`, `target`, `version`, `installed`, `installed_path`, `installed_on_path`, `needs_sudo`, `remove`, `reorder`, `managed_by`). Copies of the same or a newer version are not reported; the same file reached through two PATH entries is listed once. Version probes are bounded (10 s each, 15 s per scan); a copy not probed in time shows as unknown version. On Windows the scan finds nothing (it looks for executable permission bits). agent-deck never removes or replaces a copy itself.
+**Timer.** `agent-deck update --install-timer` schedules `agent-deck update --unattended --trigger timer` once a day: a launchd agent (`~/Library/LaunchAgents/com.agentdeck.autoupdate.plist`, 07:MM local time with a minute drawn at random at install time, since launchd has no `RandomizedDelaySec`) on macOS, or a systemd user timer (`agent-deck-autoupdate.timer`, `OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`) on Linux. This daily run is now a backstop, not the primary path: any long-running agent-deck process (an open TUI, `web --no-tui`, `notify-daemon`) already polls every `check_interval` on its own and installs the moment a release appears. The unattended run honours `auto_install`, never runs Homebrew, takes `<cache dir>/update.lock` so it cannot collide with another run (single-flight; a run whose holder process has died is detected and the lock recovered automatically), and afterwards nudges every configured remote (falling back to a blocking pull for one that predates the nudge) and, only with `sweep_remotes` on, also runs the old push-based sweep. A hand-made `agentdeck-autoupdate.timer`/`.service` pair (no hyphen, found in `~/.config/systemd/user` or wherever `systemctl --user cat` says it lives) is reported as kind `systemd-legacy` with `legacy_unit`, never as "not installed", and `--install-timer` or the automatic heal (`manage_timer`) migrates it: the canonical pair is written, enabled and verified first, then the legacy timer is disabled (`systemctl --user disable --now`) and both legacy files are moved to `<file>.bak-agentdeck-<UTC timestamp>` beside them; one line is printed (`migrated legacy timer agentdeck-autoupdate.timer -> agent-deck-autoupdate.timer`). An active timer whose unit files match what this binary would write is left alone, so `--install-timer` and `--ensure-timer` are idempotent (on macOS the plist's existing minute is kept). The automatic heal never rewrites an active canonical timer, so an owner's edit to it survives; it rewrites the pair only when the service is missing, pins a binary that is gone, or does not carry this run's custom `XDG_CONFIG_HOME`, and every rewrite moves the replaced file to a `.bak-agentdeck-<UTC timestamp>` backup first. A legacy unit in a directory this user cannot write is stopped if active and otherwise left in place with a note, and a lone legacy `.service` is backed up like the pair. `--timer-status [--json]`, `--ensure-timer [--json]`, `--uninstall-timer` and `--dry-run` round it out; `agent-deck update --check --json` reports the timer state alongside these settings, plus `remote_nudges` (each configured remote's latest nudge: `remote`, `asked_version`, `ok`, `outcome` nudged/fallback/failed, `error`, `at`, from `runtime/remote-nudges.json`; omitted on a host that never nudged), `on_disk` (the version of the binary at the executable's path) and `running_tuis` (every open TUI's pid, version, `outdated`, `ticking`, `attached`, `attached_since`, `restart_state` and `block_reason`, from the heartbeat each TUI writes to `<cache dir>/tui/<pid>.json`; while a TUI is attached to a session its loop does not tick, so a worker off the loop keeps the file fresh and reports `attached: true` with `ticking: false`, and auto-update resumes on detach; not ticking and not attached means hung). Every unattended run also appends to `<cache dir>/update.log` (trigger, pid, ppid, launchd service, version on each line). On macOS the run re-registers the `com.agentdeck.*` launch agents that run the binary, except the one it runs inside itself, which goes to `<cache dir>/launchd-rebootstrap-pending.json` for the next run outside it (or is settled by that service itself when launchd starts it again on the new binary, as the notify daemon does at start); an agent that was booted out and never came back is kept there too (with its attempts) and retried by every later run, and `agent-deck update --check --json` lists the marker as `pending_launch_agents` (label, reason, since, attempts, last_error, and `disabled: true` with reason `disabled` for an agent launchd has disabled). An agent on launchd's disabled list (`launchctl print-disabled gui/<uid>`) is never booted out, bootstrapped or kept pending: the run prints one line with the `launchctl enable gui/<uid>/<label>` command that brings it back and drops any marker entry for it. **Stale PATH copies.** An older `agent-deck` earlier on `PATH` than the binary that updates (for example a root-owned `/usr/local/bin/agent-deck` symlink to an old build in front of `~/.local/bin`) keeps shells, hooks and scripts on the old release. `agent-deck update` after an interactive or `--version` install, `update --check`, `doctor` and a TUI that restarted into a new version each print one warning per copy with its path, symlink target, both versions and the fix: the `rm` command (with `sudo` when its directory is not writable by you, and only the symlink is removed), or for a copy that looks package-managed (Homebrew, Nix, asdf, mise, snap, `/usr/bin`) removing or upgrading it with that package manager, or the `export PATH=...` line that puts the updated binary first. `update --unattended` does not scan: the timer and a controller's nudge run with their own PATH, not your shell's. `update --check --json` and `doctor --json` list them as `shadowed_by` (`path`, `target`, `version`, `installed`, `installed_path`, `installed_on_path`, `needs_sudo`, `remove`, `reorder`, `managed_by`). Copies of the same or a newer version are not reported; the same file reached through two PATH entries is listed once. Version probes are bounded (10 s each, 15 s per scan); a copy not probed in time shows as unknown version. On Windows the scan finds nothing (it looks for executable permission bits). agent-deck never removes or replaces a copy itself.
 
 **When the automatic paths stay quiet.** `auto_install` and `auto_restart` are for a person's deck. Neither fires, whatever the config says, when the process runs under `go test`, when `AGENTDECK_SKIP_UPDATE_CHECK` is set, when `CI` is truthy, when an `AGENTDECK_TEST_*` marker is in the environment, or (TUI only) when stdin or stdout is not a terminal. Headless daemons (`web --no-tui`, `remote-agent`) keep their idle-point restart for real deployments but honour the same environment markers. The reason is logged once at startup (`auto_update_suppressed`), the banner then offers the keys instead of promising a restart, and `ctrl+y` / `ctrl+t` and the explicit `agent-deck update` commands keep working. Scripts that drive `agent-deck` and must never see an unattended install set `AGENTDECK_SKIP_UPDATE_CHECK=1`; the repository's CI workflows do so once per workflow.
 
@@ -1012,6 +1060,42 @@ agent-deck config set display.default_filter active --json
 | `include_cwd_prefix` | bool | `true` | Show the working-directory prefix (`[<cwd-basename>]`) on session rows/titles. Set `false` to show only the session title. (v1.9.46) |
 | `title_format` | string | `""` | Template for the outer terminal window/tab title using `{group}`, `{project}`, and `{name}` placeholders (e.g. `"{group}/{name}"`). Re-renders live on rename and move-to-group. When unset, the historical `[<project>] <name>` format (and the `include_cwd_prefix` toggle) applies; when set, it takes precedence over `include_cwd_prefix`. |
 
+## [preview] Section
+
+What the TUI's preview pane shows.
+
+```toml
+[preview]
+show_output = true
+show_notes = false
+show_analytics = false
+notes_output_split = 0.33
+
+[preview.analytics]
+show_context_bar = true
+show_tokens = false
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `show_output` | bool | `true` | Terminal output (and the launch animation) in the preview pane. |
+| `show_notes` | bool | `false` | The session notes section. |
+| `show_analytics` | bool | `false` | The analytics panel for Claude sessions. |
+| `notes_output_split` | float | `0.33` | Share of the pane reserved for notes when output is shown too (0.1-0.9). |
+| `analytics.show_context_bar` | bool | `true` | Context window usage bar. |
+| `analytics.show_tokens` | bool | `false` | Token breakdown (in, out, cache, total). |
+| `analytics.show_cost` | bool | `false` | Estimated cost. |
+| `analytics.show_session_info` | bool | `false` | Duration, turns and start time. |
+| `analytics.show_tools` | bool | `false` | Top tool calls. |
+
+## [terminal] Section
+
+Sequences agent-deck writes to your own terminal, outside tmux.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `iterm_badge` | bool | `false` (opt-in) | Sets the iTerm2 badge to the attached session's title while attached and follows Claude renames. No-op outside iTerm2. `AGENTDECK_ITERM_BADGE=1`/`0` overrides it. |
+
 ## [ui] Section
 
 TUI behavior settings, including new-session tool picker visibility (TUI + web). The picker keys are display filters only — CLI launch and existing sessions are unaffected.
@@ -1038,6 +1122,7 @@ active_includes_idle = true                   # Opt IN: active-on-top view keeps
 | `new_session_enter_advances` | bool | `false` | Controls what **Enter** does in the new-session dialog. Default `false`: Enter **creates** the session from any row with the defaults already filled in (an empty name becomes the folder name); Tab/↓ move between rows, and a wrong required field takes focus with the reason. Set `true` to walk the form instead: Enter advances to the next row and only the trailing **[ Create session ]** button creates. **Ctrl+S** creates from any field in both modes. |
 | `attach_on_create` | bool | `false` | When `true`, creating a session in the TUI (`n` new-session dialog) **immediately attaches** to the new session's pane instead of only moving the cursor to it — "instantly open". Default `false`: today's select-only behavior (press **Enter** to attach). Does not affect the CLI; `agent-deck add` / `session start` attach only with an explicit `--attach`. |
 | `active_includes_idle` | bool | `false` | Changes what the active-on-top view (`t`) treats as active. Default `false`: running, waiting and starting sessions sit on top and idle sessions sink below the `idle / done` divider. When `true` (#2452), an idle session whose tmux pane is still alive stays on top too, so the sessions you are juggling no longer jump to the bottom each time one goes idle; only sessions without a live pane (stopped, error, queued) sink, the divider reads `stopped / done`, and a group repeated below it is suffixed `(stopped)`. Pins still win over the split, and the populated-on-top view is unaffected. Read at startup. TUI only: the CLI and web UI have no active-on-top view. |
+| `remote_session_refresh_secs` | int | `15` | How often the TUI re-fetches each remote's session list over SSH, in seconds (5-300). |
 
 Filters compose: `hidden_tools` is applied first, then `show_only_installed_tools` (when enabled).
 
@@ -1122,6 +1207,24 @@ Always pre-trusted, whatever the keys say: folders agent-deck creates itself (co
 - An install is **existing** when it has a `config.toml` or a profile store (`profiles/<any>/state.db` or `sessions.json`, XDG or `~/.agent-deck`) that an older release created. Its unset switches keep the old value `true`. On the first interactive start (a terminal command or the TUI) after the update, each unset switch is written into `config.toml` once, as one line under its table (the rest of the file is kept as it is; the previous file is `config.toml.bak`), and a one-time notice says so. Without a `config.toml` nothing is created. Daemons, hooks, scripts and the auto-update restart never edit the file; they resolve the same values from the install kind.
 - An install is **new** when this release creates its first `config.toml` or `state.db`. Its unset switches are `false`.
 - An explicit value always wins. To turn a kept value off, set it to `false`.
+
+## [secrets] Section
+
+Where `agent-deck secret set` stores values that env maps refer to as `secret:NAME` (guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md)).
+
+```toml
+[secrets]
+backend = "auto"   # auto | file | keychain | libsecret
+
+[tools.codex]
+env = { OPENAI_API_KEY = "secret:openai" }
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `backend` | string | `"auto"` | `auto`: macOS Keychain when the `security` command exists, Linux Secret Service when `secret-tool` exists and a D-Bus session is running, else `file`. `file`: `<profile dir>/secrets/values.json`, mode 0600 in a 0700 dir, not encrypted. `keychain` / `libsecret`: always that store (an error when its command is missing). Applies to new values; a value keeps the store it was written to until set again. |
+
+An env value that is exactly `secret:NAME` is resolved at session start in `[tools.X].env`, `[groups.X.claude].env`, `[conductors.X.claude].env`, a conductor's `meta.json` env and `session restart --env`. Not in `[mcps.X].env`, `[docker] environment_values` or `env_file` contents (passed on as literal text).
 
 ## [global_search] Section
 
@@ -1233,7 +1336,7 @@ wake_on = ["urgent", "info"]     # restores a wake per recorded turn for this co
 | `max_text_bytes` | int | `600` | Bytes of the child's final assistant text carried on a record (`text`); clipped on a rune boundary with `…`. Hard ceiling 2048. |
 | `info_digest_minutes` | int | `15` | Reserved for the info digest: an idle parent with info waiting longer than this gets one digest wake. `0` disables the digest. |
 | `question_wakes` | bool | `true` | Treat a parent-facing question (last line ends with `?`, or a `NEED:`/`QUESTION:`/`ASK:` line) as urgent. |
-| `wake_parents` | bool | `false` | Lets a record whose tier is in `wake_on` wake an idle Claude-compatible parent that is not a conductor (#3131): for ordinary sessions that orchestrate children (a coordinator that launches workers and ends its turn to wait). Same gate as a conductor wake: the parent must be idle (re-probed), wakes to one parent within 500 ms collapse to one, a wake never types over text a person left in the parent's input box (it waits, then skips the wake and leaves the text alone), and a wake into a parent that is not a conductor is also skipped while it shows a menu or a permission dialog (`--require-input-prompt`); the record still arrives on the next turn. The info digest stays conductor-only. A parent running the `codex` tool is covered too (#3165); a custom tool with `compatible_with = "codex"` is not, because agent-deck cannot read its input box, so a wake could be submitted over a half-written message: Codex has no prompt-time inbox drain, so its wake line ends with "run `agent-deck inbox drain --json <its id>` for the details" in place of "details are in this turn's context", and the records reach it only through that drain, which consumes them (a second drain returns `[]`). Every wake typed into a Codex pane, a conductor's included, runs the `--require-input-prompt` guard: it is skipped while a Codex approval or any menu is open, or while no idle prompt shows, so a wake never answers an approval. With it on, a `codex` sub-session that launches workers is also recorded as their `reports_to`; that is decided at launch, so turning `wake_parents` off later leaves those workers' records in the Codex session's inbox for a manual `inbox drain`. A shell or other harness is never woken. Off by default because a wake starts a turn (and costs tokens) in a session a person may be using. Set it in `[inbox]`; a per-conductor block does not apply to non-conductors. |
+| `wake_parents` | bool | `false` | Lets a record whose tier is in `wake_on` wake an idle Claude-compatible parent that is not a conductor (#3131): for ordinary sessions that orchestrate children (a coordinator that launches workers and ends its turn to wait). Same gate as a conductor wake: the parent must be idle (re-probed), wakes to one parent within 500 ms collapse to one, a wake never types over text a person left in the parent's input box (it waits, then skips the wake and leaves the text alone), and a wake into a parent that is not a conductor is also skipped while it shows a menu or a permission dialog (`--require-input-prompt`); the record still arrives on the next turn. With `send_transport = "auto"` a wake into a Claude parent goes over its messaging socket when one resolves (#3389), so nothing is typed into its input box; it is typed, with those guards, only when there is no socket. The info digest stays conductor-only. A parent running the `codex` tool is covered too (#3165); a custom tool with `compatible_with = "codex"` is not, because agent-deck cannot read its input box, so a wake could be submitted over a half-written message: Codex has no prompt-time inbox drain, so its wake line ends with "run `agent-deck inbox drain --json <its id>` for the details" in place of "details are in this turn's context", and the records reach it only through that drain, which consumes them (a second drain returns `[]`). Every wake typed into a Codex pane, a conductor's included, runs the `--require-input-prompt` guard: it is skipped while a Codex approval or any menu is open, or while no idle prompt shows, so a wake never answers an approval. With it on, a `codex` sub-session that launches workers is also recorded as their `reports_to`; that is decided at launch, so turning `wake_parents` off later leaves those workers' records in the Codex session's inbox for a manual `inbox drain`. A shell or other harness is never woken. Off by default because a wake starts a turn (and costs tokens) in a session a person may be using. Set it in `[inbox]`; a per-conductor block does not apply to non-conductors. |
 | `journal_keep` | int | `256` | Lines kept per child in the turn journal (`agent-deck inbox stats` reads the counters, the journal is the per-turn history). |
 
 Measure the effect with `agent-deck inbox stats self` (or `--all`): records by tier, turns suppressed as noise or duplicates, wakeups fired and withheld, bytes injected.
@@ -1548,6 +1651,7 @@ options = { "history-limit" = "50000" }   # raw tmux options, applied after agen
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `socket_name` | string | `""` | tmux `-L <name>` selector for every agent-deck spawn. Empty shares the user's default server at `$TMUX_TMPDIR/tmux-<uid>/default`. Set it to isolate agent-deck onto its own tmux server, so its global option and key-binding writes never touch the user's interactive tmux, and a `tmux kill-server` in a shell cannot take managed sessions down. Captured per session at creation time — changing it later does **not** migrate existing sessions. CLI `--tmux-socket <name>` wins over this value. See "Socket Isolation" in docs/guide/sessions.md. |
+| `indic_zero_width_marks` | bool | see the description | Gives Indic spacing vowel signs zero width on the tmux server so glibc tmux lays out Hindi, Bengali or Tamil text the way Claude Code does (#2334). Applied only on tmux versions that support it. |
 | `binaries` | table | — | tmux binary per `-L` socket name, e.g. `binaries = { deck36 = "/usr/local/opt/tmux-3.6/bin/tmux" }`. agent-deck runs that binary for every call on that socket (commands, new-session, attach, control pipes, the version probe that gates `indic_zero_width_marks`). Other sockets and the default server run `tmux` from PATH. A tmux client only talks to a server of its own version (a 3.4 client gets "server exited unexpectedly" from a 3.6a server), so this lets a newer tmux serve one socket while older servers keep running. Move a stopped session there with `agent-deck session set <id> tmux-socket <name>`, then start it. Name the file exactly `tmux`, in a directory of its own: that directory goes first on PATH in the socket's panes so a bare `tmux` there reaches the right server (config load warns otherwise). |
 | `mouse` | bool | `true` | `false` never sets tmux `mouse on`, so the terminal emulator keeps raw control of mouse events — required by the VS Code Linux integrated terminal for click-drag selection. Applies both at session creation and on the reconnect configuration pass. |
 | `inject_status_line` | bool | `true` | `false` leaves the tmux status bar alone, and also disables agent-deck's global tmux notification bar and key bindings, so the runtime stops mutating global tmux options. |
@@ -1645,11 +1749,9 @@ Share MCP processes across sessions via Unix sockets.
 ```toml
 [mcp_pool]
 enabled = false             # Enable socket pooling
-auto_start = true           # Start pool on launch
 pool_all = false            # Pool ALL MCPs
 exclude_mcps = []           # Exclude from pool_all
 fallback_to_stdio = true    # Fallback if socket fails
-show_pool_status = true     # Show 🔌 indicator
 ```
 
 | Key | Type | Default | Description |
@@ -1658,6 +1760,10 @@ show_pool_status = true     # Show 🔌 indicator
 | `pool_all` | bool | `false` | Pool all available MCPs. |
 | `exclude_mcps` | array | `[]` | MCPs to exclude when `pool_all=true`. |
 | `fallback_to_stdio` | bool | `true` | Use stdio if socket unavailable. |
+| `auto_start` | bool | | Deprecated, no effect (see below). |
+| `show_pool_status` | bool | | Deprecated, no effect (see below). |
+
+**Deprecated, no effect:** `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand` and `socket_wait_timeout` still load but change nothing (the pool starts whenever `enabled = true`, and quitting the TUI asks whether to stop it). Loading a config that sets one logs a `config_key_ignored` warning; remove them.
 
 **Benefits:** 30 sessions x 5 MCPs = 150 processes -> 5 shared processes (90% memory savings).
 
@@ -1805,7 +1911,7 @@ command = "my-ai-assistant"
 icon = "🧠"
 busy_patterns = ["thinking...", "processing..."]
 env_file = "~/.my-ai.env"
-env = { API_KEY = "token", BASE_URL = "https://api.example.com" }
+env = { API_KEY = "secret:my-ai", BASE_URL = "https://api.example.com" }   # secret:NAME: stored with `agent-deck secret set my-ai`
 # Optional: resume the same conversation after restart / reboot
 resume_flag = "--resume"
 # session_id_env = "MY_AI_SESSION_ID"   # optional live capture into tmux env
@@ -1847,6 +1953,20 @@ All `env_file` and `env_files` path values support the following formats:
 | Relative path | `.env`, `config/.env` | Resolved relative to the session's working directory. Sourced only when that folder is trusted under [`[security]`](#security-section) (always true on an install from before v1.16.34, where `auto_trust_folders` stays on); otherwise skipped with a pane warning |
 
 Environment variable expansion (`$HOME`, `$USER`, `${VAR}`, etc.) is applied before determining whether a path is absolute or relative. This means `$HOME/.env` correctly resolves to an absolute path rather than being treated as relative.
+
+## Deprecated Keys
+
+These keys still load, so an older config.toml keeps working and saving the
+config keeps them, but they change nothing. Loading a config that sets one logs
+a `config_key_ignored` warning naming the key. Remove them.
+
+| Key | Why it has no effect |
+|-----|----------------------|
+| `[mcp_pool]` `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand`, `socket_wait_timeout` | The pool starts whenever `enabled = true`; quitting the TUI asks whether to stop it. |
+| `[hermes]` `dashboard_url`, `api_token_env` (also under `[groups.<name>.hermes]` and `[conductors.<name>.hermes]`) | No Hermes dashboard integration reads them. |
+| `[openclaw]` `auto_sync` | Never wired to TUI startup; run `agent-deck openclaw sync`. |
+| `[costs]` `currency` | Costs are always shown in USD. |
+| `[watcher.alerts]` (`enabled`, `channels`, `debounce_minutes`) | No alerts bridge reads it. |
 
 ## Complete Example
 

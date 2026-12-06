@@ -82,6 +82,13 @@ release:
   # draft mode without it makes any workflow re-run collide on the existing tag
   # instead of adopting the draft it created.
   use_existing_draft: true
+  # A re-run adopts the draft a failed run left behind, often with some or
+  # all assets already attached. Without this, uploading an asset that is
+  # already there answers 422 already_exists and fails the re-run, so a
+  # half-done release can never be finished. The release is always an
+  # unpublished draft while GoReleaser uploads (release.yml re-drafts it
+  # first), so replacing the old assets exposes nothing.
+  replace_existing_artifacts: true
   prerelease: auto
   mode: append
   # Must stay equal to the tag: use_existing_draft looks a draft up by release

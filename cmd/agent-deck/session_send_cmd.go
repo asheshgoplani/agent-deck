@@ -1437,6 +1437,12 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
 	requireInputPrompt bool
+	// guardTypedLegOnly lets a guarded send take the Claude messaging
+	// socket when send_transport selects it (issue #3389): the guard then
+	// covers only the typed leg, which a socket refusal still falls back to.
+	// Set only for agent-deck's own wake lines (machineWakeSend); a guarded
+	// send anyone else runs keeps the tmux transport.
+	guardTypedLegOnly bool
 	// guardHold bounds the #1409 hold-and-retry phase: how long an automated
 	// send waits for a non-empty operator draft to clear on its own before
 	// refusing delivery while preserving it.
@@ -1467,6 +1473,7 @@ func sendTuning(noWait, requireInputPrompt bool) sendExecTuning {
 		tun = noWaitSendTuning()
 	}
 	tun.requireInputPrompt = requireInputPrompt
+	tun.guardTypedLegOnly = requireInputPrompt && machineWakeSend()
 	return tun
 }
 
@@ -1517,7 +1524,7 @@ func noWaitSendTuning() sendExecTuning {
 //
 // Steps 1 and 4 are Claude-only: non-Claude tools gate readiness upstream.
 // Step 2 runs for every tool whose composer agent-deck can read: Claude, and
-// Codex since issue #2536 (composerDraftReaderFor).
+// Codex-compatible tools since issue #2536 (composerDraftReaderFor).
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
 	if tun.requireInputPrompt {
@@ -1613,13 +1620,15 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 
 // composerDraftReaderFor returns the composer-draft reader for tool and
 // whether the composer-draft guard (issue #1409) applies to it at all. Claude
-// tools read Claude's composer; Codex reads its last "›" cell (issue #2536).
+// tools read Claude's composer; Codex reads its last "›" cell (issue #2536),
+// and so does a custom compatible_with = "codex" tool: it runs the same Codex
+// TUI, and a conductor of that tool is woken by typed wakes (PR #3323 gap).
 // Other tools have no introspectable composer and stay unguarded.
 func composerDraftReaderFor(tool string) (send.ComposerDraftReader, bool) {
 	switch {
 	case session.IsClaudeCompatible(tool):
 		return send.ComposerDraft, true
-	case tool == "codex":
+	case session.IsCodexCompatible(tool):
 		return send.CodexComposerDraft, true
 	}
 	return nil, false

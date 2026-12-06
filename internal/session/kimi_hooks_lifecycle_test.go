@@ -332,7 +332,8 @@ command = "notify-send Kimi"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o644 {
-		t.Errorf("config permissions = %04o, want preserved 0644", info.Mode().Perm())
+	// qa3: the 0644 file is narrowed to 0600, never kept world-readable.
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("config permissions = %04o, want 0600 (0644 capped)", info.Mode().Perm())
 	}
 }

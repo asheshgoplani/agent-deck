@@ -1,0 +1,73 @@
+# Docs stay in step with the code (tools/docsgen). Fails when:
+#   - docs/reference/cli.md or config-keys.md differ from what the binary and
+#     UserConfig produce now (fix: `make docs`)
+#   - a doc or the agent-deck skill names a command, subcommand or flag the
+#     binary does not have
+#   - a config key is missing from the config reference (beyond the shrinking
+#     baseline in tools/docsgen/undocumented-config-keys.txt)
+#   - a built-in tool has no row in the docs/guide/tools.md table
+# and checks that the website still builds. No path filter, so it can be a
+# required check. Read-only token, no secrets, nothing is deployed here.
+name: Docs sync
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-sync-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs-sync:
+    name: Docs in sync with code
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Get the base branch's config-key baseline (it may only shrink)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          if git show "$BASE_SHA:tools/docsgen/undocumented-config-keys.txt" > "$RUNNER_TEMP/base-baseline.txt" 2>/dev/null; then
+            echo "BASELINE_ARGS=-baseline-base=$RUNNER_TEMP/base-baseline.txt" >> "$GITHUB_ENV"
+          fi
+      - name: Check generated docs and references
+        env:
+          AGENTDECK_SKIP_UPDATE_CHECK: "1"
+        run: go run ./tools/docsgen -check $BASELINE_ARGS
+
+  site-build:
+    name: Website builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install pinned Hugo (sha256-checked)
+        run: scripts/install-hugo.sh "$RUNNER_TEMP/bin"
+      - name: Build the site
+        run: |
+          go run ./tools/docsgen -site "$RUNNER_TEMP/site"
+          "$RUNNER_TEMP/bin/hugo" --source "$RUNNER_TEMP/site" --destination "$RUNNER_TEMP/public" --minify --panicOnWarning
+      - name: Check internal links, anchors, assets, and buttons
+        run: python3 scripts/check-site-links.py "$RUNNER_TEMP/public"
+      - name: CSP lets pages send data only to the configured provider
+        run: scripts/check-site-csp.sh "$RUNNER_TEMP/bin/hugo" "$RUNNER_TEMP/site" "$RUNNER_TEMP/csp"

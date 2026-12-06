@@ -37,9 +37,6 @@ const (
 // TierThresholdInstant is the max size for instant tier (100MB)
 const TierThresholdInstant = 100 * 1024 * 1024
 
-// TierThresholdBalanced is the max size for balanced tier (500MB)
-const TierThresholdBalanced = 500 * 1024 * 1024
-
 // SearchEntry represents a searchable Claude session
 type SearchEntry struct {
 	SessionID string    // Claude session UUID

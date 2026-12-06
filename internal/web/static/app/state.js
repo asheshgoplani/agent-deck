@@ -45,11 +45,6 @@ export function openTab(id) {
 // SSE connection state: 'connecting' | 'connected' | 'disconnected'
 export const connectionSignal = signal('connecting')
 
-// Theme preference: 'light' | 'dark' | 'system'
-export const themeSignal = signal(
-  localStorage.getItem('theme') || 'system'
-)
-
 // Settings from GET /api/settings
 export const settingsSignal = signal(null)
 
@@ -60,52 +55,6 @@ export { authTokenSignal } from './auth.js'
 
 // Per-session costs from GET /api/costs/batch (map of sessionId -> costUSD)
 export const sessionCostsSignal = signal({})
-
-// Sidebar open state (for tablet/phone responsive toggle)
-// LAYT-05: explicit localStorage value wins; otherwise default based on viewport
-// (open on tablet/desktop >= 768px, closed on phone < 768px). Prevents the
-// mobile sidebar overlay from covering the terminal on cold load.
-function initialSidebarOpen() {
-  try {
-    const stored = localStorage.getItem('agentdeck.sidebarOpen')
-    if (stored === 'true') return true
-    if (stored === 'false') return false
-  } catch (_) {
-    // localStorage may throw in incognito/privacy modes; fall through to viewport default.
-  }
-  return typeof window !== 'undefined' && window.innerWidth >= 768
-}
-export const sidebarOpenSignal = signal(initialSidebarOpen())
-
-// Sidebar width in pixels, persisted to localStorage. LAYT-01 (BUG #4 + #10).
-// Clamped to [200, 480]; default 280. Mobile overlay ignores this (keeps w-72 = 288px).
-const SIDEBAR_WIDTH_MIN = 200
-const SIDEBAR_WIDTH_MAX = 480
-const SIDEBAR_WIDTH_DEFAULT = 280
-function clampSidebarWidth(n) {
-  if (!Number.isFinite(n)) return SIDEBAR_WIDTH_DEFAULT
-  if (n < SIDEBAR_WIDTH_MIN) return SIDEBAR_WIDTH_MIN
-  if (n > SIDEBAR_WIDTH_MAX) return SIDEBAR_WIDTH_MAX
-  return Math.round(n)
-}
-function initialSidebarWidth() {
-  try {
-    const stored = localStorage.getItem('sidebar-width')
-    if (stored != null) {
-      const n = parseInt(stored, 10)
-      return clampSidebarWidth(n)
-    }
-  } catch (_) {
-    // localStorage may throw in incognito/privacy modes; fall through.
-  }
-  return SIDEBAR_WIDTH_DEFAULT
-}
-export const sidebarWidthSignal = signal(initialSidebarWidth())
-export { SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth }
-
-// Focused session ID for keyboard navigation (NOT array index, stable across SSE updates)
-// Lives in state.js (not SessionList.js) so useKeyboardNav.js can import it without a circular dependency.
-export const focusedIdSignal = signal(null)
 
 // Dialog open/close signals (Phase 4: mutations)
 // Create-session dialog. null = closed; otherwise the group context the
@@ -151,10 +100,6 @@ export const pushPermissionSignal = signal('default') // Notification.permission
 // Info drawer open/close state (Phase 10: replaces showSettings local state in Topbar)
 export const infoDrawerOpenSignal = signal(false)
 
-// Sidebar search query (Issue A: search/filter)
-export const searchQuerySignal = signal('')
-export const searchVisibleSignal = signal(false)
-
 // Global error toasts (Issue F) and toast history (WEB-P0-4 + POL-7) live
 // in toasts.js (leaf module) so api.js can raise toasts without importing
 // state.js; re-exported here so existing imports keep working.
@@ -173,15 +118,11 @@ export const toastHistoryOpenSignal = signal(false)
 export const mutationsEnabledSignal = signal(true)
 
 // show_only_installed_tools filter (issue #1259), hydrated from /api/settings
-// alongside webMutations. toolFilterSignal: the flag is on. visibleToolsSignal:
-// the set of tool names that resolved on PATH; the new-session dialog intersects
-// its static tool list against this when the filter is on. toolFilterFallback:
-// nothing but shell resolved, so the dialog shows all tools plus a hint. Defaults
-// keep the dialog showing every tool until the real values arrive.
-export const toolFilterSignal = signal(false)
-export const visibleToolsSignal = signal([])
+// alongside webMutations. toolFilterFallback: nothing but shell resolved, so
+// the new-session dialog shows all tools plus a hint. The server already
+// filters pickerTools, so the toolFilter / visibleTools / hiddenTools fields
+// of /api/settings need no signal here.
 export const toolFilterFallbackSignal = signal(false)
-export const hiddenToolsSignal = signal([])
 export const pickerToolsSignal = signal([])
 // Per-tool model and effort lists from /api/settings `modelCatalog` (#2388).
 // Empty until hydrated; the dialog then uses its built-in tables.
@@ -258,17 +199,8 @@ export function applySettings(data) {
   if (typeof data.webMutations === 'boolean') {
     mutationsEnabledSignal.value = data.webMutations
   }
-  if (typeof data.toolFilter === 'boolean') {
-    toolFilterSignal.value = data.toolFilter
-  }
-  if (Array.isArray(data.visibleTools)) {
-    visibleToolsSignal.value = data.visibleTools
-  }
   if (typeof data.toolFilterFallback === 'boolean') {
     toolFilterFallbackSignal.value = data.toolFilterFallback
-  }
-  if (Array.isArray(data.hiddenTools)) {
-    hiddenToolsSignal.value = data.hiddenTools
   }
   if (Array.isArray(data.pickerTools) && data.pickerTools.length > 0) {
     pickerToolsSignal.value = data.pickerTools

@@ -49,7 +49,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.42" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.43" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
@@ -218,7 +218,7 @@ func writeVersionJSONWith(w io.Writer, currentVersion string, cached func(string
 // Uses cache to avoid API calls - only prints if update was already detected
 func printUpdateNotice() {
 	settings := session.GetUpdateSettings()
-	if !settings.GetCheckEnabled() || !settings.GetNotifyInCLI() {
+	if settings.AutomaticUpdatesOff() != "" || !settings.GetNotifyInCLI() {
 		return
 	}
 
@@ -235,7 +235,7 @@ func printUpdateNotice() {
 // promptForUpdate checks for updates and prompts user if auto_update is enabled
 func promptForUpdate() bool {
 	settings := session.GetUpdateSettings()
-	if !settings.GetCheckEnabled() {
+	if settings.AutomaticUpdatesOff() != "" {
 		return false
 	}
 
@@ -266,13 +266,13 @@ func promptForUpdate() bool {
 	}
 
 	fmt.Println()
-	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "startup-prompt", func() error {
+	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "startup-prompt", func(rec *update.FlipRecorder) error {
 		release, err := update.FetchReleaseByTag(info.LatestVersion)
 		if err != nil {
 			return fmt.Errorf("failed to fetch release info: %w", err)
 		}
 		warnIfLaunchctlUnavailable()
-		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH)
+		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
 		return false
@@ -658,6 +658,9 @@ func main() {
 			return
 		case "skill":
 			handleSkill(profile, args[1:])
+			return
+		case "secret", "secrets":
+			handleSecret(profile, args[1:])
 			return
 		case "mcp-proxy":
 			if helpRequested(args[1:]) {
@@ -1445,6 +1448,24 @@ func main() {
 		if costStore != nil {
 			server.SetCostStore(costStore)
 		}
+		// The TUI hides the startup warnings printed to stderr; show the
+		// weak-token and legacy-token ones in its footer too.
+		if server.WeakOwnerToken() {
+			homeModel.AddStartupNotice(weakOwnerTokenWarning)
+		}
+		if notice := refusedTokenNotice(server.RefusedAssistantTokens()); notice != "" {
+			homeModel.AddStartupNotice(notice)
+		}
+		if notice := legacyTokenNotice(server.LegacyAssistantTokens()); notice != "" {
+			homeModel.AddStartupNotice(notice)
+		}
+		// Someone guessing the owner token (a shared failed-auth lock
+		// started): tell the owner in the footer too, not only the log.
+		server.SetAuthLockNotice(func(text string) {
+			if p := tuiProgram.Load(); p != nil {
+				p.Send(ui.WebNoticeMsg{Text: "Web: " + text})
+			}
+		})
 		// The web UI is up once it listens: count it then, not when the
 		// long-running server exits. A failure before that counts as failed.
 		server.SetOnListening(func() { finishCLITelemetry(0) })
@@ -1470,6 +1491,7 @@ func main() {
 			watchCtx, stopWatch := context.WithCancel(context.Background())
 			defer stopWatch()
 			startHeadlessAutoInstall(watchCtx)
+			startHeadlessTimerRepoint(watchCtx)
 			startHeadlessSelfRestart(watchCtx, server.Idle)
 			if err := server.Start(); err != nil {
 				logging.ForComponent(logging.CompWeb).Error("web_server_error",
@@ -1587,6 +1609,8 @@ func main() {
 		)
 	}
 	p := tea.NewProgram(homeModel, programOptions...)
+	tuiProgram.Store(p)
+	defer tuiProgram.Store(nil)
 	// Unapproved worktree hooks are asked about in a TUI dialog (the TUI owns
 	// the terminal, so the git layer cannot prompt on stdin here).
 	git.SetScriptConsentPrompter(ui.NewHookTrustPrompter(p.Send))
@@ -1684,7 +1708,8 @@ func startHeadlessSelfRestart(ctx context.Context, idle func() bool) {
 // web` (lock-protected, so a TUI or the timer doing the same is harmless).
 // startHeadlessSelfRestart then re-execs into the new file at the next
 // idle point. Same gates as the restart: nothing when the process is test-,
-// CI- or script-driven (issue #2251) or Homebrew owns the binary.
+// CI- or script-driven (issue #2251) or Homebrew owns the binary, and no
+// check at all while [updates] check_enabled = false (asked every tick).
 func startHeadlessAutoInstall(ctx context.Context) {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
@@ -1717,8 +1742,74 @@ func newHeadlessAutoInstaller(exe string, homebrewManaged func() bool) *update.I
 		RunningVersion: Version,
 		Trigger:        "web",
 		Interval:       session.GetUpdateSettings().GetCheckInterval(),
+		Off:            session.AutomaticUpdatesOff,
 		Enabled:        func() bool { return session.GetUpdateSettings().GetAutoInstall() },
 		Log:            webLog,
+	}
+}
+
+// headlessEnsureUpdateTimer is web --no-tui's timer heal; a seam so tests
+// never touch the host's launchd or systemd.
+var headlessEnsureUpdateTimer = session.AutoEnsureUpdateTimer
+
+// headlessTimerRepoint is web --no-tui's timer heal while automatic updates
+// are off: it asks the gate at start and every interval, and the first time
+// it says off it runs the heal once and stops. With updates off the heal
+// checks and installs nothing; it only points a timer that reads another,
+// updates-on config.toml (one installed before the timer carried
+// XDG_CONFIG_HOME reads ~/.config) at this one. With updates on it never
+// heals: the unattended child of an install does that, as before.
+type headlessTimerRepoint struct {
+	off      func() string
+	heal     func(*slog.Logger) (update.TimerEnsureResult, error)
+	interval time.Duration
+	log      *slog.Logger
+}
+
+// newHeadlessTimerRepoint builds it, or nil when the process is test-, CI-
+// or script-driven (update.AutoUpdateSuppressed).
+func newHeadlessTimerRepoint() *headlessTimerRepoint {
+	if reason := headlessAutoUpdateSuppressed(); reason != "" {
+		return nil
+	}
+	return &headlessTimerRepoint{
+		off:      session.AutomaticUpdatesOff,
+		heal:     headlessEnsureUpdateTimer,
+		interval: update.RecheckInterval,
+		log:      logging.ForComponent(logging.CompWeb),
+	}
+}
+
+// run blocks until ctx is done or the one heal has run.
+func (p *headlessTimerRepoint) run(ctx context.Context) {
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	for {
+		if p.off() != "" {
+			res, err := p.heal(p.log)
+			switch {
+			case err != nil:
+				p.log.Warn("headless_update_timer_repoint_failed", slog.String("action", res.Action), slog.String("error", err.Error()))
+			case res.Changed():
+				p.log.Info("headless_update_timer_repointed", slog.String("action", res.Action), slog.String("line", res.Line()))
+			default:
+				p.log.Info("headless_update_timer_repoint_skipped", slog.String("action", res.Action), slog.String("reason", res.Reason))
+			}
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// startHeadlessTimerRepoint runs headlessTimerRepoint on its own goroutine
+// until ctx (web --no-tui's watch context) is done.
+func startHeadlessTimerRepoint(ctx context.Context) {
+	if p := newHeadlessTimerRepoint(); p != nil {
+		go p.run(ctx)
 	}
 }
 
@@ -1761,7 +1852,7 @@ var storeRootQuietCommands = map[string]bool{
 var commandRegistry = map[string]bool{
 	"add": true, "accounts": true, "harness": true, "limits": true, "doctor": true, "perf": true, "health": true, "list": true, "ls": true, "remove": true, "rm": true,
 	"rename": true, "mv": true, "status": true, "profile": true, "update": true,
-	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "mcp-proxy": true,
+	"session": true, "fleet": true, "mcp": true, "plugin": true, "skill": true, "secret": true, "secrets": true, "mcp-proxy": true,
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
@@ -2384,6 +2475,12 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 		if !stdinStdoutIsTerminal() {
 			NewCLIOutput(false, false).Error("--attach requires an interactive terminal", ErrCodeInvalidOperation)
 			exitCLI(2)
+		}
+	}
+	if *sshHost != "" {
+		if err := session.ValidateSSHHost(*sshHost); err != nil {
+			NewCLIOutput(*jsonOutput, false).Error("--ssh: "+err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
 		}
 	}
 	if *sshHost != "" && len(additionalPaths) > 0 {
@@ -3627,6 +3724,27 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 	return append(output, '\n'), nil
 }
 
+// listProfileJSONRows is one profile's `list --json` rows (status pass
+// included), split into the array elements so `list --all --json` can join
+// the profiles into one array.
+func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance) ([]json.RawMessage, error) {
+	started := time.Now()
+	tmuxBefore := tmux.SubprocessStarts()
+	refresh, cached := session.CLIStatusCandidates(instances)
+	session.RefreshInstancesForCLIStatus(refresh)
+	output, err := buildListJSONRows(profileName, instances, all, cached, core.ReadStatusStamps(storage))
+	// Recorded like the single-profile pass and the registry's (#2331).
+	health.RecordStatusPass(time.Since(started), len(instances), tmux.SubprocessStarts()-tmuxBefore)
+	if err != nil {
+		return nil, err
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(output, &rows); err != nil {
+		return nil, fmt.Errorf("splitting the rows of profile %q: %w", profileName, err)
+	}
+	return rows, nil
+}
+
 // handleListAllProfiles lists sessions from all profiles
 func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 	profiles, err := session.ListProfiles()
@@ -3641,27 +3759,10 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 	}
 
 	if jsonOutput {
-		type sessionJSON struct {
-			ID                string    `json:"id"`
-			ParentSessionID   string    `json:"parent_session_id,omitempty"`
-			ParentProjectPath string    `json:"parent_project_path,omitempty"`
-			Title             string    `json:"title"`
-			Path              string    `json:"path"`
-			Group             string    `json:"group"`
-			Tool              string    `json:"tool"`
-			Account           string    `json:"account"`
-			Command           string    `json:"command,omitempty"`
-			Profile           string    `json:"profile"`
-			CreatedAt         time.Time `json:"created_at"`
-			SSHHost           string    `json:"ssh_host,omitempty"`
-			SSHRemotePath     string    `json:"ssh_remote_path,omitempty"`
-			CodexSessionID    string    `json:"codex_session_id,omitempty"`
-			ClaudeSessionID   string    `json:"claude_session_id,omitempty"`
-			TranscriptPath    string    `json:"transcript_path,omitempty"`
-			ResolvedCodexHome string    `json:"resolved_codex_home,omitempty"`
-		}
-		// Non-nil so an empty result marshals as [] rather than null.
-		allSessions := []sessionJSON{}
+		// Every profile's rows come from buildListJSONRows, the builder of
+		// `-p <profile> list --json`, so the two shapes and statuses cannot
+		// drift. Non-nil so an empty result marshals as [] rather than null.
+		allSessions := []json.RawMessage{}
 
 		for _, profileName := range profiles {
 			storage, err := session.NewStorageWithProfile(profileName)
@@ -3679,28 +3780,15 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			if noArchived {
 				instances = session.FilterInstancesByArchive(instances, false)
 			}
-			transcripts := session.ListedTranscriptPaths(instances)
-			for _, inst := range instances {
-				allSessions = append(allSessions, sessionJSON{
-					ID:                inst.ID,
-					ParentSessionID:   inst.ParentSessionID,
-					ParentProjectPath: listParentProjectPath(inst, all),
-					Title:             inst.Title,
-					Path:              inst.ProjectPath,
-					Group:             inst.GroupPath,
-					Tool:              inst.Tool,
-					Account:           inst.Account,
-					Command:           inst.Command,
-					Profile:           profileName,
-					CreatedAt:         inst.CreatedAt,
-					SSHHost:           inst.SSHHost,
-					SSHRemotePath:     inst.SSHRemotePath,
-					CodexSessionID:    inst.CodexSessionID,
-					ClaudeSessionID:   inst.ClaudeSessionID,
-					TranscriptPath:    transcripts[inst],
-					ResolvedCodexHome: inst.ResolvedCodexHome(),
-				})
+			if len(instances) == 0 {
+				continue
 			}
+			rows, err := listProfileJSONRows(storage, profileName, instances, all)
+			if err != nil {
+				fmt.Printf("Error: failed to format JSON output: %v\n", err)
+				exitCLI(1)
+			}
+			allSessions = append(allSessions, rows...)
 		}
 
 		output, err := json.MarshalIndent(allSessions, "", "  ")
@@ -4644,7 +4732,7 @@ func handleUpdate(args []string) {
 	checkNow := fs.Bool("check-now", false, "Same as --unattended, but for a controller's nudge: checks GitHub right away and never nudges this host's own remotes")
 	trigger := fs.String("trigger", "", "Who started this run, for the debug log: tui, timer or manual (default: $AGENTDECK_UPDATE_TRIGGER or manual)")
 	installTimer := fs.Bool("install-timer", false, "Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone")
-	ensureTimer := fs.Bool("ensure-timer", false, "Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer")
+	ensureTimer := fs.Bool("ensure-timer", false, "Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer")
 	uninstallTimer := fs.Bool("uninstall-timer", false, "Remove the daily unattended update timer")
 	timerStatus := fs.Bool("timer-status", false, "Show whether the daily update timer is installed and loaded (kinds: launchd, systemd, systemd-legacy, none)")
 	dryRun := fs.Bool("dry-run", false, "With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing")
@@ -4832,7 +4920,7 @@ func handleUpdate(args []string) {
 	// Perform update (direct binary replacement or Homebrew upgrade)
 	fmt.Println()
 	warnIfLaunchctlUnavailable()
-	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "manual", func() error {
+	if err := recordUpdateAttempt(info.CurrentVersion, info.LatestVersion, telemetry.UpdateManual, "manual", func(rec *update.FlipRecorder) error {
 		if homebrewManaged {
 			if err := runHomebrewUpgradeWithRefresh(homebrewUpgradeCmd); err != nil {
 				fmt.Printf("Error installing update via Homebrew: %v\n", err)
@@ -4845,7 +4933,7 @@ func handleUpdate(args []string) {
 			fmt.Printf("Error installing update: failed to fetch release info: %v\n", err)
 			return err
 		}
-		if err := update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH); err != nil {
+		if err := update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec); err != nil {
 			fmt.Printf("Error installing update: %v\n", err)
 			return err
 		}
@@ -4946,8 +5034,8 @@ func handleUpdateToSpecificVersion(requested string, checkOnly bool) {
 
 	fmt.Println()
 	warnIfLaunchctlUnavailable()
-	if err := recordUpdateAttempt(Version, targetVersion, telemetry.UpdateManual, "manual-version", func() error {
-		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH)
+	if err := recordUpdateAttempt(Version, targetVersion, telemetry.UpdateManual, "manual-version", func(rec *update.FlipRecorder) error {
+		return update.PerformVerifiedUpdate(release, runtime.GOOS, runtime.GOARCH, rec)
 	}); err != nil {
 		fmt.Printf("Error installing v%s: %v\n", targetVersion, err)
 		exitCLI(1)
@@ -5130,6 +5218,7 @@ func printHelp() {
 	fmt.Println("  fleet            Detect and recover from a fleet-wide session death")
 	fmt.Println("  mcp              Manage MCP servers")
 	fmt.Println("  skill            Manage project skills")
+	fmt.Println("  secret           Store API keys for sessions (env = { KEY = \"secret:NAME\" })")
 	fmt.Println("  codex-hooks      Manage Codex notify hook integration")
 	fmt.Println("  gemini-hooks     Manage Gemini hook integration")
 	fmt.Println("  hermes-hooks     Manage Hermes Agent hook integration")
@@ -5283,7 +5372,7 @@ func printHelp() {
 	fmt.Println("  agent-deck web                        # TUI + web server on 127.0.0.1:8420")
 	fmt.Println("  agent-deck web --listen 127.0.0.1:9000  # TUI + web on a custom loopback port")
 	fmt.Println("  agent-deck web --read-only            # TUI + web in read-only mode")
-	fmt.Println("  agent-deck web --token secret         # auth token (REQUIRED to bind a non-loopback address)")
+	fmt.Println("  agent-deck web --token-file FILE      # auth token (REQUIRED to bind a non-loopback address)")
 	fmt.Println("  agent-deck web --help                 # Show web command flags")
 	fmt.Println()
 	fmt.Println("Shell Completion:")
