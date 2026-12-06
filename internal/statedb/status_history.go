@@ -21,7 +21,12 @@ import (
 //   - INSERT (a new session, or INSERT OR REPLACE of an existing one): a row
 //     only when the status differs from the session's newest history row,
 //     so a full save of an unchanged row adds nothing. prev_status is that
-//     newest row's status (NULL for a session with no history).
+//     newest row's status (NULL for a session with no history). REPLACE has
+//     already deleted the old instances row when the trigger runs, so the
+//     history row, not the replaced row, is the reference: after a prune it
+//     is the kept anchor; with no history the save records the session's
+//     first row (prev NULL) even when the status did not change; a session
+//     re-created under a deleted session's id continues that id's history.
 //   - DELETE: nothing. History is an audit trail and outlives the session;
 //     PruneStatusHistory is the only thing that removes rows.
 //
@@ -79,7 +84,8 @@ type StatusTransition struct {
 	PrevStatus string
 	At         time.Time
 	// Dwell is how long the session stayed in Status: until its next
-	// transition, or until now for its newest one.
+	// transition, or until now for its newest one, never past now (0 for
+	// a row dated in the future).
 	Dwell time.Duration
 }
 
@@ -105,9 +111,13 @@ func scanTransitions(rows *sql.Rows, now time.Time) ([]StatusTransition, error) 
 		}
 		t.PrevStatus = prev.String
 		t.At = time.UnixMilli(at).UTC()
+		// Capped at now: a next row dated in the future (clock skew) does
+		// not stretch this dwell past the present.
 		end := now
 		if next.Valid {
-			end = time.UnixMilli(next.Int64)
+			if n := time.UnixMilli(next.Int64); n.Before(now) {
+				end = n
+			}
 		}
 		if d := end.Sub(t.At); d > 0 {
 			t.Dwell = d
@@ -141,7 +151,9 @@ func (s *StateDB) StatusHistory(id string, since time.Time) ([]StatusTransition,
 
 // TimeInStatus sums how long one session spent in each status between since
 // and now. The status in effect at since (its last change before since)
-// counts from since. A session with no history returns an empty map.
+// counts from since. Rows dated after now (clock skew) are ignored, so the
+// totals never exceed now - since. A session with no history returns an
+// empty map.
 func (s *StateDB) TimeInStatus(id string, since time.Time) (map[string]time.Duration, error) {
 	now := statusHistoryNow()
 	sinceMS := since.UnixMilli()
@@ -173,6 +185,9 @@ func (s *StateDB) TimeInStatus(id string, since time.Time) (map[string]time.Dura
 			return nil, fmt.Errorf("statedb: read status_history: %w", err)
 		}
 		p.at = time.UnixMilli(ms)
+		if p.at.After(now) {
+			continue
+		}
 		if p.at.Before(since) {
 			p.at = since
 		}
@@ -221,10 +236,13 @@ func (s *StateDB) RecentTransitions(since time.Time, limit int) ([]StatusTransit
 }
 
 // PruneStatusHistory deletes history rows that changed before olderThan and
-// returns how many it deleted. It keeps the newest row of every session that
+// returns how many it deleted. A read-only handle deletes nothing. It keeps the newest row of every session that
 // still exists, even when old: that row says what the session is in now and
 // since when, and the insert trigger dedupes a full save against it.
 func (s *StateDB) PruneStatusHistory(olderThan time.Time) (int64, error) {
+	if s.readOnly {
+		return 0, nil
+	}
 	var n int64
 	err := withBusyRetry(func() error {
 		res, err := s.db.Exec(`DELETE FROM status_history
