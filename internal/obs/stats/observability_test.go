@@ -389,3 +389,52 @@ func TestErrorsViewExplainsEmptyTables(t *testing.T) {
 		}
 	}
 }
+
+// Secret-shaped values stored in trace.db (a link URL, owner or repo taken
+// from a transcript, an error kind, a security signal key or change, a
+// live probe reason) pass the same scrubber as every state.db field before
+// any view prints them.
+func TestObservabilityFieldsAreSecretScrubbed(t *testing.T) {
+	gh := "ghp_" + strings.Repeat("A1b2C3d4E5", 3) + "f6G7h8"
+	ant := "sk-ant-api03-" + strings.Repeat("Zy9Xw8Vu7T", 4)
+	aws := "AKIA" + "ABCDEFGHIJKLMNOP"
+	secrets := []string{gh, ant, aws}
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	ctx := context.Background()
+	var fresh []security.Signal
+	tdb, _ := traceFixture(t, func(tdb *sql.DB) {
+		execT(t, tdb, `INSERT INTO obs_session_link (session_id, kind, owner, repo, number, url, first_seen) VALUES
+			('s-alpha', 'pr', ?, ?, 12, ?, ?)`, "o-"+aws, "r-"+gh,
+			"https://github.com/o-"+aws+"/r-"+gh+"/pull/12?t="+ant, statstest.Now.Add(-time.Hour).Unix())
+		execT(t, tdb, `INSERT INTO obs_session_error (session_id, kind, count, first_at, last_at) VALUES
+			('s-alpha', ?, 2, ?, ?)`, "rate_limit "+gh, statstest.Now.Add(-2*time.Hour).Unix(), statstest.Now.Add(-time.Hour).Unix())
+		if _, err := security.StoreRun(ctx, tdb, statstest.Now.Add(-48*time.Hour), probeReport(port("tcp4/any/22", security.SeverityHigh))); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		fresh, err = security.StoreRun(ctx, tdb, statstest.Now.Add(-time.Hour), probeReport(
+			port("tcp4/any/22", security.SeverityHigh), port("tcp4/"+ant+"/9000", security.SeverityHigh)))
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	for i := range fresh {
+		fresh[i].Change = "new " + aws
+	}
+	probes := []security.ProbeStatus{{Name: "listen_ports", Status: security.ProbeUnavailable, Reason: "open " + gh + ": denied"}}
+	live := &stats.LiveSecurity{Fresh: fresh, Probes: probes}
+	r := buildWith(t, db, tdb, live)
+	if len(session(t, r, "s-alpha").Links) != 1 || len(r.Security.Signals) == 0 {
+		t.Fatalf("fixture did not reach the record: links=%+v security=%+v", session(t, r, "s-alpha").Links, r.Security)
+	}
+	for _, view := range stats.ViewNames() {
+		for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown, stats.FormatJSON} {
+			out := render(t, r, view, f)
+			for _, s := range secrets {
+				if strings.Contains(out, s) {
+					t.Fatalf("%s/%v output carries planted secret %q:\n%s", view, f, s[:8], out)
+				}
+			}
+		}
+	}
+}
