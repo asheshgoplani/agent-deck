@@ -109,11 +109,16 @@ https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][/][
 ```
 
 A candidate URL starts at the start of the text, right after whitespace or a
-JSON `\n`/`\t`/`\r` escape, or right after a quote, an opening bracket or a
-Markdown `>`, `|` or `*` when no other URL's `://` comes before it in the
-same word. A word ends at whitespace, a JSON `\n`/`\t`/`\r` escape or an
-unescaped `"`: the scanned text is always JSON, where a quote inside a
-string is escaped (`\"`), so an unescaped quote is the edge of a JSON string.
+JSON `\n`/`\t`/`\r` escape, or right after a quote that opens a JSON string
+(the quote, escaped or not, follows `:`, `,`, `[`, `{`, whitespace or such an
+escape, as in compact JSON printed by a tool: `{\"url\":\"https://...\"}`).
+After any other quote, an opening bracket or a Markdown `>`, `|` or `*`, it
+starts only when no other URL's `://` comes before it in the same word. A
+word ends at whitespace, a JSON `\n`/`\t`/`\r` escape or an unescaped `"`:
+the scanned text is always JSON, where a quote inside a string is escaped
+(`\"`), so an unescaped quote is the edge of a JSON string. This nesting rule
+only decides which links are recorded; a recorded link is always the
+canonical GitHub URL that is in the text.
 A candidate ends at the first whitespace, quote, bracket, `|` or backslash;
 trailing `.,;:!?*` is dropped.
 So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`,

@@ -121,7 +121,18 @@ func leftBoundary(b []byte, i int) bool {
 	switch b[i-1] {
 	case ' ', '\t', '\r', '\n':
 		return true
-	case '"', '\'', '`', '(', '[', '<', '{', '>', '|', '*':
+	case '"', '\'', '`':
+		// A quote right after JSON structure (':' ',' '[' '{', whitespace
+		// or a JSON \n, \t, \r escape), skipping the backslash of an
+		// escaped quote, opens a JSON string: compact JSON printed by a
+		// tool ({\"url\":\"https://...\"}). Any other quote may sit in
+		// another URL's query ("?q=\"https://github.com/..."), so it gets
+		// the same check as a bracket.
+		if jsonStringStart(b, i-1) {
+			return true
+		}
+		return !afterScheme(b, i-1)
+	case '(', '[', '<', '{', '>', '|', '*':
 		// These can also sit inside another URL's path or query: only a
 		// word with no other scheme before them starts a candidate.
 		return !afterScheme(b, i-1)
@@ -170,9 +181,30 @@ func escapedAt(b []byte, k int) bool {
 }
 
 // jsonEscapeAt reports whether b[k] ('n', 't' or 'r') ends a JSON escape
-// for a newline, tab or carriage return (one backslash before it, not two).
+// for a newline, tab or carriage return (an odd number of backslashes
+// before it).
 func jsonEscapeAt(b []byte, k int) bool {
-	return k >= 1 && b[k-1] == '\\' && (k < 2 || b[k-2] != '\\')
+	return escapedAt(b, k)
+}
+
+// jsonStringStart reports whether the quote at b[q] follows JSON
+// structure: the start of b, ':' ',' '[' '{', whitespace or a JSON \n, \t,
+// \r escape, looking past the backslashes that escape the quote itself.
+func jsonStringStart(b []byte, q int) bool {
+	p := q - 1
+	for p >= 0 && b[p] == '\\' {
+		p--
+	}
+	if p < 0 {
+		return true
+	}
+	switch b[p] {
+	case ':', ',', '[', '{', ' ', '\t', '\r', '\n':
+		return true
+	case 'n', 't', 'r':
+		return jsonEscapeAt(b, p)
+	}
+	return false
 }
 
 // tokenLen is the length of the URL token at the start of b.
