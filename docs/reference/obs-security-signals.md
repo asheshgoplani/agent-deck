@@ -156,9 +156,12 @@ agent-deck config dirs, the journal dirs and a command runner. The command
 probes go through the runner; the file probes (authorized keys, secret files,
 `/proc`) read the real filesystem under the given roots, so tests point the
 roots at fixture directories. Probe commands run
-with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`), a 5 s timeout and a
-32 MiB stdout limit (past it the probe is `unavailable`, never a cut list), and
-their stderr is discarded.
+with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`) and a 5 s timeout. A probe name is looked up only in `/usr/bin`, `/bin`,
+`/usr/sbin` and `/sbin`, never through the caller's `PATH` (a shadow `last`,
+`journalctl` or `lsof` earlier in it is never run), a name with a `/` is
+refused, and the command runs with that fixed `PATH`; a tool installed
+elsewhere makes its probe `unavailable`. Stdout is limited to 32 MiB (past
+it the probe is `unavailable`, never a cut list), and stderr is discarded.
 
 Each run also reports one status per probe: `ok`, `unavailable` (with a fixed
 reason such as "sshd journal not readable", never the command's error text) or
