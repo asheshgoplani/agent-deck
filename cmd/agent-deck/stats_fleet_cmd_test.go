@@ -53,6 +53,12 @@ func TestStatsCollectWritesPrivateSnapshot(t *testing.T) {
 	home := t.TempDir()
 	profileDir := seedFleetProfile(t, home)
 
+	// trace.db already exists (an earlier `stats security` or scan), so
+	// collect probes security into it.
+	st, err := trace.Open(trace.DBPath(profileDir))
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+
 	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect")
 	require.Equal(t, 0, code, "stdout=%s stderr=%s", stdout, stderr)
 	require.NotContains(t, stdout+stderr, fleetTitleFixture)
@@ -91,6 +97,25 @@ func TestObservabilityHasNoSnapshotTitlesKey(t *testing.T) {
 		tag, _, _ := strings.Cut(rt.Field(i).Tag.Get("toml"), ",")
 		require.NotEqual(t, "snapshot_titles", tag, "field %s", rt.Field(i).Name)
 	}
+}
+
+// With no trace.db yet and no live session with a supported transcript,
+// `stats collect` creates no trace.db: it skips the security probe (which
+// would store into it) and the link scan, and still writes the snapshot.
+func TestStatsCollectNoTraceDBWithoutSupportedTranscript(t *testing.T) {
+	home := t.TempDir()
+	profileDir := seedFleetProfile(t, home)
+	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect")
+	require.Equal(t, 0, code, "stdout=%s stderr=%s", stdout, stderr)
+	_, err := os.Lstat(trace.DBPath(profileDir))
+	require.True(t, os.IsNotExist(err), "stats collect created trace.db with no supported transcript")
+	data, err := os.ReadFile(filepath.Join(profileDir, "obs", "snapshot.json"))
+	require.NoError(t, err)
+	snap, err := fleet.ParseSnapshot(data)
+	require.NoError(t, err)
+	require.NotNil(t, snap.Collect)
+	require.False(t, snap.Collect.SecurityProbed)
+	require.Empty(t, snap.Collect.Problems)
 }
 
 // The link scan opens (and so creates) trace.db only when a live session

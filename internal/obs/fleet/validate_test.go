@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -358,4 +359,25 @@ func TestFromReportMapsToolsAndSecretShapedIDs(t *testing.T) {
 	for _, sec := range []string{secretGH, secretAnt, secretAWS} {
 		require.NotContains(t, string(data), sec)
 	}
+}
+
+// This box's live record always stands for this box: a fleet copy under the
+// same box name and profile never replaces it, even when dated later (clock
+// skew or a hand-made file), and when the live record failed, such a copy
+// is left out instead of shown next to the error row.
+func TestLocalRecordOwnsItsBox(t *testing.T) {
+	local := boxSnapshot("boxa", testNow, 1, false)
+	future := boxSnapshot("boxa", testNow.Add(4*time.Minute), 9, false)
+	v := fleet.Merge(local, []*fleet.Snapshot{future}, nil, testNow, fleet.DefaultStaleAfter)
+	require.Len(t, v.Boxes, 1)
+	require.True(t, v.Boxes[0].Local)
+	require.Equal(t, 1, v.Boxes[0].Sessions)
+	require.Equal(t, 1, v.Totals.Sessions)
+
+	other := boxSnapshot("boxb", testNow, 2, false)
+	others := fleet.ExceptBox([]*fleet.Snapshot{future, other}, "boxa", "default")
+	v = fleet.Merge(nil, others, nil, testNow, fleet.DefaultStaleAfter)
+	v.AddLocalError("boxa", "default", fleet.ReasonLocalBuildFailed)
+	require.Len(t, v.Boxes, 2)
+	require.Equal(t, 2, v.Totals.Sessions, "a copy of the failed local box was counted")
 }
