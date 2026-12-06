@@ -405,7 +405,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{unarchiveKey, "Unarchive session"},
 				{viewArchivedKey, "Toggle archived view"},
 				{moveKey, "Move to group"},
-				{mcpKey, "MCP Manager (Claude/Gemini/Cursor)"},
+				{mcpKey, "MCP Manager (Claude/Codex/Gemini/Cursor/OpenCode)"},
 				{pluginKey, "Plugin Manager (Claude — RFC PLUGIN_ATTACH.md)"},
 				{skillsKey, "Skills Manager"},
 				{CostDashboardKey, "Cost Dashboard"},

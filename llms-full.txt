@@ -1569,7 +1569,7 @@ Complete reference for agent-deck Terminal UI features.
 | `R` | Restart session (reloads MCPs) |
 | `K` / `J` | Move item up/down in order |
 | `M` | Move session to different group |
-| `m` | Open MCP Manager (Claude/Gemini) |
+| `m` | Open MCP Manager (Claude/Codex/Gemini/Cursor/OpenCode) |
 | `s` | Open Skills Manager (Claude) |
 | `d` | Delete session or group |
 | `u` | Mark unread (idle -> waiting) |
