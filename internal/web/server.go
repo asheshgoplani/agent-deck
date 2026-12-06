@@ -82,6 +82,9 @@ type Server struct {
 	// nil until then and once Start or Shutdown took it.
 	listenerMu sync.Mutex
 	listener   net.Listener
+	// boundAddr is the address Listen really bound (kept after Start
+	// takes the listener), nil before a successful Listen.
+	boundAddr net.Addr
 
 	menuSubscribersMu sync.Mutex
 	menuSubscribers   map[chan struct{}]struct{}
@@ -305,7 +308,17 @@ func (s *Server) Listen() error {
 		return err
 	}
 	s.listener = ln
+	s.boundAddr = ln.Addr()
 	return nil
+}
+
+// BoundAddr is the address Listen bound: the real IP and port, which can
+// differ from the configured host (net.Listen binds "localhost" to one
+// address only, 127.0.0.1 first). nil before a successful Listen.
+func (s *Server) BoundAddr() net.Addr {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	return s.boundAddr
 }
 
 // takeListener returns the listener Listen bound, if any, and forgets it.

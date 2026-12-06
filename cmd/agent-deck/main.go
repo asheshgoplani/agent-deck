@@ -1501,10 +1501,11 @@ func main() {
 			fmt.Println("Headless mode: TUI disabled")
 			// WT3-2: bind first; the link is printed only once the port
 			// is ours. A failed bind prints no link and exits non-zero.
+			// WT4-1: the link names the bound IP, not the typed host.
 			if err := listenWebServer(server, os.Stderr); err != nil {
 				exitCLI(1)
 			}
-			printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
+			printWebStartup(os.Stdout, os.Stderr, webShownAddr(server.Addr(), server.BoundAddr()), webStart)
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -1541,8 +1542,9 @@ func main() {
 		} else {
 			// OLD-W-1: the /?token= link or the --no-auth warning, on its
 			// own footer row until Esc hides it. The link carries the
-			// token, which no log may record.
-			if notice, ok := webStartupTUINotice(server.Addr(), webStart); ok {
+			// token, which no log may record. WT4-1: it names the bound
+			// IP, not the typed host.
+			if notice, ok := webStartupTUINotice(webShownAddr(server.Addr(), server.BoundAddr()), webStart); ok {
 				homeModel.SetWebAccessNotice(notice)
 			}
 			go func() {
@@ -1552,7 +1554,7 @@ func main() {
 					finishCLITelemetry(1)
 				}
 			}()
-			printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
+			printWebStartup(os.Stdout, os.Stderr, webShownAddr(server.Addr(), server.BoundAddr()), webStart)
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()

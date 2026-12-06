@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -60,4 +62,26 @@ func webBindFailureTUINotice(addr string, err error) ui.WebAccessNotice {
 		short = "Web: " + addr + " is in use by another process, the web UI is off"
 	}
 	return ui.WebAccessNotice{Text: "Web server" + strings.TrimPrefix(err.Error(), "web server"), Short: short, Warning: true}
+}
+
+// webShownAddr is the host:port the startup line and the TUI notice name
+// (WT4-1): the address the server really bound, never the host the user
+// typed. --listen localhost:P binds only 127.0.0.1:P (net.Listen picks one
+// address), so a link saying localhost would let a browser that tries
+// [::1] first send the owner token to whatever process holds [::1]:P. An
+// IPv6 address is bracketed. A wildcard bind (0.0.0.0 or ::, only allowed
+// on a non-loopback --listen, which never gets a generated token) keeps
+// the configured address, as before: a wildcard is not an address to
+// open, and the operator chose what to type.
+func webShownAddr(configured string, bound net.Addr) string {
+	tcp, ok := bound.(*net.TCPAddr)
+	if !ok || tcp == nil || tcp.IP == nil || tcp.IP.IsUnspecified() {
+		return configured
+	}
+	host := tcp.IP.String()
+	if tcp.Zone != "" {
+		// A link-local zone in a URL is escaped as %25 (RFC 6874).
+		host += "%25" + tcp.Zone
+	}
+	return net.JoinHostPort(host, strconv.Itoa(tcp.Port))
 }

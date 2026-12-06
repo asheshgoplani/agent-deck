@@ -63,7 +63,10 @@ The web server requires an owner token by default. With no `--token` or
 one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in
 `web-default-token` in the agent-deck data directory (`~/.local/share/agent-deck`, or
 `~/.agent-deck` on the legacy layout), and prints the `/?token=` link to open
-on stdout. The TUI also shows that link on its own footer row until you press
+on stdout. The link names the address the server really bound, not the host
+you typed: `--listen localhost:9000` binds only `127.0.0.1:9000`, so the link
+says `http://127.0.0.1:9000/?token=...` (a `localhost` link could reach
+another process on `[::1]:9000` first). The TUI also shows that link on its own footer row until you press
 Esc; on a terminal too narrow for the whole link it shows the token file path
 instead (never a cut token), and the full link is on the screen the TUI
 covers, so quit to see what `agent-deck web` printed. The token is printed

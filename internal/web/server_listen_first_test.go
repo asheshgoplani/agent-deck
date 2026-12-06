@@ -77,3 +77,25 @@ func TestServerShutdownClosesUnservedListener(t *testing.T) {
 	}
 	ln.Close()
 }
+
+// WT4-1: BoundAddr is the address Listen really bound, and it stays known
+// after Start takes the listener.
+func TestServerBoundAddrIsTheRealAddress(t *testing.T) {
+	srv := NewServer(Config{ListenAddr: "localhost:0"})
+	if srv.BoundAddr() != nil {
+		t.Fatalf("BoundAddr before Listen = %v, want nil", srv.BoundAddr())
+	}
+	if err := srv.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	defer func() { _ = srv.Shutdown(ctx) }()
+	tcp, ok := srv.BoundAddr().(*net.TCPAddr)
+	if !ok || tcp.Port == 0 || !tcp.IP.IsLoopback() {
+		t.Fatalf("BoundAddr = %v, want a loopback IP with the real port", srv.BoundAddr())
+	}
+	if got := srv.listener.Addr().String(); got != tcp.String() {
+		t.Fatalf("BoundAddr = %s, listener = %s", tcp, got)
+	}
+}
