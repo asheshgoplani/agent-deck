@@ -21,9 +21,10 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 |---|---|---|---|
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
-| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
+| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
+| `secret_file_link` | the link's own path, e.g. `~/.ssh/id_ed25519` | path class, path of the link (`~/...` or `<agent-deck>/...`), note `symlink outside home` | `warn`: the file is a symlink that resolves out of home and the config dirs, so its mode was not checked. The target path and mode are never recorded |
 
 Address classes: `loopback` (127.0.0.0/8, ::1), `tailscale` (100.64.0.0/10,
 fd7a:115c:a1e0::/48), `private` (RFC 1918, IPv6 ULA, link-local), `any`
@@ -32,6 +33,31 @@ hostname, not an IP).
 
 The fingerprint is the SHA256 of the decoded key blob in unpadded base64, the
 same string `ssh-keygen -l` prints.
+
+### authorized_key options class and re-alerts
+
+`key_options` is the key's options class: a sorted comma list of
+`cert-authority`, `expiry`, `forced`, `from`, `no-port-forwarding`, or `none`.
+It is computed over every line for the key, toward the widest access: a
+restriction (`expiry` for `expiry-time=`, `forced` for a forced command that is
+`yes`, `from` for `from=`, `no-port-forwarding` for `restrict` or
+`no-port-forwarding` not re-enabled by a later `port-forwarding`) counts only
+when every line has it; the grant `cert-authority` counts when any line has it.
+Option names match in any case, as in sshd; option values are never kept.
+
+The signal is keyed by fingerprint, so its row stays the same when the options
+change, but `Upsert` compares the class with the stored one. When the new class
+lost a restriction or gained `cert-authority` (a forced-command key that gains
+an unrestricted line, or whose forced command turns unknown; a key that loses
+`from=`), the key is returned again as `high` with `change` = `widened`. Any
+other class change is returned as `info` with `change` = `narrowed`. The
+comparison is against the last run, so widening again after a narrowing alerts
+again. A stored row that cannot be decoded counts as widened.
+
+Options not in the class (`no-pty`, `permitopen=`, `principals=`, agent and X11
+forwarding, and the rest) do not trigger a re-alert.
+
+### secret_file_mode keys
 
 The `secret_file_mode` key is the displayed path plus the mode. Only files wider
 than `0600` are signals, so a file that is fixed to `0600` stops producing one
@@ -45,9 +71,9 @@ path (a `~/...` file also listed through a config dir) are one signal.
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
 | failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
-| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
+| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
 | listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
-| secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved; a file that resolves outside home and the config dirs is skipped. Relative config dirs are ignored | same |
+| secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. Relative config dirs are ignored | same |
 
 The probes take their roots from an `Env`: the `/proc` root, home, the
 agent-deck config dirs, the journal dirs and a command runner. The command
@@ -84,7 +110,10 @@ CREATE TABLE IF NOT EXISTS obs_security_signal (
 ```
 
 - `Upsert` records a run and returns only the signals that were not in the
-  table before, so only changes alert. A known signal keeps its `first_seen`
+  table before, so only changes alert. Each returned signal has `change` set:
+  `new`, `raised` (higher severity), `widened` or `narrowed` (authorized_key
+  options class, see above); the stored row keeps its `first_seen` and its
+  highest severity. A known signal keeps its `first_seen`
   and gets a fresh `last_seen` and metadata. Its severity only rises: a
   signal seen again at a higher severity (a failed-login hour that crosses 20
   in a later run) is stored at that severity and returned again, so the rise
@@ -105,7 +134,8 @@ run on every open.
 - Logins keep the source **class**, never the IP or hostname. Listening ports
   keep the bind class, never the bind address.
 - authorized_keys: the key blob, options and forced command text are never
-  kept, only "forced command: yes/no". The comment is free text written by
+  kept, only "forced command: yes/no" and the options class (fixed tokens,
+  no option values). The comment is free text written by
   whoever added the key, and no shape check can tell a label from a private
   word or a token the scrubber does not know, so its text is never kept: a key
   with a comment shows `[redacted]`, one without shows nothing. Keys are told
@@ -113,7 +143,9 @@ run on every open.
 - Login usernames and process names come from command output and `/proc`: control
   characters are replaced and they are cut to 64 columns.
 - Secret files are checked with `stat` only; they are never opened. Symlinks
-  are not followed out of home and the config dirs. Paths are shown as `~/...`
+  are not followed out of home and the config dirs: such a link is reported
+  under its own name with a fixed note; only whether its target is a directory
+  is looked at, and the target path and mode are never recorded. Paths are shown as `~/...`
   (under home) or `<agent-deck>/...` (under a config dir outside home); control
   and bidi characters in file names are replaced and the path is cut to 96
   columns.
@@ -135,9 +167,9 @@ instead of probing on its own:
 |---|---|---|
 | new SSH login | `login` | public source = `high`; Tailscale and LAN = `info` |
 | failed SSH logins / brute force | `login_failures` | per-hour count; `unknown` on macOS |
-| new authorized key | `authorized_key` | any new fingerprint = `high` |
+| new authorized key | `authorized_key` | any new fingerprint = `high`; access widened = `high` again |
 | new listening port | `listen_port` | any/public bind = `high` |
-| secret file permissions | `secret_file_mode` | group/world readable = `high` |
+| secret file permissions | `secret_file_mode`, `secret_file_link` | group/world readable = `high`; symlink out of home = `warn` |
 
 Not covered yet (follow-ups): `.env` files under configured project roots,
 login method (password or public key) per login, and a macOS failed-login
