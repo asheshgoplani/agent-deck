@@ -99,7 +99,7 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 	home := env.Home
 	readDir := func(dir string) []os.DirEntry {
 		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err != nil && !isMissing(err) {
 			incomplete = true
 		}
 		return entries
@@ -190,17 +190,19 @@ func isMissing(err error) bool {
 
 // displayPath renders path relative to home ("~/...") when it is under
 // home, else relative to the agent-deck dir ("<agent-deck>/..."), else
-// only its base name under "<other>/" so no absolute path leaks.
+// only its base name under "<other>/" so no absolute path leaks. File
+// names are made printable: a name with control or bidi runes cannot
+// drive the terminal a table is printed on.
 func displayPath(home, adDir, path string) string {
 	if rel, ok := under(home, path); ok {
-		return "~/" + rel
+		return printable("~/" + rel)
 	}
 	if adDir != "" {
 		if rel, ok := under(adDir, path); ok {
-			return "<agent-deck>/" + rel
+			return printable("<agent-deck>/" + rel)
 		}
 	}
-	return "<other>/" + filepath.Base(path)
+	return printable("<other>/" + filepath.Base(path))
 }
 
 func under(dir, path string) (string, bool) {

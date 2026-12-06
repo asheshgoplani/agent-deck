@@ -21,7 +21,7 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 |---|---|---|---|
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
-| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (kept only when it is one label or `user@host` token of at most 64 characters, else `[redacted]`), forced command yes/no (`no` when any line for the key has none), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
+| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no (`no` when any line for the key has none), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 
@@ -45,8 +45,8 @@ path (a `~/...` file also listed through a config dir) are one signal.
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
 | failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
-| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped); when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
-| listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn` |
+| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
+| listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
 | secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved; a file that resolves outside home and the config dirs is skipped. Relative config dirs are ignored | same |
 
 The probes take their roots from an `Env`: the `/proc` root, home, the
@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS obs_security_signal (
 
 - `Upsert` records a run and returns only the signals that were not in the
   table before, so only changes alert. A known signal keeps its `first_seen`
-  and severity and gets a fresh `last_seen` and metadata. On an empty table
+  and gets a fresh `last_seen` and metadata. Its severity only rises: a
+  signal seen again at a higher severity (a failed-login hour that crosses 20
+  in a later run) is stored at that severity and returned again, so the rise
+  alerts; a lower severity keeps the stored one. On an empty table
   every signal is new; a caller that wants a quiet first run (a baseline)
   checks the table before the first upsert.
 - `Prune(olderThan)` deletes rows whose `last_seen` is older than the cutoff.
@@ -103,19 +106,19 @@ run on every open.
   keep the bind class, never the bind address.
 - authorized_keys: the key blob, options and forced command text are never
   kept, only "forced command: yes/no". The comment is free text written by
-  whoever added the key, so it is kept only when it is a single label or
-  `user@host` token (letters, digits, `._+-`, one `@`), at most 64 characters,
-  that the trace scrubber (`internal/trace/scrub.go`) leaves unchanged and that
-  is not the key blob. Anything else, such as words with spaces, is stored as
-  `[redacted]`.
+  whoever added the key, and no shape check can tell a label from a private
+  word or a token the scrubber does not know, so its text is never kept: a key
+  with a comment shows `[redacted]`, one without shows nothing. Keys are told
+  apart by fingerprint.
 - Login usernames and process names come from command output and `/proc`: control
   characters are replaced and they are cut to 64 columns.
 - Secret files are checked with `stat` only; they are never opened. Symlinks
   are not followed out of home and the config dirs. Paths are shown as `~/...`
-  (under home) or `<agent-deck>/...` (under a config dir outside home).
+  (under home) or `<agent-deck>/...` (under a config dir outside home), with
+  control and bidi characters in file names replaced.
 - Failed logins are counted per hour; the log lines (usernames tried, source
   addresses) are not kept.
-- A test plants a private key, provider tokens, a free-text key comment and a
+- A test plants a private key, provider tokens, free-text and label-shaped key comments and a
   key-named symlink to a file outside home in its fixture files and command
   output, and asserts none of it, the key blobs, the public IPs or the fixture
   root path appear in the returned structs, their JSON or the database rows.

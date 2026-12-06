@@ -63,14 +63,14 @@ func keyLineCases() []keyLineCase {
 		{name: "only commas", line: `,,, ` + k, ok: true},
 		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true},
 		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: commentRedacted},
-		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap"},
+		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: commentRedacted},
 		{name: "control rune in comment", line: k + " lap\x01top", ok: true, comment: commentRedacted},
 		// sshd reads each line as a C string: everything from a NUL on is gone.
 		{name: "NUL right after the blob", line: k + "\x00junk", ok: true, fp: edRaw},
 		{name: "NUL inside the options", line: "no-pty\x00" + `,command="x" ` + k},
 		{name: "NUL inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\x00" + edBlob[20:]},
 		{name: "terminal escape in comment", line: k + " \x1b[2J\x1b[31mroot\x9b", ok: true, comment: commentRedacted},
-		{name: "command with escaped quotes", line: `command="echo \"hi, there\"",no-pty ` + k + ` c`, ok: true, forced: true, comment: "c"},
+		{name: "command with escaped quotes", line: `command="echo \"hi, there\"",no-pty ` + k + ` c`, ok: true, forced: true, comment: commentRedacted},
 		{name: "environment before command", line: `environment="A=B",command="x" ` + k, ok: true, forced: true},
 		{name: "command= inside an environment value", line: `environment="A=B,command=x" ` + k, ok: true},
 		{name: "uppercase COMMAND", line: `COMMAND="x" ` + k, ok: true, forced: true},
@@ -78,7 +78,7 @@ func keyLineCases() []keyLineCase {
 		{name: "commandx is not command", line: `commandx="x" ` + k, ok: true},
 		{name: "key with no comment", line: k, ok: true},
 		{name: "comment containing quotes", line: k + ` "quoted" it's`, ok: true, comment: commentRedacted},
-		{name: "options without quotes", line: `no-pty,no-agent-forwarding ` + k + ` c`, ok: true, comment: "c"},
+		{name: "options without quotes", line: `no-pty,no-agent-forwarding ` + k + ` c`, ok: true, comment: commentRedacted},
 		{name: "backslash-backslash inside command", line: `command="a\\b" ` + k, ok: true, forced: true},
 		// sshd reads \\" as a literal backslash then an escaped quote, so the
 		// whole run below is one environment value and there is no command.
@@ -88,11 +88,11 @@ func keyLineCases() []keyLineCase {
 		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: commentRedacted},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
 		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
-		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: "c", fp: rsaRaw},
+		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: commentRedacted, fp: rsaRaw},
 		{name: "rsa-sha2-256 name with options", line: `command="x" rsa-sha2-256 ` + rsaB64, ok: true, forced: true, fp: rsaRaw},
 		{name: "webauthn sk name", line: "webauthn-sk-ecdsa-sha2-nistp256@openssh.com " + base64.StdEncoding.EncodeToString(skRaw), ok: true, fp: skRaw},
 		{name: "rsa-sha2-512 cert name", line: "rsa-sha2-512-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(rsaCertRaw), ok: true, fp: rsaCertRaw},
-		{name: "vertical tab inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\v" + edBlob[20:] + " c", ok: true, comment: "c", fp: edRaw},
+		{name: "vertical tab inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\v" + edBlob[20:] + " c", ok: true, comment: commentRedacted, fp: edRaw},
 		{name: "form feed and CR inside the blob", line: "ssh-ed25519 " + edBlob[:24] + "\f\r" + edBlob[24:], ok: true, fp: edRaw},
 		{name: "vertical tab before the comment", line: k + "\vc", ok: false},
 		{name: "webauthn nistp384 name", line: "webauthn-sk-ecdsa-sha2-nistp384@openssh.com " + base64.StdEncoding.EncodeToString(sk384Raw), ok: true, fp: sk384Raw},
@@ -173,7 +173,7 @@ func TestAuthorizedKeysOversizeFileIsReported(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("oversize authorized_keys: want a larger-than-limit error, got %v", err)
 	}
-	if len(got) != 1 || got[0].Meta.Comment != "first" {
+	if len(got) != 1 || got[0].Meta.KeyType != "ssh-ed25519" {
 		t.Fatalf("want the key before the limit, got %v", keysOf(got))
 	}
 

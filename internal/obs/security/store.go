@@ -35,8 +35,11 @@ func EnsureSchema(db *sql.DB) error {
 
 // Upsert records signals as seen at now and returns those that were not in
 // the table before (new since the last run), with FirstSeen/LastSeen set.
-// A signal already present keeps its first_seen and severity; its
-// last_seen and meta are refreshed. Duplicates within one call count once.
+// A signal already present keeps its first_seen; its last_seen and meta
+// are refreshed. Its severity only rises: a signal seen again at a higher
+// severity (a failed-login hour crossing the warn threshold) is stored at
+// that severity and returned too, with its original first_seen; a lower
+// severity keeps the stored one. Duplicates within one call count once.
 // On an empty table every signal is new: a caller that wants a quiet first
 // run checks List before the first Upsert.
 func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([]Signal, error) {
@@ -61,16 +64,32 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		if err != nil {
 			return nil, fmt.Errorf("encoding %s signal meta: %w", s.Kind, err)
 		}
-		res, err := tx.ExecContext(ctx,
-			`UPDATE obs_security_signal SET last_seen = ?, meta_json = ? WHERE kind = ? AND key = ?`,
-			at, string(meta), string(s.Kind), s.Key)
-		if err != nil {
-			return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
-		} else if n > 0 {
+		var (
+			oldSev string
+			first  int64
+		)
+		err = tx.QueryRowContext(ctx,
+			`SELECT severity, first_seen FROM obs_security_signal WHERE kind = ? AND key = ?`,
+			string(s.Kind), s.Key).Scan(&oldSev, &first)
+		switch {
+		case err == nil:
+			raised := severityRank(s.Severity) > severityRank(Severity(oldSev))
+			sev := oldSev
+			if raised {
+				sev = string(s.Severity)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE obs_security_signal SET last_seen = ?, meta_json = ?, severity = ? WHERE kind = ? AND key = ?`,
+				at, string(meta), sev, string(s.Kind), s.Key); err != nil {
+				return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
+			}
+			if raised {
+				s.FirstSeen, s.LastSeen = time.Unix(first, 0), time.Unix(at, 0)
+				fresh = append(fresh, s)
+			}
 			continue
+		case !errors.Is(err, sql.ErrNoRows):
+			return nil, fmt.Errorf("reading %s signal: %w", s.Kind, err)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO obs_security_signal(kind, key, meta_json, severity, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -84,6 +103,19 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		return nil, fmt.Errorf("committing security signals: %w", err)
 	}
 	return fresh, nil
+}
+
+// severityRank orders severities; an unknown one ranks below info.
+func severityRank(s Severity) int {
+	switch s {
+	case SeverityInfo:
+		return 1
+	case SeverityWarn:
+		return 2
+	case SeverityHigh:
+		return 3
+	}
+	return 0
 }
 
 // Prune deletes signals last seen before olderThan (retention: 90 days

@@ -271,8 +271,8 @@ func TestAuthorizedKeysFingerprintsWithoutKeyMaterial(t *testing.T) {
 		comment string
 		forced  bool
 	}{
-		{f.ed, "ssh-ed25519", "deckbox-telemetry", true},
-		{f.rsa, "ssh-rsa", "ashesh@laptop", false},
+		{f.ed, "ssh-ed25519", commentRedacted, true},
+		{f.rsa, "ssh-rsa", commentRedacted, false},
 		{f.ecdsa, "ecdsa-sha2-nistp256", commentRedacted, false},
 	}
 	for _, c := range cases {
@@ -656,9 +656,11 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		ghToken   = "ghp_PLANTEDGITHUBTOKEN1234567890abcdef"
 		publicIP  = "203.0.113.7"
 		publicIP2 = "203.0.113.9"
-		// privateWords is free text with no secret shape: only the comment
-		// allowlist keeps it out of the table.
+		// privateWords is free text with no secret shape, and labelToken a
+		// single label-shaped token the scrubber does not match: only the
+		// comment redaction keeps them out of the table.
 		privateWords = "my bank pin is 4921"
+		labelToken   = "Xk3pQ9vL2mN8wR7tZq4H"
 	)
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
@@ -667,7 +669,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 	writeFile(t, filepath.Join(home, ".ssh", "id_ed25519"), privKey, 0o644)
 	writeFile(t, filepath.Join(home, ".ssh", "id_rsa"), privKey, 0o600)
 	ak := newAuthKeys("ci " + ghToken)
-	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content+"ssh-ed25519 "+edBlob+" "+privateWords+"\n", 0o600)
+	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), ak.content+"ssh-ed25519 "+edBlob+" "+privateWords+"\nssh-rsa "+tinyRSABlob+" "+labelToken+"\n", 0o600)
 	// A key-named symlink to a file outside home: never followed.
 	writeFile(t, filepath.Join(root, "outside", "vault.key"), privKey, 0o644)
 	if err := os.Symlink(filepath.Join(root, "outside", "vault.key"), filepath.Join(home, ".ssh", "id_vault")); err != nil {
@@ -722,7 +724,7 @@ func TestNoSecretMaterialAnywhere(t *testing.T) {
 		"json":   string(blob),
 		"db":     rows.String(),
 	}
-	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", "vault", "id_vault", "outside"}
+	forbidden := []string{pemHead, keyBody, token, ghToken, ak.b64ed, ak.b64rsa, ak.b64, edBlob, publicIP, publicIP2, root, privateWords, "4921", labelToken, tinyRSABlob, "vault", "id_vault", "outside"}
 	for name, text := range surfaces {
 		for _, f := range forbidden {
 			if strings.Contains(text, f) {
