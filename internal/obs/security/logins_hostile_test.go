@@ -25,7 +25,10 @@ func TestParseLastHostileHosts(t *testing.T) {
 		{"reboot   pts/1        203.0.113.8 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", true},
 		{"alice    pts/2        tmux(1234).%0 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", false},
 		{"alice    pts/3        :pts/1:S.0 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", false},
-		{"alice    pts/3        myhost:S.1 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", false},
+		// A screen window opened from a remote session carries that host: a
+		// remote source (fail-safe), never hidden by a ":S.<n>" suffix.
+		{"alice    pts/3        myhost:S.1 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", true},
+		{"alice    pts/3        evil.example:S.0 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", true},
 		{"reboot   system boot  6.8.0-139-generic Sat Dec  5 10:11:12 2026   still running", false},
 		{"shutdown system down  6.8.0-139-generic Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", false},
 		{"runlevel (to lvl 5)   6.8.0-139-generic Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)", false},
