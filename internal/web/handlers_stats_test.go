@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -95,25 +96,39 @@ func TestAPIStatsAuthenticated(t *testing.T) {
 	}
 }
 
-// The route is read-only: any other method is refused, and a bad filter
-// is a 400, not a build.
+// The route is read-only: any other method is refused (403 from the
+// server's CSRF guard when a tokened request carries no Origin, 405 from
+// the handler for a same-origin one), and a bad filter is a 400, not a
+// build.
 func TestAPIStatsReadOnlyAndValidation(t *testing.T) {
 	srv, f := statsServer(t, "secret")
-	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		req := newLocalRequest(m, "/api/stats", nil)
+	for _, tc := range []struct {
+		name   string
+		origin string
+		want   int
+	}{{"no origin", "", http.StatusForbidden}, {"same origin", "http://localhost", http.StatusMethodNotAllowed}} {
+		for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+			req := newLocalRequest(m, "/api/stats", nil)
+			req.Header.Set("Authorization", "Bearer secret")
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Fatalf("%s: %s /api/stats = %d, want %d", tc.name, m, rr.Code, tc.want)
+			}
+		}
+	}
+	// Zero, negative and too-long day counts are refused like the CLI does.
+	for _, since := range []string{"soon", "0d", "-1d", "-213504d", "106752d"} {
+		req := newLocalRequest(http.MethodGet, "/api/stats?since="+since, nil)
 		req.Header.Set("Authorization", "Bearer secret")
 		rr := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rr, req)
-		if rr.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("%s /api/stats = %d, want 405", m, rr.Code)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("GET /api/stats?since=%s = %d, want 400", since, rr.Code)
 		}
-	}
-	req := newLocalRequest(http.MethodGet, "/api/stats?since=soon", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rr := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("GET /api/stats?since=soon = %d, want 400", rr.Code)
 	}
 	if f.calls != 0 {
 		t.Fatalf("stats built %d times for refused requests", f.calls)
@@ -130,5 +145,31 @@ func TestAPIStatsUnavailable(t *testing.T) {
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /api/stats without a source = %d, want 503", rr.Code)
+	}
+}
+
+// ?since= is read by the CLI's parser: white space around the value is
+// trimmed (here URL-encoded), and the duration matches --since.
+func TestAPIStatsSinceMatchesCLI(t *testing.T) {
+	srv, f := statsServer(t, "secret")
+	for _, raw := range []string{"%207d", "7d%20", "%0930m%0A", "+24h+"} {
+		req := newLocalRequest(http.MethodGet, "/api/stats?since="+raw, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /api/stats?since=%s = %d: %s", raw, rr.Code, rr.Body.String())
+		}
+		decoded, err := url.QueryUnescape(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := stats.ParseSince(decoded)
+		if err != nil || want <= 0 {
+			t.Fatalf("stats.ParseSince(%q) = (%v, %v)", decoded, want, err)
+		}
+		if f.filter.Since != want {
+			t.Fatalf("since=%s: filter.Since = %v, want %v", raw, f.filter.Since, want)
+		}
 	}
 }

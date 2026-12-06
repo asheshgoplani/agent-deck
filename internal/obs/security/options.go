@@ -146,6 +146,10 @@ func lineTokens(opts string, uncertain bool, rawLine string, key []byte) []strin
 				for f := range perm {
 					perm[f] = false
 				}
+				// restrict also sets sshd's restricted flag (no tunnel
+				// forwarding, future restrictions), which no per-flag
+				// option turns back on.
+				toks = append(toks, "r:restrict")
 			case "cert-authority":
 				certAuth = true
 			case "no-touch-required":
@@ -290,8 +294,10 @@ func keyLinesChange(before, after [][]string) (changed, widened bool) {
 		return false, false
 	}
 	// Fail safe: any change to a key with a line the parser is not sure
-	// about is a widening.
-	if hasUncertainLine(before) || hasUncertainLine(after) {
+	// about is a widening, and so is any change to a key with a
+	// cert-authority line (certificate logins skip plain lines and plain
+	// logins skip CA lines; the model below does not split the two).
+	if hasUncertainLine(before) || hasUncertainLine(after) || hasToken(before, "g:cert-authority") || hasToken(after, "g:cert-authority") {
 		return true, true
 	}
 	if (len(before)+1)*len(after) > maxLinePairs {
@@ -350,6 +356,18 @@ func hasUncertainLine(lines [][]string) bool {
 	for _, l := range lines {
 		for _, t := range l {
 			if name, _, _ := strings.Cut(t, "="); name == "r:uncertain" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasToken reports whether any line carries tok exactly.
+func hasToken(lines [][]string, tok string) bool {
+	for _, l := range lines {
+		for _, t := range l {
+			if t == tok {
 				return true
 			}
 		}

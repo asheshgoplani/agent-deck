@@ -1,10 +1,13 @@
 package trace
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/links"
 	"github.com/asheshgoplani/agent-deck/internal/obs/security"
@@ -24,10 +27,25 @@ import (
 // and never rewrites the version row.
 const SchemaVersion = 2
 
-// migrations[v] moves a database from version v-1 to v. Each step is
-// idempotent: a crash between a step and its version bump re-runs it.
-var migrations = map[int]func(db *sql.DB) error{
-	2: func(db *sql.DB) error {
+// schemaDB is what a migration step runs against: the connection holding
+// the migration's BEGIN IMMEDIATE transaction.
+type schemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// migrateStepHook, when set (tests only), runs after migration step v and
+// before its version bump.
+var migrateStepHook func(v int)
+
+// migrations[v] moves a database from version v-1 to v. Every step and its
+// version bump run in one BEGIN IMMEDIATE transaction (see migrate), so a
+// crash or a failed step leaves the file at the old version with nothing
+// half-applied, and concurrent openers migrate one after the other. Steps
+// stay idempotent anyway (CREATE ... IF NOT EXISTS), for files an older
+// build of this code migrated outside a transaction.
+var migrations = map[int]func(db schemaDB) error{
+	2: func(db schemaDB) error {
 		if err := security.EnsureSchema(db); err != nil {
 			return err
 		}
@@ -99,7 +117,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("trace: open: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
+	if err := setWAL(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("trace: wal: %w", err)
 	}
@@ -108,22 +126,64 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	_ = os.Chmod(path, 0o600)
+	// The WAL side files hold the same rows until a checkpoint: same mode.
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		_ = os.Chmod(p, 0o600)
+	}
 	return s, nil
 }
 
-func (s *Store) migrate() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+// walWait bounds how long Open retries switching a file to WAL while
+// another opener holds it (the same 5 s as busy_timeout).
+const walWait = 5 * time.Second
+
+// setWAL switches the file to WAL. Changing the journal mode of a file
+// still in rollback mode needs it to itself and does not wait on
+// busy_timeout, so a concurrent opener doing the same gets SQLITE_BUSY:
+// retry for up to walWait. A file already in WAL answers at once.
+func setWAL(db *sql.DB) error {
+	deadline := time.Now().Add(walWait)
+	for {
+		_, err := db.Exec("PRAGMA journal_mode=WAL")
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	defer func() { _ = tx.Rollback() }()
+}
+
+// isBusy reports whether err is SQLite's "database is locked" (SQLITE_BUSY).
+func isBusy(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+func (s *Store) migrate() error {
+	ctx := context.Background()
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("trace: migrate: %w", err)
+	}
+	defer conn.Close()
+	// BEGIN IMMEDIATE takes the write lock before the version is read, so
+	// a second opener waits here (busy_timeout) and then sees the version
+	// the first one committed.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("trace: migrate: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		}
+	}()
+	tx := connDB{ctx: ctx, conn: conn}
 	if _, err := tx.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("trace: schema: %w", err)
 	}
 	var n int
-	if err := tx.QueryRow("SELECT COUNT(*) FROM schema_version").Scan(&n); err != nil {
-		return err
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_version").Scan(&n); err != nil {
+		return fmt.Errorf("trace: reading schema version: %w", err)
 	}
 	if n == 0 {
 		// A new file: version 1 now, the steps below bring it up to date.
@@ -131,18 +191,22 @@ func (s *Store) migrate() error {
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
+	if err := migrateForward(ctx, conn, tx); err != nil {
 		return err
 	}
-	return s.migrateForward()
+	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("trace: migrate: commit: %w", err)
+	}
+	committed = true
+	return nil
 }
 
 // migrateForward runs every migration step above the stored version, each
-// followed by its version bump. A version above SchemaVersion (a newer
-// binary migrated the file) is left as it is.
-func (s *Store) migrateForward() error {
+// followed by its version bump, inside the caller's transaction. A version
+// above SchemaVersion (a newer binary migrated the file) is left as it is.
+func migrateForward(ctx context.Context, conn *sql.Conn, tx schemaDB) error {
 	var version int
-	if err := s.db.QueryRow("SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
+	if err := conn.QueryRowContext(ctx, "SELECT COALESCE(MAX(version), 0) FROM schema_version").Scan(&version); err != nil {
 		return fmt.Errorf("trace: reading schema version: %w", err)
 	}
 	for v := version + 1; v <= SchemaVersion; v++ {
@@ -150,17 +214,32 @@ func (s *Store) migrateForward() error {
 		if !ok {
 			return fmt.Errorf("trace: no migration to schema version %d", v)
 		}
-		// The steps take the *sql.DB (the obs packages' EnsureSchema); the
-		// pool has one connection, so they run outside a transaction and
-		// are idempotent instead.
-		if err := step(s.db); err != nil {
+		if err := step(tx); err != nil {
 			return fmt.Errorf("trace: migrating to schema version %d: %w", v, err)
 		}
-		if _, err := s.db.Exec("UPDATE schema_version SET version = ? WHERE version < ?", v, v); err != nil {
+		if migrateStepHook != nil {
+			migrateStepHook(v)
+		}
+		if _, err := tx.Exec("UPDATE schema_version SET version = ? WHERE version < ?", v, v); err != nil {
 			return fmt.Errorf("trace: recording schema version %d: %w", v, err)
 		}
 	}
 	return nil
+}
+
+// connDB runs statements on one pinned connection, the one that holds the
+// migration transaction.
+type connDB struct {
+	ctx  context.Context
+	conn *sql.Conn
+}
+
+func (c connDB) Exec(query string, args ...any) (sql.Result, error) {
+	return c.conn.ExecContext(c.ctx, query, args...)
+}
+
+func (c connDB) Query(query string, args ...any) (*sql.Rows, error) {
+	return c.conn.QueryContext(c.ctx, query, args...)
 }
 
 // DB exposes the handle for tests and ad-hoc queries.

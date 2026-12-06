@@ -54,8 +54,8 @@ func probeSecurity(ctx context.Context, profile string, now time.Time) (*stats.L
 		env.ConfigDirs = append(env.ConfigDirs, filepath.Dir(cfgPath))
 	}
 	obsDir := filepath.Join(profileDir, "obs")
-	if err := os.MkdirAll(obsDir, 0o700); err != nil {
-		return nil, fmt.Errorf("creating %s: %w", obsDir, err)
+	if err := ensureObsDir(obsDir); err != nil {
+		return nil, err
 	}
 	// Without the key option values are not compared; the probe says so in
 	// its status and still lists every key.
@@ -73,10 +73,37 @@ func probeSecurity(ctx context.Context, profile string, now time.Time) (*stats.L
 	return &stats.LiveSecurity{Fresh: fresh, Probes: rep.Probes, FailedLogins: rep.FailedLogins}, nil
 }
 
+// ensureObsDir creates dir 0700, and tightens it to 0700 when it
+// already exists wider. A symlink or a non-directory there is refused.
+func ensureObsDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("checking %s: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("tightening %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
 // observabilityRetentionPolicy maps [observability] onto the retention
-// windows (0 days: that prune is off).
+// windows (0 days: that prune is off). A day count above 100 years is
+// clamped to it: a larger one would overflow time.Duration.
 func observabilityRetentionPolicy(o session.ObservabilitySettings) retention.Policy {
-	days := func(n int) time.Duration { return time.Duration(n) * 24 * time.Hour }
+	days := func(n int) time.Duration {
+		if n > stats.MaxSinceDays {
+			n = stats.MaxSinceDays
+		}
+		return time.Duration(n) * 24 * time.Hour
+	}
 	return retention.Policy{
 		StatusHistory: days(o.GetStatusHistoryDays()),
 		Security:      days(o.GetSecurityDays()),

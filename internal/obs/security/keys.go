@@ -58,9 +58,19 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 	index := map[string]*keyState{}
 	for _, name := range authorizedKeysFiles {
 		display := "~/.ssh/" + name
-		data, err := readAuthorizedKeys(env.Home, filepath.Join(env.Home, ".ssh", name))
+		data, skippable, err := readAuthorizedKeys(env.Home, filepath.Join(env.Home, ".ssh", name))
 		if err != nil && firstErr == nil {
 			firstErr = err
+		}
+		if errors.Is(err, errAuthorizedKeysTooLarge) {
+			// Keys past the read limit are not listed: the file itself
+			// is a high signal, so padding it to hide a key still alerts.
+			signals = append(signals, Signal{
+				Kind:     KindAuthorizedKeysOversize,
+				Key:      display,
+				Severity: SeverityHigh,
+				Meta:     Meta{Path: display, Note: NoteOversize},
+			})
 		}
 		if errors.Is(err, errAuthorizedKeysOutsideHome) {
 			// Not read, so its keys are unknown: a high signal under the
@@ -72,7 +82,7 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 				Meta:     Meta{Path: display, Note: NoteSymlinkOutsideHome},
 			})
 		}
-		signals = mergeAuthorizedKeys(signals, index, data, display, env.DigestKey)
+		signals = mergeAuthorizedKeysFile(signals, index, data, display, env.DigestKey, skippable)
 	}
 	if firstErr == nil && len(env.DigestKey) == 0 && len(index) > 0 {
 		firstErr = errNoDigestKey
@@ -87,48 +97,92 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 // the open descriptor, so a path swapped for a link or a FIFO after the
 // check is never read and cannot block. A path that is not a regular file
 // (a FIFO, a directory) is skipped, as sshd skips it.
-func readAuthorizedKeys(home, path string) ([]byte, error) {
+//
+// skippable reports a file sshd with StrictModes may refuse (see
+// strictModesMayRefuse): its lines are then uncertain.
+func readAuthorizedKeys(home, path string) (data []byte, skippable bool, err error) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if isMissing(err) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("checking authorized_keys: %w", err)
+		return nil, false, fmt.Errorf("checking authorized_keys: %w", err)
 	}
 	if !underAny(homeRoots(home), resolved) {
-		return nil, errAuthorizedKeysOutsideHome
+		return nil, false, errAuthorizedKeysOutsideHome
 	}
 	f, err := openNoFollow(resolved)
 	if isMissing(err) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("opening authorized_keys: %w", err)
+		return nil, false, fmt.Errorf("opening authorized_keys: %w", err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return nil, nil
+		return nil, false, nil
 	}
 	// O_NOFOLLOW guards only the last component: a parent directory
 	// swapped for a link between the check and the open could point the
 	// open elsewhere. Resolve again and require the same file, in home.
 	if err := verifyOpened(home, path, fi); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
+	skippable = strictModesMayRefuse(home, resolved, fi)
+	data, err = io.ReadAll(io.LimitReader(f, maxAuthorizedKeysSize+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading authorized_keys: %w", err)
+		return nil, skippable, fmt.Errorf("reading authorized_keys: %w", err)
 	}
 	if len(data) <= maxAuthorizedKeysSize {
-		return data, nil
+		return data, skippable, nil
 	}
 	// Drop the (possibly cut) last line: only whole lines are parsed.
 	data = data[:maxAuthorizedKeysSize]
 	if i := bytes.LastIndexByte(data, '\n'); i >= 0 {
-		return data[:i], errAuthorizedKeysTooLarge
+		return data[:i], skippable, errAuthorizedKeysTooLarge
 	}
-	return nil, errAuthorizedKeysTooLarge
+	return nil, skippable, errAuthorizedKeysTooLarge
+}
+
+// strictModesMayRefuse reports whether sshd with StrictModes may skip the
+// authorized_keys file fi (at resolved): the file, or a directory from its
+// own up to home, is group or world writable or owned by someone other
+// than this user or root (sshd's safe_path), or its owner or mode cannot
+// be read. sshd then goes on to the next file, so the file's lines must
+// not be taken to shadow later ones (fail-safe rule).
+func strictModesMayRefuse(home, resolved string, fi os.FileInfo) bool {
+	if unsafeOwnerOrMode(fi) {
+		return true
+	}
+	roots := homeRoots(home)
+	for dir := filepath.Dir(resolved); ; dir = filepath.Dir(dir) {
+		di, err := os.Stat(dir)
+		if err != nil || unsafeOwnerOrMode(di) {
+			return true
+		}
+		for _, r := range roots {
+			if dir == r {
+				return false
+			}
+		}
+		if parent := filepath.Dir(dir); parent == dir {
+			return false
+		}
+	}
+}
+
+// unsafeOwnerOrMode is sshd's per-path StrictModes test: a 022 mode bit,
+// or an owner other than this user and root.
+func unsafeOwnerOrMode(fi os.FileInfo) bool {
+	if fi.Mode().Perm()&0o022 != 0 {
+		return true
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return true
+	}
+	return st.Uid != 0 && int64(st.Uid) != int64(os.Getuid())
 }
 
 // errAuthorizedKeysChanged reports an authorized_keys path that resolved
@@ -317,19 +371,22 @@ func (st *keyState) forcedCommand() *bool {
 // index tracks each fingerprint's signal, forced-command state and option
 // lines. digestKey keys the option-value digests (nil: no values).
 func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte) []Signal {
+	return mergeAuthorizedKeysFile(signals, index, data, display, digestKey, false)
+}
+
+// mergeAuthorizedKeysFile is mergeAuthorizedKeys for one file; skippable
+// (a file sshd with StrictModes may refuse) makes every line uncertain.
+func mergeAuthorizedKeysFile(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte, skippable bool) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
+		// sshd skips space and tab, then a comment or an empty line.
+		if line := strings.TrimLeft(raw, " \t"); line == "" || line[0] == '#' {
 			continue
 		}
-		e, ok := parseAuthorizedKeyLine(line)
+		e, ok := parseAuthorizedKeyLine(raw)
 		if !ok {
 			continue
 		}
-		// sshd skips only spaces and tabs before a line; any other leading
-		// white space (\v, \f, \r, U+00A0, U+0085) is part of what it
-		// parses, so this parser cannot be sure it reads the line the same.
-		if afterTabs := strings.TrimLeft(raw, " \t"); strings.TrimLeftFunc(afterTabs, unicode.IsSpace) != afterTabs {
+		if skippable {
 			e.uncertain = true
 		}
 		st, dup := index[e.fingerprint]
@@ -390,8 +447,9 @@ type authorizedKey struct {
 	// line's option tokens; it is never returned.
 	opts string
 	// uncertain: the parser cannot be sure sshd reads this line the same
-	// way: options it cannot parse or that pass an sshd limit, or a leading
-	// character other than space or tab. Fail safe: the key's forced state
+	// way: options it cannot parse or that pass an sshd limit, a leading
+	// character other than space or tab, or a key blob only a lenient
+	// base64 decoder reads. Fail safe: the key's forced state
 	// is unknown, any change to the key is a widening, and the line never
 	// shadows later lines.
 	uncertain bool
@@ -415,9 +473,41 @@ type authorizedKey struct {
 // line for the same key (see mergeAuthorizedKeys). Rejecting more, e.g. by
 // full key validation, would risk hiding a key sshd accepts.
 func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
+	// Byte-class rule: the line is certain only when every byte is
+	// printable ASCII, space or tab. Any other byte (a control byte such as
+	// \r, \v, \f or NUL, DEL, any non-ASCII byte) is somewhere sshd may read
+	// differently, so the line is uncertain. It is still parsed leniently
+	// (ASCII white space trimmed, the blob read past it) so a key is listed
+	// rather than hidden.
+	outside := !printableASCIILine(line)
 	// sshd reads each line as a C string: nothing after a NUL counts.
 	line, _, _ = strings.Cut(line, "\x00")
-	line = strings.TrimSpace(line)
+	line = strings.Trim(line, asciiSpace)
+	k, ok := parseAuthorizedKeyFields(line)
+	if ok && outside {
+		k.uncertain = true
+	}
+	return k, ok
+}
+
+// asciiSpace is the white space trimmed from a line's ends: ASCII only,
+// never Unicode white space.
+const asciiSpace = " \t\n\v\f\r"
+
+// printableASCIILine reports whether every byte of s is printable ASCII
+// (0x21-0x7E), space or tab.
+func printableASCIILine(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c != ' ' && c != '\t' && (c < 0x21 || c > 0x7e) {
+			return false
+		}
+	}
+	return true
+}
+
+// parseAuthorizedKeyFields parses a trimmed line: a key alone, or options
+// then a key.
+func parseAuthorizedKeyFields(line string) (authorizedKey, bool) {
 	if k, ok := parseKeyFields(line); ok {
 		k.optsValid = true
 		return k, true
@@ -430,7 +520,7 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	k.opts = opts
 	k.forced = hasForcedCommand(opts)
 	k.optsValid = optionsValid(opts)
-	k.uncertain = !k.optsValid
+	k.uncertain = k.uncertain || !k.optsValid
 	for _, opt := range splitOptionList(opts) {
 		name, _, hasValue := strings.Cut(strings.ToLower(opt), "=")
 		switch {
@@ -465,6 +555,16 @@ func optionValueValid(name, v string) bool {
 	case "environment":
 		envName, _, ok := strings.Cut(v, "=")
 		return ok && validEnvName(envName)
+	case "permitopen", "permitlisten":
+		// sshd splits with hpdelim2 (at the first ':' or '/', the host
+		// keeping its brackets, which count toward NI_MAXHOST). That is
+		// not copied: a value with '/', '[' or ']' is uncertain (fail
+		// safe; see the fail-safe rule in the docs).
+		if strings.ContainsAny(v, "/[]") {
+			return false
+		}
+	}
+	switch name {
 	case "permitopen":
 		host, port, ok := cutOptionHostPort(v)
 		return ok && host != "" && len(host) < sshMaxHost && validOptionPort(port)
@@ -614,6 +714,7 @@ var (
 func optionsValid(opts string) bool {
 	seen := map[string]bool{}
 	count := map[string]int{}
+	envNames := map[string]bool{}
 	i := 0
 	for {
 		j := i
@@ -648,6 +749,19 @@ func optionsValid(opts string) bool {
 			}
 			seen[name] = true
 			count[name]++
+			// Order-dependent duplicates (sshd: the last tunnel= wins, the
+			// first environment= for a name wins) are not modeled: the
+			// line is uncertain.
+			if name == "tunnel" && count[name] > 1 {
+				return false
+			}
+			if name == "environment" {
+				envName, _, _ := strings.Cut(value.String(), "=")
+				if envNames[envName] {
+					return false
+				}
+				envNames[envName] = true
+			}
 		case name != "" && !sshFlagOptions[name]:
 			return false
 		}
@@ -692,8 +806,7 @@ const minKeyBody = 4
 func parseKeyFields(line string) (authorizedKey, bool) {
 	typ, rest := cutSSHField(line)
 	b64, comment := cutSSHField(rest)
-	blobType, ok := blobKeyType(typ)
-	if !ok || b64 == "" {
+	if !isKeyType(typ) || b64 == "" {
 		return authorizedKey{}, false
 	}
 	compact := strings.Map(func(r rune) rune {
@@ -703,15 +816,37 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		}
 		return r
 	}, b64)
-	// Strict, like sshd's decoder: non-zero trailing bits are rejected, so
-	// one blob has one spelling.
+	// Strict first, like sshd's decoder (non-zero trailing bits are
+	// rejected). A spelling only a lenient decoder reads (non-zero trailing
+	// bits, missing padding) is still listed, as uncertain: how a blob is
+	// spelled never hides a key (fail-safe rule).
+	uncertain := false
 	blob, err := base64.StdEncoding.Strict().DecodeString(compact)
-	if err != nil || !blobHasType(blob, blobType) || len(blob) < 4+len(blobType)+minKeyBody {
+	if err != nil {
+		uncertain = true
+		blob, err = base64.StdEncoding.DecodeString(compact)
+		if err != nil {
+			blob, err = base64.RawStdEncoding.DecodeString(compact)
+		}
+	}
+	if err != nil {
 		return authorizedKey{}, false
+	}
+	blobType, ok := blobOwnType(blob)
+	if !ok || len(blob) < 4+len(blobType)+minKeyBody {
+		return authorizedKey{}, false
+	}
+	// Certain only when the type field is exactly the blob's own type or an
+	// alias sshd accepts for it. Any other name (webauthn-ssh-ed25519, a
+	// type of another key) may be refused by sshd, so the line is listed
+	// under the blob's key as uncertain and never hides later lines.
+	if typ != blobType && keyTypeAliases[typ] != blobType {
+		uncertain = true
 	}
 	sum := sha256.Sum256(blob)
 	_, perr := ssh.ParsePublicKey(blob)
 	return authorizedKey{
+		uncertain:   uncertain,
 		keyParses:   perr == nil,
 		keyType:     blobType,
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
@@ -719,22 +854,30 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 	}, true
 }
 
-// blobKeyType maps an authorized_keys type field to the type the key blob
-// must carry: itself for a key type name, the key type for the signature
-// algorithm names sshd also accepts there (rsa-sha2-256/512 for ssh-rsa,
-// "webauthn-" + an sk type). There is no list of known types, so a type a
-// newer OpenSSH adds is still read: the blob must start with the type.
-func blobKeyType(name string) (string, bool) {
-	if !isKeyType(name) {
+// keyTypeAliases are the type-field names sshd accepts for a key blob of
+// another type: the RSA signature algorithms and the one webauthn name.
+// The list is exact; there is no prefix rule.
+var keyTypeAliases = map[string]string{
+	"rsa-sha2-256":                                "ssh-rsa",
+	"rsa-sha2-512":                                "ssh-rsa",
+	"rsa-sha2-256-cert-v01@openssh.com":           "ssh-rsa-cert-v01@openssh.com",
+	"rsa-sha2-512-cert-v01@openssh.com":           "ssh-rsa-cert-v01@openssh.com",
+	"webauthn-sk-ecdsa-sha2-nistp256@openssh.com": "sk-ecdsa-sha2-nistp256@openssh.com",
+}
+
+// blobOwnType returns the type name a decoded key blob starts with (an SSH
+// wire string), when it has the shape of a type name, so random base64 is
+// not fingerprinted.
+func blobOwnType(blob []byte) (string, bool) {
+	if len(blob) < 4 {
 		return "", false
 	}
-	name = strings.TrimPrefix(name, "webauthn-")
-	for _, alg := range []string{"rsa-sha2-256", "rsa-sha2-512"} {
-		if rest, ok := strings.CutPrefix(name, alg); ok && (rest == "" || rest == "-cert-v01@openssh.com") {
-			return "ssh-rsa" + rest, true
-		}
+	n := binary.BigEndian.Uint32(blob)
+	if n == 0 || n > maxKeyTypeLen || int(n) > len(blob)-4 {
+		return "", false
 	}
-	return name, true
+	t := string(blob[4 : 4+int(n)])
+	return t, isKeyType(t)
 }
 
 // commentRedacted stands for an authorized_keys comment. The comment is
@@ -795,19 +938,6 @@ func isKeyType(s string) bool {
 	return true
 }
 
-// blobHasType checks the decoded key blob starts with the declared type
-// (an SSH wire string), so random base64 is not fingerprinted.
-func blobHasType(blob []byte, keyType string) bool {
-	if len(blob) < 4 {
-		return false
-	}
-	rest := blob[4:]
-	if binary.BigEndian.Uint32(blob) != uint32(len(keyType)) || len(rest) < len(keyType) { //nolint:gosec // G115: keyType is a short type name
-		return false
-	}
-	return string(rest[:len(keyType)]) == keyType
-}
-
 // isEscapedQuote reports whether s[i] is a backslash escaping a quote. As
 // in sshd (auth2-pubkeyfile.c, auth-options.c), \" is the only escape: any
 // other backslash is a literal character. i+1 is checked against len(s)
@@ -837,7 +967,7 @@ func splitOptions(line string) (string, string) {
 // (option names are case-insensitive, as in sshd).
 func hasForcedCommand(opts string) bool {
 	for _, opt := range splitOptionList(opts) {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt)), "command=") {
+		if strings.HasPrefix(strings.ToLower(strings.Trim(opt, " \t")), "command=") {
 			return true
 		}
 	}

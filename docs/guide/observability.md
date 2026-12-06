@@ -55,8 +55,8 @@ sessions use each harness; the full table and its CI drift gate are in
 | Kimi, Cursor | hooks | none yet | none | none | pane |
 | custom tools, shell, others | pane | none | none | none | pane |
 
-"Working on" is always built from metadata: title, task description,
-substate and branch.
+"Working on" is always built from metadata: the title (the task
+description for auto-named sessions), substate and branch.
 
 Unknown is not zero. A session whose harness cannot report tokens or cost
 (the registry says `none`) prints `n/a` in those columns, whatever rows
@@ -69,7 +69,8 @@ User-defined tools are not forced to `n/a`, because a wrapper declared with
 
 The first line is the summary for this box and profile: session counts per
 status, tokens today and over 7 days (input + output), the estimated 7-day
-cost, and how many sessions have no usage data. When a new high security
+cost (`est.`), the unpriced tokens when there are any, and how many
+sessions have no usage data. When a new high security
 signal is active, an `UNSAFE` block comes before it (see
 [Security signals](#security-signals)).
 
@@ -82,13 +83,14 @@ Each session row then shows:
 | TOOL, TITLE, GROUP, ACCOUNT, BRANCH | session metadata |
 | WORKING ON | task description (or title), substate and branch |
 | TOKENS TODAY, TOKENS 7D | input + output tokens; `n/a` when the harness reports none |
-| COST 7D | estimated cost at API prices; `sub` marks a subscription account, where the figure is what the tokens would cost, not what you pay; `n/a` when the harness has no cost |
+| EST. COST 7D | estimated cost at API prices, from the same price table as `agent-deck costs`; `+unpriced` (or `unpriced` alone) when some tokens are of a model with no known price, which are never counted as $0; a subscription session shows its plan's 7-day limit use (`63% 7d`) or `-` instead of a price; `n/a` when the harness has no cost |
 | LIMIT 5H/7D | Claude sessions only: plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
 | ACTIVE | time since the last activity (creation, access, send, status change); FOR and ACTIVE print `future` for a stored time after the report time |
 | TIME TODAY | only when the profile has status history: the two states the session spent longest in since local midnight, e.g. `running 9h55m, idle 2h00m` |
 
 `stats costs` groups the same numbers by project path, account and tool,
-including cache read/write tokens. `stats status` counts sessions per status
+including cache read/write tokens and unpriced tokens; a subscription
+account shows `-` for cost. `stats status` counts sessions per status
 (every status is listed, at 0 when no session has it) and, with status
 history, the time all selected sessions spent in each status since local
 midnight. Without status history that column is `n/a`.
@@ -100,7 +102,11 @@ Archived sessions are left out unless you pass `--all`.
 Every status change is appended to `state.db`'s `status_history` by SQLite
 triggers, so `stats` can show the last transitions and the time in each
 state today (`history` in each session's JSON, the TIME TODAY column, the
-status view). Details: [status history](../reference/obs-status-history.md).
+status view). A session's first row (no previous status, written e.g. by
+the first save after an upgrade for every existing session) only records
+the status it was in: it is not counted as a transition or as activity, so
+upgrading does not make dormant sessions look active. Details:
+[status history](../reference/obs-status-history.md).
 
 ## Security signals
 
@@ -133,7 +139,10 @@ view starts with an `UNSAFE` block. Active means all of these:
 - first seen within the alert window, 24 hours by default
   (`[observability] security_alert_hours`);
 - still seen by the latest run. A login is a single moment that no later run
-  sees again, so it stays active for the whole window.
+  sees again, so it stays active for the whole window. When a probe cannot
+  read its source (the port table, say), what it saw before is unknown, not
+  cleared: its signals stay listed until a run that can read the source no
+  longer sees them.
 
 To be warned, run `agent-deck stats security` on a schedule (a cron job or a
 systemd user timer, every 15 minutes is plenty). The digest key that lets a
@@ -163,9 +172,11 @@ Codex sessions); the view reads whatever it stored.
   agent-deck captured for auto-named sessions, the substate (for example a
   permission prompt) and the git branch. Never prompt text, tool input or
   output, transcript lines, file contents or environment values.
-- Titles and descriptions pass the trace scrubber, which redacts
-  secret-shaped strings (API keys, tokens, JWTs, long opaque blobs) before
-  they are printed.
+- Every string `stats` prints from `state.db` (id, title, description,
+  tool, group, account, project path, status, substate, branch and status
+  history) passes the trace scrubber, which redacts secret-shaped strings
+  (API keys, tokens, JWTs, long opaque blobs) with `[redacted]`, and has
+  control characters removed.
 - Security signals carry kinds, keys (a key fingerprint, `tcp4/any/22`,
   `~/.ssh/id_ed25519@0644`), severities and times. Their metadata blob (key
   option digests, process names) stays in `trace.db` and is not in the
@@ -186,6 +197,10 @@ cookie; a token in the query string is refused), answers only `GET`, and
 never probes: its security block is what the last `stats security` run
 stored. The CLI filters are query parameters: `tool`, `group`, `account`,
 `status` (comma-separated), `all=1` and `since` (`30m`, `24h`, `7d`).
+The record carries metadata only, but that includes each session's project
+path (as the web session list already does) and the host's stored security
+signals (listening ports, key fingerprints, login users): give the web
+server a token whenever it listens beyond loopback.
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8420/api/stats?tool=claude&since=24h'
@@ -194,9 +209,11 @@ curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8420/api/stats?tool=
 ## Retention
 
 agent-deck prunes once when the TUI or web server starts, in the same place
-as the cost-event purge. One entry point applies every window below; each
-key takes days (`0` or unset: the default; a negative value turns that
-prune off).
+as the cost-event purge. One-shot commands such as `agent-deck stats` never
+prune. The prune runs in the background, so a large `trace.db` does not
+slow startup. One entry point applies every window below; each key takes
+days (`0` or unset: the default; a negative value turns that prune off;
+values above 36500, which is 100 years, count as 36500).
 
 | data | kept | key |
 |---|---|---|
@@ -204,7 +221,7 @@ prune off).
 | `status_changes` (latest status per session) | while the session exists | |
 | `status_history` (every status change) | 30 days; each live session keeps its newest row | `[observability] status_history_days` |
 | security signals | 90 days after a run last saw them | `[observability] security_days` |
-| session links and errors | 90 days (links by first seen, errors by last seen) | `[observability] links_days` |
+| session links and errors | 90 days (links by first seen, kept while their session is still scanned; errors by last seen) | `[observability] links_days` |
 | trace spans and events (`trace.db`) | 30 days | `[observability] trace_days` |
 
 ```toml

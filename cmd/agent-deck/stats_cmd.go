@@ -9,10 +9,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
@@ -237,9 +237,22 @@ func buildStatsReport(ctx context.Context, profile string, filter stats.Filter, 
 		Now:                 now,
 		Filter:              filter,
 		Quota:               statsQuotaLookup(now),
+		Price:               statsPrice(newPricerFromConfig()),
 		SecurityAlertWindow: time.Duration(obs.GetSecurityAlertHours()) * time.Hour,
 		LiveSecurity:        live,
 	})
+}
+
+// statsPrice prices usage with the cost store's pricer (the same table and
+// [costs.pricing] overrides as `agent-deck costs`), so a model without a
+// price shows as unpriced tokens, never $0.
+func statsPrice(p *costs.Pricer) stats.PriceFunc {
+	return func(model string, in, out, cacheRead, cacheWrite int64) (int64, bool) {
+		if _, ok := p.GetPrice(model); !ok {
+			return 0, false
+		}
+		return p.ComputeCost(model, in, out, cacheRead, cacheWrite), true
+	}
 }
 
 func validStatsView(view string) bool {
@@ -251,37 +264,10 @@ func validStatsView(view string) bool {
 	return false
 }
 
-// maxStatsSinceDays bounds --since Nd (100 years): any larger day count
-// would overflow time.Duration.
-const maxStatsSinceDays = 36500
-
-// parseStatsSince accepts a Go duration (30m, 24h) or whole days (7d).
+// parseStatsSince accepts a Go duration (30m, 24h) or whole days (7d); the
+// same parser reads GET /api/stats?since=.
 func parseStatsSince(s string) (time.Duration, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, nil
-	}
-	var d time.Duration
-	if days, ok := strings.CutSuffix(s, "d"); ok {
-		n, err := strconv.Atoi(days)
-		if err != nil {
-			return 0, fmt.Errorf("invalid duration %q (use 30m, 24h or 7d)", s)
-		}
-		if n > maxStatsSinceDays {
-			return 0, fmt.Errorf("duration %q is too long (at most %dd)", s, maxStatsSinceDays)
-		}
-		d = time.Duration(n) * 24 * time.Hour
-	} else {
-		parsed, err := time.ParseDuration(s)
-		if err != nil {
-			return 0, fmt.Errorf("invalid duration %q (use 30m, 24h or 7d)", s)
-		}
-		d = parsed
-	}
-	if d <= 0 {
-		return 0, fmt.Errorf("duration %q must be positive", s)
-	}
-	return d, nil
+	return stats.ParseSince(s)
 }
 
 func splitList(s string) []string {

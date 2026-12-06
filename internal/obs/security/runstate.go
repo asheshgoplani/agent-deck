@@ -27,7 +27,7 @@ type Snapshot struct {
 	RunSeq int64
 	// LastRunAt is when StoreRun last ran; zero when unknown.
 	LastRunAt time.Time
-	// BaselineAt is when the first run (on an empty table) was; what it
+	// BaselineAt is when the first run was; what it
 	// found is the box as it was, not a change. Zero when unknown.
 	BaselineAt time.Time
 	// Latest are the signals the latest run saw (or carried, for a probe
@@ -42,25 +42,24 @@ type Snapshot struct {
 
 // StoreRun stores one Collect run: the signals go through UpsertReport,
 // and the run time is recorded (LastRunAt, Env.Since of the next run).
-// The first run on an empty table records the baseline: its signals are
-// still returned as new, but ReadSnapshot never counts them as unsafe.
+// The first run records the baseline (an obs_security_state marker, set
+// once): its signals are still returned as new, but ReadSnapshot never
+// counts them as unsafe.
 func StoreRun(ctx context.Context, db *sql.DB, now time.Time, rep Report) ([]Signal, error) {
 	if err := EnsureSchema(db); err != nil {
 		return nil, err
-	}
-	var rows int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM obs_security_signal`).Scan(&rows); err != nil {
-		return nil, fmt.Errorf("counting security signals: %w", err)
 	}
 	fresh, err := UpsertReport(ctx, db, now, rep)
 	if err != nil {
 		return nil, err
 	}
 	at := now.Unix()
-	if rows == 0 {
-		if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO obs_security_state(name, value) VALUES (?, ?)`, stateBaselineAt, at); err != nil {
-			return nil, fmt.Errorf("recording the security baseline: %w", err)
-		}
+	// The baseline marker alone says whether a baseline exists: the first
+	// run sets it, even when it found nothing, and no later run moves it
+	// (an empty signal table after a clean run or a prune is not a new
+	// baseline).
+	if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO obs_security_state(name, value) VALUES (?, ?)`, stateBaselineAt, at); err != nil {
+		return nil, fmt.Errorf("recording the security baseline: %w", err)
 	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO obs_security_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`,

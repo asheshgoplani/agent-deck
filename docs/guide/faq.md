@@ -44,7 +44,7 @@ Agent Deck adds AI-specific intelligence on top of tmux: smart status detection 
 <details>
 <summary><b>Can I use it on Windows?</b></summary>
 
-Yes, via WSL (Windows Subsystem for Linux). [Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install), then run the installer inside WSL. WSL2 is recommended for full feature support including MCP socket pooling.
+Yes, via WSL (Windows Subsystem for Linux). [Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install), then run the installer inside WSL, not in PowerShell or Command Prompt. WSL2 is recommended for full feature support including MCP socket pooling.
 
 </details>
 

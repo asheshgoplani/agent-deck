@@ -1461,11 +1461,14 @@ func main() {
 	}
 
 	// Observability retention ([observability] status_history_days,
-	// security_days, links_days, trace_days): one prune run at startup,
-	// next to the cost purge above, over the state.db status history and
-	// the profile's trace.db (security signals, links, errors, spans and
-	// events) when it exists.
-	{
+	// security_days, links_days, trace_days): one prune run at startup of
+	// the TUI or web server (one-shot subcommands returned above), next to
+	// the cost purge above, over the state.db status history and the
+	// profile's trace.db (security signals, links, errors, spans and
+	// events) when it exists. Off the startup path: the first run after an
+	// upgrade may scan large tables. Each prune is one transaction, so a
+	// process that exits mid-run leaves the data as it was.
+	go func() {
 		var obs session.ObservabilitySettings
 		if obsCfg, _ := session.LoadUserConfig(); obsCfg != nil {
 			obs = obsCfg.Observability
@@ -1480,7 +1483,7 @@ func main() {
 		if _, err := pruneObservability(statedb.GetGlobal(), profileDir, obs, time.Now()); err != nil {
 			slog.Warn("observability_prune_failed", slog.String("error", err.Error()))
 		}
-	}
+	}()
 
 	// Start web server alongside TUI if "web" subcommand was used.
 	// When --no-tui is also set, run the HTTP server in the foreground and

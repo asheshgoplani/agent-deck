@@ -57,6 +57,9 @@ type Options struct {
 	// SecurityAlertWindow is how long a new high security signal counts as
 	// unsafe (default 24h).
 	SecurityAlertWindow time.Duration
+	// Price prices usage per model (the cost store's pricer). Nil keeps
+	// the stored costs and counts no unpriced tokens.
+	Price PriceFunc
 	// LiveSecurity is the result of a probe run made just before Build
 	// (`stats security`); nil on every other path, which only reads.
 	LiveSecurity *LiveSecurity
@@ -139,12 +142,17 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 	if opts.SecurityAlertWindow <= 0 {
 		in.Options.SecurityAlertWindow = defaultSecurityAlertWindow
 	}
+	// The echoed filter, box and profile are printed too: cleaned copies.
 	filter := opts.Filter
 	filter.SinceSeconds = int64(filter.Since / time.Second)
+	filter.Tools = cleanList(filter.Tools)
+	filter.Groups = cleanList(filter.Groups)
+	filter.Accounts = cleanList(filter.Accounts)
+	filter.Statuses = cleanList(filter.Statuses)
 	r := &Report{
 		Schema:      SchemaV1,
-		Box:         opts.Box,
-		Profile:     opts.Profile,
+		Box:         cleanText(opts.Box),
+		Profile:     cleanText(opts.Profile),
 		GeneratedAt: in.Now,
 		Filter:      filter,
 		Sources:     Sources{StateDB: in.DB != nil, TraceDB: in.TraceDB != nil},
@@ -161,7 +169,9 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 			return nil, err
 		}
 		if err := s.Collect(ctx, in, r); err != nil {
-			return nil, fmt.Errorf("building stats %s: %w", s.Name(), err)
+			// A database error can quote a stored value (text in a damaged
+			// number column), so its text is cleaned like stored strings.
+			return nil, fmt.Errorf("building stats %s: %s", s.Name(), cleanText(err.Error()))
 		}
 	}
 	return r, nil
@@ -220,10 +230,25 @@ func lessStatus(a, b string) bool {
 	return a < b
 }
 
-// cleanText makes a stored free-form string safe to print and share: no
-// control or bidi characters, and secret-shaped substrings redacted.
+// cleanText makes a stored string safe to print and share: no control or
+// bidi characters, and secret-shaped substrings redacted. Every string the
+// record carries from state.db (ids, titles, tool, group, account, project
+// path, status, substate, branch, description, history statuses) and every
+// echoed option goes through it.
 func cleanText(s string) string {
 	return trace.Scrub(termtext.Clean(s))
+}
+
+// cleanList returns a cleaned copy of list (nil stays nil).
+func cleanList(list []string) []string {
+	if list == nil {
+		return nil
+	}
+	out := make([]string, len(list))
+	for i, v := range list {
+		out[i] = cleanText(v)
+	}
+	return out
 }
 
 // --- sessions ---------------------------------------------------------
@@ -253,20 +278,13 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	if err != nil {
 		return err
 	}
-	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart)
+	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart, in.Now, in.Options.Price)
 	if err != nil {
 		return err
 	}
 	hcols, okHist, err := DetectHistory(in.DB)
 	if err != nil {
 		return err
-	}
-	var before map[string]string
-	var today map[string][]historyEntry
-	if okHist {
-		if before, today, err = readHistory(in.DB, hcols, in.DayStart); err != nil {
-			return err
-		}
 	}
 	r.Sources.StatusChanges, r.Sources.Substates, r.Sources.CostEvents, r.Sources.StatusHistory = okChanges, okSub, okUsage, okHist
 
@@ -291,23 +309,25 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		return lp
 	}
 
-	since := time.Time{}
-	if f.Since > 0 {
-		since = in.Now.Add(-f.Since)
+	// First pass: the filters on stored fields, so status history is read
+	// only for the sessions they select.
+	type candidate struct {
+		row instanceRow
+		s   Session
 	}
-	activity := make(map[string]time.Time, len(rows))
+	var cands []candidate
 	for _, row := range rows {
 		s := Session{
 			ID:          row.id,
 			Title:       cleanText(row.title),
-			Tool:        termtext.Clean(row.tool),
-			Group:       termtext.Clean(row.group),
-			Account:     termtext.Clean(row.account),
-			ProjectPath: termtext.Clean(row.project),
-			Status:      termtext.Clean(row.status),
-			Substate:    termtext.Clean(substates[row.id]),
+			Tool:        cleanText(row.tool),
+			Group:       cleanText(row.group),
+			Account:     cleanText(row.account),
+			ProjectPath: cleanText(row.project),
+			Status:      cleanText(row.status),
+			Substate:    cleanText(substates[row.id]),
 			Description: cleanText(row.description),
-			Branch:      termtext.Clean(row.branch),
+			Branch:      cleanText(row.branch),
 			Archived:    row.archivedAt != 0,
 		}
 		// Filters match what the output shows, so a value copied from it
@@ -315,6 +335,27 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		if !matchFilter(s, f) {
 			continue
 		}
+		cands = append(cands, candidate{row: row, s: s})
+	}
+	var before map[string]string
+	var today map[string][]historyEntry
+	if okHist && len(cands) > 0 {
+		sel := make([]string, len(cands))
+		for i, c := range cands {
+			sel[i] = c.row.id
+		}
+		if before, today, err = readHistory(in.DB, hcols, in.DayStart, in.Now, sel); err != nil {
+			return err
+		}
+	}
+
+	since := time.Time{}
+	if f.Since > 0 {
+		since = in.Now.Add(-f.Since)
+	}
+	activity := make(map[string]time.Time, len(cands))
+	for _, c := range cands {
+		row, s := c.row, c.s
 		last := latest(epochTime(row.createdAt), latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt)))
 		if at, ok := changes[row.id]; ok && !at.IsZero() {
 			s.StatusSince = &at
@@ -327,9 +368,14 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			if at, ok := changes[row.id]; prior == "" && ok && !at.IsZero() && at.Before(in.DayStart) {
 				prior = s.Status
 			}
-			s.History = buildHistory(prior, today[row.id], in.DayStart, in.Now)
-			if n := len(today[row.id]); n > 0 {
-				last = latest(last, today[row.id][n-1].at)
+			s.History = buildHistory(prior, today[row.id], changes[row.id], in.DayStart, in.Now)
+			// A seed row is stamped when a save first records a session's
+			// status (after an upgrade, every dormant session gets one): it
+			// is not activity. Only real changes move last activity.
+			for _, e := range today[row.id] {
+				if !e.seed {
+					last = latest(last, e.at)
+				}
 			}
 		}
 		if !since.IsZero() && (last.IsZero() || last.Before(since)) {
@@ -392,6 +438,12 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		}
 		return a.ID < b.ID
 	})
+
+	// The id is stored metadata too. It stays raw above, where it keys the
+	// usage and activity lookups, and is cleaned for output here.
+	for i := range r.Sessions {
+		r.Sessions[i].ID = cleanText(r.Sessions[i].ID)
+	}
 
 	t := &r.Totals
 	for _, s := range r.Sessions {
@@ -478,16 +530,15 @@ func workingOn(s Session) string {
 
 // buildHistory turns a session's rows into today's transitions and time in
 // each status. prior is the status in force at dayStart ("" if unknown:
-// time before the first row today is then not attributed).
-func buildHistory(prior string, entries []historyEntry, dayStart, now time.Time) *History {
+// time before the first row today is then not attributed). changedAt is the
+// session's status_changes stamp (zero if none).
+//
+// A seed row (no status left) is not a transition. When it repeats the
+// status in force it changes nothing; when nothing was known before it, the
+// status it states has held since the status_changes stamp if that is no
+// later than the seed (no change came between), else from the seed on.
+func buildHistory(prior string, entries []historyEntry, changedAt, dayStart, now time.Time) *History {
 	h := &History{Transitions: []Transition{}, TimeToday: []Dwell{}}
-	start := len(entries) - historyTransitions
-	if start < 0 {
-		start = 0
-	}
-	for _, e := range entries[start:] {
-		h.Transitions = append(h.Transitions, Transition{Status: e.status, At: e.at})
-	}
 	dwell := map[string]int64{}
 	cur, curStart := prior, dayStart
 	add := func(until time.Time) {
@@ -496,15 +547,32 @@ func buildHistory(prior string, entries []historyEntry, dayStart, now time.Time)
 		}
 		dwell[cur] += int64(until.Sub(curStart) / time.Second)
 	}
+	var trans []Transition
 	for _, e := range entries {
 		at := e.at
 		if at.After(now) {
 			at = now
 		}
+		if e.seed && cur == e.status {
+			continue
+		}
+		if e.seed && cur == "" {
+			start := at
+			if !changedAt.IsZero() && !changedAt.After(at) {
+				start = latest(dayStart, changedAt)
+			}
+			cur, curStart = e.status, start
+			continue
+		}
 		add(at)
 		cur, curStart = e.status, at
+		trans = append(trans, Transition{Status: e.status, At: e.at})
 	}
 	add(now)
+	if n := len(trans) - historyTransitions; n > 0 {
+		trans = trans[n:]
+	}
+	h.Transitions = append(h.Transitions, trans...)
 	for st, sec := range dwell {
 		if sec > 0 {
 			h.TimeToday = append(h.TimeToday, Dwell{Status: st, Seconds: sec})
@@ -544,6 +612,7 @@ func addWindow(dst, w *TokenWindow) {
 	dst.CacheWrite += w.CacheWrite
 	dst.Events += w.Events
 	dst.CostMicrodollars += w.CostMicrodollars
+	dst.UnpricedTokens += w.UnpricedTokens
 }
 
 // --- costs ------------------------------------------------------------

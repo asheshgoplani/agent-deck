@@ -145,6 +145,101 @@ func TestSchemaNewDatabaseIsV2(t *testing.T) {
 	}
 }
 
+// A v2 step cut short (the process died after some of its statements, and
+// before the version bump) leaves version 1 and part of the v2 schema,
+// here an obs_security_signal of the shape before last_run existed. The
+// next Open runs the step again over it and lands on a whole v2 schema.
+func TestSchemaInterruptedV2StepReruns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), DBFileName)
+	writeV1(t, path)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE obs_security_signal (
+		kind TEXT NOT NULL, key TEXT NOT NULL, meta_json TEXT NOT NULL DEFAULT '{}',
+		severity TEXT NOT NULL CHECK (severity IN ('info','warn','high')),
+		first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, PRIMARY KEY (kind, key));
+		INSERT INTO obs_security_signal(kind, key, severity, first_seen, last_seen) VALUES ('listen_port', 'tcp4/any/22', 'high', 1, 1);`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for round := 1; round <= 2; round++ {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatalf("round %d: Open over a half-applied v2 step: %v", round, err)
+		}
+		if got := versions(t, st.DB()); len(got) != 1 || got[0] != 2 {
+			t.Fatalf("round %d: schema_version rows = %v, want [2]", round, got)
+		}
+		for _, table := range v2Tables {
+			if !hasTable(t, st.DB(), table) {
+				t.Fatalf("round %d: v2 table %s missing", round, table)
+			}
+		}
+		var lastRun int64
+		if err := st.DB().QueryRow(`SELECT last_run FROM obs_security_signal WHERE key = 'tcp4/any/22'`).Scan(&lastRun); err != nil {
+			t.Fatalf("round %d: reading last_run of a row kept from the cut-short step: %v", round, err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An older v1 binary opening a v2 file (a downgrade, or two binaries on one
+// profile) runs its own migrate: the v1 schema statements (IF NOT EXISTS)
+// in one transaction, then a version row only when there is none. That
+// must succeed and leave the v2 file as it was.
+func TestSchemaV1BinaryOpensV2File(t *testing.T) {
+	path := filepath.Join(t.TempDir(), DBFileName)
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// internal/trace's migrate as SchemaVersion 1 shipped it; schemaSQL
+	// has not changed since (v2 adds tables only through its step).
+	v1Migrate := func() error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.Exec(schemaSQL); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM schema_version").Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := tx.Exec("INSERT INTO schema_version(version) VALUES (1)"); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
+	}
+	if err := v1Migrate(); err != nil {
+		t.Fatalf("a v1 binary's migrate on a v2 file: %v", err)
+	}
+	if got := versions(t, db); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("schema_version rows after a v1 open = %v, want [2]", got)
+	}
+	for _, table := range v2Tables {
+		if !hasTable(t, db, table) {
+			t.Fatalf("v2 table %s gone after a v1 open", table)
+		}
+	}
+}
+
 // Forward only: a database a newer binary already moved past this one's
 // version is never written back down.
 func TestSchemaNewerVersionKept(t *testing.T) {
@@ -217,6 +312,8 @@ func TestPruneOlderThan(t *testing.T) {
 		{`INSERT INTO traces(trace_id, tool, started_at) VALUES ('mixed', 'claude', ?)`, []any{old}},
 		{`INSERT INTO traces(trace_id, tool, started_at) VALUES ('new', 'codex', ?)`, []any{recent}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-old', 'old', 'turn', ?)`, []any{old}},
+		// No start time (an end seen without its start): aged by its end.
+		{`INSERT INTO spans(span_id, trace_id, kind, ended_at) VALUES ('s-old-nostart', 'old', 'turn', ?)`, []any{old}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-mixed-old', 'mixed', 'turn', ?)`, []any{old}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-mixed-new', 'mixed', 'turn', ?)`, []any{recent}},
 		{`INSERT INTO spans(span_id, trace_id, kind, started_at) VALUES ('s-new', 'new', 'turn', ?)`, []any{recent}},
@@ -232,8 +329,8 @@ func TestPruneOlderThan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res != (PruneResult{Traces: 1, Spans: 2, Events: 2}) {
-		t.Fatalf("PruneOlderThan = %+v, want 1 trace, 2 spans, 2 events", res)
+	if res != (PruneResult{Traces: 1, Spans: 3, Events: 2}) {
+		t.Fatalf("PruneOlderThan = %+v, want 1 trace, 3 spans, 2 events", res)
 	}
 	for table, want := range map[string]int{"traces": 2, "spans": 2, "events": 1} {
 		if got := rowCount(t, db, table); got != want {

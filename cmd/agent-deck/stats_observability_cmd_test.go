@@ -33,15 +33,19 @@ func TestStatsSecurityCLIProbesAndStores(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("AGENTDECK_PROFILE", "")
-	// The same XDG dirs runAgentDeck gives the binary, so GetProfileDir
-	// below finds the trace.db the binary wrote.
+	// The binary runs under agentDeckTestEnv, which points XDG_* under the
+	// temp home; resolve the profile directory here the same way, and name
+	// the profile on every run (that env also sets AGENTDECK_PROFILE).
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	run := func(args ...string) (string, string, int) {
+		return runAgentDeck(t, home, append([]string{"-p", "default", "stats"}, args...)...)
+	}
 	require.NoError(t, os.MkdirAll(filepath.Join(home, ".ssh"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".ssh", "id_ed25519"), []byte(secretFixture+"\n"), 0o644))
 	require.NoError(t, os.Chmod(filepath.Join(home, ".ssh", "id_ed25519"), 0o644))
 
-	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "security", "--json")
+	stdout, stderr, code := run("security", "--json")
 	require.Equal(t, 0, code, "stdout=%s stderr=%s", stdout, stderr)
 	require.NotContains(t, stdout+stderr, secretFixture)
 	var report stats.Report
@@ -80,7 +84,7 @@ func TestStatsSecurityCLIProbesAndStores(t *testing.T) {
 	}
 	before := fingerprint()
 	for _, args := range [][]string{{"--json"}, {}, {"status"}, {"harnesses"}, {"errors"}, {"--markdown"}} {
-		out, errOut, code := runAgentDeck(t, home, append([]string{"-p", "default", "stats"}, args...)...)
+		out, errOut, code := run(args...)
 		require.Equal(t, 0, code, "stats %v: stderr=%s", args, errOut)
 		require.NotContains(t, out+errOut, secretFixture)
 		if len(args) == 1 && args[0] == "--json" {
@@ -126,6 +130,12 @@ func TestObservabilityRetentionPolicy(t *testing.T) {
 		observabilityRetentionPolicy(session.ObservabilitySettings{}))
 	require.Equal(t, retention.Policy{StatusHistory: 7 * day, Security: 0, Links: 5 * day, Trace: 0},
 		observabilityRetentionPolicy(session.ObservabilitySettings{StatusHistoryDays: 7, SecurityDays: -1, LinksDays: 5, TraceDays: -1}))
+	// A day count past what a time.Duration holds would wrap (to a small
+	// window for some values, deleting what the user meant to keep); it is
+	// clamped to 100 years instead.
+	century := time.Duration(stats.MaxSinceDays) * day
+	require.Equal(t, retention.Policy{StatusHistory: century, Security: century, Links: century, Trace: century},
+		observabilityRetentionPolicy(session.ObservabilitySettings{StatusHistoryDays: 213504, SecurityDays: 106752, LinksDays: 1 << 40, TraceDays: 36501}))
 }
 
 // The startup retention run prunes the profile's trace.db when it exists
@@ -161,4 +171,30 @@ func TestPruneObservability(t *testing.T) {
 	require.Equal(t, int64(1), res.TraceSpans)
 	require.Equal(t, int64(1), res.Traces)
 	require.Equal(t, int64(1), res.Links)
+}
+
+// The obs dir holds the digest key: an existing one that is wider than
+// 0700 is tightened, and a symlink in its place is refused.
+func TestEnsureObsDir(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "obs")
+	require.NoError(t, ensureObsDir(dir))
+	fi, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.NoError(t, ensureObsDir(dir))
+	fi, err = os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), fi.Mode().Perm(), "an existing 0755 obs dir was not tightened")
+
+	target := filepath.Join(base, "elsewhere")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	link := filepath.Join(base, "linked")
+	require.NoError(t, os.Symlink(target, link))
+	require.Error(t, ensureObsDir(link))
+	fi, err = os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), fi.Mode().Perm(), "the symlink target was changed")
 }

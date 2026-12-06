@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,8 +54,15 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 	require.NoError(t, err)
 	_, err = rw.DB().Exec(`UPDATE status_changes SET changed_at = ? WHERE id = 'cli-sub'`, old.UnixMilli())
 	require.NoError(t, err)
-	_, err = rw.DB().Exec(`UPDATE status_history SET changed_at = ? WHERE instance_id = 'cli-sub'`, old.UnixMilli())
-	require.NoError(t, err)
+	// A build that also keeps status_history stamped a row there too (its
+	// insert trigger uses the real clock): move it back the same way.
+	if hcols, ok, err := stats.DetectHistory(rw.DB()); err != nil {
+		t.Fatal(err)
+	} else if ok {
+		//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists
+		_, err = rw.DB().Exec(fmt.Sprintf(`UPDATE status_history SET %s = ? WHERE %s = 'cli-sub'`, hcols.At, hcols.ID), old.UnixMilli())
+		require.NoError(t, err)
+	}
 	require.NoError(t, rw.Close())
 	fingerprint := func() string {
 		info, err := os.Stat(dbPath)
@@ -208,6 +216,9 @@ func TestParseStatsSince(t *testing.T) {
 		// 213504 days wraps to a positive 25 minutes without a bound.
 		{"213504d", 0, true},
 		{"9999999999999d", 0, true},
+		// -213504 days wraps to a positive duration without a lower bound.
+		{"-213504d", 0, true},
+		{"-9999999999999d", 0, true},
 	} {
 		got, err := parseStatsSince(tc.in)
 		if tc.wantErr {

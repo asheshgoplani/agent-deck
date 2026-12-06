@@ -219,7 +219,9 @@ may be read"), and an error for an empty session id.
 The plan keeps these rows for 90 days (`links.DefaultRetention`).
 `Prune(db, now - DefaultRetention)` deletes:
 
-- links first seen before the cutoff;
+- links first seen before the cutoff, unless their session's cursor was
+  scanned since the cutoff (a scan reads only new data, so a live session's
+  old links would never come back);
 - error rows last seen before the cutoff;
 - cursors not scanned since the cutoff. Every `Scan` updates `scanned_at`,
   also when the transcript has not changed.

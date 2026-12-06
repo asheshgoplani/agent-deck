@@ -6,8 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
+
+// SchemaDB is what EnsureSchema runs against: a *sql.DB, or a *sql.Tx so
+// trace.db can run its migration steps and version bump in one
+// transaction.
+type SchemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
 
 // schemaSQL is additive only (CREATE ... IF NOT EXISTS) so it can run on
 // every open of the per-profile trace.db. Times are unix seconds.
@@ -39,15 +48,16 @@ const stateRunSeq = "run_seq"
 // Logins and failed-login hours are unique per time; listening ports come
 // and go with normal use.
 var reappearKinds = map[Kind]bool{
-	KindAuthorizedKey:      true,
-	KindAuthorizedKeysLink: true,
-	KindSecretFileMode:     true,
-	KindSecretFileLink:     true,
+	KindAuthorizedKey:          true,
+	KindAuthorizedKeysLink:     true,
+	KindAuthorizedKeysOversize: true,
+	KindSecretFileMode:         true,
+	KindSecretFileLink:         true,
 }
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
 // if it is missing. It is idempotent.
-func EnsureSchema(db *sql.DB) error {
+func EnsureSchema(db SchemaDB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("creating obs_security_signal: %w", err)
 	}
@@ -58,7 +68,9 @@ func EnsureSchema(db *sql.DB) error {
 		return err
 	}
 	if !has {
-		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil {
+		// Another process may add it first: a duplicate column is done.
+		if _, err := db.Exec(`ALTER TABLE obs_security_signal ADD COLUMN last_run INTEGER NOT NULL DEFAULT 0`); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column name") {
 			return fmt.Errorf("adding obs_security_signal.last_run: %w", err)
 		}
 	}
@@ -66,7 +78,7 @@ func EnsureSchema(db *sql.DB) error {
 }
 
 // hasColumn reports whether table has column (table is a constant name).
-func hasColumn(db *sql.DB, table, column string) (bool, error) {
+func hasColumn(db SchemaDB, table, column string) (bool, error) {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false, fmt.Errorf("reading %s columns: %w", table, err)
@@ -110,10 +122,21 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 	return upsert(ctx, db, now, signals, nil)
 }
 
-// probeKinds are the reappearKinds each home probe lists.
+// uncheckedKinds stand for keys that were not read (a file past the read
+// limit, or linked out of home): what is behind them can change without a
+// trace, so they are returned high on every run while they last.
+var uncheckedKinds = map[Kind]bool{
+	KindAuthorizedKeysOversize: true,
+	KindAuthorizedKeysLink:     true,
+}
+
+// probeKinds are the lasting kinds each probe lists (not the point-in-time
+// logins): when the probe cannot read its source, what it listed before is
+// unknown, not cleared, so those rows are carried.
 var probeKinds = map[string][]Kind{
-	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink},
+	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink, KindAuthorizedKeysOversize},
 	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink},
+	probeListenPorts:    {KindListenPort},
 }
 
 // UpsertReport is Upsert for one Collect run. A probe that did not run in
@@ -182,6 +205,9 @@ func upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal, ca
 			}
 			if reappearKinds[s.Kind] && lastRun < prevRun && (change == "" || change == ChangeNarrowed) {
 				change, s.Severity = ChangeReappeared, ownSev
+			}
+			if uncheckedKinds[s.Kind] && change == "" {
+				change, s.Severity = ChangeUnchecked, SeverityHigh
 			}
 			if s.Kind == KindAuthorizedKey && (change == "" || change == ChangeNarrowed) && unkeyedValueOption(s.Meta.KeyLines) {
 				change, s.Severity = ChangeUnverified, SeverityHigh

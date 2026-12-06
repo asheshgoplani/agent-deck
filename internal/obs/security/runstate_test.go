@@ -139,3 +139,83 @@ func TestStoreRunBaselineAndUnsafe(t *testing.T) {
 		t.Fatalf("unsafe outside the alert window = %v", sortedKeys(snap.Unsafe))
 	}
 }
+
+// A clean first run is still the baseline: a high signal that appears on a
+// later run, while the table is still empty before it, is unsafe, and the
+// baseline does not move to that run.
+func TestStoreRunCleanBaselineThenExposure(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	t1 := now.Add(-2 * time.Hour)
+	if _, err := StoreRun(ctx, db, t1, runReport()); err != nil {
+		t.Fatalf("StoreRun 1 (clean): %v", err)
+	}
+	t2 := t1.Add(time.Hour)
+	wide := sig(KindListenPort, "tcp4/any/9000", SeverityHigh)
+	if _, err := StoreRun(ctx, db, t2, runReport(wide)); err != nil {
+		t.Fatalf("StoreRun 2: %v", err)
+	}
+	snap, err := ReadSnapshot(ctx, db, t2.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !snap.BaselineAt.Equal(t1) {
+		t.Fatalf("baseline = %v, want the clean first run %v", snap.BaselineAt, t1)
+	}
+	if got := sortedKeys(snap.Unsafe); !equalKeys(got, []string{"tcp4/any/9000"}) {
+		t.Fatalf("unsafe after a clean baseline = %v, want the new port", got)
+	}
+}
+
+// A probe that could not read its source (the port table, say) says
+// nothing about what it lists: a public listener the previous run saw
+// stays in Latest, and stays unsafe while inside the alert window, until a
+// run that could read the source no longer sees it.
+func TestStoreRunUnreadablePortTableKeepsListener(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	t0 := now.Add(-3 * time.Hour)
+	if _, err := StoreRun(ctx, db, t0, runReport()); err != nil {
+		t.Fatalf("baseline run: %v", err)
+	}
+	pub := sig(KindListenPort, "tcp4/any/4444", SeverityHigh)
+	if _, err := StoreRun(ctx, db, now.Add(-2*time.Hour), runReport(pub)); err != nil {
+		t.Fatalf("run with the listener: %v", err)
+	}
+	blind := Report{Probes: okProbes()}
+	for i := range blind.Probes {
+		if blind.Probes[i].Name == probeListenPorts {
+			blind.Probes[i] = ProbeStatus{Name: probeListenPorts, Status: ProbeUnavailable, Reason: "port table not readable"}
+		}
+	}
+	if _, err := StoreRun(ctx, db, now.Add(-time.Hour), blind); err != nil {
+		t.Fatalf("run without the port table: %v", err)
+	}
+	// The window starts after the listener was first seen: only Latest
+	// can carry it, and must.
+	snap, err := ReadSnapshot(ctx, db, now.Add(-90*time.Minute))
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	if got := sortedKeys(snap.Latest); !equalKeys(got, []string{"tcp4/any/4444"}) {
+		t.Fatalf("Latest after an unreadable port table = %v, want the listener kept", got)
+	}
+	snap, err = ReadSnapshot(ctx, db, now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	if got := sortedKeys(snap.Unsafe); !equalKeys(got, []string{"tcp4/any/4444"}) {
+		t.Fatalf("Unsafe after an unreadable port table = %v, want the listener kept", got)
+	}
+	// A run that reads the port table and no longer sees it clears it.
+	if _, err := StoreRun(ctx, db, now, runReport()); err != nil {
+		t.Fatalf("clean run: %v", err)
+	}
+	snap, err = ReadSnapshot(ctx, db, now.Add(-24*time.Hour))
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	if len(snap.Latest) != 0 || len(snap.Unsafe) != 0 {
+		t.Fatalf("after a run that reads the port table: Latest %v, Unsafe %v; want both empty", sortedKeys(snap.Latest), sortedKeys(snap.Unsafe))
+	}
+}

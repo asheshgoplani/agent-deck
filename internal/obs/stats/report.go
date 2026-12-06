@@ -10,7 +10,9 @@
 // Privacy: the record carries numbers and metadata only. "Working on" is
 // built from the session title, its auto-name description, status/substate
 // and branch, never from prompt text, tool input/output or transcript lines.
-// Free-form strings (titles, descriptions) pass the trace scrubber.
+// Every string read from state.db (ids, titles, descriptions, tool, group,
+// account, project path, status, substate, branch, history statuses)
+// passes the trace scrubber.
 //
 // Unknown is not zero: a session with no usage events has a nil usage
 // window, rendered "n/a" (never "0" or "$0").
@@ -230,6 +232,10 @@ type TokenWindow struct {
 	CacheWrite       int64 `json:"cache_write"`
 	Events           int64 `json:"events"`
 	CostMicrodollars int64 `json:"cost_microdollars"`
+	// UnpricedTokens are the window's tokens (all four kinds) of models
+	// with no known price: not in CostMicrodollars, never counted as $0.
+	// Always 0 when the record was built without a pricer.
+	UnpricedTokens int64 `json:"unpriced_tokens"`
 }
 
 // Limit is an account's plan usage from the local quota cache.
