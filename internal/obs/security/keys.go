@@ -188,6 +188,9 @@ type keyState struct {
 	// has no from=, no expiry-time=, port forwarding left on, or
 	// cert-authority.
 	unsourced, unexpiring, portForwarding, certAuthority bool
+	// uncertain: some line the parser is not sure sshd reads the same way
+	// (see authorizedKey.uncertain); the forced state is then unknown.
+	uncertain bool
 	// lines are the distinct per-line option token lists in file order
 	// (first occurrence; a later identical line is shadowed by it), seen
 	// keys them by their joined form.
@@ -298,6 +301,8 @@ func keyAccessChange(before, after string) (changed, widened bool) {
 func (st *keyState) forcedCommand() *bool {
 	var v bool
 	switch {
+	case st.uncertain:
+		return nil // fail safe: some line may be read differently by sshd
 	case st.unforced:
 		v = false
 	case st.acceptedForced:
@@ -321,12 +326,19 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		if !ok {
 			continue
 		}
+		// sshd skips only spaces and tabs before a line; any other leading
+		// white space (\v, \f, \r, U+00A0, U+0085) is part of what it
+		// parses, so this parser cannot be sure it reads the line the same.
+		if afterTabs := strings.TrimLeft(raw, " \t"); strings.TrimLeftFunc(afterTabs, unicode.IsSpace) != afterTabs {
+			e.uncertain = true
+		}
 		st, dup := index[e.fingerprint]
 		if !dup {
 			st = &keyState{pos: len(signals), seen: map[string]bool{}}
 			index[e.fingerprint] = st
 		}
-		toks := lineTokens(e.opts, e.optsValid, digestKey)
+		toks := lineTokens(e.opts, e.uncertain, raw, digestKey)
+		st.uncertain = st.uncertain || e.uncertain
 		if j := strings.Join(toks, ","); !st.seen[j] {
 			st.seen[j] = true
 			st.lines = append(st.lines, toks)
@@ -377,6 +389,12 @@ type authorizedKey struct {
 	// opts is the raw options field, kept in memory only to derive the
 	// line's option tokens; it is never returned.
 	opts string
+	// uncertain: the parser cannot be sure sshd reads this line the same
+	// way: options it cannot parse or that pass an sshd limit, or a leading
+	// character other than space or tab. Fail safe: the key's forced state
+	// is unknown, any change to the key is a widening, and the line never
+	// shadows later lines.
+	uncertain bool
 	// keyParses: the blob parses as a public key of its type (x/crypto/ssh).
 	// Used only to trust a forced command: x/crypto is stricter than sshd
 	// in places (RSA exponent > 24 bits), so it never decides whether a key
@@ -412,6 +430,7 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	k.opts = opts
 	k.forced = hasForcedCommand(opts)
 	k.optsValid = optionsValid(opts)
+	k.uncertain = !k.optsValid
 	for _, opt := range splitOptionList(opts) {
 		name, _, hasValue := strings.Cut(strings.ToLower(opt), "=")
 		switch {
@@ -448,13 +467,13 @@ func optionValueValid(name, v string) bool {
 		return ok && validEnvName(envName)
 	case "permitopen":
 		host, port, ok := cutOptionHostPort(v)
-		return ok && host != "" && validOptionPort(port)
+		return ok && host != "" && len(host) < sshMaxHost && validOptionPort(port)
 	case "permitlisten":
 		host, port, ok := cutOptionHostPort(v)
 		if !ok {
 			return validOptionPort(v)
 		}
-		return host != "" && validOptionPort(port)
+		return host != "" && len(host) < sshMaxHost && validOptionPort(port)
 	}
 	return true
 }
@@ -594,6 +613,7 @@ var (
 // makes it false, which only makes the forced-command flag unknown.
 func optionsValid(opts string) bool {
 	seen := map[string]bool{}
+	count := map[string]int{}
 	i := 0
 	for {
 		j := i
@@ -627,11 +647,14 @@ func optionsValid(opts string) bool {
 				return false
 			}
 			seen[name] = true
+			count[name]++
 		case name != "" && !sshFlagOptions[name]:
 			return false
 		}
 		if j == len(opts) {
-			return true
+			// sshd's limits (auth-options.c): SSH_AUTHOPT_ENV_MAX
+			// environment strings, SSH_AUTHOPT_PERMIT_MAX permit entries.
+			return count["environment"] <= sshEnvMax && count["permitopen"] <= sshPermitMax && count["permitlisten"] <= sshPermitMax
 		}
 		if opts[j] != ',' {
 			return false
@@ -639,6 +662,13 @@ func optionsValid(opts string) bool {
 		i = j + 1
 	}
 }
+
+// sshd limits on one options field (auth-options.c, misc.h).
+const (
+	sshEnvMax    = 1024 // SSH_AUTHOPT_ENV_MAX
+	sshPermitMax = 4096 // SSH_AUTHOPT_PERMIT_MAX
+	sshMaxHost   = 1025 // NI_MAXHOST: a permit host must be shorter
+)
 
 // cutSSHField returns the first field of s and the rest, splitting only on
 // spaces and tabs as sshd does (sshkey_read uses strcspn(" \t")).

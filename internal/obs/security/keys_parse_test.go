@@ -208,7 +208,7 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 	t.Helper()
 	known := map[string]bool{"command": true, "from": true, "expiry-time": true, "principals": true, "tunnel": true,
 		"permitopen": true, "permitlisten": true, "environment": true, "cert-authority": true, "no-touch-required": true,
-		"verify-required": true, "rejected": true}
+		"verify-required": true, "uncertain": true}
 	for _, f := range permissionFlags {
 		known[f] = true
 	}
@@ -530,10 +530,12 @@ func TestAuthorizedKeysForcedFlagFailsSafe(t *testing.T) {
 	}{
 		"only a rejected forced line":        {`no-such-option,command="x" ` + k + "\n", want{false, false}},
 		"only an accepted forced line":       {forced, want{true, true}},
-		"accepted forced, rejected unforced": {forced + `bogus ` + k + "\n", want{true, false}},
-		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + forced, want{true, false}},
+		// Fail safe: any line sshd may read differently (here options the
+		// parser rejects) makes the forced state unknown.
+		"accepted forced, rejected unforced": {forced + `bogus ` + k + "\n", want{false, false}},
+		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + forced, want{false, false}},
 		"accepted forced, accepted unforced": {forced + k + "\n", want{true, false}},
-		"rejected forced, accepted unforced": {`command=x ` + k + "\n" + `no-pty ` + k + "\n", want{true, false}},
+		"rejected forced, accepted unforced": {`command=x ` + k + "\n" + `no-pty ` + k + "\n", want{false, false}},
 		"trailing comma, then forced":        {`no-pty, ` + k + "\n" + forced, want{true, false}},
 		"leading comma, then forced":         {`,no-pty ` + k + "\n" + forced, want{true, false}},
 		"doubled commas, then forced":        {`NO-PTY,, ` + k + "\n" + forced, want{true, false}},
