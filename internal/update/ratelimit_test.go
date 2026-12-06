@@ -728,3 +728,23 @@ func TestRateLimitResetAt_HugeRetryAfterIsCapped(t *testing.T) {
 	assert.True(t, got.After(now), "a huge Retry-After must not wrap into the past: %v", got)
 	assert.LessOrEqual(t, got.Sub(now), 24*time.Hour)
 }
+
+// Review round 1 (Claude): RecheckAt is capped at an hour ahead, so a
+// clock behind GitHub's or a bogus reset cannot hold checks longer.
+func TestCheckForUpdate_RecheckAtIsCappedAtAnHour(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	clock := useVirtualClock(t, time.Now())
+	var hits int32
+	pointAPIAt(t, rateLimitedServer(t, clock.Now().Add(20*time.Hour), &hits, nil))
+	require.NoError(t, saveCache(&UpdateCache{CheckedAt: time.Now().Add(-2 * time.Hour), LatestVersion: "1.0.0", CurrentVersion: "1.0.0"}))
+	_, err := CheckForUpdate("1.0.0", true)
+	_, ok := AsRateLimit(err)
+	require.True(t, ok, "want a rate-limit error, got %v", err)
+	cache, err := loadCache()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, cache.RecheckAt.Sub(clock.Now()), time.Hour+rateLimitResetSlack)
+}

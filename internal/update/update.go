@@ -783,6 +783,9 @@ func cacheIsFresh(cache *UpdateCache, now time.Time) bool {
 	return now.Sub(cache.CheckedAt) < cacheFreshFor(checkInterval)
 }
 
+// maxRecheckHold caps how far ahead RecheckAt is set.
+const maxRecheckHold = time.Hour
+
 // rateLimitPending reports whether cache carries a rate-limit reset that
 // has not come yet.
 func rateLimitPending(cache *UpdateCache, now time.Time) bool {
@@ -799,9 +802,15 @@ func rateLimitPending(cache *UpdateCache, now time.Time) bool {
 // a fresh host is held too. Save errors are ignored like every other
 // cache write.
 func recordRateLimitReset(rl *RateLimitError, currentVersion string, pollStarted time.Time) {
+	now := timeNow()
 	at := rl.ResetAt
 	if at.IsZero() {
-		at = timeNow().Add(time.Minute)
+		at = now.Add(time.Minute)
+	}
+	// GitHub's primary limit resets within the hour. A later time (a
+	// clock behind GitHub's, a bogus header) must not hold checks longer.
+	if limit := now.Add(maxRecheckHold); at.After(limit) {
+		at = limit
 	}
 	marked := UpdateCache{CurrentVersion: currentVersion}
 	if cache, err := loadCache(); err == nil && cache != nil {
