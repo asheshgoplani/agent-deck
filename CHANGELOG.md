@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Changed:** `agent-deck web` now requires a token by default. On a loopback address with no `--token` or `--token-file` (including the TUI-with-web and `--no-tui` modes) it generates a random owner token, keeps it in a 0600 `web-default-token` file in the agent-deck data dir (reused on restart, so bookmarks and signed-in browsers keep working) and prints the `http://127.0.0.1:8420/?token=...` link to open. Before, any local user or process could drive your sessions through it. Use `--no-auth` to keep the old behaviour (it warns on every start). Tools that call the loopback web API without a token now get 401 and need the token; a tool that changes something (POST, PUT, PATCH, DELETE) must also send a matching `Origin` or `Referer` header. Assistant tokens minted on the `/connect` page while the server had no owner token are refused once it has one; mint them again. The TUI shows the link on its own footer row until Esc, and no log record contains the token.
+
 ## [1.16.43] - 2026-12-06
 
 ### Highlights

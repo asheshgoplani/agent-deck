@@ -400,6 +400,8 @@ type Home struct {
 	initialSelect         string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
 	initialSelectDone     bool                   // Guard so preselection only fires once
 	startupNotices        []string               // Warnings for the footer once sessions first load (AddStartupNotice)
+	webAccessNotice       WebAccessNotice        // Web owner-auth line on its own footer row until Esc (SetWebAccessNotice)
+	logSecrets            []string               // Never written to the debug log, for the life of the TUI (redactLog)
 	previewMode           PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
 	groupViewMode         session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
 	timeFilter            session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
@@ -1680,7 +1682,7 @@ func (h *Home) setError(err error) {
 		h.errTime = time.Now()
 		// Footer errors are otherwise invisible in debug.log, making
 		// post-hoc diagnosis of failed UI actions impossible.
-		uiLog.Error("ui_error", slog.String("err", err.Error()))
+		uiLog.Error("ui_error", slog.String("err", h.redactLog(err.Error())))
 	}
 }
 
@@ -5740,6 +5742,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Dismiss the >5-releases-behind update nudge for this session.
 		if h.shouldRenderUpdateNudge() {
 			h.handleUpdateNudgeDismiss(msg)
+			return h, nil
+		}
+		// Hide the web link / --no-auth footer row (OLD-W-1).
+		if h.dismissWebAccessNotice() {
 			return h, nil
 		}
 		// Dismiss maintenance banner if visible
