@@ -28,8 +28,10 @@ func TestAuthorizedKeysSymlinkOutOfHomeIsNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := AuthorizedKeys(Env{Home: home})
-	if len(got) != 0 {
-		t.Fatalf("a key read through a link out of home: %v", keysOf(got))
+	for _, s := range got {
+		if s.Kind == KindAuthorizedKey {
+			t.Fatalf("a key read through a link out of home: %v", keysOf(got))
+		}
 	}
 	if !errors.Is(err, errAuthorizedKeysOutsideHome) {
 		t.Fatalf("want errAuthorizedKeysOutsideHome, got %v", err)

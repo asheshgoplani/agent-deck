@@ -40,7 +40,9 @@ var authorizedKeysFiles = []string{"authorized_keys", "authorized_keys2"}
 // fingerprint (as ssh-keygen -l prints it), key type, "[redacted]" when
 // the key has a comment, and whether a forced command is set. The key
 // blob, the comment text, the options and the command itself are never
-// returned. A symlink is followed only while it stays inside home. Missing files are no signals. A file
+// returned. A symlink is followed only while it stays inside home; one
+// that resolves out of home is not read and is a high authorized_keys_link
+// signal (plus errAuthorizedKeysOutsideHome). Missing files are no signals. A file
 // past maxAuthorizedKeysSize, or one that cannot be read, returns the keys
 // that were read plus an error, so a key is never hidden silently.
 func AuthorizedKeys(env Env) ([]Signal, error) {
@@ -53,11 +55,22 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 	)
 	index := map[string]*keyState{}
 	for _, name := range authorizedKeysFiles {
+		display := "~/.ssh/" + name
 		data, err := readAuthorizedKeys(env.Home, filepath.Join(env.Home, ".ssh", name))
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
-		signals = mergeAuthorizedKeys(signals, index, data, "~/.ssh/"+name)
+		if errors.Is(err, errAuthorizedKeysOutsideHome) {
+			// Not read, so its keys are unknown: a high signal under the
+			// in-home name, never the target path.
+			signals = append(signals, Signal{
+				Kind:     KindAuthorizedKeysLink,
+				Key:      display,
+				Severity: SeverityHigh,
+				Meta:     Meta{Path: display, Note: NoteSymlinkOutsideHome},
+			})
+		}
+		signals = mergeAuthorizedKeys(signals, index, data, display)
 	}
 	return signals, firstErr
 }

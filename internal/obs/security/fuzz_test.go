@@ -9,8 +9,9 @@ import (
 )
 
 // Fuzz tests for every parser of command output and /proc: no input may
-// panic them, and no returned text field may carry a control rune or an
-// address from the input.
+// panic them, and no returned text field may carry a control rune. Login
+// and listen signals are also held to their closed class sets and key
+// shapes, which leave no room for a raw address.
 
 // checkSignalsClean fails when a signal text field carries a control rune.
 func checkSignalsClean(t *testing.T, sigs []Signal) {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -129,11 +128,13 @@ func isRemoteHost(host string) bool {
 	return !strings.HasPrefix(host, "tmux(") && !strings.HasPrefix(host, "screen")
 }
 
-// failedAuthLine matches an sshd log line for one failed authentication.
-// "Invalid user" and the "Failed password for invalid user" that may follow
-// it are both counted: the number is failed-auth log lines, an upper bound
-// on attempts.
-var failedAuthLine = regexp.MustCompile(`\bFailed (?:password|publickey|keyboard-interactive(?:/pam)?|none) for\b|\bInvalid user\b`)
+// failedAuthLine matches an sshd log line for one failed authentication in
+// `journalctl -o short-iso` output: "<time> <host> sshd[pid]: " (or
+// sshd-session) followed directly by the message, so the phrase inside
+// another message or program does not count. "Invalid user" and the
+// "Failed password for invalid user" that may follow it are both counted:
+// the number is failed-auth log lines, an upper bound on attempts.
+var failedAuthLine = regexp.MustCompile(`^\S+ \S+ sshd(?:-session)?\[[0-9]+\]: (?:Failed (?:password|publickey|keyboard-interactive(?:/pam)?|none) for |Invalid user )`)
 
 // failureWarnPerHour is the hourly failed-login count that raises the
 // hour's severity to warn.
@@ -179,14 +180,20 @@ func FailedLogins(ctx context.Context, env Env) ([]Signal, Count, error) {
 
 // systemJournalReadable reports whether at least one system journal file
 // (<dir>/<machine-id>/system*.journal) can be opened. The file is opened
-// and closed, never read.
+// without following a final symlink and without blocking (a FIFO named
+// like a journal cannot stall the probe), checked to be a regular file on
+// the open descriptor, and closed, never read.
 func systemJournalReadable(dirs []string) bool {
 	for _, dir := range dirs {
 		matches, _ := filepath.Glob(filepath.Join(dir, "*", "system*.journal"))
 		for _, m := range matches {
-			f, err := os.Open(m) //nolint:gosec // G304: fixed journal dirs; opened to test access, never read
-			if err == nil {
-				_ = f.Close()
+			f, err := openNoFollow(m)
+			if err != nil {
+				continue
+			}
+			fi, err := f.Stat()
+			_ = f.Close()
+			if err == nil && fi.Mode().IsRegular() {
 				return true
 			}
 		}

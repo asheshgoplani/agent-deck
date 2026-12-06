@@ -22,6 +22,7 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
 | `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
+| `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 | `secret_file_link` | the link's own path, e.g. `~/.ssh/id_ed25519` | path class, path of the link (`~/...` or `<agent-deck>/...`), note `symlink outside home` | `warn`: the file is a symlink that resolves out of home and the config dirs, so its mode was not checked. The target path and mode are never recorded |
@@ -70,8 +71,8 @@ path (a `~/...` file also listed through a config dir) are one signal.
 | probe | Linux | macOS |
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
-| failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
-| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
+| failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). Counted lines are sshd's own messages that start with `Failed <method> for ` or `Invalid user ` right after `sshd[pid]: ` (or `sshd-session[pid]: `); the phrase elsewhere in a line does not count. `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened as a regular file (opened without blocking, so a FIFO cannot stall the probe) (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
+| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case, `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, and checked on the open file; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
 | listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
 | secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. Relative config dirs are ignored | same |
 
@@ -80,8 +81,9 @@ agent-deck config dirs, the journal dirs and a command runner. The command
 probes go through the runner; the file probes (authorized keys, secret files,
 `/proc`) read the real filesystem under the given roots, so tests point the
 roots at fixture directories. Probe commands run
-with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`), a 5 s timeout, and their
-stderr is discarded.
+with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`), a 5 s timeout and a
+32 MiB stdout limit (past it the probe is `unavailable`, never a cut list), and
+their stderr is discarded.
 
 Each run also reports one status per probe: `ok`, `unavailable` (with a fixed
 reason such as "sshd journal not readable", never the command's error text) or
@@ -167,7 +169,7 @@ instead of probing on its own:
 |---|---|---|
 | new SSH login | `login` | public source = `high`; Tailscale and LAN = `info` |
 | failed SSH logins / brute force | `login_failures` | per-hour count; `unknown` on macOS |
-| new authorized key | `authorized_key` | any new fingerprint = `high`; access widened = `high` again |
+| new authorized key | `authorized_key`, `authorized_keys_link` | any new fingerprint = `high`; access widened = `high` again; authorized_keys linked out of home = `high` |
 | new listening port | `listen_port` | any/public bind = `high` |
 | secret file permissions | `secret_file_mode`, `secret_file_link` | group/world readable = `high`; symlink out of home = `warn` |
 
