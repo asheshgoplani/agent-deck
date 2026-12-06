@@ -8,7 +8,7 @@ SESSIONS                                   │ PREVIEW
    ├─ ◐ claude-waiting claude              │
    └─ ■ claude-stopped claude              │                              Remote: lab
     ▾ backend (3) ● 1                      │
-     ├─ ○ codex-idle codex                 │     Unreachable: host down
+     ├─ ○ codex-idle codex                 │     Offline (never reached)
      ├─ ● claude-running claude            │     Host: fixture@vc-lab.invalid · 0 sessions
      └─ ✕ claude-error claude              │     version unknown (last checked <age>)
 2·▾ beta (4) ◐ 1                           │     Sessions  0 running · 0 waiting · 0 idle · 0 stopped · 0 error
@@ -16,7 +16,7 @@ SESSIONS                                   │ PREVIEW
    ├─ ○ pi-idle pi                         │     stats unknown (remote does not report stats)
    ├─ ◐ claude-i18n claude                 │
    └─ ○ shell-live shell                   │              • Press Enter on a session to attach via SSH
-▶ ▾ remotes/lab (0) · host down (R retry)  │
+▶ ▾ remotes/lab (0) · offline (R retry)    │
                                            │
                                            │
                                            │

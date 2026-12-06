@@ -250,7 +250,7 @@ func shouldDebounceTmuxFlipForTool(tool string) bool {
 // shouldDebounceTmuxFlipForPass is shouldDebounceTmuxFlipForTool answered
 // from the pass's config (a nil pass reads it per call, as before).
 func shouldDebounceTmuxFlipForPass(pass *StatusUpdatePass, tool string) bool {
-	return tool == "" || pass.IsClaudeCompatible(tool) || pass.IsCodexCompatible(tool) ||
+	return tool == "" || pass.IsClaudeCompatible(tool) || pass.IsCodexCompatible(tool) || pass.IsAntigravityCompatible(tool) ||
 		tool == "gemini" || tool == "hermes" || tool == "kimi" || tool == "cursor"
 }
 
@@ -768,13 +768,189 @@ func (i *Instance) CachedSubstate() Substate {
 	return i.reconcileSubstate(tmuxSess.CachedSubstate())
 }
 
+// ParsePersistedStatus validates a persisted row.Status string against the
+// known Status enum (issue #3420). Unknown or empty values return ("", false)
+// so callers can reject them and fall back to a full reload rather than
+// injecting unexpected values into in-memory state.
+func ParsePersistedStatus(raw string) (Status, bool) {
+	switch Status(raw) {
+	case StatusRunning, StatusWaiting, StatusIdle, StatusError, StatusStarting, StatusStopped:
+		return Status(raw), true
+	default:
+		return "", false
+	}
+}
+
+// ApplyObservedStatus applies a validated persisted runtime status in place
+// onto an existing Instance without reconstructing the registry (issue #3420),
+// reconciling tmux acknowledgment and transient probe clocks to match the full
+// load path (LoadWithGroupsSnapshot / convertToInstances / CarryOverReloadState).
+// Even when the persisted status matches i.Status, tmux acknowledgment is
+// reconciled so drifted acknowledgment state is restored.
+//
+// persistedAck is the row's acknowledged column (the user's "seen" mark, kept
+// outside the registry snapshot). As in the full load, it decides a waiting
+// row: acknowledged stays seen, unacknowledged becomes unseen. Ignoring it
+// would turn a waiting session the user just looked at back to waiting on the
+// next unrelated observation write. Reports whether status or tmux
+// acknowledgment changed.
+func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
+	if i == nil {
+		return false
+	}
+	if _, ok := ParsePersistedStatus(string(next)); !ok {
+		return false
+	}
+	i.mu.Lock()
+	prev := i.Status
+	statusChanged := prev != next
+	if statusChanged {
+		i.Status = next
+		if next != StatusError && next != StatusStopped {
+			i.lastErrorCheck = time.Time{}
+		}
+		if next != StatusIdle {
+			i.lastIdleCheck = time.Time{}
+		}
+	}
+	tmuxSess := i.tmuxSession
+	i.mu.Unlock()
+
+	ackChanged := false
+	if tmuxSess != nil {
+		switch next {
+		case StatusRunning, StatusStarting:
+			// Running/starting is authoritative (never acknowledged), as in
+			// the full load, which ignores the acknowledged column for them.
+			ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
+		case StatusWaiting:
+			// A waiting row follows its persisted seen mark, matching the full
+			// load (convertToInstances rebuilds waiting as unseen, then
+			// ApplySharedAcknowledged(true) when the acknowledged column is set).
+			if persistedAck {
+				ackChanged = tmuxSess.ReconcileAcknowledged(true, false)
+			} else {
+				ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
+			}
+		case StatusIdle:
+			// Idle reconciles to acknowledged even when status is unchanged so
+			// an unacknowledged tmux session matches the full-load path.
+			ackChanged = tmuxSess.ReconcileAcknowledged(true, statusChanged)
+		}
+	}
+	return statusChanged || ackChanged
+}
+
+// ApplyObservedLastAccessed updates LastAccessedAt in place from a persisted
+// runtime observation without reconstructing the Instance (issue #3420).
+// Monotonic: an older timestamp never rewinds a newer local access. Reports
+// whether LastAccessedAt moved forward.
+func (i *Instance) ApplyObservedLastAccessed(at time.Time) bool {
+	if i == nil || at.IsZero() {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if at.After(i.LastAccessedAt) {
+		i.LastAccessedAt = at
+		return true
+	}
+	return false
+}
+
 // CarryOverReloadState hands in-memory per-session state that a storage reload
 // cannot rebuild from SQLite from the outgoing sessions to their replacements.
-// Today that is the cached substate: without it the sidebar's detail line
-// vanishes on every reload until the next status pass re-classifies the pane.
+//
+// Cached tmux substate is transferred by Instance ID so the sidebar's detail
+// line survives reloads. Transient probe throttles (lastErrorCheck,
+// lastIdleCheck, lastKnownActivity) are carried ONLY when the session/spawn
+// identity is proven unchanged (issue #3420); a genuine spawn or identity
+// change invalidates old probe clocks so the new session is probed freshly.
 func CarryOverReloadState(prev, next []*Instance) {
 	for _, p := range reloadCarryPairs(prev, next) {
 		p.next.InheritCachedSubstate(p.prev)
+	}
+	carryOverTransientProbeState(prev, next)
+}
+
+// sameReloadIdentity reports whether prev and next represent the same session
+// and spawn identity. Any change to tmux target, socket, spawn timestamp,
+// creation time, tool, command, wrapper, or project path returns false so
+// transient probe throttles are invalidated.
+func sameReloadIdentity(prev, next *Instance) bool {
+	if prev == nil || next == nil || prev == next || prev.ID != next.ID {
+		return false
+	}
+	prevTS, nextTS := prev.GetTmuxSession(), next.GetTmuxSession()
+	if (prevTS == nil) != (nextTS == nil) {
+		return false
+	}
+	if prevTS != nil && prevTS.TmuxName() != nextTS.TmuxName() {
+		return false
+	}
+	prev.mu.RLock()
+	prevSocket := prev.TmuxSocketName
+	prevStarted := prev.LastStartedAt
+	prevCreated := prev.CreatedAt
+	prevTool := prev.Tool
+	prevCmd := prev.Command
+	prevWrap := prev.Wrapper
+	prevPath := prev.ProjectPath
+	prev.mu.RUnlock()
+
+	next.mu.RLock()
+	nextSocket := next.TmuxSocketName
+	nextStarted := next.LastStartedAt
+	nextCreated := next.CreatedAt
+	nextTool := next.Tool
+	nextCmd := next.Command
+	nextWrap := next.Wrapper
+	nextPath := next.ProjectPath
+	next.mu.RUnlock()
+
+	return prevSocket == nextSocket &&
+		prevStarted.Equal(nextStarted) &&
+		prevCreated.Equal(nextCreated) &&
+		prevTool == nextTool &&
+		prevCmd == nextCmd &&
+		prevWrap == nextWrap &&
+		prevPath == nextPath
+}
+
+func carryOverTransientProbeState(prev, next []*Instance) {
+	oldByID := make(map[string]*Instance, len(prev))
+	for _, inst := range prev {
+		if inst != nil {
+			oldByID[inst.ID] = inst
+		}
+	}
+	for _, nextInst := range next {
+		if nextInst == nil {
+			continue
+		}
+		prevInst := oldByID[nextInst.ID]
+		if !sameReloadIdentity(prevInst, nextInst) {
+			continue
+		}
+		prevInst.mu.RLock()
+		prevStatus := prevInst.Status
+		prevErrCheck := prevInst.lastErrorCheck
+		prevIdleCheck := prevInst.lastIdleCheck
+		prevKnownAct := prevInst.lastKnownActivity
+		prevInst.mu.RUnlock()
+
+		nextInst.mu.Lock()
+		if (prevStatus == StatusError || prevStatus == StatusStopped) &&
+			nextInst.Status == prevStatus &&
+			!prevErrCheck.IsZero() && nextInst.lastErrorCheck.IsZero() {
+			nextInst.lastErrorCheck = prevErrCheck
+		}
+		if prevStatus == StatusIdle && nextInst.Status == StatusIdle &&
+			!prevIdleCheck.IsZero() && nextInst.lastIdleCheck.IsZero() {
+			nextInst.lastIdleCheck = prevIdleCheck
+			nextInst.lastKnownActivity = prevKnownAct
+		}
+		nextInst.mu.Unlock()
 	}
 }
 

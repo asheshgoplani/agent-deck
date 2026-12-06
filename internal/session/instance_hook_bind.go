@@ -29,8 +29,9 @@ func (i *Instance) UpdateClaudeSession(excludeIDs map[string]bool) {
 func (i *Instance) updateClaudeSession(excludeIDs map[string]bool) {
 	// Read from tmux environment (set by capture-resume pattern)
 	if sessionID := i.GetSessionIDFromTmux(); sessionID != "" {
-		if i.ClaudeSessionID != sessionID {
-			rejected := false
+		changed := i.ClaudeSessionID != sessionID
+		rejected := false
+		if changed {
 			// Quality gate: don't adopt a zombie ID from tmux env when current has real data
 			if i.ClaudeSessionID != "" {
 				currentHasData := sessionHasConversationData(i, i.ClaudeSessionID)
@@ -67,7 +68,12 @@ func (i *Instance) updateClaudeSession(excludeIDs map[string]bool) {
 				i.noteClaudeSessionIDFromOwnPane()
 			}
 		}
-		i.ClaudeDetectedAt = time.Now()
+		// Avoid drifting ClaudeDetectedAt on every 2s poll while still
+		// refreshing at most once per minute (well inside CanFork's 5m window
+		// for remote sessions) (#3414).
+		if !rejected && (changed || i.ClaudeDetectedAt.IsZero() || time.Since(i.ClaudeDetectedAt) >= time.Minute) {
+			i.ClaudeDetectedAt = time.Now()
+		}
 	}
 
 	// Update latest prompt from JSONL file (tail-read with size caching)
@@ -611,8 +617,8 @@ func (i *Instance) UpdateGeminiSession(excludeIDs map[string]bool) {
 	if i.Tool != "gemini" {
 		return
 	}
-	i.syncGeminiSessionFromTmux()
-	i.syncGeminiSessionFromDisk()
+	envSessionID := i.syncGeminiSessionFromTmux()
+	i.syncGeminiSessionFromDiskWithEnv(envSessionID)
 	i.updateGeminiAnalytics()
 	i.updateGeminiLatestPrompt()
 }
@@ -694,15 +700,21 @@ func (i *Instance) applyOpenCodeSessionCandidate(lookedUpFrom, candidate string)
 }
 
 // syncGeminiSessionFromTmux reads session ID and YOLO mode from tmux environment (authoritative source).
-func (i *Instance) syncGeminiSessionFromTmux() {
+// Returns the GEMINI_SESSION_ID currently stored in the tmux environment (empty if unset).
+func (i *Instance) syncGeminiSessionFromTmux() string {
 	if i.tmuxSession == nil {
-		return
+		return ""
 	}
+	envSessionID := ""
 	if sessionID, err := i.tmuxSession.GetEnvironment("GEMINI_SESSION_ID"); err == nil && sessionID != "" {
-		if i.GeminiSessionID != sessionID {
+		envSessionID = sessionID
+		changed := i.GeminiSessionID != sessionID
+		if changed {
 			i.GeminiSessionID = sessionID
 		}
-		i.GeminiDetectedAt = time.Now()
+		if changed || i.GeminiDetectedAt.IsZero() {
+			i.GeminiDetectedAt = time.Now()
+		}
 	}
 
 	// Detect YOLO Mode from environment (authoritative sync)
@@ -710,11 +722,16 @@ func (i *Instance) syncGeminiSessionFromTmux() {
 		enabled := yoloEnv == "true"
 		i.GeminiYoloMode = &enabled
 	}
+	return envSessionID
 }
 
 // syncGeminiSessionFromDisk scans the filesystem for the most recent session.
 // Krudony fix: user may have started a NEW session, so always scan rather than using stale cached ID.
 func (i *Instance) syncGeminiSessionFromDisk() {
+	i.syncGeminiSessionFromDiskWithEnv("")
+}
+
+func (i *Instance) syncGeminiSessionFromDiskWithEnv(envSessionID string) {
 	sessions, err := ListGeminiSessions(i.ProjectPath)
 	if err != nil || len(sessions) == 0 {
 		return
@@ -722,7 +739,8 @@ func (i *Instance) syncGeminiSessionFromDisk() {
 
 	// Pick the most recent session (list is sorted by LastUpdated desc)
 	mostRecent := sessions[0]
-	if mostRecent.SessionID != i.GeminiSessionID {
+	changed := mostRecent.SessionID != i.GeminiSessionID
+	if changed {
 		sessionLog.Debug(
 			"gemini_session_update",
 			slog.String("old_id", i.GeminiSessionID),
@@ -730,10 +748,13 @@ func (i *Instance) syncGeminiSessionFromDisk() {
 		)
 	}
 	i.GeminiSessionID = mostRecent.SessionID
-	i.GeminiDetectedAt = time.Now()
+	if changed || i.GeminiDetectedAt.IsZero() {
+		i.GeminiDetectedAt = time.Now()
+	}
 
-	// Sync back to tmux environment for future restarts
-	if i.tmuxSession != nil && i.tmuxSession.Exists() {
+	// Sync back to tmux environment for future restarts (skip redundant
+	// subprocess writes when the env already holds this session ID).
+	if (changed || envSessionID != i.GeminiSessionID) && i.tmuxSession != nil && i.tmuxSession.Exists() {
 		_ = i.tmuxSession.SetEnvironment("GEMINI_SESSION_ID", i.GeminiSessionID)
 	}
 }

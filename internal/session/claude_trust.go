@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 )
 
 // PreAcceptClaudeTrust adds a `projects[parentDir].hasTrustDialogAccepted = true`
@@ -140,7 +142,7 @@ func WriteMultiRepoParentClaudeMD(parentDir string, repoNames []string) error {
 		}
 	}
 
-	if err := writeOwnedParentFile(claudeDir, "CLAUDE.md", []byte(b.String()), isGeneratedMultiRepoClaudeMD); err != nil {
+	if err := writeOwnedParentFile(claudeDir, "CLAUDE.md", []byte(b.String()), false, isGeneratedMultiRepoClaudeMD); err != nil {
 		return err
 	}
 
@@ -185,7 +187,12 @@ func ensureOwnedParentClaudeDir(parentDir string) (string, error) {
 // writeOwnedParentFile atomically writes dir/name. An existing entry is
 // replaced only when it is a regular file and canReplace (nil means any
 // regular file) accepts its contents; a symlink is never followed or replaced.
-func writeOwnedParentFile(dir, name string, data []byte, canReplace func([]byte) bool) error {
+//
+// private writes the file 0600 (stricter existing mode kept) through
+// atomicfile.ReplacePrivate: the generated settings.json carries permission
+// rules copied from the child repos' settings. CLAUDE.md is plain
+// instructions and stays 0644.
+func writeOwnedParentFile(dir, name string, data []byte, private bool, canReplace func([]byte) bool) error {
 	path := filepath.Join(dir, name)
 	if fi, err := os.Lstat(path); err == nil {
 		if !fi.Mode().IsRegular() {
@@ -202,6 +209,12 @@ func writeOwnedParentFile(dir, name string, data []byte, canReplace func([]byte)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if private {
+		if err := atomicfile.ReplacePrivate(path, data); err != nil {
+			return fmt.Errorf("write %s: %w", path, err)
+		}
+		return nil
 	}
 	tmp, err := os.CreateTemp(dir, name+".tmp-*")
 	if err != nil {
@@ -360,7 +373,7 @@ func WriteMultiRepoParentSettings(parentDir string, repoNames []string) error {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
 
-	return writeOwnedParentFile(claudeDir, "settings.json", out, nil)
+	return writeOwnedParentFile(claudeDir, "settings.json", out, true, nil)
 }
 
 // findChildSettings returns the absolute path to a child project's

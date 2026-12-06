@@ -45,6 +45,7 @@ Goal fixes each of these by **separating the three concerns** that today are col
 
 ## The three entities
 
+<!-- docsgen:ignore-start: a diagram, not commands -->
 ```
    ┌──────────────────────────────────────────────────────────────────┐
    │  WORKER                                                          │
@@ -87,6 +88,7 @@ Goal fixes each of these by **separating the three concerns** that today are col
    │    5. If cycles > max_cycles → stop worker, mark failed.         │
    └──────────────────────────────────────────────────────────────────┘
 ```
+<!-- docsgen:ignore-end -->
 
 ## Goal registry schema
 
@@ -427,6 +429,8 @@ Done-conditions must be:
 | Conductor's `state.json` / `task-log.md` | Goal reuses task-log.md as the receipt store. The conductor's own state stays separate. |
 | Telegram bot per conductor | Manager uses the same channel for escalations |
 
+<!-- docsgen:ignore-start: the goal commands below are a proposal, not built -->
+
 ## CLI surface (proposed, not built)
 
 **None of the `agent-deck goal ...` commands below exist.** There is no `goal`
@@ -571,3 +575,4 @@ Walk through the gsd-v160 release scenario with goal in place:
 | **You see the page at hour 5, with full context, instead of finding out at hour 18.** |  |  |
 
 That's the win.
+<!-- docsgen:ignore-end -->

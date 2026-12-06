@@ -88,18 +88,6 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// OpenReadOnly opens an existing trace.db for queries without creating it.
-func OpenReadOnly(path string) (*Store, error) {
-	if _, err := os.Stat(path); err != nil {
-		return nil, err
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)")
-	if err != nil {
-		return nil, fmt.Errorf("trace: open read-only: %w", err)
-	}
-	return &Store{db: db, path: path}, nil
-}
-
 func (s *Store) migrate() error {
 	tx, err := s.db.Begin()
 	if err != nil {

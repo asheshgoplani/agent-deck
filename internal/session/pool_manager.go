@@ -149,7 +149,7 @@ func InitializeGlobalPool(ctx context.Context, config *UserConfig, sessions []*I
 			if err := httpPool.Start(mcpName, def.URL, healthCheck, def.Server.Command, def.Server.Args, def.Server.Env, timeout); err != nil {
 				httpPoolLog.Warn("http_server_failed", slog.String("mcp", mcpName), slog.Any("error", err))
 			} else {
-				httpPoolLog.Info("http_server_started", slog.String("mcp", mcpName), slog.String("url", def.URL))
+				httpPoolLog.Info("http_server_started", slog.String("mcp", mcpName), slog.String("url", logging.RedactURL(def.URL)))
 				httpStarted++
 			}
 		}
@@ -261,7 +261,7 @@ func StartHTTPServer(name string, def *MCPDef) error {
 	if err := globalHTTPPool.Start(name, def.URL, healthCheck, def.Server.Command, def.Server.Args, def.Server.Env, timeout); err != nil {
 		return err
 	}
-	httpPoolLog.Info("http_server_started", slog.String("mcp", name), slog.String("url", def.URL))
+	httpPoolLog.Info("http_server_started", slog.String("mcp", name), slog.String("url", logging.RedactURL(def.URL)))
 	return nil
 }
 

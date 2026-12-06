@@ -114,6 +114,11 @@ func (s *Server) shouldSetTokenCookie(r *http.Request) bool {
 	if s.cfg.Token == "" || !isCookieSafeValue(s.cfg.Token) {
 		return false
 	}
+	// The assistant routes never take owner credentials, so they never
+	// hand out the owner cookie either.
+	if assistant.IsAssistantPath(r.URL.Path) {
+		return false
+	}
 	if secureEqual(r.URL.Query().Get("token"), s.cfg.Token) {
 		return true
 	}
