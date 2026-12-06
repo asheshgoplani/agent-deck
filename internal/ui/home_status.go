@@ -156,7 +156,7 @@ func (h *Home) reconcileLivePipes() {
 	for _, inst := range instances {
 		if ts := inst.GetTmuxSession(); ts != nil {
 			// Attaching to a stopped row whose tmux session is gone can only fail.
-			if inst.GetStatusThreadSafe() == session.StatusStopped && !ts.ExistsCached() {
+			if inst.GetStatusThreadSafe() == session.StatusStopped && ts.MissingCached() {
 				continue
 			}
 			socketByName[ts.TmuxName()] = inst.TmuxSocketName

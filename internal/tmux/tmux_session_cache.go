@@ -306,6 +306,12 @@ func isEmptyTmuxServerResult(err error) bool {
 // single background refresh for that socket (at most one in flight per socket)
 // and answers from whatever it currently knows: false when cold.
 func sessionExistsOnSocketCached(socketName, name string) bool {
+	exists, _ := sessionOnSocketFromCache(socketName, name)
+	return exists
+}
+
+// sessionOnSocketFromCache is sessionExistsOnSocketCached plus whether a fresh listing backs the answer.
+func sessionOnSocketFromCache(socketName, name string) (exists, fresh bool) {
 	socket := strings.TrimSpace(socketName)
 
 	socketSessionCacheMu.Lock()
@@ -325,8 +331,8 @@ func sessionExistsOnSocketCached(socketName, name string) bool {
 		go refreshSocketSessionCache(socket, listSessionsOnSocket)
 	}
 
-	_, exists := entry.names[name]
-	return exists
+	_, exists = entry.names[name]
+	return exists, !stale
 }
 
 // refreshSocketSessionCache re-lists one socket off the caller's goroutine and
