@@ -175,6 +175,14 @@ func TestExtractLinksContexts(t *testing.T) {
 		// A JSON string boundary (an unescaped quote) ends the previous word.
 		{`{"ci":"https://ci.example/1","pr":"https://github.com/o/r/pull/1"}`, []parsedLink{pr(1)}},
 		{`["https://ci.example/1","https://github.com/o/r/pull/1"]`, []parsedLink{pr(1)}},
+		// Compact JSON printed by a tool (gh --json, gh api, MCP) inside a
+		// JSON string: escaped quotes after ':' ',' '[' '{' are its structure.
+		{`{"content":"[{\"url\":\"https://github.com/o/r/pull/1\"},{\"url\":\"https://github.com/o/r/pull/2\"}]"}`, []parsedLink{pr(1), pr(2)}},
+		{`{"content":"{\"url\":\"https://api.github.com/repos/o/r/pulls/3\",\"html_url\":\"https://github.com/o/r/pull/3\"}"}`, []parsedLink{pr(3)}},
+		{`{"content":"[\"https://ci.example/1\",\"https://github.com/o/r/pull/4\"]"}`, []parsedLink{pr(4)}},
+		// A newline escape after an escaped backslash still ends the word.
+		{`{"text":"C:\\\nhttps://ci.example/x(https://github.com/o/r/pull/5)"}`, nil},
+		{`{"text":"x\\\nhttps://github.com/o/r/pull/6"}`, []parsedLink{pr(6)}},
 		{"see https://github.com/o/r/pull/1.", []parsedLink{pr(1)}},
 		{"see https://github.com/o/r/pull/1, then", []parsedLink{pr(1)}},
 		{"is it https://github.com/o/r/pull/1?", []parsedLink{pr(1)}},
