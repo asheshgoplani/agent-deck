@@ -6,6 +6,14 @@ import (
 	"time"
 )
 
+// SchemaDB is what EnsureSchema runs against: a *sql.DB, or a *sql.Tx so
+// trace.db can run its migration steps and version bump in one
+// transaction.
+type SchemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
 // schemaSQL is additive only (CREATE ... IF NOT EXISTS), so EnsureSchema is
 // safe on every open and on a database an older binary shares. Kinds are
 // validated in Go, not by CHECK constraints, so a new kind never needs a
@@ -47,7 +55,7 @@ CREATE TABLE IF NOT EXISTS obs_scan_cursor (
 
 // EnsureSchema creates the link, error and cursor tables in db if they do
 // not exist. It never alters or drops anything.
-func EnsureSchema(db *sql.DB) error {
+func EnsureSchema(db SchemaDB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("creating session link tables: %w", err)
 	}

@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+// SchemaDB is what EnsureSchema runs against: a *sql.DB, or a *sql.Tx so
+// trace.db can run its migration steps and version bump in one
+// transaction.
+type SchemaDB interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
 // schemaSQL is additive only (CREATE ... IF NOT EXISTS) so it can run on
 // every open of the per-profile trace.db. Times are unix seconds.
 const schemaSQL = `
@@ -49,7 +57,7 @@ var reappearKinds = map[Kind]bool{
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
 // if it is missing. It is idempotent.
-func EnsureSchema(db *sql.DB) error {
+func EnsureSchema(db SchemaDB) error {
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("creating obs_security_signal: %w", err)
 	}
@@ -70,7 +78,7 @@ func EnsureSchema(db *sql.DB) error {
 }
 
 // hasColumn reports whether table has column (table is a constant name).
-func hasColumn(db *sql.DB, table, column string) (bool, error) {
+func hasColumn(db SchemaDB, table, column string) (bool, error) {
 	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false, fmt.Errorf("reading %s columns: %w", table, err)
