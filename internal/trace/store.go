@@ -24,10 +24,17 @@ import (
 // and never rewrites the version row.
 const SchemaVersion = 2
 
+// schemaDB is what a migration step runs against.
+type schemaDB = *sql.DB
+
+// migrateStepHook, when set (tests only), runs after migration step v and
+// before its version bump.
+var migrateStepHook func(v int)
+
 // migrations[v] moves a database from version v-1 to v. Each step is
 // idempotent: a crash between a step and its version bump re-runs it.
-var migrations = map[int]func(db *sql.DB) error{
-	2: func(db *sql.DB) error {
+var migrations = map[int]func(db schemaDB) error{
+	2: func(db schemaDB) error {
 		if err := security.EnsureSchema(db); err != nil {
 			return err
 		}
@@ -158,6 +165,9 @@ func (s *Store) migrateForward() error {
 		// are idempotent instead.
 		if err := step(s.db); err != nil {
 			return fmt.Errorf("trace: migrating to schema version %d: %w", v, err)
+		}
+		if migrateStepHook != nil {
+			migrateStepHook(v)
 		}
 		if _, err := s.db.Exec("UPDATE schema_version SET version = ? WHERE version < ?", v, v); err != nil {
 			return fmt.Errorf("trace: recording schema version %d: %w", v, err)
