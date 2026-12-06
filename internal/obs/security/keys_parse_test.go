@@ -120,7 +120,9 @@ func keyLineCases() []keyLineCase {
 		{name: "environment empty name", line: `environment="=x",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "permitopen without port", line: `permitopen="host",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "permitopen port out of range", line: `permitopen="h:99999",command="x" ` + k, ok: true, forced: true, badOpts: true},
-		{name: "permitlisten bad port", line: `permitlisten="h:abc",command="x" ` + k, ok: true, forced: true, badOpts: true},
+		{name: "permitlisten bad port", line: `permitlisten="h:a/b",command="x" ` + k, ok: true, forced: true, badOpts: true},
+		// a2port falls back to getservbyname: a name-shaped port is taken as valid.
+		{name: "permitlisten service-name port", line: `permitlisten="h:abc",command="x" ` + k, ok: true, forced: true},
 		{name: "expiry-time with time and Z", line: `expiry-time="20300101123000Z",command="x" ` + k, ok: true, forced: true},
 		{name: "expiry-time with minutes", line: `expiry-time="203001011230",command="x" ` + k, ok: true, forced: true},
 		{name: "permitopen IPv6 and wildcard port", line: `permitopen="[::1]:*",command="x" ` + k, ok: true, forced: true},

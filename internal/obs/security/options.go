@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -53,21 +54,36 @@ func LoadOrCreateDigestKey(path string) ([]byte, error) {
 	return key, nil
 }
 
+// createDigestKey writes a new key to a temporary 0600 file in the same
+// directory and hard-links it into place, so path only ever holds a whole
+// key; when another process linked its key first, that key is loaded.
 func createDigestKey(path string) ([]byte, error) {
 	key := make([]byte, digestKeySize)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("creating digest key: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".obs-digest-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("creating digest key: %w", err)
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp) //nolint:errcheck // best effort: the temp name is unlinked once linked or on failure
 	if _, err := f.Write(key); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("writing digest key: %w", err)
+	}
+	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("writing digest key: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("writing digest key: %w", err)
+	}
+	if err := os.Link(tmp, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return LoadOrCreateDigestKey(path)
+		}
+		return nil, fmt.Errorf("creating digest key: %w", err)
 	}
 	return key, nil
 }
@@ -168,7 +184,10 @@ func lineTokens(opts string, optsValid bool, key []byte) []string {
 		toks = append(toks, "r:verify-required")
 	}
 	if !optsValid {
-		toks = append(toks, "r:rejected")
+		// The digest covers the whole options field, so any edit to a
+		// rejected line (the edit that makes sshd accept it included, even
+		// one this parser still cannot validate) changes the token.
+		toks = append(toks, "r:rejected"+optionDigest(key, "rejected", opts))
 	}
 	sort.Strings(toks)
 	return dedupeSorted(toks)
@@ -347,7 +366,7 @@ func unkeyedValueOption(lines [][]string) bool {
 		for _, t := range l {
 			switch t {
 			case "r:command", "r:from", "r:expiry-time", "r:principals", "r:tunnel",
-				"r:permitopen", "r:permitlisten", "g:environment":
+				"r:permitopen", "r:permitlisten", "g:environment", "r:rejected":
 				return true
 			}
 		}

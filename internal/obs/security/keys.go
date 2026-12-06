@@ -411,8 +411,7 @@ func optionValueValid(name, v string) bool {
 		if v == "any" { // a2tun: SSH_TUNID_ANY
 			return true
 		}
-		n, err := strconv.ParseUint(v, 10, 32)
-		return err == nil && n <= sshTunIDMax && v[0] != '+'
+		return strtonumOK(v, 0, sshTunIDMax) // a2tun
 	case "environment":
 		envName, _, ok := strings.Cut(v, "=")
 		return ok && validEnvName(envName)
@@ -514,8 +513,38 @@ func validOptionPort(p string) bool {
 	if p == "*" {
 		return true
 	}
-	n, err := strconv.ParseUint(p, 10, 16)
-	return err == nil && n > 0 && p[0] != '+'
+	return strtonumOK(p, 0, 65535) || maybeServiceName(p)
+}
+
+// strtonumOK mirrors OpenBSD strtonum over strtoll in base 10: optional
+// leading white space and sign, then digits only, within [lo, hi].
+func strtonumOK(s string, lo, hi int64) bool {
+	s = strings.TrimLeft(s, " \t\n\v\f\r")
+	if s == "" {
+		return false
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return false
+	}
+	return n >= lo && n <= hi
+}
+
+// maybeServiceName reports whether p could be a service name a2port
+// resolves with getservbyname. The services database is not read: any
+// name-shaped value is taken as valid, which errs toward accepting options
+// (the forced flag stays known) rather than calling a working line rejected.
+func maybeServiceName(p string) bool {
+	if p == "" || !(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z') {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '+') {
+			return false
+		}
+	}
+	return true
 }
 
 // sshFlagOptions and sshValueOptions are the authorized_keys options sshd

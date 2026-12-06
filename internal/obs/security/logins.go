@@ -164,6 +164,10 @@ func FailedLogins(ctx context.Context, env Env) ([]Signal, Count, error) {
 	if since.IsZero() {
 		since = env.now().Add(-24 * time.Hour)
 	}
+	// From the start of that UTC hour: each hour's count is then the whole
+	// hour, not the part since the last run, so an hour split over several
+	// runs still reaches the warn threshold.
+	since = since.UTC().Truncate(time.Hour)
 	// Matches on the same field are ORed by journalctl, so this reads the
 	// sshd and the sshd-session (OpenSSH 9.8+) lines.
 	out, err := env.runner().Run(ctx, "journalctl", "_COMM=sshd", "_COMM=sshd-session",
