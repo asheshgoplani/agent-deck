@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -380,5 +381,18 @@ func TestUserConfig_CostLineTemplate_RoundTrip(t *testing.T) {
 	}
 	if work.Costs == nil || work.Costs.CostLineTemplate == nil || *work.Costs.CostLineTemplate != tmpl {
 		t.Errorf("profile template round-trip lost: got %+v, want %q", work.Costs, tmpl)
+	}
+}
+
+func TestCostsSettings_GetSyncInterval(t *testing.T) {
+	zero, ten := 0, 10
+	cases := []struct {
+		in   *int
+		want time.Duration
+	}{{nil, 30 * time.Minute}, {&zero, 0}, {&ten, 10 * time.Minute}}
+	for _, c := range cases {
+		if got := (CostsSettings{SyncIntervalMinutes: c.in}).GetSyncInterval(); got != c.want {
+			t.Errorf("GetSyncInterval(%v) = %v, want %v", c.in, got, c.want)
+		}
 	}
 }

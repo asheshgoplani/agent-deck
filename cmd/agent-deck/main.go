@@ -28,6 +28,7 @@ import (
 	"github.com/muesli/termenv"
 	"golang.org/x/term"
 
+	"github.com/asheshgoplani/agent-deck/internal/childenv"
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/crashreport"
@@ -488,9 +489,15 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 
 func main() {
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
+	// #3412: before any goroutine starts, so os.Stderr is only reassigned
+	// while main is the only goroutine. A no-op off macOS.
+	prepareForkChildStderr(os.Stderr)
 	// The hosted dashboard (#3253) drops the host server's $TMUX before
 	// anything reads it. A no-op everywhere else.
 	enterDashboardHostChild()
+	// #3412: no child may inherit macOS MallocStackLogging*; most children
+	// (tmux polls, the tmux server) inherit this process's env as is.
+	childenv.ScrubMallocStackLoggingEnv()
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 
@@ -1397,6 +1404,14 @@ func main() {
 		homeModel.SetCostPricer(pricer)
 		homeModel.SetCostBudget(budgetChecker)
 
+		// Background token sync: the Stop hook sees only the last message
+		// of a turn and nothing at all while no deck process runs, so read
+		// the transcripts of every account on a timer (files changed in the
+		// last two days; each message is stored once).
+		syncInterval := 30 * time.Minute
+		if userCfg != nil {
+			syncInterval = userCfg.Costs.GetSyncInterval()
+		}
 		// Start cost event watcher (for Claude hook events)
 		costEventsDir := getCostEventsDir()
 		costWatcher, watchErr := costs.NewCostEventWatcher(costEventsDir)
@@ -1407,6 +1422,12 @@ func main() {
 			// Process incoming cost events from hooks
 			go func() {
 				for raw := range costWatcher.EventCh() {
+					// A hook file of an older binary has no message id, so it
+					// cannot be matched with the transcript row of the same
+					// turn: the transcript sync records that turn instead.
+					if raw.MessageID == "" && syncInterval > 0 {
+						continue
+					}
 					ev := costs.CostEvent{
 						ID:               costs.HookCostEventID(raw.InstanceID, raw.MessageID, raw.MessageUUID, raw.Timestamp),
 						SessionID:        raw.InstanceID,
@@ -1417,10 +1438,24 @@ func main() {
 						CacheReadTokens:  raw.CacheReadTokens,
 						CacheWriteTokens: raw.CacheWriteTokens,
 						CostMicrodollars: pricer.ComputeCost(raw.Model, raw.InputTokens, raw.OutputTokens, raw.CacheReadTokens, raw.CacheWriteTokens),
+						MessageID:        raw.MessageID,
+						ProjectPath:      raw.ProjectPath,
+						Account:          raw.Account,
+						Source:           "hook",
 					}
-					_ = costStore.WriteCostEvent(ev)
+					// A transcript sync may already hold this message.
+					_, _ = costStore.UpsertUsageTx(nil, ev)
 				}
 			}()
+		}
+
+		if syncInterval > 0 {
+			syncCtx, syncCancel := context.WithCancel(context.Background())
+			defer syncCancel()
+			home, _ := os.UserHomeDir()
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, func() []costs.ClaudeRoot {
+				return costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
+			}, time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
 		// Run retention cleanup on startup
@@ -1428,6 +1463,21 @@ func main() {
 			retDays := userCfg.Costs.GetRetentionDays()
 			if retDays > 0 {
 				_, _ = costStore.PurgeOlderThan(retDays)
+			}
+		}
+	}
+
+	// Status history retention ([observability] status_history_days): one
+	// indexed DELETE at startup, next to the cost purge above.
+	if db := statedb.GetGlobal(); db != nil {
+		var obs session.ObservabilitySettings
+		if obsCfg, _ := session.LoadUserConfig(); obsCfg != nil {
+			obs = obsCfg.Observability
+		}
+		if days := obs.GetStatusHistoryDays(); days > 0 {
+			cutoff := time.Now().AddDate(0, 0, -days)
+			if _, err := db.PruneStatusHistory(cutoff); err != nil {
+				slog.Warn("status_history_prune_failed", slog.String("error", err.Error()))
 			}
 		}
 	}
@@ -1641,16 +1691,26 @@ func main() {
 	git.SetScriptConsentPrompter(ui.NewHookTrustPrompter(p.Send))
 	defer git.SetScriptConsentPrompter(nil)
 
-	// Start maintenance worker (background goroutine, respects config toggle)
 	maintenanceCtx, maintenanceCancel := context.WithCancel(context.Background())
 	defer maintenanceCancel()
-	session.StartMaintenanceWorker(maintenanceCtx, func(result session.MaintenanceResult) {
-		p.Send(ui.MaintenanceCompleteMsg{Result: result})
-	})
 
+	// #3412: fork children (every tmux poll) must not print onto the TUI's
+	// terminal through the fd 2 they inherit before exec. fd 2 is diverted
+	// before the maintenance worker starts and back on the terminal when
+	// this returns, before the run error is reported or the process
+	// restarts in place. Children forked before the divert cannot print
+	// over the TUI: the divert waits on syscall.ForkLock for every fork in
+	// flight to exec, and Bubble Tea switches to the alternate screen only
+	// inside p.Run.
 	tuiRunning.Store(true)
-	_, runErr := p.Run()
+	_, runErr, stderrRestoreErr := runWithForkChildStderrDiverted(func() {
+		// Start maintenance worker (background goroutine, respects config toggle)
+		session.StartMaintenanceWorker(maintenanceCtx, func(result session.MaintenanceResult) {
+			p.Send(ui.MaintenanceCompleteMsg{Result: result})
+		})
+	}, p.Run)
 	tuiRunning.Store(false)
+	stderrNotRestored := reportStderrRestoreError(os.Stderr, stderrRestoreErr)
 	printDeferredInstallNotice()
 	homeModel.CloseTelemetryAfterRun(runErr)
 	if runErr != nil {
@@ -1667,6 +1727,11 @@ func main() {
 	// still does there is no TUI to go back to, so say so and exit non-zero.
 	if exe, ok := homeModel.RestartTarget(); ok {
 		maintenanceCancel()
+		if stderrNotRestored {
+			// The new image would inherit /dev/null as its stderr.
+			fmt.Fprintln(os.Stderr, "Could not restart in place (stderr was not restored). Run `agent-deck` again.")
+			exitCLI(1)
+		}
 		if err := execSelfRestart(os.Stdout, session.GetTmuxSettings(), exe, homeModel.RestartHandoff()); err != nil {
 			fmt.Fprintf(os.Stderr, "Could not restart in place (%v). Run `agent-deck` again.\n", err)
 			exitCLI(1)

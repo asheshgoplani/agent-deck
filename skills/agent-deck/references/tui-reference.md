@@ -89,7 +89,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `Shift+U` | Unarchive session; does NOT auto-start tmux (**rebindable**) |
 | `^` | Toggle archived view (**rebindable**) |
 | `M` | Move session to a different group (**rebindable**) |
-| `m` | MCP Manager (Claude/Gemini/Cursor) (**rebindable**) |
+| `m` | MCP Manager (Claude/Codex/Gemini/Cursor/OpenCode) (**rebindable**) |
 | `L` | Plugin Manager (Claude) (**rebindable**) |
 | `s` | Skills Manager (**rebindable**) |
 | `$` | Cost Dashboard |

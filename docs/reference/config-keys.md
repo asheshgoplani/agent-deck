@@ -142,6 +142,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `costs.run_budget.max_minutes` | `int` |  |
 | `costs.run_budget.max_tokens` | `int` |  |
 | `costs.run_budget.max_turns` | `int` |  |
+| `costs.sync_interval_minutes` | `*int` | is how often the TUI or web server records the token use of every Claude transcript changed in the last two days (the background form of `agent-deck costs sync`). nil means 30; 0 turns the background sync off. |
 | `costs.timezone` | `string` |  |
 | `crush` | `CrushSettings` | defines charmbracelet/crush CLI integration settings (Issue #940) |
 | `crush.command` | `string` | overrides the default binary/invocation for Crush sessions. Supports flags (e.g., "crush --debug"). Default: "crush" |
@@ -369,6 +370,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `notifications.show_all` | `bool` | displays all sessions (with status icons) instead of only waiting sessions (default: false) |
 | `notifications.sort` | `string` | picks the order of the notification bar (and so which session each Ctrl+b 1-9 key jumps to). "waiting" (default) lists the session that started waiting most recently first. "last_accessed" lists the session you attached to most recently first, like Alt+Tab (#2949). Any other value falls back to "wai… |
 | `notifications.transition_events` | `*bool` | controls whether the transition daemon sends tmux messages to parent sessions when a child transitions (e.g., running → waiting). Default: true (nil = true). Set to false to suppress dispatch globally. Per-session override: Instance.NoTransitionNotify |
+| `observability` | `ObservabilitySettings` | defines retention for the local observability data ([observability]), such as the state.db status history. |
+| `observability.status_history_days` | `int` | is how many days of session status history (state.db status_history) to keep. Older rows are pruned at startup, except each live session's newest row. 0 or unset means 30; a negative value turns pruning off. |
 | `omp` | `OMPSettings` | defines Oh My Pi (`omp`, github.com/can1357/oh-my-pi) integration settings |
 | `omp.approval_mode` | `string` | maps directly to omp's `--approval-mode` flag ("always-ask", "write", or "yolo"). Empty (default) omits the flag entirely, so omp uses its own configured default. |
 | `omp.command` | `string` | overrides the default binary/invocation for omp sessions. Supports flags (e.g., "omp --smol haiku"). Unlike buildCrushCommand's true passthrough, buildOMPCommand always appends --continue --session-dir (mirroring buildPiCommand) regardless of this value — there is no passthrough branch for omp/pi. D… |
