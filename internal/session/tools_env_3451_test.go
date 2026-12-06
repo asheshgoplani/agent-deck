@@ -205,3 +205,32 @@ func TestIssue3451_ShellAndCustomToolShareEnvBuilder(t *testing.T) {
 		}
 	}
 }
+
+// The env prelude is an && chain: a failing env layer (here the init script)
+// stops the launch. The AGENTDECK_* exports must keep that chain, not end it
+// with ";" and start the tool anyway, without its env (review of #3451).
+func TestIssue3451_FailedEnvLayerStillStopsLaunch(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "env.out")
+	probe := envProbeScript(t, out)
+	writeToolsEnvConfig(t, "[shell]\ninit_script = \"false\"\n\n[tools.envprobe]\ncommand = \""+probe+"\"\nresume_flag = \"--resume\"\n")
+	toolDef := GetToolDef("envprobe")
+	if toolDef == nil {
+		t.Fatal("[tools.envprobe] not loaded")
+	}
+
+	inst := NewInstanceWithTool("chain", t.TempDir(), "envprobe")
+	inst.ID = "inst-3451-chain"
+	inst.Command = probe
+	builders := map[string]string{
+		"start":   inst.buildGenericCommand(inst.Command),
+		"respawn": inst.buildGenericRespawnCommand(toolDef, "conv-1"),
+	}
+	for name, cmd := range builders {
+		c := exec.Command("bash", "-c", cmd)
+		_ = c.Run() // the failing init script makes the line fail; only the probe matters
+		if _, err := os.Stat(out); err == nil {
+			t.Errorf("%s: the tool started although an env layer failed: %s", name, cmd)
+			_ = os.Remove(out)
+		}
+	}
+}

@@ -57,10 +57,13 @@ func (i *Instance) agentDeckEnvAssignments(tool string) string {
 	return quotedEnvPairs(i.agentDeckSessionEnvForTool(tool)) + " "
 }
 
-// agentDeckEnvExports returns the session env as one export statement
-// ("export A=1 B=2; "). It holds for every command after it on the line, so it
-// is the form for launch lines that run several commands: a [tools.*] tool's
-// capture-resume line, or a builder whose line may start with a warning.
+// agentDeckEnvExports returns the session env as one export statement joined
+// to what follows with "&&" ("export A=1 B=2 && "). It holds for every command
+// after it on the line, so it is the form for launch lines that run several
+// commands: a [tools.*] tool's capture-resume line, or a builder whose line may
+// start with a warning. It goes right after buildEnvSourceCommand, whose chain
+// ends in "&& ": joining with "&&" too keeps that chain whole, so a failing env
+// layer still stops the launch instead of starting the tool without its env.
 func (i *Instance) agentDeckEnvExports() string {
-	return "export " + quotedEnvPairs(i.agentDeckSessionEnv()) + "; "
+	return "export " + quotedEnvPairs(i.agentDeckSessionEnv()) + " && "
 }
