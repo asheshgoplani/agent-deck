@@ -649,7 +649,7 @@ func crossHarnessPlanCommand(target *Instance, plan *FreshTargetLaunchPlan, _ st
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	prefix := target.buildEnvSourceCommand() + fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ", shellescape.Quote(target.ID), shellescape.Quote(target.Title), shellescape.Quote(target.Tool), shellescape.Quote(sessionProfileEnvValue()))
+	prefix := target.buildEnvSourceCommand() + target.agentDeckEnvAssignments(target.Tool)
 	for _, key := range keys {
 		prefix += key + "=" + shellescape.Quote(plan.Environment[key]) + " "
 	}

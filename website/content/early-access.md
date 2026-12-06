@@ -2,11 +2,13 @@
 title: "Early access: Mac and Android apps"
 url: "/early-access/"
 layout: "early-access"
-description: "Sign up to try the Agent Deck Mac app and Android app before release."
+description: "Early access for the native Agent Deck Mac and Android apps."
 source: "website/content/early-access.md"
 ---
 
-Agent Deck is getting a **Mac app** and an **Android app**: your sessions, their status and
-a live terminal, without opening a laptop terminal. Both are early. Sign up and we email you
-when there is a build to try. We ask a few questions so the first builds fit how you work;
-only the email is required.
+The Agent Deck terminal UI, CLI, and web UI are MIT open source and ready to install today.
+Alongside them, we are building a native **Mac app** and a native **Android app**: your sessions,
+live status, prompt approvals, and a live terminal without opening a laptop shell.
+
+Both apps are early and invite-only while we polish them. Only your email is required once sign-up
+is open; the optional questions help us prioritize the harnesses and setups people actually use.

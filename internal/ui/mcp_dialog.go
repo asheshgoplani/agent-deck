@@ -44,7 +44,8 @@ type MCPItem struct {
 	HasServerCfg bool   // True if HTTP MCP has [mcps.X.server] config
 }
 
-// MCPDialog handles MCP management for Claude, Gemini, Codex, and Cursor Agent CLI sessions.
+// MCPDialog handles MCP management for Claude, Gemini, Codex, Cursor Agent CLI,
+// and OpenCode sessions.
 // Hermes uses its own ~/.hermes/config.yaml `mcp_servers:` schema (user-scoped,
 // YAML) which is not compatible with Claude's project-scoped .mcp.json — it is
 // excluded from the MCP trigger in home.go (see ToolSupportsMCPManager).
@@ -81,6 +82,13 @@ type MCPDialog struct {
 	globalChanged bool
 	userChanged   bool // USER scope changed
 
+	// Optional writers for the LOCAL/GLOBAL stores of project+global tools
+	// (Cursor, OpenCode), set by Home to the session's own writers so a
+	// session-specific format (OpenCode v2's native mcp.servers) is kept.
+	// Nil means the tool-level WriteLocal/GlobalMCPConfigForTool.
+	writeLocal  func([]string) error
+	writeGlobal func([]string) error
+
 	err           error
 	configError   string // Error message from config parsing
 	typeJumpBuf   string
@@ -90,6 +98,30 @@ type MCPDialog struct {
 // NewMCPDialog creates a new MCP management dialog
 func NewMCPDialog() *MCPDialog {
 	return &MCPDialog{}
+}
+
+// mcpDialogProjectAndGlobal reports whether the tool keeps MCPs in a
+// project file and a user-level file of its own (LOCAL + GLOBAL, no USER):
+// Cursor (.cursor/mcp.json) and OpenCode (opencode.json).
+func mcpDialogProjectAndGlobal(tool string) bool {
+	return tool == "cursor" || session.CanonicalToolName(tool) == "opencode"
+}
+
+// projectAndGlobalMCPInfo reads the LOCAL and GLOBAL stores of a tool for
+// which mcpDialogProjectAndGlobal is true.
+func projectAndGlobalMCPInfo(tool, projectPath string) *session.MCPInfo {
+	if session.CanonicalToolName(tool) == "opencode" {
+		return session.GetOpenCodeMCPInfo(projectPath)
+	}
+	return session.GetCursorMCPInfo(projectPath)
+}
+
+// SetWriters routes LOCAL and GLOBAL writes for Cursor/OpenCode through the
+// given functions (normally the session's WriteLocalMCPConfig and
+// WriteGlobalMCPConfig). Call after Show, which clears them.
+func (m *MCPDialog) SetWriters(local, global func([]string) error) {
+	m.writeLocal = local
+	m.writeGlobal = global
 }
 
 // Show displays the MCP dialog for a project
@@ -104,6 +136,8 @@ func (m *MCPDialog) Show(projectPath string, sessionID string, tool string) erro
 	// Store session ID and tool for restart
 	m.sessionID = sessionID
 	m.tool = tool
+	m.writeLocal = nil
+	m.writeGlobal = nil
 
 	// Get all available MCPs from config.toml (the pool)
 	availableMCPs := session.GetAvailableMCPs()
@@ -203,9 +237,10 @@ func (m *MCPDialog) Show(projectPath string, sessionID string, tool string) erro
 				})
 			}
 		}
-	} else if tool == "cursor" {
+	} else if mcpDialogProjectAndGlobal(tool) {
 		// Cursor Agent CLI: project .cursor/mcp.json (local) + ~/.cursor/mcp.json (global)
-		mcpInfo := session.GetCursorMCPInfo(projectPath)
+		// OpenCode: project opencode.json (local) + ~/.config/opencode/opencode.json (global)
+		mcpInfo := projectAndGlobalMCPInfo(tool, projectPath)
 		localAttachedNames := make(map[string]bool)
 		for _, name := range mcpInfo.Local() {
 			localAttachedNames[name] = true
@@ -342,10 +377,10 @@ func (m *MCPDialog) Show(projectPath string, sessionID string, tool string) erro
 
 	m.visible = true
 	m.projectPath = projectPath
-	// Gemini/Codex only have global scope; Cursor uses LOCAL+GLOBAL (no USER); Claude uses all three
+	// Gemini/Codex only have global scope; Cursor/OpenCode use LOCAL+GLOBAL (no USER); Claude uses all three
 	if tool == "gemini" || session.IsCodexCompatible(tool) {
 		m.scope = MCPScopeGlobal
-	} else if tool == "cursor" {
+	} else if mcpDialogProjectAndGlobal(tool) {
 		switch session.GetMCPDefaultScope() {
 		case "global", "user":
 			m.scope = MCPScopeGlobal
@@ -607,13 +642,19 @@ func (m *MCPDialog) Apply() error {
 		return nil
 	}
 
-	if m.tool == "cursor" {
+	if mcpDialogProjectAndGlobal(m.tool) {
 		if m.localChanged {
 			enabledNames := make([]string, len(m.localAttached))
 			for i, item := range m.localAttached {
 				enabledNames[i] = item.Name
 			}
-			if err := session.WriteLocalMCPConfigForTool(m.tool, m.projectPath, enabledNames); err != nil {
+			write := m.writeLocal
+			if write == nil {
+				write = func(names []string) error {
+					return session.WriteLocalMCPConfigForTool(m.tool, m.projectPath, names)
+				}
+			}
+			if err := write(enabledNames); err != nil {
 				m.err = err
 				return err
 			}
@@ -623,7 +664,13 @@ func (m *MCPDialog) Apply() error {
 			for i, item := range m.globalAttached {
 				enabledNames[i] = item.Name
 			}
-			if err := session.WriteGlobalMCPConfigForTool(m.tool, enabledNames); err != nil {
+			write := m.writeGlobal
+			if write == nil {
+				write = func(names []string) error {
+					return session.WriteGlobalMCPConfigForTool(m.tool, names)
+				}
+			}
+			if err := write(enabledNames); err != nil {
 				m.err = err
 				return err
 			}
@@ -704,10 +751,10 @@ func (m *MCPDialog) Update(msg tea.KeyMsg) (*MCPDialog, tea.Cmd) {
 	case "tab":
 		// Switch scope: LOCAL -> GLOBAL -> USER -> LOCAL (Claude only)
 		// Gemini/Codex only have global scope, so Tab does nothing
-		// Cursor: LOCAL <-> GLOBAL only
+		// Cursor/OpenCode: LOCAL <-> GLOBAL only
 		if m.tool == "gemini" || session.IsCodexCompatible(m.tool) {
 			// no-op
-		} else if m.tool == "cursor" {
+		} else if mcpDialogProjectAndGlobal(m.tool) {
 			switch m.scope {
 			case MCPScopeLocal:
 				m.scope = MCPScopeGlobal
@@ -776,15 +823,17 @@ func (m *MCPDialog) View() string {
 		title = "MCP Manager (Codex)"
 	case m.tool == "cursor":
 		title = "MCP Manager (Cursor)"
+	case session.CanonicalToolName(m.tool) == "opencode":
+		title = "MCP Manager (OpenCode)"
 	}
 
-	// Scope tabs - Gemini/Codex only global; Cursor LOCAL+GLOBAL; Claude all three
+	// Scope tabs - Gemini/Codex only global; Cursor/OpenCode LOCAL+GLOBAL; Claude all three
 	var tabs string
 	switch {
 	case m.tool == "gemini" || session.IsCodexCompatible(m.tool):
 		globalTab := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent).Render("[GLOBAL]")
 		tabs = "──────────────── " + globalTab + " ────────────────"
-	case m.tool == "cursor":
+	case mcpDialogProjectAndGlobal(m.tool):
 		localTab := "LOCAL"
 		globalTab := "GLOBAL"
 		localStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
@@ -875,6 +924,24 @@ func (m *MCPDialog) View() string {
 			}
 		case MCPScopeGlobal:
 			scopeDesc = DimStyle.Render("Writes to: ~/.cursor/mcp.json (global, Cursor Agent CLI)")
+		default:
+			scopeDesc = ""
+		}
+	case session.CanonicalToolName(m.tool) == "opencode":
+		switch m.scope {
+		case MCPScopeLocal:
+			if !session.GetManageMCPJson() {
+				scopeDesc = lipgloss.NewStyle().Foreground(ColorYellow).Render("⚠ opencode.json management disabled (manage_mcp_json = false in config.toml)")
+			} else {
+				scopeDesc = DimStyle.Render("Writes to: opencode.json (project, OpenCode)")
+			}
+		case MCPScopeGlobal:
+			// WriteOpenCodeGlobalMCP also honours manage_mcp_json.
+			if !session.GetManageMCPJson() {
+				scopeDesc = lipgloss.NewStyle().Foreground(ColorYellow).Render("⚠ opencode.json management disabled (manage_mcp_json = false in config.toml)")
+			} else {
+				scopeDesc = DimStyle.Render("Writes to: ~/.config/opencode/opencode.json (global, OpenCode)")
+			}
 		default:
 			scopeDesc = ""
 		}

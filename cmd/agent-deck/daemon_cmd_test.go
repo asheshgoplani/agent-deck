@@ -508,11 +508,48 @@ func canonicalStateDB(t *testing.T, home string) []byte {
 	if _, err := db.Exec("VACUUM INTO ?", out); err != nil {
 		t.Fatal(err)
 	}
+	canonicalizeStatusHistory(t, out)
 	data, err := os.ReadFile(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// status_history (statedb/status_history.go) is an append-only log: its row
+// ids follow the order concurrent writers interleave in and changed_at is
+// wall-clock time. In the snapshot copy, zero the times and renumber the rows
+// per session in their original order, so the comparison checks which
+// transitions each session recorded and in what order, not when or how the
+// sessions interleaved. Per-session order is kept on purpose: under the
+// mutation lock each session's sequence must match one serial run, and a
+// different sequence is a real difference the test should catch.
+func canonicalizeStatusHistory(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	var n int
+	if err := db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='status_history'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		return
+	}
+	for _, stmt := range []string{
+		"CREATE TEMP TABLE sh AS SELECT instance_id, status, prev_status FROM status_history ORDER BY instance_id, id",
+		"DELETE FROM status_history",
+		"INSERT INTO status_history (instance_id, status, prev_status, changed_at) SELECT instance_id, status, prev_status, 0 FROM sh ORDER BY rowid",
+		"DROP TABLE sh",
+		"VACUUM",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatalf("canonicalize status_history: %s: %v", stmt, err)
+		}
+	}
 }
 
 func stateDBPath(t *testing.T, home string) string {

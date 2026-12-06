@@ -23,9 +23,14 @@ import (
 // verdict is re-checked at least every quietStatusMaxAge.
 
 const (
-	// quietStatusMaxAge bounds how long a verdict is reused without a real
-	// check. The same 10 s as the TUI's idle recheck (Instance.lastIdleCheck).
-	quietStatusMaxAge = 10 * time.Second
+	// quietStatusMinAge is the initial forced-recheck interval for a quiet
+	// session (10 s, matching the TUI's idle recheck). While hook record,
+	// pane activity, title and command remain unchanged, the interval backs
+	// off exponentially (10 s -> 20 s -> 40 s -> 60 s) up to quietStatusMaxAge
+	// and resets to quietStatusMinAge on any change (issue #3419).
+	quietStatusMinAge = 10 * time.Second
+	// quietStatusMaxAge caps the backed-off forced-recheck interval.
+	quietStatusMaxAge = 60 * time.Second
 	// quietPaneAge: a pane whose last activity is this recent is not memoized.
 	// Pane activity has one-second resolution, so output in the same second as
 	// the check would not move it.
@@ -47,16 +52,36 @@ type quietStatusKey struct {
 }
 
 type quietStatusEntry struct {
-	key          quietStatusKey
-	status       session.Status
-	acknowledged bool
-	tmux         *tmux.Session // for the cached substate
-	checkedAt    time.Time
+	key             quietStatusKey
+	status          session.Status
+	acknowledged    bool
+	tmux            *tmux.Session // for the cached substate and quiet probe state
+	checkedAt       time.Time
+	recheckInterval time.Duration
 }
 
 type quietStatusMemo struct {
 	mu      sync.Mutex
+	minAge  time.Duration // optional override from [web] quiet_recheck_s
 	entries map[string]quietStatusEntry
+}
+
+func (m *quietStatusMemo) setMinAge(d time.Duration) {
+	m.mu.Lock()
+	m.minAge = d
+	m.mu.Unlock()
+}
+
+func (m *quietStatusMemo) boundsLocked() (minAge, maxAge time.Duration) {
+	minAge = m.minAge
+	if minAge <= 0 {
+		minAge = quietStatusMinAge
+	}
+	maxAge = quietStatusMaxAge
+	if minAge > maxAge {
+		maxAge = minAge
+	}
+	return minAge, maxAge
 }
 
 // quietStatusKeyFor returns the key for inst before its status check, and
@@ -102,12 +127,21 @@ func quietStatusKeyFor(inst *session.Instance, hs *session.HookStatus, now time.
 }
 
 // reuse applies the remembered verdict to inst when key still matches and the
-// verdict is younger than quietStatusMaxAge. It reports whether it did.
+// verdict is younger than its current backoff recheck interval. It reports
+// whether it did.
 func (m *quietStatusMemo) reuse(inst *session.Instance, key quietStatusKey, now time.Time) bool {
 	m.mu.Lock()
 	e, ok := m.entries[inst.ID]
+	minAge, _ := m.boundsLocked()
 	m.mu.Unlock()
-	if !ok || e.key != key || now.Sub(e.checkedAt) >= quietStatusMaxAge {
+	if !ok || e.key != key {
+		return false
+	}
+	interval := e.recheckInterval
+	if interval <= 0 {
+		interval = minAge
+	}
+	if now.Sub(e.checkedAt) >= interval {
 		return false
 	}
 	ts := inst.GetTmuxSession()
@@ -122,8 +156,30 @@ func (m *quietStatusMemo) reuse(inst *session.Instance, key quietStatusKey, now 
 	return true
 }
 
+// prepareUnchangedRecheck inherits the prior quiet probe state onto inst when
+// this is a scheduled forced recheck whose key (hook record, pane activity,
+// title, command, stored status, visit time) has not changed. Because
+// window_activity has not moved, inheriting the prior activity tracker lets
+// GetStatus and BackgroundWorkSince avoid redundant capture-pane calls.
+// Returns true when the prior key matched unchanged.
+func (m *quietStatusMemo) prepareUnchangedRecheck(inst *session.Instance, key quietStatusKey) bool {
+	m.mu.Lock()
+	e, ok := m.entries[inst.ID]
+	m.mu.Unlock()
+	if !ok || e.key != key || e.tmux == nil {
+		return false
+	}
+	if ts := inst.GetTmuxSession(); ts != nil {
+		ts.InheritQuietProbeState(e.tmux)
+	}
+	return true
+}
+
 // record remembers inst's verdict after a real check, when it is one a quiet
 // session can keep (waiting or idle); otherwise it forgets the session.
+// When a forced recheck runs with an unchanged key and produces the same
+// verdict, the recheck interval doubles up to quietStatusMaxAge; any key or
+// verdict change resets it back to the base interval.
 func (m *quietStatusMemo) record(inst *session.Instance, key quietStatusKey, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -138,8 +194,30 @@ func (m *quietStatusMemo) record(inst *session.Instance, key quietStatusKey, now
 		m.entries = map[string]quietStatusEntry{}
 	}
 	ts := inst.GetTmuxSession()
+	ack := ts.IsAcknowledged()
+	minAge, maxAge := m.boundsLocked()
+	interval := minAge
+	if prev, ok := m.entries[inst.ID]; ok && prev.key == key && prev.status == status && prev.acknowledged == ack {
+		prevInterval := prev.recheckInterval
+		if prevInterval <= 0 {
+			prevInterval = minAge
+		}
+		if now.Sub(prev.checkedAt) >= prevInterval {
+			interval = prevInterval * 2
+			if interval > maxAge {
+				interval = maxAge
+			}
+		} else {
+			interval = prevInterval
+		}
+	}
 	m.entries[inst.ID] = quietStatusEntry{
-		key: key, status: status, acknowledged: ts.IsAcknowledged(), tmux: ts, checkedAt: now,
+		key:             key,
+		status:          status,
+		acknowledged:    ack,
+		tmux:            ts,
+		checkedAt:       now,
+		recheckInterval: interval,
 	}
 }
 

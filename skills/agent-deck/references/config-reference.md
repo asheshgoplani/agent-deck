@@ -37,6 +37,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
   - [[ui.remote_preview] Section](#uiremote_preview-section)
   - [[ui.header] Section](#uiheader-section)
 - [[security] Section](#security-section)
+- [[secrets] Section](#secrets-section)
 - [[global_search] Section](#global_search-section)
 - [[recall] Section](#recall-section)
 - [[notifications] Section](#notifications-section)
@@ -48,6 +49,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[providers.<name>] Sandbox providers](#providersname-sandbox-providers)
 - [[sandbox] Section](#sandbox-section)
 - [[health] Section](#health-section)
+- [[observability] Section](#observability-section)
 - [[status] Section](#status-section)
 - [[performance] Section](#performance-section)
 - [[core] Section](#core-section)
@@ -884,7 +886,7 @@ notify_in_cli = true          # Show in CLI commands
 | `auto_restart` | bool | `true` | Once a newer binary is on disk, re-exec the running process in place (TUI: from the home screen when no dialog or session action is in flight; `web --no-tui` and daemons: at an idle point). `false` keeps the "installed, press ctrl+t to restart" notice instead. |
 | `check_enabled` | bool | `true` | Automatic update checks and installs. `false` turns off every automatic path (TUI, `web --no-tui`, `notify-daemon`, the daily timer, remote nudges, timer heal, remote sweep); `agent-deck update` still works. A `config.toml` that does not parse, or that agent-deck cannot reach (a config dir it cannot search, an unknown `HOME`), keeps them off too, until it can be read. The key is per host: what a controller pushes to its remotes follows the controller's `[updates]`, not the remote's. There is one daily timer per user, and it reads one `config.toml`: with a custom absolute `XDG_CONFIG_HOME`, `--install-timer` and a new install write it into the timer's environment (systemd `Environment=`, launchd `EnvironmentVariables`). With `false` (or an unreadable file), the automatic runs that still happen (the TUI and `web --no-tui` once per process, the timer's own run, notify-daemon start and `--ensure-timer`) check and install nothing, but when the installed timer reads another `config.toml` that does not turn updates off (for example `~/.config/agent-deck/config.toml` while you use a custom `XDG_CONFIG_HOME`, or the reverse), they rewrite its service (or plist) so it reads this one, keeping a backup of the old file; nothing else changes, and an inactive timer stays inactive. An automatic run never points the timer away from a `config.toml` that turns updates off; with updates on, the heal only adds a custom `XDG_CONFIG_HOME` to a timer that has none. `manage_timer = false`, a dev build and a test, CI or script-driven process leave the timer as it is; on macOS the timer's own run never rewrites its loaded plist (it would unload itself), so the next run outside it does. To choose by hand, run `agent-deck update --install-timer` from the environment you want, or remove the timer with `--uninstall-timer`. A value with a newline, another control character, a Unicode noncharacter or bytes that are not UTF-8 is refused and nothing is written. The other background services agent-deck writes (the notify daemon, the conductor bridge and heartbeat, and the standing-orders tick) carry a custom absolute `XDG_CONFIG_HOME` the same way, so they read the same `config.toml` as the run that set them up; With `false`, the same automatic runs also point one written by an older version (notify daemon, conductor heartbeat, standing-orders tick) that reads another, updates-on `config.toml` at this one: one `XDG_CONFIG_HOME` line or entry is added, the old file is kept as a backup, nothing is installed; systemd reloads and restarts only a unit that is running, launchd reloads only a loaded plist (never from inside that job, never from the Background domain). The timer check also reads the service's `<unit>.d/*.conf` drop-ins in the user unit dir, and a repoint moves a drop-in that overrides `XDG_CONFIG_HOME` to a backup. After turning updates off under a custom config folder, run `agent-deck conductor setup` once from that environment, so every service is written fresh, then restart the notify daemon so it picks up the new environment (Linux: `systemctl --user restart agent-deck-transition-notifier`; macOS: `launchctl kickstart -k gui/$(id -u)/com.agentdeck.transition-notifier`). With `false`, an active hand-made `agentdeck-autoupdate.timer` in `~/.config/systemd/user` whose service reads another, updates-on `config.toml` is stopped (`systemctl --user disable --now`, its files kept), since it cannot be pointed at this one; and an updates-on run that repairs a timer whose pinned binary is gone keeps the `XDG_CONFIG_HOME` the old service passed when that `config.toml` turns updates off. |
 | `check_interval_hours` | int | `24` | Hours between runs of the legacy byte-pushing sweep (`auto_update_remotes`'s throttle). Unrelated to `check_interval` below. |
-| `check_interval` | duration string | `"90s"` | How often every agent-deck daemon/TUI polls the GitHub releases endpoint for a new release. The poll is a conditional GET (`If-None-Match` against the last seen `ETag`): when nothing has changed, GitHub answers `304 Not Modified`, which does not spend the caller's API rate limit, so a short interval stays cheap between releases. A release is normally installed within one interval of publishing (plus install time), not on the next restart or the next daily timer run. |
+| `check_interval` | duration string | `"90s"` | How often every agent-deck daemon/TUI polls the GitHub releases endpoint for a new release. The poll is a conditional GET (`If-None-Match` against the last seen `ETag`): when nothing has changed, GitHub answers `304 Not Modified`, which does not spend the caller's API rate limit, so a short interval stays cheap between releases. A release is normally installed within one interval of publishing (plus install time), not on the next restart or the next daily timer run. When GitHub refuses a poll for its rate limit (the anonymous 60 requests an hour are shared by every process on one IP address), the next check polls as soon as the limit resets, and a controller's nudge retries after the reset by itself. The check authenticates with `GITHUB_TOKEN`, `GH_TOKEN`, `gh auth token` or a `GITHUB_TOKEN` stored with `agent-deck secret set`, when one exists. A token is never required, and it is sent only to `api.github.com`. |
 | `sweep_remotes` | bool | `false` | Push the controller's binary bytes onto every configured remote after an unattended install (the pre-nudge model, see "Nudging remotes" below). Off by default: remotes are nudged instead and pull the release themselves. `agent-deck remote update <host>` is unaffected either way — it always pulls onto the named remote by hand. |
 | `manage_timer` | bool | `true` | Let agent-deck install and heal its own update timer (launchd on macOS, systemd `--user` on Linux) without a separate `update --install-timer`: `update --unattended` (the timer, the TUI's install run, a controller's nudge), the TUI's periodic check (once per process), the notify daemon at start (once) and `remote update` (the remote's `update --ensure-timer`) install it where none is active, re-enable an inactive one and migrate a hand-made `agentdeck-autoupdate.timer` (see "Timer" below). Skipped on a host without a systemd user session or launchd GUI domain, for a binary outside an install directory (a dev build), and in a test, CI or script-driven process; on macOS the automatic path never replaces a loaded plist, except to point the timer at another `config.toml` as `check_enabled` describes (with a backup, never from inside the timer's own run). `false` leaves the timer to `update --install-timer` / `--uninstall-timer` by hand (an uninstall with this on says the next run puts it back). |
 | `notify_in_cli` | bool | `true` | Show updates in CLI (not just TUI). |
@@ -1168,6 +1170,7 @@ trusted_domains = [                           # Links to these hosts open withou
 confirm_link_open = true                      # Confirm before opening any OTHER host
 file_link_roots = ["~/projects", "~/Downloads"]  # file:// links under these open through the deck
 phone_view = false                            # Phone layout on phone-sized screens
+quiet_recheck_s = 10                          # First forced recheck of a quiet session (seconds)
 ```
 
 | Key | Type | Default | Description |
@@ -1179,6 +1182,7 @@ phone_view = false                            # Phone layout on phone-sized scre
 | `confirm_link_open` | bool | `true` | Confirm before opening a web-terminal link whose host is **not** in `trusted_domains`. Set `false` to accept the risk and open every link directly — prefer `trusted_domains`, which keeps the safety net for arbitrary links. |
 | `file_link_roots` | []string | `[]` (off) | Directories whose files a web-terminal `file://` link may open (a browser on the deck's http origin can't load `file://` itself). A link under a root opens in a new tab through `GET /api/files?path=<abs>` on the deck's own origin, with the usual token auth, so it also works from a phone. `~` and `$VARS` expand. Relative entries, entries naming an unset or empty `$VAR`, `/`, and any directory that contains your home directory, `~/.ssh` or agent-deck's config or data directory (such as `/home`, `/Users` or `$HOME/..`) are refused with a warning at `agent-deck web` start (and listed under `refused` by `agent-deck file roots --json`), so a root can never widen to the whole disk. Symlinks and `..` are resolved before the root check and the file is opened through the resolved root, so nothing outside a root can be read. Regular files only (no directory listings), up to 32 MiB. PNG, JPEG, GIF, WebP, AVIF, BMP and ICO are shown as images; other text (including HTML and SVG) is shown as plain text, and binary files download. A `file://<host>/path` link (what `ls --hyperlink` emits) opens only when the host is the deck machine's own hostname; a `file:///path` link with no host is taken as the deck machine's, even when the pane runs an ssh session to another machine. With no roots, or for a link outside them or on another host, a click copies the path instead. A hard link inside a root to a file elsewhere is served like any file in the root, so only list folders whose contents you control. Pick project or report folders, not your whole home directory. `agent-deck file read <path> [--json]` and `agent-deck file roots [--json]` apply the same rules from the CLI (and `file read` also refuses dotfiles and secret-like names below the root, such as `.env`, `.git/`, `id_rsa`, `*.pem`, with code `private`, the rule the phone's pages use), and `agent-deck remote <name> file read ...` reads under that remote's own roots. |
 | `phone_view` | bool | `false` | Use the phone layout of the web UI on a phone-sized screen (up to 720px wide, or a short touch screen in landscape): a session list, then one session with a Chat and a Terminal tab. A "Use desktop layout" button in the phone layout switches that browser back to the desktop layout. `--phone-view` or `--phone-view=false` overrides it for one run. Off, the web UI is unchanged. |
+| `quiet_recheck_s` | int | `10` | Seconds before `agent-deck web` first re-checks a quiet session whose hook record, pane activity, pane title and foreground command have not changed. While nothing changes, the interval doubles up to 60 s; any change resets it and the status updates on the next 1 s tick. `0` or unset uses the default 10 s. Values above `86400` (24 h) are clamped to `86400` with a warning at load. |
 
 All link keys are read at server start and served to the browser by `GET /api/settings`; the web Settings drawer shows the active values.
 
@@ -1206,6 +1210,24 @@ Always pre-trusted, whatever the keys say: folders agent-deck creates itself (co
 - An install is **existing** when it has a `config.toml` or a profile store (`profiles/<any>/state.db` or `sessions.json`, XDG or `~/.agent-deck`) that an older release created. Its unset switches keep the old value `true`. On the first interactive start (a terminal command or the TUI) after the update, each unset switch is written into `config.toml` once, as one line under its table (the rest of the file is kept as it is; the previous file is `config.toml.bak`), and a one-time notice says so. Without a `config.toml` nothing is created. Daemons, hooks, scripts and the auto-update restart never edit the file; they resolve the same values from the install kind.
 - An install is **new** when this release creates its first `config.toml` or `state.db`. Its unset switches are `false`.
 - An explicit value always wins. To turn a kept value off, set it to `false`.
+
+## [secrets] Section
+
+Where `agent-deck secret set` stores values that env maps refer to as `secret:NAME` (guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md)).
+
+```toml
+[secrets]
+backend = "auto"   # auto | file | keychain | libsecret
+
+[tools.codex]
+env = { OPENAI_API_KEY = "secret:openai" }
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `backend` | string | `"auto"` | `auto`: macOS Keychain when the `security` command exists, Linux Secret Service when `secret-tool` exists and a D-Bus session is running, else `file`. `file`: `<profile dir>/secrets/values.json`, mode 0600 in a 0700 dir, not encrypted. `keychain` / `libsecret`: always that store (an error when its command is missing). Applies to new values; a value keeps the store it was written to until set again. |
+
+An env value that is exactly `secret:NAME` is resolved at session start in `[tools.X].env`, `[groups.X.claude].env`, `[conductors.X.claude].env`, a conductor's `meta.json` env and `session restart --env`. Not in `[mcps.X].env`, `[docker] environment_values` or `env_file` contents (passed on as literal text).
 
 ## [global_search] Section
 
@@ -1349,6 +1371,22 @@ tag_sends = true   # prefix agent-originated sends with [agent-deck from:<id>]
 |-----|------|---------|-------------|
 | `tag_sends` | bool | `true` | Claude-to-Claude `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages remain unchanged. |
 
+## [costs] token sync
+
+The TUI and the web server record the token use of every Claude transcript on
+the machine (all config dirs: `~/.claude`, `~/.claude-<slot>`, configured
+account slots; deck sessions and plain `claude` runs alike) on a timer, reading
+transcripts only. `agent-deck costs sync [--days N]` does the same on demand.
+
+```toml
+[costs]
+sync_interval_minutes = 30     # default; 0 turns the background sync off
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync_interval_minutes` | int | `30` | How often the background sync reads transcripts changed in the last two days. Each API message is stored once, so runs never double count. `0` disables it (the Stop hook and `costs sync` still record usage). |
+
 ## [costs.budgets] and [costs.run_budget]
 
 `[costs.budgets]` limits are in dollars. They are shown in the cost dashboard; with
@@ -1463,6 +1501,20 @@ session_events = true  # per-session event journal for `session metrics`
 | `session_events` | bool | `true` | Append one JSONL line per observed session event (`status` on every status/substate change the transition daemon sees, `send` with its outcome and ack time, `restart`, `stop`, `worker_done`) to `logs/health/sessions-YYYYMMDD.jsonl`. One file per UTC day, 1 MiB size cap with one backup, seven-day retention: the same rotation as the health samples. Costs no extra tmux calls or pane reads; only what the daemon already observed is written. Long-lived processes pick the switch up on restart. |
 
 Read the journal with `agent-deck session metrics <id> --json` (per session) or `agent-deck health --json` (the `sessions` roll-up).
+
+## [observability] Section
+
+Retention for the local observability data in the profile's `state.db`.
+Nothing leaves the machine.
+
+```toml
+[observability]
+status_history_days = 30   # days of session status history to keep
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Older rows are pruned when the TUI or web server starts; each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
 
 ## [status] Section
 
@@ -1892,7 +1944,7 @@ command = "my-ai-assistant"
 icon = "🧠"
 busy_patterns = ["thinking...", "processing..."]
 env_file = "~/.my-ai.env"
-env = { API_KEY = "token", BASE_URL = "https://api.example.com" }
+env = { API_KEY = "secret:my-ai", BASE_URL = "https://api.example.com" }   # secret:NAME: stored with `agent-deck secret set my-ai`
 # Optional: resume the same conversation after restart / reboot
 resume_flag = "--resume"
 # session_id_env = "MY_AI_SESSION_ID"   # optional live capture into tmux env
@@ -1910,6 +1962,8 @@ resume_flag = "--resume"
 | `output_format_flag` | string | No | Flag for headless JSON output used with `session_id_json_path` to capture an id on first start (optional; many TUIs need a manual bind instead). |
 | `session_id_json_path` | string | No | `jq` path extracting the session id from JSON output (pairs with `output_format_flag`). |
 | `dangerous_flag` / `dangerous_mode` | string / bool | No | Optional auto-approve flag (e.g. `"--always-approve"`). |
+
+**Session environment.** A custom tool starts with the same session variables as a built-in tool: `AGENTDECK_INSTANCE_ID`, `AGENTDECK_TITLE`, `AGENTDECK_TOOL` (the `[tools.<name>]` name) and `AGENTDECK_PROFILE`, plus `AGENTDECK_IDENTITY_FILE` when `[launch] inject_identity` is on. They are set on the tool's command line, after `env_file` and `env`, so they are in the process environment from its first instruction, on start and on restart.
 
 **Reboot-safe resume.** Built-in tools (Claude, Gemini, Codex, OpenCode, Pi, Cursor, Hermes, …) store conversation ids in SQLite automatically. Custom `[tools.*]` tools previously only kept an id in live tmux env: set `resume_flag`, then bind once with `agent-deck session set <title> tool-session-id <id>` (or export `session_id_env` from the tool so agent-deck can write-through). After that, restart/reboot rebuilds `<command> <resume_flag> <id>` without re-picking a chat. Applies to every custom tool entry (not one vendor). Do **not** use bare “continue last in cwd” when many seats share one path — it attaches the wrong conversation.
 

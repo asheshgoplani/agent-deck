@@ -38,7 +38,8 @@ func newIssue3031Server(t *testing.T, token string) (*httptest.Server, *http.Cli
 func issue3031TokenCookie(t *testing.T, resp *http.Response) *http.Cookie {
 	t.Helper()
 	for _, c := range resp.Cookies() {
-		if c.Name == "agentdeck_token" {
+		// A deletion (MaxAge < 0) clears a stale cookie; it issues nothing.
+		if c.Name == "agentdeck_token" && c.MaxAge >= 0 {
 			return c
 		}
 	}
