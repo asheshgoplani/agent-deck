@@ -2092,4 +2092,69 @@ tests:
   manual: false
   run:
     command: go test ./internal/statedb/ -run TestStatusHistoryLegacyBinaryOnMigratedDatabase -count=1 -v
+- id: rq11644-statedb-new-db-private
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/statedb/private_mode_unix_test.go
+  test_name: TestOpen_NewStateDBIsPrivate
+  purpose: 'A state.db created by statedb.Open is mode 0600 (and its -wal/-shm), whatever the umask. Before, a new profile DB was 0644 and the stats security probe raised it as a high, new, unsafe secret_file_mode signal.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run '^TestOpen_NewStateDBIsPrivate$' -count=1 -v
+    expected: pass
+- id: rq11644-statedb-wide-db-tightened
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/statedb/private_mode_unix_test.go
+  test_name: TestOpen_ExistingWideStateDBIsTightened
+  purpose: 'A state.db (and side files) left 0644 by an older release is tightened to 0600 the next time a writer opens it.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run '^TestOpen_ExistingWideStateDBIsTightened$' -count=1 -v
+    expected: pass
+- id: rq11644-statedb-symlink-not-chmodded
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/statedb/private_mode_unix_test.go
+  test_name: TestOpen_SymlinkedStateDBTargetModeUntouched
+  purpose: 'statedb.Open never chmods through a symlinked state.db: the link still opens and the target keeps its own mode.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run '^TestOpen_SymlinkedStateDBTargetModeUntouched$' -count=1 -v
+    expected: pass
+- id: rq11644-nav-hint-sentinel-private
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/ui/nav_hint_mode_unix_test.go
+  test_name: TestNavHint_SentinelWrittenPrivate
+  purpose: 'The nav-hint sentinel in the agent-deck data dir is written 0600, so TUI or web start no longer raises a high secret_file_mode alert for it.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run '^TestNavHint_SentinelWrittenPrivate$' -count=1 -v
+    expected: pass
+- id: rq11644-nav-hint-sentinel-tightened
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/ui/nav_hint_mode_unix_test.go
+  test_name: TestNavHint_ExistingWideSentinelTightened
+  purpose: 'A nav-hint sentinel left 0644 by an older release is tightened to 0600 by the hint check and still counts as shown.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run '^TestNavHint_ExistingWideSentinelTightened$' -count=1 -v
+    expected: pass
+- id: rq11644-stats-security-fingerprint-shown
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/obs/stats/security_fingerprint_test.go
+  test_name: TestSecurityAuthorizedKeyFingerprintShown
+  purpose: 'stats security shows an authorized_key signal''s exact SHA256 fingerprint (text, markdown, JSON) instead of SHA256:[redacted]; other kinds and other shapes are still scrubbed.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run '^TestSecurityAuthorizedKeyFingerprintShown$' -count=1 -v
     expected: pass

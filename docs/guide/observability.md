@@ -28,8 +28,11 @@ Each profile keeps two local SQLite files; nothing leaves the machine.
 
 | store | holds | written by |
 |---|---|---|
-| `state.db` | sessions, `cost_events` (tokens and cost), `status_changes` (latest status), `status_history` (every status change) | agent-deck as it runs |
+| `state.db` (0600) | sessions, `cost_events` (tokens and cost), `status_changes` (latest status), `status_history` (every status change) | agent-deck as it runs |
 | `trace.db` (0600) | trace spans and events, and since schema v2 the security signals (`obs_security_signal`) and session links and errors (`obs_session_link`, `obs_session_error`) | `trace ingest`, `stats security`, the link scanner |
+
+A `state.db` that an earlier release created 0644 is set to 0600 the next
+time agent-deck opens it to write.
 
 `trace.db` moves from schema v1 to v2 the first time a writer opens it (an
 additive, forward-only migration that only creates tables). `stats` opens
@@ -182,7 +185,10 @@ Codex sessions); the view reads whatever it stored.
   (API keys, tokens, JWTs, long opaque blobs) with `[redacted]`, and has
   control characters removed.
 - Security signals carry kinds, keys (a key fingerprint, `tcp4/any/22`,
-  `~/.ssh/id_ed25519@0644`), severities and times. Their metadata blob (key
+  `~/.ssh/id_ed25519@0644`), severities and times. Signal keys pass the
+  scrubber too, except an `authorized_key` key that is exactly a
+  `SHA256:` fingerprint as `ssh-keygen -l` prints it: that is the hash of
+  a public key, not a secret, and is shown as it is. The metadata blob (key
   option digests, process names) stays in `trace.db` and is not in the
   record.
 - Links are rebuilt from owner, repo and number; errors are enum kinds.
