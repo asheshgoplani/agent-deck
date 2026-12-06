@@ -47,6 +47,9 @@ type keyLineCase struct {
 	comment string
 	fp      []byte // blob whose fingerprint must be reported, when set
 	badOpts bool   // options sshd would reject: forced command is unknown
+	// uncertain: the line is listed but sshd may read it differently (a
+	// type field that is not the blob's own type or an sshd alias for it).
+	uncertain bool
 }
 
 func keyLineCases() []keyLineCase {
@@ -147,10 +150,11 @@ func keyLineCases() []keyLineCase {
 		{name: "vertical tab inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\v" + edBlob[20:] + " c", ok: true, comment: commentRedacted, fp: edRaw},
 		{name: "form feed and CR inside the blob", line: "ssh-ed25519 " + edBlob[:24] + "\f\r" + edBlob[24:], ok: true, fp: edRaw},
 		{name: "vertical tab before the comment", line: k + "\vc", ok: false},
-		{name: "webauthn nistp384 name", line: "webauthn-sk-ecdsa-sha2-nistp384@openssh.com " + base64.StdEncoding.EncodeToString(sk384Raw), ok: true, fp: sk384Raw},
-		{name: "webauthn cert name", line: "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(skCertRaw), ok: true, fp: skCertRaw},
+		// sshd has no such webauthn names: listed under the blob, uncertain.
+		{name: "webauthn nistp384 name", line: "webauthn-sk-ecdsa-sha2-nistp384@openssh.com " + base64.StdEncoding.EncodeToString(sk384Raw), ok: true, fp: sk384Raw, uncertain: true},
+		{name: "webauthn cert name", line: "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(skCertRaw), ok: true, fp: skCertRaw, uncertain: true},
 		{name: "post-quantum hybrid type", line: "ssh-mldsa44-ed25519 " + base64.StdEncoding.EncodeToString(mldsaRaw), ok: true, fp: mldsaRaw},
-		{name: "blob of another type", line: "ssh-rsa " + edBlob},
+		{name: "blob of another type", line: "ssh-rsa " + edBlob, ok: true, fp: edRaw, uncertain: true},
 		{name: "escape sequence in key type", line: "ecdsa-sha2-\x1b[2J " + base64.StdEncoding.EncodeToString(keyBlob("ecdsa-sha2-\x1b[2J"))},
 	}
 }
@@ -173,6 +177,9 @@ func TestParseAuthorizedKeyLineHostileInput(t *testing.T) {
 			}
 			if got.optsValid == c.badOpts {
 				t.Errorf("options valid: want %v, got %v", !c.badOpts, got.optsValid)
+			}
+			if c.uncertain && !got.uncertain {
+				t.Errorf("want an uncertain line")
 			}
 			if c.fp != nil && got.fingerprint != fingerprint(c.fp) {
 				t.Errorf("fingerprint: want %s, got %s", fingerprint(c.fp), got.fingerprint)
