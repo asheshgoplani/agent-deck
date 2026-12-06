@@ -800,3 +800,50 @@ func wsSessionDataService(id, tmuxName string) *SessionDataService {
 	}
 	return svc
 }
+
+// WebMutations=false ([web] mutations_enabled = false) blocks API writes only.
+// Terminal input over the websocket is refused solely by ReadOnly (--read-only).
+func TestWSEndpointMutationsDisabledDoesNotBlockInput(t *testing.T) {
+	srv := NewServer(Config{
+		ListenAddr:   "127.0.0.1:0",
+		Profile:      "work",
+		WebMutations: false,
+	})
+	srv.menuData = &fakeMenuDataLoader{
+		snapshot: &MenuSnapshot{
+			Profile: "work",
+			Items: []MenuItem{
+				{Type: MenuItemTypeSession, Session: &MenuSession{ID: "sess-mutations-off"}},
+			},
+		},
+	}
+
+	testServer := httptest.NewServer(srv.Handler())
+	defer testServer.Close()
+
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL(testServer.URL, "/ws/session/sess-mutations-off"), nil)
+	if err != nil {
+		if resp != nil {
+			t.Fatalf("dial failed with status %d: %v", resp.StatusCode, err)
+		}
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	expectWSStatusEvent(t, conn, "connected")
+	expectWSStatusEvent(t, conn, "ready")
+
+	if err := conn.WriteJSON(wsClientMessage{Type: "input", Data: "x"}); err != nil {
+		t.Fatalf("failed to write input message: %v", err)
+	}
+	var msg wsServerMessage
+	if err := conn.ReadJSON(&msg); err != nil {
+		t.Fatalf("failed to read ws response: %v", err)
+	}
+	// With no terminal attached the input reaches the bridge step; it is not
+	// refused as read-only.
+	if msg.Code == "READ_ONLY" || msg.Code != "NO_TERMINAL_BRIDGE" {
+		t.Fatalf("mutations_enabled=false must not refuse terminal input, got %+v", msg)
+	}
+}

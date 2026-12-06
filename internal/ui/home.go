@@ -388,34 +388,42 @@ type Home struct {
 	contextReportCache map[string]contextReportEntry
 
 	// State
-	cursor              int                    // Selected item index in flatItems
-	viewOffset          int                    // First visible item index (for scrolling)
-	previewScrollOffset int                    // Lines scrolled up from tail in the preview pane (#574). 0 = tail (default). Reset on cursor move.
-	isAttaching         atomic.Bool            // Prevents View() output during attach (fixes Bubble Tea Issue #431) - atomic for thread safety
-	lastRenderedFrame   string                 // Last non-empty frame View produced; re-served while isAttaching so no frame is ever black (#1753). Event-loop goroutine only.
-	pendingFrameOp      string                 // optiming span (tui.first_frame, tui.detach) that ends at the next list frame; set only while timings are on. Event-loop goroutine only.
-	pendingFrameStart   time.Time              // start of pendingFrameOp
-	statusFilter        session.Status         // Filter sessions by status ("" = all, or specific status)
-	groupScope          string                 // Limit TUI to a specific group path ("" = all groups)
-	initialSelect       string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
-	initialSelectDone   bool                   // Guard so preselection only fires once
-	startupNotices      []string               // Warnings for the footer once sessions first load (AddStartupNotice)
-	previewMode         PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
-	groupViewMode       session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
-	timeFilter          session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
-	sidebarMode         sidebarPresentation    // Session navigation: grouped (default) or flat
-	compactSidebar      bool                   // Narrow session rail; manual split resizing opts out
-	embeddedLayout      bool                   // Embedded terminal layout; false preserves classic interaction
-	sidebarDensity      string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
-	err                 error
-	errTime             time.Time  // When error occurred (for auto-dismiss)
-	isReloading         bool       // Visual feedback during auto-reload
-	initialLoading      bool       // True until first loadSessionsMsg received (shows splash screen)
-	isQuitting          bool       // True when user pressed q, shows quitting splash
-	restartRequested    bool       // True when the quit sequence should end in an in-place exec (restart.go)
-	reloadVersion       uint64     // Incremented on each reload to prevent stale background saves
-	reloadMu            sync.Mutex // Protects reloadVersion, isReloading, and lastLoadMtime for thread-safe access
-	lastLoadMtime       time.Time  // File mtime when we last loaded (for external change detection)
+	cursor                int                    // Selected item index in flatItems
+	viewOffset            int                    // First visible item index (for scrolling)
+	previewScrollOffset   int                    // Lines scrolled up from tail in the preview pane (#574). 0 = tail (default). Reset on cursor move.
+	isAttaching           atomic.Bool            // Prevents View() output during attach (fixes Bubble Tea Issue #431) - atomic for thread safety
+	lastRenderedFrame     string                 // Last non-empty frame View produced; re-served while isAttaching so no frame is ever black (#1753). Event-loop goroutine only.
+	pendingFrameOp        string                 // optiming span (tui.first_frame, tui.detach) that ends at the next list frame; set only while timings are on. Event-loop goroutine only.
+	pendingFrameStart     time.Time              // start of pendingFrameOp
+	statusFilter          session.Status         // Filter sessions by status ("" = all, or specific status)
+	groupScope            string                 // Limit TUI to a specific group path ("" = all groups)
+	initialSelect         string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
+	initialSelectDone     bool                   // Guard so preselection only fires once
+	startupNotices        []string               // Warnings for the footer once sessions first load (AddStartupNotice)
+	previewMode           PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
+	groupViewMode         session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
+	timeFilter            session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
+	sidebarMode           sidebarPresentation    // Session navigation: grouped (default) or flat
+	compactSidebar        bool                   // Narrow session rail; manual split resizing opts out
+	embeddedLayout        bool                   // Embedded terminal layout; false preserves classic interaction
+	sidebarDensity        string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
+	err                   error
+	errTime               time.Time  // When error occurred (for auto-dismiss)
+	isReloading           bool       // Visual feedback during auto-reload
+	storageReloadInFlight bool       // Mirrors lastFinishedLoadSeq < storageReloadGateSeq (issue #3420)
+	storageReloadDirty    bool       // Coalesces invalidations arriving during an in-flight watcher reload into one trailing reload
+	storageReloadGateSeq  uint64     // Sequence of the load that owns the watcher reload gate; only a watcher reload (or a load superseding one) arms it
+	lastStartedLoadSeq    uint64     // Monotonic sequence of every full load start
+	lastFinishedLoadSeq   uint64     // Highest sequence whose completion has been delivered
+	initialLoading        bool       // True until first loadSessionsMsg received (shows splash screen)
+	isQuitting            bool       // True when user pressed q, shows quitting splash
+	restartRequested      bool       // True when the quit sequence should end in an in-place exec (restart.go)
+	reloadVersion         uint64     // Incremented on each reload to prevent stale background saves
+	reloadMu              sync.Mutex // Protects reloadVersion, isReloading, and lastLoadMtime for thread-safe access
+	lastLoadMtime         time.Time  // File mtime when we last loaded (for external change detection)
+
+	// Optional test seam notified when sessionLoadCmd constructs a load command (nil in production).
+	onSessionLoadCmd func(tea.Cmd)
 
 	// Session reference pick/drop (ASK-111, session_ref_pick.go).
 	sessionRef sessionRefState
@@ -2597,14 +2605,31 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return h, tea.Batch(h.fetchPreview(inst, key, winIdx), h.scheduleEmbeddedRefresh())
 
 	case loadSessionsMsg:
-		if msg.loadSequence != 0 && (msg.loadSequence != h.sessionLoadSequence || msg.loadWatcher != h.storageWatcher) {
-			return h, nil
+		if msg.loadSequence > h.lastFinishedLoadSeq {
+			h.lastFinishedLoadSeq = msg.loadSequence
 		}
-		if msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket) {
+		h.storageReloadInFlight = h.lastFinishedLoadSeq < h.storageReloadGateSeq
+		trailingReload := false
+		if !h.storageReloadInFlight {
+			trailingReload = h.storageReloadDirty
+			h.storageReloadDirty = false
+		}
+		staleSeq := msg.loadSequence != 0 && msg.loadSequence != h.sessionLoadSequence
+		staleWatcher := msg.loadSequence != 0 && msg.loadWatcher != h.storageWatcher
+		staleTicket := msg.watcherTicket != nil && h.storageWatcher != nil && !h.storageWatcher.current(*msg.watcherTicket)
+		if staleSeq || staleWatcher || staleTicket {
+			if !h.storageReloadInFlight {
+				h.reloadMu.Lock()
+				h.isReloading = false
+				h.reloadMu.Unlock()
+				if trailingReload {
+					return h, h.startWatcherReload()
+				}
+			}
 			return h, nil
 		}
 		if msg.watcherTicket != nil && h.storageWatcher != nil {
-			h.storageWatcher.acknowledge(*msg.watcherTicket, msg.persistedSnapshot, msg.err == nil)
+			h.storageWatcher.acknowledgeWithSignal(*msg.watcherTicket, msg.persistedSnapshot, msg.err == nil, !trailingReload)
 		}
 		// Clear loading indicators and store file mtime for external change detection
 		h.reloadMu.Lock()
@@ -2907,18 +2932,27 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			// Trigger immediate preview fetch for initial selection (mutex-protected)
+			var followUpCmds []tea.Cmd
+			followUpCmds = append(followUpCmds, detectionCmds...)
 			if selected := h.getSelectedSession(); selected != nil {
 				h.previewCacheMu.Lock()
 				h.previewFetchingID = selected.ID
 				h.previewCacheMu.Unlock()
-				// Batch preview fetch with any OpenCode detection commands
-				allCmds := append(detectionCmds, h.fetchPreview(selected, selected.ID, -1))
-				return h, tea.Batch(allCmds...)
+				followUpCmds = append(followUpCmds, h.fetchPreview(selected, selected.ID, -1))
 			}
-			// No selection, but still run detection commands if any
-			if len(detectionCmds) > 0 {
-				return h, tea.Batch(detectionCmds...)
+			if trailingReload {
+				followUpCmds = append(followUpCmds, h.startWatcherReload())
 			}
+			if len(followUpCmds) == 1 {
+				return h, followUpCmds[0]
+			}
+			if len(followUpCmds) > 1 {
+				return h, tea.Batch(followUpCmds...)
+			}
+			return h, nil
+		}
+		if trailingReload {
+			return h, h.startWatcherReload()
 		}
 		return h, nil
 
@@ -3921,6 +3955,10 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.hookTrustDialog.SetSize(h.width, h.height)
 		return h, nil
 
+	case WebNoticeMsg:
+		h.setError(errors.New(msg.Text))
+		return h, nil
+
 	case MaintenanceCompleteMsg:
 		return h, func() tea.Msg {
 			return maintenanceCompleteMsg{result: msg.Result}
@@ -4275,16 +4313,29 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case storageChangedMsg:
 		uiLog.Debug("reload_storage_changed", slog.String("profile", h.profile), slog.Int("instances", len(h.instances)))
 
+		// In-flight load gate (issue #3420): coalesce repeated invalidations
+		// arriving while a watcher-driven full load is already in flight into
+		// at most one trailing load after the active load completes.
+		if h.storageReloadInFlight {
+			h.storageReloadDirty = true
+			return h, listenForReloads(h.storageWatcher)
+		}
+
+		// Observation-only fast path (issue #3420): when StorageWatcher saw
+		// only runtime observation changes (status, last_accessed,
+		// tool_data.last_activity_at, tool_data.hook_lag), apply them in place
+		// on the existing Instances without reconstructing the registry or
+		// resetting transient probe throttles.
+		if h.storageWatcher != nil {
+			fullReload, obs, obsAcks, obsVer, obsEpoch := h.storageWatcher.peekPending()
+			if !fullReload && obs != nil && h.applyObservedSnapshotInPlace(obs, obsAcks) {
+				h.storageWatcher.acknowledgeObservation(obs, obsVer, obsEpoch)
+				return h, listenForReloads(h.storageWatcher)
+			}
+		}
+
 		// Show reload indicator and increment version to invalidate in-flight background saves
-		h.reloadMu.Lock()
-		h.isReloading = true
-		h.reloadVersion++
-		h.reloadMu.Unlock()
-
-		// Preserve UI state before reload
-		state := h.preserveState()
-
-		cmd := h.sessionLoadCmd(&state, false)
+		cmd := h.startWatcherReload()
 
 		// Continue listening for next change
 		return h, tea.Batch(cmd, listenForReloads(h.storageWatcher))
@@ -6204,7 +6255,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case "m":
-		// MCP Manager — Claude, Gemini, and Cursor Agent CLI
+		// MCP Manager — Claude, Codex, Gemini, Cursor Agent CLI, and OpenCode
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
@@ -6215,6 +6266,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.mcpDialog.SetSize(h.width, h.height)
 				if err := h.mcpDialog.Show(item.Session.ProjectPath, item.Session.ID, item.Session.Tool); err != nil {
 					h.setError(err)
+				} else if session.CanonicalToolName(item.Session.Tool) == "opencode" {
+					// The session's writers keep OpenCode v2's native
+					// mcp.servers format, which the tool-level writers
+					// cannot detect on their own (#3457).
+					h.mcpDialog.SetWriters(item.Session.WriteLocalMCPConfig, item.Session.WriteGlobalMCPConfig)
 				}
 			} else {
 				h.explainKeyNeedsSession("MCP manager")

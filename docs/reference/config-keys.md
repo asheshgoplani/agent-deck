@@ -142,6 +142,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `costs.run_budget.max_minutes` | `int` |  |
 | `costs.run_budget.max_tokens` | `int` |  |
 | `costs.run_budget.max_turns` | `int` |  |
+| `costs.sync_interval_minutes` | `*int` | is how often the TUI or web server records the token use of every Claude transcript changed in the last two days (the background form of `agent-deck costs sync`). nil means 30; 0 turns the background sync off. |
 | `costs.timezone` | `string` |  |
 | `crush` | `CrushSettings` | defines charmbracelet/crush CLI integration settings (Issue #940) |
 | `crush.command` | `string` | overrides the default binary/invocation for Crush sessions. Supports flags (e.g., "crush --debug"). Default: "crush" |
@@ -462,6 +463,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `remotes.<name>.transport` | `string` | carries interactive attaches: "ssh" (default) or "mosh". Mosh answers keystrokes locally and survives roaming, which matters on high-latency links such as a relayed tailnet path. Listing, polling, and every other command stay on SSH regardless. |
 | `sandbox` | `SandboxSettings` | holds settings for the sandboxes this machine creates with a provider ([sandbox]). |
 | `sandbox.owner` | `string` | names the person who owns the sandboxes created here, e.g. "alice". It is sent to the provider as the agent-deck/owner label and shown on the sandbox's remote (remote list, TUI, web). Default: the login name ($USER). At most 64 printable characters. |
+| `secrets` | `SecretsSettings` | configures where `agent-deck secret set` stores values that env maps refer to as "secret:NAME". |
+| `secrets.backend` | `string` | is where new secret values are stored: "auto" (default: macOS Keychain when the security command exists, Linux Secret Service when secret-tool exists and a D-Bus session is running, else "file"), "file" (a 0600 file in the profile dir), "keychain" or "libsecret". |
 | `security` | `SecuritySettings` | holds the folder-trust switches ([security]). |
 | `security.auto_trust_folders` | `*bool` | lets agent-deck mark any folder it starts a Claude, Codex or Cursor session in as trusted (so the tool skips its "trust this folder?" prompt), and source a relative env_file from it. Unset: false on a new install, true on an install that predates v1.16.34 (written into its config.toml once; see Inst… |
 | `security.trusted_folders` | `[]string` | lists folders (and everything under them) agent-deck may mark trusted even when auto_trust_folders is off. `~` and $VARS expand. `agent-deck launch --trust-folder` adds the session's folder here. |
@@ -564,7 +567,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `updates.auto_restart` | `*bool` | re-executes the running process in place once a newer binary is installed on disk, without asking. Set false to keep the "installed, press &lt;key> to restart" notice and restart by hand. Default: true (nil = true) |
 | `updates.auto_update` | `bool` | makes the TUI offer to install an available update on startup (a Y/n prompt before the deck opens). Default: false |
 | `updates.auto_update_remotes` | `*bool` | pushes the controller's version to every configured remote that reports an older agent-deck: after a successful `agent-deck update`, and in the background on startup (throttled by CheckIntervalHours). Never prompts; a remote that fails stays on its version and is logged. Default: true (nil = true); … |
-| `updates.check_enabled` | `*bool` | enables automatic update checks on startup Default: true (nil = true) |
+| `updates.check_enabled` | `*bool` | enables automatic update checks and installs. False turns off every automatic path (update.AutomaticUpdatesOff); the explicit `agent-deck update` still works. Default: true (nil = true) |
 | `updates.check_interval` | `string` | is how often every agent-deck daemon/TUI polls the GitHub releases endpoint for a new release, as a Go duration string (e.g. "90s", "2m"). The poll is a conditional GET (ETag / If-None-Match): a 304 (no new release) does not spend the caller's GitHub API rate limit, so a short interval is cheap. On … |
 | `updates.check_interval_hours` | `int` | is how often the startup remote sweep (see AutoUpdateRemotes/ShouldAutoUpdateRemotes) throttles itself, in hours. Default: 24. This is unrelated to CheckInterval below, which governs the near-event-driven GitHub poll every daemon/TUI runs. |
 | `updates.manage_timer` | `*bool` | lets agent-deck install and heal its own update timer (launchd on macOS, systemd --user on Linux) without a separate `update --install-timer`: `update --unattended`, the TUI's periodic check, the notify daemon at start and `remote update` install it where none is active and migrate a hand-made agent… |
@@ -593,6 +596,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `web.file_link_roots` | `[]string` | lists directories whose files the web terminal may open through the deck when a file:// link points into them (issue #2676). `~` and $VARS expand. Empty (the default) keeps file links off: a click only copies the path. |
 | `web.mutations_enabled` | `*bool` | controls whether POST/PATCH/DELETE endpoints accept requests. nil (omitted) defaults to true. Forced off by --read-only. |
 | `web.phone_view` | `*bool` | turns on the phone layout of the web UI: on a phone-sized screen the browser shows a session list and a Chat or Terminal screen instead of the desktop panes. nil (omitted) defaults to false. The --phone-view flag, when given, overrides it for one run. |
+| `web.quiet_recheck_s` | `int` | sets the initial forced-recheck interval in seconds for quiet sessions in `agent-deck web` (issue #3419). Values &lt;= 0 use the default 10 s, which backs off exponentially up to 60 s while unchanged. Values above 86400 (24 h) are clamped to 86400 with a warning at load. |
 | `web.stream_remotes` | `[]string` | names remotes whose own session.status frames `agent-deck web` republishes on this host's bus with data.host, so GET /events/state carries their status too (followed over ssh). Default empty (off). The --stream-remotes flag, when given, replaces it. |
 | `web.trusted_domains` | `[]string` | lists hosts whose links open from the web terminal without the "this link could potentially be dangerous" confirm (issue #1682). Entries are hosts, not URLs — a full URL is accepted and reduced to its host. A leading `*.` matches subdomains only (`*.corp.example` matches `git.corp.example`, not `cor… |
 | `worktree` | `WorktreeSettings` | defines git worktree preferences |

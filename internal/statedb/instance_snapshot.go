@@ -379,23 +379,56 @@ func (s *StateDB) MergeInstanceSnapshots(updates []InstanceSnapshot, groups []*G
 // LoadRegistrySnapshot reads both tables from one SQLite snapshot. A concurrent
 // group rename cannot produce old members paired with new group metadata.
 func (s *StateDB) LoadRegistrySnapshot() (*RegistrySnapshotResult, error) {
+	snap, _, _, err := s.loadRegistrySnapshot(false)
+	return snap, err
+}
+
+// LoadRegistrySnapshotWithStatuses is LoadRegistrySnapshot plus the
+// ReadAllStatuses columns (acknowledged, acknowledged_at, ...) read in the
+// same read transaction, so every row is paired with the seen mark committed
+// alongside it (#3425 review N1). A failed status read is reported in
+// statusErr and leaves the snapshot valid; err fails the whole load.
+func (s *StateDB) LoadRegistrySnapshotWithStatuses() (snap *RegistrySnapshotResult, statuses map[string]StatusRow, statusErr, err error) {
+	return s.loadRegistrySnapshot(true)
+}
+
+func (s *StateDB) loadRegistrySnapshot(withStatuses bool) (*RegistrySnapshotResult, map[string]StatusRow, error, error) {
 	tx, err := s.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	snap, statuses, statusErr, err := readRegistrySnapshotTx(tx, s, withStatuses)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, nil, err
+	}
+	return snap, statuses, statusErr, nil
+}
+
+// readRegistrySnapshotTx reads instances, groups and (optionally) the status
+// columns through one read transaction. owner supplies the test seam.
+func readRegistrySnapshotTx(tx *sql.Tx, owner *StateDB, withStatuses bool) (*RegistrySnapshotResult, map[string]StatusRow, error, error) {
 	instances, err := loadInstances(tx.Query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load instances: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to load instances: %w", err)
 	}
 	groups, err := loadGroups(tx.Query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load groups: %w", err)
+		return nil, nil, nil, fmt.Errorf("failed to load groups: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
+	snap := &RegistrySnapshotResult{Instances: instances, Groups: groups}
+	if !withStatuses {
+		return snap, nil, nil, nil
 	}
-	return &RegistrySnapshotResult{Instances: instances, Groups: groups}, nil
+	owner.runRegistryStatusReadHook()
+	statuses, statusErr := readAllStatuses(tx.Query)
+	if statusErr != nil {
+		return snap, nil, fmt.Errorf("failed to read statuses: %w", statusErr), nil
+	}
+	return snap, statuses, nil, nil
 }
 
 // MergeRegistrySnapshots commits instance and group snapshots together. Both
@@ -460,28 +493,110 @@ func (s *StateDB) mergeRegistrySnapshotsOnce(updates []InstanceSnapshot, groups 
 	if err != nil {
 		return nil, err
 	}
+	currentGroupsByPath := make(map[string]*GroupRow, len(currentGroups))
+	for _, g := range currentGroups {
+		if g != nil {
+			currentGroupsByPath[g.Path] = g
+		}
+	}
+	wrote := false
 	for _, path := range removedGroups {
-		if _, err := conn.ExecContext(ctx, "DELETE FROM groups WHERE path = ?", path); err != nil {
+		res, err := conn.ExecContext(ctx, "DELETE FROM groups WHERE path = ?", path)
+		if err != nil {
 			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			wrote = true
 		}
 	}
 	for _, row := range merged {
-		if err := writeSnapshotRow(ctx, conn, row, byID[row.ID] != nil); err != nil {
+		existing := byID[row.ID]
+		if existing != nil && instanceRowsIdentical(existing, row) {
+			continue
+		}
+		if err := writeSnapshotRow(ctx, conn, row, existing != nil); err != nil {
 			return nil, err
 		}
+		wrote = true
 	}
 	for _, group := range mergedGroups {
 		if group == nil {
 			continue
 		}
+		if existing := currentGroupsByPath[group.Path]; existing != nil && groupRowsIdentical(existing, group) {
+			continue
+		}
 		if _, err := conn.ExecContext(ctx, upsertGroupSQL, group.Path, group.Name, group.Expanded, group.Order, group.DefaultPath, group.MaxConcurrent); err != nil {
 			return nil, fmt.Errorf("save group: %w", err)
 		}
+		wrote = true
+	}
+	if !wrote {
+		// Nothing changed on disk: roll back the clean reservation so SQLite
+		// writes zero WAL frames and issues zero fsyncs (#3414).
+		if _, err := conn.ExecContext(ctx, "ROLLBACK"); err != nil {
+			return nil, err
+		}
+		return &RegistrySnapshotResult{Instances: merged, Groups: mergedGroups}, nil
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return nil, err
 	}
 	return &RegistrySnapshotResult{Instances: merged, Groups: mergedGroups}, nil
+}
+
+func instanceRowsIdentical(a, b *InstanceRow) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.ID != b.ID ||
+		a.Title != b.Title ||
+		a.ProjectPath != b.ProjectPath ||
+		a.GroupPath != b.GroupPath ||
+		a.Order != b.Order ||
+		a.Command != b.Command ||
+		a.Wrapper != b.Wrapper ||
+		a.Tool != b.Tool ||
+		a.Status != b.Status ||
+		a.TmuxSession != b.TmuxSession ||
+		a.TmuxSocketName != b.TmuxSocketName ||
+		a.CreatedAt.Unix() != b.CreatedAt.Unix() ||
+		a.LastAccessed.Unix() != b.LastAccessed.Unix() ||
+		a.ParentSessionID != b.ParentSessionID ||
+		a.IsConductor != b.IsConductor ||
+		a.NoTransitionNotify != b.NoTransitionNotify ||
+		a.TitleLocked != b.TitleLocked ||
+		a.AutoName != b.AutoName ||
+		a.AutoNameDescription != b.AutoNameDescription ||
+		a.WorktreePath != b.WorktreePath ||
+		a.WorktreeRepo != b.WorktreeRepo ||
+		a.WorktreeBranch != b.WorktreeBranch ||
+		a.Account != b.Account ||
+		a.Pin != b.Pin ||
+		archivedAtUnix(a.ArchivedAt) != archivedAtUnix(b.ArchivedAt) {
+		return false
+	}
+	return sameToolDataBlob(a.ToolData, b.ToolData)
+}
+
+func sameToolDataBlob(a, b json.RawMessage) bool {
+	if len(a) == 0 {
+		a = json.RawMessage("{}")
+	}
+	if len(b) == 0 {
+		b = json.RawMessage("{}")
+	}
+	if bytes.Equal(a, b) {
+		return true
+	}
+	return sameJSON(a, b)
+}
+
+func groupRowsIdentical(a, b *GroupRow) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func mergeInstanceSnapshot(update InstanceSnapshot, current *InstanceRow) (*InstanceRow, error) {

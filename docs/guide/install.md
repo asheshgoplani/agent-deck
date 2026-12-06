@@ -6,6 +6,8 @@
 
 **Works on:** macOS, Linux, Windows (WSL)
 
+**Windows:** [install WSL](https://learn.microsoft.com/en-us/windows/wsl/install) first, then run the command below inside WSL, not in PowerShell or Command Prompt.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash
 ```

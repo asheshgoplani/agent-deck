@@ -10,7 +10,7 @@ enableGitInfo = false
 disableHugoGeneratorInject = true
 
 [params]
-  description = "Run Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code, Pi and other coding agents side by side in one terminal. A research preview."
+  description = "Run all your coding agents (Claude Code, Codex, Gemini CLI, OpenCode, Pi and more) side by side on your own machines. A self-hosted agent session manager in research preview."
   repo = "https://github.com/asheshgoplani/agent-deck"
   editBase = "https://github.com/asheshgoplani/agent-deck/edit/main/"
 

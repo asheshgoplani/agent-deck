@@ -2,12 +2,20 @@
 <div class="wrap docs">
   {{ partial "sidebar.html" . }}
   <main id="main" class="content ea">
+    <p class="eyebrow">Native apps · early access</p>
     <h1>{{ .Title }}</h1>
     {{ .Content }}
-    <p id="ea-closed" class="notice">Sign-up opens soon. Until then, watch
-      <a href="{{ site.Params.repo }}/releases">GitHub releases</a> or say hello on
-      <a href="https://discord.gg/e4xSs6NBN8">Discord</a>.</p>
     {{- $ea := site.Params.earlyAccess }}
+    <div id="ea-closed" class="notice">
+      {{- if and $ea.action $ea.privacyReady }}
+      <p><strong>Enable JavaScript to use the sign-up form.</strong> This site loads only its own small script (zero trackers or third-party scripts).</p>
+      {{- else }}
+      <p><strong>Sign-up form is currently closed.</strong> We are finalizing the privacy controller details before opening the email list.</p>
+      {{- end }}
+      <p>Until then, install the open-source CLI/TUI/Web UI via <a href="/guide/install/">Install</a>, watch
+        <a href="{{ site.Params.repo }}/releases">GitHub releases</a>, or say hello on
+        <a href="https://discord.gg/e4xSs6NBN8">Discord</a>.</p>
+    </div>
     <form id="ea-form" method="post" accept-charset="UTF-8" hidden novalidate aria-describedby="ea-privacy"
       data-action="{{ $ea.action }}" data-privacy-ready="{{ if $ea.privacyReady }}true{{ else }}false{{ end }}">
       <div><label class="field" for="ea-email">Email (required)</label>
@@ -48,8 +56,8 @@
       <p class="err" role="alert" id="ea-err"></p>
       <p class="ok" role="status" id="ea-ok"></p>
     </form>
-    <noscript><p>The form needs JavaScript (this site's own script, no trackers).</p></noscript>
-    <p class="edit"><a href="{{ site.Params.editBase }}{{ .Params.source }}">Edit this page on GitHub</a></p>
+    <noscript><p class="dim">When sign-up is open, the form uses this site&rsquo;s own JavaScript (no trackers or third-party scripts).</p></noscript>
+    <p class="edit"><a href="{{ site.Params.editBase }}{{ .Params.source }}">Edit this page on GitHub</a> · source: <code>{{ .Params.source }}</code></p>
   </main>
 </div>
 <script src="/early-access.js"></script>

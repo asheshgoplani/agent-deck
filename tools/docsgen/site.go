@@ -177,6 +177,7 @@ func (l *siteLinker) transformDoc(p sitePage, body string) (title, out string) {
 	}
 	body = backNavRe.ReplaceAllString(body, "")
 	body = rewriteOutsideFences(body, func(s string) string {
+		s = headingLineRe.ReplaceAllStringFunc(s, escapeHeadingPlaceholders)
 		s = videoLineRe.ReplaceAllString(s, `<video src="$1" controls muted playsinline preload="metadata"></video>`)
 		s = mdLinkRe.ReplaceAllStringFunc(s, func(m string) string {
 			g := mdLinkRe.FindStringSubmatch(m)
@@ -192,6 +193,23 @@ func (l *siteLinker) transformDoc(p sitePage, body string) (title, out string) {
 		})
 	})
 	return title, body
+}
+
+var (
+	headingLineRe = regexp.MustCompile(`(?m)^#{1,6}[ \t].*$`)
+	placeholderRe = regexp.MustCompile(`<([a-z][a-z0-9_-]*)>`)
+)
+
+// escapeHeadingPlaceholders turns a <placeholder> in a Markdown heading
+// (outside code spans) into literal text. GitHub shows "[remotes.<name>]
+// Talkback" and anchors it #remotesname-talkback; Hugo would drop <name> as
+// raw HTML, losing the text and changing the anchor the TOC links to.
+func escapeHeadingPlaceholders(line string) string {
+	parts := strings.Split(line, "`")
+	for i := 0; i < len(parts); i += 2 {
+		parts[i] = placeholderRe.ReplaceAllString(parts[i], "&lt;$1&gt;")
+	}
+	return strings.Join(parts, "`")
 }
 
 func inFence(body string, offset int) bool {
@@ -317,6 +335,21 @@ func stageSite(root, out string) error {
 	if err := os.WriteFile(filepath.Join(out, "data", "harnesses.json"), hj, 0o644); err != nil { // #nosec G306 -- public data
 		return err
 	}
+	changelog, err := readRepoFile(repo, "CHANGELOG.md")
+	if err != nil {
+		return err
+	}
+	version, date, ok := latestRelease(string(changelog))
+	if !ok {
+		return fmt.Errorf("CHANGELOG.md has no released version heading (## [x.y.z] - yyyy-mm-dd)")
+	}
+	rj, err := json.Marshal(map[string]string{"version": version, "date": date})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "data", "release.json"), rj, 0o644); err != nil { // #nosec G306 -- public data
+		return err
+	}
 	// The brand files live in site/ (one copy for the README and the site).
 	for _, f := range []string{"logo.svg", "favicon.svg", "favicon.ico", "favicon-32.png", "apple-touch-icon.png", "og-image.svg", "logo-header-dark.svg", "google3f6b5033fa3a2e63.html"} {
 		if err := copyRepoFile(repo, "site/"+f, filepath.Join(out, "static", f)); err != nil {
@@ -372,6 +405,19 @@ func copyTree(repo *os.Root, dir, dst string) error {
 		}
 		return copyRepoFile(repo, p, filepath.Join(dst, filepath.FromSlash(rel)))
 	})
+}
+
+var releaseHeadRe = regexp.MustCompile(`(?m)^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})\s*$`)
+
+// latestRelease returns the newest released version in CHANGELOG.md (the
+// first "## [x.y.z] - yyyy-mm-dd" heading; [Unreleased] is skipped), so the
+// home page shows the current release without a hand-edited string.
+func latestRelease(changelog string) (version, date string, ok bool) {
+	m := releaseHeadRe.FindStringSubmatch(changelog)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
 }
 
 var boldLineRe = regexp.MustCompile(`(?m)^\*\*(.+?)\*\*\s*$`)

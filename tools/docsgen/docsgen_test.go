@@ -517,6 +517,34 @@ func TestSiteStagingStaysInRepo(t *testing.T) {
 	}
 }
 
+func TestHeadingPlaceholdersStayText(t *testing.T) {
+	for in, want := range map[string]string{
+		"## [remotes.<name>] Talkback":               "## [remotes.&lt;name&gt;] Talkback",
+		"### `-c \"claude <subcommand>\"` rewritten": "### `-c \"claude <subcommand>\"` rewritten",
+		"## Plain heading":                           "## Plain heading",
+	} {
+		if got := escapeHeadingPlaceholders(in); got != want {
+			t.Errorf("escapeHeadingPlaceholders(%q) = %q, want %q", in, got, want)
+		}
+	}
+	l := &siteLinker{byPath: map[string]string{}, assets: map[string]bool{}}
+	_, out := l.transformDoc(sitePage{src: "x.md", title: "X"}, "## [a.<name>] B\n\n```\n# <keep> in fence\n```\n")
+	if !strings.Contains(out, "## [a.&lt;name&gt;] B") || !strings.Contains(out, "# <keep> in fence") {
+		t.Errorf("got %q", out)
+	}
+}
+
+func TestLatestRelease(t *testing.T) {
+	cl := "# Changelog\n\n## [Unreleased]\n\n- wip\n\n## [1.16.42] - 2026-11-29\n\n### Highlights\n\n## [1.16.41] - 2026-11-28\n"
+	v, d, ok := latestRelease(cl)
+	if !ok || v != "1.16.42" || d != "2026-11-29" {
+		t.Errorf("got %q %q %v", v, d, ok)
+	}
+	if _, _, ok := latestRelease("# Changelog\n\n## [Unreleased]\n"); ok {
+		t.Error("found a release in a changelog without one")
+	}
+}
+
 func TestStageSiteRefusesNonEmptyDir(t *testing.T) {
 	out := t.TempDir()
 	if err := os.WriteFile(filepath.Join(out, "stale.html"), []byte("x"), 0o644); err != nil {

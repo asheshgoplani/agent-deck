@@ -509,14 +509,22 @@ func (i *Instance) commitOwnershipAfterRestart(command string) {
 // than the window this issue is about (the whole fast-start window, plus every
 // restart after it), and it fails in the same direction as an unsupported
 // platform: unowned, never mis-owned.
-func (i *Instance) claimOwnershipAtSpawn(command string, gen uint64, wake <-chan struct{}) {
+//
+// extraPrompts names prompt texts beyond the startup query and replayed task
+// (a StartWithMessage message). Neither the receipt's command nor any error
+// text this writes to the receipt, the lifecycle log or the session log may
+// carry them.
+func (i *Instance) claimOwnershipAtSpawn(command string, gen uint64, wake <-chan struct{}, extraPrompts ...string) {
 	if i.tmuxSession == nil {
 		return
 	}
+	prompts := i.spawnPromptTexts(extraPrompts...)
 	store := ownershipStore()
 	panePID, err := i.probePanePIDForClaim()
 	if err != nil {
+		err = redactSpawnPromptError(err, prompts)
 		exists, probeErr := ownershipSessionProbe(i.tmuxSession)
+		probeErr = redactSpawnPromptError(probeErr, prompts)
 		if probeErr == nil && !exists {
 			// tmux ran and said the session is gone: the pane took it down
 			// before we could read it. The leader is gone, and this is the
@@ -560,9 +568,10 @@ func (i *Instance) claimOwnershipAtSpawn(command string, gen uint64, wake <-chan
 			PanePID:    panePID,
 			TmuxName:   i.tmuxSession.Name,
 			TmuxSocket: i.TmuxSocketName,
-			Command:    redactSpawnFailureDiagnostic(command),
+			Command:    redactSpawnPromptCommand(command, prompts),
 		})
 		if claimErr != nil {
+			claimErr = redactSpawnPromptError(claimErr, prompts)
 			if errors.Is(claimErr, procowner.ErrNoProcess) || errors.Is(claimErr, procowner.ErrUnsupported) {
 				// No claim, and the abort leaves whatever was on disk
 				// untouched.
@@ -600,6 +609,7 @@ func (i *Instance) claimOwnershipAtSpawn(command string, gen uint64, wake <-chan
 		return claimed, nil
 	})
 	if err != nil {
+		err = redactSpawnPromptError(err, prompts)
 		if errors.Is(err, procowner.ErrNoProcess) || errors.Is(err, procowner.ErrUnsupported) {
 			sessionLog.Info("ownership_receipt_not_claimed",
 				slog.String("instance_id", logging.SanitizeValue(i.ID)),
