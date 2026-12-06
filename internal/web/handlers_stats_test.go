@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +120,7 @@ func TestAPIStatsReadOnlyAndValidation(t *testing.T) {
 			}
 		}
 	}
-	// -213504d wraps to a positive duration without a lower bound.
+	// Zero, negative and too-long day counts are refused like the CLI does.
 	for _, since := range []string{"soon", "0d", "-1d", "-213504d", "106752d"} {
 		req := newLocalRequest(http.MethodGet, "/api/stats?since="+since, nil)
 		req.Header.Set("Authorization", "Bearer secret")
@@ -144,5 +145,31 @@ func TestAPIStatsUnavailable(t *testing.T) {
 	srv.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /api/stats without a source = %d, want 503", rr.Code)
+	}
+}
+
+// ?since= is read by the CLI's parser: white space around the value is
+// trimmed (here URL-encoded), and the duration matches --since.
+func TestAPIStatsSinceMatchesCLI(t *testing.T) {
+	srv, f := statsServer(t, "secret")
+	for _, raw := range []string{"%207d", "7d%20", "%0930m%0A", "+24h+"} {
+		req := newLocalRequest(http.MethodGet, "/api/stats?since="+raw, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /api/stats?since=%s = %d: %s", raw, rr.Code, rr.Body.String())
+		}
+		decoded, err := url.QueryUnescape(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := stats.ParseSince(decoded)
+		if err != nil || want <= 0 {
+			t.Fatalf("stats.ParseSince(%q) = (%v, %v)", decoded, want, err)
+		}
+		if f.filter.Since != want {
+			t.Fatalf("since=%s: filter.Since = %v, want %v", raw, f.filter.Since, want)
+		}
 	}
 }
