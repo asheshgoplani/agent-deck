@@ -1742,7 +1742,7 @@ func (s *Session) ExistsCached() bool {
 func (s *Session) MissingCached() bool {
 	var exists, fresh bool
 	if strings.TrimSpace(s.SocketName) == DefaultSocketName() {
-		exists, fresh = sessionExistsFromCache(s.TmuxName())
+		exists, fresh = defaultSocketListingFromCache(s.TmuxName())
 	} else {
 		exists, fresh = sessionOnSocketFromCache(s.SocketName, s.TmuxName())
 	}

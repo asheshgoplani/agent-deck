@@ -251,18 +251,24 @@ func selectPipesPerSocket(pipes map[string]*ControlPipe) []*ControlPipe {
 // Session names carry random suffixes, so cross-socket name collisions are
 // effectively impossible and merging by name is safe.
 func (pm *PipeManager) RefreshAllActivities() (map[string]int64, map[string][]WindowInfo, error) {
+	sessions, windows, _, err := pm.refreshAllActivitiesBySocket()
+	return sessions, windows, err
+}
+
+// refreshAllActivitiesBySocket is RefreshAllActivities plus the set of sockets whose listing succeeded.
+func (pm *PipeManager) refreshAllActivitiesBySocket() (map[string]int64, map[string][]WindowInfo, map[string]bool, error) {
 	pm.mu.RLock()
 	pipes := selectPipesPerSocket(pm.pipes)
 	pm.mu.RUnlock()
 
 	if len(pipes) == 0 {
-		return nil, nil, fmt.Errorf("no alive pipes available")
+		return nil, nil, nil, fmt.Errorf("no alive pipes available")
 	}
 
 	sessionCache := make(map[string]int64)
 	windowCache := make(map[string][]WindowInfo)
+	listed := make(map[string]bool, len(pipes))
 	var firstErr error
-	gotAny := false
 	for _, pipe := range pipes {
 		// Must use the same tmuxFieldSep as parseListWindowsOutput (shared with the
 		// subprocess path). A control client negotiates UTF-8, so TAB would usually
@@ -275,17 +281,17 @@ func (pm *PipeManager) RefreshAllActivities() (map[string]int64, map[string][]Wi
 			}
 			continue
 		}
-		gotAny = true
+		listed[pipe.socketName] = true
 		sc, wc := parseListWindowsOutput(output)
 		maps.Copy(sessionCache, sc)
 		maps.Copy(windowCache, wc)
 	}
 
-	if !gotAny {
-		return nil, nil, fmt.Errorf("list-windows via pipe: %w", firstErr)
+	if len(listed) == 0 {
+		return nil, nil, nil, fmt.Errorf("list-windows via pipe: %w", firstErr)
 	}
 
-	return sessionCache, windowCache, nil
+	return sessionCache, windowCache, listed, nil
 }
 
 // RefreshAllPaneInfo sends a single list-panes command through any available
