@@ -158,6 +158,11 @@ type Security struct {
 	Live bool `json:"live"`
 	// LastRunAt is when the probes last ran; nil when they never did.
 	LastRunAt *time.Time `json:"last_run_at,omitempty"`
+	// BaselineAt is when the first probe run was: what it found is the
+	// host as it was, never unsafe. Nil when unknown.
+	BaselineAt *time.Time `json:"baseline_at,omitempty"`
+	// Runs counts the probe runs stored so far (1: only the baseline).
+	Runs int64 `json:"runs"`
 	// Counts are the signals the latest run saw, per severity.
 	Counts SecurityCounts `json:"counts"`
 	// Unsafe are the high signals first seen after the baseline run and

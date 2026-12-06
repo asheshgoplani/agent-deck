@@ -12,7 +12,10 @@
     "substates": true,
     "status_history": true,
     "cost_events": true,
-    "quota": true
+    "quota": true,
+    "trace_db": false,
+    "security_signals": false,
+    "session_links": false
   },
   "sessions": [
     {
@@ -480,5 +483,194 @@
         "seconds_today": 0
       }
     ]
-  }
+  },
+  "harnesses": [
+    {
+      "harness": "claude",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "exact",
+      "sessions": 1
+    },
+    {
+      "harness": "codex",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "exact",
+      "sessions": 1
+    },
+    {
+      "harness": "gemini",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "hermes",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "pi",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "exact",
+      "links": "transcript",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "opencode",
+      "status": "sse",
+      "transitions": "sse",
+      "tokens": "transcript",
+      "cost": "transcript",
+      "working_on": "sse",
+      "links": "transcript",
+      "errors": "sse",
+      "sessions": 0
+    },
+    {
+      "harness": "antigravity",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 1
+    },
+    {
+      "harness": "kimi",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "cursor",
+      "status": "exact",
+      "transitions": "exact",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "exact",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "copilot",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "omp",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "crush",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "muse",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "deepseek",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "aider",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    },
+    {
+      "harness": "shell",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 1
+    },
+    {
+      "harness": "custom",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "pane",
+      "sessions": 0
+    }
+  ]
 }

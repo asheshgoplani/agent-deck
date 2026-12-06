@@ -6872,21 +6872,41 @@ type ObservabilitySettings struct {
 	// kept. 0 or unset means 30; a negative value turns pruning off.
 	TraceDays int `toml:"trace_days,omitzero"`
 	// SecurityAlertHours is how long a new high security signal shows as
-	// UNSAFE at the top of `agent-deck stats`. 0 or unset means 24.
+	// UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24.
 	SecurityAlertHours int `toml:"security_alert_hours,omitzero"`
 }
 
-// GetSecurityDays returns the security signal retention in days. (red stub)
-func (o ObservabilitySettings) GetSecurityDays() int { return 0 }
+// GetSecurityDays returns the security signal retention in days (after
+// last seen): 90 when unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetSecurityDays() int { return retentionDays(o.SecurityDays, 90) }
 
-// GetLinksDays returns the link/error retention in days. (red stub)
-func (o ObservabilitySettings) GetLinksDays() int { return 0 }
+// GetLinksDays returns the session link and error retention in days: 90
+// when unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetLinksDays() int { return retentionDays(o.LinksDays, 90) }
 
-// GetTraceDays returns the trace span/event retention in days. (red stub)
-func (o ObservabilitySettings) GetTraceDays() int { return 0 }
+// GetTraceDays returns the trace span and event retention in days: 30 when
+// unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetTraceDays() int { return retentionDays(o.TraceDays, 30) }
 
-// GetSecurityAlertHours returns the UNSAFE alert window in hours. (red stub)
-func (o ObservabilitySettings) GetSecurityAlertHours() int { return 0 }
+// GetSecurityAlertHours returns how many hours a new high security signal
+// shows as UNSAFE: 24 when unset or not positive.
+func (o ObservabilitySettings) GetSecurityAlertHours() int {
+	if o.SecurityAlertHours > 0 {
+		return o.SecurityAlertHours
+	}
+	return 24
+}
+
+// retentionDays reads a retention key: def when 0, 0 (off) when negative.
+func retentionDays(v, def int) int {
+	switch {
+	case v > 0:
+		return v
+	case v < 0:
+		return 0
+	}
+	return def
+}
 
 // GetStatusHistoryDays returns the status history retention in days: 30 when
 // unset, 0 (keep everything) when negative.

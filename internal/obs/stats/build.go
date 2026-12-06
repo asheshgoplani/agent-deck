@@ -94,7 +94,9 @@ type Section interface {
 // time frame.
 type Input struct {
 	// DB is nil when the profile has no state.db.
-	DB        Querier
+	DB Querier
+	// TraceDB is nil when the profile has no trace.db.
+	TraceDB   *sql.DB
 	Options   Options
 	Now       time.Time
 	DayStart  time.Time
@@ -103,7 +105,7 @@ type Input struct {
 
 // DefaultSections are the built-in views, the default ("sessions") first.
 func DefaultSections() []Section {
-	return []Section{sessionsSection{}, costsSection{}, statusSection{}}
+	return []Section{sessionsSection{}, costsSection{}, statusSection{}, securitySection{}, harnessesSection{}, errorsSection{}}
 }
 
 // ViewNames lists the view names of DefaultSections, default first.
@@ -133,6 +135,10 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 	if opts.DB != nil {
 		in.DB = opts.DB
 	}
+	in.TraceDB = opts.TraceDB
+	if opts.SecurityAlertWindow <= 0 {
+		in.Options.SecurityAlertWindow = defaultSecurityAlertWindow
+	}
 	filter := opts.Filter
 	filter.SinceSeconds = int64(filter.Since / time.Second)
 	r := &Report{
@@ -141,7 +147,7 @@ func Build(ctx context.Context, opts Options) (*Report, error) {
 		Profile:     opts.Profile,
 		GeneratedAt: in.Now,
 		Filter:      filter,
-		Sources:     Sources{StateDB: in.DB != nil},
+		Sources:     Sources{StateDB: in.DB != nil, TraceDB: in.TraceDB != nil},
 		Sessions:    []Session{},
 		Costs:       CostBreakdown{ByProject: []CostGroup{}, ByAccount: []CostGroup{}, ByTool: []CostGroup{}},
 		Status:      StatusBreakdown{Counts: []StatusCount{}},

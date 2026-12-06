@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/mattn/go-runewidth"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/coverage"
 )
 
 // na is how every human format prints a value that is not known. Unknown
@@ -233,6 +235,9 @@ func sessionCost(s Session) string {
 }
 
 func renderSessions(w io.Writer, r *Report, f Format) error {
+	if err := renderUnsafe(w, r, f); err != nil {
+		return err
+	}
 	if f == FormatMarkdown {
 		heading(w, f, origin(r))
 	}
@@ -241,21 +246,55 @@ func renderSessions(w io.Writer, r *Report, f Format) error {
 		para(w, f, "No sessions match.")
 		return nil
 	}
-	t := table{header: []string{"status", "for", "tool", "title", "working on", "group", "account", "branch",
-		"tokens today", "tokens 7d", "cost 7d", "limit 5h/7d", "active"}}
+	withHistory := r.Sources.StatusHistory
+	header := []string{"status", "for", "tool", "title", "working on", "group", "account", "branch",
+		"tokens today", "tokens 7d", "cost 7d", "limit 5h/7d", "active"}
+	if withHistory {
+		header = append(header, "time today")
+	}
+	t := table{header: header}
 	for _, s := range r.Sessions {
 		status := s.Status
 		if s.Archived {
 			status += " (archived)"
 		}
-		t.rows = append(t.rows, []string{
+		today, week, cost := tokensOf(s.Usage.Today), tokensOf(s.Usage.Last7), sessionCost(s)
+		// The coverage registry says this harness cannot report tokens or
+		// cost: n/a, whatever stray rows exist, never 0 or $0.
+		if sessionCannot(s, coverage.SignalTokens) {
+			today, week = na, na
+		}
+		if sessionCannot(s, coverage.SignalCost) {
+			cost = na
+		}
+		row := []string{
 			status, age(s.StatusSince, r.GeneratedAt), cell(s.Tool, 12), cell(s.Title, 28), cell(s.WorkingOn, 40),
 			cell(s.Group, 18), cell(s.Account, 12), cell(s.Branch, 20),
-			tokensOf(s.Usage.Today), tokensOf(s.Usage.Last7), sessionCost(s), limitOf(s.Limit),
+			today, week, cost, limitOf(s.Limit),
 			age(s.LastActivity, r.GeneratedAt),
-		})
+		}
+		if withHistory {
+			row = append(row, timeToday(s.History))
+		}
+		t.rows = append(t.rows, row)
 	}
 	return t.write(w, f)
+}
+
+// timeToday prints a session's two longest states today, e.g.
+// "running 9h55m, idle 2h00m"; "-" when it has none.
+func timeToday(h *History) string {
+	if h == nil || len(h.TimeToday) == 0 {
+		return "-"
+	}
+	var parts []string
+	for i, d := range h.TimeToday {
+		if i == 2 {
+			break
+		}
+		parts = append(parts, d.Status+" "+duration(d.Seconds))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func renderCosts(w io.Writer, r *Report, f Format) error {
