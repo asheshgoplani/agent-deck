@@ -374,3 +374,21 @@ func TestSecretFilesUnreadableProfilesIsReported(t *testing.T) {
 		t.Fatal("unreadable profiles dir: want an incomplete error, got nil")
 	}
 }
+
+// Files beside the dirs that are listed (~/.claude.json next to ~/.claude,
+// a stray file in profiles/) are not unreadable sources.
+func TestSecretFilesFilesBesideDirsAreClean(t *testing.T) {
+	home := t.TempDir()
+	ad := filepath.Join(t.TempDir(), "agent-deck")
+	writeFile(t, filepath.Join(home, ".claude.json"), "{}", 0o600)
+	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), "x", 0o600)
+	writeFile(t, filepath.Join(ad, "profiles", "README"), "x", 0o644)
+	writeFile(t, filepath.Join(ad, "profiles", "default", "state.db"), "x", 0o644)
+	got, err := SecretFiles(Env{Home: home, ConfigDirs: []string{ad}})
+	if err != nil {
+		t.Fatalf("files beside listed dirs: want a clean result, got %v", err)
+	}
+	if len(got) != 1 || got[0].Meta.Path != "<agent-deck>/profiles/default/state.db" {
+		t.Errorf("want the 0644 state.db only, got %v", keysOf(got))
+	}
+}

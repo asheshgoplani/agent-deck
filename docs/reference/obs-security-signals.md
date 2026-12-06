@@ -103,7 +103,8 @@ run on every open.
   characters are replaced and they are cut to 64 columns.
 - Secret files are checked with `stat` only; they are never opened. Paths are
   shown as `~/...` (under home), `<agent-deck>/...` (under a config dir outside
-  home) or `<other>/<name>`.
+  home) or `<other>/<name>`; control characters in file names are replaced and
+  the path is cut to 96 columns.
 - Failed logins are counted per hour; the log lines (usernames tried, source
   addresses) are not kept.
 - A test plants a private key and provider tokens in every file the collector

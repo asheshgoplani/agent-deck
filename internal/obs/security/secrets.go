@@ -7,6 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // errSecretFilesIncomplete reports that a secret-file source exists but
@@ -41,7 +44,9 @@ func SecretFiles(env Env) ([]Signal, error) {
 	for _, c := range candidates {
 		fi, err := os.Stat(c.path)
 		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
+			// ENOTDIR: a parent is a file (~/.claude.json matched as a
+			// ~/.claude* dir, a file named like a profile): nothing to check.
+			if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 				incomplete = true
 			}
 			continue
@@ -105,9 +110,9 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 		}
 	}
 
-	if dirs, err := filepath.Glob(filepath.Join(home, ".claude*")); err == nil {
-		for _, d := range dirs {
-			homeFile(filepath.Join(d, ".credentials.json"), "~/.claude*/.credentials.json")
+	for _, e := range readDir(home) {
+		if strings.HasPrefix(e.Name(), ".claude") {
+			homeFile(filepath.Join(home, e.Name(), ".credentials.json"), "~/.claude*/.credentials.json")
 		}
 	}
 	homeFile(filepath.Join(home, ".codex", "auth.json"), "~/.codex/auth.json")
@@ -124,20 +129,28 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 				add(filepath.Join(dir, e.Name()), "<agent-deck>/*")
 			}
 		}
-		for _, db := range []string{"state.db", "trace.db"} {
-			matches, _ := filepath.Glob(filepath.Join(dir, "profiles", "*", db))
-			for _, m := range matches {
-				add(m, "<agent-deck>/profiles/*/"+db)
+		// Listed, not globbed: Glob drops a directory it cannot read.
+		for _, p := range readDir(filepath.Join(dir, "profiles")) {
+			for _, db := range []string{"state.db", "trace.db"} {
+				add(filepath.Join(dir, "profiles", p.Name(), db), "<agent-deck>/profiles/*/"+db)
 			}
 		}
 	}
 	return out, incomplete
 }
 
+// maxPathWidth bounds a displayed secret-file path.
+const maxPathWidth = 96
+
 // displayPath renders path relative to home ("~/...") when it is under
 // home, else relative to the agent-deck dir ("<agent-deck>/..."), else
-// only its base name under "<other>/" so no absolute path leaks.
+// only its base name under "<other>/" so no absolute path leaks. File
+// names are not trusted: control runes are replaced and the width bounded.
 func displayPath(home, adDir, path string) string {
+	return runewidth.Truncate(printable(rawDisplayPath(home, adDir, path)), maxPathWidth, "...")
+}
+
+func rawDisplayPath(home, adDir, path string) string {
 	if rel, ok := under(home, path); ok {
 		return "~/" + rel
 	}
