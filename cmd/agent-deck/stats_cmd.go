@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+)
+
+// statsUsage is the whole `agent-deck stats --help` text. It is pinned by
+// testdata/goldens/help_stats*.golden and docs/reference/cli.md.
+const statsUsage = `Usage: agent-deck stats [sessions|costs|status] [flags]
+
+One read-only view of every session in this profile: its status and how
+long it has been in it, what it is working on (title, task description,
+substate, branch; never prompt text), tokens and estimated cost today and
+over 7 days, plan limit % per account, and time in each status today when
+status history exists. Local data only: state.db (opened read-only) and the
+quota cache. No network, no tmux. Unknown usage prints n/a, never 0 or $0.
+
+Views:
+  sessions   one line per session, sorted by status then last activity (default)
+  costs      tokens and estimated cost per project path, account and tool
+  status     sessions per status, and time in each status today
+
+Flags:
+  --json             the full agent-deck.stats/v1 record as JSON (same for every view)
+  --markdown         Markdown tables instead of the text table
+  --tool <list>      only these tools (comma-separated)
+  --group <list>     only these groups and their subgroups (comma-separated)
+  --account <list>   only these accounts (comma-separated)
+  --status <list>    only these statuses (comma-separated)
+  --all              include archived sessions
+  --since <dur>      only sessions active within this duration (30m, 24h, 7d)
+
+Reference: docs/reference/stats.md. Guide: docs/guide/observability.md.
+`
+
+// handleStats prints the stats record of one profile. It only reads: the
+// state.db is opened read-only (query_only) and the quota cache is read
+// from disk. No tmux, no network.
+func handleStats(profile string, args []string) {
+	if len(args) > 0 && args[0] == "help" {
+		fmt.Print(statsUsage)
+		return
+	}
+	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
+	fs.Usage = func() { fmt.Fprint(fs.Output(), statsUsage) }
+	jsonOut := fs.Bool("json", false, "full record as JSON")
+	markdown := fs.Bool("markdown", false, "Markdown tables")
+	tools := fs.String("tool", "", "only these tools (comma-separated)")
+	groups := fs.String("group", "", "only these groups and their subgroups (comma-separated)")
+	accounts := fs.String("account", "", "only these accounts (comma-separated)")
+	statuses := fs.String("status", "", "only these statuses (comma-separated)")
+	all := fs.Bool("all", false, "include archived sessions")
+	since := fs.String("since", "", "only sessions active within this duration")
+	if err := parseCLIFlags(fs, normalizeArgs(fs, args)); err != nil {
+		exitCLI(2)
+	}
+
+	view := "sessions"
+	switch rest := fs.Args(); len(rest) {
+	case 0:
+	case 1:
+		view = rest[0]
+	default:
+		fmt.Fprintf(os.Stderr, "Error: stats takes at most one view, got %q\n", strings.Join(rest, " "))
+		exitCLI(2)
+	}
+	if !validStatsView(view) {
+		fmt.Fprintf(os.Stderr, "Error: unknown stats view %q (want one of %s)\n", view, strings.Join(stats.ViewNames(), ", "))
+		exitCLI(2)
+	}
+	sinceDur, err := parseStatsSince(*since)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: --since: %v\n", err)
+		exitCLI(2)
+	}
+	if *jsonOut && *markdown {
+		fmt.Fprintln(os.Stderr, "Error: --json and --markdown cannot be combined")
+		exitCLI(2)
+	}
+	format := stats.FormatText
+	switch {
+	case *jsonOut:
+		format = stats.FormatJSON
+	case *markdown:
+		format = stats.FormatMarkdown
+	}
+	filter := stats.Filter{
+		Tools:           splitList(*tools),
+		Groups:          splitList(*groups),
+		Accounts:        splitList(*accounts),
+		Statuses:        splitList(*statuses),
+		IncludeArchived: *all,
+		Since:           sinceDur,
+	}
+	if err := runStats(os.Stdout, profile, view, format, filter, time.Now()); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitCLI(1)
+	}
+}
+
+func runStats(w io.Writer, profile, view string, format stats.Format, filter stats.Filter, now time.Time) error {
+	resolved, err := session.ResolveProfileForStorage(profile)
+	if err != nil {
+		return fmt.Errorf("resolving profile: %w", err)
+	}
+	if resolved == "" {
+		resolved = session.DefaultProfile
+	}
+	path, err := session.GetDBPathForProfile(resolved)
+	if err != nil {
+		return fmt.Errorf("resolving state.db of profile %q: %w", resolved, err)
+	}
+	var db *sql.DB
+	handle, err := statedb.OpenReadOnlyLive(path)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		// No state yet: an empty profile, still a valid record.
+	case err != nil:
+		return fmt.Errorf("opening state.db of profile %q: %w", resolved, err)
+	default:
+		defer handle.Close()
+		db = handle.DB()
+	}
+	report, err := stats.Build(context.Background(), stats.Options{
+		DB:      db,
+		Box:     statsBoxName(),
+		Profile: resolved,
+		Now:     now,
+		Filter:  filter,
+		Quota:   statsQuotaLookup(now),
+	})
+	if err != nil {
+		return err
+	}
+	return stats.Render(w, report, view, format)
+}
+
+func validStatsView(view string) bool {
+	for _, v := range stats.ViewNames() {
+		if v == view {
+			return true
+		}
+	}
+	return false
+}
+
+// maxStatsSinceDays bounds --since Nd (100 years): any larger day count
+// would overflow time.Duration.
+const maxStatsSinceDays = 36500
+
+// parseStatsSince accepts a Go duration (30m, 24h) or whole days (7d).
+func parseStatsSince(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	var d time.Duration
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(days)
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration %q (use 30m, 24h or 7d)", s)
+		}
+		if n > maxStatsSinceDays {
+			return 0, fmt.Errorf("duration %q is too long (at most %dd)", s, maxStatsSinceDays)
+		}
+		d = time.Duration(n) * 24 * time.Hour
+	} else {
+		parsed, err := time.ParseDuration(s)
+		if err != nil {
+			return 0, fmt.Errorf("invalid duration %q (use 30m, 24h or 7d)", s)
+		}
+		d = parsed
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("duration %q must be positive", s)
+	}
+	return d, nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// statsBoxName is this machine's short host name.
+func statsBoxName() string {
+	host, err := os.Hostname()
+	if err != nil {
+		return ""
+	}
+	short, _, _ := strings.Cut(host, ".")
+	return short
+}
+
+// statsQuotaLookup reads an account slot's plan usage from the quota cache
+// the Claude statusLine ingester fills (the same source as `limits`). A
+// slot with a readable cache is on a subscription. Account "" is the
+// default Claude login. Local files only.
+func statsQuotaLookup(now time.Time) stats.QuotaFunc {
+	cache := session.NewAccountUsageCache()
+	return func(account string) (stats.Limit, bool) {
+		if account == "" {
+			cfg, _ := session.LoadUserConfig()
+			if account = statsDefaultClaudeFeed(cfg); account == "" {
+				return stats.Limit{}, false
+			}
+		}
+		u := cache.Get(account, now)
+		if !u.Known {
+			return stats.Limit{}, false
+		}
+		var l stats.Limit
+		if u.FiveHour.Known {
+			p := u.FiveHour.Percent
+			l.FiveHourPct = &p
+		}
+		if u.SevenDay.Known {
+			p := u.SevenDay.Percent
+			l.SevenDayPct = &p
+		}
+		l.Stale = session.AccountUsageStale(u.HasUpdatedAt, u.UpdatedAt, now)
+		if u.HasUpdatedAt {
+			at := u.UpdatedAt
+			l.UpdatedAt = &at
+		}
+		return l, true
+	}
+}
+
+// statsDefaultClaudeFeed names the quota cache of the default Claude login:
+// the usage feed slot whose config directory is the active default one (a
+// named slot when one owns it, else "default"), as `limits` and `hooks
+// install` name it. "" when there is no default login.
+func statsDefaultClaudeFeed(cfg *session.UserConfig) string {
+	canonical := func(path string) string {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
+		return filepath.Clean(path)
+	}
+	dir := canonical(session.GetClaudeConfigDir())
+	for _, slot := range session.ClaudeUsageFeedSlots(cfg) {
+		if canonical(slot.ConfigDir) == dir {
+			return slot.Name
+		}
+	}
+	return ""
+}
