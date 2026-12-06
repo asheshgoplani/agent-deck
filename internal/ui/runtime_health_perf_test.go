@@ -71,7 +71,6 @@ esac
 	tmux.SetDefaultSocketName("runtime-health-perf")
 	t.Cleanup(func() { tmux.SetDefaultSocketName(priorSocket) })
 	h := &Home{}
-	preparedDiscovery := make([]time.Time, 100)
 	for i := 0; i < 100; i++ {
 		inst := &session.Instance{ID: fmt.Sprintf("fake-%03d", i), Title: fmt.Sprintf("Fake %d", i), Tool: "shell", Status: session.StatusRunning}
 		if codex {
@@ -88,10 +87,11 @@ esac
 				t.Fatalf("fixture binding %s: id=%q err=%v", inst.ID, id, err)
 			}
 			// Prime the native process-discovery cadence as an earlier poll would.
-			// This does not touch the status pass's metadata-sync clock. Assert below
-			// that the measured pass actually refreshes each discovery timestamp.
+			// Clear CodexDetectedAt afterwards (leaving CodexSessionID bound) so the
+			// assertion below proves every instance actually ran updateCodexSessionForPass
+			// during the measured sweeps without relying on unchanged timestamps drifting (#3414).
 			inst.UpdateCodexSession(nil)
-			preparedDiscovery[i] = inst.CodexDetectedAt
+			inst.CodexDetectedAt = time.Time{}
 		}
 		h.instances = append(h.instances, inst)
 	}
@@ -129,7 +129,7 @@ esac
 		t.Fatal("full status path did not complete")
 	}
 	for index, inst := range h.instances {
-		if codex && !inst.CodexDetectedAt.After(preparedDiscovery[index]) {
+		if codex && inst.CodexDetectedAt.IsZero() {
 			t.Fatalf("%s skipped measured metadata synchronization", inst.ID)
 		}
 		if codex && inst.CodexSessionID != fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1) {

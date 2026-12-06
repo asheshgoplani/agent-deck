@@ -1528,7 +1528,9 @@ func (s *Storage) LoadWithGroupsSnapshot() ([]*Instance, []*GroupData, *statedb.
 
 	// Load from SQLite
 	queryStarted := time.Now()
-	snapshot, err := s.db.LoadRegistrySnapshot()
+	// The acknowledged column is read in the same transaction as the rows so a
+	// concurrent ack write cannot pair a row with a later seen mark (#3425 N1).
+	snapshot, acks, ackErr, err := s.db.LoadRegistrySnapshotWithStatuses()
 	health.RecordDBQuery(time.Since(queryStarted))
 	if err != nil {
 		return nil, nil, nil, err
@@ -1667,9 +1669,9 @@ func (s *Storage) LoadWithGroupsSnapshot() ([]*Instance, []*GroupData, *statedb.
 
 	// The "seen" mark lives outside the registry snapshot on purpose: putting it
 	// in the snapshot would make every acknowledgment write trigger a reload.
-	// Read it once per load instead. Best effort: without it the session is
-	// rebuilt from its stored status alone, as before.
-	if acks, ackErr := s.db.ReadAllStatuses(); ackErr == nil {
+	// It is read with the rows above, in one transaction. Best effort: without
+	// it the session is rebuilt from its stored status alone, as before.
+	if ackErr == nil {
 		for _, d := range data.Instances {
 			// Running/starting stays authoritative, as in
 			// SetAcknowledgedFromShared: no seen mark and no visit time.

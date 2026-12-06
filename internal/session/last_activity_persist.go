@@ -77,6 +77,28 @@ func (i *Instance) LastActivityAt() time.Time {
 	return i.lastActivityAt
 }
 
+// ApplyObservedLastActivity merges a durable last_activity_at timestamp read
+// from SQLite into the existing in-memory Instance without triggering a full
+// registry reload (issue #3420). Updates both lastActivityAt and
+// lastActivityPersisted monotonically so this process does not re-write what
+// is already persisted. Reports whether lastActivityAt moved forward.
+func (i *Instance) ApplyObservedLastActivity(t time.Time) bool {
+	if i == nil || t.IsZero() {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	changed := false
+	if t.After(i.lastActivityAt) {
+		i.lastActivityAt = t
+		changed = true
+	}
+	if t.After(i.lastActivityPersisted) {
+		i.lastActivityPersisted = t
+	}
+	return changed
+}
+
 // noteAgentActivityLocked folds t into the in-memory last-activity record
 // (monotonic: an older timestamp never rewinds it). Caller must hold i.mu.
 //

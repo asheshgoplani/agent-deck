@@ -258,21 +258,23 @@ func (i *Instance) resetHookLagLocked() {
 // ApplyPersistedHookLag merges a record read from the instance's DB row
 // (statedb.StatusRow.HookLag) into the in-memory evidence when it is newer —
 // how a long-lived TUI learns of samples a CLI pass took. A nil/empty raw is
-// a no-op. Thread-safe.
-func (i *Instance) ApplyPersistedHookLag(raw json.RawMessage) {
+// a no-op. Reports whether the in-memory hook_lag record changed. Thread-safe.
+func (i *Instance) ApplyPersistedHookLag(raw json.RawMessage) bool {
 	if len(raw) == 0 || !IsClaudeCompatible(i.Tool) {
-		return
+		return false
 	}
 	var rec hookLagRecord
 	if err := json.Unmarshal(raw, &rec); err != nil || rec.HookTS == 0 {
-		return
+		return false
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if rec.newerThan(i.hookLag) {
 		i.hookLag = rec
 		i.hookLagPersisted = rec
+		return true
 	}
+	return false
 }
 
 // persistHookLag writes the record to tool_data.hook_lag when it differs from
