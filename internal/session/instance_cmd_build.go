@@ -439,11 +439,13 @@ func (i *Instance) interactiveShellEnv() []string {
 	plainShell := strings.TrimSpace(i.Command) == ""
 	var env []string
 	if plainShell {
-		env = append(env,
-			"AGENTDECK_INSTANCE_ID="+i.ID,
-			"AGENTDECK_PROFILE="+sessionProfileEnvValue(),
-			"AGENTDECK_TOOL="+i.Tool,
-			"AGENTDECK_TITLE="+identityOneLine(i.Title))
+		for _, kv := range i.agentDeckSessionEnv() {
+			// tmux new-session -e takes one line per value.
+			if name, value, _ := strings.Cut(kv, "="); name == "AGENTDECK_TITLE" {
+				kv = name + "=" + identityOneLine(value)
+			}
+			env = append(env, kv)
+		}
 	}
 	if i.Account != "" {
 		env = append(env, "AGENTDECK_ACCOUNT="+i.Account)
@@ -814,7 +816,8 @@ func (i *Instance) buildGeminiCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	// Determine if YOLO mode is enabled (per-session overrides global config)
 	yoloMode := false
@@ -902,7 +905,8 @@ func (i *Instance) buildOpenCodeCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	// Resume through the stored launcher, including the explicit opencode2 alias.
 	if baseCommand == "opencode" {
@@ -1212,8 +1216,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// in double quotes, inside which the shell still runs backticks and
 	// $(...) (a title of `x` printed "bash: x: command not found" at every
 	// spawn and lost the backticks). Same quoting as the passthrough branch.
-	agentdeckEnvPrefix := fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-		shellescape.Quote(i.ID), shellescape.Quote(i.Title), i.Tool, shellescape.Quote(sessionProfileEnvValue()))
+	agentdeckEnvPrefix := i.agentDeckEnvAssignments(i.Tool)
 	envPrefix += agentdeckEnvPrefix
 
 	// Passthrough: if the tool is literally "codex" and user gave a custom command
@@ -1564,7 +1567,8 @@ func (i *Instance) buildCursorCommand(baseCommand string, continuePrev bool) str
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 	cmd := strings.TrimSpace(baseCommand)
 	if isDefaultCursorInvocation(cmd) {
 		cmd = GetToolCommand("cursor")
@@ -1585,7 +1589,8 @@ func (i *Instance) buildCopilotCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	if baseCommand != "copilot" {
 		return envPrefix + baseCommand

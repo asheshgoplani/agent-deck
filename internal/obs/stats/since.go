@@ -43,5 +43,8 @@ func ParseSince(s string) (time.Duration, error) {
 	if d <= 0 {
 		return 0, fmt.Errorf("duration %q must be positive", s)
 	}
+	if d > MaxSinceDays*24*time.Hour {
+		return 0, fmt.Errorf("duration %q is too long (at most %dd)", s, MaxSinceDays)
+	}
 	return d, nil
 }

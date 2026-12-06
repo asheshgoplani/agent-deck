@@ -6874,7 +6874,7 @@ type ObservabilitySettings struct {
 	// kept. 0 or unset means 30; a negative value turns pruning off.
 	TraceDays int `toml:"trace_days,omitzero"`
 	// SecurityAlertHours is how long a new high security signal shows as
-	// UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24.
+	// UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24; at most 876000 (100 years).
 	SecurityAlertHours int `toml:"security_alert_hours,omitzero"`
 }
 
@@ -6893,11 +6893,18 @@ func (o ObservabilitySettings) GetTraceDays() int { return retentionDays(o.Trace
 // GetSecurityAlertHours returns how many hours a new high security signal
 // shows as UNSAFE: 24 when unset or not positive.
 func (o ObservabilitySettings) GetSecurityAlertHours() int {
-	if o.SecurityAlertHours > 0 {
+	switch {
+	case o.SecurityAlertHours > MaxSecurityAlertHours:
+		return MaxSecurityAlertHours
+	case o.SecurityAlertHours > 0:
 		return o.SecurityAlertHours
 	}
 	return 24
 }
+
+// MaxSecurityAlertHours caps security_alert_hours at 100 years, so the
+// alert window cannot overflow a time.Duration.
+const MaxSecurityAlertHours = 36500 * 24
 
 // retentionDays reads a retention key: def when 0, 0 (off) when negative.
 func retentionDays(v, def int) int {

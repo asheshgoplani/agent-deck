@@ -10,7 +10,6 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/obs/coverage"
 	"github.com/asheshgoplani/agent-deck/internal/obs/links"
 	"github.com/asheshgoplani/agent-deck/internal/obs/security"
-	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // defaultSecurityAlertWindow is how long a new high security signal counts
@@ -74,7 +73,7 @@ func (securitySection) Collect(ctx context.Context, in *Input, r *Report) error 
 			sec.New = append(sec.New, securitySignal(s))
 		}
 		for _, p := range live.Probes {
-			sec.Probes = append(sec.Probes, SecurityProbe{Name: p.Name, Status: p.Status, Reason: termtext.Clean(p.Reason)})
+			sec.Probes = append(sec.Probes, SecurityProbe{Name: p.Name, Status: p.Status, Reason: cleanText(p.Reason)})
 		}
 		if live.FailedLogins.Known {
 			n := live.FailedLogins.N
@@ -89,10 +88,10 @@ func (securitySection) Collect(ctx context.Context, in *Input, r *Report) error 
 // its metadata blob (option digests, process names) stays in trace.db.
 func securitySignal(s security.Signal) SecuritySignal {
 	out := SecuritySignal{
-		Kind:     termtext.Clean(string(s.Kind)),
-		Key:      termtext.Clean(s.Key),
-		Severity: termtext.Clean(string(s.Severity)),
-		Change:   termtext.Clean(s.Change),
+		Kind:     cleanText(string(s.Kind)),
+		Key:      cleanText(s.Key),
+		Severity: cleanText(string(s.Severity)),
+		Change:   cleanText(s.Change),
 	}
 	if !s.FirstSeen.IsZero() {
 		out.FirstSeen = s.FirstSeen.UTC()
@@ -171,13 +170,13 @@ func (errorsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		s := &r.Sessions[i]
 		for _, l := range allLinks[s.ID] {
 			s.Links = append(s.Links, Link{
-				Kind: termtext.Clean(string(l.Kind)), Owner: termtext.Clean(l.Owner), Repo: termtext.Clean(l.Repo),
-				Number: l.Number, URL: termtext.Clean(l.URL), FirstSeen: l.FirstSeen.UTC(),
+				Kind: cleanText(string(l.Kind)), Owner: cleanText(l.Owner), Repo: cleanText(l.Repo),
+				Number: l.Number, URL: cleanText(l.URL), FirstSeen: l.FirstSeen.UTC(),
 			})
 		}
 		for _, e := range allErrors[s.ID] {
 			s.Errors = append(s.Errors, ErrorCount{
-				Kind: termtext.Clean(string(e.Kind)), Count: e.Count, FirstAt: e.FirstAt.UTC(), LastAt: e.LastAt.UTC(),
+				Kind: cleanText(string(e.Kind)), Count: e.Count, FirstAt: e.FirstAt.UTC(), LastAt: e.LastAt.UTC(),
 			})
 		}
 	}
@@ -366,7 +365,7 @@ func renderErrors(w io.Writer, r *Report, f Format) error {
 		t.rows = append(t.rows, []string{s.Status, cell(s.Tool, 12), cell(s.Title, 28), cell(errCell, 48), lastCell, cell(linkCell, 60)})
 	}
 	if len(t.rows) == 0 {
-		para(w, f, "No session has recorded errors or links. They are filled by the transcript scan of `agent-deck stats collect`; until a scan has run, nothing is stored.")
+		para(w, f, "No session has recorded errors or links. They are filled by the transcript scan of `agent-deck stats collect`; until it has run, nothing is stored.")
 	} else if err := t.write(w, f); err != nil {
 		return err
 	}

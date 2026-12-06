@@ -989,12 +989,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if toolDef != nil && toolDef.ResumeFlag != "" && sessionID != "" {
 			// The session ID env var is propagated via host-side SetEnvironment after tmux start.
 			// Same shape as buildGenericCommand (shared helper) so start/restart cannot drift.
-			dangerous := ""
-			if toolDef.DangerousMode && toolDef.DangerousFlag != "" {
-				dangerous = toolDef.DangerousFlag
-			}
-			rawCmd := i.buildRestartEnvPrefix() + formatGenericResumeCommand(
-				i.Command, toolDef.ResumeFlag, sessionID, dangerous)
+			rawCmd := i.buildGenericRespawnCommand(toolDef, sessionID)
 			resumeCmd, containerName, err := i.prepareCommand(rawCmd)
 			if err != nil {
 				// #1924: a restart that fails here left StatusError with no reason.
@@ -1013,10 +1008,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 				slog.String("tool", logging.SanitizeValue(i.Tool)),
 				slog.String("session_id_fingerprint", fingerprintSessionID(sessionID)))
 
-			// #1822 F2: the generic resume command is a bare
-			// `<cmd> <resumeFlag> <sid>` with no inline AGENTDECK_PROFILE prefix,
-			// and this branch returns before the fallback recreate path. Must run
-			// BEFORE RespawnPane — see the Claude branch above for why.
+			// #1822 F2: this branch returns before the fallback recreate path,
+			// so set the profile on the tmux session here too (the respawn line
+			// itself exports AGENTDECK_PROFILE since #3451). Must run BEFORE
+			// RespawnPane — see the Claude branch above for why.
 			i.ensureProfileEnv()
 			i.ensureClaudeConfigDirEnv()
 
