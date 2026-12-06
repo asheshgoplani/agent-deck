@@ -147,6 +147,9 @@ const (
 	// without a digest key, so a value change cannot be seen; high every
 	// run until a key is configured.
 	ChangeUnverified = "unverified"
+	// ChangeUnchecked: an authorized_keys file still past the read limit
+	// or still linked out of home; high every run while it lasts.
+	ChangeUnchecked = "unchecked"
 )
 
 // Count is a number that may be unknown (the source was not readable). It

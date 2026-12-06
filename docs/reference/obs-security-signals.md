@@ -22,8 +22,8 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
 | `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects, or when any line of the key is uncertain, see the fail-safe rule below), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
-| `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded |
-| `authorized_keys_oversize` | the file's own path | path, note `larger than 1 MiB, keys past it not checked` | `high`: only the first 1 MiB of whole lines is read, so keys past it are not listed; the file itself alerts |
+| `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded. Returned again as `high` with `change` = `unchecked` on every run while it stays |
+| `authorized_keys_oversize` | the file's own path | path, note `larger than 1 MiB, keys past it not checked` | `high`: only the first 1 MiB of whole lines is read, so keys past it are not listed; the file itself alerts, and is returned again as `high` with `change` = `unchecked` on every run while it stays |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 | `secret_file_link` | the link's own path, e.g. `~/.ssh/id_ed25519` | path class, path of the link (`~/...` or `<agent-deck>/...`), note `symlink outside home` | `warn`: the file is a symlink that resolves out of home and the config dirs, so its mode was not checked. The target path and mode are never recorded |
@@ -45,7 +45,9 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
 - a leading character other than space or tab (sshd skips only those; `\v`,
   `\f`, `\r`, U+00A0, U+0085 and other white space are part of what it parses);
 - options the parser cannot parse or validate (an unknown option, a bad
-  value, a doubled `command=`/`from=`/`principals=`, a service-name or 0 port);
+  value, a doubled `command=`/`from=`/`principals=`, more than one `tunnel=`, the same
+  `environment=` name twice, a service-name or 0 port; sshd keeps the first or
+  the last of a doubled value depending on version, so neither is assumed);
 - an sshd limit exceeded: more than 1024 `environment=`, more than 4096
   `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more;
 - a `permitopen=`/`permitlisten=` value with `/`, `[` or `]` (sshd splits it
@@ -118,7 +120,9 @@ lines, removing an earlier restricted line, adding `from=` or `expiry-time=` to
 a line that shadowed a wider one, or adding a line a login can reach first, is a
 widening and returns the key again as `high` with `change` = `widened`, as is a
 class that lost a restriction or gained `cert-authority`, as is any change to a
-key with an uncertain line (fail-safe rule). Any other change is a
+key with an uncertain line (fail-safe rule), as is any change to a key that has
+a `cert-authority` line before or after (such a line trusts certificates, whose
+reach the collector does not see). Any other change is a
 narrowing, returned as `info` with `change` = `narrowed`. A key with more than
 about a million line pairs to compare counts as widened. The comparison is
 against the last run, so widening again after a narrowing alerts again. A
@@ -186,7 +190,9 @@ CREATE TABLE IF NOT EXISTS obs_security_state (
 - `Upsert` records a run and returns only the signals that were not in the
   table before, so only changes alert. Each returned signal has `change` set:
   `new`, `raised` (higher severity), `widened` or `narrowed` (authorized_key
-  options, see above), `unverified` (no digest key, see above) or `reappeared`; the stored row keeps its `first_seen`
+  options, see above), `unverified` (no digest key, see above), `unchecked` (an
+  `authorized_keys_link` or `authorized_keys_oversize` row seen again: keys in
+  that file are not checked, so it alerts `high` every run) or `reappeared`; the stored row keeps its `first_seen`
   and its highest severity. `reappeared` is an `authorized_key`,
   `authorized_keys_link`, `authorized_keys_oversize`, `secret_file_mode` or `secret_file_link` row that
   the previous upsert did not see (a key removed and added back, a file mode

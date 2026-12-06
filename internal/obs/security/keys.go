@@ -635,6 +635,7 @@ var (
 func optionsValid(opts string) bool {
 	seen := map[string]bool{}
 	count := map[string]int{}
+	envNames := map[string]bool{}
 	i := 0
 	for {
 		j := i
@@ -669,6 +670,19 @@ func optionsValid(opts string) bool {
 			}
 			seen[name] = true
 			count[name]++
+			// Order-dependent duplicates (sshd: the last tunnel= wins, the
+			// first environment= for a name wins) are not modeled: the
+			// line is uncertain.
+			if name == "tunnel" && count[name] > 1 {
+				return false
+			}
+			if name == "environment" {
+				envName, _, _ := strings.Cut(value.String(), "=")
+				if envNames[envName] {
+					return false
+				}
+				envNames[envName] = true
+			}
 		case name != "" && !sshFlagOptions[name]:
 			return false
 		}

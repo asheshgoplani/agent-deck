@@ -231,7 +231,8 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 // one more restriction to every line in place narrows (it changes no
 // condition, so every login gets the same line, now with less), unless a
 // line is uncertain (then any change is high, fail safe); taking that
-// restriction away again widens.
+// restriction away again widens. Keys with a cert-authority line widen on
+// any change (fail safe).
 func checkKeyLinesOrder(t *testing.T, lines [][]string) {
 	t.Helper()
 	if len(lines) == 0 {
@@ -248,9 +249,9 @@ func checkKeyLinesOrder(t *testing.T, lines [][]string) {
 		narrowed[i] = dedupeSorted(nl)
 	}
 	changed, widened := keyLinesChange(lines, narrowed)
-	if hasUncertainLine(lines) {
+	if hasUncertainLine(lines) || hasToken(lines, "g:cert-authority") {
 		if !widened {
-			t.Fatalf("a change to a key with an uncertain line must widen: %v", lines)
+			t.Fatalf("a change to a key with an uncertain or cert-authority line must widen: %v", lines)
 		}
 	} else if changed && widened {
 		t.Fatalf("one more restriction on every line must not widen: %v -> %v", lines, narrowed)
