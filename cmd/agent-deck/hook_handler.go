@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/quota"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -457,8 +458,8 @@ func mapEventToStatus(event string) string {
 		// long multi-step turn doesn't outlive the hook freshness window
 		// and fade to idle mid-work.
 		return "running"
-	case "userpromptsubmit", "beforesubmitprompt":
-		return "running" // user sent prompt, agent is processing
+	case "userpromptsubmit", "beforesubmitprompt", "preinvocation":
+		return "running" // user sent prompt or agent invocation started, agent is processing
 	case "stop":
 		return "waiting" // agent finished, back at prompt waiting for user
 	case "permissionrequest":
@@ -1682,6 +1683,10 @@ type costEventFile struct {
 	MessageUUID string `json:"message_uuid,omitempty"`
 	// MessageID is the API message id; the cost event is keyed on it.
 	MessageID string `json:"message_id,omitempty"`
+	// Account is the config dir slot the transcript lives under and
+	// ProjectPath the record's cwd, so the row groups by account and project.
+	Account     string `json:"account,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
 }
 
 // stopHookPayload extracts transcript_path from the Stop hook payload.
@@ -1695,6 +1700,7 @@ type transcriptMessage struct {
 	UUID        string `json:"uuid"`
 	Type        string `json:"type"`
 	IsSidechain bool   `json:"isSidechain"`
+	CWD         string `json:"cwd"`
 	Message     struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
@@ -1776,6 +1782,8 @@ func writeCostEvent(instanceID string, rawPayload []byte) {
 		Timestamp:        ts,
 		MessageUUID:      msg.UUID,
 		MessageID:        msg.Message.ID,
+		Account:          costs.AccountForTranscript(resolvedTranscriptPath(cleanPath)),
+		ProjectPath:      msg.CWD,
 	}
 
 	jsonData, err := json.Marshal(cf)
@@ -1907,6 +1915,15 @@ func logCostDebug(format string, args ...any) {
 	}()
 	msg := fmt.Sprintf(format, args...)
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), msg)
+}
+
+// resolvedTranscriptPath follows links (a worker home's projects/ links to
+// the owning config dir) so the account is named after the real config dir.
+func resolvedTranscriptPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
 }
 
 // getCostEventsDir returns the path to the cost events directory.

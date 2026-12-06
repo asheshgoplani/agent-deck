@@ -18,6 +18,7 @@ type RegistryObserver struct {
 	cancel context.CancelFunc
 	once   sync.Once
 	epoch  uint64
+	owner  *StateDB // test seam only (registryStatusReadHook)
 }
 
 func (s *StateDB) NewRegistryObserver() (*RegistryObserver, error) {
@@ -39,7 +40,7 @@ func (s *StateDB) NewRegistryObserver() (*RegistryObserver, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	o := &RegistryObserver{db: db, conn: conn, ctx: ctx, cancel: cancel, epoch: 1}
+	o := &RegistryObserver{db: db, conn: conn, ctx: ctx, cancel: cancel, epoch: 1, owner: s}
 	if _, err := o.Version(); err != nil {
 		_ = o.Close()
 		return nil, err
@@ -91,37 +92,49 @@ func (o *RegistryObserver) reconnectLocked() error {
 
 // Snapshot returns persisted rows, never converted process-local runtime state.
 func (o *RegistryObserver) Snapshot() (*RegistrySnapshotResult, int64, int64, error) {
+	snap, _, before, after, err := o.snapshot(false)
+	return snap, before, after, err
+}
+
+// SnapshotWithStatuses is Snapshot plus the ReadAllStatuses columns read in
+// the same read transaction (#3425 review N1), so the acknowledged column is
+// never from a later commit than the rows it is paired with. A failed status
+// read fails the call.
+func (o *RegistryObserver) SnapshotWithStatuses() (*RegistrySnapshotResult, map[string]StatusRow, int64, int64, error) {
+	return o.snapshot(true)
+}
+
+func (o *RegistryObserver) snapshot(withStatuses bool) (*RegistrySnapshotResult, map[string]StatusRow, int64, int64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.conn == nil {
-		return nil, 0, 0, sql.ErrConnDone
+		return nil, nil, 0, 0, sql.ErrConnDone
 	}
 	ctx, cancel := context.WithTimeout(o.ctx, 2*time.Second)
 	defer cancel()
 	var before, after int64
 	if err := o.conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&before); err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	tx, err := o.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	rows, err := loadInstances(tx.Query)
-	if err != nil {
-		return nil, 0, 0, err
+	snap, statuses, statusErr, err := readRegistrySnapshotTx(tx, o.owner, withStatuses)
+	if err == nil {
+		err = statusErr
 	}
-	groups, err := loadGroups(tx.Query)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	if err = tx.Commit(); err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
 	if err = o.conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&after); err != nil {
-		return nil, 0, 0, err
+		return nil, nil, 0, 0, err
 	}
-	return &RegistrySnapshotResult{Instances: rows, Groups: groups}, before, after, nil
+	return snap, statuses, before, after, nil
 }
 
 func (o *RegistryObserver) Close() error {

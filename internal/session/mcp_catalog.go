@@ -286,7 +286,7 @@ func writeMergedMcpJSONFileWithin(projectRoot, mcpFile string, enabledNames []st
 
 				cfg := httpMCPServerConfig(def)
 				agentDeckServers[name] = cfg
-				mcpCatLog.Info("transport_http", slog.String("mcp", name), slog.String("scope", "local"), slog.String("transport", cfg.Type), slog.String("url", def.URL))
+				mcpCatLog.Info("transport_http", slog.String("mcp", name), slog.String("scope", "local"), slog.String("transport", cfg.Type), slog.String("url", logging.RedactURL(def.URL)))
 				continue
 			}
 
@@ -678,7 +678,7 @@ func buildManagedMCPServers(enabledNames []string, scope string) map[string]MCPS
 			}
 			cfg := httpMCPServerConfig(def)
 			mcpServers[name] = cfg
-			mcpCatLog.Info("transport_http", slog.String("mcp", name), slog.String("scope", scope), slog.String("transport", cfg.Type), slog.String("url", def.URL))
+			mcpCatLog.Info("transport_http", slog.String("mcp", name), slog.String("scope", scope), slog.String("transport", cfg.Type), slog.String("url", logging.RedactURL(def.URL)))
 			continue
 		}
 		if socketCfg, used := tryPoolSocket(pool, name, def, scope); used {
@@ -832,7 +832,7 @@ func writeUserMCPLocked(enabledNames []string) error {
 
 				cfg := httpMCPServerConfig(def)
 				mcpServers[name] = cfg
-				mcpCatLog.Info("transport_http", slog.String("mcp", name), slog.String("scope", "user"), slog.String("transport", cfg.Type), slog.String("url", def.URL))
+				mcpCatLog.Info("transport_http", slog.String("mcp", name), slog.String("scope", "user"), slog.String("transport", cfg.Type), slog.String("url", logging.RedactURL(def.URL)))
 				continue
 			}
 

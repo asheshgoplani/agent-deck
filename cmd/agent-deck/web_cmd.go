@@ -185,6 +185,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		PushVAPIDPrivateKey: resolvedPushPrivate,
 		PushVAPIDSubject:    resolvedPushSubject,
 		PushTestInterval:    options.pushTestEvery,
+		SignedInDevicesFile: web.SignedInDevicesPath(effectiveProfile),
 	})
 	if names, err := streamRemoteNames(options.streamRemotes); err != nil {
 		return nil, err

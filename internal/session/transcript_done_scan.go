@@ -80,6 +80,20 @@ func ValidateTranscriptPath(path string) (string, bool) {
 	return cleanPath, true
 }
 
+// ClaudeConfigDirs returns the Claude config dirs agent-deck knows of
+// (~/.claude, $CLAUDE_CONFIG_DIR, account slots, global, conductor and
+// group config dirs), without the worker-scratch root.
+func ClaudeConfigDirs() []string {
+	scratch := filepath.Clean(workerScratchDirRoot())
+	var out []string
+	for _, r := range transcriptRoots() {
+		if r != scratch {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // transcriptRoots returns the absolute, cleaned directories a Claude Code
 // transcript may legitimately live under: ~/.claude, $CLAUDE_CONFIG_DIR (the
 // hook handler inherits it from the session), every [profiles.<name>.claude]

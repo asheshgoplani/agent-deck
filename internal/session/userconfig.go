@@ -74,6 +74,10 @@ func (h HealthSettings) SessionEventsEnabled() bool {
 type UserConfig struct {
 	Health HealthSettings `toml:"health,omitempty"`
 
+	// Secrets configures where `agent-deck secret set` stores values that
+	// env maps refer to as "secret:NAME".
+	Secrets SecretsSettings `toml:"secrets,omitempty"`
+
 	// DefaultTool is the pre-selected AI tool when creating new sessions
 	// Valid values: "claude", "gemini", "opencode", "codex", "pi", "kimi", or any custom tool name
 	// If empty or invalid, defaults to "shell" (no pre-selection)
@@ -301,6 +305,10 @@ type UserConfig struct {
 
 	// Costs defines cost tracking and budget settings
 	Costs CostsSettings `toml:"costs,omitempty"`
+
+	// Observability defines retention for the local observability data
+	// ([observability]), such as the state.db status history.
+	Observability ObservabilitySettings `toml:"observability,omitempty"`
 
 	// SystemStats defines system stats display settings (CPU, RAM, etc.)
 	SystemStats SystemStatsSettings `toml:"system_stats,omitempty"`
@@ -548,7 +556,7 @@ type PerformanceSettings struct {
 	//	[performance]
 	//	claim_polling = true
 	ClaimPolling          *bool `toml:"claim_polling,omitempty"`
-	StatusIntervalSeconds int   `toml:"status_interval_seconds,omitempty"`
+	StatusIntervalSeconds int   `toml:"status_interval_seconds,omitzero"`
 }
 
 // StatusInterval bounds local TUI sweep frequency while preserving the two-second default.
@@ -1147,6 +1155,42 @@ type WebSettings struct {
 	// instead of the desktop panes. nil (omitted) defaults to false. The
 	// --phone-view flag, when given, overrides it for one run.
 	PhoneView *bool `toml:"phone_view,omitempty"`
+
+	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
+	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
+	// default 10 s, which backs off exponentially up to 60 s while unchanged.
+	// Values above 86400 (24 h) are clamped to 86400 with a warning at load.
+	QuietRecheckSeconds int `toml:"quiet_recheck_s,omitzero"`
+}
+
+// maxQuietRecheckSeconds caps [web].quiet_recheck_s at 24 h. Larger values
+// are clamped (with a warning at load) so the seconds-to-Duration conversion
+// cannot overflow (#3421 review N1).
+const maxQuietRecheckSeconds = 24 * 60 * 60
+
+// GetQuietRecheckInterval resolves [web].quiet_recheck_s; returns 0 when unset
+// or non-positive so callers use the default backoff floor (10 s).
+func (w WebSettings) GetQuietRecheckInterval() time.Duration {
+	if w.QuietRecheckSeconds <= 0 {
+		return 0
+	}
+	if w.QuietRecheckSeconds > maxQuietRecheckSeconds {
+		return maxQuietRecheckSeconds * time.Second
+	}
+	return time.Duration(w.QuietRecheckSeconds) * time.Second
+}
+
+// normalizeWebQuietRecheck clamps [web].quiet_recheck_s to
+// maxQuietRecheckSeconds at load and logs one warning when it does.
+func normalizeWebQuietRecheck(w *WebSettings) {
+	if w == nil || w.QuietRecheckSeconds <= maxQuietRecheckSeconds {
+		return
+	}
+	registryLog.Warn("web_quiet_recheck_s_clamped",
+		slog.String("key", "web.quiet_recheck_s"),
+		slog.Int("value", w.QuietRecheckSeconds),
+		slog.Int("max", maxQuietRecheckSeconds))
+	w.QuietRecheckSeconds = maxQuietRecheckSeconds
 }
 
 // SecuritySettings is the [security] table.
@@ -1315,7 +1359,7 @@ type RemoteConfig struct {
 	// Raise it for remotes whose session fleets make `list --json` slow; the
 	// old hardcoded 10s silently killed fetches from hosts with many sessions,
 	// making the whole remote look unavailable (#1859 family).
-	CommandTimeoutSeconds int `toml:"command_timeout_seconds,omitempty"`
+	CommandTimeoutSeconds int `toml:"command_timeout_seconds,omitzero"`
 
 	// Transport carries interactive attaches: "ssh" (default) or "mosh".
 	// Mosh answers keystrokes locally and survives roaming, which matters on
@@ -1333,7 +1377,7 @@ type RemoteConfig struct {
 	// N seconds (0 = off, the default; 30 is a good value). A conductor is
 	// enrolled once it has drained the remote (`remote drain`), which leaves a
 	// cursor behind.
-	TalkbackIntervalSecs int `toml:"talkback_interval_secs,omitempty"`
+	TalkbackIntervalSecs int `toml:"talkback_interval_secs,omitzero"`
 
 	// RequireSameProfile lets this remote's records reach only a local
 	// conductor whose profile equals Profile (#2831): `remote drain` refuses
@@ -1429,10 +1473,10 @@ type ProviderConfig struct {
 
 	// CreateTimeoutSeconds bounds a create call (default 600: cold VMs can
 	// take several minutes).
-	CreateTimeoutSeconds int `toml:"create_timeout_seconds,omitempty"`
+	CreateTimeoutSeconds int `toml:"create_timeout_seconds,omitzero"`
 
 	// TimeoutSeconds bounds list, status and destroy calls (default 60).
-	TimeoutSeconds int `toml:"timeout_seconds,omitempty"`
+	TimeoutSeconds int `toml:"timeout_seconds,omitzero"`
 
 	// AgentDeckPath is the agent-deck path on this provider's sandboxes
 	// (default "agent-deck"), copied into each registered remote.
@@ -2205,6 +2249,15 @@ func (i *InstanceSettings) GetFollowCwdOnAttach() bool {
 		return false
 	}
 	return *i.FollowCwdOnAttach
+}
+
+// SecretsSettings defines the [secrets] section.
+type SecretsSettings struct {
+	// Backend is where new secret values are stored: "auto" (default:
+	// macOS Keychain when the security command exists, Linux Secret Service
+	// when secret-tool exists and a D-Bus session is running, else "file"),
+	// "file" (a 0600 file in the profile dir), "keychain" or "libsecret".
+	Backend string `toml:"backend,omitempty"`
 }
 
 // ShellSettings defines shell environment configuration for sessions
@@ -4886,6 +4939,7 @@ func LoadUserConfig() (*UserConfig, error) {
 	warnIgnoredConfigKeys(md)
 	normalizeUIHiddenTools(&config.UI, config.Tools)
 	normalizeUIPreviewFields(&config.UI)
+	normalizeWebQuietRecheck(&config.Web)
 	for _, socket := range misnamedTmuxBinarySockets(config.Tmux.Binaries) {
 		registryLog.Warn("tmux.binaries entry is not named tmux",
 			"socket", socket,
@@ -5194,13 +5248,22 @@ func codexCompatible(toolName string, toolDef func(string) *ToolDef) bool {
 }
 
 // IsAntigravityCompatible reports whether sends must wait for the Antigravity
-// composer rather than accepting any waiting state (which includes menus).
+// composer rather than accepting any waiting state (which includes menus), and
+// whether a custom tool inherits Antigravity hook-status handling (#3416).
 func IsAntigravityCompatible(toolName string) bool {
-	if toolName == "antigravity" {
+	return antigravityCompatible(toolName, GetToolDef)
+}
+
+// antigravityCompatible is IsAntigravityCompatible with the custom-tool lookup
+// passed in (see claudeCompatible).
+func antigravityCompatible(toolName string, toolDef func(string) *ToolDef) bool {
+	if strings.EqualFold(strings.TrimSpace(toolName), "antigravity") {
 		return true
 	}
-	def := GetToolDef(toolName)
-	return def != nil && strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
+	if def := toolDef(toolName); def != nil {
+		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
+	}
+	return false
 }
 
 // IsDevinCompatible returns true if the tool is "devin" or a custom tool
@@ -6769,6 +6832,11 @@ type CostsSettings struct {
 	Currency      string `toml:"currency,omitempty"`
 	Timezone      string `toml:"timezone,omitempty"`
 	RetentionDays int    `toml:"retention_days,omitzero"`
+	// SyncIntervalMinutes is how often the TUI or web server records the
+	// token use of every Claude transcript changed in the last two days
+	// (the background form of `agent-deck costs sync`). nil means 30; 0
+	// turns the background sync off.
+	SyncIntervalMinutes *int `toml:"sync_interval_minutes,omitempty"`
 	// CostLineTemplate overrides the home status-bar cost segment.
 	// Three-state pointer: nil falls through to the next layer
 	// (profile -> global -> hardcoded); explicit empty string disables.
@@ -6782,6 +6850,28 @@ type CostsSettings struct {
 	// RunBudget holds the per-run defaults every new autonomous run (a
 	// goal started by skills/agent-deck/scripts/goal/goal.sh) starts with.
 	RunBudget RunBudgetSettings `toml:"run_budget,omitempty"`
+}
+
+// ObservabilitySettings configures the local observability data agent-deck
+// keeps per profile.
+type ObservabilitySettings struct {
+	// StatusHistoryDays is how many days of session status history
+	// (state.db status_history) to keep. Older rows are pruned at startup,
+	// except each live session's newest row. 0 or unset means 30; a negative
+	// value turns pruning off.
+	StatusHistoryDays int `toml:"status_history_days,omitzero"`
+}
+
+// GetStatusHistoryDays returns the status history retention in days: 30 when
+// unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetStatusHistoryDays() int {
+	switch {
+	case o.StatusHistoryDays > 0:
+		return o.StatusHistoryDays
+	case o.StatusHistoryDays < 0:
+		return 0
+	}
+	return 30
 }
 
 // RunBudgetSettings are per-run caps for autonomous runs. 0 means no cap
@@ -6902,6 +6992,17 @@ func (c CostsSettings) GetRetentionDays() int {
 		return c.RetentionDays
 	}
 	return 90
+}
+
+// GetSyncInterval returns the background token sync interval; 0 = off.
+func (c CostsSettings) GetSyncInterval() time.Duration {
+	if c.SyncIntervalMinutes == nil {
+		return 30 * time.Minute
+	}
+	if *c.SyncIntervalMinutes <= 0 {
+		return 0
+	}
+	return time.Duration(*c.SyncIntervalMinutes) * time.Minute
 }
 
 func (c CostsSettings) GetTimezone() string {

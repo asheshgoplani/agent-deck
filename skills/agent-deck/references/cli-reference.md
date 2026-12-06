@@ -13,6 +13,7 @@ Complete reference for all agent-deck CLI commands.
 - [Worktree Commands](#worktree-commands)
 - [MCP Commands](#mcp-commands)
 - [Skill Commands](#skill-commands)
+- [Secret Commands](#secret-commands)
 - [Group Commands](#group-commands)
 - [Profile Commands](#profile-commands)
 - [Inbox Commands](#inbox-commands)
@@ -131,6 +132,8 @@ agent-deck ls  # Alias
 ```
 
 `--no-archived` leaves archived sessions out before any status work, so a poller that only needs live sessions (a dashboard polling `list --json --no-archived`) pays neither their status pass nor their encoding. Without it every session is listed, archived ones with `"archived": true`; the single-profile table shows the same live status in a `STATUS` column, `archived` for an archived session. Every row carries `archived_at`; it is the zero time `0001-01-01T00:00:00Z` when the session is not archived.
+
+`list --all --json` prints one array with the rows of every profile, each row exactly as `-p <profile> list --json` prints it (live `status`, `substate`, `archived`, `last_activity_at`, `profile` and the rest), so one call lists a whole host. A profile that cannot be loaded is skipped. The `list --all` table stays storage-only and needs no tmux.
 
 A live `list --json` captures every live pane with one tmux call per socket. When that call times out (a host too loaded to answer it), the listing does not fall back to one `capture-pane` per session: those rows carry `"status_source": "stale"`: status is the last one observed in this process (the default for a fresh process), `substate` is the last one seen or absent, and `--stats` reports how many panes were skipped as `captures_skipped` (absent when none).
 
@@ -1112,6 +1115,26 @@ agent-deck mcp attach <session> <mcp> [--global] [--restart]
 agent-deck mcp detach <session> <mcp> [--global] [--restart]
 ```
 
+## Secret Commands
+
+Store API keys and tokens once and refer to them from any env map as `secret:NAME`. Guide: [docs/guide/secrets.md](../../../docs/guide/secrets.md).
+
+```bash
+agent-deck secret set openai                       # hidden prompt, typed twice
+pbpaste | agent-deck secret set anthropic          # or the value on stdin (one trailing newline dropped)
+agent-deck secret set gh --from-env GH_TOKEN       # or from a variable in this shell
+agent-deck secret list [--json]                    # names, backend, date; never values
+agent-deck secret rm openai
+agent-deck secret push openai gpu-box [--as oa]    # copy to a remote over ssh stdin
+```
+
+```toml
+[tools.codex]
+env = { OPENAI_API_KEY = "secret:openai" }
+```
+
+`secret:NAME` works in `[tools.X].env`, `[groups.X.claude].env`, `[conductors.X.claude].env`, `conductor setup --env` and `session restart --env KEY=secret:NAME`. The value goes only into a 0600 launch env file that the pane sources and then deletes, never into a command line, log or JSON. A re-run of the pane command outside agent-deck (tmux respawn) gets no secrets; restart from agent-deck. A value given as an argument (`secret set NAME VALUE`) is refused. Secrets are per profile (`-p`). Storage: macOS Keychain, Linux Secret Service (`secret-tool`) or a 0600 file in the profile dir; see `[secrets] backend` in the config reference. A missing secret leaves the variable unset with a pane warning; ssh (`--ssh`) and Docker-sandboxed sessions do not get `secret:` values (pane warning). Exit codes: 0 ok, 2 bad usage, bad name, empty value or not found, 1 other errors.
+
 ## Skill Commands
 
 Skills are discovered from configured sources and attached per project for supported runtimes.
@@ -1608,8 +1631,10 @@ Commands accept:
 Cost commands use the selected profile (`-p <name>`) and its stored, priced cost events.
 
 ```bash
-agent-deck costs sync
+agent-deck costs sync [--days N]
 agent-deck costs summary [--json]
+agent-deck costs projects [--days N] [--limit N] [--json]
+agent-deck costs accounts [--days N] [--limit N] [--json]
 agent-deck costs recompute [--dry-run]
 agent-deck costs daily --json [--days N]
 agent-deck costs sessions --json [--limit N] [--period today|7d|30d|all]
@@ -1629,6 +1654,19 @@ Each accepts `--help` without opening storage.
 | `models` | `{"<model>":cost_usd}` for the selected period. |
 | `groups` | `[{"group","cost_usd","events","sessions"}]`, sorted by group, empty group displayed as `(ungrouped)`. Mirrors the web's top 1000 sessions. |
 | `budgets` | Optional `daily`, `weekly`, `monthly`, `groups.<name>`, `sessions.<id>` objects, each with `used_usd` and `limit_usd`. Only positive configured limits appear; no limits yields `{}`. |
+
+`costs sync` reads the Claude transcripts of every config dir on the machine
+(`~/.claude`, `~/.claude-<slot>`, configured account slots; subagent and workflow
+agent transcripts included) changed in the last `--days` days (default 30, `0` = all)
+and stores input, output, cache read and cache write tokens once per API message,
+with its model, session, project (record `cwd`) and account (config dir slot). It
+only reads transcripts. `costs projects` and `costs accounts` print tokens per project
+or account for the last `--days` days (default 7, `0` = all) and an estimated cost at
+API list prices; tokens of models with no known price are counted as `unpriced_tokens`,
+never as $0. `--json` rows: `key`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_write_tokens`, `total_tokens`, `input_output_cache_write_tokens`, `messages`,
+`sessions`, `estimated_cost_microdollars`, `unpriced_tokens`, and for accounts `limits`
+(5h/7d use, when `agent-deck limits` is on).
 
 Sessions, models and groups accept `--period today|7d|30d|all` (default `all`),
 with `week` and `month` also retained for calendar windows. `7d` and `30d`

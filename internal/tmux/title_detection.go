@@ -2,7 +2,9 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +59,30 @@ var (
 var (
 	windowToolCacheMu   sync.RWMutex
 	windowToolCacheData map[string]map[int]string // session -> winIndex -> tool
+)
+
+// Per-socket cache snapshots for RefreshSessionAndPaneCaches (issue #3419).
+// Partitioning by socket lets a partial multi-socket pipe failure update the
+// succeeding sockets while preserving still-fresh entries for failed sockets,
+// and expiring failed sockets consistently across session, pane, and tool
+// caches once they age past sessionCacheTTL.
+type socketPaneCacheEntry struct {
+	updatedAt   time.Time
+	sessions    map[string]int64
+	panes       map[string]PaneInfo
+	windowTools map[string]map[int]string
+}
+
+var (
+	socketPaneCacheMu   sync.Mutex
+	socketPaneCacheData map[string]socketPaneCacheEntry
+	// paneRefreshNow is the clock used for per-socket TTL tracking; overridden
+	// in unit tests to test expiration deterministically without sleeping.
+	paneRefreshNow = time.Now
+	// socketPaneMergedHook, when non-nil, runs after a merge and before its
+	// publish. Tests use it to start a competing refresh at the exact point
+	// where an unlocked publish could be overtaken.
+	socketPaneMergedHook func()
 )
 
 // GetCachedWindows returns cached window info for a session with tool data merged in.
@@ -189,6 +215,240 @@ func RefreshPaneInfoCache() {
 	paneCacheMu.Unlock()
 
 	updateWindowToolCache(windowTools)
+}
+
+// invalidateSessionAndPaneCaches clears the session, pane, window-tool, and
+// per-socket caches together so a failed refresh never leaves stale pane or
+// window-tool metadata visible as fresh while sessionCacheData is cleared.
+//
+// socketPaneCacheMu is held across the whole clear so an invalidation can
+// never interleave with a merge+publish (lock order: socketPaneCacheMu, then
+// sessionCacheMu, paneCacheMu, windowToolCacheMu).
+func invalidateSessionAndPaneCaches() {
+	socketPaneCacheMu.Lock()
+	defer socketPaneCacheMu.Unlock()
+	socketPaneCacheData = nil
+
+	sessionCacheMu.Lock()
+	sessionCacheData = nil
+	sessionCacheTime = time.Time{}
+	sessionCacheMu.Unlock()
+
+	paneCacheMu.Lock()
+	paneCacheData = nil
+	paneCacheTime = time.Time{}
+	paneCacheMu.Unlock()
+
+	updateWindowToolCache(nil)
+}
+
+// mergeAndPublishSocketPaneCaches merges updated into the per-socket
+// snapshots (see mergeSocketPaneCachesLocked) and publishes the merged
+// session, pane, and window-tool caches while still holding
+// socketPaneCacheMu, so two concurrent refreshes publish in the same order
+// they merged and an older merge can never overwrite a newer one (#3419 F2).
+// When requirePanes is true and the merged pane map is empty, nothing is
+// published and false is returned so the caller can fall back.
+func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult, keepOthers, requirePanes bool) bool {
+	socketPaneCacheMu.Lock()
+	defer socketPaneCacheMu.Unlock()
+	sessions, panes, tools := mergeSocketPaneCachesLocked(updated, keepOthers)
+	if socketPaneMergedHook != nil {
+		socketPaneMergedHook()
+	}
+	if requirePanes && len(panes) == 0 {
+		return false
+	}
+	publishSessionAndPaneCaches(sessions, panes, tools)
+	return true
+}
+
+// mergeSocketPaneCachesLocked updates per-socket snapshots for every socket in
+// updated, retains still-fresh snapshots for other sockets (when keepOthers is
+// true and within sessionCacheTTL), expires stale sockets across all three
+// caches, and returns fresh merged maps ready for publication. The caller must
+// hold socketPaneCacheMu.
+func mergeSocketPaneCachesLocked(updated map[string]SocketPaneRefreshResult, keepOthers bool) (map[string]int64, map[string]PaneInfo, map[string]map[int]string) {
+	now := paneRefreshNow()
+
+	if !keepOthers || socketPaneCacheData == nil {
+		socketPaneCacheData = make(map[string]socketPaneCacheEntry, len(updated))
+	}
+	for sock, res := range updated {
+		socketPaneCacheData[sock] = socketPaneCacheEntry{
+			updatedAt:   now,
+			sessions:    res.Sessions,
+			panes:       res.Panes,
+			windowTools: res.WindowTools,
+		}
+	}
+	if keepOthers {
+		for sock, entry := range socketPaneCacheData {
+			if _, ok := updated[sock]; ok {
+				continue
+			}
+			if now.Sub(entry.updatedAt) > sessionCacheTTL {
+				delete(socketPaneCacheData, sock)
+			}
+		}
+	}
+
+	mergedSessions := make(map[string]int64)
+	mergedPanes := make(map[string]PaneInfo)
+	mergedTools := make(map[string]map[int]string)
+	for _, entry := range socketPaneCacheData {
+		maps.Copy(mergedSessions, entry.sessions)
+		maps.Copy(mergedPanes, entry.panes)
+		for sessName, wins := range entry.windowTools {
+			winCopy := make(map[int]string, len(wins))
+			maps.Copy(winCopy, wins)
+			mergedTools[sessName] = winCopy
+		}
+	}
+	return mergedSessions, mergedPanes, mergedTools
+}
+
+func publishSessionAndPaneCaches(sessions map[string]int64, panes map[string]PaneInfo, windowTools map[string]map[int]string) {
+	now := time.Now()
+	sessionCacheMu.Lock()
+	sessionCacheData = sessions
+	sessionCacheTime = now
+	sessionCacheMu.Unlock()
+
+	paneCacheMu.Lock()
+	paneCacheData = panes
+	paneCacheTime = now
+	paneCacheMu.Unlock()
+
+	updateWindowToolCache(windowTools)
+}
+
+// RefreshSessionAndPaneCaches updates session existence/activity, pane
+// title/command/dead state, and per-window tool caches in a SINGLE
+// `tmux list-panes -a -F ...` call (issue #3419). Callers that do not need
+// windowCacheData (such as `agent-deck web` menu snapshots) avoid spawning
+// both `list-windows -a` and `list-panes -a` on every tick.
+//
+// Tries PipeManager first (zero subprocess), falls back to subprocess.
+// Multi-socket pipe refreshes merge per socket so a partial socket failure
+// preserves still-fresh entries for failed sockets (and expires them once
+// past sessionCacheTTL) instead of dropping them. A complete refresh failure
+// invalidates session, pane, and window-tool caches consistently.
+func RefreshSessionAndPaneCaches() {
+	var pipeFailedOtherSocket bool
+	if pm := GetPipeManager(); pm != nil {
+		bySocket, err := pm.RefreshAllPaneAndActivityBySocket()
+		if err != nil {
+			var partialErr *PartialPipeRefreshError
+			if errors.As(err, &partialErr) {
+				for sock := range partialErr.Failed {
+					if sock != DefaultSocketName() {
+						pipeFailedOtherSocket = true
+						break
+					}
+				}
+			}
+			statusLog.Debug("session_pane_cache_pipe_refresh_error", "error", err, "succeeded_sockets", len(bySocket))
+		}
+		if len(bySocket) > 0 && mergeAndPublishSocketPaneCaches(bySocket, true, true) {
+			return
+		}
+		statusLog.Debug("session_pane_cache_subprocess_fallback")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
+	// other field is a sanitized name, integer, or 0/1 flag that cannot
+	// contain tmuxFieldSep.
+	cmd := tmuxExecContext(ctx, DefaultSocketName(),
+		"list-panes", "-a", "-F",
+		tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
+	output, err := commandOutput(cmd)
+	if err != nil && ctx.Err() == nil {
+		noteNoServer(DefaultSocketName(), err)
+	}
+	if err != nil && ctx.Err() == nil && isEmptyTmuxServerResult(err) {
+		output, err = nil, nil
+	}
+	if err != nil {
+		statusLog.Debug("session_pane_cache_refresh_failed", "error", err)
+		invalidateSessionAndPaneCaches()
+		return
+	}
+
+	newSessions, newPanes, windowTools := parseListPanesWithActivityOutput(string(output))
+	mergeAndPublishSocketPaneCaches(
+		map[string]SocketPaneRefreshResult{
+			DefaultSocketName(): {
+				Sessions:    newSessions,
+				Panes:       newPanes,
+				WindowTools: windowTools,
+			},
+		},
+		pipeFailedOtherSocket,
+		false,
+	)
+}
+
+// parseListPanesWithActivityOutput parses `tmux list-panes -a` output in the
+// 7-field format tmuxFmt("#{session_name}", "#{window_activity}",
+// "#{pane_current_command}", "#{pane_dead}", "#{window_index}",
+// "#{pane_index}", "#{pane_title}"). pane_title is last so a tmuxFieldSep
+// inside it survives SplitN. Returns session-level max activity, per-session
+// primary PaneInfo, and the session→windowIndex→tool map.
+func parseListPanesWithActivityOutput(output string) (map[string]int64, map[string]PaneInfo, map[string]map[int]string) {
+	sessionCache := make(map[string]int64)
+	paneCache := make(map[string]PaneInfo)
+	windowTools := make(map[string]map[int]string)
+	seenWindowTool := make(map[string]bool)
+
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, tmuxFieldSep, 7)
+		if len(parts) != 7 {
+			continue
+		}
+		name := parts[0]
+		var activity int64
+		_, _ = fmt.Sscanf(parts[1], "%d", &activity)
+		paneCommand := parts[2]
+		paneDead := parts[3]
+		windowIndex := parts[4]
+		paneTitle := parts[6]
+
+		if existing, ok := sessionCache[name]; !ok || activity > existing {
+			sessionCache[name] = activity
+		}
+
+		windowKey := name + tmuxFieldSep + windowIndex
+		if !seenWindowTool[windowKey] {
+			seenWindowTool[windowKey] = true
+			var winIdx int
+			_, _ = fmt.Sscanf(windowIndex, "%d", &winIdx)
+			tool := detectToolFromCommand(paneCommand)
+			if tool == "" {
+				tool = detectToolFromCommand(paneTitle)
+			}
+			if tool != "" {
+				if windowTools[name] == nil {
+					windowTools[name] = make(map[int]string)
+				}
+				windowTools[name][winIdx] = tool
+			}
+		}
+
+		if _, seen := paneCache[name]; !seen {
+			paneCache[name] = PaneInfo{
+				Title:          paneTitle,
+				CurrentCommand: paneCommand,
+				Dead:           paneDead == "1",
+			}
+		}
+	}
+	return sessionCache, paneCache, windowTools
 }
 
 // parseListPanesOutput parses `tmux list-panes -a` output in the format

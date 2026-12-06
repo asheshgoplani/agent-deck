@@ -284,37 +284,24 @@ func TestAntigravityPromptIsNeverAnOption(t *testing.T) {
 }
 
 // The spawn diagnostics (prepare/tmux failure records, ownership receipt,
-// fast-death watcher) get redactEmbeddedSpawnPrompt's copy of the command, so
-// a prompt embedded on the command line must never survive into it, in any
-// of the forms the builders emit.
-func assertEmbeddedPromptRedacted(t *testing.T, cmd, prompt, wantSuffix string) {
+// fast-death watcher) get spawnDiagnosticCommand's copy of the command, which
+// StartWithMessage passes the message to. A prompt embedded on the command
+// line must never survive into it, in any of the forms the builders emit: the
+// whole command is withheld for a session that carries a prompt.
+func assertEmbeddedPromptRedacted(t *testing.T, inst *Instance, cmd, prompt string) {
 	t.Helper()
-	got := redactEmbeddedSpawnPrompt(cmd, prompt)
-	if !strings.HasSuffix(got, wantSuffix) {
-		t.Fatalf("prompt %q not redacted: %q does not end in %q (command %q)", prompt, got, wantSuffix, cmd)
+	got := inst.spawnDiagnosticCommand(cmd, prompt)
+	if got != spawnPromptWithheldCommand {
+		t.Fatalf("prompt %q: diagnostic command %q, want %q (command %q)", prompt, got, spawnPromptWithheldCommand, cmd)
 	}
-	if !strings.HasPrefix(cmd, strings.TrimSuffix(got, wantSuffix)) {
-		t.Fatalf("redaction changed more than the prompt: %q from %q", got, cmd)
-	}
-	// Only the prompt word changes: the word count is the same, and the last
-	// word's value (after "=" for an option-value word) is the placeholder.
-	cmdWords, ok1 := shellwords.Split(cmd)
-	gotWords, ok2 := shellwords.Split(got)
-	if !ok1 || !ok2 || len(cmdWords) != len(gotWords) {
-		t.Fatalf("redacted command %q does not keep the word shape of %q", got, cmd)
-	}
-	last := gotWords[len(gotWords)-1]
-	if strings.HasPrefix(last, "--") && strings.Contains(last, "=") {
-		last = last[strings.Index(last, "=")+1:]
-	}
-	if last != "[prompt redacted]" {
-		t.Fatalf("prompt %q survives redaction: last word value %q in %q", prompt, last, got)
+	if trimmed := strings.TrimSpace(prompt); strings.Contains(got, trimmed) {
+		t.Fatalf("prompt %q survives in diagnostic command %q", prompt, got)
 	}
 }
 
 // Antigravity passes the prompt as one --prompt-interactive=<prompt> word;
-// the redacted copy keeps the flag name and drops only the prompt, for a
-// quoted prompt and for a prompt shellescape leaves as a bare word.
+// the diagnostic copy withholds that command whole, for a quoted prompt and
+// for a prompt shellescape leaves as a bare word.
 func TestAntigravityEmbeddedPromptIsRedacted(t *testing.T) {
 	for _, prompt := range []string{"my secret token is hunter2", "hunter2", "-p", optionShapedText, "  padded secret  "} {
 		for _, command := range []string{"agy", "agy --mode plan"} {
@@ -323,16 +310,19 @@ func TestAntigravityEmbeddedPromptIsRedacted(t *testing.T) {
 			if !embedded {
 				t.Fatalf("%q: prompt %q not embedded: %q", command, prompt, cmd)
 			}
-			assertEmbeddedPromptRedacted(t, cmd, prompt, " --prompt-interactive='[prompt redacted]'")
-			if want := command + " --prompt-interactive='[prompt redacted]'"; !strings.HasSuffix(redactEmbeddedSpawnPrompt(cmd, prompt), want) {
-				t.Fatalf("redacted %q, want suffix %q", redactEmbeddedSpawnPrompt(cmd, prompt), want)
+			// The prompt rides in the option's value, after "=", not as a
+			// word of its own; the diagnostic must withhold it there too.
+			words, ok := shellwords.Split(cmd)
+			if !ok || len(words) == 0 || words[len(words)-1] != "--prompt-interactive="+prompt {
+				t.Fatalf("%q: prompt %q not carried as --prompt-interactive=<prompt>: %q", command, prompt, cmd)
 			}
+			assertEmbeddedPromptRedacted(t, inst, cmd, prompt)
 		}
 	}
 }
 
-// Codex's prompt follows "--" (changed in this branch); redaction still
-// replaces it and keeps the "--".
+// Codex's prompt follows "--"; the diagnostic copy withholds that command
+// whole.
 func TestCodexEmbeddedPromptIsRedacted(t *testing.T) {
 	for _, prompt := range []string{"my secret token is hunter2", "hunter2", "-c", optionShapedText} {
 		i := codexInstance("codex", "codex")
@@ -340,7 +330,7 @@ func TestCodexEmbeddedPromptIsRedacted(t *testing.T) {
 		if !embedded {
 			t.Fatalf("prompt %q not embedded: %q", prompt, cmd)
 		}
-		assertEmbeddedPromptRedacted(t, cmd, prompt, " -- '[prompt redacted]'")
+		assertEmbeddedPromptRedacted(t, i, cmd, prompt)
 	}
 }
 
@@ -353,6 +343,6 @@ func TestDeepSeekEmbeddedPromptIsRedacted(t *testing.T) {
 		if !embedded {
 			t.Fatalf("prompt %q not embedded: %q", prompt, cmd)
 		}
-		assertEmbeddedPromptRedacted(t, cmd, prompt, " '[prompt redacted]'")
+		assertEmbeddedPromptRedacted(t, inst, cmd, prompt)
 	}
 }
