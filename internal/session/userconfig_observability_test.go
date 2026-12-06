@@ -34,3 +34,16 @@ security_alert_hours = 6
 		t.Fatalf("negative values: security=%d trace=%d alert=%d, want 0, 0, 24", neg.GetSecurityDays(), neg.GetTraceDays(), neg.GetSecurityAlertHours())
 	}
 }
+
+// security_alert_hours is capped at 100 years, so a huge value cannot
+// overflow the alert window into the default or a negative duration.
+func TestSecurityAlertHoursCapped(t *testing.T) {
+	for _, v := range []int{876000, 876001, 1 << 40, int(^uint(0) >> 1)} {
+		if got := (ObservabilitySettings{SecurityAlertHours: v}).GetSecurityAlertHours(); got != MaxSecurityAlertHours {
+			t.Fatalf("GetSecurityAlertHours(%d) = %d, want %d", v, got, MaxSecurityAlertHours)
+		}
+	}
+	if MaxSecurityAlertHours != 36500*24 {
+		t.Fatalf("MaxSecurityAlertHours = %d", MaxSecurityAlertHours)
+	}
+}

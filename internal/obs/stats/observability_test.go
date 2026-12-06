@@ -387,6 +387,11 @@ func TestErrorsViewExplainsEmptyTables(t *testing.T) {
 		if !strings.Contains(out, "stats collect") {
 			t.Fatalf("errors view with empty link tables does not say they are filled by stats collect:\n%s", out)
 		}
+		// This build has no collector yet: the view must not tell the
+		// user to run a command that is not there.
+		if !strings.Contains(out, "not in this build") {
+			t.Fatalf("errors view does not say the collector is not in this build:\n%s", out)
+		}
 	}
 }
 

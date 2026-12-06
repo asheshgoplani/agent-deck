@@ -24,13 +24,14 @@ func TestParseSince(t *testing.T) {
 		{"\n30m ", 30 * time.Minute},
 		{"24h", 24 * time.Hour},
 		{"36500d", 36500 * 24 * time.Hour},
+		{"876000h", 36500 * 24 * time.Hour},
 	} {
 		got, err := stats.ParseSince(tc.in)
 		if err != nil || got != tc.want {
 			t.Fatalf("ParseSince(%q) = (%v, %v), want (%v, nil)", tc.in, got, err, tc.want)
 		}
 	}
-	for _, in := range []string{"soon", "0d", "-1d", "0s", "-5m", "36501d", "106752d", "7 d", "d", "1.5d"} {
+	for _, in := range []string{"soon", "0d", "-1d", "0s", "-5m", "36501d", "106752d", "7 d", "d", "1.5d", "876001h", "1000000h", "2562047h"} {
 		if got, err := stats.ParseSince(in); err == nil {
 			t.Fatalf("ParseSince(%q) = %v, want an error", in, got)
 		}
