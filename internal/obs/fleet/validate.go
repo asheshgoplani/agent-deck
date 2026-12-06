@@ -112,6 +112,10 @@ func validOptionalID(s string) bool { return s == "" || validID(s) }
 
 func notSecret(s string) bool { return trace.Scrub(s) == s }
 
+// validBox accepts a box name: host-name shaped and, like every other
+// text field, not secret-shaped.
+func validBox(s string) bool { return boxNameRe.MatchString(s) && notSecret(s) }
+
 // toolSet is the fixed tool set: every harness in the coverage registry
 // (built-in tools, then "custom" for user-defined ones and anything else).
 var toolSet = func() map[string]bool {
@@ -186,7 +190,7 @@ func Validate(s *Snapshot) error {
 	if s.Schema != SnapshotSchemaV1 {
 		return reject(ReasonBadSchema)
 	}
-	if !boxNameRe.MatchString(s.Box) {
+	if !validBox(s.Box) {
 		return reject(ReasonBadBox)
 	}
 	if s.TakenAt.IsZero() {

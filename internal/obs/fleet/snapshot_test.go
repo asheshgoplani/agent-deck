@@ -220,7 +220,10 @@ func TestParseSnapshotValidates(t *testing.T) {
 // BoxName turns any host name into one ParseSnapshot accepts, so the local
 // snapshot of a box with a long or odd host name still reads back.
 func TestBoxNameAlwaysParses(t *testing.T) {
-	long := strings.Repeat("a", 80) + ".example.com"
+	long := strings.Repeat("box-", 20) + ".example.com"
+	// One 80-character run is secret-shaped to the trace scrubber, so it
+	// becomes "local" rather than being cut.
+	run := strings.Repeat("a", 80) + ".example.com"
 	for _, tc := range []struct{ host, want string }{
 		{"boxa", "boxa"},
 		{"box-a.tail1234.ts.net", "box-a.tail1234.ts.net"},
@@ -230,7 +233,8 @@ func TestBoxNameAlwaysParses(t *testing.T) {
 		{"-lead", "lead"},
 		{"häst", "h-st"},
 		{"___", "local"},
-		{long, strings.Repeat("a", 64)},
+		{long, strings.Repeat("box-", 16)},
+		{run, "local"},
 	} {
 		got := fleet.BoxName(tc.host)
 		require.Equalf(t, tc.want, got, "host %q", tc.host)

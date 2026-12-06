@@ -51,8 +51,9 @@ can hold a local path, and stderr of a forced-command pull leaves the box.
 
 The snapshot's `box` is the host name, made safe for a file name: a
 character outside `A-Z a-z 0-9 . _ -` becomes `-`, a name over 64
-characters is cut to its first label (then to 64), and an empty one is
-`local`.
+characters is cut to its first label (then to 64), and an empty or
+secret-shaped one (anything the trace scrubber would redact) is `local`.
+A snapshot whose `box` is secret-shaped is refused (`bad_box`).
 
 `--print` also writes the snapshot JSON to stdout, and nothing else, so a
 forced command can run `agent-deck stats collect --print` instead of `cat`.
@@ -195,7 +196,7 @@ reason (`local_build_failed`, or the allow-list's reason); a cached
   regular file, owned by another user, readable or writable by group or
   others, larger than 16 MiB, or failing the allow-list) are listed under
   "Unreadable snapshots" with their name (or `(invalid-name)` when the name
-  is not a plain `<box>.json`) and a fixed reason; they never fail the view
+  is not a plain `<box>.json` or is secret-shaped) and a fixed reason; they never fail the view
   and add nothing to the totals. A missing directory is an empty fleet.
   Subdirectories and dot files are skipped.
 - Every string read from a snapshot is stripped of control and bidi

@@ -26,7 +26,7 @@ var boxNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // BoxName turns a host name into a box name ParseSnapshot accepts: a
 // character outside [A-Za-z0-9._-] becomes "-", leading punctuation is
 // dropped, a name over 64 characters is cut to its first DNS label and then
-// to 64 characters, and an empty result is "local".
+// to 64 characters, and an empty or secret-shaped result is "local".
 func BoxName(host string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(host) {
@@ -44,7 +44,7 @@ func BoxName(host string) string {
 			name = name[:64]
 		}
 	}
-	if !boxNameRe.MatchString(name) {
+	if !validBox(name) {
 		return "local"
 	}
 	return name

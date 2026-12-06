@@ -126,7 +126,7 @@ func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
 			continue
 		}
 		shown := name
-		if !fileNameRe.MatchString(name) {
+		if !fileNameRe.MatchString(name) || !notSecret(name) {
 			shown = InvalidFileName
 		}
 		snap, err := readAt(dfd, name)
@@ -165,7 +165,7 @@ func readAt(dfd int, name string) (*Snapshot, error) {
 // was refused. It has no sessions and no numbers; no cached snapshot
 // stands in for it.
 func (v *View) AddLocalError(box, profile, reason string) {
-	if !boxNameRe.MatchString(box) {
+	if !validBox(box) {
 		box = "local"
 	}
 	if !validOptionalID(profile) {

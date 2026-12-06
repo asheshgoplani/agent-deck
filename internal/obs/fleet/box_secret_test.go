@@ -25,4 +25,11 @@ func TestBoxNameIsNeverSecretShaped(t *testing.T) {
 
 		require.Equal(t, "local", fleet.BoxName(secret))
 	}
+
+	// A fleet file named after a secret is listed, but not by its name.
+	dir := t.TempDir()
+	writeSnap(t, dir, secretGH+".json", boxSnapshot("boxa", testNow, 1, false))
+	_, problems, err := fleet.LoadDir(dir)
+	require.NoError(t, err)
+	require.Equal(t, []fleet.LoadProblem{{File: fleet.InvalidFileName, Reason: fleet.ReasonBoxMismatch}}, problems)
 }
