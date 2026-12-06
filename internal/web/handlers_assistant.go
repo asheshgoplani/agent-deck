@@ -169,6 +169,8 @@ func (s *Server) handleConnectAssistants(w http.ResponseWriter, r *http.Request)
 		"write_scopes": s.cfg.WebMutations && !s.cfg.ReadOnly,
 		// A weak owner token used through a proxy: the page warns.
 		"weak_owner_token_proxied": s.WeakOwnerTokenProxied(),
+		// Someone is guessing the owner token right now: new devices wait.
+		"auth_lock_active": s.AuthLockActive(),
 	})
 }
 
