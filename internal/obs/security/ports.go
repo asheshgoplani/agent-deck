@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/netip"
 	"os"
@@ -48,8 +49,32 @@ type listener struct {
 // read: the IPv4 listeners are returned, the IPv6 ones were not checked.
 var errTCP6NotReadable = errors.New("/proc/net/tcp6 not readable, IPv4 listeners were checked")
 
+// maxProcFileSize bounds one /proc file read (a var so tests can lower it).
+var maxProcFileSize int64 = 64 << 20
+
+// errProcFileTooLarge reports a /proc file past maxProcFileSize.
+var errProcFileTooLarge = errors.New("proc file too large")
+
+// readProcFile reads at most maxProcFileSize bytes of path, without
+// following a final symlink and without blocking; more is an error.
+func readProcFile(path string) ([]byte, error) {
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxProcFileSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxProcFileSize {
+		return nil, errProcFileTooLarge
+	}
+	return data, nil
+}
+
 func procListeningPorts(procRoot string) ([]Signal, error) {
-	tcp4, err := os.ReadFile(filepath.Join(procRoot, "net", "tcp"))
+	tcp4, err := readProcFile(filepath.Join(procRoot, "net", "tcp"))
 	if err != nil {
 		return nil, fmt.Errorf("reading /proc/net/tcp: %w", err)
 	}
@@ -57,7 +82,7 @@ func procListeningPorts(procRoot string) ([]Signal, error) {
 	// tcp6 is absent when IPv6 is disabled; that is not an error. Any other
 	// read error keeps the IPv4 rows and is reported.
 	var partial error
-	if tcp6, err := os.ReadFile(filepath.Join(procRoot, "net", "tcp6")); err == nil {
+	if tcp6, err := readProcFile(filepath.Join(procRoot, "net", "tcp6")); err == nil {
 		ls = append(ls, parseProcNet(tcp6, "tcp6")...)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		partial = errTCP6NotReadable
@@ -168,7 +193,7 @@ func socketOwners(procRoot string) map[string]string {
 				continue
 			}
 			if name == "" {
-				comm, err := os.ReadFile(filepath.Join(pidDir, "comm"))
+				comm, err := readProcFile(filepath.Join(pidDir, "comm"))
 				if err != nil {
 					break
 				}

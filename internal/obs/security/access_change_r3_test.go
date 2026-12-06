@@ -25,7 +25,6 @@ func TestAuthorizedKeyLineOrderWidening(t *testing.T) {
 	}{
 		{"restricted line moved behind a wider one", narrow + "\n" + wide, wide + "\n" + narrow, SeverityHigh},
 		{"earlier restricted line removed, later wider line applies", narrow + "\n" + wide, wide, SeverityHigh},
-		{"wider line moved first", narrow + "\n" + wide, wide + "\n" + narrow, SeverityHigh},
 		{"conditional line inserted before nothing", plain, `from="10.0.0.1" ` + k + "\n" + plain, SeverityHigh},
 		{"last line removed", narrow + "\n" + wide, narrow, SeverityInfo},
 		{"line behind an unconditional line removed", plain + "\n" + wide, plain, SeverityInfo},

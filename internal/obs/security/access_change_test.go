@@ -39,14 +39,14 @@ func TestAuthorizedKeyAccessChangeAlerts(t *testing.T) {
 			db := openDB(t)
 			ctx := context.Background()
 			t1 := now.Add(-time.Hour)
-			first := parseAuthorizedKeys([]byte(c.before), "~/.ssh/authorized_keys")
+			first := parseKeyed([]byte(c.before), "~/.ssh/authorized_keys")
 			if len(first) != 1 {
 				t.Fatalf("fixture before: want one key, got %d", len(first))
 			}
 			if fresh, err := Upsert(ctx, db, t1, first); err != nil || len(fresh) != 1 {
 				t.Fatalf("first run: want the key new, got %+v, %v", fresh, err)
 			}
-			second := parseAuthorizedKeys([]byte(c.after), "~/.ssh/authorized_keys")
+			second := parseKeyed([]byte(c.after), "~/.ssh/authorized_keys")
 			if len(second) != 1 {
 				t.Fatalf("fixture after: want one key, got %d", len(second))
 			}
@@ -100,7 +100,7 @@ func TestAuthorizedKeyReWideningAlertsAgain(t *testing.T) {
 		{k + "\n", 0}, // unchanged
 	}
 	for i, r := range runs {
-		sigs := parseAuthorizedKeys([]byte(r.data), "~/.ssh/authorized_keys")
+		sigs := parseKeyed([]byte(r.data), "~/.ssh/authorized_keys")
 		fresh, err := Upsert(ctx, db, now.Add(time.Duration(i)*time.Minute), sigs)
 		if err != nil {
 			t.Fatalf("run %d: %v", i, err)
@@ -131,7 +131,7 @@ func TestAuthorizedKeyOptionsClass(t *testing.T) {
 		{"quoted comma is not an option", `command="a,from=x" ` + k + "\n", "forced"},
 		{"from without value is not from", `from ` + k + "\n", keyOptNone},
 	} {
-		got := parseAuthorizedKeys([]byte(c.data), "~/.ssh/authorized_keys")
+		got := parseKeyed([]byte(c.data), "~/.ssh/authorized_keys")
 		if len(got) != 1 {
 			t.Fatalf("%s: want one key, got %d", c.name, len(got))
 		}
@@ -149,8 +149,8 @@ func TestUpsertChangeReasons(t *testing.T) {
 	k := "ssh-ed25519 " + edBlob
 	ctx := context.Background()
 	db := openDB(t)
-	forced := parseAuthorizedKeys([]byte(`command="x" `+k+"\n"), "~/.ssh/authorized_keys")
-	open := parseAuthorizedKeys([]byte(k+"\n"), "~/.ssh/authorized_keys")
+	forced := parseKeyed([]byte(`command="x" `+k+"\n"), "~/.ssh/authorized_keys")
+	open := parseKeyed([]byte(k+"\n"), "~/.ssh/authorized_keys")
 	fresh, err := Upsert(ctx, db, now, forced)
 	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeNew {
 		t.Fatalf("first: %+v, %v", fresh, err)
@@ -187,4 +187,10 @@ func TestUpsertChangeReasons(t *testing.T) {
 	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeRaised {
 		t.Fatalf("raised: %+v, %v", fresh, err)
 	}
+}
+
+// parseKeyed parses data with the fixture digest key, as a configured
+// collector does.
+func parseKeyed(data []byte, display string) []Signal {
+	return mergeAuthorizedKeys(nil, map[string]*keyState{}, data, display, fixtureDigestKey)
 }

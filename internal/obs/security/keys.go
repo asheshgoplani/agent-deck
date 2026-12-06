@@ -157,9 +157,11 @@ type keyState struct {
 	// has no from=, no expiry-time=, port forwarding left on, or
 	// cert-authority.
 	unsourced, unexpiring, portForwarding, certAuthority bool
-	// lines is the set of distinct per-line option token lists, keyed by
-	// their joined form.
-	lines map[string][]string
+	// lines are the distinct per-line option token lists in file order
+	// (first occurrence; a later identical line is shadowed by it), seen
+	// keys them by their joined form.
+	lines [][]string
+	seen  map[string]bool
 }
 
 // Key options class tokens (Meta.KeyOptions). The restrictions narrow what
@@ -290,11 +292,14 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		}
 		st, dup := index[e.fingerprint]
 		if !dup {
-			st = &keyState{pos: len(signals), lines: map[string][]string{}}
+			st = &keyState{pos: len(signals), seen: map[string]bool{}}
 			index[e.fingerprint] = st
 		}
 		toks := lineTokens(e.opts, e.optsValid, digestKey)
-		st.lines[strings.Join(toks, ",")] = toks
+		if j := strings.Join(toks, ","); !st.seen[j] {
+			st.seen[j] = true
+			st.lines = append(st.lines, toks)
+		}
 		switch {
 		case !e.forced:
 			st.unforced = true

@@ -136,6 +136,10 @@ const (
 	// file mode or secret file link that was missing from an earlier run
 	// and is back; at its own severity.
 	ChangeReappeared = "reappeared"
+	// ChangeUnverified: an authorized key with option values collected
+	// without a digest key, so a value change cannot be seen; high every
+	// run until a key is configured.
+	ChangeUnverified = "unverified"
 )
 
 // Count is a number that may be unknown (the source was not readable). It

@@ -184,80 +184,173 @@ func dedupeSorted(s []string) []string {
 	return out
 }
 
-// keyLines returns the key's distinct option lines, sorted.
+// keyLines returns the key's distinct option lines in file order.
 func (st *keyState) keyLines() [][]string {
-	keys := make([]string, 0, len(st.lines))
-	for k := range st.lines {
-		keys = append(keys, k)
+	return st.lines
+}
+
+func tokenSet(line []string) map[string]bool {
+	m := make(map[string]bool, len(line))
+	for _, t := range line {
+		m[t] = true
 	}
-	sort.Strings(keys)
-	out := make([][]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, st.lines[k])
-	}
-	return out
+	return m
 }
 
 // lineNoWider reports whether line n grants no more than line o: n has
 // every restriction o has and no grant o lacks.
-func lineNoWider(n, o map[string]bool) bool {
-	for t := range o {
-		if strings.HasPrefix(t, "r:") && !n[t] {
+func lineNoWider(n, o []string) bool {
+	ns, osSet := tokenSet(n), tokenSet(o)
+	for t := range osSet {
+		if strings.HasPrefix(t, "r:") && !ns[t] {
 			return false
 		}
 	}
-	for t := range n {
-		if !strings.HasPrefix(t, "r:") && !o[t] {
+	for t := range ns {
+		if !strings.HasPrefix(t, "r:") && !osSet[t] {
 			return false // a grant, or a token of unknown shape
 		}
 	}
 	return true
 }
 
-// keyLinesChange compares stored and current option lines: changed when
-// the sets differ, widened when some current line is wider than every
-// stored line (it grants something no earlier line did). Removing a line,
-// or adding one no wider than an existing line, is a narrowing. Line order
-// (sshd uses the first line whose from= matches) is not modeled.
+// unconditional reports whether sshd would use the line for every source:
+// options it accepts, no from=, no expiry-time= (both make sshd move on to
+// the next line) and not a cert-authority line (it matches certificates,
+// not the key). Lines after an unconditional line are never used.
+func unconditional(line []string) bool {
+	for _, t := range line {
+		name, _, _ := strings.Cut(t, "=")
+		switch name {
+		case "r:from", "r:expiry-time", "r:rejected", "g:cert-authority":
+			return false
+		}
+	}
+	return true
+}
+
+func joinLine(l []string) string { return strings.Join(l, ",") }
+
+// keyLinesChange compares the stored and current option lines, both in
+// file order (sshd uses the first line whose from= and expiry-time= let
+// the login through). changed when the lists differ. The change is a
+// narrowing (not widened) only in these shapes, each checked for every
+// source:
+//   - same length, each line no wider than the line it replaces;
+//   - lines removed, the rest unchanged in order: a removed line that an
+//     earlier unconditional line already shadowed is fine, else every later
+//     remaining line must be no wider than it (its sources fall through);
+//   - lines inserted, the rest unchanged in order: an inserted line behind
+//     an unconditional line is never used, else it must be no wider than
+//     every later line, and a later line must be unconditional (otherwise
+//     sources that matched no line before now get in).
+//
+// Anything else (reordering, mixed edits) counts as widened, on the safe
+// side.
 func keyLinesChange(before, after [][]string) (changed, widened bool) {
-	toSets := func(lines [][]string) (map[string]bool, []map[string]bool) {
-		joined := map[string]bool{}
-		var sets []map[string]bool
-		for _, l := range lines {
-			joined[strings.Join(l, ",")] = true
-			m := map[string]bool{}
-			for _, t := range l {
-				m[t] = true
-			}
-			sets = append(sets, m)
-		}
-		return joined, sets
-	}
-	bj, bs := toSets(before)
-	aj, as := toSets(after)
-	changed = len(bj) != len(aj)
-	for k := range aj {
-		if !bj[k] {
-			changed = true
-		}
-	}
-	if !changed {
-		return false, false
-	}
-	for i, a := range as {
-		if bj[strings.Join(after[i], ",")] {
-			continue
-		}
-		covered := false
-		for _, b := range bs {
-			if lineNoWider(a, b) {
-				covered = true
-				break
+	if len(before) == len(after) {
+		same, pointwise := true, true
+		for i := range after {
+			if joinLine(after[i]) != joinLine(before[i]) {
+				same = false
+				if !lineNoWider(after[i], before[i]) {
+					pointwise = false
+				}
 			}
 		}
-		if !covered {
-			return true, true
+		if same {
+			return false, false
+		}
+		return true, !pointwise
+	}
+	if len(after) < len(before) {
+		return true, !removalNoWider(before, after)
+	}
+	return true, !insertionNoWider(before, after)
+}
+
+// subsequence returns, for each line of short, its index in long, matching
+// identical lines in order; ok is false when short is not a subsequence.
+func subsequence(long, short [][]string) (idx []int, ok bool) {
+	j := 0
+	for i := 0; i < len(long) && j < len(short); i++ {
+		if joinLine(long[i]) == joinLine(short[j]) {
+			idx = append(idx, i)
+			j++
 		}
 	}
-	return true, false
+	return idx, j == len(short)
+}
+
+func removalNoWider(before, after [][]string) bool {
+	idx, ok := subsequence(before, after)
+	if !ok {
+		return false
+	}
+	kept := make(map[int]bool, len(idx))
+	for _, i := range idx {
+		kept[i] = true
+	}
+	shadowed := false
+	for d := range before {
+		if !kept[d] && !shadowed {
+			for _, i := range idx {
+				if i > d && !lineNoWider(before[i], before[d]) {
+					return false
+				}
+			}
+		}
+		if unconditional(before[d]) {
+			shadowed = true
+		}
+	}
+	return true
+}
+
+func insertionNoWider(before, after [][]string) bool {
+	idx, ok := subsequence(after, before)
+	if !ok {
+		return false
+	}
+	old := make(map[int]bool, len(idx))
+	for _, i := range idx {
+		old[i] = true
+	}
+	shadowed := false
+	for k := range after {
+		if !old[k] && !shadowed {
+			laterUnconditional := false
+			for j := k + 1; j < len(after); j++ {
+				if !lineNoWider(after[k], after[j]) {
+					return false
+				}
+				if unconditional(after[j]) {
+					laterUnconditional = true
+				}
+			}
+			if !laterUnconditional {
+				return false
+			}
+		}
+		if unconditional(after[k]) {
+			shadowed = true
+		}
+	}
+	return true
+}
+
+// unkeyedValueOption reports whether lines hold an option value token
+// without a digest (collected without a digest key): a change of that
+// value cannot be seen.
+func unkeyedValueOption(lines [][]string) bool {
+	for _, l := range lines {
+		for _, t := range l {
+			switch t {
+			case "r:command", "r:from", "r:expiry-time", "r:principals", "r:tunnel",
+				"r:permitopen", "r:permitlisten", "g:environment":
+				return true
+			}
+		}
+	}
+	return false
 }

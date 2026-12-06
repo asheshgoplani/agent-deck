@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS obs_security_signal (
 	severity   TEXT NOT NULL CHECK (severity IN ('info','warn','high')),
 	first_seen INTEGER NOT NULL,
 	last_seen  INTEGER NOT NULL,
+	last_run   INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (kind, key)
 );
 CREATE INDEX IF NOT EXISTS obs_security_signal_last_seen ON obs_security_signal(last_seen);
@@ -28,9 +29,10 @@ CREATE TABLE IF NOT EXISTS obs_security_state (
 );
 `
 
-// stateLastUpsert is the obs_security_state row holding the time of the
-// last Upsert, to tell a signal that was missing from a run.
-const stateLastUpsert = "last_upsert"
+// stateRunSeq is the obs_security_state row counting Upserts; each row's
+// last_run is the count of the Upsert that last saw it, so a row missing
+// from a run is told apart even when runs share a second.
+const stateRunSeq = "run_seq"
 
 // reappearKinds are the kinds whose return after a run without them
 // alerts again: access and exposure that can be removed and put back.
@@ -65,8 +67,10 @@ func EnsureSchema(db *sql.DB) error {
 // changed restriction value, a gained grant), as info when it narrowed; the
 // stored row keeps its first_seen and severity. A signal of a reappearKinds
 // kind whose row was not seen by the previous Upsert (it was gone and is
-// back) is returned at its own severity. Every returned signal has Change
-// set. On an empty table every signal is
+// back, counted in runs, not seconds) is returned at its own severity. An
+// authorized_key collected without a digest key that has option values
+// (their changes cannot be seen) is returned as high every run
+// (ChangeUnverified). Every returned signal has Change set. On an empty table every signal is
 // new: a caller that wants a quiet first run checks List before the first
 // Upsert.
 func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([]Signal, error) {
@@ -77,10 +81,11 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
 	at := now.Unix()
 	var prevRun int64
-	err = tx.QueryRowContext(ctx, `SELECT value FROM obs_security_state WHERE name = ?`, stateLastUpsert).Scan(&prevRun)
+	err = tx.QueryRowContext(ctx, `SELECT value FROM obs_security_state WHERE name = ?`, stateRunSeq).Scan(&prevRun)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("reading the last security upsert: %w", err)
+		return nil, fmt.Errorf("reading the security run count: %w", err)
 	}
+	run := prevRun + 1
 	var fresh []Signal
 	inBatch := map[[2]string]bool{}
 	for _, s := range signals {
@@ -98,11 +103,11 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		}
 		var (
 			oldSev, oldMeta string
-			first, last     int64
+			first, lastRun  int64
 		)
 		err = tx.QueryRowContext(ctx,
-			`SELECT severity, first_seen, last_seen, meta_json FROM obs_security_signal WHERE kind = ? AND key = ?`,
-			string(s.Kind), s.Key).Scan(&oldSev, &first, &last, &oldMeta)
+			`SELECT severity, first_seen, last_run, meta_json FROM obs_security_signal WHERE kind = ? AND key = ?`,
+			string(s.Kind), s.Key).Scan(&oldSev, &first, &lastRun, &oldMeta)
 		switch {
 		case err == nil:
 			change, ownSev := "", s.Severity
@@ -117,8 +122,11 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 					change, s.Severity = ChangeNarrowed, SeverityInfo
 				}
 			}
-			if reappearKinds[s.Kind] && last < prevRun && (change == "" || change == ChangeNarrowed) {
+			if reappearKinds[s.Kind] && lastRun < prevRun && (change == "" || change == ChangeNarrowed) {
 				change, s.Severity = ChangeReappeared, ownSev
+			}
+			if s.Kind == KindAuthorizedKey && change == "" && unkeyedValueOption(s.Meta.KeyLines) {
+				change, s.Severity = ChangeUnverified, SeverityHigh
 			}
 			raised := change != ""
 			sev := oldSev
@@ -126,8 +134,8 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 				sev = string(s.Severity)
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE obs_security_signal SET last_seen = ?, meta_json = ?, severity = ? WHERE kind = ? AND key = ?`,
-				at, string(meta), sev, string(s.Kind), s.Key); err != nil {
+				`UPDATE obs_security_signal SET last_seen = ?, last_run = ?, meta_json = ?, severity = ? WHERE kind = ? AND key = ?`,
+				at, run, string(meta), sev, string(s.Kind), s.Key); err != nil {
 				return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
 			}
 			if raised {
@@ -140,20 +148,18 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 			return nil, fmt.Errorf("reading %s signal: %w", s.Kind, err)
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO obs_security_signal(kind, key, meta_json, severity, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)`,
-			string(s.Kind), s.Key, string(meta), string(s.Severity), at, at); err != nil {
+			`INSERT INTO obs_security_signal(kind, key, meta_json, severity, first_seen, last_seen, last_run) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			string(s.Kind), s.Key, string(meta), string(s.Severity), at, at, run); err != nil {
 			return nil, fmt.Errorf("inserting %s signal: %w", s.Kind, err)
 		}
 		s.Change = ChangeNew
 		s.FirstSeen, s.LastSeen = time.Unix(at, 0), time.Unix(at, 0)
 		fresh = append(fresh, s)
 	}
-	if at > prevRun {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO obs_security_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
-			stateLastUpsert, at); err != nil {
-			return nil, fmt.Errorf("recording the security upsert: %w", err)
-		}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO obs_security_state(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
+		stateRunSeq, run); err != nil {
+		return nil, fmt.Errorf("recording the security run: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("committing security signals: %w", err)

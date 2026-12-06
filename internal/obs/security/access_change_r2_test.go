@@ -30,7 +30,7 @@ func TestAuthorizedKeyOtherOptionChangesAlert(t *testing.T) {
 		{"one of two lines removed", k + "\n" + `command="x" ` + k, `command="x" ` + k, SeverityInfo},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := upsertTwice(t, parseAuthorizedKeys([]byte(c.before+"\n"), "~/.ssh/authorized_keys"), parseAuthorizedKeys([]byte(c.after+"\n"), "~/.ssh/authorized_keys"))
+			got := upsertTwice(t, parseKeyed([]byte(c.before+"\n"), "~/.ssh/authorized_keys"), parseKeyed([]byte(c.after+"\n"), "~/.ssh/authorized_keys"))
 			if len(got) != 1 || got[0].Severity != c.want {
 				t.Fatalf("want one %s alert, got %+v", c.want, got)
 			}
@@ -59,8 +59,8 @@ func upsertTwice(t *testing.T, before, after []Signal) []Signal {
 // retention window. A row present every run does not.
 func TestReappearingSignalAlertsAgain(t *testing.T) {
 	k := "ssh-ed25519 " + edBlob
-	key := parseAuthorizedKeys([]byte(k+"\n"), "~/.ssh/authorized_keys")
-	other := parseAuthorizedKeys([]byte("ssh-rsa "+tinyRSABlob+"\n"), "~/.ssh/authorized_keys")
+	key := parseKeyed([]byte(k+"\n"), "~/.ssh/authorized_keys")
+	other := parseKeyed([]byte("ssh-rsa "+tinyRSABlob+"\n"), "~/.ssh/authorized_keys")
 	mode := []Signal{{Kind: KindSecretFileMode, Key: "~/.ssh/id_x@0644", Severity: SeverityHigh, Meta: Meta{Path: "~/.ssh/id_x", Mode: "0644"}}}
 	port := []Signal{sig(KindListenPort, "tcp4/any/8080", SeverityHigh)}
 	for _, c := range []struct {
