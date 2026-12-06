@@ -87,6 +87,10 @@ func keyLineCases() []keyLineCase {
 		{name: "escaped quote hides the key", line: `environment="A=\\",command=",no-pty ` + k, ok: true},
 		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: "[key]"},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
+		// StdEncoding without Strict accepts non-zero trailing bits, so
+		// ...AY== decodes like ...AQ==: another spelling of the same blob.
+		{name: "non-canonical copy of the blob in the comment", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: "[key]"},
+		{name: "non-canonical blob", line: "ssh-rsa " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y=="},
 		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
 		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: "c", fp: rsaRaw},
 		{name: "rsa-sha2-256 name with options", line: `command="x" rsa-sha2-256 ` + rsaB64, ok: true, forced: true, fp: rsaRaw},
