@@ -74,6 +74,10 @@ func (h HealthSettings) SessionEventsEnabled() bool {
 type UserConfig struct {
 	Health HealthSettings `toml:"health,omitempty"`
 
+	// Secrets configures where `agent-deck secret set` stores values that
+	// env maps refer to as "secret:NAME".
+	Secrets SecretsSettings `toml:"secrets,omitempty"`
+
 	// DefaultTool is the pre-selected AI tool when creating new sessions
 	// Valid values: "claude", "gemini", "opencode", "codex", "pi", "kimi", or any custom tool name
 	// If empty or invalid, defaults to "shell" (no pre-selection)
@@ -2205,6 +2209,15 @@ func (i *InstanceSettings) GetFollowCwdOnAttach() bool {
 		return false
 	}
 	return *i.FollowCwdOnAttach
+}
+
+// SecretsSettings defines the [secrets] section.
+type SecretsSettings struct {
+	// Backend is where new secret values are stored: "auto" (default:
+	// macOS Keychain when the security command exists, Linux Secret Service
+	// when secret-tool exists and a D-Bus session is running, else "file"),
+	// "file" (a 0600 file in the profile dir), "keychain" or "libsecret".
+	Backend string `toml:"backend,omitempty"`
 }
 
 // ShellSettings defines shell environment configuration for sessions
@@ -5194,13 +5207,22 @@ func codexCompatible(toolName string, toolDef func(string) *ToolDef) bool {
 }
 
 // IsAntigravityCompatible reports whether sends must wait for the Antigravity
-// composer rather than accepting any waiting state (which includes menus).
+// composer rather than accepting any waiting state (which includes menus), and
+// whether a custom tool inherits Antigravity hook-status handling (#3416).
 func IsAntigravityCompatible(toolName string) bool {
-	if toolName == "antigravity" {
+	return antigravityCompatible(toolName, GetToolDef)
+}
+
+// antigravityCompatible is IsAntigravityCompatible with the custom-tool lookup
+// passed in (see claudeCompatible).
+func antigravityCompatible(toolName string, toolDef func(string) *ToolDef) bool {
+	if strings.EqualFold(strings.TrimSpace(toolName), "antigravity") {
 		return true
 	}
-	def := GetToolDef(toolName)
-	return def != nil && strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
+	if def := toolDef(toolName); def != nil {
+		return strings.EqualFold(strings.TrimSpace(def.CompatibleWith), "antigravity")
+	}
+	return false
 }
 
 // IsDevinCompatible returns true if the tool is "devin" or a custom tool

@@ -156,6 +156,10 @@ func TestOwnerRoutes_RefuseAssistantTokenInEveryHeaderForm(t *testing.T) {
 		srv, tok, fx := newAssistantServer(t, cfg)
 		for form, headers := range assistantHeaderForms(tok) {
 			for _, r := range routes {
+				// Hundreds of refused credentials from one client would
+				// trip the failed-auth lockout (429); this test is about
+				// the 401 behind it.
+				srv.authThrottle = newAuthThrottle()
 				rr := doRequest(srv, r.method, r.path, headers)
 				if rr.Code != http.StatusUnauthorized {
 					t.Errorf("owner token %q, %s: %s %s = %d, want 401", cfg.Token, form, r.method, r.path, rr.Code)

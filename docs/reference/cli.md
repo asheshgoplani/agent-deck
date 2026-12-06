@@ -211,6 +211,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`session unset-parent`](#agent-deck-session-unset-parent)
   - [`session update`](#agent-deck-session-update)
   - [`session viewers`](#agent-deck-session-viewers)
+  - [`session wait`](#agent-deck-session-wait)
   - [`session window`](#agent-deck-session-window)
     - [`session window close`](#agent-deck-session-window-close)
     - [`session window kill`](#agent-deck-session-window-kill)
@@ -3768,6 +3769,7 @@ Commands:
   output <id>             Get the last response from a session
   context [id]            Show what is loaded into the agent's context, ranked by cost
   children [id]           List sub-sessions with status + last completion
+  wait <id>...            Wait for sessions to record a completion (ledger, not the pane; any session, parent or not)
   ownership <cmd> <id>    Inspect/reconcile the processes a session owns (#1873)
   window close <id> <window> --yes  Kill one tmux window in a session (CLI parity for the TUI's window-row 'd')
   search <query>          Search message content across Claude sessions
@@ -5208,6 +5210,40 @@ Options:
     	Output as JSON
 ```
 
+## agent-deck session wait
+
+```text
+Usage: agent-deck session wait <id|title>... [options]
+
+Wait until each session records a completion (its ===AGENTDECK_DONE=== line).
+The done line is read from the notify-daemon's completion ledger, never from
+the pane, so it works for sessions with no parent and on the alternate screen
+(Codex, fullscreen Claude).
+
+Exit codes: 0 all finished ok, 4 all finished and one or more with status=fail,
+5 a session stayed error/stopped or was removed for 10s without a new completion,
+6 timeout, 2 unknown session, 1 usage or load error.
+
+--since now (default) ignores a completion stamped before the second the wait
+started (a completion is stamped when its turn ended), so a worker that finished
+just before is missed: take the time before you launch or send and pass it, or
+use --since any for a session whose recorded completion is the one you want.
+
+Options:
+  -interval duration
+    	Poll interval (default 2s)
+  -json
+    	Print one JSON event per line (done, ended, removed, timeout)
+  -since string
+    	Count only a completion stamped at or after this: now (to the second), any, or an RFC 3339 time (default "now")
+  -timeout duration
+    	Give up after this long (exit 6); 0 waits without limit (default 1h0m0s)
+
+Examples:
+  t=$(date -u +%Y-%m-%dT%H:%M:%SZ); agent-deck launch . -t w1 -no-parent -c codex -m "..."
+  agent-deck session wait w1 --since "$t" --timeout 30m --json
+```
+
 ## agent-deck session window
 
 ```text
@@ -5775,7 +5811,7 @@ Options:
   -dry-run
     	With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing
   -ensure-timer
-    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer
+    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer
   -install-timer
     	Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone
   -json

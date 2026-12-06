@@ -172,3 +172,29 @@ describe('/connect page: weak owner token through a proxy', () => {
     })
   }
 })
+
+describe('/connect page: someone is guessing the owner token', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  for (const active of [true, false]) {
+    it(`shows the lock notice only while the server reports a lock (${active})`, async () => {
+      document.body.innerHTML = page
+      globalThis.fetch = vi.fn((path) => {
+        if (path === '/api/connect/assistants') return jsonResponse({ ...info, auth_lock_active: active })
+        return Promise.reject(new Error('unexpected fetch ' + path))
+      })
+      ;(0, eval)(src)
+      await flush()
+      const notice = document.getElementById('auth-lock-notice')
+      if (active) {
+        expect(notice).not.toBeNull()
+        expect(notice.textContent).toContain('Someone is guessing your web token')
+        expect(notice.textContent).toContain('openssl rand -hex 32')
+      } else {
+        expect(notice).toBeNull()
+      }
+    })
+  }
+})

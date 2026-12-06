@@ -1972,9 +1972,11 @@ func terminalHookTransitionCandidate(tool string, hs *HookStatus) (hookTransitio
 		// hook file; keyed on the literal "codex" its turn ends never
 		// produced a candidate.
 		toolKey = "codex"
+	} else if IsAntigravityCompatible(tool) {
+		toolKey = "antigravity"
 	}
 	switch toolKey {
-	case "claude":
+	case "claude", "antigravity":
 		// SessionStart is intentionally excluded (initial prompt isn't task completion).
 		if event == "stop" || event == "permissionrequest" || event == "notification" {
 			return hookTransitionCandidate{ToStatus: to, Timestamp: hs.UpdatedAt, Event: hs.Event}, true

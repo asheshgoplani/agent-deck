@@ -96,7 +96,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `conductors.<name>.hermes` | `ConductorHermesSettings` | defines Hermes overrides for a specific conductor. |
 | `conductors.<name>.hermes.api_token_env` | `string` |  |
 | `conductors.<name>.hermes.command` | `string` |  |
-| `conductors.<name>.hermes.dashboard_url` | `string` |  |
+| `conductors.<name>.hermes.dashboard_url` | `string` | Ignored (deprecated): DashboardURL and APITokenEnv have no effect; they still parse so existing configs load (see ignoredConfigKeys). |
 | `conductors.<name>.hermes.env_file` | `string` |  |
 | `conductors.<name>.hermes.gateway_url` | `string` |  |
 | `conductors.<name>.hermes.yolo_mode` | `bool` |  |
@@ -129,7 +129,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `costs.budgets.weekly_limit` | `float64` |  |
 | `costs.cost_line_hide_when_zero` | `*bool` | hides the segment when every recognized variable in the active template renders to $0.00. Three-state pointer; default is true (preserves the legacy "no events, no segment" behavior). |
 | `costs.cost_line_template` | `*string` | overrides the home status-bar cost segment. Three-state pointer: nil falls through to the next layer (profile -> global -> hardcoded); explicit empty string disables. |
-| `costs.currency` | `string` |  |
+| `costs.currency` | `string` | Ignored (deprecated): Currency has no effect (costs are always USD); it still parses so existing configs load (see ignoredConfigKeys). |
 | `costs.enabled` | `*bool` |  |
 | `costs.pricing` | `PricingSettings` |  |
 | `costs.pricing.overrides` | `map[string]PricingOverride` |  |
@@ -235,7 +235,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `groups.<name>.hermes` | `GroupHermesSettings` | defines Hermes overrides for a specific group. |
 | `groups.<name>.hermes.api_token_env` | `string` |  |
 | `groups.<name>.hermes.command` | `string` |  |
-| `groups.<name>.hermes.dashboard_url` | `string` |  |
+| `groups.<name>.hermes.dashboard_url` | `string` | Ignored (deprecated): DashboardURL and APITokenEnv have no effect; they still parse so existing configs load (see ignoredConfigKeys). |
 | `groups.<name>.hermes.env_file` | `string` |  |
 | `groups.<name>.hermes.gateway_url` | `string` |  |
 | `groups.<name>.hermes.yolo_mode` | `bool` |  |
@@ -248,9 +248,9 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `health.enabled` | `*bool` |  |
 | `health.session_events` | `*bool` | is the kill switch for the per-session event journal (status, send, restart, stop, worker_done lines next to the health samples). Default on; health.enabled = false disables it as well. |
 | `hermes` | `HermesSettings` | defines Hermes Agent CLI integration settings |
-| `hermes.api_token_env` | `string` | is the environment variable name containing the Hermes API token. Default: "" (uses HERMES_API_TOKEN if set) |
+| `hermes.api_token_env` | `string` | Ignored (deprecated): APITokenEnv has no effect; it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.command` | `string` | is the Hermes CLI command or invocation to use. Supports flags (e.g., "hermes --model gpt-5.5-pro --provider openai"). Default: "hermes" |
-| `hermes.dashboard_url` | `string` | is the Hermes dashboard API endpoint. Default: "" (dashboard integration disabled) |
+| `hermes.dashboard_url` | `string` | Ignored (deprecated): DashboardURL has no effect (no dashboard integration exists); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.env_file` | `string` | is a .env file specific to Hermes sessions (sourced before the `hermes` command runs). Optional. |
 | `hermes.gateway_url` | `string` | is the WebSocket URL of the Hermes gateway for health checks. Default: "" (no gateway health check) |
 | `hermes.workspace_dir` | `string` | is the base directory for Hermes shared workspace sessions. Default: "" (uses os.TempDir()/hermes-workspaces) |
@@ -309,18 +309,18 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `manage_mcp_json` | `*bool` | controls whether agent-deck writes to .mcp.json in project directories. Set to false to prevent agent-deck from touching any .mcp.json files, which is useful when you manage that file manually or via another tool. Default: true (nil = true) |
 | `mcp_default_scope` | `string` | sets the default scope for MCP operations Valid values: "local" (default), "global", "user" |
 | `mcp_pool` | `MCPPoolSettings` | defines HTTP MCP pool settings for shared MCP servers |
-| `mcp_pool.auto_start` | `*bool` | starts pool when agent-deck launches (default: true) |
+| `mcp_pool.auto_start` | `*bool` | Ignored (deprecated): AutoStart, PortStart, PortEnd, StartOnDemand, ShutdownOnExit, ShowStatus and SocketWaitTimeout have no effect: the pool starts when Enabled is true and quitting asks whether to stop it. They still parse so existing configs load (see ignoredConfigKeys). |
 | `mcp_pool.enabled` | `bool` | enables HTTP pool mode (default: false) |
 | `mcp_pool.exclude_mcps` | `[]string` | excludes specific MCPs from pool when pool_all = true |
 | `mcp_pool.fallback_to_stdio` | `*bool` | uses stdio for MCPs without socket support (default: true) |
 | `mcp_pool.pool_all` | `bool` | pools all MCPs by default (default: false) |
 | `mcp_pool.pool_mcps` | `[]string` | is the list of MCPs to run in pool mode Empty = auto-detect common MCPs (memory, exa, firecrawl, etc.) |
-| `mcp_pool.port_end` | `int` | is the last port in the pool range (default: 8050) |
-| `mcp_pool.port_start` | `int` | is the first port in the pool range (default: 8001) |
-| `mcp_pool.show_pool_status` | `*bool` | shows pool status in TUI (default: true) |
-| `mcp_pool.shutdown_on_exit` | `*bool` | stops HTTP servers when agent-deck quits (default: true) |
-| `mcp_pool.socket_wait_timeout` | `int` | is seconds to wait for socket to become ready (default: 5) |
-| `mcp_pool.start_on_demand` | `bool` | starts MCPs lazily on first attach (default: false) |
+| `mcp_pool.port_end` | `int` |  |
+| `mcp_pool.port_start` | `int` |  |
+| `mcp_pool.show_pool_status` | `*bool` |  |
+| `mcp_pool.shutdown_on_exit` | `*bool` |  |
+| `mcp_pool.socket_wait_timeout` | `int` |  |
+| `mcp_pool.start_on_demand` | `bool` |  |
 | `mcps` | `map[string]MCPDef` | defines available MCP servers for the MCP Manager These can be attached/detached per-project via the MCP Manager (M key) |
 | `mcps.<name>.args` | `[]string` | are command-line arguments |
 | `mcps.<name>.command` | `string` | is the executable to run (e.g., "npx", "docker", "node") Required for stdio MCPs, optional for HTTP/SSE MCPs |
@@ -380,7 +380,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `omp.smol_model` | `string` |  |
 | `openclaw` | `OpenClawSettings` | defines OpenClaw gateway integration settings |
 | `openclaw.allow_insecure` | `bool` | lets a plain ws:// GatewayURL point at a host that is not loopback or tailnet, sending the password unencrypted (same as passing --insecure to the openclaw commands). Prefer wss:// instead. |
-| `openclaw.auto_sync` | `bool` | syncs OpenClaw agents as agent-deck sessions on TUI startup |
+| `openclaw.auto_sync` | `bool` | Ignored (deprecated): AutoSync was never wired to TUI startup and has no effect; it still parses so existing configs load (see ignoredConfigKeys). |
 | `openclaw.gateway_url` | `string` | is the WebSocket URL of the OpenClaw gateway (default: "ws://127.0.0.1:31337") |
 | `openclaw.group_name` | `string` | is the agent-deck group name for OpenClaw sessions (default: "openclaw") |
 | `openclaw.password` | `string` | is the gateway authentication password. Supports env var references (e.g. "$OPENCLAW_PASSWORD" or "${OPENCLAW_PASSWORD}"). Falls back to OPENCLAW_PASSWORD env var if not set. |
@@ -562,7 +562,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `updates.auto_restart` | `*bool` | re-executes the running process in place once a newer binary is installed on disk, without asking. Set false to keep the "installed, press &lt;key> to restart" notice and restart by hand. Default: true (nil = true) |
 | `updates.auto_update` | `bool` | makes the TUI offer to install an available update on startup (a Y/n prompt before the deck opens). Default: false |
 | `updates.auto_update_remotes` | `*bool` | pushes the controller's version to every configured remote that reports an older agent-deck: after a successful `agent-deck update`, and in the background on startup (throttled by CheckIntervalHours). Never prompts; a remote that fails stays on its version and is logged. Default: true (nil = true); … |
-| `updates.check_enabled` | `*bool` | enables automatic update checks on startup Default: true (nil = true) |
+| `updates.check_enabled` | `*bool` | enables automatic update checks and installs. False turns off every automatic path (update.AutomaticUpdatesOff); the explicit `agent-deck update` still works. Default: true (nil = true) |
 | `updates.check_interval` | `string` | is how often every agent-deck daemon/TUI polls the GitHub releases endpoint for a new release, as a Go duration string (e.g. "90s", "2m"). The poll is a conditional GET (ETag / If-None-Match): a 304 (no new release) does not spend the caller's GitHub API rate limit, so a short interval is cheap. On … |
 | `updates.check_interval_hours` | `int` | is how often the startup remote sweep (see AutoUpdateRemotes/ShouldAutoUpdateRemotes) throttles itself, in hours. Default: 24. This is unrelated to CheckInterval below, which governs the near-event-driven GitHub poll every daemon/TUI runs. |
 | `updates.manage_timer` | `*bool` | lets agent-deck install and heal its own update timer (launchd on macOS, systemd --user on Linux) without a separate `update --install-timer`: `update --unattended`, the TUI's periodic check, the notify daemon at start and `remote update` install it where none is active and migrate a hand-made agent… |
@@ -577,7 +577,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `voice.people.<name>.names` | `[]string` | are other spoken names for them (the key is always one). |
 | `voice.people.<name>.profiles` | `[]string` | are profiles that are wholly theirs. |
 | `watcher` | `WatcherSettings` | defines event watcher settings |
-| `watcher.alerts` | `WatcherAlertsSettings` | configures the health alerts bridge (opt-in). See WatcherAlertsSettings. |
+| `watcher.alerts` | `WatcherAlertsSettings` | Ignored (deprecated): Alerts ([watcher.alerts]) has no effect: no alerts bridge reads it. It still parses so existing configs load (see ignoredConfigKeys). |
 | `watcher.alerts.channels` | `[]string` | lists notification channel names the bridge's notifier should fan out to (e.g. "telegram", "slack", "discord"). Semantics are owned by the Notifier implementation; the bridge only passes the list to the notifier. |
 | `watcher.alerts.debounce_minutes` | `int` | is the per-(watcher x trigger) debounce window. Default: 15. |
 | `watcher.alerts.enabled` | `bool` | turns the bridge on. Default: false (no alerts emitted). |

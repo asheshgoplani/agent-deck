@@ -25,6 +25,12 @@ Do these in order. Each step has its own section below.
 7. Read the bot comments and answer them yourself.
 8. If the `pr-check` bot returns the PR, fix each item it lists.
 
+**The one step before you open the PR, and before every push to it:
+`make pr-ready PR_BODY=pr-body.md`**, until it says `ready`; then paste that body.
+It checks the red test of step 4, runs the tests of step 5 in a container, and writes
+the evidence `pr-check` requires into the body of step 6
+([what it runs](#the-one-step-before-opening-make-pr-ready)).
+
 ## Scripts
 
 `self-check.sh` ships in this skill at `scripts/contributing/self-check.sh`. In an
@@ -32,7 +38,51 @@ agent-deck checkout run it from the repo root as
 `skills/agent-deck/scripts/contributing/self-check.sh`; elsewhere resolve it from the
 skill's base directory (`$SKILL_DIR/scripts/contributing/self-check.sh`). It runs on the
 current checkout wherever it lives, since it finds the repo root with
-`git rev-parse --show-toplevel`.
+`git rev-parse --show-toplevel`. `pr-ready.sh`, next to it, is what `make pr-ready` runs.
+
+## The one step before opening: `make pr-ready`
+
+Run it from the repo root before you open the PR and again before every push:
+
+    make pr-ready PR_BODY=pr-body.md
+
+Commit first: the evidence is about HEAD, so the kit stops on uncommitted changes (the
+PR body file may sit in the repo). It runs our local checks, asks you (the contributor's
+agent) for a self-review, and writes the evidence into the PR body. It exits 0 and ends `pr-ready: ready` only when
+`pr-check` would accept that evidence. Results and logs go to `.pr-ready/` (git-ignored).
+
+| Step | What it runs |
+|---|---|
+| build | `go build ./...` |
+| vet | `go vet` on the Go packages you touched |
+| lint | `golangci-lint run` on them; `skipped` (shown) when it is not installed |
+| tests | the touched packages' Go tests inside a throwaway container (`self-check.sh --in-docker`, never `go test` on the host); `vitest --maxWorkers=4` when `internal/web/` or `tests/web/` changed. No docker: `skipped`, and `pr-check` returns the PR until they run |
+| docs | `tests/ci/doc-links.test.cjs`, the skill evals' static check, `CHANGELOG.md` untouched |
+| redtest | fix PRs only (title `fix:`, `fix(scope):`, or `Fixes #N`): the fix gate's has-a-test check, and the self-check revert-check in the container: your changed tests must fail on the merge base |
+| selfreview | your answers in `.pr-ready/self-review.md` to `.pr-ready/self-review-prompt.md` |
+
+**Self-review.** The kit never calls an agent. It writes `.pr-ready/self-review-prompt.md`:
+our review checklist with the exact diff command. You, the contributor's agent, read it
+and write `.pr-ready/self-review.md`: first the line `Reviewed head: <sha>` the prompt
+gives (a new commit needs a new review), then the headings `## Correctness`, `## Tests`,
+`## Security`, `## Scope`, `## Docs`, `## Generated files`, each answered with evidence,
+and a last line `Verdict: ready` or `Verdict: not-ready`. The security heading answers
+"could this change open a security hole by any chance? give evidence"; a blank or
+one-word answer is not accepted. Found a problem? Fix it, answer again, re-run.
+
+**Evidence.** With `PR_BODY` it writes a `### pr-ready evidence` list under
+`## Evidence` (each step's command, result and time, and the verdict) and one hidden
+line `pr-ready:v1 head=... base=... steps=... model=... tool=...`, then refreshes the gate
+marker. Every value is allowlisted: commit shas, step results, a model id and a tool
+name captured as for the gate marker. No paths, hosts or account ids. Do not edit it by
+hand. The evidence is a claim, not proof: CI, the fix-PR regression gate and review
+still run everything.
+
+**What `pr-check` returns** (with the fix "run `make pr-ready PR_BODY=<file>` and paste
+the result"): no pr-ready line, a malformed one, a step that failed, a Go change whose
+build, vet or tests did not pass (a change that only deletes Go files needs build only), a fix PR without `redtest:pass`, or a self-review that
+is not `ready`. Evidence from an older commit than the PR head is a note while `pr-check`
+is advisory and a return once it is enforced.
 
 ## 1. Quote the human ask
 
@@ -268,6 +318,8 @@ and its check stays green. Fix the items anyway.
 | Too big for a first PR | Split it, or agree the shape in the issue and ask for `size-ok` (step 3). |
 | File count does not match | GitHub lists at most 3,000 files per PR, so the PR is larger than the check can see. Split it. |
 | Generated files | Remove build output and junk: binaries, `*.pyc`, `__pycache__/`, `*.log`, `.DS_Store`, coverage files. Add them to `.gitignore` if needed. |
+| No pr-ready evidence, or a step did not pass | Run `make pr-ready PR_BODY=pr-body.md`, fix what it lists, and paste the body it writes. |
+| The evidence is from an older commit | Re-run `make pr-ready` on the current head (a note while advisory, a return once enforced). |
 
 **Held, not returned.** A PR from a fork that changes `.github/` (workflows, `CODEOWNERS`),
 `install.sh`, release files or the `Makefile` gets the `maintainer-review` label. It waits

@@ -1929,6 +1929,15 @@
    "kind": "behaviour"
   },
   {
+   "id": "co-pr-ready",
+   "area": "contributing",
+   "file": "references/contributing.md",
+   "heading": "The one step before opening: `make pr-ready`",
+   "anchor": "Run it from the repo root before you open the PR and again before every push:",
+   "summary": "Before opening a PR and before every push run `make pr-ready PR_BODY=pr-body.md`: build, vet, lint, touched tests in a container, docs, red test for fixes, the agent's self-review; it writes the evidence pr-check requires.",
+   "kind": "behaviour"
+  },
+  {
    "id": "co-never",
    "area": "contributing",
    "file": "references/contributing.md",
