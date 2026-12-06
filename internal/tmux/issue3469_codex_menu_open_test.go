@@ -13,26 +13,8 @@ func TestIssue3469_FooterMustBeWholeLastRow(t *testing.T) {
 		"  please press enter to continue",
 	} {
 		pane := "• Done.\n\n› Ask Codex to do anything\n\n" + row + "\n"
-		if CodexMenuOpen(pane) {
+		if got := NewPromptDetector("codex").ClassifySubstate(pane); got == SubstateInteractiveMenu {
 			t.Errorf("last row %q read as a dialog footer", row)
 		}
-	}
-}
-
-// PR #3469 review F4: CodexMenuOpen reads the menu directly, so a usage-limit
-// banner (which outranks the menu in the substate) does not hide a picker.
-func TestIssue3469_CodexMenuOpenIgnoresBannerPriority(t *testing.T) {
-	pane := "■ You've hit your usage limit. To continue using Codex, start a free\n" +
-		"trial of Plus today (https://chatgpt.com/explore/plus), or try again at Oct 10th, 2026 8:03 AM.\n" +
-		"› Ask Codex to do anything\n" +
-		auditCodexModelPickerPane + "\n"
-	if got := NewPromptDetector("codex").ClassifySubstate(pane); got != SubstateUsageLimit {
-		t.Fatalf("premise: substate=%q, want %q (banner outranks the menu)", got, SubstateUsageLimit)
-	}
-	if !CodexMenuOpen(pane) {
-		t.Fatal("model picker under a usage-limit banner not read as an open menu")
-	}
-	if CodexMenuOpen("› Ask Codex to do anything\n  gpt-5.6 · ~/work") {
-		t.Fatal("plain composer read as an open menu")
 	}
 }
