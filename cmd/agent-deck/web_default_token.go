@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -285,13 +284,25 @@ func checkDefaultWebTokenFile(path string, info fs.FileInfo) error {
 	return nil
 }
 
-// validDefaultWebToken is the check a reused token must pass: one value
-// with no whitespace or control characters, strong enough for a network
-// bind (ExposedTokenStrong).
+// validDefaultWebToken is the check a reused token must pass: exactly what
+// newDefaultWebToken makes, 64 lower-case hex characters. Anything else,
+// such as a hand-written token, is replaced by a new one: the /?token= link
+// escapes URL-reserved characters, and that escaped form would reach the log
+// past the redaction of the token itself. A hand-made token belongs in
+// --token-file, which this file never touches. The value must also be
+// strong enough for a network bind (ExposedTokenStrong).
 func validDefaultWebToken(token string) bool {
-	if strings.ContainsFunc(token, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+	if len(token) != 2*defaultWebTokenBytes {
 		return false
 	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	// Also strong enough for a network bind (a hand-written run of one
+	// character is not a token).
 	return web.ExposedTokenStrong(token)
 }
 

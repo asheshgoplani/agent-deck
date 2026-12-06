@@ -73,7 +73,9 @@ links carry the token, encrypted to the subscribed browser.
 Open the link once: the browser keeps a 30-day cookie (below).
 The file is created with mode 0600 (its directory 0700) and reused on every
 start, so bookmarks and signed-in browsers keep working. A missing file, or
-one that does not hold a valid token, is replaced by a new token; agent-deck
+one that does not hold a token in the generated format (64 lower-case hex
+characters; a hand-written token belongs in `--token-file`), is replaced by
+a new token; agent-deck
 processes that start at the same time agree on one token. A token file
 that is a symlink, not a regular file, group- or world-accessible, or owned by
 another user is refused and the server does not start: remove it (a new token
