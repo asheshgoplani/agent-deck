@@ -101,6 +101,10 @@ func handleCostsSync(profile string, args []string) {
 		fmt.Println("configured account slots) and records input, output, cache read and cache write")
 		fmt.Println("tokens per message, model, session, project and account. Read-only on transcripts.")
 	}
+	if len(args) == 1 && args[0] == "help" {
+		fs.Usage()
+		return
+	}
 	if err := parseCLIFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
@@ -169,6 +173,10 @@ func handleCostsUsageBy(profile string, dim costs.UsageDim, args []string) {
 		fmt.Printf("Tokens per %s (input, output, cache read, cache write) and an estimated cost\n", dim)
 		fmt.Println("at API list prices. Subscription logins are not billed per token: read the")
 		fmt.Println("estimate as API-equivalent spend. Run `agent-deck costs sync` first.")
+	}
+	if len(args) == 1 && args[0] == "help" {
+		fs.Usage()
+		return
 	}
 	if err := parseCLIFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -334,7 +342,6 @@ func handleCostsSummary(profile string, args []string) {
 			"tokens_today":                 tokenTotal(today),
 			"tokens_this_week":             tokenTotal(week),
 			"tokens_this_month":            tokenTotal(month),
-			"cost_is_estimate":             true,
 		}
 		enc := json.NewEncoder(os.Stdout)
 		_ = enc.Encode(payload)

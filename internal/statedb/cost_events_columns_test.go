@@ -50,6 +50,10 @@ func TestMigrate_BackfillsLegacyCostMessageID(t *testing.T) {
 		('deck-1_msg_01AB', 'deck-1', 'm'), ('deck-2_msg_01AB', 'deck-2', 'm'), ('deck-1_1796157065059755908', 'deck-1', 'm')`); err != nil {
 		t.Fatal(err)
 	}
+	// A database from before this change has no backfill flag.
+	if _, err := db.db.Exec(`DELETE FROM metadata WHERE key = ?`, costMessageIDBackfillKey); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Migrate(); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
