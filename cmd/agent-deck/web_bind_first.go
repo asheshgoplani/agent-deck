@@ -73,6 +73,8 @@ func webBindFailureTUINotice(addr string, err error) ui.WebAccessNotice {
 // on a non-loopback --listen, which never gets a generated token) keeps
 // the configured address, as before: a wildcard is not an address to
 // open, and the operator chose what to type.
+// The Host allowlist admits this exact bound IP and port (WT5-1), so
+// the plain address printed for --listen <hostname> --token answers.
 func webShownAddr(configured string, bound net.Addr) string {
 	tcp, ok := bound.(*net.TCPAddr)
 	if !ok || tcp == nil || tcp.IP == nil || tcp.IP.IsUnspecified() {
