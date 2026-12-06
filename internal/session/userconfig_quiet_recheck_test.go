@@ -3,6 +3,7 @@ package session
 import (
 	"log/slog"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestGetQuietRecheckInterval_Bounds(t *testing.T) {
 		{"in range", 25, 25 * time.Second},
 		{"exactly the cap", 86400, 24 * time.Hour},
 		{"just over the cap", 86401, 24 * time.Hour},
-		{"would overflow time.Duration", 10_000_000_000, 24 * time.Hour},
+		{"half max int (overflows time.Duration on 64-bit)", math.MaxInt / 2, 24 * time.Hour},
 		{"max int", math.MaxInt, 24 * time.Hour},
 	}
 	for _, tc := range cases {
@@ -39,15 +40,16 @@ func TestGetQuietRecheckInterval_Bounds(t *testing.T) {
 }
 
 // TestLoadUserConfig_ClampsHugeQuietRecheck loads a config.toml whose
-// quiet_recheck_s would overflow time.Duration: the value is clamped to 24 h
-// at load and one warning names the key.
+// quiet_recheck_s is math.MaxInt (which overflows time.Duration on 64-bit;
+// written via strconv so the test builds on 32-bit too): the value is clamped
+// to 24 h at load and one warning names the key.
 func TestLoadUserConfig_ClampsHugeQuietRecheck(t *testing.T) {
 	capture := logassert.NewCapture()
 	orig := registryLog
 	registryLog = slog.New(capture)
 	t.Cleanup(func() { registryLog = orig })
 
-	withTempHomeAndConfig(t, "[web]\nquiet_recheck_s = 10000000000\n")
+	withTempHomeAndConfig(t, "[web]\nquiet_recheck_s = "+strconv.Itoa(math.MaxInt)+"\n")
 	cfg, err := LoadUserConfig()
 	if err != nil {
 		t.Fatalf("LoadUserConfig: %v", err)
