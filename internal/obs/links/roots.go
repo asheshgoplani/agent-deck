@@ -30,6 +30,9 @@ import (
 //  4. Before the open, fstatat on the anchored parent must show a regular
 //     file; after it, fstat must show a regular file with the same device
 //     and inode, so a file swapped in between is refused rather than read.
+//  5. After the open, a second anchored walk must find that same file at
+//     the resolved path, so a root or parent directory renamed out of the
+//     roots while the first walk held it open is refused too.
 
 // errMissing is a transcript path inside a root that does not exist (yet).
 var errMissing = errors.New("transcript does not exist")
@@ -163,36 +166,20 @@ func within(root, p string) (string, bool) {
 // time, one component at a time from "/": every directory with openat
 // O_DIRECTORY|O_NOFOLLOW, the file with O_NOFOLLOW|O_NONBLOCK|O_NOCTTY. A
 // component (the root itself, a parent, or the file) swapped for a symlink
-// after the resolve fails the open instead of being followed, so nothing
-// outside the resolved path is ever opened. The file is checked with
-// fstatat on its anchored parent before the open (a device or FIFO is never
-// opened) and with fstat after it (regular, and the same file).
+// after the resolve fails the open instead of being followed. The file is
+// checked with fstatat on its anchored parent before the open (a device or
+// FIFO is never opened) and with fstat after it (regular, and the same
+// file). Last, a second anchored walk must find that same file (device and
+// inode) at the resolved path: a root or parent directory renamed out of
+// the roots after the first walk opened it fails this check, so the file is
+// read only if it is inside a root after it was opened.
 func openUnder(realRoot, rel string) (*os.File, error) {
 	full := filepath.Join(realRoot, rel)
-	if !filepath.IsAbs(full) {
-		return nil, ErrOutsideRoots
-	}
-	parts := strings.Split(strings.TrimPrefix(full, string(filepath.Separator)), string(filepath.Separator))
-	dir, err := unix.Open(string(filepath.Separator), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	dir, name, err := walkToParent(full)
 	if err != nil {
-		return nil, fmt.Errorf("opening filesystem root: %w", err)
+		return nil, err
 	}
 	defer func() { _ = unix.Close(dir) }()
-	for _, name := range parts[:len(parts)-1] {
-		if name == "" || name == "." || name == ".." {
-			return nil, ErrOutsideRoots
-		}
-		next, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			return nil, openError(err)
-		}
-		_ = unix.Close(dir)
-		dir = next
-	}
-	name := parts[len(parts)-1]
-	if name == "" || name == "." || name == ".." {
-		return nil, ErrOutsideRoots
-	}
 	var before unix.Stat_t
 	if err := unix.Fstatat(dir, name, &before, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		return nil, openError(err)
@@ -208,20 +195,74 @@ func openUnder(realRoot, rel string) (*os.File, error) {
 	if err != nil {
 		return nil, openError(err)
 	}
+	f := os.NewFile(uintptr(fd), full)
 	var after unix.Stat_t
 	if err := unix.Fstat(fd, &after); err != nil {
-		_ = unix.Close(fd)
+		_ = f.Close()
 		return nil, fmt.Errorf("reading transcript info: %w", err)
 	}
 	if after.Mode&unix.S_IFMT != unix.S_IFREG {
-		_ = unix.Close(fd)
+		_ = f.Close()
 		return nil, ErrNotRegular
 	}
 	if after.Dev != before.Dev || after.Ino != before.Ino {
-		_ = unix.Close(fd)
+		_ = f.Close()
 		return nil, ErrOutsideRoots // swapped between the check and the open
 	}
-	return os.NewFile(uintptr(fd), full), nil
+	if afterWalk != nil {
+		afterWalk()
+	}
+	if !stillAt(full, after) {
+		_ = f.Close()
+		return nil, ErrOutsideRoots // a directory moved out of the roots
+	}
+	return f, nil
+}
+
+// stillAt reports whether a fresh anchored walk finds the file with want's
+// device and inode at full.
+func stillAt(full string, want unix.Stat_t) bool {
+	dir, name, err := walkToParent(full)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(dir) }()
+	var now unix.Stat_t
+	if err := unix.Fstatat(dir, name, &now, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return false
+	}
+	return now.Mode&unix.S_IFMT == unix.S_IFREG && now.Dev == want.Dev && now.Ino == want.Ino
+}
+
+// walkToParent opens the directories of the absolute, symlink-free path
+// full one at a time from "/" with O_DIRECTORY|O_NOFOLLOW and returns the
+// fd of its parent directory (the caller closes it) and its last component.
+func walkToParent(full string) (int, string, error) {
+	if !filepath.IsAbs(full) {
+		return -1, "", ErrOutsideRoots
+	}
+	parts := strings.Split(strings.TrimPrefix(full, string(filepath.Separator)), string(filepath.Separator))
+	name := parts[len(parts)-1]
+	if name == "" || name == "." || name == ".." {
+		return -1, "", ErrOutsideRoots
+	}
+	dir, err := unix.Open(string(filepath.Separator), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, "", fmt.Errorf("opening filesystem root: %w", err)
+	}
+	for _, part := range parts[:len(parts)-1] {
+		if part == "" || part == "." || part == ".." {
+			_ = unix.Close(dir)
+			return -1, "", ErrOutsideRoots
+		}
+		next, err := unix.Openat(dir, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		_ = unix.Close(dir)
+		if err != nil {
+			return -1, "", openError(err)
+		}
+		dir = next
+	}
+	return dir, name, nil
 }
 
 // openError maps an openat failure: a missing component is errMissing; a

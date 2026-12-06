@@ -61,8 +61,13 @@ anything is read or stored, and the error does not include the path:
    regular file; after it, `fstat` must show a regular file with the same
    device and inode. A file swapped between the check and the open is
    refused.
+5. After the open, a second walk from `/` the same way must find that same
+   file (device and inode) at the real path. A root or parent directory
+   renamed out of the roots while the first walk held it open is refused.
+   The file is read only if it was inside a root both when it was opened
+   and after.
 
-A path that fails steps 1, 2, 3 or 4 returns `links.ErrOutsideRoots`. A
+A path that fails steps 1 to 5 returns `links.ErrOutsideRoots`. A
 directory, FIFO, socket or device returns `links.ErrNotRegular`. A missing
 file whose nearest existing parent resolves inside a root returns `(0, 0, nil)`
 as before. The cursor keeps the path as given.
