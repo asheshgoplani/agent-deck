@@ -118,7 +118,9 @@ func readRegular(path string) ([]byte, error) {
 
 // ParseSnapshot decodes and validates one snapshot: schema v1, a box name
 // that looks like a host name, and a taken_at time. Unknown fields are
-// ignored (fields may be added within v1).
+// ignored (fields may be added within v1). Every other string is then
+// held to its privacy class (see sanitize): the file may come from
+// another box or from anyone who can write the fleet directory.
 func ParseSnapshot(data []byte) (*Snapshot, error) {
 	if len(data) > MaxSnapshotBytes {
 		return nil, fmt.Errorf("snapshot larger than %d bytes", MaxSnapshotBytes)
@@ -140,5 +142,6 @@ func ParseSnapshot(data []byte) (*Snapshot, error) {
 	if s.TakenAt.IsZero() {
 		return nil, errors.New("snapshot has no taken_at")
 	}
+	sanitize(&s)
 	return &s, nil
 }

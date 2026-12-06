@@ -60,8 +60,11 @@ func Render(w io.Writer, v *View, f stats.Format) error {
 			fresh = "stale"
 		}
 		high := "-"
-		if x.HighSignals > 0 {
-			high = fmt.Sprintf("%d", x.HighSignals)
+		if n := max(x.SecurityHigh, x.HighSignals); n > 0 {
+			high = fmt.Sprintf("%d", n)
+			if x.HighSignals > 0 {
+				high += fmt.Sprintf(" (%d new)", x.HighSignals)
+			}
 		}
 		rows = append(rows, []string{name, x.Profile, ago(x.TakenAt, now), fresh,
 			fmt.Sprintf("%d", x.Sessions), statusMix(x.ByStatus),

@@ -109,7 +109,20 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
 - `title`, `group` and `branch` are empty unless the box owner
   sets `[observability] snapshot_titles = true`. Even then they pass the
   trace scrubber (API keys, tokens, JWTs, long opaque blobs are redacted)
-  and lose control characters.
+  and lose control characters. The scrubber keeps ordinary words: a title
+  is carried as the deck shows it, and with `sync_title` on that can be
+  the name Claude gave the session, which may echo words of a prompt.
+  Leave `snapshot_titles` off (the default), or lock such titles, if that
+  must not leave the box.
+- Every string is held to its class when the snapshot is written and again
+  when a snapshot file is read: a `metadata` value must be one word of
+  letters, digits and `._:@+/=-` (at most 128 characters) or it becomes
+  `?`; `collect.problems` keeps only `security`, `links` and `retention`;
+  a signal `severity` other than `high`, `warn` or `info` becomes `?`;
+  `project` and owner-redacted text are scrubbed, stripped of control
+  characters and cut to 256 bytes; owner-redacted fields are emptied when
+  `titles_included` is false. So a hand-edited or foreign file cannot put
+  free text into any form of `stats --fleet`, `--json` included.
 
 ```toml
 [observability]
@@ -123,13 +136,16 @@ Reads every regular `*.json` file directly in `<profile>/obs/fleet/` (or
 --json`) and merges them:
 
 - One line per box: profile, age of its snapshot, `fresh` or `stale` (older
-  than 30 minutes), sessions, sessions per status, tokens today and over 7
-  days, estimated 7-day cost, and the count of its active unsafe signals.
+  than 30 minutes, or dated more than 5 minutes in the future), sessions,
+  sessions per status, tokens today and over 7 days, estimated 7-day cost,
+  and the count of high signals its last security run saw, with `(N new)`
+  for the active unsafe ones.
 - A summary line with the totals over every box: boxes, stale boxes,
   sessions, tokens and estimated cost. A box with unknown usage adds
   nothing; if no box knows its usage the totals print `n/a`.
 - An `UNSAFE` block on top with every box's active new high security signal
-  (box, kind, change, first seen); boxes with such a signal sort first.
+  (box, kind, change, first seen); boxes with such a signal sort first,
+  then boxes with any other high signal.
 - A box seen twice (by box name and profile) counts once, the newest
   snapshot winning; this box's live record wins over an old copy of itself.
   The match is by name: a copy of this box stored under another name (an
@@ -151,7 +167,7 @@ record:
 |---|---|
 | `schema`, `generated_at`, `stale_after_seconds` | the view |
 | `unsafe[]` | `box`, `kind`, `severity`, `change`, `first_seen`, `last_seen` |
-| `boxes[]` | `box`, `profile`, `local`, `taken_at`, `age_seconds`, `stale`, `sessions`, `with_usage`, `usage`, `by_status`, `high_signals`, `security_run_at` |
+| `boxes[]` | `box`, `profile`, `local`, `taken_at`, `age_seconds`, `stale`, `sessions`, `with_usage`, `usage`, `by_status`, `high_signals` (active unsafe), `security_high` (all high), `security_run_at` |
 | `totals` | `boxes`, `stale_boxes`, `sessions`, `with_usage`, `without_usage`, `usage` |
 | `problems[]` | `file`, `reason` |
 

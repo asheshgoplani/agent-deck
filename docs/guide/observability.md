@@ -254,7 +254,9 @@ agent-deck stats --fleet --from ~/snapshots --json
   golden test.
 - `stats --fleet` reads local files only (never ssh, never network): one
   line per box with the age of its snapshot, boxes older than 30 minutes
-  marked `stale`, tokens and cost summed over all boxes, and any box's
-  unsafe security signal at the top.
+  marked `stale`, tokens and cost summed over all boxes, any box's
+  unsafe security signal at the top and boxes with a high signal first.
+  Snapshot files are checked field by field when read, so a foreign file
+  cannot put free text into the view.
 - Copying the snapshots between boxes is up to you; the reference shows a
   forced-command ssh key that can only print the snapshot.

@@ -195,3 +195,45 @@ func TestFleetPerf10Boxes200Sessions(t *testing.T) {
 	}
 	require.Lessf(t, elapsed, budget, "fleet view took %s", elapsed)
 }
+
+// A box whose high signal is older than the alert window (so not in the
+// UNSAFE block) still sorts first and shows its high count.
+func TestFleetStoredHighSignalSortsFirst(t *testing.T) {
+	a := boxSnapshot("boxa", testNow, 1, false)
+	b := boxSnapshot("boxb", testNow, 1, false)
+	b.Security = &fleet.SnapshotSecurity{High: 2}
+	v := fleet.Merge(nil, []*fleet.Snapshot{a, b}, nil, testNow, fleet.DefaultStaleAfter)
+	require.Equal(t, "boxb", v.Boxes[0].Box)
+	require.Equal(t, 2, v.Boxes[0].SecurityHigh)
+	require.Equal(t, 0, v.Boxes[0].HighSignals)
+	var text bytes.Buffer
+	require.NoError(t, fleet.Render(&text, v, stats.FormatText))
+	lines := strings.Split(text.String(), "\n")
+	var row string
+	for _, l := range lines {
+		if strings.HasPrefix(l, "boxb") {
+			row = l
+		}
+	}
+	require.True(t, strings.HasSuffix(strings.TrimSpace(row), "2"), "high column: %q", row)
+
+	// A new high signal still outranks a stored one.
+	c := boxSnapshot("boxc", testNow, 1, true)
+	v = fleet.Merge(nil, []*fleet.Snapshot{a, b, c}, nil, testNow, fleet.DefaultStaleAfter)
+	require.Equal(t, []string{"boxc", "boxb", "boxa"}, []string{v.Boxes[0].Box, v.Boxes[1].Box, v.Boxes[2].Box})
+}
+
+// A snapshot dated in the future (box clock ahead, or a crafted file) is
+// not fresh.
+func TestFleetFutureSnapshotIsStale(t *testing.T) {
+	ahead := boxSnapshot("boxa", testNow.Add(2*time.Hour), 1, false)
+	near := boxSnapshot("boxb", testNow.Add(30*time.Second), 1, false)
+	v := fleet.Merge(nil, []*fleet.Snapshot{ahead, near}, nil, testNow, fleet.DefaultStaleAfter)
+	byName := map[string]fleet.Box{}
+	for _, b := range v.Boxes {
+		byName[b.Box] = b
+	}
+	require.True(t, byName["boxa"].Stale)
+	require.False(t, byName["boxb"].Stale, "small clock skew is tolerated")
+	require.Equal(t, 1, v.Totals.StaleBoxes)
+}

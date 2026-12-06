@@ -25,7 +25,8 @@ type Options struct {
 // hold prompt text); it copies title, group and branch only if o.Titles,
 // and then only through the trace scrubber; project paths are reduced by
 // ProjectClass; links keep repo and number (no URL); security signals keep
-// kind, severity, change and times (no key, no metadata).
+// kind, severity, change and times (no key, no metadata). Last, every
+// string is held to its privacy class (see sanitize).
 func FromReport(r *stats.Report, o Options) *Snapshot {
 	s := &Snapshot{
 		Schema:         SnapshotSchemaV1,
@@ -63,6 +64,7 @@ func FromReport(r *stats.Report, o Options) *Snapshot {
 		}
 		s.Security = out
 	}
+	sanitize(s)
 	return s
 }
 

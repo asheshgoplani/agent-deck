@@ -17,6 +17,11 @@ const ViewSchemaV1 = "agent-deck.fleet/v1"
 // DefaultStaleAfter is the age past which a box's snapshot is stale.
 const DefaultStaleAfter = 30 * time.Minute
 
+// MaxClockSkew is how far in the future a snapshot's taken_at may be and
+// still count as fresh (box clocks differ a little); further ahead it is
+// stale, since its age cannot be known.
+const MaxClockSkew = 5 * time.Minute
+
 // View is the merged fleet record.
 type View struct {
 	Schema            string        `json:"schema"`
@@ -41,7 +46,10 @@ type Box struct {
 	Usage      Usage         `json:"usage"`
 	ByStatus   []StatusCount `json:"by_status"`
 	// HighSignals counts the box's active unsafe (new high) signals.
-	HighSignals   int        `json:"high_signals"`
+	HighSignals int `json:"high_signals"`
+	// SecurityHigh counts every high signal the box's last security run
+	// saw, new or not.
+	SecurityHigh  int        `json:"security_high"`
 	SecurityRunAt *time.Time `json:"security_run_at,omitempty"`
 }
 
@@ -110,8 +118,10 @@ func problemReason(err error) string {
 // Merge builds the fleet view of the local snapshot (nil when there is
 // none) and the others. A box (box name and profile) seen more than once
 // counts once, its newest snapshot winning; the local one wins a tie. A
-// snapshot older than staleAfter is stale. Unsafe signals of every box
-// head the view; boxes with unsafe signals come first, then by name.
+// snapshot older than staleAfter, or dated more than MaxClockSkew in the
+// future, is stale. Unsafe signals of every box head the view; boxes with
+// unsafe signals come first, then boxes with any high signal, then by
+// name.
 func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time.Time, staleAfter time.Duration) *View {
 	if staleAfter <= 0 {
 		staleAfter = DefaultStaleAfter
@@ -159,7 +169,7 @@ func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time
 			Local:      p.local,
 			TakenAt:    s.TakenAt.UTC(),
 			AgeSeconds: int64(age / time.Second),
-			Stale:      age > staleAfter,
+			Stale:      age > staleAfter || age < -MaxClockSkew,
 			Sessions:   s.Totals.Sessions,
 			WithUsage:  s.Totals.WithUsage,
 			Usage:      s.Totals.Usage,
@@ -167,6 +177,7 @@ func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time
 		}
 		if sec := s.Security; sec != nil {
 			b.SecurityRunAt = sec.LastRunAt
+			b.SecurityHigh = max(sec.High, 0)
 			for _, u := range sec.Unsafe {
 				if u.Severity != "high" {
 					continue
@@ -202,6 +213,9 @@ func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time
 		a, b := v.Boxes[i], v.Boxes[j]
 		if (a.HighSignals > 0) != (b.HighSignals > 0) {
 			return a.HighSignals > 0
+		}
+		if (a.SecurityHigh > 0) != (b.SecurityHigh > 0) {
+			return a.SecurityHigh > 0
 		}
 		if a.Box != b.Box {
 			return a.Box < b.Box
