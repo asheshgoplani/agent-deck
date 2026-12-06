@@ -43,12 +43,14 @@ func isPseudoRecord(fields []string) bool {
 	return false
 }
 
-// multiplexerHost matches the exact pseudo-host a terminal multiplexer
-// writes for a window: tmux "tmux(<pid>).%<pane>" and GNU screen
-// "<host>:S.<window>". Only these exact shapes are local: a prefix match
-// would let a remote host whose reverse DNS starts with "screen" or
-// "tmux(" hide its login (host names cannot contain ':').
-var multiplexerHost = regexp.MustCompile(`^tmux\([0-9]+\)\.%[0-9]+$|:S\.[0-9]+$`)
+// multiplexerHost matches the exact pseudo-host tmux writes for a window,
+// "tmux(<pid>).%<pane>". GNU screen writes "<origin>:S.<window>": from a
+// local tty or display the origin starts with ':' (":pts/1:S.0") and
+// isRemoteHost already treats it as local; from a remote session the origin
+// is that remote host, a remote source. Only the exact tmux shape is
+// matched: a prefix or suffix match would let a remote host whose reverse
+// DNS starts with "screen" or "tmux(" (or ends in ":S.<n>") hide its login.
+var multiplexerHost = regexp.MustCompile(`^tmux\([0-9]+\)\.%[0-9]+$`)
 
 // Logins returns the remote logins recorded since env.Since, one signal per
 // login: user, source class (never the address itself) and time. Linux runs
