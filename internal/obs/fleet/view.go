@@ -263,9 +263,9 @@ func Merge(local *Snapshot, others []*Snapshot, problems []LoadProblem, now time
 		if b.Stale {
 			v.Totals.StaleBoxes++
 		}
-		v.Totals.Sessions += s.Totals.Sessions
-		v.Totals.WithUsage += s.Totals.WithUsage
-		v.Totals.WithoutUsage += s.Totals.WithoutUsage
+		v.Totals.Sessions = satAddInt(v.Totals.Sessions, s.Totals.Sessions)
+		v.Totals.WithUsage = satAddInt(v.Totals.WithUsage, s.Totals.WithUsage)
+		v.Totals.WithoutUsage = satAddInt(v.Totals.WithoutUsage, s.Totals.WithoutUsage)
 		if s.Totals.Usage.Known {
 			v.Totals.Usage.Known = true
 			today = addTokens(today, s.Totals.Usage.Today)
@@ -318,6 +318,9 @@ func addTokens(sum, w *Tokens) *Tokens {
 	sum.UnpricedTokens = satAdd(sum.UnpricedTokens, w.UnpricedTokens)
 	return sum
 }
+
+// satAddInt adds two counts (each >= 0 after Validate) without wrapping.
+func satAddInt(a, b int) int { return int(satAdd(int64(a), int64(b))) }
 
 func satAdd(a, b int64) int64 {
 	c := a + b

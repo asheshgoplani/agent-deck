@@ -67,6 +67,9 @@ func Render(w io.Writer, v *View, f stats.Format) error {
 			continue
 		}
 		high := "-"
+		if x.SecurityRunAt == nil {
+			high = na // never probed: unknown, not clean
+		}
 		if n := max(x.SecurityHigh, x.HighSignals); n > 0 {
 			high = fmt.Sprintf("%d", n)
 			if x.HighSignals > 0 {

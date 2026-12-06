@@ -163,7 +163,8 @@ reason (`local_build_failed`, or the allow-list's reason); a cached
   than 30 minutes, or dated more than 5 minutes in the future), sessions,
   sessions per status, tokens today and over 7 days, estimated 7-day cost,
   and the count of high signals its last security run saw, with `(N new)`
-  for the active unsafe ones.
+  for the active unsafe ones (`-` when that run found none, `n/a` when the
+  box has never been probed).
 - A summary line with the totals over every box: boxes, stale boxes,
   sessions, tokens and estimated cost. A box with unknown usage adds
   nothing; if no box knows its usage the totals print `n/a`.
