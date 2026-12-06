@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 )
@@ -64,9 +62,6 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-// maxStatsSinceDays bounds since=Nd as the CLI does (100 years).
-const maxStatsSinceDays = 36500
-
 // statsFilterFromQuery reads the CLI's filters from the query string.
 func statsFilterFromQuery(r *http.Request) (stats.Filter, error) {
 	q := r.URL.Query()
@@ -83,26 +78,11 @@ func statsFilterFromQuery(r *http.Request) (stats.Filter, error) {
 	default:
 		return f, fmt.Errorf("all must be true or false")
 	}
-	if v := strings.TrimSpace(q.Get("since")); v != "" {
-		var d time.Duration
-		if days, ok := strings.CutSuffix(v, "d"); ok {
-			n, err := strconv.Atoi(days)
-			if err != nil || n <= 0 || n > maxStatsSinceDays {
-				return f, fmt.Errorf("invalid since %q (use 30m, 24h or 7d)", v)
-			}
-			d = time.Duration(n) * 24 * time.Hour
-		} else {
-			parsed, err := time.ParseDuration(v)
-			if err != nil {
-				return f, fmt.Errorf("invalid since %q (use 30m, 24h or 7d)", v)
-			}
-			d = parsed
-		}
-		if d <= 0 {
-			return f, fmt.Errorf("since %q must be positive", v)
-		}
-		f.Since = d
+	d, err := stats.ParseSince(q.Get("since"))
+	if err != nil {
+		return f, fmt.Errorf("since: %w", err)
 	}
+	f.Since = d
 	return f, nil
 }
 

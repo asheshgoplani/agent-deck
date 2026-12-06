@@ -133,7 +133,7 @@ func TestObservabilityRetentionPolicy(t *testing.T) {
 	// A day count past what a time.Duration holds would wrap (to a small
 	// window for some values, deleting what the user meant to keep); it is
 	// clamped to 100 years instead.
-	century := time.Duration(maxStatsSinceDays) * day
+	century := time.Duration(stats.MaxSinceDays) * day
 	require.Equal(t, retention.Policy{StatusHistory: century, Security: century, Links: century, Trace: century},
 		observabilityRetentionPolicy(session.ObservabilitySettings{StatusHistoryDays: 213504, SecurityDays: 106752, LinksDays: 1 << 40, TraceDays: 36501}))
 }

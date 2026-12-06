@@ -99,8 +99,8 @@ func ensureObsDir(dir string) error {
 // clamped to it: a larger one would overflow time.Duration.
 func observabilityRetentionPolicy(o session.ObservabilitySettings) retention.Policy {
 	days := func(n int) time.Duration {
-		if n > maxStatsSinceDays {
-			n = maxStatsSinceDays
+		if n > stats.MaxSinceDays {
+			n = stats.MaxSinceDays
 		}
 		return time.Duration(n) * 24 * time.Hour
 	}
