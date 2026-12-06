@@ -251,6 +251,32 @@ func TestScanRefusesSwapAfterResolve(t *testing.T) {
 	})
 }
 
+// TestScanRefusesRootSwapAfterResolve: the root directory itself is
+// swapped for a symlink to an outside directory holding a file of the same
+// name after the path was resolved. The open must not follow it.
+func TestScanRefusesRootSwapAfterResolve(t *testing.T) {
+	t.Cleanup(func() { afterResolve = nil })
+	db := openTestDB(t)
+	parent := t.TempDir()
+	root := filepath.Join(parent, "projects")
+	path := fixtureIn(t, root, "claude.jsonl")
+	outsideDir := filepath.Dir(copyFixture(t, "claude.jsonl"))
+	afterResolve = func() {
+		afterResolve = nil
+		if err := os.Rename(root, root+".moved"); err != nil {
+			t.Error(err)
+		}
+		if err := os.Symlink(outsideDir, root); err != nil {
+			t.Error(err)
+		}
+	}
+	_, _, err := Scan(context.Background(), db, []Root{{Tool: "claude", Dir: root}}, Session{ID: "s1", Tool: "claude", TranscriptPath: path})
+	if !errors.Is(err, ErrOutsideRoots) {
+		t.Fatalf("Scan after root swap: err = %v, want ErrOutsideRoots", err)
+	}
+	assertNothingStored(t, db)
+}
+
 func TestTranscriptRoots(t *testing.T) {
 	got := TranscriptRoots([]reader.Root{
 		{Harness: reader.HarnessClaude, Dir: "/h/.claude"},
