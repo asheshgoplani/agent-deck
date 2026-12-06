@@ -1,0 +1,28 @@
+{
+  "sessionId": "g1",
+  "projectHash": "abc",
+  "startTime": "2026-12-01T13:00:00.000Z",
+  "messages": [
+    {
+      "id": "1",
+      "timestamp": "2026-12-01T13:00:01.000Z",
+      "type": "user",
+      "content": "PROMPT-SECRET-7f3a open a PR for the site"
+    },
+    {
+      "id": "2",
+      "timestamp": "2026-12-01T13:00:02.000Z",
+      "type": "gemini",
+      "content": "Opened https://github.com/acme/site/pull/5 for you.",
+      "toolCalls": [
+        {"name": "run_shell_command", "status": "error", "args": {"command": "PROMPT-SECRET-7f3a"}}
+      ]
+    },
+    {
+      "id": "3",
+      "timestamp": "2026-12-01T13:00:03.000Z",
+      "type": "error",
+      "content": "[API Error: 401 Unauthorized] PROMPT-SECRET-7f3a"
+    }
+  ]
+}

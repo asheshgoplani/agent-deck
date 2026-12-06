@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
@@ -265,6 +266,7 @@ func (st *claudeState) message(rec *claudeRecord, off, n int64) {
 		u := rec.Message.Usage
 		if u.InputTokens+u.OutputTokens > 0 {
 			st.fail(st.sink.Usage(Usage{UUID: rec.UUID, MessageID: rec.Message.ID, TS: ts, Model: rec.Message.Model,
+				SessionID: rec.SessionID, CWD: rec.CWD,
 				In: u.InputTokens, Out: u.OutputTokens, CacheR: u.CacheReadInputTokens, CacheW: u.CacheCreationInputTokens}))
 		}
 	} else {
@@ -387,8 +389,46 @@ func (usageSink) ToolCall(ToolCall) error { return nil }
 func (usageSink) Count(Counter, int64)    {}
 func (s *usageSink) Usage(u Usage) error  { s.out = append(s.out, u); return nil }
 
+// claudeSubagentFiles lists the .jsonl transcripts under a session's
+// subagents/ dir, nested ones included, in lexical order per level.
+func claudeSubagentFiles(dir string) []string {
+	entries, err := fsReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var files, dirs []string
+	for _, d := range entries {
+		p := filepath.Join(dir, d.Name())
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			// Never follow a link out of the config dir.
+		case d.IsDir():
+			dirs = append(dirs, p)
+		case d.Type().IsRegular() && filepath.Ext(d.Name()) == ".jsonl":
+			files = append(files, p)
+		}
+	}
+	for _, d := range dirs {
+		files = append(files, claudeSubagentFiles(d)...)
+	}
+	return files
+}
+
+// ScanClaudeSubagentUsage returns the usage of the subagent transcripts of
+// a session whose main transcript is gone (<project>/<session>/subagents/).
+func ScanClaudeSubagentUsage(ctx context.Context, sessionDir string) ([]Usage, error) {
+	var sink usageSink
+	for _, sub := range claudeSubagentFiles(filepath.Join(sessionDir, "subagents")) {
+		if _, err := (Claude{}).Ingest(ctx, SourceRef{Path: sub, IsSidechain: true}, 0, &sink, nil); err != nil {
+			return sink.out, err
+		}
+	}
+	return sink.out, nil
+}
+
 // ScanClaudeUsage returns every assistant usage record in one transcript
-// file and in its subagents/ directory, in file order. It is the one parse
+// file and in its subagents/ directory (nested workflow agents included),
+// in file order. It is the one parse
 // path internal/costs uses, so a transcript is read once per purpose with
 // the same decoder recall indexes with.
 func ScanClaudeUsage(ctx context.Context, path string) ([]Usage, error) {
@@ -397,15 +437,9 @@ func ScanClaudeUsage(ctx context.Context, path string) ([]Usage, error) {
 		return nil, err
 	}
 	subDir := filepath.Join(strings.TrimSuffix(path, ".jsonl"), "subagents")
-	entries, err := fsReadDir(subDir)
-	if err != nil {
-		return sink.out, nil
-	}
-	for _, d := range entries {
-		if d.IsDir() || filepath.Ext(d.Name()) != ".jsonl" {
-			continue
-		}
-		sub := filepath.Join(subDir, d.Name())
+	// Workflow runs keep their agents one level down
+	// (subagents/workflows/<run>/agent-*.jsonl): walk the whole tree.
+	for _, sub := range claudeSubagentFiles(subDir) {
 		if _, err := (Claude{}).Ingest(ctx, SourceRef{Path: sub, IsSidechain: true}, 0, &sink, nil); err != nil {
 			return sink.out, err
 		}

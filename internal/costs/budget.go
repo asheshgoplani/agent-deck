@@ -128,26 +128,27 @@ func (b *BudgetChecker) CheckTx(tx *sql.Tx, sessionID, groupName string, groupSe
 // Check is a convenience for non-transactional checks (e.g., TUI display).
 func (b *BudgetChecker) Check(sessionID, groupName string) BudgetResult {
 	worst := BudgetResult{Action: BudgetActionNone}
+	tz := b.cfg.Timezone
+	if tz == nil {
+		tz = time.Local
+	}
 
 	if b.cfg.DailyLimit > 0 {
-		summary, _ := b.store.TotalToday()
-		r := evaluate(summary.TotalCostMicrodollars, b.cfg.DailyLimit, "daily global limit exceeded")
+		r := evaluate(b.store.DeckTotalSince(startOfDay(tz)), b.cfg.DailyLimit, "daily global limit exceeded")
 		if r.Action > worst.Action {
 			worst = r
 		}
 	}
 
 	if b.cfg.WeeklyLimit > 0 {
-		summary, _ := b.store.TotalThisWeek()
-		r := evaluate(summary.TotalCostMicrodollars, b.cfg.WeeklyLimit, "weekly global limit exceeded")
+		r := evaluate(b.store.DeckTotalSince(startOfWeek(tz)), b.cfg.WeeklyLimit, "weekly global limit exceeded")
 		if r.Action > worst.Action {
 			worst = r
 		}
 	}
 
 	if b.cfg.MonthlyLimit > 0 {
-		summary, _ := b.store.TotalThisMonth()
-		r := evaluate(summary.TotalCostMicrodollars, b.cfg.MonthlyLimit, "monthly global limit exceeded")
+		r := evaluate(b.store.DeckTotalSince(startOfMonth(tz)), b.cfg.MonthlyLimit, "monthly global limit exceeded")
 		if r.Action > worst.Action {
 			worst = r
 		}

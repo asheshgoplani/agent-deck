@@ -3,15 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
-const costsUsage = "Usage: agent-deck costs <sync|summary|recompute|daily|sessions|models|groups|budgets>"
+const costsUsage = "Usage: agent-deck costs <sync|summary|projects|accounts|recompute|daily|sessions|models|groups|budgets>"
 
 func handleCosts(profile string, args []string) {
 	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
@@ -30,15 +33,11 @@ func handleCosts(profile string, args []string) {
 			exitCLI(1)
 		}
 	case "sync":
-		if helpRequested(args[1:]) || (len(args) == 2 && args[1] == "help") {
-			fmt.Println("Usage: agent-deck costs sync")
-			return
-		}
-		if len(args) != 1 {
-			fmt.Fprintln(os.Stderr, "Usage: agent-deck costs sync")
-			exitCLI(1)
-		}
-		handleCostsSync(profile)
+		handleCostsSync(profile, args[1:])
+	case "projects":
+		handleCostsUsageBy(profile, costs.DimProject, args[1:])
+	case "accounts":
+		handleCostsUsageBy(profile, costs.DimAccount, args[1:])
 	case "summary":
 		handleCostsSummary(profile, args[1:])
 	case "recompute":
@@ -87,7 +86,35 @@ func newPricerFromConfig() *costs.Pricer {
 	return costs.NewPricer(pricerCfg)
 }
 
-func handleCostsSync(profile string) {
+const costsSyncUsage = "Usage: agent-deck costs sync [--days N]"
+
+// handleCostsSync records the token use of every Claude transcript of every
+// account on this machine (deck sessions and plain claude runs alike),
+// reading transcripts only. Re-runs add only new messages.
+func handleCostsSync(profile string, args []string) {
+	fs := flag.NewFlagSet("costs sync", flag.ContinueOnError)
+	days := fs.Int("days", 30, "only transcripts changed in the last N days (0: all)")
+	fs.Usage = func() {
+		fmt.Println(costsSyncUsage)
+		fmt.Println()
+		fmt.Println("Reads the Claude transcripts of every config dir (~/.claude, ~/.claude-<slot>,")
+		fmt.Println("configured account slots) and records input, output, cache read and cache write")
+		fmt.Println("tokens per message, model, session, project and account. Read-only on transcripts.")
+	}
+	if len(args) == 1 && args[0] == "help" {
+		fs.Usage()
+		return
+	}
+	if err := parseCLIFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		exitCLI(1)
+	}
+	if fs.NArg() > 0 || *days < 0 {
+		fmt.Fprintln(os.Stderr, costsSyncUsage)
+		exitCLI(1)
+	}
 	costStore, storage := openCostStore(profile)
 	defer storage.Close()
 	pricer := newPricerFromConfig()
@@ -97,38 +124,186 @@ func handleCostsSync(profile string) {
 		fmt.Fprintf(os.Stderr, "Error: failed to load sessions: %v\n", err)
 		exitCLI(1)
 	}
-
-	var syncSessions []costs.SyncSession
+	owners := map[string]string{}
 	for _, inst := range instances {
-		if inst.Tool != "claude" || inst.ClaudeSessionID == "" {
-			continue
+		if inst.Tool == "claude" && inst.ClaudeSessionID != "" {
+			owners[inst.ClaudeSessionID] = inst.ID
 		}
-		syncSessions = append(syncSessions, costs.SyncSession{
-			InstanceID:      inst.ID,
-			ClaudeSessionID: inst.ClaudeSessionID,
-			ProjectPath:     inst.ProjectPath,
-			Tool:            inst.Tool,
-		})
 	}
-
-	if len(syncSessions) == 0 {
-		fmt.Println("No Claude sessions found to sync.")
+	home, _ := os.UserHomeDir()
+	roots := costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
+	if len(roots) == 0 {
+		fmt.Println("No Claude transcripts found.")
 		return
 	}
-
-	fmt.Printf("Syncing cost data for %d Claude session(s)...\n", len(syncSessions))
-	result := costs.SyncFromTranscripts(costStore, pricer, syncSessions)
+	opts := costs.SyncAllOptions{Instances: owners}
+	window := "all time"
+	if *days > 0 {
+		opts.Since = time.Now().AddDate(0, 0, -*days)
+		window = fmt.Sprintf("last %d days", *days)
+	}
+	fmt.Printf("Syncing token usage from %d Claude config dir(s), %s...\n", len(roots), window)
+	result := costs.SyncAllTranscripts(context.Background(), costStore, pricer, roots, opts)
 
 	fmt.Printf("\nResults:\n")
-	fmt.Printf("  Sessions scanned: %d\n", result.SessionsScanned)
-	fmt.Printf("  Events imported:  %d\n", result.EventsImported)
-	fmt.Printf("  Events skipped:   %d (already tracked)\n", result.EventsSkipped)
+	fmt.Printf("  Transcripts scanned: %d\n", result.SessionsScanned)
+	fmt.Printf("  Messages imported:   %d\n", result.EventsImported)
+	fmt.Printf("  Messages skipped:    %d (already tracked)\n", result.EventsSkipped)
 	if len(result.Errors) > 0 {
-		fmt.Printf("  Errors:           %d\n", len(result.Errors))
-		for _, e := range result.Errors {
+		fmt.Printf("  Errors:              %d\n", len(result.Errors))
+		for i, e := range result.Errors {
+			if i == 10 {
+				fmt.Printf("    ... %d more\n", len(result.Errors)-10)
+				break
+			}
 			fmt.Printf("    - %s\n", e)
 		}
 	}
+}
+
+// handleCostsUsageBy prints token use per project or per account.
+func handleCostsUsageBy(profile string, dim costs.UsageDim, args []string) {
+	name := string(dim) + "s"
+	fs := flag.NewFlagSet("costs "+name, flag.ContinueOnError)
+	days := fs.Int("days", 7, "last N days (0: all)")
+	limit := fs.Int("limit", 0, "show at most N rows (0: all)")
+	jsonOutput := fs.Bool("json", false, "Output as JSON")
+	fs.Usage = func() {
+		fmt.Printf("Usage: agent-deck costs %s [--days N] [--limit N] [--json]\n\n", name)
+		fmt.Printf("Tokens per %s (input, output, cache read, cache write) and an estimated cost\n", dim)
+		fmt.Println("at API list prices. Subscription logins are not billed per token: read the")
+		fmt.Println("estimate as API-equivalent spend. Run `agent-deck costs sync` first.")
+	}
+	if len(args) == 1 && args[0] == "help" {
+		fs.Usage()
+		return
+	}
+	if err := parseCLIFlags(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		exitCLI(1)
+	}
+	if fs.NArg() > 0 || *days < 0 || *limit < 0 {
+		fs.Usage()
+		exitCLI(1)
+	}
+	costStore, storage := openCostStore(profile)
+	defer storage.Close()
+	pricer := newPricerFromConfig()
+	var since time.Time
+	if *days > 0 {
+		since = time.Now().AddDate(0, 0, -*days)
+	}
+	rows, err := costStore.UsageBy(dim, since, pricer)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		exitCLI(1)
+	}
+	if *limit > 0 && len(rows) > *limit {
+		rows = rows[:*limit]
+	}
+	limits := map[string]string{}
+	if dim == costs.DimAccount {
+		limits = claudeLimitsByAccount()
+	}
+	if *jsonOutput {
+		type rowJSON struct {
+			costs.UsageTotal
+			TotalTokens    int64  `json:"total_tokens"`
+			BillableTokens int64  `json:"input_output_cache_write_tokens"`
+			Limits         string `json:"limits,omitempty"`
+		}
+		out := struct {
+			Dimension string    `json:"dimension"`
+			Days      int       `json:"days"`
+			Rows      []rowJSON `json:"rows"`
+		}{Dimension: string(dim), Days: *days, Rows: []rowJSON{}}
+		for _, r := range rows {
+			out.Rows = append(out.Rows, rowJSON{UsageTotal: r, TotalTokens: r.TotalTokens(), BillableTokens: r.BillableTokens(), Limits: limits[r.Key]})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(out)
+		return
+	}
+	if len(rows) == 0 {
+		fmt.Println("No token usage recorded. Run `agent-deck costs sync` first.")
+		return
+	}
+	window := "all time"
+	if *days > 0 {
+		window = fmt.Sprintf("last %d days", *days)
+	}
+	fmt.Printf("Tokens by %s, %s (est. $ = API list price; subscriptions are not billed per token)\n\n", dim, window)
+	fmt.Printf("%-44s %9s %9s %9s %9s %9s %10s %5s", strings.ToUpper(string(dim)), "INPUT", "OUTPUT", "CACHE-R", "CACHE-W", "TOTAL", "EST. $", "SESS")
+	if dim == costs.DimAccount {
+		fmt.Printf("  %s", "LIMITS")
+	}
+	fmt.Println()
+	for _, r := range rows {
+		est := costs.FormatUSD(r.CostMicrodollars)
+		if r.UnpricedTokens > 0 {
+			est += "*"
+		}
+		fmt.Printf("%-44s %9s %9s %9s %9s %9s %10s %5d", shortenKey(r.Key, 44),
+			costs.FormatTokens(r.InputTokens), costs.FormatTokens(r.OutputTokens),
+			costs.FormatTokens(r.CacheReadTokens), costs.FormatTokens(r.CacheWriteTokens),
+			costs.FormatTokens(r.TotalTokens()), est, r.Sessions)
+		if dim == costs.DimAccount {
+			l := limits[r.Key]
+			if l == "" {
+				l = "- (agent-deck limits)"
+			}
+			fmt.Printf("  %s", l)
+		}
+		fmt.Println()
+	}
+	for _, r := range rows {
+		if r.UnpricedTokens > 0 {
+			fmt.Println("\n* the estimate leaves out tokens of models with no known price (set [costs.pricing.overrides]).")
+			break
+		}
+	}
+}
+
+// claudeLimitsByAccount renders each Claude account slot's 5h/7d used % from
+// the quota cache, keyed by the account name costs uses (config dir slot).
+func claudeLimitsByAccount() map[string]string {
+	out := map[string]string{}
+	cfg, _ := session.LoadUserConfig()
+	// Same consent as `agent-deck limits`: off unless [macapp] plugins.
+	if cfg == nil || !cfg.Macapp.Plugins {
+		return out
+	}
+	now := time.Now()
+	for _, acc := range claudeLimits(cfg, now) {
+		if acc.ConfigDir == "" {
+			continue
+		}
+		var parts []string
+		for _, w := range acc.Windows {
+			if w.Expired {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("%s %.0f%%", w.Window, w.UsedPct))
+		}
+		if len(parts) > 0 {
+			out[costs.AccountForConfigDir(session.ExpandPath(acc.ConfigDir))] = strings.Join(parts, " ")
+		}
+	}
+	return out
+}
+
+// shortenKey keeps the tail of a long project path, where its name is.
+func shortenKey(k string, n int) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(k, home+"/") {
+		k = "~" + strings.TrimPrefix(k, home)
+	}
+	if len(k) <= n {
+		return k
+	}
+	return "..." + k[len(k)-(n-3):]
 }
 
 func handleCostsSummary(profile string, args []string) {
@@ -164,17 +339,32 @@ func handleCostsSummary(profile string, args []string) {
 			"events_today":                 today.EventCount,
 			"events_this_week":             week.EventCount,
 			"events_this_month":            month.EventCount,
+			"tokens_today":                 tokenTotal(today),
+			"tokens_this_week":             tokenTotal(week),
+			"tokens_this_month":            tokenTotal(month),
 		}
 		enc := json.NewEncoder(os.Stdout)
 		_ = enc.Encode(payload)
 		return
 	}
 
-	fmt.Printf("Cost Summary:\n")
-	fmt.Printf("  Today:      %s (%d events)\n", costs.FormatUSD(today.TotalCostMicrodollars), today.EventCount)
-	fmt.Printf("  This week:  %s (%d events)\n", costs.FormatUSD(week.TotalCostMicrodollars), week.EventCount)
-	fmt.Printf("  This month: %s (%d events)\n", costs.FormatUSD(month.TotalCostMicrodollars), month.EventCount)
-	fmt.Printf("  Projected:  %s/mo\n", costs.FormatUSD(projected))
+	if today.EventCount+week.EventCount+month.EventCount == 0 {
+		fmt.Println("No token usage recorded yet. Run `agent-deck costs sync` to read the")
+		fmt.Println("Claude transcripts of every account on this machine.")
+		return
+	}
+	tok := func(c costs.CostSummary) string {
+		total := c.TotalInputTokens + c.TotalOutputTokens + c.TotalCacheReadTokens + c.TotalCacheWriteTokens
+		return fmt.Sprintf("%s tokens (in %s, out %s, cache read %s, cache write %s)", costs.FormatTokens(total),
+			costs.FormatTokens(c.TotalInputTokens), costs.FormatTokens(c.TotalOutputTokens),
+			costs.FormatTokens(c.TotalCacheReadTokens), costs.FormatTokens(c.TotalCacheWriteTokens))
+	}
+	fmt.Printf("Token Summary (est. $ at API list prices; subscription logins are not billed per token):\n")
+	fmt.Printf("  Today:      %s, est. %s (%d messages)\n", tok(today), costs.FormatUSD(today.TotalCostMicrodollars), today.EventCount)
+	fmt.Printf("  This week:  %s, est. %s (%d messages)\n", tok(week), costs.FormatUSD(week.TotalCostMicrodollars), week.EventCount)
+	fmt.Printf("  This month: %s, est. %s (%d messages)\n", tok(month), costs.FormatUSD(month.TotalCostMicrodollars), month.EventCount)
+	fmt.Printf("  Projected:  est. %s/mo\n", costs.FormatUSD(projected))
+	fmt.Println("  Per project: agent-deck costs projects   Per account: agent-deck costs accounts")
 
 	top, _ := costStore.TopSessionsByCost(5)
 	if len(top) > 0 {
@@ -195,6 +385,11 @@ func handleCostsSummary(profile string, args []string) {
 			fmt.Printf("  %-30s %s\n", model, costs.FormatUSD(cost))
 		}
 	}
+}
+
+// tokenTotal is input + output + cache read + cache write.
+func tokenTotal(c costs.CostSummary) int64 {
+	return c.TotalInputTokens + c.TotalOutputTokens + c.TotalCacheReadTokens + c.TotalCacheWriteTokens
 }
 
 func handleCostsRecompute(profile string, args []string) {
