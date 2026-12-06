@@ -375,3 +375,17 @@ func TestLiveSecurityView(t *testing.T) {
 		t.Fatalf("security JSON does not round-trip: %v", err)
 	}
 }
+
+// With the link tables present but empty (nothing has scanned transcripts
+// yet), the errors view says what fills them instead of only "none".
+func TestErrorsViewExplainsEmptyTables(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	tdb, _ := traceFixture(t, func(*sql.DB) {})
+	r := buildWith(t, db, tdb, nil)
+	for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown} {
+		out := render(t, r, "errors", f)
+		if !strings.Contains(out, "stats collect") {
+			t.Fatalf("errors view with empty link tables does not say they are filled by stats collect:\n%s", out)
+		}
+	}
+}
