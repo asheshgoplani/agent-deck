@@ -211,3 +211,26 @@ func TestIsRemoteHostIPv6IsNotAnXDisplay(t *testing.T) {
 		}
 	}
 }
+
+// Usernames from `last` and process names from /proc/<pid>/comm or lsof
+// are command output a local user can shape: no control runes reach a
+// signal, and their length is bounded.
+func TestCommandOutputLabelsAreSanitized(t *testing.T) {
+	evil := "ev\x1b[2Jil‮" + strings.Repeat("x", 200)
+	out := evil + "   pts/3        203.0.113.7      Sun Dec  6 09:00:00 2026   still logged in\n"
+	logins := parseLast([]byte(out), time.UTC, now, time.Time{})
+	if len(logins) != 1 {
+		t.Fatalf("want one login, got %v", keysOf(logins))
+	}
+	s := portSignal("tcp", ClassAny, 8080, evil)
+	for _, field := range []string{logins[0].Meta.User, logins[0].Key, s.Meta.Process} {
+		if len(field) > 128 {
+			t.Errorf("label not bounded: %d bytes", len(field))
+		}
+		for _, r := range field {
+			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+				t.Errorf("label %q carries control rune %U", field, r)
+			}
+		}
+	}
+}
