@@ -49,7 +49,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.42" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.43" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
