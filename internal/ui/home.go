@@ -3782,6 +3782,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// fetch says.
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
 		}
+		if session.IsRemoteTimedOut(msg.err) {
+			// The deadline expired while the remote may have been
+			// half-way through kill-then-unlink: not a failure.
+			return h, h.remoteOutcomeSlow(msg.remoteName)
+		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to delete '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
 			return h, nil
@@ -3798,6 +3803,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// fetch says.
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
 		}
+		if session.IsRemoteTimedOut(msg.err) {
+			return h, h.remoteOutcomeSlow(msg.remoteName)
+		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to remove '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
 			return h, nil
@@ -3811,6 +3819,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.noteRemoteActionSettled(msg.remoteName)
 		if session.IsRemoteInterrupted(msg.err) {
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
+		}
+		if session.IsRemoteTimedOut(msg.err) {
+			// A close that was already delivering its kill is not a
+			// failure either; the listing decides.
+			return h, h.remoteOutcomeSlow(msg.remoteName)
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to close '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
@@ -3828,6 +3841,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.noteRemoteActionSettled(msg.remoteName)
 		if session.IsRemoteInterrupted(msg.err) {
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
+		}
+		if session.IsRemoteTimedOut(msg.err) {
+			return h, h.remoteOutcomeSlow(msg.remoteName)
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to %s '%s' on %s: %w", verb, msg.title, msg.remoteName, msg.err))
@@ -3851,6 +3867,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.noteRemoteActionSettled(msg.remoteName)
 		if session.IsRemoteInterrupted(msg.err) {
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
+		}
+		if session.IsRemoteTimedOut(msg.err) {
+			// The kill and the respawn are one remote operation; a local
+			// deadline in the middle of it is not a failed restart.
+			return h, h.remoteOutcomeSlow(msg.remoteName)
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to restart '%s' on %s: %w", msg.title, msg.remoteName, msg.err))

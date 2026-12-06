@@ -641,6 +641,15 @@ func (h *Home) remoteOutcomeUnknown(remoteName string) tea.Cmd {
 	return h.fetchRemoteSessions
 }
 
+// remoteOutcomeSlow reports a mutating remote action whose local deadline
+// expired before the remote answered. SSHRunner.Run never ends a mutating verb
+// remotely at the deadline, so the command may have run on the host already:
+// like a dropped connection, the row stays and the refreshed listing decides.
+func (h *Home) remoteOutcomeSlow(remoteName string) tea.Cmd {
+	h.setError(fmt.Errorf("on %s: no reply before the deadline; refreshing (the action may still have run)", remoteName))
+	return h.fetchRemoteSessions
+}
+
 // noteRemoteActionSettled records that remote just confirmed a user action.
 func (h *Home) noteRemoteActionSettled(remoteName string) {
 	if h.remoteActionSettled == nil {
