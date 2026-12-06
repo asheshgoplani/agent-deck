@@ -21,7 +21,18 @@ var edBlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-ed25519", []byte(str
 
 // tinyRSABlob is the shortest blob that passes the type check, short enough
 // that the comment truncation alone cannot hide it.
-var tinyRSABlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))
+var tinyRSABlob = base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa", []byte{1}))
+
+// rsaRaw, skRaw and rsaCertRaw are blobs that sshd also accepts under the
+// signature-algorithm names rsa-sha2-256/512, webauthn-sk-... and
+// rsa-sha2-*-cert-v01.
+var (
+	rsaRaw     = keyBlob("ssh-rsa", []byte{1, 0, 1}, []byte(strings.Repeat("\x7e", 64)))
+	skRaw      = keyBlob("sk-ecdsa-sha2-nistp256@openssh.com", []byte("nistp256"), []byte(strings.Repeat("\x04", 65)), []byte("ssh:"))
+	rsaCertRaw = keyBlob("ssh-rsa-cert-v01@openssh.com", []byte(strings.Repeat("\x01", 32)))
+	edRaw      = keyBlob("ssh-ed25519", []byte(strings.Repeat("\x22", 32)))
+	rsaB64     = base64.StdEncoding.EncodeToString(rsaRaw)
+)
 
 type keyLineCase struct {
 	name    string
@@ -29,6 +40,7 @@ type keyLineCase struct {
 	ok      bool
 	forced  bool
 	comment string
+	fp      []byte // blob whose fingerprint must be reported, when set
 }
 
 func keyLineCases() []keyLineCase {
@@ -67,6 +79,14 @@ func keyLineCases() []keyLineCase {
 		{name: "escaped quote hides the key", line: `environment="A=\\",command=",no-pty ` + k, ok: true},
 		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: "[key]"},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
+		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
+		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: "c", fp: rsaRaw},
+		{name: "rsa-sha2-256 name with options", line: `command="x" rsa-sha2-256 ` + rsaB64, ok: true, forced: true, fp: rsaRaw},
+		{name: "webauthn sk name", line: "webauthn-sk-ecdsa-sha2-nistp256@openssh.com " + base64.StdEncoding.EncodeToString(skRaw), ok: true, fp: skRaw},
+		{name: "rsa-sha2-512 cert name", line: "rsa-sha2-512-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(rsaCertRaw), ok: true, fp: rsaCertRaw},
+		{name: "vertical tab inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\v" + edBlob[20:] + " c", ok: true, comment: "c", fp: edRaw},
+		{name: "form feed and CR inside the blob", line: "ssh-ed25519 " + edBlob[:24] + "\f\r" + edBlob[24:], ok: true, fp: edRaw},
+		{name: "vertical tab before the comment", line: k + "\vc", ok: false},
 		{name: "blob of another type", line: "ssh-rsa " + edBlob},
 		{name: "escape sequence in key type", line: "ecdsa-sha2-\x1b[2J " + base64.StdEncoding.EncodeToString(keyBlob("ecdsa-sha2-\x1b[2J"))},
 	}
@@ -87,6 +107,9 @@ func TestParseAuthorizedKeyLineHostileInput(t *testing.T) {
 			}
 			if got.comment != c.comment {
 				t.Errorf("comment: want %q, got %q", c.comment, got.comment)
+			}
+			if c.fp != nil && got.fingerprint != fingerprint(c.fp) {
+				t.Errorf("fingerprint: want %s, got %s", fingerprint(c.fp), got.fingerprint)
 			}
 			checkNoKeyMaterial(t, c.line, got)
 		})
@@ -272,5 +295,31 @@ func TestSecretFilesUnreadableSourceIsReported(t *testing.T) {
 
 	if got, err := SecretFiles(Env{Home: t.TempDir(), ConfigDirs: []string{filepath.Join(t.TempDir(), "missing")}}); err != nil || len(got) != 0 {
 		t.Errorf("missing files and dirs: want clean result, got %v, %v", got, err)
+	}
+}
+
+// sshd's default AuthorizedKeysFile is ".ssh/authorized_keys
+// .ssh/authorized_keys2": a key only in the second file is a key too, and a
+// key unrestricted in either file is unrestricted.
+func TestAuthorizedKeys2IsRead(t *testing.T) {
+	home := t.TempDir()
+	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys"), `command="x" ssh-ed25519 `+edBlob+" one\n", 0o600)
+	writeFile(t, filepath.Join(home, ".ssh", "authorized_keys2"), "ssh-ed25519 "+edBlob+" one-again\nssh-rsa "+rsaB64+" two\n", 0o600)
+
+	got, err := AuthorizedKeys(Env{Home: home})
+	if err != nil {
+		t.Fatalf("AuthorizedKeys: %v", err)
+	}
+	m := byKey(got)
+	ed, ok := m["authorized_key|"+fingerprint(edRaw)]
+	if !ok || ed.Meta.ForcedCommand == nil || *ed.Meta.ForcedCommand {
+		t.Errorf("ed25519 key unrestricted in authorized_keys2: want forced false, got %+v", ed.Meta)
+	}
+	rsa, ok := m["authorized_key|"+fingerprint(rsaRaw)]
+	if !ok || rsa.Meta.Path != "~/.ssh/authorized_keys2" {
+		t.Errorf("key only in authorized_keys2: want it reported with its path, got %v", keysOf(got))
+	}
+	if len(got) != 2 {
+		t.Errorf("want 2 keys, got %v", keysOf(got))
 	}
 }
