@@ -14,7 +14,8 @@
   </details>
   {{- end }}
   <ul class="flat">
-    <li><a href="/changelog/">Changelog</a></li>
-    <li><a href="/contributing/">Contributing</a></li>
+    <li><a href="/notes/"{{ if hasPrefix $cur.RelPermalink "/notes/" }} aria-current="page"{{ end }}>Notes</a></li>
+    <li><a href="/changelog/"{{ if eq $cur.RelPermalink "/changelog/" }} aria-current="page"{{ end }}>Changelog</a></li>
+    <li><a href="/contributing/"{{ if eq $cur.RelPermalink "/contributing/" }} aria-current="page"{{ end }}>Contributing</a></li>
   </ul>
 </nav>
