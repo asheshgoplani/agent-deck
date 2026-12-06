@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -380,4 +381,41 @@ func TestLocalRecordOwnsItsBox(t *testing.T) {
 	v.AddLocalError("boxa", "default", fleet.ReasonLocalBuildFailed)
 	require.Len(t, v.Boxes, 2)
 	require.Equal(t, 2, v.Totals.Sessions, "a copy of the failed local box was counted")
+}
+
+// Session counts from hostile files cannot wrap the fleet total negative:
+// it saturates like the token sums.
+func TestFleetSessionTotalsSaturate(t *testing.T) {
+	a := boxSnapshot("boxa", testNow, 0, false)
+	b := boxSnapshot("boxb", testNow, 0, false)
+	a.Totals.Sessions = math.MaxInt64 - 1
+	b.Totals.Sessions = math.MaxInt64 - 1
+	a.Totals.WithUsage, b.Totals.WithUsage = math.MaxInt64, math.MaxInt64
+	v := fleet.Merge(nil, []*fleet.Snapshot{a, b}, nil, testNow, fleet.DefaultStaleAfter)
+	require.Equal(t, math.MaxInt64, v.Totals.Sessions)
+	require.Equal(t, math.MaxInt64, v.Totals.WithUsage)
+}
+
+// A box whose collect never probed security shows n/a in the high column,
+// not "-" (which means probed and clean).
+func TestFleetUnprobedBoxShowsNA(t *testing.T) {
+	probed := boxSnapshot("boxa", testNow, 1, false)
+	at := testNow.Add(-time.Minute)
+	probed.Security = &fleet.SnapshotSecurity{LastRunAt: &at}
+	unprobed := boxSnapshot("boxb", testNow, 1, false)
+	unprobed.Security = nil
+	v := fleet.Merge(nil, []*fleet.Snapshot{probed, unprobed}, nil, testNow, fleet.DefaultStaleAfter)
+	var buf bytes.Buffer
+	require.NoError(t, fleet.Render(&buf, v, stats.FormatText))
+	var aLine, bLine string
+	for _, l := range strings.Split(buf.String(), "\n") {
+		switch {
+		case strings.HasPrefix(strings.TrimSpace(l), "boxa"):
+			aLine = l
+		case strings.HasPrefix(strings.TrimSpace(l), "boxb"):
+			bLine = l
+		}
+	}
+	require.True(t, strings.HasSuffix(strings.TrimSpace(aLine), "-"), aLine)
+	require.True(t, strings.HasSuffix(strings.TrimSpace(bLine), "n/a"), bLine)
 }
