@@ -213,17 +213,6 @@ func localSnapshot(ctx context.Context, profile string, now time.Time) (*fleet.S
 // variable for tests).
 var listedTranscriptPaths = session.ListedTranscriptPaths
 
-// scanSessionLinks scans the transcript of every live (not archived) local
-// Claude or Codex session for links and error kinds into trace.db. It
-// returns how many transcripts were scanned and how many scans failed.
-func scanSessionLinks(ctx context.Context, storage *session.Storage, profileDir string) (int, int, error) {
-	targets, err := sessionLinkTargets(storage)
-	if err != nil {
-		return 0, 0, err
-	}
-	return scanLinkTargets(ctx, targets, profileDir)
-}
-
 // sessionLinkTargets loads the profile's sessions and picks the live ones
 // the link scanner supports.
 func sessionLinkTargets(storage *session.Storage) ([]linkScanTarget, error) {
