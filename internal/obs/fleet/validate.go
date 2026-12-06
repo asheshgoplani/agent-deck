@@ -251,3 +251,7 @@ func validSession(x *SnapshotSession) bool {
 	}
 	return true
 }
+
+// ReasonBoxMismatch: a fleet file whose name is not <box>.json of the box
+// it names. Red stub: not yet refused.
+const ReasonBoxMismatch = "box_mismatch"
