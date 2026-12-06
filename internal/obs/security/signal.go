@@ -203,7 +203,7 @@ type Runner interface {
 
 // Env is where the probes read from. Zero values fall back to the real
 // host: GOOS runtime.GOOS, ProcRoot "/proc", Runner ExecRunner, Now
-// time.Now, Location time.Local, JournalDirs /var/log/journal and
+// time.Now, Location UTC (probe commands run with TZ=UTC), JournalDirs /var/log/journal and
 // /run/log/journal. Home empty skips the HOME probes.
 type Env struct {
 	GOOS     string
@@ -220,7 +220,9 @@ type Env struct {
 	// exits 0 with no entries when the user may not read it). Empty means
 	// /var/log/journal and /run/log/journal.
 	JournalDirs []string
-	// Location is the zone `last` prints times in.
+	// Location is the zone `last` prints times in: UTC when empty, the zone
+	// ExecRunner runs probes in. Set it only with a Runner that prints
+	// another zone.
 	Location *time.Location
 	// DigestKey keys the digests of authorized_keys option values (a
 	// secret kept outside the table, see LoadOrCreateDigestKey). Without
@@ -271,5 +273,5 @@ func (e Env) location() *time.Location {
 	if e.Location != nil {
 		return e.Location
 	}
-	return time.Local
+	return time.UTC
 }

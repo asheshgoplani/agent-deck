@@ -190,7 +190,7 @@ agent-deck config dirs, the journal dirs and a command runner. The command
 probes go through the runner; the file probes (authorized keys, secret files,
 `/proc`) read the real filesystem under the given roots, so tests point the
 roots at fixture directories. Probe commands run
-with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`) and a 5 s timeout. A probe name is looked up only in `/usr/bin`, `/bin`,
+with a minimal environment (`PATH`, `TZ=UTC`, `LC_ALL=C`) and a 5 s timeout. `TZ` is always UTC, never the caller's: `last` prints wall-clock times with no zone, and reading them back in a local zone loses logins in a DST fall-back hour (or everywhere, with a `TZ` string Go cannot load). A probe name is looked up only in `/usr/bin`, `/bin`,
 `/usr/sbin` and `/sbin`, never through the caller's `PATH` (a shadow `last`,
 `journalctl` or `lsof` earlier in it is never run), a name with a `/` is
 refused, and the command runs with that fixed `PATH`; a tool installed

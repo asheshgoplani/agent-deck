@@ -76,3 +76,19 @@ func TestParseLastMinuteOnlySince(t *testing.T) {
 		t.Fatalf("minute-only login in an earlier minute: %d signals, want 0", len(got))
 	}
 }
+
+// TestParseLastSubSecondSince: a Linux login in the same second as a
+// sub-second since is listed (the key dedupes it across runs).
+func TestParseLastSubSecondSince(t *testing.T) {
+	loc := time.UTC
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, loc)
+	since := time.Date(2026, 12, 5, 10, 11, 12, 500_000_000, loc)
+	line := "root     pts/0        203.0.113.9 Sat Dec  5 10:11:12 2026 - Sat Dec  5 10:20:00 2026  (00:08)\n"
+	got, err := parseLast([]byte(line), loc, now, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("login in since's second: %d signals, want 1", len(got))
+	}
+}

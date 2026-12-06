@@ -101,7 +101,9 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 		// with the start of since's minute, or a login later in that minute
 		// than the previous run falls between two runs. The key dedupes a
 		// login both runs list.
-		cutoff := since
+		// Second-precision times likewise compare with the start of since's
+		// second.
+		cutoff := since.Truncate(time.Second)
 		if minuteOnly {
 			cutoff = since.Truncate(time.Minute)
 		}
