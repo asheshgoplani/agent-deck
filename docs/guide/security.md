@@ -255,7 +255,7 @@ By default agent-deck checks for a new release about every 90 seconds and instal
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `[updates] check_enabled` | `true` | the TUI's release check (and so its installs) and the CLI's update notice; not the daily timer, `web --no-tui` or `notify-daemon` |
+| `[updates] check_enabled` | `true` | every automatic check and install: the TUI, the CLI's update notice, the daily timer, `web --no-tui` and `notify-daemon` |
 | `[updates] auto_install` | `true` | install new releases unattended: from the TUI, the daily timer, `web --no-tui` and `notify-daemon` |
 | `[updates] auto_restart` | `true` | restart agent-deck in place after an install |
 | `[updates] auto_update` | `false` | ask on TUI startup to install |
@@ -297,7 +297,7 @@ agent-deck update --timer-status
 
 `auto_install = false` plus removing the timer stops unattended installs everywhere, `web --no-tui` and `notify-daemon` included. Those two still check for new releases; they just do not install them.
 
-`[updates] check_enabled = false` is not enough on its own. It stops only the TUI's check and the CLI's update notice. The daily timer, `web --no-tui` and `notify-daemon` do not read it, and they still check and install while `auto_install` is on.
+To stop the checks too, set `[updates] check_enabled = false`. It turns off every automatic check and install: the TUI, the CLI's update notice, the daily timer, `web --no-tui`, `notify-daemon` and the automatic update of older remotes. A timer you have not removed still runs, but checks and installs nothing. A `config.toml` that does not parse keeps them off too. `agent-deck update` and `agent-deck remote update` still work when you run them, and an `agent-deck update` you run still updates older remotes unless `auto_update_remotes = false`.
 
 You can also set the switches from the CLI, for example `agent-deck config set updates.auto_install false`. Update by hand with `agent-deck update`: it shows what changed and asks first. `agent-deck update --check` only looks.
 

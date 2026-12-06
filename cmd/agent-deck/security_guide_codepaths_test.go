@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -180,32 +181,6 @@ func funcRefs(t *testing.T, dir, name string) map[string]bool {
 	return out
 }
 
-// funcsIn lists every function or method declared in one Go file.
-func funcsIn(t *testing.T, path string) []string {
-	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, d := range f.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok {
-			key := fd.Name.Name
-			if fd.Recv != nil && len(fd.Recv.List) == 1 {
-				rt := fd.Recv.List[0].Type
-				if st, ok := rt.(*ast.StarExpr); ok {
-					rt = st.X
-				}
-				if id, ok := rt.(*ast.Ident); ok {
-					key = id.Name + "." + key
-				}
-			}
-			out = append(out, key)
-		}
-	}
-	return out
-}
-
 // updateSwitchHome points HOME and XDG at a fresh folder, writes cfg as the
 // user's config.toml and returns once the config cache sees it.
 func updateSwitchHome(t *testing.T, cfg string) {
@@ -235,15 +210,16 @@ func updateSwitchHome(t *testing.T, cfg string) {
 }
 
 // timerInstalls runs the daily timer's decision (runUnattendedUpdate) with
-// the auto_install value the real timer wiring reads from config, a release
-// available and fakes for every side effect; it reports whether it checked
-// and whether it installed.
+// the gate and auto_install values the real timer wiring reads from config,
+// a release available and fakes for every side effect; it reports whether
+// it checked and whether it installed.
 func timerInstalls(t *testing.T) (checked, installed bool) {
 	t.Helper()
 	wired, closeLog := realUnattendedDeps("timer")
 	closeLog()
 	h := newUnattendedHarness(t, availableInfo())
 	h.deps.autoInstall = wired.autoInstall
+	h.deps.off = wired.off
 	runUnattendedUpdate(h.deps)
 	for _, c := range h.calls {
 		checked = checked || c == "check"
@@ -252,54 +228,78 @@ func timerInstalls(t *testing.T) (checked, installed bool) {
 	return checked, installed
 }
 
-// webInstalls reports whether `web --no-tui`'s installer, built the way
-// startHeadlessAutoInstall builds it, would install with this config.
-func webInstalls(t *testing.T) bool {
+// webInstalls runs `web --no-tui`'s installer, built the way
+// startHeadlessAutoInstall builds it (notify-daemon runs the same one),
+// with a release available and stubbed check and install, and reports
+// whether it checked and whether it installed.
+func webInstalls(t *testing.T) (checked, installed bool) {
 	t.Helper()
 	stubHeadlessSuppression(t, "")
 	inst := newHeadlessAutoInstaller("/bin/agent-deck", func() bool { return false })
 	if inst == nil {
 		t.Fatal("an unsuppressed, non-Homebrew web --no-tui must build an installer")
 	}
-	return inst.Enabled == nil || inst.Enabled()
+	// Wait for one check when the gate is open; with it closed there is
+	// none to wait for, so give the loop a few ticks to prove it.
+	var want int32
+	if session.AutomaticUpdatesOff() == "" {
+		want = 1
+	}
+	checks, installs := runHeadlessInstaller(t, inst, map[bool]time.Duration{true: 5 * time.Second, false: 300 * time.Millisecond}[want == 1], want)
+	return checks > 0, installs > 0
 }
 
 // The guide's update switches must say what each one really covers:
-// check_enabled is read by the TUI and the CLI notice only, so the daily
-// timer and `web --no-tui` still check and install with it off;
+// check_enabled = false turns off every automatic check and install (each
+// automatic path asks the shared gate, AutomaticUpdatesOff), while
 // auto_install = false (the guide's own turn-off block) plus removing the
-// timer is what stops unattended installs everywhere.
+// timer stops installs but leaves the checks.
 func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
-	t.Run("code paths", func(t *testing.T) {
-		readers := map[string]bool{}
-		for label, dir := range map[string]string{
-			"agent-deck": ".",
-			"ui":         filepath.Join("..", "..", "internal", "ui"),
-			"update":     filepath.Join("..", "..", "internal", "update"),
-		} {
-			for k := range callersOf(t, dir, "GetCheckEnabled") {
-				readers[label+":"+k] = true
+	dirs := map[string]string{
+		"agent-deck": ".",
+		"ui":         filepath.Join("..", "..", "internal", "ui"),
+		"session":    filepath.Join("..", "..", "internal", "session"),
+		"update":     filepath.Join("..", "..", "internal", "update"),
+	}
+	// gateAskers finds every function that asks the gate, called or
+	// passed as a value (the headless installer stores it in a field).
+	gateAskers := func(t *testing.T) (map[string]bool, []string) {
+		askers := map[string]bool{}
+		for label, dir := range dirs {
+			for k := range funcRefs(t, dir, "AutomaticUpdatesOff") {
+				askers[label+":"+k] = true
 			}
 		}
 		var got []string
-		for k := range readers {
+		for k := range askers {
 			got = append(got, k)
 		}
 		sort.Strings(got)
-		for _, want := range []string{"ui:Home.periodicUpdateCheck", "agent-deck:printUpdateNotice"} {
-			if !readers[want] {
-				t.Errorf("guide says check_enabled gates %s; it no longer reads it (readers: %v)", want, got)
+		return askers, got
+	}
+
+	t.Run("code paths", func(t *testing.T) {
+		askers, got := gateAskers(t)
+		for want, what := range map[string]string{
+			"ui:Home.periodicUpdateCheck":         "the TUI's periodic check",
+			"ui:Home.requestUpdateCheck":          "the TUI's checks",
+			"agent-deck:printUpdateNotice":        "the CLI's update notice",
+			"agent-deck:realUnattendedDeps":       "the daily timer (update --unattended)",
+			"agent-deck:newHeadlessAutoInstaller": "web --no-tui and notify-daemon",
+			"session:ShouldAutoUpdateRemotes":     "the update of older remotes",
+		} {
+			if !askers[want] {
+				t.Errorf("guide says check_enabled = false stops %s; %s no longer asks AutomaticUpdatesOff (askers: %v)", what, want, got)
 			}
 		}
-		notReaders := []string{"agent-deck:runUnattendedUpdate", "agent-deck:realUnattendedDeps", "agent-deck:newHeadlessAutoInstaller", "agent-deck:startHeadlessAutoInstall",
-			"agent-deck:handleNotifyDaemon", "agent-deck:realNotifyDaemonStart", "agent-deck:notifyDaemonStart.begin"}
-		for _, fn := range funcsIn(t, filepath.Join("..", "..", "internal", "update", "autoinstall.go")) {
-			notReaders = append(notReaders, "update:"+fn)
+		if !callersOf(t, dirs["update"], "Off")["Installer.tick"] {
+			t.Error("the headless installer (update.Installer.tick) no longer asks its Off gate before a check; the guide says check_enabled = false stops web --no-tui and notify-daemon")
 		}
-		for _, k := range notReaders {
-			if readers[k] {
-				t.Errorf("%s now reads check_enabled; the guide says the timer and web --no-tui ignore it", k)
-			}
+		if !callersOf(t, dirs["session"], "AutomaticUpdatesOff")["UpdateSettings.AutomaticUpdatesOff"] {
+			t.Error("session.AutomaticUpdatesOff no longer reads the settings' gate; the guide's check_enabled claims rest on it")
+		}
+		if !callersOf(t, dirs["update"], "GetCheckEnabled")["UpdateSettings.AutomaticUpdatesOff"] && !callersOf(t, dirs["session"], "GetCheckEnabled")["UpdateSettings.AutomaticUpdatesOff"] {
+			t.Error("the update gate no longer reads check_enabled")
 		}
 		if !callersOf(t, ".", "GetAutoInstall")["realUnattendedDeps"] || !callersOf(t, ".", "GetAutoInstall")["newHeadlessAutoInstaller"] {
 			t.Error("the timer and web --no-tui must take their install switch from auto_install, as the guide says")
@@ -339,18 +339,35 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 		}
 	})
 
-	t.Run("check_enabled false still installs from timer and web", func(t *testing.T) {
-		updateSwitchHome(t, "[updates]\ncheck_enabled = false\n")
-		if session.GetUpdateSettings().GetCheckEnabled() {
-			t.Fatal("fixture: check_enabled = false was not read")
-		}
+	// The control: with the defaults both paths check and install, so the
+	// "off" cases below are not passing by accident.
+	t.Run("defaults check and install from timer and web", func(t *testing.T) {
+		updateSwitchHome(t, "[updates]\n")
 		if checked, installed := timerInstalls(t); !checked || !installed {
-			t.Errorf("with check_enabled = false the timer checked=%v installed=%v; the guide says it still does both", checked, installed)
+			t.Errorf("with the defaults the timer checked=%v installed=%v; want both", checked, installed)
 		}
-		if !webInstalls(t) {
-			t.Error("with check_enabled = false web --no-tui and notify-daemon no longer install; the guide says they still do")
+		if checked, installed := webInstalls(t); !checked || !installed {
+			t.Errorf("with the defaults web --no-tui checked=%v installed=%v; want both", checked, installed)
 		}
 	})
+
+	for name, cfg := range map[string]string{
+		"check_enabled false":   "[updates]\ncheck_enabled = false\n",
+		"config does not parse": "[updates]\ncheck_enabled = true\n\n[ui]\nbroken = = 1\n",
+	} {
+		t.Run(name+" stops timer and web", func(t *testing.T) {
+			updateSwitchHome(t, cfg)
+			if session.AutomaticUpdatesOff() == "" {
+				t.Fatal("fixture: the update gate is open")
+			}
+			if checked, installed := timerInstalls(t); checked || installed {
+				t.Errorf("%s: the timer checked=%v installed=%v; the guide says it checks and installs nothing", name, checked, installed)
+			}
+			if checked, installed := webInstalls(t); checked || installed {
+				t.Errorf("%s: web --no-tui and notify-daemon checked=%v installed=%v; the guide says they check and install nothing", name, checked, installed)
+			}
+		})
+	}
 
 	t.Run("guide turn-off block stops timer and web installs", func(t *testing.T) {
 		blocks, _ := splitMarkdown(securityGuideRepoFile(t, securityGuideRel))
@@ -371,8 +388,8 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 		if checked, installed := timerInstalls(t); !checked || installed {
 			t.Errorf("with the guide's turn-off block a leftover timer run checked=%v installed=%v; want it to check but not install", checked, installed)
 		}
-		if webInstalls(t) {
-			t.Error("with the guide's turn-off block web --no-tui would still install")
+		if checked, installed := webInstalls(t); !checked || installed {
+			t.Errorf("with the guide's turn-off block web --no-tui checked=%v installed=%v; the guide says it still checks but does not install", checked, installed)
 		}
 	})
 
@@ -385,10 +402,13 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 			}
 		}
 		ce := rows["[updates] check_enabled"]
-		for _, w := range []string{"TUI", "CLI", "not", "daily timer", "web --no-tui", "notify-daemon"} {
+		for _, w := range []string{"every automatic", "TUI", "CLI", "daily timer", "web --no-tui", "notify-daemon"} {
 			if !strings.Contains(ce, w) {
-				t.Errorf("check_enabled row must say it covers the TUI and the CLI notice, not the daily timer or web --no-tui (missing %q): %q", w, ce)
+				t.Errorf("check_enabled row must say it covers every automatic check and install, the TUI, CLI notice, daily timer, web --no-tui and notify-daemon (missing %q): %q", w, ce)
 			}
+		}
+		if strings.Contains(ce, "not ") {
+			t.Errorf("check_enabled row must not exclude any automatic path; every one asks the gate: %q", ce)
 		}
 		ai := rows["[updates] auto_install"]
 		for _, w := range []string{"TUI", "daily timer", "web --no-tui", "notify-daemon"} {
@@ -396,19 +416,19 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 				t.Errorf("auto_install row must name every unattended installer (missing %q): %q", w, ai)
 			}
 		}
-		found, notEnough, named := false, false, false
+		found, off, named := false, false, false
 		for _, p := range securityGuideParagraphs(md) {
-			if strings.Contains(p, "check_enabled") && strings.Contains(p, "at all") {
-				t.Errorf("guide says check_enabled stops checks at all; the timer and web --no-tui ignore it: %q", p)
+			if strings.Contains(p, "check_enabled") && (strings.Contains(p, "not enough") || strings.Contains(p, "do not read it") || strings.Contains(p, "stops only")) {
+				t.Errorf("guide still says check_enabled = false misses some paths; every automatic path asks the gate: %q", p)
 			}
 			if strings.Contains(p, "auto_install = false") && strings.Contains(p, "timer") && strings.Contains(p, "web --no-tui") && strings.Contains(p, "notify-daemon") && strings.Contains(p, "stops unattended installs") {
 				found = true
 			}
-			if strings.Contains(p, "check_enabled = false") && strings.Contains(p, "not enough") {
-				notEnough = true
-				for _, w := range []string{"daily timer", "web --no-tui", "notify-daemon"} {
+			if strings.Contains(p, "check_enabled = false") && strings.Contains(p, "every automatic") {
+				off = true
+				for _, w := range []string{"TUI", "daily timer", "web --no-tui", "notify-daemon", "remotes", "does not parse", "`agent-deck update`"} {
 					if !strings.Contains(p, w) {
-						t.Errorf("the check_enabled paragraph must name %s as something that ignores it: %q", w, p)
+						t.Errorf("the check_enabled = false paragraph must name %q: %q", w, p)
 					}
 				}
 			}
@@ -419,8 +439,8 @@ func TestSecurityGuide_UpdateSwitchesMatchCodePaths(t *testing.T) {
 		if !found {
 			t.Error("guide must say auto_install = false plus removing the timer stops unattended installs, web --no-tui and notify-daemon included")
 		}
-		if !notEnough {
-			t.Error("guide must keep the paragraph saying check_enabled = false is not enough on its own")
+		if !off {
+			t.Error("guide must say check_enabled = false turns off every automatic check and install")
 		}
 		if !named {
 			t.Error("guide must say what notify-daemon is: the conductor's notifier service that agent-deck conductor setup installs")
