@@ -30,9 +30,10 @@ import (
 //  4. Before the open, fstatat on the anchored parent must show a regular
 //     file; after it, fstat must show a regular file with the same device
 //     and inode, so a file swapped in between is refused rather than read.
-//  5. After the open, a second anchored walk must find that same file at
-//     the resolved path, so a root or parent directory renamed out of the
-//     roots while the first walk held it open is refused too.
+//  5. After the open, and again after the read but before anything is
+//     written, a fresh anchored walk must find that same file at the
+//     resolved path, so a root or parent directory renamed out of the roots
+//     while the file was open is refused and nothing read from it is kept.
 
 // errMissing is a transcript path inside a root that does not exist (yet).
 var errMissing = errors.New("transcript does not exist")
@@ -80,23 +81,25 @@ func toolRoots(roots []Root, tool string) (configured, real []string) {
 	return configured, real
 }
 
-// openTranscript opens path read-only under the containment rules above. It
-// returns errMissing for a path inside a root that does not exist,
-// ErrOutsideRoots or ErrNotRegular for one it refuses. Errors never carry
-// the path.
-func openTranscript(roots []Root, tool, path string) (*os.File, error) {
+// openTranscript opens path read-only under the containment rules above.
+// The returned contained func repeats the last check (the file is still at
+// its resolved path inside a root); Scan calls it after reading, before it
+// writes anything. It returns errMissing for a path inside a root that does
+// not exist, ErrOutsideRoots or ErrNotRegular for one it refuses. Errors
+// never carry the path.
+func openTranscript(roots []Root, tool, path string) (*os.File, func() bool, error) {
 	if path == "" || strings.ContainsRune(path, 0) || !filepath.IsAbs(path) {
-		return nil, ErrOutsideRoots
+		return nil, nil, ErrOutsideRoots
 	}
 	path = filepath.Clean(path)
 	configured, realRoots := toolRoots(roots, tool)
 	base, ok := lexicalBase(path, configured, realRoots)
 	if !ok {
-		return nil, ErrOutsideRoots
+		return nil, nil, ErrOutsideRoots
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return nil, missingAnswer(path, base, realRoots)
+		return nil, nil, missingAnswer(path, base, realRoots)
 	}
 	for _, realRoot := range realRoots {
 		if rel, ok := within(realRoot, resolved); ok && rel != "." {
@@ -106,7 +109,7 @@ func openTranscript(roots []Root, tool, path string) (*os.File, error) {
 			return openUnder(realRoot, rel)
 		}
 	}
-	return nil, ErrOutsideRoots
+	return nil, nil, ErrOutsideRoots
 }
 
 // lexicalBase returns the configured or resolved root the cleaned path is
@@ -173,50 +176,50 @@ func within(root, p string) (string, bool) {
 // inode) at the resolved path: a root or parent directory renamed out of
 // the roots after the first walk opened it fails this check, so the file is
 // read only if it is inside a root after it was opened.
-func openUnder(realRoot, rel string) (*os.File, error) {
+func openUnder(realRoot, rel string) (*os.File, func() bool, error) {
 	full := filepath.Join(realRoot, rel)
 	dir, name, err := walkToParent(full)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { _ = unix.Close(dir) }()
 	var before unix.Stat_t
 	if err := unix.Fstatat(dir, name, &before, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return nil, openError(err)
+		return nil, nil, openError(err)
 	}
 	switch before.Mode & unix.S_IFMT {
 	case unix.S_IFREG:
 	case unix.S_IFLNK:
-		return nil, ErrOutsideRoots // swapped in after resolving
+		return nil, nil, ErrOutsideRoots // swapped in after resolving
 	default:
-		return nil, ErrNotRegular
+		return nil, nil, ErrNotRegular
 	}
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, openError(err)
+		return nil, nil, openError(err)
 	}
 	f := os.NewFile(uintptr(fd), full)
 	var after unix.Stat_t
 	if err := unix.Fstat(fd, &after); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("reading transcript info: %w", err)
+		return nil, nil, fmt.Errorf("reading transcript info: %w", err)
 	}
 	if after.Mode&unix.S_IFMT != unix.S_IFREG {
 		_ = f.Close()
-		return nil, ErrNotRegular
+		return nil, nil, ErrNotRegular
 	}
 	if after.Dev != before.Dev || after.Ino != before.Ino {
 		_ = f.Close()
-		return nil, ErrOutsideRoots // swapped between the check and the open
+		return nil, nil, ErrOutsideRoots // swapped between the check and the open
 	}
 	if afterWalk != nil {
 		afterWalk()
 	}
 	if !stillAt(full, after) {
 		_ = f.Close()
-		return nil, ErrOutsideRoots // a directory moved out of the roots
+		return nil, nil, ErrOutsideRoots // a directory moved out of the roots
 	}
-	return f, nil
+	return f, func() bool { return stillAt(full, after) }, nil
 }
 
 // stillAt reports whether a fresh anchored walk finds the file with want's

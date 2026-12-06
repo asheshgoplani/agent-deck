@@ -106,25 +106,56 @@ func extractLinks(b []byte) []parsedLink {
 }
 
 // leftBoundary reports whether a URL may start at b[i]: at the start of b,
-// after whitespace, a quote or an opening bracket, after a Markdown marker
-// that cannot end a URL's host or path here ('>' blockquote or closing tag,
-// '|' table cell, '*' emphasis), or after a JSON escape for a newline, tab
-// or carriage return. A GitHub URL embedded in another URL still never
-// qualifies: extractLinks skips the outer URL's whole token, which runs
-// past '*', and '>' or '|' cannot appear unescaped inside a URL, so what
-// follows them is a new token, as in Markdown ("a|https://...|") or HTML
-// ("<b>https://...</b>").
+// after whitespace or a quote, after a JSON escape for a newline, tab or
+// carriage return, or after an opening bracket or a Markdown marker ('>'
+// blockquote or closing tag, '|' table cell, '*' emphasis) when no other
+// URL's "://" comes before it in the same word. A GitHub URL embedded in
+// another URL never qualifies: "[x](https://github.com/...)" and
+// "<b>https://github.com/...</b>" do, "https://evil/?u=(https://github.com/...)"
+// does not.
 func leftBoundary(b []byte, i int) bool {
 	if i == 0 {
 		return true
 	}
 	switch b[i-1] {
-	case ' ', '\t', '\r', '\n', '"', '\'', '`', '(', '[', '<', '{', '>', '|', '*':
+	case ' ', '\t', '\r', '\n', '"', '\'', '`':
 		return true
+	case '(', '[', '<', '{', '>', '|', '*':
+		// These can also sit inside another URL's path or query
+		// ("https://evil/?next=(https://github.com/...)"): only a word
+		// with no other scheme before them starts a candidate.
+		return !afterScheme(b, i-1)
 	case 'n', 't', 'r':
-		return i >= 2 && b[i-2] == '\\' && (i < 3 || b[i-3] != '\\')
+		return jsonEscapeAt(b, i-1)
 	}
 	return false
+}
+
+// afterScheme reports whether the word that b[i] is in (back to the last
+// whitespace, quote or JSON \n, \t, \r escape) holds a "://" before b[i],
+// that is, whether b[i] is inside another URL.
+func afterScheme(b []byte, i int) bool {
+	for k := i - 1; k >= 0; k-- {
+		switch b[k] {
+		case ' ', '\t', '\r', '\n', '"', '\'', '`':
+			return false
+		case 'n', 't', 'r':
+			if jsonEscapeAt(b, k) {
+				return false
+			}
+		case ':':
+			if k+2 < i && b[k+1] == '/' && b[k+2] == '/' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// jsonEscapeAt reports whether b[k] ('n', 't' or 'r') ends a JSON escape
+// for a newline, tab or carriage return (one backslash before it, not two).
+func jsonEscapeAt(b []byte, k int) bool {
+	return k >= 1 && b[k-1] == '\\' && (k < 2 || b[k-2] != '\\')
 }
 
 // tokenLen is the length of the URL token at the start of b.

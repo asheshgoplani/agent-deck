@@ -61,11 +61,11 @@ anything is read or stored, and the error does not include the path:
    regular file; after it, `fstat` must show a regular file with the same
    device and inode. A file swapped between the check and the open is
    refused.
-5. After the open, a second walk from `/` the same way must find that same
-   file (device and inode) at the real path. A root or parent directory
-   renamed out of the roots while the first walk held it open is refused.
-   The file is read only if it was inside a root both when it was opened
-   and after.
+5. After the open, and again after the read but before anything is
+   written, a fresh walk from `/` the same way must find that same file
+   (device and inode) at the real path. A root or parent directory renamed
+   out of the roots while the file was open is refused, and nothing read
+   from it is stored.
 
 A path that fails steps 1 to 5 returns `links.ErrOutsideRoots`. A
 directory, FIFO, socket or device returns `links.ErrNotRegular`. A missing
@@ -97,11 +97,12 @@ https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][/][
 ```
 
 A candidate URL starts at the start of the text or right after whitespace, a
-quote, an opening bracket, a Markdown `>`, `|` or `*`, or a JSON
-`\n`/`\t`/`\r` escape, and ends at the first whitespace, quote, bracket,
+quote or a JSON `\n`/`\t`/`\r` escape, or right after an opening bracket or
+a Markdown `>`, `|` or `*` when no other URL's `://` comes before it in the
+same word, and ends at the first whitespace, quote, bracket,
 `|` or backslash; trailing `.,;:!?*` is dropped.
-So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`)
-is never a candidate. The scheme is `http` or `https` in any letter case.
+So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`
+or `https://evil.example/?u=(https://github.com/...)`) is never a candidate. The scheme is `http` or `https` in any letter case.
 Each candidate is parsed as a URL and must have the
 host `github.com` or `www.github.com` (in any letter case), no user name or password, no
 port and no percent-encoding in the path; the whole path must match the

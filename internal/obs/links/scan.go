@@ -94,7 +94,7 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 	if !ok {
 		return 0, 0, fmt.Errorf("scanning session %q links: tool %q: %w", s.ID, s.Tool, ErrUnsupportedTool)
 	}
-	f, err := openTranscript(roots, s.Tool, s.TranscriptPath)
+	f, contained, err := openTranscript(roots, s.Tool, s.TranscriptPath)
 	if err != nil {
 		if errors.Is(err, errMissing) {
 			return 0, 0, nil
@@ -144,6 +144,10 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 	}
 	if beforeCommit != nil {
 		beforeCommit()
+	}
+	if !contained() {
+		// Moved out of the roots while it was read: keep nothing from it.
+		return 0, 0, fmt.Errorf("transcript of session %q: %w", s.ID, ErrOutsideRoots)
 	}
 	mode := addErrors
 	switch {
