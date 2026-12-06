@@ -774,6 +774,9 @@ func main() {
 		case "costs":
 			handleCosts(profile, args[1:])
 			return
+		case "stats":
+			handleStats(profile, args[1:])
+			return
 		case "open":
 			handleOpen(profile, args[1:])
 			return
@@ -1401,6 +1404,14 @@ func main() {
 		homeModel.SetCostPricer(pricer)
 		homeModel.SetCostBudget(budgetChecker)
 
+		// Background token sync: the Stop hook sees only the last message
+		// of a turn and nothing at all while no deck process runs, so read
+		// the transcripts of every account on a timer (files changed in the
+		// last two days; each message is stored once).
+		syncInterval := 30 * time.Minute
+		if userCfg != nil {
+			syncInterval = userCfg.Costs.GetSyncInterval()
+		}
 		// Start cost event watcher (for Claude hook events)
 		costEventsDir := getCostEventsDir()
 		costWatcher, watchErr := costs.NewCostEventWatcher(costEventsDir)
@@ -1411,6 +1422,12 @@ func main() {
 			// Process incoming cost events from hooks
 			go func() {
 				for raw := range costWatcher.EventCh() {
+					// A hook file of an older binary has no message id, so it
+					// cannot be matched with the transcript row of the same
+					// turn: the transcript sync records that turn instead.
+					if raw.MessageID == "" && syncInterval > 0 {
+						continue
+					}
 					ev := costs.CostEvent{
 						ID:               costs.HookCostEventID(raw.InstanceID, raw.MessageID, raw.MessageUUID, raw.Timestamp),
 						SessionID:        raw.InstanceID,
@@ -1421,10 +1438,24 @@ func main() {
 						CacheReadTokens:  raw.CacheReadTokens,
 						CacheWriteTokens: raw.CacheWriteTokens,
 						CostMicrodollars: pricer.ComputeCost(raw.Model, raw.InputTokens, raw.OutputTokens, raw.CacheReadTokens, raw.CacheWriteTokens),
+						MessageID:        raw.MessageID,
+						ProjectPath:      raw.ProjectPath,
+						Account:          raw.Account,
+						Source:           "hook",
 					}
-					_ = costStore.WriteCostEvent(ev)
+					// A transcript sync may already hold this message.
+					_, _ = costStore.UpsertUsageTx(nil, ev)
 				}
 			}()
+		}
+
+		if syncInterval > 0 {
+			syncCtx, syncCancel := context.WithCancel(context.Background())
+			defer syncCancel()
+			home, _ := os.UserHomeDir()
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, func() []costs.ClaudeRoot {
+				return costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
+			}, time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
 		// Run retention cleanup on startup
@@ -1435,6 +1466,31 @@ func main() {
 			}
 		}
 	}
+
+	// Observability retention ([observability] status_history_days,
+	// security_days, links_days, trace_days): one prune run at startup of
+	// the TUI or web server (one-shot subcommands returned above), next to
+	// the cost purge above, over the state.db status history and the
+	// profile's trace.db (security signals, links, errors, spans and
+	// events) when it exists. Off the startup path: the first run after an
+	// upgrade may scan large tables. Each prune is one transaction, so a
+	// process that exits mid-run leaves the data as it was.
+	go func() {
+		var obs session.ObservabilitySettings
+		if obsCfg, _ := session.LoadUserConfig(); obsCfg != nil {
+			obs = obsCfg.Observability
+		}
+		var profileDir string
+		if p, err := session.ResolveProfileForStorage(profile); err == nil {
+			if p == "" {
+				p = session.DefaultProfile
+			}
+			profileDir, _ = session.GetProfileDir(p)
+		}
+		if _, err := pruneObservability(statedb.GetGlobal(), profileDir, obs, time.Now()); err != nil {
+			slog.Warn("observability_prune_failed", slog.String("error", err.Error()))
+		}
+	}()
 
 	// Start web server alongside TUI if "web" subcommand was used.
 	// When --no-tui is also set, run the HTTP server in the foreground and
@@ -1900,7 +1956,7 @@ var commandRegistry = map[string]bool{
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
-	"remote": true, "remote-agent": true, "provider": true, "system": true, "worktree": true, "wt": true, "costs": true, "open": true, "switch": true, "todo": true, "ask": true, "browser": true, "file": true, "events": true, "triggers": true, "orders": true, "trace": true, "daemon": true, "usage": true, "web": true, "config": true, "recall": true, "connect": true, "voice": true, "needs-me": true,
+	"remote": true, "remote-agent": true, "provider": true, "system": true, "worktree": true, "wt": true, "costs": true, "stats": true, "open": true, "switch": true, "todo": true, "ask": true, "browser": true, "file": true, "events": true, "triggers": true, "orders": true, "trace": true, "daemon": true, "usage": true, "web": true, "config": true, "recall": true, "connect": true, "voice": true, "needs-me": true,
 	"uninstall": true, "migrate-paths": true, "hook-handler": true,
 	"codex-notify": true, "hooks": true, "codex-hooks": true, "gemini-hooks": true,
 	"hermes-hooks": true, "kimi-hooks": true, "cursor-hooks": true, "tmux-hooks": true, "pi-hooks": true, "deepseek": true, "notify-daemon": true,
@@ -5294,6 +5350,7 @@ func printHelp() {
 	fmt.Println("  events           Follow, publish and count events: events follow|stats|publish [--jsonl]")
 	fmt.Println("  feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed")
 	fmt.Println("  costs            Spend per session and day: costs summary [--json]")
+	fmt.Println("  stats            Every session at a glance: status, tokens, cost, limits, security, errors [<view>] [--json]")
 	fmt.Println("  hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]")
 	fmt.Println("  whats-new        What changed since the version you last saw, your fixed reports first")
 	fmt.Println("  telemetry        Opt-in anonymous usage reports: status|enable|disable|preview|show-last|reset-id (see TELEMETRY.md)")

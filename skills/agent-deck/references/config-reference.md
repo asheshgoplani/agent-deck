@@ -49,6 +49,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[providers.<name>] Sandbox providers](#providersname-sandbox-providers)
 - [[sandbox] Section](#sandbox-section)
 - [[health] Section](#health-section)
+- [[observability] Section](#observability-section)
 - [[status] Section](#status-section)
 - [[performance] Section](#performance-section)
 - [[core] Section](#core-section)
@@ -1370,6 +1371,22 @@ tag_sends = true   # prefix agent-originated sends with [agent-deck from:<id>]
 |-----|------|---------|-------------|
 | `tag_sends` | bool | `true` | Claude-to-Claude `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages remain unchanged. |
 
+## [costs] token sync
+
+The TUI and the web server record the token use of every Claude transcript on
+the machine (all config dirs: `~/.claude`, `~/.claude-<slot>`, configured
+account slots; deck sessions and plain `claude` runs alike) on a timer, reading
+transcripts only. `agent-deck costs sync [--days N]` does the same on demand.
+
+```toml
+[costs]
+sync_interval_minutes = 30     # default; 0 turns the background sync off
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync_interval_minutes` | int | `30` | How often the background sync reads transcripts changed in the last two days. Each API message is stored once, so runs never double count. `0` disables it (the Stop hook and `costs sync` still record usage). |
+
 ## [costs.budgets] and [costs.run_budget]
 
 `[costs.budgets]` limits are in dollars. They are shown in the cost dashboard; with
@@ -1484,6 +1501,31 @@ session_events = true  # per-session event journal for `session metrics`
 | `session_events` | bool | `true` | Append one JSONL line per observed session event (`status` on every status/substate change the transition daemon sees, `send` with its outcome and ack time, `restart`, `stop`, `worker_done`) to `logs/health/sessions-YYYYMMDD.jsonl`. One file per UTC day, 1 MiB size cap with one backup, seven-day retention: the same rotation as the health samples. Costs no extra tmux calls or pane reads; only what the daemon already observed is written. Long-lived processes pick the switch up on restart. |
 
 Read the journal with `agent-deck session metrics <id> --json` (per session) or `agent-deck health --json` (the `sessions` roll-up).
+
+## [observability] Section
+
+Retention for the local observability data of each profile: the status
+history in `state.db`, and the security signals, session links and errors,
+and trace spans and events in `trace.db`. agent-deck prunes once when the TUI
+or web server starts, next to the cost-event purge. Nothing leaves the
+machine. Guide: [observability](../../../docs/guide/observability.md).
+
+```toml
+[observability]
+status_history_days  = 30   # days of session status history to keep
+security_days        = 90   # days a security signal is kept after it was last seen
+links_days           = 90   # days of session PR/review links and error counts
+trace_days           = 30   # days of trace spans and events
+security_alert_hours = 24   # how long a new high security signal shows as UNSAFE in `agent-deck stats`
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
+| `security_days` | int | `90` | Days a host security signal (`trace.db` table `obs_security_signal`, see [obs-security-signals](../../../docs/reference/obs-security-signals.md)) is kept after the last probe run that saw it. `0` or unset means 90; a negative value turns pruning off. |
+| `links_days` | int | `90` | Days of session PR/issue/review links (by first seen) and error counts (by last seen) in `trace.db` (`obs_session_link`, `obs_session_error`, see [obs-session-links](../../../docs/reference/obs-session-links.md)). `0` or unset means 90; a negative value turns pruning off. |
+| `trace_days` | int | `30` | Days of trace spans (by start) and events in `trace.db`; a trace left with neither goes too. `0` or unset means 30; a negative value turns pruning off. |
+| `security_alert_hours` | int | `24` | How long a new high security signal (first seen after the first probe run, still present) shows in the UNSAFE block at the top of `agent-deck stats`. `0`, unset or negative means 24; capped at 876000 (100 years). |
 
 ## [status] Section
 

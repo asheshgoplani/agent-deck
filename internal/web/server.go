@@ -87,7 +87,10 @@ type Server struct {
 	timelineSlotsMu sync.Mutex
 	timelineSlots   []*timelineSlot
 
-	costStore   *costs.Store
+	costStore *costs.Store
+	// statsSource builds the `agent-deck stats` record for GET /api/stats;
+	// nil turns the route's answer into 503.
+	statsSource StatsSource
 	mutator     SessionMutator
 	skills      SkillsService
 	mcpMgr      MCPManager

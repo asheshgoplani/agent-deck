@@ -1,0 +1,5 @@
+{"type":"session","id":"p1","timestamp":"2026-12-01T12:00:00.000Z","cwd":"/work"}
+{"type":"message","timestamp":"2026-12-01T12:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"PROMPT-SECRET-7f3a file the tools issue"}]}}
+{"type":"message","timestamp":"2026-12-01T12:00:02.000Z","message":{"role":"toolResult","toolCallId":"x1","toolName":"bash","isError":false,"content":[{"type":"text","text":"https://github.com/acme/tools/issues/3"}]}}
+{"type":"message","timestamp":"2026-12-01T12:00:03.000Z","message":{"role":"toolResult","toolCallId":"x2","toolName":"bash","isError":true,"content":[{"type":"text","text":"PROMPT-SECRET-7f3a command failed"}]}}
+{"type":"message","timestamp":"2026-12-01T12:00:04.000Z","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate_limit_error: PROMPT-SECRET-7f3a"}}
