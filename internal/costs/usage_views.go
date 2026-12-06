@@ -74,6 +74,7 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 		where = `WHERE ce.timestamp >= ?`
 		args = append(args, since.UTC().Format(time.RFC3339))
 	}
+	//nolint:gosec // G202: key and where are fixed SQL from dimExpr's allow-list; values are bound
 	rows, err := s.db.Query(`
 		SELECT `+key+` AS k, ce.model,
 			COALESCE(SUM(ce.input_tokens), 0), COALESCE(SUM(ce.output_tokens), 0),
@@ -134,6 +135,7 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 
 // fillSessionCounts sets the distinct conversations behind each key.
 func (s *Store) fillSessionCounts(key, where string, args []any, byKey map[string]*UsageTotal) error {
+	//nolint:gosec // G202: key and where are fixed SQL from dimExpr's allow-list; values are bound
 	rows, err := s.db.Query(`
 		SELECT `+key+` AS k,
 			COUNT(DISTINCT CASE WHEN ce.harness_session_id != '' THEN ce.harness_session_id ELSE ce.session_id END)
