@@ -211,7 +211,11 @@ const maxSecretDirEntries = 4096
 // readDirCapped lists at most max entries of dir, sorted by name; over
 // reports that the directory has more (the rest is not listed).
 func readDirCapped(dir string, max int) (entries []os.DirEntry, over bool, err error) {
-	f, err := os.Open(dir)
+	// O_DIRECTORY fails at once on anything that is not a directory, and
+	// O_NONBLOCK keeps the open from waiting: a FIFO put where a directory
+	// is expected (~/.ssh, a config dir's profiles) cannot stall the probe.
+	// A symlink to a directory is still followed, as before.
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, false, err
 	}
