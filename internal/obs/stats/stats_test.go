@@ -806,6 +806,7 @@ func TestEveryStoredFieldIsSecretScrubbed(t *testing.T) {
 		mustExec(t, db, q, "s-gamma", "running "+ant, statstest.Now.Add(-20*time.Hour).UnixMilli())
 		mustExec(t, db, q, "s-gamma", "waiting "+gh, statstest.Now.Add(-2*time.Hour).UnixMilli())
 	})
+	noSessionFields := map[string]bool{"security": true, "harnesses": true, "errors": true}
 	for _, f := range []stats.Filter{{}, {IncludeArchived: true}} {
 		r := build(t, db, f)
 		if len(r.Sessions) < 5 {
@@ -819,7 +820,10 @@ func TestEveryStoredFieldIsSecretScrubbed(t *testing.T) {
 						t.Fatalf("%s/%v output carries planted secret %q:\n%s", view, format, s[:8], out)
 					}
 				}
-				if !strings.Contains(out, "[redacted]") {
+				// security, harnesses and errors print no state.db
+				// session field here (no stored signals, links or
+				// errors), so they have nothing to redact.
+				if !noSessionFields[view] && !strings.Contains(out, "[redacted]") {
 					t.Fatalf("%s/%v output shows no [redacted] marker:\n%s", view, format, out)
 				}
 			}
