@@ -377,8 +377,13 @@ func FuzzParseAuthorizedKeysLine(f *testing.F) {
 	f.Fuzz(func(t *testing.T, line string) {
 		_ = hasForcedCommand(line)
 		_, _ = splitOptions(line)
-		if got, ok := parseAuthorizedKeyLine(strings.TrimSpace(line)); ok {
+		if got, ok := parseAuthorizedKeyLine(line); ok {
 			checkNoKeyMaterial(t, line, got)
+			// Byte-class rule: any byte other than printable ASCII, space
+			// and tab makes the line uncertain.
+			if !certainByteClass(line) && !got.uncertain {
+				t.Errorf("line with a byte outside printable ASCII/space/tab parsed as certain: %q", line)
+			}
 		}
 		if parts := splitOptionList(line); strings.Join(parts, ",") != line {
 			t.Errorf("splitOptionList(%q) does not rejoin: %q", line, parts)
