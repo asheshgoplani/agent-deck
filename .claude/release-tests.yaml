@@ -2092,6 +2092,7 @@ tests:
   manual: false
   run:
     command: go test ./internal/statedb/ -run TestStatusHistoryLegacyBinaryOnMigratedDatabase -count=1 -v
+    expected: pass
 - id: rq11644-statedb-new-db-private
   added: '2026-12-06'
   task: fix-stats-security-false-alarms
@@ -2157,6 +2158,7 @@ tests:
   manual: false
   run:
     command: go test ./internal/obs/stats/ -run '^TestSecurityAuthorizedKeyFingerprintShown$' -count=1 -v
+    expected: pass
 - id: stats-cli-live-status-like-status
   added: '2026-12-06'
   task: fix-stats-live-status-fleet-change
