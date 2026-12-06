@@ -127,8 +127,9 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
   - session ids, the account slot, the profile and a link's `owner/repo`
     match `^[A-Za-z0-9._@~/-]{1,128}$` (so no space, control or bidi
     character) and are not secret-shaped (a value the trace scrubber would
-    redact, such as an API key or token, is refused); `stats collect`
-    writes `unknown` for a slot, profile or repo that does not pass; the box
+    redact, such as an API key or token, is refused); the profile is
+    required; `stats collect` writes `unknown` for a slot, profile or repo
+    that does not pass; the box
     name is a host name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`);
   - `tool` is one of the built-in harness names of the
     [coverage registry](obs-harness-coverage.md) or `custom` (what
@@ -137,7 +138,8 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
     `severity`, `change` and `collect.problems` come from fixed sets
     (`stats collect` writes `unknown` for a status or kind it does not know);
   - `project` is one of the path class forms above, and no segment is
-    secret-shaped;
+    secret-shaped (`stats collect` writes `_redacted_` for a segment that
+    is, or becomes so once spaces and other characters are mapped to `_`);
   - every number is finite and not negative; times are within years
     1970-9999.
 

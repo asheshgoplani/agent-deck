@@ -230,7 +230,7 @@ func TestProjectClassHomeOrOutside(t *testing.T) {
 	} {
 		got := fleet.ProjectClass(home, tc.path)
 		require.Equalf(t, tc.want, got, "path %q", tc.path)
-		s := &fleet.Snapshot{Schema: fleet.SnapshotSchemaV1, Box: "boxa", TakenAt: testNow,
+		s := &fleet.Snapshot{Schema: fleet.SnapshotSchemaV1, Box: "boxa", Profile: "default", TakenAt: testNow,
 			Sessions: []fleet.SnapshotSession{{ID: "s", Tool: "claude", Status: "idle", Billing: "unknown", Project: got}}}
 		require.NoErrorf(t, fleet.Validate(s), "class %q of %q does not validate", got, tc.path)
 	}

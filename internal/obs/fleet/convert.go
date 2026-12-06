@@ -30,7 +30,7 @@ func FromReport(r *stats.Report, o Options) *Snapshot {
 	s := &Snapshot{
 		Schema:   SnapshotSchemaV1,
 		Box:      r.Box,
-		Profile:  idOr(r.Profile),
+		Profile:  profileOf(r.Profile),
 		TakenAt:  r.GeneratedAt.UTC(),
 		Sessions: make([]SnapshotSession, 0, len(r.Sessions)),
 	}
@@ -72,6 +72,14 @@ func FromReport(r *stats.Report, o Options) *Snapshot {
 		s.Security = out
 	}
 	return s
+}
+
+// profileOf is the profile name when it passes validID, else Unknown.
+func profileOf(p string) string {
+	if validID(p) {
+		return p
+	}
+	return Unknown
 }
 
 func snapshotSession(in *stats.Session, o Options) SnapshotSession {
@@ -134,9 +142,10 @@ func utc(t *time.Time) *time.Time {
 // "~/<a>" or "~/<a>/<b>" (the last two segments); anything else, including
 // another account's home, a relative path and a path that ".." walks out
 // of home, OutsideHome. Within a kept segment every character outside
-// [A-Za-z0-9._@-] becomes "_", and a segment of dots only becomes "_", so
-// the class always passes Validate. Each kept segment first passes the
-// trace scrubber, so a secret-shaped directory name shows as "_redacted_".
+// [A-Za-z0-9._@-] becomes "_", and a segment of dots only becomes "_".
+// Each kept segment passes the trace scrubber before and after that
+// mapping, so a secret-shaped directory name shows as "_redacted_" and the
+// class always passes Validate.
 // Empty path: "".
 func ProjectClass(home, path string) string {
 	if path == "" {
@@ -162,9 +171,23 @@ func ProjectClass(home, path string) string {
 		segs = segs[len(segs)-2:]
 	}
 	for i, seg := range segs {
-		segs[i] = safeSegment(trace.Scrub(seg))
+		segs[i] = classSegment(seg)
 	}
 	return "~/" + strings.Join(segs, "/")
+}
+
+// redactedSegment stands for a segment that is, or becomes, secret-shaped.
+const redactedSegment = "_redacted_"
+
+// classSegment scrubs a segment, maps it onto the segment alphabet, and
+// redacts it if the mapped name is secret-shaped (mapping can join words
+// into one long run), so the result always passes Validate.
+func classSegment(seg string) string {
+	out := safeSegment(trace.Scrub(seg))
+	if !notSecret(out) {
+		return redactedSegment
+	}
+	return out
 }
 
 // safeSegment maps a path segment onto [A-Za-z0-9._@-]{1,128}.

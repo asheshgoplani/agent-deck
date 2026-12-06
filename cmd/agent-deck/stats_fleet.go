@@ -142,7 +142,9 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	// The sessions the link scanner supports, picked before trace.db is
 	// touched. With no trace.db yet and none of them, nothing here may
 	// create it: the security probe (which stores into it) and the scan
-	// are skipped.
+	// are skipped. If the sessions cannot be loaded, which sessions qualify
+	// is unknown: the probe still runs (as stats security would) and the
+	// links step is reported as failed.
 	targets, loadErr := sessionLinkTargets(storage)
 	_, statErr := os.Lstat(trace.DBPath(profileDir))
 	haveTraceDB := statErr == nil

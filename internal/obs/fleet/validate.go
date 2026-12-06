@@ -189,7 +189,7 @@ func Validate(s *Snapshot) error {
 	if s.TakenAt.IsZero() {
 		return reject(ReasonMissingTakenAt)
 	}
-	if !validTime(s.TakenAt) || !validOptionalID(s.Profile) {
+	if !validTime(s.TakenAt) || !validID(s.Profile) {
 		return reject(ReasonInvalidField)
 	}
 	if c := s.Collect; c != nil {

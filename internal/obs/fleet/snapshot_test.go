@@ -234,7 +234,7 @@ func TestBoxNameAlwaysParses(t *testing.T) {
 	} {
 		got := fleet.BoxName(tc.host)
 		require.Equalf(t, tc.want, got, "host %q", tc.host)
-		_, err := fleet.ParseSnapshot([]byte(`{"schema":"agent-deck.snapshot/v1","box":"` + got + `","taken_at":"2026-12-06T12:00:00Z"}`))
+		_, err := fleet.ParseSnapshot([]byte(`{"schema":"agent-deck.snapshot/v1","box":"` + got + `","profile":"default","taken_at":"2026-12-06T12:00:00Z"}`))
 		require.NoErrorf(t, err, "host %q -> %q", tc.host, got)
 	}
 }
