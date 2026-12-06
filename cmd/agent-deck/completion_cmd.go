@@ -276,6 +276,7 @@ var completionTree = []completionNode{
 	{name: "todo", subs: []string{"add", "list", "done", "undo", "remove"}},
 	{name: "file", subs: []string{"bundle", "read", "roots"}},
 	{name: "costs", subs: []string{"sync", "summary", "recompute", "daily", "sessions", "models", "groups", "budgets"}},
+	{name: "stats", subs: []string{"sessions", "costs", "status"}},
 	{name: "hooks", subs: []string{"install", "uninstall", "status"}},
 	{name: "codex-hooks", subs: []string{"install", "uninstall", "status"}},
 	{name: "gemini-hooks", subs: []string{"install", "uninstall", "status"}},

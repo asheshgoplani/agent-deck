@@ -234,7 +234,7 @@ agent-deck completion zsh     # -> stdout
 agent-deck completion fish    # -> stdout
 ```
 
-Completes top-level commands and, for the ones with their own subcommand dispatch (`session`, `mcp`, `skill`, `group`, `remote`, `worktree`, `profile`, `conductor`, `agent(s)`, `watcher`, `openclaw`, `costs`, `hooks`, the `*-hooks` family, `deepseek`), the next word too.
+Completes top-level commands and, for the ones with their own subcommand dispatch (`session`, `mcp`, `skill`, `group`, `remote`, `worktree`, `profile`, `conductor`, `agent(s)`, `watcher`, `openclaw`, `costs`, `stats`, `hooks`, the `*-hooks` family, `deepseek`), the next word too.
 
 For commands that name a specific resource, the argument after that completes to live values, fetched via the hidden `agent-deck __complete <kind>` helper (not a command you'd run directly):
 
@@ -1625,6 +1625,23 @@ Commands accept:
 | 0 | Success |
 | 1 | Error |
 | 2 | Not found |
+
+## Stats
+
+`agent-deck stats` is one read-only view of every session in the selected
+profile: status and time in it, what it is working on (metadata only, never
+prompt text), tokens and estimated cost today and over 7 days, Claude plan
+limit % per account. No network, no tmux; unknown usage prints `n/a`, never `0`.
+
+```bash
+agent-deck stats [sessions|costs|status] [--json|--markdown]
+agent-deck stats --tool claude,codex --group work --account acme --status waiting,error --since 24h
+agent-deck stats --all --json      # include archived sessions
+```
+
+`--json` is the whole `agent-deck.stats/v1` record for every view. Flags and
+schema: [docs/reference/stats.md](../../../docs/reference/stats.md); what each
+harness reports: [docs/guide/observability.md](../../../docs/guide/observability.md).
 
 ## Costs
 
