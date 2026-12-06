@@ -78,7 +78,11 @@ func startSigtermImmuneChild(t *testing.T) int {
 		t.Skipf("ps unavailable (%v): isOurProcess cannot classify anything on this "+
 			"host, so the escalation is a no-op by construction and nothing here is testable", psErr)
 	}
-	if !isOurProcess(pid) {
+	ours, probeErr := isOurProcess(pid)
+	if probeErr != nil {
+		t.Fatalf("setup: isOurProcess could not probe pid %d: %v", pid, probeErr)
+	}
+	if !ours {
 		t.Fatalf("setup: child comm is %q, which isOurProcess does not match — the "+
 			"escalation would skip it and every assertion in this file would be vacuous",
 			strings.TrimSpace(string(comm)))
