@@ -26,7 +26,7 @@
       "status_since": "2026-12-06T11:55:00Z",
       "substate": "permission",
       "description": "Fixing the OAuth login redirect",
-      "working_on": "Fixing the OAuth login redirect (permission)",
+      "working_on": "Fixing the OAuth login redirect (permission) on feat/login",
       "branch": "feat/login",
       "archived": false,
       "last_activity": "2026-12-06T11:55:00Z",
@@ -120,7 +120,12 @@
       "billing": "estimate",
       "history": {
         "transitions": [],
-        "time_today": []
+        "time_today": [
+          {
+            "status": "error",
+            "seconds": 43200
+          }
+        ]
       }
     },
     {
@@ -447,7 +452,7 @@
       {
         "status": "error",
         "sessions": 1,
-        "seconds_today": 0
+        "seconds_today": 43200
       },
       {
         "status": "running",
@@ -455,9 +460,24 @@
         "seconds_today": 37500
       },
       {
+        "status": "starting",
+        "sessions": 0,
+        "seconds_today": 0
+      },
+      {
+        "status": "queued",
+        "sessions": 0,
+        "seconds_today": 0
+      },
+      {
         "status": "idle",
         "sessions": 1,
         "seconds_today": 7200
+      },
+      {
+        "status": "stopped",
+        "sessions": 0,
+        "seconds_today": 0
       }
     ]
   }

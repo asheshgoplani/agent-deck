@@ -29,7 +29,7 @@ with no `state.db` yet gives an empty record (exit 0).
 | `--account <list>` | only these accounts |
 | `--status <list>` | only these statuses (`waiting,error`) |
 | `--all` | include archived sessions |
-| `--since <dur>` | only sessions active within this duration: a Go duration (`30m`, `24h`) or whole days (`7d`) |
+| `--since <dur>` | only sessions active within this duration: a Go duration (`30m`, `24h`) or whole days (`7d`, at most `36500d`) |
 
 Exit status: 0 on success, 2 for a bad flag or view, 1 when the `state.db`
 cannot be read.
@@ -57,7 +57,7 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
     "usage": { "known": true, "today": { "...": "TokenWindow" }, "last_7d": { "...": "TokenWindow" } }
   },
   "costs": { "by_project": [], "by_account": [], "by_tool": [] },
-  "status": { "history_available": false, "counts": [] }
+  "status": { "history_available": false, "counts": [ { "status": "waiting", "sessions": 1, "seconds_today": null } ] }
 }
 ```
 
@@ -66,16 +66,16 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
 | field | type | meaning |
 |---|---|---|
 | `id`, `title`, `tool`, `group` | string | session metadata; `title` is scrubbed |
-| `account` | string, optional | named account slot |
+| `account` | string, optional | named account slot; empty for a session on the default login |
 | `project_path` | string | project directory |
 | `status` | string | `waiting`, `error`, `running`, `starting`, `queued`, `idle`, `stopped` |
 | `status_since` | time, optional | when the status last changed |
 | `substate` | string, optional | last observed substate (for example a permission prompt) |
 | `description` | string, optional | auto-name task description, scrubbed |
-| `working_on` | string | description (or title) plus substate; metadata only, never prompt text |
+| `working_on` | string | description (or title), then substate in parentheses, then `on <branch>`; metadata only, never prompt text |
 | `branch` | string, optional | worktree branch |
 | `archived` | bool | archived session (only with `--all`) |
-| `last_activity` | time, optional | latest of last access, last send, last status change |
+| `last_activity` | time, optional | latest of creation, last access, last send, last status change (and today's last status history row) |
 | `usage` | Usage | token use |
 | `billing` | string | `subscription` (account reports plan limits), `estimate` (usage, no subscription evidence), `unknown` (no usage events) |
 | `limit` | Limit, optional | plan usage of the account |
@@ -97,12 +97,18 @@ API prices).
 `five_hour_pct`, `seven_day_pct` (number or `null`), `stale` (bool, older
 than 30 minutes), `updated_at` (time, optional). From the quota cache the
 Claude statusLine ingester fills, the same source as `agent-deck limits`.
+A Claude session with no account slot reads the cache of the default login
+(the slot `limits` marks `"default": true`).
 
 ### History
 
 `transitions`: today's last five status changes, oldest first, each
 `{ "status", "at" }`. `time_today`: `{ "status", "seconds" }` per status since
-local midnight, largest first.
+local midnight, largest first. Time before the first row today goes to the
+last status before midnight (from status history within 7 days, else from
+`status_changes` when the session's status last changed before midnight);
+when neither is known it is left out. Status history timestamps may be Unix
+seconds or milliseconds, even mixed in one table.
 
 ### Costs
 
@@ -114,5 +120,6 @@ account (or project).
 ### Status
 
 `history_available` (bool) and `counts`: `{ "status", "sessions",
-"seconds_today" }` in status order; `seconds_today` is `null` without status
-history.
+"seconds_today" }` in status order, one entry for every known status (at 0
+when no session has it) plus any other status a session has;
+`seconds_today` is `null` without status history.

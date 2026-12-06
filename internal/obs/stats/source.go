@@ -3,6 +3,7 @@ package stats
 import (
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -38,7 +39,7 @@ func tableColumns(q Querier, table string) (map[string]bool, error) {
 // instanceRow is one instances row with the columns stats reads.
 type instanceRow struct {
 	id, title, tool, group, account, status, branch, description, project string
-	lastAccessed, lastSentAt, archivedAt                                  int64
+	createdAt, lastAccessed, lastSentAt, archivedAt                       int64
 }
 
 // instanceColumns are read when present; an older state.db that lacks one
@@ -53,6 +54,7 @@ var instanceColumns = []struct{ name, fallback string }{
 	{"worktree_branch", "''"},
 	{"auto_name_description", "''"},
 	{"project_path", "''"},
+	{"created_at", "0"},
 	{"last_accessed", "0"},
 	{"last_sent_at", "0"},
 	{"archived_at", "0"},
@@ -87,7 +89,7 @@ func readInstances(q Querier, includeArchived bool) ([]instanceRow, error) {
 	for rows.Next() {
 		var r instanceRow
 		if err := rows.Scan(&r.id, &r.title, &r.tool, &r.group, &r.account, &r.status, &r.branch,
-			&r.description, &r.project, &r.lastAccessed, &r.lastSentAt, &r.archivedAt); err != nil {
+			&r.description, &r.project, &r.createdAt, &r.lastAccessed, &r.lastSentAt, &r.archivedAt); err != nil {
 			return nil, fmt.Errorf("reading instances: %w", err)
 		}
 		out = append(out, r)
@@ -264,25 +266,20 @@ const historyLookback = 7 * 24 * time.Hour
 
 // readHistory returns, per session, the status in force at dayStart (the
 // last row before it, within historyLookback) and the rows from dayStart
-// on, oldest first. Both queries are plain ranges on the time column, so an
-// index on it (or on id, time) bounds them to the window.
+// on, oldest first. The time column may hold Unix seconds or milliseconds,
+// even mixed in one table, so every bound is checked in both units (the
+// ranges cannot overlap: seconds stay below epochMillisFloor, milliseconds
+// above it) and rows are ordered by their decoded time, not the raw value.
+// Each query is a plain range on the time column, so an index on it (or on
+// id, time) bounds it to the window.
 func readHistory(q Querier, h HistoryColumns, dayStart time.Time) (map[string]string, map[string][]historyEntry, error) {
-	seconds, err := historyInSeconds(q, h)
-	if err != nil {
-		return nil, nil, err
-	}
-	bound := func(t time.Time) int64 {
-		if seconds {
-			return t.Unix()
-		}
-		return t.UnixMilli()
-	}
-	day, from := bound(dayStart), bound(dayStart.Add(-historyLookback))
+	daySec, dayMs := dayStart.Unix(), dayStart.UnixMilli()
+	from := dayStart.Add(-historyLookback)
 
 	//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists
 	todayQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, %[3]s FROM status_history
-		WHERE %[3]s >= ?1 ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At)
-	rows, err := q.Query(todayQ, day)
+		WHERE (%[3]s >= ?1 AND %[3]s < ?2) OR %[3]s >= ?3 ORDER BY %[1]s, %[3]s`, h.ID, h.Status, h.At)
+	rows, err := q.Query(todayQ, daySec, epochMillisFloor, dayMs)
 	if err != nil {
 		return nil, nil, fmt.Errorf("reading status_history: %w", err)
 	}
@@ -301,55 +298,60 @@ func readHistory(q Querier, h HistoryColumns, dayStart time.Time) (map[string]st
 		return nil, nil, fmt.Errorf("reading status_history: %w", err)
 	}
 	rows.Close()
+	for _, entries := range today {
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].at.Before(entries[j].at) })
+	}
 
-	// SQLite returns the bare status column from the row holding MAX().
+	// SQLite returns the bare status column from the row holding MAX(). One
+	// query per unit; the later of the two wins.
 	//nolint:gosec // G201: column names come from DetectHistory's fixed allow-lists
 	priorQ := fmt.Sprintf(`SELECT %[1]s, %[2]s, MAX(%[3]s) FROM status_history
 		WHERE %[3]s >= ?1 AND %[3]s < ?2 GROUP BY %[1]s`, h.ID, h.Status, h.At)
-	prior, err := q.Query(priorQ, from, day)
-	if err != nil {
-		return nil, nil, fmt.Errorf("reading status_history: %w", err)
+	type priorRow struct {
+		status string
+		at     time.Time
 	}
-	defer prior.Close()
-	before := map[string]string{}
-	for prior.Next() {
-		var id, st string
-		var v int64
-		if err := prior.Scan(&id, &st, &v); err != nil {
-			return nil, nil, fmt.Errorf("reading status_history: %w", err)
+	prior := map[string]priorRow{}
+	for _, r := range [][2]int64{{from.Unix(), daySec}, {from.UnixMilli(), dayMs}} {
+		if err := func() error {
+			rows, err := q.Query(priorQ, r[0], r[1])
+			if err != nil {
+				return fmt.Errorf("reading status_history: %w", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, st string
+				var v int64
+				if err := rows.Scan(&id, &st, &v); err != nil {
+					return fmt.Errorf("reading status_history: %w", err)
+				}
+				if at := epochTime(v); at.After(prior[id].at) {
+					prior[id] = priorRow{status: st, at: at}
+				}
+			}
+			return rows.Err()
+		}(); err != nil {
+			return nil, nil, err
 		}
-		before[id] = st
 	}
-	return before, today, prior.Err()
+	before := make(map[string]string, len(prior))
+	for id, p := range prior {
+		before[id] = p.status
+	}
+	return before, today, nil
 }
 
-// historyInSeconds reports whether status_history stores Unix seconds
-// rather than milliseconds, judged from its newest row (by rowid, so no
-// scan). An empty table, or one without a rowid, reads as milliseconds,
-// like status_changes.
-func historyInSeconds(q Querier, h HistoryColumns) (bool, error) {
-	//nolint:gosec // G201: the column name comes from DetectHistory's fixed allow-lists
-	rows, err := q.Query(fmt.Sprintf(`SELECT %s FROM status_history ORDER BY rowid DESC LIMIT 1`, h.At))
-	if err != nil {
-		// A WITHOUT ROWID table has no rowid: assume milliseconds.
-		return false, nil //nolint:nilerr // the unit probe is best effort
-	}
-	defer rows.Close()
-	var v int64
-	if rows.Next() {
-		if err := rows.Scan(&v); err != nil {
-			return false, fmt.Errorf("reading status_history: %w", err)
-		}
-	}
-	return v > 0 && v < 100_000_000_000, rows.Err()
-}
+// epochMillisFloor splits stored Unix timestamps by unit: values below it
+// are seconds, values at or above it milliseconds (it is March 1973 in
+// milliseconds and the year 5138 in seconds).
+const epochMillisFloor = 100_000_000_000
 
 // epochTime reads a Unix timestamp stored as milliseconds or seconds.
 func epochTime(v int64) time.Time {
 	if v <= 0 {
 		return time.Time{}
 	}
-	if v < 100_000_000_000 {
+	if v < epochMillisFloor {
 		return time.Unix(v, 0).UTC()
 	}
 	return time.UnixMilli(v).UTC()

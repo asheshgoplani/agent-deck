@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -314,8 +315,9 @@ func TestStatusHistoryTimeToday(t *testing.T) {
 	if p := byStatus["running"]; p == nil || *p != 35700+1800 {
 		t.Fatalf("running seconds today = %v, want 37500", p)
 	}
-	if p := byStatus["error"]; p == nil || *p != 0 {
-		t.Fatalf("error seconds today = %v, want 0", p)
+	// s-eps has been in error since yesterday (status_changes).
+	if p := byStatus["error"]; p == nil || *p != 12*3600 {
+		t.Fatalf("error seconds today = %v, want 43200", p)
 	}
 	if out := render(t, r, "status", stats.FormatText); !strings.Contains(out, "waiting") || !strings.Contains(out, "10h25m") {
 		t.Fatalf("status view does not show time in state today:\n%s", out)
@@ -350,7 +352,7 @@ func TestWorkingOnIsScrubbedMetadata(t *testing.T) {
 		}
 	}
 	alpha := session(t, r, "s-alpha")
-	if alpha.WorkingOn != "Fixing the OAuth login redirect (permission)" {
+	if alpha.WorkingOn != "Fixing the OAuth login redirect (permission) on feat/login" {
 		t.Fatalf("working_on = %q", alpha.WorkingOn)
 	}
 	if beta := session(t, r, "s-beta"); beta.WorkingOn != "rotate key [redacted]" {
@@ -413,5 +415,171 @@ func TestViewsAndSections(t *testing.T) {
 	text := render(t, r, "sessions", stats.FormatText)
 	if !strings.Contains(text, "box1/default") || !strings.Contains(text, "4 sessions") {
 		t.Fatalf("text view lacks the box/profile summary line:\n%s", text)
+	}
+}
+
+// fixtureWithEdits writes the small fixture, applies edit through a
+// writable handle, and reopens it read-only the way the CLI does.
+func fixtureWithEdits(t *testing.T, opts statstest.FixtureOptions, edit func(*sql.DB)) *sql.DB {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state.db")
+	if err := statstest.WriteFixture(path, opts); err != nil {
+		t.Fatal(err)
+	}
+	rw, err := statedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit(rw.DB())
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := statedb.OpenReadOnlyLive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	return ro.DB()
+}
+
+func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
+	t.Helper()
+	if _, err := db.Exec(q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+// A session created a moment ago that nobody has opened or sent to yet is
+// active: created_at counts as activity.
+func TestCreatedAtCountsAsActivity(t *testing.T) {
+	created := statstest.Now.Add(-20 * time.Minute)
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		mustExec(t, db, `INSERT INTO instances (id, title, project_path, group_path, tool, status, created_at, last_accessed)
+			VALUES ('s-new', 'new one', '/home/u/src/new', 'lab', 'claude', 'idle', ?, 0)`, created.Unix())
+	})
+	r := build(t, db, stats.Filter{Since: time.Hour})
+	s := session(t, r, "s-new")
+	if s.LastActivity == nil || !s.LastActivity.Equal(created) {
+		t.Fatalf("s-new last_activity = %v, want created_at %v", s.LastActivity, created)
+	}
+}
+
+// status_history rows in mixed units (seconds and milliseconds), written
+// out of time order, still sort by real time and keep the midnight status.
+func TestStatusHistoryMixedUnits(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		// Newest rowid, stored in seconds, earlier in the day than the
+		// millisecond row before it.
+		mustExec(t, db, q, "s-beta", "waiting", time.Date(2026, 12, 6, 11, 45, 0, 0, time.UTC).Unix())
+		mustExec(t, db, q, "s-beta", "idle", time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC).Unix())
+	})
+	r := build(t, db, stats.Filter{})
+	beta := session(t, r, "s-beta")
+	want := []stats.Transition{
+		{Status: "idle", At: time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC)},
+		{Status: "running", At: time.Date(2026, 12, 6, 11, 30, 0, 0, time.UTC)},
+		{Status: "waiting", At: time.Date(2026, 12, 6, 11, 45, 0, 0, time.UTC)},
+	}
+	if beta.History == nil || !reflect.DeepEqual(beta.History.Transitions, want) {
+		t.Fatalf("s-beta transitions = %+v, want %+v", beta.History, want)
+	}
+	alpha := session(t, r, "s-alpha")
+	wantDwell := []stats.Dwell{{Status: "running", Seconds: 35700}, {Status: "idle", Seconds: 7200}, {Status: "waiting", Seconds: 300}}
+	if alpha.History == nil || !reflect.DeepEqual(alpha.History.TimeToday, wantDwell) {
+		t.Fatalf("s-alpha time today = %+v, want %+v", alpha.History, wantDwell)
+	}
+}
+
+// With no state.db the status view still lists the known statuses, at 0.
+func TestStatusCountsWithoutStateDB(t *testing.T) {
+	r, err := stats.Build(context.Background(), stats.Options{Box: "box1", Profile: "p", Now: statstest.Now, Location: time.UTC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{}
+	for _, c := range r.Status.Counts {
+		if c.Sessions != 0 {
+			t.Fatalf("status %s counts %d sessions in an empty profile", c.Status, c.Sessions)
+		}
+		got = append(got, c.Status)
+	}
+	want := []string{"waiting", "error", "running", "starting", "queued", "idle", "stopped"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("statuses = %v, want %v", got, want)
+	}
+	if out := render(t, r, "status", stats.FormatText); !strings.Contains(out, "waiting") {
+		t.Fatalf("status view of an empty profile lists no statuses:\n%s", out)
+	}
+}
+
+// Every stored string a table prints is stripped of control characters,
+// not only title, description, branch and path.
+func TestDisplayFieldsAreCleaned(t *testing.T) {
+	const esc = "\x1b[2J"
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		mustExec(t, db, `UPDATE instances SET tool = ?, group_path = ?, account = ?, status = ? WHERE id = 's-gamma'`,
+			"agy"+esc, "lab"+esc, "acct"+esc, "idle"+esc)
+		mustExec(t, db, `INSERT INTO session_substates (id, substate, detail, changed_at, observed_at) VALUES ('s-gamma', ?, '', 0, 0)`,
+			"think"+esc)
+	})
+	r := build(t, db, stats.Filter{})
+	for _, view := range stats.ViewNames() {
+		for _, f := range []stats.Format{stats.FormatText, stats.FormatMarkdown, stats.FormatJSON} {
+			if out := render(t, r, view, f); strings.Contains(out, "\x1b") {
+				t.Fatalf("%s/%v output carries an escape sequence:\n%q", view, f, out)
+			}
+		}
+	}
+}
+
+// A Claude session on the default login (no account slot) reads the
+// default login's quota: the lookup gets "" and the session shows as a
+// subscription. Other tools without an account are not looked up.
+func TestDefaultLoginQuota(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		mustExec(t, db, `UPDATE instances SET tool = 'claude', account = '' WHERE id = 's-beta'`)
+	})
+	var asked []string
+	quota := func(account string) (stats.Limit, bool) {
+		asked = append(asked, account)
+		if account == "" {
+			five := 10.0
+			return stats.Limit{FiveHourPct: &five}, true
+		}
+		return acmeQuota(account)
+	}
+	r, err := stats.Build(context.Background(), stats.Options{
+		DB: db, Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC, Quota: quota,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta := session(t, r, "s-beta")
+	if beta.Billing != stats.BillingSubscription || beta.Limit == nil || *beta.Limit.FiveHourPct != 10 {
+		t.Fatalf("s-beta (claude, default login) billing=%q limit=%+v, want subscription 10%%", beta.Billing, beta.Limit)
+	}
+	if eps := session(t, r, "s-eps"); eps.Limit != nil {
+		t.Fatalf("s-eps (shell, no account) has a limit: %+v", eps.Limit)
+	}
+	if len(asked) != 2 {
+		t.Fatalf("quota lookups = %q, want one per distinct account (acme, default login)", asked)
+	}
+}
+
+// With history, a session with no rows near today takes its midnight status
+// from status_changes when that change is older than today.
+func TestStatusHistoryPriorFromStatusChanges(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{WithHistory: true})
+	r := build(t, db, stats.Filter{})
+	eps := session(t, r, "s-eps")
+	want := []stats.Dwell{{Status: "error", Seconds: 12 * 3600}}
+	if eps.History == nil || !reflect.DeepEqual(eps.History.TimeToday, want) {
+		t.Fatalf("s-eps (error since yesterday) time today = %+v, want %+v", eps.History, want)
 	}
 }

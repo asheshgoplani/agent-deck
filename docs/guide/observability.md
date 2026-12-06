@@ -66,15 +66,15 @@ Each session row then shows:
 | STATUS | waiting, error, running, starting, queued, idle, stopped (this is also the sort order) |
 | FOR | how long the session has been in that status |
 | TOOL, TITLE, GROUP, ACCOUNT, BRANCH | session metadata |
-| WORKING ON | task description (or title) and substate |
+| WORKING ON | task description (or title), substate and branch |
 | TOKENS TODAY, TOKENS 7D | input + output tokens; `n/a` when the harness reports none |
 | COST 7D | estimated cost at API prices; `sub` marks a subscription account, where the figure is what the tokens would cost, not what you pay |
-| LIMIT 5H/7D | plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); `(stale)` when older than 30 minutes |
-| ACTIVE | time since the last activity (access, send, status change) |
+| LIMIT 5H/7D | plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
+| ACTIVE | time since the last activity (creation, access, send, status change) |
 
 `stats costs` groups the same numbers by project path, account and tool,
 including cache read/write tokens. `stats status` counts sessions per status
-and, when the profile's `state.db` has status history, the time all selected
+(every status is listed, at 0 when no session has it) and, when the profile's `state.db` has status history, the time all selected
 sessions spent in each status since local midnight. Without status history
 that column is `n/a`.
 

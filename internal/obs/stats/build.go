@@ -28,7 +28,9 @@ const historyTransitions = 5
 
 // QuotaFunc returns an account's plan usage from the local quota cache, and
 // false when the cache has nothing for it. It must not touch the network.
-// Build calls it at most once per distinct non-empty account.
+// account "" means the default Claude login (a Claude session with no
+// account slot); Build asks for it only for Claude sessions. Build calls it
+// at most once per distinct account.
 type QuotaFunc func(account string) (Limit, bool)
 
 // Options configure Build.
@@ -163,10 +165,22 @@ func lookupSection(name string) (Section, bool) {
 	return nil, false
 }
 
+// defaultLoginTool is the tool whose sessions without an account slot run
+// on a default login with its own quota cache.
+const defaultLoginTool = "claude"
+
+// knownStatuses are the session statuses, what needs a person first. The
+// status view lists each of them, at 0 when no session has it.
+var knownStatuses = []string{"waiting", "error", "running", "starting", "queued", "idle", "stopped"}
+
 // statusRank orders statuses: what needs a person first.
-var statusRank = map[string]int{
-	"waiting": 0, "error": 1, "running": 2, "starting": 3, "queued": 4, "idle": 5, "stopped": 6,
-}
+var statusRank = func() map[string]int {
+	m := make(map[string]int, len(knownStatuses))
+	for i, st := range knownStatuses {
+		m[st] = i
+	}
+	return m
+}()
 
 func rankOf(status string) int {
 	if r, ok := statusRank[status]; ok {
@@ -233,8 +247,8 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	r.Sources.StatusChanges, r.Sources.Substates, r.Sources.CostEvents, r.Sources.StatusHistory = okChanges, okSub, okUsage, okHist
 
 	limits := map[string]*Limit{}
-	limitFor := func(account string) *Limit {
-		if account == "" || in.Options.Quota == nil {
+	limitFor := func(tool, account string) *Limit {
+		if in.Options.Quota == nil || (account == "" && tool != defaultLoginTool) {
 			return nil
 		}
 		if l, seen := limits[account]; seen {
@@ -259,16 +273,16 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		if !matchFilter(row, f) {
 			continue
 		}
-		last := latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt))
+		last := latest(epochTime(row.createdAt), latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt)))
 		s := Session{
 			ID:          row.id,
 			Title:       cleanText(row.title),
-			Tool:        row.tool,
-			Group:       row.group,
-			Account:     row.account,
+			Tool:        termtext.Clean(row.tool),
+			Group:       termtext.Clean(row.group),
+			Account:     termtext.Clean(row.account),
 			ProjectPath: termtext.Clean(row.project),
-			Status:      row.status,
-			Substate:    substates[row.id],
+			Status:      termtext.Clean(row.status),
+			Substate:    termtext.Clean(substates[row.id]),
 			Description: cleanText(row.description),
 			Branch:      termtext.Clean(row.branch),
 			Archived:    row.archivedAt != 0,
@@ -278,7 +292,13 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			last = latest(last, at)
 		}
 		if okHist {
-			s.History = buildHistory(before[row.id], today[row.id], in.DayStart, in.Now)
+			prior := before[row.id]
+			// No row near today: a status that last changed before
+			// midnight has held all day.
+			if at, ok := changes[row.id]; prior == "" && len(today[row.id]) == 0 && ok && !at.IsZero() && at.Before(in.DayStart) {
+				prior = s.Status
+			}
+			s.History = buildHistory(prior, today[row.id], in.DayStart, in.Now)
 			if n := len(today[row.id]); n > 0 {
 				last = latest(last, today[row.id][n-1].at)
 			}
@@ -297,7 +317,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			td, l7 := u.today, u.last7
 			s.Usage = Usage{Known: true, Today: &td, Last7: &l7}
 		}
-		s.Limit = limitFor(row.account)
+		s.Limit = limitFor(row.tool, row.account)
 		switch {
 		case !s.Usage.Known:
 			s.Billing = BillingUnknown
@@ -387,7 +407,7 @@ func utcPtr(t *time.Time) *time.Time {
 }
 
 // workingOn summarises what a session is doing from metadata only: its
-// task description (or title) and substate. Never prompt text.
+// task description (or title), substate and branch. Never prompt text.
 func workingOn(s Session) string {
 	base := s.Description
 	if base == "" {
@@ -395,6 +415,9 @@ func workingOn(s Session) string {
 	}
 	if s.Substate != "" {
 		base += " (" + s.Substate + ")"
+	}
+	if s.Branch != "" {
+		base += " on " + s.Branch
 	}
 	return base
 }
@@ -535,6 +558,9 @@ func (statusSection) Render(w io.Writer, r *Report, f Format) error { return ren
 func (statusSection) Collect(_ context.Context, _ *Input, r *Report) error {
 	r.Status.HistoryAvailable = r.Sources.StatusHistory
 	counts := map[string]int{}
+	for _, st := range knownStatuses {
+		counts[st] = 0
+	}
 	seconds := map[string]int64{}
 	for _, s := range r.Sessions {
 		counts[s.Status]++
