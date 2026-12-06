@@ -1,6 +1,7 @@
 package stats_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -34,4 +35,24 @@ func TestParseSince(t *testing.T) {
 			t.Fatalf("ParseSince(%q) = %v, want an error", in, got)
 		}
 	}
+}
+
+// FuzzParseSince: any input either fails or yields a positive duration (0
+// only for blank input), and never panics.
+func FuzzParseSince(f *testing.F) {
+	for _, s := range []string{"", "7d", " 30m ", "-1d", "106752d", "9223372036854775807ns", "1e9h", "\x00d", "７d"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		d, err := stats.ParseSince(s)
+		if err != nil {
+			return
+		}
+		if d < 0 {
+			t.Fatalf("ParseSince(%q) = %v", s, d)
+		}
+		if d == 0 && strings.TrimSpace(s) != "" {
+			t.Fatalf("ParseSince(%q) = 0 for a non-blank value", s)
+		}
+	})
 }
