@@ -31,6 +31,11 @@ const maxAuthorizedKeysSize = 1 << 20
 // limit: keys after it were not checked.
 var errAuthorizedKeysTooLarge = errors.New("authorized_keys file larger than 1 MiB, the rest was not checked")
 
+// errAuthorizedKeysOutsideHome reports an authorized_keys path that is a
+// symlink resolving out of home: it was not read, so its keys were not
+// checked.
+var errAuthorizedKeysOutsideHome = errors.New("authorized_keys links outside home, it was not checked")
+
 // authorizedKeysFiles are sshd's default AuthorizedKeysFile entries.
 var authorizedKeysFiles = []string{"authorized_keys", "authorized_keys2"}
 
