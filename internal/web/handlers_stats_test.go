@@ -119,12 +119,15 @@ func TestAPIStatsReadOnlyAndValidation(t *testing.T) {
 			}
 		}
 	}
-	req := newLocalRequest(http.MethodGet, "/api/stats?since=soon", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rr := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("GET /api/stats?since=soon = %d, want 400", rr.Code)
+	// -213504d wraps to a positive duration without a lower bound.
+	for _, since := range []string{"soon", "0d", "-1d", "-213504d", "106752d"} {
+		req := newLocalRequest(http.MethodGet, "/api/stats?since="+since, nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("GET /api/stats?since=%s = %d, want 400", since, rr.Code)
+		}
 	}
 	if f.calls != 0 {
 		t.Fatalf("stats built %d times for refused requests", f.calls)

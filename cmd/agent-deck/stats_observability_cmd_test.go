@@ -130,6 +130,12 @@ func TestObservabilityRetentionPolicy(t *testing.T) {
 		observabilityRetentionPolicy(session.ObservabilitySettings{}))
 	require.Equal(t, retention.Policy{StatusHistory: 7 * day, Security: 0, Links: 5 * day, Trace: 0},
 		observabilityRetentionPolicy(session.ObservabilitySettings{StatusHistoryDays: 7, SecurityDays: -1, LinksDays: 5, TraceDays: -1}))
+	// A day count past what a time.Duration holds would wrap (to a small
+	// window for some values, deleting what the user meant to keep); it is
+	// clamped to 100 years instead.
+	century := time.Duration(maxStatsSinceDays) * day
+	require.Equal(t, retention.Policy{StatusHistory: century, Security: century, Links: century, Trace: century},
+		observabilityRetentionPolicy(session.ObservabilitySettings{StatusHistoryDays: 213504, SecurityDays: 106752, LinksDays: 1 << 40, TraceDays: 36501}))
 }
 
 // The startup retention run prunes the profile's trace.db when it exists
@@ -165,4 +171,30 @@ func TestPruneObservability(t *testing.T) {
 	require.Equal(t, int64(1), res.TraceSpans)
 	require.Equal(t, int64(1), res.Traces)
 	require.Equal(t, int64(1), res.Links)
+}
+
+// The obs dir holds the digest key: an existing one that is wider than
+// 0700 is tightened, and a symlink in its place is refused.
+func TestEnsureObsDir(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "obs")
+	require.NoError(t, ensureObsDir(dir))
+	fi, err := os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+
+	require.NoError(t, os.Chmod(dir, 0o755))
+	require.NoError(t, ensureObsDir(dir))
+	fi, err = os.Stat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), fi.Mode().Perm(), "an existing 0755 obs dir was not tightened")
+
+	target := filepath.Join(base, "elsewhere")
+	require.NoError(t, os.Mkdir(target, 0o755))
+	link := filepath.Join(base, "linked")
+	require.NoError(t, os.Symlink(target, link))
+	require.Error(t, ensureObsDir(link))
+	fi, err = os.Stat(target)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), fi.Mode().Perm(), "the symlink target was changed")
 }

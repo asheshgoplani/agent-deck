@@ -205,6 +205,9 @@ func TestParseStatsSince(t *testing.T) {
 		// 213504 days wraps to a positive 25 minutes without a bound.
 		{"213504d", 0, true},
 		{"9999999999999d", 0, true},
+		// -213504 days wraps to a positive duration without a lower bound.
+		{"-213504d", 0, true},
+		{"-9999999999999d", 0, true},
 	} {
 		got, err := parseStatsSince(tc.in)
 		if tc.wantErr {
