@@ -1288,7 +1288,7 @@ or, with --url, over HTTP (POST <url>/mcp). Prints ok and the session count.
 ## agent-deck costs
 
 ```text
-Usage: agent-deck costs <sync|summary|recompute|daily|sessions|models|groups|budgets>
+Usage: agent-deck costs <sync|summary|projects|accounts|recompute|daily|sessions|models|groups|budgets>
 ```
 
 ## agent-deck cursor-hooks

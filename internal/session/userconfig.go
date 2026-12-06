@@ -6828,6 +6828,11 @@ type CostsSettings struct {
 	Currency      string `toml:"currency,omitempty"`
 	Timezone      string `toml:"timezone,omitempty"`
 	RetentionDays int    `toml:"retention_days,omitzero"`
+	// SyncIntervalMinutes is how often the TUI or web server records the
+	// token use of every Claude transcript changed in the last two days
+	// (the background form of `agent-deck costs sync`). nil means 30; 0
+	// turns the background sync off.
+	SyncIntervalMinutes *int `toml:"sync_interval_minutes,omitempty"`
 	// CostLineTemplate overrides the home status-bar cost segment.
 	// Three-state pointer: nil falls through to the next layer
 	// (profile -> global -> hardcoded); explicit empty string disables.
@@ -6961,6 +6966,17 @@ func (c CostsSettings) GetRetentionDays() int {
 		return c.RetentionDays
 	}
 	return 90
+}
+
+// GetSyncInterval returns the background token sync interval; 0 = off.
+func (c CostsSettings) GetSyncInterval() time.Duration {
+	if c.SyncIntervalMinutes == nil {
+		return 30 * time.Minute
+	}
+	if *c.SyncIntervalMinutes <= 0 {
+		return 0
+	}
+	return time.Duration(*c.SyncIntervalMinutes) * time.Minute
 }
 
 func (c CostsSettings) GetTimezone() string {

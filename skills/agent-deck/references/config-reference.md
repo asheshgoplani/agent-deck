@@ -1370,6 +1370,22 @@ tag_sends = true   # prefix agent-originated sends with [agent-deck from:<id>]
 |-----|------|---------|-------------|
 | `tag_sends` | bool | `true` | Claude-to-Claude `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages remain unchanged. |
 
+## [costs] token sync
+
+The TUI and the web server record the token use of every Claude transcript on
+the machine (all config dirs: `~/.claude`, `~/.claude-<slot>`, configured
+account slots; deck sessions and plain `claude` runs alike) on a timer, reading
+transcripts only. `agent-deck costs sync [--days N]` does the same on demand.
+
+```toml
+[costs]
+sync_interval_minutes = 30     # default; 0 turns the background sync off
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync_interval_minutes` | int | `30` | How often the background sync reads transcripts changed in the last two days. Each API message is stored once, so runs never double count. `0` disables it (the Stop hook and `costs sync` still record usage). |
+
 ## [costs.budgets] and [costs.run_budget]
 
 `[costs.budgets]` limits are in dollars. They are shown in the cost dashboard; with

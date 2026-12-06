@@ -1631,8 +1631,10 @@ Commands accept:
 Cost commands use the selected profile (`-p <name>`) and its stored, priced cost events.
 
 ```bash
-agent-deck costs sync
+agent-deck costs sync [--days N]
 agent-deck costs summary [--json]
+agent-deck costs projects [--days N] [--limit N] [--json]
+agent-deck costs accounts [--days N] [--limit N] [--json]
 agent-deck costs recompute [--dry-run]
 agent-deck costs daily --json [--days N]
 agent-deck costs sessions --json [--limit N] [--period today|7d|30d|all]
@@ -1652,6 +1654,19 @@ Each accepts `--help` without opening storage.
 | `models` | `{"<model>":cost_usd}` for the selected period. |
 | `groups` | `[{"group","cost_usd","events","sessions"}]`, sorted by group, empty group displayed as `(ungrouped)`. Mirrors the web's top 1000 sessions. |
 | `budgets` | Optional `daily`, `weekly`, `monthly`, `groups.<name>`, `sessions.<id>` objects, each with `used_usd` and `limit_usd`. Only positive configured limits appear; no limits yields `{}`. |
+
+`costs sync` reads the Claude transcripts of every config dir on the machine
+(`~/.claude`, `~/.claude-<slot>`, configured account slots; subagent and workflow
+agent transcripts included) changed in the last `--days` days (default 30, `0` = all)
+and stores input, output, cache read and cache write tokens once per API message,
+with its model, session, project (record `cwd`) and account (config dir slot). It
+only reads transcripts. `costs projects` and `costs accounts` print tokens per project
+or account for the last `--days` days (default 7, `0` = all) and an estimated cost at
+API list prices; tokens of models with no known price are counted as `unpriced_tokens`,
+never as $0. `--json` rows: `key`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_write_tokens`, `total_tokens`, `input_output_cache_write_tokens`, `messages`,
+`sessions`, `estimated_cost_microdollars`, `unpriced_tokens`, and for accounts `limits`
+(5h/7d use, when `agent-deck limits` is on).
 
 Sessions, models and groups accept `--period today|7d|30d|all` (default `all`),
 with `week` and `month` also retained for calendar windows. `7d` and `30d`
