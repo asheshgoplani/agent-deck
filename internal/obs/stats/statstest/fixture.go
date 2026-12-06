@@ -266,7 +266,8 @@ func insertCost(e execer, id, session string, ts time.Time, input, output, cache
 }
 
 // ensureHistoryTable returns the status_history columns, creating the table
-// in a plausible shape when this build does not create one. Rows the
+// in the status history slice's shape (with its (id, time) index) when
+// this build does not create one. Rows the
 // build's own triggers wrote while the fixture inserted instances (their
 // timestamps come from the real clock) are removed.
 func ensureHistoryTable(e execer) (stats.HistoryColumns, error) {
@@ -282,6 +283,11 @@ func ensureHistoryTable(e execer) (stats.HistoryColumns, error) {
 			changed_at  INTEGER NOT NULL
 		)`); err != nil {
 			return cols, fmt.Errorf("creating fixture status_history: %w", err)
+		}
+		// The same (id, time) index the status history slice creates.
+		if _, err := e.Exec(`CREATE INDEX IF NOT EXISTS idx_status_history_instance_changed
+			ON status_history(instance_id, changed_at)`); err != nil {
+			return cols, fmt.Errorf("indexing fixture status_history: %w", err)
 		}
 		if cols, ok, err = stats.DetectHistory(e); err != nil || !ok {
 			return cols, fmt.Errorf("detecting fixture status_history: ok=%v: %w", ok, err)
