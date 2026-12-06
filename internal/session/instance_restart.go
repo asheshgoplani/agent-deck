@@ -1008,10 +1008,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 				slog.String("tool", logging.SanitizeValue(i.Tool)),
 				slog.String("session_id_fingerprint", fingerprintSessionID(sessionID)))
 
-			// #1822 F2: the generic resume command is a bare
-			// `<cmd> <resumeFlag> <sid>` with no inline AGENTDECK_PROFILE prefix,
-			// and this branch returns before the fallback recreate path. Must run
-			// BEFORE RespawnPane — see the Claude branch above for why.
+			// #1822 F2: this branch returns before the fallback recreate path,
+			// so set the profile on the tmux session here too (the respawn line
+			// itself exports AGENTDECK_PROFILE since #3451). Must run BEFORE
+			// RespawnPane — see the Claude branch above for why.
 			i.ensureProfileEnv()
 			i.ensureClaudeConfigDirEnv()
 

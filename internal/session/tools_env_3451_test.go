@@ -164,9 +164,14 @@ func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 		"crush":    func(i *Instance) string { return i.buildCrushCommand("crush") },
 		"copilot":  func(i *Instance) string { return i.buildCopilotCommand("copilot") },
 		"cursor":   func(i *Instance) string { return i.buildCursorCommand("cursor-agent", false) },
+		"muse":     func(i *Instance) string { return i.buildMuseCommand("muse") },
+		"muse-resume": func(i *Instance) string {
+			return i.buildMuseResumeCommand("0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b")
+		},
 	}
-	for tool, build := range builders {
-		t.Run(tool, func(t *testing.T) {
+	for name, build := range builders {
+		tool, _, _ := strings.Cut(name, "-")
+		t.Run(name, func(t *testing.T) {
 			inst := NewInstanceWithTool("builtin", t.TempDir(), tool)
 			inst.ID = "inst-" + tool
 			cmd := build(inst)
