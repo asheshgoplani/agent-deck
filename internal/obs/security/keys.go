@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/mattn/go-runewidth"
@@ -73,7 +74,9 @@ func readAuthorizedKeys(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, nil
 	}
-	f, err := os.Open(path)
+	// O_NONBLOCK, as sshd opens it: a FIFO swapped in after the Stat
+	// cannot block the open; the fstat below then skips it.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -208,13 +211,15 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		}
 		return r
 	}, b64)
-	blob, err := base64.StdEncoding.DecodeString(compact)
+	// Strict, like sshd's decoder: non-zero trailing bits are rejected, so
+	// one blob has one spelling.
+	blob, err := base64.StdEncoding.Strict().DecodeString(compact)
 	if err != nil || !blobHasType(blob, blobType) || len(blob) < 4+len(blobType)+minKeyBody {
 		return authorizedKey{}, false
 	}
 	sum := sha256.Sum256(blob)
 	if comment != "" {
-		comment = cleanComment(strings.Join(strings.Fields(comment), " "), b64, compact)
+		comment = cleanComment(comment, blob, b64, compact)
 	}
 	return authorizedKey{
 		keyType:     blobType,
@@ -241,15 +246,25 @@ func blobKeyType(name string) (string, bool) {
 	return name, true
 }
 
-// cleanComment makes a key comment safe to show: control and format runes
-// (terminal escapes, NUL, bidi overrides) become '?', secret shapes are
-// scrubbed, the key blob itself is replaced and the width is bounded.
-func cleanComment(comment string, blobs ...string) string {
-	comment = trace.Scrub(printable(comment))
-	for _, b := range blobs {
-		comment = strings.ReplaceAll(comment, b, "[key]")
+// cleanComment makes a key comment safe to show: a word that decodes to
+// the key blob (in any base64 spelling) and any copy of the blob field are
+// replaced first, then control and format runes (terminal escapes, NUL,
+// bidi overrides) become '?', secret shapes are scrubbed and the width is
+// bounded.
+func cleanComment(comment string, blob []byte, spellings ...string) string {
+	words := strings.Fields(comment)
+	for _, w := range words {
+		if d, err := base64.StdEncoding.DecodeString(w); err == nil && bytes.Equal(d, blob) {
+			spellings = append(spellings, w)
+		}
 	}
-	return runewidth.Truncate(comment, maxCommentWidth, "...")
+	comment = strings.Join(words, " ")
+	for _, sp := range spellings {
+		if sp != "" {
+			comment = strings.ReplaceAll(comment, sp, "[key]")
+		}
+	}
+	return runewidth.Truncate(trace.Scrub(printable(comment)), maxCommentWidth, "...")
 }
 
 // maxLabelWidth bounds a user or process name taken from command or /proc
