@@ -520,7 +520,10 @@ func canonicalStateDB(t *testing.T, home string) []byte {
 // ids follow the order concurrent writers interleave in and changed_at is
 // wall-clock time. In the snapshot copy, zero the times and renumber the rows
 // per session in their original order, so the comparison checks which
-// transitions each session recorded, not when or in which global order.
+// transitions each session recorded and in what order, not when or how the
+// sessions interleaved. Per-session order is kept on purpose: under the
+// mutation lock each session's sequence must match one serial run, and a
+// different sequence is a real difference the test should catch.
 func canonicalizeStatusHistory(t *testing.T, path string) {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
