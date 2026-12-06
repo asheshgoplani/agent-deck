@@ -67,10 +67,14 @@ anything is read or stored, and the error does not include the path:
    out of the roots while the file was open is refused, and nothing read
    from it is stored.
 
-A path that fails steps 1 to 5 returns `links.ErrOutsideRoots`. A
-directory, FIFO, socket or device returns `links.ErrNotRegular`. A missing
-file whose nearest existing parent resolves inside a root returns `(0, 0, nil)`
-as before. The cursor keeps the path as given.
+A refused path returns `links.ErrOutsideRoots`; a directory, FIFO, socket
+or device returns `links.ErrNotRegular`. A transcript that does not exist
+returns `(0, 0, nil)` when its nearest existing parent resolves inside a
+root, or when a path component disappears during the walk in step 3. Any
+other failure to open a component (a permission error, say) is refused as
+`ErrOutsideRoots`. A root directory that does not exist yet is ignored, so a
+transcript under it is refused until the directory exists. Errors carry the
+session id, never the transcript path. The cursor keeps the path as given.
 
 A record counts as an error only when its structure marks it as one (a flag,
 a record type or an HTTP status). Message text is read only to sort such a

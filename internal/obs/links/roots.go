@@ -198,7 +198,8 @@ func openUnder(realRoot, rel string) (*os.File, func() bool, error) {
 	if err != nil {
 		return nil, nil, openError(err)
 	}
-	f := os.NewFile(uintptr(fd), full)
+	// Named without the path, so a read error never carries it.
+	f := os.NewFile(uintptr(fd), "transcript")
 	var after unix.Stat_t
 	if err := unix.Fstat(fd, &after); err != nil {
 		_ = f.Close()
