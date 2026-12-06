@@ -46,14 +46,18 @@ sessions use each harness; the full table and its CI drift gate are in
 
 | harness | status and transitions | tokens and model | cost | links | errors |
 |---|---|---|---|---|---|
-| Claude | hooks (exact) | transcript usage | priced estimate; subscription accounts also show plan limit % | transcript | hooks |
-| Codex | hooks + notify | transcript `token_count` | priced estimate | transcript | hooks |
-| Gemini | hooks | transcript usage | priced estimate | transcript | pane |
-| Hermes, Pi | hooks | transcript usage | depends on the provider; may be tokens only | transcript | pane |
-| OpenCode | SSE | transcript usage | priced estimate | transcript | SSE |
-| Antigravity, Copilot | pane | none yet | none | none | pane |
-| Kimi, Cursor | hooks | none yet | none | none | pane |
-| custom tools, shell, others | pane | none | none | none | pane |
+| Claude | hooks (exact) | transcript usage | priced estimate; subscription accounts also show plan limit % | transcript | transcript |
+| Codex | hooks + notify | transcript `token_count` | priced estimate | transcript | transcript |
+| Gemini, Pi | hooks | transcript usage | priced estimate (Pi: depends on the provider; may be tokens only) | transcript | transcript |
+| Hermes | hooks | usage from its own store | depends on the provider; may be tokens only | none yet | none |
+| OpenCode | SSE | transcript usage | priced estimate | none yet | none |
+| Antigravity | hooks | none yet | none | none | none |
+| Kimi, Cursor | hooks | none yet | none | none | none |
+| Copilot, custom tools, shell, others | pane | none | none | none | none |
+
+Errors are error kinds and counts from the transcript scan; the pane shows an
+error status at most, so harnesses without a scanned transcript show errors
+as `n/a`.
 
 "Working on" is always built from metadata: the title (the task
 description for auto-named sessions), substate and branch.

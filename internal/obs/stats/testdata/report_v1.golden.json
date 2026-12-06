@@ -517,7 +517,7 @@
       "cost": "transcript",
       "working_on": "exact",
       "links": "transcript",
-      "errors": "exact",
+      "errors": "transcript",
       "sessions": 1
     },
     {
@@ -528,7 +528,7 @@
       "cost": "transcript",
       "working_on": "exact",
       "links": "transcript",
-      "errors": "exact",
+      "errors": "transcript",
       "sessions": 1
     },
     {
@@ -539,7 +539,7 @@
       "cost": "transcript",
       "working_on": "exact",
       "links": "transcript",
-      "errors": "pane",
+      "errors": "transcript",
       "sessions": 0
     },
     {
@@ -549,8 +549,8 @@
       "tokens": "transcript",
       "cost": "transcript",
       "working_on": "exact",
-      "links": "transcript",
-      "errors": "pane",
+      "links": "none",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -561,7 +561,7 @@
       "cost": "transcript",
       "working_on": "exact",
       "links": "transcript",
-      "errors": "pane",
+      "errors": "transcript",
       "sessions": 0
     },
     {
@@ -571,19 +571,19 @@
       "tokens": "transcript",
       "cost": "transcript",
       "working_on": "sse",
-      "links": "transcript",
-      "errors": "sse",
+      "links": "none",
+      "errors": "none",
       "sessions": 0
     },
     {
       "harness": "antigravity",
-      "status": "pane",
-      "transitions": "pane",
+      "status": "exact",
+      "transitions": "exact",
       "tokens": "none",
       "cost": "none",
-      "working_on": "pane",
+      "working_on": "exact",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 1
     },
     {
@@ -594,7 +594,7 @@
       "cost": "none",
       "working_on": "exact",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -605,7 +605,7 @@
       "cost": "none",
       "working_on": "exact",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -616,7 +616,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -627,7 +627,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -638,7 +638,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -649,7 +649,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -660,7 +660,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -671,7 +671,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     },
     {
@@ -682,7 +682,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 1
     },
     {
@@ -693,7 +693,7 @@
       "cost": "none",
       "working_on": "pane",
       "links": "none",
-      "errors": "pane",
+      "errors": "none",
       "sessions": 0
     }
   ]
