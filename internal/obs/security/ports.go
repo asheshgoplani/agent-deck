@@ -1,8 +1,6 @@
 package security
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -92,9 +90,10 @@ func portSignal(family, class string, port int, process string) Signal {
 // parseProcNet returns the LISTEN rows of a /proc/net/tcp{,6} table.
 func parseProcNet(data []byte, family string) []listener {
 	var out []listener
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
+	// Split, not bufio.Scanner: a line past the scanner's token limit
+	// would silently end the scan and drop the rows after it.
+	for _, line := range strings.Split(string(data), "\n") {
+		f := strings.Fields(line)
 		if len(f) < 10 || f[3] != tcpListen {
 			continue
 		}
@@ -153,11 +152,10 @@ func socketOwners(procRoot string) map[string]string {
 			if err != nil {
 				continue
 			}
-			inode, ok := strings.CutPrefix(target, "socket:[")
+			inode, ok := socketInode(target)
 			if !ok {
 				continue
 			}
-			inode = strings.TrimSuffix(inode, "]")
 			if _, done := owners[inode]; done {
 				continue
 			}
@@ -174,15 +172,33 @@ func socketOwners(procRoot string) map[string]string {
 	return owners
 }
 
+// socketInode returns the inode of a "socket:[<digits>]" fd link target;
+// anything else is not a socket.
+func socketInode(target string) (string, bool) {
+	inode, ok := strings.CutPrefix(target, "socket:[")
+	if !ok {
+		return "", false
+	}
+	inode, ok = strings.CutSuffix(inode, "]")
+	if !ok || inode == "" {
+		return "", false
+	}
+	for i := 0; i < len(inode); i++ {
+		if inode[i] < '0' || inode[i] > '9' {
+			return "", false
+		}
+	}
+	return inode, true
+}
+
 // parseLsof parses `lsof -F pctn` output: p<pid>, c<command>, then per
 // file f<fd>, t<IPv4|IPv6>, n<addr:port>.
 func parseLsof(out []byte) []Signal {
 	var signals []Signal
 	seen := map[string]bool{}
 	command, family := "", ""
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		line := sc.Text()
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		if line == "" {
 			continue
 		}
@@ -206,10 +222,12 @@ func parseLsof(out []byte) []Signal {
 			if !ok {
 				continue
 			}
-			port, err := strconv.Atoi(portStr)
-			if err != nil {
+			// Decimal 0..65535 only: Atoi would take "-1", "+22" or "70000".
+			p, err := strconv.ParseUint(portStr, 10, 16)
+			if err != nil || portStr[0] == '+' {
 				continue
 			}
+			port := int(p)
 			class, fam := ClassAny, family
 			if host != "*" {
 				addr, err := netip.ParseAddr(strings.Trim(host, "[]"))

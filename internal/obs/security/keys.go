@@ -51,7 +51,7 @@ func AuthorizedKeys(env Env) ([]Signal, error) {
 		signals  []Signal
 		firstErr error
 	)
-	index := map[string]int{}
+	index := map[string]*keyState{}
 	for _, name := range authorizedKeysFiles {
 		data, err := readAuthorizedKeys(filepath.Join(env.Home, ".ssh", name))
 		if err != nil && firstErr == nil {
@@ -106,12 +106,39 @@ func readAuthorizedKeys(path string) ([]byte, error) {
 }
 
 func parseAuthorizedKeys(data []byte, display string) []Signal {
-	return mergeAuthorizedKeys(nil, map[string]int{}, data, display)
+	return mergeAuthorizedKeys(nil, map[string]*keyState{}, data, display)
+}
+
+// keyState is what the lines seen so far say about one key.
+type keyState struct {
+	pos int // index in signals
+	// acceptedForced / acceptedUnforced: some line whose options sshd
+	// accepts sets / does not set command=.
+	acceptedForced, acceptedUnforced bool
+}
+
+// forcedCommand is the key's forced-command flag: false when any accepted
+// line has no command= (sshd uses the first line whose options it accepts;
+// a from= that does not match moves on to the next line and file), true
+// when every accepted line has one, nil (unknown) when no line has options
+// sshd accepts: such lines grant nothing, so they neither claim nor clear
+// a forced command.
+func (st *keyState) forcedCommand() *bool {
+	var v bool
+	switch {
+	case st.acceptedUnforced:
+		v = false
+	case st.acceptedForced:
+		v = true
+	default:
+		return nil
+	}
+	return &v
 }
 
 // mergeAuthorizedKeys appends one signal per new fingerprint in data;
-// index maps a fingerprint to its position in signals.
-func mergeAuthorizedKeys(signals []Signal, index map[string]int, data []byte, display string) []Signal {
+// index tracks each fingerprint's signal and forced-command state.
+func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []byte, display string) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -121,18 +148,22 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]int, data []byte, di
 		if !ok {
 			continue
 		}
-		if i, dup := index[e.fingerprint]; dup {
-			// sshd uses the first line for a key whose options it accepts
-			// (a from= that does not match moves on to the next line, and
-			// to the next file), so one unrestricted line makes the key
-			// unrestricted.
-			if !e.forced {
-				*signals[i].Meta.ForcedCommand = false
+		st, dup := index[e.fingerprint]
+		if !dup {
+			st = &keyState{pos: len(signals)}
+			index[e.fingerprint] = st
+		}
+		if e.optsValid {
+			if e.forced {
+				st.acceptedForced = true
+			} else {
+				st.acceptedUnforced = true
 			}
+		}
+		if dup {
+			signals[st.pos].Meta.ForcedCommand = st.forcedCommand()
 			continue
 		}
-		index[e.fingerprint] = len(signals)
-		forced := e.forced
 		signals = append(signals, Signal{
 			Kind:     KindAuthorizedKey,
 			Key:      e.fingerprint,
@@ -141,7 +172,7 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]int, data []byte, di
 				Fingerprint:   e.fingerprint,
 				KeyType:       e.keyType,
 				Comment:       e.comment,
-				ForcedCommand: &forced,
+				ForcedCommand: st.forcedCommand(),
 				Path:          display,
 			},
 		})
@@ -151,13 +182,16 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]int, data []byte, di
 
 type authorizedKey struct {
 	keyType, fingerprint, comment string
-	forced                        bool
+	// forced: the options set command=. optsValid: sshd would accept the
+	// options (always true without options).
+	forced, optsValid bool
 }
 
 // parseAuthorizedKeyLine parses "[options] keytype base64 [comment]" the
 // way sshd(8) does: the line is first read as a key; if that fails, the
 // options field (up to the first unquoted space or tab) is skipped and the
-// rest read as a key. Options are only inspected for command=.
+// rest read as a key. Options are checked against sshd's option grammar
+// (optionsValid) and inspected for command=.
 //
 // Where it cannot match sshd exactly, the parser errs toward reporting: the
 // keys reported are a superset of the keys sshd accepts. A line sshd rejects
@@ -170,6 +204,7 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	line, _, _ = strings.Cut(line, "\x00")
 	line = strings.TrimSpace(line)
 	if k, ok := parseKeyFields(line); ok {
+		k.optsValid = true
 		return k, true
 	}
 	opts, rest := splitOptions(line)
@@ -178,7 +213,68 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 		return authorizedKey{}, false
 	}
 	k.forced = hasForcedCommand(opts)
+	k.optsValid = optionsValid(opts)
 	return k, true
+}
+
+// sshFlagOptions and sshValueOptions are the authorized_keys options sshd
+// knows (auth-options.c sshauthopt_parse); names are case-insensitive.
+var (
+	sshFlagOptions = map[string]bool{
+		"agent-forwarding": true, "no-agent-forwarding": true,
+		"port-forwarding": true, "no-port-forwarding": true,
+		"pty": true, "no-pty": true,
+		"user-rc": true, "no-user-rc": true,
+		"x11-forwarding": true, "no-x11-forwarding": true,
+		"touch-required": true, "no-touch-required": true,
+		"verify-required": true, "restrict": true, "cert-authority": true,
+	}
+	sshValueOptions = map[string]bool{
+		"command": true, "environment": true, "expiry-time": true, "from": true,
+		"permitopen": true, "permitlisten": true, "principals": true, "tunnel": true,
+	}
+)
+
+// optionsValid reports whether sshd would accept an options field: a
+// comma list of known flags and name="value" options (only \" escapes a
+// quote), with nothing after a closing quote but a comma or the end, and
+// no empty option. An option this does not know (from a newer OpenSSH)
+// makes it false, which only makes the forced-command flag unknown.
+func optionsValid(opts string) bool {
+	i := 0
+	for {
+		j := i
+		for j < len(opts) && opts[j] != '=' && opts[j] != ',' {
+			j++
+		}
+		name := strings.ToLower(opts[i:j])
+		switch {
+		case j < len(opts) && opts[j] == '=':
+			if !sshValueOptions[name] || j+1 >= len(opts) || opts[j+1] != '"' {
+				return false
+			}
+			j += 2
+			for j < len(opts) && opts[j] != '"' {
+				if isEscapedQuote(opts, j) {
+					j++
+				}
+				j++
+			}
+			if j >= len(opts) {
+				return false // no closing quote
+			}
+			j++ // past the closing quote
+		case !sshFlagOptions[name]:
+			return false
+		}
+		if j == len(opts) {
+			return true
+		}
+		if opts[j] != ',' || j+1 == len(opts) {
+			return false
+		}
+		i = j + 1
+	}
 }
 
 // cutSSHField returns the first field of s and the rest, splitting only on
