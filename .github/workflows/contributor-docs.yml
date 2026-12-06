@@ -1,0 +1,48 @@
+name: Contributor docs checks
+
+# Checks for the contributor entry points and the CodeRabbit config:
+#   - every relative link and #anchor in the contributor docs resolves
+#     (tests/ci/doc-links.test.cjs);
+#   - every .coderabbit.yaml key is in CodeRabbit's schema (an unknown key is
+#     ignored silently) and the settings hold: bots and the maintainer's own
+#     PRs skipped, no PR body edits (tests/ci/coderabbit-config.test.sh).
+# Path-filtered, so not a ruleset context. No secrets, read-only token, and the
+# checkout keeps no credentials. Nothing here talks to GitHub.
+
+on:
+  pull_request:
+    paths:
+      - '.coderabbit.yaml'
+      - 'CONTRIBUTING.md'
+      - 'AGENTS.md'
+      - '.github/INTAKE.md'
+      - '.github/workflows/README.md'
+      - 'skills/agent-deck/references/contributing*.md'
+      - 'tests/ci/doc-links.test.cjs'
+      - 'tests/ci/coderabbit-config.test.sh'
+      - '.github/workflows/contributor-docs.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: contributor docs and .coderabbit.yaml
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Doc links resolve
+        run: node --test tests/ci/doc-links.test.cjs
+
+      - name: .coderabbit.yaml keys and settings
+        run: bash tests/ci/coderabbit-config.test.sh

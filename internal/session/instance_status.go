@@ -250,7 +250,7 @@ func shouldDebounceTmuxFlipForTool(tool string) bool {
 // shouldDebounceTmuxFlipForPass is shouldDebounceTmuxFlipForTool answered
 // from the pass's config (a nil pass reads it per call, as before).
 func shouldDebounceTmuxFlipForPass(pass *StatusUpdatePass, tool string) bool {
-	return tool == "" || pass.IsClaudeCompatible(tool) || pass.IsCodexCompatible(tool) ||
+	return tool == "" || pass.IsClaudeCompatible(tool) || pass.IsCodexCompatible(tool) || pass.IsAntigravityCompatible(tool) ||
 		tool == "gemini" || tool == "hermes" || tool == "kimi" || tool == "cursor"
 }
 

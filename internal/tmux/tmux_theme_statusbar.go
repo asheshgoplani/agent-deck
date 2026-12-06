@@ -91,10 +91,26 @@ func themeExplicitSystem() bool {
 }
 
 func currentTmuxThemeStyle() tmuxThemeStyle {
-	theme := resolvedAgentDeckTheme()
+	return tmuxThemeStyleFor(resolvedAgentDeckTheme())
+}
+
+// resolveTheme is resolvedAgentDeckTheme, or the session's injected
+// themeResolver when one is set.
+func (s *Session) resolveTheme() string {
+	if s.themeResolver != nil {
+		return s.themeResolver()
+	}
+	return resolvedAgentDeckTheme()
+}
+
+// tmuxThemeStyleFor returns the tmux styles for a resolved agent-deck theme
+// ("light", "dark" or themeUnset).
+func tmuxThemeStyleFor(theme string) tmuxThemeStyle {
 	if theme == themeUnset {
 		// No theme key: leave the terminal's own background alone. Empty
-		// window styles mean "do not set the option at all".
+		// window styles make windowStyleArgs emit "set-option -u" for both
+		// window options, so a light style an earlier write put on a live
+		// session is removed (QA-1), not left in place.
 		return tmuxThemeStyle{
 			statusStyle: "bg=#1a1b26,fg=#a9b1d6",
 			hintColor:   "#565f89",
@@ -185,17 +201,86 @@ func (s *Session) windowStyleArgs(themeStyle tmuxThemeStyle) []string {
 	return args
 }
 
-func (s *Session) ApplyThemeOptions() error {
-	themeStyle := currentTmuxThemeStyle()
+// themeArgs returns the tmux args that put theme on this session: the window
+// styles (unset when the theme sets none) and, with withStatus, status-style
+// and the themed status-right. A key the user set in OptionOverrides is left
+// out, as buildStatusBarArgs does. The args are also the record of what a
+// write put on the session: equal args, equal result.
+func (s *Session) themeArgs(theme string, withStatus bool) []string {
+	themeStyle := tmuxThemeStyleFor(theme)
 	args := s.windowStyleArgs(themeStyle)
-	args = append(args, "set-option", "-t", s.Name, "status-style", themeStyle.statusStyle)
-	if s.injectStatusLine {
-		args = append(args,
-			";", "set-option", "-t", s.Name, "status-right", s.themedStatusRight(themeStyle),
-		)
+	if !withStatus {
+		return args
 	}
+	if _, ok := s.OptionOverrides["status-style"]; !ok {
+		args = append(args, "set-option", "-t", s.Name, "status-style", themeStyle.statusStyle, ";")
+	}
+	if s.injectStatusLine {
+		if _, ok := s.OptionOverrides["status-right"]; !ok {
+			args = append(args, "set-option", "-t", s.Name, "status-right", s.themedStatusRight(themeStyle), ";")
+		}
+	}
+	return args
+}
+
+// writeTheme is the one theme write for a live session; Start,
+// ApplyThemeOptions and RefreshTheme all go through it. themeMu is held from
+// the theme read to the record, so concurrent writes cannot interleave: the
+// last tmux write is the one recorded, and it used the newest config read.
+//
+// Without force it writes only when the theme args differ from the last
+// successful write (a changed theme, or a changed OptionOverrides key). extra
+// is batched after the theme args into the same tmux call (Start's options).
+// run is the call's own tmux runner; the session's injected themeRunner
+// replaces it when set.
+//
+// The record is cleared before the write and set only after it succeeded:
+// tmux stops a ;-chain at the first failing command, so a failed write may be
+// partial, and the next refresh must write again. The error is returned.
+func (s *Session) writeTheme(force, withStatus bool, extra []string, run func(args ...string) error) error {
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+
+	themeArgs := s.themeArgs(s.resolveTheme(), withStatus)
+	key := strings.Join(themeArgs, "\x00")
+	if !force && s.themeApplied && s.appliedThemeKey == key {
+		return nil
+	}
+	args := append(append(make([]string, 0, len(themeArgs)+len(extra)), themeArgs...), extra...)
+	for len(args) > 0 && args[len(args)-1] == ";" {
+		args = args[:len(args)-1]
+	}
+	s.themeApplied = false
+	if len(args) > 0 {
+		var err error
+		if s.themeRunner != nil {
+			err = s.themeRunner(args)
+		} else {
+			err = run(args...)
+		}
+		if err != nil {
+			return fmt.Errorf("writing theme options for session %s: %w", s.Name, err)
+		}
+	}
+	s.appliedThemeKey, s.themeApplied = key, true
+	return nil
+}
+
+// ApplyThemeOptions writes the current theme's window and status styles to
+// the live session (settings save, OS theme watcher). It always writes.
+func (s *Session) ApplyThemeOptions() error {
 	// Bounded — see tmuxPollTimeout.
-	return s.runBoundedRun(args...)
+	return s.writeTheme(true, true, nil, s.runBoundedRun)
+}
+
+// RefreshTheme writes the theme options when config.toml (or OptionOverrides)
+// no longer matches the last successful theme write to this live session.
+// QA-1: a theme key removed by hand left bg=#f9f9f9 on live sessions, since
+// only the settings save and the OS theme watcher re-applied styles. An
+// unchanged, recorded theme costs no tmux call.
+func (s *Session) RefreshTheme() error {
+	// Bounded — see tmuxPollTimeout.
+	return s.writeTheme(false, true, nil, s.runBoundedRun)
 }
 
 // buildStatusBarArgs returns the tmux command args for configuring the status bar.
@@ -215,7 +300,7 @@ func (s *Session) buildStatusBarArgs() []string {
 		}
 		return []string{"set-option", "-t", s.Name, "status", "off"}
 	}
-	themeStyle := currentTmuxThemeStyle()
+	themeStyle := tmuxThemeStyleFor(s.resolveTheme())
 	rightStatus := s.themedStatusRight(themeStyle)
 
 	// Managed defaults — each can be skipped if user defined it in [tmux] options
@@ -365,6 +450,14 @@ func (s *Session) SetGroupTitleMetadata(groupPath string) error {
 // NOTE: status-left is reserved for the notification bar showing waiting sessions.
 // Options defined in [tmux] options are respected — agent-deck skips those keys.
 func (s *Session) ConfigureStatusBar() {
+	// status-style and status-right are theme writes too: under themeMu, so
+	// a stale read here cannot land after a newer writeTheme. This pass
+	// overwrites status-style/status-right outside the record (from its own
+	// theme read, error ignored), so the record no longer describes the
+	// session: clear it, and the next RefreshTheme writes the theme again.
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+	s.themeApplied = false
 	args := s.buildStatusBarArgs()
 	if args == nil {
 		return

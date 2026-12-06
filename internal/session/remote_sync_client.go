@@ -72,9 +72,9 @@ type RemoteSyncWire struct {
 
 // RemoteSyncResult is a sync or focus call's answer.
 type RemoteSyncResult struct {
-	// Sessions is every row held for the scope after the call, ordered by
-	// (order, created_at, id) for a sync remote and in the remote's own
-	// order for a legacy one. RemoteName is not set.
+	// Sessions is every row held for the scope after the call, in the
+	// remote's legacy `list --json` order: by (order, rank, created_at, id)
+	// for a sync remote, as listed for a legacy one. RemoteName is not set.
 	Sessions []RemoteSessionInfo
 	// Counts is how many sessions the remote's profile has per scope,
 	// whatever scope was asked for (counted here for a legacy remote).
@@ -290,13 +290,17 @@ func (s *remoteSyncSlot) remove(id string) bool {
 	return true
 }
 
-// sortRemoteSyncRows orders rows by (order, created_at, id): the remote's own
-// sort order, which a delta can change, then a stable tie-break.
+// sortRemoteSyncRows orders rows by (order, rank, created_at, id): the
+// remote's legacy `list --json` order (RemoteSyncRow), which a delta can
+// change, then a stable tie-break for a remote that sends no rank.
 func sortRemoteSyncRows(rows []RemoteSyncRow) {
 	sort.SliceStable(rows, func(a, b int) bool {
 		ra, rb := &rows[a], &rows[b]
 		if ra.Order != rb.Order {
 			return ra.Order < rb.Order
+		}
+		if ra.Rank != rb.Rank {
+			return ra.Rank < rb.Rank
 		}
 		if ra.CreatedAt != rb.CreatedAt {
 			ta, ea := time.Parse(time.RFC3339Nano, ra.CreatedAt)

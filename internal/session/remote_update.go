@@ -543,15 +543,16 @@ func ClaimRemoteAutoUpdateRun(settings UpdateSettings, remoteCount int, version 
 }
 
 // ShouldAutoUpdateRemotes is the pure decision behind the startup sweep:
-// the key must not be off (it is on by default), there must be remotes, and
-// the previous sweep must be older than the update check interval (so a TUI
-// restarted ten times in a row does not SSH into every remote ten times), or
+// [updates] check_enabled must not be false, the key must not be off (it
+// is on by default), there must be remotes, and the previous sweep must be
+// older than the update check interval (so a TUI restarted ten times in a
+// row does not SSH into every remote ten times), or
 // have pushed a different controller version than this one (a controller
 // that just restarted into a new release sweeps at once, even when the
 // sweep its install should have run never happened). A zero lastRun always
 // runs; an empty lastVersion (older stamp) defers to the interval alone.
 func ShouldAutoUpdateRemotes(settings UpdateSettings, remoteCount int, lastRun time.Time, lastVersion, version string, now time.Time) bool {
-	if !settings.GetAutoUpdateRemotes() || remoteCount == 0 {
+	if settings.AutomaticUpdatesOff() != "" || !settings.GetAutoUpdateRemotes() || remoteCount == 0 {
 		return false
 	}
 	if lastRun.IsZero() {

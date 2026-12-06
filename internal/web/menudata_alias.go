@@ -18,18 +18,15 @@ const (
 )
 
 type (
-	MenuSnapshot            = menudata.MenuSnapshot
-	MenuItem                = menudata.MenuItem
-	MenuGroup               = menudata.MenuGroup
-	MenuSession             = menudata.MenuSession
-	MenuDataLoader          = menudata.MenuDataLoader
-	MenuDataRevisionLoader  = menudata.MenuDataRevisionLoader
-	LiveStateMenuDataLoader = menudata.LiveStateMenuDataLoader
-	MenuSessionState        = menudata.MenuSessionState
-	MemoryMenuData          = menudata.MemoryMenuData
-	SessionMutator          = menudata.SessionMutator
-	WorktreeFinishOptions   = menudata.WorktreeFinishOptions
-	WorktreeFinishResult    = menudata.WorktreeFinishResult
+	MenuSnapshot          = menudata.MenuSnapshot
+	MenuItem              = menudata.MenuItem
+	MenuGroup             = menudata.MenuGroup
+	MenuSession           = menudata.MenuSession
+	MenuDataLoader        = menudata.MenuDataLoader
+	MemoryMenuData        = menudata.MemoryMenuData
+	SessionMutator        = menudata.SessionMutator
+	WorktreeFinishOptions = menudata.WorktreeFinishOptions
+	WorktreeFinishResult  = menudata.WorktreeFinishResult
 )
 
 // MemoryMenuData finds these optional interfaces on its fallback by type

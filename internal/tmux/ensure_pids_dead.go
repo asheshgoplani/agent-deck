@@ -60,7 +60,16 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	respawnLog.Info("ensure_pids_dead_sigterm",
 		slog.Int("count", len(alive)),
 		slog.Any("pids", alive))
+	// Identity is captured here and checked right before each signal, so a pid
+	// that changes hands before the SIGTERM or during the grace is not
+	// signalled (escalation_identity.go). An unreadable identity fails closed.
+	identities := make(map[int]string, len(alive))
 	for _, pid := range alive {
+		identities[pid] = captureEscalationIdentity(pid)
+		if !escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose) {
+			respawnLog.Warn("ensure_pids_dead_sigterm_skipped_identity_unverified", slog.Int("pid", pid))
+			continue
+		}
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Signal(syscall.SIGTERM)
 		}
@@ -78,6 +87,10 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 		slog.Int("count", len(stubborn)),
 		slog.Any("pids", stubborn))
 	for _, pid := range stubborn {
+		if !escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose) {
+			respawnLog.Warn("ensure_pids_dead_sigkill_skipped_identity_unverified", slog.Int("pid", pid))
+			continue
+		}
 		if proc, err := os.FindProcess(pid); err == nil {
 			_ = proc.Signal(syscall.SIGKILL)
 		}

@@ -998,10 +998,11 @@ func whatsNewStartupSkipped() bool {
 }
 
 // whatsNewStartupCmd is the check Init runs (see WhatsNewDialog.StartupCmd).
-// [updates] check_enabled = false skips it (and so the changelog fetch);
-// the hotkey still opens the dialog on demand.
+// The shared update gate (check_enabled = false, or an unreadable
+// config.toml) skips it and so the changelog fetch; the hotkey still opens
+// the dialog on demand.
 func (h *Home) whatsNewStartupCmd() tea.Cmd {
-	if h.whatsNewDialog == nil || !loadUpdateSettings().GetCheckEnabled() {
+	if h.whatsNewDialog == nil || loadUpdateSettings().AutomaticUpdatesOff() != "" {
 		return nil
 	}
 	return h.whatsNewDialog.StartupCmd()
