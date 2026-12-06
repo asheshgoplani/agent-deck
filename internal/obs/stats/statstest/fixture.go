@@ -120,8 +120,17 @@ func WriteFixture(path string, opts FixtureOptions) error {
 		}
 	}
 	if !opts.WithHistory {
-		if _, err := conn.Exec(`DROP TABLE IF EXISTS status_history`); err != nil {
-			return fmt.Errorf("dropping fixture status_history: %w", err)
+		// Model a state.db from before status_history: no table and no
+		// triggers writing to it (a left-over trigger would fail every
+		// later write to instances).
+		for _, q := range []string{
+			`DROP TRIGGER IF EXISTS status_history_after_update`,
+			`DROP TRIGGER IF EXISTS status_history_after_insert`,
+			`DROP TABLE IF EXISTS status_history`,
+		} {
+			if _, err := conn.Exec(q); err != nil {
+				return fmt.Errorf("dropping fixture status_history: %w", err)
+			}
 		}
 		return nil
 	}
