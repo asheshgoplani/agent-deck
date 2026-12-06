@@ -465,6 +465,9 @@ type Instance struct {
 	lastJSONLSize int64
 	lastJSONLPath string
 	cachedPrompt  string
+	// lastJSONLScanned is the offset just past the last complete transcript
+	// line readJSONLTail has searched; the next read starts there.
+	lastJSONLScanned int64
 
 	// Docker sandbox support.
 	Sandbox          *SandboxConfig `json:"sandbox,omitempty"`
@@ -2869,22 +2872,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.Status = StatusError
 		}
 		i.applyHookSessionIDLocked()
-		// Keep Antigravity conversation ID discovery alive even when fresh hooks
-		// take the fast path, so resume/fork bindings are not starved while the
-		// session is actively emitting hooks (#3416).
-		if syncMetadata && pass.IsAntigravityCompatible(i.Tool) && (i.Status == StatusRunning || i.Status == StatusWaiting) {
-			interval := 2 * time.Second
-			if i.AntigravitySessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-			if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
-				i.lastSessionMetaSync = time.Now()
-				i.mu.Unlock()
-				i.UpdateAntigravitySession()
-				i.mu.Lock()
-				if i.Status == StatusStopped {
-					return nil
-				}
+		// Fresh hooks must not starve the metadata the pane path syncs: the
+		// latest-prompt preview and Gemini analytics (#3406), Antigravity
+		// conversation discovery (#3416).
+		if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
+			if stopped := i.syncHookFastPathMetadataLocked(pass); stopped {
+				return nil
 			}
 		}
 		// A1: For Hermes, run the gateway reachability check even on the fast path.
@@ -3228,6 +3221,44 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	}
 
 	return nil
+}
+
+// syncHookFastPathMetadataLocked is the metadata sync for a status the hook
+// fast path decided, rate limited like the pane path's sync. The hook already
+// bound the session ID (applyHookSessionIDLocked), so Claude and Gemini only
+// refresh what is read from their transcripts: the latest prompt and Gemini's
+// analytics. Without this a session that keeps emitting hooks kept the
+// preview from before hooks took over (#3406). Antigravity still needs its
+// conversation discovery here (#3416). Caller holds i.mu; it reports true
+// when a concurrent Kill() stopped the session while i.mu was released.
+func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopped bool) {
+	claude := pass.IsClaudeCompatible(i.Tool)
+	gemini := i.Tool == "gemini"
+	antigravity := pass.IsAntigravityCompatible(i.Tool)
+	if !claude && !gemini && !antigravity {
+		return false
+	}
+	interval := 2 * time.Second
+	if antigravity && i.AntigravitySessionID == "" {
+		interval = 500 * time.Millisecond
+	}
+	if !i.lastSessionMetaSync.IsZero() && time.Since(i.lastSessionMetaSync) < interval {
+		return false
+	}
+	i.lastSessionMetaSync = time.Now()
+	switch {
+	case claude:
+		i.refreshClaudeLatestPrompt()
+	case gemini:
+		i.updateGeminiAnalytics()
+		i.updateGeminiLatestPrompt()
+	case antigravity:
+		i.mu.Unlock()
+		i.UpdateAntigravitySession()
+		i.mu.Lock()
+		return i.Status == StatusStopped
+	}
+	return false
 }
 
 // GetAutoNameDescription returns the last captured Claude task description for

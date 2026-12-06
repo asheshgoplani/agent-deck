@@ -1487,88 +1487,170 @@ func parseClaudeLastAssistantMessage(data []byte, sessionID string) (*ResponseOu
 	}, nil
 }
 
-// parseClaudeLatestUserPrompt parses a Claude JSONL file to extract the last user message
-func parseClaudeLatestUserPrompt(data []byte) (string, error) {
-	// JSONL record structure
-	type claudeMessage struct {
+// claudePromptRecord is the subset of a Claude transcript record the
+// latest-prompt preview reads.
+type claudePromptRecord struct {
+	IsMeta      bool   `json:"isMeta"`
+	IsCompact   bool   `json:"isCompactSummary"`
+	IsSidechain bool   `json:"isSidechain"`
+	TurnOrigin  string `json:"turnOrigin"`
+	Origin      struct {
+		Kind string `json:"kind"`
+	} `json:"origin"`
+	Message struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+// claudeInjectedText reports user-role text that Claude Code writes itself
+// rather than the operator typing it (issue #3406): system reminders, task
+// notifications and local command output. turn_classify.go reads the same
+// markers to tell a human turn from a system one.
+func claudeInjectedText(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "<system-reminder>") ||
+		strings.HasPrefix(text, "<task-notification>") ||
+		strings.HasPrefix(text, "<local-command")
+}
+
+// claudePromptFromLine returns the operator prompt one transcript line
+// carries, flattened to a single line, or "" when the line is not one: not a
+// user message, a tool result, or a record Claude Code injected (isMeta, the
+// continued-conversation summary, a task notification, a sidechain record).
+func claudePromptFromLine(line []byte) string {
+	// Cheap reject before decoding: every user record names its role.
+	if !bytes.Contains(line, []byte(`"user"`)) {
+		return ""
 	}
-	type claudeRecord struct {
-		Message json.RawMessage `json:"message"`
+	var rec claudePromptRecord
+	if err := json.Unmarshal(line, &rec); err != nil {
+		return ""
 	}
-
-	var latestPrompt string
-
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	// Handle large lines
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
-
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
+	if rec.Message.Role != "user" || rec.IsMeta || rec.IsCompact || rec.IsSidechain ||
+		rec.TurnOrigin == "task_notification" || rec.Origin.Kind == "task-notification" {
+		return ""
+	}
+	var text string
+	var contentStr string
+	if err := json.Unmarshal(rec.Message.Content, &contentStr); err == nil {
+		if !claudeInjectedText(contentStr) {
+			text = contentStr
 		}
-
-		var record claudeRecord
-		if err := json.Unmarshal(line, &record); err != nil {
-			continue // Skip malformed lines
+	} else {
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
 		}
-
-		// Only care about messages
-		if len(record.Message) == 0 {
-			continue
+		if err := json.Unmarshal(rec.Message.Content, &blocks); err != nil {
+			return ""
 		}
-
-		var msg claudeMessage
-		if err := json.Unmarshal(record.Message, &msg); err != nil {
-			continue
-		}
-
-		// Only care about user messages
-		if msg.Role != "user" {
-			continue
-		}
-
-		// Extract content (can be string or array of blocks)
-		var contentStr string
-		var extractedText string
-		if err := json.Unmarshal(msg.Content, &contentStr); err == nil {
-			// Simple string content
-			extractedText = contentStr
-		} else {
-			// Try as array of content blocks
-			var blocks []map[string]interface{}
-			if err := json.Unmarshal(msg.Content, &blocks); err == nil {
-				var sb strings.Builder
-				for _, block := range blocks {
-					if blockType, ok := block["type"].(string); ok && blockType == "text" {
-						if text, ok := block["text"].(string); ok {
-							sb.WriteString(text)
-							sb.WriteString(" ")
-						}
-					}
-				}
-				extractedText = strings.TrimSpace(sb.String())
+		var sb strings.Builder
+		for _, block := range blocks {
+			if block.Type != "text" || claudeInjectedText(block.Text) {
+				continue
 			}
+			sb.WriteString(block.Text)
+			sb.WriteString(" ")
 		}
+		text = sb.String()
+	}
+	// Single-line display: collapse newlines and runs of spaces.
+	return strings.Join(strings.Fields(text), " ")
+}
 
-		// Sanitize: strip newlines and extra spaces for single-line display
-		if extractedText != "" {
-			content := strings.ReplaceAll(extractedText, "\n", " ")
-			latestPrompt = strings.Join(strings.Fields(content), " ")
+// parseClaudeLatestUserPrompt parses Claude JSONL data and returns the last
+// operator prompt in it. Lines are split in memory, so a record of any size
+// (a large tool result) never hides the records after it.
+func parseClaudeLatestUserPrompt(data []byte) (string, error) {
+	var latestPrompt string
+	for len(data) > 0 {
+		line := data
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			line, data = data[:idx], data[idx+1:]
+		} else {
+			data = nil
+		}
+		if prompt := claudePromptFromLine(line); prompt != "" {
+			latestPrompt = prompt
 		}
 	}
-
 	return latestPrompt, nil
 }
 
-// readJSONLTail reads the last user prompt from a JSONL file using tail-read with size caching.
-// Instead of reading the entire file (can be 100-800MB), it:
-// 1. Stats the file to get current size (cheap syscall)
-// 2. Skips reading entirely if size hasn't changed since last check
-// 3. Only reads the last 32KB when the file has grown
+const (
+	// claudePromptTailWindow is the first window the backward prompt search
+	// reads from the end of a transcript; it grows 4x per miss.
+	claudePromptTailWindow int64 = 64 * 1024
+	// claudePromptScanCap bounds one read of the transcript: the backward
+	// search stops at this many bytes, and an append larger than this is
+	// searched backward from the end instead of read whole.
+	claudePromptScanCap int64 = 16 << 20
+)
+
+// latestClaudePromptBackward searches a transcript of the given size from the
+// end for the last operator prompt, widening the window until one is found,
+// the start of the file is reached, or claudePromptScanCap is read. scanned
+// is the offset just past the last complete line, where a later incremental
+// read resumes.
+func latestClaudePromptBackward(r io.ReaderAt, size int64) (prompt string, scanned int64, err error) {
+	scanned = -1
+	window := claudePromptTailWindow
+	for {
+		if window > claudePromptScanCap {
+			window = claudePromptScanCap
+		}
+		if window > size {
+			window = size
+		}
+		offset := size - window
+		buf := make([]byte, window)
+		n, rerr := r.ReadAt(buf, offset)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return "", 0, rerr
+		}
+		buf = buf[:n]
+		end := bytes.LastIndexByte(buf, '\n')
+		if scanned < 0 && (end >= 0 || offset == 0 || window == claudePromptScanCap) {
+			scanned = offset + int64(end+1)
+		}
+		complete := buf[:end+1]
+		if offset > 0 {
+			// The window starts mid-line: drop that fragment.
+			if idx := bytes.IndexByte(complete, '\n'); idx >= 0 {
+				complete = complete[idx+1:]
+			} else {
+				complete = nil
+			}
+		}
+		for len(complete) > 0 {
+			line := bytes.TrimSuffix(complete, []byte("\n"))
+			start := bytes.LastIndexByte(line, '\n') + 1
+			if p := claudePromptFromLine(line[start:]); p != "" {
+				return p, scanned, nil
+			}
+			complete = line[:start]
+		}
+		if offset == 0 || window == claudePromptScanCap {
+			if scanned < 0 {
+				scanned = offset
+			}
+			return "", scanned, nil
+		}
+		window *= 4
+	}
+}
+
+// readJSONLTail returns the latest operator prompt of a Claude transcript
+// without rereading the whole file (it can be hundreds of MB):
+//  1. The file is stat'ed; an unchanged size returns the cached prompt.
+//  2. The first read of a path searches backward from the end, widening the
+//     window until a prompt is found (latestClaudePromptBackward).
+//  3. After that only the bytes appended since the last complete line are
+//     read, since a newer prompt can only be in them (issue #3406: a fixed
+//     32KB tail missed a prompt followed by more tool output than that).
+//
+// It returns the cached prompt when nothing newer is found.
 func (i *Instance) readJSONLTail(path string) string {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -1581,48 +1663,44 @@ func (i *Instance) readJSONLTail(path string) string {
 		return i.cachedPrompt
 	}
 
-	// File changed or new file - read the tail
-	const tailSize int64 = 32 * 1024 // 32KB
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- path comes from GetJSONLPath (Claude config dir)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 
-	offset := size - tailSize
-	if offset < 0 {
-		offset = 0
+	if path != i.lastJSONLPath {
+		i.cachedPrompt = ""
 	}
-	if offset > 0 {
-		if _, err := f.Seek(offset, 0); err != nil {
-			return ""
+	if path != i.lastJSONLPath || size < i.lastJSONLScanned || size-i.lastJSONLScanned > claudePromptScanCap {
+		prompt, scanned, err := latestClaudePromptBackward(f, size)
+		if err != nil {
+			return i.cachedPrompt
 		}
-	}
-
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return ""
-	}
-
-	// If we seeked into the middle of the file, skip to the first complete line
-	if offset > 0 {
-		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
-			data = data[idx+1:]
+		if prompt != "" {
+			i.cachedPrompt = prompt
 		}
-	}
-
-	prompt, err := parseClaudeLatestUserPrompt(data)
-	if err != nil || prompt == "" {
-		// Update cache even on empty result to avoid re-reading
-		i.lastJSONLPath = path
-		i.lastJSONLSize = size
-		return i.cachedPrompt // Return previous cached value
+		i.lastJSONLScanned = scanned
+	} else {
+		buf := make([]byte, size-i.lastJSONLScanned)
+		n, err := f.ReadAt(buf, i.lastJSONLScanned)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return i.cachedPrompt
+		}
+		buf = buf[:n]
+		// Only complete lines: a record still being written is read again
+		// once its newline lands.
+		if end := bytes.LastIndexByte(buf, '\n'); end >= 0 {
+			if prompt, _ := parseClaudeLatestUserPrompt(buf[:end+1]); prompt != "" {
+				i.cachedPrompt = prompt
+			}
+			i.lastJSONLScanned += int64(end + 1)
+		}
 	}
 
 	i.lastJSONLPath = path
 	i.lastJSONLSize = size
-	i.cachedPrompt = prompt
-	return prompt
+	return i.cachedPrompt
 }
 
 // parseGeminiLatestUserPrompt parses a Gemini JSON file to extract the last user message
