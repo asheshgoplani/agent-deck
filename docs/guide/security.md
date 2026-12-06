@@ -295,7 +295,7 @@ agent-deck update --timer-status
 
 `auto_install = false` plus removing the timer stops unattended installs everywhere, `web --no-tui` and `notify-daemon` included. Those two still check for new releases; they just do not install them.
 
-To stop the checks too, set `[updates] check_enabled = false`. It turns off every automatic check and install: the TUI, the CLI's update notice, the daily timer, `web --no-tui`, `notify-daemon` and the update of older remotes. A timer you have not removed still runs, but checks and installs nothing. A `config.toml` that does not parse keeps them off too. `agent-deck update` and `agent-deck remote update` still work when you run them.
+To stop the checks too, set `[updates] check_enabled = false`. It turns off every automatic check and install: the TUI, the CLI's update notice, the daily timer, `web --no-tui`, `notify-daemon` and the automatic update of older remotes. A timer you have not removed still runs, but checks and installs nothing. A `config.toml` that does not parse keeps them off too. `agent-deck update` and `agent-deck remote update` still work when you run them, and an `agent-deck update` you run still updates older remotes unless `auto_update_remotes = false`.
 
 You can also set the switches from the CLI, for example `agent-deck config set updates.auto_install false`. Update by hand with `agent-deck update`: it shows what changed and asks first. `agent-deck update --check` only looks.
 
