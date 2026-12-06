@@ -151,9 +151,7 @@ func WaitForAgentReady(target AgentReadyChecker, tool string, timeout time.Durat
 			}
 			if gates.CodexPrompt {
 				if rawContent, captureErr := target.CapturePaneFresh(); captureErr == nil {
-					content := tmux.StripANSI(rawContent)
-					detector := tmux.NewPromptDetector("codex")
-					if !detector.HasPrompt(content) {
+					if !codexComposerReady(tmux.StripANSI(rawContent)) {
 						continue
 					}
 				}
@@ -185,7 +183,7 @@ func paneShowsReadyPrompt(target AgentReadyChecker, tool string, gates PromptGat
 	}
 	content := tmux.StripANSI(raw)
 	if gates.CodexPrompt || strings.EqualFold(tool, "codex") {
-		return tmux.NewPromptDetector("codex").HasPrompt(content)
+		return codexComposerReady(content)
 	}
 	if gates.AntigravityComposer || tool == "antigravity" {
 		return tmux.NewPromptDetector("antigravity").HasPrompt(content)
@@ -197,6 +195,16 @@ func paneShowsReadyPrompt(target AgentReadyChecker, tool string, gates PromptGat
 		return HasCurrentComposerPrompt(content)
 	}
 	return tmux.NewPromptDetector(tool).HasPrompt(content)
+}
+
+// codexComposerReady reports whether a codex pane (ANSI stripped) shows its
+// composer and no open dialog. Codex's startup dialogs (hooks review, folder
+// trust, update) draw their selected option as "› 1. ...", which the prompt
+// check alone reads as the "› " composer; typing a message there and pressing
+// Enter would pick that option (issue #3463).
+func codexComposerReady(content string) bool {
+	detector := tmux.NewPromptDetector("codex")
+	return detector.HasPrompt(content) && detector.ClassifySubstate(content) != tmux.SubstateInteractiveMenu
 }
 
 func paneLooksBusy(content string) bool {
