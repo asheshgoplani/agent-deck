@@ -74,16 +74,21 @@ var rows = []Row{
 	{Harness: "claude", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Exact},
 	// Hooks + notify; transcript token_count.
 	{Harness: "codex", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Exact},
-	// Hooks for status; errors only show in the pane.
-	{Harness: "gemini", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Pane},
+	// Hooks for status; error kinds from the transcript scan (internal/obs/links).
+	{Harness: "gemini", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
 	// Cost depends on the provider: priced when the model is in the price
-	// table, otherwise the session shows tokens only and cost n/a.
-	{Harness: "hermes", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Pane},
-	{Harness: "pi", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Pane},
-	// Status and errors from the OpenCode server's SSE stream.
-	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: Transcript, Errors: SSE},
-	// No usage reader yet: tokens and cost are n/a.
-	paneOnly("antigravity"),
+	// table, otherwise the session shows tokens only and cost n/a. Hermes keeps
+	// its messages in its own SQLite store, which the link scanner does not
+	// read yet: links n/a, errors from the pane.
+	{Harness: "hermes", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: None, Errors: Pane},
+	{Harness: "pi", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
+	// Status from the OpenCode server's SSE stream. The stream handler reads
+	// status only, and OpenCode's per-session JSON tree is not scanned for
+	// links yet: links n/a, errors from the pane.
+	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: None, Errors: Pane},
+	// Hooks for status through agent-deck hook-handler (#3416); no usage reader
+	// yet: tokens and cost are n/a.
+	{Harness: "antigravity", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: Pane},
 	// Hooks for status (hookStatusToolNames); no usage reader yet.
 	{Harness: "kimi", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: Pane},
 	// Cursor emits hook events agent-deck consumes for status

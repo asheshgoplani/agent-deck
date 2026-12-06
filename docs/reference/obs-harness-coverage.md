@@ -36,11 +36,11 @@ table to paste between the markers.
 |---|---|---|---|---|---|---|---|
 | `claude` | exact | exact | transcript | transcript | exact | transcript | exact |
 | `codex` | exact | exact | transcript | transcript | exact | transcript | exact |
-| `gemini` | exact | exact | transcript | transcript | exact | transcript | pane |
-| `hermes` | exact | exact | transcript | transcript | exact | transcript | pane |
-| `pi` | exact | exact | transcript | transcript | exact | transcript | pane |
-| `opencode` | sse | sse | transcript | transcript | sse | transcript | sse |
-| `antigravity` | pane | pane | none | none | pane | none | pane |
+| `gemini` | exact | exact | transcript | transcript | exact | transcript | transcript |
+| `hermes` | exact | exact | transcript | transcript | exact | none | pane |
+| `pi` | exact | exact | transcript | transcript | exact | transcript | transcript |
+| `opencode` | sse | sse | transcript | transcript | sse | none | pane |
+| `antigravity` | exact | exact | none | none | exact | none | pane |
 | `kimi` | exact | exact | none | none | exact | none | pane |
 | `cursor` | exact | exact | none | none | exact | none | pane |
 | `copilot` | pane | pane | none | none | pane | none | pane |
@@ -63,6 +63,12 @@ Notes:
   price table; otherwise the session shows tokens only and cost `n/a`.
 - Antigravity, Kimi, Cursor, Copilot and the other built-ins have no usage reader yet, so
   tokens and cost are `n/a`.
+- Links come from the transcript scan (`internal/obs/links`), which reads Claude, Codex,
+  Gemini and Pi transcripts. Hermes keeps its messages in its own SQLite store and OpenCode
+  in a per-session JSON tree; neither is scanned yet, so their links are `n/a`. OpenCode's
+  event stream carries status only, so its errors come from the pane.
+- `TestLinksModeMatchesScanner` fails when the links or errors column disagrees with the
+  tools the scanner reads.
 
 ## Adding a harness
 
