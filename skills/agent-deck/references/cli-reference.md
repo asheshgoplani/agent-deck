@@ -1630,8 +1630,8 @@ Commands accept:
 
 `agent-deck stats` is one read-only view of every session in the selected
 profile: status and time in it, what it is working on (metadata only, never
-prompt text), tokens and estimated cost today and over 7 days, plan limit %
-per account. No network, no tmux; unknown usage prints `n/a`, never `0`.
+prompt text), tokens and estimated cost today and over 7 days, Claude plan
+limit % per account. No network, no tmux; unknown usage prints `n/a`, never `0`.
 
 ```bash
 agent-deck stats [sessions|costs|status] [--json|--markdown]

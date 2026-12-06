@@ -147,15 +147,24 @@ type usageRow struct {
 	today, last7 TokenWindow
 }
 
-// readUsage sums cost_events per session for today and the last 7 days and
-// returns the set of sessions that have any event at all (known usage).
+// usageColumns are the cost_events columns readUsage sums. A table without
+// one of them (an older or partial schema) leaves usage unavailable.
+var usageColumns = []string{"session_id", "timestamp", "input_tokens", "output_tokens",
+	"cache_read_tokens", "cache_write_tokens", "cost_microdollars"}
+
+// readUsage sums cost_events per session for today and the last 7 days.
 // cost_events timestamps are RFC3339 UTC strings (internal/costs), so the
 // bounds are compared as strings in the same format, as the costs store
-// does.
-func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, map[string]bool, bool, error) {
+// does. The bool is false when the table is missing or lacks a column.
+func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, bool, error) {
 	cols, err := tableColumns(q, "cost_events")
 	if err != nil || cols == nil {
-		return nil, nil, false, err
+		return nil, false, err
+	}
+	for _, c := range usageColumns {
+		if !cols[c] {
+			return nil, false, nil
+		}
 	}
 	day := dayStart.UTC().Format(time.RFC3339)
 	week := weekStart.UTC().Format(time.RFC3339)
@@ -173,8 +182,9 @@ func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, m
 			COUNT(*), SUM(cost_microdollars)
 		FROM cost_events WHERE timestamp >= ?2 GROUP BY session_id`, day, week)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("reading cost_events: %w", err)
+		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
+	defer rows.Close()
 	usage := map[string]usageRow{}
 	for rows.Next() {
 		var id string
@@ -182,33 +192,54 @@ func readUsage(q Querier, dayStart, weekStart time.Time) (map[string]usageRow, m
 		if err := rows.Scan(&id,
 			&u.today.Input, &u.today.Output, &u.today.CacheRead, &u.today.CacheWrite, &u.today.Events, &u.today.CostMicrodollars,
 			&u.last7.Input, &u.last7.Output, &u.last7.CacheRead, &u.last7.CacheWrite, &u.last7.Events, &u.last7.CostMicrodollars); err != nil {
-			rows.Close()
-			return nil, nil, false, fmt.Errorf("reading cost_events: %w", err)
+			return nil, false, fmt.Errorf("reading cost_events: %w", err)
 		}
 		usage[id] = u
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, nil, false, fmt.Errorf("reading cost_events: %w", err)
+		return nil, false, fmt.Errorf("reading cost_events: %w", err)
 	}
-	rows.Close()
+	return usage, true, nil
+}
 
-	// Sessions with events only before the window are known too: their
-	// windows are real zeros. The session_id index answers this.
+// knownChunk bounds the bound parameters of one knownUsage query, well under
+// SQLite's limit.
+const knownChunk = 500
+
+// knownUsage returns which of ids have any cost_events row at all, so a
+// session whose events all predate the window reads as known zeros. Only
+// the report's sessions are asked about, through the session_id index.
+func knownUsage(q Querier, ids []string) (map[string]bool, error) {
 	known := map[string]bool{}
-	ids, err := q.Query(`SELECT DISTINCT session_id FROM cost_events`)
-	if err != nil {
-		return nil, nil, false, fmt.Errorf("reading cost_events sessions: %w", err)
-	}
-	defer ids.Close()
-	for ids.Next() {
-		var id string
-		if err := ids.Scan(&id); err != nil {
-			return nil, nil, false, fmt.Errorf("reading cost_events sessions: %w", err)
+	for len(ids) > 0 {
+		n := min(len(ids), knownChunk)
+		chunk := ids[:n]
+		ids = ids[n:]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
 		}
-		known[id] = true
+		marks := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		//nolint:gosec // G202: only "?" placeholders are joined into the SQL text
+		rows, err := q.Query(`SELECT DISTINCT session_id FROM cost_events WHERE session_id IN (`+marks+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("reading cost_events sessions: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("reading cost_events sessions: %w", err)
+			}
+			known[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, fmt.Errorf("reading cost_events sessions: %w", err)
+		}
 	}
-	return usage, known, true, ids.Err()
+	return known, nil
 }
 
 // HistoryColumns names the columns of a status_history table: the session

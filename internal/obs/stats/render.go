@@ -51,15 +51,24 @@ func (t table) write(w io.Writer, f Format) error {
 	}
 	fmt.Fprintln(tw, strings.Join(upper, "\t"))
 	for _, row := range t.rows {
-		fmt.Fprintln(tw, strings.Join(row, "\t"))
+		cells := make([]string, len(row))
+		for i, c := range row {
+			cells[i] = oneLine.Replace(c)
+		}
+		fmt.Fprintln(tw, strings.Join(cells, "\t"))
 	}
 	return tw.Flush()
 }
 
+// oneLine turns tabs and line breaks into spaces, so a cell never breaks
+// its row. Stored text is already cleaned; this keeps the tables safe for a
+// Report built some other way.
+var oneLine = strings.NewReplacer("\t", " ", "\r\n", " ", "\r", " ", "\n", " ")
+
 func mdCells(cells []string) []string {
 	out := make([]string, len(cells))
 	for i, c := range cells {
-		c = strings.ReplaceAll(c, "|", `\|`)
+		c = strings.ReplaceAll(oneLine.Replace(c), "|", `\|`)
 		if c == "" {
 			c = " "
 		}
@@ -70,7 +79,7 @@ func mdCells(cells []string) []string {
 
 // cell shortens display text to max columns, on rune boundaries.
 func cell(s string, max int) string {
-	s = strings.ReplaceAll(s, "\t", " ")
+	s = oneLine.Replace(s)
 	if s == "" {
 		return "-"
 	}
@@ -165,13 +174,17 @@ func compact(n int64) string {
 	return fmt.Sprintf("%.1fB", f/1e9)
 }
 
-// age prints how long ago t was, relative to the report time.
+// age prints how long ago t was, relative to the report time. A time a
+// minute or more after the report time (clock skew, a bad stored value)
+// prints "future"; less than that is a write racing the report, "<1m".
 func age(t *time.Time, now time.Time) string {
 	if t == nil {
 		return na
 	}
 	d := now.Sub(*t)
 	switch {
+	case d <= -time.Minute:
+		return "future"
 	case d < time.Minute:
 		return "<1m"
 	case d < time.Hour:

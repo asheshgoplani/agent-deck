@@ -29,8 +29,8 @@ const historyTransitions = 5
 // QuotaFunc returns an account's plan usage from the local quota cache, and
 // false when the cache has nothing for it. It must not touch the network.
 // account "" means the default Claude login (a Claude session with no
-// account slot); Build asks for it only for Claude sessions. Build calls it
-// at most once per distinct account.
+// account slot). Build asks only for Claude sessions (the cache holds
+// Claude plan usage), at most once per distinct account.
 type QuotaFunc func(account string) (Limit, bool)
 
 // Options configure Build.
@@ -165,9 +165,9 @@ func lookupSection(name string) (Section, bool) {
 	return nil, false
 }
 
-// defaultLoginTool is the tool whose sessions without an account slot run
-// on a default login with its own quota cache.
-const defaultLoginTool = "claude"
+// quotaTool is the only tool whose plan usage the quota cache holds. Its
+// sessions are looked up on their account slot, or "" for the default login.
+const quotaTool = "claude"
 
 // knownStatuses are the session statuses, what needs a person first. The
 // status view lists each of them, at 0 when no session has it.
@@ -229,7 +229,7 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	if err != nil {
 		return err
 	}
-	usage, known, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart)
+	usage, okUsage, err := readUsage(in.DB, in.DayStart, in.WeekStart)
 	if err != nil {
 		return err
 	}
@@ -246,9 +246,12 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	}
 	r.Sources.StatusChanges, r.Sources.Substates, r.Sources.CostEvents, r.Sources.StatusHistory = okChanges, okSub, okUsage, okHist
 
+	// The quota cache holds Claude plan usage only, so only Claude sessions
+	// are looked up (account "" is the default Claude login), and the cache
+	// below is keyed by account alone.
 	limits := map[string]*Limit{}
 	limitFor := func(tool, account string) *Limit {
-		if in.Options.Quota == nil || (account == "" && tool != defaultLoginTool) {
+		if in.Options.Quota == nil || tool != quotaTool {
 			return nil
 		}
 		if l, seen := limits[account]; seen {
@@ -270,10 +273,6 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	}
 	activity := make(map[string]time.Time, len(rows))
 	for _, row := range rows {
-		if !matchFilter(row, f) {
-			continue
-		}
-		last := latest(epochTime(row.createdAt), latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt)))
 		s := Session{
 			ID:          row.id,
 			Title:       cleanText(row.title),
@@ -287,15 +286,21 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			Branch:      termtext.Clean(row.branch),
 			Archived:    row.archivedAt != 0,
 		}
+		// Filters match what the output shows, so a value copied from it
+		// selects its session.
+		if !matchFilter(s, f) {
+			continue
+		}
+		last := latest(epochTime(row.createdAt), latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt)))
 		if at, ok := changes[row.id]; ok && !at.IsZero() {
 			s.StatusSince = &at
 			last = latest(last, at)
 		}
 		if okHist {
 			prior := before[row.id]
-			// No row near today: a status that last changed before
-			// midnight has held all day.
-			if at, ok := changes[row.id]; prior == "" && len(today[row.id]) == 0 && ok && !at.IsZero() && at.Before(in.DayStart) {
+			// No row in the lookback: a status that last changed before
+			// midnight held at midnight, whatever rows today repeat.
+			if at, ok := changes[row.id]; prior == "" && ok && !at.IsZero() && at.Before(in.DayStart) {
 				prior = s.Status
 			}
 			s.History = buildHistory(prior, today[row.id], in.DayStart, in.Now)
@@ -312,12 +317,37 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			activity[s.ID] = l
 		}
 		s.WorkingOn = workingOn(s)
-		if known[row.id] {
-			u := usage[row.id]
+		s.Limit = limitFor(s.Tool, row.account)
+		r.Sessions = append(r.Sessions, s)
+	}
+
+	// Sessions with events only before the window are known too: their
+	// windows are real zeros. Only the report's own sessions are asked about.
+	known := map[string]bool{}
+	if okUsage {
+		var ask []string
+		for _, s := range r.Sessions {
+			if _, ok := usage[s.ID]; ok {
+				known[s.ID] = true
+			} else {
+				ask = append(ask, s.ID)
+			}
+		}
+		older, err := knownUsage(in.DB, ask)
+		if err != nil {
+			return err
+		}
+		for id := range older {
+			known[id] = true
+		}
+	}
+	for i := range r.Sessions {
+		s := &r.Sessions[i]
+		if known[s.ID] {
+			u := usage[s.ID]
 			td, l7 := u.today, u.last7
 			s.Usage = Usage{Known: true, Today: &td, Last7: &l7}
 		}
-		s.Limit = limitFor(row.tool, row.account)
 		switch {
 		case !s.Usage.Known:
 			s.Billing = BillingUnknown
@@ -326,7 +356,6 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		default:
 			s.Billing = BillingEstimate
 		}
-		r.Sessions = append(r.Sessions, s)
 	}
 	sort.SliceStable(r.Sessions, func(i, j int) bool {
 		a, b := r.Sessions[i], r.Sessions[j]
@@ -356,21 +385,22 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	return nil
 }
 
-func matchFilter(row instanceRow, f Filter) bool {
-	if len(f.Tools) > 0 && !contains(f.Tools, row.tool) {
+// matchFilter matches the cleaned values a session shows.
+func matchFilter(s Session, f Filter) bool {
+	if len(f.Tools) > 0 && !contains(f.Tools, s.Tool) {
 		return false
 	}
-	if len(f.Accounts) > 0 && !contains(f.Accounts, row.account) {
+	if len(f.Accounts) > 0 && !contains(f.Accounts, s.Account) {
 		return false
 	}
-	if len(f.Statuses) > 0 && !contains(f.Statuses, row.status) {
+	if len(f.Statuses) > 0 && !contains(f.Statuses, s.Status) {
 		return false
 	}
 	if len(f.Groups) > 0 {
 		ok := false
 		for _, g := range f.Groups {
 			g = strings.TrimSuffix(g, "/")
-			if row.group == g || strings.HasPrefix(row.group, g+"/") {
+			if s.Group == g || strings.HasPrefix(s.Group, g+"/") {
 				ok = true
 				break
 			}

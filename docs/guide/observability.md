@@ -69,8 +69,8 @@ Each session row then shows:
 | WORKING ON | task description (or title), substate and branch |
 | TOKENS TODAY, TOKENS 7D | input + output tokens; `n/a` when the harness reports none |
 | COST 7D | estimated cost at API prices; `sub` marks a subscription account, where the figure is what the tokens would cost, not what you pay |
-| LIMIT 5H/7D | plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
-| ACTIVE | time since the last activity (creation, access, send, status change) |
+| LIMIT 5H/7D | Claude sessions only: plan usage of the session's account from the quota cache (`agent-deck hooks install` wires the feed); a Claude session with no account slot reads the default login's cache, as `agent-deck limits` does; `(stale)` when older than 30 minutes |
+| ACTIVE | time since the last activity (creation, access, send, status change); FOR and ACTIVE print `future` for a stored time after the report time |
 
 `stats costs` groups the same numbers by project path, account and tool,
 including cache read/write tokens. `stats status` counts sessions per status

@@ -31,6 +31,9 @@ with no `state.db` yet gives an empty record (exit 0).
 | `--all` | include archived sessions |
 | `--since <dur>` | only sessions active within this duration: a Go duration (`30m`, `24h`) or whole days (`7d`, at most `36500d`) |
 
+Filters match the values as printed (control characters removed), so a
+value copied from the output selects its sessions.
+
 Exit status: 0 on success, 2 for a bad flag or view, 1 when the `state.db`
 cannot be read.
 
@@ -84,8 +87,9 @@ removal or change of meaning moves the schema to v2. Times are RFC 3339 UTC.
 ### Usage and TokenWindow
 
 `usage` is `{ "known": bool, "today": TokenWindow|null, "last_7d": TokenWindow|null }`.
-`known` is false when the session has no usage events at all; both windows
-are then `null`. "today" starts at local midnight; "last_7d" is the 7 days
+`known` is false when the session has no usage events at all, or when
+`state.db` has no `cost_events` table with the token and cost columns
+(`sources.cost_events` is then false); both windows are then `null`. "today" starts at local midnight; "last_7d" is the 7 days
 before `generated_at`.
 
 TokenWindow: `input`, `output`, `cache_read`, `cache_write`, `events`,
@@ -97,6 +101,8 @@ API prices).
 `five_hour_pct`, `seven_day_pct` (number or `null`), `stale` (bool, older
 than 30 minutes), `updated_at` (time, optional). From the quota cache the
 Claude statusLine ingester fills, the same source as `agent-deck limits`.
+It holds Claude plan usage only, so only Claude sessions have a `limit`;
+another tool on a named account has none (billing `estimate`).
 A Claude session with no account slot reads the cache of the default login
 (the slot `limits` marks `"default": true`).
 

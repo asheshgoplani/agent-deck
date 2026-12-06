@@ -14,6 +14,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 	"github.com/asheshgoplani/agent-deck/internal/quota"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
 // `agent-deck stats` end to end on a seeded profile: JSON is the v1 record,
@@ -34,12 +35,24 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 		GroupPath: "work", Status: session.StatusIdle, CreatedAt: time.Now()}
 	arch := &session.Instance{ID: "cli-arch", Title: "archived one", Tool: "codex", ProjectPath: project,
 		GroupPath: "work", Status: session.StatusStopped, CreatedAt: time.Now(), ArchivedAt: time.Now().Add(-time.Hour)}
-	instances := []*session.Instance{live, arch}
+	// A codex session in a subgroup on a named account, created 10 days ago
+	// and never used since: outside --since 7d.
+	old := time.Now().Add(-10 * 24 * time.Hour)
+	sub := &session.Instance{ID: "cli-sub", Title: "sub one", Tool: "codex", ProjectPath: project,
+		GroupPath: "work/sub", Account: "x", Status: session.StatusWaiting, CreatedAt: old}
+	instances := []*session.Instance{live, arch, sub}
 	require.NoError(t, storage.SaveWithGroups(instances, session.NewGroupTreeWithGroups(instances, nil)))
 	storage.Close()
 
 	dbPath, err := session.GetDBPathForProfile("default")
 	require.NoError(t, err)
+	// The status_changes trigger stamped cli-sub's status at insert time;
+	// move it back to its creation so the session is inactive for 10 days.
+	rw, err := statedb.Open(dbPath)
+	require.NoError(t, err)
+	_, err = rw.DB().Exec(`UPDATE status_changes SET changed_at = ? WHERE id = 'cli-sub'`, old.UnixMilli())
+	require.NoError(t, err)
+	require.NoError(t, rw.Close())
 	fingerprint := func() string {
 		info, err := os.Stat(dbPath)
 		require.NoError(t, err)
@@ -65,16 +78,16 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
 	require.Equal(t, "agent-deck.stats/v1", report.Schema)
 	require.Equal(t, "default", report.Profile)
-	require.Len(t, report.Sessions, 1, stdout)
-	require.Equal(t, "cli-live", report.Sessions[0].ID)
-	require.False(t, report.Sessions[0].Usage.Known)
-	require.Nil(t, report.Sessions[0].Usage.Last7)
+	require.Len(t, report.Sessions, 2, stdout)
+	require.Equal(t, "cli-live", report.Sessions[1].ID)
+	require.False(t, report.Sessions[1].Usage.Known)
+	require.Nil(t, report.Sessions[1].Usage.Last7)
 	require.Contains(t, stdout, `"last_7d": null`)
 
 	stdout, stderr, code = run("--all", "--json")
 	require.Equal(t, 0, code, "stderr=%s", stderr)
 	require.NoError(t, json.Unmarshal([]byte(stdout), &report), stdout)
-	require.Len(t, report.Sessions, 2, stdout)
+	require.Len(t, report.Sessions, 3, stdout)
 
 	stdout, stderr, code = run()
 	require.Equal(t, 0, code, "stderr=%s", stderr)
@@ -85,11 +98,39 @@ func TestStatsCLIReadOnlyRecord(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"sessions"}, {"costs"}, {"status"}, {"--markdown"}, {"costs", "--json"}, {"status", "--markdown"},
-		{"--tool", "claude"}, {"--group", "work"}, {"--account", "x"}, {"--status", "idle,waiting"}, {"--since", "7d"},
 	} {
 		stdout, stderr, code = run(args...)
 		require.Equal(t, 0, code, "stats %v: stdout=%s stderr=%s", args, stdout, stderr)
 		require.Empty(t, stderr, "stats %v", args)
+	}
+
+	// Each filter flag selects the sessions it names (waiting sorts first).
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--tool", "claude"}, []string{"cli-live"}},
+		{[]string{"--tool", "codex"}, []string{"cli-sub"}},
+		{[]string{"--group", "work"}, []string{"cli-sub", "cli-live"}},
+		{[]string{"--group", "work/sub"}, []string{"cli-sub"}},
+		{[]string{"--group", "wor"}, []string{}},
+		{[]string{"--account", "x"}, []string{"cli-sub"}},
+		{[]string{"--account", "y"}, []string{}},
+		{[]string{"--status", "idle,waiting"}, []string{"cli-sub", "cli-live"}},
+		{[]string{"--status", "waiting"}, []string{"cli-sub"}},
+		{[]string{"--since", "7d"}, []string{"cli-live"}},
+		{[]string{"--since", "7d", "--all"}, []string{"cli-live", "cli-arch"}},
+	} {
+		stdout, stderr, code = run(append(tc.args, "--json")...)
+		require.Equal(t, 0, code, "stats %v: stdout=%s stderr=%s", tc.args, stdout, stderr)
+		require.Empty(t, stderr, "stats %v", tc.args)
+		var got stats.Report
+		require.NoError(t, json.Unmarshal([]byte(stdout), &got), stdout)
+		ids := []string{}
+		for _, s := range got.Sessions {
+			ids = append(ids, s.ID)
+		}
+		require.Equal(t, tc.want, ids, "stats %v", tc.args)
 	}
 
 	stdout, stderr, code = run("bogus")

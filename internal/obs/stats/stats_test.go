@@ -583,3 +583,140 @@ func TestStatusHistoryPriorFromStatusChanges(t *testing.T) {
 		t.Fatalf("s-eps (error since yesterday) time today = %+v, want %+v", eps.History, want)
 	}
 }
+
+// A cost_events table from an older or partial schema, without the token
+// and cost columns stats sums, makes usage unavailable (n/a), not an error.
+func TestCostEventsOlderShapeIsUnavailable(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		mustExec(t, db, `DROP TABLE cost_events`)
+		mustExec(t, db, `CREATE TABLE cost_events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, timestamp DATETIME, model TEXT)`)
+		mustExec(t, db, `INSERT INTO cost_events (id, session_id, timestamp, model) VALUES ('e1', 's-alpha', ?, 'm')`,
+			statstest.Now.UTC().Format(time.RFC3339))
+	})
+	r := build(t, db, stats.Filter{})
+	if r.Sources.CostEvents {
+		t.Fatalf("sources.cost_events = true for a cost_events table without token columns")
+	}
+	for _, s := range r.Sessions {
+		if s.Usage.Known || s.Billing != stats.BillingUnknown {
+			t.Fatalf("%s usage = %+v billing=%q, want unknown", s.ID, s.Usage, s.Billing)
+		}
+	}
+}
+
+// Usage outside the report is not consulted: a filtered report knows the
+// usage of its own sessions, in and out of the window, and nothing else.
+func TestKnownUsageFollowsReportSessions(t *testing.T) {
+	db, _ := fixtureDB(t, statstest.FixtureOptions{})
+	r := build(t, db, stats.Filter{Statuses: []string{"error", "idle"}})
+	if eps := session(t, r, "s-eps"); !eps.Usage.Known {
+		t.Fatalf("s-eps (events 10 days old) usage unknown in a filtered report")
+	}
+	if gamma := session(t, r, "s-gamma"); gamma.Usage.Known {
+		t.Fatalf("s-gamma (no events) usage known")
+	}
+	if r.Totals.WithUsage != 1 || r.Totals.WithoutUsage != 1 {
+		t.Fatalf("totals = %+v, want 1 with usage, 1 without", r.Totals)
+	}
+}
+
+// History rows today but none in the lookback: a status_changes stamp from
+// before midnight still says what held at midnight.
+func TestStatusHistoryPriorFromStatusChangesWithRowsToday(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{WithHistory: true}, func(db *sql.DB) {
+		cols, ok, err := stats.DetectHistory(db)
+		if err != nil || !ok {
+			t.Fatalf("DetectHistory: ok=%v err=%v", ok, err)
+		}
+		//nolint:gosec // G201: column names come from DetectHistory's allow-list
+		q := fmt.Sprintf(`INSERT INTO status_history (%s, %s, %s) VALUES (?, ?, ?)`, cols.ID, cols.Status, cols.At)
+		mustExec(t, db, q, "s-eps", "error", time.Date(2026, 12, 6, 6, 0, 0, 0, time.UTC).UnixMilli())
+	})
+	r := build(t, db, stats.Filter{})
+	eps := session(t, r, "s-eps")
+	want := []stats.Dwell{{Status: "error", Seconds: 12 * 3600}}
+	if eps.History == nil || !reflect.DeepEqual(eps.History.TimeToday, want) {
+		t.Fatalf("s-eps time today = %+v, want %+v", eps.History, want)
+	}
+}
+
+// Only Claude sessions read the (Claude-only) quota cache: a Codex session
+// on a named account gets no Claude plan limits and stays an estimate, even
+// when it comes before a Claude session on the same account.
+func TestQuotaOnlyForClaudeSessions(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		mustExec(t, db, `UPDATE instances SET account = 'acme' WHERE id = 's-beta'`)
+		// s-beta (codex) is read before s-alpha (claude).
+		mustExec(t, db, `UPDATE instances SET rowid = -1 WHERE id = 's-beta'`)
+	})
+	var asked []string
+	quota := func(account string) (stats.Limit, bool) {
+		asked = append(asked, account)
+		return acmeQuota(account)
+	}
+	r, err := stats.Build(context.Background(), stats.Options{
+		DB: db, Box: "box1", Profile: "default", Now: statstest.Now, Location: time.UTC, Quota: quota,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta := session(t, r, "s-beta")
+	if beta.Limit != nil || beta.Billing != stats.BillingEstimate {
+		t.Fatalf("s-beta (codex, account acme) limit=%+v billing=%q, want no limit, estimate", beta.Limit, beta.Billing)
+	}
+	alpha := session(t, r, "s-alpha")
+	if alpha.Limit == nil || alpha.Billing != stats.BillingSubscription {
+		t.Fatalf("s-alpha (claude, account acme) limit=%+v billing=%q, want subscription", alpha.Limit, alpha.Billing)
+	}
+	if !reflect.DeepEqual(asked, []string{"acme"}) {
+		t.Fatalf("quota lookups = %q, want only acme for the claude session", asked)
+	}
+}
+
+// Filters match the cleaned values the output shows: a value copied from
+// the output selects the session even when the stored one carried controls.
+func TestFiltersMatchCleanedValues(t *testing.T) {
+	db := fixtureWithEdits(t, statstest.FixtureOptions{}, func(db *sql.DB) {
+		mustExec(t, db, `UPDATE instances SET tool = ?, group_path = ?, account = ?, status = ? WHERE id = 's-gamma'`,
+			"agy\u202e", "lab\x07/x", "acct\u200b", "idle\x00")
+	})
+	for _, f := range []stats.Filter{
+		{Tools: []string{"agy"}}, {Groups: []string{"lab/x"}}, {Accounts: []string{"acct"}}, {Statuses: []string{"idle"}},
+	} {
+		r := build(t, db, f)
+		if got := ids(r); !reflect.DeepEqual(got, []string{"s-gamma"}) {
+			t.Fatalf("filter %+v ids = %v, want [s-gamma]", f, got)
+		}
+	}
+}
+
+// A timestamp after the report time is shown as such, not as "<1m".
+func TestFutureTimestampAge(t *testing.T) {
+	future := statstest.Now.Add(time.Hour)
+	r := &stats.Report{Schema: stats.SchemaV1, GeneratedAt: statstest.Now, Sessions: []stats.Session{
+		{ID: "s", Title: "t", Status: "idle", StatusSince: &future, LastActivity: &future},
+	}}
+	r.Totals.Sessions = 1
+	out := render(t, r, "sessions", stats.FormatText)
+	if strings.Contains(out, "<1m") || !strings.Contains(out, "future") {
+		t.Fatalf("future timestamps render as:\n%s", out)
+	}
+}
+
+// A Markdown cell never breaks its table, whatever the text holds.
+func TestMarkdownCellsStayOnOneLine(t *testing.T) {
+	r := &stats.Report{Schema: stats.SchemaV1, GeneratedAt: statstest.Now, Sessions: []stats.Session{
+		{ID: "s", Title: "one\ntwo\r\nthree\rfour|five", Status: "idle"},
+	}}
+	r.Totals.Sessions = 1
+	out := render(t, r, "sessions", stats.FormatMarkdown)
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "|") != strings.HasSuffix(line, "|") ||
+			(line != "" && !strings.HasPrefix(line, "|") && strings.Contains(line, "two")) {
+			t.Fatalf("markdown table broken at %q:\n%s", line, out)
+		}
+	}
+	if !strings.Contains(out, `one two three four\|five`) {
+		t.Fatalf("title cell not joined onto one line:\n%s", out)
+	}
+}
