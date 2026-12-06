@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/asheshgoplani/agent-deck/internal/obs/fleet"
+	"github.com/asheshgoplani/agent-deck/internal/obs/security"
 	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 )
 
@@ -464,4 +465,18 @@ func TestEmptyProfile(t *testing.T) {
 	r := fixtureReport()
 	r.Profile = ""
 	require.Equal(t, "unknown", fleet.FromReport(r, fleet.Options{}).Profile)
+}
+
+// Every security signal kind the probes can report is in the snapshot's
+// kind set, so a real signal is never written as "unknown".
+func TestSignalKindsCoverSecurityKinds(t *testing.T) {
+	for _, k := range []security.Kind{security.KindLogin, security.KindLoginFailures, security.KindAuthorizedKey,
+		security.KindListenPort, security.KindSecretFileMode, security.KindAuthorizedKeysLink,
+		security.KindAuthorizedKeysOversize, security.KindSecretFileLink, security.KindSecretDirOversize} {
+		r := fixtureReport()
+		r.Security = &stats.Security{Unsafe: []stats.SecuritySignal{{Kind: string(k), Severity: "high", Change: "new"}}}
+		snap := fleet.FromReport(r, fleet.Options{})
+		require.Equal(t, string(k), snap.Security.Unsafe[0].Kind)
+		require.NoError(t, fleet.Validate(snap))
+	}
 }
