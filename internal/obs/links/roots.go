@@ -20,10 +20,12 @@ import (
 //  1. The path must be absolute. A path not lexically under a configured
 //     or resolved root is refused without touching the filesystem.
 //  2. resolveInRoots resolves the path through symlinks one component at a
-//     time, never touching anything outside the real roots (each Root.Dir
-//     resolved with filepath.EvalSymlinks): a symlink, or a symlinked parent
-//     directory, whose target leads out of the roots is refused without the
-//     target being looked at.
+//     time, starting at the real root (each Root.Dir resolved with
+//     filepath.EvalSymlinks): a symlink, or a symlinked parent directory,
+//     whose target leads out of the roots is refused without the target
+//     being looked at. Only if a directory is swapped for a symlink while
+//     this runs can one lstat pass through it to an outside path; step 3
+//     never opens anything through it.
 //  3. The resolved path is opened one component at a time from "/" with
 //     openat and O_NOFOLLOW (O_DIRECTORY for directories): the root, a
 //     parent or the file swapped for a symlink after step 2 fails the open
@@ -35,6 +37,13 @@ import (
 //     written, a fresh anchored walk must find that same file at the
 //     resolved path, so a root or parent directory renamed out of the roots
 //     while the file was open is refused and nothing read from it is kept.
+//
+// Accepted limit: the open fd stays bound to the file confirmed inside a
+// root. A process that can rename directories in a root can move that file
+// out and back while it is read; user space cannot block a rename. The
+// bytes read are still that one file's, and if it is outside at the final
+// check nothing from the pass is stored. Nothing ensures the file stays
+// inside a root during the read itself.
 
 // lstat and readlink are the only calls the path resolution makes (tests
 // wrap them to see every path it touches).
@@ -121,8 +130,9 @@ func openTranscript(roots []Root, tool, path string) (*os.File, func() bool, err
 const maxSymlinks = 40
 
 // resolveInRoots resolves the cleaned absolute path through symlinks, as
-// filepath.EvalSymlinks does, without ever touching a path outside the
-// roots. It starts at the real root the path is lexically under (as
+// filepath.EvalSymlinks does, without following any symlink whose target is
+// outside the roots (a directory swapped for a symlink while it runs can
+// still let one lstat pass through to an outside path). It starts at the real root the path is lexically under (as
 // written or under a configured root, which maps to that root's real
 // path) and takes one component at a time with lstat. A symlink is read
 // with readlink and its target, joined to the current directory and
