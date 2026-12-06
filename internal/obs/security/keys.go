@@ -486,7 +486,10 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	line, _, _ = strings.Cut(line, "\x00")
 	line = strings.Trim(line, asciiSpace)
 	k, ok := parseAuthorizedKeyFields(line)
-	if ok && outside {
+	// The parser models OpenSSH 7.8+. Older sshd split fields only at a
+	// space, so a tab inside the line (between fields) is read differently
+	// there: fail safe, the line is uncertain.
+	if ok && (outside || strings.ContainsRune(line, '\t')) {
 		k.uncertain = true
 	}
 	return k, ok
@@ -814,7 +817,11 @@ const minKeyBody = 4
 func parseKeyFields(line string) (authorizedKey, bool) {
 	typ, rest := cutSSHField(line)
 	b64, comment := cutSSHField(rest)
-	if !isKeyType(typ) || b64 == "" {
+	// The type field may be any type-like token: older sshd accepted short
+	// names (RSA, DSA, ED25519, ECDSA) in any case, and a name this parser
+	// does not know is still listed under the blob's key. Anything but the
+	// blob's own type or an sshd alias makes the line uncertain (below).
+	if !isTypeToken(typ) || b64 == "" {
 		return authorizedKey{}, false
 	}
 	compact := strings.Map(func(r rune) rune {
@@ -1004,6 +1011,22 @@ const maxKeyTypeLen = 64
 // bytes of [a-z0-9.@-], so a type shown in a table cannot carry terminal
 // control sequences. Whether it is a key is decided by the blob, which must
 // start with the same type.
+// isTypeToken reports whether s looks like a key type field of any sshd
+// version: letters of either case, digits and - . @ _ +, bounded. It never
+// reaches a signal (the reported type is the blob's own).
+func isTypeToken(s string) bool {
+	if s == "" || len(s) > maxKeyTypeLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '.' && c != '@' && c != '_' && c != '+' {
+			return false
+		}
+	}
+	return true
+}
+
 func isKeyType(s string) bool {
 	if s == "" || len(s) > maxKeyTypeLen {
 		return false

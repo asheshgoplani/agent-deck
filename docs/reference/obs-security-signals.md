@@ -48,8 +48,10 @@ spellings of such a key cannot be joined, but every line of it is uncertain.
 ### authorized_key options class and re-alerts
 
 **Fail-safe rule.** The collector does not try to predict exactly which line
-sshd picks when it cannot be sure how sshd reads a line. A line is
-*uncertain* when it has:
+sshd picks when it cannot be sure how sshd reads a line. The parser models
+OpenSSH 7.8 and later; where older sshd read a line differently (fields split
+only at a space, short type names such as `RSA` or `ED25519`), the line is
+handled fail safe as uncertain. A line is *uncertain* when it has:
 
 - any byte, anywhere in the line, other than printable ASCII (0x21-0x7E),
   space or tab: a control byte (`\r`, `\v`, `\f`, NUL, escape and the rest),
@@ -78,7 +80,14 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
 - a type field that is not exactly the blob's own type or one of sshd's
   aliases for it (`rsa-sha2-256`/`512` and their `-cert-v01@openssh.com`
   forms, `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`); there is no prefix
-  rule, so `webauthn-ssh-ed25519` is uncertain, not a line of the real key;
+  rule, so `webauthn-ssh-ed25519` is uncertain, not a line of the real key.
+  Any type-like token (letters of either case, digits, `-._@+`) followed by a
+  blob that parses is listed under the blob's key this way, so a short name
+  (`RSA`, `DSA`, `ED25519`, `ECDSA`, any case) or an unknown name never hides
+  a key;
+- a tab anywhere inside the line (between fields, or in an option or the
+  comment): sshd before 7.8 split fields only at a space. Leading and
+  trailing tabs are skipped by every sshd and do not count;
 - any line of an authorized_keys file that sshd with `StrictModes` may skip:
   the file, or a directory from its own up to home, is group or world
   writable or owned by someone other than the user and root (sshd then goes
@@ -173,7 +182,7 @@ path (a `~/...` file also listed through a config dir) are one signal.
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
 | failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `<last run>` is moved back to the start of its UTC hour, so each hour's count covers the whole hour and an hour split over several runs still reaches the warn threshold (the row's count is replaced with the whole-hour count). Counted lines are sshd's own messages that start with `Failed <method> for ` (any method: password, publickey, keyboard-interactive, hostbased, gssapi-with-mic, none) or `Invalid user ` right after `sshd[pid]: ` (or `sshd-session[pid]: `); the phrase elsewhere in a line does not count. `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened as a regular file (opened without blocking, so a FIFO cannot stall the probe) (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
 | authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case and fields range-checked as strptime reads them (a day past the month end is accepted, as in sshd), the type field certain only when it is exactly the blob's own type or one of sshd's aliases for it: `rsa-sha2-256`, `rsa-sha2-512`, their `-cert-v01@openssh.com` forms for an RSA key or certificate, and `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` for an `sk-ecdsa-sha2-nistp256@openssh.com` key; any other type name, such as `webauthn-ssh-ed25519` or the type of another key, lists the blob's key with an uncertain line, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, checked on the open file, and the path is resolved again after the open: it must still lead inside home to the same file, else the file is not read and the probe is `unavailable`; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
-| listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable. Each `/proc` file is read without following a final symlink, without blocking, and up to 64 MiB (more fails the probe) | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
+| listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable; the `/proc` listing and each `fd` listing stop at 32768 entries (past that some ports show no process name). Each `/proc` file is read without following a final symlink, without blocking, and up to 64 MiB (more fails the probe) | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
 | secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. Each directory listing stops at 4096 entries: a directory with more is a `secret_dir_oversize` signal and the probe is `unavailable` with reason `some secret files not readable or a directory too large, the rest was checked`. The mode is taken with `lstat` on the resolved path, and the path is resolved and `lstat`ed again: it must give the same path, file and mode, else the probe is not complete. A process of the same user that swaps a directory on the path for a symlink and back between those steps could still have the mode of a file outside home reported under the in-root name; only that mode leaves the probe, never the target path or content. Relative config dirs are ignored | same |
 
 The probes take their roots from an `Env`: the `/proc` root, home, the
