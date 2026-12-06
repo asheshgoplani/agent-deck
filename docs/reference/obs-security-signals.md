@@ -50,7 +50,10 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
   `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more;
 - a `permitopen=`/`permitlisten=` value with `/`, `[` or `]` (sshd splits it
   with `hpdelim2`, at the first `:` or `/` with the brackets kept, which is not
-  copied here; an IPv6 `[::1]:22` entry is therefore uncertain too).
+  copied here; an IPv6 `[::1]:22` entry is therefore uncertain too, so the
+  1025-byte host limit above is only checked on hosts without brackets);
+- a key blob that only a lenient base64 decoder reads (non-zero trailing bits,
+  missing padding): sshd's decoder refuses it, but the key is still listed.
 
 An uncertain line makes the key's forced state unknown (`forced_command` left
 out), makes any change to that key a widening (`high`, never `info`), and never

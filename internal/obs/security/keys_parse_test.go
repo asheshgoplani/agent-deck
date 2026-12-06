@@ -137,7 +137,8 @@ func keyLineCases() []keyLineCase {
 		// ...AY== decodes like ...AQ==: another spelling of the same blob.
 		{name: "non-canonical copy of the blob in the comment", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: commentRedacted},
 		{name: "blob spelling standalone and inside a word", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y== x" + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: commentRedacted},
-		{name: "non-canonical blob", line: "ssh-rsa " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y=="},
+		// sshd's decoder refuses it; listed anyway, as uncertain (fail safe).
+		{name: "non-canonical blob", line: "ssh-rsa " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true},
 		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
 		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: commentRedacted, fp: rsaRaw},
 		{name: "rsa-sha2-256 name with options", line: `command="x" rsa-sha2-256 ` + rsaB64, ok: true, forced: true, fp: rsaRaw},

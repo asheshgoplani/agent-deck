@@ -400,8 +400,9 @@ type authorizedKey struct {
 	// line's option tokens; it is never returned.
 	opts string
 	// uncertain: the parser cannot be sure sshd reads this line the same
-	// way: options it cannot parse or that pass an sshd limit, or a leading
-	// character other than space or tab. Fail safe: the key's forced state
+	// way: options it cannot parse or that pass an sshd limit, a leading
+	// character other than space or tab, or a key blob only a lenient
+	// base64 decoder reads. Fail safe: the key's forced state
 	// is unknown, any change to the key is a widening, and the line never
 	// shadows later lines.
 	uncertain bool
@@ -440,7 +441,7 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	k.opts = opts
 	k.forced = hasForcedCommand(opts)
 	k.optsValid = optionsValid(opts)
-	k.uncertain = !k.optsValid
+	k.uncertain = k.uncertain || !k.optsValid
 	for _, opt := range splitOptionList(opts) {
 		name, _, hasValue := strings.Cut(strings.ToLower(opt), "=")
 		switch {
@@ -723,15 +724,26 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		}
 		return r
 	}, b64)
-	// Strict, like sshd's decoder: non-zero trailing bits are rejected, so
-	// one blob has one spelling.
+	// Strict first, like sshd's decoder (non-zero trailing bits are
+	// rejected). A spelling only a lenient decoder reads (non-zero trailing
+	// bits, missing padding) is still listed, as uncertain: how a blob is
+	// spelled never hides a key (fail-safe rule).
+	uncertain := false
 	blob, err := base64.StdEncoding.Strict().DecodeString(compact)
+	if err != nil {
+		uncertain = true
+		blob, err = base64.StdEncoding.DecodeString(compact)
+		if err != nil {
+			blob, err = base64.RawStdEncoding.DecodeString(compact)
+		}
+	}
 	if err != nil || !blobHasType(blob, blobType) || len(blob) < 4+len(blobType)+minKeyBody {
 		return authorizedKey{}, false
 	}
 	sum := sha256.Sum256(blob)
 	_, perr := ssh.ParsePublicKey(blob)
 	return authorizedKey{
+		uncertain:   uncertain,
 		keyParses:   perr == nil,
 		keyType:     blobType,
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
