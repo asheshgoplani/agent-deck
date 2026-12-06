@@ -2,6 +2,7 @@ package links
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 )
 
@@ -85,5 +86,78 @@ func TestExtractLinksSeveralInOneLine(t *testing.T) {
 	got := extractLinks([]byte(in))
 	if len(got) != 3 {
 		t.Fatalf("got %d links, want 3 (duplicates are deduplicated by the store, not here): %+v", len(got), got)
+	}
+}
+
+// TestExtractLinksHostileURLs covers CodeQL go/regex/missing-regexp-anchor:
+// a GitHub URL embedded inside another host's URL, a look-alike host, a
+// port or userinfo must never yield a link.
+func TestExtractLinksHostileURLs(t *testing.T) {
+	hostile := []string{
+		"https://evil.com/github.com/o/r/pull/1",
+		"https://github.com.evil.com/o/r/pull/1",
+		"https://evil/?u=https://github.com/o/r/pull/1",
+		"https://evil.com/redirect#https://github.com/o/r/pull/1",
+		"http://user@evil.com/https://github.com/o/r/pull/2",
+		"xhttps://github.com/o/r/pull/3",
+		"https://github.com:8443/o/r/pull/4",
+		"https://github.com:443/o/r/pull/4",
+		"https://x@github.com/o/r/pull/5",
+		"https://x:y@github.com/o/r/pull/5",
+		"https://evil.com/?next=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F6 https://evil.com/github.com/o/r/pull/6",
+		"see https://evil.com/x=https://github.com/o/r/pull/7 now",
+		"[x](https://evil.com/https://github.com/o/r/pull/8)",
+		`"https://evil.com/https://github.com/o/r/pull/9"`,
+		"https://github.com/o/r%2Fx/pull/10",
+		"https://github.com/o/r/pull/11/commits/abc/def",
+		"https://github.com/o/r/pull/12/../../x/y/pull/13",
+		"https://github.com./o/r/pull/14",
+		"https://api.github.com/o/r/pull/15",
+	}
+	for _, in := range hostile {
+		if got := extractLinks([]byte(in)); len(got) != 0 {
+			t.Errorf("extractLinks(%q) = %+v, want no link", in, got)
+		}
+	}
+}
+
+func TestExtractLinksContexts(t *testing.T) {
+	pr := func(n int64) parsedLink {
+		return parsedLink{Kind: KindPR, Owner: "o", Repo: "r", Number: n, URL: "https://github.com/o/r/pull/" + strconv.FormatInt(n, 10)}
+	}
+	tests := []struct {
+		in   string
+		want []parsedLink
+	}{
+		{"opened https://github.com/o/r/pull/1 for review", []parsedLink{pr(1)}},
+		{"https://github.com/o/r/pull/1", []parsedLink{pr(1)}},
+		{"(https://github.com/o/r/pull/1)", []parsedLink{pr(1)}},
+		{"[https://github.com/o/r/pull/1]", []parsedLink{pr(1)}},
+		{"[PR](https://github.com/o/r/pull/1).", []parsedLink{pr(1)}},
+		{"<https://github.com/o/r/pull/1>", []parsedLink{pr(1)}},
+		{`"https://github.com/o/r/pull/1"`, []parsedLink{pr(1)}},
+		{"'https://github.com/o/r/pull/1'", []parsedLink{pr(1)}},
+		{"`https://github.com/o/r/pull/1`", []parsedLink{pr(1)}},
+		{`{"text":"PR: \"https://github.com/o/r/pull/1\" done"}`, []parsedLink{pr(1)}},
+		{`{"text":"done\nhttps://github.com/o/r/pull/1\n"}`, []parsedLink{pr(1)}},
+		{`{"text":"done\thttps://github.com/o/r/pull/1"}`, []parsedLink{pr(1)}},
+		{"see https://github.com/o/r/pull/1.", []parsedLink{pr(1)}},
+		{"see https://github.com/o/r/pull/1, then", []parsedLink{pr(1)}},
+		{"is it https://github.com/o/r/pull/1?", []parsedLink{pr(1)}},
+		{"done: https://github.com/o/r/pull/1!", []parsedLink{pr(1)}},
+		{"**https://github.com/o/r/pull/1**", []parsedLink{pr(1)}},
+		{"https://github.com/o/r/pull/1/", []parsedLink{pr(1)}},
+		{"https://github.com/o/r/pull/1/files#diff-abc", []parsedLink{pr(1)}},
+		{"https://github.com/o/r/pull/1?x=SECRET", []parsedLink{pr(1)}},
+		{"https://github.com/o/r/pull/1 https://evil/?u=https://github.com/o/r/pull/2 https://github.com/o/r/pull/3", []parsedLink{pr(1), pr(3)}},
+		{"review https://github.com/o/r/pull/2#pullrequestreview-77.", []parsedLink{{Kind: KindReview, Owner: "o", Repo: "r", Number: 2, URL: "https://github.com/o/r/pull/2#pullrequestreview-77"}}},
+		{"https://github.com/o/r/pull/2#pullrequestreview-77x", []parsedLink{pr(2)}},
+		{"https://github.com/o/r/issues/2#pullrequestreview-77", []parsedLink{{Kind: KindIssue, Owner: "o", Repo: "r", Number: 2, URL: "https://github.com/o/r/issues/2"}}},
+	}
+	for _, tt := range tests {
+		got := extractLinks([]byte(tt.in))
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("extractLinks(%q)\n got  %+v\n want %+v", tt.in, got, tt.want)
+		}
 	}
 }
