@@ -30,8 +30,8 @@ One idempotent collector run for this profile, for the fleet view:
   2. scans the transcripts of live Claude and Codex sessions for PR/issue/
      review links and error kinds (read-only, inside the tool's transcript
      roots)
-     (steps 1 and 2 are skipped when there is no trace.db yet and no live
-     session has such a transcript, so nothing creates trace.db)
+     (skipped, without opening trace.db, when no live session has such a
+     transcript; step 1 always runs and creates trace.db 0600 if needed)
   3. prunes old observability rows ([observability] retention keys)
   4. writes <profile>/obs/snapshot.json (0600, written atomically): the
      agent-deck.snapshot/v1 record, numbers and metadata only
@@ -139,26 +139,19 @@ func runStatsCollect(ctx context.Context, profile string, now time.Time) (*fleet
 	}
 	defer storage.Close()
 
-	// The sessions the link scanner supports, picked before trace.db is
-	// touched. With no trace.db yet and none of them, nothing here may
-	// create it: the security probe (which stores into it) and the scan
-	// are skipped. If the sessions cannot be loaded, which sessions qualify
-	// is unknown: the probe still runs (as stats security would) and the
-	// links step is reported as failed.
-	targets, loadErr := sessionLinkTargets(storage)
-	_, statErr := os.Lstat(trace.DBPath(profileDir))
-	haveTraceDB := statErr == nil
-	if !haveTraceDB && len(targets) == 0 && loadErr == nil {
-		statsLog.Info("stats_collect_no_trace_db", slog.String("reason", "no supported transcript"))
+	// "Is anything unsafe" is always answered: the security probe runs and
+	// stores its run (creating trace.db 0600 in the 0700 obs dir if
+	// needed). Only the transcript link/error scan below opens trace.db
+	// conditionally: not at all when no live session has a supported
+	// transcript.
+	if _, err := probeSecurity(ctx, profile, now); err != nil {
+		statsLog.Warn("stats_collect_step_failed", slog.String("step", "security"))
+		run.Problems = append(run.Problems, "security")
 	} else {
-		if _, err := probeSecurity(ctx, profile, now); err != nil {
-			statsLog.Warn("stats_collect_step_failed", slog.String("step", "security"))
-			run.Problems = append(run.Problems, "security")
-		} else {
-			run.SecurityProbed = true
-		}
+		run.SecurityProbed = true
 	}
 
+	targets, loadErr := sessionLinkTargets(storage)
 	if loadErr != nil {
 		statsLog.Warn("stats_collect_step_failed", slog.String("step", "links"))
 		run.Problems = append(run.Problems, "links")

@@ -20,17 +20,15 @@ One idempotent run, usually from a timer every 10 minutes:
 
 1. Probes the host security signals and stores them in `trace.db`, exactly
    like `stats security` ([security signals](obs-security-signals.md)).
-   When `trace.db` does not exist yet and no live session has a transcript
-   the link scanner supports, this step and the next are skipped, so
-   `stats collect` never creates `trace.db` for nothing
-   (`collect.security_probed` is false; run `stats security` once to start
-   probing on such a box).
+   This step always runs, so every snapshot answers "is anything unsafe";
+   it creates `trace.db` (mode 0600 from the start) when it does not exist
+   yet.
 2. Scans the transcript of every live (not archived) local Claude or Codex
    session for PR/issue/review links and error kinds, incrementally and
    read-only ([session links](obs-session-links.md)). Transcript paths come
    from the stored session ids, without pane access. The scan picks the
-   sessions with a supported transcript first and opens `trace.db` only
-   when there is one.
+   sessions with a supported transcript first; with none it is skipped and
+   does not open `trace.db`.
 3. Runs the retention prune (the `[observability]` keys) over `state.db` and
    `trace.db`.
 4. Builds the profile's stats record (read-only) and writes
@@ -76,6 +74,18 @@ meaning moves the schema to v2.
 | `number` | counts, tokens, cost | token windows (`input`, `output`, `cache_read`, `cache_write`, `events`, `cost_microdollars`, `unpriced_tokens`), limit percentages, link `number`, error `count`, session totals, signal counts, `collect` counters |
 | `time` | timestamps (UTC) | `taken_at`, `status_since`, `last_activity`, error `last_at`, signal `first_seen` / `last_seen`, `security.last_run_at` |
 | `path_class` | `~/<last two segments>` under the box's home, else `(outside-home)` | session `project` |
+
+Metadata and times beyond ids and counts, all enums, booleans or
+timestamps (no text):
+
+- `archived`: whether the session is archived (true/false).
+- `billing`: how its cost is counted, `subscription`, `estimate` or
+  `unknown`.
+- `last_activity`: when the session last did something (UTC).
+- `status_since`: when it entered its current status.
+- signal `first_seen` / `last_seen`: when the security probe first and last
+  saw that signal; `security.last_run_at`: the last probe run.
+- error `last_at`: when that error kind was last seen.
 
 There is no free-text class: a snapshot never has a title, "working on",
 description, group, branch or substate field, and there is no setting
