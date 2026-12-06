@@ -586,6 +586,11 @@ type Home struct {
 	// Optional in-memory web menu data sink for web mode.
 	webMenuData   *menudata.MemoryMenuData
 	webMenuDataMu sync.RWMutex
+	// webSentPrompts is each session's LatestPrompt as publishWebSessionStates
+	// last sent it, so a status pass that changed only a prompt still
+	// publishes (webLatestPromptsChanged). Guarded by webSentPromptsMu.
+	webSentPrompts   map[string]string
+	webSentPromptsMu sync.Mutex
 
 	// System theme watcher (active when theme="system"; nil otherwise)
 	themeWatcher *ThemeWatcher
@@ -2111,9 +2116,13 @@ func (h *Home) backgroundStatusUpdate() {
 		}
 	}
 
-	// Invalidate cache if status changed
+	// Invalidate cache if status changed. A pass that changed only a latest
+	// prompt (the session stays running under fresh hooks) publishes too, or
+	// the web keeps the old prompt until the next full rebuild.
 	if statusChanged.Load() {
 		h.cachedStatusCounts.valid.Store(false)
+		h.publishWebSessionStates(instances)
+	} else if h.webLatestPromptsChanged(instances) {
 		h.publishWebSessionStates(instances)
 	}
 	h.refreshSessionRenderSnapshot(instances)

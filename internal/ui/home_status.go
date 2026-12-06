@@ -87,6 +87,10 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 	}
 
 	states := make(map[string]menudata.MenuSessionState, len(instances))
+	h.webSentPromptsMu.Lock()
+	if h.webSentPrompts == nil {
+		h.webSentPrompts = make(map[string]string, len(instances))
+	}
 	for _, inst := range instances {
 		if inst == nil {
 			continue
@@ -95,14 +99,48 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 		if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 			acknowledged = tmuxSess.IsAcknowledged()
 		}
+		prompt := inst.GetLatestPromptThreadSafe()
 		states[inst.ID] = menudata.MenuSessionState{
 			Status:         inst.GetStatusThreadSafe(),
 			Tool:           inst.GetToolThreadSafe(),
 			Acknowledged:   acknowledged,
 			AcknowledgedAt: inst.AcknowledgedAt(),
+			LatestPrompt:   prompt,
+		}
+		h.webSentPrompts[inst.ID] = prompt
+	}
+	h.webSentPromptsMu.Unlock()
+	menuData.UpdateSessionStates(states, time.Now())
+}
+
+// webLatestPromptsChanged reports whether a session's LatestPrompt differs
+// from what publishWebSessionStates last sent to the web. The status pass
+// refreshes the prompt from the transcript without changing the status, and
+// the web would otherwise keep the prompt of the last full snapshot publish.
+// It drops entries of sessions no longer in instances.
+func (h *Home) webLatestPromptsChanged(instances []*session.Instance) bool {
+	if h.getWebMenuData() == nil {
+		return false
+	}
+	h.webSentPromptsMu.Lock()
+	defer h.webSentPromptsMu.Unlock()
+	changed := false
+	live := make(map[string]struct{}, len(instances))
+	for _, inst := range instances {
+		if inst == nil {
+			continue
+		}
+		live[inst.ID] = struct{}{}
+		if sent, ok := h.webSentPrompts[inst.ID]; !ok || sent != inst.GetLatestPromptThreadSafe() {
+			changed = true
 		}
 	}
-	menuData.UpdateSessionStates(states, time.Now())
+	for id := range h.webSentPrompts {
+		if _, ok := live[id]; !ok {
+			delete(h.webSentPrompts, id)
+		}
+	}
+	return changed
 }
 
 // recordFocusedSession snapshots the cursor-selected session name for the
@@ -1350,6 +1388,8 @@ func (h *Home) processStatusUpdate(req statusUpdateRequest) {
 	// This reduces View() overhead by keeping cache valid when no changes occurred
 	if statusChanged {
 		h.cachedStatusCounts.valid.Store(false)
+		h.publishWebSessionStates(instancesCopy)
+	} else if h.webLatestPromptsChanged(instancesCopy) {
 		h.publishWebSessionStates(instancesCopy)
 	}
 	h.refreshSessionRenderSnapshot(instancesCopy)

@@ -2049,3 +2049,25 @@ tests:
   run:
     command: cd scripts/watchdog && python3 -m unittest test_watchdog.TestWaitingTooLong.test_live_mode_invokes_session_send -v
     expected: pass
+- id: v11644-qa-web-latest-prompt-status-publish
+  added: '2026-12-06'
+  task: fix-latest-prompt-unfinished-line
+  file: internal/ui/web_latest_prompt_publish_test.go
+  test_name: TestPublishWebSessionStates_CarriesLatestPrompt
+  purpose: 'The TUI status push to the embedded web menu carries each session''s LatestPrompt, so a prompt read after the last full snapshot publish reaches /api/menu.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run TestPublishWebSessionStates_CarriesLatestPrompt -count=1 -race -v
+    expected: pass
+- id: v11644-qa-web-latest-prompt-sweep-publish
+  added: '2026-12-06'
+  task: fix-latest-prompt-unfinished-line
+  file: internal/ui/web_latest_prompt_publish_test.go
+  test_name: TestBackgroundStatusUpdate_PublishesLatestPromptWithoutStatusChange
+  purpose: 'A status sweep that changes only a latest prompt (session stays running under fresh hooks) still publishes it to the web; before, the web kept the old prompt until the next full rebuild (~16s).'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run TestBackgroundStatusUpdate_PublishesLatestPromptWithoutStatusChange -count=1 -race -v
+    expected: pass

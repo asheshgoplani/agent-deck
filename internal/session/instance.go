@@ -1212,6 +1212,16 @@ func (inst *Instance) SetStatusThreadSafe(s Status) {
 	inst.mu.Unlock()
 }
 
+// GetLatestPromptThreadSafe returns LatestPrompt under the instance lock: the
+// status pass writes it from the transcript while the TUI publishes it to the
+// web.
+func (inst *Instance) GetLatestPromptThreadSafe() string {
+	inst.mu.RLock()
+	p := inst.LatestPrompt
+	inst.mu.RUnlock()
+	return p
+}
+
 // GetToolThreadSafe returns the configured launch tool with read-lock protection.
 // Restart and resume read this, not the observed runtime.
 func (inst *Instance) GetToolThreadSafe() string {
