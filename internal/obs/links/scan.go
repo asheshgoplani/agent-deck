@@ -2,7 +2,6 @@ package links
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -109,7 +108,7 @@ func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, 
 	switch h.format {
 	case formatDocument:
 		if had && from > 0 && prev.size == cur.size && prev.mtimeNS == cur.mtimeNS {
-			return 0, 0, nil // unchanged
+			return 0, 0, touchCursor(db, s.ID, now().UTC()) // unchanged
 		}
 		if err := scanDocument(ctx, f, res); err != nil {
 			return 0, 0, fmt.Errorf("scanning transcript of session %q: %w", s.ID, err)
@@ -117,7 +116,7 @@ func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, 
 		cur.offset = cur.size
 	default:
 		if had && from == cur.size {
-			return 0, 0, nil // nothing appended
+			return 0, 0, touchCursor(db, s.ID, now().UTC()) // nothing appended
 		}
 		end, err := scanJSONL(ctx, f, from, h.errors, res)
 		if err != nil {
@@ -219,7 +218,7 @@ func scanJSONL(ctx context.Context, f *os.File, from int64, errs lineHandler, re
 
 func handleLine(line []byte, errs lineHandler, res *result) {
 	var at time.Time
-	if bytes.Contains(line, githubMarker) {
+	if hasGitHubMarker(line) {
 		ls := extractLinks(line)
 		if len(ls) > 0 {
 			at = lineTime(line)
@@ -232,15 +231,18 @@ func handleLine(line []byte, errs lineHandler, res *result) {
 }
 
 // scanDocument streams a Gemini chat document ({..., "messages": [...]})
-// one message at a time.
+// one message at a time. Its counts replace the stored totals, so anything
+// short of a complete document (no messages array, or one cut off while
+// Gemini rewrites the file) is an error and nothing is written.
 func scanDocument(ctx context.Context, f *os.File, res *result) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bufio.NewReaderSize(f, readBufBytes))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return fmt.Errorf("not a JSON object")
+		return errors.New("not a JSON object")
 	}
+	sawMessages := false
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
@@ -253,8 +255,12 @@ func scanDocument(ctx context.Context, f *os.File, res *result) error {
 			}
 			continue
 		}
+		if sawMessages {
+			return errors.New("duplicate messages field")
+		}
+		sawMessages = true
 		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-			return fmt.Errorf("messages is not an array")
+			return errors.New("messages is not an array")
 		}
 		for dec.More() {
 			if err := ctx.Err(); err != nil {
@@ -274,9 +280,15 @@ func scanDocument(ctx context.Context, f *os.File, res *result) error {
 			}
 			geminiErrors(&m, res.addError)
 		}
-		if _, err := dec.Token(); err != nil {
-			return err
+		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
+			return errors.New("messages array is incomplete")
 		}
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return errors.New("document is incomplete")
+	}
+	if !sawMessages {
+		return errors.New("no messages array")
 	}
 	return nil
 }

@@ -504,3 +504,82 @@ func TestPrune(t *testing.T) {
 		t.Fatalf("rescan after prune = (%d, %d), want (0, 0)", nl, ne)
 	}
 }
+
+// TestPruneKeepsCursorOfIdleLiveSession: a live session whose transcript
+// stops growing is still scanned, so its cursor must stay fresh and survive
+// Prune; otherwise the next scan re-reads from 0 and re-adds pruned rows.
+func TestPruneKeepsCursorOfIdleLiveSession(t *testing.T) {
+	for _, f := range []struct{ tool, name string }{
+		{"claude", "claude.jsonl"},
+		{"gemini", "gemini.json"},
+	} {
+		t.Run(f.tool, func(t *testing.T) {
+			old := now
+			t.Cleanup(func() { now = old })
+			db := openTestDB(t)
+			s := Session{ID: "s1", Tool: f.tool, TranscriptPath: copyFixture(t, f.name)}
+
+			now = func() time.Time { return time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC) }
+			mustScan(t, db, s)
+
+			// 100 days later the transcript is unchanged but still scanned.
+			later := time.Date(2027, 3, 12, 0, 0, 0, 0, time.UTC)
+			now = func() time.Time { return later }
+			if nl, ne := mustScan(t, db, s); nl != 0 || ne != 0 {
+				t.Fatalf("rescan of unchanged transcript = (%d, %d), want (0, 0)", nl, ne)
+			}
+			if _, err := Prune(db, later.Add(-DefaultRetention)); err != nil {
+				t.Fatalf("Prune: %v", err)
+			}
+			if nl, ne := mustScan(t, db, s); nl != 0 || ne != 0 {
+				t.Fatalf("scan after prune = (%d, %d), want (0, 0): cursor of a live session was pruned", nl, ne)
+			}
+		})
+	}
+}
+
+// TestScanGeminiIncompleteDocumentKeepsCounts: a Gemini document caught
+// mid-rewrite (cut short) or without a messages array must not replace the
+// stored totals or move the cursor.
+func TestScanGeminiIncompleteDocumentKeepsCounts(t *testing.T) {
+	tests := []struct {
+		name   string
+		mangle func(string) string
+	}{
+		{"no messages field", func(string) string { return `{"sessionId":"g","lastUpdated":"2026-12-01T13:00:00.000Z"}` }},
+		{"cut inside messages", func(d string) string { return d[:strings.LastIndex(d, "]")-1] }},
+		{"cut after messages", func(d string) string { return d[:strings.LastIndex(d, "]")+1] }},
+		{"messages not closed", func(d string) string { return d[:strings.LastIndex(d, "]")] }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := openTestDB(t)
+			s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
+			mustScan(t, db, s)
+			want := errorCounts(t, db, s.ID)
+			if len(want) == 0 {
+				t.Fatal("fixture yields no errors")
+			}
+			data, err := os.ReadFile(s.TranscriptPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.TranscriptPath, []byte(tt.mangle(string(data))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := Scan(context.Background(), db, s); err == nil {
+				t.Fatal("Scan of an incomplete gemini document succeeded, want an error")
+			}
+			if got := errorCounts(t, db, s.ID); !equalCounts(got, want) {
+				t.Fatalf("errors after incomplete document = %v, want unchanged %v", got, want)
+			}
+			// Restored, the document scans again without double counting.
+			if err := os.WriteFile(s.TranscriptPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, ne := mustScan(t, db, s); ne != 0 {
+				t.Fatalf("rescan of restored document counted %d new errors, want 0", ne)
+			}
+		})
+	}
+}

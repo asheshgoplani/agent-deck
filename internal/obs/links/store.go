@@ -169,6 +169,16 @@ func loadCursor(db *sql.DB, sessionID string) (cursor, bool, error) {
 	return c, true, nil
 }
 
+// touchCursor records that sessionID was scanned at now although its
+// transcript had not changed, so Prune keeps the cursor of a live session
+// whose transcript stopped growing (and does not re-add pruned rows).
+func touchCursor(db *sql.DB, sessionID string, now time.Time) error {
+	if _, err := db.Exec(`UPDATE obs_scan_cursor SET scanned_at = ? WHERE session_id = ?`, now.Unix(), sessionID); err != nil {
+		return fmt.Errorf("updating scan cursor of session %q: %w", sessionID, err)
+	}
+	return nil
+}
+
 // result is what one pass found, before it is written.
 type result struct {
 	links  map[string]linkSeen
