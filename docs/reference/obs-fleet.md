@@ -34,8 +34,13 @@ One idempotent run, usually from a timer every 10 minutes:
 A failed probe, scan or prune does not stop the run: the snapshot is still
 written, its `collect.problems` names the step (`security`, `links`,
 `retention`) and a warning goes to stderr. Exit 1 only when the profile
-cannot be resolved, the record cannot be built or the file cannot be
-written.
+cannot be resolved, its session storage cannot be opened, the record cannot
+be built or the file cannot be written.
+
+The snapshot's `box` is the host name, made safe for a file name: a
+character outside `A-Z a-z 0-9 . _ -` becomes `-`, a name over 64
+characters is cut to its first label (then to 64), and an empty one is
+`local`.
 
 `--print` also writes the snapshot JSON to stdout, and nothing else, so a
 forced command can run `agent-deck stats collect --print` instead of `cat`.
@@ -57,7 +62,7 @@ meaning moves the schema to v2.
 | `number` | counts, tokens, cost | token windows (`input`, `output`, `cache_read`, `cache_write`, `events`, `cost_microdollars`), limit percentages, link `number`, error `count`, session totals, signal counts, `collect` counters |
 | `time` | timestamps (UTC) | `taken_at`, `status_since`, `last_activity`, error `last_at`, signal `first_seen` / `last_seen`, `security.last_run_at` |
 | `path_class` | a path reduced to its last two segments | session `project` |
-| `owner_redacted` | free text the user wrote | session `title`, `working_on`, `group`, `branch` |
+| `owner_redacted` | free text the user wrote | session `title`, `group`, `branch` |
 
 Shape:
 
@@ -93,18 +98,22 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
   transcript paths or the link scanner's cursor rows, file contents,
   environment values, key material, security signal keys (fingerprints,
   `tcp4/any/22`, file names) or their metadata, link URLs, the session's
-  task description.
+  task description and its "working on" line (both can hold text an
+  auto-namer took from a prompt, which the scrubber keeps), not even with
+  `snapshot_titles = true`.
 - `project` is the project path cleaned and cut to its last two segments:
-  `~/src/api` or `~/…/src/api` under the home directory, `/…/y/z` elsewhere,
-  so neither the user name nor the full tree leaves the box.
-- `title`, `working_on`, `group` and `branch` are empty unless the box owner
+  `~/src/api` or `~/…/src/api` under the home directory; under another
+  account's home the user name is replaced (`/home/…`, `/home/…/api`,
+  `/Users/…/src/api`); `/…/y/z` elsewhere. Neither a user name nor the full
+  tree leaves the box.
+- `title`, `group` and `branch` are empty unless the box owner
   sets `[observability] snapshot_titles = true`. Even then they pass the
   trace scrubber (API keys, tokens, JWTs, long opaque blobs are redacted)
   and lose control characters.
 
 ```toml
 [observability]
-snapshot_titles = false   # default; true adds scrubbed titles, working-on, groups, branches
+snapshot_titles = false   # default; true adds scrubbed titles, groups, branches
 ```
 
 ## `stats --fleet`
@@ -123,6 +132,10 @@ Reads every regular `*.json` file directly in `<profile>/obs/fleet/` (or
   (box, kind, change, first seen); boxes with such a signal sort first.
 - A box seen twice (by box name and profile) counts once, the newest
   snapshot winning; this box's live record wins over an old copy of itself.
+  The match is by name: a copy of this box stored under another name (an
+  ssh alias that differs from the host name) shows as a second box, so a
+  hub collector should not copy the hub's own snapshot into the fleet
+  directory.
 - Files that cannot be used (not JSON, wrong schema, no box name or time, a
   symlink, a FIFO, larger than 16 MiB) are listed under "Unreadable
   snapshots" with a short reason; they never fail the view. A missing
@@ -251,5 +264,8 @@ launchctl print gui/$(id -u)/com.agent-deck.stats-collect | head
   or error kinds yet.
 - The running TUI or daemon does not call `stats collect` on its tick; use a
   timer.
+- Fleet copies are not pruned by agent-deck: `stats --fleet` shows every
+  file in the directory (old ones marked `stale`). Removing copies older
+  than 7 days is the collector's job.
 - No per-session rows across boxes in the fleet view (one line per box);
   read a box's snapshot for its sessions.

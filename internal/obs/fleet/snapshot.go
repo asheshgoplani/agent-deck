@@ -10,8 +10,9 @@
 // without updating the reviewed golden list. Only numbers and metadata are
 // ever copied out of a stats.Report: never prompt text, tool input or
 // output, transcript lines or paths, file contents, env values or key
-// material. Titles, descriptions, groups and branches are owner_redacted:
-// they are left empty unless the owner opts in ([observability]
+// material. Descriptions and "working on" are never copied (they may hold
+// text an auto-namer took from a prompt). Titles, groups and branches are
+// owner_redacted: they are left empty unless the owner opts in ([observability]
 // snapshot_titles = true), and even then pass the trace scrubber.
 package fleet
 
@@ -36,8 +37,8 @@ const (
 	// ClassPathClass: a path reduced to "~/<last two segments>" form, so no
 	// user name or full tree leaves the box.
 	ClassPathClass = "path_class"
-	// ClassOwnerRedacted: user-written free text (titles, descriptions,
-	// groups, branches). Empty unless the owner opted in; always scrubbed.
+	// ClassOwnerRedacted: user-written free text (titles, groups,
+	// branches). Empty unless the owner opted in; always scrubbed.
 	ClassOwnerRedacted = "owner_redacted"
 	// ClassContainer: a struct, pointer or slice whose own fields carry
 	// the classes.
@@ -94,10 +95,11 @@ type SnapshotSession struct {
 	Links        []Link     `json:"links,omitempty" privacy:"container"`
 	Errors       []Error    `json:"errors,omitempty" privacy:"container"`
 	// Owner-redacted: empty unless Snapshot.TitlesIncluded.
-	Title     string `json:"title,omitempty" privacy:"owner_redacted"`
-	WorkingOn string `json:"working_on,omitempty" privacy:"owner_redacted"`
-	Group     string `json:"group,omitempty" privacy:"owner_redacted"`
-	Branch    string `json:"branch,omitempty" privacy:"owner_redacted"`
+	// There is no "working on" or description field: both may hold text
+	// an auto-namer took from a prompt, which the scrubber does not remove.
+	Title  string `json:"title,omitempty" privacy:"owner_redacted"`
+	Group  string `json:"group,omitempty" privacy:"owner_redacted"`
+	Branch string `json:"branch,omitempty" privacy:"owner_redacted"`
 }
 
 // Usage is a session's token use in two windows; Known false means no

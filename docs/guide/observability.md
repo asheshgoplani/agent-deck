@@ -214,7 +214,7 @@ security_days        = 90
 links_days           = 90
 trace_days           = 30
 security_alert_hours = 24
-snapshot_titles      = false   # fleet snapshot: titles/working-on/groups/branches only when true
+snapshot_titles      = false   # fleet snapshot: titles/groups/branches only when true
 ```
 
 The prune opens `trace.db` only when it already exists. Read-only `stats`
@@ -248,9 +248,9 @@ agent-deck stats --fleet --from ~/snapshots --json
 - The snapshot (`agent-deck.snapshot/v1`, mode 0600) carries numbers and
   metadata only: session ids, tools, statuses, account slots, project paths
   cut to `~/<last two segments>`, tokens and estimated cost, error kinds, PR
-  repo and number, security signal kinds and severities. Titles, "working
-  on", groups and branches only with `[observability] snapshot_titles =
-  true`, scrubbed even then. Every field has a privacy class, pinned by a
+  repo and number, security signal kinds and severities. Titles, groups and
+  branches only with `[observability] snapshot_titles = true`, scrubbed even
+  then; "working on" and descriptions never. Every field has a privacy class, pinned by a
   golden test.
 - `stats --fleet` reads local files only (never ssh, never network): one
   line per box with the age of its snapshot, boxes older than 30 minutes

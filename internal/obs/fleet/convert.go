@@ -21,8 +21,9 @@ type Options struct {
 }
 
 // FromReport copies the allow-listed part of a stats report into a
-// snapshot. It never copies a free-form field unless o.Titles, and then
-// only through the trace scrubber; project paths are reduced by
+// snapshot. It never copies the description or "working on" (either may
+// hold prompt text); it copies title, group and branch only if o.Titles,
+// and then only through the trace scrubber; project paths are reduced by
 // ProjectClass; links keep repo and number (no URL); security signals keep
 // kind, severity, change and times (no key, no metadata).
 func FromReport(r *stats.Report, o Options) *Snapshot {
@@ -90,7 +91,6 @@ func snapshotSession(in *stats.Session, o Options) SnapshotSession {
 	}
 	if o.Titles {
 		out.Title = ownerText(in.Title)
-		out.WorkingOn = ownerText(in.WorkingOn)
 		out.Group = ownerText(in.Group)
 		out.Branch = ownerText(in.Branch)
 	}
@@ -125,9 +125,11 @@ func utc(t *time.Time) *time.Time {
 
 // ProjectClass reduces a project path to a class token that names no user
 // and no full tree: under home "~", "~/<a>", "~/<a>/<b>" or "~/…/<a>/<b>"
-// (the last two segments); elsewhere "/<a>/<b>" or "/…/<a>/<b>"; a
-// relative path "…/<a>/<b>". The path is cleaned first, so ".." cannot
-// walk a path back under home. The result is scrubbed.
+// (the last two segments); under another account's home (/home/<user> or
+// /Users/<user>) "/home/…" followed by the same form, so the user name is
+// never shown; elsewhere "/<a>/<b>" or "/…/<a>/<b>"; a relative path
+// "…/<a>/<b>". The path is cleaned first, so ".." cannot walk a path back
+// under home. The result is scrubbed.
 func ProjectClass(home, path string) string {
 	if path == "" {
 		return ""
@@ -148,7 +150,18 @@ func ProjectClass(home, path string) string {
 		if path == "/" {
 			return "/"
 		}
-		return trace.Scrub(lastTwo("/", strings.TrimPrefix(path, "/")))
+		rel := strings.TrimPrefix(path, "/")
+		for _, root := range []string{"home", "Users"} {
+			if rest, ok := strings.CutPrefix(rel, root+"/"); ok {
+				// rest is "<user>" or "<user>/<tree>": drop the user.
+				_, tree, _ := strings.Cut(rest, "/")
+				if tree == "" {
+					return "/" + root + "/…"
+				}
+				return trace.Scrub(lastTwo("/"+root+"/…/", tree))
+			}
+		}
+		return trace.Scrub(lastTwo("/", rel))
 	}
 	if path == "." {
 		return "."

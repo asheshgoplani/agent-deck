@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"golang.org/x/sys/unix"
 
@@ -21,6 +22,33 @@ const MaxSnapshotBytes = 16 << 20
 
 // boxNameRe is what a box name may look like: a short host name.
 var boxNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// BoxName turns a host name into a box name ParseSnapshot accepts: a
+// character outside [A-Za-z0-9._-] becomes "-", leading punctuation is
+// dropped, a name over 64 characters is cut to its first DNS label and then
+// to 64 characters, and an empty result is "local".
+func BoxName(host string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(host) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	name := strings.TrimLeft(b.String(), "._-")
+	if len(name) > 64 {
+		name, _, _ = strings.Cut(name, ".")
+		if len(name) > 64 {
+			name = name[:64]
+		}
+	}
+	if !boxNameRe.MatchString(name) {
+		return "local"
+	}
+	return name
+}
 
 // errNotRegular is a snapshot path that is a symlink, FIFO, device or
 // directory.

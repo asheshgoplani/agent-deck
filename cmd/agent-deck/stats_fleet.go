@@ -36,9 +36,10 @@ One idempotent collector run for this profile, for the fleet view:
 
 The snapshot never carries prompt text, transcript lines or paths, file
 contents, env values or key material. Project paths are reduced to
-"~/<last two segments>". Titles, "working on", groups and branches are
-left out unless [observability] snapshot_titles = true, and are scrubbed
-even then. No network: an ops collector copies the file off the box.
+"~/<last two segments>". Descriptions and "working on" are never in it;
+titles, groups and branches are left out unless [observability]
+snapshot_titles = true, and are scrubbed even then. No network: an ops
+collector copies the file off the box.
 
 Flags:
   --print   also write the snapshot JSON to stdout (nothing else on stdout)
@@ -173,9 +174,9 @@ func localSnapshot(ctx context.Context, profile string, obs session.Observabilit
 	if err != nil {
 		return nil, err
 	}
-	if report.Box == "" {
-		report.Box = "local"
-	}
+	// A host name ParseSnapshot would refuse (too long, odd characters)
+	// must not make the written snapshot unreadable.
+	report.Box = fleet.BoxName(report.Box)
 	home, _ := os.UserHomeDir()
 	return fleet.FromReport(report, fleet.Options{Home: home, Titles: obs.SnapshotTitles}), nil
 }

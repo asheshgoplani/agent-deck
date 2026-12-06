@@ -50,7 +50,6 @@ sessions[].errors[].kind metadata
 sessions[].errors[].count number
 sessions[].errors[].last_at time
 sessions[].title owner_redacted
-sessions[].working_on owner_redacted
 sessions[].group owner_redacted
 sessions[].branch owner_redacted
 totals container

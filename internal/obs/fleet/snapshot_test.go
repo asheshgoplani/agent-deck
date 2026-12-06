@@ -142,7 +142,6 @@ func TestSnapshotDefaultDropsPrivateText(t *testing.T) {
 	require.Equal(t, "acme", s.Account)
 	require.Equal(t, "~/…/work/api", s.Project)
 	require.Empty(t, s.Title)
-	require.Empty(t, s.WorkingOn)
 	require.Empty(t, s.Group)
 	require.Empty(t, s.Branch)
 	require.NotNil(t, s.Usage.Today)
@@ -170,8 +169,8 @@ func TestSnapshotDefaultDropsPrivateText(t *testing.T) {
 	require.Equal(t, "high", snap.Security.Unsafe[0].Severity)
 }
 
-// With snapshot_titles on, titles and working-on are carried but scrubbed:
-// a key-shaped string in a title is redacted.
+// With snapshot_titles on, titles, groups and branches are carried but
+// scrubbed: a key-shaped string in a title is redacted.
 func TestSnapshotTitlesOptInScrubbed(t *testing.T) {
 	snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser, Titles: true})
 	require.True(t, snap.TitlesIncluded)
@@ -180,11 +179,23 @@ func TestSnapshotTitlesOptInScrubbed(t *testing.T) {
 	require.NotContains(t, s.Title, secretKey)
 	require.Equal(t, secretGroup, s.Group)
 	require.Equal(t, secretBranch, s.Branch)
-	require.NotEmpty(t, s.WorkingOn)
 	data, err := json.Marshal(snap)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), secretKey)
 	require.NotContains(t, string(data), secretUser)
+}
+
+// "working on" is built from the session description, which an auto-namer
+// may have taken from the first prompt. The scrubber keeps ordinary prose,
+// so it never goes into a snapshot, not even with snapshot_titles on.
+func TestSnapshotNeverCarriesWorkingOnOrDescription(t *testing.T) {
+	for _, titles := range []bool{false, true} {
+		snap := fleet.FromReport(fixtureReport(), fleet.Options{Home: "/home/" + secretUser, Titles: titles})
+		data, err := json.Marshal(snap)
+		require.NoError(t, err)
+		require.NotContainsf(t, string(data), secretDesc, "titles=%v", titles)
+		require.NotContainsf(t, string(data), `"working_on"`, "titles=%v", titles)
+	}
 }
 
 func TestProjectClass(t *testing.T) {
@@ -196,7 +207,14 @@ func TestProjectClass(t *testing.T) {
 		{"/home/u/api", "~/api"},
 		{"/home/u/src/api", "~/src/api"},
 		{"/home/u/a/b/src/api", "~/…/src/api"},
-		{"/home/user2/src/api", "/…/src/api"},
+		{"/home/user2/src/api", "/home/…/src/api"},
+		// Another account's home never shows its user name.
+		{"/home/user2", "/home/…"},
+		{"/home/user2/api", "/home/…/api"},
+		{"/home/user2/a/b/c", "/home/…/…/b/c"},
+		{"/Users/bob", "/Users/…"},
+		{"/Users/bob/api", "/Users/…/api"},
+		{"/home", "/home"},
 		{"/srv/x/y/z", "/…/y/z"},
 		{"/srv", "/srv"},
 		{"/", "/"},
@@ -206,7 +224,8 @@ func TestProjectClass(t *testing.T) {
 		require.Equalf(t, tc.want, fleet.ProjectClass(home, tc.path), "path %q", tc.path)
 	}
 	// No home known: never "~", only the last two segments.
-	require.Equal(t, "/…/src/api", fleet.ProjectClass("", "/home/u/src/api"))
+	require.Equal(t, "/home/…/src/api", fleet.ProjectClass("", "/home/u/src/api"))
+	require.Equal(t, "/home/…", fleet.ProjectClass("", "/home/u"))
 }
 
 // The snapshot file is written atomically with mode 0600 and reads back
@@ -249,4 +268,26 @@ func TestParseSnapshotValidates(t *testing.T) {
 	snap, err := fleet.ParseSnapshot([]byte(`{"schema":"agent-deck.snapshot/v1","box":"a-1.b_c","profile":"default","taken_at":"2026-12-06T12:00:00Z","future_field":1}`))
 	require.NoError(t, err, "unknown fields are ignored within v1")
 	require.Equal(t, "a-1.b_c", snap.Box)
+}
+
+// BoxName turns any host name into one ParseSnapshot accepts, so the local
+// snapshot of a box with a long or odd host name still reads back.
+func TestBoxNameAlwaysParses(t *testing.T) {
+	long := strings.Repeat("a", 80) + ".example.com"
+	for _, tc := range []struct{ host, want string }{
+		{"boxa", "boxa"},
+		{"box-a.tail1234.ts.net", "box-a.tail1234.ts.net"},
+		{"", "local"},
+		{"  ", "local"},
+		{"my box", "my-box"},
+		{"-lead", "lead"},
+		{"häst", "h-st"},
+		{"___", "local"},
+		{long, strings.Repeat("a", 64)},
+	} {
+		got := fleet.BoxName(tc.host)
+		require.Equalf(t, tc.want, got, "host %q", tc.host)
+		_, err := fleet.ParseSnapshot([]byte(`{"schema":"agent-deck.snapshot/v1","box":"` + got + `","taken_at":"2026-12-06T12:00:00Z"}`))
+		require.NoErrorf(t, err, "host %q -> %q", tc.host, got)
+	}
 }
