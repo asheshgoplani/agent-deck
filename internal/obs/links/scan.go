@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
-	"io/fs"
 	"os"
 	"syscall"
 	"time"
@@ -74,8 +73,12 @@ func Supported(tool string) bool {
 // Scan reads the part of s's transcript not seen by an earlier Scan and
 // records the GitHub links and error kinds it finds. It returns how many
 // links were new to the session and how many error events it counted. The
-// transcript is opened read-only and never written. A missing transcript is
-// not an error (0, 0, nil); an unsupported tool returns ErrUnsupportedTool.
+// transcript is opened read-only and never written, and only when its
+// symlink-resolved path is inside one of roots for s.Tool (see
+// openTranscript): any other path returns ErrOutsideRoots, and a directory,
+// FIFO or device ErrNotRegular, before anything is read or stored. A
+// missing transcript inside a root is not an error (0, 0, nil); an
+// unsupported tool returns ErrUnsupportedTool.
 // The tables must exist (EnsureSchema). Scans of one session may run at
 // once: the first to commit wins and the other writes nothing (0, 0, nil).
 func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, newErrors int, err error) {
@@ -86,9 +89,9 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 	if !ok {
 		return 0, 0, fmt.Errorf("scanning session %q links: tool %q: %w", s.ID, s.Tool, ErrUnsupportedTool)
 	}
-	f, err := os.Open(s.TranscriptPath)
+	f, err := openTranscript(roots, s.Tool, s.TranscriptPath)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if errors.Is(err, errMissing) {
 			return 0, 0, nil
 		}
 		return 0, 0, fmt.Errorf("opening transcript of session %q: %w", s.ID, err)

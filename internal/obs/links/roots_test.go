@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
 )
 
 // assertNothingStored fails if any table holds a row: a refused Scan must
@@ -247,4 +249,31 @@ func TestScanRefusesSwapAfterResolve(t *testing.T) {
 		}
 		assertNothingStored(t, db)
 	})
+}
+
+func TestTranscriptRoots(t *testing.T) {
+	got := TranscriptRoots([]reader.Root{
+		{Harness: reader.HarnessClaude, Dir: "/h/.claude"},
+		{Harness: reader.HarnessCodex, Dir: "/h/.codex"},
+		{Harness: reader.HarnessGemini, Dir: "/h/.gemini"},
+		{Harness: reader.HarnessPi, Dir: "/h/.pi"},
+		{Harness: reader.HarnessHermes, Dir: "/h/.hermes"},
+		{Harness: reader.HarnessOpenCode, Dir: "/h/.local/share/opencode/storage"},
+	})
+	want := []Root{
+		{Tool: "claude", Dir: "/h/.claude/projects"},
+		{Tool: "codex", Dir: "/h/.codex/sessions"},
+		{Tool: "codex", Dir: "/h/.codex/archived_sessions"},
+		{Tool: "gemini", Dir: "/h/.gemini/tmp"},
+		{Tool: "pi", Dir: "/h/.pi/agent/sessions"},
+		{Tool: "pi", Dir: "/h/.pi/agent-deck"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("TranscriptRoots = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("TranscriptRoots[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
 }

@@ -25,6 +25,46 @@ transcript lines are never stored.
 Transcripts are opened read-only. Scanning never writes, renames or deletes
 them.
 
+## Which files may be read
+
+`Scan` reads a transcript only from inside the allowed transcript roots
+passed to it (`[]links.Root{Tool, Dir}`), and only roots of the session's own
+tool count. `links.TranscriptRoots(session.RecallRoots())` builds them from
+the harness homes recall already uses:
+
+| tool | roots under each harness home |
+|---|---|
+| `claude` | `projects` |
+| `codex` | `sessions`, `archived_sessions` |
+| `gemini` | `tmp` |
+| `pi` | `agent/sessions`, `agent-deck` |
+
+Containment is checked in this order. Any failure returns an error before
+anything is read or stored, and the error does not include the path:
+
+1. The path must be absolute. A path that is not under a root, as written
+   or as the root resolves, is refused without touching the filesystem.
+2. The path is resolved through every symlink (`filepath.EvalSymlinks`).
+   The real path must be inside a root's real path, compared by whole path
+   components (`/a/b` does not contain `/a/bc`). A symlink or symlinked
+   parent directory inside a root that leads outside is refused, and so is
+   a dangling symlink. A symlink that stays inside the roots is followed, and
+   so is a root that is itself a symlink (worker-scratch homes link
+   `projects` back into a config dir). A root that is relative, missing, or
+   resolves to `/` is ignored.
+3. The real path is opened relative to its real root through `os.OpenRoot`,
+   with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`. A parent directory swapped
+   for a symlink after step 2 cannot lead the open out of the root, a final
+   symlink is not followed, and a FIFO swapped in does not block.
+4. The opened file must be a regular file, and the same file (`os.SameFile`,
+   device and inode) as a fresh `Lstat` of the real path. A file swapped
+   between the resolve and the open is refused.
+
+A path that fails steps 1, 2, 3 or 4 returns `links.ErrOutsideRoots`. A
+directory, FIFO, socket or device returns `links.ErrNotRegular`. A missing
+file whose nearest existing parent resolves inside a root returns `(0, 0, nil)`
+as before. The cursor keeps the path as given.
+
 A record counts as an error only when its structure marks it as one (a flag,
 a record type or an HTTP status). Message text is read only to sort such a
 record into `rate_limit`, `auth` or `api_error` when it has no status code.
@@ -130,16 +170,18 @@ Times are unix seconds.
 
 ```go
 links.EnsureSchema(db *sql.DB) error
-links.Scan(ctx, db, links.Session{ID, Tool, TranscriptPath}) (newLinks, newErrors int, err error)
+links.TranscriptRoots(homes []reader.Root) []links.Root
+links.Scan(ctx, db, roots []links.Root, links.Session{ID, Tool, TranscriptPath}) (newLinks, newErrors int, err error)
 links.Links(db, sessionID) ([]links.Link, error)        // oldest first
 links.Errors(db, sessionID) ([]links.ErrorCount, error) // most recent first
 links.Prune(db, olderThan time.Time) (int64, error)
 links.Supported(tool string) bool
 ```
 
-`Scan` returns `(0, 0, nil)` when the transcript does not exist. It returns
-`ErrUnsupportedTool` for a tool it does not read, and an error for an empty
-session id.
+`Scan` returns `(0, 0, nil)` when the transcript does not exist inside a
+root. It returns `ErrUnsupportedTool` for a tool it does not read,
+`ErrOutsideRoots` or `ErrNotRegular` for a path it refuses (see "Which files
+may be read"), and an error for an empty session id.
 
 ## Retention
 
@@ -154,6 +196,15 @@ The plan keeps these rows for 90 days (`links.DefaultRetention`).
 A live session keeps its cursor, so a pruned row does not come back from an
 unchanged transcript.
 
+## Fuzz tests
+
+`FuzzHandleLine` (every JSONL error handler plus link extraction on one
+record), `FuzzScanJSONL` (the byte-offset scanner on whole files) and
+`FuzzScanDocument` (the Gemini document reader) check that no input panics
+and that only canonical rebuilt URLs and enum error kinds come out. Run one
+with `go test -run '^$' -fuzz FuzzHandleLine -fuzztime 60s ./internal/obs/links/`
+(inside the test container).
+
 ## Performance
 
 A cold scan of a 10 MB Claude transcript has a budget of 200 ms, multiplied
@@ -167,7 +218,8 @@ are rare. A worst case where every record is a failed tool result takes about
 ## Not yet
 
 - The integration slice still needs to wire this in: create the tables in
-  `trace.db`, call `Scan` from the collector, and show the results in the
+  `trace.db`, call `Scan` from the collector with
+  `TranscriptRoots(session.RecallRoots())`, and show the results in the
   stats views.
 - Hermes (rows in its own `state.db`) and OpenCode (a tree of JSON files per
   session) are not read.
