@@ -40,10 +40,11 @@ const stateRunSeq = "run_seq"
 // Logins and failed-login hours are unique per time; listening ports come
 // and go with normal use.
 var reappearKinds = map[Kind]bool{
-	KindAuthorizedKey:      true,
-	KindAuthorizedKeysLink: true,
-	KindSecretFileMode:     true,
-	KindSecretFileLink:     true,
+	KindAuthorizedKey:          true,
+	KindAuthorizedKeysLink:     true,
+	KindAuthorizedKeysOversize: true,
+	KindSecretFileMode:         true,
+	KindSecretFileLink:         true,
 }
 
 // EnsureSchema creates obs_security_signal in db (the caller's trace.db)
@@ -113,9 +114,17 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 	return upsert(ctx, db, now, signals, nil)
 }
 
+// uncheckedKinds stand for keys that were not read (a file past the read
+// limit, or linked out of home): what is behind them can change without a
+// trace, so they are returned high on every run while they last.
+var uncheckedKinds = map[Kind]bool{
+	KindAuthorizedKeysOversize: true,
+	KindAuthorizedKeysLink:     true,
+}
+
 // probeKinds are the reappearKinds each home probe lists.
 var probeKinds = map[string][]Kind{
-	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink},
+	probeAuthorizedKeys: {KindAuthorizedKey, KindAuthorizedKeysLink, KindAuthorizedKeysOversize},
 	probeSecretFiles:    {KindSecretFileMode, KindSecretFileLink},
 }
 
@@ -185,6 +194,9 @@ func upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal, ca
 			}
 			if reappearKinds[s.Kind] && lastRun < prevRun && (change == "" || change == ChangeNarrowed) {
 				change, s.Severity = ChangeReappeared, ownSev
+			}
+			if uncheckedKinds[s.Kind] && change == "" {
+				change, s.Severity = ChangeUnchecked, SeverityHigh
 			}
 			if s.Kind == KindAuthorizedKey && (change == "" || change == ChangeNarrowed) && unkeyedValueOption(s.Meta.KeyLines) {
 				change, s.Severity = ChangeUnverified, SeverityHigh

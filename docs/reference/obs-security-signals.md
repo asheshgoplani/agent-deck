@@ -26,7 +26,8 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
 | `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no, failing safe (`no` when any line for the key has no `command=`; `yes` only when every line has one and at least one has options sshd accepts and a key that parses; left out, meaning unknown, when every line has `command=` but options sshd rejects, or when any line of the key is uncertain, see the fail-safe rule below), options class (see below), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high`; again `high` when its access widens, `info` when it narrows |
-| `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded |
+| `authorized_keys_link` | the file's own path, `~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2` | path, note `symlink outside home` | `high`: the file is a symlink that resolves out of home, so it was not read and the keys behind it are unknown. The target path is never recorded. Returned again as `high` with `change` = `unchecked` on every run while it stays |
+| `authorized_keys_oversize` | the file's own path | path, note `larger than 1 MiB, keys past it not checked` | `high`: only the first 1 MiB of whole lines is read, so keys past it are not listed; the file itself alerts, and is returned again as `high` with `change` = `unchecked` on every run while it stays |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 | `secret_file_link` | the link's own path, e.g. `~/.ssh/id_ed25519` | path class, path of the link (`~/...` or `<agent-deck>/...`), note `symlink outside home` | `warn`: the file is a symlink that resolves out of home and the config dirs, so its mode was not checked. The target path and mode are never recorded |
@@ -48,9 +49,25 @@ sshd picks when it cannot be sure how sshd reads a line. A line is
 - a leading character other than space or tab (sshd skips only those; `\v`,
   `\f`, `\r`, U+00A0, U+0085 and other white space are part of what it parses);
 - options the parser cannot parse or validate (an unknown option, a bad
-  value, a doubled `command=`/`from=`/`principals=`, a service-name or 0 port);
+  value, a doubled `command=`/`from=`/`principals=`, more than one `tunnel=`, the same
+  `environment=` name twice, a service-name or 0 port; sshd keeps the first or
+  the last of a doubled value depending on version, so neither is assumed);
 - an sshd limit exceeded: more than 1024 `environment=`, more than 4096
-  `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more.
+  `permitopen=` or `permitlisten=` entries, a permit host of 1025 bytes or more;
+- a `permitopen=`/`permitlisten=` value with `/`, `[` or `]` (sshd splits it
+  with `hpdelim2`, at the first `:` or `/` with the brackets kept, which is not
+  copied here; an IPv6 `[::1]:22` entry is therefore uncertain too, so the
+  1025-byte host limit above is only checked on hosts without brackets);
+- a key blob that only a lenient base64 decoder reads (non-zero trailing bits,
+  missing padding): sshd's decoder refuses it, but the key is still listed;
+- a type field that is not exactly the blob's own type or one of sshd's
+  aliases for it (`rsa-sha2-256`/`512` and their `-cert-v01@openssh.com`
+  forms, `webauthn-sk-ecdsa-sha2-nistp256@openssh.com`); there is no prefix
+  rule, so `webauthn-ssh-ed25519` is uncertain, not a line of the real key;
+- any line of an authorized_keys file that sshd with `StrictModes` may skip:
+  the file, or a directory from its own up to home, is group or world
+  writable or owned by someone other than the user and root (sshd then goes
+  on to the next file, so its lines must not shadow `authorized_keys2`).
 
 An uncertain line makes the key's forced state unknown (`forced_command` left
 out), makes any change to that key a widening (`high`, never `info`), and never
@@ -73,7 +90,9 @@ for a restriction, `g:<name>` for a grant. Restrictions: `command`, `from`,
 `expiry-time`, `principals`, `tunnel`, `permitopen` and `permitlisten` (allow
 lists: `r:<name>` marks that the line has one and each entry is a
 `p:<name>=<digest>` token; a line whose entries are a subset of another line's
-is no wider), `verify-required`, and `uncertain` for a line the fail-safe rule
+is no wider), `verify-required`, `restrict` (it also sets sshd's restricted
+flag, which refuses tunnel forwarding and covers future restrictions, and no
+per-flag option turns it back on), and `uncertain` for a line the fail-safe rule
 below covers (its digest covers the whole raw line, so any edit to it changes
 the token). Ports in `permitopen=`/`permitlisten=` and `tunnel=` are
 read as sshd's `a2port`/`a2tun` read them (leading `+` or white space allowed;
@@ -115,7 +134,9 @@ lines, removing an earlier restricted line, adding `from=` or `expiry-time=` to
 a line that shadowed a wider one, or adding a line a login can reach first, is a
 widening and returns the key again as `high` with `change` = `widened`, as is a
 class that lost a restriction or gained `cert-authority`, as is any change to a
-key with an uncertain line (fail-safe rule). Any other change is a
+key with an uncertain line (fail-safe rule), as is any change to a key that has
+a `cert-authority` line before or after (such a line trusts certificates, whose
+reach the collector does not see). Any other change is a
 narrowing, returned as `info` with `change` = `narrowed`. A key with more than
 about a million line pairs to compare counts as widened. The comparison is
 against the last run, so widening again after a narrowing alerts again. A
@@ -136,18 +157,21 @@ path (a `~/...` file also listed through a config dir) are one signal.
 |---|---|---|
 | logins | `last -F -w` (wtmp) | `last` (year inferred: the current year unless that is in the future) |
 | failed logins | `journalctl _COMM=sshd _COMM=sshd-session --since @<last run> -o short-iso` (journalctl ORs matches on the same field; last 24 h on the first run). `<last run>` is moved back to the start of its UTC hour, so each hour's count covers the whole hour and an hour split over several runs still reaches the warn threshold (the row's count is replaced with the whole-hour count). Counted lines are sshd's own messages that start with `Failed <method> for ` (any method: password, publickey, keyboard-interactive, hostbased, gssapi-with-mic, none) or `Invalid user ` right after `sshd[pid]: ` (or `sshd-session[pid]: `); the phrase elsewhere in a line does not count. `unknown` when no system journal file under `/var/log/journal` or `/run/log/journal` can be opened as a regular file (opened without blocking, so a FIFO cannot stall the probe) (journalctl exits 0 with no entries for a user outside `adm`/`systemd-journal`), or when journalctl fails | not collected: reported as `unknown` (`log show` is not scanned, by design) |
-| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case and fields range-checked as strptime reads them (a day past the month end is accepted, as in sshd), `rsa-sha2-*` type names, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, checked on the open file, and the path is resolved again after the open: it must still lead inside home to the same file, else the file is not read and the probe is `unavailable`; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
+| authorized keys | `~/.ssh/authorized_keys` and `~/.ssh/authorized_keys2` (sshd's default `AuthorizedKeysFile`), read the way sshd reads them (options, `\"` escapes, `expiry-time=` with an optional `Z` or `UTC` suffix in any case and fields range-checked as strptime reads them (a day past the month end is accepted, as in sshd), the type field certain only when it is exactly the blob's own type or one of sshd's aliases for it: `rsa-sha2-256`, `rsa-sha2-512`, their `-cert-v01@openssh.com` forms for an RSA key or certificate, and `webauthn-sk-ecdsa-sha2-nistp256@openssh.com` for an `sk-ecdsa-sha2-nistp256@openssh.com` key; any other type name, such as `webauthn-ssh-ed25519` or the type of another key, lists the blob's key with an uncertain line, NUL ends a line, non-regular files skipped). A symlink is followed only while it stays inside home; one that resolves out of home is not read, is an `authorized_keys_link` signal (`high`) and marks the probe `unavailable`. The file is opened without following a final symlink and without blocking on a FIFO, checked on the open file, and the path is resolved again after the open: it must still lead inside home to the same file, else the file is not read and the probe is `unavailable`; when unsure it lists a key rather than hide one, so a line sshd would reject may still appear | same |
 | listening ports | `/proc/net/tcp` and `/proc/net/tcp6` LISTEN rows (a missing `tcp6` is fine; an unreadable one keeps the IPv4 rows and marks the probe `unavailable`); socket inode to process name through `/proc/<pid>/fd` and `/proc/<pid>/comm`, where readable. Each `/proc` file is read without following a final symlink, without blocking, and up to 64 MiB (more fails the probe) | `lsof -nP -iTCP -sTCP:LISTEN -Fpctn`. Run as a normal user, `lsof` lists only that user's own listeners, so other users' and root's ports are missing while the probe still reports `ok` |
-| secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. Relative config dirs are ignored | same |
+| secret files | `~/.ssh/id_*` (not `.pub`), `~/.ssh/*.pem`, `~/.ssh/*.key`, `~/.claude*/.credentials.json`, `~/.codex/auth.json`, top-level files of each agent-deck config dir, `profiles/*/state.db` and `profiles/*/trace.db` under it. Symlinks are resolved (top-level symlinks of a config dir are candidates too); a file that resolves outside home and the config dirs is not checked and is reported as a `secret_file_link` signal (`warn`, note `symlink outside home`) instead of being skipped silently. A link to a directory is not a file and is skipped. The mode is taken with `lstat` on the resolved path, and the path is resolved and `lstat`ed again: it must give the same path, file and mode, else the probe is not complete. A process of the same user that swaps a directory on the path for a symlink and back between those steps could still have the mode of a file outside home reported under the in-root name; only that mode leaves the probe, never the target path or content. Relative config dirs are ignored | same |
 
 The probes take their roots from an `Env`: the `/proc` root, home, the
 agent-deck config dirs, the journal dirs and a command runner. The command
 probes go through the runner; the file probes (authorized keys, secret files,
 `/proc`) read the real filesystem under the given roots, so tests point the
 roots at fixture directories. Probe commands run
-with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`), a 5 s timeout and a
-32 MiB stdout limit (past it the probe is `unavailable`, never a cut list), and
-their stderr is discarded.
+with a minimal environment (`PATH`, `TZ`, `LC_ALL=C`) and a 5 s timeout. A probe name is looked up only in `/usr/bin`, `/bin`,
+`/usr/sbin` and `/sbin`, never through the caller's `PATH` (a shadow `last`,
+`journalctl` or `lsof` earlier in it is never run), a name with a `/` is
+refused, and the command runs with that fixed `PATH`; a tool installed
+elsewhere makes its probe `unavailable`. Stdout is limited to 32 MiB (past
+it the probe is `unavailable`, never a cut list), and stderr is discarded.
 
 Each run also reports one status per probe: `ok`, `unavailable` (with a fixed
 reason such as "sshd journal not readable", never the command's error text) or
@@ -183,9 +207,11 @@ CREATE TABLE IF NOT EXISTS obs_security_state (
 - `Upsert` records a run and returns only the signals that were not in the
   table before, so only changes alert. Each returned signal has `change` set:
   `new`, `raised` (higher severity), `widened` or `narrowed` (authorized_key
-  options, see above), `unverified` (no digest key, see above) or `reappeared`; the stored row keeps its `first_seen`
+  options, see above), `unverified` (no digest key, see above), `unchecked` (an
+  `authorized_keys_link` or `authorized_keys_oversize` row seen again: keys in
+  that file are not checked, so it alerts `high` every run) or `reappeared`; the stored row keeps its `first_seen`
   and its highest severity. `reappeared` is an `authorized_key`,
-  `authorized_keys_link`, `secret_file_mode` or `secret_file_link` row that
+  `authorized_keys_link`, `authorized_keys_oversize`, `secret_file_mode` or `secret_file_link` row that
   the previous upsert did not see (a key removed and added back, a file mode
   fixed and widened again): it alerts again at its own severity, within the
   retention window too. Upserts are counted (`run_seq` in
@@ -252,7 +278,7 @@ instead of probing on its own:
 |---|---|---|
 | new SSH login | `login` | public source = `high`; Tailscale and LAN = `info` |
 | failed SSH logins / brute force | `login_failures` | per-hour count; `unknown` on macOS |
-| new authorized key | `authorized_key`, `authorized_keys_link` | any new fingerprint = `high`; access widened = `high` again; authorized_keys linked out of home = `high` |
+| new authorized key | `authorized_key`, `authorized_keys_link`, `authorized_keys_oversize` | any new fingerprint = `high`; access widened = `high` again; authorized_keys linked out of home or over 1 MiB = `high` |
 | new listening port | `listen_port` | any/public bind = `high` |
 | secret file permissions | `secret_file_mode`, `secret_file_link` | group/world readable = `high`; symlink out of home = `warn` |
 

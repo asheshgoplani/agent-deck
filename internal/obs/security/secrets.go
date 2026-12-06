@@ -100,7 +100,7 @@ func SecretFiles(env Env) ([]Signal, error) {
 			incomplete = true
 			continue
 		}
-		if fi2, err := os.Lstat(resolved); err != nil || !os.SameFile(fi, fi2) {
+		if fi2, err := os.Lstat(resolved); err != nil || !os.SameFile(fi, fi2) || fi2.Mode() != fi.Mode() {
 			incomplete = true
 			continue
 		}

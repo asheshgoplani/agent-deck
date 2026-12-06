@@ -47,6 +47,9 @@ const (
 	// resolving out of home: it is not read, so the keys behind it are
 	// unknown and may grant access; always high.
 	KindAuthorizedKeysLink Kind = "authorized_keys_link"
+	// KindAuthorizedKeysOversize is an authorized_keys file larger than the
+	// 1 MiB read limit: keys past the limit are not listed; always high.
+	KindAuthorizedKeysOversize Kind = "authorized_keys_oversize"
 	// KindSecretFileLink is a secret file that is a symlink resolving out of
 	// home and the agent-deck dirs: it is not followed, so its mode is not
 	// checked; the signal says so instead of staying silent.
@@ -103,8 +106,12 @@ type Meta struct {
 	Note string `json:"note,omitempty"`
 }
 
-// NoteSymlinkOutsideHome is the Note of a secret_file_link signal.
+// NoteSymlinkOutsideHome is the Note of a secret_file_link and an
+// authorized_keys_link signal.
 const NoteSymlinkOutsideHome = "symlink outside home"
+
+// NoteOversize is the Note of an authorized_keys_oversize signal.
+const NoteOversize = "larger than 1 MiB, keys past it not checked"
 
 // Signal is one security observation.
 type Signal struct {
@@ -140,6 +147,9 @@ const (
 	// without a digest key, so a value change cannot be seen; high every
 	// run until a key is configured.
 	ChangeUnverified = "unverified"
+	// ChangeUnchecked: an authorized_keys file still past the read limit
+	// or still linked out of home; high every run while it lasts.
+	ChangeUnchecked = "unchecked"
 )
 
 // Count is a number that may be unknown (the source was not readable). It

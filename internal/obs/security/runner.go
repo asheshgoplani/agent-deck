@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -21,9 +23,35 @@ const maxProbeOutput = 32 << 20
 // a cut list as complete.
 var errProbeOutputTooLarge = errors.New("probe output too large")
 
+// probeSearchPath is the only place probe commands are looked up, and the
+// PATH they run with. The caller's PATH is never used, so a shadow last,
+// journalctl or lsof earlier in it cannot run with the collector's
+// privileges.
+const probeSearchPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// errProbeNotFound reports a probe name not found in probeSearchPath.
+var errProbeNotFound = errors.New("probe command not found in the system directories")
+
+// lookProbe resolves a bare command name in probeSearchPath only. A name
+// with a slash is refused: probes are names, never paths.
+func lookProbe(name string) (string, error) {
+	if name == "" || strings.ContainsRune(name, '/') {
+		return "", errProbeNotFound
+	}
+	for _, dir := range filepath.SplitList(probeSearchPath) {
+		p := filepath.Join(dir, name)
+		fi, err := os.Stat(p)
+		if err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", errProbeNotFound
+}
+
 // ExecRunner runs probe commands on the host with a minimal environment
-// (PATH, TZ and LC_ALL=C only): the probes are read-only system tools, and
-// nothing from the caller's environment needs to reach them.
+// (a fixed PATH, TZ and LC_ALL=C only): the probes are read-only system
+// tools looked up only in probeSearchPath, and nothing from the caller's
+// environment needs to reach them.
 type ExecRunner struct {
 	// MaxOutput bounds the stdout kept, in bytes; 0 means maxProbeOutput.
 	MaxOutput int
@@ -51,8 +79,12 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 func (r ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: fixed probe names (last, journalctl, lsof) chosen by this package
-	env := []string{"LC_ALL=C", "PATH=" + os.Getenv("PATH")}
+	path, err := lookProbe(name)
+	if err != nil {
+		return nil, fmt.Errorf("running %s: %w", name, err)
+	}
+	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: fixed probe names (last, journalctl, lsof) chosen by this package, resolved in probeSearchPath only
+	env := []string{"LC_ALL=C", "PATH=" + probeSearchPath}
 	if tz, ok := os.LookupEnv("TZ"); ok {
 		env = append(env, "TZ="+tz)
 	}
@@ -63,7 +95,7 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) ([]byt
 	}
 	out := &cappedBuffer{max: limit}
 	cmd.Stdout = out
-	err := cmd.Run()
+	err = cmd.Run()
 	if out.over {
 		return nil, fmt.Errorf("running %s: %w", name, errProbeOutputTooLarge)
 	}

@@ -47,6 +47,9 @@ type keyLineCase struct {
 	comment string
 	fp      []byte // blob whose fingerprint must be reported, when set
 	badOpts bool   // options sshd would reject: forced command is unknown
+	// uncertain: the line is listed but sshd may read it differently (a
+	// type field that is not the blob's own type or an sshd alias for it).
+	uncertain bool
 }
 
 func keyLineCases() []keyLineCase {
@@ -127,7 +130,9 @@ func keyLineCases() []keyLineCase {
 		{name: "permitlisten service-name port", line: `permitlisten="h:abc",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "expiry-time with time and Z", line: `expiry-time="20300101123000Z",command="x" ` + k, ok: true, forced: true},
 		{name: "expiry-time with minutes", line: `expiry-time="203001011230",command="x" ` + k, ok: true, forced: true},
-		{name: "permitopen IPv6 and wildcard port", line: `permitopen="[::1]:*",command="x" ` + k, ok: true, forced: true},
+		// Bracketed hosts are split by sshd's hpdelim2, not copied here:
+		// uncertain (fail safe).
+		{name: "permitopen IPv6 and wildcard port", line: `permitopen="[::1]:*",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "permitlisten port only", line: `permitlisten="8080",command="x" ` + k, ok: true, forced: true},
 		{name: "permitlisten host and wildcard", line: `permitlisten="localhost:*",command="x" ` + k, ok: true, forced: true},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
@@ -135,7 +140,8 @@ func keyLineCases() []keyLineCase {
 		// ...AY== decodes like ...AQ==: another spelling of the same blob.
 		{name: "non-canonical copy of the blob in the comment", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: commentRedacted},
 		{name: "blob spelling standalone and inside a word", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y== x" + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: commentRedacted},
-		{name: "non-canonical blob", line: "ssh-rsa " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y=="},
+		// sshd's decoder refuses it; listed anyway, as uncertain (fail safe).
+		{name: "non-canonical blob", line: "ssh-rsa " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true},
 		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
 		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: commentRedacted, fp: rsaRaw},
 		{name: "rsa-sha2-256 name with options", line: `command="x" rsa-sha2-256 ` + rsaB64, ok: true, forced: true, fp: rsaRaw},
@@ -144,10 +150,11 @@ func keyLineCases() []keyLineCase {
 		{name: "vertical tab inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\v" + edBlob[20:] + " c", ok: true, comment: commentRedacted, fp: edRaw},
 		{name: "form feed and CR inside the blob", line: "ssh-ed25519 " + edBlob[:24] + "\f\r" + edBlob[24:], ok: true, fp: edRaw},
 		{name: "vertical tab before the comment", line: k + "\vc", ok: false},
-		{name: "webauthn nistp384 name", line: "webauthn-sk-ecdsa-sha2-nistp384@openssh.com " + base64.StdEncoding.EncodeToString(sk384Raw), ok: true, fp: sk384Raw},
-		{name: "webauthn cert name", line: "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(skCertRaw), ok: true, fp: skCertRaw},
+		// sshd has no such webauthn names: listed under the blob, uncertain.
+		{name: "webauthn nistp384 name", line: "webauthn-sk-ecdsa-sha2-nistp384@openssh.com " + base64.StdEncoding.EncodeToString(sk384Raw), ok: true, fp: sk384Raw, uncertain: true},
+		{name: "webauthn cert name", line: "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(skCertRaw), ok: true, fp: skCertRaw, uncertain: true},
 		{name: "post-quantum hybrid type", line: "ssh-mldsa44-ed25519 " + base64.StdEncoding.EncodeToString(mldsaRaw), ok: true, fp: mldsaRaw},
-		{name: "blob of another type", line: "ssh-rsa " + edBlob},
+		{name: "blob of another type", line: "ssh-rsa " + edBlob, ok: true, fp: edRaw, uncertain: true},
 		{name: "escape sequence in key type", line: "ecdsa-sha2-\x1b[2J " + base64.StdEncoding.EncodeToString(keyBlob("ecdsa-sha2-\x1b[2J"))},
 	}
 }
@@ -170,6 +177,9 @@ func TestParseAuthorizedKeyLineHostileInput(t *testing.T) {
 			}
 			if got.optsValid == c.badOpts {
 				t.Errorf("options valid: want %v, got %v", !c.badOpts, got.optsValid)
+			}
+			if c.uncertain && !got.uncertain {
+				t.Errorf("want an uncertain line")
 			}
 			if c.fp != nil && got.fingerprint != fingerprint(c.fp) {
 				t.Errorf("fingerprint: want %s, got %s", fingerprint(c.fp), got.fingerprint)
@@ -209,7 +219,7 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 	t.Helper()
 	known := map[string]bool{"command": true, "from": true, "expiry-time": true, "principals": true, "tunnel": true,
 		"permitopen": true, "permitlisten": true, "environment": true, "cert-authority": true, "no-touch-required": true,
-		"verify-required": true, "uncertain": true}
+		"verify-required": true, "uncertain": true, "restrict": true}
 	for _, f := range permissionFlags {
 		known[f] = true
 	}
@@ -228,7 +238,8 @@ func checkKeyLineTokens(t *testing.T, lines [][]string) {
 // one more restriction to every line in place narrows (it changes no
 // condition, so every login gets the same line, now with less), unless a
 // line is uncertain (then any change is high, fail safe); taking that
-// restriction away again widens.
+// restriction away again widens. Keys with a cert-authority line widen on
+// any change (fail safe).
 func checkKeyLinesOrder(t *testing.T, lines [][]string) {
 	t.Helper()
 	if len(lines) == 0 {
@@ -245,9 +256,9 @@ func checkKeyLinesOrder(t *testing.T, lines [][]string) {
 		narrowed[i] = dedupeSorted(nl)
 	}
 	changed, widened := keyLinesChange(lines, narrowed)
-	if hasUncertainLine(lines) {
+	if hasUncertainLine(lines) || hasToken(lines, "g:cert-authority") {
 		if !widened {
-			t.Fatalf("a change to a key with an uncertain line must widen: %v", lines)
+			t.Fatalf("a change to a key with an uncertain or cert-authority line must widen: %v", lines)
 		}
 	} else if changed && widened {
 		t.Fatalf("one more restriction on every line must not widen: %v -> %v", lines, narrowed)
@@ -308,7 +319,13 @@ func TestAuthorizedKeysOversizeFileIsReported(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("oversize authorized_keys: want a larger-than-limit error, got %v", err)
 	}
-	if len(got) != 1 || got[0].Meta.KeyType != "ssh-ed25519" {
+	var keys []Signal
+	for _, s := range got {
+		if s.Kind == KindAuthorizedKey {
+			keys = append(keys, s)
+		}
+	}
+	if len(keys) != 1 || keys[0].Meta.KeyType != "ssh-ed25519" {
 		t.Fatalf("want the key before the limit, got %v", keysOf(got))
 	}
 
