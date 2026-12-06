@@ -467,6 +467,9 @@ func execSelfRestart(w io.Writer, settings session.TmuxSettings, exe string, han
 
 func main() {
 	processStart := time.Now() // tui.first_frame start (optiming); one clock read
+	// #3412: before any goroutine starts, so os.Stderr is only reassigned
+	// while main is the only goroutine. A no-op off macOS.
+	prepareForkChildStderr()
 	// The hosted dashboard (#3253) drops the host server's $TMUX before
 	// anything reads it. A no-op everywhere else.
 	enterDashboardHostChild()
@@ -1628,12 +1631,12 @@ func main() {
 	})
 
 	// #3412: fork children (every tmux poll) must not print onto the TUI's
-	// terminal through the fd 2 they inherit before exec.
-	restoreStderr := divertForkChildStderr()
+	// terminal through the fd 2 they inherit before exec. fd 2 is back on
+	// the terminal when this returns, before the run error is reported or
+	// the process restarts in place.
 	tuiRunning.Store(true)
-	_, runErr := p.Run()
+	_, runErr := runWithForkChildStderrDiverted(p.Run)
 	tuiRunning.Store(false)
-	restoreStderr()
 	printDeferredInstallNotice()
 	homeModel.CloseTelemetryAfterRun(runErr)
 	if runErr != nil {

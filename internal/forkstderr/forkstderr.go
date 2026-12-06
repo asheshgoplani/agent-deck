@@ -12,68 +12,131 @@
 // the TUI forks tmux several times a second and every fork prints one line
 // onto the screen.
 //
-// Divert points the process's fd 2 at os.DevNull while the TUI runs. Fork
-// children then inherit /dev/null as fd 2 until exec, so the line goes
-// nowhere. os.Stderr is moved to a duplicate of the original fd 2, so Go
-// writes to os.Stderr and children started with Stderr = os.Stderr still
-// reach the terminal, and a fatal Go crash does too: the runtime's crash
-// output is copied to that duplicate (debug.SetCrashOutput).
+// The fix has two steps:
+//
+//   - Prepare, called once at the top of main before any goroutine starts,
+//     makes os.Stderr a close-on-exec duplicate of the original fd 2 (the
+//     terminal) and points the standard log package at it too. os.Stderr is
+//     only ever assigned here, single-threaded, and the duplicate is never
+//     closed, so no goroutine can race with the assignment and no writer can
+//     ever hold a closed *os.File.
+//   - Divert, around the TUI's run, points the process's raw fd 2 at
+//     os.DevNull; restore points it back at the terminal. Only fd 2 changes
+//     (dup2 is atomic in the kernel), and it changes while holding
+//     syscall.ForkLock, so no fork or exec runs in the middle of the swap.
+//     Fork children then inherit /dev/null as fd 2 until exec, so the
+//     libmalloc line goes nowhere, while Go writes to os.Stderr and children
+//     started with Stderr = os.Stderr still reach the terminal. A fatal Go
+//     crash does too: the runtime's crash output is copied to the duplicate
+//     with debug.SetCrashOutput, and if that cannot be set up fd 2 is left
+//     alone.
+//
+// While diverted, only writes that go straight to fd 2 are dropped: fork
+// children before exec, C code, and non-fatal runtime prints. Before this
+// package those landed on the TUI's screen.
 package forkstderr
 
 import (
+	"errors"
+	"log"
 	"os"
 	"runtime/debug"
 	"sync"
+	"syscall"
 
 	"golang.org/x/term"
 )
 
-// Divert points fd 2 at os.DevNull when fd 2 is a terminal and returns a
-// func that puts fd 2 back. When fd 2 is not a terminal (stderr redirected
-// to a file or a pipe) nothing is changed: no fork-child line can land on the
-// screen then, and the user asked for stderr to go there. restore is never
-// nil and is safe to call more than once.
-func Divert() (restore func(), err error) {
-	if !term.IsTerminal(stderrFD) {
-		return func() {}, nil
+const stderrFD = 2
+
+var (
+	// saved is the close-on-exec duplicate of the original fd 2 that
+	// Prepare installed as os.Stderr; nil until then. It is never closed.
+	saved *os.File
+
+	// setCrashOutput is debug.SetCrashOutput; tests swap it to make the
+	// crash-output setup fail.
+	setCrashOutput = debug.SetCrashOutput
+)
+
+// ErrNotPrepared is returned by Divert when Prepare did not install a
+// duplicate of fd 2 as os.Stderr (fd 2 is not a terminal, or Prepare was not
+// called). Diverting fd 2 then would also silence os.Stderr.
+var ErrNotPrepared = errors.New("forkstderr: Prepare did not run or stderr is not a terminal")
+
+// Prepare makes os.Stderr a close-on-exec duplicate of fd 2 when fd 2 is a
+// terminal, so a later Divert can repoint fd 2 without touching os.Stderr.
+// It must be called before any goroutine that may use os.Stderr starts (the
+// top of main): it assigns os.Stderr. When fd 2 is not a terminal it changes
+// nothing. Calling it again is a no-op.
+func Prepare() error {
+	if saved != nil || !term.IsTerminal(stderrFD) {
+		return nil
 	}
+	return prepare()
+}
+
+// prepare is Prepare without the terminal check, for tests that run with
+// fd 2 on a pipe.
+func prepare() error {
+	if saved != nil {
+		return nil
+	}
+	fd, err := dupCloexec(stderrFD)
+	if err != nil {
+		return err
+	}
+	dup := os.NewFile(uintptr(fd), "/dev/stderr") // #nosec G115 -- fd from fcntl, >= 3
+	orig := os.Stderr
+	os.Stderr = dup
+	// log's default logger captured the original os.Stderr at init; keep
+	// it on the terminal like every other os.Stderr writer.
+	if log.Writer() == orig {
+		log.SetOutput(dup)
+	}
+	saved = dup
+	return nil
+}
+
+// Divert points fd 2 at os.DevNull and returns a func that puts it back.
+// It needs Prepare to have installed the duplicate; otherwise it returns
+// ErrNotPrepared and changes nothing. restore is never nil, is safe to call
+// more than once, and is safe to defer.
+func Divert() (restore func(), err error) {
 	return divertTo(os.DevNull)
 }
 
 // divertTo points fd 2 at sinkPath. It is split from Divert so tests can
-// run it with fd 2 on a pipe.
+// use a file as the sink.
 func divertTo(sinkPath string) (func(), error) {
+	noop := func() {}
+	if saved == nil {
+		return noop, ErrNotPrepared
+	}
 	// #nosec G304 -- sinkPath is os.DevNull, or a test's temp file.
 	sink, err := os.OpenFile(sinkPath, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
-		return func() {}, err
+		return noop, err
 	}
 	defer sink.Close()
 
-	savedFD, err := dupCloexec(stderrFD)
+	// The runtime writes fatal crash output to fd 2; send a copy to the
+	// original fd 2 so a crash stays visible. Without that copy, diverting
+	// would hide crashes, so give up instead.
+	if err := setCrashOutput(saved, debug.CrashOptions{}); err != nil {
+		return noop, err
+	}
+	syscall.ForkLock.Lock()
+	err = dup2(int(sink.Fd()), stderrFD) // #nosec G115 -- small fd
+	syscall.ForkLock.Unlock()
 	if err != nil {
-		return func() {}, err
+		_ = setCrashOutput(nil, debug.CrashOptions{})
+		return noop, err
 	}
-	saved := os.NewFile(uintptr(savedFD), "stderr") // #nosec G115 -- fd from fcntl, >= 3
-	// The runtime still writes fatal crash output to fd 2; send a copy to
-	// the original fd 2 so a crash stays visible.
-	_ = debug.SetCrashOutput(saved, debug.CrashOptions{})
-	if err := dup2(int(sink.Fd()), stderrFD); err != nil { // #nosec G115 -- small fd
-		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
-		_ = saved.Close()
-		return func() {}, err
-	}
-	// Writes through os.Stderr, and children given os.Stderr (tmux attach,
-	// ssh, the updater run from the TUI), keep the terminal. Only raw fd 2,
-	// which a fork child inherits until exec, goes to the sink.
-	orig := os.Stderr
-	os.Stderr = saved
 	return sync.OnceFunc(func() {
+		syscall.ForkLock.Lock()
 		_ = dup2(int(saved.Fd()), stderrFD) // #nosec G115 -- small fd
-		os.Stderr = orig
-		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
-		_ = saved.Close()
+		syscall.ForkLock.Unlock()
+		_ = setCrashOutput(nil, debug.CrashOptions{})
 	}), nil
 }
-
-const stderrFD = 2
