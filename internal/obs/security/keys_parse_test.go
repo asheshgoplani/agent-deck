@@ -67,7 +67,7 @@ func keyLineCases() []keyLineCase {
 		{name: "control rune in comment", line: k + " lap\x01top", ok: true, comment: "lap?top"},
 		// sshd reads each line as a C string: everything from a NUL on is gone.
 		{name: "NUL right after the blob", line: k + "\x00junk", ok: true, fp: edRaw},
-		{name: "NUL inside the options", line: `no-pty\x00,command="x" ` + k},
+		{name: "NUL inside the options", line: "no-pty\x00" + `,command="x" ` + k},
 		{name: "NUL inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\x00" + edBlob[20:]},
 		{name: "terminal escape in comment", line: k + " \x1b[2J\x1b[31mroot\x9b", ok: true, comment: "?[2J?[31mroot?"},
 		{name: "command with escaped quotes", line: `command="echo \"hi, there\"",no-pty ` + k + ` c`, ok: true, forced: true, comment: "c"},
