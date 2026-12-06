@@ -114,21 +114,22 @@ func parseAuthorizedKeys(data []byte, display string) []Signal {
 // keyState is what the lines seen so far say about one key.
 type keyState struct {
 	pos int // index in signals
-	// acceptedForced / acceptedUnforced: some line whose options sshd
-	// accepts sets / does not set command=.
-	acceptedForced, acceptedUnforced bool
+	// acceptedForced: some line whose options sshd accepts sets command=.
+	// unforced: some line, whatever its options, does not set command=.
+	acceptedForced, unforced bool
 }
 
-// forcedCommand is the key's forced-command flag: false when any accepted
-// line has no command= (sshd uses the first line whose options it accepts;
-// a from= that does not match moves on to the next line and file), true
-// when every accepted line has one, nil (unknown) when no line has options
-// sshd accepts: such lines grant nothing, so they neither claim nor clear
-// a forced command.
+// forcedCommand is the key's forced-command flag, failing safe: false when
+// any line has no command= (sshd uses the first line whose options it
+// accepts, and a from= that does not match moves on to the next line and
+// file; whether sshd accepts a line is not trusted to clear the flag),
+// true when only lines with command= exist and at least one has options
+// sshd accepts, nil (unknown) when every line has command= but options
+// sshd rejects: such lines grant nothing.
 func (st *keyState) forcedCommand() *bool {
 	var v bool
 	switch {
-	case st.acceptedUnforced:
+	case st.unforced:
 		v = false
 	case st.acceptedForced:
 		v = true
@@ -155,12 +156,11 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 			st = &keyState{pos: len(signals)}
 			index[e.fingerprint] = st
 		}
-		if e.optsValid {
-			if e.forced {
-				st.acceptedForced = true
-			} else {
-				st.acceptedUnforced = true
-			}
+		switch {
+		case !e.forced:
+			st.unforced = true
+		case e.optsValid:
+			st.acceptedForced = true
 		}
 		if dup {
 			signals[st.pos].Meta.ForcedCommand = st.forcedCommand()
@@ -311,7 +311,8 @@ var (
 		"user-rc": true, "no-user-rc": true,
 		"x11-forwarding": true, "no-x11-forwarding": true,
 		"touch-required": true, "no-touch-required": true,
-		"verify-required": true, "restrict": true, "cert-authority": true,
+		"verify-required": true, "no-verify-required": true,
+		"restrict": true, "cert-authority": true,
 	}
 	sshValueOptions = map[string]bool{
 		"command": true, "environment": true, "expiry-time": true, "from": true,
@@ -321,8 +322,9 @@ var (
 
 // optionsValid reports whether sshd would accept an options field: a
 // comma list of known flags and name="value" options (only \" escapes a
-// quote), with nothing after a closing quote but a comma or the end, and
-// no empty option. An option this does not know (from a newer OpenSSH)
+// quote), with nothing after a closing quote but a comma or the end.
+// Empty options (leading, doubled or trailing commas) are accepted, as
+// sshd accepts them. An option this does not know (from a newer OpenSSH)
 // makes it false, which only makes the forced-command flag unknown.
 func optionsValid(opts string) bool {
 	i := 0
@@ -353,13 +355,13 @@ func optionsValid(opts string) bool {
 			if !optionValueValid(name, value.String()) {
 				return false
 			}
-		case !sshFlagOptions[name]:
+		case name != "" && !sshFlagOptions[name]:
 			return false
 		}
 		if j == len(opts) {
 			return true
 		}
-		if opts[j] != ',' || j+1 == len(opts) {
+		if opts[j] != ',' {
 			return false
 		}
 		i = j + 1
