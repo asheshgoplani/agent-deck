@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // errSecretFilesIncomplete reports that a secret-file source exists but
@@ -122,9 +124,9 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 		}
 	}
 
-	if dirs, err := filepath.Glob(filepath.Join(home, ".claude*")); err == nil {
-		for _, d := range dirs {
-			homeFile(filepath.Join(d, ".credentials.json"), "~/.claude*/.credentials.json")
+	for _, e := range readDir(home) {
+		if strings.HasPrefix(e.Name(), ".claude") {
+			homeFile(filepath.Join(home, e.Name(), ".credentials.json"), "~/.claude*/.credentials.json")
 		}
 	}
 	homeFile(filepath.Join(home, ".codex", "auth.json"), "~/.codex/auth.json")
@@ -138,15 +140,18 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 				add(filepath.Join(dir, e.Name()), "<agent-deck>/*")
 			}
 		}
-		for _, db := range []string{"state.db", "trace.db"} {
-			matches, _ := filepath.Glob(filepath.Join(dir, "profiles", "*", db))
-			for _, m := range matches {
-				add(m, "<agent-deck>/profiles/*/"+db)
+		// Listed, not globbed: Glob drops a directory it cannot read.
+		for _, p := range readDir(filepath.Join(dir, "profiles")) {
+			for _, db := range []string{"state.db", "trace.db"} {
+				add(filepath.Join(dir, "profiles", p.Name(), db), "<agent-deck>/profiles/*/"+db)
 			}
 		}
 	}
 	return out, incomplete
 }
+
+// maxPathWidth bounds a displayed secret-file path.
+const maxPathWidth = 96
 
 // configDirs returns env.ConfigDirs that are absolute, cleaned; relative
 // or empty entries are ignored so a root never depends on the working
@@ -191,18 +196,22 @@ func isMissing(err error) bool {
 // displayPath renders path relative to home ("~/...") when it is under
 // home, else relative to the agent-deck dir ("<agent-deck>/..."), else
 // only its base name under "<other>/" so no absolute path leaks. File
-// names are made printable: a name with control or bidi runes cannot
-// drive the terminal a table is printed on.
+// names are not trusted: control and bidi runes are replaced and the
+// width bounded, so a name cannot drive the terminal a table is printed on.
 func displayPath(home, adDir, path string) string {
+	return runewidth.Truncate(printable(rawDisplayPath(home, adDir, path)), maxPathWidth, "...")
+}
+
+func rawDisplayPath(home, adDir, path string) string {
 	if rel, ok := under(home, path); ok {
-		return printable("~/" + rel)
+		return "~/" + rel
 	}
 	if adDir != "" {
 		if rel, ok := under(adDir, path); ok {
-			return printable("<agent-deck>/" + rel)
+			return "<agent-deck>/" + rel
 		}
 	}
-	return printable("<other>/" + filepath.Base(path))
+	return "<other>/" + filepath.Base(path)
 }
 
 func under(dir, path string) (string, bool) {

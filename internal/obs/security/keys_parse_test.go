@@ -87,6 +87,11 @@ func keyLineCases() []keyLineCase {
 		{name: "escaped quote hides the key", line: `environment="A=\\",command=",no-pty ` + k, ok: true},
 		{name: "key blob repeated in comment", line: "ssh-rsa " + tinyRSABlob + " " + tinyRSABlob, ok: true, comment: commentRedacted},
 		{name: "not base64", line: `ssh-ed25519 !!!not-base64!!! c`},
+		// StdEncoding without Strict accepts non-zero trailing bits, so
+		// ...AY== decodes like ...AQ==: another spelling of the same blob.
+		{name: "non-canonical copy of the blob in the comment", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: commentRedacted},
+		{name: "blob spelling standalone and inside a word", line: "ssh-rsa " + tinyRSABlob + " " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y== x" + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y==", ok: true, comment: commentRedacted},
+		{name: "non-canonical blob", line: "ssh-rsa " + strings.TrimSuffix(tinyRSABlob, "Q==") + "Y=="},
 		{name: "header-only blob", line: "ssh-rsa " + base64.StdEncoding.EncodeToString(keyBlob("ssh-rsa"))},
 		{name: "rsa-sha2-512 name for an ssh-rsa key", line: "rsa-sha2-512 " + rsaB64 + " c", ok: true, comment: commentRedacted, fp: rsaRaw},
 		{name: "rsa-sha2-256 name with options", line: `command="x" rsa-sha2-256 ` + rsaB64, ok: true, forced: true, fp: rsaRaw},
@@ -251,7 +256,7 @@ func TestIsRemoteHostIPv6IsNotAnXDisplay(t *testing.T) {
 // are command output a local user can shape: no control runes reach a
 // signal, and their length is bounded.
 func TestCommandOutputLabelsAreSanitized(t *testing.T) {
-	evil := "ev\x1b[2Jil‮" + strings.Repeat("x", 200)
+	evil := "ev\x1b[2Jil\u202e" + strings.Repeat("x", 200)
 	out := evil + "   pts/3        203.0.113.7      Sun Dec  6 09:00:00 2026   still logged in\n"
 	logins, err := parseLast([]byte(out), time.UTC, now, time.Time{})
 	if err != nil || len(logins) != 1 {
@@ -273,10 +278,10 @@ func TestCommandOutputLabelsAreSanitized(t *testing.T) {
 // A secret-file source that exists but cannot be read must not look like a
 // clean result: the probe returns what it could check plus an error, and
 // Collect reports it unavailable. Missing files and dirs stay a clean
-// result. (A file in place of ~/.ssh and a symlink loop fail even as root.)
+// result. (A symlink loop fails even as root; a file in place of ~/.ssh is
+// a missing dir, see TestSecretFilesSSHPathIsAFileIsNotUnreadable.)
 func TestSecretFilesUnreadableSourceIsReported(t *testing.T) {
 	home := t.TempDir()
-	writeFile(t, filepath.Join(home, ".ssh"), "not a dir", 0o600)
 	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), "x", 0o644)
 	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
 		t.Fatal(err)
@@ -288,7 +293,7 @@ func TestSecretFilesUnreadableSourceIsReported(t *testing.T) {
 
 	got, err := SecretFiles(Env{Home: home})
 	if err == nil || !strings.Contains(err.Error(), "not readable") {
-		t.Fatalf("unreadable ~/.ssh and auth.json: want a not-readable error, got %v", err)
+		t.Fatalf("unreadable auth.json: want a not-readable error, got %v", err)
 	}
 	if strings.Contains(err.Error(), home) {
 		t.Errorf("error must not carry absolute paths: %v", err)
@@ -332,5 +337,71 @@ func TestAuthorizedKeys2IsRead(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Errorf("want 2 keys, got %v", keysOf(got))
+	}
+}
+
+// File names under ~/.ssh or an agent-deck dir reach Meta.Path: control
+// runes are replaced and the length is bounded.
+func TestSecretFilePathsAreSanitized(t *testing.T) {
+	home := t.TempDir()
+	ad := filepath.Join(t.TempDir(), "agent-deck")
+	evil := "co\x1b[2Jnf\u202e" + strings.Repeat("y", 230)
+	writeFile(t, filepath.Join(ad, evil), "x", 0o644)
+	writeFile(t, filepath.Join(home, ".ssh", "id_\x1b]0;x\x07"), "x", 0o644)
+
+	got, err := SecretFiles(Env{Home: home, ConfigDirs: []string{ad}})
+	if err != nil {
+		t.Fatalf("SecretFiles: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("want 2 findings, got %v", keysOf(got))
+	}
+	for _, s := range got {
+		for _, field := range []string{s.Meta.Path, s.Key} {
+			if len(field) > 200 {
+				t.Errorf("path not bounded: %d bytes", len(field))
+			}
+			for _, r := range field {
+				if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+					t.Errorf("path %q carries control rune %U", field, r)
+				}
+			}
+		}
+	}
+}
+
+// An agent-deck profiles dir that exists but cannot be listed makes the
+// check incomplete, like an unreadable ~/.ssh.
+func TestSecretFilesUnreadableProfilesIsReported(t *testing.T) {
+	// A self-referencing link cannot be listed even as root (a file in its
+	// place is a missing dir, not an unreadable one).
+	ad := filepath.Join(t.TempDir(), "agent-deck")
+	if err := os.MkdirAll(ad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	loop := filepath.Join(ad, "profiles")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SecretFiles(Env{Home: t.TempDir(), ConfigDirs: []string{ad}}); err == nil {
+		t.Fatal("unreadable profiles dir: want an incomplete error, got nil")
+	}
+}
+
+// Files beside the dirs that are listed (~/.claude.json next to ~/.claude,
+// a stray file in profiles/) are not unreadable sources.
+func TestSecretFilesFilesBesideDirsAreClean(t *testing.T) {
+	home := t.TempDir()
+	ad := filepath.Join(t.TempDir(), "agent-deck")
+	writeFile(t, filepath.Join(home, ".claude.json"), "{}", 0o600)
+	writeFile(t, filepath.Join(home, ".claude", ".credentials.json"), "x", 0o600)
+	writeFile(t, filepath.Join(ad, "profiles", "README"), "x", 0o644)
+	writeFile(t, filepath.Join(ad, "profiles", "default", "state.db"), "x", 0o644)
+	got, err := SecretFiles(Env{Home: home, ConfigDirs: []string{ad}})
+	if err != nil {
+		t.Fatalf("files beside listed dirs: want a clean result, got %v", err)
+	}
+	if len(got) != 1 || got[0].Meta.Path != "<agent-deck>/profiles/default/state.db" {
+		t.Errorf("want the 0644 state.db only, got %v", keysOf(got))
 	}
 }

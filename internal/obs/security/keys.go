@@ -228,7 +228,9 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		}
 		return r
 	}, b64)
-	blob, err := base64.StdEncoding.DecodeString(compact)
+	// Strict, like sshd's decoder: non-zero trailing bits are rejected, so
+	// one blob has one spelling.
+	blob, err := base64.StdEncoding.Strict().DecodeString(compact)
 	if err != nil || !blobHasType(blob, blobType) || len(blob) < 4+len(blobType)+minKeyBody {
 		return authorizedKey{}, false
 	}

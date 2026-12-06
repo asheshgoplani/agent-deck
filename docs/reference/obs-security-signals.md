@@ -114,8 +114,9 @@ run on every open.
   characters are replaced and they are cut to 64 columns.
 - Secret files are checked with `stat` only; they are never opened. Symlinks
   are not followed out of home and the config dirs. Paths are shown as `~/...`
-  (under home) or `<agent-deck>/...` (under a config dir outside home), with
-  control and bidi characters in file names replaced.
+  (under home) or `<agent-deck>/...` (under a config dir outside home); control
+  and bidi characters in file names are replaced and the path is cut to 96
+  columns.
 - Failed logins are counted per hour; the log lines (usernames tried, source
   addresses) are not kept.
 - A test plants a private key, provider tokens, free-text and label-shaped key comments and a
