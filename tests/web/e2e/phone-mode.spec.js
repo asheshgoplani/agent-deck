@@ -3,6 +3,9 @@
 // It is forced by rewriting the page, so the fixture server needs no config.
 // Phone project only.
 import { expect, test } from '@playwright/test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -99,6 +102,86 @@ test.describe('phone mode', () => {
       return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
     })
     expect(onTop).toBe(false)
+  })
+
+  test('searches and filters the session list', async ({ page }) => {
+    await setPhoneView(page, true)
+    await page.goto('/')
+    const shell = page.getByTestId('phone-shell')
+    await expect(shell.locator('[data-session-id="sess-003"]')).toBeVisible()
+    await shell.getByRole('searchbox', { name: 'Search sessions' }).fill('innotrade')
+    await expect(shell.locator('[data-session-id="sess-003"]')).toBeVisible()
+    await expect(shell.locator('[data-session-id="sess-001"]')).toHaveCount(0)
+    await expect(shell.locator('[data-group-path="personal"]')).toHaveCount(0)
+    await shell.getByRole('searchbox', { name: 'Search sessions' }).fill('')
+    await expect(shell.locator('[data-session-id="sess-001"]')).toBeVisible()
+
+    const filter = shell.getByRole('button', { name: 'Filter: All' })
+    await filter.click()
+    await shell.getByRole('menuitemradio', { name: 'Running' }).click()
+    await expect(shell.getByRole('button', { name: 'Filter: Running' })).toBeFocused()
+    await expect(shell.locator('[data-session-id="sess-002"]')).toBeVisible()
+    await expect(shell.locator('[data-session-id="sess-001"]')).toHaveCount(0)
+    await shell.getByRole('button', { name: 'Filter: Running' }).click()
+    await page.keyboard.press('Escape')
+    await expect(shell.getByRole('menu')).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+
+  test('opens a remote session in Chat only and returns to the list', async ({ page }) => {
+    await setPhoneView(page, true)
+    await page.route('**/api/remotes', route => route.fulfill({ json: { remotes: [
+      { name: 'gpu', online: true, sessions: [{ id: 'r-1', title: 'train', tool: 'claude', status: 'waiting', group: 'ml' }] },
+      { name: 'nas', online: false, sessions: [] },
+    ] } }))
+    await page.route('**/api/remotes/gpu/sessions/r-1/timeline?*', route => route.fulfill({ json: {
+      schema: 'agent-deck.recall.rows/v2',
+      through_cursor: 'cursor',
+      turns: [{ id: 'a', kind: 'assistant', body: 'Remote chat reply' }],
+    } }))
+    await page.goto('/')
+    const shell = page.getByTestId('phone-shell')
+    const gpu = shell.getByRole('region', { name: 'Remote gpu' })
+    await expect(gpu.locator('[data-session-id="r-1"]')).toContainText('Waiting for you')
+    await expect(shell.getByRole('region', { name: 'Remote nas' })).toContainText('Offline')
+
+    await gpu.locator('[data-session-id="r-1"]').click()
+    await expect(page).toHaveURL(/\/s\/remote%3Agpu%3Ar-1$/)
+    await expect(shell.getByRole('heading', { name: 'train' })).toBeVisible()
+    await expect(shell.getByRole('region', { name: 'Chat history' }).getByText('Remote chat reply')).toBeVisible()
+    await expect(shell.getByRole('button', { name: 'Terminal' })).toHaveCount(0)
+
+    await shell.getByRole('button', { name: 'Back to sessions' }).click()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(gpu.locator('[data-session-id="r-1"]')).toBeVisible()
+  })
+
+  test('creates a session in the chosen group and opens it', async ({ page }) => {
+    const dir = mkdtempSync(join(tmpdir(), 'web-phone-create-'))
+    try {
+      await setPhoneView(page, true)
+      await page.route('**/api/sessions/*/timeline?*', route => route.fulfill({ json: {
+        schema: 'agent-deck.recall.rows/v2', through_cursor: 'cursor', turns: [],
+      } }))
+      await page.goto('/')
+      const shell = page.getByTestId('phone-shell')
+      await shell.getByRole('button', { name: 'New session' }).click()
+      const dialog = shell.locator('.dialog')
+      await expect(dialog).toBeVisible()
+      await dialog.getByTestId('create-session-group-picker').selectOption('work/innotrade')
+      await dialog.getByPlaceholder('session-name').fill('phone-made')
+      await dialog.getByRole('combobox', { name: 'Working dir' }).fill(dir)
+      const post = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/sessions')
+      await dialog.getByRole('button', { name: /Create session/ }).click()
+      expect((await post).postDataJSON()).toMatchObject({ title: 'phone-made', groupPath: 'work/innotrade' })
+      await expect(page).toHaveURL(/\/s\/sess-\d+$/)
+      await expect(shell.getByRole('heading', { name: 'phone-made' })).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await shell.getByRole('button', { name: 'Back to sessions' }).click()
+      await expect(shell.locator('[data-group-path="work/innotrade"]').getByText('phone-made')).toBeVisible()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('keeps the desktop layout when the switch is off', async ({ page }) => {
