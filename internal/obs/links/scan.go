@@ -31,6 +31,10 @@ const readBufBytes = 1 << 20
 // cursor's scanned_at.
 var now = time.Now
 
+// beforeCommit, when set by a test, runs between reading a pass and
+// writing it, to interleave a second Scan.
+var beforeCommit func()
+
 // format is how a harness's transcript is read.
 type format int
 
@@ -68,7 +72,8 @@ func Supported(tool string) bool {
 // links were new to the session and how many error events it counted. The
 // transcript is opened read-only and never written. A missing transcript is
 // not an error (0, 0, nil); an unsupported tool returns ErrUnsupportedTool.
-// The tables must exist (EnsureSchema).
+// The tables must exist (EnsureSchema). Scans of one session may run at
+// once: the first to commit wins and the other writes nothing (0, 0, nil).
 func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, err error) {
 	if s.ID == "" {
 		return 0, 0, errors.New("scanning session links: empty session id")
@@ -101,8 +106,9 @@ func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, 
 	}
 
 	from := int64(0)
+	reset := had // the cursor no longer describes the file
 	if had && sameFile(prev, cur, f) {
-		from = prev.offset
+		from, reset = prev.offset, false
 	}
 	res := newResult()
 	switch h.format {
@@ -124,7 +130,24 @@ func Scan(ctx context.Context, db *sql.DB, s Session) (newLinks, newErrors int, 
 		}
 		cur.offset = end
 	}
-	return commit(db, s.ID, res, cur, h.format == formatDocument, now().UTC())
+	if beforeCommit != nil {
+		beforeCommit()
+	}
+	mode := addErrors
+	switch {
+	case h.format == formatDocument:
+		mode = replaceErrors
+	case reset:
+		mode = maxErrors
+	}
+	return commit(db, s.ID, res, prevOrNil(prev, had), cur, mode, now().UTC())
+}
+
+func prevOrNil(prev cursor, had bool) *cursor {
+	if !had {
+		return nil
+	}
+	return &prev
 }
 
 // sameFile reports whether the cursor still describes the file: same path
@@ -231,27 +254,28 @@ func handleLine(line []byte, errs lineHandler, res *result) {
 }
 
 // scanDocument streams a Gemini chat document ({..., "messages": [...]})
-// one message at a time. Its counts replace the stored totals, so anything
-// short of a complete document (no messages array, or one cut off while
-// Gemini rewrites the file) is an error and nothing is written.
+// one message at a time; other fields are skipped token by token, never
+// held whole. Its counts replace the stored totals, so anything short of
+// exactly one complete document (no messages array, one cut off while
+// Gemini rewrites the file, or data after it) is an error and nothing is
+// written. Errors never quote the document.
 func scanDocument(ctx context.Context, f *os.File, res *result) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bufio.NewReaderSize(f, readBufBytes))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
-		return errors.New("not a JSON object")
+		return docError(err, "not a JSON object")
 	}
 	sawMessages := false
 	for dec.More() {
 		key, err := dec.Token()
 		if err != nil {
-			return err
+			return docError(err, "")
 		}
 		if key != "messages" {
-			var skip json.RawMessage
-			if err := dec.Decode(&skip); err != nil {
-				return err
+			if err := skipValue(dec); err != nil {
+				return docError(err, "")
 			}
 			continue
 		}
@@ -260,7 +284,7 @@ func scanDocument(ctx context.Context, f *os.File, res *result) error {
 		}
 		sawMessages = true
 		if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
-			return errors.New("messages is not an array")
+			return docError(err, "messages is not an array")
 		}
 		for dec.More() {
 			if err := ctx.Err(); err != nil {
@@ -268,7 +292,7 @@ func scanDocument(ctx context.Context, f *os.File, res *result) error {
 			}
 			var raw json.RawMessage
 			if err := dec.Decode(&raw); err != nil {
-				return err
+				return docError(err, "")
 			}
 			var m geminiMessage
 			if json.Unmarshal(raw, &m) != nil {
@@ -281,14 +305,59 @@ func scanDocument(ctx context.Context, f *os.File, res *result) error {
 			geminiErrors(&m, res.addError)
 		}
 		if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
-			return errors.New("messages array is incomplete")
+			return docError(err, "messages array is incomplete")
 		}
 	}
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
-		return errors.New("document is incomplete")
+		return docError(err, "document is incomplete")
 	}
 	if !sawMessages {
 		return errors.New("no messages array")
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("data after the document")
+	}
 	return nil
+}
+
+// skipValue consumes the next JSON value one token at a time.
+func skipValue(dec *json.Decoder) error {
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch tok {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
+}
+
+// docError describes a failed document read without quoting it: a JSON
+// syntax error is reported by byte offset only (its message can echo a
+// character of the document). A nil err means the token was valid but not
+// the expected one, described by want.
+func docError(err error, want string) error {
+	var syn *json.SyntaxError
+	switch {
+	case err == nil:
+		return errors.New(want)
+	case errors.As(err, &syn):
+		return fmt.Errorf("malformed JSON at byte %d", syn.Offset)
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("document is incomplete")
+	default:
+		var ute *json.UnmarshalTypeError
+		if errors.As(err, &ute) {
+			return fmt.Errorf("unexpected JSON value at byte %d", ute.Offset)
+		}
+		return err // I/O errors carry no document bytes
+	}
 }

@@ -20,27 +20,32 @@ var githubPathRe = regexp.MustCompile(
 // hasGitHubMarker) is never scanned.
 var githubMarker = []byte("github.com/")
 
-// hasGitHubMarker reports whether b may hold a GitHub URL. The host is
-// case-insensitive: the common lowercase form is one fast search, and a
-// ".com/" or ".COM/" is then checked for a "github" of any case before it.
+// schemeSep separates a URL's scheme from its host.
+var schemeSep = []byte("://")
+
+// hasGitHubMarker reports whether b may hold a GitHub URL. The common
+// lowercase host is one fast search; otherwise every "://" is checked for
+// a "github.com/" or "www.github.com/" host of any letter case after it.
 func hasGitHubMarker(b []byte) bool {
 	if bytes.Contains(b, githubMarker) {
 		return true
 	}
-	for _, tld := range [][]byte{[]byte(".com/"), []byte(".COM/")} {
-		for rest, off := b, 0; ; {
-			k := bytes.Index(rest, tld)
-			if k < 0 {
-				break
-			}
-			at := off + k
-			if at >= len("github") && bytes.EqualFold(b[at-len("github"):at], []byte("github")) {
-				return true
-			}
-			rest, off = rest[k+1:], at+1
+	for i := 0; ; {
+		k := bytes.Index(b[i:], schemeSep)
+		if k < 0 {
+			return false
+		}
+		i += k + len(schemeSep)
+		if githubHost(b[i:]) {
+			return true
 		}
 	}
-	return false
+}
+
+// githubHost reports whether rest starts with a GitHub host and a slash,
+// in any letter case.
+func githubHost(rest []byte) bool {
+	return hasPrefixFold(rest, "github.com/") || hasPrefixFold(rest, "www.github.com/")
 }
 
 // hasPrefixFold is bytes.HasPrefix ignoring ASCII case.
@@ -59,37 +64,38 @@ const (
 // rebuilt from the parsed parts: nothing but owner, repo, number and a
 // review id is ever copied (no query string, no other fragment).
 //
-// A candidate is an "http://" or "https://" token that starts at the start
-// of b or right after a character that cannot be part of a URL (see
-// leftBoundary; so a GitHub URL inside another URL's path, query or
-// fragment is never a candidate), and that ends at the first whitespace,
-// quote, bracket, '|', backslash (JSON escape) or non-ASCII byte. Each
-// candidate is parsed with net/url and must name github.com or
-// www.github.com (in any case), with no userinfo and no port.
+// A candidate is an "http://" or "https://" token (scheme in any letter
+// case) that starts at the start of b or right after a character that
+// cannot be part of a URL (see leftBoundary; so a GitHub URL inside another
+// URL's path, query or fragment is never a candidate), and that ends at the
+// first whitespace, quote, bracket, '|', backslash (JSON escape) or
+// non-ASCII byte. Each candidate is parsed with net/url and must name
+// github.com or www.github.com (in any case), with no userinfo and no port.
 func extractLinks(b []byte) []parsedLink {
 	if !hasGitHubMarker(b) {
 		return nil
 	}
 	var out []parsedLink
 	for i := 0; i < len(b); {
-		j := bytes.Index(b[i:], []byte("http"))
-		if j < 0 {
+		k := bytes.Index(b[i:], schemeSep)
+		if k < 0 {
 			break
 		}
-		start := i + j
-		var rest []byte
+		sep := i + k
+		var start int
 		switch {
-		case bytes.HasPrefix(b[start:], []byte("https://")):
-			rest = b[start+len("https://"):]
-		case bytes.HasPrefix(b[start:], []byte("http://")):
-			rest = b[start+len("http://"):]
+		case sep >= len("https") && hasPrefixFold(b[sep-len("https"):], "https"):
+			start = sep - len("https")
+		case sep >= len("http") && hasPrefixFold(b[sep-len("http"):], "http"):
+			start = sep - len("http")
 		default:
-			i = start + 4
+			i = sep + len(schemeSep)
 			continue
 		}
+		// Skip the whole token, so a URL nested in it is never a candidate.
 		end := start + tokenLen(b[start:])
-		i = end
-		if !leftBoundary(b, start) || !hasPrefixFold(rest, "github.com/") && !hasPrefixFold(rest, "www.github.com/") {
+		i = max(end, sep+len(schemeSep))
+		if !leftBoundary(b, start) || !githubHost(b[sep+len(schemeSep):]) {
 			continue
 		}
 		if l, ok := parseGitHubURL(trimTrailing(string(b[start:end]))); ok {

@@ -583,3 +583,137 @@ func TestScanGeminiIncompleteDocumentKeepsCounts(t *testing.T) {
 		})
 	}
 }
+
+// TestScanCopiedHistoryDoesNotDoubleCount: when the cursor resets because
+// the same history shows up in a new file (resume or fork copying it, an
+// atomic rewrite, a copy), error counts must not double.
+func TestScanCopiedHistoryDoesNotDoubleCount(t *testing.T) {
+	db := openTestDB(t)
+	s := Session{ID: "s1", Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}
+	mustScan(t, db, s)
+	want := errorCounts(t, db, s.ID)
+	if len(want) == 0 {
+		t.Fatal("fixture yields no errors")
+	}
+	data, err := os.ReadFile(s.TranscriptPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Same content at a new path (new inode).
+	s.TranscriptPath = filepath.Join(t.TempDir(), "copied.jsonl")
+	if err := os.WriteFile(s.TranscriptPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ne := mustScan(t, db, s); ne != 0 {
+		t.Fatalf("scan of copied history counted %d new errors, want 0", ne)
+	}
+	if got := errorCounts(t, db, s.ID); !equalCounts(got, want) {
+		t.Fatalf("errors after copy = %v, want unchanged %v", got, want)
+	}
+	// New records after the copied history are still counted once.
+	appendFile(t, s.TranscriptPath,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t9","content":"x","is_error":true}]},"uuid":"u9","timestamp":"2026-12-01T11:00:00.000Z","sessionId":"s1"}`+"\n")
+	if _, ne := mustScan(t, db, s); ne != 1 {
+		t.Fatalf("scan after append counted %d new errors, want 1", ne)
+	}
+	if got := errorCounts(t, db, s.ID); got[ErrTool] != want[ErrTool]+1 {
+		t.Fatalf("tool_error = %d, want %d", got[ErrTool], want[ErrTool]+1)
+	}
+}
+
+// TestScanConcurrentScansCountOnce: a Scan that loses a race with another
+// Scan of the same session must not add its counts on top.
+func TestScanConcurrentScansCountOnce(t *testing.T) {
+	db := openTestDB(t)
+	s := Session{ID: "s1", Tool: "claude", TranscriptPath: copyFixture(t, "claude.jsonl")}
+	ran := false
+	beforeCommit = func() {
+		if ran {
+			return
+		}
+		ran = true
+		mustScan(t, db, s) // the other scan commits first
+	}
+	t.Cleanup(func() { beforeCommit = nil })
+	if nl, ne := mustScan(t, db, s); nl != 0 || ne != 0 {
+		t.Fatalf("losing scan = (%d, %d), want (0, 0)", nl, ne)
+	}
+	beforeCommit = nil
+	ref := openTestDB(t)
+	mustScan(t, ref, Session{ID: "s1", Tool: "claude", TranscriptPath: s.TranscriptPath})
+	if got, want := errorCounts(t, db, s.ID), errorCounts(t, ref, s.ID); !equalCounts(got, want) {
+		t.Fatalf("errors after racing scans = %v, want %v", got, want)
+	}
+}
+
+// TestScanGeminiDocumentEdgeCases: trailing data after the document is
+// rejected, a kind gone from a rewritten document is dropped, an unrelated
+// field of any shape is skipped, and a syntax error never quotes the
+// document.
+func TestScanGeminiDocumentEdgeCases(t *testing.T) {
+	write := func(t *testing.T, path, doc string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("trailing data", func(t *testing.T) {
+		for _, tail := range []string{"x", "{}", `{"messages":[]}`} {
+			db := openTestDB(t)
+			s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
+			data, _ := os.ReadFile(s.TranscriptPath)
+			write(t, s.TranscriptPath, string(data)+"\n"+tail)
+			if _, _, err := Scan(context.Background(), db, s); err == nil {
+				t.Fatalf("Scan of a document followed by %q succeeded, want an error", tail)
+			}
+			if got := errorCounts(t, db, s.ID); len(got) != 0 {
+				t.Fatalf("errors written for a document with trailing data: %v", got)
+			}
+		}
+	})
+	t.Run("trailing whitespace is fine", func(t *testing.T) {
+		db := openTestDB(t)
+		s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
+		data, _ := os.ReadFile(s.TranscriptPath)
+		write(t, s.TranscriptPath, string(data)+"\n\n  \t\n")
+		mustScan(t, db, s)
+	})
+	t.Run("kind gone after rewrite", func(t *testing.T) {
+		db := openTestDB(t)
+		s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
+		mustScan(t, db, s)
+		if len(errorCounts(t, db, s.ID)) == 0 {
+			t.Fatal("fixture yields no errors")
+		}
+		write(t, s.TranscriptPath, `{"sessionId":"g1","messages":[{"id":"1","timestamp":"2026-12-01T13:00:01.000Z","type":"user","content":"hi there"}]}`)
+		mustScan(t, db, s)
+		if got := errorCounts(t, db, s.ID); len(got) != 0 {
+			t.Fatalf("errors after rewrite without errors = %v, want none", got)
+		}
+	})
+	t.Run("unrelated nested field is skipped", func(t *testing.T) {
+		db := openTestDB(t)
+		s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
+		data, _ := os.ReadFile(s.TranscriptPath)
+		doc := strings.Replace(string(data), `"projectHash": "abc",`,
+			`"projectHash": "abc", "extra": {"a": [1, {"b": "c"}, [true, null]], "d": "https://github.com/acme/hidden/pull/9"},`, 1)
+		write(t, s.TranscriptPath, doc)
+		mustScan(t, db, s)
+		want := []string{"pr https://github.com/acme/site/pull/5"}
+		if got := linkURLs(t, db, s.ID); !equalStrings(got, want) {
+			t.Fatalf("links = %q, want %q", got, want)
+		}
+	})
+	t.Run("syntax error does not quote the document", func(t *testing.T) {
+		db := openTestDB(t)
+		s := Session{ID: "g", Tool: "gemini", TranscriptPath: copyFixture(t, "gemini.json")}
+		write(t, s.TranscriptPath, `{"messages":[Z]}`)
+		_, _, err := Scan(context.Background(), db, s)
+		if err == nil {
+			t.Fatal("Scan of a malformed document succeeded")
+		}
+		if strings.Contains(err.Error(), "Z") {
+			t.Fatalf("error %q quotes the document", err)
+		}
+	})
+}

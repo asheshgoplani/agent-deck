@@ -65,6 +65,14 @@ func TestExtractLinks(t *testing.T) {
 				{Kind: KindIssue, Owner: "acme", Repo: "widgets", Number: 6, URL: "https://github.com/acme/widgets/issues/6"},
 			},
 		},
+		{
+			name: "mixed-case host and upper-case scheme",
+			in:   "HTTPS://GitHub.Com/acme/widgets/pull/7 Http://Www.Github.coM/acme/widgets/issues/8",
+			want: []parsedLink{
+				{Kind: KindPR, Owner: "acme", Repo: "widgets", Number: 7, URL: "https://github.com/acme/widgets/pull/7"},
+				{Kind: KindIssue, Owner: "acme", Repo: "widgets", Number: 8, URL: "https://github.com/acme/widgets/issues/8"},
+			},
+		},
 		{name: "other host", in: "https://gitlab.com/acme/widgets/-/merge_requests/3"},
 		{name: "look-alike host", in: "https://github.com.evil.example/acme/widgets/pull/1"},
 		{name: "github path on another host", in: "https://evil.example/github.com/acme/widgets/pull/1"},

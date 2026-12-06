@@ -19,7 +19,7 @@ transcript lines are never stored.
 | `claude` | `<config>/projects/<slug>/<uuid>.jsonl` | tailed from a byte offset | `tool_result` blocks with `is_error`; `system`/`api_error` records (one per retry); the synthetic assistant record with `isApiErrorMessage` (`apiErrorStatus` + `error`) |
 | `codex` | `rollout-*.jsonl` | tailed from a byte offset | `event_msg` `error` and `stream_error`; tool outputs that start with `Error:`/`failed:` or report a non-zero `Exit code:` |
 | `pi` | session `.jsonl` | tailed from a byte offset | `toolResult` messages with `isError`; assistant turns with `stopReason: "error"` |
-| `gemini` | `tmp/<hash>/chats/session-*.json` | whole document reparsed when its size or mtime changes; error counts are totals and replace the stored ones; a document without a `messages` array, or cut short mid-rewrite, is an error and changes nothing | messages of type `error`; tool calls with status `error` |
+| `gemini` | `tmp/<hash>/chats/session-*.json` | whole document reparsed when its size or mtime changes; error counts are totals and replace the stored ones (a kind no longer in the document is dropped); a document without a `messages` array, cut short mid-rewrite, or followed by anything but whitespace is an error and changes nothing | messages of type `error`; tool calls with status `error` |
 | `hermes`, `opencode`, others | | not read yet: `Scan` returns `ErrUnsupportedTool` | |
 
 Transcripts are opened read-only. Scanning never writes, renames or deletes
@@ -53,7 +53,8 @@ quote, an opening bracket, a Markdown `>`, `|` or `*`, or a JSON
 `\n`/`\t`/`\r` escape, and ends at the first whitespace, quote, bracket,
 `|` or backslash; trailing `.,;:!?*` is dropped.
 So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`)
-is never a candidate. Each candidate is parsed as a URL and must have the
+is never a candidate. The scheme is `http` or `https` in any letter case.
+Each candidate is parsed as a URL and must have the
 host `github.com` or `www.github.com` (in any letter case), no user name or password, no
 port and no percent-encoding in the path; the whole path must match the
 pattern above (the sub-page is one lowercase word such as `files`).
@@ -96,7 +97,16 @@ A scan starts from 0 instead of the stored offset when any of these is true:
 A scan stops at the last complete line. A trailing line with no newline yet
 is read again on the next scan. A line over 4 MiB is skipped.
 
-The rows a scan adds and its new cursor are written in one transaction.
+When a scan starts over from 0 on a JSONL file, the file usually repeats
+history that was already counted: resume or fork copying it into a new file,
+an atomic rewrite, or a copy. So the error counts from that scan raise the
+stored counts to at least the file's totals but are not added to them. Links
+are deduplicated by URL either way.
+
+The rows a scan adds and its new cursor are written in one transaction. The
+cursor is written first, and only if it is still the one the scan started
+from. If two scans of the same session run at once, the one that commits
+second writes nothing and returns `(0, 0, nil)`, so no pass is counted twice.
 
 ## Tables
 
@@ -150,7 +160,9 @@ A cold scan of a 10 MB Claude transcript has a budget of 200 ms, multiplied
 by `PERF_BUDGET_MULTIPLIER` (`TestPerf_Scan10MBTranscript`,
 `BenchmarkScan10MBTranscript`). The scan stays fast because each line is
 checked with byte markers first, and only lines with a GitHub URL or an error
-marker are decoded.
+marker are decoded. The budget is for typical transcripts, where such lines
+are rare. A worst case where every record is a failed tool result takes about
+250 ms; a GitHub URL on every record takes about 100 ms.
 
 ## Not yet
 

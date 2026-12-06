@@ -3,6 +3,7 @@ package links
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -221,17 +222,42 @@ func (r *result) addError(e errorEvent) {
 	}
 }
 
+// errorMode is how a pass's error counts meet the stored ones.
+type errorMode int
+
+const (
+	// addErrors: an incremental JSONL pass; its counts are new events.
+	addErrors errorMode = iota
+	// maxErrors: a JSONL pass restarted from 0 because the cursor no longer
+	// described the file (new path or inode, truncated, rewritten). The
+	// file usually repeats history already counted (resume or fork copying
+	// it, an atomic rewrite), so its totals raise the stored counts but are
+	// never added to them.
+	maxErrors
+	// replaceErrors: a whole document (Gemini) reparsed from 0; its counts
+	// are the totals, and a kind no longer in it is dropped.
+	replaceErrors
+)
+
 // commit writes r and the new cursor in one transaction, so a crash never
 // leaves rows counted without the cursor that covers them (or the reverse).
-// With replaceErrors (whole-document formats, reparsed from 0 on every
-// change) r.errors are totals and replace the stored counts instead of
-// adding to them. It returns how many links and error events were new.
-func commit(db *sql.DB, sessionID string, r *result, c cursor, replaceErrors bool, now time.Time) (int, int, error) {
+// The cursor is written first, and only if it is still prev (nil: no row):
+// a Scan that raced another Scan of the same session and lost writes
+// nothing and returns (0, 0, nil), so no pass is counted twice. It returns
+// how many links and error events were new.
+func commit(db *sql.DB, sessionID string, r *result, prev *cursor, c cursor, mode errorMode, now time.Time) (int, int, error) {
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, 0, fmt.Errorf("starting link scan write: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	won, err := swapCursor(tx, sessionID, prev, c, now)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !won {
+		return 0, 0, nil
+	}
 	newLinks := 0
 	for _, l := range r.links {
 		res, err := tx.Exec(`INSERT INTO obs_session_link (session_id, kind, owner, repo, number, url, first_seen)
@@ -247,7 +273,7 @@ func commit(db *sql.DB, sessionID string, r *result, c cursor, replaceErrors boo
 	newErrors := 0
 	for kind, a := range r.errors {
 		first, last := orNow(a.first, now).Unix(), orNow(a.last, now).Unix()
-		if !replaceErrors {
+		if mode == addErrors {
 			newErrors += int(a.count)
 			if _, err := tx.Exec(`INSERT INTO obs_session_error (session_id, kind, count, first_at, last_at)
 				VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, kind) DO UPDATE SET
@@ -259,37 +285,83 @@ func commit(db *sql.DB, sessionID string, r *result, c cursor, replaceErrors boo
 			}
 			continue
 		}
-		var prev int64
-		err := tx.QueryRow(`SELECT count FROM obs_session_error WHERE session_id = ? AND kind = ?`, sessionID, string(kind)).Scan(&prev)
+		var prevCount int64
+		err := tx.QueryRow(`SELECT count FROM obs_session_error WHERE session_id = ? AND kind = ?`, sessionID, string(kind)).Scan(&prevCount)
 		if err != nil && err != sql.ErrNoRows {
 			return 0, 0, fmt.Errorf("reading session error count: %w", err)
 		}
-		if a.count > prev {
-			newErrors += int(a.count - prev)
+		if a.count > prevCount {
+			newErrors += int(a.count - prevCount)
+		}
+		count := a.count // replaceErrors: the document's total
+		if mode == maxErrors {
+			count = max(a.count, prevCount)
 		}
 		if _, err := tx.Exec(`INSERT INTO obs_session_error (session_id, kind, count, first_at, last_at)
 			VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, kind) DO UPDATE SET
 			count = excluded.count,
 			first_at = min(first_at, excluded.first_at),
 			last_at = max(last_at, excluded.last_at)`,
-			sessionID, string(kind), a.count, first, last); err != nil {
+			sessionID, string(kind), count, first, last); err != nil {
 			return 0, 0, fmt.Errorf("writing session error count: %w", err)
 		}
 	}
-	dev, ino, hash := int64(c.dev), int64(c.ino), int64(c.headHash) //nolint:gosec // opaque identifier bits stored as int64 for SQLite
-	if _, err := tx.Exec(`INSERT INTO obs_scan_cursor
-		(session_id, path, byte_offset, dev, ino, size, mtime_ns, head_len, head_hash, scanned_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(session_id) DO UPDATE SET path = excluded.path, byte_offset = excluded.byte_offset,
-		dev = excluded.dev, ino = excluded.ino, size = excluded.size, mtime_ns = excluded.mtime_ns,
-		head_len = excluded.head_len, head_hash = excluded.head_hash, scanned_at = excluded.scanned_at`,
-		sessionID, c.path, c.offset, dev, ino, c.size, c.mtimeNS, c.headLen, hash, now.Unix()); err != nil {
-		return 0, 0, fmt.Errorf("writing scan cursor: %w", err)
+	if mode == replaceErrors {
+		if err := dropOtherKinds(tx, sessionID, r.errors); err != nil {
+			return 0, 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, fmt.Errorf("committing link scan: %w", err)
 	}
 	return newLinks, newErrors, nil
+}
+
+// swapCursor writes c as sessionID's cursor if the stored one is still
+// prev (nil: none stored), and reports whether it did. Taking the write
+// lock first serialises racing Scans of one session.
+func swapCursor(tx *sql.Tx, sessionID string, prev *cursor, c cursor, now time.Time) (bool, error) {
+	dev, ino, hash := int64(c.dev), int64(c.ino), int64(c.headHash) //nolint:gosec // opaque identifier bits stored as int64 for SQLite
+	var res sql.Result
+	var err error
+	if prev == nil {
+		res, err = tx.Exec(`INSERT INTO obs_scan_cursor
+			(session_id, path, byte_offset, dev, ino, size, mtime_ns, head_len, head_hash, scanned_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO NOTHING`,
+			sessionID, c.path, c.offset, dev, ino, c.size, c.mtimeNS, c.headLen, hash, now.Unix())
+	} else {
+		pdev, pino, phash := int64(prev.dev), int64(prev.ino), int64(prev.headHash) //nolint:gosec // as above
+		res, err = tx.Exec(`UPDATE obs_scan_cursor SET path = ?, byte_offset = ?, dev = ?, ino = ?, size = ?,
+			mtime_ns = ?, head_len = ?, head_hash = ?, scanned_at = ?
+			WHERE session_id = ? AND path = ? AND byte_offset = ? AND dev = ? AND ino = ? AND size = ?
+			AND mtime_ns = ? AND head_len = ? AND head_hash = ?`,
+			c.path, c.offset, dev, ino, c.size, c.mtimeNS, c.headLen, hash, now.Unix(),
+			sessionID, prev.path, prev.offset, pdev, pino, prev.size, prev.mtimeNS, prev.headLen, phash)
+	}
+	if err != nil {
+		return false, fmt.Errorf("writing scan cursor: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("writing scan cursor: %w", err)
+	}
+	return n > 0, nil
+}
+
+// dropOtherKinds deletes sessionID's error rows whose kind is not in keep.
+func dropOtherKinds(tx *sql.Tx, sessionID string, keep map[ErrorKind]*errorAgg) error {
+	q := `DELETE FROM obs_session_error WHERE session_id = ?`
+	args := []any{sessionID}
+	if len(keep) > 0 {
+		q += ` AND kind NOT IN (?` + strings.Repeat(`, ?`, len(keep)-1) + `)`
+		for k := range keep {
+			args = append(args, string(k))
+		}
+	}
+	if _, err := tx.Exec(q, args...); err != nil {
+		return fmt.Errorf("dropping stale session error counts: %w", err)
+	}
+	return nil
 }
 
 // orNow returns t, or now when t is zero or in the future (a record with a
