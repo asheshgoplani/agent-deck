@@ -876,6 +876,28 @@ func (s *Session) ResetAcknowledged() {
 	s.lastStableStatus = "waiting"
 }
 
+// ReconcileAcknowledged atomically aligns acknowledgment with an observed
+// persisted status. It returns whether the acknowledgment changed.
+func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ensureStateTrackerLocked()
+	changed := s.stateTracker.acknowledged != ack
+	if !changed && !force {
+		return false
+	}
+	s.stateTracker.acknowledged = ack
+	s.resetPromptNoBusyHoldLocked()
+	if ack {
+		s.lastStableStatus = "idle"
+	} else {
+		s.stateTracker.waitingSince = time.Now()
+		s.lastStableStatus = "waiting"
+	}
+	return changed
+}
+
 // ApplySharedAcknowledged applies acknowledgment state replicated from SQLite.
 // Unlike Acknowledge/ResetAcknowledged, this only synchronizes the ack flag and
 // does not force an immediate status transition. GetStatus() will naturally map
