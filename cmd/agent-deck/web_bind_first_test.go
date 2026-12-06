@@ -69,7 +69,9 @@ func bindFirstHome(t *testing.T) (home string, env []string) {
 // generatedTokenUnder returns the generated owner token under home, or ""
 // when none was written.
 func generatedTokenUnder(t *testing.T, home string) (token, path string) {
-	t.Helper()
+	if t != nil {
+		t.Helper()
+	}
 	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && d.Name() == "web-default-token" {
 			if data, rerr := os.ReadFile(p); rerr == nil {
@@ -81,13 +83,30 @@ func generatedTokenUnder(t *testing.T, home string) (token, path string) {
 	return token, path
 }
 
+// redactTokenForTest replaces the generated token under home in s, so a
+// failure message never prints it.
+func redactTokenForTest(home, s string) string {
+	if token, _ := generatedTokenUnder(nil, home); token != "" {
+		s = strings.ReplaceAll(s, token, "<token>")
+	}
+	return s
+}
+
+// tailForTest keeps the last 3000 bytes of s.
+func tailForTest(s string) string {
+	if len(s) > 3000 {
+		return s[len(s)-3000:]
+	}
+	return s
+}
+
 // assertTokenNowhere fails when out or any file under home other than the
 // token file holds the token or a /?token= link.
 func assertTokenNowhere(t *testing.T, home, out string) {
 	t.Helper()
 	token, tokenPath := generatedTokenUnder(t, home)
 	if strings.Contains(out, "?token=") {
-		t.Errorf("a /?token= link was shown although the port is held by another process:\n%s", out)
+		t.Errorf("a /?token= link was shown although the port is held by another process:\n%s", tailForTest(redactTokenForTest(home, out)))
 	}
 	if token == "" {
 		return
@@ -120,7 +139,7 @@ func TestWebStartup_PortTakenHeadlessShowsNoLink(t *testing.T) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("agent-deck web --no-tui did not exit within 60 s on a taken port; stdout %q stderr %q", stdout.String(), stderr.String())
+		t.Fatalf("agent-deck web --no-tui did not exit within 60 s on a taken port; stdout %q stderr %q", redactTokenForTest(home, stdout.String()), redactTokenForTest(home, stderr.String()))
 	}
 	out := stdout.String() + stderr.String()
 	assertTokenNowhere(t, home, out)
@@ -128,7 +147,7 @@ func TestWebStartup_PortTakenHeadlessShowsNoLink(t *testing.T) {
 		t.Errorf("agent-deck web --no-tui exited 0 on a port held by another process")
 	}
 	if !strings.Contains(stderr.String(), addr) || !strings.Contains(stderr.String(), portTakenMessage) {
-		t.Errorf("stderr = %q, want a clear error naming %s and saying the port is %s", stderr.String(), addr, portTakenMessage)
+		t.Errorf("stderr = %q, want a clear error naming %s and saying the port is %s", redactTokenForTest(home, stderr.String()), addr, portTakenMessage)
 	}
 }
 
@@ -211,10 +230,6 @@ func TestWebStartup_PortTakenTUIShowsErrorNotLink(t *testing.T) {
 	out := output()
 	assertTokenNowhere(t, home, out)
 	if !strings.Contains(out, portTakenMessage) || !strings.Contains(out, addr) {
-		tail := out
-		if len(tail) > 3000 {
-			tail = tail[len(tail)-3000:]
-		}
-		t.Errorf("the TUI did not show an error naming %s and saying the port is %s; its output ends %q", addr, portTakenMessage, tail)
+		t.Errorf("the TUI did not show an error naming %s and saying the port is %s; its output ends %q", addr, portTakenMessage, tailForTest(redactTokenForTest(home, out)))
 	}
 }
