@@ -2,82 +2,176 @@ package links
 
 import (
 	"bytes"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-// githubURLRe matches a GitHub pull request or issue URL. Owner and repo
-// follow GitHub's own name rules (owner: alphanumeric or single dashes, at
-// most 39 characters, not starting with a dash; repo: alphanumeric, '.',
-// '_' or '-', at most 100). The number is checked again in Go (length,
-// value, what follows it). The only fragment kept is a review id.
-var githubURLRe = regexp.MustCompile(
-	`https?://(?:www\.)?github\.com/` +
-		`([A-Za-z0-9][A-Za-z0-9-]{0,38})/` +
-		`([A-Za-z0-9._-]{1,100})/` +
-		`(pull|issues)/` +
-		`([0-9]+)` +
-		`(?:/[a-z]+)?` +
-		`(#pullrequestreview-[0-9]+)?`)
+// githubPathRe is the whole path of a GitHub pull request or issue URL,
+// anchored at both ends. Owner and repo follow GitHub's own name rules
+// (owner: alphanumeric or single dashes, at most 39 characters, not
+// starting with a dash; repo: alphanumeric, '.', '_' or '-', at most 100).
+// One lowercase sub page ("/files") and a trailing slash are allowed.
+var githubPathRe = regexp.MustCompile(
+	`^/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})/(pull|issues)/([0-9]{1,10})(?:/[a-z]+)?/?$`)
 
-// githubMarker is the cheap pre-filter: a line without it is never handed
-// to the regex.
+// githubMarker is the cheap pre-filter: a line without it is never scanned.
 var githubMarker = []byte("github.com/")
 
 const (
 	maxNumberDigits = 10
 	maxReviewDigits = 18
-	reviewFragment  = "#pullrequestreview-"
+	reviewPrefix    = "pullrequestreview-"
+	reviewFragment  = "#" + reviewPrefix
 )
 
 // extractLinks returns every GitHub PR, issue or review link in b, in order,
-// rebuilt from the parsed parts: nothing after the number (query string,
-// path, other fragments) is ever copied.
+// rebuilt from the parsed parts: nothing but owner, repo, number and a
+// review id is ever copied (no query string, no other fragment).
+//
+// A candidate is an "http://" or "https://" token that starts at the start
+// of b or right after a character that cannot be part of a URL (so a GitHub
+// URL inside another URL's path, query or fragment is never a candidate),
+// and that ends at the first whitespace, quote, bracket, backslash (JSON
+// escape) or non-ASCII byte. Each candidate is parsed with net/url and must
+// name exactly github.com or www.github.com, with no userinfo and no port.
 func extractLinks(b []byte) []parsedLink {
 	if !bytes.Contains(b, githubMarker) {
 		return nil
 	}
 	var out []parsedLink
-	for _, m := range githubURLRe.FindAllSubmatchIndex(b, -1) {
-		owner := strings.ToLower(string(b[m[2]:m[3]]))
-		repo := strings.ToLower(string(b[m[4]:m[5]]))
-		section := string(b[m[6]:m[7]])
-		numStr := string(b[m[8]:m[9]])
-		// What follows the number must not extend it ("/pull/12abc").
-		if m[9] < len(b) && isWordByte(b[m[9]]) {
-			continue
+	for i := 0; i < len(b); {
+		j := bytes.Index(b[i:], []byte("http"))
+		if j < 0 {
+			break
 		}
-		if repo == "." || repo == ".." || strings.HasSuffix(owner, "-") || strings.Contains(owner, "--") {
-			continue
-		}
-		num, ok := parseID(numStr, maxNumberDigits)
-		if !ok {
-			continue
-		}
-		l := parsedLink{Owner: owner, Repo: repo, Number: num}
-		base := "https://github.com/" + owner + "/" + repo + "/"
+		start := i + j
+		var rest []byte
 		switch {
-		case section == "issues":
-			l.Kind = KindIssue
-			l.URL = base + "issues/" + strconv.FormatInt(num, 10)
-		case m[10] >= 0:
-			rid, ok := parseID(string(b[m[10]+len(reviewFragment):m[11]]), maxReviewDigits)
-			if !ok || (m[11] < len(b) && isWordByte(b[m[11]])) {
-				// A malformed review fragment still names the PR.
-				l.Kind = KindPR
-				l.URL = base + "pull/" + strconv.FormatInt(num, 10)
-				break
-			}
-			l.Kind = KindReview
-			l.URL = base + "pull/" + strconv.FormatInt(num, 10) + reviewFragment + strconv.FormatInt(rid, 10)
+		case bytes.HasPrefix(b[start:], []byte("https://")):
+			rest = b[start+len("https://"):]
+		case bytes.HasPrefix(b[start:], []byte("http://")):
+			rest = b[start+len("http://"):]
 		default:
-			l.Kind = KindPR
-			l.URL = base + "pull/" + strconv.FormatInt(num, 10)
+			i = start + 4
+			continue
 		}
-		out = append(out, l)
+		end := start + tokenLen(b[start:])
+		i = end
+		if !leftBoundary(b, start) || !bytes.HasPrefix(rest, []byte("github.com/")) && !bytes.HasPrefix(rest, []byte("www.github.com/")) {
+			continue
+		}
+		if l, ok := parseGitHubURL(trimTrailing(string(b[start:end]))); ok {
+			out = append(out, l)
+		}
 	}
 	return out
+}
+
+// leftBoundary reports whether a URL may start at b[i]: at the start of b,
+// after whitespace, a quote or an opening bracket, or after a JSON escape
+// for a newline, tab or carriage return.
+func leftBoundary(b []byte, i int) bool {
+	if i == 0 {
+		return true
+	}
+	switch b[i-1] {
+	case ' ', '\t', '\r', '\n', '"', '\'', '`', '(', '[', '<', '{', '>', '|', '*':
+		return true
+	case 'n', 't', 'r':
+		return i >= 2 && b[i-2] == '\\' && (i < 3 || b[i-3] != '\\')
+	}
+	return false
+}
+
+// tokenLen is the length of the URL token at the start of b.
+func tokenLen(b []byte) int {
+	for k, c := range b {
+		if c <= ' ' || c >= 0x7f {
+			return k
+		}
+		switch c {
+		case '"', '\'', '`', '\\', '(', ')', '[', ']', '<', '>', '{', '}', '|':
+			return k
+		}
+	}
+	return len(b)
+}
+
+// trimTrailing drops sentence punctuation after a URL ("see <url>.").
+func trimTrailing(s string) string {
+	return strings.TrimRight(s, ".,;:!?*")
+}
+
+// parseGitHubURL checks one candidate against the GitHub allowlist and
+// rebuilds it canonically.
+func parseGitHubURL(raw string) (parsedLink, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || u.User != nil || u.Port() != "" {
+		return parsedLink{}, false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return parsedLink{}, false
+	}
+	if u.Host != "github.com" && u.Host != "www.github.com" {
+		return parsedLink{}, false
+	}
+	// The path must be exactly what was written: no percent-encoding.
+	if u.RawPath != "" || strings.Contains(raw[:pathEnd(raw)], "%") {
+		return parsedLink{}, false
+	}
+	m := githubPathRe.FindStringSubmatch(u.Path)
+	if m == nil {
+		return parsedLink{}, false
+	}
+	owner, repo, section := strings.ToLower(m[1]), strings.ToLower(m[2]), m[3]
+	if repo == "." || repo == ".." || strings.HasSuffix(owner, "-") || strings.Contains(owner, "--") {
+		return parsedLink{}, false
+	}
+	num, ok := parseID(m[4], maxNumberDigits)
+	if !ok {
+		return parsedLink{}, false
+	}
+	// u.RawQuery is accepted but never read.
+	l := parsedLink{Owner: owner, Repo: repo, Number: num}
+	base := "https://github.com/" + owner + "/" + repo + "/"
+	switch {
+	case section == "issues":
+		l.Kind = KindIssue
+		l.URL = base + "issues/" + strconv.FormatInt(num, 10)
+	default:
+		l.Kind = KindPR
+		l.URL = base + "pull/" + strconv.FormatInt(num, 10)
+		if rid, ok := reviewID(u.EscapedFragment()); ok {
+			l.Kind = KindReview
+			l.URL += reviewFragment + strconv.FormatInt(rid, 10)
+		}
+	}
+	return l, true
+}
+
+// pathEnd is the index in raw where the query or fragment starts.
+func pathEnd(raw string) int {
+	if k := strings.IndexAny(raw, "?#"); k >= 0 {
+		return k
+	}
+	return len(raw)
+}
+
+// reviewID parses a "pullrequestreview-<digits>" fragment; any other
+// fragment is not a review (and is dropped).
+func reviewID(frag string) (int64, bool) {
+	digits, ok := strings.CutPrefix(frag, reviewPrefix)
+	if !ok {
+		return 0, false
+	}
+	for k := 0; k < len(digits); k++ {
+		if digits[k] < '0' || digits[k] > '9' {
+			return 0, false
+		}
+	}
+	return parseID(digits, maxReviewDigits)
 }
 
 // parseID parses a positive decimal id of at most maxDigits digits.
@@ -90,8 +184,4 @@ func parseID(s string, maxDigits int) (int64, bool) {
 		return 0, false
 	}
 	return n, true
-}
-
-func isWordByte(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }

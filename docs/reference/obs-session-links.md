@@ -44,14 +44,22 @@ That text is never kept.
 A link is accepted only if it matches this pattern:
 
 ```
-https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][#pullrequestreview-<id>]
+https?://(www.)?github.com/<owner>/<repo>/(pull|issues)/<number>[/<subpage>][/][?<query>][#<fragment>]
 ```
+
+A candidate URL starts at the start of the text or right after whitespace, a
+quote, an opening bracket or a JSON `\n`/`\t`/`\r` escape, and ends at the
+first whitespace, quote, bracket or backslash; trailing `.,;:!?*` is dropped.
+So a GitHub URL inside another URL (`https://evil.example/?u=https://github.com/...`)
+is never a candidate. Each candidate is parsed as a URL and must have the
+host exactly `github.com` or `www.github.com`, no user name or password, no
+port and no percent-encoding in the path; the whole path must match the
+pattern above (the sub-page is one lowercase word such as `files`).
 
 The parts must follow GitHub's naming rules. The owner is letters, digits and
 single dashes (at most 39 characters, no leading or trailing dash). The repo is
 letters, digits, `.`, `_` and `-` (at most 100 characters, not `.` or `..`).
-The number is 1 to 10 digits and greater than 0, with no letter or digit
-right after it.
+The number is 1 to 10 digits and greater than 0.
 
 The stored URL is rebuilt from the parts as
 `https://github.com/<owner>/<repo>/pull/<n>`, `.../issues/<n>`, or, for a
