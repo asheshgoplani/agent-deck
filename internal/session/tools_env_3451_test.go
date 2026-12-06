@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,7 @@ func TestIssue3451_CustomToolRestartGetsAgentDeckEnv(t *testing.T) {
 	skipIfNoTmuxBinary(t)
 	out := filepath.Join(t.TempDir(), "env.out")
 	script := filepath.Join(t.TempDir(), "envprobe")
-	body := "#!/bin/sh\nenv | grep -E '^(AGENTDECK_|PROBE_TOOL_ENV=)' >> '" + out + "'\necho '---' >> '" + out + "'\nexec sleep 600\n"
+	body := "#!/bin/sh\necho \"ARGS=$*\" >> '" + out + "'\nenv | grep -E '^(AGENTDECK_|PROBE_TOOL_ENV=)' >> '" + out + "'\necho '---' >> '" + out + "'\nexec sleep 600\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +150,11 @@ func TestIssue3451_CustomToolRestartGetsAgentDeckEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	runs := strings.Split(waitRuns(2), "---\n")
+	// The first run is the fresh start (no args), the second the respawn
+	// resuming the bound conversation: not a stale or repeated first run.
+	if !strings.HasPrefix(runs[0], "ARGS=\n") || !strings.HasPrefix(runs[1], "ARGS=--resume conv-1\n") {
+		t.Fatalf("want a fresh start then a resume respawn; got:\n%s", strings.Join(runs, "---\n"))
+	}
 	for i, run := range runs[:2] {
 		phase := []string{"start", "restart"}[i]
 		for _, want := range []string{"AGENTDECK_INSTANCE_ID=" + inst.ID + "\n", "AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n", "PROBE_TOOL_ENV=from-tools-env\n"} {
@@ -267,6 +273,18 @@ func TestIssue3451_ShellAndCustomToolShareEnv(t *testing.T) {
 	}
 	if len(names) < 4 {
 		t.Fatalf("shell launch env has only %v", names)
+	}
+	// And nothing more or twice: the same set of AGENTDECK_* names.
+	var toolNames []string
+	for _, line := range strings.Split(strings.TrimSpace(string(got)), "\n") {
+		if name, _, ok := strings.Cut(line, "="); ok {
+			toolNames = append(toolNames, name)
+		}
+	}
+	sort.Strings(names)
+	sort.Strings(toolNames)
+	if strings.Join(names, ",") != strings.Join(toolNames, ",") {
+		t.Errorf("AGENTDECK_* names differ: shell session %v, custom tool %v", names, toolNames)
 	}
 }
 
