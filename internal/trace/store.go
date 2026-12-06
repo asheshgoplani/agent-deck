@@ -3,7 +3,9 @@ package trace
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,6 +118,9 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, fmt.Errorf("trace: mkdir: %w", err)
 	}
+	if err := createPrivate(path); err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("trace: open: %w", err)
@@ -138,6 +143,29 @@ func Open(path string) (*Store, error) {
 		_ = os.Chmod(p, 0o600)
 	}
 	return s, nil
+}
+
+// createPrivate makes sure trace.db exists with mode 0600 before SQLite
+// writes to it: a new file is created 0600 (O_EXCL, so a file or link put
+// there first is never opened through), and SQLite gives its -wal and -shm
+// files the mode of the database file. An existing regular file is
+// tightened to 0600.
+func createPrivate(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		if err := f.Chmod(0o600); err != nil { // the umask may have masked less
+			f.Close()
+			return fmt.Errorf("trace: chmod: %w", err)
+		}
+		return f.Close()
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("trace: create: %w", err)
+	}
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm() != 0o600 {
+		_ = os.Chmod(path, 0o600)
+	}
+	return nil
 }
 
 // walWait bounds how long Open retries switching a file to WAL while
