@@ -113,9 +113,8 @@ var permissionFlags = []string{"agent-forwarding", "port-forwarding", "pty", "us
 // on after restrict / no-<flag> / <flag> (in order) are grants, as are
 // cert-authority and no-touch-required; verify-required is a restriction,
 // and so is "uncertain" when the parser cannot be sure how sshd reads the
-// line (options it cannot parse or past an sshd limit, a leading character
-// other than space or tab; see authorizedKey.uncertain), digesting the
-// whole raw line.
+// line (see authorizedKey.uncertain for every case), digesting the whole
+// raw line.
 func lineTokens(opts string, uncertain bool, rawLine string, key []byte) []string {
 	perm := map[string]bool{}
 	for _, f := range permissionFlags {

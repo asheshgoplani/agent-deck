@@ -10,9 +10,10 @@ import (
 )
 
 // Fail-safe rule: a line the parser is not certain sshd reads the same way
-// (a leading character other than space or tab, an sshd limit exceeded,
-// options it cannot parse) makes the key's forced state unknown, any change
-// to such a key alerts high (never info), and it never shadows later lines.
+// (see authorizedKey.uncertain: among others a byte outside printable
+// ASCII/space/tab, an sshd limit exceeded, options it cannot parse) makes
+// the key's forced state unknown, any change to such a key alerts high
+// (never info), and it never shadows later lines.
 func TestUncertainLinesFailSafe(t *testing.T) {
 	k := "ssh-ed25519 " + edBlob
 	manyEnv := "no-pty"
