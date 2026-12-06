@@ -42,11 +42,14 @@ same string `ssh-keygen -l` prints.
 sshd picks when it cannot be sure how sshd reads a line. A line is
 *uncertain* when it has:
 
-- a leading character other than space or tab (sshd skips only those; `\v`,
-  `\f`, `\r`, U+00A0, U+0085 and other white space are part of what it parses);
-- trailing white space other than ASCII (U+00A0, U+0085, U+2028, U+3000 and
-  the like): the parser trims it, but sshd splits fields only on space and tab
-  and its base64 decoder fails on those bytes, so it may reject the line;
+- any byte, anywhere in the line, other than printable ASCII (0x21-0x7E),
+  space or tab: a control byte (`\r`, `\v`, `\f`, NUL, escape and the rest),
+  DEL, or any non-ASCII byte (UTF-8 white space such as U+00A0, U+0085,
+  U+2028, U+3000, or an accented letter in a comment). This covers leading and
+  trailing white space other than space and tab. Fields are split only on
+  space and tab and no Unicode-aware trimming is done; such a line is still
+  parsed leniently (ASCII white space trimmed from its ends, `\r`, `\v`, `\f`
+  skipped inside the blob, nothing after a NUL) so its key is listed, not hidden;
 - options the parser cannot parse or validate (an unknown option, a bad
   value, a doubled `command=`/`from=`/`principals=`, more than one `tunnel=`, the same
   `environment=` name twice, a service-name or 0 port; sshd keeps the first or

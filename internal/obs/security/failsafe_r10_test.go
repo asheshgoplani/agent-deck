@@ -26,19 +26,23 @@ func certainByteClass(s string) bool {
 func TestOutsideByteAnywhereIsUncertain(t *testing.T) {
 	half := len(edBlob) / 2
 	positions := map[string]func(b string) string{
-		"lead":                 func(b string) string { return b + "restrict,port-forwarding ssh-ed25519 " + edBlob + " c" },
-		"after leading space":  func(b string) string { return " \t" + b + "restrict,port-forwarding ssh-ed25519 " + edBlob + " c" },
-		"inside options":       func(b string) string { return "restrict,port-for" + b + "warding ssh-ed25519 " + edBlob + " c" },
-		"inside quoted option": func(b string) string { return `restrict,port-forwarding,command="a` + b + `b" ssh-ed25519 ` + edBlob + " c" },
+		"lead":                func(b string) string { return b + "restrict,port-forwarding ssh-ed25519 " + edBlob + " c" },
+		"after leading space": func(b string) string { return " \t" + b + "restrict,port-forwarding ssh-ed25519 " + edBlob + " c" },
+		"inside options":      func(b string) string { return "restrict,port-for" + b + "warding ssh-ed25519 " + edBlob + " c" },
+		"inside quoted option": func(b string) string {
+			return `restrict,port-forwarding,command="a` + b + `b" ssh-ed25519 ` + edBlob + " c"
+		},
 		"between options and type": func(b string) string {
 			return "restrict,port-forwarding " + b + "ssh-ed25519 " + edBlob + " c"
 		},
 		"between type and blob": func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + b + edBlob + " c" },
-		"inside base64":         func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob[:half] + b + edBlob[half:] + " c" },
-		"after blob":            func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + b },
-		"inside comment":        func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + " co" + b + "mment" },
-		"trailing":              func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + " c" + b },
-		"trailing after space":  func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + " c " + b },
+		"inside base64": func(b string) string {
+			return "restrict,port-forwarding ssh-ed25519 " + edBlob[:half] + b + edBlob[half:] + " c"
+		},
+		"after blob":           func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + b },
+		"inside comment":       func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + " co" + b + "mment" },
+		"trailing":             func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + " c" + b },
+		"trailing after space": func(b string) string { return "restrict,port-forwarding ssh-ed25519 " + edBlob + " c " + b },
 	}
 	k := "ssh-ed25519 " + edBlob
 	before := parseKeyed([]byte("restrict,port-forwarding "+k+" c\n"), "~/.ssh/authorized_keys")
@@ -53,9 +57,22 @@ func TestOutsideByteAnywhereIsUncertain(t *testing.T) {
 					return
 				}
 				after := parseKeyed([]byte(line+"\n"+k+"\n"), "~/.ssh/authorized_keys")
-				got := upsertTwice(t, before, after)
-				if len(got) != 1 || got[0].Severity != SeverityHigh || got[0].Change != ChangeWidened {
-					t.Fatalf("want one high widened alert, got %+v", got)
+				// The real key must alert high as widened; any other key a
+				// cut line yields (a NUL inside the blob) is new, so high too.
+				var real int
+				for _, s := range upsertTwice(t, before, after) {
+					if s.Severity != SeverityHigh {
+						t.Fatalf("every alert must be high, got %+v", s)
+					}
+					if s.Key == fingerprint(edRaw) {
+						if s.Change != ChangeWidened {
+							t.Fatalf("the key must be widened, got %+v", s)
+						}
+						real++
+					}
+				}
+				if real != 1 {
+					t.Fatalf("want the key's widened alert")
 				}
 			})
 		}

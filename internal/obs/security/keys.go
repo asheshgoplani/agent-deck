@@ -378,25 +378,15 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 // (a file sshd with StrictModes may refuse) makes every line uncertain.
 func mergeAuthorizedKeysFile(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte, skippable bool) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
+		// sshd skips space and tab, then a comment or an empty line.
+		if line := strings.TrimLeft(raw, " \t"); line == "" || line[0] == '#' {
 			continue
 		}
-		e, ok := parseAuthorizedKeyLine(line)
+		e, ok := parseAuthorizedKeyLine(raw)
 		if !ok {
 			continue
 		}
-		// sshd skips only spaces and tabs before a line; any other leading
-		// white space (\v, \f, \r, U+00A0, U+0085) is part of what it
-		// parses, so this parser cannot be sure it reads the line the same.
-		if afterTabs := strings.TrimLeft(raw, " \t"); strings.TrimLeftFunc(afterTabs, unicode.IsSpace) != afterTabs || skippable {
-			e.uncertain = true
-		}
-		// The parser trims Unicode white space from the end too, but sshd
-		// splits fields only on space and tab and its base64 decoder skips
-		// only ASCII white space: a line ending in other white space
-		// (U+00A0, U+0085, U+3000, ...) may be rejected by sshd.
-		if tail := raw[len(strings.TrimRightFunc(raw, unicode.IsSpace)):]; strings.Trim(tail, " \t\n\v\f\r") != "" {
+		if skippable {
 			e.uncertain = true
 		}
 		st, dup := index[e.fingerprint]
@@ -483,9 +473,41 @@ type authorizedKey struct {
 // line for the same key (see mergeAuthorizedKeys). Rejecting more, e.g. by
 // full key validation, would risk hiding a key sshd accepts.
 func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
+	// Byte-class rule: the line is certain only when every byte is
+	// printable ASCII, space or tab. Any other byte (a control byte such as
+	// \r, \v, \f or NUL, DEL, any non-ASCII byte) is somewhere sshd may read
+	// differently, so the line is uncertain. It is still parsed leniently
+	// (ASCII white space trimmed, the blob read past it) so a key is listed
+	// rather than hidden.
+	outside := !printableASCIILine(line)
 	// sshd reads each line as a C string: nothing after a NUL counts.
 	line, _, _ = strings.Cut(line, "\x00")
-	line = strings.TrimSpace(line)
+	line = strings.Trim(line, asciiSpace)
+	k, ok := parseAuthorizedKeyFields(line)
+	if ok && outside {
+		k.uncertain = true
+	}
+	return k, ok
+}
+
+// asciiSpace is the white space trimmed from a line's ends: ASCII only,
+// never Unicode white space.
+const asciiSpace = " \t\n\v\f\r"
+
+// printableASCIILine reports whether every byte of s is printable ASCII
+// (0x21-0x7E), space or tab.
+func printableASCIILine(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c != ' ' && c != '\t' && (c < 0x21 || c > 0x7e) {
+			return false
+		}
+	}
+	return true
+}
+
+// parseAuthorizedKeyFields parses a trimmed line: a key alone, or options
+// then a key.
+func parseAuthorizedKeyFields(line string) (authorizedKey, bool) {
 	if k, ok := parseKeyFields(line); ok {
 		k.optsValid = true
 		return k, true
@@ -945,7 +967,7 @@ func splitOptions(line string) (string, string) {
 // (option names are case-insensitive, as in sshd).
 func hasForcedCommand(opts string) bool {
 	for _, opt := range splitOptionList(opts) {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt)), "command=") {
+		if strings.HasPrefix(strings.ToLower(strings.Trim(opt, " \t")), "command=") {
 			return true
 		}
 	}
