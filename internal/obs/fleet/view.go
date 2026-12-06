@@ -90,8 +90,9 @@ const InvalidFileName = "(invalid-name)"
 var fileNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json$`)
 
 // LoadDir reads every "*.json" entry directly in dir as a snapshot. A
-// missing dir is an empty fleet. dir itself must not be a symlink (a
-// RejectError otherwise); it is opened once and every entry is opened
+// missing dir is an empty fleet. dir itself must not be a symlink, must be
+// owned by this user and not writable by group or others (a RejectError
+// otherwise); it is opened once and every entry is opened
 // relative to it without following a symlink. Subdirectories and dot
 // files are skipped. A symlinked, non-regular, foreign-owned, group- or
 // world-accessible, oversized or invalid file is a LoadProblem with a
@@ -113,6 +114,19 @@ func LoadDir(dir string) ([]*Snapshot, []LoadProblem, error) {
 	}
 	d := os.NewFile(uintptr(dfd), dir)
 	defer d.Close()
+	// Only a directory no one else can change is trusted: another user who
+	// can write it could delete, rename or link files and make a box
+	// vanish from the view.
+	info, err := d.Stat()
+	if err != nil {
+		return nil, nil, reject(ReasonUnreadable)
+	}
+	if !ownedByMe(info) {
+		return nil, nil, reject(ReasonWrongOwner)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return nil, nil, reject(ReasonBadPermissions)
+	}
 	entries, err := d.ReadDir(-1)
 	if err != nil {
 		return nil, nil, reject(ReasonUnreadable)

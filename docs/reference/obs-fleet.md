@@ -191,7 +191,8 @@ reason (`local_build_failed`, or the allow-list's reason); a cached
 - This box's live record wins over a copy of itself in the directory
   (same box name and profile); the copy is not counted twice.
 - The directory must not be a symlink (`stats --fleet` exits 1 with reason
-  `symlink`). It is opened once and every file is opened relative to it
+  `symlink`), must be owned by this user (`wrong_owner`) and must not be
+  writable by group or others (`bad_permissions`). It is opened once and every file is opened relative to it
   without following a symlink. Files that cannot be used (a symlink, not a
   regular file, owned by another user, readable or writable by group or
   others, larger than 16 MiB, or failing the allow-list) are listed under
