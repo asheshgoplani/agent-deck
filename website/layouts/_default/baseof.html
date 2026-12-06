@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{{- $eaOrigin := partial "early-access-origin.html" . }}
+{{- $send := cond (eq $eaOrigin "") "'self'" (printf "'self' %s" $eaOrigin) }}
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; connect-src {{ $send }}; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action {{ $send }}">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+{{- $title := cond .IsHome (printf "%s — Run all your coding agents side by side, on your own machines" site.Title) (printf "%s · %s" .Title site.Title) }}
+{{- $desc := "" }}
+{{- with .Params.description }}{{ $desc = . }}{{ else }}{{ $desc = site.Params.description }}{{ end }}
+<title>{{ $title }}</title>
+<meta name="description" content="{{ $desc }}">
+<link rel="canonical" href="{{ .Permalink }}">
+<meta property="og:type" content="{{ if eq .Section "notes" }}{{ if .IsPage }}article{{ else }}website{{ end }}{{ else }}website{{ end }}">
+<meta property="og:title" content="{{ $title }}">
+<meta property="og:description" content="{{ $desc }}">
+<meta property="og:url" content="{{ .Permalink }}">
+<meta property="og:image" content="{{ "img/tui.png" | absURL }}">
+<meta name="theme-color" content="#0e1118">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/syntax.css">
+</head>
+<body class="{{ if .IsHome }}home{{ else if eq .Section "notes" }}editorial{{ else }}doc{{ end }}">
+<a class="skip" href="#main">Skip to content</a>
+{{ partial "header.html" . }}
+{{ block "main" . }}{{ end }}
+{{ partial "footer.html" . }}
+{{- if .IsHome }}
+<script src="/site.js" defer></script>
+{{- end }}
+</body>
+</html>

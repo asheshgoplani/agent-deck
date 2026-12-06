@@ -111,7 +111,13 @@ func ledgerDeliveryReason(sendErr error) string {
 // send: not a machine wake line (the daemon's nudges carry
 // session.MachineSendEnv, and are wake records already).
 func ledgerSendAllowed() bool {
-	return os.Getenv(session.MachineSendEnv) != "1"
+	return !machineWakeSend()
+}
+
+// machineWakeSend reports whether this `session send` is a wake line
+// agent-deck itself runs (the daemon's nudges carry session.MachineSendEnv).
+func machineWakeSend() bool {
+	return os.Getenv(session.MachineSendEnv) == "1"
 }
 
 // launchKickoffTagInputs is what tagLaunchKickoff decides on.

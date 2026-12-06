@@ -2,9 +2,8 @@ name: Issue Intake
 
 # Auto-labels newly opened issues so nothing sits unlabeled and invisible to
 # the drain sweeps (#2128). Only issues with zero labels are touched: they get
-# "triage" plus one advisory type label from the same keyword heuristic that
-# issue-notify.yml uses. Labels are only ever added, never removed, and no
-# comment is posted.
+# "triage" plus one advisory type label from a keyword heuristic. Labels are
+# only ever added, never removed, and no comment is posted.
 
 on:
   issues:
@@ -37,7 +36,7 @@ jobs:
               return;
             }
 
-            // Type heuristic: keep identical to issue-notify.yml so both agree.
+            // Type heuristic from title, body and labels.
             const labels = existing.map(l => l.toLowerCase());
             const titleLower = issue.title.toLowerCase();
             const bodyLower = (issue.body || '').toLowerCase();

@@ -149,8 +149,8 @@ Not in P1 (notes):
   hooks already installed; `notify` carries the text).
 - Gemini, Cursor, Hermes and OpenCode producers: specified (matrix
   rows), not enabled. No installed file of theirs changes in this PR.
-- Dropped from the research row, for later: a `tools/replay2469` run
-  against the ledger, Cursor transcript roots in `ValidateTranscriptPath`,
+- Dropped from the research row, for later: replaying the #2469 turn
+  classifier against the ledger, Cursor transcript roots in `ValidateTranscriptPath`,
   and fswatch on the spool (the daemon polls; its interval is seconds).
 - Claude classification and the inbox differ only where the inbox path
   sees something the spool does not carry: a flip into the error status and

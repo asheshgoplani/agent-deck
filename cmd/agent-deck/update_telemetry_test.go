@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -83,7 +84,7 @@ func TestRunUnattendedUpdate_RecordsUpdateEvent(t *testing.T) {
 			grantTelemetryForTest(t, "1.16.5")
 			h := newUnattendedHarness(t, availableInfo())
 			h.deps.trigger = tc.trigger
-			h.deps.install = func(string) error { return tc.installErr }
+			h.deps.install = func(string, *update.FlipRecorder) error { return tc.installErr }
 			require.Equal(t, tc.exit, runUnattendedUpdate(h.deps))
 
 			evs := spooledEvents(t, "update")
@@ -111,9 +112,9 @@ func TestRunUnattendedUpdate_NoInstallNoUpdateEvent(t *testing.T) {
 
 func TestRecordUpdateAttempt(t *testing.T) {
 	grantTelemetryForTest(t, "1.16.25")
-	require.NoError(t, recordUpdateAttempt("1.16.25", "1.16.26", telemetry.UpdateManual, "manual", func() error { return nil }))
+	require.NoError(t, recordUpdateAttempt("1.16.25", "1.16.26", telemetry.UpdateManual, "manual", func(*update.FlipRecorder) error { return nil }))
 	boom := errors.New("boom")
-	require.ErrorIs(t, recordUpdateAttempt("1.16.25", "1.16.26", telemetry.UpdateManual, "manual", func() error { return boom }), boom)
+	require.ErrorIs(t, recordUpdateAttempt("1.16.25", "1.16.26", telemetry.UpdateManual, "manual", func(*update.FlipRecorder) error { return boom }), boom)
 
 	evs := spooledEvents(t, "update")
 	require.Len(t, evs, 2)

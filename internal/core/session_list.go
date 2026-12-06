@@ -16,7 +16,7 @@ type SessionListIn struct {
 	Profile           string `json:"profile" doc:"Profile to list; ignored with all_profiles"`
 	AllProfiles       bool   `json:"all_profiles,omitempty" doc:"List every profile"`
 	IncludeSuperseded bool   `json:"include_superseded,omitempty" doc:"Include archived source rows retained for cross-harness recovery"`
-	LiveStatus        bool   `json:"live_status,omitempty" doc:"Refresh status and fill the live fields (status, substate, viewers, model); single profile only"`
+	LiveStatus        bool   `json:"live_status,omitempty" doc:"Refresh status and fill the live fields (status, substate, viewers, model); per profile with all_profiles"`
 	ExcludeArchived   bool   `json:"exclude_archived,omitempty" doc:"Skip archived sessions before any status work or encoding"`
 }
 
@@ -103,7 +103,7 @@ type SessionRow struct {
 
 func sessionList(ctx context.Context, in SessionListIn) (SessionListOut, error) {
 	if in.AllProfiles {
-		return listAllProfiles(in)
+		return listAllProfiles(ctx, in)
 	}
 	storage, err := session.NewStorageWithProfile(in.Profile)
 	if err != nil {
@@ -113,10 +113,21 @@ func sessionList(ctx context.Context, in SessionListIn) (SessionListOut, error) 
 	if err != nil {
 		return SessionListOut{}, &Error{Code: CodeStorage, Message: fmt.Sprintf("failed to load sessions: %v", err), Cause: err}
 	}
+	rows, stats := profileSessionRows(ctx, storage, storage.Profile(), instances, in)
+	return SessionListOut{Profile: storage.Profile(), Sessions: rows, Stats: stats}, nil
+}
+
+// profileSessionRows is the listing of one loaded profile: the visible rows
+// (minus archived ones with exclude_archived), with the live status pass when
+// in.LiveStatus is set. The single-profile and the all-profiles listings both
+// build their rows here, so a row of `list --all --json` has the same fields
+// and the same status as the row `-p <profile> list --json` prints. stats is
+// nil when no status pass ran.
+func profileSessionRows(ctx context.Context, storage *session.Storage, profile string, instances []*session.Instance, in SessionListIn) ([]SessionRow, *session.ListStats) {
 	if !in.IncludeSuperseded {
 		instances = session.VisibleInstances(instances)
 	}
-	out := SessionListOut{Profile: storage.Profile(), Sessions: []SessionRow{}}
+	rows := []SessionRow{}
 	// all keeps archived rows for parent-path recovery; only listed rows get
 	// a status pass (#3089).
 	all := instances
@@ -124,14 +135,14 @@ func sessionList(ctx context.Context, in SessionListIn) (SessionListOut, error) 
 		instances = session.FilterInstancesByArchive(instances, false)
 	}
 	if len(instances) == 0 {
-		return out, nil
+		return rows, nil
 	}
 	transcripts := session.ListedTranscriptPaths(instances)
 	if !in.LiveStatus {
 		for _, inst := range instances {
-			out.Sessions = append(out.Sessions, staticSessionRow(inst, all, out.Profile, transcripts))
+			rows = append(rows, staticSessionRow(inst, all, profile, transcripts))
 		}
-		return out, nil
+		return rows, nil
 	}
 
 	// Warm the pane-title cache and hook statuses so the listing reports the
@@ -141,17 +152,16 @@ func sessionList(ctx context.Context, in SessionListIn) (SessionListOut, error) 
 	skipsBefore := tmux.CaptureBatchSkips()
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
-	out.Sessions = liveSessionRows(ctx, out.Profile, instances, all, cached, transcripts, ReadStatusStamps(storage))
+	rows = liveSessionRows(ctx, profile, instances, all, cached, transcripts, ReadStatusStamps(storage))
 	elapsed := time.Since(started)
 	tmuxCalls := tmux.SubprocessStarts() - tmuxBefore
 	health.RecordStatusPass(elapsed, len(instances), tmuxCalls)
-	out.Stats = &session.ListStats{
+	return rows, &session.ListStats{
 		StatusPassMS:    elapsed.Milliseconds(),
 		TmuxCalls:       tmuxCalls,
 		Sessions:        len(instances),
 		CapturesSkipped: tmux.CaptureBatchSkips() - skipsBefore,
 	}
-	return out, nil
 }
 
 // staticSessionRow fills the stored fields only; no tmux or pane access.
@@ -196,6 +206,8 @@ func LiveSessionRows(ctx context.Context, profile string, instances, all []*sess
 // are recovered from; instances may be a subset of it.
 func liveSessionRows(ctx context.Context, profile string, instances, all []*session.Instance, cached map[*session.Instance]bool, transcripts map[*session.Instance]string, stamps map[string]statedb.StatusStamp) []SessionRow {
 	rows := make([]SessionRow, len(instances))
+	// One config.toml check for the whole listing (session.HoldUserConfig).
+	defer session.HoldUserConfig()()
 	viewers := session.ViewersByTmuxSession(ctx, instances)
 	var pass session.StatusUpdatePass
 	for i, inst := range instances {
@@ -298,9 +310,11 @@ func listedStatusSource(inst *session.Instance, cached bool) string {
 	return "live"
 }
 
-// listAllProfiles loads every profile's stored rows. A profile that fails to
-// open or load is skipped, as the CLI always did, but still counted.
-func listAllProfiles(in SessionListIn) (SessionListOut, error) {
+// listAllProfiles lists every profile with the single-profile row builder
+// (profileSessionRows), live status included when in.LiveStatus is set. A
+// profile that fails to open or load is skipped, as the CLI always did, but
+// still counted.
+func listAllProfiles(ctx context.Context, in SessionListIn) (SessionListOut, error) {
 	profiles, err := session.ListProfiles()
 	if err != nil {
 		return SessionListOut{}, &Error{Code: CodeStorage, Message: fmt.Sprintf("failed to list profiles: %v", err), Cause: err}
@@ -315,18 +329,8 @@ func listAllProfiles(in SessionListIn) (SessionListOut, error) {
 		if err != nil {
 			continue
 		}
-		if !in.IncludeSuperseded {
-			instances = session.VisibleInstances(instances)
-		}
-		all := instances
-		if in.ExcludeArchived {
-			instances = session.FilterInstancesByArchive(instances, false)
-		}
-		transcripts := session.ListedTranscriptPaths(instances)
-		ps := ProfileSessions{Profile: name, Sessions: make([]SessionRow, 0, len(instances))}
-		for _, inst := range instances {
-			ps.Sessions = append(ps.Sessions, staticSessionRow(inst, all, name, transcripts))
-		}
+		rows, _ := profileSessionRows(ctx, storage, name, instances, in)
+		ps := ProfileSessions{Profile: name, Sessions: rows}
 		out.Profiles = append(out.Profiles, ps)
 	}
 	return out, nil

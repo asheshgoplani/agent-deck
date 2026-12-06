@@ -692,12 +692,11 @@ func getCodexConfigPath() string {
 }
 
 // writeCodexConfig replaces config.toml atomically, so a crash can't leave it
-// torn. It keeps the file's mode (0644 for a new file) and, like os.WriteFile,
-// refuses a file the user can't write: the rename would otherwise replace it.
+// torn. It keeps the file at 0600 or stricter (0600 for a new file) and, like
+// os.WriteFile, refuses a file the user can't write: the rename would
+// otherwise replace it.
 func writeCodexConfig(configPath, content string) {
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(configPath); err == nil {
-		mode = info.Mode().Perm()
+	if _, err := os.Stat(configPath); err == nil {
 		f, err := os.OpenFile(configPath, os.O_WRONLY, 0)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing codex config: %v\n", err)
@@ -709,7 +708,7 @@ func writeCodexConfig(configPath, content string) {
 		fmt.Fprintf(os.Stderr, "Error creating codex config dir: %v\n", err)
 		exitCLI(1)
 	}
-	if err := atomicfile.WriteFileDurable(configPath, []byte(content), mode); err != nil {
+	if err := atomicfile.WritePrivate(configPath, []byte(content)); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing codex config: %v\n", err)
 		exitCLI(1)
 	}

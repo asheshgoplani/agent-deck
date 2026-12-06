@@ -10,7 +10,7 @@ Options:
   -dry-run
     	With --install-timer/--ensure-timer/--uninstall-timer: print the files and commands, execute nothing
   -ensure-timer
-    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] manage_timer
+    	Install or heal the update timer only where none is active (what unattended runs, the daemon and remote update do); honours [updates] check_enabled and manage_timer
   -install-timer
     	Install the daily unattended update timer (launchd on macOS, systemd --user on Linux), rewrite a stale one, migrate a legacy agentdeck-autoupdate unit; an active current timer is left alone
   -json

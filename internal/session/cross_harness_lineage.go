@@ -14,20 +14,18 @@ const (
 // the forward-compatible tool_data extras zone. It deliberately records IDs
 // only: no transcript, prompt, account material, or native metadata is copied.
 func WriteCrossHarnessLineageToToolData(td json.RawMessage, supersededBy, supersedes string) json.RawMessage {
-	fields := map[string]json.RawMessage{}
-	_ = json.Unmarshal(td, &fields)
+	return editToolData(td, func(m toolDataFields) bool { return applyCrossHarnessLineage(m, supersededBy, supersedes) })
+}
+
+func applyCrossHarnessLineage(m toolDataFields, supersededBy, supersedes string) bool {
 	for key, value := range map[string]string{
 		crossHarnessSupersededByKey: strings.TrimSpace(supersededBy),
 		crossHarnessSupersedesKey:   strings.TrimSpace(supersedes),
 	} {
 		encoded, _ := json.Marshal(value)
-		fields[key] = encoded
+		m[key] = encoded
 	}
-	encoded, err := json.Marshal(fields)
-	if err != nil {
-		return td
-	}
-	return encoded
+	return true
 }
 
 func readCrossHarnessLineage(td json.RawMessage, key string) string {
