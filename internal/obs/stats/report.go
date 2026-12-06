@@ -16,7 +16,11 @@
 // window, rendered "n/a" (never "0" or "$0").
 package stats
 
-import "time"
+import (
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/coverage"
+)
 
 // SchemaV1 is the value of Report.Schema for this layout. Fields may be
 // added within v1 (consumers must ignore unknown fields); a rename, removal
@@ -54,6 +58,13 @@ type Report struct {
 	Totals      Totals          `json:"totals"`
 	Costs       CostBreakdown   `json:"costs"`
 	Status      StatusBreakdown `json:"status"`
+	// Security is the stored host security signals of the profile's
+	// trace.db; nil when it has none (no trace.db, or one from before
+	// schema v2).
+	Security *Security `json:"security,omitempty"`
+	// Harnesses is the capture coverage of every harness (what each one
+	// can report) and how many of the report's sessions use it.
+	Harnesses []HarnessCoverage `json:"harnesses,omitempty"`
 }
 
 // Filter selects the sessions of a report. Empty lists match everything.
@@ -79,6 +90,12 @@ type Sources struct {
 	StatusHistory bool `json:"status_history"`
 	CostEvents    bool `json:"cost_events"`
 	Quota         bool `json:"quota"`
+	// TraceDB: the profile's trace.db exists and was read.
+	TraceDB bool `json:"trace_db"`
+	// SecuritySignals: trace.db has the security signal table.
+	SecuritySignals bool `json:"security_signals"`
+	// SessionLinks: trace.db has the session link and error tables.
+	SessionLinks bool `json:"session_links"`
 }
 
 // Session is the per-session record (MASTER-PLAN section 4, local part).
@@ -107,6 +124,87 @@ type Session struct {
 	Limit        *Limit     `json:"limit,omitempty"`
 	// History is nil when the state.db has no status_history table.
 	History *History `json:"history,omitempty"`
+	// Links are the GitHub pull request, issue and review links seen in
+	// the session's transcript (rebuilt from owner, repo and number).
+	Links []Link `json:"links,omitempty"`
+	// Errors are the error kinds the session's transcript recorded, with
+	// counts. Kinds only, never the message.
+	Errors []ErrorCount `json:"errors,omitempty"`
+}
+
+// Link is one GitHub link of a session.
+type Link struct {
+	Kind      string    `json:"kind"`
+	Owner     string    `json:"owner"`
+	Repo      string    `json:"repo"`
+	Number    int64     `json:"number"`
+	URL       string    `json:"url"`
+	FirstSeen time.Time `json:"first_seen"`
+}
+
+// ErrorCount is how often one error kind occurred in a session.
+type ErrorCount struct {
+	Kind    string    `json:"kind"`
+	Count   int64     `json:"count"`
+	FirstAt time.Time `json:"first_at"`
+	LastAt  time.Time `json:"last_at"`
+}
+
+// Security is the host security block: metadata only (kinds, keys such as
+// a key fingerprint or "tcp4/any/22", severities, times), never content.
+type Security struct {
+	// Live is true when this report's run probed the host (`stats
+	// security`); false when it only read the stored signals.
+	Live bool `json:"live"`
+	// LastRunAt is when the probes last ran; nil when they never did.
+	LastRunAt *time.Time `json:"last_run_at,omitempty"`
+	// Counts are the signals the latest run saw, per severity.
+	Counts SecurityCounts `json:"counts"`
+	// Unsafe are the high signals first seen after the baseline run and
+	// within the alert window that are still present (logins, which are
+	// one point in time, count for the whole window).
+	Unsafe []SecuritySignal `json:"unsafe"`
+	// New are the changes this run found (new, raised, widened,
+	// reappeared ...); only when Live.
+	New []SecuritySignal `json:"new,omitempty"`
+	// Signals are what the latest run saw, highest severity first.
+	Signals []SecuritySignal `json:"signals"`
+	// Probes say which probes ran; only when Live.
+	Probes []SecurityProbe `json:"probes,omitempty"`
+	// FailedLogins is the failed-login count of a live run; nil when not
+	// live or not readable.
+	FailedLogins *int `json:"failed_logins,omitempty"`
+}
+
+// SecurityCounts counts signals per severity.
+type SecurityCounts struct {
+	High int `json:"high"`
+	Warn int `json:"warn"`
+	Info int `json:"info"`
+}
+
+// SecuritySignal is one stored signal, without its metadata blob.
+type SecuritySignal struct {
+	Kind      string    `json:"kind"`
+	Key       string    `json:"key"`
+	Severity  string    `json:"severity"`
+	Change    string    `json:"change,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastSeen  time.Time `json:"last_seen"`
+}
+
+// SecurityProbe is the outcome of one probe of a live run.
+type SecurityProbe struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// HarnessCoverage is one harness's capture mode per signal (from
+// internal/obs/coverage) and how many sessions of the report use it.
+type HarnessCoverage struct {
+	coverage.Row
+	Sessions int `json:"sessions"`
 }
 
 // Usage is token use and its priced estimate in two windows. Known is false

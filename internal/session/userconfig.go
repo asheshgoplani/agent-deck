@@ -6860,7 +6860,33 @@ type ObservabilitySettings struct {
 	// except each live session's newest row. 0 or unset means 30; a negative
 	// value turns pruning off.
 	StatusHistoryDays int `toml:"status_history_days,omitzero"`
+	// SecurityDays is how many days a security signal (trace.db
+	// obs_security_signal) is kept after it was last seen. 0 or unset means
+	// 90; a negative value turns pruning off.
+	SecurityDays int `toml:"security_days,omitzero"`
+	// LinksDays is how many days session PR/review links and error counts
+	// (trace.db obs_session_link, obs_session_error) are kept. 0 or unset
+	// means 90; a negative value turns pruning off.
+	LinksDays int `toml:"links_days,omitzero"`
+	// TraceDays is how many days of trace spans and events (trace.db) are
+	// kept. 0 or unset means 30; a negative value turns pruning off.
+	TraceDays int `toml:"trace_days,omitzero"`
+	// SecurityAlertHours is how long a new high security signal shows as
+	// UNSAFE at the top of `agent-deck stats`. 0 or unset means 24.
+	SecurityAlertHours int `toml:"security_alert_hours,omitzero"`
 }
+
+// GetSecurityDays returns the security signal retention in days. (red stub)
+func (o ObservabilitySettings) GetSecurityDays() int { return 0 }
+
+// GetLinksDays returns the link/error retention in days. (red stub)
+func (o ObservabilitySettings) GetLinksDays() int { return 0 }
+
+// GetTraceDays returns the trace span/event retention in days. (red stub)
+func (o ObservabilitySettings) GetTraceDays() int { return 0 }
+
+// GetSecurityAlertHours returns the UNSAFE alert window in hours. (red stub)
+func (o ObservabilitySettings) GetSecurityAlertHours() int { return 0 }
 
 // GetStatusHistoryDays returns the status history retention in days: 30 when
 // unset, 0 (keep everything) when negative.

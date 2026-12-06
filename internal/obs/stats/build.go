@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/obs/security"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
@@ -50,6 +51,23 @@ type Options struct {
 	Quota QuotaFunc
 	// Sections overrides DefaultSections (tests and later slices).
 	Sections []Section
+	// TraceDB is the profile's trace.db, opened read-only. Nil means the
+	// profile has none: the security, links and errors parts are empty.
+	TraceDB *sql.DB
+	// SecurityAlertWindow is how long a new high security signal counts as
+	// unsafe (default 24h).
+	SecurityAlertWindow time.Duration
+	// LiveSecurity is the result of a probe run made just before Build
+	// (`stats security`); nil on every other path, which only reads.
+	LiveSecurity *LiveSecurity
+}
+
+// LiveSecurity is one probe run's outcome, already stored in trace.db.
+type LiveSecurity struct {
+	// Fresh are the signals the run reported as changed.
+	Fresh        []security.Signal
+	Probes       []security.ProbeStatus
+	FailedLogins security.Count
 }
 
 // Section is the extension point of the record. Each section fills its part
