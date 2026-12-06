@@ -274,7 +274,7 @@ const sshTunIDMax = 0x7fffffff - 2
 // validExpiryTime mirrors parse_absolute_time: YYYYMMDD, YYYYMMDDHHMM or
 // YYYYMMDDHHMMSS, optionally followed by Z, and a real date and time.
 func validExpiryTime(v string) bool {
-	v = strings.TrimSuffix(strings.TrimSuffix(v, "Z"), "z")
+	v = strings.TrimSuffix(v, "Z")
 	layout := map[int]string{8: "20060102", 12: "200601021504", 14: "20060102150405"}[len(v)]
 	if layout == "" {
 		return false
