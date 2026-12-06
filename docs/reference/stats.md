@@ -14,7 +14,12 @@ merged) are described in the [fleet reference](obs-fleet.md).
 
 Read-only, except `stats security` and `stats collect`. Opens the profile's `state.db` and
 `trace.db` with read-only, `query_only` handles (never creating either) and
-reads the quota cache from disk. No network, no tmux. A profile with no
+reads the quota cache from disk. No network. Each session's status is the
+one `agent-deck status` and `list --json` report: resolved now from tmux
+and the hook files (tmux is only queried, nothing is written), because the
+status stored in `state.db` is only as fresh as its last writer (the TUI,
+the notify daemon, a lifecycle command) and goes stale when none of them
+runs. When tmux is missing the stored status is shown. A profile with no
 `state.db` yet gives an empty record (exit 0); one with no `trace.db`, or a
 `trace.db` from before schema v2, has no security, link or error data.
 
@@ -84,7 +89,11 @@ or `trace.db` cannot be read (or, for `stats security`, written).
 The web server (`agent-deck web`) serves the same JSON record for its
 profile at `GET /api/stats`, behind the same auth as `/api/costs/*` (bearer
 token or signed-in cookie; never a query-string token; 401 without it). Only
-`GET`; other methods get 405. It never probes. Query parameters mirror the
+`GET`. A `POST`, `PUT`, `PATCH` or `DELETE` passes the server's cross-origin
+guard first: when a token is set and the request carries no matching
+`Origin` or `Referer`, it gets 403 (`CROSS_ORIGIN_BLOCKED`); one that passes
+the guard gets 405. It never probes. The status of each session is the one
+`/api/menu` shows (the same snapshot, so no tmux beyond a menu refresh). Query parameters mirror the
 flags: `tool`, `group`, `account`, `status` (comma-separated), `all`
 (`1`/`true`) and `since` (`30m`, `24h`, `7d`); a bad value is a 400. Without a
 stats source (a server built without one) the answer is 503.
@@ -131,7 +140,7 @@ replaced by `[redacted]` (the trace scrubber).
 | `account` | string, optional | named account slot; empty for a session on the default login |
 | `project_path` | string | project directory |
 | `status` | string | `waiting`, `error`, `running`, `starting`, `queued`, `idle`, `stopped` |
-| `status_since` | time, optional | when the status last changed |
+| `status_since` | time, optional | when the status last changed; absent when the live status differs from the stored one (when it changed is unknown) |
 | `substate` | string, optional | last observed substate (for example a permission prompt) |
 | `description` | string, optional | auto-name task description |
 | `working_on` | string | description (or title), then substate in parentheses, then `on <branch>`; metadata only, never prompt text |
@@ -188,7 +197,9 @@ A Claude session with no account slot reads the cache of the default login
 local midnight, largest first. Time before the first row today goes to the
 last status before midnight (from status history within 7 days, else from
 `status_changes` when the session's status last changed before midnight);
-when neither is known it is left out. Status history timestamps may be Unix
+when neither is known it is left out. When the live status differs from
+the stored one, the time after the last stored change is left out too: the
+stored status ended then, at an unknown time. Status history timestamps may be Unix
 seconds or milliseconds, even mixed in one table. A row dated after
 `generated_at` (a clock ahead of the reader) is left out.
 
@@ -239,8 +250,10 @@ Present when `trace.db` has the security signal table.
 | `failed_logins` | int, optional | failed-login count of a live run, when readable |
 
 SecuritySignal: `kind`, `key`, `severity` (`info`, `warn`, `high`),
-`change` (only in `new`: `new`, `raised`, `widened`, `narrowed`,
-`reappeared`, `unverified`), `first_seen`, `last_seen`. Kinds and keys are
+`change` (in `new`: `new`, `raised`, `widened`, `narrowed`,
+`reappeared`, `unverified`; in `unsafe` always `new`, as every unsafe signal
+was first seen after the baseline; absent in `signals`), `first_seen`,
+`last_seen`. Kinds and keys are
 listed in the [security signals reference](obs-security-signals.md); a
 signal's metadata (key option digests, process names) stays in `trace.db`.
 

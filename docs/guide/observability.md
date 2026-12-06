@@ -5,8 +5,9 @@
 `agent-deck stats` answers "what is every session doing, what did it use and
 cost, how long has it been in its state, which PRs did it touch, what went
 wrong, and is anything on this host unsafe" for one profile, from local data
-only. Every view except `stats security` is read-only, needs no network and
-never calls tmux. Flags and the JSON schema: [stats reference](../reference/stats.md).
+only. Every view except `stats security` is read-only and needs no network;
+the status column is the live one `agent-deck status` shows (tmux is only
+queried). Flags and the JSON schema: [stats reference](../reference/stats.md).
 
 ```bash
 agent-deck stats                 # one line per session; an UNSAFE block first when needed

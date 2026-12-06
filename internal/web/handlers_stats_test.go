@@ -20,7 +20,7 @@ type fakeStats struct {
 	filter stats.Filter
 }
 
-func (f *fakeStats) source(_ context.Context, filter stats.Filter) (*stats.Report, error) {
+func (f *fakeStats) source(_ context.Context, filter stats.Filter, _ map[string]stats.LiveStatus) (*stats.Report, error) {
 	f.calls++
 	f.filter = filter
 	return &stats.Report{

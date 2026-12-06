@@ -63,6 +63,20 @@ type Options struct {
 	// LiveSecurity is the result of a probe run made just before Build
 	// (`stats security`); nil on every other path, which only reads.
 	LiveSecurity *LiveSecurity
+	// LiveStatus is each session's status as `agent-deck status`, `list
+	// --json` and the web UI resolve it now, by session id. The status
+	// stored in state.db is only as fresh as its last writer (the TUI, the
+	// notify daemon, a lifecycle command): with none of them running it
+	// can say "starting" for hours. A session in the map shows its live
+	// status; one not in it (or a nil map) shows the stored one.
+	LiveStatus map[string]LiveStatus
+}
+
+// LiveStatus is a session's status resolved now, with its substate ("" for
+// none).
+type LiveStatus struct {
+	Status   string
+	Substate string
 }
 
 // LiveSecurity is one probe run's outcome, already stored in trace.db.
@@ -314,6 +328,10 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 	type candidate struct {
 		row instanceRow
 		s   Session
+		// staleStored: the live status differs from the stored one, so
+		// the stored change time and the open stretch since it do not
+		// describe the status shown.
+		staleStored bool
 	}
 	var cands []candidate
 	for _, row := range rows {
@@ -331,12 +349,21 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			Branch:      cleanText(row.branch),
 			Archived:    row.archivedAt != 0,
 		}
+		staleStored := false
+		if ls, ok := in.Options.LiveStatus[row.id]; ok && cleanText(ls.Status) != "" {
+			switch st := cleanText(ls.Status); {
+			case st != s.Status:
+				s.Status, s.Substate, staleStored = st, cleanText(ls.Substate), true
+			case ls.Substate != "":
+				s.Substate = cleanText(ls.Substate)
+			}
+		}
 		// Filters match what the output shows, so a value copied from it
 		// selects its session.
 		if !matchFilter(s, f) {
 			continue
 		}
-		cands = append(cands, candidate{row: row, s: s})
+		cands = append(cands, candidate{row: row, s: s, staleStored: staleStored})
 	}
 	var before map[string]string
 	var today map[string][]historyEntry
@@ -359,7 +386,9 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 		row, s := c.row, c.s
 		last := latest(epochTime(row.createdAt), latest(epochTime(row.lastAccessed), epochTime(row.lastSentAt)))
 		if at, ok := changes[row.id]; ok && !at.IsZero() {
-			s.StatusSince = &at
+			if !c.staleStored {
+				s.StatusSince = &at
+			}
 			last = latest(last, at)
 		}
 		if okHist {
@@ -367,9 +396,11 @@ func (sessionsSection) Collect(_ context.Context, in *Input, r *Report) error {
 			// No row in the lookback: a status that last changed before
 			// midnight held at midnight, whatever rows today repeat.
 			if at, ok := changes[row.id]; prior == "" && ok && !at.IsZero() && at.Before(in.DayStart) {
-				prior = s.Status
+				prior = cleanText(row.status)
 			}
-			s.History = buildHistory(prior, today[row.id], changes[row.id], in.DayStart, in.Now)
+			// A stale stored status ended at an unknown time: its open
+			// stretch since the last stored change is not counted.
+			s.History = buildHistory(prior, today[row.id], changes[row.id], in.DayStart, in.Now, !c.staleStored)
 			// A seed row is stamped when a save first records a session's
 			// status (after an upgrade, every dormant session gets one): it
 			// is not activity. Only real changes move last activity.
@@ -538,7 +569,11 @@ func workingOn(s Session) string {
 // status in force it changes nothing; when nothing was known before it, the
 // status it states has held since the status_changes stamp if that is no
 // later than the seed (no change came between), else from the seed on.
-func buildHistory(prior string, entries []historyEntry, changedAt, dayStart, now time.Time) *History {
+//
+// openToNow counts the status in force after the last row up to now. It is
+// false when that status is known to be stale (the live status differs):
+// when it ended is unknown, so the stretch is not attributed.
+func buildHistory(prior string, entries []historyEntry, changedAt, dayStart, now time.Time, openToNow bool) *History {
 	h := &History{Transitions: []Transition{}, TimeToday: []Dwell{}}
 	dwell := map[string]int64{}
 	cur, curStart := prior, dayStart
@@ -569,7 +604,9 @@ func buildHistory(prior string, entries []historyEntry, changedAt, dayStart, now
 		cur, curStart = e.status, at
 		trans = append(trans, Transition{Status: e.status, At: e.at})
 	}
-	add(now)
+	if openToNow {
+		add(now)
+	}
 	if n := len(trans) - historyTransitions; n > 0 {
 		trans = trans[n:]
 	}

@@ -36,7 +36,8 @@ type Snapshot struct {
 	// Unsafe are the high signals first seen after the baseline and at or
 	// after the alert bound that the latest run still sees; a login or a
 	// failed-login hour (one point in time, seen by one run only) counts
-	// while it is inside the bound. Highest first, newest first.
+	// while it is inside the bound. Highest first, newest first. Each has
+	// Change set to ChangeNew (first seen after the baseline).
 	Unsafe []Signal
 }
 
@@ -161,7 +162,11 @@ func ReadSnapshot(ctx context.Context, db *sql.DB, alertSince time.Time) (Snapsh
 		}
 		afterBaseline := snap.BaselineAt.IsZero() || s.FirstSeen.After(snap.BaselineAt)
 		if s.Severity == SeverityHigh && afterBaseline && !s.FirstSeen.Before(alertSince) && (current || pointInTime[s.Kind]) {
-			snap.Unsafe = append(snap.Unsafe, s)
+			// First seen after the baseline: not in the table before, so
+			// new. Stats and the fleet snapshot show it as the change.
+			u := s
+			u.Change = ChangeNew
+			snap.Unsafe = append(snap.Unsafe, u)
 		}
 	}
 	if err := rows.Err(); err != nil {
