@@ -38,6 +38,11 @@ var beforeCommit func()
 // path and opening it, to swap the file or a parent directory meanwhile.
 var afterResolve func()
 
+// afterWalk, when set by a test, runs after the file is opened through the
+// anchored walk and before it is checked to still be at its resolved path,
+// to move a directory meanwhile.
+var afterWalk func()
+
 // format is how a harness's transcript is read.
 type format int
 

@@ -277,6 +277,37 @@ func TestScanRefusesRootSwapAfterResolve(t *testing.T) {
 	assertNothingStored(t, db)
 }
 
+// TestScanRefusesDirRenamedOutOfRoot: a parent directory, already opened
+// by the walk, is renamed out of the root before the file is opened and
+// checked. The file now lives outside the roots and must not be read.
+func TestScanRefusesDirRenamedOutOfRoot(t *testing.T) {
+	t.Cleanup(func() { afterWalk = nil })
+	for _, which := range []string{"parent", "root"} {
+		t.Run(which, func(t *testing.T) {
+			db := openTestDB(t)
+			root := filepath.Join(t.TempDir(), "projects")
+			dir := filepath.Join(root, "proj")
+			path := fixtureIn(t, dir, "claude.jsonl")
+			moved := dir
+			if which == "root" {
+				moved = root
+			}
+			outside := filepath.Join(t.TempDir(), "elsewhere")
+			afterWalk = func() {
+				afterWalk = nil
+				if err := os.Rename(moved, outside); err != nil {
+					t.Error(err)
+				}
+			}
+			_, _, err := Scan(context.Background(), db, []Root{{Tool: "claude", Dir: root}}, Session{ID: "s1", Tool: "claude", TranscriptPath: path})
+			if !errors.Is(err, ErrOutsideRoots) {
+				t.Fatalf("Scan after rename out of root: err = %v, want ErrOutsideRoots", err)
+			}
+			assertNothingStored(t, db)
+		})
+	}
+}
+
 func TestTranscriptRoots(t *testing.T) {
 	got := TranscriptRoots([]reader.Root{
 		{Harness: reader.HarnessClaude, Dir: "/h/.claude"},
