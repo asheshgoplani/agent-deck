@@ -1644,8 +1644,9 @@ agent-deck stats collect [--print] # probe, scan links/errors, prune, write <pro
 agent-deck stats --fleet [--from DIR] [--json|--markdown]   # every box's snapshot merged; local files only
 ```
 
-`stats collect` writes a scrubbed snapshot (numbers and metadata only; titles
-only with `[observability] snapshot_titles = true`); `stats --fleet` merges
+`stats collect` writes a snapshot of numbers and metadata only (never titles,
+groups, branches or "working on"), checked against a strict allow-list;
+`stats --fleet` merges
 this box with `<profile>/obs/fleet/*.json`, marks boxes older than 30 minutes
 stale and puts any box's unsafe signal first. Details:
 [docs/reference/obs-fleet.md](../../../docs/reference/obs-fleet.md).

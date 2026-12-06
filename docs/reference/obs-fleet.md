@@ -27,9 +27,13 @@ One idempotent run, usually from a timer every 10 minutes:
 3. Runs the retention prune (the `[observability]` keys) over `state.db` and
    `trace.db`.
 4. Builds the profile's stats record (read-only) and writes
-   `<profile>/obs/snapshot.json`: mode 0600, in a 0700 directory, written to a
-   temp file in the same directory and renamed over the old one. A symlink
-   at that path is replaced, not followed.
+   `<profile>/obs/snapshot.json`: mode 0600, written to a temp file in the
+   same directory and renamed over the old one. A symlink at that path is
+   replaced, not followed. The `obs` directory is made 0700 (an existing
+   one is tightened); a symlinked `obs` directory or one owned by another
+   user is refused. The snapshot is checked against the allow-list below
+   before it is written: one bad field and nothing is written (exit 1 with
+   a fixed reason such as `invalid_field`).
 
 A failed probe, scan or prune does not stop the run: the snapshot is still
 written, its `collect.problems` names the step (`security`, `links`,
@@ -58,11 +62,14 @@ meaning moves the schema to v2.
 
 | class | meaning | fields |
 |---|---|---|
-| `metadata` | enums, ids and names agent-deck sets | `schema`, `box`, `profile`, `titles_included`, session `id`, `tool`, `status`, `substate`, `account` (slot name), `archived`, `billing`, usage `known`, limit `stale`, link `kind` and `repo` (`owner/repo`), error `kind`, status names, signal `kind`, `severity`, `change`, `collect.security_probed`, `collect.problems` |
-| `number` | counts, tokens, cost | token windows (`input`, `output`, `cache_read`, `cache_write`, `events`, `cost_microdollars`), limit percentages, link `number`, error `count`, session totals, signal counts, `collect` counters |
+| `metadata` | enums, ids and slot names agent-deck sets | `schema`, `box`, `profile`, session `id`, `tool`, `status`, `account` (slot name), `archived`, `billing`, usage `known`, limit `stale`, link `kind` and `repo` (`owner/repo`), error `kind`, status names, signal `kind`, `severity`, `change`, `collect.security_probed`, `collect.problems` |
+| `number` | counts, tokens, cost | token windows (`input`, `output`, `cache_read`, `cache_write`, `events`, `cost_microdollars`, `unpriced_tokens`), limit percentages, link `number`, error `count`, session totals, signal counts, `collect` counters |
 | `time` | timestamps (UTC) | `taken_at`, `status_since`, `last_activity`, error `last_at`, signal `first_seen` / `last_seen`, `security.last_run_at` |
-| `path_class` | a path reduced to its last two segments | session `project` |
-| `owner_redacted` | free text the user wrote | session `title`, `group`, `branch` |
+| `path_class` | `~/<last two segments>` under the box's home, else `(outside-home)` | session `project` |
+
+There is no free-text class: a snapshot never has a title, "working on",
+description, group, branch or substate field, and there is no setting
+that adds one.
 
 Shape:
 
@@ -72,12 +79,11 @@ Shape:
   "box": "deckbox",
   "profile": "default",
   "taken_at": "2026-12-06T12:00:00Z",
-  "titles_included": false,
   "collect": {"duration_ms": 180, "security_probed": true, "transcripts_scanned": 12, "scan_errors": 0, "pruned": 40},
   "sessions": [
     {"id": "s-1", "tool": "claude", "status": "running", "status_since": "...", "account": "work",
      "project": "~/src/api", "archived": false, "last_activity": "...", "billing": "subscription",
-     "usage": {"known": true, "today": {"input": 100, "output": 50, "cache_read": 0, "cache_write": 0, "events": 3, "cost_microdollars": 1500},
+     "usage": {"known": true, "today": {"input": 100, "output": 50, "cache_read": 0, "cache_write": 0, "events": 3, "cost_microdollars": 1500, "unpriced_tokens": 0},
                "last_7d": {"...": "..."}},
      "limit": {"five_hour_pct": 42.5, "seven_day_pct": null, "stale": false},
      "links": [{"kind": "pr", "repo": "acme/api", "number": 12}],
@@ -86,7 +92,7 @@ Shape:
   "totals": {"sessions": 1, "archived": 0, "with_usage": 1, "without_usage": 0, "usage": {"...": "..."},
              "by_status": [{"status": "running", "sessions": 1}]},
   "security": {"last_run_at": "...", "high": 1, "warn": 0, "info": 3,
-               "unsafe": [{"kind": "ssh_key", "severity": "high", "change": "new", "first_seen": "...", "last_seen": "..."}]}
+               "unsafe": [{"kind": "authorized_key", "severity": "high", "change": "new", "first_seen": "...", "last_seen": "..."}]}
 }
 ```
 
@@ -97,43 +103,43 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
 - Never in a snapshot: prompt text, tool input or output, transcript lines,
   transcript paths or the link scanner's cursor rows, file contents,
   environment values, key material, security signal keys (fingerprints,
-  `tcp4/any/22`, file names) or their metadata, link URLs, the session's
-  task description and its "working on" line (both can hold text an
-  auto-namer took from a prompt, which the scrubber keeps), not even with
-  `snapshot_titles = true`.
-- `project` is the project path cleaned and cut to its last two segments:
-  `~/src/api` or `~/…/src/api` under the home directory; under another
-  account's home the user name is replaced (`/home/…`, `/home/…/api`,
-  `/Users/…/src/api`); `/…/y/z` elsewhere. Neither a user name nor the full
-  tree leaves the box.
-- `title`, `group` and `branch` are empty unless the box owner
-  sets `[observability] snapshot_titles = true`. Even then they pass the
-  trace scrubber (API keys, tokens, JWTs, long opaque blobs are redacted)
-  and lose control characters. The scrubber keeps ordinary words: a title
-  is carried as the deck shows it, and with `sync_title` on that can be
-  the name Claude gave the session, which may echo words of a prompt.
-  Leave `snapshot_titles` off (the default), or lock such titles, if that
-  must not leave the box.
-- Every string is held to its class when the snapshot is written and again
-  when a snapshot file is read: a `metadata` value must be one word of
-  letters, digits and `._:@+/=-` (at most 128 characters) or it becomes
-  `?`; `collect.problems` keeps only `security`, `links` and `retention`;
-  a signal `severity` other than `high`, `warn` or `info` becomes `?`;
-  `project` and owner-redacted text are scrubbed, stripped of control
-  characters and cut to 256 bytes; owner-redacted fields are emptied when
-  `titles_included` is false. So a hand-edited or foreign file cannot put
-  free text into any form of `stats --fleet`, `--json` included.
+  `tcp4/any/22`, file names) or their metadata, link URLs, and no title,
+  "working on" line, task description, group name, branch name or
+  substate. There is no opt-in for any of them.
+- `project` is a path class. Under the box user's own home (`$HOME`) it is
+  `~`, `~/<a>` or `~/<a>/<b>`, the last two segments of the cleaned path;
+  each kept segment passes the trace scrubber (a secret-shaped name shows
+  as `_redacted_`) and every character outside `A-Z a-z 0-9 . _ @ -`
+  becomes `_`. Anything else (another account's home, `/srv/...`, a
+  relative path, a path whose `..` leaves home) is `(outside-home)`.
+- Every field is held to a strict allow-list when the snapshot is written
+  and again when any snapshot file is read:
+  - ids, the tool, the account slot, the profile and a link's `owner/repo`
+    match `^[A-Za-z0-9._@~/-]{1,128}$` (so no space, control or bidi
+    character); the box name is a host name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`);
+  - `status`, `billing`, link `kind`, error `kind`, signal `kind`,
+    `severity`, `change` and `collect.problems` come from fixed sets
+    (`stats collect` writes `unknown` for a status or kind it does not know);
+  - `project` is one of the path class forms above;
+  - every number is finite and not negative; times are within years
+    1970-9999.
 
-```toml
-[observability]
-snapshot_titles = false   # default; true adds scrubbed titles, groups, branches
-```
+  One field outside its allow-list rejects the whole file, with a fixed
+  reason (`not_json`, `bad_schema`, `bad_box`, `missing_taken_at`,
+  `invalid_field`, `too_large`, `not_regular_file`, `symlink`,
+  `bad_permissions`, `wrong_owner`, `unreadable`); the reason never quotes
+  the file. Fields this version does not know are ignored and never
+  carried. So a hand-edited or foreign file cannot put free text into any
+  form of `stats --fleet`, `--json` included.
 
 ## `stats --fleet`
 
-Reads every regular `*.json` file directly in `<profile>/obs/fleet/` (or
+Reads every `*.json` file directly in `<profile>/obs/fleet/` (or
 `--from DIR`), builds this profile's record now (read-only, like `stats
---json`) and merges them:
+--json`) and merges them. If this profile's record cannot be built, or
+fails the allow-list, the local box is shown as an error with a fixed
+reason (`local_build_failed`, or the allow-list's reason); a cached
+`snapshot.json` never stands in for it.
 
 - One line per box: profile, age of its snapshot, `fresh` or `stale` (older
   than 30 minutes, or dated more than 5 minutes in the future), sessions,
@@ -152,10 +158,15 @@ Reads every regular `*.json` file directly in `<profile>/obs/fleet/` (or
   ssh alias that differs from the host name) shows as a second box, so a
   hub collector should not copy the hub's own snapshot into the fleet
   directory.
-- Files that cannot be used (not JSON, wrong schema, no box name or time, a
-  symlink, a FIFO, larger than 16 MiB) are listed under "Unreadable
-  snapshots" with a short reason; they never fail the view. A missing
-  directory is an empty fleet. Subdirectories and dot files are skipped.
+- The directory must not be a symlink (`stats --fleet` exits 1 with reason
+  `symlink`). It is opened once and every file is opened relative to it
+  without following a symlink. Files that cannot be used (a symlink, not a
+  regular file, owned by another user, readable or writable by group or
+  others, larger than 16 MiB, or failing the allow-list) are listed under
+  "Unreadable snapshots" with their name (or `(invalid-name)` when the name
+  is not a plain `<box>.json`) and a fixed reason; they never fail the view
+  and add nothing to the totals. A missing directory is an empty fleet.
+  Subdirectories and dot files are skipped.
 - Every string read from a snapshot is stripped of control and bidi
   characters before it is printed.
 
@@ -167,8 +178,8 @@ record:
 |---|---|
 | `schema`, `generated_at`, `stale_after_seconds` | the view |
 | `unsafe[]` | `box`, `kind`, `severity`, `change`, `first_seen`, `last_seen` |
-| `boxes[]` | `box`, `profile`, `local`, `taken_at`, `age_seconds`, `stale`, `sessions`, `with_usage`, `usage`, `by_status`, `high_signals` (active unsafe), `security_high` (all high), `security_run_at` |
-| `totals` | `boxes`, `stale_boxes`, `sessions`, `with_usage`, `without_usage`, `usage` |
+| `boxes[]` | `box`, `profile`, `local`, `taken_at`, `age_seconds`, `stale`, `sessions`, `with_usage`, `usage`, `by_status`, `high_signals` (active unsafe), `security_high` (all high), `security_run_at`, `error` (a fixed reason when the box has no usable record) |
+| `totals` | `boxes`, `stale_boxes`, `error_boxes`, `sessions`, `with_usage`, `without_usage`, `usage` |
 | `problems[]` | `file`, `reason` |
 
 `--fleet` takes no view and no session filters; `--from` needs `--fleet`
@@ -186,14 +197,22 @@ snapshot onto one hub box into `<profile>/obs/fleet/<box>.json`:
   restrict,command="/bin/cat /home/<user>/.local/share/agent-deck/profiles/default/obs/snapshot.json" ssh-ed25519 AAAA... hub-obs-fleet
   ```
 
+  On macOS the path has a space, so quote it inside the command:
+
+  ```text
+  restrict,command="/bin/cat '/Users/<user>/Library/Application Support/agent-deck/profiles/default/obs/snapshot.json'" ssh-ed25519 AAAA... hub-obs-fleet
+  ```
+
   `restrict` turns off forwarding and the pty, and the forced command
   ignores whatever the client asks to run. Use the path `stats collect`
-  printed (macOS keeps it under `~/Library/Application Support/agent-deck/`).
+  printed.
   `command="agent-deck stats collect --print"` also works and makes the pull
   itself refresh the snapshot.
 - On the hub, a collector that runs `ssh <box-alias>` with no command, checks
   the JSON is `agent-deck.snapshot/v1`, and writes it to
-  `<profile>/obs/fleet/<box>.json` with mode 0600.
+  `<profile>/obs/fleet/<box>.json` with mode 0600 in a directory only it
+  can write (`stats --fleet` rejects files that group or others can read
+  or write, or that another user owns).
 
 ## Run `stats collect` every 10 minutes
 
@@ -224,7 +243,6 @@ Description=agent-deck stats collect every 10 minutes
 OnBootSec=2min
 OnUnitActiveSec=10min
 RandomizedDelaySec=30s
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -235,6 +253,10 @@ systemctl --user daemon-reload
 systemctl --user enable --now agent-deck-stats-collect.timer
 systemctl --user list-timers agent-deck-stats-collect.timer
 ```
+
+`Persistent=` applies only to `OnCalendar=` timers. To catch up on runs
+missed while the machine was off, use `OnCalendar=*:0/10` with
+`Persistent=true` instead of the two monotonic lines.
 
 Adjust `ExecStart` to where `agent-deck` is installed (`command -v
 agent-deck`), and add `-p <profile>` for another profile.

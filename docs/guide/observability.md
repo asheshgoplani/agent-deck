@@ -231,7 +231,6 @@ security_days        = 90
 links_days           = 90
 trace_days           = 30
 security_alert_hours = 24
-snapshot_titles      = false   # fleet snapshot: titles/groups/branches only when true
 ```
 
 The prune opens `trace.db` only when it already exists. Read-only `stats`
@@ -262,18 +261,23 @@ agent-deck stats --fleet --from ~/snapshots --json
   systemd user timer or a launchd agent; examples in the
   [fleet reference](../reference/obs-fleet.md#run-stats-collect-every-10-minutes)).
   Nothing installs one for you.
-- The snapshot (`agent-deck.snapshot/v1`, mode 0600) carries numbers and
-  metadata only: session ids, tools, statuses, account slots, project paths
-  cut to `~/<last two segments>`, tokens and estimated cost, error kinds, PR
-  repo and number, security signal kinds and severities. Titles, groups and
-  branches only with `[observability] snapshot_titles = true`, scrubbed even
-  then; "working on" and descriptions never. Every field has a privacy class, pinned by a
-  golden test.
+- The snapshot (`agent-deck.snapshot/v1`, mode 0600, in a 0700 `obs`
+  directory) carries numbers and metadata only: session ids, tools,
+  statuses, account slots, a project path class (`~/<last two segments>`
+  under your home, `(outside-home)` for anything else), tokens, unpriced
+  tokens and estimated cost, error kinds, PR repo and number, security
+  signal kinds, severities and changes with counts. Never a title,
+  "working on", description, group, branch or substate, and no setting
+  adds one. Every field has a privacy class pinned by a golden test, and
+  is checked against a strict allow-list before the file is written.
 - `stats --fleet` reads local files only (never ssh, never network): one
   line per box with the age of its snapshot, boxes older than 30 minutes
   marked `stale`, tokens and cost summed over all boxes, any box's
   unsafe security signal at the top and boxes with a high signal first.
-  Snapshot files are checked field by field when read, so a foreign file
-  cannot put free text into the view.
+  Snapshot files are checked field by field when read: one field outside
+  the allow-list, a symlink, or a file others can read or write rejects
+  the whole file with a fixed reason, so a foreign file cannot put free
+  text into the view. If this box's own record cannot be built, it shows
+  as an error; an old snapshot never stands in.
 - Copying the snapshots between boxes is up to you; the reference shows a
   forced-command ssh key that can only print the snapshot.

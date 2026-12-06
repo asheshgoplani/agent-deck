@@ -37,9 +37,9 @@ view reads what the last probe run stored.
 
 `stats errors`, and the `links` and `errors` of each session in the JSON,
 only read what is already stored in `trace.db`'s `obs_session_link` and
-`obs_session_error`. Nothing in this build scans transcripts into them yet:
-until the collector (`stats collect`) is in your build, these stay empty.
-`stats errors` says so when nothing is stored.
+`obs_session_error`. `agent-deck stats collect` fills them (its transcript
+scan of live Claude and Codex sessions); until it has run, they stay
+empty, and `stats errors` says so.
 
 The default view starts with an `UNSAFE` block when a security signal is
 active: severity `high`, first seen after the baseline run and within the
