@@ -165,6 +165,9 @@ type SettingsResponse struct {
 	// ConfirmLinkOpen reports whether every other host still confirms.
 	TrustedDomains  []string `json:"trustedDomains"`
 	ConfirmLinkOpen bool     `json:"confirmLinkOpen"`
+	// OSC52Clipboard is the web terminal's OSC 52 clipboard-write policy:
+	// "off", "gesture" or "on" ([web] osc52_clipboard, WUI-1).
+	OSC52Clipboard string `json:"osc52Clipboard"`
 	// FileLinkRoots are the `[web] file_link_roots` directories whose
 	// file:// links open through GET /api/files (issue #2676). Empty means
 	// file links only copy their path.
