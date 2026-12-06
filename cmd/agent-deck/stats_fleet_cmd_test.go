@@ -233,3 +233,46 @@ func TestStatsFleetCLI(t *testing.T) {
 	_, _, code = runAgentDeck(t, home, "-p", "default", "stats", "--from", from)
 	require.Equal(t, 2, code, "--from without --fleet must be a usage error")
 }
+
+// A failing stats collect reports and logs fixed reasons only: an error
+// string can carry a local path (here one with a secret-shaped directory
+// name), and stderr of a forced-command pull leaves the box.
+func TestStatsCollectFailureReportsFixedReasons(t *testing.T) {
+	secretDir := "ghp_" + strings.Repeat("A1b2C3d4E5", 3) + "f6G7h8"
+	home := filepath.Join(t.TempDir(), secretDir)
+	require.NoError(t, os.MkdirAll(home, 0o700))
+	seedFleetProfile(t, home)
+	dbPath, err := session.GetDBPathForProfile("default")
+	require.NoError(t, err)
+	for _, p := range []string{dbPath + "-wal", dbPath + "-shm"} {
+		_ = os.Truncate(p, 0)
+	}
+	require.NoError(t, os.WriteFile(dbPath, []byte(strings.Repeat("not a database ", 512)), 0o600))
+
+	stdout, stderr, code := runAgentDeck(t, home, "-p", "default", "stats", "collect", "--print")
+	require.Equal(t, 1, code, "stdout=%s stderr=%s", stdout, stderr)
+	require.NotContains(t, stdout+stderr, secretDir, "stats collect echoed a local path")
+	require.Contains(t, stderr, "stats collect failed")
+	require.NoError(t, filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".log") {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		require.NotContainsf(t, string(data), secretDir, "log %s carries a local path", p)
+		return nil
+	}))
+}
+
+// The collector's log lines name the failed step, never an error string.
+func TestStatsCollectLogsNoErrorStrings(t *testing.T) {
+	src, err := os.ReadFile("stats_fleet.go")
+	require.NoError(t, err)
+	for i, line := range strings.Split(string(src), "\n") {
+		if strings.Contains(line, "statsLog.") && strings.Contains(line, ".Error()") {
+			t.Fatalf("stats_fleet.go:%d logs an error string: %s", i+1, strings.TrimSpace(line))
+		}
+	}
+}
