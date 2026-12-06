@@ -28,14 +28,18 @@ type secretFile struct {
 // SecretFiles returns one signal per secret file whose mode is wider than
 // 0600: group/world readable is high, only group/world writable or
 // executable is warn. Checked: ~/.ssh private keys (id_*, *.pem, *.key),
-// ~/.claude*/.credentials.json, ~/.codex/auth.json, the top-level files of
-// each agent-deck config dir and its profiles/*/state.db and trace.db. It
-// stats files only; it never opens them. Paths are reported as "~/..." or
-// "<agent-deck>/...", never absolute. Symlinks are resolved and a file
-// outside home and the config dirs is skipped; relative config dirs are
-// ignored. A source that exists but cannot be
-// read returns the signals it could check plus errSecretFilesIncomplete,
-// so an unreadable directory never looks like a clean result.
+// ~/.claude*/.credentials.json, ~/.codex/auth.json, the top-level files
+// (and symlinks) of each agent-deck config dir and its profiles/*/state.db
+// and trace.db. It stats files only; it never opens them. Paths are
+// reported as "~/..." or "<agent-deck>/...", never absolute. Symlinks are
+// resolved; a candidate that resolves out of home and the config dirs is
+// not checked, and is reported as a warn secret_file_link signal under its
+// in-root name with the fixed note "symlink outside home" (the target path
+// and mode are never reported; a link to a directory is not a file and is
+// skipped). Relative config dirs are ignored. A source that exists but
+// cannot be read returns the signals it could check plus
+// errSecretFilesIncomplete, so an unreadable directory never looks like a
+// clean result.
 func SecretFiles(env Env) ([]Signal, error) {
 	if env.Home == "" {
 		return nil, nil
@@ -56,6 +60,22 @@ func SecretFiles(env Env) ([]Signal, error) {
 			continue
 		}
 		if !underAny(roots, resolved) {
+			// The target is outside: only whether it is a directory is
+			// looked at (a link to a directory is not a secret file).
+			if fi, err := os.Stat(resolved); err == nil && fi.IsDir() {
+				continue
+			}
+			key := c.display
+			if seen[string(KindSecretFileLink)+"|"+key] {
+				continue
+			}
+			seen[string(KindSecretFileLink)+"|"+key] = true
+			signals = append(signals, Signal{
+				Kind:     KindSecretFileLink,
+				Key:      key,
+				Severity: SeverityWarn,
+				Meta:     Meta{PathClass: c.pathClass, Path: c.display, Note: NoteSymlinkOutsideHome},
+			})
 			continue
 		}
 		fi, err := os.Lstat(resolved)
@@ -136,7 +156,9 @@ func secretCandidates(env Env) (out []secretFile, incomplete bool) {
 			out = append(out, secretFile{path: path, display: displayPath(home, dir, path), pathClass: class})
 		}
 		for _, e := range readDir(dir) {
-			if e.Type()&fs.ModeType == 0 { // regular files only
+			// Regular files, and symlinks (resolved and checked above, or
+			// reported when they lead out of the roots).
+			if t := e.Type(); t&fs.ModeType == 0 || t&fs.ModeSymlink != 0 {
 				add(filepath.Join(dir, e.Name()), "<agent-deck>/*")
 			}
 		}

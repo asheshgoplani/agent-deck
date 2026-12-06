@@ -43,6 +43,10 @@ const (
 	KindListenPort Kind = "listen_port"
 	// KindSecretFileMode is a secret file whose mode is wider than 0600.
 	KindSecretFileMode Kind = "secret_file_mode"
+	// KindSecretFileLink is a secret file that is a symlink resolving out of
+	// home and the agent-deck dirs: it is not followed, so its mode is not
+	// checked; the signal says so instead of staying silent.
+	KindSecretFileLink Kind = "secret_file_link"
 )
 
 // Address classes used for login sources and listen binds.
@@ -80,7 +84,13 @@ type Meta struct {
 	PathClass string `json:"path_class,omitempty"` // e.g. "~/.ssh/id_*"
 	Path      string `json:"path,omitempty"`       // "~/..." or "<agent-deck>/..."
 	Mode      string `json:"mode,omitempty"`       // octal, e.g. "0644"
+	// Note is a fixed phrase chosen by this package (secret_file_link:
+	// NoteSymlinkOutsideHome), never a path or file text.
+	Note string `json:"note,omitempty"`
 }
+
+// NoteSymlinkOutsideHome is the Note of a secret_file_link signal.
+const NoteSymlinkOutsideHome = "symlink outside home"
 
 // Signal is one security observation.
 type Signal struct {
