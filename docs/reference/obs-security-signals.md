@@ -21,7 +21,7 @@ Each signal is a row in `obs_security_signal`, keyed by `(kind, key)`.
 |---|---|---|---|
 | `login` | `user\|class\|unix-time` | user, source class, login time | `high` from a public IP; `warn` from a hostname that is not an IP literal; `info` from loopback, Tailscale or a private network |
 | `login_failures` | UTC hour, `2026-12-06T10` | hour, count of failed-auth sshd log lines | `warn` at 20 or more in the hour, else `info` |
-| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no (`no` when any line for the key has none), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
+| `authorized_key` | `SHA256:...` fingerprint | fingerprint, key type, comment (`[redacted]` when the line has one; the text is never kept), forced command yes/no from the lines whose options sshd accepts (`no` when any such line has none; left out, meaning unknown, when no line for the key has options sshd accepts), file (`~/.ssh/authorized_keys` or `~/.ssh/authorized_keys2`) | `high` |
 | `listen_port` | `family/bind-class/port`, e.g. `tcp4/any/22` | port, family (`tcp4`/`tcp6`), bind class, owning process name when readable | `high` when bound to any address or a public IP; `warn` on a private IP; `info` on loopback or Tailscale |
 | `secret_file_mode` | `path@mode`, e.g. `~/.ssh/id_ed25519@0644` | path class, path (`~/...` or `<agent-deck>/...`), mode | `high` when group or world readable; `warn` when only group/world writable or executable |
 
