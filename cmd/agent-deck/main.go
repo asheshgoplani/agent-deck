@@ -472,7 +472,7 @@ func main() {
 	enterDashboardHostChild()
 	// #3412: no child may inherit macOS MallocStackLogging*; most children
 	// (tmux polls, the tmux server) inherit this process's env as is.
-	childenv.ScrubMallocDebugEnv()
+	childenv.ScrubMallocStackLoggingEnv()
 	// Must run before the first config load (initUpdateSettings below).
 	configurePermissionWarnings(os.Args[1:])
 
@@ -1627,9 +1627,13 @@ func main() {
 		p.Send(ui.MaintenanceCompleteMsg{Result: result})
 	})
 
+	// #3412: fork children (every tmux poll) must not print onto the TUI's
+	// terminal through the fd 2 they inherit before exec.
+	restoreStderr := divertForkChildStderr()
 	tuiRunning.Store(true)
 	_, runErr := p.Run()
 	tuiRunning.Store(false)
+	restoreStderr()
 	printDeferredInstallNotice()
 	homeModel.CloseTelemetryAfterRun(runErr)
 	if runErr != nil {

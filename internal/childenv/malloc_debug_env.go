@@ -33,12 +33,15 @@ func isMallocStackLoggingEntry(kv string) bool {
 	return strings.IndexByte(kv, '=') > 0
 }
 
-// ScrubMallocDebugEnv unsets every MallocStackLogging* variable in the current
-// process environment (#3412). Most children (tmux polls, the tmux server and
+// ScrubMallocStackLoggingEnv unsets every MallocStackLogging* variable in the
+// current process environment (#3412). Most children (tmux polls, the tmux server and
 // therefore every pane it starts) inherit the process environment as is, so
 // agent-deck calls this at startup, before anything can fork. A no-op when no
 // such variable is set, which is every Linux host and almost every Mac.
-func ScrubMallocDebugEnv() {
+//
+// This covers MSL inherited through the environment only. MSL that macOS
+// switches on at runtime inside the TUI is handled by internal/forkstderr.
+func ScrubMallocStackLoggingEnv() {
 	for _, kv := range os.Environ() {
 		if !isMallocStackLoggingEntry(kv) {
 			continue
