@@ -155,7 +155,9 @@ func TestIssue3451_CustomToolEnvIsShellSafe(t *testing.T) {
 }
 
 // Built-in launch paths that had no AGENTDECK_INSTANCE_ID / AGENTDECK_PROFILE
-// on their command line (same class as #3451) now carry the shared env.
+// on their command line (same class as #3451) now carry the shared env. Each
+// builder runs its default launch line under bash, with a probe standing in
+// for the tool binary on PATH, and the probe reads the env it was started with.
 func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 	writeToolsEnvConfig(t, "")
 	builders := map[string]func(*Instance) string{
@@ -163,7 +165,7 @@ func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 		"opencode": func(i *Instance) string { return i.buildOpenCodeCommand("opencode") },
 		"crush":    func(i *Instance) string { return i.buildCrushCommand("crush") },
 		"copilot":  func(i *Instance) string { return i.buildCopilotCommand("copilot") },
-		"cursor":   func(i *Instance) string { return i.buildCursorCommand("cursor-agent", false) },
+		"cursor":   func(i *Instance) string { return i.buildCursorCommand("cursor", false) },
 		"muse":     func(i *Instance) string { return i.buildMuseCommand("muse") },
 		"muse-resume": func(i *Instance) string {
 			return i.buildMuseResumeCommand("0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b")
@@ -172,12 +174,33 @@ func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 	for name, build := range builders {
 		tool, _, _ := strings.Cut(name, "-")
 		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "env.out")
+			probe := envProbeScript(t, out)
+			bin := t.TempDir()
+			for _, exe := range []string{"gemini", "opencode", "opencode2", "crush", "copilot", "cursor-agent", "agent", "cursor", "muse"} {
+				if err := os.Symlink(probe, filepath.Join(bin, exe)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
 			inst := NewInstanceWithTool("builtin", t.TempDir(), tool)
 			inst.ID = "inst-" + tool
 			cmd := build(inst)
-			for _, want := range []string{"AGENTDECK_INSTANCE_ID=inst-" + tool, "AGENTDECK_PROFILE=", "AGENTDECK_TOOL=" + tool} {
-				if !strings.Contains(cmd, want) {
-					t.Errorf("%s launch command lacks %s: %s", tool, want, cmd)
+			runLaunchCommand(t, cmd)
+
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("%s: the tool never ran: %v\ncmd=%s", name, err, cmd)
+			}
+			for _, want := range []string{
+				"AGENTDECK_INSTANCE_ID=inst-" + tool + "\n",
+				"AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n",
+				"AGENTDECK_TOOL=" + tool + "\n",
+				"AGENTDECK_TITLE=builtin\n",
+			} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("%s process env lacks %q; got:\n%s\ncmd=%s", name, strings.TrimSpace(want), got, cmd)
 				}
 			}
 		})
