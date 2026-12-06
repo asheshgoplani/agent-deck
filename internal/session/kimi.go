@@ -98,8 +98,7 @@ func (i *Instance) buildKimiCommand(baseCommand string) string {
 	if config != nil && strings.TrimSpace(config.Kimi.ConfigDir) != "" {
 		envPrefix += "KIMI_CODE_HOME=" + shellescape.Quote(ExpandPath(strings.TrimSpace(config.Kimi.ConfigDir))) + " "
 	}
-	envPrefix += fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-		shellescape.Quote(i.ID), shellescape.Quote(i.Title), i.Tool, shellescape.Quote(sessionProfileEnvValue()))
+	envPrefix += i.agentDeckEnvAssignments(i.Tool)
 
 	if baseCommand != "kimi" && baseCommand != "" {
 		return envPrefix + baseCommand

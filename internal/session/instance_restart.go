@@ -989,12 +989,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if toolDef != nil && toolDef.ResumeFlag != "" && sessionID != "" {
 			// The session ID env var is propagated via host-side SetEnvironment after tmux start.
 			// Same shape as buildGenericCommand (shared helper) so start/restart cannot drift.
-			dangerous := ""
-			if toolDef.DangerousMode && toolDef.DangerousFlag != "" {
-				dangerous = toolDef.DangerousFlag
-			}
-			rawCmd := i.buildRestartEnvPrefix() + formatGenericResumeCommand(
-				i.Command, toolDef.ResumeFlag, sessionID, dangerous)
+			rawCmd := i.buildGenericRespawnCommand(toolDef, sessionID)
 			resumeCmd, containerName, err := i.prepareCommand(rawCmd)
 			if err != nil {
 				// #1924: a restart that fails here left StatusError with no reason.

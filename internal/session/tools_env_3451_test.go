@@ -1,0 +1,207 @@
+package session
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Issue #3451: a tool defined in [tools.*] started without
+// AGENTDECK_INSTANCE_ID and AGENTDECK_PROFILE in its process environment.
+// They reached the tmux session only after the pane had started, which a
+// running process never sees. These tests run the built launch command in a
+// real shell and read the environment the tool process gets.
+
+// writeToolsEnvConfig writes a config.toml holding body under an isolated HOME.
+func writeToolsEnvConfig(t *testing.T, body string) {
+	t.Helper()
+	home := isolateToolConfigHome(t)
+	for _, dir := range []string{
+		filepath.Join(home, ".config", "agent-deck"),
+		filepath.Join(home, ".agent-deck"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ClearUserConfigCache()
+}
+
+// envProbeScript writes an executable that appends its AGENTDECK_*
+// environment to out (ignoring its arguments) and prints nothing on stdout,
+// so a capture-resume launch finds no session id and starts fresh.
+func envProbeScript(t *testing.T, out string) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "envprobe")
+	body := "#!/bin/sh\nenv | grep '^AGENTDECK_' >> '" + out + "'\necho '---' >> '" + out + "'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// runLaunchCommand runs cmd under bash with no inherited AGENTDECK_* variable.
+func runLaunchCommand(t *testing.T, cmd string) {
+	t.Helper()
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "AGENTDECK_") {
+			env = append(env, kv)
+		}
+	}
+	c := exec.Command("bash", "-c", cmd)
+	c.Env = env
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("launch command failed: %v\n%s\ncmd=%s", err, out, cmd)
+	}
+}
+
+func TestIssue3451_CustomToolProcessGetsAgentDeckEnv(t *testing.T) {
+	cases := []struct {
+		name      string
+		toolBlock string
+		sessionID string
+	}{
+		{name: "plain", toolBlock: ``},
+		{name: "dangerous_flag", toolBlock: "dangerous_flag = \"--yolo\"\ndangerous_mode = true\n"},
+		{name: "resume", toolBlock: "resume_flag = \"--resume\"\n", sessionID: "conv-1"},
+		{name: "capture_resume", toolBlock: "resume_flag = \"--resume\"\noutput_format_flag = \"--json\"\nsession_id_json_path = \".session_id\"\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "env.out")
+			probe := envProbeScript(t, out)
+			writeToolsEnvConfig(t, "[launch]\ninject_identity = false\n\n[tools.envprobe]\ncommand = \""+probe+"\"\n"+tc.toolBlock)
+			if GetToolDef("envprobe") == nil {
+				t.Fatal("[tools.envprobe] not loaded")
+			}
+
+			inst := NewInstanceWithTool("probe title", t.TempDir(), "envprobe")
+			inst.ID = "inst-3451"
+			inst.Command = probe
+			inst.GenericSessionID = tc.sessionID
+			runLaunchCommand(t, inst.buildGenericCommand(inst.Command))
+
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("probe never ran: %v", err)
+			}
+			for _, want := range []string{
+				"AGENTDECK_INSTANCE_ID=inst-3451\n",
+				"AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n",
+				"AGENTDECK_TOOL=envprobe\n",
+				"AGENTDECK_TITLE=probe title\n",
+			} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("tool process env lacks %q; got:\n%s", strings.TrimSpace(want), got)
+				}
+			}
+		})
+	}
+}
+
+// The live-pane restart of a resumable [tools.*] tool respawns the pane with
+// its own command, not buildGenericCommand; it must carry the same env.
+func TestIssue3451_CustomToolRespawnGetsAgentDeckEnv(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "env.out")
+	probe := envProbeScript(t, out)
+	writeToolsEnvConfig(t, "[tools.envprobe]\ncommand = \""+probe+"\"\nresume_flag = \"--resume\"\n")
+	toolDef := GetToolDef("envprobe")
+	if toolDef == nil {
+		t.Fatal("[tools.envprobe] not loaded")
+	}
+
+	inst := NewInstanceWithTool("respawn", t.TempDir(), "envprobe")
+	inst.ID = "inst-3451-respawn"
+	inst.Command = probe
+	runLaunchCommand(t, inst.buildGenericRespawnCommand(toolDef, "conv-1"))
+
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("probe never ran: %v", err)
+	}
+	for _, want := range []string{"AGENTDECK_INSTANCE_ID=inst-3451-respawn\n", "AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("respawned tool env lacks %q; got:\n%s", strings.TrimSpace(want), got)
+		}
+	}
+}
+
+// Hostile titles and ids reach the tool as data, never as shell code.
+func TestIssue3451_CustomToolEnvIsShellSafe(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "env.out")
+	probe := envProbeScript(t, out)
+	writeToolsEnvConfig(t, "[tools.envprobe]\ncommand = \""+probe+"\"\n")
+	marker := filepath.Join(t.TempDir(), "pwned")
+
+	inst := NewInstanceWithTool("x$(touch "+marker+")`touch "+marker+"`'; touch "+marker+" #", t.TempDir(), "envprobe")
+	inst.ID = "id$(touch " + marker + ")"
+	inst.Command = probe
+	runLaunchCommand(t, inst.buildGenericCommand(inst.Command))
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a title or id ran as shell code")
+	}
+	got, _ := os.ReadFile(out)
+	if !strings.Contains(string(got), "AGENTDECK_INSTANCE_ID="+inst.ID+"\n") ||
+		!strings.Contains(string(got), "AGENTDECK_TITLE="+inst.Title+"\n") {
+		t.Fatalf("hostile values not passed verbatim; got:\n%s", got)
+	}
+}
+
+// Built-in launch paths that had no AGENTDECK_INSTANCE_ID / AGENTDECK_PROFILE
+// on their command line (same class as #3451) now carry the shared env.
+func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
+	writeToolsEnvConfig(t, "")
+	builders := map[string]func(*Instance) string{
+		"gemini":   func(i *Instance) string { return i.buildGeminiCommand("gemini") },
+		"opencode": func(i *Instance) string { return i.buildOpenCodeCommand("opencode") },
+		"crush":    func(i *Instance) string { return i.buildCrushCommand("crush") },
+		"copilot":  func(i *Instance) string { return i.buildCopilotCommand("copilot") },
+		"cursor":   func(i *Instance) string { return i.buildCursorCommand("cursor-agent", false) },
+	}
+	for tool, build := range builders {
+		t.Run(tool, func(t *testing.T) {
+			inst := NewInstanceWithTool("builtin", t.TempDir(), tool)
+			inst.ID = "inst-" + tool
+			cmd := build(inst)
+			for _, want := range []string{"AGENTDECK_INSTANCE_ID=inst-" + tool, "AGENTDECK_PROFILE=", "AGENTDECK_TOOL=" + tool} {
+				if !strings.Contains(cmd, want) {
+					t.Errorf("%s launch command lacks %s: %s", tool, want, cmd)
+				}
+			}
+		})
+	}
+}
+
+// One builder: a plain shell session's launch env and a custom tool's command
+// carry the same AGENTDECK_* names and values (#2817 / #3451).
+func TestIssue3451_ShellAndCustomToolShareEnvBuilder(t *testing.T) {
+	writeToolsEnvConfig(t, "[launch]\ninject_identity = false\n")
+	inst := NewInstanceWithTool("shared", t.TempDir(), "shell")
+	inst.ID = "inst-shared"
+	pairs := inst.agentDeckSessionEnv()
+	names := make([]string, 0, len(pairs))
+	for _, kv := range pairs {
+		name, _, _ := strings.Cut(kv, "=")
+		names = append(names, name)
+	}
+	want := []string{"AGENTDECK_INSTANCE_ID", "AGENTDECK_TITLE", "AGENTDECK_TOOL", "AGENTDECK_PROFILE"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("agentDeckSessionEnv names = %v, want %v", names, want)
+	}
+	if inst.tmuxSession == nil {
+		t.Fatal("NewInstanceWithTool left no tmux session")
+	}
+	shellEnv := strings.Join(inst.interactiveShellEnv(), "\n") + "\n"
+	for _, kv := range pairs {
+		if !strings.Contains(shellEnv, kv+"\n") {
+			t.Errorf("shell launch env lacks %q: %s", kv, shellEnv)
+		}
+	}
+}
