@@ -24,8 +24,31 @@ var (
 	lastShortTime = regexp.MustCompile(`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}`)
 )
 
-// lastPseudoUsers are wtmp records that are not logins.
+// lastPseudoUsers are the user column of wtmp records that are not logins.
+// Such a record is skipped only in its own shape (isPseudoRecord): a real
+// account named "shutdown" or "reboot" that logs in from a tty still counts.
 var lastPseudoUsers = map[string]bool{"reboot": true, "shutdown": true, "runlevel": true, "wtmp": true}
+
+// isPseudoRecord reports a `last` system record: "reboot system boot",
+// "shutdown system down", "runlevel (to lvl 5)", "wtmp begins", and macOS
+// "reboot ~" / "shutdown ~".
+func isPseudoRecord(fields []string) bool {
+	if !lastPseudoUsers[fields[0]] {
+		return false
+	}
+	switch tty := fields[1]; {
+	case tty == "system", tty == "~", tty == "begins", strings.HasPrefix(tty, "(to"):
+		return true
+	}
+	return false
+}
+
+// multiplexerHost matches the exact pseudo-host a terminal multiplexer
+// writes for a window: tmux "tmux(<pid>).%<pane>" and GNU screen
+// "<host>:S.<window>". Only these exact shapes are local: a prefix match
+// would let a remote host whose reverse DNS starts with "screen" or
+// "tmux(" hide its login (host names cannot contain ':').
+var multiplexerHost = regexp.MustCompile(`^tmux\([0-9]+\)\.%[0-9]+$|:S\.[0-9]+$`)
 
 // Logins returns the remote logins recorded since env.Since, one signal per
 // login: user, source class (never the address itself) and time. Linux runs
@@ -62,7 +85,7 @@ func parseLast(out []byte, loc *time.Location, now, since time.Time) ([]Signal, 
 			continue
 		}
 		fields := strings.Fields(line[:idx])
-		if len(fields) < 2 || lastPseudoUsers[fields[0]] {
+		if len(fields) < 2 || isPseudoRecord(fields) {
 			continue
 		}
 		host := ""
@@ -116,8 +139,8 @@ func lastLineTime(line string, loc *time.Location, now time.Time) (time.Time, in
 
 // isRemoteHost reports whether a `last` host column is a remote source:
 // not empty (local tty), not an X display (":0") and not a multiplexer
-// pseudo-host. An IP address is always remote: IPv6 sources ("::1",
-// "::ffff:203.0.113.7") also start with ':'.
+// pseudo-host in its exact shape (multiplexerHost). An IP address is always
+// remote: IPv6 sources ("::1", "::ffff:203.0.113.7") also start with ':'.
 func isRemoteHost(host string) bool {
 	if _, err := netip.ParseAddr(host); err == nil {
 		return true
@@ -125,7 +148,7 @@ func isRemoteHost(host string) bool {
 	if host == "" || strings.HasPrefix(host, ":") {
 		return false
 	}
-	return !strings.HasPrefix(host, "tmux(") && !strings.HasPrefix(host, "screen")
+	return !multiplexerHost.MatchString(host)
 }
 
 // failedAuthLine matches an sshd log line for one failed authentication in
