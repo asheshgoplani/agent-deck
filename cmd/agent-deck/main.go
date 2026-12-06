@@ -1464,6 +1464,21 @@ func main() {
 		}
 	}
 
+	// Status history retention ([observability] status_history_days): one
+	// indexed DELETE at startup, next to the cost purge above.
+	if db := statedb.GetGlobal(); db != nil {
+		var obs session.ObservabilitySettings
+		if obsCfg, _ := session.LoadUserConfig(); obsCfg != nil {
+			obs = obsCfg.Observability
+		}
+		if days := obs.GetStatusHistoryDays(); days > 0 {
+			cutoff := time.Now().AddDate(0, 0, -days)
+			if _, err := db.PruneStatusHistory(cutoff); err != nil {
+				slog.Warn("status_history_prune_failed", slog.String("error", err.Error()))
+			}
+		}
+	}
+
 	// Start web server alongside TUI if "web" subcommand was used.
 	// When --no-tui is also set, run the HTTP server in the foreground and
 	// skip bubbletea entirely — the perf win that motivated this flag.

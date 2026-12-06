@@ -49,6 +49,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[providers.<name>] Sandbox providers](#providersname-sandbox-providers)
 - [[sandbox] Section](#sandbox-section)
 - [[health] Section](#health-section)
+- [[observability] Section](#observability-section)
 - [[status] Section](#status-section)
 - [[performance] Section](#performance-section)
 - [[core] Section](#core-section)
@@ -1500,6 +1501,20 @@ session_events = true  # per-session event journal for `session metrics`
 | `session_events` | bool | `true` | Append one JSONL line per observed session event (`status` on every status/substate change the transition daemon sees, `send` with its outcome and ack time, `restart`, `stop`, `worker_done`) to `logs/health/sessions-YYYYMMDD.jsonl`. One file per UTC day, 1 MiB size cap with one backup, seven-day retention: the same rotation as the health samples. Costs no extra tmux calls or pane reads; only what the daemon already observed is written. Long-lived processes pick the switch up on restart. |
 
 Read the journal with `agent-deck session metrics <id> --json` (per session) or `agent-deck health --json` (the `sessions` roll-up).
+
+## [observability] Section
+
+Retention for the local observability data in the profile's `state.db`.
+Nothing leaves the machine.
+
+```toml
+[observability]
+status_history_days = 30   # days of session status history to keep
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Older rows are pruned when the TUI or web server starts; each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
 
 ## [status] Section
 
