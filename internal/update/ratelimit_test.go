@@ -841,3 +841,61 @@ func TestSaveCache_ConcurrentReaderNeverSeesTornWrite(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, int32(0), atomic.LoadInt32(&torn), "a reader saw a partial cache file")
 }
+
+// Review round 4 (Codex): /releases/latest answers but the /releases
+// listing is refused for the rate limit. The saved cache is right about the
+// latest release, but its count (and the publish-window fallback) needs the
+// listing, so the next ordinary check after the reset polls again instead
+// of waiting out the whole interval.
+func TestCheckForUpdate_ListingRateLimitedRechecksAfterReset(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	origInterval := checkInterval
+	checkInterval = time.Hour
+	t.Cleanup(func() { checkInterval = origInterval })
+	clock := useVirtualClock(t, time.Now())
+	reset := clock.Now().Add(10 * time.Minute)
+	var latestHits, listHits int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&latestHits, 1)
+		w.Header().Set("ETag", `"l"`)
+		if r.Header.Get("If-None-Match") == `"l"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(platformRelease("v1.3.0"))
+	})
+	mux.HandleFunc("/repos/"+GitHubRepo+"/releases", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&listHits, 1)
+		if clock.Now().Before(reset) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]Release{platformRelease("v1.3.0"), platformRelease("v1.2.0")})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	pointAPIAt(t, srv)
+
+	info, err := CheckForUpdate("1.0.0", true)
+	require.NoError(t, err)
+	assert.Equal(t, "1.3.0", info.LatestVersion)
+	assert.Equal(t, 0, info.ReleasesBehind, "the listing was refused")
+
+	clock.Sleep(context.Background(), 5*time.Minute)
+	_, err = CheckForUpdate("1.0.0", false)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&latestHits), "no poll before the reset")
+
+	clock.Sleep(context.Background(), 5*time.Minute+rateLimitResetSlack+time.Second)
+	info, err = CheckForUpdate("1.0.0", false)
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), atomic.LoadInt32(&latestHits), "the first check after the listing's reset must poll")
+	assert.Equal(t, 2, info.ReleasesBehind, "and recount from the listing")
+}

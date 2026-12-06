@@ -836,6 +836,34 @@ func cacheIsFresh(cache *UpdateCache, now time.Time) bool {
 // maxRecheckHold caps how far ahead RecheckAt is set.
 const maxRecheckHold = time.Hour
 
+// recheckAtFor is the RecheckAt a rate-limit refusal sets: GitHub's reset
+// plus slack, a minute ahead when GitHub gave none, and never more than
+// maxRecheckHold ahead (the primary limit resets within the hour; a later
+// time comes from a clock behind GitHub's or a bogus header).
+func recheckAtFor(rl *RateLimitError) time.Time {
+	now := timeNow()
+	at := rl.ResetAt
+	if at.IsZero() {
+		at = now.Add(time.Minute)
+	}
+	at = at.Add(rateLimitResetSlack)
+	if limit := now.Add(maxRecheckHold); at.After(limit) {
+		at = limit
+	}
+	return at
+}
+
+// listRecheckAt is the RecheckAt for a cache saved after the /releases
+// listing failed: the listing's rate-limit reset, so the next check after
+// it polls again to recount ReleasesBehind and redo the publish-window
+// fallback, or zero when the listing did not fail for the rate limit.
+func listRecheckAt(listErr error) time.Time {
+	if rl, ok := AsRateLimit(listErr); ok {
+		return recheckAtFor(rl)
+	}
+	return time.Time{}
+}
+
 // rateLimitPending reports whether cache carries a rate-limit reset that
 // has not come yet.
 func rateLimitPending(cache *UpdateCache, now time.Time) bool {
@@ -852,17 +880,7 @@ func rateLimitPending(cache *UpdateCache, now time.Time) bool {
 // a fresh host is held too. Save errors are ignored like every other
 // cache write.
 func recordRateLimitReset(rl *RateLimitError, currentVersion string, pollStarted time.Time) {
-	now := timeNow()
-	at := rl.ResetAt
-	if at.IsZero() {
-		at = now.Add(time.Minute)
-	}
-	at = at.Add(rateLimitResetSlack)
-	// GitHub's primary limit resets within the hour. A later time (a
-	// clock behind GitHub's, a bogus header) must not hold checks longer.
-	if limit := now.Add(maxRecheckHold); at.After(limit) {
-		at = limit
-	}
+	at := recheckAtFor(rl)
 	// Re-read and write under the cache lock, so no other writer's answer
 	// can land between the two.
 	unlock := lockCacheWrites()
@@ -939,15 +957,21 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 		}
 		applyCacheToInfo(info, cache, currentVersion)
 		refreshed := *cache
-		if !cacheWrittenBy(cache, currentVersion) {
-			// The release is unchanged but this binary is not the one that
-			// counted; recount (0 on failure, like the 200 path).
+		var recountErr error
+		// Recount when this binary is not the one that counted, or when the
+		// last answer was incomplete (RecheckAt set: a refused poll or a
+		// refused listing).
+		recount := !cacheWrittenBy(cache, currentVersion) || !cache.RecheckAt.IsZero()
+		if recount {
+			// The release is unchanged but the count is not this binary's
+			// or is missing; recount (0 on failure, like the 200 path).
 			info.ReleasesBehind = 0
 			listETag := ""
 			if len(cache.RecentTags) > 0 {
 				listETag = cache.ReleasesETag
 			}
 			recent, newListETag, listNotModified, recentErr := fetchRecentReleasesConditional(recentReleasesLimit, listETag)
+			recountErr = recentErr
 			switch {
 			case recentErr != nil:
 			case listNotModified:
@@ -962,6 +986,9 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 			refreshed.ReleasesBehind = info.ReleasesBehind
 		}
 		refreshed.RecheckAt = time.Time{}
+		if recount {
+			refreshed.RecheckAt = listRecheckAt(recountErr)
+		}
 		refreshed.CheckedAt = time.Now()
 		refreshed.CurrentVersion = currentVersion
 		if newETag != "" {
@@ -1033,6 +1060,7 @@ func CheckForUpdate(currentVersion string, forceCheck bool) (*UpdateInfo, error)
 		cache.ReleasesETag = listETag
 		cache.RecentTags = releaseTags(recent)
 	}
+	cache.RecheckAt = listRecheckAt(recentErr)
 	_ = saveCache(cache) // Ignore cache save errors
 
 	return info, nil
