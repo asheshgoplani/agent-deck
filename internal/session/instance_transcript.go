@@ -1514,6 +1514,31 @@ func claudeInjectedText(text string) bool {
 		strings.HasPrefix(text, "<local-command")
 }
 
+// claudeStripInjected returns text without the injected blocks it starts
+// with: each leading <system-reminder>, <task-notification> or
+// <local-command-*> element is removed through its closing tag, so operator
+// text that follows one in the same string is kept. Text that is injected
+// through its end (or whose closing tag is missing) yields "".
+func claudeStripInjected(text string) string {
+	for {
+		text = strings.TrimSpace(text)
+		if !claudeInjectedText(text) {
+			return text
+		}
+		// The element name runs from after '<' to the first '>' or space.
+		end := strings.IndexAny(text, "> \t\n")
+		if end < 0 {
+			return ""
+		}
+		closing := "</" + text[1:end] + ">"
+		idx := strings.Index(text, closing)
+		if idx < 0 {
+			return ""
+		}
+		text = text[idx+len(closing):]
+	}
+}
+
 // claudePromptFromLine returns the operator prompt one transcript line
 // carries, flattened to a single line, or "" when the line is not one: not a
 // user message, a tool result, or a record Claude Code injected (isMeta, the
@@ -1534,9 +1559,7 @@ func claudePromptFromLine(line []byte) string {
 	var text string
 	var contentStr string
 	if err := json.Unmarshal(rec.Message.Content, &contentStr); err == nil {
-		if !claudeInjectedText(contentStr) {
-			text = contentStr
-		}
+		text = claudeStripInjected(contentStr)
 	} else {
 		var blocks []struct {
 			Type string `json:"type"`
@@ -1547,10 +1570,10 @@ func claudePromptFromLine(line []byte) string {
 		}
 		var sb strings.Builder
 		for _, block := range blocks {
-			if block.Type != "text" || claudeInjectedText(block.Text) {
+			if block.Type != "text" {
 				continue
 			}
-			sb.WriteString(block.Text)
+			sb.WriteString(claudeStripInjected(block.Text))
 			sb.WriteString(" ")
 		}
 		text = sb.String()
@@ -1673,8 +1696,8 @@ func scanClaudePromptBackward(r io.ReaderAt, lo, hi int64, loAtLineStart bool) (
 
 // readJSONLTail returns the latest operator prompt of a Claude transcript
 // without rereading the whole file (it can be hundreds of MB):
-//  1. The file is stat'ed; the same file with the same size and modification
-//     time returns the cached prompt.
+//  1. The file is stat'ed; the same file with the same size, modification
+//     time and bytes before the searched offset returns the cached prompt.
 //  2. The first read of a file (a new path, a replaced file, or one that was
 //     truncated or rewritten) searches backward from the end for a prompt,
 //     reading at most claudePromptScanCap bytes.
@@ -1694,9 +1717,7 @@ func (i *Instance) readJSONLTail(path string) string {
 	size := info.Size()
 
 	sameFile := path == i.lastJSONLPath && i.lastJSONLInfo != nil && os.SameFile(i.lastJSONLInfo, info)
-	if sameFile && size == i.lastJSONLInfo.Size() && info.ModTime().Equal(i.lastJSONLInfo.ModTime()) {
-		return i.cachedPrompt
-	}
+	unchanged := sameFile && size == i.lastJSONLInfo.Size() && info.ModTime().Equal(i.lastJSONLInfo.ModTime())
 
 	f, err := os.Open(path) // #nosec G304 -- path comes from GetJSONLPath (Claude config dir)
 	if err != nil {
@@ -1704,16 +1725,31 @@ func (i *Instance) readJSONLTail(path string) string {
 	}
 	defer f.Close()
 
-	// Appended-to since the last read: the same file grew, and the bytes
-	// just before the searched offset are unchanged. An append always grows
-	// the file, so the same size with a new modification time is a rewrite.
-	appended := sameFile && size > i.lastJSONLInfo.Size() && size >= i.lastJSONLScanned &&
+	// The bytes just before the searched offset are unchanged; a rewrite
+	// changes them (Claude records end with ids and timestamps).
+	markOK := sameFile && size >= i.lastJSONLScanned &&
 		bytes.Equal(claudeMarkBefore(f, i.lastJSONLScanned), i.lastJSONLMark)
+	if unchanged && markOK {
+		// Same size and modification time. The mark is checked too, since a
+		// same-size rewrite within the filesystem's mtime granularity keeps
+		// both.
+		return i.cachedPrompt
+	}
+
+	// Appended-to since the last read: the same file grew and the mark
+	// matches. An append always grows the file, so the same size with a new
+	// modification time is a rewrite.
+	appended := markOK && size > i.lastJSONLInfo.Size()
 
 	var prompt string
 	var scanned int64
 	if appended {
-		prompt, scanned, err = scanClaudePromptBackward(f, i.lastJSONLScanned, size, true)
+		// lastJSONLScanned is a line start unless the first read found no
+		// newline in its capped window (a single line longer than
+		// claudePromptScanCap): then the fragment before the next newline
+		// is dropped rather than parsed as a record.
+		prompt, scanned, err = scanClaudePromptBackward(f, i.lastJSONLScanned, size,
+			claudeLineStartAt(f, i.lastJSONLScanned))
 	} else {
 		i.cachedPrompt = ""
 		lo := size - claudePromptScanCap

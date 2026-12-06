@@ -505,3 +505,135 @@ func TestIssue3406_ReadJSONLTail_PromptBeforeLineOverScanCap(t *testing.T) {
 		}
 	})
 }
+
+// Review round 2 of #3445: a prompt followed by an unfinished line that
+// spans several read chunks is found, and the unfinished line is read once
+// it completes (the saved offset is the start of that line, not a point
+// inside it).
+func TestIssue3406_ReadJSONLTail_PromptBeforeUnfinishedLargeLine(t *testing.T) {
+	t.Run("unfinished tool result", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		issue3406Append(t, path, issue3406UserLine(t, "first prompt")+issue3406AssistantLine(t, "ok"))
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "first prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "first prompt")
+		}
+		big := issue3406ToolResultLine(t, 3<<20)
+		half := len(big) / 2
+		issue3406Append(t, path, issue3406UserLine(t, "second prompt")+big[:half])
+		if got := inst.readJSONLTail(path); got != "second prompt" {
+			t.Fatalf("readJSONLTail with unfinished line = %q, want %q", got, "second prompt")
+		}
+		issue3406Append(t, path, big[half:]+issue3406UserLine(t, "third prompt"))
+		if got := inst.readJSONLTail(path); got != "third prompt" {
+			t.Fatalf("readJSONLTail after completion = %q, want %q", got, "third prompt")
+		}
+	})
+
+	t.Run("unfinished long prompt", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "s.jsonl")
+		issue3406Append(t, path, issue3406UserLine(t, "first prompt"))
+		inst := &Instance{}
+		if got := inst.readJSONLTail(path); got != "first prompt" {
+			t.Fatalf("readJSONLTail = %q, want %q", got, "first prompt")
+		}
+		longText := "pasted " + strings.Repeat("z", 1<<20)
+		long := issue3406UserLine(t, longText)
+		cut := len(long) - 100
+		issue3406Append(t, path, issue3406UserLine(t, "second prompt")+long[:cut])
+		if got := inst.readJSONLTail(path); got != "second prompt" {
+			t.Fatalf("readJSONLTail with unfinished prompt = %q, want %q", got, "second prompt")
+		}
+		issue3406Append(t, path, long[cut:])
+		if got := inst.readJSONLTail(path); got != longText {
+			t.Fatalf("readJSONLTail after completion = %.40q..., want the long prompt", got)
+		}
+	})
+}
+
+// Review round 2 of #3445: when the first read's capped window holds no
+// newline (one unfinished line longer than issue3406ScanCap), the saved
+// offset is inside that line. The next read must drop the fragment there
+// instead of parsing it as a record.
+func TestIssue3406_ReadJSONLTail_FirstReadInsideHugeLine(t *testing.T) {
+	phantom := `{"type":"user","message":{"role":"user","content":"phantom`
+	phantomEnd := `"}}`
+	fragment := phantom + strings.Repeat("y", int(issue3406ScanCap)-len(phantom)-len(phantomEnd)) + phantomEnd
+	if int64(len(fragment)) != issue3406ScanCap {
+		t.Fatalf("fragment is %d bytes, want %d", len(fragment), issue3406ScanCap)
+	}
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	// A malformed record whose last issue3406ScanCap bytes alone would
+	// decode as a user prompt.
+	issue3406Append(t, path, issue3406UserLine(t, "buried prompt")+"garbage "+fragment)
+	inst := &Instance{}
+	if got := inst.readJSONLTail(path); got != "" {
+		t.Fatalf("readJSONLTail = %q, want empty", got)
+	}
+	issue3406Append(t, path, "\n")
+	if got := inst.readJSONLTail(path); strings.HasPrefix(got, "phantom") {
+		t.Fatalf("readJSONLTail parsed a line fragment as a prompt: %.40q...", got)
+	}
+	issue3406Append(t, path, issue3406UserLine(t, "next prompt"))
+	if got := inst.readJSONLTail(path); got != "next prompt" {
+		t.Fatalf("readJSONLTail = %q, want %q", got, "next prompt")
+	}
+}
+
+// Review round 2 of #3445: a same-size rewrite in place that keeps the old
+// modification time (coarse mtime granularity) is still detected.
+func TestIssue3406_ReadJSONLTail_SameSizeRewriteSameMtime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	content := func(prompt, id string) string {
+		return issue3406UserLine(t, prompt) + issue3406Record(t, map[string]any{
+			"type": "assistant", "uuid": id,
+			"message": map[string]any{"role": "assistant", "content": []map[string]any{{"type": "text", "text": "ok"}}},
+		})
+	}
+	if err := os.WriteFile(path, []byte(content("delta prompt", "uuid-aaaa")), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	inst := &Instance{}
+	if got := inst.readJSONLTail(path); got != "delta prompt" {
+		t.Fatalf("readJSONLTail = %q, want %q", got, "delta prompt")
+	}
+	if err := os.WriteFile(path, []byte(content("gamma prompt", "uuid-bbbb")), 0o600); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+	if got := inst.readJSONLTail(path); got != "gamma prompt" {
+		t.Fatalf("readJSONLTail after same-size, same-mtime rewrite = %q, want %q", got, "gamma prompt")
+	}
+}
+
+// Review round 2 of #3445: an injected block at the start of a string
+// content prompt is removed and the operator's text after it is kept.
+func TestIssue3406_ParseClaudeLatestUserPrompt_StringWithInjectedPrefix(t *testing.T) {
+	cases := []struct {
+		name, content, want string
+	}{
+		{"reminder then prompt", "<system-reminder>\nide selection\n</system-reminder>\nrename the handler", "rename the handler"},
+		{"two reminders then prompt", "<system-reminder>a</system-reminder><system-reminder>b</system-reminder> add tests", "add tests"},
+		{"local command output then prompt", "<local-command-stdout>ok</local-command-stdout>\nnow deploy", "now deploy"},
+		{"reminder only", "<system-reminder>todo</system-reminder>", "fix the login bug"},
+		{"unclosed reminder", "<system-reminder>todo list", "fix the login bug"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := issue3406UserLine(t, "fix the login bug") + issue3406UserLine(t, tc.content)
+			got, err := parseClaudeLatestUserPrompt([]byte(data))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("latest prompt = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

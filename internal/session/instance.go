@@ -462,7 +462,8 @@ type Instance struct {
 	Color string `json:"color,omitempty"`
 
 	// JSONL tail-read cache: skip re-reading if the file is unchanged
-	// (same file, size and modification time as lastJSONLInfo).
+	// (same file, size and modification time as lastJSONLInfo, and the same
+	// lastJSONLMark bytes).
 	lastJSONLInfo os.FileInfo
 	lastJSONLPath string
 	cachedPrompt  string
