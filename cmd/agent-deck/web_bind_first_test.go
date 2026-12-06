@@ -108,18 +108,25 @@ func assertTokenNowhere(t *testing.T, home, out string) {
 	if strings.Contains(out, "?token=") {
 		t.Errorf("a /?token= link was shown although the port is held by another process:\n%s", tailForTest(redactTokenForTest(home, out)))
 	}
-	if token == "" {
-		return
-	}
-	if strings.Contains(out, token) || strings.Contains(out, token[:16]) {
+	if token != "" && (strings.Contains(out, token) || strings.Contains(out, token[:16])) {
 		t.Errorf("the owner token was shown although the port is held by another process")
 	}
+	// No file holds the token, and none (debug.log included) records a
+	// /?token= link, even a redacted one: the TUI must never be handed
+	// the link, not even for a moment before the bind error replaces it.
 	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || p == tokenPath {
 			return nil
 		}
-		if data, rerr := os.ReadFile(p); rerr == nil && bytes.Contains(data, []byte(token)) {
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return nil
+		}
+		if token != "" && bytes.Contains(data, []byte(token)) {
 			t.Errorf("%s holds the owner token", p)
+		}
+		if bytes.Contains(data, []byte("?token=")) {
+			t.Errorf("%s records a /?token= link although the port is held by another process", p)
 		}
 		return nil
 	})
