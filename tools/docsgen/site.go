@@ -177,6 +177,7 @@ func (l *siteLinker) transformDoc(p sitePage, body string) (title, out string) {
 	}
 	body = backNavRe.ReplaceAllString(body, "")
 	body = rewriteOutsideFences(body, func(s string) string {
+		s = headingLineRe.ReplaceAllStringFunc(s, escapeHeadingPlaceholders)
 		s = videoLineRe.ReplaceAllString(s, `<video src="$1" controls muted playsinline preload="metadata"></video>`)
 		s = mdLinkRe.ReplaceAllStringFunc(s, func(m string) string {
 			g := mdLinkRe.FindStringSubmatch(m)
@@ -192,6 +193,23 @@ func (l *siteLinker) transformDoc(p sitePage, body string) (title, out string) {
 		})
 	})
 	return title, body
+}
+
+var (
+	headingLineRe = regexp.MustCompile(`(?m)^#{1,6}[ \t].*$`)
+	placeholderRe = regexp.MustCompile(`<([a-z][a-z0-9_-]*)>`)
+)
+
+// escapeHeadingPlaceholders turns a <placeholder> in a Markdown heading
+// (outside code spans) into literal text. GitHub shows "[remotes.<name>]
+// Talkback" and anchors it #remotesname-talkback; Hugo would drop <name> as
+// raw HTML, losing the text and changing the anchor the TOC links to.
+func escapeHeadingPlaceholders(line string) string {
+	parts := strings.Split(line, "`")
+	for i := 0; i < len(parts); i += 2 {
+		parts[i] = placeholderRe.ReplaceAllString(parts[i], "&lt;$1&gt;")
+	}
+	return strings.Join(parts, "`")
 }
 
 func inFence(body string, offset int) bool {
