@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -316,6 +317,119 @@ func (pm *PipeManager) RefreshAllPaneInfo() (map[string]PaneInfo, map[string]map
 
 	result, windowTools := parseListPanesOutput(output)
 	return result, windowTools, nil
+}
+
+// SocketPaneRefreshResult holds one tmux socket's parsed list-panes snapshot
+// returned by PipeManager.RefreshAllPaneAndActivityBySocket (issue #3419).
+type SocketPaneRefreshResult struct {
+	Sessions    map[string]int64
+	Panes       map[string]PaneInfo
+	WindowTools map[string]map[int]string
+}
+
+// PartialPipeRefreshError reports that one or more tmux sockets failed during a
+// multi-socket pipe refresh. Callers inspecting errors.As can see which sockets
+// failed while still merging data from sockets that succeeded.
+type PartialPipeRefreshError struct {
+	Failed map[string]error
+}
+
+func (e *PartialPipeRefreshError) Error() string {
+	if e == nil || len(e.Failed) == 0 {
+		return "partial pipe refresh failure"
+	}
+	sockets := make([]string, 0, len(e.Failed))
+	for sock := range e.Failed {
+		sockets = append(sockets, sock)
+	}
+	slices.Sort(sockets)
+	parts := make([]string, 0, len(sockets))
+	for _, sock := range sockets {
+		label := sock
+		if label == "" {
+			label = "default"
+		}
+		parts = append(parts, fmt.Sprintf("%s: %v", label, e.Failed[sock]))
+	}
+	return fmt.Sprintf("list-panes via pipe failed for %d socket(s) (%s)", len(sockets), strings.Join(parts, "; "))
+}
+
+func (e *PartialPipeRefreshError) Unwrap() []error {
+	if e == nil || len(e.Failed) == 0 {
+		return nil
+	}
+	sockets := make([]string, 0, len(e.Failed))
+	for sock := range e.Failed {
+		sockets = append(sockets, sock)
+	}
+	slices.Sort(sockets)
+	errs := make([]error, 0, len(sockets))
+	for _, sock := range sockets {
+		errs = append(errs, e.Failed[sock])
+	}
+	return errs
+}
+
+// RefreshAllPaneAndActivityBySocket sends a single list-panes command per
+// distinct socket through live control pipes and returns results partitioned by
+// socket name so callers can merge successful sockets without evicting
+// still-fresh entries from failed sockets (issue #3419).
+//
+// If all sockets fail, it returns nil results and a non-nil error.
+// If some sockets succeed and others fail, it returns the successful sockets'
+// snapshots alongside a *PartialPipeRefreshError describing the failures.
+func (pm *PipeManager) RefreshAllPaneAndActivityBySocket() (map[string]SocketPaneRefreshResult, error) {
+	pm.mu.RLock()
+	pipes := selectPipesPerSocket(pm.pipes)
+	pm.mu.RUnlock()
+
+	if len(pipes) == 0 {
+		return nil, fmt.Errorf("no alive pipes available")
+	}
+
+	bySocket := make(map[string]SocketPaneRefreshResult, len(pipes))
+	failed := make(map[string]error)
+	cmd := `list-panes -a -F "` + tmuxFmt("#{session_name}", "#{window_activity}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}") + `"`
+	for _, pipe := range pipes {
+		output, err := pipe.SendCommand(cmd)
+		if err != nil {
+			failed[pipe.socketName] = err
+			continue
+		}
+		sc, pc, wt := parseListPanesWithActivityOutput(output)
+		bySocket[pipe.socketName] = SocketPaneRefreshResult{
+			Sessions:    sc,
+			Panes:       pc,
+			WindowTools: wt,
+		}
+	}
+	if len(bySocket) == 0 {
+		return nil, &PartialPipeRefreshError{Failed: failed}
+	}
+	if len(failed) > 0 {
+		return bySocket, &PartialPipeRefreshError{Failed: failed}
+	}
+	return bySocket, nil
+}
+
+// RefreshAllPaneAndActivityInfo sends a single list-panes command per distinct
+// socket through live control pipes to populate session activity, pane info,
+// and per-window tool caches in one round-trip. On partial failure, it returns
+// data from the successful sockets together with a non-nil *PartialPipeRefreshError.
+func (pm *PipeManager) RefreshAllPaneAndActivityInfo() (map[string]int64, map[string]PaneInfo, map[string]map[int]string, error) {
+	bySocket, err := pm.RefreshAllPaneAndActivityBySocket()
+	if len(bySocket) == 0 {
+		return nil, nil, nil, err
+	}
+	sessionCache := make(map[string]int64)
+	paneCache := make(map[string]PaneInfo)
+	windowTools := make(map[string]map[int]string)
+	for _, res := range bySocket {
+		maps.Copy(sessionCache, res.Sessions)
+		maps.Copy(paneCache, res.Panes)
+		maps.Copy(windowTools, res.WindowTools)
+	}
+	return sessionCache, paneCache, windowTools, err
 }
 
 // LastOutputTime returns the last output time for a session from its pipe.
