@@ -37,7 +37,11 @@ hostname, not an IP).
 The fingerprint is the SHA256 of the key's canonical encoding (the blob
 parsed and encoded again) in unpadded base64, the same string `ssh-keygen -l`
 prints. sshd compares key values, so one key spelled two ways (an RSA number
-padded with zero bytes) is one key with one fingerprint. A blob the parser
+padded with zero bytes) is one key with one fingerprint. An `ssh-rsa` key the
+Go SSH library refuses but sshd accepts (exponent over 24 bits, under 3, or
+even) is re-encoded by hand the way sshd reads it (leading zero bytes of `e`
+and `n` stripped, one `0x00` kept when the high bit is set) and fingerprinted
+in that form; its lines are uncertain. A blob of any other type the parser
 cannot parse (a key type it does not know) is fingerprinted as written; two
 spellings of such a key cannot be joined, but every line of it is uncertain.
 

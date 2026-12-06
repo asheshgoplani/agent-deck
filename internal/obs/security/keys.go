@@ -447,11 +447,13 @@ type authorizedKey struct {
 	// line's option tokens; it is never returned.
 	opts string
 	// uncertain: the parser cannot be sure sshd reads this line the same
-	// way: options it cannot parse or that pass an sshd limit, a leading
-	// character other than space or tab, or a key blob only a lenient
-	// base64 decoder reads. Fail safe: the key's forced state
-	// is unknown, any change to the key is a widening, and the line never
-	// shadows later lines.
+	// way: a byte other than printable ASCII, space or tab anywhere in the
+	// line; options it cannot parse or that pass an sshd limit; a key blob
+	// that only a lenient base64 decoder reads, is not canonical, or does
+	// not parse; a type field that is not the blob's own type or an sshd
+	// alias for it; or (set by the caller) a file sshd with StrictModes may
+	// skip. Fail safe: the key's forced state is unknown, any change to the
+	// key is a widening, and the line never shadows later lines.
 	uncertain bool
 	// keyParses: the blob parses as a public key of its type (x/crypto/ssh).
 	// Used only to trust a forced command: x/crypto is stricter than sshd
@@ -854,11 +856,22 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 	// padded with zero bytes) is one key. A blob that is not already
 	// canonical, or that does not parse, is uncertain (fail-safe rule).
 	pk, perr := ssh.ParsePublicKey(blob)
-	if perr != nil {
+	switch {
+	case perr != nil:
 		uncertain = true
-	} else if canon := pk.Marshal(); !bytes.Equal(canon, blob) {
-		uncertain = true
-		blob = canon
+		// x/crypto refuses some ssh-rsa keys sshd accepts (exponent over
+		// 24 bits, under 3, or even): canonicalize those by hand so one
+		// key spelled with padded numbers is still one key.
+		if blobType == "ssh-rsa" {
+			if canon, ok := canonicalRSABlob(blob); ok {
+				blob = canon
+			}
+		}
+	default:
+		if canon := pk.Marshal(); !bytes.Equal(canon, blob) {
+			uncertain = true
+			blob = canon
+		}
 	}
 	sum := sha256.Sum256(blob)
 	return authorizedKey{
@@ -868,6 +881,56 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
 		comment:     redactComment(comment),
 	}, true
+}
+
+// sshMaxBignum is sshd's bound on an mpint (SSHBUF_MAX_BIGNUM, 16384 bits),
+// plus the one 0x00 a positive number with its high bit set carries.
+const sshMaxBignum = 16384/8 + 1
+
+// canonicalRSABlob re-encodes an ssh-rsa blob (string "ssh-rsa", mpint e,
+// mpint n, nothing after) the way sshd reads it: leading zero bytes of e
+// and n stripped, one 0x00 kept when the high bit is set. ok is false when
+// the blob is not exactly that shape, an mpint is negative (high bit set
+// with no 0x00 first) or past sshd's size bound: sshd refuses those, and
+// the blob is then fingerprinted as written (still uncertain).
+func canonicalRSABlob(blob []byte) ([]byte, bool) {
+	rest := blob
+	next := func() ([]byte, bool) {
+		if len(rest) < 4 {
+			return nil, false
+		}
+		n := binary.BigEndian.Uint32(rest)
+		if n > sshMaxBignum+16 || int(n) > len(rest)-4 {
+			return nil, false
+		}
+		v := rest[4 : 4+int(n)]
+		rest = rest[4+int(n):]
+		return v, true
+	}
+	typ, ok := next()
+	if !ok || string(typ) != "ssh-rsa" {
+		return nil, false
+	}
+	out := binary.BigEndian.AppendUint32(nil, uint32(len(typ))) //nolint:gosec // G115: "ssh-rsa"
+	out = append(out, typ...)
+	for i := 0; i < 2; i++ {
+		v, ok := next()
+		if !ok || len(v) > sshMaxBignum || (len(v) > 0 && v[0]&0x80 != 0) {
+			return nil, false
+		}
+		for len(v) > 0 && v[0] == 0 {
+			v = v[1:]
+		}
+		if len(v) > 0 && v[0]&0x80 != 0 {
+			v = append([]byte{0}, v...)
+		}
+		out = binary.BigEndian.AppendUint32(out, uint32(len(v))) //nolint:gosec // G115: bounded by sshMaxBignum
+		out = append(out, v...)
+	}
+	if len(rest) != 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 // keyTypeAliases are the type-field names sshd accepts for a key blob of
