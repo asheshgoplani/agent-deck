@@ -3627,6 +3627,13 @@ func (i *Instance) GetMCPInfo() *MCPInfo {
 		return GetGeminiMCPInfo(i.ProjectPath)
 	case i.Tool == "cursor":
 		return GetCursorMCPInfo(i.ProjectPath)
+	case CanonicalToolName(i.Tool) == "opencode":
+		// <project>/opencode.json (local) + ~/.config/opencode/opencode.json
+		// (global), the same files WriteLocalMCPConfig/WriteGlobalMCPConfig
+		// write. Without this, `mcp attached` lists nothing and a global
+		// attach/detach rebuilds the list from empty, dropping catalog
+		// servers already attached (#3457).
+		return GetOpenCodeMCPInfo(i.ProjectPath)
 	default:
 		return nil
 	}
@@ -3636,7 +3643,7 @@ func (i *Instance) GetMCPInfo() *MCPInfo {
 // This should be called when a session starts or restarts, so we can track
 // which MCPs are actually loaded in the running Claude session vs just configured
 func (i *Instance) CaptureLoadedMCPs() {
-	if !IsClaudeCompatible(i.Tool) && !IsCodexCompatible(i.Tool) && i.Tool != "cursor" {
+	if !IsClaudeCompatible(i.Tool) && !IsCodexCompatible(i.Tool) && i.Tool != "cursor" && CanonicalToolName(i.Tool) != "opencode" {
 		i.LoadedMCPNames = nil
 		return
 	}
