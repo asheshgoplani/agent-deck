@@ -174,6 +174,26 @@ func TestParseAuthorizedKeyLineHostileInput(t *testing.T) {
 	}
 }
 
+// checkKeyOptionsClass fails unless class is "none" or a sorted, duplicate
+// free comma list of the closed token set: no option value can reach it.
+func checkKeyOptionsClass(t *testing.T, class string) {
+	t.Helper()
+	if class == keyOptNone {
+		return
+	}
+	order := []string{keyOptCertAuthority, keyOptExpiry, keyOptForced, keyOptFrom, keyOptNoPortForwarding}
+	next := 0
+	for _, tok := range strings.Split(class, ",") {
+		for next < len(order) && order[next] != tok {
+			next++
+		}
+		if next == len(order) {
+			t.Fatalf("key options class %q: token %q unknown, repeated or out of order", class, tok)
+		}
+		next++
+	}
+}
+
 // The option scanners are also called directly: no input may panic them.
 func TestOptionScannersNoPanic(t *testing.T) {
 	inputs := []string{"", `\`, `"`, `"\`, `command="x\`, `command="x\\`, `,`, `,,,`, `command=`, `"\"`}
@@ -182,6 +202,9 @@ func TestOptionScannersNoPanic(t *testing.T) {
 	}
 	for _, in := range inputs {
 		_ = hasForcedCommand(in)
+		if parts := splitOptionList(in); strings.Join(parts, ",") != in {
+			t.Errorf("splitOptionList(%q) does not rejoin: %q", in, parts)
+		}
 		opts, rest := splitOptions(in)
 		if len(opts)+len(rest) > len(in) {
 			t.Errorf("splitOptions(%q) grew the input: %q + %q", in, opts, rest)
@@ -275,8 +298,12 @@ func FuzzParseAuthorizedKeysLine(f *testing.F) {
 		if got, ok := parseAuthorizedKeyLine(strings.TrimSpace(line)); ok {
 			checkNoKeyMaterial(t, line, got)
 		}
+		if parts := splitOptionList(line); strings.Join(parts, ",") != line {
+			t.Errorf("splitOptionList(%q) does not rejoin: %q", line, parts)
+		}
 		for _, s := range parseAuthorizedKeys([]byte(line), "~/.ssh/authorized_keys") {
 			checkNoKeyMaterial(t, line, authorizedKey{keyType: s.Meta.KeyType, fingerprint: s.Meta.Fingerprint, comment: s.Meta.Comment})
+			checkKeyOptionsClass(t, s.Meta.KeyOptions)
 		}
 	})
 }

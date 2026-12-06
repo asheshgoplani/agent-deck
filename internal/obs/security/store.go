@@ -40,8 +40,13 @@ func EnsureSchema(db *sql.DB) error {
 // severity (a failed-login hour crossing the warn threshold) is stored at
 // that severity and returned too, with its original first_seen; a lower
 // severity keeps the stored one. Duplicates within one call count once.
-// On an empty table every signal is new: a caller that wants a quiet first
-// run checks List before the first Upsert.
+// An authorized_key whose options class (Meta.KeyOptions) changed since
+// the last run is returned too: as high when access widened (a restriction
+// such as the forced command was lost, or cert-authority gained), as info
+// when it narrowed; the stored row keeps its first_seen and severity.
+// Every returned signal has Change set. On an empty table every signal is
+// new: a caller that wants a quiet first run checks List before the first
+// Upsert.
 func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([]Signal, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -65,17 +70,29 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 			return nil, fmt.Errorf("encoding %s signal meta: %w", s.Kind, err)
 		}
 		var (
-			oldSev string
-			first  int64
+			oldSev, oldMeta string
+			first           int64
 		)
 		err = tx.QueryRowContext(ctx,
-			`SELECT severity, first_seen FROM obs_security_signal WHERE kind = ? AND key = ?`,
-			string(s.Kind), s.Key).Scan(&oldSev, &first)
+			`SELECT severity, first_seen, meta_json FROM obs_security_signal WHERE kind = ? AND key = ?`,
+			string(s.Kind), s.Key).Scan(&oldSev, &first, &oldMeta)
 		switch {
 		case err == nil:
-			raised := severityRank(s.Severity) > severityRank(Severity(oldSev))
+			change := ""
+			if severityRank(s.Severity) > severityRank(Severity(oldSev)) {
+				change = ChangeRaised
+			}
+			if s.Kind == KindAuthorizedKey {
+				switch changed, widened := authorizedKeyChange(oldMeta, s.Meta); {
+				case widened:
+					change, s.Severity = ChangeWidened, SeverityHigh
+				case changed && change == "":
+					change, s.Severity = ChangeNarrowed, SeverityInfo
+				}
+			}
+			raised := change != ""
 			sev := oldSev
-			if raised {
+			if severityRank(s.Severity) > severityRank(Severity(oldSev)) {
 				sev = string(s.Severity)
 			}
 			if _, err := tx.ExecContext(ctx,
@@ -84,6 +101,7 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 				return nil, fmt.Errorf("updating %s signal: %w", s.Kind, err)
 			}
 			if raised {
+				s.Change = change
 				s.FirstSeen, s.LastSeen = time.Unix(first, 0), time.Unix(at, 0)
 				fresh = append(fresh, s)
 			}
@@ -96,6 +114,7 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 			string(s.Kind), s.Key, string(meta), string(s.Severity), at, at); err != nil {
 			return nil, fmt.Errorf("inserting %s signal: %w", s.Kind, err)
 		}
+		s.Change = ChangeNew
 		s.FirstSeen, s.LastSeen = time.Unix(at, 0), time.Unix(at, 0)
 		fresh = append(fresh, s)
 	}
@@ -103,6 +122,17 @@ func Upsert(ctx context.Context, db *sql.DB, now time.Time, signals []Signal) ([
 		return nil, fmt.Errorf("committing security signals: %w", err)
 	}
 	return fresh, nil
+}
+
+// authorizedKeyChange compares a stored authorized_key meta with a new one
+// by options class. A stored meta that cannot be decoded counts as widened,
+// so a damaged row never hides a change.
+func authorizedKeyChange(stored string, now Meta) (changed, widened bool) {
+	var old Meta
+	if err := json.Unmarshal([]byte(stored), &old); err != nil {
+		return true, true
+	}
+	return keyAccessChange(keyOptionsOf(old), keyOptionsOf(now))
 }
 
 // severityRank orders severities; an unknown one ranks below info.

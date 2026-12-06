@@ -132,6 +132,104 @@ type keyState struct {
 	// acceptedForced: some line whose options sshd accepts sets command=.
 	// unforced: some line, whatever its options, does not set command=.
 	acceptedForced, unforced bool
+	// Like unforced, each is set by any line, whatever its options, so the
+	// key's options class is the widest any line could grant: some line
+	// has no from=, no expiry-time=, port forwarding left on, or
+	// cert-authority.
+	unsourced, unexpiring, portForwarding, certAuthority bool
+}
+
+// Key options class tokens (Meta.KeyOptions). The restrictions narrow what
+// a key may do; losing one widens access. cert-authority is a grant:
+// gaining it widens access (any certificate the key signs may log in).
+const (
+	keyOptCertAuthority    = "cert-authority"
+	keyOptExpiry           = "expiry"
+	keyOptForced           = "forced"
+	keyOptFrom             = "from"
+	keyOptNoPortForwarding = "no-port-forwarding"
+	// keyOptNone is the class of a key with no restriction and no grant.
+	keyOptNone = "none"
+)
+
+// keyOptions is the key's options class: a sorted comma list of the
+// restrictions every line has (forced only when forcedCommand is true) and
+// the grants any line has, or "none".
+func (st *keyState) keyOptions() string {
+	var toks []string
+	if st.certAuthority {
+		toks = append(toks, keyOptCertAuthority)
+	}
+	if !st.unexpiring {
+		toks = append(toks, keyOptExpiry)
+	}
+	if f := st.forcedCommand(); f != nil && *f {
+		toks = append(toks, keyOptForced)
+	}
+	if !st.unsourced {
+		toks = append(toks, keyOptFrom)
+	}
+	if !st.portForwarding {
+		toks = append(toks, keyOptNoPortForwarding)
+	}
+	if len(toks) == 0 {
+		return keyOptNone
+	}
+	return strings.Join(toks, ",")
+}
+
+// keyOptionsOf is the options class stored in m; a row written before the
+// class existed falls back to its forced-command flag alone.
+func keyOptionsOf(m Meta) string {
+	if m.KeyOptions != "" {
+		return m.KeyOptions
+	}
+	if m.ForcedCommand != nil && *m.ForcedCommand {
+		return keyOptForced
+	}
+	return keyOptNone
+}
+
+// keyAccessChange compares two options classes: changed when they differ,
+// widened when the new one lost a restriction or gained a grant (or a
+// class token is unknown). A change that is not a widening is a narrowing.
+func keyAccessChange(before, after string) (changed, widened bool) {
+	if before == after {
+		return false, false
+	}
+	set := func(class string) map[string]bool {
+		m := map[string]bool{}
+		for _, t := range strings.Split(class, ",") {
+			if t != keyOptNone && t != "" {
+				m[t] = true
+			}
+		}
+		return m
+	}
+	b, a := set(before), set(after)
+	for t := range b {
+		switch t {
+		case keyOptExpiry, keyOptForced, keyOptFrom, keyOptNoPortForwarding:
+			if !a[t] {
+				return true, true // a restriction was lost
+			}
+		case keyOptCertAuthority:
+		default:
+			return true, true // unknown token: fail toward alerting
+		}
+	}
+	for t := range a {
+		switch t {
+		case keyOptExpiry, keyOptForced, keyOptFrom, keyOptNoPortForwarding:
+		case keyOptCertAuthority:
+			if !b[t] {
+				return true, true // a grant was gained
+			}
+		default:
+			return true, true
+		}
+	}
+	return true, false
 }
 
 // forcedCommand is the key's forced-command flag, failing safe: false when
@@ -177,8 +275,13 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		case e.optsValid && e.keyParses:
 			st.acceptedForced = true
 		}
+		st.unsourced = st.unsourced || !e.from
+		st.unexpiring = st.unexpiring || !e.expiry
+		st.portForwarding = st.portForwarding || !e.noPortForwarding
+		st.certAuthority = st.certAuthority || e.certAuthority
 		if dup {
 			signals[st.pos].Meta.ForcedCommand = st.forcedCommand()
+			signals[st.pos].Meta.KeyOptions = st.keyOptions()
 			continue
 		}
 		signals = append(signals, Signal{
@@ -190,6 +293,7 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 				KeyType:       e.keyType,
 				Comment:       e.comment,
 				ForcedCommand: st.forcedCommand(),
+				KeyOptions:    st.keyOptions(),
 				Path:          display,
 			},
 		})
@@ -202,6 +306,10 @@ type authorizedKey struct {
 	// forced: the options set command=. optsValid: sshd would accept the
 	// options (always true without options).
 	forced, optsValid bool
+	// from, expiry: the options set from= / expiry-time=.
+	// noPortForwarding: restrict or no-port-forwarding, not re-enabled by
+	// a later port-forwarding. certAuthority: the line is a CA key.
+	from, expiry, noPortForwarding, certAuthority bool
 	// keyParses: the blob parses as a public key of its type (x/crypto/ssh).
 	// Used only to trust a forced command: x/crypto is stricter than sshd
 	// in places (RSA exponent > 24 bits), so it never decides whether a key
@@ -236,6 +344,22 @@ func parseAuthorizedKeyLine(line string) (authorizedKey, bool) {
 	}
 	k.forced = hasForcedCommand(opts)
 	k.optsValid = optionsValid(opts)
+	for _, opt := range splitOptionList(opts) {
+		name, _, hasValue := strings.Cut(strings.ToLower(opt), "=")
+		switch {
+		case hasValue && name == "from":
+			k.from = true
+		case hasValue && name == "expiry-time":
+			k.expiry = true
+		case hasValue:
+		case name == "restrict", name == "no-port-forwarding":
+			k.noPortForwarding = true
+		case name == "port-forwarding":
+			k.noPortForwarding = false
+		case name == "cert-authority":
+			k.certAuthority = true
+		}
+	}
 	return k, true
 }
 
@@ -589,9 +713,19 @@ func splitOptions(line string) (string, string) {
 // hasForcedCommand reports whether an options field sets command="..."
 // (option names are case-insensitive, as in sshd).
 func hasForcedCommand(opts string) bool {
-	isCommand := func(opt string) bool {
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt)), "command=")
+	for _, opt := range splitOptionList(opts) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(opt)), "command=") {
+			return true
+		}
 	}
+	return false
+}
+
+// splitOptionList splits an options field at the commas outside quotes
+// (only \" escapes a quote, as in sshd). It always returns at least one
+// element.
+func splitOptionList(opts string) []string {
+	var out []string
 	inQuote := false
 	start := 0
 	for i := 0; i < len(opts); i++ {
@@ -601,11 +735,9 @@ func hasForcedCommand(opts string) bool {
 		case opts[i] == '"':
 			inQuote = !inQuote
 		case opts[i] == ',' && !inQuote:
-			if isCommand(opts[start:i]) {
-				return true
-			}
+			out = append(out, opts[start:i])
 			start = i + 1
 		}
 	}
-	return isCommand(opts[start:])
+	return append(out, opts[start:])
 }

@@ -75,6 +75,10 @@ type Meta struct {
 	KeyType       string `json:"key_type,omitempty"`
 	Comment       string `json:"comment,omitempty"` // "[redacted]" when the key has a comment; the text is never kept
 	ForcedCommand *bool  `json:"forced_command,omitempty"`
+	// KeyOptions is the key's options class, a sorted comma list of
+	// cert-authority, expiry, forced, from, no-port-forwarding, or "none"
+	// (never option values). A change that widens it alerts again.
+	KeyOptions string `json:"key_options,omitempty"`
 	// listen_port
 	Port      int    `json:"port,omitempty"`
 	Family    string `json:"family,omitempty"` // tcp4 | tcp6
@@ -98,10 +102,27 @@ type Signal struct {
 	Key      string   `json:"key"`
 	Severity Severity `json:"severity"`
 	Meta     Meta     `json:"meta"`
+	// Change is set on Upsert's result only: why the signal is returned
+	// (ChangeNew, ChangeRaised, ChangeWidened, ChangeNarrowed).
+	Change string `json:"change,omitempty"`
 	// FirstSeen/LastSeen are set by the store (List, Upsert's result).
 	FirstSeen time.Time `json:"first_seen,omitzero"`
 	LastSeen  time.Time `json:"last_seen,omitzero"`
 }
+
+// Change values on Upsert's result.
+const (
+	// ChangeNew: not in the table before.
+	ChangeNew = "new"
+	// ChangeRaised: seen before at a lower severity.
+	ChangeRaised = "raised"
+	// ChangeWidened: an authorized_key whose options class lost a
+	// restriction or gained cert-authority; always high.
+	ChangeWidened = "widened"
+	// ChangeNarrowed: an authorized_key whose options class changed
+	// without widening; info.
+	ChangeNarrowed = "narrowed"
+)
 
 // Count is a number that may be unknown (the source was not readable). It
 // marshals as the number, or the string "unknown".

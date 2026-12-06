@@ -113,3 +113,78 @@ func TestAuthorizedKeyReWideningAlertsAgain(t *testing.T) {
 		}
 	}
 }
+
+// The options class is computed per key over every line, failing toward
+// the widest: a restriction counts only when every line has it, a grant
+// when any line has it. Option values never reach it.
+func TestAuthorizedKeyOptionsClass(t *testing.T) {
+	k := "ssh-ed25519 " + edBlob
+	for _, c := range []struct{ name, data, want string }{
+		{"no options", k + "\n", keyOptNone},
+		{"forced", `command="x" ` + k + "\n", "forced"},
+		{"forced, rejected options", `bogus,command="x" ` + k + "\n", keyOptNone},
+		{"restrict then port-forwarding", `restrict,port-forwarding ` + k + "\n", keyOptNone},
+		{"port-forwarding then restrict", `port-forwarding,restrict ` + k + "\n", "no-port-forwarding"},
+		{"option names any case", `FROM="h",Expiry-Time="20300101",NO-PORT-FORWARDING,Command="x",CERT-AUTHORITY ` + k + "\n", "cert-authority,expiry,forced,from,no-port-forwarding"},
+		{"from on one line only", `from="h" ` + k + "\n" + k + "\n", keyOptNone},
+		{"cert-authority on one line", k + "\n" + `cert-authority,from="h" ` + k + "\n", "cert-authority"},
+		{"quoted comma is not an option", `command="a,from=x" ` + k + "\n", "forced"},
+		{"from without value is not from", `from ` + k + "\n", keyOptNone},
+	} {
+		got := parseAuthorizedKeys([]byte(c.data), "~/.ssh/authorized_keys")
+		if len(got) != 1 {
+			t.Fatalf("%s: want one key, got %d", c.name, len(got))
+		}
+		if got[0].Meta.KeyOptions != c.want {
+			t.Errorf("%s: key options want %q, got %q", c.name, c.want, got[0].Meta.KeyOptions)
+		}
+		checkKeyOptionsClass(t, got[0].Meta.KeyOptions)
+	}
+}
+
+// Upsert says why it returns a signal, and a stored authorized_key meta it
+// cannot decode, or one from before the options class existed, never hides
+// a widening.
+func TestUpsertChangeReasons(t *testing.T) {
+	k := "ssh-ed25519 " + edBlob
+	ctx := context.Background()
+	db := openDB(t)
+	forced := parseAuthorizedKeys([]byte(`command="x" `+k+"\n"), "~/.ssh/authorized_keys")
+	open := parseAuthorizedKeys([]byte(k+"\n"), "~/.ssh/authorized_keys")
+	fresh, err := Upsert(ctx, db, now, forced)
+	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeNew {
+		t.Fatalf("first: %+v, %v", fresh, err)
+	}
+	fresh, err = Upsert(ctx, db, now, open)
+	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeWidened || fresh[0].Severity != SeverityHigh {
+		t.Fatalf("widened: %+v, %v", fresh, err)
+	}
+	fresh, err = Upsert(ctx, db, now, forced)
+	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeNarrowed || fresh[0].Severity != SeverityInfo {
+		t.Fatalf("narrowed: %+v, %v", fresh, err)
+	}
+	// A row written before key_options existed: forced_command true only.
+	if _, err := db.Exec(`UPDATE obs_security_signal SET meta_json = '{"forced_command":true}'`); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = Upsert(ctx, db, now, open)
+	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeWidened {
+		t.Fatalf("legacy row widened: %+v, %v", fresh, err)
+	}
+	if _, err := db.Exec(`UPDATE obs_security_signal SET meta_json = 'not json'`); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err = Upsert(ctx, db, now, forced)
+	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeWidened || fresh[0].Severity != SeverityHigh {
+		t.Fatalf("damaged row: %+v, %v", fresh, err)
+	}
+	raised := sig(KindLoginFailures, "2026-12-06T10", SeverityInfo)
+	if _, err := Upsert(ctx, db, now, []Signal{raised}); err != nil {
+		t.Fatal(err)
+	}
+	raised.Severity = SeverityWarn
+	fresh, err = Upsert(ctx, db, now, []Signal{raised})
+	if err != nil || len(fresh) != 1 || fresh[0].Change != ChangeRaised {
+		t.Fatalf("raised: %+v, %v", fresh, err)
+	}
+}
