@@ -10,5 +10,6 @@ Claude config (resolved for a session in this group):
   command:    claude  [default]
   model:      (none — per-session model or Claude's own default)
   env:        (none)
+  skills:     (none)
   plugins:    (none)
   mcps:       (none)
