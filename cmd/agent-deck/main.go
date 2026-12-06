@@ -1397,6 +1397,14 @@ func main() {
 		homeModel.SetCostPricer(pricer)
 		homeModel.SetCostBudget(budgetChecker)
 
+		// Background token sync: the Stop hook sees only the last message
+		// of a turn and nothing at all while no deck process runs, so read
+		// the transcripts of every account on a timer (files changed in the
+		// last two days; each message is stored once).
+		syncInterval := 30 * time.Minute
+		if userCfg != nil {
+			syncInterval = userCfg.Costs.GetSyncInterval()
+		}
 		// Start cost event watcher (for Claude hook events)
 		costEventsDir := getCostEventsDir()
 		costWatcher, watchErr := costs.NewCostEventWatcher(costEventsDir)
@@ -1407,6 +1415,12 @@ func main() {
 			// Process incoming cost events from hooks
 			go func() {
 				for raw := range costWatcher.EventCh() {
+					// A hook file of an older binary has no message id, so it
+					// cannot be matched with the transcript row of the same
+					// turn: the transcript sync records that turn instead.
+					if raw.MessageID == "" && syncInterval > 0 {
+						continue
+					}
 					ev := costs.CostEvent{
 						ID:               costs.HookCostEventID(raw.InstanceID, raw.MessageID, raw.MessageUUID, raw.Timestamp),
 						SessionID:        raw.InstanceID,
@@ -1417,10 +1431,24 @@ func main() {
 						CacheReadTokens:  raw.CacheReadTokens,
 						CacheWriteTokens: raw.CacheWriteTokens,
 						CostMicrodollars: pricer.ComputeCost(raw.Model, raw.InputTokens, raw.OutputTokens, raw.CacheReadTokens, raw.CacheWriteTokens),
+						MessageID:        raw.MessageID,
+						ProjectPath:      raw.ProjectPath,
+						Account:          raw.Account,
+						Source:           "hook",
 					}
-					_ = costStore.WriteCostEvent(ev)
+					// A transcript sync may already hold this message.
+					_, _ = costStore.UpsertUsageTx(nil, ev)
 				}
 			}()
+		}
+
+		if syncInterval > 0 {
+			syncCtx, syncCancel := context.WithCancel(context.Background())
+			defer syncCancel()
+			home, _ := os.UserHomeDir()
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, func() []costs.ClaudeRoot {
+				return costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
+			}, time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
 		// Run retention cleanup on startup

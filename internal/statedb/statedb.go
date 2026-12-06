@@ -100,6 +100,10 @@ func withBusyRetry(op func() error) error {
 // Bump this when adding migrations.
 const SchemaVersion = 13
 
+// costMessageIDBackfillKey marks the one-time message_id backfill of legacy
+// cost_events rows as done.
+const costMessageIDBackfillKey = "cost_events_message_id_backfill_v1"
+
 // StateDB wraps a SQLite database for session/group persistence.
 // Thread-safe for concurrent use from multiple goroutines within one process.
 // Multiple OS processes can safely read/write via WAL mode + busy timeout.
@@ -596,7 +600,12 @@ func (s *StateDB) Migrate() error {
 			cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 			cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 			cost_microdollars INTEGER NOT NULL DEFAULT 0,
-			budget_stop_triggered INTEGER NOT NULL DEFAULT 0
+			budget_stop_triggered INTEGER NOT NULL DEFAULT 0,
+			message_id TEXT NOT NULL DEFAULT '',
+			harness_session_id TEXT NOT NULL DEFAULT '',
+			project_path TEXT NOT NULL DEFAULT '',
+			account TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT ''
 		)
 	`); err != nil {
 		return fmt.Errorf("statedb: create cost_events: %w", err)
@@ -731,6 +740,16 @@ func (s *StateDB) Migrate() error {
 		// Triggers view (#2702): unit_kind arrived after the first build of the
 		// triggers table; a DB made by that build lacks it.
 		"ALTER TABLE triggers ADD COLUMN unit_kind TEXT NOT NULL DEFAULT ''",
+		// Token tracking for every transcript, not only deck sessions: the
+		// API message id (one row per message, across sessions and accounts),
+		// the harness's own session id, the project (record cwd), the
+		// account (config dir slot) and where the row came from
+		// (transcript|hook). Defaults keep legacy rows as they were.
+		"ALTER TABLE cost_events ADD COLUMN message_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN harness_session_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN project_path TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN account TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN source TEXT NOT NULL DEFAULT ''",
 	}
 	for _, stmt := range alterMigrations {
 		if _, err := tx.Exec(stmt); err != nil {
@@ -738,6 +757,30 @@ func (s *StateDB) Migrate() error {
 			if !strings.Contains(err.Error(), "duplicate column") {
 				return fmt.Errorf("statedb: alter migration: %w", err)
 			}
+		}
+	}
+
+	// One row per API message: a forked or resumed transcript repeats the
+	// records of the conversation it came from, and a worker home links its
+	// projects/ back to the account's, so the same message is read twice.
+	// Legacy rows have message_id '' and are not constrained.
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_events_message ON cost_events(message_id) WHERE message_id != ''`); err != nil {
+		return fmt.Errorf("statedb: create cost_events message index: %w", err)
+	}
+	// Rows stored before message_id existed are keyed "<instance>_<message
+	// id>" (Claude ids start "msg_"): give them their message id so a later
+	// transcript sync of the same message finds them instead of adding a
+	// second row. OR IGNORE keeps the first row of a message stored twice.
+	// Count first: Migrate runs on every open.
+	// Once (metadata flag): Migrate runs on every open.
+	var backfilled string
+	if err := tx.QueryRow(`SELECT value FROM metadata WHERE key = ?`, costMessageIDBackfillKey).Scan(&backfilled); err != nil || backfilled == "" {
+		if _, err := tx.Exec(`UPDATE OR IGNORE cost_events SET message_id = substr(id, instr(id, '_msg_') + 1)
+			WHERE message_id = '' AND instr(id, '_msg_') > 0`); err != nil {
+			return fmt.Errorf("statedb: backfill cost_events message_id: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO metadata (key, value) VALUES (?, '1')`, costMessageIDBackfillKey); err != nil {
+			return fmt.Errorf("statedb: record cost_events message_id backfill: %w", err)
 		}
 	}
 

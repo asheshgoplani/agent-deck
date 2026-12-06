@@ -142,6 +142,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `costs.run_budget.max_minutes` | `int` |  |
 | `costs.run_budget.max_tokens` | `int` |  |
 | `costs.run_budget.max_turns` | `int` |  |
+| `costs.sync_interval_minutes` | `*int` | is how often the TUI or web server records the token use of every Claude transcript changed in the last two days (the background form of `agent-deck costs sync`). nil means 30; 0 turns the background sync off. |
 | `costs.timezone` | `string` |  |
 | `crush` | `CrushSettings` | defines charmbracelet/crush CLI integration settings (Issue #940) |
 | `crush.command` | `string` | overrides the default binary/invocation for Crush sessions. Supports flags (e.g., "crush --debug"). Default: "crush" |
