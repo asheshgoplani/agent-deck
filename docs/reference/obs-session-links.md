@@ -246,6 +246,28 @@ marker are decoded. The budget is for typical transcripts, where such lines
 are rare. A worst case where every record is a failed tool result takes about
 250 ms; a GitHub URL on every record takes about 100 ms.
 
+## Limits
+
+- **Rename during a read.** The open file stays bound to the one file that
+  was confirmed inside a root right after it was opened. A process that can
+  rename directories inside a root (the same user) can move that file
+  outside the roots and back while it is being read; user space cannot
+  block a rename. The bytes read are still that file's, never another
+  file's, and if the file is outside the roots at the check after the read,
+  nothing from that pass is stored. Nothing ensures the file stays inside a
+  root during the read itself.
+- **Swap during resolution.** If a directory is swapped for a symlink while
+  step 2 runs, one `lstat` can pass through it to a path outside the roots
+  (it can tell whether that path exists). Nothing is ever opened through
+  it: step 3 refuses the symlink.
+- **Hard links.** A hard link inside a root to a file elsewhere is read like
+  any file in the root. Making one needs the same rights as copying the
+  file there.
+- **`..` after a symlink** in the given path is resolved as text, not as the
+  kernel would. The result is always inside the roots.
+- **Large Gemini messages.** One Gemini message is held in memory whole,
+  with no size cap (JSONL records are capped at 4 MiB).
+
 ## Not yet
 
 - The tables are created by `trace.db` schema v2, pruned by the startup
