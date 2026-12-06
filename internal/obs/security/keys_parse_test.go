@@ -58,10 +58,10 @@ func keyLineCases() []keyLineCase {
 		{name: "quote ending in a backslash", line: `command="x\" ` + k},
 		{name: "lone backslash in options at end of line", line: `no-pty\`},
 		{name: "lone backslash at end of comment", line: k + ` laptop\`, ok: true, comment: commentRedacted},
-		{name: "trailing comma", line: `no-pty, ` + k, ok: true, badOpts: true},
-		{name: "trailing comma after command", line: `command="x", ` + k, ok: true, forced: true, badOpts: true},
-		{name: "leading comma", line: `,command="x" ` + k, ok: true, forced: true, badOpts: true},
-		{name: "only commas", line: `,,, ` + k, ok: true, badOpts: true},
+		{name: "trailing comma", line: `no-pty, ` + k, ok: true},
+		{name: "trailing comma after command", line: `command="x", ` + k, ok: true, forced: true},
+		{name: "leading comma", line: `,command="x" ` + k, ok: true, forced: true},
+		{name: "only commas", line: `,,, ` + k, ok: true},
 		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true, badOpts: true},
 		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: commentRedacted},
 		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap"},
@@ -90,6 +90,8 @@ func keyLineCases() []keyLineCase {
 		{name: "unknown option before command", line: `no-such-option,command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "command value not quoted", line: `command=x ` + k, ok: true, forced: true, badOpts: true},
 		{name: "text after the closing quote", line: `command="x"y ` + k, ok: true, forced: true, badOpts: true},
+		{name: "doubled commas and uppercase flag", line: `NO-PTY,,command="x" ` + k, ok: true, forced: true},
+		{name: "no-verify-required", line: `no-verify-required ` + k, ok: true},
 		{name: "every option sshd knows", line: `agent-forwarding,cert-authority,command="x",environment="A=B",expiry-time="20300101",from="10.0.0.0/8",no-agent-forwarding,no-port-forwarding,no-pty,no-user-rc,no-x11-forwarding,permitopen="h:1",permitlisten="2",port-forwarding,principals="p",pty,restrict,tunnel="0",user-rc,X11-forwarding,no-touch-required,touch-required,verify-required ` + k, ok: true, forced: true},
 		{name: "expiry-time not a date", line: `expiry-time="not-a-date",command="x" ` + k, ok: true, forced: true, badOpts: true},
 		{name: "expiry-time bad month", line: `expiry-time="20301301",command="x" ` + k, ok: true, forced: true, badOpts: true},
@@ -419,22 +421,31 @@ func TestSecretFilesFilesBesideDirsAreClean(t *testing.T) {
 	}
 }
 
-// The forced-command flag only comes from lines sshd accepts: a line with
-// options sshd rejects grants nothing, so it neither claims a forced
-// command nor clears one; with no accepted line the flag is unknown (nil).
-func TestAuthorizedKeysForcedOnlyFromAcceptedLines(t *testing.T) {
+// The forced-command flag fails safe: any line without command= (whatever
+// its options) makes it false, since sshd may use that line; a line with
+// command= counts as forced only when sshd accepts its options; with only
+// forced lines sshd rejects, the flag is unknown (nil). Checked against a
+// real sshd 9.6p1: empty options (",no-pty", "no-pty,", "NO-PTY,,") and
+// no-verify-required are accepted.
+func TestAuthorizedKeysForcedFlagFailsSafe(t *testing.T) {
 	k := "ssh-ed25519 " + edBlob
+	forced := `command="echo FORCED" ` + k + "\n"
 	type want struct{ known, forced bool }
 	for name, c := range map[string]struct {
 		data string
 		want want
 	}{
 		"only a rejected forced line":        {`no-such-option,command="x" ` + k + "\n", want{false, false}},
-		"accepted forced, rejected unforced": {`command="x" ` + k + "\n" + `bogus ` + k + "\n", want{true, true}},
-		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + `command="x" ` + k + "\n", want{true, true}},
-		"accepted forced, accepted unforced": {`command="x" ` + k + "\n" + k + "\n", want{true, false}},
+		"only an accepted forced line":       {forced, want{true, true}},
+		"accepted forced, rejected unforced": {forced + `bogus ` + k + "\n", want{true, false}},
+		"rejected unforced, accepted forced": {`bogus ` + k + "\n" + forced, want{true, false}},
+		"accepted forced, accepted unforced": {forced + k + "\n", want{true, false}},
 		"rejected forced, accepted unforced": {`command=x ` + k + "\n" + `no-pty ` + k + "\n", want{true, false}},
-		"only a rejected unforced line":      {`no-pty, ` + k + "\n", want{false, false}},
+		"trailing comma, then forced":        {`no-pty, ` + k + "\n" + forced, want{true, false}},
+		"leading comma, then forced":         {`,no-pty ` + k + "\n" + forced, want{true, false}},
+		"doubled commas, then forced":        {`NO-PTY,, ` + k + "\n" + forced, want{true, false}},
+		"no-verify-required, then forced":    {`no-verify-required ` + k + "\n" + forced, want{true, false}},
+		"trailing comma alone":               {`no-pty, ` + k + "\n", want{true, false}},
 	} {
 		got := parseAuthorizedKeys([]byte(c.data), "~/.ssh/authorized_keys")
 		if len(got) != 1 {
