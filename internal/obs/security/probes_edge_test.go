@@ -284,7 +284,7 @@ func TestAuthorizedKeyCommentIsAllowlisted(t *testing.T) {
 		"pass=hunter2":                           commentRedacted,
 		`"quoted"`:                               commentRedacted,
 		strings.Repeat("a", 65):                  commentRedacted,
-		"lap\x00top":                             commentRedacted,
+		"lap\x01top":                             commentRedacted,
 		"":                                       "",
 	} {
 		got, ok := parseAuthorizedKeyLine(strings.TrimSpace(k + " " + comment))
