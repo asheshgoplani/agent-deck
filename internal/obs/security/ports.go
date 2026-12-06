@@ -161,6 +161,10 @@ func procHexAddr(h string) (netip.Addr, bool) {
 	return addr, ok
 }
 
+// maxProcDirEntries caps each /proc listing of the socket-owner scan (the
+// pid directories, and each process's fd directory).
+var maxProcDirEntries = 32768
+
 // socketOwners maps socket inode -> process name by walking
 // procRoot/<pid>/fd. Processes it cannot read (other users without
 // privileges) are skipped, so their ports show no process name.
