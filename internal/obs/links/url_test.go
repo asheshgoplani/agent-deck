@@ -129,6 +129,15 @@ func TestExtractLinksHostileURLs(t *testing.T) {
 		"https://github.com/o/r/pull/12/../../x/y/pull/13",
 		"https://github.com./o/r/pull/14",
 		"https://api.github.com/o/r/pull/15",
+		// A bracket inside another URL does not start a new candidate.
+		"https://evil.example/?next=(https://github.com/o/r/pull/16)",
+		"https://evil.example/x[https://github.com/o/r/pull/17]",
+		"https://evil.example/x<https://github.com/o/r/pull/18>",
+		"https://evil.example/x{https://github.com/o/r/pull/19}",
+		"https://evil.example/a|https://github.com/o/r/pull/20",
+		"https://evil.example/a*https://github.com/o/r/pull/21",
+		"https://evil.example/a>https://github.com/o/r/pull/22",
+		`"see https://evil.example/?q=(https://github.com/o/r/pull/23)"`,
 	}
 	for _, in := range hostile {
 		if got := extractLinks([]byte(in)); len(got) != 0 {

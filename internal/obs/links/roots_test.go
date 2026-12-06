@@ -308,6 +308,28 @@ func TestScanRefusesDirRenamedOutOfRoot(t *testing.T) {
 	}
 }
 
+// TestScanRefusesDirRenamedOutDuringRead: the transcript's directory is
+// moved out of the root after it was opened and read but before the pass
+// is written. Nothing read from it is stored.
+func TestScanRefusesDirRenamedOutDuringRead(t *testing.T) {
+	t.Cleanup(func() { beforeCommit = nil })
+	db := openTestDB(t)
+	root := filepath.Join(t.TempDir(), "projects")
+	dir := filepath.Join(root, "proj")
+	path := fixtureIn(t, dir, "claude.jsonl")
+	beforeCommit = func() {
+		beforeCommit = nil
+		if err := os.Rename(dir, filepath.Join(t.TempDir(), "elsewhere")); err != nil {
+			t.Error(err)
+		}
+	}
+	_, _, err := Scan(context.Background(), db, []Root{{Tool: "claude", Dir: root}}, Session{ID: "s1", Tool: "claude", TranscriptPath: path})
+	if !errors.Is(err, ErrOutsideRoots) {
+		t.Fatalf("Scan with dir moved out during the read: err = %v, want ErrOutsideRoots", err)
+	}
+	assertNothingStored(t, db)
+}
+
 func TestTranscriptRoots(t *testing.T) {
 	got := TranscriptRoots([]reader.Root{
 		{Harness: reader.HarnessClaude, Dir: "/h/.claude"},
