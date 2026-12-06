@@ -143,6 +143,26 @@ func TestFailedLoginsUnknownWhenSystemJournalNotReadable(t *testing.T) {
 	}
 }
 
+// Only sshd's own failed-auth messages count: the phrase inside another
+// message (a username, a disconnect line, another program) does not.
+func TestFailedAuthLineMatchesSSHDMessagesOnly(t *testing.T) {
+	for line, want := range map[string]bool{
+		"2026-12-06T10:00:00+0000 box sshd[1]: Invalid user admin from 203.0.113.7 port 2":                                true,
+		"2026-12-06T10:00:00+0000 box sshd-session[1]: Failed password for root from 203.0.113.7 port 1 ssh2":             true,
+		"2026-12-06T10:00:00+0000 box sshd[1]: Failed password for invalid user x from 203.0.113.7 port 1 ssh2":           true,
+		"2026-12-06T10:00:00+0000 box sshd[1]: Failed keyboard-interactive/pam for x from 203.0.113.7 port 1 ssh2":        true,
+		"2026-12-06T10:00:00+0000 box sshd[1]: Accepted publickey for Invalid user from 100.88.1.2 port 4 ssh2":           false,
+		"2026-12-06T10:00:00+0000 box sshd[1]: Disconnected from user x 203.0.113.7 port 2 (Invalid user)":                false,
+		"2026-12-06T10:00:00+0000 box sudo[1]: Failed password for root":                                                  false,
+		"2026-12-06T10:00:00+0000 box sshd[1]: pam_unix(sshd:auth): note: Invalid user mentioned":                         false,
+		"2026-12-06T10:00:00+0000 box sshd[1]: Accepted password for x from 1.2.3.4 port 1 ssh2 Failed password for root": false,
+	} {
+		if got := failedAuthLine.MatchString(line); got != want {
+			t.Errorf("%q: want %v, got %v", line, want, got)
+		}
+	}
+}
+
 // A line longer than the scanner buffer stops bufio.Scanner early; the rest
 // of the history was not read, so the probe must fail, not return a short
 // list as complete.

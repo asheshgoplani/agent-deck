@@ -35,3 +35,24 @@ func TestAuthorizedKeysSkipsNonRegularFile(t *testing.T) {
 		t.Fatal("AuthorizedKeys blocked on a FIFO authorized_keys2")
 	}
 }
+
+// A FIFO named like a system journal must not block the failed-login probe
+// and is not a readable journal.
+func TestSystemJournalFIFODoesNotBlock(t *testing.T) {
+	dir := t.TempDir()
+	mid := filepath.Join(dir, "0123456789abcdef")
+	writeFile(t, filepath.Join(mid, "placeholder"), "", 0o600)
+	if err := syscall.Mkfifo(filepath.Join(mid, "system.journal"), 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	done := make(chan bool, 1)
+	go func() { done <- systemJournalReadable([]string{dir}) }()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("a FIFO is not a readable system journal")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("systemJournalReadable blocked on a FIFO")
+	}
+}
