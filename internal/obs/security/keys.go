@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/mattn/go-runewidth"
+	"golang.org/x/crypto/ssh"
 )
 
 // maxAuthorizedKeysSize bounds how much of authorized_keys is read.
@@ -173,7 +174,7 @@ func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []by
 		switch {
 		case !e.forced:
 			st.unforced = true
-		case e.optsValid:
+		case e.optsValid && e.keyParses:
 			st.acceptedForced = true
 		}
 		if dup {
@@ -201,6 +202,11 @@ type authorizedKey struct {
 	// forced: the options set command=. optsValid: sshd would accept the
 	// options (always true without options).
 	forced, optsValid bool
+	// keyParses: the blob parses as a public key of its type (x/crypto/ssh).
+	// Used only to trust a forced command: x/crypto is stricter than sshd
+	// in places (RSA exponent > 24 bits), so it never decides whether a key
+	// is listed.
+	keyParses bool
 }
 
 // parseAuthorizedKeyLine parses "[options] keytype base64 [comment]" the
@@ -328,6 +334,7 @@ var (
 		"verify-required": true, "no-verify-required": true,
 		"restrict": true, "cert-authority": true,
 	}
+	sshOnceOptions  = map[string]bool{"command": true, "from": true, "principals": true}
 	sshValueOptions = map[string]bool{
 		"command": true, "environment": true, "expiry-time": true, "from": true,
 		"permitopen": true, "permitlisten": true, "principals": true, "tunnel": true,
@@ -341,6 +348,7 @@ var (
 // sshd accepts them. An option this does not know (from a newer OpenSSH)
 // makes it false, which only makes the forced-command flag unknown.
 func optionsValid(opts string) bool {
+	seen := map[string]bool{}
 	i := 0
 	for {
 		j := i
@@ -369,6 +377,11 @@ func optionsValid(opts string) bool {
 			if !optionValueValid(name, value.String()) {
 				return false
 			}
+			// sshd refuses a second command, from or principals clause.
+			if sshOnceOptions[name] && seen[name] {
+				return false
+			}
+			seen[name] = true
 		case name != "" && !sshFlagOptions[name]:
 			return false
 		}
@@ -422,7 +435,9 @@ func parseKeyFields(line string) (authorizedKey, bool) {
 		return authorizedKey{}, false
 	}
 	sum := sha256.Sum256(blob)
+	_, perr := ssh.ParsePublicKey(blob)
 	return authorizedKey{
+		keyParses:   perr == nil,
 		keyType:     blobType,
 		fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]),
 		comment:     redactComment(comment),
