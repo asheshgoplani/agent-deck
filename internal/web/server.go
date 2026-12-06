@@ -78,6 +78,11 @@ type Server struct {
 	hookWatcher *session.StatusFileWatcher
 	onListening func()
 
+	// listenerMu guards listener: the address Listen bound ahead of Start,
+	// nil until then and once Start or Shutdown took it.
+	listenerMu sync.Mutex
+	listener   net.Listener
+
 	menuSubscribersMu sync.Mutex
 	menuSubscribers   map[chan struct{}]struct{}
 
@@ -282,6 +287,44 @@ func (s *Server) SetOnListening(fn func()) {
 	s.onListening = fn
 }
 
+// Listen binds the listen address without serving yet, so a caller can
+// tell the owner where the server is (the /?token= link) only once the port
+// is really its own. Start then serves on that listener; Shutdown closes it
+// when Start never ran. Calling Start without Listen binds as before.
+func (s *Server) Listen() error {
+	if err := s.checkBindSecurity(); err != nil {
+		return err
+	}
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	if s.listener != nil {
+		return errors.New("web server already listening")
+	}
+	ln, err := net.Listen("tcp", s.listenAddr())
+	if err != nil {
+		return err
+	}
+	s.listener = ln
+	return nil
+}
+
+// takeListener returns the listener Listen bound, if any, and forgets it.
+func (s *Server) takeListener() net.Listener {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	ln := s.listener
+	s.listener = nil
+	return ln
+}
+
+// listenAddr is the address to bind (http.Server's default when empty).
+func (s *Server) listenAddr() string {
+	if s.httpServer.Addr == "" {
+		return ":http"
+	}
+	return s.httpServer.Addr
+}
+
 // Start starts the HTTP server and blocks until shutdown or error.
 // Returns nil on graceful shutdown.
 func (s *Server) Start() error {
@@ -335,15 +378,15 @@ func (s *Server) Start() error {
 }
 
 // listenAndServe is http.Server.ListenAndServe with the onListening hook
-// between binding and serving.
+// between binding and serving. It serves on the listener Listen bound, if
+// any.
 func (s *Server) listenAndServe() error {
-	addr := s.httpServer.Addr
-	if addr == "" {
-		addr = ":http"
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
+	ln := s.takeListener()
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", s.listenAddr()); err != nil {
+			return err
+		}
 	}
 	if s.onListening != nil {
 		s.onListening()
@@ -394,6 +437,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.hookWatcher != nil {
 		s.hookWatcher.Stop()
 		s.hookWatcher = nil
+	}
+
+	// A listener Listen bound but Start never served: http.Server does not
+	// know it, so close it here.
+	if ln := s.takeListener(); ln != nil {
+		_ = ln.Close()
 	}
 
 	err := s.httpServer.Shutdown(ctx)

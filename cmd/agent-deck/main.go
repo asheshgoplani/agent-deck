@@ -1475,12 +1475,6 @@ func main() {
 		if server.WeakOwnerToken() {
 			homeModel.AddStartupNotice(weakOwnerTokenWarning)
 		}
-		// OLD-W-1: the /?token= link or the --no-auth warning, on its own
-		// footer row until Esc hides it. The link carries the token, which
-		// no log may record.
-		if notice, ok := webStartupTUINotice(server.Addr(), webStart); ok {
-			homeModel.SetWebAccessNotice(notice)
-		}
 		if notice := refusedTokenNotice(server.RefusedAssistantTokens()); notice != "" {
 			homeModel.AddStartupNotice(notice)
 		}
@@ -1505,6 +1499,11 @@ func main() {
 			// fallback when MemoryMenuData has no snapshot, so the web UI
 			// reads live data from storage on each request.
 			fmt.Println("Headless mode: TUI disabled")
+			// WT3-2: bind first; the link is printed only once the port
+			// is ours. A failed bind prints no link and exits non-zero.
+			if err := listenWebServer(server, os.Stderr); err != nil {
+				exitCLI(1)
+			}
 			printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1533,19 +1532,33 @@ func main() {
 			return
 		}
 
-		go func() {
-			if err := server.Start(); err != nil {
-				logging.ForComponent(logging.CompWeb).Error("web_server_error",
-					slog.String("error", err.Error()))
-				finishCLITelemetry(1)
+		// WT3-2: bind first. Only once the port is ours does the TUI show
+		// the link; a failed bind shows the error on that row instead and
+		// the TUI runs without the web UI.
+		if err := listenWebServer(server, os.Stderr); err != nil {
+			homeModel.SetWebAccessNotice(webBindFailureTUINotice(server.Addr(), err))
+			finishCLITelemetry(1)
+		} else {
+			// OLD-W-1: the /?token= link or the --no-auth warning, on its
+			// own footer row until Esc hides it. The link carries the
+			// token, which no log may record.
+			if notice, ok := webStartupTUINotice(server.Addr(), webStart); ok {
+				homeModel.SetWebAccessNotice(notice)
 			}
-		}()
-		printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
-		defer func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(ctx)
-		}()
+			go func() {
+				if err := server.Start(); err != nil {
+					logging.ForComponent(logging.CompWeb).Error("web_server_error",
+						slog.String("error", err.Error()))
+					finishCLITelemetry(1)
+				}
+			}()
+			printWebStartup(os.Stdout, os.Stderr, server.Addr(), webStart)
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = server.Shutdown(ctx)
+			}()
+		}
 	}
 
 	// Disable the Kitty keyboard protocol before starting the TUI.
