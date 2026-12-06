@@ -92,7 +92,7 @@ func (i *Instance) buildKimiCommand(baseCommand string) string {
 
 	envPrefix := i.buildEnvSourceCommand()
 	if i.HermesHookGeneration != "" {
-		envPrefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(i.HermesHookGeneration) + "; "
+		envPrefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(i.HermesHookGeneration) + " && "
 	}
 	config, _ := LoadUserConfig()
 	if config != nil && strings.TrimSpace(config.Kimi.ConfigDir) != "" {

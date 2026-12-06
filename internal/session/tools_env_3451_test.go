@@ -207,8 +207,10 @@ func TestIssue3451_ShellAndCustomToolShareEnvBuilder(t *testing.T) {
 }
 
 // The env prelude is an && chain: a failing env layer (here the init script)
-// stops the launch. The AGENTDECK_* exports must keep that chain, not end it
-// with ";" and start the tool anyway, without its env (review of #3451).
+// stops the launch. What a builder adds after it must keep that chain, not end
+// it with ";" and start the tool anyway, without its env. Guards the
+// AGENTDECK_* exports (review round 1 of #3451) and the Hermes/Kimi hook
+// generation export (round 2).
 func TestIssue3451_FailedEnvLayerStillStopsLaunch(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "env.out")
 	probe := envProbeScript(t, out)
@@ -224,6 +226,19 @@ func TestIssue3451_FailedEnvLayerStillStopsLaunch(t *testing.T) {
 	builders := map[string]string{
 		"start":   inst.buildGenericCommand(inst.Command),
 		"respawn": inst.buildGenericRespawnCommand(toolDef, "conv-1"),
+	}
+	// Siblings: Hermes and Kimi add AGENTDECK_HOOK_GENERATION after the
+	// prelude; it ended in ";" and broke the chain the same way (review
+	// round 2). A custom command takes their passthrough branch.
+	for _, tool := range []string{"hermes", "kimi"} {
+		sib := NewInstanceWithTool("chain", t.TempDir(), tool)
+		sib.ID = "inst-3451-" + tool
+		sib.HermesHookGeneration = "gen-1"
+		if tool == "hermes" {
+			builders[tool] = sib.buildHermesCommand(probe)
+		} else {
+			builders[tool] = sib.buildKimiCommand(probe)
+		}
 	}
 	for name, cmd := range builders {
 		c := exec.Command("bash", "-c", cmd)
