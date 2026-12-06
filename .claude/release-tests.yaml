@@ -212,6 +212,7 @@ tests:
   manual: false
   run:
     command: go test ./internal/ui/ -run TestCSIuReader_UnderscorePreserved -count=1 -v
+    expected: pass
 - id: fix-615-session-show-channels
   added: '2026-04-16'
   task: fix-615
@@ -2224,4 +2225,15 @@ tests:
   manual: false
   run:
     command: go test ./internal/obs/fleet/ -run TestFleetJSONProblemsIsEmptyArray -count=1 -v
+    expected: pass
+- id: release-tests-run-has-expected
+  added: '2026-12-07'
+  task: fix-release-tests-restore-expected
+  file: internal/releasetests/manifest_expected_test.go
+  test_name: TestManifestRunHasExpected
+  purpose: 'Every release-tests.yaml entry with run.command also has run.expected. Merge resolutions of entries appended at the end of the file moved the shared "expected: pass" line onto the wrong entry.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/releasetests/ -run '^TestManifestRunHasExpected$' -count=1 -v
     expected: pass
