@@ -293,7 +293,7 @@ func classifyText(s string, fallback ErrorKind) ErrorKind {
 }
 
 // containsWord reports whether t contains w. A w that is all digits must
-// also not touch a letter or digit on either side.
+// also not touch a letter, digit or underscore on either side.
 func containsWord(t, w string) bool {
 	if !isDigits(w) {
 		return strings.Contains(t, w)
@@ -304,7 +304,7 @@ func containsWord(t, w string) bool {
 			return false
 		}
 		start, end := off+k, off+k+len(w)
-		if (start == 0 || !isAlnum(t[start-1])) && (end == len(t) || !isAlnum(t[end])) {
+		if (start == 0 || !isWordByte(t[start-1])) && (end == len(t) || !isWordByte(t[end])) {
 			return true
 		}
 		off = start + 1
@@ -318,6 +318,11 @@ func isDigits(s string) bool {
 		}
 	}
 	return s != ""
+}
+
+// isWordByte reports whether c can be part of a number or identifier.
+func isWordByte(c byte) bool {
+	return c == '_' || isAlnum(c)
 }
 
 func isAlnum(c byte) bool {

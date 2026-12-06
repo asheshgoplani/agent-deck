@@ -71,7 +71,8 @@ A record counts as an error only when its structure marks it as one (a flag,
 a record type or an HTTP status). Message text is read only to sort such a
 record into `rate_limit`, `auth` or `api_error` when it has no status code.
 A status code in the text (`429`, `401`, `403`) counts only as a whole
-number, not inside a longer one such as `14290`. That text is never kept.
+number, not inside a longer number or an identifier such as `14290` or
+`req_401_id`. That text is never kept.
 
 ## Error kinds
 
