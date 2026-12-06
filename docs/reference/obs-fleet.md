@@ -19,11 +19,14 @@ agent-deck [-p profile] stats --fleet [--from DIR] [--json|--markdown]
 One idempotent run, usually from a timer every 10 minutes:
 
 1. Probes the host security signals and stores them in `trace.db`, exactly
-   like `stats security` ([security signals](obs-security-signals.md)).
+   like `stats security` ([security signals](obs-security-signals.md));
+   this creates `trace.db` (0600) when it does not exist yet.
 2. Scans the transcript of every live (not archived) local Claude or Codex
    session for PR/issue/review links and error kinds, incrementally and
    read-only ([session links](obs-session-links.md)). Transcript paths come
-   from the stored session ids, without pane access.
+   from the stored session ids, without pane access. The scan picks the
+   sessions with a supported transcript first and opens `trace.db` only
+   when there is one.
 3. Runs the retention prune (the `[observability]` keys) over `state.db` and
    `trace.db`.
 4. Builds the profile's stats record (read-only) and writes
@@ -114,13 +117,20 @@ Unknown usage is `"known": false` with `null` windows, never zeros.
   relative path, a path whose `..` leaves home) is `(outside-home)`.
 - Every field is held to a strict allow-list when the snapshot is written
   and again when any snapshot file is read:
-  - ids, the tool, the account slot, the profile and a link's `owner/repo`
+  - session ids, the account slot, the profile and a link's `owner/repo`
     match `^[A-Za-z0-9._@~/-]{1,128}$` (so no space, control or bidi
-    character); the box name is a host name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`);
+    character) and are not secret-shaped (a value the trace scrubber would
+    redact, such as an API key or token, is refused); `stats collect`
+    writes `unknown` for a slot, profile or repo that does not pass; the box
+    name is a host name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`);
+  - `tool` is one of the built-in harness names of the
+    [coverage registry](obs-harness-coverage.md) or `custom` (what
+    `stats collect` writes for a user-defined tool);
   - `status`, `billing`, link `kind`, error `kind`, signal `kind`,
     `severity`, `change` and `collect.problems` come from fixed sets
     (`stats collect` writes `unknown` for a status or kind it does not know);
-  - `project` is one of the path class forms above;
+  - `project` is one of the path class forms above, and no segment is
+    secret-shaped;
   - every number is finite and not negative; times are within years
     1970-9999.
 

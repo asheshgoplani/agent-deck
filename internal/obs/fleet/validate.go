@@ -6,6 +6,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/obs/coverage"
+	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
 // Reasons a snapshot (or a fleet file, or the local box) is rejected. They
@@ -53,7 +56,7 @@ func reasonOf(err error) string {
 	return ReasonUnreadable
 }
 
-// idRe is what an id, tool, account slot, profile or "owner/repo" may look
+// idRe is what an id, account slot, profile or "owner/repo" may look
 // like: ASCII letters, digits and ._@~/- only, 1 to 128 of them. No space,
 // control or bidi character can pass, so prose never does.
 var idRe = regexp.MustCompile(`^[A-Za-z0-9._@~/-]{1,128}$`)
@@ -96,10 +99,37 @@ func enumOr(s map[string]bool, v string) string {
 	return Unknown
 }
 
-func validID(s string) bool { return idRe.MatchString(s) }
+// validID: id-shaped and not secret-shaped (the trace scrubber leaves it
+// as it is), so an API key or token that happens to use only id
+// characters is refused too.
+func validID(s string) bool { return idRe.MatchString(s) && notSecret(s) }
 
 // validOptionalID accepts "" or an id.
-func validOptionalID(s string) bool { return s == "" || idRe.MatchString(s) }
+func validOptionalID(s string) bool { return s == "" || validID(s) }
+
+func notSecret(s string) bool { return trace.Scrub(s) == s }
+
+// toolSet is the fixed tool set: every harness in the coverage registry
+// (built-in tools, then "custom" for user-defined ones and anything else).
+var toolSet = func() map[string]bool {
+	m := map[string]bool{}
+	for _, r := range coverage.Rows() {
+		m[r.Harness] = true
+	}
+	m[coverage.CustomHarness] = true
+	return m
+}()
+
+// toolOf maps a stored tool name onto toolSet.
+func toolOf(tool string) string { return coverage.Coverage(tool).Harness }
+
+// idOr returns v when it is "" or passes validID, else Unknown.
+func idOr(v string) string {
+	if validOptionalID(v) {
+		return v
+	}
+	return Unknown
+}
 
 // validPathClass accepts "", "~", "~/<seg>", "~/<seg>/<seg>" and
 // OutsideHome. A segment of dots only ("." or "..") is refused.
@@ -117,7 +147,7 @@ func validPathClass(s string) bool {
 		return false
 	}
 	for _, seg := range segs {
-		if !pathSegRe.MatchString(seg) || strings.Trim(seg, ".") == "" {
+		if !pathSegRe.MatchString(seg) || strings.Trim(seg, ".") == "" || !notSecret(seg) {
 			return false
 		}
 	}
@@ -201,7 +231,7 @@ func Validate(s *Snapshot) error {
 }
 
 func validSession(x *SnapshotSession) bool {
-	if !validID(x.ID) || !validID(x.Tool) || !statusSet[x.Status] || !billingSet[x.Billing] ||
+	if !validID(x.ID) || !toolSet[x.Tool] || !statusSet[x.Status] || !billingSet[x.Billing] ||
 		!validOptionalID(x.Account) || !validPathClass(x.Project) ||
 		!validTimePtr(x.StatusSince) || !validTimePtr(x.LastActivity) || !validUsage(x.Usage) {
 		return false

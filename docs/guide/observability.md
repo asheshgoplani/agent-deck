@@ -182,8 +182,10 @@ Codex sessions); the view reads whatever it stored.
   option digests, process names) stays in `trace.db` and is not in the
   record.
 - Links are rebuilt from owner, repo and number; errors are enum kinds.
-- The fleet snapshot is narrower still: no titles unless you opt in, project
-  paths cut to two segments, no signal keys, no link URLs
+- The fleet snapshot is narrower still: never a title, group, branch or
+  "working on" (there is no opt-in), project paths reduced to a class under
+  your home, no signal keys, no link URLs, every field held to a strict
+  allow-list
   ([fleet reference](../reference/obs-fleet.md#privacy)).
 - The JSON record is a fixed Go struct (no free-form maps), so every field it
   can carry is listed in the [reference](../reference/stats.md).

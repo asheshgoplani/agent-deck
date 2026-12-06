@@ -21,13 +21,16 @@ type Options struct {
 // branch or substate; project paths are reduced by ProjectClass; links keep
 // kind, repo and number (no URL); security signals keep kind, severity,
 // change and times (no key, no metadata). Enum values outside their fixed
-// set become Unknown. Ids and slots are copied as they are: Validate (run
-// by WriteSnapshot) refuses the snapshot if one is not id-shaped.
+// set become Unknown; the tool becomes its harness name (custom for a
+// user-defined one); an account slot, profile or link repo that is not
+// id-shaped, or is secret-shaped, becomes Unknown. Session ids are copied
+// as they are: Validate (run by WriteSnapshot) refuses the snapshot if one
+// does not pass.
 func FromReport(r *stats.Report, o Options) *Snapshot {
 	s := &Snapshot{
 		Schema:   SnapshotSchemaV1,
 		Box:      r.Box,
-		Profile:  r.Profile,
+		Profile:  idOr(r.Profile),
 		TakenAt:  r.GeneratedAt.UTC(),
 		Sessions: make([]SnapshotSession, 0, len(r.Sessions)),
 	}
@@ -74,10 +77,10 @@ func FromReport(r *stats.Report, o Options) *Snapshot {
 func snapshotSession(in *stats.Session, o Options) SnapshotSession {
 	out := SnapshotSession{
 		ID:           in.ID,
-		Tool:         in.Tool,
+		Tool:         toolOf(in.Tool),
 		Status:       enumOr(statusSet, in.Status),
 		StatusSince:  utc(in.StatusSince),
-		Account:      in.Account,
+		Account:      idOr(in.Account),
 		Project:      ProjectClass(o.Home, projectPath(in)),
 		Archived:     in.Archived,
 		LastActivity: utc(in.LastActivity),
@@ -88,7 +91,7 @@ func snapshotSession(in *stats.Session, o Options) SnapshotSession {
 		out.Limit = &Limit{FiveHourPct: l.FiveHourPct, SevenDayPct: l.SevenDayPct, Stale: l.Stale}
 	}
 	for _, l := range in.Links {
-		out.Links = append(out.Links, Link{Kind: enumOr(linkKindSet, l.Kind), Repo: l.Owner + "/" + l.Repo, Number: l.Number})
+		out.Links = append(out.Links, Link{Kind: enumOr(linkKindSet, l.Kind), Repo: idOr(l.Owner + "/" + l.Repo), Number: l.Number})
 	}
 	for _, e := range in.Errors {
 		out.Errors = append(out.Errors, Error{Kind: enumOr(errKindSet, e.Kind), Count: e.Count, LastAt: e.LastAt.UTC()})
