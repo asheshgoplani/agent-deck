@@ -32,6 +32,9 @@ var (
 	rsaCertRaw = keyBlob("ssh-rsa-cert-v01@openssh.com", []byte(strings.Repeat("\x01", 32)))
 	edRaw      = keyBlob("ssh-ed25519", []byte(strings.Repeat("\x22", 32)))
 	rsaB64     = base64.StdEncoding.EncodeToString(rsaRaw)
+	sk384Raw   = keyBlob("sk-ecdsa-sha2-nistp384@openssh.com", []byte("nistp384"), []byte(strings.Repeat("\x04", 97)), []byte("ssh:"))
+	skCertRaw  = keyBlob("sk-ecdsa-sha2-nistp256-cert-v01@openssh.com", []byte(strings.Repeat("\x02", 32)))
+	mldsaRaw   = keyBlob("ssh-mldsa44-ed25519", []byte(strings.Repeat("\x03", 64)))
 )
 
 type keyLineCase struct {
@@ -60,7 +63,12 @@ func keyLineCases() []keyLineCase {
 		{name: "only commas", line: `,,, ` + k, ok: true},
 		{name: "very long options field", line: strings.Repeat("a", 1<<20) + " " + k, ok: true},
 		{name: "very long comment", line: k + " " + strings.Repeat("ab ", 1<<18), ok: true, comment: strings.Repeat("ab ", maxCommentWidth)[:maxCommentWidth-3] + "..."},
-		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap?top"},
+		{name: "embedded NUL and CR in comment", line: k + " lap\x00top\r", ok: true, comment: "lap"},
+		{name: "control rune in comment", line: k + " lap\x01top", ok: true, comment: "lap?top"},
+		// sshd reads each line as a C string: everything from a NUL on is gone.
+		{name: "NUL right after the blob", line: k + "\x00junk", ok: true, fp: edRaw},
+		{name: "NUL inside the options", line: `no-pty\x00,command="x" ` + k},
+		{name: "NUL inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\x00" + edBlob[20:]},
 		{name: "terminal escape in comment", line: k + " \x1b[2J\x1b[31mroot\x9b", ok: true, comment: "?[2J?[31mroot?"},
 		{name: "command with escaped quotes", line: `command="echo \"hi, there\"",no-pty ` + k + ` c`, ok: true, forced: true, comment: "c"},
 		{name: "environment before command", line: `environment="A=B",command="x" ` + k, ok: true, forced: true},
@@ -87,6 +95,9 @@ func keyLineCases() []keyLineCase {
 		{name: "vertical tab inside the blob", line: "ssh-ed25519 " + edBlob[:20] + "\v" + edBlob[20:] + " c", ok: true, comment: "c", fp: edRaw},
 		{name: "form feed and CR inside the blob", line: "ssh-ed25519 " + edBlob[:24] + "\f\r" + edBlob[24:], ok: true, fp: edRaw},
 		{name: "vertical tab before the comment", line: k + "\vc", ok: false},
+		{name: "webauthn nistp384 name", line: "webauthn-sk-ecdsa-sha2-nistp384@openssh.com " + base64.StdEncoding.EncodeToString(sk384Raw), ok: true, fp: sk384Raw},
+		{name: "webauthn cert name", line: "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com " + base64.StdEncoding.EncodeToString(skCertRaw), ok: true, fp: skCertRaw},
+		{name: "post-quantum hybrid type", line: "ssh-mldsa44-ed25519 " + base64.StdEncoding.EncodeToString(mldsaRaw), ok: true, fp: mldsaRaw},
 		{name: "blob of another type", line: "ssh-rsa " + edBlob},
 		{name: "escape sequence in key type", line: "ecdsa-sha2-\x1b[2J " + base64.StdEncoding.EncodeToString(keyBlob("ecdsa-sha2-\x1b[2J"))},
 	}
