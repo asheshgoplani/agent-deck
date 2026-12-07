@@ -57,7 +57,7 @@ func (i *Instance) buildDevinCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	// Passthrough: custom command from CLI (not the bare name)
 	trimmed := strings.TrimSpace(baseCommand)
@@ -83,7 +83,7 @@ func (i *Instance) buildDevinResumeCommand(sessionID string) string {
 	if strings.TrimSpace(sessionID) == "" {
 		return i.buildDevinCommand(i.Command)
 	}
-	envPrefix := i.buildEnvSourceCommand()
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 	base := GetDevinCommand()
 	if trimmed := strings.TrimSpace(i.Command); trimmed != "" && trimmed != "devin" {
 		base = trimmed
