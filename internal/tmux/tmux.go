@@ -1737,6 +1737,24 @@ func (s *Session) ExistsCached() bool {
 	return false
 }
 
+// MissingCached reports a session absent from a fresh session listing, without calling tmux.
+// A cold or stale cache is not proof, so it reports false.
+func (s *Session) MissingCached() bool {
+	var exists, fresh bool
+	if strings.TrimSpace(s.SocketName) == DefaultSocketName() {
+		exists, fresh = defaultSocketListingFromCache(s.TmuxName())
+	} else {
+		exists, fresh = sessionOnSocketFromCache(s.SocketName, s.TmuxName())
+	}
+	if exists || !fresh {
+		return false
+	}
+	if pm := GetPipeManager(); pm != nil && pm.IsConnected(s.TmuxName()) {
+		return false
+	}
+	return true
+}
+
 // IsPaneDead returns true if the session's pane process has exited.
 // Uses the cached pane info (refreshed once per tick) for zero-cost lookups.
 // Falls back to a direct tmux query of the primary pane to avoid false
