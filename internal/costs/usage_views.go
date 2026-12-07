@@ -66,23 +66,36 @@ const (
 			COUNT(*), COALESCE(SUM(ce.cost_microdollars), 0)` + usageFromWhere + `
 		GROUP BY k, ce.model`
 	sessionsCols = ` AS k,
-			COUNT(DISTINCT CASE WHEN ce.harness_session_id != '' THEN ce.harness_session_id ELSE ce.session_id END)` + usageFromWhere + `
+			COUNT(DISTINCT ` + conversationID + `)` + usageFromWhere + `
 		GROUP BY k`
+	// pairsCols lists each distinct (key, conversation) pair, so session
+	// counts stay distinct when UsageByAliased folds keys together.
+	pairsCols = ` AS k, ` + conversationID + usageFromWhere + `
+		GROUP BY k, ` + conversationID
+	conversationID = `CASE WHEN ce.harness_session_id != '' THEN ce.harness_session_id ELSE ce.session_id END`
 )
 
 // usageQueries is the fixed table of queries per dimension. A dimension
 // only selects a whole constant query; no input is ever spliced into SQL.
-var usageQueries = map[UsageDim]struct{ totals, sessions string }{
-	DimProject: {totalsSelect + keyProject + totalsCols, totalsSelect + keyProject + sessionsCols},
-	DimAccount: {totalsSelect + keyAccount + totalsCols, totalsSelect + keyAccount + sessionsCols},
-	DimModel:   {totalsSelect + keyModel + totalsCols, totalsSelect + keyModel + sessionsCols},
-	DimSession: {totalsSelect + keySession + totalsCols, totalsSelect + keySession + sessionsCols},
+var usageQueries = map[UsageDim]struct{ totals, sessions, pairs string }{
+	DimProject: {totalsSelect + keyProject + totalsCols, totalsSelect + keyProject + sessionsCols, totalsSelect + keyProject + pairsCols},
+	DimAccount: {totalsSelect + keyAccount + totalsCols, totalsSelect + keyAccount + sessionsCols, totalsSelect + keyAccount + pairsCols},
+	DimModel:   {totalsSelect + keyModel + totalsCols, totalsSelect + keyModel + sessionsCols, totalsSelect + keyModel + pairsCols},
+	DimSession: {totalsSelect + keySession + totalsCols, totalsSelect + keySession + sessionsCols, totalsSelect + keySession + pairsCols},
 }
 
 // UsageBy returns token totals per dim for events at or after since (zero
 // since means all), largest total first. The cost is recomputed from the
 // pricer per model so the flag for unpriced tokens is exact.
 func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageTotal, error) {
+	return s.UsageByAliased(dim, since, pricer, nil)
+}
+
+// UsageByAliased is UsageBy with stored keys renamed first: a row whose
+// key is in aliases counts under aliases[key] (an account an older version
+// named after its dir, folded into its slot). Session counts stay distinct
+// across the folded keys.
+func (s *Store) UsageByAliased(dim UsageDim, since time.Time, pricer *Pricer, aliases map[string]string) ([]UsageTotal, error) {
 	q, ok := usageQueries[dim]
 	if !ok {
 		return nil, fmt.Errorf("unknown usage dimension %q", dim)
@@ -103,6 +116,9 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 		var in, out, cr, cw, n, stored int64
 		if err := rows.Scan(&k, &model, &in, &out, &cr, &cw, &n, &stored); err != nil {
 			return nil, err
+		}
+		if to, ok := aliases[k]; ok {
+			k = to
 		}
 		t := byKey[k]
 		if t == nil {
@@ -127,20 +143,63 @@ func (s *Store) UsageBy(dim UsageDim, since time.Time, pricer *Pricer) ([]UsageT
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if err := s.fillSessionCounts(q.sessions, args, byKey); err != nil {
+	if len(aliases) == 0 {
+		if err := s.fillSessionCounts(q.sessions, args, byKey); err != nil {
+			return nil, err
+		}
+	} else if err := s.fillAliasedSessionCounts(q.pairs, args, aliases, byKey); err != nil {
 		return nil, err
 	}
 	out := make([]UsageTotal, 0, len(byKey))
 	for _, t := range byKey {
 		out = append(out, *t)
 	}
+	sortUsage(out)
+	return out, nil
+}
+
+// sortUsage orders rows largest total first, then by key.
+func sortUsage(out []UsageTotal) {
 	sort.Slice(out, func(a, b int) bool {
 		if out[a].TotalTokens() != out[b].TotalTokens() {
 			return out[a].TotalTokens() > out[b].TotalTokens()
 		}
 		return out[a].Key < out[b].Key
 	})
-	return out, nil
+}
+
+// fillAliasedSessionCounts sets the distinct conversations behind each key
+// after renaming keys by aliases. query is one of the constant pairs
+// queries.
+func (s *Store) fillAliasedSessionCounts(query string, args []any, aliases map[string]string, byKey map[string]*UsageTotal) error {
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[string]map[string]bool{}
+	for rows.Next() {
+		var k, conv string
+		if err := rows.Scan(&k, &conv); err != nil {
+			return err
+		}
+		if to, ok := aliases[k]; ok {
+			k = to
+		}
+		if seen[k] == nil {
+			seen[k] = map[string]bool{}
+		}
+		seen[k][conv] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for k, convs := range seen {
+		if t := byKey[k]; t != nil {
+			t.Sessions = int64(len(convs))
+		}
+	}
+	return nil
 }
 
 // fillSessionCounts sets the distinct conversations behind each key. query

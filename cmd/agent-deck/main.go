@@ -1452,10 +1452,8 @@ func main() {
 		if syncInterval > 0 {
 			syncCtx, syncCancel := context.WithCancel(context.Background())
 			defer syncCancel()
-			home, _ := os.UserHomeDir()
-			go costs.RunBackgroundSync(syncCtx, costStore, pricer, func() []costs.ClaudeRoot {
-				return costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
-			}, time.Minute, syncInterval, 30*24*time.Hour)
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, discoverClaudeCostRoots,
+				time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
 		// Run retention cleanup on startup

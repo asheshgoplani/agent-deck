@@ -130,8 +130,7 @@ func handleCostsSync(profile string, args []string) {
 			owners[inst.ClaudeSessionID] = inst.ID
 		}
 	}
-	home, _ := os.UserHomeDir()
-	roots := costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs())
+	roots := discoverClaudeCostRoots()
 	if len(roots) == 0 {
 		fmt.Println("No Claude transcripts found.")
 		return
@@ -159,6 +158,20 @@ func handleCostsSync(profile string, args []string) {
 			fmt.Printf("    - %s\n", e)
 		}
 	}
+}
+
+// claudeAccountSlots maps each configured Claude slot's config dir to the
+// slot name, so costs names an account as stats and sessions do.
+func claudeAccountSlots() map[string]string {
+	cfg, _ := session.LoadUserConfig()
+	return session.ClaudeAccountSlotsByDir(cfg)
+}
+
+// discoverClaudeCostRoots is every Claude config dir costs reads, each
+// named after the configured slot that owns it, else its dir name.
+func discoverClaudeCostRoots() []costs.ClaudeRoot {
+	home, _ := os.UserHomeDir()
+	return costs.NameClaudeRoots(costs.DiscoverClaudeRoots(home, session.ClaudeConfigDirs()), claudeAccountSlots())
 }
 
 // handleCostsUsageBy prints token use per project or per account.
@@ -195,7 +208,18 @@ func handleCostsUsageBy(profile string, dim costs.UsageDim, args []string) {
 	if *days > 0 {
 		since = time.Now().AddDate(0, 0, -*days)
 	}
-	rows, err := costStore.UsageBy(dim, since, pricer)
+	var aliases map[string]string
+	if dim == costs.DimAccount {
+		// Rows an older version stored under a slot dir's base name
+		// ("teamdir") belong to the slot ("team"), unless a dir no slot
+		// owns still goes by that name.
+		var inUse []string
+		for _, r := range discoverClaudeCostRoots() {
+			inUse = append(inUse, r.Account)
+		}
+		aliases = costs.LegacyAccountAliases(claudeAccountSlots(), inUse)
+	}
+	rows, err := costStore.UsageByAliased(dim, since, pricer, aliases)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -277,6 +301,7 @@ func claudeLimitsByAccount() map[string]string {
 		return out
 	}
 	now := time.Now()
+	slots := session.ClaudeAccountSlotsByDir(cfg)
 	for _, acc := range claudeLimits(cfg, now) {
 		if acc.ConfigDir == "" {
 			continue
@@ -289,7 +314,7 @@ func claudeLimitsByAccount() map[string]string {
 			parts = append(parts, fmt.Sprintf("%s %.0f%%", w.Window, w.UsedPct))
 		}
 		if len(parts) > 0 {
-			out[costs.AccountForConfigDir(session.ExpandPath(acc.ConfigDir))] = strings.Join(parts, " ")
+			out[costs.AccountForConfigDirIn(session.ExpandPath(acc.ConfigDir), slots)] = strings.Join(parts, " ")
 		}
 	}
 	return out
@@ -378,11 +403,17 @@ func handleCostsSummary(profile string, args []string) {
 		}
 	}
 
-	byModel, _ := costStore.CostByModel()
+	// A model with no known price is "unpriced", never $0 (#3438 docs).
+	byModel, _ := costStore.ModelCosts(newPricerFromConfig())
 	if len(byModel) > 0 {
 		fmt.Printf("\nCost by Model:\n")
-		for model, cost := range byModel {
-			fmt.Printf("  %-30s %s\n", model, costs.FormatUSD(cost))
+		unpriced := false
+		for _, m := range byModel {
+			fmt.Printf("  %-30s %s\n", m.Model, costs.FormatModelCost(m))
+			unpriced = unpriced || m.Unpriced
+		}
+		if unpriced {
+			fmt.Println("  unpriced: no known price for the model; its tokens are not in any estimate (set [costs.pricing.overrides]).")
 		}
 	}
 }

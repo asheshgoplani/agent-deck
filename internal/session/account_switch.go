@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 )
 
@@ -62,6 +63,31 @@ func ConfiguredAccountNames(cfg *UserConfig) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// ClaudeAccountSlotsByDir maps the config dir of every configured Claude
+// account slot ([profiles.<name>.claude] config_dir, expanded and cleaned,
+// plus its symlink-resolved form) to the slot name, the name stats and
+// sessions use for the account. When two slots share a dir the first name
+// in sort order keeps it.
+func ClaudeAccountSlotsByDir(cfg *UserConfig) map[string]string {
+	out := map[string]string{}
+	for _, name := range ConfiguredAccountNames(cfg) {
+		dir := filepath.Clean(cfg.GetProfileClaudeConfigDir(name))
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		dirs := []string{dir}
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+			dirs = append(dirs, real)
+		}
+		for _, d := range dirs {
+			if _, taken := out[d]; !taken {
+				out[d] = name
+			}
+		}
+	}
+	return out
 }
 
 // SwitchAccount is the compatibility adapter used by older callers. All
