@@ -11,10 +11,16 @@ func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
 	if err := db.SaveInstances([]*InstanceRow{ackRow("ack-at-given")}); err != nil {
 		t.Fatalf("SaveInstances: %v", err)
 	}
+	acker, ok := any(db).(interface {
+		SetAcknowledgedAt(string, time.Time) (bool, error)
+	})
+	if !ok {
+		t.Fatal("StateDB has no SetAcknowledgedAt: a visit cannot be stamped with the time it was seen")
+	}
 	before := baselineLastModified(t, db)
 	at := time.Now().Add(-3 * time.Second).Truncate(time.Millisecond)
 
-	found, err := db.SetAcknowledgedAt("ack-at-given", at)
+	found, err := acker.SetAcknowledgedAt("ack-at-given", at)
 	if err != nil || !found {
 		t.Fatalf("SetAcknowledgedAt = %v, %v; want true, nil", found, err)
 	}
@@ -35,7 +41,7 @@ func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
 		t.Fatalf("last_modified %d did not move past %d", after, before)
 	}
 
-	found, err = db.SetAcknowledgedAt("no-such-row", at)
+	found, err = acker.SetAcknowledgedAt("no-such-row", at)
 	if err != nil || found {
 		t.Fatalf("unknown id: SetAcknowledgedAt = %v, %v; want false, nil", found, err)
 	}
@@ -46,7 +52,7 @@ func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
 		if err := db.SaveInstances([]*InstanceRow{row}); err != nil {
 			t.Fatalf("SaveInstances: %v", err)
 		}
-		found, err = db.SetAcknowledgedAt(row.ID, at)
+		found, err = acker.SetAcknowledgedAt(row.ID, at)
 		if err != nil || found {
 			t.Fatalf("%s row: SetAcknowledgedAt = %v, %v; want false, nil", st, found, err)
 		}
@@ -54,7 +60,7 @@ func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
 			t.Fatalf("%s row was marked seen", st)
 		}
 	}
-	if _, err := db.SetAcknowledgedAt("ack-at-given", time.Time{}); err == nil {
+	if _, err := acker.SetAcknowledgedAt("ack-at-given", time.Time{}); err == nil {
 		t.Fatal("a zero visit time was accepted")
 	}
 }

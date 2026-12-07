@@ -29,6 +29,13 @@ func (m *ackingMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, 
 	return m.acked, nil
 }
 
+// acknowledgeReply is the route's JSON body (SessionAcknowledgeResponse),
+// decoded by field name so the test also builds where the route is missing.
+type acknowledgeReply struct {
+	SessionID    string `json:"sessionId"`
+	Acknowledged bool   `json:"acknowledged"`
+}
+
 func issue3472Server(cfg Config, status session.Status) (*Server, *ackingMutator) {
 	cfg.ListenAddr = "127.0.0.1:0"
 	srv := NewServer(cfg)
@@ -62,7 +69,7 @@ func TestIssue3472_AcknowledgeWaitingSession(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 	}
-	var resp SessionAcknowledgeResponse
+	var resp acknowledgeReply
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -87,7 +94,7 @@ func TestIssue3472_AcknowledgeLeavesNonWaitingAlone(t *testing.T) {
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
 			}
-			var resp SessionAcknowledgeResponse
+			var resp acknowledgeReply
 			_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 			if resp.Acknowledged {
 				t.Fatalf("a %s session was acknowledged", st)

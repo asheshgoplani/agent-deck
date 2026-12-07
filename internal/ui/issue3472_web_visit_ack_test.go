@@ -48,6 +48,18 @@ func issue3472Home(t *testing.T, status session.Status) (*Home, *session.Instanc
 	return h, inst, db
 }
 
+// webAcknowledge calls the web route's half of the visit (the
+// web.sessionAcknowledger method set) on h's WebMutator, failing when the
+// mutator has none.
+func webAcknowledge(t *testing.T, h *Home, id string, shownAt time.Time) (bool, error) {
+	t.Helper()
+	acker, ok := any(NewWebMutator(h)).(interface {
+		AcknowledgeSession(string, time.Time) (bool, error)
+	})
+	require.True(t, ok, "WebMutator has no AcknowledgeSession: the web cannot acknowledge a visit")
+	return acker.AcknowledgeSession(id, shownAt)
+}
+
 func storedAck(t *testing.T, db *statedb.StateDB, id string) bool {
 	t.Helper()
 	rows, err := db.ReadAllStatuses()
@@ -65,7 +77,7 @@ func TestIssue3472_WebVisitAcksLikeTUIAttach(t *testing.T) {
 			_ = h.attachSession(inst)
 		},
 		"web visit": func(t *testing.T, h *Home, inst *session.Instance) {
-			_, err := NewWebMutator(h).AcknowledgeSession(inst.ID, time.Now())
+			_, err := webAcknowledge(t, h, inst.ID, time.Now())
 			require.NoError(t, err)
 		},
 	}
@@ -96,19 +108,19 @@ func TestIssue3472_WebVisitAcksLikeTUIAttach(t *testing.T) {
 // the mutator's result, so it must say whether the visit changed anything.
 func TestIssue3472_WebVisitReportsWhetherItAcked(t *testing.T) {
 	h, inst, _ := issue3472Home(t, session.StatusWaiting)
-	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID, time.Now())
+	acked, err := webAcknowledge(t, h, inst.ID, time.Now())
 	require.NoError(t, err)
 	require.True(t, acked)
 
 	h2, inst2, _ := issue3472Home(t, session.StatusRunning)
-	acked, err = NewWebMutator(h2).AcknowledgeSession(inst2.ID, time.Now())
+	acked, err = webAcknowledge(t, h2, inst2.ID, time.Now())
 	require.NoError(t, err)
 	require.False(t, acked)
 }
 
 func TestIssue3472_WebVisitUnknownSession(t *testing.T) {
 	h, _, _ := issue3472Home(t, session.StatusWaiting)
-	_, err := NewWebMutator(h).AcknowledgeSession("no-such-session", time.Now())
+	_, err := webAcknowledge(t, h, "no-such-session", time.Now())
 	require.Error(t, err)
 }
 
@@ -118,7 +130,7 @@ func TestIssue3472_WebVisitUnknownSession(t *testing.T) {
 func TestIssue3472_LiveWebVisitStampsShownTime(t *testing.T) {
 	h, inst, db := issue3472Home(t, session.StatusWaiting)
 	shownAt := time.Now().Add(-2 * time.Second).Truncate(time.Millisecond)
-	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID, shownAt)
+	acked, err := webAcknowledge(t, h, inst.ID, shownAt)
 	require.NoError(t, err)
 	require.True(t, acked)
 	require.True(t, inst.AcknowledgedAt().Equal(shownAt), "in-memory visit time %v, want %v", inst.AcknowledgedAt(), shownAt)
@@ -141,7 +153,7 @@ func TestIssue3472_HeadlessWebVisitAcks(t *testing.T) {
 	h, inst, db := issue3472Home(t, session.StatusWaiting)
 	h.headless = true
 	shownAt := time.Now().Add(-2 * time.Second).Truncate(time.Millisecond)
-	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID, shownAt)
+	acked, err := webAcknowledge(t, h, inst.ID, shownAt)
 	require.NoError(t, err)
 	require.True(t, acked)
 	rows, err := db.ReadAllStatuses()
@@ -160,12 +172,7 @@ func TestIssue3472_HeadlessWebVisitAcks(t *testing.T) {
 func TestIssue3472_HeadlessWebVisitUnknownSession(t *testing.T) {
 	h, _, _ := issue3472Home(t, session.StatusWaiting)
 	h.headless = true
-	acked, err := NewWebMutator(h).AcknowledgeSession("no-such-session", time.Now())
+	acked, err := webAcknowledge(t, h, "no-such-session", time.Now())
 	require.Error(t, err)
 	require.False(t, acked)
 }
-
-// The web route finds the ack through this method set (web.sessionAcknowledger).
-var _ interface {
-	AcknowledgeSession(string, time.Time) (bool, error)
-} = (*WebMutator)(nil)
