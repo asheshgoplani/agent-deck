@@ -15,6 +15,7 @@ import {
 } from './state.js'
 import { addToast } from './Toast.js'
 import { initPush } from './push.js'
+import { startSessionVisitAck } from './sessionVisitAck.js'
 
 // ---------- Auth token extraction ----------
 
@@ -352,5 +353,6 @@ if (root) {
   loadMenu()
   registerServiceWorker()
   initPush()
+  startSessionVisitAck()
   render(html`<${App} />`, root)
 }

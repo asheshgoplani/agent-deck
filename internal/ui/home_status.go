@@ -993,11 +993,7 @@ func (h *Home) consumeAckSignal() string {
 	inst := h.instanceByID[signalSessionID]
 	if inst != nil {
 		if ts := inst.GetTmuxSession(); ts != nil {
-			inst.AcknowledgeVisit()
-			// Persist ack to SQLite so other instances see it
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(inst.ID, true)
-			}
+			acknowledgeVisit(inst) // persisted so other instances see it
 			_ = inst.UpdateStatus()
 			notifLog.Debug(
 				"session_acknowledged",

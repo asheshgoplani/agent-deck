@@ -1,0 +1,129 @@
+package ui
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
+)
+
+// #3472: visiting a session in the web UI acknowledges it the same way
+// opening it in the TUI does: the same in-memory mark, the same state.db
+// write, and only for a session that is waiting when it is shown.
+
+// issue3472Home returns a Home with one session in status on real storage,
+// with statedb's global set to that storage the way NewHome sets it.
+func issue3472Home(t *testing.T, status session.Status) (*Home, *session.Instance, *statedb.StateDB) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENTDECK_SKIP_UPDATE_CHECK", "1")
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+
+	storage, err := session.NewStorageWithProfile("_issue3472")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	db := storage.GetDB()
+	prev := statedb.GetGlobal()
+	statedb.SetGlobal(db)
+	t.Cleanup(func() { statedb.SetGlobal(prev) })
+
+	h := NewHome()
+	if h.storageWatcher != nil {
+		_ = h.storageWatcher.Close()
+		h.storageWatcher = nil
+	}
+	h.storage = storage
+	h.width, h.height = 120, 40
+
+	inst := session.NewInstanceWithTool("visit-ack", t.TempDir(), "shell")
+	inst.Status = status
+	h.instances = []*session.Instance{inst}
+	h.instanceByID = map[string]*session.Instance{inst.ID: inst}
+	h.groupTree = session.NewGroupTree(h.instances)
+	require.NoError(t, storage.SaveWithGroups(h.instances, h.groupTree))
+	return h, inst, db
+}
+
+func storedAck(t *testing.T, db *statedb.StateDB, id string) bool {
+	t.Helper()
+	rows, err := db.ReadAllStatuses()
+	require.NoError(t, err)
+	row, ok := rows[id]
+	require.True(t, ok, "session row missing from state.db")
+	return row.Acknowledged
+}
+
+// TestIssue3472_WebVisitAcksLikeTUIAttach runs the TUI attach and the web
+// visit over the same states and requires the same outcome from both.
+func TestIssue3472_WebVisitAcksLikeTUIAttach(t *testing.T) {
+	visits := map[string]func(t *testing.T, h *Home, inst *session.Instance){
+		"tui attach": func(t *testing.T, h *Home, inst *session.Instance) {
+			_ = h.attachSession(inst)
+		},
+		"web visit": func(t *testing.T, h *Home, inst *session.Instance) {
+			_, err := NewWebMutator(h).AcknowledgeSession(inst.ID)
+			require.NoError(t, err)
+		},
+	}
+	cases := []struct {
+		status  session.Status
+		wantAck bool
+	}{
+		{session.StatusWaiting, true},
+		{session.StatusRunning, false},
+		{session.StatusIdle, false},
+	}
+	for name, visit := range visits {
+		for _, tc := range cases {
+			t.Run(name+"/"+string(tc.status), func(t *testing.T) {
+				h, inst, db := issue3472Home(t, tc.status)
+				visit(t, h, inst)
+				require.Equal(t, tc.wantAck, inst.GetTmuxSession().IsAcknowledged(), "in-memory seen mark")
+				require.Equal(t, tc.wantAck, storedAck(t, db, inst.ID), "state.db acknowledged")
+				if tc.wantAck {
+					require.False(t, inst.AcknowledgedAt().IsZero(), "visit time recorded")
+				}
+			})
+		}
+	}
+}
+
+// TestIssue3472_WebVisitReportsWhetherItAcked: the web route answers from
+// the mutator's result, so it must say whether the visit changed anything.
+func TestIssue3472_WebVisitReportsWhetherItAcked(t *testing.T) {
+	h, inst, _ := issue3472Home(t, session.StatusWaiting)
+	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID)
+	require.NoError(t, err)
+	require.True(t, acked)
+
+	h2, inst2, _ := issue3472Home(t, session.StatusRunning)
+	acked, err = NewWebMutator(h2).AcknowledgeSession(inst2.ID)
+	require.NoError(t, err)
+	require.False(t, acked)
+}
+
+func TestIssue3472_WebVisitUnknownSession(t *testing.T) {
+	h, _, _ := issue3472Home(t, session.StatusWaiting)
+	_, err := NewWebMutator(h).AcknowledgeSession("no-such-session")
+	require.Error(t, err)
+}
+
+// TestIssue3472_HeadlessWebVisitAcks: with `web --no-tui` (the reporter's
+// setup) the mutator works on sessions reloaded from storage and the ack
+// must still land in state.db, where the web's next status pass reads it.
+func TestIssue3472_HeadlessWebVisitAcks(t *testing.T) {
+	h, inst, db := issue3472Home(t, session.StatusWaiting)
+	h.headless = true
+	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID)
+	require.NoError(t, err)
+	require.True(t, acked)
+	require.True(t, storedAck(t, db, inst.ID), "state.db acknowledged")
+}
+
+// The web route finds the ack through this method set (web.sessionAcknowledger).
+var _ interface {
+	AcknowledgeSession(string) (bool, error)
+} = (*WebMutator)(nil)

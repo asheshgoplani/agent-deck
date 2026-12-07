@@ -220,6 +220,36 @@ func (m *WebMutator) StopSession(id string) error {
 	return nil
 }
 
+// AcknowledgeSession marks a session seen because its owner just opened it
+// in the web UI (#3472), through the same write the TUI attach uses
+// (acknowledgeVisit). It reports whether it acked.
+//
+// With a live TUI the TUI owns the status, so the attach rule applies here
+// as it does there: only a waiting session turns seen. Headless
+// (`web --no-tui`) nothing keeps a live status in memory: the instances come
+// fresh from storage, and the status the web showed is derived per request.
+// The web route checks that live status (waiting) before calling; the
+// stored status here can be stale (nothing writes it headless), so it is not
+// consulted. A later running edge clears the mark as it does after an attach.
+func (m *WebMutator) AcknowledgeSession(id string) (bool, error) {
+	unlock, err := m.beginHeadlessTx()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	m.h.instancesMu.RLock()
+	inst := m.h.instanceByID[id]
+	m.h.instancesMu.RUnlock()
+	if inst == nil {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
+	}
+	if !m.h.IsHeadless() {
+		return acknowledgeWaitingVisit(inst), nil
+	}
+	acknowledgeVisit(inst)
+	return true, nil
+}
+
 // RestartSession restarts a session by ID.
 func (m *WebMutator) RestartSession(id string) error {
 	unlock, err := m.beginHeadlessTx()

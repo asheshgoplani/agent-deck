@@ -7512,12 +7512,7 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		tmuxSess.EnsureConfigured()
 		parentInst.SyncSessionIDsToTmux()
 		parentInst.MarkAccessed()
-		if parentInst.GetStatusThreadSafe() == session.StatusWaiting {
-			parentInst.AcknowledgeVisit()
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(parentInst.ID, true)
-			}
-		}
+		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
@@ -8071,12 +8066,9 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 	// - GREEN (running) sessions stay green when attached/detached
 	// - YELLOW (waiting) sessions turn gray when user looks at them
 	// - Detach just lets polling take over naturally
-	if inst.GetStatusThreadSafe() == session.StatusWaiting {
-		inst.AcknowledgeVisit()
-		// Persist ack to SQLite so other instances see it
-		if db := statedb.GetGlobal(); db != nil {
-			_ = db.SetAcknowledged(inst.ID, true)
-		}
+	// acknowledgeWaitingVisit persists the ack to SQLite so other instances
+	// see it; the web visit (#3472) goes through the same helper.
+	if acknowledgeWaitingVisit(inst) {
 		statusLog.Debug("acknowledged_on_attach", slog.String("title", inst.Title))
 	}
 

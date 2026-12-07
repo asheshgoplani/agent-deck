@@ -211,7 +211,7 @@ window for desktop viewers of the same session. This needs tmux 3.2 or newer
 on the session's socket. On an older tmux the touch device sizes the window
 like any other viewer.
 
-The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions.
+The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 
 ## Fleet board: semantic status
 

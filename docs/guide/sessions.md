@@ -180,6 +180,8 @@ Smart polling detects what every agent is doing right now:
 | **Idle** | `○` gray | Ready for commands |
 | **Error** | `✕` red | Something went wrong |
 
+Opening a waiting session marks it seen and turns it idle (gray) until the agent finishes its next turn. That counts in the TUI (attach, embedded focus, the notification bar) and in the web UI (selecting the session; a `--read-only` server, or one with `[web] mutations_enabled = false`, never marks it).
+
 ### Notification Bar
 
 Waiting sessions appear right in your tmux status bar. Press `Ctrl+b`, release, then press `1`–`6` to jump directly to them.
