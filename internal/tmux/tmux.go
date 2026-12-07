@@ -2242,7 +2242,14 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	for _, pid := range survivors {
 		// The pid may have changed hands since it was judged: re-check
 		// allowlist and identity right before signalling (escalation_identity.go).
-		if !escalationTargetStillOurs(pid, identities[pid], isOurProcess) {
+		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcess)
+		if probeErr != nil {
+			// An unanswered re-probe permits nothing: same policy as the survivor
+			// scan above. The pid stays alive and unverified.
+			respawnLog.Warn("sigterm_skipped_probe_timeout", slog.Int("pid", pid), slog.String("error", probeErr.Error()))
+			continue
+		}
+		if !stillOurs {
 			respawnLog.Warn("sigterm_skipped_identity_unverified", slog.Int("pid", pid))
 			continue
 		}
@@ -2273,7 +2280,12 @@ func (s *Session) ensureProcessesDead(oldPIDs []int, newPIDs []int) {
 	for _, pid := range stubborn {
 		// The pid may have changed hands during the grace: re-check allowlist
 		// and identity right before the SIGKILL (escalation_identity.go).
-		if !escalationTargetStillOurs(pid, identities[pid], isOurProcess) {
+		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcess)
+		if probeErr != nil {
+			respawnLog.Warn("sigkill_skipped_probe_timeout", slog.Int("pid", pid), slog.String("error", probeErr.Error()))
+			continue
+		}
+		if !stillOurs {
 			respawnLog.Warn("sigkill_skipped_identity_unverified", slog.Int("pid", pid))
 			continue
 		}

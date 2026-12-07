@@ -67,7 +67,18 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	identities := make(map[int]string, len(alive))
 	for _, pid := range alive {
 		identities[pid] = captureEscalationIdentity(pid)
-		if !escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose) {
+		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose)
+		if probeErr != nil {
+			// The re-probe could not answer: signal nothing and report the pid as
+			// unverified, so EnsurePIDsDead still tells the caller its death is
+			// unproven instead of silently succeeding.
+			respawnLog.Warn("ensure_pids_dead_sigterm_skipped_probe_timeout",
+				slog.Int("pid", pid),
+				slog.String("error", probeErr.Error()))
+			unverified = append(unverified, pid)
+			continue
+		}
+		if !stillOurs {
 			respawnLog.Warn("ensure_pids_dead_sigterm_skipped_identity_unverified", slog.Int("pid", pid))
 			continue
 		}
@@ -89,7 +100,15 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 		slog.Int("count", len(stubborn)),
 		slog.Any("pids", stubborn))
 	for _, pid := range stubborn {
-		if !escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose) {
+		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose)
+		if probeErr != nil {
+			respawnLog.Warn("ensure_pids_dead_sigkill_skipped_probe_timeout",
+				slog.Int("pid", pid),
+				slog.String("error", probeErr.Error()))
+			unverified = append(unverified, pid)
+			continue
+		}
+		if !stillOurs {
 			respawnLog.Warn("ensure_pids_dead_sigkill_skipped_identity_unverified", slog.Int("pid", pid))
 			continue
 		}
@@ -235,6 +254,13 @@ func filterAliveOurProcesses(pids []int, deadline time.Time) (alive, unverified 
 		alive = append(alive, pid)
 	}
 	return alive, unverified
+}
+
+// isOurProcessLoose is isOurProcessLooseWithin with the default per-probe
+// budget, for callers that hold no shared deadline (the escalation identity
+// re-checks run one pid at a time).
+func isOurProcessLoose(pid int) (bool, error) {
+	return isOurProcessLooseWithin(pid, procProbeTimeout)
 }
 
 // isOurProcessLooseWithin is the pid-reuse guard EnsurePIDsDead applies
