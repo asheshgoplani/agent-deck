@@ -79,10 +79,12 @@ func (pm *PipeManager) Connect(sessionName, socketName string) error {
 	return pm.connect(sessionName, socketName, false)
 }
 
-// connect is Connect. tokenHeld says the caller already holds
-// pm.reconnecting[sessionName] (watchPipe does, for its whole retry loop):
-// without it, connect would take that token for another goroutine's connect
-// and return nil without starting a pipe (#3419 follow-up).
+// connect is Connect. tokenHeld says the caller already set
+// pm.reconnecting[sessionName] and clears it itself, as watchPipe does around
+// its retry loop. Without it, connect would take the caller's own token for
+// another goroutine's connect and return nil without starting a pipe (#3419
+// follow-up). Other callers still stop at the token check, which comes before
+// the stale-client sweep and the pipe spawn, so only the holder gets there.
 func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) error {
 	// Background sessions are not wanted — connecting them is what scaled pipe
 	// count to instances×sessions. Silent no-op so existing callers (startup

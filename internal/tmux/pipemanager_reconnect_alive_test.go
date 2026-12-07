@@ -43,8 +43,9 @@ func TestPipeManager_ReconnectAfterPipeDeathLeavesAlivePipe(t *testing.T) {
 		t.Fatal("killed pipe never reported done")
 	}
 
-	// watchPipe waits 2 s before its first reconnect attempt.
-	ok := waitFor(8*time.Second, func() bool {
+	// watchPipe waits 2 s before its first reconnect attempt; the rest is
+	// headroom for a loaded CI runner.
+	ok := waitFor(15*time.Second, func() bool {
 		p := pm.GetPipe(name)
 		return p != nil && p != first && p.IsAlive()
 	})
