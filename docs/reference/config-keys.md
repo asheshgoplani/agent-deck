@@ -142,6 +142,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `costs.run_budget.max_minutes` | `int` |  |
 | `costs.run_budget.max_tokens` | `int` |  |
 | `costs.run_budget.max_turns` | `int` |  |
+| `costs.sync_interval_minutes` | `*int` | is how often the TUI or web server records the token use of every Claude transcript changed in the last two days (the background form of `agent-deck costs sync`). nil means 30; 0 turns the background sync off. |
 | `costs.timezone` | `string` |  |
 | `crush` | `CrushSettings` | defines charmbracelet/crush CLI integration settings (Issue #940) |
 | `crush.command` | `string` | overrides the default binary/invocation for Crush sessions. Supports flags (e.g., "crush --debug"). Default: "crush" |
@@ -369,6 +370,12 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `notifications.show_all` | `bool` | displays all sessions (with status icons) instead of only waiting sessions (default: false) |
 | `notifications.sort` | `string` | picks the order of the notification bar (and so which session each Ctrl+b 1-9 key jumps to). "waiting" (default) lists the session that started waiting most recently first. "last_accessed" lists the session you attached to most recently first, like Alt+Tab (#2949). Any other value falls back to "wai… |
 | `notifications.transition_events` | `*bool` | controls whether the transition daemon sends tmux messages to parent sessions when a child transitions (e.g., running → waiting). Default: true (nil = true). Set to false to suppress dispatch globally. Per-session override: Instance.NoTransitionNotify |
+| `observability` | `ObservabilitySettings` | defines retention for the local observability data ([observability]): the state.db status history and the trace.db security signals, session links and errors, and trace spans and events; and the stats UNSAFE alert window. |
+| `observability.links_days` | `int` | is how many days session PR/review links and error counts (trace.db obs_session_link, obs_session_error) are kept. 0 or unset means 90; a negative value turns pruning off. |
+| `observability.security_alert_hours` | `int` | is how long a new high security signal shows as UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24; at most 876000 (100 years). |
+| `observability.security_days` | `int` | is how many days a security signal (trace.db obs_security_signal) is kept after it was last seen. 0 or unset means 90; a negative value turns pruning off. |
+| `observability.status_history_days` | `int` | is how many days of session status history (state.db status_history) to keep. Older rows are pruned at startup, except each live session's newest row. 0 or unset means 30; a negative value turns pruning off. |
+| `observability.trace_days` | `int` | is how many days of trace spans and events (trace.db) are kept. 0 or unset means 30; a negative value turns pruning off. |
 | `omp` | `OMPSettings` | defines Oh My Pi (`omp`, github.com/can1357/oh-my-pi) integration settings |
 | `omp.approval_mode` | `string` | maps directly to omp's `--approval-mode` flag ("always-ask", "write", or "yolo"). Empty (default) omits the flag entirely, so omp uses its own configured default. |
 | `omp.command` | `string` | overrides the default binary/invocation for omp sessions. Supports flags (e.g., "omp --smol haiku"). Unlike buildCrushCommand's true passthrough, buildOMPCommand always appends --continue --session-dir (mirroring buildPiCommand) regardless of this value — there is no passthrough branch for omp/pi. D… |
@@ -505,6 +512,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `terminal` | `TerminalSettings` | defines outer-terminal chrome settings — sequences agent-deck writes directly to the host terminal (iTerm2 badge, etc), distinct from anything tmux draws. Empty/absent uses defaults; see TerminalSettings. |
 | `terminal.iterm_badge` | `*bool` | controls whether agent-deck sets the iTerm2 badge to the attached session's title for the duration of the attach, and refreshes it when Claude renames the session mid-attach. No-op outside iTerm2. AGENTDECK_ITERM_BADGE env var overrides this in either direction (=1/true/yes/on force on, =0/false/no/… |
 | `theme` | `string` | sets the color scheme: "dark" (default), "light", or "system" |
+| `theme_colors` | `map[string]map[string]string` | overrides palette colors per resolved theme, e.g. [theme_colors.dark] text = "#f0f0f0". Keys: bg, surface, border, text, text_dim, accent, purple, cyan, green, yellow, orange, red, comment. |
 | `tmux` | `TmuxSettings` | defines tmux option overrides applied to every session |
 | `tmux.binaries` | `map[string]string` | maps a tmux -L socket name to the tmux binary agent-deck runs for every call on that socket: commands, new-session, attach, control pipes and the version probe. Sockets not listed, and the default server, run the "tmux" on PATH. A tmux client only talks to a server of its own version, so this lets a… |
 | `tmux.clear_on_restart` | `bool` | clears the tmux scrollback buffer when a session is restarted (respawn-pane). When false (default), the previous session's output is preserved in scrollback. When true, scrollback is wiped so the new session starts with a clean buffer. |

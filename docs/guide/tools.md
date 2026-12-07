@@ -130,14 +130,16 @@ Default is `false`: agent-deck never touches `settings.json` for this. When on, 
 Track token usage and costs across all your AI agent sessions in real-time.
 
 - **Automatic collection** — Claude Code hook integration reads transcript files on each turn. Gemini/Codex/MiniMax support via output parsing (untested)
-- **15 models priced** — Claude Opus 4.6/4.7, Sonnet 4.6, Haiku 4.5, Gemini Pro/Flash, GPT-4o/4.1, o3, o4-mini, MiniMax M3/M2.7/M2.7-highspeed/M2.5/M2.5-highspeed with daily price refresh
+- **19 models priced** — Claude Fable 5.2, Opus 5.5/4.6/4.7, Sonnet 5.5/4.6, Haiku 5.5/4.5, Gemini Pro/Flash, GPT-4o/4.1, o3, o4-mini, MiniMax M3/M2.7/M2.7-highspeed/M2.5/M2.5-highspeed with daily price refresh
 - **TUI dashboard** — press `$` to view today/week/month costs, top sessions, model breakdown
 - **Web dashboard** — `/costs` page with Chart.js charts, group drill-down, session detail views, SSE live updates
 - **Budget limits** — configurable daily/weekly/monthly/per-group/per-session limits with 80% warning and 100% hard stop (untested)
-- **Historical sync** — `agent-deck costs sync` backfills cost data from existing Claude transcript files
+- **Token tracking for every transcript** — `agent-deck costs sync [--days N]` (and a background sync every 30 minutes in the TUI/web server, `[costs] sync_interval_minutes`) records input, output, cache read and cache write tokens per message, model, session, project and account from the Claude transcripts of every config dir (`~/.claude`, `~/.claude-<slot>`), deck sessions or not, subagents and workflow agents included. Each API message counts once.
+- **Per project and per account** — `agent-deck costs projects` and `agent-deck costs accounts` (`--days N`, `--json`) show tokens and an estimated cost at API list prices; subscription logins are not billed per token, and `costs accounts` adds each account's 5h/7d limit use when `agent-deck limits` is on. An account is named after the `[profiles.<name>.claude]` slot whose `config_dir` it is (as `stats` and sessions name it), else after its dir (`~/.claude` is `default`, `~/.claude-<slot>` is `<slot>`). Tokens of a model with no known price are flagged, never shown as $0 (`costs summary` prints `unpriced`).
 - **Recompute costs** — `agent-deck costs recompute` recalculates `cost_microdollars` for every cost event using current pricing data. Useful after a pricing-data update to retroactively price events that landed at $0 because the model was missing from the pricer. Pass `--dry-run` to preview.
 - **Export** — CSV/JSON export from web dashboard
 - **Dashboard data from the CLI** — `agent-deck costs daily|sessions|models|groups|budgets --json` returns the same figures and shapes as the web dashboard (`sessions`, `models` and `groups` take `--period today|7d|30d|all`). See the CLI reference for the JSON fields.
+- **Coverage per harness** — which harnesses report tokens, cost, status, links and errors, and how: [harness capture coverage](../reference/obs-harness-coverage.md). A signal a harness cannot report is shown as `n/a`, not `0`
 
 ```toml
 # Optional config ($XDG_CONFIG_HOME/agent-deck/config.toml;

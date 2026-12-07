@@ -588,6 +588,11 @@ type Home struct {
 	// Optional in-memory web menu data sink for web mode.
 	webMenuData   *menudata.MemoryMenuData
 	webMenuDataMu sync.RWMutex
+	// webSentPrompts is each session's LatestPrompt as publishWebSessionStates
+	// last sent it, so a status pass that changed only a prompt still
+	// publishes (webLatestPromptsChanged). Guarded by webSentPromptsMu.
+	webSentPrompts   map[string]string
+	webSentPromptsMu sync.Mutex
 
 	// System theme watcher (active when theme="system"; nil otherwise)
 	themeWatcher *ThemeWatcher
@@ -2113,9 +2118,13 @@ func (h *Home) backgroundStatusUpdate() {
 		}
 	}
 
-	// Invalidate cache if status changed
+	// Invalidate cache if status changed. A pass that changed only a latest
+	// prompt (the session stays running under fresh hooks) publishes too, or
+	// the web keeps the old prompt until the next full rebuild.
 	if statusChanged.Load() {
 		h.cachedStatusCounts.valid.Store(false)
+		h.publishWebSessionStates(instances)
+	} else if h.webLatestPromptsChanged(instances) {
 		h.publishWebSessionStates(instances)
 	}
 	h.refreshSessionRenderSnapshot(instances)
@@ -3805,7 +3814,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 		h.dropRemoteSession(msg.remoteName, msg.sessionID)
-		h.setError(fmt.Errorf("removed '%s' from the registry on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "remove", msg.sessionID)))
+		h.setNotice("removed '%s' from the registry on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "remove", msg.sessionID))
 		return h, h.fetchRemoteSessions
 
 	case remoteSessionClosedMsg:
@@ -6261,7 +6270,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case "m":
-		// MCP Manager — Claude, Gemini, and Cursor Agent CLI
+		// MCP Manager — Claude, Codex, Gemini, Cursor Agent CLI, and OpenCode
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
@@ -6272,6 +6281,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.mcpDialog.SetSize(h.width, h.height)
 				if err := h.mcpDialog.Show(item.Session.ProjectPath, item.Session.ID, item.Session.Tool); err != nil {
 					h.setError(err)
+				} else if session.CanonicalToolName(item.Session.Tool) == "opencode" {
+					// The session's writers keep OpenCode v2's native
+					// mcp.servers format, which the tool-level writers
+					// cannot detect on their own (#3457).
+					h.mcpDialog.SetWriters(item.Session.WriteLocalMCPConfig, item.Session.WriteGlobalMCPConfig)
 				}
 			} else {
 				h.explainKeyNeedsSession("MCP manager")
@@ -7447,7 +7461,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 		h.showCostDashboard = true
-		h.costDashboard = newCostDashboard(h.costStore, h.width, h.height)
+		h.costDashboard = newCostDashboardPriced(h.costStore, h.costPricer, h.width, h.height)
 		return h, nil
 
 	case FilterKeyError, "shift+7":

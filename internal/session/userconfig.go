@@ -95,6 +95,11 @@ type UserConfig struct {
 	// Theme sets the color scheme: "dark" (default), "light", or "system"
 	Theme string `toml:"theme,omitempty"`
 
+	// ThemeColors overrides palette colors per resolved theme, e.g.
+	// [theme_colors.dark] text = "#f0f0f0". Keys: bg, surface, border, text,
+	// text_dim, accent, purple, cyan, green, yellow, orange, red, comment.
+	ThemeColors map[string]map[string]string `toml:"theme_colors,omitempty"`
+
 	// Tools defines custom AI tool configurations
 	Tools map[string]ToolDef `toml:"tools,omitempty"`
 
@@ -305,6 +310,12 @@ type UserConfig struct {
 
 	// Costs defines cost tracking and budget settings
 	Costs CostsSettings `toml:"costs,omitempty"`
+
+	// Observability defines retention for the local observability data
+	// ([observability]): the state.db status history and the trace.db
+	// security signals, session links and errors, and trace spans and
+	// events; and the stats UNSAFE alert window.
+	Observability ObservabilitySettings `toml:"observability,omitempty"`
 
 	// SystemStats defines system stats display settings (CPU, RAM, etc.)
 	SystemStats SystemStatsSettings `toml:"system_stats,omitempty"`
@@ -5776,6 +5787,16 @@ func GetTheme() string {
 	}
 }
 
+// ThemeColorOverrides returns the [theme_colors.<theme>] table for a resolved
+// theme ("dark" or "light"), or nil when none is configured.
+func ThemeColorOverrides(theme string) map[string]string {
+	config, err := LoadUserConfig()
+	if err != nil || config == nil {
+		return nil
+	}
+	return config.ThemeColors[theme]
+}
+
 // ResolveTheme resolves the configured theme to "dark" or "light".
 // If theme is "system", detects the OS dark mode setting.
 // Falls back to "dark" on detection failure.
@@ -6828,6 +6849,11 @@ type CostsSettings struct {
 	Currency      string `toml:"currency,omitempty"`
 	Timezone      string `toml:"timezone,omitempty"`
 	RetentionDays int    `toml:"retention_days,omitzero"`
+	// SyncIntervalMinutes is how often the TUI or web server records the
+	// token use of every Claude transcript changed in the last two days
+	// (the background form of `agent-deck costs sync`). nil means 30; 0
+	// turns the background sync off.
+	SyncIntervalMinutes *int `toml:"sync_interval_minutes,omitempty"`
 	// CostLineTemplate overrides the home status-bar cost segment.
 	// Three-state pointer: nil falls through to the next layer
 	// (profile -> global -> hardcoded); explicit empty string disables.
@@ -6841,6 +6867,81 @@ type CostsSettings struct {
 	// RunBudget holds the per-run defaults every new autonomous run (a
 	// goal started by skills/agent-deck/scripts/goal/goal.sh) starts with.
 	RunBudget RunBudgetSettings `toml:"run_budget,omitempty"`
+}
+
+// ObservabilitySettings configures the local observability data agent-deck
+// keeps per profile.
+type ObservabilitySettings struct {
+	// StatusHistoryDays is how many days of session status history
+	// (state.db status_history) to keep. Older rows are pruned at startup,
+	// except each live session's newest row. 0 or unset means 30; a negative
+	// value turns pruning off.
+	StatusHistoryDays int `toml:"status_history_days,omitzero"`
+	// SecurityDays is how many days a security signal (trace.db
+	// obs_security_signal) is kept after it was last seen. 0 or unset means
+	// 90; a negative value turns pruning off.
+	SecurityDays int `toml:"security_days,omitzero"`
+	// LinksDays is how many days session PR/review links and error counts
+	// (trace.db obs_session_link, obs_session_error) are kept. 0 or unset
+	// means 90; a negative value turns pruning off.
+	LinksDays int `toml:"links_days,omitzero"`
+	// TraceDays is how many days of trace spans and events (trace.db) are
+	// kept. 0 or unset means 30; a negative value turns pruning off.
+	TraceDays int `toml:"trace_days,omitzero"`
+	// SecurityAlertHours is how long a new high security signal shows as
+	// UNSAFE at the top of `agent-deck stats`. 0, unset or negative means 24; at most 876000 (100 years).
+	SecurityAlertHours int `toml:"security_alert_hours,omitzero"`
+}
+
+// GetSecurityDays returns the security signal retention in days (after
+// last seen): 90 when unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetSecurityDays() int { return retentionDays(o.SecurityDays, 90) }
+
+// GetLinksDays returns the session link and error retention in days: 90
+// when unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetLinksDays() int { return retentionDays(o.LinksDays, 90) }
+
+// GetTraceDays returns the trace span and event retention in days: 30 when
+// unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetTraceDays() int { return retentionDays(o.TraceDays, 30) }
+
+// GetSecurityAlertHours returns how many hours a new high security signal
+// shows as UNSAFE: 24 when unset or not positive.
+func (o ObservabilitySettings) GetSecurityAlertHours() int {
+	switch {
+	case o.SecurityAlertHours > MaxSecurityAlertHours:
+		return MaxSecurityAlertHours
+	case o.SecurityAlertHours > 0:
+		return o.SecurityAlertHours
+	}
+	return 24
+}
+
+// MaxSecurityAlertHours caps security_alert_hours at 100 years, so the
+// alert window cannot overflow a time.Duration.
+const MaxSecurityAlertHours = 36500 * 24
+
+// retentionDays reads a retention key: def when 0, 0 (off) when negative.
+func retentionDays(v, def int) int {
+	switch {
+	case v > 0:
+		return v
+	case v < 0:
+		return 0
+	}
+	return def
+}
+
+// GetStatusHistoryDays returns the status history retention in days: 30 when
+// unset, 0 (keep everything) when negative.
+func (o ObservabilitySettings) GetStatusHistoryDays() int {
+	switch {
+	case o.StatusHistoryDays > 0:
+		return o.StatusHistoryDays
+	case o.StatusHistoryDays < 0:
+		return 0
+	}
+	return 30
 }
 
 // RunBudgetSettings are per-run caps for autonomous runs. 0 means no cap
@@ -6961,6 +7062,17 @@ func (c CostsSettings) GetRetentionDays() int {
 		return c.RetentionDays
 	}
 	return 90
+}
+
+// GetSyncInterval returns the background token sync interval; 0 = off.
+func (c CostsSettings) GetSyncInterval() time.Duration {
+	if c.SyncIntervalMinutes == nil {
+		return 30 * time.Minute
+	}
+	if *c.SyncIntervalMinutes <= 0 {
+		return 0
+	}
+	return time.Duration(*c.SyncIntervalMinutes) * time.Minute
 }
 
 func (c CostsSettings) GetTimezone() string {

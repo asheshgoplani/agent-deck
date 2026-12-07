@@ -16,6 +16,7 @@ import { displayLabelForTool, resolveCreateSessionPickerTools } from './pickerTo
 import {
   CUSTOM_MODEL, effortOptionsForTool, modelOptionsForTool, seedModelSelection,
 } from './modelCatalog.js'
+import { menuModelSignal, groupCreateDefaults } from './dataModel.js'
 
 const KIMI_PERMISSION_MODES = [
   { value: 'always-ask', label: 'Always Ask' },
@@ -23,7 +24,9 @@ const KIMI_PERMISSION_MODES = [
   { value: 'never-ask', label: 'Never Ask' },
 ]
 
-export function CreateSessionDialog() {
+// groupPicker lets the user choose the group in the dialog (the phone layout,
+// where no group is selected first). onCreated gets the new session id.
+export function CreateSessionDialog({ groupPicker = false, onCreated } = {}) {
   const open = createSessionDialogSignal.value
   const ctx = open || { groupPath: '', groupName: '', defaultPath: '', tool: '', modelId: '' }
 
@@ -38,11 +41,16 @@ export function CreateSessionDialog() {
   const [error, setError] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [seededFor, setSeededFor] = useState(null)
+  const [groupPath, setGroupPath] = useState('')
+  // The folder last filled in from a group's default, so a group change only
+  // replaces a folder the user did not type.
+  const [autoPath, setAutoPath] = useState('')
 
   // Tools actually offered by the picker (operator-filtered via hidden_tools /
   // show_only_installed_tools). Computed before the seeding effect below so
   // the seed can be checked against it — see next comment.
   const shownTools = resolveCreateSessionPickerTools(pickerToolsSignal.value)
+  const pickerGroups = groupPicker ? menuModelSignal.value.groups.filter(g => !g.derived).map(g => g.path) : []
 
   // Re-seed when the dialog opens for a different group. Keyed on groupPath so
   // SSE-driven re-renders never stomp edits the user is in the middle of, and
@@ -55,6 +63,7 @@ export function CreateSessionDialog() {
     const seedTool = shownTools.includes(ctx.tool) ? ctx.tool : shownTools[0]
     setTool(seedTool)
     setPath(ctx.defaultPath || '')
+    setAutoPath(ctx.defaultPath || '')
     setDirectoryCreation(null)
     // A known id selects its option; an unknown one (newer than this build's
     // list) is carried as a custom id instead of silently dropped (#2388).
@@ -64,6 +73,8 @@ export function CreateSessionDialog() {
     setReasoningEffort('')
     setKimiPermissionMode('')
     setTitle('')
+    // The picker offers no derived groups, so one of those starts on "(from folder)".
+    setGroupPath(!groupPicker || pickerGroups.includes(ctx.groupPath) ? ctx.groupPath || '' : '')
     setError(null)
     setSeededFor(ctx.groupPath)
   }
@@ -83,13 +94,17 @@ export function CreateSessionDialog() {
         payload.createDir = true
         payload.createDirPaths = directoryCreation.missing
       }
-      if (ctx.groupPath) payload.groupPath = ctx.groupPath
+      if (groupPath) payload.groupPath = groupPath
       const modelId = selectedModelId()
       if (modelId) payload.modelId = modelId
       if (effectiveEffort) payload.reasoningEffort = effectiveEffort
       if (tool === 'kimi' && kimiPermissionMode) payload.kimiPermissionMode = kimiPermissionMode
-      await apiFetch('POST', '/api/sessions', payload)
+      const created = await apiFetch('POST', '/api/sessions', payload)
+      // Closed or reopened while the request ran: the session exists, but the
+      // user has moved on, so do not navigate to it.
+      if (createSessionDialogSignal.value !== open) return
       createSessionDialogSignal.value = null
+      if (created?.sessionId) onCreated?.(created.sessionId, groupPath)
     } catch (err) {
       setDirectoryCreation(null)
       setError(err.message)
@@ -131,7 +146,26 @@ export function CreateSessionDialog() {
           </button>
         </div>
         <div class="db">
-          ${ctx.groupName && html`
+          ${groupPicker && html`
+            <div class="field">
+              <label for="create-session-group-picker">GROUP</label>
+              <select id="create-session-group-picker" data-testid="create-session-group-picker" value=${groupPath}
+                onChange=${e => {
+                  const next = e.target.value
+                  // Follow the new group's default folder unless the user typed one.
+                  if (path === autoPath) {
+                    const nextPath = groupCreateDefaults(next).defaultPath || ''
+                    setPath(nextPath)
+                    setAutoPath(nextPath)
+                  }
+                  setGroupPath(next)
+                }}>
+                <option value="">(from folder)</option>
+                ${pickerGroups.map(path => html`<option key=${path} value=${path}>${path}</option>`)}
+              </select>
+            </div>
+          `}
+          ${!groupPicker && ctx.groupName && html`
             <div class="field">
               <label>GROUP</label>
               <div class="ro-value" data-testid="create-session-group">${ctx.groupName}</div>

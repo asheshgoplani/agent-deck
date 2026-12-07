@@ -49,6 +49,7 @@ All options for `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/ag
 - [[providers.<name>] Sandbox providers](#providersname-sandbox-providers)
 - [[sandbox] Section](#sandbox-section)
 - [[health] Section](#health-section)
+- [[observability] Section](#observability-section)
 - [[status] Section](#status-section)
 - [[performance] Section](#performance-section)
 - [[core] Section](#core-section)
@@ -85,8 +86,15 @@ send_transport = "tmux"     # `session send` delivery: "tmux" (default) or "auto
 | `push_title` | bool | `true` | Pass the exact deck title as `--name <title>` on supported Claude start/restart/resume commands. Case, punctuation, Unicode and long names are preserved; invalid UTF-8, control/bidirectional-control characters and line separators omit the default. An explicit `--name`/`-n` override wins. Missing settings default to enabled; configuration read/parse errors disable automatic naming. A deck rename applies on the next supported startup. No running prompt receives input. |
 | `group_sort` | string | `"creation"` | Order of sessions within a group. `"creation"` (default) keeps the order sessions were created in, and respects the `K`/`J` manual reorder. `"actionable"` restores the issue #857 sort that surfaces the most recently actionable sessions (error → waiting → running → idle → stopped, then recency) to the top of each group. `"alphabetical"` (#2451) orders sessions A→Z by title, case-insensitively; sessions whose titles match ignoring case keep their creation order. In `"actionable"` and `"alphabetical"` mode the sort is reapplied whenever the session list reloads, so a `K`/`J` move does not stick. Any other value falls back to `"creation"`. The setting orders the TUI and the web UI; `agent-deck list` prints sessions in storage order and does not apply it, and remote rows keep the remote's own listing order. Pin and Maestro rows are unaffected by this setting. |
 | `send_transport` | string | `"tmux"` | How `agent-deck session send` delivers to a Claude-compatible target (discussion #2089). `"tmux"` (default) is the historical keystroke path. `"auto"` opts in to Claude Code's own messaging socket when the target has one — a live process, `peerProtocol == 1`, a readable socket path, and a session record whose pid is in the target pane's process tree — and falls back to tmux keystrokes on anything that fails a check *before* a byte is written (dead pid, stale record, no socket, old protocol, ambiguous or out-of-tree record, etc). Once a write to the socket starts, it is never retried on tmux, even on failure, to avoid double delivery. Claude's own inbox sends no in-band acknowledgement or refusal on any path, so a socket send reports `delivery: "queued_socket"` with `submitted: false` and `acknowledged: false`: the bytes were written, and nothing confirms the target accepted them. With `--wait`, a socket send returns immediately with exit 0 and no output when the target cannot be shown to be idle: `wait_outcome: "unverified_busy_target"` when a pre-write probe (the same hook-driven status `--defer-if-busy` holds on) confirmed the target was mid-turn, and `wait_outcome: "unverified_busy_probe_failed"` when no status could be read at all. The write does not interrupt a running turn, so the next completion belongs to that turn and cannot be attributed to this message. When the probe reads idle, `--wait` runs normally and prints output, but tags it `wait_outcome: "observed_not_correlated"` and `verified: false`: the probe narrows the window rather than closing it, so a turn that started between the idle probe and the write would be reported the same way. Only an in-band receipt keyed to the message id could close that, and Claude's inbox provides none, so no socket `--wait` claims correlation (`verified: false` on all three outcomes). A tmux `--wait` carries neither key, because its submit verification is a real pane-observed signal for the message it just typed. `--stream` is NOT gated this way — on a busy target it will emit the running turn's events as if they were this message's; gating it is a follow-up, out of scope here. A message that is a bare slash command (starts with `/`) always routes to tmux, because the socket path sets `skipSlashCommands`, and Claude would otherwise render e.g. `/compact` as literal text instead of running it. Any unrecognized value (a typo'd `"AUTO"`) falls back to `"tmux"` with a one-line warning. `"auto"` also covers the inbox wakes agent-deck types into a Claude parent (`[inbox] wake_parents`, kickoff replies; #3389): a wake goes over the socket when one resolves and is typed, guarded by `--require-input-prompt` where it was before, only otherwise. |
-| `theme` | string | `"dark"` | Color scheme: `"dark"`, `"light"` or `"system"`. |
+| `theme` | string | `"dark"` | Color scheme: `"dark"`, `"light"`, or `"system"` (follows `COLORFGBG`, then the OS appearance). Any other value falls back to `"dark"`. |
+| `theme_colors` | table of tables | none | Per-color overrides, one `[theme_colors.<theme>]` table per resolved theme (`dark` or `light`), applied on top of the built-in palette at startup and on config reload. Keys: `bg`, `surface`, `border`, `text`, `text_dim`, `accent`, `purple`, `cyan`, `green`, `yellow`, `orange`, `red`, `comment`. Values must be `#rrggbb`; unknown keys and malformed values are skipped and logged as `theme_color_ignored`. |
 | `hotkeys` | table of strings | `{}` | Overrides TUI shortcuts: action name = key binding (e.g. `delete = "backspace"`); `""` unbinds the action. |
+
+```
+[theme_colors.dark]
+text  = "#f0f0f0"   # neutral session titles instead of the blue-tinted default
+green = "#85ff00"
+```
 
 ### Startup naming boundaries
 
@@ -1370,6 +1378,22 @@ tag_sends = true   # prefix agent-originated sends with [agent-deck from:<id>]
 |-----|------|---------|-------------|
 | `tag_sends` | bool | `true` | Claude-to-Claude `session send` messages (`AGENTDECK_INSTANCE_ID` set) start with `[agent-deck from:<sender-id>]`, so the receiver's reply is classified as a send and, when the sender is not its parent, committed to the sender's inbox as an urgent `reply` record that wakes it (also when the receiver has no parent). Pi-to-Pi and Pi-to-Claude messages include the same source ID; the receiver reads the sender's `tool` from `session show <sender-id> --json` and replies explicitly with `session send <sender-id> "answer"`, because attribution does not guarantee automatic Pi reply delivery. `false` disables tagging globally; `--no-tag` disables it per send. Claude `launch` initial messages retain the existing kickoff tag when the caller is the child's linked parent and its turns are reported (#3131). Human shells, unsupported sender/target pairs, drafts, bare slash commands, Pi `!`/`!!` commands, heartbeats, self-sends and already-enveloped messages remain unchanged. |
 
+## [costs] token sync
+
+The TUI and the web server record the token use of every Claude transcript on
+the machine (all config dirs: `~/.claude`, `~/.claude-<slot>`, configured
+account slots; deck sessions and plain `claude` runs alike) on a timer, reading
+transcripts only. `agent-deck costs sync [--days N]` does the same on demand.
+
+```toml
+[costs]
+sync_interval_minutes = 30     # default; 0 turns the background sync off
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync_interval_minutes` | int | `30` | How often the background sync reads transcripts changed in the last two days. Each API message is stored once, so runs never double count. `0` disables it (the Stop hook and `costs sync` still record usage). |
+
 ## [costs.budgets] and [costs.run_budget]
 
 `[costs.budgets]` limits are in dollars. They are shown in the cost dashboard; with
@@ -1484,6 +1508,31 @@ session_events = true  # per-session event journal for `session metrics`
 | `session_events` | bool | `true` | Append one JSONL line per observed session event (`status` on every status/substate change the transition daemon sees, `send` with its outcome and ack time, `restart`, `stop`, `worker_done`) to `logs/health/sessions-YYYYMMDD.jsonl`. One file per UTC day, 1 MiB size cap with one backup, seven-day retention: the same rotation as the health samples. Costs no extra tmux calls or pane reads; only what the daemon already observed is written. Long-lived processes pick the switch up on restart. |
 
 Read the journal with `agent-deck session metrics <id> --json` (per session) or `agent-deck health --json` (the `sessions` roll-up).
+
+## [observability] Section
+
+Retention for the local observability data of each profile: the status
+history in `state.db`, and the security signals, session links and errors,
+and trace spans and events in `trace.db`. agent-deck prunes once when the TUI
+or web server starts, next to the cost-event purge. Nothing leaves the
+machine. Guide: [observability](../../../docs/guide/observability.md).
+
+```toml
+[observability]
+status_history_days  = 30   # days of session status history to keep
+security_days        = 90   # days a security signal is kept after it was last seen
+links_days           = 90   # days of session PR/review links and error counts
+trace_days           = 30   # days of trace spans and events
+security_alert_hours = 24   # how long a new high security signal shows as UNSAFE in `agent-deck stats`
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `status_history_days` | int | `30` | Days of session status history (`state.db` table `status_history`, see [obs-status-history](../../../docs/reference/obs-status-history.md)) to keep. Each live session keeps its newest row however old, since it says what the session is in now. `0` or unset means 30; a negative value turns pruning off. |
+| `security_days` | int | `90` | Days a host security signal (`trace.db` table `obs_security_signal`, see [obs-security-signals](../../../docs/reference/obs-security-signals.md)) is kept after the last probe run that saw it. `0` or unset means 90; a negative value turns pruning off. |
+| `links_days` | int | `90` | Days of session PR/issue/review links (by first seen) and error counts (by last seen) in `trace.db` (`obs_session_link`, `obs_session_error`, see [obs-session-links](../../../docs/reference/obs-session-links.md)). `0` or unset means 90; a negative value turns pruning off. |
+| `trace_days` | int | `30` | Days of trace spans (by start) and events in `trace.db`; a trace left with neither goes too. `0` or unset means 30; a negative value turns pruning off. |
+| `security_alert_hours` | int | `24` | How long a new high security signal (first seen after the first probe run, still present) shows in the UNSAFE block at the top of `agent-deck stats`. `0`, unset or negative means 24; capped at 876000 (100 years). |
 
 ## [status] Section
 
@@ -1931,6 +1980,8 @@ resume_flag = "--resume"
 | `output_format_flag` | string | No | Flag for headless JSON output used with `session_id_json_path` to capture an id on first start (optional; many TUIs need a manual bind instead). |
 | `session_id_json_path` | string | No | `jq` path extracting the session id from JSON output (pairs with `output_format_flag`). |
 | `dangerous_flag` / `dangerous_mode` | string / bool | No | Optional auto-approve flag (e.g. `"--always-approve"`). |
+
+**Session environment.** A custom tool starts with the same session variables as a built-in tool: `AGENTDECK_INSTANCE_ID`, `AGENTDECK_TITLE`, `AGENTDECK_TOOL` (the `[tools.<name>]` name) and `AGENTDECK_PROFILE`, plus `AGENTDECK_IDENTITY_FILE` when `[launch] inject_identity` is on. They are set on the tool's command line, after `env_file` and `env`, so they are in the process environment from its first instruction, on start and on restart.
 
 **Reboot-safe resume.** Built-in tools (Claude, Gemini, Codex, OpenCode, Pi, Cursor, Hermes, …) store conversation ids in SQLite automatically. Custom `[tools.*]` tools previously only kept an id in live tmux env: set `resume_flag`, then bind once with `agent-deck session set <title> tool-session-id <id>` (or export `session_id_env` from the tool so agent-deck can write-through). After that, restart/reboot rebuilds `<command> <resume_flag> <id>` without re-picking a chat. Applies to every custom tool entry (not one vendor). Do **not** use bare “continue last in cwd” when many seats share one path — it attaches the wrong conversation.
 

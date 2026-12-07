@@ -73,9 +73,6 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	if !ok {
 		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
 	}
-	if strings.Contains(worktreesRoot, "..") {
-		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
-	}
 	// A symlinked .claude or worktrees folder must not send the listing
 	// outside the session folder. Entries below it are listed without
 	// following symlinks (DirEntry.IsDir).
@@ -95,7 +92,7 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 				continue
 			}
 			wtDir, ok := containedPath(worktreesRoot, entry.Name())
-			if !ok || strings.Contains(wtDir, "..") {
+			if !ok {
 				unreadable = append(unreadable, filepath.Join(worktreesRoot, entry.Name()))
 				continue
 			}
@@ -219,7 +216,7 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 			continue
 		}
 		path, ok := containedPath(projectsRoot, name, sessionID+".jsonl")
-		if !ok || strings.Contains(path, "..") {
+		if !ok {
 			unreadable = append(unreadable, filepath.Join(projectsRoot, name))
 			continue
 		}
@@ -244,7 +241,7 @@ func (i *Instance) orphanedWorktreeTranscriptKeys(base, sessionID string, covere
 		readPath := path
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, ok := regularFileInside(path, projectsRoot)
-			if !ok || strings.Contains(target, "..") {
+			if !ok {
 				unreadable = append(unreadable, path)
 				continue
 			}
