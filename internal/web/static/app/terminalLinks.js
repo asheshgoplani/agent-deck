@@ -267,6 +267,118 @@ export function createTerminalLinkHandler(env = {}) {
   }
 }
 
+// Issue #3475: xterm's linkHandler only sees OSC 8 hyperlinks, so a bare URL a
+// session prints (Claude Code writes bare URLs in replies) was not clickable.
+// createPlainUrlLinkProvider finds plain http(s) and file URLs in the buffer
+// and hands them to the same handler as OSC 8 links, so the same
+// openTerminalLink policy applies: confirm unless trusted for http(s), and
+// file links open only under `[web] file_link_roots` through GET /api/files
+// (else the path is copied). Only these three schemes are ever matched, so
+// pane output can't make a javascript: or data: link out of plain text.
+// Percent-encoded characters (%20) are part of the match; a raw space ends it.
+const PLAIN_URL_RE = /(?<![\w.+-])(?:https?|file):\/\/[^\s"'<>`{}|\\^\x00-\x1f\x7f]+/giu
+const TRAILING_PUNCT = '.,:;!?*'
+const SCHEME_RE = /^(?:https?|file):\/\//i
+
+function count(text, ch) {
+  let n = 0
+  for (const c of text) if (c === ch) n++
+  return n
+}
+
+// Drops what usually follows a URL in prose rather than belonging to it:
+// sentence punctuation and a closing bracket with no opener in the URL.
+function trimUrl(url) {
+  for (;;) {
+    const last = url[url.length - 1]
+    if (TRAILING_PUNCT.includes(last)) url = url.slice(0, -1)
+    else if (last === ')' && count(url, '(') < count(url, ')')) url = url.slice(0, -1)
+    else if (last === ']' && count(url, '[') < count(url, ']')) url = url.slice(0, -1)
+    else return url
+  }
+}
+
+// Plain http(s) and file URLs in text, as { start, end, url } with end
+// exclusive (UTF-16 offsets).
+export function findPlainUrls(text) {
+  const out = []
+  for (const m of String(text).matchAll(PLAIN_URL_RE)) {
+    const url = trimUrl(m[0])
+    // Nothing left past the scheme: not a link.
+    if (url.replace(SCHEME_RE, '') === '') continue
+    out.push({ start: m.index, end: m.index + url.length, url })
+  }
+  return out
+}
+
+// A soft-wrapped line is followed across at most this many rows each way, so
+// a hover over a huge wrapped blob stays cheap.
+const MAX_WRAP_ROWS = 32
+
+// The text of the logical line holding buffer row y (0-based), plus the cell
+// each UTF-16 unit came from, so a match maps back to buffer coordinates.
+function logicalLine(buffer, y) {
+  let top = y
+  while (top > 0 && y - top < MAX_WRAP_ROWS) {
+    const line = buffer.getLine(top)
+    if (!line || !line.isWrapped) break
+    top--
+  }
+  let bottom = y
+  while (bottom - y < MAX_WRAP_ROWS) {
+    const next = buffer.getLine(bottom + 1)
+    if (!next || !next.isWrapped) break
+    bottom++
+  }
+  let text = ''
+  const cells = []
+  for (let row = top; row <= bottom; row++) {
+    const line = buffer.getLine(row)
+    if (!line) break
+    for (let x = 0; x < line.length; x++) {
+      const cell = line.getCell(x)
+      if (!cell) break
+      const width = cell.getWidth()
+      // The trailing half of a wide character carries no text of its own.
+      if (width === 0) continue
+      const chars = cell.getChars() || ' '
+      for (let i = 0; i < chars.length; i++) cells.push({ x, y: row, width })
+      text += chars
+    }
+  }
+  return { text, cells }
+}
+
+// The xterm ILinkProvider for plain-text URLs. Activation, hover and leave go
+// through `handler` (createTerminalLinkHandler), so the open policy and the
+// Cmd-click path (#2675, which reads handler.hoveredLink) match OSC 8 links.
+export function createPlainUrlLinkProvider(terminal, handler) {
+  return {
+    provideLinks(bufferLineNumber, callback) {
+      const y = bufferLineNumber - 1
+      const buffer = terminal.buffer.active
+      const { text, cells } = logicalLine(buffer, y)
+      const links = []
+      for (const m of findPlainUrls(text)) {
+        const first = cells[m.start]
+        const last = cells[m.end - 1]
+        if (!first || !last || first.y > y || last.y < y) continue
+        links.push({
+          range: {
+            start: { x: first.x + 1, y: first.y + 1 },
+            end: { x: last.x + last.width, y: last.y + 1 },
+          },
+          text: m.url,
+          activate: (event, linkText) => handler.activate(event, linkText),
+          hover: (event, linkText) => { if (handler.hover) handler.hover(event, linkText) },
+          leave: (event, linkText) => { if (handler.leave) handler.leave(event, linkText) },
+        })
+      }
+      callback(links.length ? links : undefined)
+    },
+  }
+}
+
 // Cmd-click on macOS, Ctrl-click elsewhere, primary button, no other modifier
 // (Option/Alt stays the force-selection modifier from #2372).
 export function isLinkOpenClick(event, isMac) {
