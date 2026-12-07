@@ -609,8 +609,15 @@ func countNonblankInboxRecords(path string) (int, error) {
 // sender is the session a tagged send's reply must also reach (see
 // replySenderFor), resolved independently of the parent.
 func (n *TransitionNotifier) resolveParentIDForInbox(event TransitionNotificationEvent) (parent, sender *Instance, transient bool, reason string) {
-	storage, err := NewStorageWithProfile(event.Profile)
+	// Read-only live lookup (#3414): opening a read-write Storage on every
+	// notification resolution ran PRAGMA journal_mode=WAL, Migrate(), and
+	// PRAGMA wal_checkpoint(TRUNCATE) on Close(), churning state.db-shm/WAL
+	// on every daemon poll pass.
+	storage, err := NewLiveReadOnlyStorageWithProfile(event.Profile)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, false, deadLetterReasonChildMissing
+		}
 		return nil, nil, true, ""
 	}
 	defer storage.Close()

@@ -101,8 +101,32 @@ func TestRemotePreviewFieldLines_SSHUnknown(t *testing.T) {
 // TestRemotePreview_SSHGolden renders the ssh field with three users and
 // with an older remote, at width 100.
 func TestRemotePreview_SSHGolden(t *testing.T) {
-	fixedPollTime := time.Now().Add(-5 * time.Minute)
-	sessions := sshTestSessions(fixedPollTime)
+	// The preview prints a clock time for a login from "today" and a date for
+	// an older one, against the clock it renders with. Run every case at fixed
+	// clocks: just after midnight (a "now minus 5 minutes" poll time used to
+	// land on yesterday there and print dates, CI run 46540169407 at 00:03
+	// UTC), before the latest login of the day (11:02), and just before
+	// midnight. The golden must read the same at all of them.
+	for _, clock := range []struct {
+		name string
+		at   time.Time
+	}{
+		{"0003", time.Date(2026, time.March, 15, 0, 3, 0, 0, time.Local)},
+		{"1101", time.Date(2026, time.March, 15, 11, 1, 0, 0, time.Local)},
+		{"2358", time.Date(2026, time.March, 15, 23, 58, 0, 0, time.Local)},
+	} {
+		t.Run("clock-"+clock.name, func(t *testing.T) {
+			testRemotePreviewSSHGolden(t, clock.at)
+		})
+	}
+}
+
+func testRemotePreviewSSHGolden(t *testing.T, now time.Time) {
+	prevNow := remotePreviewNow
+	remotePreviewNow = func() time.Time { return now }
+	t.Cleanup(func() { remotePreviewNow = prevNow })
+	fixedPollTime := now.Add(-5 * time.Minute)
+	sessions := sshTestSessions(now)
 	steps := []struct {
 		name  string
 		setup func(h *Home)

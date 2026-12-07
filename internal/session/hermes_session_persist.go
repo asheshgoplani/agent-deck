@@ -32,24 +32,23 @@ const toolDataHermesSessionIDKey = "hermes_session_id"
 // wipe it. An intentional clear (fresh restart) goes through
 // persistHermesSessionBinding, which writes the empty value directly.
 func WriteHermesSessionIDToToolData(td json.RawMessage, sessionID string) json.RawMessage {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+	if strings.TrimSpace(sessionID) == "" {
 		return td
 	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+	return editToolData(td, func(m toolDataFields) bool { return applyHermesSessionID(m, sessionID) })
+}
+
+func applyHermesSessionID(m toolDataFields, sessionID string) bool {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return false
 	}
 	raw, err := json.Marshal(sessionID)
 	if err != nil {
-		return td
+		return false
 	}
 	m[toolDataHermesSessionIDKey] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // ReadHermesDetectedAtFromToolData returns when the binding was recorded

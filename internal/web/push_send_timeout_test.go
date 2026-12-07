@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -44,6 +45,14 @@ func newTestPushKeys(t *testing.T) pushSubscriptionKeys {
 // A push endpoint that accepts the request and never answers must not block
 // the subscribers after it: the real VAPID sender has to give up on its own.
 func TestVapidPushSenderHungEndpointDoesNotBlockLaterSubscribers(t *testing.T) {
+	// Both endpoints are plain-http httptest servers on loopback, which the
+	// push dial guard and the send-time endpoint check refuse in production.
+	prevAllowed := pushDialAllowed
+	pushDialAllowed = func(netip.Addr) bool { return true }
+	t.Cleanup(func() { pushDialAllowed = prevAllowed })
+	prevCheck := storedPushSubscriptionCheck
+	storedPushSubscriptionCheck = func(pushSubscription) error { return nil }
+	t.Cleanup(func() { storedPushSubscriptionCheck = prevCheck })
 	release := make(chan struct{})
 	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {

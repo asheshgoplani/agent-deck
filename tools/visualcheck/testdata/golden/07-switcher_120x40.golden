@@ -16,7 +16,7 @@ SESSIONS                                   │ PREVIEW
    ├─ ○ pi-idle pi                         │ │    ○ gemini-idle (gemini)                              │ ───────────
    ├─ ◐ claude-i18n claude                 │ │    ○ opencode-idle (opencode)                          │
    └─ ○ shell-live shell                   │ │    ○ codex-idle (codex)                                │
-  ▾ remotes/lab (0) · host down            │ │    ○ pi-idle (pi)                                      │
+  ▾ remotes/lab (0) · offline              │ │    ○ pi-idle (pi)                                      │
                                            │ │    ○ claude-idle (claude)                              │
                                            │ │  > ◐ claude-waiting (claude)                           │
                                            │ │    ● claude-running (claude)                           │

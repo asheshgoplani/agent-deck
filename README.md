@@ -64,7 +64,7 @@ Devin CLI support is in an open pull request ([#3346](https://github.com/asheshg
 
 ## Install
 
-Works on macOS, Linux and Windows (WSL). Needs tmux; the script offers to install it.
+Works on macOS, Linux and Windows (WSL). On Windows, [install WSL](https://learn.microsoft.com/en-us/windows/wsl/install) first, then run the command below inside WSL, not in PowerShell or Command Prompt. Needs tmux; the script offers to install it.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash

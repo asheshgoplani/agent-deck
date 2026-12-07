@@ -331,6 +331,19 @@ func (w *widthRun) capture(step string) {
 			return strings.Contains(pane, "● 1"), nil
 		}, 5*time.Second)
 	}
+	// The lab remote never resolves; it reads "offline" once its first poll
+	// AND its first link probe have failed, which land independently. A
+	// frame between the two would show the transient poll error instead.
+	if strings.Contains(raw, "remotes/lab") && !strings.Contains(raw, "· offli") {
+		_ = w.waitFor(func() (bool, error) {
+			pane, err := w.pane()
+			if err != nil {
+				return false, err
+			}
+			raw = pane
+			return strings.Contains(pane, "· offli"), nil
+		}, 5*time.Second)
+	}
 	if strings.Contains(raw, "⟳ Reloading...") {
 		_ = w.waitFor(func() (bool, error) {
 			pane, err := w.pane()

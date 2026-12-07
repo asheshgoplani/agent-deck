@@ -80,6 +80,7 @@ An item here is not a commitment or a queue position; it is a note that the idea
 
 ## Later ideas
 
+<!-- docsgen:ignore: a proposed command, not built -->
 - P2: **GitHub event intake.** An opt-in poller/dispatcher so the conductor wakes on new PRs/issues instead of relying on a maintainer noticing them manually. A prior version of this was retired because every extra long-running process is another thing that can leak, rebind, or drift; a good first step would be a bounded `agent-deck github-events` command that only prints new events since a cursor, without running as a daemon.
 - P3: **Structural quality gate.** An advisory-only CI check (using the `sentrux` tool) and a worker MCP entry to flag structural code-quality regressions — god files, import cycles, overly complex functions — without failing builds.
 - P3: **Acceptance harness for the context inspector.** A large acceptance-test harness (oracle/driver/testimony tooling) was built to validate the context-inspector feature before that feature had landed. The context inspector has since shipped with its own tests and golden frames, so the harness would need a full rewrite against the final shape; whatever is still useful from its design is worth revisiting once someone picks this back up.

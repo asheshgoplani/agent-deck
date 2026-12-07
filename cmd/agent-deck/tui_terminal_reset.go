@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync/atomic"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"golang.org/x/term"
 
 	"github.com/asheshgoplani/agent-deck/internal/ui"
@@ -15,6 +16,10 @@ import (
 // returns. Only then does the terminal hold TUI modes: a signal in a
 // headless mode (`web --no-tui`) or during startup must not write escapes.
 var tuiRunning atomic.Bool
+
+// tuiProgram is the running TUI, for messages from other goroutines (the
+// web server's notices); nil when no TUI runs.
+var tuiProgram atomic.Pointer[tea.Program]
 
 // terminalResetOutput and terminalResetIsTTY are the terminal the resets
 // write to; tests replace them.

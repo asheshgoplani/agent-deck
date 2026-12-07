@@ -222,14 +222,6 @@ export function AppShell() {
     return () => controller.abort()
   }, [])
 
-  // Hide the vanilla .app div from the legacy boot path (kept for back-compat
-  // until we delete it).
-  useEffect(() => {
-    const vanillaApp = document.querySelector('body > .app')
-    if (vanillaApp && vanillaApp.id !== 'app-root-grid') vanillaApp.style.display = 'none'
-    return () => { if (vanillaApp) vanillaApp.style.display = '' }
-  }, [])
-
   // WEB-P0-4 prevention layer: hydrate the settings signals (applySettings in
   // state.js) from /api/settings.
   useEffect(() => {

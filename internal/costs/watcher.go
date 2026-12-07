@@ -29,6 +29,10 @@ type RawCostEvent struct {
 	MessageUUID string `json:"message_uuid,omitempty"`
 	// MessageID is the API message id of that record.
 	MessageID string `json:"message_id,omitempty"`
+	// Account is the config dir slot of the transcript and ProjectPath the
+	// record's cwd (empty from hooks of older binaries).
+	Account     string `json:"account,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
 }
 
 // HookCostEventID is the cost_events id of a Stop hook's usage: the id the
@@ -116,6 +120,11 @@ func (w *CostEventWatcher) Start() {
 		}
 	}
 
+	// Files written while no deck process watched (hooks run whether or not
+	// the TUI or web server is up) got no fsnotify event: read them now, or
+	// they stay on disk forever and the turns are never counted.
+	w.drainExisting()
+
 	for {
 		select {
 		case <-w.ctx.Done():
@@ -141,6 +150,45 @@ func (w *CostEventWatcher) Start() {
 		case <-w.watcher.Errors:
 			// continue
 		}
+	}
+}
+
+// drainExisting processes every cost event file already in the directory,
+// oldest name first. A file the channel cannot take yet stays for the next
+// start, as processFile does for a full channel.
+func (w *CostEventWatcher) drainExisting() {
+	entries, err := os.ReadDir(w.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if w.ctx.Err() != nil {
+			return
+		}
+		name := e.Name()
+		if e.IsDir() || filepath.Ext(name) != ".json" {
+			continue
+		}
+		w.processFileBlocking(filepath.Join(w.dir, name))
+	}
+}
+
+// processFileBlocking is processFile that waits for room on the channel
+// (the consumer drains it) instead of leaving the file for a later event.
+func (w *CostEventWatcher) processFileBlocking(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var ev RawCostEvent
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return // leave it: a startup drain never deletes what it cannot read
+	}
+	select {
+	case <-w.ctx.Done():
+		return
+	case w.eventCh <- ev:
+		os.Remove(path)
 	}
 }
 
