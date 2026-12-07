@@ -1,5 +1,6 @@
 // Issue #3472: opening a session in the web UI acknowledges it, as attaching
-// in the TUI does. Only a visit acks; background updates never do.
+// in the TUI does. Only a visit acks; flicking past a session and background
+// updates never do.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 vi.mock('../../../internal/web/static/app/api.js', () => ({
@@ -9,7 +10,7 @@ vi.mock('../../../internal/web/static/app/api.js', () => ({
 
 const APP = '../../../internal/web/static/app/'
 
-let state, stop, fetchMock, doc
+let state, mod, stop, fetchMock, doc
 
 function fakeDoc(visibilityState = 'visible') {
   const listeners = new Set()
@@ -23,32 +24,44 @@ function fakeDoc(visibilityState = 'visible') {
 }
 
 const ackCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/acknowledge'))
+const reply = (acknowledged) => async () => ({ ok: true, json: async () => ({ acknowledged }) })
+// dwell lets the visit timer fire and the fetch promise chain settle.
+const dwell = async (ms) => { await vi.advanceTimersByTimeAsync(ms ?? mod.VISIT_DWELL_MS) }
 
 async function start(visibility) {
-  const { startSessionVisitAck } = await import(APP + 'sessionVisitAck.js')
   doc = fakeDoc(visibility)
-  stop = startSessionVisitAck(doc)
+  stop = mod.startSessionVisitAck(doc)
 }
 
 describe('session visit acknowledges (#3472)', () => {
   beforeEach(async () => {
-    fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    vi.useFakeTimers()
+    vi.resetModules()
+    fetchMock = vi.fn(reply(true))
     globalThis.fetch = fetchMock
     state = await import(APP + 'state.js')
+    mod = await import(APP + 'sessionVisitAck.js')
     state.selectSession(null)
     state.mutationsEnabledSignal.value = true
     state.readOnlySignal.value = false
     state.sessionsSignal.value = [
       { id: 'w1', status: 'waiting' },
+      { id: 'w2', status: 'waiting' },
       { id: 'r1', status: 'running' },
       { id: 'i1', status: 'idle' },
     ]
   })
-  afterEach(() => { stop?.(); stop = null })
+  afterEach(() => {
+    stop?.()
+    stop = null
+    vi.useRealTimers()
+  })
 
-  it('acks a waiting session when it is opened', async () => {
+  it('acks a waiting session that stays open', async () => {
     await start()
     state.selectSession('w1')
+    expect(ackCalls()).toHaveLength(0)
+    await dwell()
     const calls = ackCalls()
     expect(calls).toHaveLength(1)
     expect(calls[0][0]).toBe('/api/sessions/w1/acknowledge')
@@ -56,20 +69,36 @@ describe('session visit acknowledges (#3472)', () => {
     expect(calls[0][1].headers.Authorization).toBe('Bearer t')
   })
 
+  it('does not ack sessions flicked past', async () => {
+    await start()
+    state.selectSession('w1')
+    await dwell(200)
+    state.selectSession('w2')
+    await dwell(200)
+    state.selectSession('i1')
+    await dwell()
+    expect(ackCalls()).toHaveLength(0)
+  })
+
   it('leaves running and idle sessions alone', async () => {
     await start()
     state.selectSession('r1')
+    await dwell()
     state.selectSession('i1')
+    await dwell()
     expect(ackCalls()).toHaveLength(0)
   })
 
   it('does not ack on background updates of the open session', async () => {
     await start()
     state.selectSession('r1')
+    await dwell()
     // The open session finishes: an SSE snapshot turns it waiting. Nobody
     // revisited it, so nothing is acknowledged (same as an attached TUI).
     state.sessionsSignal.value = [{ id: 'r1', status: 'waiting' }]
+    await dwell()
     state.sessionsSignal.value = [{ id: 'r1', status: 'waiting' }, { id: 'x', status: 'idle' }]
+    await dwell()
     expect(ackCalls()).toHaveLength(0)
   })
 
@@ -77,36 +106,69 @@ describe('session visit acknowledges (#3472)', () => {
     state.readOnlySignal.value = true
     await start()
     state.selectSession('w1')
+    await dwell()
     state.selectSession(null)
     state.readOnlySignal.value = false
     state.mutationsEnabledSignal.value = false
     state.selectSession('w1')
+    await dwell()
     expect(ackCalls()).toHaveLength(0)
   })
 
   it('waits until a hidden tab is shown', async () => {
     await start('hidden')
     state.selectSession('w1')
+    await dwell()
     expect(ackCalls()).toHaveLength(0)
     doc.show()
+    await dwell()
     expect(ackCalls()).toHaveLength(1)
+  })
+
+  it('a tab hidden during the dwell is not a visit', async () => {
+    await start()
+    state.selectSession('w1')
+    await dwell(500)
     doc.hide()
-    doc.show()
-    expect(ackCalls()).toHaveLength(1)
+    await dwell()
+    expect(ackCalls()).toHaveLength(0)
   })
 
   it('sends one request per session while it is in flight', async () => {
     let release
-    fetchMock.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ ok: true }) }))
+    fetchMock.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ ok: true, json: async () => ({ acknowledged: false }) })
+    }))
     await start()
     state.selectSession('w1')
+    await dwell()
     state.selectSession('i1')
     state.selectSession('w1')
+    await dwell()
     expect(ackCalls()).toHaveLength(1)
     release()
-    await new Promise((r) => setTimeout(r, 0))
+    await dwell(0)
     state.selectSession('i1')
     state.selectSession('w1')
+    await dwell()
+    expect(ackCalls()).toHaveLength(2)
+  })
+
+  it('does not resend an acked turn until the session leaves waiting', async () => {
+    await start()
+    state.selectSession('w1')
+    await dwell()
+    // The snapshot that turns it idle has not arrived yet: a revisit sends nothing.
+    state.selectSession('i1')
+    state.selectSession('w1')
+    await dwell()
+    expect(ackCalls()).toHaveLength(1)
+    // It turns idle, then a new turn ends: that one is new to see.
+    state.sessionsSignal.value = [{ id: 'w1', status: 'idle' }, { id: 'i1', status: 'idle' }]
+    state.sessionsSignal.value = [{ id: 'w1', status: 'waiting' }, { id: 'i1', status: 'idle' }]
+    state.selectSession('i1')
+    state.selectSession('w1')
+    await dwell()
     expect(ackCalls()).toHaveLength(2)
   })
 
@@ -114,6 +176,7 @@ describe('session visit acknowledges (#3472)', () => {
     state.sessionsSignal.value = []
     await start()
     state.selectSession('deep')
+    await dwell()
     expect(ackCalls()).toHaveLength(1)
   })
 })

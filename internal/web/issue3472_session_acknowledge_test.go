@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -17,12 +18,14 @@ import (
 // ackingMutator is a fakeMutator that also implements sessionAcknowledger.
 type ackingMutator struct {
 	fakeMutator
-	calls []string
-	acked bool
+	calls   []string
+	shownAt []time.Time
+	acked   bool
 }
 
-func (m *ackingMutator) AcknowledgeSession(id string) (bool, error) {
+func (m *ackingMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, error) {
 	m.calls = append(m.calls, id)
+	m.shownAt = append(m.shownAt, shownAt)
 	return m.acked, nil
 }
 
@@ -54,6 +57,7 @@ func postAcknowledge(srv *Server, id string, header http.Header) *httptest.Respo
 
 func TestIssue3472_AcknowledgeWaitingSession(t *testing.T) {
 	srv, m := issue3472Server(Config{WebMutations: true}, session.StatusWaiting)
+	before := time.Now()
 	rr := postAcknowledge(srv, "sess-1", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rr.Code, rr.Body.String())
@@ -67,6 +71,10 @@ func TestIssue3472_AcknowledgeWaitingSession(t *testing.T) {
 	}
 	if len(m.calls) != 1 || m.calls[0] != "sess-1" {
 		t.Fatalf("mutator calls = %v, want [sess-1]", m.calls)
+	}
+	// The visit time is the moment the status was read, not later.
+	if at := m.shownAt[0]; at.Before(before) || at.After(time.Now()) {
+		t.Fatalf("shownAt = %v, want within the request (%v..now)", at, before)
 	}
 }
 

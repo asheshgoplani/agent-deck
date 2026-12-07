@@ -1,0 +1,45 @@
+package statedb
+
+import (
+	"testing"
+	"time"
+)
+
+// #3472: a web visit acks as of the time the status was read.
+func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.SaveInstances([]*InstanceRow{ackRow("ack-at-given")}); err != nil {
+		t.Fatalf("SaveInstances: %v", err)
+	}
+	before := baselineLastModified(t, db)
+	at := time.Now().Add(-3 * time.Second).Truncate(time.Millisecond)
+
+	found, err := db.SetAcknowledgedAt("ack-at-given", at)
+	if err != nil || !found {
+		t.Fatalf("SetAcknowledgedAt = %v, %v; want true, nil", found, err)
+	}
+	statuses, err := db.ReadAllStatuses()
+	if err != nil {
+		t.Fatalf("ReadAllStatuses: %v", err)
+	}
+	got := statuses["ack-at-given"]
+	if !got.Acknowledged || !got.AcknowledgedAt.Equal(at) {
+		t.Fatalf("row = ack %v at %v, want ack true at %v", got.Acknowledged, got.AcknowledgedAt, at)
+	}
+	// Other processes notice the write the way they notice SetAcknowledged.
+	after, err := db.LastModified()
+	if err != nil {
+		t.Fatalf("LastModified: %v", err)
+	}
+	if after <= before {
+		t.Fatalf("last_modified %d did not move past %d", after, before)
+	}
+
+	found, err = db.SetAcknowledgedAt("no-such-row", at)
+	if err != nil || found {
+		t.Fatalf("unknown id: SetAcknowledgedAt = %v, %v; want false, nil", found, err)
+	}
+	if _, err := db.SetAcknowledgedAt("ack-at-given", time.Time{}); err == nil {
+		t.Fatal("a zero visit time was accepted")
+	}
+}

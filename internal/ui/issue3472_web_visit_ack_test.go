@@ -2,6 +2,7 @@ package ui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -64,7 +65,7 @@ func TestIssue3472_WebVisitAcksLikeTUIAttach(t *testing.T) {
 			_ = h.attachSession(inst)
 		},
 		"web visit": func(t *testing.T, h *Home, inst *session.Instance) {
-			_, err := NewWebMutator(h).AcknowledgeSession(inst.ID)
+			_, err := NewWebMutator(h).AcknowledgeSession(inst.ID, time.Now())
 			require.NoError(t, err)
 		},
 	}
@@ -95,19 +96,19 @@ func TestIssue3472_WebVisitAcksLikeTUIAttach(t *testing.T) {
 // the mutator's result, so it must say whether the visit changed anything.
 func TestIssue3472_WebVisitReportsWhetherItAcked(t *testing.T) {
 	h, inst, _ := issue3472Home(t, session.StatusWaiting)
-	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID)
+	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID, time.Now())
 	require.NoError(t, err)
 	require.True(t, acked)
 
 	h2, inst2, _ := issue3472Home(t, session.StatusRunning)
-	acked, err = NewWebMutator(h2).AcknowledgeSession(inst2.ID)
+	acked, err = NewWebMutator(h2).AcknowledgeSession(inst2.ID, time.Now())
 	require.NoError(t, err)
 	require.False(t, acked)
 }
 
 func TestIssue3472_WebVisitUnknownSession(t *testing.T) {
 	h, _, _ := issue3472Home(t, session.StatusWaiting)
-	_, err := NewWebMutator(h).AcknowledgeSession("no-such-session")
+	_, err := NewWebMutator(h).AcknowledgeSession("no-such-session", time.Now())
 	require.Error(t, err)
 }
 
@@ -117,13 +118,32 @@ func TestIssue3472_WebVisitUnknownSession(t *testing.T) {
 func TestIssue3472_HeadlessWebVisitAcks(t *testing.T) {
 	h, inst, db := issue3472Home(t, session.StatusWaiting)
 	h.headless = true
-	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID)
+	shownAt := time.Now().Add(-2 * time.Second).Truncate(time.Millisecond)
+	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID, shownAt)
 	require.NoError(t, err)
 	require.True(t, acked)
-	require.True(t, storedAck(t, db, inst.ID), "state.db acknowledged")
+	rows, err := db.ReadAllStatuses()
+	require.NoError(t, err)
+	require.True(t, rows[inst.ID].Acknowledged, "state.db acknowledged")
+	// The visit is when the route saw it waiting, not when the row was
+	// written: a Stop received in between is a turn nobody saw.
+	require.True(t, rows[inst.ID].AcknowledgedAt.Equal(shownAt),
+		"acknowledged_at = %v, want the time it was shown (%v)", rows[inst.ID].AcknowledgedAt, shownAt)
+	stopBetween := shownAt.Add(time.Second)
+	require.False(t, session.HookPredatesVisit(stopBetween, stopBetween, rows[inst.ID].AcknowledgedAt),
+		"a Stop after the check must stay unseen")
+}
+
+// Headless, the write itself establishes that the session exists.
+func TestIssue3472_HeadlessWebVisitUnknownSession(t *testing.T) {
+	h, _, _ := issue3472Home(t, session.StatusWaiting)
+	h.headless = true
+	acked, err := NewWebMutator(h).AcknowledgeSession("no-such-session", time.Now())
+	require.Error(t, err)
+	require.False(t, acked)
 }
 
 // The web route finds the ack through this method set (web.sessionAcknowledger).
 var _ interface {
-	AcknowledgeSession(string) (bool, error)
+	AcknowledgeSession(string, time.Time) (bool, error)
 } = (*WebMutator)(nil)

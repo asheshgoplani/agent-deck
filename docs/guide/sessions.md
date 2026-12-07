@@ -180,7 +180,7 @@ Smart polling detects what every agent is doing right now:
 | **Idle** | `○` gray | Ready for commands |
 | **Error** | `✕` red | Something went wrong |
 
-Opening a waiting session marks it seen and turns it idle (gray) until the agent finishes its next turn. That counts in the TUI (attach, embedded focus, the notification bar) and in the web UI (selecting the session; a `--read-only` server, or one with `[web] mutations_enabled = false`, never marks it).
+Opening a waiting session marks it seen and turns it idle (gray) until the agent finishes its next turn. That counts in the TUI (attach, embedded focus, the notification bar) and in the web UI (keeping the session open for a second; moving past it does not count, and a `--read-only` server, or one with `[web] mutations_enabled = false`, never marks it).
 
 ### Notification Bar
 

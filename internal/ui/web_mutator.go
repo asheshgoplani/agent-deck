@@ -13,6 +13,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
 	"github.com/asheshgoplani/agent-deck/internal/vcs"
 	"github.com/asheshgoplani/agent-deck/internal/vcsbackend"
@@ -221,29 +222,31 @@ func (m *WebMutator) StopSession(id string) error {
 }
 
 // AcknowledgeSession marks a session seen because its owner just opened it
-// in the web UI (#3472), through the same write the TUI attach uses
-// (acknowledgeVisit). It reports whether it acked.
+// in the web UI (#3472). shownAt is when the web route saw it waiting. It
+// reports whether it acked.
 //
-// With a live TUI the TUI owns the status, so the attach rule applies here
-// as it does there: only a waiting session turns seen.
+// With a live TUI the TUI owns the status, so this is the TUI attach
+// itself (acknowledgeWaitingVisit): only a session the TUI has as waiting
+// turns seen, with the same in-memory mark and state.db write.
 //
-// Headless (`web --no-tui`) no process keeps a live status in memory: the
-// stored status can be stale, and the status the web showed is derived per
-// request. The web route checks that live status (waiting) before calling,
-// so this writes only the state.db half (persistVisitAck), the part the
-// web's next status pass reads. It skips the registry hydrate other headless
-// mutations need: one row's flag is all it changes. A turn that ends after
-// the visit is still unseen, as after an attach: the status pass compares
-// the Stop with the visit time (session.HookPredatesVisit), so a session
-// that started running between the route's check and this write turns
-// waiting again when it finishes.
-func (m *WebMutator) AcknowledgeSession(id string) (bool, error) {
+// Headless (`web --no-tui`) no process keeps a live status in memory and
+// none may refresh the stored one (the notify daemon does, when it runs):
+// the status the web showed is derived per request, which the route has
+// just done, and the stored row can still say running from the last turn.
+// The loader ignores a seen mark on a running or starting row, so a stale
+// one is first moved to the waiting the web showed, compare-and-set as the
+// notify daemon writes its verdicts: a newer write wins, and a session that
+// another writer has since put back to running is not acked. Then the seen
+// mark is stamped with the visit time shownAt rather than now: a turn that
+// ends after the route's check has a Stop newer than the visit and stays
+// unseen (session.HookPredatesVisit), however the check and these writes
+// interleave. No registry hydrate: one row is all it changes.
+func (m *WebMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, error) {
 	if m.h == nil {
 		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
 	if m.h.IsHeadless() {
-		persistVisitAck(id)
-		return true, nil
+		return acknowledgeHeadlessVisit(id, shownAt)
 	}
 	m.h.instancesMu.RLock()
 	inst := m.h.instanceByID[id]
@@ -252,6 +255,46 @@ func (m *WebMutator) AcknowledgeSession(id string) (bool, error) {
 		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
 	return acknowledgeWaitingVisit(inst), nil
+}
+
+func acknowledgeHeadlessVisit(id string, shownAt time.Time) (bool, error) {
+	db := statedb.GetGlobal()
+	if db == nil {
+		return false, fmt.Errorf("acknowledging %s: state database unavailable", id)
+	}
+	rows, err := db.ReadAllStatuses()
+	if err != nil {
+		return false, fmt.Errorf("acknowledging %s: reading its status: %w", id, err)
+	}
+	row, ok := rows[id]
+	if !ok {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
+	}
+	if stored := session.Status(row.Status); stored == session.StatusRunning || stored == session.StatusStarting {
+		applied, err := db.WriteStatusIfCurrent(id, row.Status, string(session.StatusWaiting), row.Tool)
+		if err != nil {
+			return false, fmt.Errorf("acknowledging %s: storing the waiting status shown: %w", id, err)
+		}
+		if !applied {
+			// Another writer got there first; its verdict stands. A
+			// session it put back to running or starting is not acked.
+			rows, err := db.ReadAllStatuses()
+			if err != nil {
+				return false, fmt.Errorf("acknowledging %s: reading its status: %w", id, err)
+			}
+			if st := session.Status(rows[id].Status); st == session.StatusRunning || st == session.StatusStarting {
+				return false, nil
+			}
+		}
+	}
+	found, err := db.SetAcknowledgedAt(id, shownAt)
+	if err != nil {
+		return false, fmt.Errorf("acknowledging %s: %w", id, err)
+	}
+	if !found {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
+	}
+	return true, nil
 }
 
 // RestartSession restarts a session by ID.

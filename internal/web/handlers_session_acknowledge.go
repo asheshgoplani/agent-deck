@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -10,7 +11,9 @@ import (
 // /api/sessions/{id}/acknowledge (#3472). *ui.WebMutator implements it with
 // the TUI's own attach write; a mutator without it answers 501.
 type sessionAcknowledger interface {
-	AcknowledgeSession(sessionID string) (bool, error)
+	// AcknowledgeSession marks sessionID seen as of shownAt, the time
+	// just before the route read the status it showed as waiting.
+	AcknowledgeSession(sessionID string, shownAt time.Time) (bool, error)
 }
 
 // SessionAcknowledgeResponse is the body of POST /api/sessions/{id}/acknowledge.
@@ -41,6 +44,9 @@ func (s *Server) handleSessionAcknowledge(w http.ResponseWriter, sessionID strin
 		writeAPIError(w, http.StatusNotImplemented, ErrCodeNotImplemented, "acknowledge not available")
 		return
 	}
+	// The visit time is taken before the status is read: a Stop received
+	// after it is a turn this check did not see, and stays unseen.
+	shownAt := time.Now()
 	snapshot, err := s.menuData.LoadMenuSnapshot()
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load session data")
@@ -62,7 +68,7 @@ func (s *Server) handleSessionAcknowledge(w http.ResponseWriter, sessionID strin
 		writeJSON(w, http.StatusOK, SessionAcknowledgeResponse{SessionID: sessionID})
 		return
 	}
-	acked, err := acker.AcknowledgeSession(sessionID)
+	acked, err := acker.AcknowledgeSession(sessionID, shownAt)
 	if err != nil {
 		writeSessionMutatorError(w, err)
 		return

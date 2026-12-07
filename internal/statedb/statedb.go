@@ -2092,6 +2092,34 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 	return s.touchStamp()
 }
 
+// SetAcknowledgedAt marks id seen as of at: the moment its owner was shown
+// it waiting, which can be a little before this write (a web visit, #3472).
+// A Stop received after at stays unseen (session.HookPredatesVisit), so a
+// turn that ends between the check and this write is not swallowed. It
+// writes the same columns as SetAcknowledged and reports whether the row
+// exists.
+func (s *StateDB) SetAcknowledgedAt(id string, at time.Time) (bool, error) {
+	if at.IsZero() {
+		return false, fmt.Errorf("acknowledging %s: visit time is zero", id)
+	}
+	var n int64
+	if err := withBusyRetry(func() error {
+		res, err := s.db.Exec("UPDATE instances SET acknowledged = 1, acknowledged_at = ? WHERE id = ?", at.UnixMilli(), id)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	_, err := s.touchStamp()
+	return true, err
+}
+
 // SetArchived sets or clears the archive timestamp for a single instance via a
 // targeted UPDATE. Archive/unarchive mutate one field on one row, so they must
 // NOT go through the full-table saveInstances() path: under concurrent writers
