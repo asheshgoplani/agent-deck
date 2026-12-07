@@ -96,7 +96,7 @@ func PrimePaneCaptures(sessions []*Session) int {
 		// A session the fresh default-socket inventory says is gone would
 		// abort the sequence; leave it to its own (absent) handling.
 		if socket == DefaultSocketName() {
-			if exists, valid := sessionExistsFromCache(s.TmuxName()); valid && !exists {
+			if exists, fresh := defaultSocketListingFromCache(s.TmuxName()); fresh && !exists {
 				continue
 			}
 		}

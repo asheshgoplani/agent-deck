@@ -1627,7 +1627,7 @@ func (s *Session) AbsentFromCache() bool {
 	if strings.TrimSpace(s.SocketName) != DefaultSocketName() {
 		return false
 	}
-	if exists, cacheValid := sessionExistsFromCache(s.Name); !cacheValid || exists {
+	if exists, fresh := defaultSocketListingFromCache(s.Name); !fresh || exists {
 		return false
 	}
 	if pm := GetPipeManager(); pm != nil && pm.IsConnected(s.Name) {
