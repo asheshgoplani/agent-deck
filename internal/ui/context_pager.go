@@ -1538,6 +1538,11 @@ func (p *ContextPager) View() string {
 	headStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorText)
 	badStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorError)
 	selStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorText).Background(ColorBorder)
+	if paletteIsLight() {
+		// Text on Border is about 3.9:1 in the light palette. Inverting text
+		// and background keeps the dark selection bar at about 7.6:1.
+		selStyle = lipgloss.NewStyle().Bold(true).Foreground(ColorBg).Background(ColorText)
+	}
 
 	var b strings.Builder
 
