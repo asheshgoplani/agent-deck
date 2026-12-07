@@ -17,13 +17,21 @@ import {
   readOnlySignal,
 } from './state.js'
 
+// One request per session at a time: flicking back to a session whose ack
+// is still on its way (the snapshot has not turned it idle yet) sends nothing.
+const inFlight = new Set()
+
 export function acknowledgeSessionVisit(id) {
+  if (inFlight.has(id)) return Promise.resolve()
+  inFlight.add(id)
   // Quiet on failure: an ack is a side effect of looking, not an action the
   // user asked for, so a refusal (read-only server, rate limit) gets no toast.
   return fetch('/api/sessions/' + encodeURIComponent(id) + '/acknowledge', {
     method: 'POST',
     headers: authHeaders(),
-  }).catch(() => {})
+  })
+    .catch(() => {})
+    .finally(() => inFlight.delete(id))
 }
 
 function mayAcknowledge(id) {

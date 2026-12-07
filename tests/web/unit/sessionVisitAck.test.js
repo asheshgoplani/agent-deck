@@ -95,6 +95,21 @@ describe('session visit acknowledges (#3472)', () => {
     expect(ackCalls()).toHaveLength(1)
   })
 
+  it('sends one request per session while it is in flight', async () => {
+    let release
+    fetchMock.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ ok: true }) }))
+    await start()
+    state.selectSession('w1')
+    state.selectSession('i1')
+    state.selectSession('w1')
+    expect(ackCalls()).toHaveLength(1)
+    release()
+    await new Promise((r) => setTimeout(r, 0))
+    state.selectSession('i1')
+    state.selectSession('w1')
+    expect(ackCalls()).toHaveLength(2)
+  })
+
   it('acks a deep-linked session before the first snapshot arrives', async () => {
     state.sessionsSignal.value = []
     await start()

@@ -12,8 +12,15 @@ import (
 // visit) writes the mark through here, so they cannot drift apart.
 func acknowledgeVisit(inst *session.Instance) {
 	inst.AcknowledgeVisit()
+	persistVisitAck(inst.ID)
+}
+
+// persistVisitAck is acknowledgeVisit's state.db half: the acknowledged row
+// and its visit time. A headless web visit, which has no live instance to
+// mark, writes only this.
+func persistVisitAck(id string) {
 	if db := statedb.GetGlobal(); db != nil {
-		_ = db.SetAcknowledged(inst.ID, true)
+		_ = db.SetAcknowledged(id, true)
 	}
 }
 

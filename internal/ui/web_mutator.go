@@ -225,29 +225,33 @@ func (m *WebMutator) StopSession(id string) error {
 // (acknowledgeVisit). It reports whether it acked.
 //
 // With a live TUI the TUI owns the status, so the attach rule applies here
-// as it does there: only a waiting session turns seen. Headless
-// (`web --no-tui`) nothing keeps a live status in memory: the instances come
-// fresh from storage, and the status the web showed is derived per request.
-// The web route checks that live status (waiting) before calling; the
-// stored status here can be stale (nothing writes it headless), so it is not
-// consulted. A later running edge clears the mark as it does after an attach.
+// as it does there: only a waiting session turns seen.
+//
+// Headless (`web --no-tui`) no process keeps a live status in memory: the
+// stored status can be stale, and the status the web showed is derived per
+// request. The web route checks that live status (waiting) before calling,
+// so this writes only the state.db half (persistVisitAck), the part the
+// web's next status pass reads. It skips the registry hydrate other headless
+// mutations need: one row's flag is all it changes. A turn that ends after
+// the visit is still unseen, as after an attach: the status pass compares
+// the Stop with the visit time (session.HookPredatesVisit), so a session
+// that started running between the route's check and this write turns
+// waiting again when it finishes.
 func (m *WebMutator) AcknowledgeSession(id string) (bool, error) {
-	unlock, err := m.beginHeadlessTx()
-	if err != nil {
-		return false, err
+	if m.h == nil {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
-	defer unlock()
+	if m.h.IsHeadless() {
+		persistVisitAck(id)
+		return true, nil
+	}
 	m.h.instancesMu.RLock()
 	inst := m.h.instanceByID[id]
 	m.h.instancesMu.RUnlock()
 	if inst == nil {
 		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
-	if !m.h.IsHeadless() {
-		return acknowledgeWaitingVisit(inst), nil
-	}
-	acknowledgeVisit(inst)
-	return true, nil
+	return acknowledgeWaitingVisit(inst), nil
 }
 
 // RestartSession restarts a session by ID.
