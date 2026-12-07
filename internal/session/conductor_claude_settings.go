@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 )
 
 // Conductor .claude/settings.json permission allowlist (issue #1358).
@@ -200,7 +202,7 @@ func writeConductorClaudeSettingsAt(dir string, permissionAsk bool) error {
 		return fmt.Errorf("marshal settings: %w", err)
 	}
 	out = append(out, '\n')
-	if err := os.WriteFile(settingsPath, out, 0o644); err != nil {
+	if err := atomicfile.WritePrivate(settingsPath, out); err != nil {
 		return fmt.Errorf("write %s: %w", settingsPath, err)
 	}
 	return nil

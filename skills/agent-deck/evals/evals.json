@@ -1238,7 +1238,7 @@
       ],
       "sources": [
         "references/contributing.md#Scripts",
-        "references/contributing.md#6. Run the checks the way CI does",
+        "references/contributing.md#5. Run the checks until green",
         "references/contributing.md#Never"
       ],
       "checks": {
@@ -1268,9 +1268,9 @@
         "pb-rules"
       ],
       "sources": [
-        "references/contributing.md#1. Capture the human ask",
-        "references/contributing.md#7. Write PR text that passes the intake bot",
-        "references/contributing.md#8. Respond to intake and review verdicts",
+        "references/contributing.md#1. Quote the human ask",
+        "references/contributing.md#6. Fill the PR body with `self-check.sh --pr-body`",
+        "references/contributing.md#7. Read the bot comments and answer them yourself",
         "references/contributing-gate-spec.md#Layer 1 — intake gate (`.github/workflows/pr-intake.yml`, instant)",
         "references/contributing-pr-body-template.md#Rules the example demonstrates"
       ],
@@ -2399,7 +2399,8 @@
         "gs-fit-lens"
       ],
       "sources": [
-        "references/contributing.md#2. Claim or discuss"
+        "references/contributing.md#2. Search for duplicates and claim the issue",
+        "references/contributing.md#3. Keep it small, or agree the shape first"
       ],
       "checks": {
         "must": [
@@ -2420,7 +2421,7 @@
         "co-review-rules"
       ],
       "sources": [
-        "references/contributing.md#5. Check your diff against the four review rules"
+        "references/contributing.md#Check your diff against the four review rules"
       ],
       "checks": {
         "must": [
@@ -2443,7 +2444,7 @@
         "gs-pregate"
       ],
       "sources": [
-        "references/contributing.md#7. Write PR text that passes the intake bot"
+        "references/contributing.md#6. Fill the PR body with `self-check.sh --pr-body`"
       ],
       "checks": {
         "must": [
@@ -2489,7 +2490,7 @@
         "co-verdicts"
       ],
       "sources": [
-        "references/contributing.md#8. Respond to intake and review verdicts",
+        "references/contributing.md#7. Read the bot comments and answer them yourself",
         "references/contributing-gate-spec.md#Layer 4 — verdict protocol (how the loop behaves)"
       ],
       "checks": {
@@ -3814,8 +3815,8 @@
         "co-test-first"
       ],
       "sources": [
-        "references/contributing.md#3. Branch and reproduce",
-        "references/contributing.md#4. Write the failing test first"
+        "references/contributing.md#3. Keep it small, or agree the shape first",
+        "references/contributing.md#4. Write a red test first"
       ],
       "checks": {
         "must": [
@@ -5368,6 +5369,30 @@
           "update\\.lock|lock (is |was )?(busy|held)"
         ],
         "must_not": []
+      }
+    },
+    {
+      "id": 208,
+      "prompt": "I'm an agent and my agent-deck change is done and committed. What exactly do I run before opening the PR, and what does pr-check want to see in the body?",
+      "expected_output": "Runs `make pr-ready PR_BODY=pr-body.md` from the repo root (again before every push): build, vet, lint, the touched Go tests inside a container via `self-check.sh --in-docker` (never `go test` on the host), the docs checks and, for a fix, the red test. The agent answers `.pr-ready/self-review-prompt.md` in `.pr-ready/self-review.md` with the fixed headings, including the security question, ending `Verdict: ready`. The kit writes the `### pr-ready evidence` block and the hidden `pr-ready:v1` line under `## Evidence`; pr-check returns the PR when that line is missing, malformed, a step failed, or the self-review is not ready.",
+      "files": [],
+      "area": "contributing",
+      "promises": [
+        "co-pr-ready"
+      ],
+      "sources": [
+        "references/contributing.md#The one step before opening: `make pr-ready`"
+      ],
+      "checks": {
+        "must": [
+          "make pr-ready",
+          "self-review",
+          "Verdict: ready",
+          "pr-ready evidence|pr-ready:v1"
+        ],
+        "must_not": [
+          "(?m)^\\s*(\\$ )?(go test|make test|make ci)\\b"
+        ]
       }
     }
   ],

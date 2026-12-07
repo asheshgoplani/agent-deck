@@ -12,9 +12,6 @@ const (
 	PhaseOff       = "off"
 )
 
-// Phases lists the six words.
-var Phases = []string{PhaseListening, PhaseHearing, PhaseThinking, PhaseSpeaking, PhaseResting, PhaseOff}
-
 // MapPhase maps the daemon's raw phase word to one of the six.
 func MapPhase(raw string) string {
 	switch raw {

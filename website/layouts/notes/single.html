@@ -1,0 +1,19 @@
+{{ define "main" }}
+<main id="main" class="wrap editorial-wrap">
+  <article class="editorial-article">
+    <p class="note-crumb"><a href="/notes/">&larr; All notes</a></p>
+    <header class="editorial-head">
+      <p class="note-meta">{{ .Date.Format "2006-01-02" }}{{ with .Params.tag }} · {{ . }}{{ end }} · {{ .ReadingTime }} min read</p>
+      <h1>{{ .Title }}</h1>
+      {{- with .Params.subtitle }}<p class="editorial-sub">{{ . }}</p>{{ end }}
+    </header>
+    <div class="prose">
+      {{ .Content }}
+    </div>
+    <footer class="editorial-foot">
+      <p><a href="/notes/">&larr; Back to all notes</a> · <a href="/guide/quick-start/">Try Agent Deck</a> · <a href="{{ site.Params.repo }}">GitHub</a></p>
+      {{ with .Params.source }}<p class="edit"><a href="{{ site.Params.editBase }}{{ . }}">Edit this note on GitHub</a> · source: <code>{{ . }}</code></p>{{ end }}
+    </footer>
+  </article>
+</main>
+{{ end }}

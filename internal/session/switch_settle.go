@@ -34,17 +34,16 @@ import (
 type SettlePaneState string
 
 const (
-	SettlePaneStarting     SettlePaneState = "starting"
-	SettlePaneReady        SettlePaneState = "ready"
-	SettlePaneTrustOwn     SettlePaneState = "trust-own-path"
-	SettlePaneTrustOther   SettlePaneState = "trust-other-path"
-	SettlePaneTheme        SettlePaneState = "theme-picker"
-	SettlePaneOnboarding   SettlePaneState = "onboarding-continue"
-	SettlePaneBypass       SettlePaneState = "bypass-ack"
-	SettlePaneUnknownMenu  SettlePaneState = "unknown-prompt"
-	SettlePanePermission   SettlePaneState = "permission-prompt"
-	SettlePaneLoginNeeded  SettlePaneState = "login-required"
-	SettlePaneShellOrEnded SettlePaneState = "exited"
+	SettlePaneStarting    SettlePaneState = "starting"
+	SettlePaneReady       SettlePaneState = "ready"
+	SettlePaneTrustOwn    SettlePaneState = "trust-own-path"
+	SettlePaneTrustOther  SettlePaneState = "trust-other-path"
+	SettlePaneTheme       SettlePaneState = "theme-picker"
+	SettlePaneOnboarding  SettlePaneState = "onboarding-continue"
+	SettlePaneBypass      SettlePaneState = "bypass-ack"
+	SettlePaneUnknownMenu SettlePaneState = "unknown-prompt"
+	SettlePanePermission  SettlePaneState = "permission-prompt"
+	SettlePaneLoginNeeded SettlePaneState = "login-required"
 )
 
 var (

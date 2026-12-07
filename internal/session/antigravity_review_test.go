@@ -102,7 +102,7 @@ func TestAntigravityResumeCommandUsesWrappers(t *testing.T) {
 func TestAntigravityPromptResumesBoundConversation(t *testing.T) {
 	inst := &Instance{Tool: "antigravity", Command: "agy", AntigravitySessionID: "conv-a"}
 	got, embedded := inst.buildAntigravityCommandWithPrompt("continue the review")
-	want := "agy --conversation conv-a --prompt-interactive " + shellescape.Quote("continue the review")
+	want := "agy --conversation conv-a --prompt-interactive=" + shellescape.Quote("continue the review")
 	if !embedded || got != want {
 		t.Fatalf("buildAntigravityCommandWithPrompt() = (%q, %t), want (%q, true)", got, embedded, want)
 	}

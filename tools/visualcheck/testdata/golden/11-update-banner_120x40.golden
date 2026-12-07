@@ -17,7 +17,7 @@ SESSIONS                                   │ PREVIEW
    ├─ ○ pi-idle pi                         │ ─────────────────────────────── Output ───────────────────────────────
    ├─ ◐ claude-i18n claude                 │ Claude Code synthetic fixture
    └─ ○ shell-live shell                   │ ❯
-  ▾ remotes/lab (0) · host down            │
+  ▾ remotes/lab (0) · offline              │
                                            │
                                            │
                                            │

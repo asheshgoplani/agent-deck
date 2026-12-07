@@ -82,7 +82,7 @@ func InjectCursorHooks(configDir string) (bool, error) {
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return false, fmt.Errorf("create config dir: %w", err)
 	}
-	if err := atomicfile.WriteFile(hooksPath, finalData, 0644); err != nil {
+	if err := atomicfile.WritePrivate(hooksPath, finalData); err != nil {
 		return false, fmt.Errorf("write hooks.json: %w", err)
 	}
 
@@ -173,7 +173,7 @@ func RemoveCursorHooks(configDir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("marshal hooks.json: %w", err)
 	}
-	if err := atomicfile.WriteFile(hooksPath, finalData, 0644); err != nil {
+	if err := atomicfile.WritePrivate(hooksPath, finalData); err != nil {
 		return false, fmt.Errorf("write hooks.json: %w", err)
 	}
 

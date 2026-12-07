@@ -235,6 +235,12 @@ func (h *Home) selectedInsertTarget() (insertTargetRef, bool) {
 		if h.showRemoteQueueNotice(item.RemoteName, item.RemoteSession) {
 			return insertTargetRef{}, false
 		}
+		// An offline host has no pane to type into either; say so now
+		// rather than after the key sender's ssh dial times out. The next
+		// poll tick retries the host on its own.
+		if h.reportOfflineRemote(item.RemoteName) {
+			return insertTargetRef{}, false
+		}
 		return insertTargetRef{
 			remoteName: item.RemoteName,
 			remoteID:   item.RemoteSession.ID,

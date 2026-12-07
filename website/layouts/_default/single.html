@@ -1,0 +1,12 @@
+{{ define "main" }}
+<div class="wrap docs">
+  {{ partial "sidebar.html" . }}
+  <main id="main" class="content">
+    <article>
+      <h1>{{ .Title }}</h1>
+      {{ .Content }}
+    </article>
+    {{ with .Params.source }}<p class="edit"><a href="{{ site.Params.editBase }}{{ . }}">Edit this page on GitHub</a> · source: <code>{{ . }}</code></p>{{ end }}
+  </main>
+</div>
+{{ end }}

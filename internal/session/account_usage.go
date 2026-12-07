@@ -27,6 +27,36 @@ const AccountUsageStaleAfter = 30 * time.Minute
 type AccountUsageWindow struct {
 	Known   bool
 	Percent float64
+	// ResetsAt is the provider-reported reset (epoch seconds), or nil when
+	// the provider did not report one. Never synthesised from the window's
+	// nominal length (see quota.Window.ResetsAt).
+	ResetsAt *int64
+}
+
+// Usage levels for one window's percent consumed: the web meter colours a
+// window by these so a user sees a limit coming before Claude refuses a turn.
+const (
+	UsageLevelOK       = "ok"
+	UsageLevelWarn     = "warn"
+	UsageLevelCritical = "critical"
+
+	// UsageWarnPercent and UsageCriticalPercent are the inclusive lower
+	// bounds of the warn and critical levels.
+	UsageWarnPercent     = 80.0
+	UsageCriticalPercent = 95.0
+)
+
+// UsageLevel maps a window's percent consumed to UsageLevelOK, Warn or
+// Critical. Over 100 (Claude reports overage that way) is critical.
+func UsageLevel(percent float64) string {
+	switch {
+	case percent >= UsageCriticalPercent:
+		return UsageLevelCritical
+	case percent >= UsageWarnPercent:
+		return UsageLevelWarn
+	default:
+		return UsageLevelOK
+	}
 }
 
 // AccountUsage is one named account slot's live quota snapshot for the
@@ -102,6 +132,8 @@ type accountUsageCacheEntry struct {
 // a live limit, so it reads as unknown, like a window never reported.
 func (e accountUsageCacheEntry) at(now time.Time) AccountUsage {
 	usage := e.usage
+	usage.FiveHour.ResetsAt = copyResetsAt(usage.FiveHour.ResetsAt)
+	usage.SevenDay.ResetsAt = copyResetsAt(usage.SevenDay.ResetsAt)
 	if usage.FiveHour.Known && e.fiveHour.Expired(now) {
 		usage.FiveHour = AccountUsageWindow{}
 	}
@@ -134,18 +166,28 @@ func (c *AccountUsageCache) Get(name string, now time.Time) AccountUsage {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if statErr != nil {
 		delete(c.entries, name)
+		c.mu.Unlock()
 		return AccountUsage{Name: name, UnknownReason: AccountUsageNoData}
 	}
 	if entry, ok := c.entries[name]; ok && entry.mtime.Equal(info) {
+		c.mu.Unlock()
 		return entry.at(now)
 	}
+	c.mu.Unlock()
 
+	// Read and parse outside the lock: the web server shares one cache across
+	// every polling tab, and one slot's file read must not hold up the others.
+	// Two concurrent misses may both load; each stores an entry keyed by the
+	// mtime it saw, so a slower, older load is replaced on the next Get.
 	entry := loadAccountUsage(store, name)
 	entry.mtime = info
-	c.entries[name] = entry
+	c.mu.Lock()
+	if cur, ok := c.entries[name]; !ok || !cur.mtime.After(info) {
+		c.entries[name] = entry
+	}
+	c.mu.Unlock()
 	return entry.at(now)
 }
 
@@ -173,16 +215,26 @@ func loadAccountUsage(store *quota.Store, name string) accountUsageCacheEntry {
 		for _, w := range snap.Windows {
 			switch w.Kind {
 			case quota.WindowFiveHour:
-				entry.usage.FiveHour = AccountUsageWindow{Known: true, Percent: w.UsedPercentage}
+				entry.usage.FiveHour = AccountUsageWindow{Known: true, Percent: w.UsedPercentage, ResetsAt: w.ResetsAt}
 				entry.fiveHour = w
 			case quota.WindowSevenDay:
-				entry.usage.SevenDay = AccountUsageWindow{Known: true, Percent: w.UsedPercentage}
+				entry.usage.SevenDay = AccountUsageWindow{Known: true, Percent: w.UsedPercentage, ResetsAt: w.ResetsAt}
 				entry.sevenDay = w
 			}
 		}
 		return entry
 	}
 	return unreadable
+}
+
+// copyResetsAt copies a reset pointer so an AccountUsage returned by Get
+// never aliases the cache entry a later Get serves.
+func copyResetsAt(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // CollectAccountUsage lists this host's named Claude account slots — the same
