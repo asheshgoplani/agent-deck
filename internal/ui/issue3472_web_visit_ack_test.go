@@ -125,6 +125,13 @@ func TestIssue3472_LiveWebVisitStampsShownTime(t *testing.T) {
 	rows, err := db.ReadAllStatuses()
 	require.NoError(t, err)
 	require.True(t, rows[inst.ID].AcknowledgedAt.Equal(shownAt), "stored visit time %v, want %v", rows[inst.ID].AcknowledgedAt, shownAt)
+	// A Stop received after the route's check (but before this write) is a
+	// turn nobody saw: it must not predate the recorded visit.
+	stopBetween := shownAt.Add(time.Second)
+	require.False(t, session.HookPredatesVisit(stopBetween, stopBetween, inst.AcknowledgedAt()),
+		"a Stop between the check and the write would read as seen")
+	require.False(t, session.HookPredatesVisit(stopBetween, stopBetween, rows[inst.ID].AcknowledgedAt),
+		"a Stop between the check and the write would read as seen after a reload")
 }
 
 // TestIssue3472_HeadlessWebVisitAcks: with `web --no-tui` (the reporter's

@@ -39,6 +39,21 @@ func TestSetAcknowledgedAt_StampsGivenTimeAndReportsRow(t *testing.T) {
 	if err != nil || found {
 		t.Fatalf("unknown id: SetAcknowledgedAt = %v, %v; want false, nil", found, err)
 	}
+	// A row a writer has put back to work is not marked.
+	for _, st := range []string{"running", "starting"} {
+		row := ackRow("ack-at-" + st)
+		row.Status = st
+		if err := db.SaveInstances([]*InstanceRow{row}); err != nil {
+			t.Fatalf("SaveInstances: %v", err)
+		}
+		found, err = db.SetAcknowledgedAt(row.ID, at)
+		if err != nil || found {
+			t.Fatalf("%s row: SetAcknowledgedAt = %v, %v; want false, nil", st, found, err)
+		}
+		if statuses, _ := db.ReadAllStatuses(); statuses[row.ID].Acknowledged {
+			t.Fatalf("%s row was marked seen", st)
+		}
+	}
 	if _, err := db.SetAcknowledgedAt("ack-at-given", time.Time{}); err == nil {
 		t.Fatal("a zero visit time was accepted")
 	}

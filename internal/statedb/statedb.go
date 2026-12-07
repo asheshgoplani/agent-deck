@@ -2093,18 +2093,21 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 }
 
 // SetAcknowledgedAt marks id seen as of at: the moment its owner was shown
-// it waiting, which can be a little before this write (a web visit, #3472).
-// A Stop received after at stays unseen (session.HookPredatesVisit), so a
-// turn that ends between the check and this write is not swallowed. It
-// writes the same columns as SetAcknowledged and reports whether the row
-// exists.
+// it, which can be a little before this write (a web visit, #3472). A Stop
+// received after at stays unseen (session.HookPredatesVisit), so a turn that
+// ends between the check and this write is not swallowed. It writes the same
+// columns as SetAcknowledged, but only on a row that is not running or
+// starting: a session a writer has put back to work since it was shown is
+// not marked (the loader would ignore the mark there anyway). It reports
+// whether it marked the row; false for a missing or active one.
 func (s *StateDB) SetAcknowledgedAt(id string, at time.Time) (bool, error) {
 	if at.IsZero() {
 		return false, fmt.Errorf("acknowledging %s: visit time is zero", id)
 	}
 	var n int64
 	if err := withBusyRetry(func() error {
-		res, err := s.db.Exec("UPDATE instances SET acknowledged = 1, acknowledged_at = ? WHERE id = ?", at.UnixMilli(), id)
+		res, err := s.db.Exec(`UPDATE instances SET acknowledged = 1, acknowledged_at = ?
+			WHERE id = ? AND status NOT IN ('running', 'starting')`, at.UnixMilli(), id)
 		if err != nil {
 			return err
 		}

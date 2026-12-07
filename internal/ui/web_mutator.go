@@ -241,7 +241,8 @@ func (m *WebMutator) StopSession(id string) error {
 // mark is stamped with the visit time shownAt rather than now: a turn that
 // ends after the route's check has a Stop newer than the visit and stays
 // unseen (session.HookPredatesVisit), however the check and these writes
-// interleave. No registry hydrate: one row is all it changes.
+// interleave, and the mark is written only while the row is not running or
+// starting. No registry hydrate: one row is all it changes.
 func (m *WebMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, error) {
 	if m.h == nil {
 		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
@@ -288,14 +289,13 @@ func acknowledgeHeadlessVisit(id string, shownAt time.Time) (bool, error) {
 			}
 		}
 	}
-	found, err := db.SetAcknowledgedAt(id, shownAt)
+	// Conditional on the row not being running or starting: a writer that
+	// put the session back to work after the route's check wins.
+	marked, err := db.SetAcknowledgedAt(id, shownAt)
 	if err != nil {
 		return false, fmt.Errorf("acknowledging %s: %w", id, err)
 	}
-	if !found {
-		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
-	}
-	return true, nil
+	return marked, nil
 }
 
 // RestartSession restarts a session by ID.
