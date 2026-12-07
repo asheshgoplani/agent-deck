@@ -48,7 +48,7 @@ type Search struct {
 
 // NewSearch creates a new search overlay
 func NewSearch() *Search {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "Search sessions..."
 	ti.Focus()
 	ti.CharLimit = 100
@@ -239,7 +239,7 @@ func (s *Search) View() string {
 
 	// Show count
 	countStr := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("241")).
+		Foreground(ColorTextDim).
 		Render("  " + formatCount(len(s.results)))
 
 	// Show filter hint when search is empty
@@ -382,4 +382,13 @@ func centerInScreen(content string, screenWidth, screenHeight int) string {
 	}
 
 	return result.String()
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this Search keeps, after a live theme switch.
+func (s *Search) restylePlaceholders() {
+	if s == nil {
+		return
+	}
+	restyleTextInput(&s.input)
 }

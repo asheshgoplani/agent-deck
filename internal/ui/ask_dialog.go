@@ -122,7 +122,7 @@ func NewAskDialog(profile string) *AskDialog {
 }
 
 func newAskInput(secret bool) textinput.Model {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.Placeholder = ""
 	ti.ShowSuggestions = false

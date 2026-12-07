@@ -235,7 +235,7 @@ func toolPillsForInstance(tool string) ([]string, int) {
 }
 
 func mkInput(placeholder string, charLimit int, initial string) textinput.Model {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = placeholder
 	ti.CharLimit = charLimit
 	ti.Width = 48

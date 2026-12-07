@@ -159,7 +159,7 @@ func (d *PluginDialog) View() string {
 		width = 70
 	}
 
-	header := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("13")).Render("Plugin Manager")
+	header := lipgloss.NewStyle().Bold(true).Foreground(ColorPurple).Render("Plugin Manager")
 	hint := lipgloss.NewStyle().Faint(true).Render("space toggle · ↑/↓ move · enter apply · esc cancel")
 
 	var body strings.Builder
@@ -169,7 +169,7 @@ func (d *PluginDialog) View() string {
 	body.WriteString("\n\n")
 
 	if d.configError != "" {
-		body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render("config error: " + d.configError))
+		body.WriteString(lipgloss.NewStyle().Foreground(ColorError).Render("config error: " + d.configError))
 		body.WriteString("\n\n")
 	}
 
@@ -191,7 +191,7 @@ func (d *PluginDialog) View() string {
 		nameStyle := lipgloss.NewStyle()
 		if i == d.cursor {
 			cursor = "▶ "
-			nameStyle = nameStyle.Bold(true).Foreground(lipgloss.Color("12"))
+			nameStyle = nameStyle.Bold(true).Foreground(ColorAccent)
 		}
 		var tags []string
 		if it.emitsChan {
@@ -223,7 +223,7 @@ func (d *PluginDialog) View() string {
 
 	if d.HasChanged() {
 		body.WriteString("\n")
-		body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Render(
+		body.WriteString(lipgloss.NewStyle().Foreground(ColorWarning).Render(
 			"changes pending — press Enter to apply (session will restart if running)",
 		))
 		body.WriteString("\n")
@@ -235,7 +235,7 @@ func (d *PluginDialog) View() string {
 func panelBox(content string, width int) string {
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("13")).
+		BorderForeground(ColorPurple).
 		Padding(0, 1).
 		Width(width).
 		Render(content)

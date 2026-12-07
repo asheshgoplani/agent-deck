@@ -4314,6 +4314,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			os.Setenv("COLORFGBG", "0;15")
 		}
 		InitTheme(theme)
+		h.restylePlaceholders()
 		h.propagateThemeToSessions()
 		// IMPORTANT: Re-issue listener to keep watching for theme changes.
 		// Without this, the watcher silently disconnects.
@@ -5354,6 +5355,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				h.stopThemeWatcher()
 				resolvedTheme := session.ResolveTheme()
 				InitTheme(resolvedTheme)
+				h.restylePlaceholders()
 				h.propagateThemeToSessions()
 				var themeCmd tea.Cmd
 				if config.Theme == "system" {
@@ -8873,7 +8875,7 @@ func (h *Home) renderSessionItem(
 	if inst.IsSSH() {
 		host := inst.SSHHost
 		host = truncateDisplay(host, 20, "...")
-		sshStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // yellow
+		sshStyle := lipgloss.NewStyle().Foreground(ColorYellow)
 		if selected {
 			sshStyle = SessionStatusSelStyle
 		}
