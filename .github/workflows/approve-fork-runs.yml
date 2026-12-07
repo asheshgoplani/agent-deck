@@ -84,12 +84,16 @@ jobs:
           cat "$out"
           echo "::$stop::"
           {
-            echo '## Fork CI approval report (dry run)'
-            echo
-            echo 'Nothing is approved here. Approvals run maintainer-side with the maintainer gh login:'
-            echo '`scripts/maintainer/approve-fork-runs.sh --approve --log <file>` (API only, never runs fork code).'
-            echo
-            echo '````text'
+            # Quoted heredoc: the backticks are Markdown code, not command
+            # substitution, and nothing in this text is expanded.
+            cat <<'MD'
+          ## Fork CI approval report (dry run)
+
+          Nothing is approved here. Approvals run maintainer-side with the maintainer gh login:
+          `scripts/maintainer/approve-fork-runs.sh --approve --log <file>` (API only, never runs fork code).
+
+          ````text
+          MD
             tr '`' "'" < "$out"
             echo '````'
           } >> "$GITHUB_STEP_SUMMARY"
