@@ -56,7 +56,7 @@ func TestWebDefaultToken_NeverInDebugLogOrRingBuffer(t *testing.T) {
 // every caller runs with the token the file holds afterwards.
 func TestWebDefaultToken_ConcurrentStartsOnInvalidFileAgree(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, defaultWebTokenFileName)
+	path := filepath.Join(dir, defaultWebAuthFileName)
 	const starts = 8
 	for round := 0; round < 25; round++ {
 		if err := os.WriteFile(path, []byte("bad\n"), 0o600); err != nil {
