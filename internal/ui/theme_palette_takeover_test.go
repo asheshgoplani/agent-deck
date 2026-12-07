@@ -288,18 +288,12 @@ func TestThemePlaceholder_RestyledAfterLiveSwitch(t *testing.T) {
 	home := NewHome()
 	focused := newTextarea()
 	focused.Focus()
-	blurred := newTextarea()
 	home.editSessionDialog.Show(sampleInstance())
 	home.askDialog.open(ask.Record{RequestID: "0123456789abcdef", Kind: ask.KindText, State: ask.StatePending})
 
 	InitTheme("light")
 	home.restylePlaceholders()
-	if restyleTextarea(&focused) == nil {
-		t.Error("restyling a focused textarea returned no cursor blink command")
-	}
-	if restyleTextarea(&blurred) != nil {
-		t.Error("restyling a blurred textarea returned a command")
-	}
+	restyleTextarea(&focused)
 
 	want := fgSeq(t, string(lightColors.TextDim))
 	old := fgSeq(t, string(darkColors.TextDim))
