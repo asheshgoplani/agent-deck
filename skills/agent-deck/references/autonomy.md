@@ -99,6 +99,7 @@ The full spec is in [references/goal.md](goal.md). For early use, follow Phase 1
 
 ### Future CLI surface (Phase 2, not built)
 
+<!-- docsgen:ignore-start: proposed commands, not built -->
 These `agent-deck goal ...` commands do not exist yet. Today, use
 `skills/agent-deck/scripts/goal/goal.sh` to start a goal and
 `skills/agent-deck/scripts/goal/manager.py` to advance it.
@@ -118,6 +119,7 @@ agent-deck goal tail <id>      # tail the worker's task-log.md
 agent-deck goal cancel <id>    # stop the worker
 agent-deck goal resume <id> "<hint>"  # send context-rich hint, reset nudge counter
 ```
+<!-- docsgen:ignore-end -->
 
 ### Deep dive
 

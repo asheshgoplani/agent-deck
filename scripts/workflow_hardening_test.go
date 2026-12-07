@@ -1107,3 +1107,21 @@ func TestGoTestGateRunsForActionOnlyChanges(t *testing.T) {
 		}
 	}
 }
+
+// The release job builds, signs and publishes. It must run in the 'release'
+// environment, which the repository limits to v* tags and holds for the
+// owner's approval; without the key the job runs with no approval at all.
+func TestReleaseJobRunsInReleaseEnvironment(t *testing.T) {
+	root := parseWorkflowNode(t, filepath.Join("..", ".github", "workflows", "release.yml"))
+	job := mapGet(mapGet(root, "jobs"), "release")
+	if job == nil {
+		t.Fatal("release.yml has no release job")
+	}
+	env := mapGet(job, "environment")
+	if env != nil && env.Kind == yaml.MappingNode {
+		env = mapGet(env, "name")
+	}
+	if env == nil || env.Kind != yaml.ScalarNode || env.Value != "release" {
+		t.Fatal("release.yml release job must declare `environment: release` so a publish waits for the owner's approval")
+	}
+}

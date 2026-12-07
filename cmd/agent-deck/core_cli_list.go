@@ -7,7 +7,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/core"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -78,7 +77,10 @@ func cliList(profile string, args []string) {
 		AllProfiles:       *allProfiles,
 		IncludeSuperseded: *includeSuperseded,
 		ExcludeArchived:   *noArchived,
-		LiveStatus:        !*allProfiles, // the table's STATUS column is the live status too
+		// The single-profile table's STATUS column is the live status too;
+		// `list --all --json` rows carry it like `-p <profile> list --json`
+		// rows. The all-profiles table stays storage-only (no tmux needed).
+		LiveStatus: !*allProfiles || jsonOutput.enabled(),
 	}, nil)
 	if jsonOutput.envelope() {
 		printEnvelope(res)
@@ -176,27 +178,6 @@ func listTableStatus(status session.Status, archived bool) string {
 	return StatusString(status)
 }
 
-// allProfilesSessionJSON is the per-session shape of `list --all --json`.
-type allProfilesSessionJSON struct {
-	ID                string    `json:"id"`
-	ParentSessionID   string    `json:"parent_session_id,omitempty"`
-	ParentProjectPath string    `json:"parent_project_path,omitempty"`
-	Title             string    `json:"title"`
-	Path              string    `json:"path"`
-	Group             string    `json:"group"`
-	Tool              string    `json:"tool"`
-	Account           string    `json:"account"`
-	Command           string    `json:"command,omitempty"`
-	Profile           string    `json:"profile"`
-	CreatedAt         time.Time `json:"created_at"`
-	SSHHost           string    `json:"ssh_host,omitempty"`
-	SSHRemotePath     string    `json:"ssh_remote_path,omitempty"`
-	CodexSessionID    string    `json:"codex_session_id,omitempty"`
-	ClaudeSessionID   string    `json:"claude_session_id,omitempty"`
-	TranscriptPath    string    `json:"transcript_path,omitempty"`
-	ResolvedCodexHome string    `json:"resolved_codex_home,omitempty"`
-}
-
 func renderListAllProfiles(listed core.SessionListOut, jsonOutput bool) {
 	if listed.ProfileCount == 0 {
 		fmt.Println("No profiles found.")
@@ -204,29 +185,14 @@ func renderListAllProfiles(listed core.SessionListOut, jsonOutput bool) {
 	}
 
 	if jsonOutput {
-		// Non-nil so an empty result marshals as [] rather than null.
-		all := []allProfilesSessionJSON{}
+		// The rows of every profile, exactly as `-p <profile> list --json`
+		// prints them. Non-nil so an empty result marshals as [] rather than
+		// null.
+		all := []core.SessionRow{}
 		for _, p := range listed.Profiles {
 			for _, row := range p.Sessions {
-				all = append(all, allProfilesSessionJSON{
-					ID:                row.ID,
-					ParentSessionID:   row.ParentSessionID,
-					ParentProjectPath: row.ParentProjectPath,
-					Title:             row.Title,
-					Path:              row.Path,
-					Group:             row.Group,
-					Tool:              row.Tool,
-					Account:           row.Account,
-					Command:           row.Command,
-					Profile:           p.Profile,
-					CreatedAt:         row.CreatedAt,
-					SSHHost:           row.SSHHost,
-					SSHRemotePath:     row.SSHRemotePath,
-					CodexSessionID:    row.CodexSessionID,
-					ClaudeSessionID:   row.ClaudeSessionID,
-					TranscriptPath:    row.TranscriptPath,
-					ResolvedCodexHome: row.ResolvedCodexHome,
-				})
+				row.Status = StatusString(session.Status(row.Status))
+				all = append(all, row)
 			}
 		}
 		output, err := json.MarshalIndent(all, "", "  ")

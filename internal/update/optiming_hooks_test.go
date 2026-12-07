@@ -36,7 +36,7 @@ func TestOptiming_UpdateCheckAndInstallRecorded(t *testing.T) {
 	if _, _, _, err := fetchLatestReleaseConditional(""); err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
-	if err := PerformVerifiedUpdate(&Release{TagName: "v9.9.9"}, "linux", "amd64"); err == nil {
+	if err := PerformVerifiedUpdate(&Release{TagName: "v9.9.9"}, "linux", "amd64", nil); err == nil {
 		t.Fatal("homebrew-managed install should refuse")
 	}
 

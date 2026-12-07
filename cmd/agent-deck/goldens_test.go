@@ -277,7 +277,7 @@ func helpSpecs() []goldenSpec {
 		"telegram-doctor", "profile", "update", "telemetry", "debug-dump", "migrate-paths",
 		"uninstall", "completion", "costs", "config", "inbox", "feedback", "whats-new",
 		"watcher", "openclaw", "system", "mcp-proxy", "hooks", "hook-handler", "codex-notify",
-		"notify-daemon", "run-task", "open", "switch", "file", "browser", "triggers", "connect",
+		"notify-daemon", "run-task", "open", "switch", "file", "browser", "triggers", "connect", "stats",
 	}
 
 	subcommands := []string{
@@ -318,6 +318,7 @@ func helpSpecs() []goldenSpec {
 		"events follow", "events publish",
 		"triggers list", "triggers scan", "triggers mute", "triggers unmute", "triggers run", "triggers fires",
 		"connect list", "connect revoke", "connect audit", "connect serve", "connect test",
+		"stats sessions", "stats costs", "stats status", "stats security", "stats harnesses", "stats errors", "stats collect",
 	}
 
 	all := append(append([]string{}, topLevel...), subcommands...)

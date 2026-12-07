@@ -238,6 +238,10 @@ func renderSimpleMCPLine(b *strings.Builder, mcpInfo *session.MCPInfo, width int
 	b.WriteString("\n")
 }
 
+// remotePreviewNow is the clock the remote preview's field lines read.
+// Tests pin it so a golden does not depend on the time of day it runs.
+var remotePreviewNow = time.Now
+
 func (h *Home) renderRemotePreview(item session.Item, width, height int) string {
 	if item.Type == session.ItemTypeRemoteGroup {
 		h.remoteSessionsMu.RLock()
@@ -279,15 +283,21 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 		if archived, known := h.remoteArchivedCount(item.RemoteName); known && archived > 0 && h.statusFilter != FilterModeArchived {
 			state.Subtitle += fmt.Sprintf(" · %d archived", archived)
 		}
-		state.Body = remotePreviewFieldLines(versionState, Version, sessions, statsResult, hasStats, fields, time.Now(), emptyStateBodyLayout(state, width, height))
+		state.Body = remotePreviewFieldLines(versionState, Version, sessions, statsResult, hasStats, fields, remotePreviewNow(), emptyStateBodyLayout(state, width, height))
 		if poll.LastPollError != "" && h.remotePollSlowLinkUp(item.RemoteName) {
 			state.Body = append([]string{
 				DimStyle.Render("Slow: " + strings.TrimPrefix(h.remoteUpdatingNote(item.RemoteName), "· ")),
 			}, state.Body...)
 		} else if poll.LastPollError != "" {
+			status := "Unreachable: " + poll.LastPollError
+			if offline, ok := h.remoteOffline(item.RemoteName); ok {
+				// The same short status as the header; the
+				// poll error is in the log.
+				status = offline.previewNote(h.remoteClock())
+			}
 			state.Subtitle = ""
 			state.Body = append([]string{
-				ErrorStyle.Render("Unreachable: " + poll.LastPollError),
+				ErrorStyle.Render(status),
 				fmt.Sprintf("Host: %s · %d sessions", host, count),
 			}, state.Body...)
 		}
@@ -316,6 +326,9 @@ func (h *Home) renderRemotePreview(item session.Item, width, height int) string 
 	// a green "● running" for a remote whose poll failed or whose snapshot
 	// is stale (status-detection audit 2026-09-23).
 	switch view := h.remoteRowViewFor(item.RemoteName, rs.ID); {
+	case view.offline:
+		statusIcon, statusStyle = view.glyph(), DimStyle
+		statusLabel += " (offline)"
 	case view.unavailable:
 		statusIcon, statusStyle = "?", DimStyle
 		statusLabel += " (last known)"
@@ -1359,7 +1372,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// OpenCode-specific info (session ID)
-	if selected.Tool == "opencode" {
+	if session.CanonicalToolName(selected.Tool) == "opencode" {
 		opencodeHeader := renderSectionDivider("OpenCode", width-4)
 		b.WriteString(opencodeHeader)
 		b.WriteString("\n")
@@ -1416,6 +1429,9 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				renderLaunchModelInfoLines(&b, selected)
 			}
 		}
+
+		// opencode.json MCPs (project + ~/.config/opencode), as for Cursor (#3457).
+		renderSimpleMCPLine(&b, selected.GetMCPInfo(), width)
 	}
 
 	// Codex-specific info (session ID, detection)

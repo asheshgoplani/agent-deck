@@ -1860,7 +1860,7 @@
    "id": "co-capture-ask",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "1. Capture the human ask",
+   "heading": "1. Quote the human ask",
    "anchor": "Before any code, write down verbatim what your human asked for",
    "summary": "Record the human ask verbatim first; it becomes `## What actually bothered you`.",
    "kind": "behaviour"
@@ -1869,8 +1869,8 @@
    "id": "co-claim-scope",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "2. Claim or discuss",
-   "anchor": "`self-check.sh` fails such a diff unless `LINKED_ISSUE=<n>` is set.",
+   "heading": "3. Keep it small, or agree the shape first",
+   "anchor": "unless `LINKED_ISSUE=<n>`",
    "summary": "Claim/discuss first; lean-scope line (no new adapters/UIs without a Discussion); >3000 lines needs LINKED_ISSUE; own findings go via retro/repro and the human files.",
    "kind": "behaviour"
   },
@@ -1878,7 +1878,7 @@
    "id": "co-branch-reproduce",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "3. Branch and reproduce",
+   "heading": "4. Write a red test first",
    "anchor": "Say `reproduced` only when the reported symptom is observed.",
    "summary": "Branch fix/feature/docs from main; reproduce with repro.md before touching code; failed build is not a reproduction.",
    "kind": "behaviour"
@@ -1887,7 +1887,7 @@
    "id": "co-test-first",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "4. Write the failing test first",
+   "heading": "4. Write a red test first",
    "anchor": "Say `fixed` only when the same reproduction passes on the fixed build",
    "summary": "Regression test fails first; one problem per PR (~400 line fit flag); every hunk tested; run security self-scan.",
    "kind": "behaviour"
@@ -1896,7 +1896,7 @@
    "id": "co-review-rules",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "5. Check your diff against the four review rules",
+   "heading": "Check your diff against the four review rules",
    "anchor": "fix the siblings, resolve the profile first, no byte cuts on display text, join what you",
    "summary": "Reread the diff against the four review rules: siblings, profile first, no byte cuts, join what you start.",
    "kind": "behaviour"
@@ -1905,7 +1905,7 @@
    "id": "co-checks-loop",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "6. Run the checks the way CI does",
+   "heading": "5. Run the checks until green",
    "anchor": "Never run `go test` on your host.",
    "summary": "Never go test on host; run self-check.sh on host (prints docker run, ends Not ready yet), rerun in container until `Ready to open`; REPRO_REPORT must be fixed.",
    "kind": "behaviour"
@@ -1914,7 +1914,7 @@
    "id": "co-pr-text",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "7. Write PR text that passes the intake bot",
+   "heading": "6. Fill the PR body with `self-check.sh --pr-body`",
    "anchor": "The gate marker is the very last line and agrees with the checked box.",
    "summary": "Exact `## ` headings, quoted ask, inline Evidence with revert-check, no CRITICAL/URGENT wording without repro, gate marker last.",
    "kind": "behaviour"
@@ -1923,9 +1923,18 @@
    "id": "co-verdicts",
    "area": "contributing",
    "file": "references/contributing.md",
-   "heading": "8. Respond to intake and review verdicts",
+   "heading": "7. Read the bot comments and answer them yourself",
    "anchor": "the check reruns on edit and no commit is needed",
    "summary": "needs-info: edit the description (no commit); needs-work: do exactly the 1-3 moves; verdicts SHA-bound; nothing auto-closes; human merges.",
+   "kind": "behaviour"
+  },
+  {
+   "id": "co-pr-ready",
+   "area": "contributing",
+   "file": "references/contributing.md",
+   "heading": "The one step before opening: `make pr-ready`",
+   "anchor": "Run it from the repo root before you open the PR and again before every push:",
+   "summary": "Before opening a PR and before every push run `make pr-ready PR_BODY=pr-body.md`: build, vet, lint, touched tests in a container, docs, red test for fixes, the agent's self-review; it writes the evidence pr-check requires.",
    "kind": "behaviour"
   },
   {
@@ -1951,7 +1960,7 @@
    "area": "contributing",
    "file": "references/contributing-gate-spec.md",
    "heading": "Layer 1 — intake gate (`.github/workflows/pr-intake.yml`, instant)",
-   "anchor": "Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> intent=<yes|no> -->`",
+   "anchor": "Marker grammar: `<!-- gate:ai=<human|assisted|authored> model=<name-or-unsure> model_src=<session|env|reported|none> tool=<name> agent-deck=<version> intent=<yes|no> -->`",
    "summary": "Gate marker grammar; model=none when ai=human.",
    "kind": "reference"
   },
@@ -1960,7 +1969,7 @@
    "area": "contributing",
    "file": "references/contributing-gate-spec.md",
    "heading": "Cheap mechanical pre-gate (before any lens spends compute)",
-   "anchor": "| Giant undiscussed diff | additions > 3000 AND no linked issue/Discussion |",
+   "anchor": "| Giant undiscussed diff | additions > 3000 AND no linked issue/Discussion (server size rule",
    "summary": "Pre-gate: gutted template, >3000-line undiscussed diff, urgency-scanner slop.",
    "kind": "reference"
   },

@@ -22,13 +22,13 @@ func TestMoshArgs(t *testing.T) {
 		"--experimental-remote-ip=remote",
 		"--ssh=ssh -o ControlMaster=auto -o ControlPath=" + perUserControlPath() + " -o ControlPersist=600 -o ConnectTimeout=10 -o BatchMode=yes",
 		"--server=/opt/homebrew/bin/mosh-server",
-		"me@box", "--",
+		"--", "me@box",
 		"/bin/agent deck", "-p", "w", "session", "attach", "id",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("MoshArgs = %q\nwant       %q", got, want)
 	}
-	if got := MoshArgs("h", "", []string{"x"}); got[2] != "h" {
+	if got := MoshArgs("h", "", []string{"x"}); got[3] != "h" {
 		t.Fatalf("empty mosh_server still passed --server: %q", got)
 	}
 }
@@ -89,7 +89,7 @@ func TestBuildAttachCommand_RemoteMoshArgv(t *testing.T) {
 		t.Fatalf("mosh saw %q\nwant     %q", got, want)
 	}
 	// No mosh-server on the remote: the same command attaches over ssh.
-	wantSSH := []string{"-tt", "-o", "ControlMaster=auto", "-o", "ControlPath=" + perUserControlPath(), "-o", "ControlPersist=600", "me@box", "/bin/agent ' deck", "-p", "wo'rk", "session", "attach", "id ' 1"}
+	wantSSH := []string{"-tt", "-o", "ControlMaster=auto", "-o", "ControlPath=" + perUserControlPath(), "-o", "ControlPersist=600", "--", "me@box", "/bin/agent ' deck", "-p", "wo'rk", "session", "attach", "id ' 1"}
 	if got := run("1"); !reflect.DeepEqual(got, wantSSH) {
 		t.Fatalf("fallback ssh saw %q\nwant              %q", got, wantSSH)
 	}

@@ -1,0 +1,30 @@
+[2m│ [0;1m[38;2;99;168;248m✨ Update available![0m [1m0.162.1 -> 0.174.0[0;2m         │[0m
+[2m│ [0mRun [38;2;99;168;248mnpm install -g @openai/codex[39m to update.[2m     │[0m
+[2m│                                                 │[0m
+[2m│ [0mSee full release notes:[2m                         │[0m
+[2m│ [0;4m[38;2;99;168;248m]8;;https://github.com/openai/codex/releases/latest\https://github.com/openai/codex/releases/latest[0;2m]8;;\ │[0m
+[2m╰─────────────────────────────────────────────────╯[0m
+
+
+  [38;2;99;168;248m>_ [1m[39mOpenAI Codex[0;2m (v0.162.1)[0m
+     [2m/home/user/project[0m
+
+
+  [1mHooks[0m
+  [2mLifecycle hooks from config and enabled plugins.[0m
+
+  [38;5;3m⚠ 1 hook needs review before it can run.[39m
+
+  Event                 Installed   Active      Review      Description
+
+  PreToolUse            [2m0           0           0           Before a tool executes[0m
+  PermissionRequest     [2m0           0           0           When permission is requested[0m
+  PostToolUse           [2m0           0           0           After a tool executes[0m
+  PreCompact            [2m0           0           0           Before context compaction[0m
+  PostCompact           [2m0           0           0           After context compaction[0m
+[1;7m› SessionStart          1           0           1           When a new session starts
+[0m  SessionEnd            [2m0           0           0           Right before a session ends[0m
+  UserPromptSubmit      [2m0           0           0           When the user submits a prompt[0m
+[38;2;99;168;248m↓[39m
+
+  [1mt[0;2m trust all · [0;1menter[0;2m review · [0;1mesc[0;2m close
