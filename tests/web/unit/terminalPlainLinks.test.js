@@ -35,6 +35,7 @@ describe('findPlainUrls', () => {
     expect(await urls('see https://example.com/a, then')).toEqual(['https://example.com/a'])
     expect(await urls('really https://example.com/a?!')).toEqual(['https://example.com/a'])
     expect(await urls('"https://example.com/q"')).toEqual(['https://example.com/q'])
+    expect(await urls('见 https://example.com/a。')).toEqual(['https://example.com/a'])
   })
 
   it('drops an unbalanced closing bracket but keeps a balanced one', async () => {
@@ -60,6 +61,14 @@ describe('findPlainUrls', () => {
   it('does not start a match inside a longer word', async () => {
     expect(await urls('xhttps://example.com/a')).toEqual([])
     expect(await urls('notfile:///etc/hosts')).toEqual([])
+  })
+
+  it('trims a long run of trailing brackets in linear time', async () => {
+    const { findPlainUrls } = await load()
+    const text = 'https://example.com/a' + ')'.repeat(40000) + '.'.repeat(40000)
+    const t0 = performance.now()
+    expect(findPlainUrls(text).map((m) => m.url)).toEqual(['https://example.com/a'])
+    expect(performance.now() - t0).toBeLessThan(500)
   })
 
   it('needs something after the scheme', async () => {

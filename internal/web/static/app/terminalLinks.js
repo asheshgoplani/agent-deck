@@ -277,25 +277,35 @@ export function createTerminalLinkHandler(env = {}) {
 // pane output can't make a javascript: or data: link out of plain text.
 // Percent-encoded characters (%20) are part of the match; a raw space ends it.
 const PLAIN_URL_RE = /(?<![\w.+-])(?:https?|file):\/\/[^\s"'<>`{}|\\^\x00-\x1f\x7f]+/giu
-const TRAILING_PUNCT = '.,:;!?*'
+// ASCII sentence punctuation plus the full-width forms (CJK prose).
+const TRAILING_PUNCT = '.,:;!?*。、，．：；！？'
 const SCHEME_RE = /^(?:https?|file):\/\//i
-
-function count(text, ch) {
-  let n = 0
-  for (const c of text) if (c === ch) n++
-  return n
-}
 
 // Drops what usually follows a URL in prose rather than belonging to it:
 // sentence punctuation and a closing bracket with no opener in the URL.
+// Brackets are counted once and the end moves by index, so a long run of
+// trailing punctuation costs linear time on hover.
 function trimUrl(url) {
-  for (;;) {
-    const last = url[url.length - 1]
-    if (TRAILING_PUNCT.includes(last)) url = url.slice(0, -1)
-    else if (last === ')' && count(url, '(') < count(url, ')')) url = url.slice(0, -1)
-    else if (last === ']' && count(url, '[') < count(url, ']')) url = url.slice(0, -1)
-    else return url
+  const open = { ')': 0, ']': 0 }
+  const close = { ')': 0, ']': 0 }
+  for (const c of url) {
+    if (c === '(') open[')']++
+    else if (c === '[') open[']']++
+    else if (c === ')' || c === ']') close[c]++
   }
+  let end = url.length
+  while (end > 0) {
+    const last = url[end - 1]
+    if (TRAILING_PUNCT.includes(last)) {
+      end--
+    } else if ((last === ')' || last === ']') && open[last] < close[last]) {
+      close[last]--
+      end--
+    } else {
+      break
+    }
+  }
+  return url.slice(0, end)
 }
 
 // Plain http(s) and file URLs in text, as { start, end, url } with end
