@@ -353,3 +353,10 @@ func TestThemePlaceholder_RestyledAfterLiveSwitch(t *testing.T) {
 		t.Error("restyleTextarea blurred a focused textarea")
 	}
 }
+
+func TestThemePlaceholder_RestyleToleratesNilDialogs(t *testing.T) {
+	withThemeOverrides(t, ThemeDark, nil)
+	InitTheme("light")
+	(&Home{}).restylePlaceholders()
+	(&Home{newDialog: &NewDialog{}, forkDialog: &ForkDialog{}}).restylePlaceholders()
+}

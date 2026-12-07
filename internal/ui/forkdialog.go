@@ -864,10 +864,11 @@ func conductorDisplayName(inst *session.Instance) string {
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this ForkDialog keeps, after a live theme switch.
 func (d *ForkDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
 	restyleTextInput(&d.nameInput)
 	restyleTextInput(&d.groupInput)
 	restyleTextInput(&d.branchInput)
-	if d.optionsPanel != nil {
-		d.optionsPanel.restylePlaceholders()
-	}
+	d.optionsPanel.restylePlaceholders()
 }

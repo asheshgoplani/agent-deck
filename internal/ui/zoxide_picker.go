@@ -275,5 +275,8 @@ func (z *ZoxidePicker) dialogWidth() int {
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this ZoxidePicker keeps, after a live theme switch.
 func (z *ZoxidePicker) restylePlaceholders() {
+	if z == nil {
+		return
+	}
 	restyleTextInput(&z.queryInput)
 }

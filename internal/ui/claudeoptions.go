@@ -741,6 +741,9 @@ func (p *ClaudeOptionsPanel) renderRadio(label string, selected, focused bool) s
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this ClaudeOptionsPanel keeps, after a live theme switch.
 func (p *ClaudeOptionsPanel) restylePlaceholders() {
+	if p == nil {
+		return
+	}
 	restyleTextInput(&p.resumeIDInput)
 	restyleTextInput(&p.extraArgsInput)
 	restyleTextInput(&p.startQueryInput)

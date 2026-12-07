@@ -413,5 +413,8 @@ func (d *WorktreeFinishDialog) viewConfirm(titleStyle, labelStyle, errStyle, foo
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this WorktreeFinishDialog keeps, after a live theme switch.
 func (d *WorktreeFinishDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
 	restyleTextInput(&d.targetInput)
 }

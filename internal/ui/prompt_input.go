@@ -213,5 +213,8 @@ func editPrompt(text string) tea.Cmd {
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this PromptInputDialog keeps, after a live theme switch.
 func (d *PromptInputDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
 	restyleTextarea(&d.input)
 }

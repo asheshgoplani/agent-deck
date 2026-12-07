@@ -1049,5 +1049,8 @@ func (h *Home) maybeShowWhatsNew() {
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this WhatsNewDialog keeps, after a live theme switch.
 func (d *WhatsNewDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
 	restyleTextInput(&d.comment)
 }
