@@ -100,6 +100,10 @@ func withBusyRetry(op func() error) error {
 // Bump this when adding migrations.
 const SchemaVersion = 13
 
+// costMessageIDBackfillKey marks the one-time message_id backfill of legacy
+// cost_events rows as done.
+const costMessageIDBackfillKey = "cost_events_message_id_backfill_v1"
+
 // StateDB wraps a SQLite database for session/group persistence.
 // Thread-safe for concurrent use from multiple goroutines within one process.
 // Multiple OS processes can safely read/write via WAL mode + busy timeout.
@@ -123,6 +127,27 @@ type StateDB struct {
 	// profile is the profile BindProfile confirmed this database belongs to;
 	// empty when the handle was never bound.
 	profile string
+	// registryStatusReadHook is a test seam (#3425 review N1): it runs inside
+	// a registry load's read transaction, after the registry rows and before
+	// the status/acknowledged columns, so a test can commit a concurrent write
+	// between the two reads. Nil outside tests.
+	registryStatusReadHook atomic.Pointer[func()]
+}
+
+// SetRegistryStatusReadHookForTest installs f as the registry status-read
+// seam and returns a func that removes it. Tests only.
+func (s *StateDB) SetRegistryStatusReadHookForTest(f func()) (restore func()) {
+	s.registryStatusReadHook.Store(&f)
+	return func() { s.registryStatusReadHook.Store(nil) }
+}
+
+func (s *StateDB) runRegistryStatusReadHook() {
+	if s == nil {
+		return
+	}
+	if f := s.registryStatusReadHook.Load(); f != nil && *f != nil {
+		(*f)()
+	}
 }
 
 // newOwnerToken builds a claim-ownership token unique to this process
@@ -358,6 +383,10 @@ func Open(dbPath string) (*StateDB, error) {
 		return nil, fmt.Errorf("statedb: mkdir: %w", err)
 	}
 
+	if err := createPrivateDB(dbPath); err != nil {
+		return nil, err
+	}
+
 	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -369,9 +398,72 @@ func Open(dbPath string) (*StateDB, error) {
 		db.Close()
 		return nil, fmt.Errorf("statedb: wal mode: %w", err)
 	}
+	// The WAL side files hold the same rows until a checkpoint: same mode.
+	// SQLite gives new ones the database file's mode; ones left by an older
+	// release (or a 0644 database) are tightened here.
+	tightenPrivate(dbPath + "-wal")
+	tightenPrivate(dbPath + "-shm")
 
 	pid := os.Getpid()
 	return &StateDB{db: db, pid: pid, path: dbPath, token: newOwnerToken(pid)}, nil
+}
+
+// createPrivateDB makes sure a state.db that Open is about to create
+// starts private: a missing file is created empty with mode 0600 (O_EXCL,
+// so nothing put there first is opened through; SQLite treats an empty file
+// as a new database and gives its -wal and -shm files the same mode). An
+// existing regular file wider than 0600, such as one an older release
+// created 0644, is tightened best-effort without being opened (see
+// tightenPrivate): state.db holds session titles, paths and prompts, and
+// only its owner needs it. A symlink or anything else that is not a regular
+// file is left as it is, as before.
+//
+// createMu serializes it across goroutines: the new file's descriptor is
+// closed before createPrivateDB returns, and every Open calls this before
+// SQLite touches the path, so no SQLite connection in this process can hold
+// a lock on the file when that descriptor is closed (closing any descriptor
+// of a file drops the process's POSIX locks on it).
+func createPrivateDB(path string) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		// The umask may have taken more than group/other bits.
+		chErr := f.Chmod(0o600)
+		if cErr := f.Close(); cErr != nil {
+			return fmt.Errorf("statedb: close new database file: %w", cErr)
+		}
+		if chErr != nil {
+			return fmt.Errorf("statedb: chmod new database file: %w", chErr)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("statedb: create: %w", err)
+	}
+	tightenPrivate(path)
+	return nil
+}
+
+// createMu guards createPrivateDB; see there.
+var createMu sync.Mutex
+
+// tightenPrivate sets a regular file that is group- or world-accessible to
+// 0600. It never opens the file: SQLite keeps its locks as POSIX fcntl
+// locks, and closing any other descriptor of the database or its -shm in
+// this process would drop the locks every open connection here holds. So
+// it checks the path with Lstat (a symlink, FIFO or other non-regular file
+// is left alone) and changes the mode by path, only when it is wider than
+// 0600. The path is in agent-deck's own data dir, which only its owner can
+// write, so only the owner could swap the file between Lstat and chmod. Errors are ignored:
+// a file it cannot change keeps working, and the security probe still
+// reports it.
+func tightenPrivate(path string) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 == 0 {
+		return
+	}
+	_ = os.Chmod(path, 0o600)
 }
 
 // OpenReadOnly opens an existing database without creating files, changing
@@ -575,7 +667,12 @@ func (s *StateDB) Migrate() error {
 			cache_read_tokens INTEGER NOT NULL DEFAULT 0,
 			cache_write_tokens INTEGER NOT NULL DEFAULT 0,
 			cost_microdollars INTEGER NOT NULL DEFAULT 0,
-			budget_stop_triggered INTEGER NOT NULL DEFAULT 0
+			budget_stop_triggered INTEGER NOT NULL DEFAULT 0,
+			message_id TEXT NOT NULL DEFAULT '',
+			harness_session_id TEXT NOT NULL DEFAULT '',
+			project_path TEXT NOT NULL DEFAULT '',
+			account TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT ''
 		)
 	`); err != nil {
 		return fmt.Errorf("statedb: create cost_events: %w", err)
@@ -647,6 +744,10 @@ func (s *StateDB) Migrate() error {
 	if err := migrateStatusChanges(tx); err != nil {
 		return err
 	}
+	// Append-only status history (observability): additive, SchemaVersion unchanged.
+	if err := migrateStatusHistory(tx); err != nil {
+		return err
+	}
 	// Last observed substate per session (#3220): additive, SchemaVersion unchanged.
 	if err := migrateSessionSubstates(tx); err != nil {
 		return err
@@ -706,6 +807,16 @@ func (s *StateDB) Migrate() error {
 		// Triggers view (#2702): unit_kind arrived after the first build of the
 		// triggers table; a DB made by that build lacks it.
 		"ALTER TABLE triggers ADD COLUMN unit_kind TEXT NOT NULL DEFAULT ''",
+		// Token tracking for every transcript, not only deck sessions: the
+		// API message id (one row per message, across sessions and accounts),
+		// the harness's own session id, the project (record cwd), the
+		// account (config dir slot) and where the row came from
+		// (transcript|hook). Defaults keep legacy rows as they were.
+		"ALTER TABLE cost_events ADD COLUMN message_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN harness_session_id TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN project_path TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN account TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE cost_events ADD COLUMN source TEXT NOT NULL DEFAULT ''",
 	}
 	for _, stmt := range alterMigrations {
 		if _, err := tx.Exec(stmt); err != nil {
@@ -713,6 +824,30 @@ func (s *StateDB) Migrate() error {
 			if !strings.Contains(err.Error(), "duplicate column") {
 				return fmt.Errorf("statedb: alter migration: %w", err)
 			}
+		}
+	}
+
+	// One row per API message: a forked or resumed transcript repeats the
+	// records of the conversation it came from, and a worker home links its
+	// projects/ back to the account's, so the same message is read twice.
+	// Legacy rows have message_id '' and are not constrained.
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_cost_events_message ON cost_events(message_id) WHERE message_id != ''`); err != nil {
+		return fmt.Errorf("statedb: create cost_events message index: %w", err)
+	}
+	// Rows stored before message_id existed are keyed "<instance>_<message
+	// id>" (Claude ids start "msg_"): give them their message id so a later
+	// transcript sync of the same message finds them instead of adding a
+	// second row. OR IGNORE keeps the first row of a message stored twice.
+	// Count first: Migrate runs on every open.
+	// Once (metadata flag): Migrate runs on every open.
+	var backfilled string
+	if err := tx.QueryRow(`SELECT value FROM metadata WHERE key = ?`, costMessageIDBackfillKey).Scan(&backfilled); err != nil || backfilled == "" {
+		if _, err := tx.Exec(`UPDATE OR IGNORE cost_events SET message_id = substr(id, instr(id, '_msg_') + 1)
+			WHERE message_id = '' AND instr(id, '_msg_') > 0`); err != nil {
+			return fmt.Errorf("statedb: backfill cost_events message_id: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO metadata (key, value) VALUES (?, '1')`, costMessageIDBackfillKey); err != nil {
+			return fmt.Errorf("statedb: record cost_events message_id backfill: %w", err)
 		}
 	}
 
@@ -1389,9 +1524,10 @@ func (s *StateDB) WriteStatus(id, status, tool string) error {
 	observe := loadStatusChangeObserver()
 	if observe == nil {
 		// Only read the prior value when someone listens: the write path
-		// stays one statement for every caller otherwise.
+		// stays one statement for every caller otherwise. Guard against
+		// no-op rewrites so unchanged rows dirty zero WAL pages (#3414).
 		return withBusyRetry(func() error {
-			_, err := s.db.Exec(writeStatusSQL, status, tool, status, status, id)
+			_, err := s.db.Exec(writeStatusSQL+writeStatusChangeGuard, status, tool, status, status, id, status, tool, status)
 			return err
 		})
 	}
@@ -1413,8 +1549,9 @@ func (s *StateDB) WriteStatus(id, status, tool string) error {
 		n, _ := res.RowsAffected()
 		changed = n > 0 && from != status
 		if n == 0 {
-			// Same status: still refresh tool and the acknowledged reset.
-			_, err = s.db.Exec(writeStatusSQL, status, tool, status, status, id)
+			// Same status: only write when tool changed or running needs to
+			// clear an existing acknowledged stamp (skip pure no-op writes).
+			_, err = s.db.Exec(writeStatusSQL+writeStatusChangeGuard, status, tool, status, status, id, status, tool, status)
 		}
 		return err
 	})
@@ -1463,6 +1600,11 @@ const writeStatusSQL = `UPDATE instances
 	     acknowledged_at = CASE WHEN ? = 'running' THEN 0 ELSE acknowledged_at END
 	 WHERE id = ?`
 
+// writeStatusChangeGuard skips the UPDATE when status, tool, and (for running)
+// acknowledged/acknowledged_at already hold the target values, avoiding no-op
+// WAL frames and fsyncs (#3414).
+const writeStatusChangeGuard = ` AND (status IS NOT ? OR tool IS NOT ? OR (? = 'running' AND (acknowledged <> 0 OR acknowledged_at <> 0)))`
+
 // StatusChange is one status row transition written through WriteStatus.
 type StatusChange struct {
 	DBPath      string
@@ -1507,8 +1649,8 @@ func loadStatusChangeObserver() func(StatusChange) {
 func (s *StateDB) WriteAutoNameDescription(id, description string) error {
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(
-			`UPDATE instances SET auto_name_description = ? WHERE id = ?`,
-			description, id,
+			`UPDATE instances SET auto_name_description = ? WHERE id = ? AND auto_name_description IS NOT ?`,
+			description, id, description,
 		)
 		return err
 	})
@@ -1671,16 +1813,23 @@ func (s *StateDB) writeHarnessSessionBinding(id, sessionID, harness string, dete
 			detectedAt = time.Now()
 			detectedUnix = detectedAt.Unix()
 		}
+		idPath := "$." + harness + "_session_id"
+		detectedPath := "$." + harness + "_detected_at"
 		if _, err := tx.Exec(
 			`UPDATE instances
 			   SET tool_data = json_set(
 			         COALESCE(tool_data, '{}'),
 			         ?, ?,
 			         ?, ?)
-			 WHERE id = ?`,
-			"$."+harness+"_session_id", sessionID,
-			"$."+harness+"_detected_at", detectedUnix,
+			 WHERE id = ?
+			   AND (NOT json_valid(COALESCE(tool_data, '{}'))
+			        OR json_extract(COALESCE(tool_data, '{}'), ?) IS NOT ?
+			        OR json_extract(COALESCE(tool_data, '{}'), ?) IS NOT ?)`,
+			idPath, sessionID,
+			detectedPath, detectedUnix,
 			id,
+			idPath, sessionID,
+			detectedPath, detectedUnix,
 		); err != nil {
 			return err
 		}
@@ -1689,7 +1838,7 @@ func (s *StateDB) writeHarnessSessionBinding(id, sessionID, harness string, dete
 				return err
 			}
 		} else if _, err := tx.Exec(
-			`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND harness = ?`,
+			`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND harness = ? AND authoritative <> 0`,
 			id, harness,
 		); err != nil {
 			return err
@@ -1815,14 +1964,16 @@ func (s *StateDB) WriteGenericSessionBinding(id, sessionID, tool, command, locat
 // attach-return) has no save cycle it can rely on to flush the in-memory
 // value before the evidence behind it is gone.
 func (s *StateDB) WriteLastActivityAt(id string, at time.Time) error {
+	unixAt := at.Unix()
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(
 			`UPDATE instances
 			   SET tool_data = json_set(
 			         COALESCE(tool_data, '{}'),
 			         '$.last_activity_at', ?)
-			 WHERE id = ?`,
-			at.Unix(), id,
+			 WHERE id = ?
+			   AND COALESCE(CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.last_activity_at') END, 0) <> ?`,
+			unixAt, id, unixAt,
 		)
 		return err
 	})
@@ -1833,10 +1984,11 @@ func (s *StateDB) WriteLastActivityAt(id string, at time.Time) error {
 // on its own instead of waiting for a full saveInstances that may never run
 // before the TUI exits.
 func (s *StateDB) WriteLastAccessed(id string, at time.Time) error {
+	unixAt := at.Unix()
 	return withBusyRetry(func() error {
 		_, err := s.db.Exec(
-			`UPDATE instances SET last_accessed = ? WHERE id = ?`,
-			at.Unix(), id,
+			`UPDATE instances SET last_accessed = ? WHERE id = ? AND last_accessed <> ?`,
+			unixAt, id, unixAt,
 		)
 		return err
 	})
@@ -1848,7 +2000,13 @@ func (s *StateDB) WriteLastAccessed(id string, at time.Time) error {
 // abort the whole query and silently blank every session's shared status;
 // the json_valid guard turns such a row into a NULL hook_lag instead.
 func (s *StateDB) ReadAllStatuses() (map[string]StatusRow, error) {
-	rows, err := s.db.Query(`SELECT id, status, tool, acknowledged, acknowledged_at,
+	return readAllStatuses(s.db.Query)
+}
+
+// readAllStatuses runs the ReadAllStatuses query through query, so a registry
+// load can read it inside the same read transaction as the rows (#3425 N1).
+func readAllStatuses(query func(string, ...any) (*sql.Rows, error)) (map[string]StatusRow, error) {
+	rows, err := query(`SELECT id, status, tool, acknowledged, acknowledged_at,
 		CASE WHEN json_valid(tool_data) THEN json_extract(tool_data, '$.hook_lag') ELSE NULL END
 		FROM instances`)
 	if err != nil {

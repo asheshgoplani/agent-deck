@@ -16,7 +16,7 @@ l  ├─ ○ gemini-idle gemini                                             │
 m  ├─ ○ pi-idle pi                                                     │
 p  ├─ ◐ claude-i18n claude                                             │ Tab toggle • r rename • d delete • g subgroup
 ss └─ ○ shell-live shell                                               │
-w ▾ remotes/lab (0) · unreachable: host down · poll <age>              │
+w ▾ remotes/lab (0) · offline                                          │
                                                                        │
                                                                        │
                                                                        │

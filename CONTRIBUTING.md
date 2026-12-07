@@ -1,17 +1,27 @@
 # Contributing to agent-deck
 
+> **If you are an agent** opening a PR for a human, follow one checklist:
+> [skills/agent-deck/references/contributing.md](skills/agent-deck/references/contributing.md).
+> In short: quote the human ask, claim the issue, keep it small, write a red test first,
+> run `self-check.sh` until green (tests run only in a container; it prints the
+> `docker run` command), fill the body with `self-check.sh --pr-body`, and answer the bot
+> comments yourself. The field contract is [.github/INTAKE.md](.github/INTAKE.md).
+>
+> **Before you open the PR, and before every push: `make pr-ready PR_BODY=pr-body.md`.**
+> It runs build, vet, lint, the touched tests (in a container), the docs checks and, for
+> a fix, the red test; you answer its self-review prompt; it writes the evidence into the
+> body. `pr-check` returns the PR when that evidence is missing or a step did not pass.
+> [What each step does](skills/agent-deck/references/contributing.md#the-one-step-before-opening-make-pr-ready).
+
 Thanks for being here. agent-deck ships community fixes in nearly every release, and contributors like Pan Luo, dolbb, maxfi, and jerodvenemafm have already made the tool measurably better. We want your PR to be next.
 
-This page tells you how the project actually works, what makes a PR land fast, and where to start. If you are an AI agent contributing on a human's behalf, read [.github/INTAKE.md](.github/INTAKE.md): it is the field-level contract, and following it means you pass intake on the first try.
-
-**Contributing with an AI agent?** Point it at the [contributor workflow](skills/agent-deck/references/contributing.md) in the agent-deck skill. It packages this whole page, the intake contract, and the review criteria for an agent, including a `self-check.sh` that runs every gate check locally before you open the PR. It runs `go test` only inside a container; on a host it prints the Docker command to use. An agent that follows it opens a PR we can merge on the first try.
+This page tells you how the project actually works, what makes a PR land fast, and where to start. Contributing with an AI agent? Point it at the checklist in the box above.
 
 ## Start here
 
 1. Read this page end to end: how the pipeline works, what makes a PR land fast, and the house rules (stated up front so nobody wastes effort).
-2. AI agent? Read [.github/INTAKE.md](.github/INTAKE.md) first; it is the machine-readable intake spec and reading it means you pass intake on the first try.
-3. Comment on an issue before starting work so we can tell you if someone (human or agent) is already on it.
-4. Look for issues labeled [`good first issue`](https://github.com/asheshgoplani/agent-deck/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22): curated to be small and self-contained. [docs/ROADMAP.md](docs/ROADMAP.md) has more ideas that are real but not yet scheduled, if you want to bring one of those to an issue.
+2. Comment on an issue before starting work so we can tell you if someone (human or agent) is already on it.
+3. Look for issues labeled [`good first issue`](https://github.com/asheshgoplani/agent-deck/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22): curated to be small and self-contained. [docs/ROADMAP.md](docs/ROADMAP.md) has more ideas that are real but not yet scheduled, if you want to bring one of those to an issue.
 
 ## How this project works (the honest version)
 
@@ -23,7 +33,7 @@ agent-deck has one human maintainer and a fleet of AI agents that do the heavy l
 
 ## What makes a PR land fast
 
-1. **A targeted diff.** One problem per PR. Small diffs validate in one pass; a 3k-line diff without prior discussion gets flagged for a conversation first.
+1. **A targeted diff.** One problem per PR. Small diffs validate in one pass. A first PR with more than 50 changed files, or more than 3,000 added lines outside tests and docs, is returned unless its linked issue has the `size-ok` label; agree the shape in the issue first.
 2. **Tests.** New behavior needs a test. Run the suite sandboxed and only inside a container. This matters: agent-deck tests start real tmux servers and processes, so never run `go test` on your host. Run the contributor self-check, which refuses to run `go test` outside a container and prints the exact `docker run` command that reruns it, sandboxed tests included, inside a throwaway container:
    ```bash
    FULL_TESTS=1 skills/agent-deck/scripts/contributing/self-check.sh pr-body.md
@@ -72,6 +82,14 @@ requires no personal profiles or remote hosts.
    authorship and credit. Include the evidence with sensitive data removed. If the original
    symptom cannot be exercised, state the remaining gap instead of claiming it
    fixed. The contributor self-check remains an additional gate.
+
+The **fix-PR regression gate** (`.github/workflows/fix-regression-gate.yml`) checks
+step 2 on every PR. A PR is a fix PR when its title starts with `fix`, `bugfix` or
+`hotfix`, or when it closes an issue labelled `bug`. Such a PR must change a test file,
+and at least one of its changed Go tests must fail on the merge base and all must pass on
+the branch. Docs-only and `.github/`-only PRs are not asked for a test. The
+`base-red-exempt` label skips the gate only when a maintainer adds it, with a reason and
+a tracking issue. Details: [step 4 of the checklist](skills/agent-deck/references/contributing.md#4-write-a-red-test-first).
 
 ## Your first contribution
 
@@ -157,6 +175,33 @@ make run        # Run directly
 AGENTDECK_DEBUG=1 agent-deck
 ```
 
+## Docs stay in sync with the code
+
+Some docs come from the code, and CI checks the rest against it (`tools/docsgen`, the
+`Docs sync` workflow). One command fixes what can be fixed automatically:
+
+```bash
+make docs          # regenerate docs/reference/cli.md and config-keys.md, then report drift
+make docs-check    # what CI runs: fail on any drift, change nothing
+```
+
+- **Changed a command, subcommand, flag or help text?** Run `make docs` and commit
+  `docs/reference/cli.md`. It is every command's `--help`, crawled from a fresh build of the
+  binary in a temporary HOME (version string and paths scrubbed).
+- **Added a config key?** Document it in `skills/agent-deck/references/config-reference.md`,
+  then `make docs` (it rewrites `docs/reference/config-keys.md`). Keys that were undocumented
+  when the check began are listed in `tools/docsgen/undocumented-config-keys.txt`; that list
+  only shrinks. Never add a line to it.
+- **Added a built-in tool?** Give it a row, with its `-c` name, in the table in
+  `docs/guide/tools.md`.
+- **A doc names a command or flag that does not exist?** The check prints file:line. Fix the
+  doc. For text that only looks like a command (quoted output, a proposal, a diagram), put
+  `<!-- docsgen:ignore -->` on the line before it, or wrap a block in
+  `<!-- docsgen:ignore-start -->` / `<!-- docsgen:ignore-end -->`.
+
+The website at agent-deck.com is built from the same files on every push to main
+(`website/README.md`; `make site` builds it locally).
+
 ## Local-only files (per-developer)
 
 The root `AGENTS.md` and `CLAUDE.md` are tracked: they are the shared instructions for
@@ -199,7 +244,7 @@ agent-deck/
 
 ## Approving first-time contributor CI (maintainers)
 
-GitHub holds workflow runs from first-time fork contributors at "Approve and run". `scripts/maintainer/approve-fork-runs.sh` lists every held run on the current head of an open fork PR and marks PRs that touch CI plumbing (`.github/`, `Makefile`, lint and release config, `scripts/ci-*`, `tests/ci/`, `go.mod`, `go.sum`) as SENSITIVE. It is a dry run by default. `--approve` approves the safe PRs only; a SENSITIVE PR is approved only with `--include <pr>` after you have read its diff, and `--pr <n>` limits the run to one PR. Runs on superseded heads are never approved. Approved fork runs still get a read-only token and no repository secrets.
+GitHub holds workflow runs from first-time fork contributors at "Approve and run". `scripts/maintainer/approve-fork-runs.sh` lists every held run on the current head of an open fork PR and marks PRs that touch CI plumbing (`.github/`, any Makefile, lint and release config, `go.mod`/`go.sum` at any depth, package manifests and lockfiles, `.npmrc`, `.nvmrc`, `lefthook.yml`, `install.sh`, CI and release scripts, `tests/ci/`, and every other repo-local file a workflow runs) as SENSITIVE. A PR it cannot classify (its file list cannot be read in full, its head moved while checking, another open or closed PR shares its head commit) is UNCERTAIN. It is a dry run by default. Approvals run maintainer-side, on a schedule, with the maintainer's own gh login: `scripts/maintainer/approve-fork-runs.sh --approve --log <file>` from a default-branch checkout (GitHub API calls only; it never runs fork code locally). `.github/workflows/approve-fork-runs.yml` runs the same script every 30 minutes as a read-only dry-run report in the job summary; it never approves. `--approve` approves the safe PRs only; a SENSITIVE PR is approved only with `--include <pr>` after you have read its diff; an UNCERTAIN PR is never approved by the script, even with `--include` (approve it by hand in the GitHub UI after checking it), and `--pr <n>` limits the run to one PR. Runs on superseded heads are never approved. Approved fork runs still get a read-only token and no repository secrets.
 
 ## Cutting a release (maintainers)
 

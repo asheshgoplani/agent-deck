@@ -1,4 +1,4 @@
-.PHONY: bench-fleet bench-ops build run install install-user uninstall uninstall-user clean dev release-ready changelog-release release-local dist-local test test-perf bench fmt lint ci css tools css-verify test-web test-web-unit test-web-e2e test-web-install goldens-update verify-docker
+.PHONY: pr-ready bench-fleet bench-ops build run install install-user uninstall uninstall-user clean dev release-ready changelog-release release-local dist-local test test-perf bench fmt lint ci css tools css-verify test-web test-web-unit test-web-e2e test-web-install goldens-update verify-docker docs docs-check site
 
 BINARY_NAME=agent-deck
 BUILD_DIR=./build
@@ -183,6 +183,13 @@ bench-fleet:
 fmt:
 	go fmt ./...
 
+# Contributor pre-PR kit: build, vet, lint, the touched packages' tests (in a
+# container), docs sync, a red test for fixes and your agent's self-review.
+# With PR_BODY=<file> it writes the evidence pr-check reads into that body.
+#   make pr-ready PR_BODY=pr-body.md
+pr-ready:
+	./skills/agent-deck/scripts/contributing/pr-ready.sh $(if $(PR_BODY),--pr-body "$(PR_BODY)")
+
 # Lint
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run
@@ -316,3 +323,22 @@ visual-check:
 visual-check-golden:
 	@if [ -z "$(VISUALCHECK_BINARY)" ]; then go build $(LDFLAGS) -o build/agent-deck ./cmd/agent-deck; fi
 	UPDATE_GOLDEN=1 go run ./tools/visualcheck "$(or $(VISUALCHECK_BINARY),build/agent-deck)"
+
+# Docs that come from the code (tools/docsgen): the CLI reference from every
+# command's --help and the config key index from UserConfig. `docs` rewrites
+# them and reports hand-written docs that drifted; `docs-check` is what CI runs.
+docs:
+	go run ./tools/docsgen
+
+docs-check:
+	go run ./tools/docsgen -check
+
+# Build agent-deck.com into build/site/public. Hugo is pinned and
+# sha256-checked by scripts/install-hugo.sh on Linux; on macOS use
+# `brew install hugo`. Preview: hugo server --source build/site/src
+HUGO ?= $(shell scripts/install-hugo.sh build/bin >/dev/null 2>&1 && echo build/bin/hugo || echo hugo)
+site:
+	rm -rf build/site
+	go run ./tools/docsgen -site build/site/src
+	$(HUGO) --source build/site/src --destination "$(CURDIR)/build/site/public" --minify --panicOnWarning
+	python3 scripts/check-site-links.py build/site/public

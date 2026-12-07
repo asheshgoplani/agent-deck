@@ -16,7 +16,7 @@ const frameAncestorsNone = "frame-ancestors 'none'"
 //
 // It wraps the whole handler chain so error responses (421, 404) are covered
 // too. Handlers that set their own Content-Security-Policy replace this one
-// and must include frame-ancestors 'none' themselves (see fileLinkCSP).
+// and must include frame-ancestors 'none' themselves (see fileLinkCSP, pageCSP).
 func frameProtect(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

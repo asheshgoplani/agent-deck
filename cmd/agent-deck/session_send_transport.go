@@ -316,9 +316,14 @@ func performSend(
 		}
 		defer lock.Release()
 	}
-	// A guarded send must use the pane transport: the socket has no
-	// keystroke boundary at which to inspect the current input prompt.
-	if tun.requireInputPrompt {
+	// A guarded send uses the pane transport: the socket has no keystroke
+	// boundary at which to inspect the current input prompt. A wake line
+	// (tun.guardTypedLegOnly, issue #3389) is the exception: over the socket
+	// it joins Claude's own queue and never enters the composer or a menu,
+	// so with send_transport = "auto" it goes there like any other send, and
+	// every route below that types (no socket, a refusal at write time, a
+	// tmux pin or no opt-in) still carries the guard in tun.
+	if tun.requireInputPrompt && !tun.guardTypedLegOnly {
 		return runTmuxSend(tmuxTarget, inst, message, noWait, tun, reasonConfigPinnedTmux)
 	}
 	transport, fallbackReason, target := chooseSendTransport(transportInputs{

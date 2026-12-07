@@ -6,6 +6,8 @@
 
 **Works on:** macOS, Linux, Windows (WSL)
 
+**Windows:** [install WSL](https://learn.microsoft.com/en-us/windows/wsl/install) first, then run the command below inside WSL, not in PowerShell or Command Prompt.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/asheshgoplani/agent-deck/main/install.sh | bash
 ```
@@ -47,6 +49,7 @@ See [Troubleshooting](../../skills/agent-deck/references/troubleshooting.md#unin
 <details>
 <summary>Shell completion</summary>
 
+<!-- docsgen:ignore: the next line quotes output or keys, not a command -->
 `agent-deck completion <bash|zsh|fish>` prints a completion script for commands and subcommands (`agent-deck se<Tab>` → `session`, `agent-deck session st<Tab>` → `start`/`stop`), plus live resource names where it matters — `agent-deck remote update <Tab>` offers your configured remotes, `agent-deck session set-parent <Tab> <Tab>` offers session titles at both positions, and `agent-deck -p <Tab>` offers your profiles.
 
 ```bash

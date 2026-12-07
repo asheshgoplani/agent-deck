@@ -404,19 +404,20 @@ func handleSessionSend(profile string, args []string) {
 	}
 	needsReady := !*noWait && !busyAcceptsInput
 	waitAgentReady := func(d time.Duration) error {
-		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, send.PromptGates{
-			ClaudeComposer:      session.IsClaudeCompatible(inst.Tool),
-			CodexPrompt:         session.IsCodexCompatible(inst.Tool),
-			AntigravityComposer: session.IsAntigravityCompatible(inst.Tool),
-		})
+		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, sendReadyGates(inst.Tool, *requireInputPrompt))
 	}
 	var acceptanceGuard *codexAcceptanceGuard
 	failReady := func(err error) {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
 		}
-		telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
-		out.Error(fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation)
+		msg, code, data := readyFailure(inst.Title, inst.ID, err)
+		if data == nil {
+			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
+			out.Error(msg, code)
+		} else {
+			out.ErrorWithData(msg, code, data)
+		}
 		exitCLI(1)
 	}
 	readyWaited := false
@@ -1437,6 +1438,12 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
 	requireInputPrompt bool
+	// guardTypedLegOnly lets a guarded send take the Claude messaging
+	// socket when send_transport selects it (issue #3389): the guard then
+	// covers only the typed leg, which a socket refusal still falls back to.
+	// Set only for agent-deck's own wake lines (machineWakeSend); a guarded
+	// send anyone else runs keeps the tmux transport.
+	guardTypedLegOnly bool
 	// guardHold bounds the #1409 hold-and-retry phase: how long an automated
 	// send waits for a non-empty operator draft to clear on its own before
 	// refusing delivery while preserving it.
@@ -1467,6 +1474,7 @@ func sendTuning(noWait, requireInputPrompt bool) sendExecTuning {
 		tun = noWaitSendTuning()
 	}
 	tun.requireInputPrompt = requireInputPrompt
+	tun.guardTypedLegOnly = requireInputPrompt && machineWakeSend()
 	return tun
 }
 
@@ -1517,7 +1525,7 @@ func noWaitSendTuning() sendExecTuning {
 //
 // Steps 1 and 4 are Claude-only: non-Claude tools gate readiness upstream.
 // Step 2 runs for every tool whose composer agent-deck can read: Claude, and
-// Codex since issue #2536 (composerDraftReaderFor).
+// Codex-compatible tools since issue #2536 (composerDraftReaderFor).
 func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun sendExecTuning) (sendDeliveryResult, error) {
 	res := sendDeliveryResult{}
 	if tun.requireInputPrompt {
@@ -1613,13 +1621,15 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 
 // composerDraftReaderFor returns the composer-draft reader for tool and
 // whether the composer-draft guard (issue #1409) applies to it at all. Claude
-// tools read Claude's composer; Codex reads its last "›" cell (issue #2536).
+// tools read Claude's composer; Codex reads its last "›" cell (issue #2536),
+// and so does a custom compatible_with = "codex" tool: it runs the same Codex
+// TUI, and a conductor of that tool is woken by typed wakes (PR #3323 gap).
 // Other tools have no introspectable composer and stay unguarded.
 func composerDraftReaderFor(tool string) (send.ComposerDraftReader, bool) {
 	switch {
 	case session.IsClaudeCompatible(tool):
 		return send.ComposerDraft, true
-	case tool == "codex":
+	case session.IsCodexCompatible(tool):
 		return send.CodexComposerDraft, true
 	}
 	return nil, false
@@ -2075,4 +2085,34 @@ func streamSessionSend(inst *session.Instance, sessionRef, profile string, turnI
 	}
 
 	return session.StreamTranscript(ctx, jsonlPath, resolvedInst.ClaudeSessionID, sentAt, os.Stdout, cfg)
+}
+
+// sendReadyGates are the readiness gates `session send` waits on. A guarded
+// send (--require-input-prompt) refuses an open Codex menu at once
+// (send.ErrMenuOpen) instead of waiting for the operator to answer it, as it
+// did before the wait learned to hold back at Codex dialogs (#3463, review
+// F1 on #3469). The launch kickoff keeps waiting.
+func sendReadyGates(tool string, requireInputPrompt bool) send.PromptGates {
+	return send.PromptGates{
+		ClaudeComposer:      session.IsClaudeCompatible(tool),
+		CodexPrompt:         session.IsCodexCompatible(tool),
+		AntigravityComposer: session.IsAntigravityCompatible(tool),
+		RefuseOpenMenu:      requireInputPrompt,
+	}
+}
+
+// readyFailure is how `session send` reports a failed readiness wait. A menu
+// refusal (send.ErrMenuOpen) is a definitive non-delivery: delivery
+// menu_open and "no keys typed", which the send queue retries. Anything else
+// is a plain timeout with no delivery data (nil data).
+func readyFailure(title, id string, err error) (msg, code string, data map[string]interface{}) {
+	if errors.Is(err, send.ErrMenuOpen) {
+		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed,
+			map[string]interface{}{
+				"delivery":      deliveryMenuOpen,
+				"session_id":    id,
+				"session_title": title,
+			}
+	}
+	return fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation, nil
 }

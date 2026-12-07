@@ -228,6 +228,34 @@ func cleanLocal(name string) (string, error) {
 	return cleaned, nil
 }
 
+// EffectiveConfigPathIn is EffectiveConfigPath for a process started with
+// XDG_CONFIG_HOME set to configHome ("" or a relative value counts as
+// unset, as xdgDir does) and HOME set to home, such as the update timer's
+// run: the XDG path when it exists, else the legacy one when that exists,
+// else the XDG path.
+func EffectiveConfigPathIn(name, configHome, home string) (string, error) {
+	base := filepath.Base(name)
+	dir := filepath.Join(home, ".config", AppDirName)
+	if v := strings.TrimSpace(configHome); v != "" && filepath.IsAbs(v) {
+		dir = filepath.Join(v, AppDirName)
+	}
+	xdgPath := filepath.Join(dir, base)
+	legacyPath := filepath.Join(home, ".agent-deck", base)
+	for _, p := range []string{xdgPath, legacyPath} {
+		if err := ensureSafeForTest(p); err != nil {
+			return "", err
+		}
+		ok, err := statExists(p)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return p, nil
+		}
+	}
+	return xdgPath, nil
+}
+
 func EffectiveConfigPath(name string) (string, error) {
 	configDir, err := ConfigDir()
 	if err != nil {

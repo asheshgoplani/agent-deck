@@ -243,7 +243,7 @@ func usageFeedWarnings(depth, settingsBytes int) []string {
 // nested wrapper is collapsed, so the damaged file can still be inspected.
 func backupSettingsBeforeRepair(configDir string, data []byte) (string, error) {
 	backup := filepath.Join(configDir, usageFeedSettingsBackupPrefix+time.Now().Format("20060102-150405"))
-	if err := atomicfile.WriteFile(backup, data, 0o600); err != nil {
+	if err := atomicfile.WritePrivate(backup, data); err != nil {
 		return "", fmt.Errorf("write %s: %w", backup, err)
 	}
 	return backup, nil
@@ -372,7 +372,7 @@ func InstallUsageFeed(configDir, slot string) (bool, error) {
 	if bytes.Equal(finalData, data) {
 		return false, nil
 	}
-	if err := atomicfile.WriteFile(settingsPath, finalData, 0o644); err != nil {
+	if err := atomicfile.WritePrivate(settingsPath, finalData); err != nil {
 		return false, fmt.Errorf("write settings.json: %w", err)
 	}
 	sessionLog.Info("claude_usage_feed_installed", slog.String("config_dir", configDir), slog.String("slot", slot))
@@ -424,7 +424,7 @@ func RemoveUsageFeed(configDir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("marshal settings: %w", err)
 	}
-	if err := atomicfile.WriteFile(settingsPath, finalData, 0o644); err != nil {
+	if err := atomicfile.WritePrivate(settingsPath, finalData); err != nil {
 		return false, fmt.Errorf("write settings.json: %w", err)
 	}
 	if restored {

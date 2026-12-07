@@ -19,7 +19,7 @@ name: PR Intake Gate
 # a checkout of the head ref here.
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] must label and comment on fork PRs; metadata only, never checks out or runs PR code, reads the PR body as data in JS
     # synchronize/reopened matter because the ruleset requires `intake` on the
     # CURRENT tip: without them, any PR whose last event was a push could never
     # satisfy the merge gate (observed on real PRs blocked indefinitely).
@@ -30,14 +30,23 @@ permissions:
   pull-requests: write
   issues: write
 
+# Bot body edits (CodeRabbit rewrites its summary into the PR body) were 29%
+# of intake runs and never change what a human wrote. Those `edited` events
+# are skipped below. They get their own concurrency group, so a skipped
+# bot-edit run can never cancel an in-flight run for a real event (a push or a
+# human edit) on the same PR. Skipping is safe here: intake is a required
+# check that always reports green, a bot edit does not move the head sha, and
+# the run for that sha (opened/synchronize/human edit) has already reported.
 concurrency:
-  group: pr-intake-${{ github.event.pull_request.number }}
+  group: pr-intake-${{ github.event.pull_request.number }}${{ (github.event.action == 'edited' && github.event.sender.type == 'Bot') && '-bot-edit' || '' }}
   cancel-in-progress: true
 
 jobs:
   intake:
     runs-on: ubuntu-latest
-    if: github.event.pull_request.draft == false
+    if: >-
+      github.event.pull_request.draft == false &&
+      !(github.event.action == 'edited' && github.event.sender.type == 'Bot')
     timeout-minutes: 10
     steps:
       - name: Evaluate intake contract
@@ -228,8 +237,10 @@ jobs:
             const existing = await github.paginate(github.rest.issues.listComments, {
               owner, repo, issue_number: number, per_page: 100,
             });
+            // Only our own comment: any app can post a Bot comment that carries
+            // the marker, so match the Actions bot login exactly, not any Bot.
             const mine = existing.find(c => (c.body || '').includes(MARKER) &&
-              (c.user.type === 'Bot' || c.user.login === 'github-actions[bot]'));
+              c.user && c.user.login === 'github-actions[bot]' && c.user.type === 'Bot');
 
             if (mine) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body: comment });

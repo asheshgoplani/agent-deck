@@ -16,7 +16,7 @@ SESSIONS                                                               │ PREVI
    ├─ ○ pi-idle pi                                                     │ ───────────────────────────────────────────────────────── Output ─────────────────────────────────────────────────────────
    ├─ ◐ claude-i18n claude                                             │ ╭────────────────────────────────────────────────────────╮
    └─ ○ shell-live shell                                               │ │                                                        │
-  ▾ remotes/lab (0) · unreachable: host down · poll <age>              │ │  Switch session                                        │
+  ▾ remotes/lab (0) · offline                                          │ │  Switch session                                        │
                                                                        │ │                                                        │
                                                                        │ │    ○ gemini-idle (gemini)                              │
                                                                        │ │    ○ opencode-idle (opencode)                          │

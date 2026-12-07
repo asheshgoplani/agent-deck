@@ -215,12 +215,6 @@ type SSEGroupEvent struct {
 	Group     *MenuGroup `json:"group"`
 }
 
-// SSEGroupDeleteEvent is emitted on group:deleted events.
-type SSEGroupDeleteEvent struct {
-	EventType string `json:"eventType"`
-	Path      string `json:"path"`
-}
-
 // SSECostEvent is emitted on cost:updated events.
 type SSECostEvent struct {
 	EventType string  `json:"eventType"`

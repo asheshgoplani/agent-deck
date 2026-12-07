@@ -113,7 +113,13 @@ func TestMainWiresTheTerminalResets(t *testing.T) {
 			}
 		case *ast.BlockStmt:
 			for i, st := range x.List {
-				if i > 0 && strings.Contains(nodeSource(t, fset, st), "p.Run()") &&
+				// #3412: main runs the TUI as
+				// runWithForkChildStderrDiverted(start, p.Run), which calls
+				// p.Run after diverting fd 2 and starting the workers.
+				src := nodeSource(t, fset, st)
+				runsTUI := strings.Contains(src, "p.Run()") ||
+					(strings.Contains(src, "runWithForkChildStderrDiverted(") && strings.Contains(src, "p.Run)"))
+				if i > 0 && runsTUI &&
 					strings.Contains(nodeSource(t, fset, x.List[i-1]), "tuiRunning.Store(true)") {
 					runningBeforeRun = true
 				}

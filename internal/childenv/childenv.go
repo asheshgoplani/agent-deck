@@ -38,7 +38,8 @@ const (
 )
 
 // FilterEnv returns env with every TELEGRAM_* var, any inherited
-// CLAUDE_CONFIG_DIR and any inherited CLAUDE_JOB_DIR removed. If
+// CLAUDE_CONFIG_DIR, any inherited CLAUDE_JOB_DIR and every MallocStackLogging*
+// var (#3412) removed. If
 // childConfigDir is non-empty, a single CLAUDE_CONFIG_DIR=<childConfigDir> is
 // appended so the child is pinned to its own config dir. The input slice is
 // not mutated.
@@ -52,6 +53,9 @@ func FilterEnv(env []string, childConfigDir string) []string {
 			continue
 		}
 		if strings.HasPrefix(kv, claudeJobDirPrefix) { // #2683: never inherit a bg job marker
+			continue
+		}
+		if isMallocStackLoggingEntry(kv) { // #3412: per-fork libmalloc spam on macOS
 			continue
 		}
 		out = append(out, kv)
@@ -92,14 +96,15 @@ func ForLaunch(childConfigDir string) []string {
 
 // SelfReexecFilter returns env for agent-deck re-executing itself to finish
 // the caller's own command in a detached child (#2897): env with
-// CLAUDE_JOB_DIR (#2683) and every variable named in drop removed. It keeps
+// CLAUDE_JOB_DIR (#2683), every MallocStackLogging* var (#3412) and every
+// variable named in drop removed. It keeps
 // TELEGRAM_* and CLAUDE_CONFIG_DIR on purpose: the child is the same command,
 // not a worker, and must see what its parent saw. The input is not mutated.
 func SelfReexecFilter(env []string, drop ...string) []string {
 	out := make([]string, 0, len(env))
 next:
 	for _, kv := range env {
-		if strings.HasPrefix(kv, claudeJobDirPrefix) {
+		if strings.HasPrefix(kv, claudeJobDirPrefix) || isMallocStackLoggingEntry(kv) { // #2683, #3412
 			continue
 		}
 		for _, name := range drop {

@@ -125,6 +125,8 @@ func handleSession(profile string, args []string) {
 		handleSessionContext(profile, args[1:])
 	case "children":
 		handleSessionChildren(profile, args[1:])
+	case "wait":
+		handleSessionWait(profile, args[1:])
 	case "ownership":
 		handleSessionOwnership(profile, args[1:])
 	case "window":
@@ -187,6 +189,7 @@ func printSessionHelp() {
 	fmt.Println("  output <id>             Get the last response from a session")
 	fmt.Println("  context [id]            Show what is loaded into the agent's context, ranked by cost")
 	fmt.Println("  children [id]           List sub-sessions with status + last completion")
+	fmt.Println("  wait <id>...            Wait for sessions to record a completion (ledger, not the pane; any session, parent or not)")
 	fmt.Println("  ownership <cmd> <id>    Inspect/reconcile the processes a session owns (#1873)")
 	fmt.Println("  window close <id> <window> --yes  Kill one tmux window in a session (CLI parity for the TUI's window-row 'd')")
 	fmt.Println("  search <query>          Search message content across Claude sessions")
@@ -451,6 +454,14 @@ func handleSessionFork(profile string, args []string) {
 			exitCLI(1)
 		}
 		wtBranch = wtSettings.ApplyBranchPrefix(wtBranch)
+		// The branch reaches git (and jj) as a bare positional and is stored
+		// as the fork's worktree branch, which finish later merges and
+		// deletes; refuse one git would read as an option, even when it
+		// already exists (a clone can check one out).
+		if err := git.ValidateBranchName(wtBranch); err != nil {
+			out.Error(fmt.Sprintf("invalid branch name: %v", err), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
 
 		// Destination gate (BUG-01/08). With-state forks create a NEW branch
 		// anchored at the parent's HEAD, so they must refuse any pre-existing
@@ -574,7 +585,7 @@ func handleSessionFork(profile string, args []string) {
 						cleanupErrs = append(cleanupErrs, fmt.Sprintf("worktree remove failed: %v", rmErr))
 					}
 					if createdBranch {
-						if brErr := exec.Command("git", "-C", repoRoot, "branch", "-D", wtBranch).Run(); brErr != nil {
+						if brErr := exec.Command("git", "-C", repoRoot, "branch", "-D", "--", wtBranch).Run(); brErr != nil {
 							cleanupErrs = append(cleanupErrs, fmt.Sprintf("branch delete failed: %v", brErr))
 						}
 					}
