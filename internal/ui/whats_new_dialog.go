@@ -1048,9 +1048,10 @@ func (h *Home) maybeShowWhatsNew() {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this WhatsNewDialog keeps, after a live theme switch.
-func (d *WhatsNewDialog) restylePlaceholders() {
+func (d *WhatsNewDialog) restylePlaceholders() tea.Cmd {
 	if d == nil {
-		return
+		return nil
 	}
 	restyleTextInput(&d.comment)
+	return nil
 }

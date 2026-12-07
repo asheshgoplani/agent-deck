@@ -3,6 +3,7 @@ package ui
 import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -34,28 +35,30 @@ func restyleTextInput(ti *textinput.Model) {
 
 // restyleTextarea re-applies the placeholder colour after a live theme
 // switch and re-points the active style at the updated copy, keeping the
-// current focus state.
-func restyleTextarea(ta *textarea.Model) {
+// current focus state. Focus restarts the cursor blink, so a focused textarea
+// returns the blink command for the caller to run.
+func restyleTextarea(ta *textarea.Model) tea.Cmd {
 	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	if ta.Focused() {
-		ta.Focus()
-	} else {
-		ta.Blur()
+		return ta.Focus()
 	}
+	ta.Blur()
+	return nil
 }
 
 // restylePlaceholders re-applies the placeholder colour to every input Home
-// keeps for the whole session, after InitTheme switches the palette live.
-// Inputs built when their dialog opens (ask, edit session) start fresh.
-func (h *Home) restylePlaceholders() {
-	restyleTextarea(&h.notesEditor)
-	for _, d := range []interface{ restylePlaceholders() }{
+// holds, after InitTheme switches the palette live, and returns the cursor
+// blink commands of focused textareas.
+func (h *Home) restylePlaceholders() tea.Cmd {
+	cmds := []tea.Cmd{restyleTextarea(&h.notesEditor)}
+	for _, d := range []interface{ restylePlaceholders() tea.Cmd }{
 		h.search, h.globalSearch, h.newDialog, h.groupDialog, h.forkDialog,
-		h.editPathsDialog, h.setupWizard, h.promptInputDialog,
-		h.worktreeFinishDialog, h.feedbackDialog, h.reportDialog,
-		h.whatsNewDialog, h.zoxidePicker, h.todosPanel,
+		h.editPathsDialog, h.editSessionDialog, h.askDialog, h.setupWizard,
+		h.promptInputDialog, h.worktreeFinishDialog, h.feedbackDialog,
+		h.reportDialog, h.whatsNewDialog, h.zoxidePicker, h.todosPanel,
 	} {
-		d.restylePlaceholders()
+		cmds = append(cmds, d.restylePlaceholders())
 	}
+	return tea.Batch(cmds...)
 }

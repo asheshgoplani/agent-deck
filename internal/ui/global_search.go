@@ -766,9 +766,10 @@ func humanBytes(n int64) string {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this GlobalSearch keeps, after a live theme switch.
-func (gs *GlobalSearch) restylePlaceholders() {
+func (gs *GlobalSearch) restylePlaceholders() tea.Cmd {
 	if gs == nil {
-		return
+		return nil
 	}
 	restyleTextInput(&gs.input)
+	return nil
 }

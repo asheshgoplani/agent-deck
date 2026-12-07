@@ -836,12 +836,14 @@ func (d *ReportDialog) View() string {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this ReportDialog keeps, after a live theme switch.
-func (d *ReportDialog) restylePlaceholders() {
+func (d *ReportDialog) restylePlaceholders() tea.Cmd {
 	if d == nil {
-		return
+		return nil
 	}
 	restyleTextInput(&d.title)
-	restyleTextarea(&d.what)
-	restyleTextarea(&d.expected)
-	restyleTextarea(&d.steps)
+	return tea.Batch(
+		restyleTextarea(&d.what),
+		restyleTextarea(&d.expected),
+		restyleTextarea(&d.steps),
+	)
 }

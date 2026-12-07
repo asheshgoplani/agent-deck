@@ -667,3 +667,13 @@ func (h *Home) canShowAsk(now time.Time) bool {
 		!h.hasModalVisible() && h.width >= minTerminalWidth && h.height >= minTerminalHeight &&
 		now.Sub(h.lastUserInputTime) >= askTypingGuard
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs Show built, so an open dialog follows a live theme switch.
+func (d *AskDialog) restylePlaceholders() tea.Cmd {
+	if d == nil {
+		return nil
+	}
+	restyleTextInput(&d.input)
+	return nil
+}

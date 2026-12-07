@@ -521,9 +521,10 @@ func (d *EditPathsDialog) renderSuggestionsDropdown() string {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this EditPathsDialog keeps, after a live theme switch.
-func (d *EditPathsDialog) restylePlaceholders() {
+func (d *EditPathsDialog) restylePlaceholders() tea.Cmd {
 	if d == nil {
-		return
+		return nil
 	}
 	restyleTextInput(&d.pathInput)
+	return nil
 }

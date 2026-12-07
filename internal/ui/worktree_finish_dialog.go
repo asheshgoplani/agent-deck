@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -412,9 +413,10 @@ func (d *WorktreeFinishDialog) viewConfirm(titleStyle, labelStyle, errStyle, foo
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this WorktreeFinishDialog keeps, after a live theme switch.
-func (d *WorktreeFinishDialog) restylePlaceholders() {
+func (d *WorktreeFinishDialog) restylePlaceholders() tea.Cmd {
 	if d == nil {
-		return
+		return nil
 	}
 	restyleTextInput(&d.targetInput)
+	return nil
 }

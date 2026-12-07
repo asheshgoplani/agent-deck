@@ -4314,11 +4314,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			os.Setenv("COLORFGBG", "0;15")
 		}
 		InitTheme(theme)
-		h.restylePlaceholders()
+		restyleCmd := h.restylePlaceholders()
 		h.propagateThemeToSessions()
 		// IMPORTANT: Re-issue listener to keep watching for theme changes.
 		// Without this, the watcher silently disconnects.
-		return h, tea.Batch(listenForThemeChange(h.themeWatcher), tea.ClearScreen)
+		return h, tea.Batch(listenForThemeChange(h.themeWatcher), tea.ClearScreen, restyleCmd)
 
 	case storageChangedMsg:
 		uiLog.Debug("reload_storage_changed", slog.String("profile", h.profile), slog.Int("instances", len(h.instances)))
@@ -5355,7 +5355,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				h.stopThemeWatcher()
 				resolvedTheme := session.ResolveTheme()
 				InitTheme(resolvedTheme)
-				h.restylePlaceholders()
+				restyleCmd := h.restylePlaceholders()
 				h.propagateThemeToSessions()
 				var themeCmd tea.Cmd
 				if config.Theme == "system" {
@@ -5367,10 +5367,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					h.newDialog.SetDefaultTool(defaultTool)
 				}
 
-				if themeCmd != nil {
-					return h, tea.Batch(themeCmd, tea.ClearScreen)
-				}
-				return h, tea.ClearScreen
+				return h, tea.Batch(themeCmd, tea.ClearScreen, restyleCmd)
 			}
 			return h, cmd
 		}
