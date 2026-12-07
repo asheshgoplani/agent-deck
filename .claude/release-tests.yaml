@@ -212,6 +212,7 @@ tests:
   manual: false
   run:
     command: go test ./internal/ui/ -run TestCSIuReader_UnderscorePreserved -count=1 -v
+    expected: pass
 - id: fix-615-session-show-channels
   added: '2026-04-16'
   task: fix-615
@@ -2048,6 +2049,237 @@ tests:
   manual: false
   run:
     command: cd scripts/watchdog && python3 -m unittest test_watchdog.TestWaitingTooLong.test_live_mode_invokes_session_send -v
+    expected: pass
+- id: status-history-wal-frames-per-change
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryWALFramesPerStatusChangeWithinBudget
+  purpose: "a status change with status_history adds at most 2 WAL pages over the same write without it (v1.16.44 added about 4.3: table leaf, two index leaves, sqlite_sequence); keeps the #3414 disk-churn fix"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryWALFramesPerStatusChangeWithinBudget -count=1 -v
+    expected: pass
+- id: status-history-migrates-legacy-table
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryMigratesLegacyAutoincrementTable
+  purpose: "Migrate rebuilds a v1.16.44 AUTOINCREMENT status_history in place: rows, readers' answers and prev_status chaining are kept, the sqlite_sequence row is gone, a second Migrate is a no-op"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryMigratesLegacyAutoincrementTable -count=1 -v
+    expected: pass
+- id: status-history-migrated-legacy-wal
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryMigratedLegacyTableWALWithinBudget
+  purpose: "a v1.16.44 database migrated by this build meets the same WAL pages per status change budget as a new one"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryMigratedLegacyTableWALWithinBudget -count=1 -v
+    expected: pass
+- id: status-history-legacy-binary-compat
+  added: '2026-12-06'
+  task: fix-status-history-wal-volume
+  file: internal/statedb/status_history_wal_test.go
+  test_name: TestStatusHistoryLegacyBinaryOnMigratedDatabase
+  purpose: "a v1.16.44 binary sharing the migrated state.db (its schema statements, trigger writes and prune) fails nothing, does not bring back the real indexes and keeps every live session's newest row"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run TestStatusHistoryLegacyBinaryOnMigratedDatabase -count=1 -v
+    expected: pass
+- id: rq11644-statedb-new-db-private
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/statedb/private_mode_unix_test.go
+  test_name: TestOpen_NewStateDBIsPrivate
+  purpose: 'A state.db created by statedb.Open is mode 0600 (and its -wal/-shm), whatever the umask. Before, a new profile DB was 0644 and the stats security probe raised it as a high, new, unsafe secret_file_mode signal.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run '^TestOpen_NewStateDBIsPrivate$' -count=1 -v
+    expected: pass
+- id: rq11644-statedb-wide-db-tightened
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/statedb/private_mode_unix_test.go
+  test_name: TestOpen_ExistingWideStateDBIsTightened
+  purpose: 'A state.db (and side files) left 0644 by an older release is tightened to 0600 the next time a writer opens it.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run '^TestOpen_ExistingWideStateDBIsTightened$' -count=1 -v
+    expected: pass
+- id: rq11644-statedb-symlink-not-chmodded
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/statedb/private_mode_unix_test.go
+  test_name: TestOpen_SymlinkedStateDBTargetModeUntouched
+  purpose: 'statedb.Open never chmods through a symlinked state.db: the link still opens and the target keeps its own mode.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/statedb/ -run '^TestOpen_SymlinkedStateDBTargetModeUntouched$' -count=1 -v
+    expected: pass
+- id: rq11644-nav-hint-sentinel-private
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/ui/nav_hint_mode_unix_test.go
+  test_name: TestNavHint_SentinelWrittenPrivate
+  purpose: 'The nav-hint sentinel in the agent-deck data dir is written 0600, so TUI or web start no longer raises a high secret_file_mode alert for it.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run '^TestNavHint_SentinelWrittenPrivate$' -count=1 -v
+    expected: pass
+- id: rq11644-nav-hint-sentinel-tightened
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/ui/nav_hint_mode_unix_test.go
+  test_name: TestNavHint_ExistingWideSentinelTightened
+  purpose: 'A nav-hint sentinel left 0644 by an older release is tightened to 0600 by the hint check and still counts as shown.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run '^TestNavHint_ExistingWideSentinelTightened$' -count=1 -v
+    expected: pass
+- id: rq11644-stats-security-fingerprint-shown
+  added: '2026-12-06'
+  task: fix-stats-security-false-alarms
+  file: internal/obs/stats/security_fingerprint_test.go
+  test_name: TestSecurityAuthorizedKeyFingerprintShown
+  purpose: 'stats security shows an authorized_key signal''s exact SHA256 fingerprint (text, markdown, JSON) instead of SHA256:[redacted]; other kinds and other shapes are still scrubbed.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run '^TestSecurityAuthorizedKeyFingerprintShown$' -count=1 -v
+    expected: pass
+- id: stats-cli-live-status-like-status
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: cmd/agent-deck/stats_live_status_test.go
+  test_name: TestStatsCLIReportsLiveStatusLikeStatus
+  purpose: "agent-deck stats, its --status filter, its status counts and the stats --fleet local box report the status agent-deck status reports, not a stale stored state.db status, and stats still leaves state.db unchanged"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./cmd/agent-deck/ -run TestStatsCLIReportsLiveStatusLikeStatus -count=1 -v
+    expected: pass
+- id: stats-build-prefers-live-status
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/stats/live_status_test.go
+  test_name: TestBuildPrefersLiveStatus
+  purpose: "stats.Build shows the live status over a different stored one, drops the stale status_since and the open stretch of the stale status, and filters and counts on the live status"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run TestBuildPrefersLiveStatus -count=1 -v
+    expected: pass
+- id: api-stats-uses-menu-status
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/web/handlers_stats_live_test.go
+  test_name: TestAPIStatsUsesMenuStatus
+  purpose: "GET /api/stats shows the status /api/menu shows when the stored state.db status is stale (web --no-tui with no TUI writing status back)"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/web/ -run TestAPIStatsUsesMenuStatus -count=1 -v
+    expected: pass
+- id: security-unsafe-carries-change
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/security/unsafe_change_test.go
+  test_name: TestReadSnapshotUnsafeCarriesChange
+  purpose: "every unsafe signal ReadSnapshot returns carries change new; baseline signals in Latest carry none"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/security/ -run TestReadSnapshotUnsafeCarriesChange -count=1 -v
+    expected: pass
+- id: stats-unsafe-change-reaches-fleet
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/stats/unsafe_change_test.go
+  test_name: TestUnsafeChangeReachesFleet
+  purpose: "a stored unsafe signal has change new in the stats record and the fleet UNSAFE CHANGE column shows it instead of a dash"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run TestUnsafeChangeReachesFleet -count=1 -v
+    expected: pass
+- id: fleet-json-problems-empty-array
+  added: '2026-12-06'
+  task: fix-stats-live-status-fleet-change
+  file: internal/obs/fleet/problems_json_test.go
+  test_name: TestFleetJSONProblemsIsEmptyArray
+  purpose: "stats --fleet --json always has a problems array, [] when every snapshot was readable"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/fleet/ -run TestFleetJSONProblemsIsEmptyArray -count=1 -v
+    expected: pass
+- id: release-tests-run-has-expected
+  added: '2026-12-07'
+  task: fix-release-tests-restore-expected
+  file: internal/releasetests/manifest_expected_test.go
+  test_name: TestManifestRunHasExpected
+  purpose: 'Every release-tests.yaml entry with run.command also has run.expected. Merge resolutions of entries appended at the end of the file moved the shared "expected: pass" line onto the wrong entry.'
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/releasetests/ -run '^TestManifestRunHasExpected$' -count=1 -v
+    expected: pass
+- id: qa11644-costs-summary-unpriced-model
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: cmd/agent-deck/costs_display_gaps_test.go
+  test_name: TestCostsSummaryUnpricedModelIsNotZeroDollars
+  purpose: "costs summary 'Cost by Model' prints 'unpriced' for a model with no known price, never $0.00; a priced model keeps its cost"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./cmd/agent-deck/ -run TestCostsSummaryUnpricedModelIsNotZeroDollars -count=1 -v
+    expected: pass
+- id: qa11644-cost-dashboard-unpriced-model
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: internal/ui/cost_dashboard_unpriced_test.go
+  test_name: TestCostDashboardUnpricedModelIsNotZeroDollars
+  purpose: "the TUI cost dashboard 'Cost by Model' prints 'unpriced' for a model with no known price, never $0.00"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/ui/ -run TestCostDashboardUnpricedModelIsNotZeroDollars -count=1 -v
+    expected: pass
+- id: qa11644-costs-accounts-slot-name
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: cmd/agent-deck/costs_display_gaps_test.go
+  test_name: TestCostsAccountsUsesConfiguredSlotName
+  purpose: "costs accounts names a slot whose config_dir is not ~/.claude-<slot> by its slot name (team, as stats and sessions do), not the dir base name (teamdir), for a fresh sync and for rows stored under the old name"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./cmd/agent-deck/ -run TestCostsAccountsUsesConfiguredSlotName -count=1 -v
+    expected: pass
+- id: qa11644-stats-costs-project-key-distinct
+  added: '2026-12-06'
+  task: fix-costs-display-gaps
+  file: internal/obs/stats/costs_key_test.go
+  test_name: TestCostsProjectKeysStayDistinct
+  purpose: "stats costs text and markdown show a long project key with ~ for home and a middle ellipsis, so the project name at its end stays visible and projects under one long parent do not look the same"
+  source: release-qa-1.16.44
+  manual: false
+  run:
+    command: go test ./internal/obs/stats/ -run TestCostsProjectKeysStayDistinct -count=1 -v
     expected: pass
 - id: v11644-qa-web-latest-prompt-status-publish
   added: '2026-12-06'

@@ -1782,7 +1782,7 @@ func writeCostEvent(instanceID string, rawPayload []byte) {
 		Timestamp:        ts,
 		MessageUUID:      msg.UUID,
 		MessageID:        msg.Message.ID,
-		Account:          costs.AccountForTranscript(resolvedTranscriptPath(cleanPath)),
+		Account:          costs.AccountForTranscriptIn(resolvedTranscriptPath(cleanPath), claudeAccountSlots()),
 		ProjectPath:      msg.CWD,
 	}
 

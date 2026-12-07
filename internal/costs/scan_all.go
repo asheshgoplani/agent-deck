@@ -35,17 +35,75 @@ func AccountForConfigDir(dir string) string {
 	return strings.TrimPrefix(base, ".")
 }
 
+// AccountForConfigDirIn names the account of a Claude config dir like
+// AccountForConfigDir, except that a dir a configured account slot owns
+// (slots maps the cleaned dir to the slot name) is named after the slot:
+// [profiles.team.claude] config_dir = "~/teamdir" is "team", as stats and
+// sessions call it, not "teamdir".
+func AccountForConfigDirIn(dir string, slots map[string]string) string {
+	if name := slots[filepath.Clean(dir)]; name != "" {
+		return name
+	}
+	return AccountForConfigDir(dir)
+}
+
 // AccountForTranscript names the account of a transcript at
 // <configdir>/projects/<slug>/<id>.jsonl (or deeper, for subagents), or ""
 // when the path has no projects/ segment.
 func AccountForTranscript(path string) string {
+	return AccountForTranscriptIn(path, nil)
+}
+
+// AccountForTranscriptIn is AccountForTranscript with the configured slot
+// names of AccountForConfigDirIn.
+func AccountForTranscriptIn(path string, slots map[string]string) string {
 	clean := filepath.Clean(path)
 	for dir := filepath.Dir(clean); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
 		if filepath.Base(dir) == "projects" {
-			return AccountForConfigDir(filepath.Dir(dir))
+			return AccountForConfigDirIn(filepath.Dir(dir), slots)
 		}
 	}
 	return ""
+}
+
+// NameClaudeRoots renames each root after the configured slot that owns
+// its dir (see AccountForConfigDirIn).
+func NameClaudeRoots(roots []ClaudeRoot, slots map[string]string) []ClaudeRoot {
+	for i := range roots {
+		roots[i].Account = AccountForConfigDirIn(roots[i].Dir, slots)
+	}
+	return roots
+}
+
+// LegacyAccountAliases maps the account name an older version stored for
+// a configured slot's dir (its base name, see AccountForConfigDir) to the
+// slot name, where the two differ. A legacy name that is a name in use
+// (a slot name, or an account name in inUse, such as a discovered
+// ~/.claude-<legacy> dir no slot owns) or that two slots share is left
+// alone: its rows cannot be told apart.
+func LegacyAccountAliases(slots map[string]string, inUse []string) map[string]string {
+	taken := map[string]bool{}
+	for _, name := range slots {
+		taken[name] = true
+	}
+	for _, name := range inUse {
+		taken[name] = true
+	}
+	out := map[string]string{}
+	ambiguous := map[string]bool{}
+	for dir, name := range slots {
+		legacy := AccountForConfigDir(dir)
+		if legacy == name || taken[legacy] || ambiguous[legacy] {
+			continue
+		}
+		if prev, ok := out[legacy]; ok && prev != name {
+			delete(out, legacy)
+			ambiguous[legacy] = true
+			continue
+		}
+		out[legacy] = name
+	}
+	return out
 }
 
 // DiscoverClaudeRoots returns the Claude config dirs to scan: the

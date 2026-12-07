@@ -1633,7 +1633,9 @@ profile: status and time in it, what it is working on (metadata only, never
 prompt text), tokens and estimated cost today and over 7 days, Claude plan
 limit % per account, time in each state today, PR links and error kinds,
 and an UNSAFE block when a new high host security signal is active. No
-network, no tmux; unknown usage prints `n/a`, never `0`. Only `stats
+network; the status is the live one `agent-deck status` reports (tmux is
+only queried, never the stale stored one); unknown usage prints `n/a`,
+never `0`. Only `stats
 security` probes the host (and writes the signals to `trace.db`).
 
 ```bash

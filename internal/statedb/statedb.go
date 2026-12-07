@@ -383,6 +383,10 @@ func Open(dbPath string) (*StateDB, error) {
 		return nil, fmt.Errorf("statedb: mkdir: %w", err)
 	}
 
+	if err := createPrivateDB(dbPath); err != nil {
+		return nil, err
+	}
+
 	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -394,9 +398,72 @@ func Open(dbPath string) (*StateDB, error) {
 		db.Close()
 		return nil, fmt.Errorf("statedb: wal mode: %w", err)
 	}
+	// The WAL side files hold the same rows until a checkpoint: same mode.
+	// SQLite gives new ones the database file's mode; ones left by an older
+	// release (or a 0644 database) are tightened here.
+	tightenPrivate(dbPath + "-wal")
+	tightenPrivate(dbPath + "-shm")
 
 	pid := os.Getpid()
 	return &StateDB{db: db, pid: pid, path: dbPath, token: newOwnerToken(pid)}, nil
+}
+
+// createPrivateDB makes sure a state.db that Open is about to create
+// starts private: a missing file is created empty with mode 0600 (O_EXCL,
+// so nothing put there first is opened through; SQLite treats an empty file
+// as a new database and gives its -wal and -shm files the same mode). An
+// existing regular file wider than 0600, such as one an older release
+// created 0644, is tightened best-effort without being opened (see
+// tightenPrivate): state.db holds session titles, paths and prompts, and
+// only its owner needs it. A symlink or anything else that is not a regular
+// file is left as it is, as before.
+//
+// createMu serializes it across goroutines: the new file's descriptor is
+// closed before createPrivateDB returns, and every Open calls this before
+// SQLite touches the path, so no SQLite connection in this process can hold
+// a lock on the file when that descriptor is closed (closing any descriptor
+// of a file drops the process's POSIX locks on it).
+func createPrivateDB(path string) error {
+	createMu.Lock()
+	defer createMu.Unlock()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		// The umask may have taken more than group/other bits.
+		chErr := f.Chmod(0o600)
+		if cErr := f.Close(); cErr != nil {
+			return fmt.Errorf("statedb: close new database file: %w", cErr)
+		}
+		if chErr != nil {
+			return fmt.Errorf("statedb: chmod new database file: %w", chErr)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("statedb: create: %w", err)
+	}
+	tightenPrivate(path)
+	return nil
+}
+
+// createMu guards createPrivateDB; see there.
+var createMu sync.Mutex
+
+// tightenPrivate sets a regular file that is group- or world-accessible to
+// 0600. It never opens the file: SQLite keeps its locks as POSIX fcntl
+// locks, and closing any other descriptor of the database or its -shm in
+// this process would drop the locks every open connection here holds. So
+// it checks the path with Lstat (a symlink, FIFO or other non-regular file
+// is left alone) and changes the mode by path, only when it is wider than
+// 0600. The path is in agent-deck's own data dir, which only its owner can
+// write, so only the owner could swap the file between Lstat and chmod. Errors are ignored:
+// a file it cannot change keeps working, and the security probe still
+// reports it.
+func tightenPrivate(path string) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 == 0 {
+		return
+	}
+	_ = os.Chmod(path, 0o600)
 }
 
 // OpenReadOnly opens an existing database without creating files, changing
