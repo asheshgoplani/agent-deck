@@ -266,6 +266,10 @@ jobs:
       && ((needs.reuse.result == 'success' && needs.reuse.outputs.reuse == 'true' && needs.tests.result == 'skipped')
           || needs.tests.result == 'success') }}
     runs-on: ubuntu-latest
+    # The 'release' environment (repo settings) only admits v* tags and holds
+    # the run until the owner approves it, so nothing is built, signed or
+    # published from an unreviewed run.
+    environment: release
     timeout-minutes: 90
     # Tag-push runs use the pushed tag; manual dispatch supplies it explicitly.
     env:
