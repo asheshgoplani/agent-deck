@@ -62,7 +62,7 @@ var (
 	sessionCacheMu   sync.RWMutex
 	sessionCacheData map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
 	sessionCacheTime time.Time
-	// Pipes on other sockets alone can fill the cache, which then says nothing about default-socket absence.
+	// True only when the latest publish listed the default socket itself: retained or other-socket entries prove no absence.
 	sessionCacheListsDefault bool
 )
 

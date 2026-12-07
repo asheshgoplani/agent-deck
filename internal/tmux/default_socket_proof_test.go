@@ -32,26 +32,54 @@ func TestDefaultSocketListing_RetainedEntryIsNoProof(t *testing.T) {
 	}
 }
 
-func TestAbsentFromCache_NeedsDefaultSocketListing(t *testing.T) {
-	t.Cleanup(invalidateSessionAndPaneCaches)
-	invalidateSessionAndPaneCaches()
-	publishOnlyOtherSocketForTest(t, false)
+var defaultSocketProofCases = []struct {
+	name         string
+	listedSocket func() string
+	proof        bool
+}{
+	{"another socket only", func() string { return "sock-other" }, false},
+	{"default socket listed without the session", DefaultSocketName, true},
+}
 
-	s := &Session{Name: "agentdeck_unlisted", SocketName: DefaultSocketName()}
-	if s.AbsentFromCache() {
-		t.Fatal("AbsentFromCache() = true from a cache filled by another socket only")
+func publishListingForTest(t *testing.T, socket string) {
+	t.Helper()
+	mergeAndPublishSocketPaneCaches(map[string]SocketPaneRefreshResult{
+		socket: {Sessions: map[string]int64{"sess_listed": 1}},
+	}, false, false)
+}
+
+func TestAbsentFromCache_NeedsDefaultSocketListing(t *testing.T) {
+	for _, tc := range defaultSocketProofCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(invalidateSessionAndPaneCaches)
+			invalidateSessionAndPaneCaches()
+			publishListingForTest(t, tc.listedSocket())
+
+			s := &Session{Name: "agentdeck_unlisted", SocketName: DefaultSocketName()}
+			if got := s.AbsentFromCache(); got != tc.proof {
+				t.Fatalf("AbsentFromCache() = %v, want %v", got, tc.proof)
+			}
+		})
 	}
 }
 
 func TestPrimePaneCaptures_SkipNeedsDefaultSocketListing(t *testing.T) {
-	t.Cleanup(invalidateSessionAndPaneCaches)
-	invalidateSessionAndPaneCaches()
-	publishOnlyOtherSocketForTest(t, false)
+	for _, tc := range defaultSocketProofCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(invalidateSessionAndPaneCaches)
+			invalidateSessionAndPaneCaches()
+			publishListingForTest(t, tc.listedSocket())
 
-	calls := 0
-	withCaptureBatchRun(t, fakeCaptureBatch(t, nil, &calls))
-	sessions := batchSessions(2, DefaultSocketName())
-	if got := PrimePaneCaptures(sessions); got != len(sessions) {
-		t.Fatalf("primed %d of %d default-socket sessions a cache filled by another socket never listed", got, len(sessions))
+			calls := 0
+			withCaptureBatchRun(t, fakeCaptureBatch(t, nil, &calls))
+			sessions := batchSessions(2, DefaultSocketName())
+			want := len(sessions)
+			if tc.proof {
+				want = 0
+			}
+			if got := PrimePaneCaptures(sessions); got != want {
+				t.Fatalf("primed %d of %d unlisted default-socket sessions, want %d", got, len(sessions), want)
+			}
+		})
 	}
 }
