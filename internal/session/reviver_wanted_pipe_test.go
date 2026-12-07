@@ -74,3 +74,35 @@ func TestReviver_ConfirmDropsPipeNoLongerWanted(t *testing.T) {
 		t.Errorf("ReviveAction called %d times, want 0", revived)
 	}
 }
+
+// A stored error that lands during the confirm wait is revived like any other stored error.
+func TestReviver_ConfirmKeepsErrorSetDuringWait(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		during func(wanted, alive *bool)
+	}{
+		{"pipe no longer wanted", func(wanted, _ *bool) { *wanted = false }},
+		{"pipe came up", func(_, alive *bool) { *alive = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wanted, alive := true, false
+			revived := 0
+			r := wantedPipeReviver(t, func(string) bool { return wanted }, &revived)
+			r.PipeAlive = func(string) bool { return alive }
+			inst := newReviverTestInstance("error-during-wait", StatusWaiting)
+			r.sleep = func(time.Duration) {
+				tc.during(&wanted, &alive)
+				inst.SetStatusThreadSafe(StatusError)
+			}
+
+			out := r.ReviveAll([]*Instance{inst})
+
+			if out[0].Class != ClassErrored {
+				t.Errorf("class = %v, want %v", out[0].Class, ClassErrored)
+			}
+			if revived != 1 {
+				t.Errorf("ReviveAction called %d times, want 1", revived)
+			}
+		})
+	}
+}

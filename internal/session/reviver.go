@@ -255,7 +255,8 @@ func pipeDeadOnly(inst *Instance, class RevivalClass) bool {
 
 // confirmPipeDead re-reads the pipe of every pipe-dead-only instance once,
 // ConfirmAfter later, and downgrades to ClassAlive those whose pipe is up
-// or no longer wanted by then. A single wait covers the whole batch.
+// or no longer wanted by then, unless the status turned to error meanwhile.
+// A single wait covers the whole batch.
 func (r *Reviver) confirmPipeDead(instances []*Instance, classes []RevivalClass) {
 	if r.ConfirmAfter <= 0 || r.PipeAlive == nil {
 		return
@@ -276,6 +277,9 @@ func (r *Reviver) confirmPipeDead(instances []*Instance, classes []RevivalClass)
 	sleep(r.ConfirmAfter)
 	for _, i := range pending {
 		inst := instances[i]
+		if inst.GetStatusThreadSafe() == StatusError {
+			continue
+		}
 		name := instanceTmuxName(inst)
 		event := "reviver_pipe_dead_transient"
 		if !r.PipeAlive(name) {
