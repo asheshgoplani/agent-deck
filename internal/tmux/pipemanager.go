@@ -245,6 +245,32 @@ func selectPipesPerSocket(pipes map[string]*ControlPipe) []*ControlPipe {
 	return selected
 }
 
+// AttachedSessionsViaPipe runs list-clients through a live control pipe on
+// socket ("" = default server) and returns the sessions that have a client
+// that is not a control-mode client. It errors when this manager holds no
+// live pipe on that socket.
+func (pm *PipeManager) AttachedSessionsViaPipe(socket string) ([]string, error) {
+	socket = strings.TrimSpace(socket)
+	pm.mu.RLock()
+	var pipe *ControlPipe
+	for _, p := range pm.pipes {
+		if p != nil && p.IsAlive() && strings.TrimSpace(p.socketName) == socket {
+			pipe = p
+			break
+		}
+	}
+	pm.mu.RUnlock()
+	if pipe == nil {
+		return nil, fmt.Errorf("no alive pipe on socket %q", socket)
+	}
+	// tmux control mode requires the format string double-quoted.
+	out, err := pipe.SendCommand(`list-clients -F "` + tmuxFmt("#{session_name}", "#{client_control_mode}") + `"`)
+	if err != nil {
+		return nil, fmt.Errorf("list-clients via pipe: %w", err)
+	}
+	return parseAttachedClients(out), nil
+}
+
 // RefreshAllActivities sends a list-windows command through one pipe per distinct
 // socket to get activity timestamps for ALL sessions across every tmux server we
 // have a live pipe to. This replaces the subprocess call in RefreshSessionCache.

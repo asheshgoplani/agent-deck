@@ -1812,10 +1812,11 @@ func (h *Home) backgroundStatusUpdate() {
 		defer sod.Finish(opID)
 	}
 
-	// Refresh tmux session cache
+	// Refresh the tmux session, window and pane caches. Without a control
+	// pipe this is one batched tmux client, reused when the web menu pass or
+	// the live-pipe reconciler took one within PollCacheReuseAge (#3419).
 	refreshStart := time.Now()
-	tmux.RefreshExistingSessions()
-	tmux.RefreshPaneInfoCache()
+	tmux.RefreshPollCaches(tmux.PollCacheReuseAge)
 	refreshDur := time.Since(refreshStart)
 	if refreshDur > 100*time.Millisecond {
 		perfLog.Warn("slow_refresh", slog.Duration("duration", refreshDur))
