@@ -833,3 +833,12 @@ func (d *ReportDialog) View() string {
 	}
 	return b.String()
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this ReportDialog keeps, after a live theme switch.
+func (d *ReportDialog) restylePlaceholders() {
+	restyleTextInput(&d.title)
+	restyleTextarea(&d.what)
+	restyleTextarea(&d.expected)
+	restyleTextarea(&d.steps)
+}

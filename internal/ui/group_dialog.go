@@ -852,3 +852,10 @@ func leadingVisibleSpaces(s string) int {
 	}
 	return n
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this GroupDialog keeps, after a live theme switch.
+func (g *GroupDialog) restylePlaceholders() {
+	restyleTextInput(&g.nameInput)
+	restyleTextInput(&g.pathInput)
+}

@@ -409,3 +409,9 @@ func (d *WorktreeFinishDialog) viewConfirm(titleStyle, labelStyle, errStyle, foo
 	dialog := boxStyle.Render(b.String())
 	return lipgloss.Place(d.width, d.height, lipgloss.Center, lipgloss.Center, dialog)
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this WorktreeFinishDialog keeps, after a live theme switch.
+func (d *WorktreeFinishDialog) restylePlaceholders() {
+	restyleTextInput(&d.targetInput)
+}

@@ -4388,3 +4388,19 @@ func (d *NewDialog) customCommandSelected() bool {
 
 // SetRemoteName labels the owning host of a remote creation dialog.
 func (d *NewDialog) SetRemoteName(name string) { d.remoteName = name }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this NewDialog keeps, after a live theme switch.
+func (d *NewDialog) restylePlaceholders() {
+	restyleTextInput(&d.nameInput)
+	restyleTextInput(&d.pathInput)
+	restyleTextInput(&d.commandInput)
+	restyleTextInput(&d.modelInput)
+	restyleTextInput(&d.branchInput)
+	if d.claudeOptions != nil {
+		d.claudeOptions.restylePlaceholders()
+	}
+	if d.ompOptions != nil {
+		d.ompOptions.restylePlaceholders()
+	}
+}

@@ -591,3 +591,9 @@ func (w *SetupWizard) View() string {
 		dialog,
 	)
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this SetupWizard keeps, after a live theme switch.
+func (w *SetupWizard) restylePlaceholders() {
+	restyleTextInput(&w.configDirInput)
+}

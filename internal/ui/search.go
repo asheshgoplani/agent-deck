@@ -383,3 +383,9 @@ func centerInScreen(content string, screenWidth, screenHeight int) string {
 
 	return result.String()
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this Search keeps, after a live theme switch.
+func (s *Search) restylePlaceholders() {
+	restyleTextInput(&s.input)
+}

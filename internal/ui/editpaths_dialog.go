@@ -518,3 +518,9 @@ func (d *EditPathsDialog) renderSuggestionsDropdown() string {
 
 	return menuStyle.Render(b.String())
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this EditPathsDialog keeps, after a live theme switch.
+func (d *EditPathsDialog) restylePlaceholders() {
+	restyleTextInput(&d.pathInput)
+}

@@ -377,3 +377,9 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 	}
 	return greenStyle.Render("Posted to Discussion #600. Thanks!")
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this FeedbackDialog keeps, after a live theme switch.
+func (d *FeedbackDialog) restylePlaceholders() {
+	restyleTextarea(&d.commentInput)
+}

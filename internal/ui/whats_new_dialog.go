@@ -1045,3 +1045,9 @@ func (h *Home) maybeShowWhatsNew() {
 	h.whatsNewDialog.ShowNotes(wn)
 	h.whatsNewDialog.SetSize(h.width, h.height)
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this WhatsNewDialog keeps, after a live theme switch.
+func (d *WhatsNewDialog) restylePlaceholders() {
+	restyleTextInput(&d.comment)
+}

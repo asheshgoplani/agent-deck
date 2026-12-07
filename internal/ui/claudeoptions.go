@@ -737,3 +737,11 @@ func (p *ClaudeOptionsPanel) renderRadio(label string, selected, focused bool) s
 	}
 	return style.Render("( ) " + label)
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this ClaudeOptionsPanel keeps, after a live theme switch.
+func (p *ClaudeOptionsPanel) restylePlaceholders() {
+	restyleTextInput(&p.resumeIDInput)
+	restyleTextInput(&p.extraArgsInput)
+	restyleTextInput(&p.startQueryInput)
+}
