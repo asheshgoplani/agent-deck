@@ -220,6 +220,10 @@ socket write has no keystroke boundary to check at.
 - Before anything is typed, an open menu refuses with `delivery: "menu_open"`
   and a missing or unreadable input prompt with `delivery:
   "composer_blocked"`. The error text says `no keys typed`; exit 1.
+  A Codex menu or startup dialog (approval, model switch, hooks review,
+  folder trust, update, sign-in) refuses this way as soon as the readiness
+  wait would have passed; it does not wait for the operator to answer it, as
+  an unguarded send or a `launch` kickoff does.
 - A busy Claude takes the send: Claude Code queues input typed while a turn
   runs, so a running turn above an empty framed composer (a divider above and
   below the prompt line) is a ready input prompt. A busy composer holding an
