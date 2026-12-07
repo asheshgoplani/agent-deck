@@ -229,8 +229,25 @@ func TestPollSnapshot_FailureInvalidatesAndIsNotReused(t *testing.T) {
 	if wins := GetCachedWindows("agentdeck_a"); wins != nil {
 		t.Fatalf("window cache still answers after a failed listing: %+v", wins)
 	}
+	// Pollers that queued behind the failed listing get its error instead
+	// of each starting (and timing out) a client of their own; the
+	// reconciler does not fall back to a list-clients of its own either.
 	before := calls.Load()
-	RefreshPollCaches(PollCacheReuseAge)
+	startsBefore := SubprocessStarts()
+	RefreshPollCaches(time.Hour)
+	if got := GetAttachedSessionsOnSocketsWithin(time.Hour); len(got) != 0 {
+		t.Fatalf("attached after a failed listing = %v, want none", got)
+	}
+	if got := calls.Load() - before; got != 0 {
+		t.Fatalf("pollers behind a failed listing started %d batched clients, want 0", got)
+	}
+	if d := SubprocessStarts() - startsBefore; d != 0 {
+		t.Fatalf("pollers behind a failed listing started %d other tmux clients, want 0", d)
+	}
+
+	// A poller whose window starts after the failure lists again: nothing
+	// is reused from a failed listing.
+	RefreshPollCaches(0)
 	if got := calls.Load() - before; got != 1 {
 		t.Fatalf("poller after a failure started %d clients, want 1 (no reuse)", got)
 	}

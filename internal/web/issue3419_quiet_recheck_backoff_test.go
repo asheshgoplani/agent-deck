@@ -584,8 +584,17 @@ func TestIssue3419_57SessionsSteadyStateTmuxLaunches(t *testing.T) {
 	t.Logf("57 sessions over %ds steady state: total=%d (%.2f/s) [batched=%d list-windows=%d list-panes=%d capture-pane=%d show-env=%d]",
 		steadyTicks, len(calls), launchesPerSec, batched, listWindows, listPanes, captures, showEnv)
 
-	if listWindows > 0 {
-		t.Errorf("expected batched list-panes -a with 0 list-windows calls, got %d", listWindows)
+	if listWindows > 0 || listPanes > 0 {
+		t.Errorf("expected only batched listings, got %d list-windows and %d list-panes clients of their own", listWindows, listPanes)
+	}
+	// One batched listing per menu pass at most, each listing panes.
+	if batched > steadyTicks {
+		t.Errorf("batched listings = %d over %d passes, want at most one per pass", batched, steadyTicks)
+	}
+	for _, c := range calls {
+		if strings.Contains(c, " ; ") && !strings.Contains(c, "list-panes -a") {
+			t.Errorf("batched listing without list-panes -a: %s", c)
+		}
 	}
 	if captures > 0 {
 		t.Errorf("expected 0 capture-pane calls while no pane activity changed, got %d", captures)

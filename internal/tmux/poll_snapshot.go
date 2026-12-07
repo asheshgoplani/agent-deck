@@ -78,6 +78,14 @@ var (
 	// pollSnapshotAttached is the attached (non-control) session list of the
 	// last published snapshot.
 	pollSnapshotAttached []string
+	// pollSnapshotFailSocket, pollSnapshotFailStart and pollSnapshotFailErr
+	// record the last listing that failed with a tmux error (a timeout on a
+	// wedged server, say). A poller that waited behind it and accepts its
+	// start time gets the same error instead of starting another client, so
+	// pollers queued on the lock do not each spend their own timeout.
+	pollSnapshotFailSocket string
+	pollSnapshotFailStart  time.Time
+	pollSnapshotFailErr    error
 )
 
 // errPollSnapshotShape reports output that does not have the three marked
@@ -90,6 +98,7 @@ func forgetPollSnapshot() {
 	pollSnapshotMu.Lock()
 	pollSnapshotStart = time.Time{}
 	pollSnapshotAttached = nil
+	pollSnapshotFailErr = nil
 	pollSnapshotMu.Unlock()
 }
 
@@ -124,6 +133,9 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 	if pollSnapshotFreshLocked(socket, notBefore) {
 		return nil
 	}
+	if pollSnapshotFailErr != nil && pollSnapshotFailSocket == socket && !pollSnapshotFailStart.Before(notBefore) {
+		return pollSnapshotFailErr
+	}
 
 	start := time.Now()
 	marker := pollSnapshotMarker()
@@ -155,6 +167,7 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 		}
 		statusLog.Debug("poll_snapshot_failed", "error", err)
 		forgetPollSnapshotLocked()
+		pollSnapshotFailSocket, pollSnapshotFailStart, pollSnapshotFailErr = socket, start, err
 		invalidateSessionAndPaneCaches()
 		invalidateWindowCache()
 		return err
@@ -184,16 +197,15 @@ func takePollSnapshot(notBefore time.Time, keepOtherSockets bool) error {
 
 	// The listing answered, so the server is up; IsServerAlive need not
 	// start a client of its own to find that out.
-	if socket == DefaultSocketName() {
-		serverAliveMu.Lock()
-		serverAliveVal = true
-		serverAliveTime = now
-		serverAliveMu.Unlock()
-	}
+	serverAliveMu.Lock()
+	serverAliveVal = true
+	serverAliveTime = now
+	serverAliveMu.Unlock()
 
 	pollSnapshotSocket = socket
 	pollSnapshotStart = start
 	pollSnapshotAttached = attached
+	pollSnapshotFailErr = nil
 	return nil
 }
 
@@ -296,12 +308,17 @@ func attachedSessionsWithin(socket string, maxAge time.Duration) ([]string, erro
 		}
 	}
 	if socket == DefaultSocketName() && noAlivePipes() {
-		if err := takePollSnapshot(time.Now().Add(-maxAge), false); err == nil {
+		err := takePollSnapshot(time.Now().Add(-maxAge), false)
+		if err == nil {
 			pollSnapshotMu.Lock()
 			defer pollSnapshotMu.Unlock()
 			if pollSnapshotFreshLocked(socket, time.Now().Add(-maxAge)) {
 				return append([]string(nil), pollSnapshotAttached...), nil
 			}
+		} else if err != errPollSnapshotShape {
+			// The server did not answer the batch; a list-clients of its own
+			// would only add another timeout to this tick.
+			return nil, err
 		}
 	}
 	return attachedSessionsOnSocket(socket)
