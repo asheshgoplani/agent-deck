@@ -166,10 +166,12 @@ func SetServerAliveForTest(t testing.TB, alive bool) {
 	serverAliveVal = alive
 	serverAliveTime = time.Now()
 	serverAliveMu.Unlock()
-	t.Cleanup(func() {
-		serverAliveMu.Lock()
-		serverAliveVal = true
-		serverAliveTime = time.Time{}
-		serverAliveMu.Unlock()
-	})
+	t.Cleanup(resetServerAliveCache)
+}
+
+func resetServerAliveCache() {
+	serverAliveMu.Lock()
+	serverAliveVal = true
+	serverAliveTime = time.Time{}
+	serverAliveMu.Unlock()
 }
