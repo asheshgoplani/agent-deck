@@ -802,3 +802,14 @@ func (d *EditSessionDialog) View() string {
 	dialog := renderFittedDialog(dialogStyle, d.height, sections)
 	return lipgloss.Place(d.width, d.height, lipgloss.Center, lipgloss.Center, dialog)
 }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs Show built, so an open dialog follows a live theme switch.
+func (d *EditSessionDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	for i := range d.fields {
+		restyleTextInput(&d.fields[i].input)
+	}
+}

@@ -47,12 +47,14 @@ func restyleTextarea(ta *textarea.Model) {
 
 // restylePlaceholders re-applies the placeholder colour to every input Home
 // keeps for the whole session, after InitTheme switches the palette live.
-// Inputs built when their dialog opens (ask, edit session) start fresh.
+// The ask and edit-session dialogs build their inputs when they open, so they
+// are restyled too in case one is open during the switch.
 func (h *Home) restylePlaceholders() {
 	restyleTextarea(&h.notesEditor)
 	for _, d := range []interface{ restylePlaceholders() }{
 		h.search, h.globalSearch, h.newDialog, h.groupDialog, h.forkDialog,
-		h.editPathsDialog, h.setupWizard, h.promptInputDialog,
+		h.editPathsDialog, h.editSessionDialog, h.askDialog, h.setupWizard,
+		h.promptInputDialog,
 		h.worktreeFinishDialog, h.feedbackDialog, h.reportDialog,
 		h.whatsNewDialog, h.zoxidePicker, h.todosPanel,
 	} {

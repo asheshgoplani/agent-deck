@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/ask"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -287,6 +288,8 @@ func TestThemePlaceholder_RestyledAfterLiveSwitch(t *testing.T) {
 	home := NewHome()
 	focused := newTextarea()
 	focused.Focus()
+	home.editSessionDialog.Show(sampleInstance())
+	home.askDialog.open(ask.Record{RequestID: "0123456789abcdef", Kind: ask.KindText, State: ask.StatePending})
 
 	InitTheme("light")
 	home.restylePlaceholders()
@@ -318,6 +321,15 @@ func TestThemePlaceholder_RestyledAfterLiveSwitch(t *testing.T) {
 		"whats new comment":      home.whatsNewDialog.comment,
 		"zoxide query":           home.zoxidePicker.queryInput,
 		"todos":                  home.todosPanel.input,
+		"ask input":              home.askDialog.input,
+	}
+	for _, f := range home.editSessionDialog.fields {
+		if f.kind == editFieldText {
+			inputs["edit session "+f.key] = f.input
+		}
+	}
+	if _, ok := inputs["edit session title"]; !ok {
+		t.Fatal("open edit session dialog has no title input")
 	}
 	for i, in := range home.newDialog.ompOptions.inputs {
 		inputs["omp option "+strconv.Itoa(i)] = in
