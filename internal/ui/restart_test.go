@@ -549,3 +549,22 @@ func assertRestartQueued(t *testing.T, h *Home, wantMsg string) {
 		t.Fatalf("queued is not blocked: %v", h.err)
 	}
 }
+
+// TestAutoRestart_WaitsForAskDialog: an open ask dialog is a modal like any
+// other. An automatic restart must not tear it down while the owner is
+// answering (whatever they typed would be lost), and must go ahead once it
+// closes.
+func TestAutoRestart_WaitsForAskDialog(t *testing.T) {
+	h := newAutoRestartTestHome(t)
+	h.askDialog = &AskDialog{visible: true}
+	if cmd := h.maybeAutoRestart(); cmd != nil || h.restartRequested {
+		t.Fatal("automatic restart fired while an ask dialog was open")
+	}
+	if reason := h.restartBlockReason(); reason == "" {
+		t.Fatal("an open ask dialog must block a restart")
+	}
+	h.askDialog.visible = false
+	if cmd := h.maybeAutoRestart(); cmd == nil || !h.restartRequested {
+		t.Fatal("restart must go ahead once the ask dialog closes")
+	}
+}

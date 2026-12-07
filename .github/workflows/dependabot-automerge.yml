@@ -13,14 +13,19 @@ name: Dependabot auto-merge
 #     rule exactly as a manual merge would.
 #   - It skips major bumps and any PR that touches .github/ (workflows, actions,
 #     intake config); those keep the normal review path.
+#   - If a later push makes the PR stop qualifying, it turns auto-merge off.
 #
 # Security posture: pull_request_target runs with base-repo permissions. This
 # job never checks out or executes PR code. It reads PR metadata via
-# dependabot/fetch-metadata and the gh CLI, and it is gated on the actor being
-# dependabot[bot], so a fork PR from anyone else is a no-op.
+# dependabot/fetch-metadata and the gh CLI. The job runs only for a PR that
+# dependabot[bot] opened from a branch of this repo. It does not gate on
+# github.actor: that is the user who caused the latest event, and anyone can
+# arrange for dependabot to be the latest actor on their own fork PR. The PR
+# author and the head repo cannot be changed by a fork. fetch-metadata also
+# checks the author and commits itself; never set its skip-verification.
 
 on:
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] needs base-repo token to enable auto-merge; never checks out or runs PR code, and runs only for dependabot PRs from this repo
     types: [opened, synchronize]
 
 permissions:
@@ -35,7 +40,9 @@ jobs:
   automerge:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    if: github.actor == 'dependabot[bot]'
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - name: Fetch Dependabot metadata
         id: metadata
@@ -61,13 +68,34 @@ jobs:
               exit 0
               ;;
           esac
-          changed="$(gh pr diff "${PR_NUMBER}" --repo "${REPO}" --name-only)"
-          echo "Changed files:"
-          echo "${changed}"
-          if printf '%s\n' "${changed}" | grep -q '^\.github/'; then
-            echo "PR touches .github/; leaving the PR on the normal review path."
+          # Fail closed: any API error, a file list that does not match the
+          # PR's changed_files count, or an empty list leaves the PR on the
+          # normal review path. `gh pr diff --name-only` is not used: it
+          # errors or returns nothing above 300 files.
+          not_eligible() {
+            echo "$1; leaving the PR on the normal review path."
             echo "eligible=false" >> "$GITHUB_OUTPUT"
             exit 0
+          }
+          if ! expected="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.changed_files')"; then
+            not_eligible "Could not read the PR"
+          fi
+          if ! [[ "${expected}" =~ ^[0-9]+$ ]] || [[ "${expected}" -eq 0 ]]; then
+            not_eligible "PR reports no usable changed_files count (${expected})"
+          fi
+          # One line per file: the path, then the old path for a rename.
+          if ! changed="$(gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+              --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"; then
+            not_eligible "Could not list the changed files"
+          fi
+          listed="$(printf '%s' "${changed}" | grep -c '' || true)"
+          if [[ -z "${changed}" || "${listed}" -ne "${expected}" ]]; then
+            not_eligible "Listed ${listed} changed files but the PR reports ${expected}"
+          fi
+          echo "Changed files (${listed}):"
+          printf '%s\n' "${changed}"
+          if printf '%s\n' "${changed}" | grep -qE $'(^|\t)\\.github/'; then
+            not_eligible "PR touches .github/"
           fi
           echo "eligible=true" >> "$GITHUB_OUTPUT"
 
@@ -80,3 +108,18 @@ jobs:
           set -euo pipefail
           gh pr merge --auto --squash "${PR_URL}"
           echo "Auto-merge enabled. GitHub merges once the required review and required checks pass."
+
+      # A later push can make a PR stop qualifying (a major bump, a .github/
+      # file, or a commit that fetch-metadata refuses). Auto-merge set by an
+      # earlier run would still be on, so switch it off. !cancelled() lets this
+      # run after a failed step too; the decision then is not 'true'.
+      - name: Turn off auto-merge (no longer eligible)
+        id: disable
+        if: "!cancelled() && steps.decide.outputs.eligible != 'true' && github.event.pull_request.auto_merge != null"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          gh pr merge --disable-auto "${PR_URL}"
+          echo "Auto-merge turned off. The PR is back on the normal review path."

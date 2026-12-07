@@ -222,7 +222,7 @@ func (p *HTTPPool) RegisterExternal(name, url string) error {
 	server.mu.Unlock()
 
 	p.servers[name] = server
-	httpPoolLog.Info("external_server_registered", slog.String("mcp", name), slog.String("url", url))
+	httpPoolLog.Info("external_server_registered", slog.String("mcp", name), slog.String("url", logging.RedactURL(url)))
 	return nil
 }
 

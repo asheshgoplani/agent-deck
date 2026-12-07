@@ -4,7 +4,24 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { render } from 'preact'
 import { html } from 'htm/preact'
-import { fireEvent, screen, waitFor } from '@testing-library/preact'
+import { configure, fireEvent, screen, waitFor } from '@testing-library/preact'
+
+// Two load-only races made this file flaky (about 1 run in 12 with 48 busy
+// CPUs and 4 vitest workers):
+// 1. vi.doMock() only queues the mock; the queue is resolved asynchronously on
+//    the next import. The previous test's afterEach re-registered the working
+//    PhoneShell and nothing imported it before the "fails to load" test queued
+//    its throwing one. Under load the older registration could finish last and
+//    win, so that test got a working PhoneShell and never saw the failure.
+//    restorePhoneShell() imports the module right after registering it, which
+//    drains the queue, so registrations always apply in the order they were made.
+// 2. findBy*/waitFor give up after 1s of wall-clock. The lazy PhoneShell import
+//    can take longer than that on a loaded machine while the test is still
+//    correct. Polling stops as soon as the element appears, so a healthy run
+//    waits no longer; the deadline only has to stay inside the per-test
+//    timeout, which is what decides a real hang.
+configure({ asyncUtilTimeout: 20_000 })
+vi.setConfig({ testTimeout: 30_000 })
 
 const app = '../../../internal/web/static/app/'
 vi.mock('../../../internal/web/static/app/AppShell.js', async () => {
@@ -38,6 +55,10 @@ const mount = async () => {
   const { App } = await import(app + 'App.js')
   render(html`<${App}/>`, container)
 }
+const restorePhoneShell = async () => {
+  vi.doMock(app + 'PhoneShell.js', () => ({ PhoneShell: () => html`<div data-testid="phone-shell">phone</div>` }))
+  await import(app + 'PhoneShell.js')
+}
 const settingsCalls = () => fetch.mock.calls.filter(([path]) => path === '/api/settings').length
 
 beforeEach(() => {
@@ -47,12 +68,12 @@ beforeEach(() => {
   globalThis.appShellMounts = 0
   container = document.body.appendChild(document.createElement('div'))
 })
-afterEach(() => {
+afterEach(async () => {
   render(null, container)
   container.remove()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  vi.doMock(app + 'PhoneShell.js', () => ({ PhoneShell: () => html`<div data-testid="phone-shell">phone</div>` }))
+  await restorePhoneShell()
 })
 
 it('keeps AppShell on a phone viewport when the switch is off, with no loading screen and no request', async () => {
@@ -138,7 +159,7 @@ it('falls back to AppShell when the phone layout code fails to load, and retries
   vi.doMock(app + 'PhoneShell.js', () => { throw new Error('offline') })
   await mount()
   await screen.findByTestId('app-shell')
-  vi.doMock(app + 'PhoneShell.js', () => ({ PhoneShell: () => html`<div data-testid="phone-shell">phone</div>` }))
+  await restorePhoneShell()
   fireEvent.click(await screen.findByRole('button', { name: 'Phone layout' }))
   await screen.findByTestId('phone-shell')
 })

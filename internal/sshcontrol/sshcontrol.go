@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
@@ -256,4 +257,22 @@ func noticeLegacy(dir string) {
 	log.Info("ssh_control_dir_moved",
 		slog.String("legacy_dir", LegacyDir),
 		slog.String("dir", dir))
+}
+
+// ValidateHost rejects a host string that ssh or mosh would read as an option
+// rather than a destination: empty, beginning with "-", or containing
+// whitespace. session.ValidateSSHHost and the terminal attach launcher both
+// use it.
+func ValidateHost(host string) error {
+	h := strings.TrimSpace(host)
+	if h == "" {
+		return fmt.Errorf("ssh host is empty")
+	}
+	if strings.HasPrefix(h, "-") {
+		return fmt.Errorf("invalid ssh host %q: must not begin with '-' (ssh would parse it as an option)", host)
+	}
+	if strings.ContainsAny(h, " \t\r\n") {
+		return fmt.Errorf("invalid ssh host %q: must not contain whitespace", host)
+	}
+	return nil
 }

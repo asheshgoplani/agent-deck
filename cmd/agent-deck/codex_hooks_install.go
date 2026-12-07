@@ -41,10 +41,6 @@ func installCodexHooks(configPath string, policy codexHooksInstallPolicy) (codex
 		return result, fmt.Errorf("locking codex config: %w", err)
 	}
 	defer lock.Release()
-	mode := os.FileMode(0o644)
-	if policy == codexHooksInstallMissingOnly {
-		mode = 0o600
-	}
 	if info, err := os.Lstat(configPath); err == nil {
 		if policy == codexHooksInstallMissingOnly && !info.Mode().IsRegular() {
 			return result, fmt.Errorf("Codex config %s is not a regular file; install hooks manually", configPath)
@@ -60,7 +56,6 @@ func installCodexHooks(configPath string, policy codexHooksInstallPolicy) (codex
 			if !target.Mode().IsRegular() {
 				return result, fmt.Errorf("Codex config %s is not a regular file", configPath)
 			}
-			mode = target.Mode().Perm()
 		}
 	} else if !os.IsNotExist(err) {
 		return result, fmt.Errorf("checking Codex config: %w", err)
@@ -127,7 +122,9 @@ func installCodexHooks(configPath string, policy codexHooksInstallPolicy) (codex
 			return result, fmt.Errorf("closing Codex config: %w", err)
 		}
 	}
-	if err := atomicfile.WriteFileDurable(configPath, []byte(updated), mode); err != nil {
+	// config.toml can hold provider settings and tokens: WritePrivate keeps it
+	// at 0600 or stricter (a new file is 0600).
+	if err := atomicfile.WritePrivate(configPath, []byte(updated)); err != nil {
 		return result, fmt.Errorf("installing Codex notify hook: %w", err)
 	}
 	return result, nil

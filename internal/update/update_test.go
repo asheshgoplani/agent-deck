@@ -482,7 +482,7 @@ func TestPerformVerifiedUpdate_MatchingChecksumInstalls(t *testing.T) {
 	rel, cleanup := selfUpdateReleaseServer(t, archive, checksums, http.StatusOK)
 	defer cleanup()
 
-	err := PerformVerifiedUpdate(rel, "linux", "amd64")
+	err := PerformVerifiedUpdate(rel, "linux", "amd64", nil)
 	require.NoError(t, err)
 
 	installed, err := os.ReadFile(execPath)
@@ -500,7 +500,7 @@ func TestPerformVerifiedUpdate_MissingChecksumEntryLeavesBinaryUntouched(t *test
 	rel, cleanup := selfUpdateReleaseServer(t, archive, checksums, http.StatusOK)
 	defer cleanup()
 
-	err := PerformVerifiedUpdate(rel, "linux", "amd64")
+	err := PerformVerifiedUpdate(rel, "linux", "amd64", nil)
 	require.Error(t, err)
 	assert.Contains(t, strings.ToLower(err.Error()), "no published sha-256 checksum")
 
@@ -519,7 +519,7 @@ func TestPerformVerifiedUpdate_MismatchedChecksumLeavesBinaryUntouched(t *testin
 	rel, cleanup := selfUpdateReleaseServer(t, archive, checksums, http.StatusOK)
 	defer cleanup()
 
-	err := PerformVerifiedUpdate(rel, "linux", "amd64")
+	err := PerformVerifiedUpdate(rel, "linux", "amd64", nil)
 	require.Error(t, err)
 	assert.Contains(t, strings.ToLower(err.Error()), "mismatch")
 
@@ -537,7 +537,7 @@ func TestPerformVerifiedUpdate_ChecksumsDownloadFailureLeavesBinaryUntouched(t *
 	rel, cleanup := selfUpdateReleaseServer(t, archive, nil, http.StatusNotFound)
 	defer cleanup()
 
-	err := PerformVerifiedUpdate(rel, "linux", "amd64")
+	err := PerformVerifiedUpdate(rel, "linux", "amd64", nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checksums.txt")
 	assert.Contains(t, err.Error(), "status 404")

@@ -61,6 +61,7 @@ var cliFeatures = map[string]cliFeature{
 	"worktree":        {sub: map[string]telemetry.Feature{"create": "worktree_create", "finish": "worktree_finish"}},
 	"wt":              {sub: map[string]telemetry.Feature{"create": "worktree_create", "finish": "worktree_finish"}},
 	"costs":           {feature: "costs"},
+	"stats":           {},
 	"events":          {feature: "events"},
 	"trace":           {},
 	"recall":          {feature: "recall_search", sub: map[string]telemetry.Feature{"timeline": "recall_timeline"}},

@@ -1,0 +1,62 @@
+name: pr-check tests
+
+# Tests for the pr-check rules (.github/scripts/pr-check.mjs), the
+# github-script body of pr-check.yml (run with stubbed GitHub clients in
+# advisory and enforce mode), the safe gate-marker capture and the
+# self-check.sh --pr-body wiring: tests/ci/pr-check.test.mjs. Node's built-in
+# test runner, PyYAML (or Ruby's YAML) to read the workflow, git and perl for
+# the self-check cases. Also the contributor pre-PR kit (`make pr-ready`):
+# tests/ci/pr-ready.test.sh, with stub go, docker and golangci-lint (Go only
+# builds the fix checker; no go test runs). No live GitHub calls, no secrets,
+# read-only token.
+#
+# A workflow of its own rather than a job in eval-smoke.yml: a PR that edits a
+# workflow must leave it with no zizmor findings, and eval-smoke.yml still has
+# unpinned actions and checkouts that persist credentials.
+
+on:
+  pull_request:
+    paths:
+      - '.github/scripts/pr-check.mjs'
+      - '.github/workflows/pr-check.yml'
+      - '.github/workflows/pr-check-tests.yml'
+      - '.github/workflows/pr-intake.yml'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - 'skills/agent-deck/scripts/contributing/self-check.sh'
+      - 'skills/agent-deck/references/contributing-pr-body-template.md'
+      - 'tests/ci/pr-check.test.mjs'
+      - 'skills/agent-deck/scripts/contributing/pr-ready.sh'
+      - 'tests/ci/pr-ready.test.sh'
+      - 'scripts/check-fix-has-test.sh'
+      - 'scripts/check-fix-has-test/**'
+      - 'Makefile'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pr-check-tests:
+    name: pr-check.mjs and pr-check.yml tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Run pr-check tests
+        run: node --test tests/ci/pr-check.test.mjs
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Run pr-ready kit tests
+        run: bash tests/ci/pr-ready.test.sh

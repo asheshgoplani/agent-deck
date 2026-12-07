@@ -249,13 +249,12 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	if targetFlag := target.claudeIdentityFlag(); targetFlag != "" {
 		extraFlags += " " + targetFlag
 	}
-	// An SSH/sandboxed fork's inline flag expands the block variable that
-	// its env export sets; the fork command has no env prefix of its own.
-	if target.identityRunsElsewhere() {
-		if export := target.identityEnvExport(); export != "" {
-			bashExportPrefix = export + " && " + bashExportPrefix
-		}
-	}
+	// #3359: no env prelude here. Start() puts the launch path's own prelude
+	// (buildEnvSourceCommand) in front of this command when it runs it
+	// (consumeClaudeForkStartCommand), built then, once, for the instance as
+	// it is at start (a `session fork --sandbox` sets the sandbox after this
+	// builder ran). That prelude carries the identity export an SSH/sandboxed
+	// fork's inline identity flag expands.
 
 	// Pre-generate UUID for forked session to avoid shell uuidgen dependency.
 	// CLAUDE_SESSION_ID is propagated via host-side SetEnvironment after tmux start.
@@ -601,8 +600,7 @@ func (i *Instance) buildCodexForkCommandForTarget(target *Instance, baseCommand 
 	// Shell-quote the injected env values: target.Title is user-editable and could
 	// contain shell metacharacters (e.g. $(...) or backticks), and custom Codex-tool
 	// identities are config-defined — keep the generated fork command injection-safe.
-	envPrefix += fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-		shellescape.Quote(target.ID), shellescape.Quote(target.Title), shellescape.Quote(target.Tool), shellescape.Quote(sessionProfileEnvValue()))
+	envPrefix += target.agentDeckEnvAssignments(target.Tool)
 	yoloFlag := target.resolveCodexYoloFlag()
 	modelFlag := target.resolveCodexModelFlag()
 	reasoningFlag := target.resolveCodexReasoningEffortFlag()

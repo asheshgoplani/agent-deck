@@ -5,6 +5,8 @@ on:
       - 'cmd/agent-deck/health*'
       - 'cmd/agent-deck/remote_exec_ssh_test.go'
       - 'internal/health/**'
+      # StatusUpdatePass lives here; the red perf overlay must mirror its fields (#3300).
+      - 'internal/session/codex_exclusion_cache.go'
       - 'internal/ui/runtime_health*'
       - 'scripts/runtime-health/**'
       - '.github/workflows/runtime-health-acceptance.yml'

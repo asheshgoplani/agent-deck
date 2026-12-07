@@ -1,0 +1,24 @@
+
+  [1mHooks need review[0m
+  [38;5;3m1 hook is new or changed.[39m
+  [2mHooks can run outside the sandbox after you trust them.[0m
+
+
+[1;7m› 1. Review hooks
+[0m  2. Trust all and continue
+  3. Continue without trusting (hooks won't run)
+
+  [1menter[0;2m confirm · [0;1mesc[0;2m skip
+
+
+
+
+
+
+
+
+
+
+
+
+

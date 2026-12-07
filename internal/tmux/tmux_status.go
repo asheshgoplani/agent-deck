@@ -157,13 +157,13 @@ func (s *Session) GetStatus() (string, error) {
 			s.lastStableStatus = "active"
 			s.startupAt = time.Time{}
 			s.mu.Unlock()
-			statusLog.Debug("title_working", slog.String("session", shortName), slog.String("title", paneInfo.Title))
+			logging.Aggregate(logging.CompStatus, "title_working")
 			return "active", nil
 
 		case TitleStateDone:
 			// Done marker, Claude still alive. Fall through to existing detection
 			// for waiting vs idle (prompt detection + acknowledgment logic).
-			statusLog.Debug("title_done_fallthrough", slog.String("session", shortName))
+			logging.Aggregate(logging.CompStatus, "title_done_fallthrough")
 
 		default:
 			// Unknown title (non-Claude tools). Fall through to full detection.
@@ -277,19 +277,7 @@ func (s *Session) GetStatus() (string, error) {
 
 			// Check for explicit busy indicator (spinner, "ctrl+c to interrupt")
 			isExplicitlyBusy := s.hasBusyIndicator(content)
-			// Debug: show last line of content for this session
-			lines := strings.Split(content, "\n")
-			lastLine := ""
-			for i := len(lines) - 1; i >= 0; i-- {
-				if strings.TrimSpace(lines[i]) != "" {
-					lastLine = lines[i]
-					if len(lastLine) > 60 {
-						lastLine = lastLine[:60] + "..."
-					}
-					break
-				}
-			}
-			statusLog.Debug("needs_busy_check", slog.String("session", shortName), slog.Bool("busy", isExplicitlyBusy), slog.String("last_line", lastLine))
+			logging.Aggregate(logging.CompStatus, "needs_busy_check")
 
 			// Check for prompt indicators (AskUserQuestion, permission dialogs, etc.)
 			// BUSY indicator is AUTHORITATIVE: if spinner is active (or in grace period),
@@ -304,7 +292,7 @@ func (s *Session) GetStatus() (string, error) {
 				s.stateTracker.lastActivityTimestamp = currentTS
 				s.lastStableStatus = "active"
 				s.startupAt = time.Time{}
-				statusLog.Debug("busy_indicator_active", slog.String("session", shortName))
+				logging.Aggregate(logging.CompStatus, "busy_indicator_active")
 				return "active", nil
 			}
 
@@ -337,13 +325,16 @@ func (s *Session) GetStatus() (string, error) {
 			// Not busy. Check for prompt indicators to distinguish YELLOW vs fall-through.
 			hasPrompt := s.hasPromptIndicator(content)
 			if hasPrompt {
+				// Record the observed activity timestamp so subsequent polls with
+				// unchanged window_activity skip redundant CapturePane calls.
+				s.stateTracker.lastActivityTimestamp = currentTS
 				// Respect acknowledgment: if user already acknowledged (e.g. by attaching),
 				// keep idle status. The prompt is still visible but the user is looking at it.
 				if s.stateTracker.acknowledged {
 					s.resetPromptNoBusyHoldLocked()
 					s.lastStableStatus = "idle"
 					s.startupAt = time.Time{}
-					statusLog.Debug("prompt_detected_idle", slog.String("session", shortName))
+					logging.Aggregate(logging.CompStatus, "prompt_detected_idle")
 					return "idle", nil
 				}
 				if s.shouldHoldActiveOnPromptLocked() {
@@ -359,7 +350,7 @@ func (s *Session) GetStatus() (string, error) {
 				}
 				s.lastStableStatus = "waiting"
 				s.startupAt = time.Time{}
-				statusLog.Debug("prompt_detected_waiting", slog.String("session", shortName))
+				logging.Aggregate(logging.CompStatus, "prompt_detected_waiting")
 				return "waiting", nil
 			}
 
@@ -876,6 +867,28 @@ func (s *Session) ResetAcknowledged() {
 	s.lastStableStatus = "waiting"
 }
 
+// ReconcileAcknowledged atomically aligns acknowledgment with an observed
+// persisted status. It returns whether the acknowledgment changed.
+func (s *Session) ReconcileAcknowledged(ack, force bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ensureStateTrackerLocked()
+	changed := s.stateTracker.acknowledged != ack
+	if !changed && !force {
+		return false
+	}
+	s.stateTracker.acknowledged = ack
+	s.resetPromptNoBusyHoldLocked()
+	if ack {
+		s.lastStableStatus = "idle"
+	} else {
+		s.stateTracker.waitingSince = time.Now()
+		s.lastStableStatus = "waiting"
+	}
+	return changed
+}
+
 // ApplySharedAcknowledged applies acknowledgment state replicated from SQLite.
 // Unlike Acknowledge/ResetAcknowledged, this only synchronizes the ack flag and
 // does not force an immediate status transition. GetStatus() will naturally map
@@ -1004,16 +1017,23 @@ func (s *Session) BackgroundWorkPending() bool {
 // Safe to call WITHOUT holding s.mu (acquires it
 // internally; releases it for the slow capture).
 func (s *Session) BackgroundWorkSince(notBefore time.Time) (work BackgroundWork, blocked bool, foregroundBusy bool) {
+	currentActivity := s.GetCachedWindowActivity()
 	s.mu.Lock()
 	if !s.isClaudeTool() {
 		s.mu.Unlock()
 		return BackgroundWork{}, false, false
 	}
-	if !s.bgWorkCheckedAt.IsZero() && time.Since(s.bgWorkCheckedAt) < bgWorkCacheTTL &&
-		!s.bgWorkCheckedAt.Before(notBefore) {
-		work, blocked, foregroundBusy = s.bgWork, s.bgWorkBlocked, s.bgWorkForegroundBusy
-		s.mu.Unlock()
-		return work, blocked, foregroundBusy
+	if !s.bgWorkCheckedAt.IsZero() && !s.bgWorkCheckedAt.Before(notBefore) {
+		freshTTL := time.Since(s.bgWorkCheckedAt) < bgWorkCacheTTL
+		paneQuiet := !s.bgWork.InFlight() && !s.bgWorkForegroundBusy &&
+			s.bgWorkPaneActivity > 0 &&
+			currentActivity == s.bgWorkPaneActivity &&
+			s.bgWorkCheckedAt.Sub(time.Unix(s.bgWorkPaneActivity, 0)) >= 2*time.Second
+		if freshTTL || paneQuiet {
+			work, blocked, foregroundBusy = s.bgWork, s.bgWorkBlocked, s.bgWorkForegroundBusy
+			s.mu.Unlock()
+			return work, blocked, foregroundBusy
+		}
 	}
 	s.mu.Unlock()
 
@@ -1039,6 +1059,7 @@ func (s *Session) BackgroundWorkSince(notBefore time.Time) (work BackgroundWork,
 	s.bgWorkForegroundBusy = foregroundBusy
 	s.bgWork, s.bgWorkBlocked = work, blocked
 	s.bgWorkCheckedAt = time.Now()
+	s.bgWorkPaneActivity = currentActivity
 	s.lastBackgroundWork, s.lastBackgroundBlocked = work, blocked
 	s.mu.Unlock()
 	return work, blocked, foregroundBusy
@@ -1270,7 +1291,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 
 	if strings.EqualFold(tool, "codex") && codexLiveStatusLine(content) {
 		tracker.MarkBusy()
-		statusLog.Debug("busy_codex_status_line", slog.String("session", shortName))
+		logging.Aggregate(logging.CompStatus, "busy_codex_status_line")
 		return true
 	}
 
@@ -1286,11 +1307,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		for _, re := range patterns.BusyRegexps {
 			if re.MatchString(regexContent) {
 				tracker.MarkBusy()
-				statusLog.Debug(
-					"busy_pattern_match",
-					slog.String("session", shortName),
-					slog.String("pattern", re.String()),
-				)
+				logging.Aggregate(logging.CompStatus, "busy_pattern_match")
 				return true
 			}
 		}
@@ -1319,7 +1336,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 				}
 			}
 			tracker.MarkBusy()
-			statusLog.Debug("busy_string_match", slog.String("session", shortName), slog.String("pattern", str))
+			logging.Aggregate(logging.CompStatus, "busy_string_match")
 			return true
 		}
 	}
@@ -1342,7 +1359,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		hasActiveContext := strings.Contains(lineClean, "…") || strings.Contains(lineLower, "interrupt")
 		if !isClaude || isBrailleSpinnerChar(char) || hasActiveContext {
 			tracker.MarkBusy()
-			statusLog.Debug("busy_spinner_found", slog.String("session", shortName), slog.String("char", char))
+			logging.Aggregate(logging.CompStatus, "busy_spinner_found")
 			return true
 		}
 		statusLog.Debug("busy_spinner_ignored_no_active_context",
@@ -1358,7 +1375,7 @@ func (s *Session) hasBusyIndicatorResolved(content string) bool {
 		return true
 	}
 
-	statusLog.Debug("busy_no_spinner", slog.String("session", shortName))
+	logging.Aggregate(logging.CompStatus, "busy_no_spinner")
 	return false
 }
 
@@ -1578,6 +1595,62 @@ func (s *Session) InheritCachedSubstate(prev *Session) {
 	defer s.mu.Unlock()
 	if s.lastSubstate == SubstateNone {
 		s.lastSubstate, s.lastSubstateDetail, s.lastSubstateAt = sub, detail, at
+	}
+}
+
+// InheritQuietProbeState carries over prev's cached substate, activity
+// tracker, tool detection, and background-work cache to a freshly constructed
+// Session representing the same quiet tmux session on an unchanged forced
+// recheck (issue #3419). Because callers invoke this only when the hook
+// record, pane activity, title, and command are unchanged, carrying the
+// tracker lets GetStatus and BackgroundWorkSince skip redundant capture-pane
+// calls while window_activity has not moved.
+func (s *Session) InheritQuietProbeState(prev *Session) {
+	if prev == nil || prev == s || prev.TmuxName() != s.TmuxName() {
+		return
+	}
+	prev.mu.Lock()
+	sub, detail, subAt := prev.lastSubstate, prev.lastSubstateDetail, prev.lastSubstateAt
+	stable := prev.lastStableStatus
+	var trackerCopy *StateTracker
+	if prev.stateTracker != nil {
+		tc := *prev.stateTracker
+		if prev.stateTracker.spinnerTracker != nil {
+			sc := *prev.stateTracker.spinnerTracker
+			tc.spinnerTracker = &sc
+		}
+		trackerCopy = &tc
+	}
+	bgWork, bgBlocked, bgBusy := prev.bgWork, prev.bgWorkBlocked, prev.bgWorkForegroundBusy
+	bgCheckedAt, bgActivity := prev.bgWorkCheckedAt, prev.bgWorkPaneActivity
+	lastBG, lastBGBlocked := prev.lastBackgroundWork, prev.lastBackgroundBlocked
+	detTool, detAt := prev.detectedTool, prev.toolDetectedAt
+	prev.mu.Unlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastSubstate == SubstateNone {
+		s.lastSubstate, s.lastSubstateDetail, s.lastSubstateAt = sub, detail, subAt
+	}
+	if trackerCopy != nil && (s.stateTracker == nil || s.stateTracker.lastActivityTimestamp == 0) {
+		if s.stateTracker != nil {
+			// Preserve any acknowledgment already applied by ReconnectSessionLazy
+			// or UpdateHookStatus before this forced recheck.
+			trackerCopy.acknowledged = s.stateTracker.acknowledged
+			trackerCopy.acknowledgedAt = s.stateTracker.acknowledgedAt
+		}
+		s.stateTracker = trackerCopy
+		if s.lastStableStatus == "" {
+			s.lastStableStatus = stable
+		}
+	}
+	if s.bgWorkCheckedAt.IsZero() && !bgCheckedAt.IsZero() {
+		s.bgWork, s.bgWorkBlocked, s.bgWorkForegroundBusy = bgWork, bgBlocked, bgBusy
+		s.bgWorkCheckedAt, s.bgWorkPaneActivity = bgCheckedAt, bgActivity
+		s.lastBackgroundWork, s.lastBackgroundBlocked = lastBG, lastBGBlocked
+	}
+	if s.detectedTool == "" && detTool != "" {
+		s.detectedTool, s.toolDetectedAt = detTool, detAt
 	}
 }
 

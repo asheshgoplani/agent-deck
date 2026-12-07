@@ -1,0 +1,20 @@
+{{ define "main" }}
+<main id="main" class="wrap editorial-wrap">
+  <header class="editorial-head">
+    <p class="eyebrow">Notes</p>
+    <h1>{{ .Title }}</h1>
+    {{ with .Content }}<div class="editorial-intro">{{ . }}</div>{{ end }}
+  </header>
+
+  <div class="notes-index">
+    {{- range .Pages.ByDate.Reverse }}
+    <article class="note-row">
+      <p class="note-meta">{{ .Date.Format "2006-01-02" }}{{ with .Params.tag }} · {{ . }}{{ end }} · {{ .ReadingTime }} min read</p>
+      <h2><a href="{{ .RelPermalink }}">{{ .Title }}</a></h2>
+      <p>{{ .Params.summary | default .Summary }}</p>
+      <p class="card-link"><a href="{{ .RelPermalink }}">Read note &rarr;</a></p>
+    </article>
+    {{- end }}
+  </div>
+</main>
+{{ end }}

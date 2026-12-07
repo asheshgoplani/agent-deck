@@ -19,11 +19,9 @@
 //     visible (see helpers/seededSidebar.js).
 //   - Column visibility persists via localStorage key `agentdeck.showCols`
 //     (uiState.js showColsSignal + persist()).
-//   - Sidebar width: state.js exports sidebarWidthSignal (localStorage key
-//     `sidebar-width`, clamp [200,480]) but NOTHING in the redesigned shell
-//     consumes it — the `.app` grid uses the static CSS var --sidebar-w and
+//   - Sidebar width: the `.app` grid uses the static CSS var --sidebar-w and
 //     Sidebar.js has no drag handle. There is no width behavior to test, so
-//     no width spec here; if a consumer lands, add a preseed+reload test.
+//     no width spec here; if a drag handle lands, add a preseed+reload test.
 //
 // Phone (<768px) skips: the sidebar is desktop/tablet-only (same pattern as
 // keyboard-parity.spec.js / skills.spec.js).

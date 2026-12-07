@@ -73,12 +73,9 @@ func ensureClaudeKeepsHistory(configDir string) (bool, error) {
 		}
 	}
 
-	// Match the existing file's mode; a new file is 0600 (the dir is created
-	// 0700 only when missing, an existing dir keeps its perms).
-	perm := os.FileMode(0o600)
-	if info, statErr := os.Stat(settingsPath); statErr == nil {
-		perm = info.Mode().Perm()
-	} else if mkErr := os.MkdirAll(configDir, 0o700); mkErr != nil {
+	// The dir is created 0700 only when missing; an existing dir keeps its
+	// perms. WritePrivate keeps the file at 0600 or stricter.
+	if mkErr := os.MkdirAll(configDir, 0o700); mkErr != nil {
 		return false, fmt.Errorf("create config dir: %w", mkErr)
 	}
 
@@ -87,7 +84,7 @@ func ensureClaudeKeepsHistory(configDir string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("marshal settings: %w", err)
 	}
-	if err := atomicfile.WriteFile(settingsPath, out, perm); err != nil {
+	if err := atomicfile.WritePrivate(settingsPath, out); err != nil {
 		return false, fmt.Errorf("write settings.json: %w", err)
 	}
 	sessionLog.Info("claude_keep_history_enabled",

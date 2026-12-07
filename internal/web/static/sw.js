@@ -1,4 +1,7 @@
-const CACHE_VERSION = "agentdeck-shell-v26"
+// Filled in by handleServiceWorker (internal/web/static_files.go) with the
+// build version and a hash of the embedded static tree, so every asset change
+// installs a new worker and the activate handler drops the old caches.
+const CACHE_VERSION = "agentdeck-shell-{{SW_BUILD_ID}}"
 const SHELL_CACHE = CACHE_VERSION
 const APP_SHELL_URLS = [
   "/",
