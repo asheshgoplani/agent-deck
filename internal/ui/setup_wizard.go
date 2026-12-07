@@ -594,10 +594,9 @@ func (w *SetupWizard) View() string {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this SetupWizard keeps, after a live theme switch.
-func (w *SetupWizard) restylePlaceholders() tea.Cmd {
+func (w *SetupWizard) restylePlaceholders() {
 	if w == nil {
-		return nil
+		return
 	}
 	restyleTextInput(&w.configDirInput)
-	return nil
 }

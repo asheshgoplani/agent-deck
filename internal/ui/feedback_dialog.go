@@ -380,9 +380,9 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this FeedbackDialog keeps, after a live theme switch.
-func (d *FeedbackDialog) restylePlaceholders() tea.Cmd {
+func (d *FeedbackDialog) restylePlaceholders() {
 	if d == nil {
-		return nil
+		return
 	}
-	return restyleTextarea(&d.commentInput)
+	restyleTextarea(&d.commentInput)
 }

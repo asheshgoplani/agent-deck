@@ -3,7 +3,6 @@ package ui
 import (
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -35,30 +34,30 @@ func restyleTextInput(ti *textinput.Model) {
 
 // restyleTextarea re-applies the placeholder colour after a live theme
 // switch and re-points the active style at the updated copy, keeping the
-// current focus state. Focus restarts the cursor blink, so a focused textarea
-// returns the blink command for the caller to run.
-func restyleTextarea(ta *textarea.Model) tea.Cmd {
+// current focus state.
+func restyleTextarea(ta *textarea.Model) {
 	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	if ta.Focused() {
-		return ta.Focus()
+		ta.Focus()
+	} else {
+		ta.Blur()
 	}
-	ta.Blur()
-	return nil
 }
 
 // restylePlaceholders re-applies the placeholder colour to every input Home
-// holds, after InitTheme switches the palette live, and returns the cursor
-// blink commands of focused textareas.
-func (h *Home) restylePlaceholders() tea.Cmd {
-	cmds := []tea.Cmd{restyleTextarea(&h.notesEditor)}
-	for _, d := range []interface{ restylePlaceholders() tea.Cmd }{
+// keeps for the whole session, after InitTheme switches the palette live.
+// The ask and edit-session dialogs build their inputs when they open, so they
+// are restyled too in case one is open during the switch.
+func (h *Home) restylePlaceholders() {
+	restyleTextarea(&h.notesEditor)
+	for _, d := range []interface{ restylePlaceholders() }{
 		h.search, h.globalSearch, h.newDialog, h.groupDialog, h.forkDialog,
 		h.editPathsDialog, h.editSessionDialog, h.askDialog, h.setupWizard,
-		h.promptInputDialog, h.worktreeFinishDialog, h.feedbackDialog,
-		h.reportDialog, h.whatsNewDialog, h.zoxidePicker, h.todosPanel,
+		h.promptInputDialog,
+		h.worktreeFinishDialog, h.feedbackDialog, h.reportDialog,
+		h.whatsNewDialog, h.zoxidePicker, h.todosPanel,
 	} {
-		cmds = append(cmds, d.restylePlaceholders())
+		d.restylePlaceholders()
 	}
-	return tea.Batch(cmds...)
 }

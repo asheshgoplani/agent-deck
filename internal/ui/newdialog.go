@@ -4391,17 +4391,15 @@ func (d *NewDialog) SetRemoteName(name string) { d.remoteName = name }
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this NewDialog keeps, after a live theme switch.
-func (d *NewDialog) restylePlaceholders() tea.Cmd {
+func (d *NewDialog) restylePlaceholders() {
 	if d == nil {
-		return nil
+		return
 	}
 	restyleTextInput(&d.nameInput)
 	restyleTextInput(&d.pathInput)
 	restyleTextInput(&d.commandInput)
 	restyleTextInput(&d.modelInput)
 	restyleTextInput(&d.branchInput)
-	return tea.Batch(
-		d.claudeOptions.restylePlaceholders(),
-		d.ompOptions.restylePlaceholders(),
-	)
+	d.claudeOptions.restylePlaceholders()
+	d.ompOptions.restylePlaceholders()
 }

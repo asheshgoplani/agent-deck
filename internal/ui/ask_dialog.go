@@ -670,10 +670,9 @@ func (h *Home) canShowAsk(now time.Time) bool {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs Show built, so an open dialog follows a live theme switch.
-func (d *AskDialog) restylePlaceholders() tea.Cmd {
+func (d *AskDialog) restylePlaceholders() {
 	if d == nil {
-		return nil
+		return
 	}
 	restyleTextInput(&d.input)
-	return nil
 }

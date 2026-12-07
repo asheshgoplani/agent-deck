@@ -855,11 +855,10 @@ func leadingVisibleSpaces(s string) int {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this GroupDialog keeps, after a live theme switch.
-func (g *GroupDialog) restylePlaceholders() tea.Cmd {
+func (g *GroupDialog) restylePlaceholders() {
 	if g == nil {
-		return nil
+		return
 	}
 	restyleTextInput(&g.nameInput)
 	restyleTextInput(&g.pathInput)
-	return nil
 }

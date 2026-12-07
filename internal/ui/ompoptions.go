@@ -187,12 +187,11 @@ func ompCheckbox(label string, checked bool) string {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this OMPOptionsPanel keeps, after a live theme switch.
-func (p *OMPOptionsPanel) restylePlaceholders() tea.Cmd {
+func (p *OMPOptionsPanel) restylePlaceholders() {
 	if p == nil {
-		return nil
+		return
 	}
 	for i := range p.inputs {
 		restyleTextInput(&p.inputs[i])
 	}
-	return nil
 }

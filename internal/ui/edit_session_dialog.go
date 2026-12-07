@@ -805,12 +805,11 @@ func (d *EditSessionDialog) View() string {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs Show built, so an open dialog follows a live theme switch.
-func (d *EditSessionDialog) restylePlaceholders() tea.Cmd {
+func (d *EditSessionDialog) restylePlaceholders() {
 	if d == nil {
-		return nil
+		return
 	}
 	for i := range d.fields {
 		restyleTextInput(&d.fields[i].input)
 	}
-	return nil
 }

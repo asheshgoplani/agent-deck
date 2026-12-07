@@ -412,10 +412,9 @@ func (p *TodosPanel) HandleResult(msg todosPanelResultMsg) {
 
 // restylePlaceholders re-applies the palette's placeholder colour to the
 // inputs this TodosPanel keeps, after a live theme switch.
-func (p *TodosPanel) restylePlaceholders() tea.Cmd {
+func (p *TodosPanel) restylePlaceholders() {
 	if p == nil {
-		return nil
+		return
 	}
 	restyleTextInput(&p.input)
-	return nil
 }
