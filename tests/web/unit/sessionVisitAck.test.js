@@ -10,7 +10,7 @@ vi.mock('../../../internal/web/static/app/api.js', () => ({
 
 const APP = '../../../internal/web/static/app/'
 
-let state, mod, stop, fetchMock, doc
+let state, ui, mod, stop, fetchMock, doc
 
 function fakeDoc(visibilityState = 'visible') {
   const listeners = new Set()
@@ -41,6 +41,8 @@ describe('session visit acknowledges (#3472)', () => {
     globalThis.fetch = fetchMock
     state = await import(APP + 'state.js')
     mod = await import(APP + 'sessionVisitAck.js')
+    ui = await import(APP + 'uiState.js')
+    ui.activeTabSignal.value = 'terminal'
     state.selectSession(null)
     state.mutationsEnabledSignal.value = true
     state.readOnlySignal.value = false
@@ -67,6 +69,45 @@ describe('session visit acknowledges (#3472)', () => {
     expect(calls[0][0]).toBe('/api/sessions/w1/acknowledge')
     expect(calls[0][1].method).toBe('POST')
     expect(calls[0][1].headers.Authorization).toBe('Bearer t')
+  })
+
+  it('does not ack a session selected while another tab hides it', async () => {
+    ui.activeTabSignal.value = 'fleet'
+    await start()
+    state.selectSession('w1') // j/k on the Fleet tab: selected, not shown
+    await dwell()
+    expect(ackCalls()).toHaveLength(0)
+    ui.activeTabSignal.value = 'terminal' // Enter: now it is on screen
+    await dwell()
+    expect(ackCalls()).toHaveLength(1)
+  })
+
+  it('on the phone layout, opening a session shows it', async () => {
+    const phone = await import(APP + 'phoneLayout.js')
+    phone.phoneViewSignal.value = true
+    phone.phoneViewportSignal.value = true
+    phone.phoneDesktopSignal.value = false
+    ui.activeTabSignal.value = 'fleet' // the phone shell ignores desktop tabs
+    await start()
+    state.selectSession('w1')
+    await dwell()
+    expect(ackCalls()).toHaveLength(1)
+  })
+
+  it('a group panel over the terminal is not a visit', async () => {
+    await start()
+    state.selectGroup('work')
+    await dwell()
+    expect(ackCalls()).toHaveLength(0)
+  })
+
+  it('leaving the terminal tab during the dwell is not a visit', async () => {
+    await start()
+    state.selectSession('w1')
+    await dwell(500)
+    ui.activeTabSignal.value = 'costs'
+    await dwell()
+    expect(ackCalls()).toHaveLength(0)
   })
 
   it('does not ack sessions flicked past', async () => {

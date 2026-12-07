@@ -2,10 +2,11 @@
 // (issue #3472), the web counterpart of attaching in the TUI: a waiting
 // (yellow) session turns idle (gray) once its owner has looked at it.
 //
-// Only a visit sends the ack: a session that stays the selected one, on a
-// visible page, for VISIT_DWELL_MS. Flicking past it with j/k is not a visit
-// (the TUI acks on attach, not on moving the cursor), and a selection made in
-// a hidden tab counts once the tab is shown. Background work (SSE snapshots,
+// Only a visit sends the ack: a session whose terminal or chat is on screen
+// (see sessionShown) for VISIT_DWELL_MS, on a visible page. Moving the
+// selection with j/k on another tab is not a visit, nor is flicking past rows
+// on the terminal tab (the TUI acks on attach, not on moving the cursor), and
+// a session opened in a hidden browser tab counts once that tab is shown. Background work (SSE snapshots,
 // polling, status changes of the session already open) never sends one. The
 // server applies the TUI's rules again (waiting only, never for a read-only
 // or mutation-disabled server), so this client check only saves requests
@@ -14,10 +15,13 @@ import { effect } from '@preact/signals'
 import { authHeaders } from './api.js'
 import {
   selectedIdSignal,
+  selectedGroupSignal,
   sessionsSignal,
   mutationsEnabledSignal,
   readOnlySignal,
 } from './state.js'
+import { activeTabSignal } from './uiState.js'
+import { phoneShellSignal } from './phoneLayout.js'
 
 export const VISIT_DWELL_MS = 1000
 
@@ -54,6 +58,18 @@ function forgetSeenTurns(sessions) {
   for (const id of acked) if (!waiting.has(id)) acked.delete(id)
 }
 
+// sessionShown is the id of the session whose output is on screen, or null.
+// Desktop: the selected session while the terminal tab (terminal or chat
+// view) is active and no group panel covers it; j/k only moves the selection
+// and Enter is what opens. Phone layout: selecting a session opens its screen.
+// It reads signals, so an effect that calls it re-runs when any of them moves.
+export function sessionShown() {
+  const id = selectedIdSignal.value
+  if (!id || selectedGroupSignal.value) return null
+  if (phoneShellSignal.value) return id
+  return activeTabSignal.value === 'terminal' ? id : null
+}
+
 function mayAcknowledge(id) {
   if (!id || !mutationsEnabledSignal.peek() || readOnlySignal.peek()) return false
   const sessions = sessionsSignal.peek() || []
@@ -71,21 +87,27 @@ export function startSessionVisitAck(doc = document) {
     if (timer !== null) clearTimeout(timer)
     timer = null
   }
-  // arm starts the dwell for the selected session when the page is shown.
+  let shown = null
+  // arm starts the dwell for the session on screen when the page is shown.
   const arm = () => {
     cancel()
-    const id = selectedIdSignal.peek()
+    const id = shown
     if (!id || doc.visibilityState === 'hidden') return
     timer = setTimeout(() => {
       timer = null
-      if (selectedIdSignal.peek() === id && doc.visibilityState !== 'hidden' && mayAcknowledge(id)) {
+      if (shown === id && doc.visibilityState !== 'hidden' && mayAcknowledge(id)) {
         acknowledgeSessionVisit(id)
       }
     }, VISIT_DWELL_MS)
   }
   const stopForget = effect(() => forgetSeenTurns(sessionsSignal.value))
-  const stopSelect = effect(() => {
-    selectedIdSignal.value // the only dependency: a new selection is a new visit
+  // Depends only on what decides the session on screen (selection, tab,
+  // group panel, layout), never on the session list: SSE updates of the open
+  // session do not restart the visit.
+  const stopShown = effect(() => {
+    const next = sessionShown()
+    if (next === shown) return
+    shown = next
     arm()
   })
   const onVisibility = () => (doc.visibilityState === 'hidden' ? cancel() : arm())
@@ -93,7 +115,7 @@ export function startSessionVisitAck(doc = document) {
   return () => {
     cancel()
     stopForget()
-    stopSelect()
+    stopShown()
     doc.removeEventListener('visibilitychange', onVisibility)
   }
 }
