@@ -75,33 +75,37 @@ func TestReviver_ConfirmDropsPipeNoLongerWanted(t *testing.T) {
 	}
 }
 
-// A stored error that lands during the confirm wait is revived like any other stored error.
+// A stored error that lands during the confirm wait is judged on a fresh tmux reading, like any other stored error.
 func TestReviver_ConfirmKeepsErrorSetDuringWait(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		during func(wanted, alive *bool)
+		name    string
+		during  func(wanted, alive, tmuxUp *bool)
+		class   RevivalClass
+		revived int
 	}{
-		{"pipe no longer wanted", func(wanted, _ *bool) { *wanted = false }},
-		{"pipe came up", func(_, alive *bool) { *alive = true }},
+		{"pipe no longer wanted", func(wanted, _, _ *bool) { *wanted = false }, ClassErrored, 1},
+		{"pipe came up", func(_, alive, _ *bool) { *alive = true }, ClassErrored, 1},
+		{"tmux session gone", func(wanted, _, tmuxUp *bool) { *wanted, *tmuxUp = false, false }, ClassDead, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wanted, alive := true, false
+			wanted, alive, tmuxUp := true, false, true
 			revived := 0
 			r := wantedPipeReviver(t, func(string) bool { return wanted }, &revived)
+			r.TmuxExists = func(string, string) bool { return tmuxUp }
 			r.PipeAlive = func(string) bool { return alive }
 			inst := newReviverTestInstance("error-during-wait", StatusWaiting)
 			r.sleep = func(time.Duration) {
-				tc.during(&wanted, &alive)
+				tc.during(&wanted, &alive, &tmuxUp)
 				inst.SetStatusThreadSafe(StatusError)
 			}
 
 			out := r.ReviveAll([]*Instance{inst})
 
-			if out[0].Class != ClassErrored {
-				t.Errorf("class = %v, want %v", out[0].Class, ClassErrored)
+			if out[0].Class != tc.class {
+				t.Errorf("class = %v, want %v", out[0].Class, tc.class)
 			}
-			if revived != 1 {
-				t.Errorf("ReviveAction called %d times, want 1", revived)
+			if revived != tc.revived {
+				t.Errorf("ReviveAction called %d times, want %d", revived, tc.revived)
 			}
 		})
 	}
