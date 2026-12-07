@@ -226,8 +226,9 @@ func (m *WebMutator) StopSession(id string) error {
 // reports whether it acked.
 //
 // With a live TUI the TUI owns the status, so this is the TUI attach
-// itself (acknowledgeWaitingVisit): only a session the TUI has as waiting
-// turns seen, with the same in-memory mark and state.db write.
+// itself (acknowledgeWaitingVisitAt): only a session the TUI has as waiting
+// turns seen, with the same in-memory mark and state.db write, both stamped
+// shownAt.
 //
 // Headless (`web --no-tui`) no process keeps a live status in memory and
 // none may refresh the stored one (the notify daemon does, when it runs):
@@ -254,7 +255,7 @@ func (m *WebMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, err
 	if inst == nil {
 		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
-	return acknowledgeWaitingVisit(inst), nil
+	return acknowledgeWaitingVisitAt(inst, shownAt), nil
 }
 
 func acknowledgeHeadlessVisit(id string, shownAt time.Time) (bool, error) {

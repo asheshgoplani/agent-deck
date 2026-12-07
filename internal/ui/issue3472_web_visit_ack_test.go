@@ -112,6 +112,21 @@ func TestIssue3472_WebVisitUnknownSession(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestIssue3472_LiveWebVisitStampsShownTime: with a live TUI the web visit
+// is stamped with the time the route saw the session waiting, in memory and
+// in state.db, so a Stop received in between stays unseen.
+func TestIssue3472_LiveWebVisitStampsShownTime(t *testing.T) {
+	h, inst, db := issue3472Home(t, session.StatusWaiting)
+	shownAt := time.Now().Add(-2 * time.Second).Truncate(time.Millisecond)
+	acked, err := NewWebMutator(h).AcknowledgeSession(inst.ID, shownAt)
+	require.NoError(t, err)
+	require.True(t, acked)
+	require.True(t, inst.AcknowledgedAt().Equal(shownAt), "in-memory visit time %v, want %v", inst.AcknowledgedAt(), shownAt)
+	rows, err := db.ReadAllStatuses()
+	require.NoError(t, err)
+	require.True(t, rows[inst.ID].AcknowledgedAt.Equal(shownAt), "stored visit time %v, want %v", rows[inst.ID].AcknowledgedAt, shownAt)
+}
+
 // TestIssue3472_HeadlessWebVisitAcks: with `web --no-tui` (the reporter's
 // setup) the mutator works on sessions reloaded from storage and the ack
 // must still land in state.db, where the web's next status pass reads it.
