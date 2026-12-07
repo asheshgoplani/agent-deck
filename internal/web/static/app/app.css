@@ -1452,6 +1452,42 @@ div.chat-tool, .chat-tool summary, .chat-note { overflow: hidden; text-overflow:
 .phone-chat .session-chat { font-size: 16px; line-height: 1.6; }
 .phone-terminal .term-frame { flex: 1; min-height: 0; }
 .phone-pending { padding: 12px; color: var(--muted); }
+.phone-list-header { flex-wrap: wrap; }
+.phone-toolbar { flex-basis: 100%; display: flex; gap: 8px; min-width: 0; }
+.phone-search {
+  flex: 1; min-width: 0; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--bg); color: var(--text); font: inherit; font-size: 16px;
+}
+.phone-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.phone-filter { position: relative; flex-shrink: 0; max-width: 45%; }
+.phone-shell .phone-filter-button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-shell .phone-filter-button[data-active="true"] { color: var(--text-hi); border-color: var(--accent); background: var(--accent-soft); }
+.phone-filter-menu {
+  position: absolute; z-index: 20; top: calc(100% + 4px); right: 0; display: flex; flex-direction: column; gap: 4px; padding: 4px;
+  min-width: 200px; max-width: calc(100vw - 24px); border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+.phone-shell .phone-filter-menu button { text-align: left; border-color: transparent; }
+.phone-shell .phone-filter-menu [aria-checked="true"] { color: var(--text-hi); border-color: var(--accent); background: var(--accent-soft); }
+.phone-shell .phone-group-heading:disabled { cursor: default; color: inherit; }
+.phone-remote-state { font-size: 13px; }
+.phone-remote-state[data-state="offline"] { color: var(--status-error); }
+.phone-remote-state[data-state="stale"] { color: var(--status-waiting); }
+.phone-remote-note, .phone-remote-error, .phone-remote-label { margin: 6px 0 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.phone-remote-error { color: var(--status-error); }
+.phone-remote-label { margin: 0; padding: 6px 12px 0; }
+.phone-shell .phone-clear { display: block; margin-top: 8px; }
+.phone-shell .phone-new { flex-shrink: 0; }
+.phone-shell .overlay {
+  align-items: flex-start;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+.phone-shell .dialog { width: 100%; max-width: none; }
+.phone-shell .dialog .db { overflow-x: hidden; }
+.phone-shell .dialog .dh .t { font-size: 16px; }
+.phone-shell .field input, .phone-shell .field select { min-height: 44px; font-size: 16px; min-width: 0; max-width: 100%; }
+.phone-shell .seg-row { width: auto; flex-wrap: wrap; }
+.phone-shell .dialog .df { flex-wrap: wrap; }
 /* Above the mobile tab bar (40), below the tweaks panel (55), dialog overlays (60) and toasts (70). */
 .phone-return { position: fixed; z-index: 50; right: 12px; bottom: calc(64px + env(safe-area-inset-bottom)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25); }
 

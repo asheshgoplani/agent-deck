@@ -76,13 +76,18 @@ func (i *Instance) updateClaudeSession(excludeIDs map[string]bool) {
 		}
 	}
 
-	// Update latest prompt from JSONL file (tail-read with size caching)
-	if i.ClaudeSessionID != "" {
-		jsonlPath := i.GetJSONLPath()
-		if jsonlPath != "" {
-			if prompt := i.readJSONLTail(jsonlPath); prompt != "" {
-				i.LatestPrompt = prompt
-			}
+	i.refreshClaudeLatestPrompt()
+}
+
+// refreshClaudeLatestPrompt updates LatestPrompt from the bound transcript
+// (tail read with size caching). Caller holds i.mu.
+func (i *Instance) refreshClaudeLatestPrompt() {
+	if i.ClaudeSessionID == "" {
+		return
+	}
+	if jsonlPath := i.GetJSONLPath(); jsonlPath != "" {
+		if prompt := i.readJSONLTail(jsonlPath); prompt != "" {
+			i.LatestPrompt = prompt
 		}
 	}
 }

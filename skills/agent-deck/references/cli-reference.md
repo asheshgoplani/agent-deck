@@ -234,7 +234,7 @@ agent-deck completion zsh     # -> stdout
 agent-deck completion fish    # -> stdout
 ```
 
-Completes top-level commands and, for the ones with their own subcommand dispatch (`session`, `mcp`, `skill`, `group`, `remote`, `worktree`, `profile`, `conductor`, `agent(s)`, `watcher`, `openclaw`, `costs`, `hooks`, the `*-hooks` family, `deepseek`), the next word too.
+Completes top-level commands and, for the ones with their own subcommand dispatch (`session`, `mcp`, `skill`, `group`, `remote`, `worktree`, `profile`, `conductor`, `agent(s)`, `watcher`, `openclaw`, `costs`, `stats`, `hooks`, the `*-hooks` family, `deepseek`), the next word too.
 
 For commands that name a specific resource, the argument after that completes to live values, fetched via the hidden `agent-deck __complete <kind>` helper (not a command you'd run directly):
 
@@ -1626,13 +1626,46 @@ Commands accept:
 | 1 | Error |
 | 2 | Not found |
 
+## Stats
+
+`agent-deck stats` is one read-only view of every session in the selected
+profile: status and time in it, what it is working on (metadata only, never
+prompt text), tokens and estimated cost today and over 7 days, Claude plan
+limit % per account, time in each state today, PR links and error kinds,
+and an UNSAFE block when a new high host security signal is active. No
+network; the status is the live one `agent-deck status` reports (tmux is
+only queried, never the stale stored one); unknown usage prints `n/a`,
+never `0`. Only `stats
+security` probes the host (and writes the signals to `trace.db`).
+
+```bash
+agent-deck stats [sessions|costs|status|security|harnesses|errors] [--json|--markdown]
+agent-deck stats --tool claude,codex --group work --account acme --status waiting,error --since 24h
+agent-deck stats --all --json      # include archived sessions
+agent-deck stats collect [--print] # probe, scan links/errors, prune, write <profile>/obs/snapshot.json (0600)
+agent-deck stats --fleet [--from DIR] [--json|--markdown]   # every box's snapshot merged; local files only
+```
+
+`stats collect` writes a snapshot of numbers and metadata only (never titles,
+groups, branches or "working on"), checked against a strict allow-list;
+`stats --fleet` merges
+this box with `<profile>/obs/fleet/*.json`, marks boxes older than 30 minutes
+stale and puts any box's unsafe signal first. Details:
+[docs/reference/obs-fleet.md](../../../docs/reference/obs-fleet.md).
+
+`--json` is the whole `agent-deck.stats/v1` record for every view. Flags and
+schema: [docs/reference/stats.md](../../../docs/reference/stats.md); what each
+harness reports: [docs/guide/observability.md](../../../docs/guide/observability.md).
+
 ## Costs
 
 Cost commands use the selected profile (`-p <name>`) and its stored, priced cost events.
 
 ```bash
-agent-deck costs sync
+agent-deck costs sync [--days N]
 agent-deck costs summary [--json]
+agent-deck costs projects [--days N] [--limit N] [--json]
+agent-deck costs accounts [--days N] [--limit N] [--json]
 agent-deck costs recompute [--dry-run]
 agent-deck costs daily --json [--days N]
 agent-deck costs sessions --json [--limit N] [--period today|7d|30d|all]
@@ -1652,6 +1685,19 @@ Each accepts `--help` without opening storage.
 | `models` | `{"<model>":cost_usd}` for the selected period. |
 | `groups` | `[{"group","cost_usd","events","sessions"}]`, sorted by group, empty group displayed as `(ungrouped)`. Mirrors the web's top 1000 sessions. |
 | `budgets` | Optional `daily`, `weekly`, `monthly`, `groups.<name>`, `sessions.<id>` objects, each with `used_usd` and `limit_usd`. Only positive configured limits appear; no limits yields `{}`. |
+
+`costs sync` reads the Claude transcripts of every config dir on the machine
+(`~/.claude`, `~/.claude-<slot>`, configured account slots; subagent and workflow
+agent transcripts included) changed in the last `--days` days (default 30, `0` = all)
+and stores input, output, cache read and cache write tokens once per API message,
+with its model, session, project (record `cwd`) and account (config dir slot). It
+only reads transcripts. `costs projects` and `costs accounts` print tokens per project
+or account for the last `--days` days (default 7, `0` = all) and an estimated cost at
+API list prices; tokens of models with no known price are counted as `unpriced_tokens`,
+never as $0. `--json` rows: `key`, `input_tokens`, `output_tokens`, `cache_read_tokens`,
+`cache_write_tokens`, `total_tokens`, `input_output_cache_write_tokens`, `messages`,
+`sessions`, `estimated_cost_microdollars`, `unpriced_tokens`, and for accounts `limits`
+(5h/7d use, when `agent-deck limits` is on).
 
 Sessions, models and groups accept `--period today|7d|30d|all` (default `all`),
 with `week` and `month` also retained for calendar windows. `7d` and `30d`

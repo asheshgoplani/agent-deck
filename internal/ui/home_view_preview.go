@@ -1372,7 +1372,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// OpenCode-specific info (session ID)
-	if selected.Tool == "opencode" {
+	if session.CanonicalToolName(selected.Tool) == "opencode" {
 		opencodeHeader := renderSectionDivider("OpenCode", width-4)
 		b.WriteString(opencodeHeader)
 		b.WriteString("\n")
@@ -1429,6 +1429,9 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				renderLaunchModelInfoLines(&b, selected)
 			}
 		}
+
+		// opencode.json MCPs (project + ~/.config/opencode), as for Cursor (#3457).
+		renderSimpleMCPLine(&b, selected.GetMCPInfo(), width)
 	}
 
 	// Codex-specific info (session ID, detection)

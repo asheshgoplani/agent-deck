@@ -404,19 +404,20 @@ func handleSessionSend(profile string, args []string) {
 	}
 	needsReady := !*noWait && !busyAcceptsInput
 	waitAgentReady := func(d time.Duration) error {
-		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, send.PromptGates{
-			ClaudeComposer:      session.IsClaudeCompatible(inst.Tool),
-			CodexPrompt:         session.IsCodexCompatible(inst.Tool),
-			AntigravityComposer: session.IsAntigravityCompatible(inst.Tool),
-		})
+		return send.WaitForAgentReady(tmuxSess, inst.Tool, d, sendReadyGates(inst.Tool, *requireInputPrompt))
 	}
 	var acceptanceGuard *codexAcceptanceGuard
 	failReady := func(err error) {
 		if acceptanceGuard != nil {
 			acceptanceGuard.Release()
 		}
-		telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
-		out.Error(fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation)
+		msg, code, data := readyFailure(inst.Title, inst.ID, err)
+		if data == nil {
+			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
+			out.Error(msg, code)
+		} else {
+			out.ErrorWithData(msg, code, data)
+		}
 		exitCLI(1)
 	}
 	readyWaited := false
@@ -2084,4 +2085,34 @@ func streamSessionSend(inst *session.Instance, sessionRef, profile string, turnI
 	}
 
 	return session.StreamTranscript(ctx, jsonlPath, resolvedInst.ClaudeSessionID, sentAt, os.Stdout, cfg)
+}
+
+// sendReadyGates are the readiness gates `session send` waits on. A guarded
+// send (--require-input-prompt) refuses an open Codex menu at once
+// (send.ErrMenuOpen) instead of waiting for the operator to answer it, as it
+// did before the wait learned to hold back at Codex dialogs (#3463, review
+// F1 on #3469). The launch kickoff keeps waiting.
+func sendReadyGates(tool string, requireInputPrompt bool) send.PromptGates {
+	return send.PromptGates{
+		ClaudeComposer:      session.IsClaudeCompatible(tool),
+		CodexPrompt:         session.IsCodexCompatible(tool),
+		AntigravityComposer: session.IsAntigravityCompatible(tool),
+		RefuseOpenMenu:      requireInputPrompt,
+	}
+}
+
+// readyFailure is how `session send` reports a failed readiness wait. A menu
+// refusal (send.ErrMenuOpen) is a definitive non-delivery: delivery
+// menu_open and "no keys typed", which the send queue retries. Anything else
+// is a plain timeout with no delivery data (nil data).
+func readyFailure(title, id string, err error) (msg, code string, data map[string]interface{}) {
+	if errors.Is(err, send.ErrMenuOpen) {
+		return fmt.Sprintf("message not submitted to '%s': %v", title, err), ErrCodeDeliveryFailed,
+			map[string]interface{}{
+				"delivery":      deliveryMenuOpen,
+				"session_id":    id,
+				"session_title": title,
+			}
+	}
+	return fmt.Sprintf("timeout waiting for agent: %v", err), ErrCodeInvalidOperation, nil
 }

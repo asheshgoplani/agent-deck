@@ -439,6 +439,25 @@ func unattendedLogger(trigger string) *slog.Logger {
 	return updateCLILog.With(slog.String("trigger", trigger), slog.String("mode", "unattended"))
 }
 
+// checkForTrigger is the update check a run with trigger makes. A
+// controller's nudge ("nudge") runs detached on this host (nohup, see
+// session.SSHRunner.NudgeCheckNow) right after a release is published, so a
+// failed check there (the shared anonymous GitHub budget spent, a network
+// blip) schedules a retry after the rate-limit reset or a backoff
+// (update.CheckWithRetry) rather than leaving this host on the old version
+// until its next scheduled check. Every other trigger checks once: the
+// timer, the TUI and the daemon's installer run it in the foreground or
+// under a timeout, and each has its own next tick.
+func checkForTrigger(trigger string, check func() (*update.UpdateInfo, error), opts update.RetryOptions) func() (*update.UpdateInfo, error) {
+	if trigger != "nudge" {
+		return check
+	}
+	return func() (*update.UpdateInfo, error) {
+		info, _, err := update.CheckWithRetry(context.Background(), check, opts)
+		return info, err
+	}
+}
+
 // realUnattendedDeps wires runUnattendedUpdate to GitHub, the binary and
 // launchd. The returned func closes the audit log (update.log) after the
 // run.
@@ -454,14 +473,16 @@ func realUnattendedDeps(trigger string) (unattendedDeps, func()) {
 		log.Warn("unattended_audit_log_unavailable", slog.String("err", auditErr.Error()))
 	}
 	return unattendedDeps{
-		version:        Version,
-		trigger:        trigger,
-		autoInstall:    session.GetUpdateSettings().GetAutoInstall(),
-		off:            session.AutomaticUpdatesOff(),
-		lockDir:        lockDir,
-		out:            os.Stdout,
-		log:            log,
-		check:          func() (*update.UpdateInfo, error) { return update.CheckForUpdate(Version, true) },
+		version:     Version,
+		trigger:     trigger,
+		autoInstall: session.GetUpdateSettings().GetAutoInstall(),
+		off:         session.AutomaticUpdatesOff(),
+		lockDir:     lockDir,
+		out:         os.Stdout,
+		log:         log,
+		check: checkForTrigger(trigger, func() (*update.UpdateInfo, error) {
+			return update.CheckForUpdate(Version, true)
+		}, update.RetryOptions{Log: log}),
 		detectHomebrew: update.DetectHomebrewManagedInstall,
 		preflight: func() error {
 			return update.PreflightLaunchctl(update.RebootstrapOptions{Logger: log})
