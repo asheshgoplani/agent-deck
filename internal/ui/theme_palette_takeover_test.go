@@ -1,11 +1,15 @@
 package ui
 
 import (
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -179,5 +183,173 @@ func TestThemeOverride_PaletteIsLightFollowsBg(t *testing.T) {
 	withThemeOverrides(t, ThemeLight, map[string]string{"bg": "#1d2021"})
 	if paletteIsLight() {
 		t.Fatal("a dark bg set through [theme_colors.light] should count as dark")
+	}
+}
+
+func TestThemeDefault_LightPagersAndRemoteBadges(t *testing.T) {
+	withThemeOverrides(t, ThemeLight, nil)
+	header := []string{fgSeq(t, string(lightColors.Bg)), bgSeq(t, string(lightColors.Accent))}
+	footer := []string{fgSeq(t, string(lightColors.Text)), bgSeq(t, string(lightColors.Surface))}
+
+	sp := NewScrollbackPager()
+	sp.visible = true
+	sp.width, sp.height = 80, 10
+	out := sp.View()
+	for _, want := range append(header, footer...) {
+		if !strings.Contains(out, want) {
+			t.Errorf("light scrollback pager missing %q (header bg on accent, footer text on surface): %q", want, out)
+		}
+	}
+
+	cp := NewContextPager()
+	cp.visible = true
+	cp.width, cp.height = 80, 10
+	out = cp.View()
+	for _, want := range append(header, footer...) {
+		if !strings.Contains(out, want) {
+			t.Errorf("light context pager missing %q (header bg on accent, footer text on surface): %q", want, out)
+		}
+	}
+
+	marker := renderRemoteVersionMarker(session.RemoteVersionState{Version: "1.15.0", Found: true}, "1.16.0", false)
+	if !strings.Contains(marker, fgSeq(t, string(lightColors.Yellow))) {
+		t.Errorf("light remote version marker %q not in yellow %s", marker, lightColors.Yellow)
+	}
+	home := NewHome()
+	home.width, home.height = 100, 30
+	home.remoteLatency["dev"] = session.RemoteLatency{MS: 120, MeasuredAt: time.Now()}
+	var b strings.Builder
+	home.renderRemoteGroupItem(&b, session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "dev"}, false, 0)
+	if got := b.String(); !strings.Contains(got, fgSeq(t, string(lightColors.Yellow))) {
+		t.Errorf("light remote group name and 120ms latency not in yellow %s: %q", lightColors.Yellow, got)
+	}
+}
+
+func TestThemeDefault_ContextPagerSelectedRowContrast(t *testing.T) {
+	cases := []struct {
+		theme  Theme
+		fg, bg lipgloss.Color
+	}{
+		{ThemeDark, darkColors.Text, darkColors.Border},
+		{ThemeLight, lightColors.Bg, lightColors.Text},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.theme), func(t *testing.T) {
+			withThemeOverrides(t, tc.theme, nil)
+			p := newContextPagerForTest(t, buildContextTestReport())
+			out := p.View()
+			var sel string
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, bgSeq(t, string(tc.bg))) {
+					sel = line
+					break
+				}
+			}
+			if sel == "" {
+				t.Fatalf("no selected row on %s background in %s pager: %q", tc.bg, tc.theme, out)
+			}
+			if !strings.Contains(sel, fgSeq(t, string(tc.fg))) {
+				t.Errorf("%s selected row not in %s on %s: %q", tc.theme, tc.fg, tc.bg, sel)
+			}
+			if r := contrastRatio(t, string(tc.fg), string(tc.bg)); r < 4.5 {
+				t.Errorf("%s selected row contrast %.2f:1, want at least 4.5:1", tc.theme, r)
+			}
+		})
+	}
+}
+
+// contrastRatio is the WCAG 2 contrast ratio between two #rrggbb colors.
+func contrastRatio(t *testing.T, a, b string) float64 {
+	t.Helper()
+	lum := func(hex string) float64 {
+		r, g, bl, ok := hexRGB(hex)
+		if !ok {
+			t.Fatalf("bad hex %q", hex)
+		}
+		lin := func(c uint8) float64 {
+			v := float64(c) / 255
+			if v <= 0.04045 {
+				return v / 12.92
+			}
+			return math.Pow((v+0.055)/1.055, 2.4)
+		}
+		return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(bl)
+	}
+	la, lb := lum(a), lum(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
+}
+
+func TestThemePlaceholder_RestyledAfterLiveSwitch(t *testing.T) {
+	withThemeOverrides(t, ThemeDark, nil)
+	home := NewHome()
+	focused := newTextarea()
+	focused.Focus()
+
+	InitTheme("light")
+	home.restylePlaceholders()
+	restyleTextarea(&focused)
+
+	want := fgSeq(t, string(lightColors.TextDim))
+	old := fgSeq(t, string(darkColors.TextDim))
+	inputs := map[string]textinput.Model{
+		"search":                 home.search.input,
+		"global search":          home.globalSearch.input,
+		"new dialog name":        home.newDialog.nameInput,
+		"new dialog path":        home.newDialog.pathInput,
+		"new dialog command":     home.newDialog.commandInput,
+		"new dialog model":       home.newDialog.modelInput,
+		"new dialog branch":      home.newDialog.branchInput,
+		"claude resume id":       home.newDialog.claudeOptions.resumeIDInput,
+		"claude extra args":      home.newDialog.claudeOptions.extraArgsInput,
+		"claude start query":     home.newDialog.claudeOptions.startQueryInput,
+		"group name":             home.groupDialog.nameInput,
+		"group path":             home.groupDialog.pathInput,
+		"fork name":              home.forkDialog.nameInput,
+		"fork group":             home.forkDialog.groupInput,
+		"fork branch":            home.forkDialog.branchInput,
+		"fork options extraargs": home.forkDialog.optionsPanel.extraArgsInput,
+		"edit paths":             home.editPathsDialog.pathInput,
+		"setup wizard":           home.setupWizard.configDirInput,
+		"worktree finish":        home.worktreeFinishDialog.targetInput,
+		"report title":           home.reportDialog.title,
+		"whats new comment":      home.whatsNewDialog.comment,
+		"zoxide query":           home.zoxidePicker.queryInput,
+		"todos":                  home.todosPanel.input,
+	}
+	for i, in := range home.newDialog.ompOptions.inputs {
+		inputs["omp option "+strconv.Itoa(i)] = in
+	}
+	for name, ti := range inputs {
+		ti.SetValue("")
+		ti.Placeholder = "placeholder"
+		ti.Blur()
+		out := ti.View()
+		if !strings.Contains(out, want) || strings.Contains(out, old) {
+			t.Errorf("%s placeholder %q not in the light text_dim %s after the switch", name, out, lightColors.TextDim)
+		}
+	}
+
+	areas := map[string]textarea.Model{
+		"notes editor":     home.notesEditor,
+		"prompt input":     home.promptInputDialog.input,
+		"feedback comment": home.feedbackDialog.commentInput,
+		"report what":      home.reportDialog.what,
+		"report expected":  home.reportDialog.expected,
+		"report steps":     home.reportDialog.steps,
+		"focused textarea": focused,
+	}
+	for name, ta := range areas {
+		ta.Reset()
+		ta.Placeholder = "placeholder"
+		out := ta.View()
+		if !strings.Contains(out, want) || strings.Contains(out, old) {
+			t.Errorf("%s placeholder %q not in the light text_dim %s after the switch", name, out, lightColors.TextDim)
+		}
+	}
+	if !focused.Focused() {
+		t.Error("restyleTextarea blurred a focused textarea")
 	}
 }
