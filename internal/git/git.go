@@ -548,7 +548,7 @@ type worktreeAddSpec struct {
 //
 // A failed sparse replay leaves a worktree that exists but has no files, so it
 // is rolled back with the same worktree-remove + newly-created-branch-delete
-// semantics the with-state path uses (see CreateWorktreeWithStateAndSetup); the
+// semantics the with-state path uses (see CreateWorktreeWithSetupOptions); the
 // caller therefore never observes a half-initialized worktree.
 func runWorktreeAdd(spec worktreeAddSpec) error {
 	configArgs, err := gitConfigArgs(spec.gitConfig)
@@ -604,16 +604,11 @@ func HeadCommit(repoDir string) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-// CreateWorktreeAtStartPoint creates a new branch worktree from an explicit
-// start point. Returns createdBranch=true only after git successfully creates
-// the branch for this call. Used by fork-with-state to anchor the new worktree
-// at the parent session's HEAD instead of the invocation repo's HEAD.
-func CreateWorktreeAtStartPoint(repoDir, worktreePath, branchName, startPoint string) (createdBranch bool, err error) {
-	return CreateWorktreeAtStartPointWithOptions(repoDir, worktreePath, branchName, startPoint, WorktreeCreateOptions{})
-}
-
-// CreateWorktreeAtStartPointWithOptions is CreateWorktreeAtStartPoint plus
-// creation-time options (#1708). On a failed sparse replay the worktree and the
+// CreateWorktreeAtStartPointWithOptions creates a new branch worktree from an
+// explicit start point. Returns createdBranch=true only after git successfully
+// creates the branch for this call. Used by fork-with-state to anchor the new
+// worktree at the parent session's HEAD instead of the invocation repo's HEAD.
+// opts carries creation-time options (#1708). On a failed sparse replay the worktree and the
 // branch this call created are rolled back, so createdBranch=false is returned
 // together with the error — matching the existing contract that a failed call
 // leaves nothing behind for the caller to clean up (any cleanup that itself

@@ -74,23 +74,8 @@ func buildSetupCmd(ctx context.Context, scriptPath string, mode os.FileMode) *ex
 	return exec.CommandContext(ctx, "sh", "-e", scriptPath)
 }
 
-// CreateWorktreeWithSetup creates a worktree and runs the setup script if present.
-// Setup script failure is non-fatal: the worktree is still valid.
-// Output is streamed to the provided writers. A non-positive setupTimeout
-// means "no deadline" — see runWorktreeScript for the full semantic.
-//
-// User-visible progress (#768): the start preamble, an explicit completion
-// line on success, and an explicit failure line on error are written to
-// stderr so callers can show the user what happened (the CLI streams them
-// directly; the TUI logs the captured buffer and shows its last lines in the
-// failure warning). Without these, users couldn't tell whether the script
-// had run, finished, or finished cleanly before claude started.
-func CreateWorktreeWithSetup(repoDir, worktreePath, branchName string, stdout, stderr io.Writer, setupTimeout time.Duration) (setupErr error, err error) {
-	return CreateWorktreeWithStateAndSetup(repoDir, worktreePath, branchName, WorktreeStateOptions{}, stdout, stderr, setupTimeout)
-}
-
 // WorktreeStateOptions controls the issue #1029 with-state behavior of
-// CreateWorktreeWithStateAndSetup. When WithState is false, the worktree is
+// CreateWorktreeWithSetupOptions. When WithState is false, the worktree is
 // created clean from branch tip — the legacy behavior.
 type WorktreeStateOptions struct {
 	// WithState copies parent's staged/unstaged/untracked files into the
@@ -101,18 +86,25 @@ type WorktreeStateOptions struct {
 	WithIgnored bool
 }
 
-// CreateWorktreeWithStateAndSetup is CreateWorktreeWithSetup plus optional
-// materialization of the parent session's working-tree state (#1029).
-// Materialization happens BEFORE worktreeinclude processing and the setup
-// script so both observe the realized state, per @smorin's spec.
-func CreateWorktreeWithStateAndSetup(repoDir, worktreePath, branchName string, state WorktreeStateOptions, stdout, stderr io.Writer, setupTimeout time.Duration) (setupErr error, err error) {
-	return CreateWorktreeWithSetupOptions(repoDir, worktreePath, branchName, state, WorktreeCreateOptions{}, stdout, stderr, setupTimeout)
-}
-
-// CreateWorktreeWithSetupOptions is CreateWorktreeWithStateAndSetup plus
-// creation-time options (#1708). Sparse inheritance happens inside worktree
-// creation, so parent-state materialization, .worktreeinclude, and the setup
-// script still run afterwards in exactly this order.
+// CreateWorktreeWithSetupOptions creates a worktree and runs the setup script
+// if present. Setup script failure is non-fatal: the worktree is still valid.
+// Output is streamed to the provided writers. A non-positive setupTimeout
+// means "no deadline" — see runWorktreeScript for the full semantic.
+//
+// User-visible progress (#768): the start preamble, an explicit completion
+// line on success, and an explicit failure line on error are written to
+// stderr so callers can show the user what happened (the CLI streams them
+// directly; the TUI logs the captured buffer and shows its last lines in the
+// failure warning). Without these, users couldn't tell whether the script
+// had run, finished, or finished cleanly before claude started.
+//
+// state optionally materializes the parent session's working-tree state
+// (#1029); materialization happens BEFORE worktreeinclude processing and the
+// setup script so both observe the realized state, per @smorin's spec.
+// create carries creation-time options (#1708). Sparse inheritance happens
+// inside worktree creation, so parent-state materialization,
+// .worktreeinclude, and the setup script still run afterwards in exactly
+// this order.
 func CreateWorktreeWithSetupOptions(repoDir, worktreePath, branchName string, state WorktreeStateOptions, create WorktreeCreateOptions, stdout, stderr io.Writer, setupTimeout time.Duration) (setupErr error, err error) {
 	createdBranch := !BranchExists(repoDir, branchName)
 	if err = CreateWorktreeWithOptions(repoDir, worktreePath, branchName, create); err != nil {
@@ -145,7 +137,7 @@ func CreateWorktreeWithSetupOptions(repoDir, worktreePath, branchName string, st
 }
 
 // RunWorktreeSetupAfterCreate runs the worktree setup script for an
-// already-created worktree. Extracted from CreateWorktreeWithStateAndSetup
+// already-created worktree. Extracted from CreateWorktreeWithSetupOptions
 // so the fork-with-state path can sequence Create → Materialize → Setup
 // with per-step error handling. Returns the script's exit error; nil if no
 // script. Caller is responsible for ProcessWorktreeInclude if desired.

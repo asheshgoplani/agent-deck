@@ -77,3 +77,40 @@ func hashScriptFile(path string) (string, error) {
 func RunWorktreeSetupScript(scriptPath string, scriptMode os.FileMode, repoDir, worktreePath string, stdout, stderr io.Writer, timeout time.Duration) error {
 	return runWorktreeScript("setup", scriptPath, scriptMode, repoDir, worktreePath, stdout, stderr, timeout)
 }
+
+// Moved from internal/git/setup.go.
+//
+// CreateWorktreeWithSetup creates a worktree and runs the setup script if present.
+// Setup script failure is non-fatal: the worktree is still valid.
+// Output is streamed to the provided writers. A non-positive setupTimeout
+// means "no deadline" — see runWorktreeScript for the full semantic.
+//
+// User-visible progress (#768): the start preamble, an explicit completion
+// line on success, and an explicit failure line on error are written to
+// stderr so callers can show the user what happened (the CLI streams them
+// directly; the TUI logs the captured buffer and shows its last lines in the
+// failure warning). Without these, users couldn't tell whether the script
+// had run, finished, or finished cleanly before claude started.
+func CreateWorktreeWithSetup(repoDir, worktreePath, branchName string, stdout, stderr io.Writer, setupTimeout time.Duration) (setupErr error, err error) {
+	return CreateWorktreeWithStateAndSetup(repoDir, worktreePath, branchName, WorktreeStateOptions{}, stdout, stderr, setupTimeout)
+}
+
+// Moved from internal/git/setup.go.
+//
+// CreateWorktreeWithStateAndSetup is CreateWorktreeWithSetup plus optional
+// materialization of the parent session's working-tree state (#1029).
+// Materialization happens BEFORE worktreeinclude processing and the setup
+// script so both observe the realized state, per @smorin's spec.
+func CreateWorktreeWithStateAndSetup(repoDir, worktreePath, branchName string, state WorktreeStateOptions, stdout, stderr io.Writer, setupTimeout time.Duration) (setupErr error, err error) {
+	return CreateWorktreeWithSetupOptions(repoDir, worktreePath, branchName, state, WorktreeCreateOptions{}, stdout, stderr, setupTimeout)
+}
+
+// Moved from internal/git/git.go.
+//
+// CreateWorktreeAtStartPoint creates a new branch worktree from an explicit
+// start point. Returns createdBranch=true only after git successfully creates
+// the branch for this call. Used by fork-with-state to anchor the new worktree
+// at the parent session's HEAD instead of the invocation repo's HEAD.
+func CreateWorktreeAtStartPoint(repoDir, worktreePath, branchName, startPoint string) (createdBranch bool, err error) {
+	return CreateWorktreeAtStartPointWithOptions(repoDir, worktreePath, branchName, startPoint, WorktreeCreateOptions{})
+}

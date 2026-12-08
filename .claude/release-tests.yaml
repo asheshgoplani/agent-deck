@@ -1780,7 +1780,7 @@ tests:
   task: fix-715
   file: internal/git/bare_repo_test.go
   test_name: TestCreateWorktreeWithSetup_BareRepo
-  purpose: 'Issue #715 — end-to-end: CreateWorktreeWithSetup on a bare-repo project root must create the worktree via the nested .bare/ AND run the .agent-deck/worktree-setup.sh located next to .bare/, not inside any individual worktree. Mirrors how launch_cmd.go / handleAdd invoke the flow on the live CLI.'
+  purpose: 'Issue #715 — end-to-end: CreateWorktreeWithSetup (test-only wrapper of CreateWorktreeWithSetupOptions) on a bare-repo project root must create the worktree via the nested .bare/ AND run the .agent-deck/worktree-setup.sh located next to .bare/, not inside any individual worktree. Mirrors how launch_cmd.go / handleAdd invoke the flow on the live CLI.'
   source: github-issue-715
   manual: false
   run:
