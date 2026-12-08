@@ -862,7 +862,7 @@ func writeConductorMetaFile(dir string, data []byte, perm os.FileMode) error {
 	metaPath := filepath.Join(dir, "meta.json")
 	// Write atomically via unique temp-file + rename so a crash mid-write
 	// cannot truncate or corrupt meta.json. Same pattern used by
-	// event_writer.go, mcp_catalog.go, transition_notifier.go, and
+	// mcp_catalog.go, transition_notifier.go, and
 	// userconfig.go. We use a unique suffix (CreateTemp) so concurrent
 	// writers don't clobber each other's staging file.
 	tmpFile, err := os.CreateTemp(dir, "meta.json.tmp.*")

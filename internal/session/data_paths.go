@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
+
+var eventLog = logging.ForComponent(logging.CompSession)
 
 func dataPath(name string, markers ...string) (string, error) {
 	if len(markers) == 0 {
