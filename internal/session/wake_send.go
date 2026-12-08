@@ -355,11 +355,45 @@ var (
 	wakeRetryReady = func(parent *Instance) bool { return parentIsNudgeableIdle(parent, "") }
 )
 
+var (
+	wakeRetryMu       sync.Mutex
+	wakeRetryInFlight = map[string]bool{}
+)
+
+func claimWakeRetry(id string) bool {
+	wakeRetryMu.Lock()
+	defer wakeRetryMu.Unlock()
+	if wakeRetryInFlight[id] {
+		return false
+	}
+	wakeRetryInFlight[id] = true
+	return true
+}
+
+func releaseWakeRetry(id string) {
+	wakeRetryMu.Lock()
+	delete(wakeRetryInFlight, id)
+	wakeRetryMu.Unlock()
+}
+
+func wakeRetryActive() bool {
+	wakeRetryMu.Lock()
+	defer wakeRetryMu.Unlock()
+	return len(wakeRetryInFlight) > 0
+}
+
 // retryRefusedWake retries a refused typed wake on wakeRetryBackoff until it
 // is delivered, the record is drained (nothing pending), the pane is busy or
 // gone, or the backoff is used up. Every try goes through the same guarded
 // send, so a retry can never reach an open dialog.
 func retryRefusedWake(parent *Instance, profile, message string) {
+	// One retry loop per parent: a second refusal while one runs adds nothing
+	// (the loop's wake line covers every pending record) and would otherwise
+	// type several wake lines once the pane goes idle.
+	if !claimWakeRetry(parent.ID) {
+		return
+	}
+	defer releaseWakeRetry(parent.ID)
 	for i, d := range wakeRetryBackoff {
 		wakeRetrySleep(d)
 		if !wakeRetryPending(parent.ID) {

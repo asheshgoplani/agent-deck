@@ -19,6 +19,7 @@ func reworkRetryFixture(t *testing.T, failures int) (*atomic.Int32, *[]time.Dura
 	t.Helper()
 	origExec, origSleep, origPend, origReady, origBackoff := wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff
 	t.Cleanup(func() {
+		reworkWaitFor(t, func() bool { return !wakeRetryActive() })
 		wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff = origExec, origSleep, origPend, origReady, origBackoff
 	})
 	var execs atomic.Int32
@@ -45,6 +46,12 @@ func dispatchAndWait(t *testing.T, conductor *Instance) {
 	legs.Wait(5 * time.Second)
 }
 
+// settle waits for a conductor's retry loop (if any) to end.
+func settle(t *testing.T) {
+	t.Helper()
+	reworkWaitFor(t, func() bool { return !wakeRetryActive() })
+}
+
 func reworkWaitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -60,8 +67,7 @@ func TestReworkRefusedConductorWakeIsRetriedUntilDelivered(t *testing.T) {
 	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
 	execs, _ := reworkRetryFixture(t, 2)
 	dispatchAndWait(t, conductor)
-	reworkWaitFor(t, func() bool { return execs.Load() == 3 })
-	time.Sleep(50 * time.Millisecond)
+	settle(t)
 	if got := execs.Load(); got != 3 {
 		t.Fatalf("sends = %d, want 3 (two refusals, then delivered, then stop)", got)
 	}
@@ -71,8 +77,7 @@ func TestReworkWakeRetryIsBounded(t *testing.T) {
 	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
 	execs, _ := reworkRetryFixture(t, 1000)
 	dispatchAndWait(t, conductor)
-	reworkWaitFor(t, func() bool { return execs.Load() == 4 })
-	time.Sleep(50 * time.Millisecond)
+	settle(t)
 	if got := execs.Load(); got != 4 {
 		t.Fatalf("sends = %d, want 1 + 3 retries", got)
 	}
@@ -83,7 +88,7 @@ func TestReworkWakeRetryStopsWhenDrainedOrBusy(t *testing.T) {
 	execs, _ := reworkRetryFixture(t, 1000)
 	wakeRetryPending = func(string) bool { return false }
 	dispatchAndWait(t, conductor)
-	time.Sleep(100 * time.Millisecond)
+	settle(t)
 	if got := execs.Load(); got != 1 {
 		t.Fatalf("drained record: sends = %d, want 1 (no retry)", got)
 	}
@@ -91,7 +96,7 @@ func TestReworkWakeRetryStopsWhenDrainedOrBusy(t *testing.T) {
 	execs2, _ := reworkRetryFixture(t, 1000)
 	wakeRetryReady = func(*Instance) bool { return false }
 	dispatchAndWait(t, conductor)
-	time.Sleep(100 * time.Millisecond)
+	settle(t)
 	if got := execs2.Load(); got != 1 {
 		t.Fatalf("busy pane: sends = %d, want 1 (never typed into a running turn)", got)
 	}
@@ -104,7 +109,7 @@ func TestReworkWakeRetryDoesNotHoldTheLeg(t *testing.T) {
 	reworkRetryFixture(t, 1000)
 	block := make(chan struct{})
 	wakeRetrySleep = func(time.Duration) { <-block }
-	t.Cleanup(func() { close(block) })
+	t.Cleanup(func() { close(block) }) // runs before the fixture cleanup (LIFO)
 	var legs legTracker
 	_ = wakeDispatch(&legs, conductor, "work", wakeNudgeMessage)
 	done := make(chan struct{})
@@ -185,5 +190,22 @@ print("OK")
 `
 	if out, err := osexec.Command(py, "-c", script, dir).CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// Two refusals for one parent start one retry loop, not two: one idle
+// conductor must not get several wake lines.
+func TestReworkWakeRetryRunsOncePerParent(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	execs, _ := reworkRetryFixture(t, 3) // 2 first sends refused + 1 retry refused, then delivered
+	gate := make(chan struct{})
+	wakeRetrySleep = func(time.Duration) { <-gate }
+	dispatchAndWait(t, conductor)
+	dispatchAndWait(t, conductor)
+	reworkWaitFor(t, func() bool { return execs.Load() == 2 })
+	close(gate)
+	reworkWaitFor(t, func() bool { return !wakeRetryActive() })
+	if got := execs.Load(); got > 4 {
+		t.Fatalf("sends = %d: a second retry loop ran for the same parent", got)
 	}
 }

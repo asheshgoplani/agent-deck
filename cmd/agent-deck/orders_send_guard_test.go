@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -33,5 +34,15 @@ func TestPromptGuardRefusesDialogWithBannerLookingText(t *testing.T) {
 		if err := g2.checkAfterTyping(dialog, nil); err == nil {
 			t.Fatalf("%q: dialog passed the guard after typing", text)
 		}
+	}
+}
+
+// A message that starts with "1. " is typed into the composer as "❯ 1. ...":
+// that is a draft, not a dialog, and Enter must not be withheld for it.
+func TestPromptGuardNumberedMessageInComposerIsNotADialog(t *testing.T) {
+	pane := "output\n" + strings.Repeat("─", 40) + "\n❯ 1. do the first thing\n" + strings.Repeat("─", 40) + "\n  auto mode on\n"
+	g := &promptGuardTarget{tool: "claude", typedBatches: 1}
+	if err := g.checkAfterTyping(pane, nil); err != nil {
+		t.Fatalf("typed numbered message refused: %v", err)
 	}
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -20,9 +22,30 @@ func guardMenuOpen(tool, content string) bool {
 	if session.InteractiveMenuOpen(tool, content) {
 		return true
 	}
-	_, selected := send.DialogSelection(content)
-	return selected
+	return numberedDialogOpen(content)
 }
+
+// numberedDialogOpen reports a numbered selection dialog at the bottom of the
+// pane: a highlighted "❯ N." option AND at least one other numbered option.
+// The composer draws typed text as "❯ <text>", so a message that starts with
+// "1. " alone is not a dialog.
+func numberedDialogOpen(content string) bool {
+	if _, ok := send.DialogSelection(content); !ok {
+		return false
+	}
+	lines := strings.Split(strings.TrimRight(content, "\n"), "\n")
+	if len(lines) > 10 {
+		lines = lines[len(lines)-10:]
+	}
+	for _, l := range lines {
+		if numberedOption.MatchString(l) && !strings.Contains(l, "❯") {
+			return true
+		}
+	}
+	return false
+}
+
+var numberedOption = regexp.MustCompile(`^\s+\d+\.\s+\S`)
 
 // promptGuardTarget is used only while performSend holds the target send lock.
 // Each transport call checks the current pane, including Enter after a paste.
