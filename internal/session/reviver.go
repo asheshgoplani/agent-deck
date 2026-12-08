@@ -97,6 +97,8 @@ type Reviver struct {
 	ConfirmAfter time.Duration
 	// sleep is time.Sleep unless a test replaces it.
 	sleep func(time.Duration)
+	// The sweep's tmux listing predates the confirm wait, so the recheck drops it.
+	forgetTmuxListing func()
 }
 
 // DefaultReviveConfirmAfter is NewReviver's ConfirmAfter: long enough for
@@ -108,8 +110,9 @@ const DefaultReviveConfirmAfter = 3 * time.Second
 // Defaults: 500ms stagger between revives to avoid thundering herd on Claude
 // cold-start rate limits when many sessions are errored simultaneously.
 func NewReviver() *Reviver {
+	tmuxExists, forgetTmuxListing := sweepTmuxExists()
 	return &Reviver{
-		TmuxExists:   sweepTmuxExists(),
+		TmuxExists:   tmuxExists,
 		PipeAlive:    defaultPipeAlive,
 		PipeWanted:   defaultPipeWanted,
 		ReviveAction: defaultReviveAction,
@@ -123,6 +126,8 @@ func NewReviver() *Reviver {
 		Breaker:      globalReviveBreaker,
 		AuthHeld:     defaultBootAuthHeld,
 		ConfirmAfter: DefaultReviveConfirmAfter,
+
+		forgetTmuxListing: forgetTmuxListing,
 	}
 }
 
@@ -276,6 +281,9 @@ func (r *Reviver) confirmPipeDead(instances []*Instance, classes []RevivalClass)
 		sleep = time.Sleep
 	}
 	sleep(r.ConfirmAfter)
+	if r.forgetTmuxListing != nil {
+		r.forgetTmuxListing()
+	}
 	for _, i := range pending {
 		inst := instances[i]
 		if inst.GetStatusThreadSafe() == StatusError {
@@ -402,11 +410,17 @@ func defaultTmuxExists(name, socketName string) bool {
 // sweepTmuxExists answers TmuxExists from one list-sessions per socket for the
 // life of a Reviver (one sweep). Probing has-session per instance forked ~500
 // tmux clients every 60s sweep at 492 sessions. A listing that fails is
-// indeterminate, so that socket falls back to the per-session probe.
-func sweepTmuxExists() func(name, socketName string) bool {
+// indeterminate, so that socket falls back to the per-session probe. forget
+// makes the next probe of each socket list it again.
+func sweepTmuxExists() (exists func(name, socketName string) bool, forget func()) {
 	var mu sync.Mutex
 	listed := map[string]map[string]struct{}{}
-	return func(name, socketName string) bool {
+	forget = func() {
+		mu.Lock()
+		listed = map[string]map[string]struct{}{}
+		mu.Unlock()
+	}
+	exists = func(name, socketName string) bool {
 		mu.Lock()
 		names, ok := listed[socketName]
 		if !ok {
@@ -420,9 +434,10 @@ func sweepTmuxExists() func(name, socketName string) bool {
 		if names == nil {
 			return defaultTmuxExists(name, socketName)
 		}
-		_, exists := names[name]
-		return exists
+		_, found := names[name]
+		return found
 	}
+	return exists, forget
 }
 
 // defaultPipeAlive consults the global PipeManager. Returns false if the
