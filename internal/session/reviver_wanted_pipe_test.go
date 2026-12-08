@@ -162,7 +162,7 @@ func TestReviver_ConfirmRecheckOutlivesSweepListing(t *testing.T) {
 	}
 }
 
-// The status poller writes Status under inst.mu while the reviver classifies, confirms and heals on its own goroutine.
+// The status poller writes Status under inst.mu while the reviver classifies, confirms and heals on its own goroutine; only -race can fail this test.
 func TestReviver_ReadsStatusUnderLock(t *testing.T) {
 	prev := tmux.GetPipeManager()
 	tmux.SetPipeManager(nil)

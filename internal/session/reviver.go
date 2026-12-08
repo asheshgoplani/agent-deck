@@ -97,7 +97,7 @@ type Reviver struct {
 	ConfirmAfter time.Duration
 	// sleep is time.Sleep unless a test replaces it.
 	sleep func(time.Duration)
-	// The sweep's tmux listing predates the confirm wait, so the recheck drops it.
+	// The sweep's tmux listing predates the confirm wait, so the recheck drops it; unlocked, since one goroutine runs a Reviver.
 	forgetTmuxListing func()
 }
 
