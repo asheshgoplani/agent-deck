@@ -1,5 +1,5 @@
 -- =============================================================================
--- agent-deck Unified Central Ops Observability, Logs, Evals & Asks Schema (v3)
+-- agent-deck Central Ops Observability, Logs, Evals & Asks Schema (v4 - Dec 8)
 -- =============================================================================
 -- Target engine : SQLite 3.45+ (WAL mode).
 -- Per-connection pragmas (MUST be set by every opener, not persisted in DDL):
@@ -7,21 +7,36 @@
 --   PRAGMA busy_timeout = 5000;
 --   PRAGMA query_only = ON;  -- mandatory on all read-only / --sql connections
 --
--- Scope (two distinct DBs, zero duplication):
---   1. This file = Central ops ~/agent-deck-work/trace/trace.db (dir 0700, file 0600;
---      extends existing 21 ops tables additively; team dashboard copy stripped via
---      team_publish.py).
---   2. Per-profile product <profileDir>/trace.db (internal/trace/store.go, mode 0600,
---      SchemaVersion 1 -> 2): keeps its existing schema_version + traces/spans/events
---      tables, populates spans token/cost columns, and adds ONLY the 3 product-local
---      tables (obs_status_transition, obs_token_cost, obs_log_entry). It does NOT
---      load ops-only tables (host, install, test_run, item, ask_meta, obs_voice_event).
+-- Scope (two stores, reconciled with origin/main v1.16.44+ @ dd0f2e82):
+--   1. Per-profile product stores (ALREADY SHIPPED in #3438, #3446-#3450,
+--      #3452-#3453, #3464-#3467 — DO NOT duplicate here):
+--      - <profileDir>/state.db (0600): instances, cost_events (multi-account
+--        transcript sync + est. USD local only), status_changes, status_history
+--        (append-only trigger, <2 WAL frames/change).
+--      - <profileDir>/trace.db (SchemaVersion=2, 0600): traces, spans, events,
+--        obs_security_signal, obs_security_state, obs_session_link,
+--        obs_session_error, obs_scan_cursor.
+--      - <profileDir>/obs/snapshot.json & fleet/<box>.json (0600).
+--   2. This file = Central ops ~/agent-deck-work/trace/trace.db (file 0600 live;
+--      tighten dir + cache/ to 0700). Extends existing 21 ops tables + 4 live
+--      Dec 6 collector tables (obs_token_daily, obs_watch_status,
+--      obs_watch_alert_count, obs_watch_tokens_daily) additively.
+--      IMPORTANT: Do NOT ALTER obs_token_daily (live collect_obs.py uses
+--      positional 12-column INSERTs).
 --
--- Privacy rule  : Metadata, counts, durations, enum/error codes, SHA-256 hashes ONLY.
---                 Raw speech/prompts/logs are scrubbed ON THE SOURCE BOX before SSH.
---                 Zero credentials/tokens/API keys/PII/prompt bodies stored.
--- Compatibility : Forward-only via obs_schema_migrations (NEVER overwrites SQLite's
---                 PRAGMA user_version on an existing DB).
+-- Privacy rule  : Tokens, counts, durations, enum/error codes, SHA-256 hashes
+--                 ONLY. Zero dollar/price columns in central trace.db (matches
+--                 live collect_obs.py and trace-lint FORBIDDEN_COLUMNS; est. USD
+--                 stays local per box in `agent-deck stats`). Raw speech/prompts/
+--                 logs are scrubbed ON THE SOURCE BOX before SSH.
+-- Threat model  : `obs_safe_view` + in-memory snapshot + authorizer prevent
+--                 accidental surfacing of owner_redacted or base-table data via
+--                 agent skills, saved queries, and team dashboard exports.
+--                 `--owner` is an accidental-exposure guard (refused when
+--                 AGENTDECK_INSTANCE_ID is set or stdin is non-TTY), NOT an OS
+--                 isolation boundary against a same-uid process on deckbox.
+-- Compatibility : Forward-only via obs_schema_migrations (NEVER overwrites
+--                 SQLite's PRAGMA user_version on an existing DB).
 --
 -- UPGRADE MIGRATION (run idempotently by migrator BEFORE applying views on an
 -- existing trace.db; ignore "duplicate column name" errors):
@@ -55,13 +70,15 @@ CREATE TABLE IF NOT EXISTS obs_schema_migrations (
 );
 
 INSERT OR IGNORE INTO obs_schema_migrations (version, name, checksum_sha)
-VALUES (1, '001_unified_observability_v3', 'draft-v3');
+VALUES (1, '001_unified_observability_v4', 'draft-v4');
 
 -- Canonical ops tables already in ~/agent-deck-work/trace/schema.sql are REUSED,
 -- never duplicated: host, ingest_cursor (multi-box keys: "<capturer>:<host>"),
 -- capture_run, install, item, item_link, event, span (delivery), pr, release,
 -- test_run, test_run_extra, lane, defect, bm_job, cycle_round, cycle_step.
--- Fresh-DB definitions below match ops trace/schema.sql + MIGRATE_ALTER columns above.
+-- Plus 4 live tables created by ~/agent-deck-work/trace/collector/collect_obs.py
+-- (Dec 6): obs_token_daily, obs_watch_status, obs_watch_alert_count,
+-- obs_watch_tokens_daily (kept verbatim; NEVER altered positionally).
 
 CREATE TABLE IF NOT EXISTS host (
     name         TEXT PRIMARY KEY,
@@ -140,40 +157,97 @@ CREATE TABLE IF NOT EXISTS item (
     source     TEXT NOT NULL
 );
 
--- Authoritative harness registry mirroring internal/session/builtins.go + custom [tools.*].
--- Ingesters auto-upsert unknown custom tools with managed=0 before writing session rows.
+-- Live Dec 6 collector tables (exact shape from collect_obs.py — DO NOT ALTER)
+CREATE TABLE IF NOT EXISTS obs_token_daily (
+    host               TEXT    NOT NULL,
+    day                TEXT    NOT NULL,
+    account            TEXT    NOT NULL,
+    project            TEXT    NOT NULL,
+    model              TEXT    NOT NULL,
+    input_tokens       INTEGER NOT NULL,
+    output_tokens      INTEGER NOT NULL,
+    cache_read_tokens  INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    messages           INTEGER NOT NULL,
+    sessions           INTEGER NOT NULL,
+    collected_at       TEXT    NOT NULL,
+    PRIMARY KEY (host, day, account, project, model)
+);
+CREATE INDEX IF NOT EXISTS idx_obs_token_daily_day
+    ON obs_token_daily (day);
+
+CREATE TABLE IF NOT EXISTS obs_watch_status (
+    host         TEXT    NOT NULL,
+    watch        TEXT    NOT NULL,
+    metric       TEXT    NOT NULL,
+    value        INTEGER,
+    last_run_at  TEXT,
+    collected_at TEXT    NOT NULL,
+    PRIMARY KEY (host, watch, metric)
+);
+
+CREATE TABLE IF NOT EXISTS obs_watch_alert_count (
+    host         TEXT    NOT NULL,
+    source       TEXT    NOT NULL,
+    list         TEXT    NOT NULL,
+    alert_kind   TEXT    NOT NULL,
+    count        INTEGER NOT NULL,
+    file_mtime   TEXT,
+    collected_at TEXT    NOT NULL,
+    PRIMARY KEY (host, source, list, alert_kind)
+);
+
+CREATE TABLE IF NOT EXISTS obs_watch_tokens_daily (
+    host               TEXT    NOT NULL,
+    day                TEXT    NOT NULL,
+    purpose            TEXT    NOT NULL,
+    model              TEXT    NOT NULL,
+    calls              INTEGER NOT NULL,
+    input_tokens       INTEGER NOT NULL,
+    output_tokens      INTEGER NOT NULL,
+    cache_read_tokens  INTEGER NOT NULL,
+    cache_write_tokens INTEGER NOT NULL,
+    collected_at       TEXT    NOT NULL,
+    PRIMARY KEY (host, day, purpose, model)
+);
+
+-- Authoritative harness registry mirroring shipped internal/obs/coverage/coverage.go
+-- (origin/main @ dd0f2e82) + external/custom tools. Ingesters auto-upsert unknown
+-- custom tools with managed=0 before writing session rows.
 CREATE TABLE IF NOT EXISTS obs_harness_registry (
     harness         TEXT PRIMARY KEY,
     managed         INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)),
-    capture_mode    TEXT    NOT NULL CHECK (capture_mode IN ('hooks', 'sse', 'transcript', 'pane_poll', 'external')),
-    usage_parser    TEXT    NOT NULL CHECK (usage_parser IN ('recall_reader', 'statusline', 'api_log', 'none')),
+    status_mode     TEXT    NOT NULL CHECK (status_mode IN ('exact', 'sse', 'pane', 'external')),
+    tokens_mode     TEXT    NOT NULL CHECK (tokens_mode IN ('transcript', 'api_log', 'none')),
+    links_mode      TEXT    NOT NULL CHECK (links_mode IN ('transcript', 'none')),
     quota_supported INTEGER NOT NULL DEFAULT 0 CHECK (quota_supported IN (0, 1)),
     added_in_ver    INTEGER NOT NULL DEFAULT 1
 );
 
-INSERT OR IGNORE INTO obs_harness_registry (harness, managed, capture_mode, usage_parser, quota_supported) VALUES
-    ('claude',      1, 'hooks',      'recall_reader', 1),
-    ('codex',       1, 'hooks',      'recall_reader', 0),
-    ('antigravity', 1, 'transcript', 'none',          0),
-    ('hermes',      1, 'hooks',      'recall_reader', 0),
-    ('pi',          1, 'hooks',      'recall_reader', 0),
-    ('devin',       0, 'external',   'api_log',       0),
-    ('gemini',      1, 'hooks',      'recall_reader', 0),
-    ('opencode',    1, 'sse',        'recall_reader', 0),
-    ('kimi',        1, 'hooks',      'none',          0),
-    ('cursor',      0, 'hooks',      'none',          0),
-    ('copilot',     0, 'hooks',      'none',          0),
-    ('omp',         0, 'pane_poll',  'none',          0),
-    ('crush',       0, 'pane_poll',  'none',          0),
-    ('muse',        0, 'pane_poll',  'none',          0),
-    ('deepseek',    0, 'pane_poll',  'none',          0),
-    ('aider',       0, 'pane_poll',  'none',          0),
-    ('shell',       0, 'pane_poll',  'none',          0);
+INSERT OR IGNORE INTO obs_harness_registry (harness, managed, status_mode, tokens_mode, links_mode, quota_supported) VALUES
+    ('claude',      1, 'exact',    'transcript', 'transcript', 1),
+    ('codex',       1, 'exact',    'transcript', 'transcript', 0),
+    ('gemini',      1, 'exact',    'transcript', 'transcript', 0),
+    ('hermes',      1, 'exact',    'transcript', 'none',       0),
+    ('pi',          1, 'exact',    'transcript', 'transcript', 0),
+    ('opencode',    1, 'sse',      'transcript', 'none',       0),
+    ('antigravity', 1, 'exact',    'none',       'none',       0),
+    ('kimi',        1, 'exact',    'none',       'none',       0),
+    ('cursor',      0, 'exact',    'none',       'none',       0),
+    ('copilot',     0, 'pane',     'none',       'none',       0),
+    ('omp',         0, 'pane',     'none',       'none',       0),
+    ('crush',       0, 'pane',     'none',       'none',       0),
+    ('muse',        0, 'pane',     'none',       'none',       0),
+    ('deepseek',    0, 'pane',     'none',       'none',       0),
+    ('aider',       0, 'pane',     'none',       'none',       0),
+    ('shell',       0, 'pane',     'none',       'none',       0),
+    ('custom',      0, 'pane',     'none',       'none',       0),
+    ('devin',       0, 'external', 'api_log',    'none',       0);
 
 -- Event-kind -> collector -> privacy classification registry (checked by CI drift gate)
 CREATE TABLE IF NOT EXISTS obs_event_registry (
-    event_kind     TEXT PRIMARY KEY,            -- matches internal/events kinds + ops sources
-    domain         TEXT NOT NULL,               -- session|cost|limit|ci|review|voice|log|ask|eval
+    event_kind     TEXT PRIMARY KEY,            -- matches internal/events + ops sources
+    domain         TEXT NOT NULL,               -- session|tokens|limit|ci|review|voice|log|watch|ask|eval
     target_table   TEXT NOT NULL,
     privacy_class  TEXT NOT NULL CHECK (privacy_class IN ('metadata', 'scrubbed_enum', 'owner_redacted')),
     collector_view TEXT NOT NULL
@@ -184,22 +258,29 @@ INSERT OR IGNORE INTO obs_event_registry (event_kind, domain, target_table, priv
     ('session.turn',       'session', 'obs_span',              'metadata',       'v_harness_activity_7d'),
     ('session.send',       'session', 'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
     ('session.link',       'session', 'obs_session',           'metadata',       'v_harness_activity_7d'),
+    ('tokens.daily',       'tokens',  'obs_token_daily',       'metadata',       'v_tokens_by_account_model_30d'),
+    ('tokens.harness',     'tokens',  'obs_harness_tokens',    'metadata',       'v_lane_tokens_30d'),
     ('usage.statusline',   'limit',   'obs_limit_event',       'metadata',       'v_account_limits_current'),
-    ('cost.event',         'cost',    'obs_token_cost',        'metadata',       'v_cost_by_account_model_30d'),
+    ('watch.summary',      'watch',   'obs_watch_status',      'metadata',       'v_watch_health_current'),
     ('watcher.event',      'log',     'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
     ('watcher.health',     'log',     'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
     ('trigger.fire',       'log',     'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
     ('voice.state',        'voice',   'obs_voice_event',       'scrubbed_enum',  'v_voice_health_24h'),
     ('voice.result',       'voice',   'obs_voice_event',       'scrubbed_enum',  'v_voice_health_24h'),
     ('review.verdict',     'review',  'obs_pr_review',         'metadata',       'v_pr_review_stats_30d'),
-    ('ask.lifecycle',      'ask',     'ask_meta',              'owner_redacted', 'v_unfinished_asks'),
+    ('review.finding',     'review',  'obs_pr_review_finding', 'owner_redacted', 'v_failed_reviews_owner_30d'),
+    ('ask.lifecycle',      'ask',     'ask_meta',              'owner_redacted', 'v_unfinished_asks_owner'),
     ('eval.run',           'eval',    'obs_eval_run',          'metadata',       'v_eval_trends_30d');
 
--- Exact-name safe-view allow-list for `agent-deck stats --sql` & dashboard export.
+-- Exact-name safe-view allow-list for central read-only `--sql` & dashboard export.
 -- Default agent `--sql` materializes ONLY `privacy_class = 'team_safe'` views into a
--- per-invocation read-only in-memory SQLite snapshot (base tables are ABSENT, preventing
--- CTE name-shadowing bypasses), denies WITH/PRAGMA/ATTACH, enforces SQLITE_LIMIT_*,
--- and NEVER opens crm.db. `owner_redacted` views require explicit `--owner` on deckbox.
+-- per-invocation read-only in-memory SQLite snapshot on ONE pinned connection
+-- (`SetMaxOpenConns(1)`): base tables are ABSENT (closing CTE-shadowing in depth),
+-- SQL comments (`--`, `/*`), `;`, and non-SELECT keywords outside string literals
+-- are rejected, RegisterAuthorizer + SQLITE_LIMIT_* are applied on that conn, and
+-- the 500-row cap is enforced in the Go/Python row loop (never by SQL wrapping).
+-- `owner_redacted` views require explicit `--owner` on deckbox (interactive TTY,
+-- non-agent session) and are stripped from team_publish.py.
 CREATE TABLE IF NOT EXISTS obs_safe_view (
     view_name     TEXT PRIMARY KEY,
     privacy_class TEXT NOT NULL CHECK (privacy_class IN ('team_safe', 'owner_redacted')),
@@ -207,12 +288,12 @@ CREATE TABLE IF NOT EXISTS obs_safe_view (
 );
 
 -- -----------------------------------------------------------------------------
--- 2. SESSIONS, STATUS TRANSITIONS, SPANS & TOKENS/COST (ALL HARNESSES)
+-- 2. CENTRAL FLEET ROLLUPS: SESSIONS, TRANSITIONS, SPANS & ALL-HARNESS TOKENS
 -- -----------------------------------------------------------------------------
 
--- No rigid FK on harness or cross-box session_uid in merged tables so out-of-order
--- multi-box pulls and custom [tools.<name>] never drop rows; ingesters upsert
--- obs_harness_registry rows on sight.
+-- Aggregated from per-box `agent-deck stats collect` snapshots + fleet pulls.
+-- No rigid FK on harness or cross-box session_uid so out-of-order multi-box pulls
+-- and custom [tools.<name>] never drop rows; ingesters upsert obs_harness_registry.
 CREATE TABLE IF NOT EXISTS obs_session (
     session_uid       TEXT PRIMARY KEY,         -- "<host>:<profile>:<session_id>"
     host              TEXT NOT NULL,
@@ -240,7 +321,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_session_host_status
 CREATE INDEX IF NOT EXISTS idx_obs_session_lane
     ON obs_session (lane_name) WHERE lane_name IS NOT NULL;
 
--- Append-only status transitions with dwell time (TTL 180d)
+-- Fleet-merged status transitions synced from per-box state.db:status_history (TTL 180d)
 CREATE TABLE IF NOT EXISTS obs_status_transition (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     session_uid TEXT    NOT NULL,
@@ -252,7 +333,7 @@ CREATE TABLE IF NOT EXISTS obs_status_transition (
     to_status   TEXT    NOT NULL,
     substate    TEXT,
     dwell_ms    INTEGER,
-    source      TEXT    NOT NULL,               -- events_bus|hook|sse|pane_poll
+    source      TEXT    NOT NULL,               -- status_history|hook|sse|pane_poll
     UNIQUE (session_uid, at, to_status, source)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_status_trans_at
@@ -264,6 +345,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_status_trans_substate
 
 -- Execution spans: turns, tool calls, waits, op timings (TTL 30d tool/wait, 180d turn)
 -- Distinct from legacy delivery `span` table in trace.db (PR/item stage bars).
+-- Tokens-only (zero dollar columns; est. USD stays local in `agent-deck stats`).
 CREATE TABLE IF NOT EXISTS obs_span (
     span_uid           TEXT PRIMARY KEY,        -- "<host>:<span_id>"
     session_uid        TEXT,                    -- nullable for host/CLI op_timing spans
@@ -284,7 +366,6 @@ CREATE TABLE IF NOT EXISTS obs_span (
     tokens_out         INTEGER DEFAULT 0,
     tokens_cache_read  INTEGER DEFAULT 0,
     tokens_cache_write INTEGER DEFAULT 0,
-    cost_microdollars  INTEGER DEFAULT 0,
     attrs_json         TEXT CHECK (attrs_json IS NULL OR length(attrs_json) <= 1024)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_span_started
@@ -294,32 +375,32 @@ CREATE INDEX IF NOT EXISTS idx_obs_span_harness_kind
 CREATE INDEX IF NOT EXISTS idx_obs_span_lane
     ON obs_span (lane_name, started_at DESC) WHERE lane_name IS NOT NULL;
 
--- Token & cost ledger (TTL 180d; daily rollups kept forever)
-CREATE TABLE IF NOT EXISTS obs_token_cost (
-    event_uid          TEXT    PRIMARY KEY,
+-- All-harness daily token rollups with lane attribution (complements live 12-col
+-- obs_token_daily without altering it; tokens-only, zero dollar columns; TTL 180d,
+-- rolled up into obs_daily_rollup forever).
+CREATE TABLE IF NOT EXISTS obs_harness_tokens (
+    day_utc            TEXT    NOT NULL,        -- YYYY-MM-DD
     host               TEXT    NOT NULL,
-    session_uid        TEXT,
-    lane_name          TEXT,
     harness            TEXT    NOT NULL,
     account_slot       TEXT    NOT NULL DEFAULT 'default',
+    lane_name          TEXT    NOT NULL DEFAULT 'unassigned',
     model              TEXT    NOT NULL DEFAULT 'unknown',
-    at                 TEXT    NOT NULL,
+    sessions           INTEGER NOT NULL DEFAULT 0,
+    messages           INTEGER NOT NULL DEFAULT 0,
     input_tokens       INTEGER NOT NULL DEFAULT 0,
     output_tokens      INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-    cost_microdollars  INTEGER NOT NULL DEFAULT 0,
-    estimated          INTEGER NOT NULL DEFAULT 0 CHECK (estimated IN (0, 1)),
-    source             TEXT    NOT NULL         -- cost_event_json|recall_reader|statusline|api_log
+    source             TEXT    NOT NULL,        -- fleet_snapshot|tokens_source|api_log
+    collected_at       TEXT    NOT NULL,
+    PRIMARY KEY (day_utc, host, harness, account_slot, lane_name, model)
 );
-CREATE INDEX IF NOT EXISTS idx_obs_token_cost_at
-    ON obs_token_cost (at DESC);
-CREATE INDEX IF NOT EXISTS idx_obs_token_cost_acct_model
-    ON obs_token_cost (account_slot, harness, model, at DESC);
-CREATE INDEX IF NOT EXISTS idx_obs_token_cost_harness_at
-    ON obs_token_cost (harness, at DESC);
-CREATE INDEX IF NOT EXISTS idx_obs_token_cost_lane_at
-    ON obs_token_cost (lane_name, at DESC) WHERE lane_name IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_obs_harness_tokens_day
+    ON obs_harness_tokens (day_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_harness_tokens_harness_day
+    ON obs_harness_tokens (harness, day_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_obs_harness_tokens_lane_day
+    ON obs_harness_tokens (lane_name, day_utc DESC);
 
 -- -----------------------------------------------------------------------------
 -- 3. ACCOUNT QUOTA & RATE-LIMIT EVENTS (ALL BOXES, ALL HARNESSES)
@@ -374,14 +455,22 @@ CREATE INDEX IF NOT EXISTS idx_obs_pr_review_reviewed
 CREATE INDEX IF NOT EXISTS idx_obs_pr_review_verdict
     ON obs_pr_review (verdict, reviewed_at DESC);
 
+-- Repo-relative path constraint + redacted title_short (passed through tracelib.redact()).
+-- Team-safe v_failed_reviews_30d OMITS file_path and title_short completely (SEC-1 fix);
+-- owner-only v_failed_reviews_owner_30d exposes them behind explicit --owner.
 CREATE TABLE IF NOT EXISTS obs_pr_review_finding (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     review_uid  TEXT    NOT NULL REFERENCES obs_pr_review(review_uid) ON DELETE CASCADE,
     finding_id  TEXT    NOT NULL,
     severity    TEXT    NOT NULL CHECK (severity IN ('blocker', 'major', 'minor', 'nit')),
-    file_path   TEXT    NOT NULL CHECK (length(file_path) <= 200),
+    file_path   TEXT    NOT NULL CHECK (
+        length(file_path) <= 200
+        AND file_path NOT LIKE '/%'
+        AND file_path NOT LIKE '~%'
+        AND file_path NOT LIKE '%..%'
+    ),
     line_num    INTEGER NOT NULL,
-    category    TEXT,                           -- security|race|correctness|test|privacy|other
+    category    TEXT    CHECK (category IS NULL OR category IN ('security', 'race', 'correctness', 'test', 'privacy', 'perf', 'docs', 'other')),
     title_short TEXT    NOT NULL CHECK (length(title_short) <= 160),
     UNIQUE (review_uid, finding_id)
 );
@@ -401,7 +490,7 @@ CREATE TABLE IF NOT EXISTS obs_voice_event (
         'utterance', 'reply', 'barge_in', 'held_dropped', 'reply_unheard',
         'mic_drop', 'link_drop', 'speaker_reject', 'setting_change', 'power', 'error'
     )),
-    audio_source       TEXT,                    -- glasses|mic|phone|unknown
+    audio_source       TEXT,                    -- glasses|mic|mobile|unknown
     decision           TEXT,                    -- cut|kept|drained|replaced|barge-in|dropped|ok
     reason             TEXT CHECK (reason IS NULL OR length(reason) <= 80),
     onset_to_pause_ms  INTEGER,
@@ -409,7 +498,7 @@ CREATE TABLE IF NOT EXISTS obs_voice_event (
     stt_ms             INTEGER,
     word_count         INTEGER,
     speaker_sim        REAL,
-    source             TEXT NOT NULL            -- live_jsonl|pane_log|changes_log|phone_trail
+    source             TEXT NOT NULL            -- live_jsonl|pane_log|changes_log|mobile_trail
 );
 CREATE INDEX IF NOT EXISTS idx_obs_voice_at
     ON obs_voice_event (at DESC);
@@ -417,12 +506,12 @@ CREATE INDEX IF NOT EXISTS idx_obs_voice_type_at
     ON obs_voice_event (event_type, at DESC);
 
 -- Unified source-scrubbed structured logs & errors across all boxes/components (TTL 30d)
--- Covers daemon, notifier, autoupdate, tsgate, web, phone Trail, voice, limits, conductor.
+-- Covers daemon, notifier, autoupdate, tsgate, web, mobile Trail, voice, limits, conductor.
 CREATE TABLE IF NOT EXISTS obs_log_entry (
     log_uid          TEXT    PRIMARY KEY,
     host             TEXT    NOT NULL,
     component        TEXT    NOT NULL CHECK (component IN (
-        'web', 'phone', 'gateway', 'daemon', 'notifier', 'autoupdate',
+        'web', 'mobile', 'gateway', 'daemon', 'notifier', 'autoupdate',
         'cli', 'voice', 'harness', 'ingest', 'conductor', 'limit_watch'
     )),
     level            TEXT    NOT NULL CHECK (level IN ('fatal', 'error', 'warn', 'info')),
@@ -523,19 +612,21 @@ CREATE TABLE IF NOT EXISTS obs_eval_case (
     PRIMARY KEY (eval_run_uid, case_id)
 );
 
+-- Forever daily rollup (tokens-only, zero dollar columns)
 CREATE TABLE IF NOT EXISTS obs_daily_rollup (
-    day_utc           TEXT    NOT NULL,
-    host              TEXT    NOT NULL,
-    harness           TEXT    NOT NULL,
-    account_slot      TEXT    NOT NULL DEFAULT 'all',
-    sessions_active   INTEGER NOT NULL DEFAULT 0,
-    turns_count       INTEGER NOT NULL DEFAULT 0,
-    tool_calls        INTEGER NOT NULL DEFAULT 0,
-    errors_count      INTEGER NOT NULL DEFAULT 0,
-    limit_hits        INTEGER NOT NULL DEFAULT 0,
-    tokens_in         INTEGER NOT NULL DEFAULT 0,
-    tokens_out        INTEGER NOT NULL DEFAULT 0,
-    cost_microdollars INTEGER NOT NULL DEFAULT 0,
+    day_utc            TEXT    NOT NULL,
+    host               TEXT    NOT NULL,
+    harness            TEXT    NOT NULL,
+    account_slot       TEXT    NOT NULL DEFAULT 'all',
+    sessions_active    INTEGER NOT NULL DEFAULT 0,
+    turns_count        INTEGER NOT NULL DEFAULT 0,
+    tool_calls         INTEGER NOT NULL DEFAULT 0,
+    errors_count       INTEGER NOT NULL DEFAULT 0,
+    limit_hits         INTEGER NOT NULL DEFAULT 0,
+    tokens_in          INTEGER NOT NULL DEFAULT 0,
+    tokens_out         INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day_utc, host, harness, account_slot)
 );
 
@@ -551,13 +642,13 @@ CREATE TABLE IF NOT EXISTS obs_saved_query (
 -- 8. SAFE READ-ONLY VIEWS (EXACT-NAME ALLOW-LISTED IN obs_safe_view)
 -- -----------------------------------------------------------------------------
 
--- 1) 24h fleet overview
+-- 1) 24h fleet overview (tokens-only centrally)
 CREATE VIEW IF NOT EXISTS v_overview_24h AS
 SELECT
     (SELECT COUNT(*) FROM obs_session WHERE last_seen_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')) AS sessions_24h,
     (SELECT COUNT(*) FROM obs_session WHERE last_status = 'error') AS sessions_in_error,
     (SELECT COUNT(*) FROM obs_span WHERE kind = 'turn' AND started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')) AS turns_24h,
-    (SELECT ROUND(COALESCE(SUM(cost_microdollars), 0) / 1000000.0, 4) FROM obs_token_cost WHERE at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')) AS cost_usd_24h,
+    (SELECT COALESCE(SUM(input_tokens + output_tokens + cache_write_tokens), 0) FROM obs_harness_tokens WHERE day_utc >= date('now', '-1 day')) AS billable_tokens_24h,
     (SELECT COUNT(*) FROM obs_limit_event WHERE kind IN ('warn_80', 'critical_95', 'blocked', 'auth_401') AND at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')) AS limit_alerts_24h,
     (SELECT COUNT(*) FROM obs_log_entry WHERE level IN ('fatal', 'error') AND at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')) AS errors_24h,
     (SELECT COUNT(*) FROM ask_meta WHERE status NOT IN ('done', 'answered', 'dropped', 'superseded') AND dedup_parent IS NULL) AS open_asks_total,
@@ -566,51 +657,51 @@ SELECT
 -- 2) All-harness activity & reliability (7d)
 CREATE VIEW IF NOT EXISTS v_harness_activity_7d AS
 SELECT
-    h.harness, h.managed, h.capture_mode, h.usage_parser,
+    h.harness, h.managed, h.status_mode, h.tokens_mode, h.links_mode,
     COUNT(DISTINCT s.session_uid) AS sessions_7d,
     COALESCE((SELECT COUNT(*) FROM obs_span sp WHERE sp.harness = h.harness AND sp.kind = 'turn' AND sp.started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')), 0) AS turns_7d,
     COALESCE((SELECT ROUND(AVG(sp.duration_ms), 1) FROM obs_span sp WHERE sp.harness = h.harness AND sp.kind = 'turn' AND sp.duration_ms IS NOT NULL AND sp.started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')), 0.0) AS avg_turn_ms_7d,
-    COALESCE((SELECT SUM(tc.input_tokens + tc.output_tokens) FROM obs_token_cost tc WHERE tc.harness = h.harness AND tc.at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')), 0) AS tokens_7d,
-    COALESCE((SELECT ROUND(SUM(tc.cost_microdollars) / 1000000.0, 4) FROM obs_token_cost tc WHERE tc.harness = h.harness AND tc.at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')), 0.0) AS cost_usd_7d,
+    COALESCE((SELECT SUM(ht.input_tokens + ht.output_tokens) FROM obs_harness_tokens ht WHERE ht.harness = h.harness AND ht.day_utc >= date('now', '-7 days')), 0) AS tokens_7d,
     COALESCE((SELECT COUNT(*) FROM obs_limit_event le WHERE le.harness = h.harness AND le.kind IN ('blocked', 'auth_401') AND le.at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')), 0) AS limit_blocks_7d
 FROM obs_harness_registry h
 LEFT JOIN obs_session s ON s.harness = h.harness AND s.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')
-GROUP BY h.harness, h.managed, h.capture_mode, h.usage_parser
+GROUP BY h.harness, h.managed, h.status_mode, h.tokens_mode, h.links_mode
 ORDER BY sessions_7d DESC, h.managed DESC, h.harness;
 
--- 3) Tokens & cost per host, account slot, harness, and model (30d)
-CREATE VIEW IF NOT EXISTS v_cost_by_account_model_30d AS
+-- 3) Tokens per host, account slot, harness, and model (30d, tokens-only)
+CREATE VIEW IF NOT EXISTS v_tokens_by_account_model_30d AS
 SELECT
     host, account_slot, harness, model,
-    COUNT(*) AS events,
+    SUM(sessions) AS sessions,
+    SUM(messages) AS messages,
     SUM(input_tokens) AS input_tokens,
     SUM(output_tokens) AS output_tokens,
     SUM(cache_read_tokens) AS cache_read_tokens,
     SUM(cache_write_tokens) AS cache_write_tokens,
-    ROUND(SUM(cost_microdollars) / 1000000.0, 4) AS cost_usd,
-    MAX(at) AS last_at
-FROM obs_token_cost
-WHERE at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
+    MAX(day_utc) AS last_day
+FROM obs_harness_tokens
+WHERE day_utc >= date('now', '-30 days')
 GROUP BY host, account_slot, harness, model
-ORDER BY cost_usd DESC, input_tokens DESC;
+ORDER BY (SUM(input_tokens) + SUM(output_tokens) + SUM(cache_write_tokens)) DESC;
 
--- 4) Conductor report: "what did each lane cost?" (30d)
-CREATE VIEW IF NOT EXISTS v_lane_cost_30d AS
+-- 4) Conductor report: "what tokens did each lane use?" (30d)
+CREATE VIEW IF NOT EXISTS v_lane_tokens_30d AS
 SELECT
-    COALESCE(tc.lane_name, s.lane_name, 'unassigned') AS lane_name,
-    tc.host,
-    tc.harness,
-    COUNT(DISTINCT tc.session_uid) AS sessions,
-    SUM(tc.input_tokens) AS input_tokens,
-    SUM(tc.output_tokens) AS output_tokens,
-    ROUND(SUM(tc.cost_microdollars) / 1000000.0, 4) AS cost_usd,
-    MIN(tc.at) AS first_at,
-    MAX(tc.at) AS last_at
-FROM obs_token_cost tc
-LEFT JOIN obs_session s ON s.session_uid = tc.session_uid
-WHERE tc.at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
-GROUP BY COALESCE(tc.lane_name, s.lane_name, 'unassigned'), tc.host, tc.harness
-ORDER BY cost_usd DESC, input_tokens DESC;
+    lane_name,
+    host,
+    harness,
+    SUM(sessions) AS sessions,
+    SUM(messages) AS messages,
+    SUM(input_tokens) AS input_tokens,
+    SUM(output_tokens) AS output_tokens,
+    SUM(cache_read_tokens) AS cache_read_tokens,
+    SUM(cache_write_tokens) AS cache_write_tokens,
+    MIN(day_utc) AS first_day,
+    MAX(day_utc) AS last_day
+FROM obs_harness_tokens
+WHERE day_utc >= date('now', '-30 days')
+GROUP BY lane_name, host, harness
+ORDER BY (SUM(input_tokens) + SUM(output_tokens) + SUM(cache_write_tokens)) DESC;
 
 -- 5) Conductor report: "where did time go today?" (UTC day)
 CREATE VIEW IF NOT EXISTS v_time_today AS
@@ -705,8 +796,20 @@ WHERE reviewed_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
 GROUP BY reviewer_family
 ORDER BY reviews DESC;
 
--- 10) Conductor report: "which reviews failed and why?" (30d)
+-- 10) Conductor report: "which reviews failed and why?" (30d, team_safe: NO file_path, NO title_short)
 CREATE VIEW IF NOT EXISTS v_failed_reviews_30d AS
+SELECT
+    r.pr_number, r.lane_name, r.commit_sha, r.round_num, r.reviewer_family,
+    r.verdict, r.reviewed_at,
+    f.finding_id, f.severity, f.category, f.line_num
+FROM obs_pr_review r
+LEFT JOIN obs_pr_review_finding f ON f.review_uid = r.review_uid
+WHERE r.verdict != 'passed'
+  AND r.reviewed_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
+ORDER BY r.reviewed_at DESC, CASE f.severity WHEN 'blocker' THEN 1 WHEN 'major' THEN 2 WHEN 'minor' THEN 3 ELSE 4 END;
+
+-- 10b) Owner-only failed reviews view (adds repo-relative file_path & redacted title_short)
+CREATE VIEW IF NOT EXISTS v_failed_reviews_owner_30d AS
 SELECT
     r.pr_number, r.lane_name, r.commit_sha, r.round_num, r.reviewer_family,
     r.verdict, r.reviewed_at,
@@ -786,7 +889,14 @@ WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
 GROUP BY host, suite, trigger
 ORDER BY regressions_30d DESC, suite;
 
--- 16) Ingest & ask-intake freshness monitor (detects stalled capturers AND ask blackouts)
+-- 16) Studio/fleet watch health (backed by live Dec 6 obs_watch_status table)
+CREATE VIEW IF NOT EXISTS v_watch_health_current AS
+SELECT
+    host, watch, metric, value, last_run_at, collected_at
+FROM obs_watch_status
+ORDER BY host, watch, metric;
+
+-- 17) Ingest & ask-intake freshness monitor (detects stalled capturers AND ask blackouts)
 CREATE VIEW IF NOT EXISTS v_ingest_freshness AS
 SELECT capturer, last_at, age_minutes, ok, rows_written, error_short
 FROM (
@@ -813,43 +923,47 @@ FROM ask_meta
 HAVING COUNT(*) > 0
 ORDER BY ok ASC, age_minutes DESC;
 
--- Populate exact-name safe-view allow-list (16 team_safe views for default agent --sql,
--- plus 1 owner_redacted view gated behind explicit --owner on deckbox only)
+-- Populate exact-name safe-view allow-list (17 team_safe views for default agent --sql,
+-- plus 2 owner_redacted views gated behind explicit --owner on deckbox only)
 INSERT OR REPLACE INTO obs_safe_view (view_name, privacy_class, description) VALUES
-    ('v_overview_24h',              'team_safe',      '24h fleet KPIs'),
-    ('v_harness_activity_7d',       'team_safe',      '7d all-harness sessions, turns, tokens, cost & limits'),
-    ('v_cost_by_account_model_30d', 'team_safe',      '30d tokens & cost by host, account slot, harness, model'),
-    ('v_lane_cost_30d',             'team_safe',      '30d cost & tokens per lane'),
-    ('v_time_today',                'team_safe',      'Today dwell minutes by host, harness, lane & status/substate'),
-    ('v_account_limits_current',    'team_safe',      'Current quota/limit state per host, harness, account & window'),
-    ('v_unfinished_asks',           'team_safe',      'Open & mined unfinished asks metadata ranked by age (no titles/source_ref)'),
-    ('v_unfinished_asks_owner',     'owner_redacted', 'Owner-only unfinished asks with redacted title & source_ref (--owner only)'),
-    ('v_ask_cycle_time',            'team_safe',      'Owner ask -> start/merge/release/install/done hours'),
-    ('v_pr_review_stats_30d',       'team_safe',      '30d review pass/rework rates & finding counts by reviewer family'),
-    ('v_failed_reviews_30d',        'team_safe',      '30d non-passed reviews with file:line findings'),
-    ('v_ci_health_7d',              'team_safe',      '7d CI & deck-test pass rates, durations & flaky reruns'),
-    ('v_voice_health_24h',          'team_safe',      '24h Studio voice turns, barge-in latency & drops'),
-    ('v_errors_recent_24h',         'team_safe',      '24h grouped scrubbed fatal/error entries'),
-    ('v_logs_recent_24h',           'team_safe',      '24h scrubbed structured log timeline across all boxes'),
-    ('v_eval_trends_30d',           'team_safe',      '30d eval suite pass rates & regression counts'),
-    ('v_ingest_freshness',          'team_safe',      'Per-capturer freshness plus owner_ask intake blackout monitor');
+    ('v_overview_24h',                'team_safe',      '24h fleet KPIs (tokens-only centrally)'),
+    ('v_harness_activity_7d',         'team_safe',      '7d all-harness sessions, turns, tokens & limits'),
+    ('v_tokens_by_account_model_30d', 'team_safe',      '30d tokens by host, account slot, harness & model'),
+    ('v_lane_tokens_30d',             'team_safe',      '30d token usage per lane, host & harness'),
+    ('v_time_today',                  'team_safe',      'Today dwell minutes by host, harness, lane & status/substate'),
+    ('v_account_limits_current',      'team_safe',      'Current quota/limit state per host, harness, account & window'),
+    ('v_unfinished_asks',             'team_safe',      'Open & mined unfinished asks metadata ranked by age (no titles/source_ref)'),
+    ('v_unfinished_asks_owner',       'owner_redacted', 'Owner-only unfinished asks with redacted title & source_ref (--owner only)'),
+    ('v_ask_cycle_time',              'team_safe',      'Owner ask -> start/merge/release/install/done hours'),
+    ('v_pr_review_stats_30d',         'team_safe',      '30d review pass/rework rates & finding counts by reviewer family'),
+    ('v_failed_reviews_30d',          'team_safe',      '30d non-passed reviews with severity/category/line metadata (no paths/titles)'),
+    ('v_failed_reviews_owner_30d',    'owner_redacted', 'Owner-only non-passed reviews with repo-relative file_path & redacted title (--owner only)'),
+    ('v_ci_health_7d',                'team_safe',      '7d CI & deck-test pass rates, durations & flaky reruns'),
+    ('v_voice_health_24h',            'team_safe',      '24h Studio voice turns, barge-in latency & drops'),
+    ('v_errors_recent_24h',           'team_safe',      '24h grouped scrubbed fatal/error entries'),
+    ('v_logs_recent_24h',             'team_safe',      '24h scrubbed structured log timeline across all boxes'),
+    ('v_eval_trends_30d',             'team_safe',      '30d eval suite pass rates & regression counts'),
+    ('v_watch_health_current',        'team_safe',      'Current Studio/fleet watch status from live obs_watch_status'),
+    ('v_ingest_freshness',            'team_safe',      'Per-capturer freshness plus owner_ask intake blackout monitor');
 
--- Seed 16 agent-safe saved queries + 1 owner-only saved query
+-- Seed 17 agent-safe saved queries + 2 owner-only saved queries
 INSERT OR REPLACE INTO obs_saved_query (name, view_name, description, sql_text, safe_for_agents) VALUES
-    ('overview',              'v_overview_24h',              '24h fleet KPIs', 'SELECT * FROM v_overview_24h;', 1),
-    ('harnesses',             'v_harness_activity_7d',       '7d all-harness activity, latency, cost & limits', 'SELECT * FROM v_harness_activity_7d;', 1),
-    ('costs',                 'v_cost_by_account_model_30d', '30d tokens & USD cost by host, account, harness, model', 'SELECT * FROM v_cost_by_account_model_30d;', 1),
-    ('lane-cost',             'v_lane_cost_30d',             'What did each lane cost (30d)', 'SELECT * FROM v_lane_cost_30d LIMIT 50;', 1),
-    ('time-today',            'v_time_today',                'Where did time go today (UTC day)', 'SELECT * FROM v_time_today LIMIT 50;', 1),
-    ('limits',                'v_account_limits_current',    'Latest quota % & block/reset state per host & account', 'SELECT * FROM v_account_limits_current;', 1),
-    ('unfinished-asks',       'v_unfinished_asks',           'Open & mined unfinished asks metadata ranked by age (team-safe)', 'SELECT * FROM v_unfinished_asks LIMIT 50;', 1),
-    ('unfinished-asks-owner', 'v_unfinished_asks_owner',     'Owner-only unfinished asks with redacted title & source_ref', 'SELECT * FROM v_unfinished_asks_owner LIMIT 50;', 0),
-    ('ask-cycle',             'v_ask_cycle_time',            'Owner ask -> release/install/done hours', 'SELECT * FROM v_ask_cycle_time ORDER BY said_at DESC LIMIT 50;', 1),
-    ('reviews',               'v_pr_review_stats_30d',       '30d sealed review pass/rework rates & findings', 'SELECT * FROM v_pr_review_stats_30d;', 1),
-    ('failed-reviews',        'v_failed_reviews_30d',        'Which reviews failed and why (30d)', 'SELECT * FROM v_failed_reviews_30d LIMIT 50;', 1),
-    ('ci',                    'v_ci_health_7d',              '7d CI & deck-test health by workflow', 'SELECT * FROM v_ci_health_7d;', 1),
-    ('voice',                 'v_voice_health_24h',          '24h Studio voice latency & drops', 'SELECT * FROM v_voice_health_24h;', 1),
-    ('errors',                'v_errors_recent_24h',         '24h grouped scrubbed errors across all boxes', 'SELECT * FROM v_errors_recent_24h LIMIT 50;', 1),
-    ('logs',                  'v_logs_recent_24h',           '24h scrubbed structured log timeline', 'SELECT * FROM v_logs_recent_24h LIMIT 100;', 1),
-    ('evals',                 'v_eval_trends_30d',           '30d eval suite pass rates & regressions', 'SELECT * FROM v_eval_trends_30d;', 1),
-    ('freshness',             'v_ingest_freshness',          'Capturer & ask-intake freshness monitor', 'SELECT * FROM v_ingest_freshness;', 1);
+    ('overview',              'v_overview_24h',                '24h fleet KPIs', 'SELECT * FROM v_overview_24h;', 1),
+    ('harnesses',             'v_harness_activity_7d',         '7d all-harness activity, latency, tokens & limits', 'SELECT * FROM v_harness_activity_7d;', 1),
+    ('tokens',                'v_tokens_by_account_model_30d', '30d tokens by host, account, harness & model', 'SELECT * FROM v_tokens_by_account_model_30d;', 1),
+    ('lane-tokens',           'v_lane_tokens_30d',             'What tokens did each lane use (30d)', 'SELECT * FROM v_lane_tokens_30d LIMIT 50;', 1),
+    ('time-today',            'v_time_today',                  'Where did time go today (UTC day)', 'SELECT * FROM v_time_today LIMIT 50;', 1),
+    ('limits',                'v_account_limits_current',      'Latest quota % & block/reset state per host & account', 'SELECT * FROM v_account_limits_current;', 1),
+    ('unfinished-asks',       'v_unfinished_asks',             'Open & mined unfinished asks metadata ranked by age (team-safe)', 'SELECT * FROM v_unfinished_asks LIMIT 50;', 1),
+    ('unfinished-asks-owner', 'v_unfinished_asks_owner',       'Owner-only unfinished asks with redacted title & source_ref', 'SELECT * FROM v_unfinished_asks_owner LIMIT 50;', 0),
+    ('ask-cycle',             'v_ask_cycle_time',              'Owner ask -> release/install/done hours', 'SELECT * FROM v_ask_cycle_time ORDER BY said_at DESC LIMIT 50;', 1),
+    ('reviews',               'v_pr_review_stats_30d',         '30d sealed review pass/rework rates & findings', 'SELECT * FROM v_pr_review_stats_30d;', 1),
+    ('failed-reviews',        'v_failed_reviews_30d',          'Which reviews failed and why (metadata only, team-safe)', 'SELECT * FROM v_failed_reviews_30d LIMIT 50;', 1),
+    ('failed-reviews-owner',  'v_failed_reviews_owner_30d',    'Owner-only failed reviews with repo-relative path & redacted title', 'SELECT * FROM v_failed_reviews_owner_30d LIMIT 50;', 0),
+    ('ci',                    'v_ci_health_7d',                '7d CI & deck-test health by workflow', 'SELECT * FROM v_ci_health_7d;', 1),
+    ('voice',                 'v_voice_health_24h',            '24h Studio voice latency & drops', 'SELECT * FROM v_voice_health_24h;', 1),
+    ('errors',                'v_errors_recent_24h',           '24h grouped scrubbed errors across all boxes', 'SELECT * FROM v_errors_recent_24h LIMIT 50;', 1),
+    ('logs',                  'v_logs_recent_24h',             '24h scrubbed structured log timeline', 'SELECT * FROM v_logs_recent_24h LIMIT 100;', 1),
+    ('evals',                 'v_eval_trends_30d',             '30d eval suite pass rates & regressions', 'SELECT * FROM v_eval_trends_30d;', 1),
+    ('watch',                 'v_watch_health_current',        'Current Studio/fleet watch status', 'SELECT * FROM v_watch_health_current;', 1),
+    ('freshness',             'v_ingest_freshness',            'Capturer & ask-intake freshness monitor', 'SELECT * FROM v_ingest_freshness;', 1);
