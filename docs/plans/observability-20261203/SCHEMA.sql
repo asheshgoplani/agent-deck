@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS capture_run (
     ended_at     TEXT,
     ok           INT,
     rows_written INT,
-    error        TEXT                           -- scrubbed <=200 chars; checked by trace-lint
+    error        TEXT                           -- raw traceback from tracelib.capture(); NEVER projected into team_safe views (capture_run is skipped by trace-lint)
 );
 CREATE INDEX IF NOT EXISTS idx_capture_run_recent
     ON capture_run (capturer, started_at DESC);
@@ -265,6 +265,7 @@ INSERT OR IGNORE INTO obs_event_registry (event_kind, domain, target_table, priv
     ('watcher.event',      'log',     'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
     ('watcher.health',     'log',     'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
     ('trigger.fire',       'log',     'obs_log_entry',         'scrubbed_enum',  'v_logs_recent_24h'),
+    ('log.summary',        'log',     'obs_log_entry',         'owner_redacted', 'v_logs_owner_24h'),
     ('voice.state',        'voice',   'obs_voice_event',       'scrubbed_enum',  'v_voice_health_24h'),
     ('voice.result',       'voice',   'obs_voice_event',       'scrubbed_enum',  'v_voice_health_24h'),
     ('review.verdict',     'review',  'obs_pr_review',         'metadata',       'v_pr_review_stats_30d'),
@@ -464,10 +465,11 @@ CREATE TABLE IF NOT EXISTS obs_pr_review_finding (
     finding_id  TEXT    NOT NULL,
     severity    TEXT    NOT NULL CHECK (severity IN ('blocker', 'major', 'minor', 'nit')),
     file_path   TEXT    NOT NULL CHECK (
-        length(file_path) <= 200
+        length(file_path) BETWEEN 1 AND 200
+        AND file_path NOT GLOB '*[^A-Za-z0-9_./-]*'
         AND file_path NOT LIKE '/%'
-        AND file_path NOT LIKE '~%'
         AND file_path NOT LIKE '%..%'
+        AND file_path NOT LIKE '%//%'
     ),
     line_num    INTEGER NOT NULL,
     category    TEXT    CHECK (category IS NULL OR category IN ('security', 'race', 'correctness', 'test', 'privacy', 'perf', 'docs', 'other')),
@@ -507,6 +509,9 @@ CREATE INDEX IF NOT EXISTS idx_obs_voice_type_at
 
 -- Unified source-scrubbed structured logs & errors across all boxes/components (TTL 30d)
 -- Covers daemon, notifier, autoupdate, tsgate, web, mobile Trail, voice, limits, conductor.
+-- Team-safe views (v_logs_recent_24h, v_errors_recent_24h) expose ONLY constrained enum/
+-- code/template/fingerprint metadata — NEVER summary_redacted (SEC-2 fix). Redacted text
+-- is exposed ONLY in owner_redacted v_logs_owner_24h behind explicit --owner.
 CREATE TABLE IF NOT EXISTS obs_log_entry (
     log_uid          TEXT    PRIMARY KEY,
     host             TEXT    NOT NULL,
@@ -519,9 +524,21 @@ CREATE TABLE IF NOT EXISTS obs_log_entry (
     harness          TEXT,
     session_uid      TEXT,
     lane_name        TEXT,
-    code             TEXT    NOT NULL CHECK (length(code) <= 64),
-    route_or_op      TEXT    CHECK (route_or_op IS NULL OR length(route_or_op) <= 120),
-    fingerprint      TEXT    NOT NULL CHECK (length(fingerprint) <= 32),
+    code             TEXT    NOT NULL CHECK (
+        length(code) BETWEEN 1 AND 64
+        AND code NOT GLOB '*[^A-Za-z0-9_.:-]*'
+    ),
+    route_or_op      TEXT    CHECK (
+        route_or_op IS NULL OR (
+            length(route_or_op) BETWEEN 1 AND 120
+            AND route_or_op NOT GLOB '*[^A-Za-z0-9_./:{}-]*'
+            AND route_or_op NOT LIKE '%..%'
+        )
+    ),
+    fingerprint      TEXT    NOT NULL CHECK (
+        length(fingerprint) BETWEEN 1 AND 32
+        AND fingerprint NOT GLOB '*[^A-Za-z0-9_-]*'
+    ),
     summary_redacted TEXT    NOT NULL CHECK (length(summary_redacted) <= 200),
     count            INTEGER NOT NULL DEFAULT 1
 );
@@ -668,20 +685,21 @@ LEFT JOIN obs_session s ON s.harness = h.harness AND s.last_seen_at >= strftime(
 GROUP BY h.harness, h.managed, h.status_mode, h.tokens_mode, h.links_mode
 ORDER BY sessions_7d DESC, h.managed DESC, h.harness;
 
--- 3) Tokens per host, account slot, harness, and model (30d, tokens-only)
+-- 3) Tokens per host, account slot & model (30d, backed directly by live obs_token_daily;
+--    no project path exposed in team_safe)
 CREATE VIEW IF NOT EXISTS v_tokens_by_account_model_30d AS
 SELECT
-    host, account_slot, harness, model,
+    host, account AS account_slot, model,
     SUM(sessions) AS sessions,
     SUM(messages) AS messages,
     SUM(input_tokens) AS input_tokens,
     SUM(output_tokens) AS output_tokens,
     SUM(cache_read_tokens) AS cache_read_tokens,
     SUM(cache_write_tokens) AS cache_write_tokens,
-    MAX(day_utc) AS last_day
-FROM obs_harness_tokens
-WHERE day_utc >= date('now', '-30 days')
-GROUP BY host, account_slot, harness, model
+    MAX(day) AS last_day
+FROM obs_token_daily
+WHERE day >= date('now', '-30 days')
+GROUP BY host, account, model
 ORDER BY (SUM(input_tokens) + SUM(output_tokens) + SUM(cache_write_tokens)) DESC;
 
 -- 4) Conductor report: "what tokens did each lane use?" (30d)
@@ -820,10 +838,13 @@ WHERE r.verdict != 'passed'
   AND r.reviewed_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
 ORDER BY r.reviewed_at DESC, CASE f.severity WHEN 'blocker' THEN 1 WHEN 'major' THEN 2 WHEN 'minor' THEN 3 ELSE 4 END;
 
--- 11) CI & local deck-test health by workflow (7d)
+-- 11) CI & local deck-test health by workflow (7d; classifies raw test_run.source into closed
+--     source_kind enum so per-PID/scratch filenames never leak or explode group cardinality)
 CREATE VIEW IF NOT EXISTS v_ci_health_7d AS
 SELECT
-    host, source, COALESCE(workflow, source) AS workflow,
+    COALESCE(host, 'deckbox') AS host,
+    source_kind,
+    COALESCE(workflow, source_kind) AS workflow,
     COUNT(*) AS runs,
     SUM(CASE WHEN result = 'pass' THEN 1 ELSE 0 END) AS passed,
     SUM(CASE WHEN result IN ('fail', 'timeout') THEN 1 ELSE 0 END) AS failed,
@@ -832,9 +853,20 @@ SELECT
     ROUND(100.0 * SUM(CASE WHEN result = 'pass' THEN 1 ELSE 0 END) / MAX(COUNT(*), 1), 1) AS pass_pct,
     ROUND(AVG(elapsed_s), 1) AS avg_duration_s,
     ROUND(AVG(queue_wait_s), 1) AS avg_queue_s
-FROM test_run
-WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')
-GROUP BY host, source, COALESCE(workflow, source)
+FROM (
+    SELECT
+        host, workflow, result, flaky_rerun, elapsed_s, queue_wait_s,
+        CASE
+            WHEN source LIKE 'github%' THEN 'github_actions'
+            WHEN source LIKE '%buildmac%' THEN 'buildmac'
+            WHEN source LIKE '%studio%' THEN 'studiobox'
+            WHEN source LIKE '%vitest%' THEN 'vitest'
+            ELSE 'deck_test'
+        END AS source_kind
+    FROM test_run
+    WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')
+)
+GROUP BY COALESCE(host, 'deckbox'), source_kind, COALESCE(workflow, source_kind)
 ORDER BY failed DESC, runs DESC;
 
 -- 12) Studio voice health & latency (24h)
@@ -854,21 +886,29 @@ FROM obs_voice_event
 WHERE at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')
 GROUP BY host, COALESCE(audio_source, 'unknown');
 
--- 13) Scrubbed errors grouped (24h, fatal/error)
+-- 13) Structured errors grouped (24h, fatal/error; team_safe: NO free-text summary)
 CREATE VIEW IF NOT EXISTS v_errors_recent_24h AS
 SELECT
     host, component, code AS error_code, route_or_op, level AS severity,
-    SUM(count) AS occurrences, MAX(at) AS last_seen_at, MIN(summary_redacted) AS sample_summary
+    SUM(count) AS occurrences, MAX(at) AS last_seen_at
 FROM obs_log_entry
 WHERE level IN ('fatal', 'error')
   AND at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')
 GROUP BY host, component, code, route_or_op, level
 ORDER BY occurrences DESC, last_seen_at DESC;
 
--- 14) Scrubbed fleet logs timeline (24h, all levels)
+-- 14) Structured fleet logs timeline (24h, all levels; team_safe: NO free-text summary)
 CREATE VIEW IF NOT EXISTS v_logs_recent_24h AS
 SELECT
-    at, host, component, level, harness, lane_name, code, route_or_op, summary_redacted, count
+    at, host, component, level, harness, lane_name, code, route_or_op, fingerprint, count
+FROM obs_log_entry
+WHERE at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')
+ORDER BY at DESC;
+
+-- 14b) Owner-only logs timeline (adds scrubbed summary_redacted; NOT agent-default)
+CREATE VIEW IF NOT EXISTS v_logs_owner_24h AS
+SELECT
+    at, host, component, level, harness, lane_name, code, route_or_op, fingerprint, summary_redacted, count
 FROM obs_log_entry
 WHERE at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-24 hours')
 ORDER BY at DESC;
@@ -896,9 +936,10 @@ SELECT
 FROM obs_watch_status
 ORDER BY host, watch, metric;
 
--- 17) Ingest & ask-intake freshness monitor (detects stalled capturers AND ask blackouts)
+-- 17) Ingest & ask-intake freshness monitor (detects stalled capturers AND ask blackouts;
+--     team_safe: projects closed status_code enum ONLY, NEVER raw capture_run.error text)
 CREATE VIEW IF NOT EXISTS v_ingest_freshness AS
-SELECT capturer, last_at, age_minutes, ok, rows_written, error_short
+SELECT capturer, last_at, age_minutes, ok, rows_written, status_code
 FROM (
     SELECT
         capturer,
@@ -906,7 +947,7 @@ FROM (
         ROUND((julianday('now') - julianday(ended_at)) * 1440.0, 1) AS age_minutes,
         ok,
         rows_written,
-        CASE WHEN error IS NOT NULL AND error != '' THEN substr(error, 1, 80) ELSE NULL END AS error_short,
+        CASE WHEN ok = 1 THEN 'ok' ELSE 'capture_failed' END AS status_code,
         ROW_NUMBER() OVER (PARTITION BY capturer ORDER BY started_at DESC, id DESC) AS rn
     FROM capture_run
 )
@@ -918,17 +959,17 @@ SELECT
     ROUND((julianday('now') - julianday(MAX(said_at))) * 1440.0, 1) AS age_minutes,
     CASE WHEN MAX(said_at) >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days') THEN 1 ELSE 0 END AS ok,
     COUNT(*) AS rows_written,
-    CASE WHEN MAX(said_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days') THEN 'ask_intake_stale_gt_7d' ELSE NULL END AS error_short
+    CASE WHEN MAX(said_at) < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days') THEN 'ask_intake_stale_gt_7d' ELSE 'ok' END AS status_code
 FROM ask_meta
 HAVING COUNT(*) > 0
 ORDER BY ok ASC, age_minutes DESC;
 
--- Populate exact-name safe-view allow-list (17 team_safe views for default agent --sql,
--- plus 2 owner_redacted views gated behind explicit --owner on deckbox only)
+-- Populate exact-name safe-view allow-list (17 team_safe views with ZERO free-text columns
+-- for default agent --sql, plus 3 owner_redacted views gated behind explicit --owner on deckbox)
 INSERT OR REPLACE INTO obs_safe_view (view_name, privacy_class, description) VALUES
     ('v_overview_24h',                'team_safe',      '24h fleet KPIs (tokens-only centrally)'),
     ('v_harness_activity_7d',         'team_safe',      '7d all-harness sessions, turns, tokens & limits'),
-    ('v_tokens_by_account_model_30d', 'team_safe',      '30d tokens by host, account slot, harness & model'),
+    ('v_tokens_by_account_model_30d', 'team_safe',      '30d tokens by host, account slot & model (live obs_token_daily, no paths)'),
     ('v_lane_tokens_30d',             'team_safe',      '30d token usage per lane, host & harness'),
     ('v_time_today',                  'team_safe',      'Today dwell minutes by host, harness, lane & status/substate'),
     ('v_account_limits_current',      'team_safe',      'Current quota/limit state per host, harness, account & window'),
@@ -938,19 +979,20 @@ INSERT OR REPLACE INTO obs_safe_view (view_name, privacy_class, description) VAL
     ('v_pr_review_stats_30d',         'team_safe',      '30d review pass/rework rates & finding counts by reviewer family'),
     ('v_failed_reviews_30d',          'team_safe',      '30d non-passed reviews with severity/category/line metadata (no paths/titles)'),
     ('v_failed_reviews_owner_30d',    'owner_redacted', 'Owner-only non-passed reviews with repo-relative file_path & redacted title (--owner only)'),
-    ('v_ci_health_7d',                'team_safe',      '7d CI & deck-test pass rates, durations & flaky reruns'),
+    ('v_ci_health_7d',                'team_safe',      '7d CI & deck-test pass rates by closed source_kind & workflow'),
     ('v_voice_health_24h',            'team_safe',      '24h Studio voice turns, barge-in latency & drops'),
-    ('v_errors_recent_24h',           'team_safe',      '24h grouped scrubbed fatal/error entries'),
-    ('v_logs_recent_24h',             'team_safe',      '24h scrubbed structured log timeline across all boxes'),
+    ('v_errors_recent_24h',           'team_safe',      '24h grouped fatal/error codes & routes (metadata only, no free text)'),
+    ('v_logs_recent_24h',             'team_safe',      '24h structured log timeline across all boxes (metadata only, no free text)'),
+    ('v_logs_owner_24h',              'owner_redacted', 'Owner-only 24h logs timeline with scrubbed summary_redacted (--owner only)'),
     ('v_eval_trends_30d',             'team_safe',      '30d eval suite pass rates & regression counts'),
     ('v_watch_health_current',        'team_safe',      'Current Studio/fleet watch status from live obs_watch_status'),
-    ('v_ingest_freshness',            'team_safe',      'Per-capturer freshness plus owner_ask intake blackout monitor');
+    ('v_ingest_freshness',            'team_safe',      'Per-capturer freshness & ask-intake blackout monitor (closed status_code enum)');
 
--- Seed 17 agent-safe saved queries + 2 owner-only saved queries
+-- Seed 17 agent-safe saved queries + 3 owner-only saved queries
 INSERT OR REPLACE INTO obs_saved_query (name, view_name, description, sql_text, safe_for_agents) VALUES
     ('overview',              'v_overview_24h',                '24h fleet KPIs', 'SELECT * FROM v_overview_24h;', 1),
     ('harnesses',             'v_harness_activity_7d',         '7d all-harness activity, latency, tokens & limits', 'SELECT * FROM v_harness_activity_7d;', 1),
-    ('tokens',                'v_tokens_by_account_model_30d', '30d tokens by host, account, harness & model', 'SELECT * FROM v_tokens_by_account_model_30d;', 1),
+    ('tokens',                'v_tokens_by_account_model_30d', '30d tokens by host, account & model', 'SELECT * FROM v_tokens_by_account_model_30d;', 1),
     ('lane-tokens',           'v_lane_tokens_30d',             'What tokens did each lane use (30d)', 'SELECT * FROM v_lane_tokens_30d LIMIT 50;', 1),
     ('time-today',            'v_time_today',                  'Where did time go today (UTC day)', 'SELECT * FROM v_time_today LIMIT 50;', 1),
     ('limits',                'v_account_limits_current',      'Latest quota % & block/reset state per host & account', 'SELECT * FROM v_account_limits_current;', 1),
@@ -962,8 +1004,9 @@ INSERT OR REPLACE INTO obs_saved_query (name, view_name, description, sql_text, 
     ('failed-reviews-owner',  'v_failed_reviews_owner_30d',    'Owner-only failed reviews with repo-relative path & redacted title', 'SELECT * FROM v_failed_reviews_owner_30d LIMIT 50;', 0),
     ('ci',                    'v_ci_health_7d',                '7d CI & deck-test health by workflow', 'SELECT * FROM v_ci_health_7d;', 1),
     ('voice',                 'v_voice_health_24h',            '24h Studio voice latency & drops', 'SELECT * FROM v_voice_health_24h;', 1),
-    ('errors',                'v_errors_recent_24h',           '24h grouped scrubbed errors across all boxes', 'SELECT * FROM v_errors_recent_24h LIMIT 50;', 1),
-    ('logs',                  'v_logs_recent_24h',             '24h scrubbed structured log timeline', 'SELECT * FROM v_logs_recent_24h LIMIT 100;', 1),
+    ('errors',                'v_errors_recent_24h',           '24h grouped error codes & routes (team-safe)', 'SELECT * FROM v_errors_recent_24h LIMIT 50;', 1),
+    ('logs',                  'v_logs_recent_24h',             '24h structured log timeline (team-safe)', 'SELECT * FROM v_logs_recent_24h LIMIT 100;', 1),
+    ('logs-owner',            'v_logs_owner_24h',              'Owner-only 24h log timeline with scrubbed summary_redacted', 'SELECT * FROM v_logs_owner_24h LIMIT 100;', 0),
     ('evals',                 'v_eval_trends_30d',             '30d eval suite pass rates & regressions', 'SELECT * FROM v_eval_trends_30d;', 1),
     ('watch',                 'v_watch_health_current',        'Current Studio/fleet watch status', 'SELECT * FROM v_watch_health_current;', 1),
     ('freshness',             'v_ingest_freshness',            'Capturer & ask-intake freshness monitor', 'SELECT * FROM v_ingest_freshness;', 1);
