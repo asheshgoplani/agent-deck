@@ -159,14 +159,15 @@ func (r *Reviver) Classify(inst *Instance) RevivalClass {
 		pipeWanted = r.wantsPipe(name)
 	}
 
+	status := inst.GetStatusThreadSafe()
 	class := ClassAlive
 	switch {
 	case !tmuxAlive:
 		class = ClassDead
-	case inst.Status == StatusError || (!pipeAlive && pipeWanted):
+	case status == StatusError || (!pipeAlive && pipeWanted):
 		class = ClassErrored
 	}
-	r.logClassify(inst, name, tmuxAlive, pipeAlive, pipeWanted, class)
+	r.logClassify(inst, name, status, tmuxAlive, pipeAlive, pipeWanted, class)
 	return class
 }
 
@@ -179,7 +180,7 @@ func (r *Reviver) Classify(inst *Instance) RevivalClass {
 // control-pipe reading, the stored status it was judged against, and when. Alive
 // verdicts stay at debug level; they are the overwhelming majority and carry no
 // diagnostic value.
-func (r *Reviver) logClassify(inst *Instance, name string, tmuxAlive, pipeAlive, pipeWanted bool, class RevivalClass) {
+func (r *Reviver) logClassify(inst *Instance, name string, status Status, tmuxAlive, pipeAlive, pipeWanted bool, class RevivalClass) {
 	if r.Log == nil {
 		return
 	}
@@ -190,7 +191,7 @@ func (r *Reviver) logClassify(inst *Instance, name string, tmuxAlive, pipeAlive,
 		slog.Bool("tmux_alive", tmuxAlive),
 		slog.Bool("pipe_alive", pipeAlive),
 		slog.Bool("pipe_wanted", pipeWanted),
-		slog.String("stored_status", string(inst.Status)),
+		slog.String("stored_status", string(status)),
 		slog.String("class", class.String()),
 		slog.Time("sampled_at", time.Now()),
 	}
@@ -255,7 +256,7 @@ func (r *Reviver) wantsPipe(name string) bool {
 // pipeDeadOnly reports whether class rests on the pipe reading alone: the
 // server is up and the stored status did not already decide the verdict.
 func pipeDeadOnly(inst *Instance, class RevivalClass) bool {
-	return class == ClassErrored && inst.Status != StatusError
+	return class == ClassErrored && inst.GetStatusThreadSafe() != StatusError
 }
 
 // confirmPipeDead re-reads the pipe of every pipe-dead-only instance once,
@@ -476,8 +477,10 @@ func defaultReviveAction(inst *Instance) error {
 	}
 	// Status heal runs in both TUI and CLI modes — Classify already verified
 	// tmux is alive, so a StatusError reading is stale.
+	inst.mu.Lock()
 	if inst.Status == StatusError {
 		inst.Status = StatusRunning
 	}
+	inst.mu.Unlock()
 	return nil
 }
