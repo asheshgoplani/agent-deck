@@ -16,7 +16,7 @@ func TestReviver_SweepListsEachSocketOnce(t *testing.T) {
 		t.Skip("tmux not installed")
 	}
 	socket := tmux.StaleSocketForTest(t)
-	exists, _ := sweepTmuxExists()
+	exists := sweepTmuxExists()
 
 	before := tmux.SubprocessStarts()
 	for i := 0; i < 50; i++ {

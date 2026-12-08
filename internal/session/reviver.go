@@ -110,9 +110,9 @@ const DefaultReviveConfirmAfter = 3 * time.Second
 // Defaults: 500ms stagger between revives to avoid thundering herd on Claude
 // cold-start rate limits when many sessions are errored simultaneously.
 func NewReviver() *Reviver {
-	tmuxExists, forgetTmuxListing := sweepTmuxExists()
+	tmuxExists := sweepTmuxExists()
 	return &Reviver{
-		TmuxExists:   tmuxExists,
+		TmuxExists:   func(name, socketName string) bool { return tmuxExists(name, socketName) },
 		PipeAlive:    defaultPipeAlive,
 		PipeWanted:   defaultPipeWanted,
 		ReviveAction: defaultReviveAction,
@@ -127,7 +127,7 @@ func NewReviver() *Reviver {
 		AuthHeld:     defaultBootAuthHeld,
 		ConfirmAfter: DefaultReviveConfirmAfter,
 
-		forgetTmuxListing: forgetTmuxListing,
+		forgetTmuxListing: func() { tmuxExists = sweepTmuxExists() },
 	}
 }
 
@@ -410,17 +410,11 @@ func defaultTmuxExists(name, socketName string) bool {
 // sweepTmuxExists answers TmuxExists from one list-sessions per socket for the
 // life of a Reviver (one sweep). Probing has-session per instance forked ~500
 // tmux clients every 60s sweep at 492 sessions. A listing that fails is
-// indeterminate, so that socket falls back to the per-session probe. forget
-// makes the next probe of each socket list it again.
-func sweepTmuxExists() (exists func(name, socketName string) bool, forget func()) {
+// indeterminate, so that socket falls back to the per-session probe.
+func sweepTmuxExists() func(name, socketName string) bool {
 	var mu sync.Mutex
 	listed := map[string]map[string]struct{}{}
-	forget = func() {
-		mu.Lock()
-		listed = map[string]map[string]struct{}{}
-		mu.Unlock()
-	}
-	exists = func(name, socketName string) bool {
+	return func(name, socketName string) bool {
 		mu.Lock()
 		names, ok := listed[socketName]
 		if !ok {
@@ -434,10 +428,9 @@ func sweepTmuxExists() (exists func(name, socketName string) bool, forget func()
 		if names == nil {
 			return defaultTmuxExists(name, socketName)
 		}
-		_, found := names[name]
-		return found
+		_, exists := names[name]
+		return exists
 	}
-	return exists, forget
 }
 
 // defaultPipeAlive consults the global PipeManager. Returns false if the
