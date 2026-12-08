@@ -3442,8 +3442,8 @@ type HermesSettings struct {
 	// Ignored (deprecated): APITokenEnv has no effect; it still parses so existing
 	// configs load (see ignoredConfigKeys).
 	APITokenEnv string `toml:"api_token_env,omitempty"`
-	// WorkspaceDir is the base directory for Hermes shared workspace sessions.
-	// Default: "" (uses os.TempDir()/hermes-workspaces)
+	// Ignored (deprecated): WorkspaceDir has no effect (nothing reads it); it
+	// still parses so existing configs load (see ignoredConfigKeys).
 	WorkspaceDir string `toml:"workspace_dir,omitempty"`
 }
 

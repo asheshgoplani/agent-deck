@@ -2017,6 +2017,7 @@ a `config_key_ignored` warning naming the key. Remove them.
 |-----|----------------------|
 | `[mcp_pool]` `auto_start`, `shutdown_on_exit`, `show_pool_status`, `port_start`, `port_end`, `start_on_demand`, `socket_wait_timeout` | The pool starts whenever `enabled = true`; quitting the TUI asks whether to stop it. |
 | `[hermes]` `dashboard_url`, `api_token_env` (also under `[groups.<name>.hermes]` and `[conductors.<name>.hermes]`) | No Hermes dashboard integration reads them. |
+| `[hermes]` `workspace_dir` | Nothing reads it; Hermes sessions have no shared workspace directory. |
 | `[openclaw]` `auto_sync` | Never wired to TUI startup; run `agent-deck openclaw sync`. |
 | `[costs]` `currency` | Costs are always shown in USD. |
 | `[watcher.alerts]` (`enabled`, `channels`, `debounce_minutes`) | No alerts bridge reads it. |
