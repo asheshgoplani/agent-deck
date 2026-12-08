@@ -1637,7 +1637,7 @@ tests:
   task: v1730-issue-391
   file: internal/ui/issue391_tui_test.go
   test_name: TestIssue391_SessionRow_ANSIIndexColorRendered
-  purpose: 'Issue #391 — renderSessionItem handles the second accepted color format from session.IsValidSessionColor: a 0..255 ANSI 256-palette index emits the `38;5;<idx>` foreground escape. Guards against a future "truecolor-hex only" regression that would silently reject valid CLI input.'
+  purpose: 'Issue #391 — renderSessionItem handles the second accepted color format from isValidSessionColor: a 0..255 ANSI 256-palette index emits the `38;5;<idx>` foreground escape. Guards against a future "truecolor-hex only" regression that would silently reject valid CLI input.'
   source: github-issue-391
   manual: false
   run:
@@ -1747,7 +1747,7 @@ tests:
   task: fix-715
   file: internal/git/bare_repo_test.go
   test_name: TestIsBareRepoWorktree_TrueForLinkedWorktree
-  purpose: 'Issue #715 — IsBareRepoWorktree (a test-only wrapper: IsBareRepo on the git common dir) must return true for every linked worktree of a bare .bare/ layout. That check is the detection point that flips GetMainWorktreePath and GetWorktreeBaseRoot into bare-repo mode; a regression here silently breaks every downstream .agent-deck/ lookup.'
+  purpose: 'Issue #715 — IsBareRepoWorktree must return true for every linked worktree of a bare .bare/ layout. This is the single detection point that flips GetMainWorktreePath and GetWorktreeBaseRoot into bare-repo mode; a regression here silently breaks every downstream .agent-deck/ lookup.'
   source: github-issue-715
   manual: false
   run:
@@ -1780,7 +1780,7 @@ tests:
   task: fix-715
   file: internal/git/bare_repo_test.go
   test_name: TestCreateWorktreeWithSetup_BareRepo
-  purpose: 'Issue #715 — end-to-end: CreateWorktreeWithSetup (test-only wrapper of CreateWorktreeWithSetupOptions) on a bare-repo project root must create the worktree via the nested .bare/ AND run the .agent-deck/worktree-setup.sh located next to .bare/, not inside any individual worktree. Mirrors how launch_cmd.go / handleAdd invoke the flow on the live CLI.'
+  purpose: 'Issue #715 — end-to-end: CreateWorktreeWithSetup on a bare-repo project root must create the worktree via the nested .bare/ AND run the .agent-deck/worktree-setup.sh located next to .bare/, not inside any individual worktree. Mirrors how launch_cmd.go / handleAdd invoke the flow on the live CLI.'
   source: github-issue-715
   manual: false
   run:
