@@ -162,22 +162,30 @@ func TestReviver_ConfirmRecheckOutlivesSweepListing(t *testing.T) {
 	}
 }
 
-// The status poller writes Status under inst.mu while the reviver classifies on its own goroutine.
-func TestReviver_ClassifyReadsStatusUnderLock(t *testing.T) {
+// The status poller writes Status under inst.mu while the reviver classifies, confirms and heals on its own goroutine.
+func TestReviver_ReadsStatusUnderLock(t *testing.T) {
+	prev := tmux.GetPipeManager()
+	tmux.SetPipeManager(nil)
+	t.Cleanup(func() { tmux.SetPipeManager(prev) })
+
 	inst := newReviverTestInstance("status-race", StatusRunning)
 	r := &Reviver{
-		TmuxExists: func(string, string) bool { return true },
-		PipeAlive:  func(string) bool { return false },
+		TmuxExists:   func(string, string) bool { return true },
+		PipeAlive:    func(string) bool { return false },
+		ReviveAction: defaultReviveAction,
+		ConfirmAfter: time.Nanosecond,
+		sleep:        func(time.Duration) {},
 	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for i := 0; i < 200; i++ {
 			inst.SetStatusThreadSafe(StatusWaiting)
+			inst.SetStatusThreadSafe(StatusError)
 		}
 	}()
 	for i := 0; i < 200; i++ {
-		r.Classify(inst)
+		r.ReviveAll([]*Instance{inst})
 	}
 	<-done
 }
