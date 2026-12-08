@@ -29,7 +29,16 @@ func TestRegression_Issue539_TUIInputsPutTerminalInRawMode(t *testing.T) {
 		{"NewTUIInput", func(t *testing.T, tty *os.File) any { return NewTUIInput(tty) }},
 		{"NewCSIuReader", func(t *testing.T, tty *os.File) any { return NewCSIuReader(tty) }},
 		{"NewTUIRouterInput", func(t *testing.T, tty *os.File) any {
-			router := NewSessionInputRouter(tty)
+			// The router polls its File's Fd() on Bubble Tea's read goroutine,
+			// which can outlive Program.Run by one poll interval. Give it its own
+			// descriptor for the same pty so the rig's cleanup closing tty cannot
+			// race that read. The dup is left for process exit on purpose:
+			// closing it would reintroduce the race.
+			fd, err := unix.Dup(int(tty.Fd()))
+			if err != nil {
+				t.Fatalf("dup tty: %v", err)
+			}
+			router := NewSessionInputRouter(os.NewFile(uintptr(fd), tty.Name()))
 			t.Cleanup(router.Deactivate)
 			return NewTUIRouterInput(router)
 		}},
