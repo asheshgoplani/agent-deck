@@ -237,30 +237,23 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 }
 
 // wakeNeedsInputPrompt reports whether a typed wake into target is sent with
-// --require-input-prompt (issue #3131): a Claude-compatible session that is
-// not a conductor. Those are ordinary sessions (a reply target, a parent
-// woken by a kickoff reply or [inbox] wake_parents), often the one a person
-// is working in, and the idle gate admits StatusWaiting, which also covers a
-// pane sitting at a permission dialog or a picker. The guard refuses an open
-// menu before any key is typed; the record still drains at the next turn.
-// Every wake into a Codex-compatible pane, a conductor's included, also
-// carries the guard (issue #3165): it refuses an open Codex approval and a
-// pane without an idle prompt, so a wake line never answers an approval.
+// --require-input-prompt: every Claude- or Codex-compatible session, a
+// conductor included (issues #3131, #3165). The idle gate admits
+// StatusWaiting, which also covers a pane sitting at a permission dialog or a
+// picker, and the Enter of an unguarded wake line answers it. The guard
+// refuses an open menu or approval, and a pane without an input prompt,
+// before any key is typed; the record stays in the inbox for a later drain.
 // It is deliberately wider than isWakeableCodexTool: a custom Codex-compatible
-// conductor is woken as a conductor (as before this change), and the guard
-// refuses an open menu or approval there. A half-written message in that
-// conductor's input box is protected by the composer-draft guard, which reads
-// every Codex-compatible tool's composer (composerDraftReaderFor).
-// Claude conductor wakes, and the typed fallback for other harnesses (a pi
-// doorbell with no extension listening), keep the send they always had.
+// conductor is woken as a conductor and still gets the guard. A half-written
+// message in an input box is protected by the composer-draft guard
+// (composerDraftReaderFor). The typed fallback for other harnesses (a pi
+// doorbell with no extension listening) keeps its send: the guard cannot read
+// their prompts.
 func wakeNeedsInputPrompt(target *Instance) bool {
 	if target == nil {
 		return false
 	}
-	if IsCodexCompatible(target.Tool) && !IsClaudeCompatible(target.Tool) {
-		return true
-	}
-	return IsClaudeCompatible(target.Tool) && !isConductorSession(target)
+	return IsClaudeCompatible(target.Tool) || IsCodexCompatible(target.Tool)
 }
 
 // sendWakeNudgeTyped types one wake line into target's pane through the
