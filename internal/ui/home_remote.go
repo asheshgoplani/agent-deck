@@ -172,7 +172,7 @@ func (h *Home) setRemotePending(sessionID, verb string) {
 	} else {
 		h.remotePending[sessionID] = verb
 	}
-	// Read at draw time by renderRemoteSessionItem; no row rebuild needed.
+	// Read at draw time by renderRemoteSessionItemAtWidth; no row rebuild needed.
 }
 
 // rebuildFlatItemsKeepingSelection rebuilds the rows after a change to the
@@ -1272,7 +1272,7 @@ func (h *Home) moveRemoteItem(item session.Item, delta int) tea.Cmd {
 		return nil
 	}
 
-	// The bucket is the one buildRemoteFlatItems put this row in: same remote,
+	// The bucket is the one buildRemoteRows put this row in: same remote,
 	// same normalized group path.
 	groupPath := normalizeRemoteGroupPath(moved.Group)
 

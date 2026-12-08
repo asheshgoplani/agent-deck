@@ -264,11 +264,6 @@ func isHexColor(s string) bool {
 	return err == nil
 }
 
-// GetCurrentTheme returns the active theme
-func GetCurrentTheme() Theme {
-	return currentTheme
-}
-
 func init() {
 	// Default to dark theme at package init; user overrides are applied by the
 	// InitTheme call at startup, so package init never reads config.toml.
@@ -695,37 +690,6 @@ func initStyles() {
 
 // Helper Functions
 
-// MenuKey creates a formatted menu item with key and description
-func MenuKey(key, description string) string {
-	return fmt.Sprintf("%s %s %s",
-		MenuKeyStyle.Render(key),
-		MenuSeparatorStyle.Render("•"),
-		MenuDescStyle.Render(description),
-	)
-}
-
-// StatusIndicator returns a styled status indicator.
-// Read-locked to protect against concurrent style access during live theme switches.
-// Standard symbols: ● running, ◐ waiting, ○ idle, ✕ error, ⟳ starting
-func StatusIndicator(status string) string {
-	themeMu.RLock()
-	defer themeMu.RUnlock()
-	switch status {
-	case "running":
-		return RunningStyle.Render("●")
-	case "waiting":
-		return WaitingStyle.Render("◐")
-	case "idle":
-		return IdleStyle.Render("○")
-	case "error":
-		return ErrorIndicatorStyle.Render("✕")
-	case "starting":
-		return WaitingStyle.Render("⟳") // Use yellow color, spinning arrow symbol
-	default:
-		return IdleStyle.Render("○")
-	}
-}
-
 // ToolIcon returns the icon for a given tool.
 // The tool registry (built-ins plus [tools.<name>] custom entries) is the
 // source of truth; the switch below is the fallback for names the registry
@@ -767,48 +731,6 @@ func ToolIcon(tool string) string {
 	}
 }
 
-// ToolColor returns the brand color for a given tool
-// Claude=orange (Anthropic), Gemini=purple (Google AI), Codex=cyan, Pi=accent, Aider=red
-//
-// The tool registry is the source of truth: built-ins carry a palette slot
-// name that is resolved against the active theme here, and custom tools may
-// set color = "<lipgloss value>" in config. The switch below is the fallback
-// for names the registry does not know (issue #2136).
-func ToolColor(tool string) lipgloss.Color {
-	tool = session.CanonicalToolName(tool)
-	if c, ok := paletteColor(session.ToolColorFor(tool)); ok {
-		return c
-	}
-	switch tool {
-	case "claude":
-		return ColorOrange // Anthropic's orange
-	case "gemini":
-		return ColorPurple // Google AI purple
-	case "codex":
-		return ColorCyan // Light blue for OpenAI
-	case "copilot":
-		return ColorAccent // Blue for GitHub Copilot
-	case "crush":
-		return ColorPurple // Pink/magenta for Charm Crush
-	case "muse":
-		return ColorGreen // Green for Muse Code
-	case "cursor":
-		return ColorAccent // Blue for Cursor
-	case "hermes":
-		return ColorYellow // Gold for Hermes Agent
-	case "deepseek":
-		return ColorCyan // DeepSeek Harness
-	case "pi":
-		return ColorAccent
-	case "omp":
-		return ColorAccent
-	case "aider":
-		return ColorRed // Red for Aider
-	default:
-		return ColorTextDim // Default gray
-	}
-}
-
 // paletteColor resolves a registry color value to a lipgloss color. Palette
 // slot names map to the active theme's variables so live theme switches keep
 // working; any other non-empty value is passed to lipgloss verbatim (custom
@@ -838,8 +760,9 @@ func paletteColor(value string) (lipgloss.Color, bool) {
 // palette slot or custom [tools.<name>].color) if one resolves, else the
 // cached built-in style, else DefaultToolStyle. This is the function every
 // row/preview render call site actually uses, so it must consult the
-// registry the same way ToolColor() does rather than only the hardcoded
-// ToolStyleCache (issue #2136 — ToolColor() alone was never wired in here).
+// registry (session.ToolColorFor) rather than only the hardcoded
+// ToolStyleCache (issue #2136: the registry lookup was first added only to a
+// color helper no render path called).
 // Read-locked to protect against concurrent map access during live theme switches.
 func GetToolStyle(tool string) lipgloss.Style {
 	themeMu.RLock()

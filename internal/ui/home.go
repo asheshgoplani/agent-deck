@@ -257,7 +257,7 @@ type Home struct {
 
 	// headless is true when running `web --no-tui`: no bubbletea loop ever
 	// boots, so the in-memory instances/groupTree are never populated by the
-	// TUI's loadSessions cycle. The WebMutator hydrates them from storage on
+	// TUI's session load cycle (sessionLoadCmd). The WebMutator hydrates them from storage on
 	// each mutation instead (#1397). In live-TUI mode this stays false and the
 	// bubbletea loop owns this state.
 	headless bool
