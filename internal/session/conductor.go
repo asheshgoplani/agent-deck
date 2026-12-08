@@ -792,7 +792,7 @@ func LoadConductorMeta(name string) (*ConductorMeta, error) {
 	// An agent this build doesn't recognize (the older-binary/newer-data
 	// case: a release that adds a conductor runtime, as hermes and pi were
 	// added) must not make the whole conductor disappear from ListConductors,
-	// getConductorEnv, and ConductorClearOnCompact. Keep the record and
+	// conductorEnvExports, and ConductorClearOnCompact. Keep the record and
 	// preserve the raw agent value instead of silently coercing it to claude;
 	// a warning is attached so a caller that must not treat it as safe to
 	// recreate (the bridge's fresh-create path) can see it's unrecognized.

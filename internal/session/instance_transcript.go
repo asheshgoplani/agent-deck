@@ -1587,25 +1587,6 @@ func claudePromptFromLine(line []byte) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// parseClaudeLatestUserPrompt parses Claude JSONL data and returns the last
-// operator prompt in it. Lines are split in memory, so a record of any size
-// (a large tool result) never hides the records after it.
-func parseClaudeLatestUserPrompt(data []byte) (string, error) {
-	var latestPrompt string
-	for len(data) > 0 {
-		line := data
-		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
-			line, data = data[:idx], data[idx+1:]
-		} else {
-			data = nil
-		}
-		if prompt := claudePromptFromLine(line); prompt != "" {
-			latestPrompt = prompt
-		}
-	}
-	return latestPrompt, nil
-}
-
 const (
 	// claudePromptTailWindow is the first chunk the backward prompt search
 	// reads from the end of a transcript; later chunks grow 4x per miss, up

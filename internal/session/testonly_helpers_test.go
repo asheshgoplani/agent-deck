@@ -1,8 +1,8 @@
 package session
 
 // Helpers and thin wrappers that only tests call. They lived in non-test
-// files; production never reached them (see the dead-code sweep of
-// 2026-12-01), so they are kept here for the tests that use them.
+// files; production never reached them (see the dead-code sweeps of
+// 2026-12-01 and 2026-12-08), so they are kept here for the tests that use them.
 
 import (
 	"bufio"
@@ -1065,3 +1065,45 @@ func RemoveSessionWorktreeUnlessShared(inst *Instance, others []*Instance) (remo
 // and reaching the ledger (the next poll or two) at both ends of a
 // parent's time in the canary.
 const commsTransitionGrace = 2 * time.Minute
+
+// Moved from env.go: reachable only from tests.
+
+// getToolInlineEnv returns the plain [tools.X].env exports (no secrets), as
+// toolInlineEnvExports builds them.
+func (i *Instance) getToolInlineEnv() string {
+	return i.toolInlineEnvExports(nil).plain
+}
+
+// buildEnvExports returns deterministic, shell-quoted export statements,
+// without "secret:NAME" entries. Invalid keys are omitted defensively; public
+// callers validate and report them before a restart begins.
+func buildEnvExports(env map[string]string) string {
+	return buildEnvMapExports("restart env", env, nil).plain
+}
+
+// getConductorEnv returns the plain conductor meta.json env exports (no
+// secrets), as conductorEnvExports builds them.
+func (i *Instance) getConductorEnv(ignoreMissing bool) string {
+	return i.conductorEnvExports(ignoreMissing, nil).plain
+}
+
+// Moved from instance_transcript.go: reachable only from tests.
+
+// parseClaudeLatestUserPrompt parses Claude JSONL data and returns the last
+// operator prompt in it. Lines are split in memory, so a record of any size
+// (a large tool result) never hides the records after it.
+func parseClaudeLatestUserPrompt(data []byte) (string, error) {
+	var latestPrompt string
+	for len(data) > 0 {
+		line := data
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			line, data = data[:idx], data[idx+1:]
+		} else {
+			data = nil
+		}
+		if prompt := claudePromptFromLine(line); prompt != "" {
+			latestPrompt = prompt
+		}
+	}
+	return latestPrompt, nil
+}

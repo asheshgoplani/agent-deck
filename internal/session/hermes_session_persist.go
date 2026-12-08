@@ -26,18 +26,11 @@ import (
 
 const toolDataHermesSessionIDKey = "hermes_session_id"
 
-// WriteHermesSessionIDToToolData merges the entry's own Hermes session id into
+// applyHermesSessionID merges the entry's own Hermes session id into
 // tool_data. An empty id omits the key: MergeToolDataExtras then keeps the
 // value already on disk, so a writer that never observed the binding cannot
 // wipe it. An intentional clear (fresh restart) goes through
 // persistHermesSessionBinding, which writes the empty value directly.
-func WriteHermesSessionIDToToolData(td json.RawMessage, sessionID string) json.RawMessage {
-	if strings.TrimSpace(sessionID) == "" {
-		return td
-	}
-	return editToolData(td, func(m toolDataFields) bool { return applyHermesSessionID(m, sessionID) })
-}
-
 func applyHermesSessionID(m toolDataFields, sessionID string) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {

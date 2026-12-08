@@ -59,7 +59,7 @@ type InstanceData struct {
 	ReportsTo string `json:"reports_to,omitempty"`
 	// SubcommandPassthrough mirrors Instance.SubcommandPassthrough (#1821).
 	// Persisted via the tool_data extras zone (see
-	// WriteSubcommandPassthroughToToolData), not a dedicated SQL column, so
+	// applySubcommandPassthrough), not a dedicated SQL column, so
 	// it round-trips across binary versions without a schema migration.
 	SubcommandPassthrough bool `json:"subcommand_passthrough,omitempty"`
 	TrackCommandExit      bool `json:"track_command_exit,omitempty"`

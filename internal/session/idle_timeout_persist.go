@@ -14,13 +14,9 @@ import (
 
 const toolDataIdleTimeoutKey = "idle_timeout_secs"
 
-// WriteIdleTimeoutSecsToToolData merges idle_timeout_secs into the given
+// applyIdleTimeoutSecs merges idle_timeout_secs into the given
 // tool_data JSON blob. Passing secs == 0 removes the key (keeps the blob
 // shape identical to a pre-#1143 row, so downgrades stay clean).
-func WriteIdleTimeoutSecsToToolData(td json.RawMessage, secs int64) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyIdleTimeoutSecs(m, secs) })
-}
-
 func applyIdleTimeoutSecs(m toolDataFields, secs int64) bool {
 	if secs > 0 {
 		raw, _ := json.Marshal(secs)

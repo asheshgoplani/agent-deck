@@ -22,16 +22,6 @@ const (
 	toolDataLaunchTmuxSessionKey = "launch_tmux_session"
 )
 
-// writeLaunchDecisionToToolData records a launch decision in td for a launch
-// that spawned in tmuxSession. Sibling keys are preserved. The flag is written
-// explicitly at false, so no stale value can ride under the new binding.
-func writeLaunchDecisionToToolData(td json.RawMessage, tmuxSession, tool string, exported bool) json.RawMessage {
-	if tool == "" || tmuxSession == "" {
-		return td
-	}
-	return editToolData(td, func(m toolDataFields) bool { return applyLaunchDecision(m, tmuxSession, tool, exported) })
-}
-
 // applyLaunchDecision sets all three keys or, when one cannot be encoded,
 // none of them.
 func applyLaunchDecision(m toolDataFields, tmuxSession, tool string, exported bool) bool {
