@@ -6,6 +6,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,14 +20,18 @@ func reworkRetryFixture(t *testing.T, failures int) (*atomic.Int32, *[]time.Dura
 	t.Helper()
 	origExec, origSleep, origPend, origReady, origBackoff := wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff
 	t.Cleanup(func() {
+		// Restore the seams even when the wait fails, so a stuck loop does
+		// not leak its stubs into later tests.
+		defer func() {
+			wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff = origExec, origSleep, origPend, origReady, origBackoff
+		}()
 		reworkWaitFor(t, func() bool { return !wakeRetryActive() })
-		wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff = origExec, origSleep, origPend, origReady, origBackoff
 	})
 	var execs atomic.Int32
 	var sleeps []time.Duration
 	wakeNudgeExec = func(_ context.Context, _ string, _ ...string) error {
 		if int(execs.Add(1)) <= failures {
-			return context.DeadlineExceeded // a refusal exits non-zero
+			return wakeRefusalErr(3) // refused before typing: session.WakeRefusedExitCode
 		}
 		return nil
 	}
@@ -83,7 +88,14 @@ func TestReworkWakeRetryIsBounded(t *testing.T) {
 	}
 }
 
-func TestReworkWakeRetryStopsWhenDrainedOrBusy(t *testing.T) {
+// wakeRefusalErr is the error of a `session send` child that exited with a
+// status, as *exec.ExitError reports it.
+type wakeRefusalErr int
+
+func (e wakeRefusalErr) Error() string { return "exit status " + strconv.Itoa(int(e)) }
+func (e wakeRefusalErr) ExitCode() int { return int(e) }
+
+func TestReworkWakeRetryStopsWhenDrained(t *testing.T) {
 	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
 	execs, _ := reworkRetryFixture(t, 1000)
 	wakeRetryPending = func(string) bool { return false }
@@ -92,13 +104,22 @@ func TestReworkWakeRetryStopsWhenDrainedOrBusy(t *testing.T) {
 	if got := execs.Load(); got != 1 {
 		t.Fatalf("drained record: sends = %d, want 1 (no retry)", got)
 	}
+}
 
-	execs2, _ := reworkRetryFixture(t, 1000)
-	wakeRetryReady = func(*Instance) bool { return false }
+// A step that finds the pane busy types nothing; the loop goes on to the
+// next step and types there once the pane is idle again.
+func TestReworkWakeRetrySkipsABusyStep(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	execs, _ := reworkRetryFixture(t, 1)
+	var probes atomic.Int32
+	wakeRetryReady = func(*Instance) bool { return probes.Add(1) > 1 }
 	dispatchAndWait(t, conductor)
 	settle(t)
-	if got := execs2.Load(); got != 1 {
-		t.Fatalf("busy pane: sends = %d, want 1 (never typed into a running turn)", got)
+	if got := execs.Load(); got != 2 {
+		t.Fatalf("sends = %d, want 2 (refused, busy step skipped, then delivered)", got)
+	}
+	if got := probes.Load(); got != 2 {
+		t.Fatalf("probes = %d, want 2 (one busy step, one idle step)", got)
 	}
 }
 

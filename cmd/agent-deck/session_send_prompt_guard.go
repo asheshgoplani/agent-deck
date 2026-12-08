@@ -26,9 +26,10 @@ func guardMenuOpen(tool, content string) bool {
 }
 
 // numberedDialogOpen reports a numbered selection dialog at the bottom of the
-// pane: a highlighted "❯ N." option AND at least one other numbered option.
-// The composer draws typed text as "❯ <text>", so a message that starts with
-// "1. " alone is not a dialog.
+// pane: a highlighted "❯ N." option AND another numbered option in the same
+// block, with no composer border line between them. The composer draws typed
+// text as "❯ <text>" between two border lines, so a message that starts with
+// "1. " is not a dialog, even under a reply that ends in a numbered list.
 func numberedDialogOpen(content string) bool {
 	if _, ok := send.DialogSelection(content); !ok {
 		return false
@@ -37,13 +38,22 @@ func numberedDialogOpen(content string) bool {
 	if len(lines) > 10 {
 		lines = lines[len(lines)-10:]
 	}
-	for _, l := range lines {
-		if numberedOption.MatchString(l) && !strings.Contains(l, "❯") {
-			return true
+	for i, l := range lines {
+		if !selectedNumberedOption.MatchString(l) {
+			continue
+		}
+		for _, step := range []int{-1, 1} {
+			for j := i + step; j >= 0 && j < len(lines) && !send.IsComposerBorderLine(lines[j]); j += step {
+				if numberedOption.MatchString(lines[j]) && !strings.Contains(lines[j], "❯") {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
+
+var selectedNumberedOption = regexp.MustCompile(`^\s*❯\s*\d+\.\s+\S`)
 
 var numberedOption = regexp.MustCompile(`^\s+\d+\.\s+\S`)
 

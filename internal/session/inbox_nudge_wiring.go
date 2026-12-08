@@ -143,7 +143,14 @@ func parentIsNudgeableIdle(parent *Instance, targetKind string) bool {
 	if parent == nil || !isWakeTarget(parent, targetKind) {
 		return false
 	}
-	if refreshStatusBounded(parent, statusProbeBudget) {
+	return parentPaneIdle(parent)
+}
+
+// parentPaneIdle re-probes parent's status under the probe budget and
+// reports whether it is idle or waiting (not mid-turn). A probe that
+// overruns the budget counts as not idle.
+func parentPaneIdle(parent *Instance) bool {
+	if parent == nil || refreshStatusBounded(parent, statusProbeBudget) {
 		return false
 	}
 	switch parent.Status {
@@ -233,7 +240,7 @@ func sendWakeNudge(parent *Instance, profile, message string) error {
 // dispatch is the wiring's own sendWakeNudge: its doorbells are counted on
 // this wiring, so its notifier's Flush waits for them and for no one else's.
 func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) error {
-	return wakeDispatch(&w.legs, parent, profile, message)
+	return wakeDispatchVia(&w.legs, w.nudger, parent, profile, message)
 }
 
 // wakeNeedsInputPrompt reports whether a typed wake into target is sent with
@@ -314,6 +321,23 @@ var wakeNudgeExec = func(ctx context.Context, bin string, args ...string) error 
 // wake line: the Comms Ledger records it as a wake, never as a send. An
 // environment variable, not a flag, so an older binary simply ignores it.
 const MachineSendEnv = "AGENTDECK_SEND_MACHINE"
+
+// UnattendedSendEnv marks a `session send` agent-deck runs on a timer with
+// nobody watching: the conductor heartbeat (script and bridge) and the
+// standing-order timer. Their --require-input-prompt guard then covers only
+// the typed leg, as a wake's does (#3389): with send_transport = "auto" they
+// take Claude's messaging socket, which never reaches the input box or a
+// dialog, and only a typed fallback is guarded. They are still recorded as
+// sends. An environment variable, so an older binary simply ignores it.
+const UnattendedSendEnv = "AGENTDECK_SEND_UNATTENDED"
+
+// WakeRefusedExitCode is the exit status of a wake send (MachineSendEnv)
+// refused before any key reached the pane: an open menu or dialog, no input
+// prompt, a draft in the input box, or another sender holding the target.
+// Only this status starts the wake retry (retryRefusedWake); a send that may
+// have typed (a timeout, typed-not-submitted, no evidence) is not retried,
+// so a submitted line is never typed twice.
+const WakeRefusedExitCode = 3
 
 // sendWakeNudgeNoWait shells out to `agent-deck [-p profile] session send <ref>
 // <msg> --no-wait -q`. --no-wait keeps it fire-and-forget: it neither blocks for

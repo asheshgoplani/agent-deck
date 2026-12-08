@@ -440,7 +440,9 @@ func sendOrderViaCLI(profile, target, source, text string) (orders.SendResult, e
 	defer cancel()
 	argv := orderSendArgv(profile, target, source)
 	cmd := exec.CommandContext(ctx, bin, argv...) //nolint:gosec // G204: our own binary, fixed verbs
-	cmd.Env = childenv.ForSelfReexec()
+	// Unattended: the input-prompt guard covers the typed leg only, so with
+	// send_transport = "auto" the order takes the messaging socket.
+	cmd.Env = append(childenv.ForSelfReexec(), session.UnattendedSendEnv+"=1")
 	cmd.Stdin = strings.NewReader(text)
 	var out, errBuf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errBuf

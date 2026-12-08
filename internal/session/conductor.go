@@ -1730,7 +1730,9 @@ if [ -n "$MSG" ]; then
     # A send skipped by the idle gate or a muted trigger exits 0 without
     # typing anything; only a real delivery is committed, so a skipped tick
     # is offered again next time.
-    if SEND_OUT=$(agent-deck -p "$PROFILE" session send "$SESSION" "$MSG" --json --no-wait --require-input-prompt --source "heartbeat:{NAME}" 2>&1); then
+    # AGENTDECK_SEND_UNATTENDED: the input-prompt guard covers the typed leg
+    # only, so with send_transport = "auto" the beat takes the messaging socket.
+    if SEND_OUT=$(AGENTDECK_SEND_UNATTENDED=1 agent-deck -p "$PROFILE" session send "$SESSION" "$MSG" --json --no-wait --require-input-prompt --source "heartbeat:{NAME}" 2>&1); then
         unlink "$SEND_FAILURE" 2>/dev/null || true
         if ! printf '%s\n' "$SEND_OUT" | grep -Eq '"(skipped|muted)"[[:space:]]*:[[:space:]]*true'; then
             agent-deck -p "$PROFILE" conductor heartbeat-tick "{NAME}" --rules="$RULES_FILE" --commit-message="$MSG" >/dev/null

@@ -295,6 +295,13 @@ func notePiWakeRun(f *comms.ConsumerFile, out wakeOutcome, now int64) {
 // `session send` child runs in this process, so a Flush that did not wait for
 // it let `notify-daemon --once` exit before the wake was ever typed.
 func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) error {
+	return wakeDispatchVia(legs, nil, parent, profile, message)
+}
+
+// wakeDispatchVia is wakeDispatch with the nudger whose debounce a retry of a
+// refused typed wake also goes through (nil: no debounce), so a retry and a
+// fresh wake never type two lines in the same moment.
+func wakeDispatchVia(legs *legTracker, nudger *WakeNudger, parent *Instance, profile, message string) error {
 	if parent == nil {
 		return nil
 	}
@@ -324,12 +331,13 @@ func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) e
 		}
 		if err != nil {
 			commsLog.Warn("wake_nudge_dispatch_failed", slog.String("parent", parent.ID), slog.String("error", err.Error()))
-			if !rides {
+			if !rides && wakeRefusedUntyped(err) {
 				// The retries run past the counted leg: a one-shot process
 				// (notify-daemon --once) must not wait out the backoff, a
-				// long-lived daemon carries them on.
+				// long-lived daemon carries them on, and its shutdown stops
+				// and joins them (stopWakeRetries).
 				release()
-				retryRefusedWake(parent, profile, message)
+				retryRefusedWake(nudger, parent, profile, message)
 			}
 		}
 	}()
@@ -343,22 +351,84 @@ func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) e
 // already waiting in its inbox.
 var wakeRetryBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second, 2 * time.Minute, 5 * time.Minute}
 
-// wakeRetrySleep, wakeRetryPending and wakeRetryReady are test seams.
+// wakeRefusedUntyped reports whether a typed wake's error is a refusal that
+// typed nothing: the `session send` child exited with WakeRefusedExitCode.
+// A timeout, a killed child or a send that may have typed (typed but not
+// submitted, no evidence) is not retried: for a target whose inbox no prompt
+// drains (Codex, a non-Claude conductor) the record would still be pending
+// and a line already submitted would be typed again.
+func wakeRefusedUntyped(err error) bool {
+	var coded interface{ ExitCode() int }
+	return errors.As(err, &coded) && coded.ExitCode() == WakeRefusedExitCode
+}
+
+// wakeRetrySleep, wakeRetryPending and wakeRetryReady are test seams. The
+// production sleep ends early when stopWakeRetries runs.
 var (
-	wakeRetrySleep   = time.Sleep
+	wakeRetrySleep = func(d time.Duration) {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-wakeRetryStopCh():
+		}
+	}
 	wakeRetryPending = func(parentID string) bool {
 		evs, err := ReadInboxEvents(parentID)
 		return err == nil && len(evs) > 0
 	}
 	// wakeRetryReady re-probes the target: a retry never types into a pane
-	// that has started a turn since the refusal.
-	wakeRetryReady = func(parent *Instance) bool { return parentIsNudgeableIdle(parent, "") }
+	// that has started a turn since the refusal. The target was admitted
+	// when the wake was dispatched (for its record's kind, which the retry
+	// does not carry), so only its state is probed again: a reply target
+	// that is not a conductor is retried too.
+	wakeRetryReady = parentPaneIdle
 )
 
 var (
 	wakeRetryMu       sync.Mutex
 	wakeRetryInFlight = map[string]bool{}
+	wakeRetryStop     = make(chan struct{})
 )
+
+func wakeRetryStopCh() chan struct{} {
+	wakeRetryMu.Lock()
+	defer wakeRetryMu.Unlock()
+	return wakeRetryStop
+}
+
+func wakeRetryStopped() bool {
+	select {
+	case <-wakeRetryStopCh():
+		return true
+	default:
+		return false
+	}
+}
+
+// stopWakeRetries ends every wake retry loop and waits for them, at most
+// timeout (a try already typing finishes first: its child is bounded by
+// wakeNudgeSendTimeout). The daemon's shutdown calls it, so no retry outlives
+// the daemon that started it. Loops started afterwards run normally.
+func stopWakeRetries(timeout time.Duration) {
+	wakeRetryMu.Lock()
+	stop := wakeRetryStop
+	select {
+	case <-stop: // another shutdown is already stopping them
+	default:
+		close(stop)
+	}
+	wakeRetryMu.Unlock()
+	deadline := time.Now().Add(timeout)
+	for wakeRetryActive() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	wakeRetryMu.Lock()
+	if wakeRetryStop == stop {
+		wakeRetryStop = make(chan struct{})
+	}
+	wakeRetryMu.Unlock()
+}
 
 func claimWakeRetry(id string) bool {
 	wakeRetryMu.Lock()
@@ -383,10 +453,13 @@ func wakeRetryActive() bool {
 }
 
 // retryRefusedWake retries a refused typed wake on wakeRetryBackoff until it
-// is delivered, the record is drained (nothing pending), the pane is busy or
-// gone, or the backoff is used up. Every try goes through the same guarded
-// send, so a retry can never reach an open dialog.
-func retryRefusedWake(parent *Instance, profile, message string) {
+// is delivered, the record is drained (nothing pending), a try fails other
+// than by an untyped refusal, the daemon stops (stopWakeRetries), or the
+// backoff is used up. A step that finds the pane busy or gone types nothing
+// and waits for the next one. Every try goes through the same guarded send,
+// so a retry can never reach an open dialog, and through nudger's debounce
+// when there is one, so it never types next to a fresh wake.
+func retryRefusedWake(nudger *WakeNudger, parent *Instance, profile, message string) {
 	// One retry loop per parent: a second refusal while one runs adds nothing
 	// (the loop's wake line covers every pending record) and would otherwise
 	// type several wake lines once the pane goes idle.
@@ -396,18 +469,29 @@ func retryRefusedWake(parent *Instance, profile, message string) {
 	defer releaseWakeRetry(parent.ID)
 	for i, d := range wakeRetryBackoff {
 		wakeRetrySleep(d)
-		if !wakeRetryPending(parent.ID) {
+		if wakeRetryStopped() || !wakeRetryPending(parent.ID) {
 			return
 		}
-		if !wakeRetryReady(parent) {
+		ready := func() bool { return wakeRetryReady(parent) }
+		send := func() error { return sendWakeNudgeTyped(parent, profile, message) }
+		var sent bool
+		var err error
+		if nudger != nil {
+			sent, err = nudger.Nudge(parent.ID, time.Now(), ready, send)
+		} else if ready() {
+			sent, err = true, send()
+		}
+		if !sent {
 			continue
 		}
-		err := sendWakeNudgeTyped(parent, profile, message)
 		if err == nil {
 			return
 		}
 		commsLog.Warn("wake_nudge_retry_refused", slog.String("parent", parent.ID),
 			slog.Int("attempt", i+1), slog.String("error", err.Error()))
+		if !wakeRefusedUntyped(err) {
+			return
+		}
 	}
 }
 
