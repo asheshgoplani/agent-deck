@@ -12,9 +12,10 @@ status-detection audit.
 | Pane frame | `internal/tmux/tmux.go` `Session.GetStatus` | `active` / `waiting` / `idle` / `starting` / `error` / `inactive` + a substate |
 | Instance | `internal/session/instance.go` `Instance.updateStatus` | `running` / `waiting` / `idle` / `error` / `stopped`, after hooks, debounce and acknowledgement |
 
-The pure oracle for the frame layer is `tmux.ClassifyPaneFrame(tool, frame)`
-(`internal/tmux/frame_classify.go`); it is scored against the golden pane
-corpus in `internal/tmux/testdata/status_corpus` by `pane_corpus_test.go`.
+The pure oracle for the frame layer is `ClassifyPaneFrame(tool, frame)`, a
+test-only helper in the tmux package (`internal/tmux/test_seams_moved_test.go`)
+that runs GetStatus's pane-tail detectors over one frame; it is scored against
+the golden pane corpus in `internal/tmux/testdata/status_corpus` by `pane_corpus_test.go`.
 
 ## Inputs per harness
 
