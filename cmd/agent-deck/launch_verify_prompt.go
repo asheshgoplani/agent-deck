@@ -38,34 +38,6 @@ const (
 	promptUnknown
 )
 
-// verifyPromptConsumedAfterLaunch observes whether claude actually consumed
-// the -m prompt after `agent-deck launch -m "..." --no-wait`.
-//
-// Bug (v1.7.64): the initial tmux send-keys + Enter occasionally races
-// claude's welcome-screen Enter handler, leaving the prompt typed in the
-// composer but never submitted. Session then sits in "waiting" forever. The
-// pre-existing launch path only granted 1.2s of verification (8×150ms),
-// which is far too short to observe and recover from that race on cold
-// starts with MCPs.
-//
-// Semantics:
-//  1. Poll the pane for up to maxWait. "Consumed" = composer rendered AND
-//     the message text is no longer visible in the input line.
-//  2. If still unconsumed, retry send-keys exactly once.
-//  3. Poll again for up to maxWait.
-//  4. If still unconsumed, emit a warning to `warn` and return.
-//
-// Never returns an error — this is best-effort verification layered on top
-// of the existing --no-wait contract.
-func verifyPromptConsumedAfterLaunch(
-	target sendRetryTarget,
-	message string,
-	maxWait, pollInterval time.Duration,
-	warn io.Writer,
-) {
-	verifyPromptConsumedAfterLaunchAttributed(target, "claude", message, false, maxWait, pollInterval, warn)
-}
-
 // launchPromptCheckApplies reports whether `launch --no-wait -m` runs the
 // prompt-consumed check for tool. The check reads the composer line that
 // send.CurrentComposerPrompt recognises: Claude's, and Codex's "›" cell, for
@@ -99,8 +71,8 @@ func launchPromptSendOptions(target sendRetryTarget, tool string) sendRetryOptio
 	}
 }
 
-// verifyPromptConsumedAfterLaunchAttributed is verifyPromptConsumedAfterLaunch
-// with the #1777 provenance made explicit. ownPasteMarker carries the caller's
+// verifyPromptConsumedAfterLaunchAttributed checks that the launch prompt was
+// consumed, with the #1777 provenance made explicit. ownPasteMarker carries the caller's
 // pre-send observation that the composer held no "[Pasted text …]" marker
 // (launchPromptSendOptions, captured before the initial send): a marker seen
 // now can then only be the collapsed rendering of our own prompt. tool gates

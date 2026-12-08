@@ -278,13 +278,6 @@ func focusRemoteExists(name string) (bool, error) {
 	return exists, err
 }
 
-// resolveAndWriteFocus validates id against the loaded instances and, on a
-// match, writes the focus_request row. Retained as the switcher-less path
-// (select-only / no live switch); delegates to routeFocus.
-func resolveAndWriteFocus(db *statedb.StateDB, instances []*session.Instance, id string, nowNano int64, attach bool) error {
-	return routeFocus(db, instances, id, nowNano, attach, nil, nil)
-}
-
 // handleSessionFocus signals the running TUI (same profile) to select the
 // session named by <id|title> (with --remote: the remote's own id) on its
 // next poll. Fire-and-forget: no stdout on success. An unknown name exits 2.

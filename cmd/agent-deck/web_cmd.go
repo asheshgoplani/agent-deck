@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,24 +15,6 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
-
-// buildWebServer parses web-specific flags and returns a ready-to-start server.
-// The caller is responsible for calling server.Start() and server.Shutdown().
-//
-// mutator is wired via Server.SetMutator. Pass nil only in tests that don't
-// exercise mutation handlers — production callers MUST pass a real mutator
-// or every POST/PATCH/DELETE will 503 with NOT_IMPLEMENTED. See
-// TestBuildWebServer_WiresMutator for the regression guard on this contract.
-func buildWebServer(profile string, args []string, menuData web.MenuDataLoader, mutator web.SessionMutator) (*web.Server, error) {
-	options, err := parseWebCommandOptions(args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			exitCLI(0)
-		}
-		return nil, err
-	}
-	return buildWebServerFromOptions(profile, options, menuData, mutator)
-}
 
 type webCommandOptions struct {
 	listenAddr       string
@@ -396,30 +377,6 @@ func resolveMutationsEnabled(readOnly bool) bool {
 		return false
 	}
 	return session.GetWebMutationsEnabled()
-}
-
-// extractNoTuiFlag pulls --no-tui out of args before buildWebServer's flag
-// set sees it. The TUI-vs-headless decision is made at the bootstrap layer
-// in main.go (it controls whether bubbletea ever boots), so it lives outside
-// the per-server flag set.
-//
-// Supports: --no-tui, --no-tui=true, --no-tui=false. Returns the parsed
-// boolean and args with all --no-tui tokens removed (always a non-nil slice).
-func extractNoTuiFlag(args []string) (bool, []string) {
-	noTui := false
-	remaining := make([]string, 0, len(args))
-	for _, a := range args {
-		switch {
-		case a == "--no-tui":
-			noTui = true
-		case strings.HasPrefix(a, "--no-tui="):
-			v := strings.TrimPrefix(a, "--no-tui=")
-			noTui = v == "true" || v == "1"
-		default:
-			remaining = append(remaining, a)
-		}
-	}
-	return noTui, remaining
 }
 
 // resolvePhoneView is --phone-view when given, else [web] phone_view.

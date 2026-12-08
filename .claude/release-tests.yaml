@@ -1637,7 +1637,7 @@ tests:
   task: v1730-issue-391
   file: internal/ui/issue391_tui_test.go
   test_name: TestIssue391_SessionRow_ANSIIndexColorRendered
-  purpose: 'Issue #391 — renderSessionItem handles the second accepted color format from isValidSessionColor: a 0..255 ANSI 256-palette index emits the `38;5;<idx>` foreground escape. Guards against a future "truecolor-hex only" regression that would silently reject valid CLI input.'
+  purpose: 'Issue #391 — renderSessionItem handles the second accepted color format from session.IsValidSessionColor: a 0..255 ANSI 256-palette index emits the `38;5;<idx>` foreground escape. Guards against a future "truecolor-hex only" regression that would silently reject valid CLI input.'
   source: github-issue-391
   manual: false
   run:

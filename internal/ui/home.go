@@ -8752,7 +8752,7 @@ func (h *Home) renderSessionItem(
 	titleStyle := rowTitleStyle(instStatus)
 
 	// Issue #391: per-session color tint. When the user has set
-	// Instance.Color (validated CLI-side in isValidSessionColor), override
+	// Instance.Color (validated CLI-side by session.IsValidSessionColor), override
 	// the title foreground with that color. Bold/underline from the
 	// status-based style above is preserved — only the hue changes, so
 	// colorblind accessibility via weight still works. Empty Color is the

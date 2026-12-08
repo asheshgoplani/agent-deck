@@ -562,12 +562,6 @@ var sendChildRelease = func(profile, id, message, resultPath string) (int, func(
 	return startChildSendWithOptions(profile, id, message, resultPath, releaseChildOptions)
 }
 
-// deliverQueued drives one record to landed, failed (only when nothing was
-// typed), or settled typed/submitted.
-func deliverQueued(profile, dir string, rec *sendqueue.Record) {
-	deliverQueuedMode(profile, dir, rec, true)
-}
-
 func deliverQueuedAsync(profile, dir string, rec *sendqueue.Record) {
 	deliverQueuedMode(profile, dir, rec, false)
 }

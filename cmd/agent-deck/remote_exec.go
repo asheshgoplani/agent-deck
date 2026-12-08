@@ -596,11 +596,6 @@ type remoteCreationCatalogRunner interface {
 	FetchCreationCatalog(context.Context) (*session.RemoteCreationCatalog, error)
 }
 
-func preflightRemoteCreation(ctx context.Context, runner remoteCreationCatalogRunner, args []string) error {
-	_, err := preflightRemoteCreationMode(ctx, runner, args)
-	return err
-}
-
 func preflightRemoteCreationMode(ctx context.Context, runner remoteCreationCatalogRunner, args []string) (bool, error) {
 	if len(args) == 0 || (args[0] != "add" && args[0] != "launch") {
 		return false, nil
