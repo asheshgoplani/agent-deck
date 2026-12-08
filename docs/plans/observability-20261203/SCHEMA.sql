@@ -329,7 +329,7 @@ CREATE TABLE IF NOT EXISTS obs_status_transition (
     host        TEXT    NOT NULL CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
     harness     TEXT    NOT NULL CHECK (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0),
     lane_name   TEXT    CHECK (lane_name IS NULL OR (length(lane_name) BETWEEN 1 AND 80 AND lane_name NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(lane_name, char(0)) = 0)),
-    at          TEXT    NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
+    at          TEXT    NOT NULL CHECK (((length(at) = 20 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(at) BETWEEN 22 AND 30 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(at, 21, length(at) - 21) NOT GLOB '*[^0-9]*')) AND instr(at, char(0)) = 0),
     from_status TEXT    CHECK (from_status IS NULL OR from_status IN ('running', 'waiting', 'idle', 'error', 'starting', 'stopped', 'queued')),
     to_status   TEXT    NOT NULL CHECK (to_status IN ('running', 'waiting', 'idle', 'error', 'starting', 'stopped', 'queued')),
     substate    TEXT    CHECK (substate IS NULL OR (length(substate) BETWEEN 1 AND 48 AND substate NOT GLOB '*[^a-z0-9_.-]*' AND instr(substate, char(0)) = 0)),
@@ -393,7 +393,7 @@ CREATE TABLE IF NOT EXISTS obs_harness_tokens (
     cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
     source             TEXT    NOT NULL CHECK (source IN ('fleet_snapshot', 'tokens_source', 'api_log')),
-    collected_at       TEXT    NOT NULL CHECK (length(collected_at) BETWEEN 20 AND 32 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(collected_at, char(0)) = 0),
+    collected_at       TEXT    NOT NULL CHECK (((length(collected_at) = 20 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(collected_at) BETWEEN 22 AND 30 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(collected_at, 21, length(collected_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(collected_at, char(0)) = 0),
     PRIMARY KEY (day_utc, host, harness, account_slot, lane_name, model)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_harness_tokens_day
@@ -413,11 +413,11 @@ CREATE TABLE IF NOT EXISTS obs_limit_event (
     harness      TEXT    NOT NULL CHECK (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0),
     account_slot TEXT    NOT NULL CHECK (length(account_slot) BETWEEN 1 AND 64 AND account_slot NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(account_slot, char(0)) = 0),
     session_uid  TEXT,
-    at           TEXT    NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
+    at           TEXT    NOT NULL CHECK (((length(at) = 20 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(at) BETWEEN 22 AND 30 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(at, 21, length(at) - 21) NOT GLOB '*[^0-9]*')) AND instr(at, char(0)) = 0),
     kind         TEXT    NOT NULL CHECK (kind IN ('quota_sample', 'warn_80', 'critical_95', 'blocked', 'auth_401', 'payment', 'cleared')),
     window       TEXT    CHECK (window IS NULL OR window IN ('five_hour', 'seven_day', 'daily', 'spend', 'unknown')),
     percent_used REAL,
-    resets_at    TEXT    CHECK (resets_at IS NULL OR (length(resets_at) BETWEEN 20 AND 32 AND resets_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(resets_at, char(0)) = 0)),
+    resets_at    TEXT    CHECK (resets_at IS NULL OR (((length(resets_at) = 20 AND resets_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(resets_at) BETWEEN 22 AND 30 AND resets_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(resets_at, 21, length(resets_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(resets_at, char(0)) = 0)),
     alert_sent   INTEGER NOT NULL DEFAULT 0 CHECK (alert_sent IN (0, 1)),
     source       TEXT    NOT NULL CHECK (source IN ('quota_cache', 'limit_watch', 'hook', 'pane_scan')),
     dedup_key    TEXT    NOT NULL UNIQUE
@@ -449,7 +449,7 @@ CREATE TABLE IF NOT EXISTS obs_pr_review (
     majors           INTEGER NOT NULL DEFAULT 0,
     minors           INTEGER NOT NULL DEFAULT 0,
     nits             INTEGER NOT NULL DEFAULT 0,
-    reviewed_at      TEXT    NOT NULL CHECK (length(reviewed_at) BETWEEN 20 AND 32 AND reviewed_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(reviewed_at, char(0)) = 0)
+    reviewed_at      TEXT    NOT NULL CHECK (((length(reviewed_at) = 20 AND reviewed_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(reviewed_at) BETWEEN 22 AND 30 AND reviewed_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(reviewed_at, 21, length(reviewed_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(reviewed_at, char(0)) = 0)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_pr_review_reviewed
     ON obs_pr_review (reviewed_at DESC);
@@ -488,7 +488,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_finding_review
 CREATE TABLE IF NOT EXISTS obs_voice_event (
     event_uid          TEXT PRIMARY KEY,
     host               TEXT NOT NULL DEFAULT 'studiobox' CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
-    at                 TEXT NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
+    at                 TEXT NOT NULL CHECK (((length(at) = 20 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(at) BETWEEN 22 AND 30 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(at, 21, length(at) - 21) NOT GLOB '*[^0-9]*')) AND instr(at, char(0)) = 0),
     event_type         TEXT NOT NULL CHECK (event_type IN (
         'utterance', 'reply', 'barge_in', 'held_dropped', 'reply_unheard',
         'mic_drop', 'link_drop', 'speaker_reject', 'setting_change', 'power', 'error'
@@ -521,7 +521,7 @@ CREATE TABLE IF NOT EXISTS obs_log_entry (
         'cli', 'voice', 'harness', 'ingest', 'conductor', 'limit_watch'
     )),
     level            TEXT    NOT NULL CHECK (level IN ('fatal', 'error', 'warn', 'info')),
-    at               TEXT    NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
+    at               TEXT    NOT NULL CHECK (((length(at) = 20 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(at) BETWEEN 22 AND 30 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(at, 21, length(at) - 21) NOT GLOB '*[^0-9]*')) AND instr(at, char(0)) = 0),
     harness          TEXT    CHECK (harness IS NULL OR (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0)),
     session_uid      TEXT,
     lane_name        TEXT    CHECK (lane_name IS NULL OR (length(lane_name) BETWEEN 1 AND 80 AND lane_name NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(lane_name, char(0)) = 0)),
@@ -574,7 +574,7 @@ CREATE TABLE IF NOT EXISTS ask_meta (
         'said', 'accepted', 'building', 'in_review', 'merged', 'released',
         'installed', 'verified', 'done', 'answered', 'dropped', 'superseded'
     )),
-    said_at        TEXT NOT NULL CHECK (length(said_at) BETWEEN 20 AND 32 AND said_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(said_at, char(0)) = 0),
+    said_at        TEXT NOT NULL CHECK (((length(said_at) = 20 AND said_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(said_at) BETWEEN 22 AND 30 AND said_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(said_at, 21, length(said_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(said_at, char(0)) = 0),
     started_at     TEXT,
     merged_at      TEXT,
     released_at    TEXT,
@@ -605,7 +605,7 @@ CREATE TABLE IF NOT EXISTS obs_eval_run (
     dataset_version TEXT    NOT NULL,
     harness         TEXT,
     model           TEXT,
-    started_at      TEXT    NOT NULL CHECK (length(started_at) BETWEEN 20 AND 32 AND started_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(started_at, char(0)) = 0),
+    started_at      TEXT    NOT NULL CHECK (((length(started_at) = 20 AND started_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(started_at) BETWEEN 22 AND 30 AND started_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(started_at, 21, length(started_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(started_at, char(0)) = 0),
     ended_at        TEXT,
     duration_s      REAL,
     total_cases     INTEGER NOT NULL,
@@ -960,8 +960,8 @@ SELECT
     CASE WHEN watch IN ('hermes', 'sec', 'health') THEN watch ELSE '(other)' END AS watch,
     CASE WHEN length(metric) BETWEEN 1 AND 48 AND metric NOT GLOB '*[^a-z0-9_]*' AND instr(metric, char(0)) = 0 THEN metric ELSE '(other)' END AS metric,
     value,
-    CASE WHEN last_run_at IS NOT NULL AND length(last_run_at) BETWEEN 20 AND 32 AND last_run_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(last_run_at, char(0)) = 0 THEN last_run_at ELSE NULL END AS last_run_at,
-    CASE WHEN length(collected_at) BETWEEN 20 AND 32 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(collected_at, char(0)) = 0 THEN collected_at ELSE NULL END AS collected_at
+    CASE WHEN last_run_at IS NOT NULL AND ((length(last_run_at) = 20 AND last_run_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(last_run_at) BETWEEN 22 AND 30 AND last_run_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(last_run_at, 21, length(last_run_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(last_run_at, char(0)) = 0 THEN last_run_at ELSE NULL END AS last_run_at,
+    CASE WHEN ((length(collected_at) = 20 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(collected_at) BETWEEN 22 AND 30 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(collected_at, 21, length(collected_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(collected_at, char(0)) = 0 THEN collected_at ELSE NULL END AS collected_at
 FROM obs_watch_status
 ORDER BY host, watch, metric;
 
@@ -972,7 +972,7 @@ SELECT capturer, last_at, age_minutes, ok, rows_written, status_code
 FROM (
     SELECT
         CASE WHEN capturer IS NOT NULL AND length(capturer) BETWEEN 1 AND 64 AND capturer NOT GLOB '*[^A-Za-z0-9_.:-]*' AND instr(capturer, char(0)) = 0 THEN capturer ELSE '(other)' END AS capturer,
-        CASE WHEN ended_at IS NOT NULL AND length(ended_at) BETWEEN 20 AND 32 AND ended_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(ended_at, char(0)) = 0 THEN ended_at ELSE NULL END AS last_at,
+        CASE WHEN ended_at IS NOT NULL AND ((length(ended_at) = 20 AND ended_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z') OR (length(ended_at) BETWEEN 22 AND 30 AND ended_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(ended_at, 21, length(ended_at) - 21) NOT GLOB '*[^0-9]*')) AND instr(ended_at, char(0)) = 0 THEN ended_at ELSE NULL END AS last_at,
         ROUND((julianday('now') - julianday(ended_at)) * 1440.0, 1) AS age_minutes,
         ok,
         rows_written,
