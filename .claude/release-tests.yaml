@@ -1747,7 +1747,7 @@ tests:
   task: fix-715
   file: internal/git/bare_repo_test.go
   test_name: TestIsBareRepoWorktree_TrueForLinkedWorktree
-  purpose: 'Issue #715 — IsBareRepoWorktree must return true for every linked worktree of a bare .bare/ layout. This is the single detection point that flips GetMainWorktreePath and GetWorktreeBaseRoot into bare-repo mode; a regression here silently breaks every downstream .agent-deck/ lookup.'
+  purpose: 'Issue #715 — IsBareRepoWorktree (a test-only wrapper: IsBareRepo on the git common dir) must return true for every linked worktree of a bare .bare/ layout. That check is the detection point that flips GetMainWorktreePath and GetWorktreeBaseRoot into bare-repo mode; a regression here silently breaks every downstream .agent-deck/ lookup.'
   source: github-issue-715
   manual: false
   run:

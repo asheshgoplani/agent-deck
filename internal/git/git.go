@@ -34,7 +34,7 @@ func IsGitRepo(dir string) bool {
 }
 
 // IsBareRepo returns true if dir itself is a bare git repository. For a linked
-// worktree checkout, this returns false — use IsBareRepoWorktree for that case.
+// worktree checkout, this returns false — check the worktree's git-common-dir for that case.
 func IsBareRepo(dir string) bool {
 	cmd := exec.Command("git", "-C", dir, "rev-parse", "--is-bare-repository")
 	output, err := cmd.Output()
@@ -42,18 +42,6 @@ func IsBareRepo(dir string) bool {
 		return false
 	}
 	return strings.TrimSpace(string(output)) == "true"
-}
-
-// IsBareRepoWorktree returns true if dir is a linked worktree whose shared
-// git-common-dir is itself a bare repository — covers both the nested ".bare/"
-// pattern from issue #715 and the bare-at-root layout. In either case
-// there is no "main" worktree; every linked worktree is equal.
-func IsBareRepoWorktree(dir string) bool {
-	commonDir, err := gitCommonDirAbs(dir)
-	if err != nil {
-		return false
-	}
-	return IsBareRepo(commonDir)
 }
 
 // isNestedBareLayout reports whether bareDir is the conventional nested
