@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS obs_watch_tokens_daily (
 -- (origin/main @ dd0f2e82) + external/custom tools. Ingesters auto-upsert unknown
 -- custom tools with managed=0 before writing session rows.
 CREATE TABLE IF NOT EXISTS obs_harness_registry (
-    harness         TEXT PRIMARY KEY,
+    harness         TEXT PRIMARY KEY CHECK (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0),
     managed         INTEGER NOT NULL DEFAULT 0 CHECK (managed IN (0, 1)),
     status_mode     TEXT    NOT NULL CHECK (status_mode IN ('exact', 'sse', 'pane', 'external')),
     tokens_mode     TEXT    NOT NULL CHECK (tokens_mode IN ('transcript', 'api_log', 'none')),
@@ -326,15 +326,15 @@ CREATE INDEX IF NOT EXISTS idx_obs_session_lane
 CREATE TABLE IF NOT EXISTS obs_status_transition (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     session_uid TEXT    NOT NULL,
-    host        TEXT    NOT NULL,
-    harness     TEXT    NOT NULL,
-    lane_name   TEXT,
-    at          TEXT    NOT NULL,               -- UTC RFC3339 ms
-    from_status TEXT,
-    to_status   TEXT    NOT NULL,
-    substate    TEXT,
+    host        TEXT    NOT NULL CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
+    harness     TEXT    NOT NULL CHECK (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0),
+    lane_name   TEXT    CHECK (lane_name IS NULL OR (length(lane_name) BETWEEN 1 AND 80 AND lane_name NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(lane_name, char(0)) = 0)),
+    at          TEXT    NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
+    from_status TEXT    CHECK (from_status IS NULL OR from_status IN ('running', 'waiting', 'idle', 'error', 'starting', 'stopped', 'queued')),
+    to_status   TEXT    NOT NULL CHECK (to_status IN ('running', 'waiting', 'idle', 'error', 'starting', 'stopped', 'queued')),
+    substate    TEXT    CHECK (substate IS NULL OR (length(substate) BETWEEN 1 AND 48 AND substate NOT GLOB '*[^a-z0-9_.-]*' AND instr(substate, char(0)) = 0)),
     dwell_ms    INTEGER,
-    source      TEXT    NOT NULL,               -- status_history|hook|sse|pane_poll
+    source      TEXT    NOT NULL CHECK (source IN ('status_history', 'hook', 'sse', 'pane_poll')),
     UNIQUE (session_uid, at, to_status, source)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_status_trans_at
@@ -380,20 +380,20 @@ CREATE INDEX IF NOT EXISTS idx_obs_span_lane
 -- obs_token_daily without altering it; tokens-only, zero dollar columns; TTL 180d,
 -- rolled up into obs_daily_rollup forever).
 CREATE TABLE IF NOT EXISTS obs_harness_tokens (
-    day_utc            TEXT    NOT NULL,        -- YYYY-MM-DD
-    host               TEXT    NOT NULL,
-    harness            TEXT    NOT NULL,
-    account_slot       TEXT    NOT NULL DEFAULT 'default',
-    lane_name          TEXT    NOT NULL DEFAULT 'unassigned',
-    model              TEXT    NOT NULL DEFAULT 'unknown',
+    day_utc            TEXT    NOT NULL CHECK (length(day_utc) = 10 AND day_utc GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND instr(day_utc, char(0)) = 0),
+    host               TEXT    NOT NULL CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
+    harness            TEXT    NOT NULL CHECK (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0),
+    account_slot       TEXT    NOT NULL DEFAULT 'default' CHECK (length(account_slot) BETWEEN 1 AND 64 AND account_slot NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(account_slot, char(0)) = 0),
+    lane_name          TEXT    NOT NULL DEFAULT 'unassigned' CHECK (length(lane_name) BETWEEN 1 AND 80 AND lane_name NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(lane_name, char(0)) = 0),
+    model              TEXT    NOT NULL DEFAULT 'unknown' CHECK (length(model) BETWEEN 1 AND 80 AND model NOT GLOB '*[^A-Za-z0-9_.:/-]*' AND model NOT LIKE '%..%' AND instr(model, char(0)) = 0),
     sessions           INTEGER NOT NULL DEFAULT 0,
     messages           INTEGER NOT NULL DEFAULT 0,
     input_tokens       INTEGER NOT NULL DEFAULT 0,
     output_tokens      INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-    source             TEXT    NOT NULL,        -- fleet_snapshot|tokens_source|api_log
-    collected_at       TEXT    NOT NULL,
+    source             TEXT    NOT NULL CHECK (source IN ('fleet_snapshot', 'tokens_source', 'api_log')),
+    collected_at       TEXT    NOT NULL CHECK (length(collected_at) BETWEEN 20 AND 32 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(collected_at, char(0)) = 0),
     PRIMARY KEY (day_utc, host, harness, account_slot, lane_name, model)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_harness_tokens_day
@@ -409,17 +409,17 @@ CREATE INDEX IF NOT EXISTS idx_obs_harness_tokens_lane_day
 
 CREATE TABLE IF NOT EXISTS obs_limit_event (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    host         TEXT    NOT NULL,
-    harness      TEXT    NOT NULL,
-    account_slot TEXT    NOT NULL,
+    host         TEXT    NOT NULL CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
+    harness      TEXT    NOT NULL CHECK (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0),
+    account_slot TEXT    NOT NULL CHECK (length(account_slot) BETWEEN 1 AND 64 AND account_slot NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(account_slot, char(0)) = 0),
     session_uid  TEXT,
-    at           TEXT    NOT NULL,
+    at           TEXT    NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
     kind         TEXT    NOT NULL CHECK (kind IN ('quota_sample', 'warn_80', 'critical_95', 'blocked', 'auth_401', 'payment', 'cleared')),
-    window       TEXT,                          -- five_hour|seven_day|daily|spend|unknown
+    window       TEXT    CHECK (window IS NULL OR window IN ('five_hour', 'seven_day', 'daily', 'spend', 'unknown')),
     percent_used REAL,
-    resets_at    TEXT,
+    resets_at    TEXT    CHECK (resets_at IS NULL OR (length(resets_at) BETWEEN 20 AND 32 AND resets_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(resets_at, char(0)) = 0)),
     alert_sent   INTEGER NOT NULL DEFAULT 0 CHECK (alert_sent IN (0, 1)),
-    source       TEXT    NOT NULL,              -- quota_cache|limit_watch|hook|pane_scan
+    source       TEXT    NOT NULL CHECK (source IN ('quota_cache', 'limit_watch', 'hook', 'pane_scan')),
     dedup_key    TEXT    NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS idx_obs_limit_host_acct_at
@@ -434,9 +434,9 @@ CREATE INDEX IF NOT EXISTS idx_obs_limit_harness_kind_at
 CREATE TABLE IF NOT EXISTS obs_pr_review (
     review_uid       TEXT    PRIMARY KEY,
     pr_number        INTEGER,
-    lane_name        TEXT,
-    ask_code         TEXT,
-    commit_sha       TEXT    NOT NULL,
+    lane_name        TEXT    CHECK (lane_name IS NULL OR (length(lane_name) BETWEEN 1 AND 80 AND lane_name NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(lane_name, char(0)) = 0)),
+    ask_code         TEXT    CHECK (ask_code IS NULL OR (length(ask_code) BETWEEN 1 AND 48 AND ask_code NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(ask_code, char(0)) = 0)),
+    commit_sha       TEXT    NOT NULL CHECK (length(commit_sha) BETWEEN 7 AND 40 AND commit_sha NOT GLOB '*[^0-9a-fA-F]*' AND instr(commit_sha, char(0)) = 0),
     round_num        INTEGER NOT NULL DEFAULT 1,
     reviewer_raw     TEXT    NOT NULL,
     reviewer_family  TEXT    NOT NULL CHECK (reviewer_family IN ('claude', 'codex', 'fable', 'neon', 'human', 'other')),
@@ -449,7 +449,7 @@ CREATE TABLE IF NOT EXISTS obs_pr_review (
     majors           INTEGER NOT NULL DEFAULT 0,
     minors           INTEGER NOT NULL DEFAULT 0,
     nits             INTEGER NOT NULL DEFAULT 0,
-    reviewed_at      TEXT    NOT NULL
+    reviewed_at      TEXT    NOT NULL CHECK (length(reviewed_at) BETWEEN 20 AND 32 AND reviewed_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(reviewed_at, char(0)) = 0)
 );
 CREATE INDEX IF NOT EXISTS idx_obs_pr_review_reviewed
     ON obs_pr_review (reviewed_at DESC);
@@ -462,7 +462,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_pr_review_verdict
 CREATE TABLE IF NOT EXISTS obs_pr_review_finding (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     review_uid  TEXT    NOT NULL REFERENCES obs_pr_review(review_uid) ON DELETE CASCADE,
-    finding_id  TEXT    NOT NULL,
+    finding_id  TEXT    NOT NULL CHECK (length(finding_id) BETWEEN 1 AND 32 AND finding_id NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(finding_id, char(0)) = 0),
     severity    TEXT    NOT NULL CHECK (severity IN ('blocker', 'major', 'minor', 'nit')),
     file_path   TEXT    NOT NULL CHECK (
         length(file_path) BETWEEN 1 AND 200
@@ -470,6 +470,7 @@ CREATE TABLE IF NOT EXISTS obs_pr_review_finding (
         AND file_path NOT LIKE '/%'
         AND file_path NOT LIKE '%..%'
         AND file_path NOT LIKE '%//%'
+        AND instr(file_path, char(0)) = 0
     ),
     line_num    INTEGER NOT NULL,
     category    TEXT    CHECK (category IS NULL OR category IN ('security', 'race', 'correctness', 'test', 'privacy', 'perf', 'docs', 'other')),
@@ -486,21 +487,21 @@ CREATE INDEX IF NOT EXISTS idx_obs_finding_review
 -- Source-scrubbed Studio voice metrics (TTL 90d; ZERO raw speech text)
 CREATE TABLE IF NOT EXISTS obs_voice_event (
     event_uid          TEXT PRIMARY KEY,
-    host               TEXT NOT NULL DEFAULT 'studiobox',
-    at                 TEXT NOT NULL,
+    host               TEXT NOT NULL DEFAULT 'studiobox' CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
+    at                 TEXT NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
     event_type         TEXT NOT NULL CHECK (event_type IN (
         'utterance', 'reply', 'barge_in', 'held_dropped', 'reply_unheard',
         'mic_drop', 'link_drop', 'speaker_reject', 'setting_change', 'power', 'error'
     )),
-    audio_source       TEXT,                    -- glasses|mic|mobile|unknown
-    decision           TEXT,                    -- cut|kept|drained|replaced|barge-in|dropped|ok
+    audio_source       TEXT CHECK (audio_source IS NULL OR audio_source IN ('glasses', 'mic', 'mobile', 'unknown')),
+    decision           TEXT CHECK (decision IS NULL OR decision IN ('cut', 'kept', 'drained', 'replaced', 'barge-in', 'dropped', 'ok')),
     reason             TEXT CHECK (reason IS NULL OR length(reason) <= 80),
     onset_to_pause_ms  INTEGER,
     sent_to_audible_ms INTEGER,
     stt_ms             INTEGER,
     word_count         INTEGER,
     speaker_sim        REAL,
-    source             TEXT NOT NULL            -- live_jsonl|pane_log|changes_log|mobile_trail
+    source             TEXT NOT NULL CHECK (source IN ('live_jsonl', 'pane_log', 'changes_log', 'mobile_trail'))
 );
 CREATE INDEX IF NOT EXISTS idx_obs_voice_at
     ON obs_voice_event (at DESC);
@@ -514,30 +515,33 @@ CREATE INDEX IF NOT EXISTS idx_obs_voice_type_at
 -- is exposed ONLY in owner_redacted v_logs_owner_24h behind explicit --owner.
 CREATE TABLE IF NOT EXISTS obs_log_entry (
     log_uid          TEXT    PRIMARY KEY,
-    host             TEXT    NOT NULL,
+    host             TEXT    NOT NULL CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
     component        TEXT    NOT NULL CHECK (component IN (
         'web', 'mobile', 'gateway', 'daemon', 'notifier', 'autoupdate',
         'cli', 'voice', 'harness', 'ingest', 'conductor', 'limit_watch'
     )),
     level            TEXT    NOT NULL CHECK (level IN ('fatal', 'error', 'warn', 'info')),
-    at               TEXT    NOT NULL,
-    harness          TEXT,
+    at               TEXT    NOT NULL CHECK (length(at) BETWEEN 20 AND 32 AND at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(at, char(0)) = 0),
+    harness          TEXT    CHECK (harness IS NULL OR (length(harness) BETWEEN 1 AND 48 AND harness NOT GLOB '*[^a-z0-9._-]*' AND instr(harness, char(0)) = 0)),
     session_uid      TEXT,
-    lane_name        TEXT,
+    lane_name        TEXT    CHECK (lane_name IS NULL OR (length(lane_name) BETWEEN 1 AND 80 AND lane_name NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(lane_name, char(0)) = 0)),
     code             TEXT    NOT NULL CHECK (
         length(code) BETWEEN 1 AND 64
         AND code NOT GLOB '*[^A-Za-z0-9_.:-]*'
+        AND instr(code, char(0)) = 0
     ),
     route_or_op      TEXT    CHECK (
         route_or_op IS NULL OR (
             length(route_or_op) BETWEEN 1 AND 120
             AND route_or_op NOT GLOB '*[^A-Za-z0-9_./:{}-]*'
             AND route_or_op NOT LIKE '%..%'
+            AND instr(route_or_op, char(0)) = 0
         )
     ),
     fingerprint      TEXT    NOT NULL CHECK (
         length(fingerprint) BETWEEN 1 AND 32
         AND fingerprint NOT GLOB '*[^A-Za-z0-9_-]*'
+        AND instr(fingerprint, char(0)) = 0
     ),
     summary_redacted TEXT    NOT NULL CHECK (length(summary_redacted) <= 200),
     count            INTEGER NOT NULL DEFAULT 1
@@ -558,7 +562,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_log_host_at
 -- Default agent/team view (v_unfinished_asks) omits title_redacted and source_ref;
 -- owner-only view (v_unfinished_asks_owner) requires explicit `--owner` on deckbox.
 CREATE TABLE IF NOT EXISTS ask_meta (
-    ask_code       TEXT PRIMARY KEY,            -- matches item.code ('ASK-229' or 'MINED-<src>-<hash8>')
+    ask_code       TEXT PRIMARY KEY CHECK (length(ask_code) BETWEEN 1 AND 48 AND ask_code NOT GLOB '*[^A-Za-z0-9_-]*' AND instr(ask_code, char(0)) = 0),
     source_system  TEXT NOT NULL CHECK (source_system IN (
         'crm_ask', 'todo_md', 'ship_ledger', 'task_log', 'macapp_asks', 'owner_ideas', 'lane_prompt', 'discord'
     )),
@@ -570,14 +574,14 @@ CREATE TABLE IF NOT EXISTS ask_meta (
         'said', 'accepted', 'building', 'in_review', 'merged', 'released',
         'installed', 'verified', 'done', 'answered', 'dropped', 'superseded'
     )),
-    said_at        TEXT NOT NULL,
+    said_at        TEXT NOT NULL CHECK (length(said_at) BETWEEN 20 AND 32 AND said_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(said_at, char(0)) = 0),
     started_at     TEXT,
     merged_at      TEXT,
     released_at    TEXT,
     installed_at   TEXT,
     done_at        TEXT,
     linked_pr      INTEGER,
-    linked_lane    TEXT CHECK (linked_lane IS NULL OR length(linked_lane) <= 80),
+    linked_lane    TEXT CHECK (linked_lane IS NULL OR (length(linked_lane) BETWEEN 1 AND 80 AND linked_lane NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(linked_lane, char(0)) = 0)),
     linked_session TEXT,
     blocker_code   TEXT CHECK (blocker_code IS NULL OR blocker_code IN (
         'usage_limit', 'owner_decision', 'external_dep', 'ci_red', 'review_rework', 'auth', 'other'
@@ -594,14 +598,14 @@ CREATE INDEX IF NOT EXISTS idx_ask_meta_status_said
 
 CREATE TABLE IF NOT EXISTS obs_eval_run (
     eval_run_uid    TEXT    PRIMARY KEY,
-    suite           TEXT    NOT NULL,
+    suite           TEXT    NOT NULL CHECK (length(suite) BETWEEN 1 AND 64 AND suite NOT GLOB '*[^A-Za-z0-9_.:-]*' AND instr(suite, char(0)) = 0),
     trigger         TEXT    NOT NULL CHECK (trigger IN ('pr_ci', 'nightly', 'weekly', 'release', 'manual')),
-    host            TEXT    NOT NULL,
-    commit_sha      TEXT    NOT NULL,
+    host            TEXT    NOT NULL CHECK (length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0),
+    commit_sha      TEXT    NOT NULL CHECK (length(commit_sha) BETWEEN 7 AND 40 AND commit_sha NOT GLOB '*[^0-9a-fA-F]*' AND instr(commit_sha, char(0)) = 0),
     dataset_version TEXT    NOT NULL,
     harness         TEXT,
     model           TEXT,
-    started_at      TEXT    NOT NULL,
+    started_at      TEXT    NOT NULL CHECK (length(started_at) BETWEEN 20 AND 32 AND started_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(started_at, char(0)) = 0),
     ended_at        TEXT,
     duration_s      REAL,
     total_cases     INTEGER NOT NULL,
@@ -686,20 +690,30 @@ GROUP BY h.harness, h.managed, h.status_mode, h.tokens_mode, h.links_mode
 ORDER BY sessions_7d DESC, h.managed DESC, h.harness;
 
 -- 3) Tokens per host, account slot & model (30d, backed directly by live obs_token_daily;
---    no project path exposed in team_safe)
+--    no project path exposed; view-level identifier allow-list guards pre-existing table)
 CREATE VIEW IF NOT EXISTS v_tokens_by_account_model_30d AS
 SELECT
-    host, account AS account_slot, model,
+    host_safe AS host,
+    account_safe AS account_slot,
+    model_safe AS model,
     SUM(sessions) AS sessions,
     SUM(messages) AS messages,
     SUM(input_tokens) AS input_tokens,
     SUM(output_tokens) AS output_tokens,
     SUM(cache_read_tokens) AS cache_read_tokens,
     SUM(cache_write_tokens) AS cache_write_tokens,
-    MAX(day) AS last_day
-FROM obs_token_daily
-WHERE day >= date('now', '-30 days')
-GROUP BY host, account, model
+    MAX(day_safe) AS last_day
+FROM (
+    SELECT
+        CASE WHEN length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0 THEN host ELSE '(other)' END AS host_safe,
+        CASE WHEN length(account) BETWEEN 1 AND 64 AND account NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(account, char(0)) = 0 THEN account ELSE '(other)' END AS account_safe,
+        CASE WHEN length(model) BETWEEN 1 AND 80 AND model NOT GLOB '*[^A-Za-z0-9_.:/-]*' AND model NOT LIKE '%..%' AND instr(model, char(0)) = 0 THEN model ELSE '(other)' END AS model_safe,
+        CASE WHEN length(day) = 10 AND day GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND instr(day, char(0)) = 0 THEN day ELSE NULL END AS day_safe,
+        sessions, messages, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+    FROM obs_token_daily
+    WHERE day >= date('now', '-30 days')
+)
+GROUP BY host_safe, account_safe, model_safe
 ORDER BY (SUM(input_tokens) + SUM(output_tokens) + SUM(cache_write_tokens)) DESC;
 
 -- 4) Conductor report: "what tokens did each lane use?" (30d)
@@ -839,12 +853,12 @@ WHERE r.verdict != 'passed'
 ORDER BY r.reviewed_at DESC, CASE f.severity WHEN 'blocker' THEN 1 WHEN 'major' THEN 2 WHEN 'minor' THEN 3 ELSE 4 END;
 
 -- 11) CI & local deck-test health by workflow (7d; classifies raw test_run.source into closed
---     source_kind enum so per-PID/scratch filenames never leak or explode group cardinality)
+--     source_kind enum and applies view-level identifier allow-lists to host & workflow)
 CREATE VIEW IF NOT EXISTS v_ci_health_7d AS
 SELECT
-    COALESCE(host, 'deckbox') AS host,
+    host_safe AS host,
     source_kind,
-    COALESCE(workflow, source_kind) AS workflow,
+    workflow_safe AS workflow,
     COUNT(*) AS runs,
     SUM(CASE WHEN result = 'pass' THEN 1 ELSE 0 END) AS passed,
     SUM(CASE WHEN result IN ('fail', 'timeout') THEN 1 ELSE 0 END) AS failed,
@@ -855,18 +869,27 @@ SELECT
     ROUND(AVG(queue_wait_s), 1) AS avg_queue_s
 FROM (
     SELECT
-        host, workflow, result, flaky_rerun, elapsed_s, queue_wait_s,
+        CASE WHEN host IS NOT NULL AND length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0 THEN host ELSE 'deckbox' END AS host_safe,
         CASE
             WHEN source LIKE 'github%' THEN 'github_actions'
             WHEN source LIKE '%buildmac%' THEN 'buildmac'
             WHEN source LIKE '%studio%' THEN 'studiobox'
             WHEN source LIKE '%vitest%' THEN 'vitest'
             ELSE 'deck_test'
-        END AS source_kind
+        END AS source_kind,
+        CASE
+            WHEN workflow IS NOT NULL AND length(workflow) BETWEEN 1 AND 64 AND workflow NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(workflow, char(0)) = 0 THEN workflow
+            WHEN source LIKE 'github%' THEN 'github_actions'
+            WHEN source LIKE '%buildmac%' THEN 'buildmac'
+            WHEN source LIKE '%studio%' THEN 'studiobox'
+            WHEN source LIKE '%vitest%' THEN 'vitest'
+            ELSE 'deck_test'
+        END AS workflow_safe,
+        result, flaky_rerun, elapsed_s, queue_wait_s
     FROM test_run
     WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-7 days')
 )
-GROUP BY COALESCE(host, 'deckbox'), source_kind, COALESCE(workflow, source_kind)
+GROUP BY host_safe, source_kind, workflow_safe
 ORDER BY failed DESC, runs DESC;
 
 -- 12) Studio voice health & latency (24h)
@@ -929,21 +952,27 @@ WHERE started_at >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-30 days')
 GROUP BY host, suite, trigger
 ORDER BY regressions_30d DESC, suite;
 
--- 16) Studio/fleet watch health (backed by live Dec 6 obs_watch_status table)
+-- 16) Studio/fleet watch health (backed by live Dec 6 obs_watch_status table;
+--     view-level closed enum on watch + strict identifier allow-lists on host & metric)
 CREATE VIEW IF NOT EXISTS v_watch_health_current AS
 SELECT
-    host, watch, metric, value, last_run_at, collected_at
+    CASE WHEN length(host) BETWEEN 1 AND 64 AND host NOT GLOB '*[^A-Za-z0-9_.-]*' AND instr(host, char(0)) = 0 THEN host ELSE '(other)' END AS host,
+    CASE WHEN watch IN ('hermes', 'sec', 'health') THEN watch ELSE '(other)' END AS watch,
+    CASE WHEN length(metric) BETWEEN 1 AND 48 AND metric NOT GLOB '*[^a-z0-9_]*' AND instr(metric, char(0)) = 0 THEN metric ELSE '(other)' END AS metric,
+    value,
+    CASE WHEN last_run_at IS NOT NULL AND length(last_run_at) BETWEEN 20 AND 32 AND last_run_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(last_run_at, char(0)) = 0 THEN last_run_at ELSE NULL END AS last_run_at,
+    CASE WHEN length(collected_at) BETWEEN 20 AND 32 AND collected_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(collected_at, char(0)) = 0 THEN collected_at ELSE NULL END AS collected_at
 FROM obs_watch_status
 ORDER BY host, watch, metric;
 
 -- 17) Ingest & ask-intake freshness monitor (detects stalled capturers AND ask blackouts;
---     team_safe: projects closed status_code enum ONLY, NEVER raw capture_run.error text)
+--     team_safe: view-level allow-list on capturer/timestamps + closed status_code enum ONLY)
 CREATE VIEW IF NOT EXISTS v_ingest_freshness AS
 SELECT capturer, last_at, age_minutes, ok, rows_written, status_code
 FROM (
     SELECT
-        capturer,
-        ended_at AS last_at,
+        CASE WHEN capturer IS NOT NULL AND length(capturer) BETWEEN 1 AND 64 AND capturer NOT GLOB '*[^A-Za-z0-9_.:-]*' AND instr(capturer, char(0)) = 0 THEN capturer ELSE '(other)' END AS capturer,
+        CASE WHEN ended_at IS NOT NULL AND length(ended_at) BETWEEN 20 AND 32 AND ended_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*Z' AND instr(ended_at, char(0)) = 0 THEN ended_at ELSE NULL END AS last_at,
         ROUND((julianday('now') - julianday(ended_at)) * 1440.0, 1) AS age_minutes,
         ok,
         rows_written,
