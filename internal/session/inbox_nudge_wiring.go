@@ -246,9 +246,10 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 // It is deliberately wider than isWakeableCodexTool: a custom Codex-compatible
 // conductor is woken as a conductor and still gets the guard. A half-written
 // message in an input box is protected by the composer-draft guard
-// (composerDraftReaderFor). The typed fallback for other harnesses (a pi
-// doorbell with no extension listening) keeps its send: the guard cannot read
-// their prompts.
+// (composerDraftReaderFor). Any other harness (a pi doorbell fallback with no
+// extension listening, a Hermes or other non-Claude, non-Codex conductor)
+// keeps an unguarded send: the guard cannot read their prompts, so a wake's
+// Enter can reach a dialog there. A refused wake is retried (retryRefusedWake).
 func wakeNeedsInputPrompt(target *Instance) bool {
 	if target == nil {
 		return false

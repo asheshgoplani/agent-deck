@@ -438,11 +438,7 @@ func sendOrderViaCLI(profile, target, source, text string) (orders.SendResult, e
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	var argv []string
-	if profile != "" {
-		argv = append(argv, "-p", profile)
-	}
-	argv = append(argv, "session", "send", target, "--message-file", "-", "--no-wait", "--no-tag", "--json", "--source", source)
+	argv := orderSendArgv(profile, target, source)
 	cmd := exec.CommandContext(ctx, bin, argv...) //nolint:gosec // G204: our own binary, fixed verbs
 	cmd.Env = childenv.ForSelfReexec()
 	cmd.Stdin = strings.NewReader(text)
@@ -459,6 +455,19 @@ func sendOrderViaCLI(profile, target, source, text string) (orders.SendResult, e
 		return orders.SendResult{}, fmt.Errorf("session send to %s: %v: %s", target, err, msg)
 	}
 	return parseOrderSendJSON(out.Bytes()), nil
+}
+
+// orderSendArgv is the argv of one standing-order send. It carries
+// --require-input-prompt: the order timer fires unattended, and its Enter
+// must never answer a permission dialog or a picker. A refused send exits
+// non-zero, so the order is not recorded as delivered and the next tick
+// offers it again.
+func orderSendArgv(profile, target, source string) []string {
+	var argv []string
+	if profile != "" {
+		argv = append(argv, "-p", profile)
+	}
+	return append(argv, "session", "send", target, "--message-file", "-", "--no-wait", "--require-input-prompt", "--no-tag", "--json", "--source", source)
 }
 
 // parseOrderSendJSON reads `session send --json`: muted or skipped means the

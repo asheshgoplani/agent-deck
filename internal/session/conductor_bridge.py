@@ -1180,8 +1180,13 @@ def send_to_conductor(
     force_queue: bool = False,
     claim_late_reply: bool = False,
     source: str | None = None,
+    require_input_prompt: bool = False,
 ) -> tuple[bool, str, dict | bool | str]:
     """Send a message to the conductor session.
+
+    require_input_prompt adds --require-input-prompt: the CLI then refuses to
+    type or press Enter unless an input prompt is visible (never into a
+    permission dialog). Automated sends (the heartbeat) set it.
 
     Returns (success, response_text, pending). An exact receipt means Codex
     accepted a turn before completion timed out; True preserves the legacy
@@ -1204,6 +1209,7 @@ def send_to_conductor(
     (session send --source); a queued message keeps it for the drain.
     """
     source_args = ("--source", source) if source else ()
+    guard_args = ("--require-input-prompt",) if require_input_prompt else ()
     if not wait_for_reply:
         # force_queue: caller already confirmed conductor is busy — skip status check.
         if force_queue:
@@ -1225,7 +1231,7 @@ def send_to_conductor(
         # blocks it (--ignore-budget). Flags go before "--" so a message that
         # starts with "-" is delivered as text, never parsed as a flag.
         result = run_cli(
-            "session", "send", "--no-wait", "--ignore-budget", *source_args,
+            "session", "send", "--no-wait", "--ignore-budget", *guard_args, *source_args,
             "--", session, message,
             profile=profile, timeout=30,
         )
@@ -1258,7 +1264,7 @@ def send_to_conductor(
         # response as one result; never issue a second output read here.
         result = run_cli(
             "session", "send",
-            "--wait", "--timeout", f"{response_timeout}s", "--json", "--ignore-budget", *source_args,
+            "--wait", "--timeout", f"{response_timeout}s", "--json", "--ignore-budget", *guard_args, *source_args,
             "--", session, message,
             profile=profile,
             timeout=max(response_timeout + 30, 60),
@@ -5506,6 +5512,7 @@ async def heartbeat_loop(
                         wait_for_reply=True,
                         response_timeout=RESPONSE_TIMEOUT,
                         source=f"heartbeat:{name}",
+                        require_input_prompt=True,
                     ),
                 )
                 if not ok:

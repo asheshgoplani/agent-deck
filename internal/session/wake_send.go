@@ -307,7 +307,14 @@ func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) e
 	}
 	legs.Add(1)
 	go func() {
-		defer legs.Done()
+		counted := true
+		release := func() {
+			if counted {
+				counted = false
+				legs.Done()
+			}
+		}
+		defer release()
 		var err error
 		if rides {
 			wakeNudgeGoroutineGate()
@@ -317,9 +324,57 @@ func wakeDispatch(legs *legTracker, parent *Instance, profile, message string) e
 		}
 		if err != nil {
 			commsLog.Warn("wake_nudge_dispatch_failed", slog.String("parent", parent.ID), slog.String("error", err.Error()))
+			if !rides {
+				// The retries run past the counted leg: a one-shot process
+				// (notify-daemon --once) must not wait out the backoff, a
+				// long-lived daemon carries them on.
+				release()
+				retryRefusedWake(parent, profile, message)
+			}
 		}
 	}()
 	return nil
+}
+
+// wakeRetryBackoff is the bounded backoff of a refused typed wake: one
+// retry per entry. A refusal (an open menu, no input prompt, a draft in the
+// composer) types nothing, and the nudger fires once per commit, so an idle
+// conductor without a heartbeat would otherwise never be woken for a record
+// already waiting in its inbox.
+var wakeRetryBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 45 * time.Second, 2 * time.Minute, 5 * time.Minute}
+
+// wakeRetrySleep, wakeRetryPending and wakeRetryReady are test seams.
+var (
+	wakeRetrySleep   = time.Sleep
+	wakeRetryPending = func(parentID string) bool {
+		evs, err := ReadInboxEvents(parentID)
+		return err == nil && len(evs) > 0
+	}
+	// wakeRetryReady re-probes the target: a retry never types into a pane
+	// that has started a turn since the refusal.
+	wakeRetryReady = func(parent *Instance) bool { return parentIsNudgeableIdle(parent, "") }
+)
+
+// retryRefusedWake retries a refused typed wake on wakeRetryBackoff until it
+// is delivered, the record is drained (nothing pending), the pane is busy or
+// gone, or the backoff is used up. Every try goes through the same guarded
+// send, so a retry can never reach an open dialog.
+func retryRefusedWake(parent *Instance, profile, message string) {
+	for i, d := range wakeRetryBackoff {
+		wakeRetrySleep(d)
+		if !wakeRetryPending(parent.ID) {
+			return
+		}
+		if !wakeRetryReady(parent) {
+			continue
+		}
+		err := sendWakeNudgeTyped(parent, profile, message)
+		if err == nil {
+			return
+		}
+		commsLog.Warn("wake_nudge_retry_refused", slog.String("parent", parent.ID),
+			slog.Int("attempt", i+1), slog.String("error", err.Error()))
+	}
 }
 
 // wakeNudgeRoute is the synchronous entry a one-shot CLI drain uses: the typed

@@ -11,6 +11,19 @@ import (
 
 var errInputPromptUnavailable = errors.New("input prompt unavailable")
 
+// guardMenuOpen is session.InteractiveMenuOpen plus the numbered selection at
+// the bottom of the pane (send.DialogSelection). The substate ranks an error
+// or auth banner above the menu, so a permission dialog whose command text
+// reads like one ("Please run /login", "model is currently unavailable")
+// classified as no menu and passed on a visible prompt glyph.
+func guardMenuOpen(tool, content string) bool {
+	if session.InteractiveMenuOpen(tool, content) {
+		return true
+	}
+	_, selected := send.DialogSelection(content)
+	return selected
+}
+
 // promptGuardTarget is used only while performSend holds the target send lock.
 // Each transport call checks the current pane, including Enter after a paste.
 type promptGuardTarget struct {
@@ -29,7 +42,7 @@ func (g *promptGuardTarget) check(raw string, captureErr error) error {
 	}
 	detector := tmux.NewPromptDetector(session.PromptDetectorTool(g.tool))
 	content := tmux.StripANSI(raw)
-	if session.InteractiveMenuOpen(g.tool, content) {
+	if guardMenuOpen(g.tool, content) {
 		g.menuOpen = true
 		g.refused = true
 		if g.typedBatches > 0 {
@@ -70,7 +83,7 @@ func (g *promptGuardTarget) checkAfterTyping(raw string, captureErr error) error
 		return nil
 	}
 	content := tmux.StripANSI(raw)
-	if !session.InteractiveMenuOpen(g.tool, content) {
+	if !guardMenuOpen(g.tool, content) {
 		return nil
 	}
 	g.menuOpen = true

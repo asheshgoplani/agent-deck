@@ -1,0 +1,189 @@
+package session
+
+import (
+	"context"
+	"os"
+	osexec "os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// Rework round 1 of PR 3487: a refused conductor wake is retried (bounded
+// backoff) until delivered or drained; heartbeat sends are input-prompt guarded.
+
+func reworkRetryFixture(t *testing.T, failures int) (*atomic.Int32, *[]time.Duration) {
+	t.Helper()
+	origExec, origSleep, origPend, origReady, origBackoff := wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff
+	t.Cleanup(func() {
+		wakeNudgeExec, wakeRetrySleep, wakeRetryPending, wakeRetryReady, wakeRetryBackoff = origExec, origSleep, origPend, origReady, origBackoff
+	})
+	var execs atomic.Int32
+	var sleeps []time.Duration
+	wakeNudgeExec = func(_ context.Context, _ string, _ ...string) error {
+		if int(execs.Add(1)) <= failures {
+			return context.DeadlineExceeded // a refusal exits non-zero
+		}
+		return nil
+	}
+	wakeRetrySleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+	wakeRetryPending = func(string) bool { return true }
+	wakeRetryReady = func(*Instance) bool { return true }
+	wakeRetryBackoff = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+	return &execs, &sleeps
+}
+
+func dispatchAndWait(t *testing.T, conductor *Instance) {
+	t.Helper()
+	var legs legTracker
+	if err := wakeDispatch(&legs, conductor, "work", wakeNudgeMessage); err != nil {
+		t.Fatal(err)
+	}
+	legs.Wait(5 * time.Second)
+}
+
+func reworkWaitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestReworkRefusedConductorWakeIsRetriedUntilDelivered(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	execs, _ := reworkRetryFixture(t, 2)
+	dispatchAndWait(t, conductor)
+	reworkWaitFor(t, func() bool { return execs.Load() == 3 })
+	time.Sleep(50 * time.Millisecond)
+	if got := execs.Load(); got != 3 {
+		t.Fatalf("sends = %d, want 3 (two refusals, then delivered, then stop)", got)
+	}
+}
+
+func TestReworkWakeRetryIsBounded(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	execs, _ := reworkRetryFixture(t, 1000)
+	dispatchAndWait(t, conductor)
+	reworkWaitFor(t, func() bool { return execs.Load() == 4 })
+	time.Sleep(50 * time.Millisecond)
+	if got := execs.Load(); got != 4 {
+		t.Fatalf("sends = %d, want 1 + 3 retries", got)
+	}
+}
+
+func TestReworkWakeRetryStopsWhenDrainedOrBusy(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	execs, _ := reworkRetryFixture(t, 1000)
+	wakeRetryPending = func(string) bool { return false }
+	dispatchAndWait(t, conductor)
+	time.Sleep(100 * time.Millisecond)
+	if got := execs.Load(); got != 1 {
+		t.Fatalf("drained record: sends = %d, want 1 (no retry)", got)
+	}
+
+	execs2, _ := reworkRetryFixture(t, 1000)
+	wakeRetryReady = func(*Instance) bool { return false }
+	dispatchAndWait(t, conductor)
+	time.Sleep(100 * time.Millisecond)
+	if got := execs2.Load(); got != 1 {
+		t.Fatalf("busy pane: sends = %d, want 1 (never typed into a running turn)", got)
+	}
+}
+
+// The retry must not hold a one-shot process: the first refusal releases the
+// counted leg.
+func TestReworkWakeRetryDoesNotHoldTheLeg(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	reworkRetryFixture(t, 1000)
+	block := make(chan struct{})
+	wakeRetrySleep = func(time.Duration) { <-block }
+	t.Cleanup(func() { close(block) })
+	var legs legTracker
+	_ = wakeDispatch(&legs, conductor, "work", wakeNudgeMessage)
+	done := make(chan struct{})
+	go func() { legs.Wait(3 * time.Second); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Flush would wait on the retry backoff")
+	}
+	if legs.n.Load() != 0 {
+		t.Fatal("leg still counted while retrying")
+	}
+}
+
+func TestReworkHeartbeatScriptSendIsInputPromptGuarded(t *testing.T) {
+	home, conductorDir, run := heartbeatScriptHarness(t, `#!/bin/bash
+while [ "$1" = "-p" ]; do shift 2; done
+case "$1 $2" in
+  "conductor status") echo '{"conductors": [{"heartbeat": true}]}' ;;
+  "session show") echo '{"status": "waiting"}' ;;
+  "conductor heartbeat-tick")
+    if [[ "$5" != --commit-message=* ]]; then echo '[HEARTBEAT] x'; fi ;;
+  "session send") printf '%s\n' "$*" >> "$HOME/sendargs" ;;
+esac
+`)
+	_ = conductorDir
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "sendargs"))
+	if err != nil {
+		t.Fatalf("heartbeat never sent: %v", err)
+	}
+	if !slices.Contains(strings.Fields(string(data)), "--require-input-prompt") {
+		t.Fatalf("heartbeat send lacks --require-input-prompt: %s", data)
+	}
+}
+
+func TestReworkBridgeHeartbeatSendIsInputPromptGuarded(t *testing.T) {
+	py := findPython3()
+	if py == "" {
+		t.Skip("python3 not found")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "bridge.py"), []byte(conductorBridgePy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import sys, types
+sys.modules.setdefault("toml", types.SimpleNamespace(load=lambda *a, **k: {}))
+sys.path.insert(0, sys.argv[1])
+import bridge
+calls = []
+class FakePopen:
+    pid = 0
+    returncode = 0
+    def __init__(self, cmd, **kwargs):
+        calls.append(list(cmd))
+    def communicate(self, input=None, timeout=None):
+        return '{"success": true, "completion": "complete", "content": "ok"}', ""
+bridge.subprocess.Popen = FakePopen
+bridge.get_session_status = lambda *a, **k: "idle"
+for wait in (False, True):
+    calls.clear()
+    try:
+        bridge.send_to_conductor("c", "m", profile="p", wait_for_reply=wait, response_timeout=5, source="heartbeat:c", require_input_prompt=True)
+    except Exception:
+        pass
+    sends = [c for c in calls if "send" in c]
+    assert sends and all("--require-input-prompt" in c for c in sends), (wait, calls)
+    calls.clear()
+    try:
+        bridge.send_to_conductor("c", "m", profile="p", wait_for_reply=wait, response_timeout=5)
+    except Exception:
+        pass
+    assert all("--require-input-prompt" not in c for c in calls), "chat sends stay unguarded"
+print("OK")
+`
+	if out, err := osexec.Command(py, "-c", script, dir).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
