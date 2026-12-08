@@ -1,5 +1,8 @@
 package integration
 
+// Moved from internal/integration/fixtures.go: these builders are used only
+// by this package's tests.
+
 import (
 	"encoding/json"
 	"path/filepath"
