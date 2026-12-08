@@ -1,25 +1,22 @@
 package costs
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
-	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
 	"github.com/google/uuid"
 )
 
-// Usage extraction is the recall Claude reader's (internal/recall/reader):
-// the transcript is decoded once, with the same decoder that indexes its
-// text, and the usage records land here. `costs sync` still works without
-// the index (it walks the transcript itself), and a recall backfill or
-// sweep hands the same events to ImportUsage for every conversation bound
-// to a deck session, so a 4 GB corpus is not read a second time for costs.
+// Usage extraction is the recall Claude reader's (internal/recall/reader): the
+// transcript is decoded once, with the same decoder that indexes its text, and
+// the usage records land here. `costs sync` (SyncAllTranscripts, scan_all.go)
+// still works without the index (it walks the transcripts itself), and a recall
+// backfill or sweep hands the same events to ImportUsage for every conversation
+// bound to a deck session, so a 4 GB corpus is not read a second time for
+// costs.
 
 // SyncResult holds the result of a historical sync operation.
 type SyncResult struct {
@@ -27,67 +24,6 @@ type SyncResult struct {
 	EventsImported  int
 	EventsSkipped   int
 	Errors          []string
-}
-
-// SyncSession holds the info needed to locate a session's transcript.
-type SyncSession struct {
-	InstanceID      string
-	ClaudeSessionID string
-	ProjectPath     string
-	Tool            string
-}
-
-// SyncFromTranscripts reads historical usage from Claude transcript files
-// and backfills cost_events for managed sessions.
-func SyncFromTranscripts(store *Store, pricer *Pricer, sessions []SyncSession) SyncResult {
-	var result SyncResult
-
-	claudeDir, err := sandboxguard.HomeJoin("Claude config dir (~/.claude)", ".claude")
-	if err != nil {
-		result.Errors = append(result.Errors, fmt.Sprintf("get home dir: %v", err))
-		return result
-	}
-	// Sessions of an account slot keep their transcripts in that slot's
-	// config dir (~/.claude-<slot>, CLAUDE_CONFIG_DIR), not in ~/.claude:
-	// looking only in ~/.claude found none of them.
-	configured := []string{claudeDir}
-	if env := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); env != "" {
-		configured = append(configured, env)
-	}
-	roots := DiscoverClaudeRoots(filepath.Dir(claudeDir), configured)
-
-	importer := NewUsageImporter(store, pricer)
-	for _, sess := range sessions {
-		if sess.Tool != "claude" || sess.ClaudeSessionID == "" {
-			continue
-		}
-
-		// ~/<config dir>/projects/<slugified-path>/<session-id>.jsonl
-		sluggedPath := slugifyProjectPath(sess.ProjectPath)
-		transcriptPath := ""
-		for _, root := range roots {
-			p := filepath.Join(root.Dir, "projects", sluggedPath, sess.ClaudeSessionID+".jsonl")
-			if _, err := os.Stat(p); err == nil {
-				transcriptPath = p
-				break
-			}
-		}
-		result.SessionsScanned++
-		if transcriptPath == "" {
-			continue
-		}
-
-		events, err := reader.ScanClaudeUsage(context.Background(), transcriptPath)
-		if err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("scan %s: %v", transcriptPath, err))
-		}
-		imported, skipped, errs := importer.Import(sess.InstanceID, events)
-		result.EventsImported += imported
-		result.EventsSkipped += skipped
-		result.Errors = append(result.Errors, errs...)
-	}
-
-	return result
 }
 
 // UsageImporter writes reader usage events as cost_events, deduplicated on
@@ -215,14 +151,4 @@ func (u *UsageImporter) Usage(instanceID string, events []reader.Usage) error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-// slugifyProjectPath converts a project path to Claude's directory slug format.
-// /home/user/Documents/Projects/foo -> -home-user-Documents-Projects-foo
-// Claude replaces / with - and also . with -, and trims trailing slashes.
-func slugifyProjectPath(projectPath string) string {
-	projectPath = strings.TrimRight(projectPath, "/")
-	slug := strings.ReplaceAll(projectPath, "/", "-")
-	slug = strings.ReplaceAll(slug, ".", "-")
-	return slug
 }
