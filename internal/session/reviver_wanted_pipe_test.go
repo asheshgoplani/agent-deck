@@ -119,36 +119,46 @@ func TestReviver_ConfirmKeepsErrorSetDuringWait(t *testing.T) {
 	}
 }
 
-// The tmux-gone case of ConfirmKeepsErrorSetDuringWait, through NewReviver's per-sweep socket listing.
+// A tmux session that exits during the confirm wait is dead, through NewReviver's per-sweep socket listing.
 func TestReviver_ConfirmRecheckOutlivesSweepListing(t *testing.T) {
 	skipIfNoTmuxBinary(t)
-	socket := fmt.Sprintf("adconfirm%d", os.Getpid())
-	onSocket := func(args ...string) {
-		t.Helper()
-		if out, err := exec.Command("tmux", append([]string{"-L", socket}, args...)...).CombinedOutput(); err != nil {
-			t.Fatalf("tmux %v: %v (%s)", args, err, out)
-		}
-	}
-	inst := newReviverTestInstance("gone-during-wait", StatusWaiting)
-	inst.TmuxSocketName = socket
-	name := instanceTmuxName(inst)
-	onSocket("new-session", "-d", "-s", name, "sh", "-c", "sleep 3600")
-	t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
+	for i, tc := range []struct {
+		name  string
+		after Status
+	}{
+		{"status turned to error", StatusError},
+		{"status unchanged", StatusWaiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := fmt.Sprintf("adconfirm%d-%d", os.Getpid(), i)
+			onSocket := func(args ...string) {
+				t.Helper()
+				if out, err := exec.Command("tmux", append([]string{"-L", socket}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("tmux %v: %v (%s)", args, err, out)
+				}
+			}
+			inst := newReviverTestInstance("gone-during-wait", StatusWaiting)
+			inst.TmuxSocketName = socket
+			name := instanceTmuxName(inst)
+			onSocket("new-session", "-d", "-s", name, "sh", "-c", "sleep 3600")
+			t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
 
-	revived := 0
-	r := pipeReviver(t, func(string) bool { return true }, &revived)
-	r.sleep = func(time.Duration) {
-		onSocket("kill-session", "-t", name)
-		inst.SetStatusThreadSafe(StatusError)
-	}
+			revived := 0
+			r := pipeReviver(t, func(string) bool { return true }, &revived)
+			r.sleep = func(time.Duration) {
+				onSocket("kill-session", "-t", name)
+				inst.SetStatusThreadSafe(tc.after)
+			}
 
-	out := r.ReviveAll([]*Instance{inst})
+			out := r.ReviveAll([]*Instance{inst})
 
-	if out[0].Class != ClassDead {
-		t.Errorf("class = %v, want %v", out[0].Class, ClassDead)
-	}
-	if revived != 0 {
-		t.Errorf("ReviveAction called %d times, want 0", revived)
+			if out[0].Class != ClassDead {
+				t.Errorf("class = %v, want %v", out[0].Class, ClassDead)
+			}
+			if revived != 0 {
+				t.Errorf("ReviveAction called %d times, want 0", revived)
+			}
+		})
 	}
 }
 

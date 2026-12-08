@@ -146,13 +146,17 @@ func NewReviver() *Reviver {
 // data-loss-critical half (revive never clobbering concurrently-added rows)
 // is fixed via Storage.PersistRevivedInstances.
 func (r *Reviver) Classify(inst *Instance) RevivalClass {
+	class, _ := r.classify(inst)
+	return class
+}
+
+func (r *Reviver) classify(inst *Instance) (class RevivalClass, pipeAlive bool) {
 	name := instanceTmuxName(inst)
 	tmuxAlive := r.TmuxExists(name, inst.TmuxSocketName)
 	// Read the pipe whenever the server is up, even when the stored status alone
 	// already settles the verdict: the READING is the evidence #1705 asked for, and
 	// a log line that omits it cannot answer "was the session actually dead?" after
 	// the fact. IsConnected is an in-memory map lookup, so this costs nothing.
-	pipeAlive := false
 	pipeWanted := true
 	if tmuxAlive && r.PipeAlive != nil {
 		pipeAlive = r.PipeAlive(name)
@@ -160,7 +164,7 @@ func (r *Reviver) Classify(inst *Instance) RevivalClass {
 	}
 
 	status := inst.GetStatusThreadSafe()
-	class := ClassAlive
+	class = ClassAlive
 	switch {
 	case !tmuxAlive:
 		class = ClassDead
@@ -168,7 +172,7 @@ func (r *Reviver) Classify(inst *Instance) RevivalClass {
 		class = ClassErrored
 	}
 	r.logClassify(inst, name, status, tmuxAlive, pipeAlive, pipeWanted, class)
-	return class
+	return class, pipeAlive
 }
 
 // logClassify records the readings behind a classification, not just its outcome.
@@ -259,11 +263,10 @@ func pipeDeadOnly(inst *Instance, class RevivalClass) bool {
 	return class == ClassErrored && inst.GetStatusThreadSafe() != StatusError
 }
 
-// confirmPipeDead re-reads the pipe of every pipe-dead-only instance once,
-// ConfirmAfter later, and downgrades to ClassAlive those whose pipe is up
-// or no longer wanted by then. A row whose status turned to error meanwhile is
-// classified again, so its revive rests on a fresh tmux reading.
-// A single wait covers the whole batch.
+// confirmPipeDead classifies every pipe-dead-only instance again, ConfirmAfter
+// later, so each verdict rests on tmux, pipe and status readings taken after the
+// wait: a pipe that came up or is no longer wanted turns the row alive, a tmux
+// session that exited turns it dead. A single wait covers the whole batch.
 func (r *Reviver) confirmPipeDead(instances []*Instance, classes []RevivalClass) {
 	if r.ConfirmAfter <= 0 || r.PipeAlive == nil {
 		return
@@ -287,19 +290,15 @@ func (r *Reviver) confirmPipeDead(instances []*Instance, classes []RevivalClass)
 	}
 	for _, i := range pending {
 		inst := instances[i]
-		if inst.GetStatusThreadSafe() == StatusError {
-			classes[i] = r.Classify(inst)
+		class, pipeAlive := r.classify(inst)
+		classes[i] = class
+		if class != ClassAlive {
 			continue
 		}
-		name := instanceTmuxName(inst)
 		event := "reviver_pipe_dead_transient"
-		if !r.PipeAlive(name) {
-			if r.wantsPipe(name) {
-				continue
-			}
+		if !pipeAlive {
 			event = "reviver_pipe_unwanted"
 		}
-		classes[i] = ClassAlive
 		if r.Log != nil {
 			r.Log.Info(event,
 				slog.String("title", inst.Title),
