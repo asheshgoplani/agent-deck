@@ -1101,12 +1101,6 @@ func uniqueBackupPath(path string, now time.Time) (string, error) {
 	}
 }
 
-// SetupConductor creates a Claude conductor for backward compatibility.
-// New callers should prefer SetupConductorWithAgent.
-func SetupConductor(name, profile string, heartbeatEnabled bool, clearOnCompact bool, description string, customClaudeMD string, customPolicyMD string, customHeartbeatRulesMD string, env map[string]string, envFile string) error {
-	return SetupConductorWithAgent(name, profile, ConductorAgentClaude, heartbeatEnabled, clearOnCompact, description, customClaudeMD, customPolicyMD, customHeartbeatRulesMD, env, envFile)
-}
-
 // SetupConductorWithAgent creates the conductor directory, agent-specific instructions file, and meta.json.
 // If customInstructionsMD is provided, creates a symlink instead of writing the template.
 // If customPolicyMD is provided, creates a per-conductor POLICY.md symlink (overrides the shared POLICY.md).
@@ -1975,12 +1969,6 @@ func InstallSharedConductorInstructions(agent, customPath string) error {
 		return fmt.Errorf("failed to write shared %s: %w", spec.InstructionsFileName, err)
 	}
 	return nil
-}
-
-// InstallSharedClaudeMD writes the shared CLAUDE.md to the conductor base directory.
-// Deprecated: use InstallSharedConductorInstructions with the Claude agent.
-func InstallSharedClaudeMD(customPath string) error {
-	return InstallSharedConductorInstructions(ConductorAgentClaude, customPath)
 }
 
 // InstallLearningsMD writes the default LEARNINGS.md to the conductor base directory.

@@ -240,13 +240,6 @@ func (i *Instance) LiveStatusPrior() (status Status, flipPending bool, sampled b
 	return i.Status, i.tmuxFlipFromRunningPending, i.statusSampledLive
 }
 
-// shouldDebounceTmuxFlipForTool is deliberately narrower than HookStatusTool:
-// pi has hooks (#2222) but is excluded here on purpose, like shell.
-// The call site in updateStatus explains why.
-func shouldDebounceTmuxFlipForTool(tool string) bool {
-	return shouldDebounceTmuxFlipForPass(nil, tool)
-}
-
 // shouldDebounceTmuxFlipForPass is shouldDebounceTmuxFlipForTool answered
 // from the pass's config (a nil pass reads it per call, as before).
 func shouldDebounceTmuxFlipForPass(pass *StatusUpdatePass, tool string) bool {
@@ -334,33 +327,6 @@ func (i *Instance) invalidateCodexCompletionOnRunning() {
 	}
 }
 
-// terminatedPaneStatus classifies a session whose tmux pane/session has
-// vanished (or gone dead under remain-on-exit) AFTER having been started.
-//
-// Exit code first: when tmux still holds the dead pane (remain-on-exit — set
-// for sandbox sessions, and opt-in via [tmux] options for any session) the
-// real process exit code is available. A one-shot worker that finishes and
-// exits 0 is a clean shutdown (done, ■ StatusStopped), NOT a crash — reporting
-// it as StatusError (✕) makes a successful completion indistinguishable from a
-// real failure. A non-zero exit is a genuine crash → StatusError.
-//
-// No exit code available (pane torn down without remain-on-exit, so tmux
-// discarded the exit status) falls back to a per-tool heuristic. For
-// hook-emitting tools a vanished pane genuinely means a crash → StatusError.
-// OpenCode emits no lifecycle hooks (issue #1617), so an in-session `/exit`
-// closes its pane exactly like a crash would; a vanished OpenCode pane is
-// overwhelmingly a user-initiated exit → StatusStopped. Error stays reserved
-// for a LIVE pane that renders an actual error banner.
-//
-// NOTE: PaneDeadExitStatus shells out to tmux and can block up to its probe
-// timeout. Callers on the UpdateStatus path (which run under i.mu) must NOT use
-// this directly when a live tmux session may be queried — use
-// applyTerminatedPaneStatus, which drops i.mu around the query. This method is
-// safe to call under i.mu only when i.tmuxSession is nil (no subprocess runs).
-func (i *Instance) terminatedPaneStatus() Status {
-	return i.terminatedPaneStatusFor(nil)
-}
-
 // terminatedPaneStatusFor is terminatedPaneStatus answering the tool checks
 // from pass's config (nil: read per call).
 func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
@@ -376,23 +342,6 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 	i.terminatedPaneSubstate = substate
 	i.setTerminatedPaneExitCode(exitCode, haveExitCode)
 	return status
-}
-
-// applyTerminatedPaneStatus writes the terminated-pane classification to
-// i.Status without holding i.mu across the (potentially slow) tmux query.
-//
-// PaneDeadExitStatus can block for the full tmux probe timeout, and every
-// UpdateStatus caller runs under i.mu — so querying tmux under the lock lets a
-// wedged tmux server stall concurrent lifecycle operations. Instead: snapshot
-// the tmux session and tool under the lock, release i.mu for the query, then
-// reacquire and apply the result. The caller MUST hold i.mu on entry; i.mu is
-// held again on return.
-//
-// Because the lock is dropped, i.Status may change under us (e.g. a concurrent
-// Stop()), so the stopped-state guard is re-evaluated after reacquiring: a
-// session the user stopped mid-query must not be clobbered with error/stopped.
-func (i *Instance) applyTerminatedPaneStatus() {
-	i.applyTerminatedPaneStatusOf(nil, i.tmuxSession)
 }
 
 // applyTerminatedPaneStatusOf is applyTerminatedPaneStatus with the tmux

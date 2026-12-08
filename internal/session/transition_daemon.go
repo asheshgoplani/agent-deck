@@ -373,21 +373,6 @@ func (d *TransitionDaemon) SyncOnce(_ context.Context) time.Duration {
 	return nextInterval
 }
 
-// ReplayUnackedCompletions re-delivers durable task-worker completion records
-// (issue #1214) that have not yet been acknowledged — the wrapper wrote the
-// record but no live parent was reachable to wake (conductor down/busy at exit).
-// On a successful wake the record is acked so it never fires again. This is the
-// restart-durability half of the kernel-exit mechanism: a completion that
-// happened while the conductor was offline is delivered exactly once when it
-// returns, with no double-wake.
-func (d *TransitionDaemon) ReplayUnackedCompletions(profile string) {
-	recs, err := LoadCompletionRecords(profile)
-	if err != nil {
-		return
-	}
-	d.replayUnackedCompletions(recs)
-}
-
 // replayUnackedCompletions is ReplayUnackedCompletions over records already
 // read (one profile's).
 func (d *TransitionDaemon) replayUnackedCompletions(recs []CompletionRecord) {
@@ -2159,14 +2144,4 @@ func (d *TransitionDaemon) notifyDesktop(profile string, inst *Instance, toStatu
 				slog.String("backend", backend))
 		}
 	}()
-}
-
-// waitDesktopNotifications blocks until every in-flight desktop notification
-// has finished. Exists so tests can assert on delivery without racing the
-// fire-and-forget dispatch; production never needs to wait.
-func (d *TransitionDaemon) waitDesktopNotifications() {
-	if d == nil {
-		return
-	}
-	d.desktopWG.Wait()
 }

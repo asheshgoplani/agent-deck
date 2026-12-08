@@ -321,15 +321,6 @@ var wakeNudgeExec = func(ctx context.Context, bin string, args ...string) error 
 // environment variable, not a flag, so an older binary simply ignores it.
 const MachineSendEnv = "AGENTDECK_SEND_MACHINE"
 
-// sendWakeNudgeNoWait shells out to `agent-deck [-p profile] session send <ref>
-// <msg> --no-wait -q`. --no-wait keeps it fire-and-forget: it neither blocks for
-// the agent's ready state nor waits for a reply, so it returns fast even if the
-// pane is wedged. The context deadline is a belt-and-suspenders backstop for the
-// case where even the subprocess itself hangs.
-func sendWakeNudgeNoWait(profile, ref, message string) error {
-	return sendWakeNudgeCmd(profile, ref, message, false)
-}
-
 // sendWakeNudgeCmd is sendWakeNudgeNoWait with the input-prompt guard
 // chosen by the caller (wakeNeedsInputPrompt).
 func sendWakeNudgeCmd(profile, ref, message string, guardPrompt bool) error {

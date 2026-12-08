@@ -451,12 +451,6 @@ func (i *Instance) hermesOwnedSession() (hermesOwnedSession, bool) {
 	return hermesOwnedSession{}, false
 }
 
-// hermesOwnedSessionID returns the recorded id, or "".
-func (i *Instance) hermesOwnedSessionID() string {
-	rec, _ := i.hermesOwnedSession()
-	return rec.ID
-}
-
 // hermesResumeTarget is the id a start or restart resumes: the hook
 // handler's record first, except that a record written from an event without
 // extra.platform (which cannot follow /new or a compression) loses to a

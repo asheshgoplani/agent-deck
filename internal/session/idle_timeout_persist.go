@@ -10,8 +10,6 @@ package session
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 )
 
 const toolDataIdleTimeoutKey = "idle_timeout_secs"
@@ -44,18 +42,4 @@ func ReadIdleTimeoutSecsFromToolData(td json.RawMessage) int64 {
 	}
 	_ = json.Unmarshal(td, &blob)
 	return blob.IdleTimeoutSecs
-}
-
-// readFileOrEmpty returns file content; empty bytes + nil error when the file
-// is missing. Used by tests to inspect the lifecycle log without flapping on
-// the "no log written yet" path.
-func readFileOrEmpty(path string) ([]byte, error) {
-	data, err := os.ReadFile(filepath.Clean(path))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return data, nil
 }

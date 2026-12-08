@@ -225,13 +225,6 @@ func wakeBudgetFor(profile string, target *Instance) costs.BudgetResult {
 	return WakeBudget(profile, target, instances, storage)
 }
 
-// wakeSend rings one doorbell for parent from the inbox path: a pi parent goes
-// over its socket, anything else is typed. nonce is the frame id (a ULID) and
-// ids the record ids the frame carries.
-func wakeSend(parent *Instance, profile, line, nonce string, ids []string) (wakeOutcome, error) {
-	return wakeSendOpt(wakeOpts{}, parent, profile, line, nonce, ids)
-}
-
 func wakeSendOpt(o wakeOpts, parent *Instance, profile, line, nonce string, ids []string) (wakeOutcome, error) {
 	if !o.resolved {
 		o.resolved, o.socket = true, ridesPiSocket(parent)
