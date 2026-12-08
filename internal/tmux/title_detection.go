@@ -260,7 +260,7 @@ func mergeAndPublishSocketPaneCaches(updated map[string]SocketPaneRefreshResult,
 	if requirePanes && len(panes) == 0 {
 		return false
 	}
-	_, listsDefault := socketPaneCacheData[DefaultSocketName()]
+	_, listsDefault := updated[DefaultSocketName()]
 	publishSessionAndPaneCaches(sessions, panes, tools, listsDefault)
 	return true
 }
