@@ -66,17 +66,6 @@ func LenBucket(chars int) string {
 	return pick(bucketLabels[BucketLen], chars, 50, 200, 1000)
 }
 
-// MSBucket buckets a latency.
-func MSBucket(d time.Duration) string {
-	ms := time.Millisecond
-	return pick(bucketLabels[BucketMS], d, 50*ms, 100*ms, 250*ms, 500*ms, 1000*ms, 2000*ms, 5000*ms)
-}
-
-// RatingBucket buckets a 1-5 rating.
-func RatingBucket(r int) string {
-	return pick(bucketLabels[BucketRating], r, 3, 4)
-}
-
 // AgeBucket buckets whole local days since first seen.
 func AgeBucket(days int) string {
 	return pick(bucketLabels[BucketAge], days, 1, 2, 8, 31, 91)

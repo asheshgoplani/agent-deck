@@ -51,13 +51,13 @@ func launchPromptCheckApplies(tool string) bool {
 }
 
 // launchPromptSendOptions is the sendRetryOptions of the `launch -m …
-// --no-wait` initial send. Its pre-send provenance comes from one capture
-// taken before typing (send.ProbeComposerBeforeSend), the probe the waited
-// launch path runs too: a composer free of a paste marker, and whether a
-// Claude prompt suggestion is shown, so the submit confirms our typed text
-// replaced it before pressing Enter. The same capture says whether the
-// composer was empty (send.ProbeComposer), the provenance that lets a send
-// that typed and could not submit report its leftover as verified.
+// --no-wait` initial send. Its pre-send provenance comes from one capture taken
+// before typing (send.ProbeComposer), the probe the waited launch path runs
+// too: a composer free of a paste marker, and whether a Claude prompt
+// suggestion is shown, so the submit confirms our typed text replaced it before
+// pressing Enter. The same capture says whether the composer was empty
+// (send.ProbeComposer), the provenance that lets a send that typed and could
+// not submit report its leftover as verified.
 func launchPromptSendOptions(target sendRetryTarget, tool string) sendRetryOptions {
 	probe := send.ProbeComposer(target.CapturePaneFresh, session.UsesClaudeDeliveryVerify(tool))
 	return sendRetryOptions{

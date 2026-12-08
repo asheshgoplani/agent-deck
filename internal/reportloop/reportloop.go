@@ -276,18 +276,6 @@ func (st *State) Find(n int) *Report {
 
 var issueRef = regexp.MustCompile(`#(\d+)\b`)
 
-// FixedIn maps each number in nums to the OLDEST changelog version whose
-// "### Fixes" (or "### Fixed") section cites it (#N as a whole number).
-// Numbers not cited are absent. It has no bounds; FixedInBounded is what
-// a report's state uses.
-func FixedIn(changelog string, nums []int) map[int]string {
-	after := make(map[int]string, len(nums))
-	for _, n := range nums {
-		after[n] = ""
-	}
-	return FixedInBounded(changelog, after, "")
-}
-
 // FixedInBounded maps each number in after (number -> the version it was
 // filed on) to the OLDEST changelog version that cites it under "### Fixes"
 // or "### Fixed" AND is strictly newer than that filed version (an older
