@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"context"
+	"errors"
 	"testing"
 )
 
@@ -81,5 +83,49 @@ func TestPrimePaneCaptures_SkipNeedsDefaultSocketListing(t *testing.T) {
 				t.Fatalf("primed %d of %d unlisted default-socket sessions, want %d", got, len(sessions), want)
 			}
 		})
+	}
+}
+
+// A tick whose default-socket pipe fails keeps that socket's last listing, which proves no absence.
+func TestRefreshSessionAndPaneCaches_FailedDefaultPipeIsNoProof(t *testing.T) {
+	oldPM := GetPipeManager()
+	t.Cleanup(func() {
+		SetPipeManager(oldPM)
+		invalidateSessionAndPaneCaches()
+	})
+	invalidateSessionAndPaneCaches()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pm := NewPipeManager(ctx, nil)
+	defaultFails := false
+	pipeDefault := newFakeControlPipe("sess_default", DefaultSocketName(), func(string) commandResponse {
+		if defaultFails {
+			return commandResponse{err: errors.New("default pipe timeout")}
+		}
+		return commandResponse{output: "sess_default|1700000100|claude|0|0|0|default\n"}
+	})
+	pipeOther := newFakeControlPipe("sess_other", "sock-other", func(string) commandResponse {
+		return commandResponse{output: "sess_other|1700000200|claude|0|0|0|other\n"}
+	})
+	pm.mu.Lock()
+	pm.pipes["sess_default"] = pipeDefault
+	pm.pipes["sess_other"] = pipeOther
+	pm.mu.Unlock()
+	SetPipeManager(pm)
+
+	RefreshSessionAndPaneCaches()
+	if _, fresh := defaultSocketListingFromCache("sess_missing"); !fresh {
+		t.Fatal("a tick that listed the default socket must prove absence")
+	}
+
+	defaultFails = true
+	RefreshSessionAndPaneCaches()
+
+	if exists, _ := sessionExistsFromCache("sess_default"); !exists {
+		t.Fatal("the failed default socket's still-fresh entry must stay merged")
+	}
+	if _, fresh := defaultSocketListingFromCache("sess_missing"); fresh {
+		t.Fatal("a tick whose default-socket pipe failed published its retained listing as fresh proof")
 	}
 }
