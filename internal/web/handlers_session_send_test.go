@@ -41,9 +41,9 @@ func newSendTestServer(t *testing.T, cfg Config, running bool) *sendTestEnv {
 	}
 	env.srv.menuData = service
 
-	oldWorker, oldRunning, oldNow, oldDelivery := chatSendWorker, chatSessionRunning, chatStatusNow, chatPromptDeliveryError
+	oldWorker, oldRunning, oldNow, oldDelivery, oldList := chatSendWorker, chatSessionRunning, chatStatusNow, chatPromptDeliveryError, chatListSends
 	t.Cleanup(func() {
-		chatSendWorker, chatSessionRunning, chatStatusNow, chatPromptDeliveryError = oldWorker, oldRunning, oldNow, oldDelivery
+		chatSendWorker, chatSessionRunning, chatStatusNow, chatPromptDeliveryError, chatListSends = oldWorker, oldRunning, oldNow, oldDelivery, oldList
 	})
 	chatSendWorker = func(profile, id string) error {
 		env.workers = append(env.workers, profile+"/"+id)
@@ -553,5 +553,25 @@ func TestSessionSendStatusDoesNotLoadEverySession(t *testing.T) {
 	}
 	if storage.loads != 0 {
 		t.Fatalf("send-status loaded every session %d times", storage.loads)
+	}
+}
+
+func TestSessionSendRefusesWhenTheQueueCannotBeCounted(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	first := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"})
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("first send: status=%d body=%s", first.Code, first.Body.String())
+	}
+	chatListSends = func(string, string) ([]*sendqueue.Record, error) { return nil, errors.New("permission denied") }
+	rr := env.do(sendTestRequest{body: sendBody("hello", "client-0002"), origin: "http://localhost"})
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("unreadable queue: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	// A retry of the queued send still gets its record back.
+	if retry := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"}); retry.Code != http.StatusAccepted {
+		t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	if n := len(env.records(t)); n != 1 {
+		t.Fatalf("records=%d want 1", n)
 	}
 }

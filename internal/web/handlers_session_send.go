@@ -49,6 +49,7 @@ var (
 	chatSendWorker     = sendqueue.SpawnWorker
 	chatSessionRunning = func(inst *session.Instance) bool { return inst.Exists() }
 	chatStatusNow      = time.Now
+	chatListSends      = sendqueue.List
 	// chatPromptDeliveryError is Instance.PromptDeliveryError.
 	chatPromptDeliveryError = func(inst *session.Instance) error { return inst.PromptDeliveryError() }
 )
@@ -236,7 +237,13 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 	// Two sends racing this count can both pass it, so the cap may be
 	// exceeded by the number of concurrent requests. It bounds the queue,
 	// it is not an exact limit.
-	if unfinishedChatSends(dir, inst.ID) >= maxUnfinishedChatSends {
+	unfinished, err := unfinishedChatSends(dir, inst.ID)
+	if err != nil {
+		sendLog.Error("web_send_count_failed", slog.String("session_id", inst.ID), slog.String("error", err.Error()))
+		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read the send queue")
+		return
+	}
+	if unfinished >= maxUnfinishedChatSends {
 		writeAPIError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many messages are still waiting to be delivered to this session")
 		return
 	}
@@ -259,11 +266,12 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 	writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, created)
 }
 
-// unfinishedChatSends counts the session's web sends that are not final.
-func unfinishedChatSends(dir, sessionID string) int {
-	records, err := sendqueue.List(dir, sessionID)
+// unfinishedChatSends counts the session's web sends that are not final. A
+// queue it cannot read is an error, so the cap never reads as zero.
+func unfinishedChatSends(dir, sessionID string) (int, error) {
+	records, err := chatListSends(dir, sessionID)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	n := 0
 	for _, rec := range records {
@@ -271,7 +279,7 @@ func unfinishedChatSends(dir, sessionID string) int {
 			n++
 		}
 	}
-	return n
+	return n, nil
 }
 
 // isChatSend reports whether rec is a web chat send to the session.
