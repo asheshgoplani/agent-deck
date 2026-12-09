@@ -163,6 +163,14 @@ agent-deck status [-v|-q|--json]
 - `-q`: Just waiting count (for scripts)
 - Archived sessions are not counted or listed: archiving stops the pane on purpose, so their stopped/error status is not news. `list --json` still includes them, each with `"archived": true`.
 
+### discover - Sessions you could import
+
+```bash
+agent-deck discover [--json] [--days N] [--limit N]
+```
+
+Strictly read-only list for a first run: live tmux sessions the profile does not track (`tmux[]`: `name`, `cwd`, `command`, `created`, `agent_deck`) and the most recent Claude Code, Codex, Gemini, OpenCode, pi and Hermes conversations (`recent[]`: `harness`, `native_id`, `title`, `cwd`, `last_active` RFC3339, `resume_hint` such as `claude --resume <id>`, `transcript`). Conversations come from the recall index's transcript locations, read partially for title and cwd; already-tracked sessions, subagent transcripts and paths outside `$HOME` are left out. `--days` 1-90 (default 14), `--limit` 1-200 (default 25), newest first. Nothing is imported, started or written.
+
 ### migrate-paths - Copy legacy data into XDG layout
 
 ```bash
