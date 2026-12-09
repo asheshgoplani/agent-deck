@@ -2030,7 +2030,8 @@ func readProcessExe(pid int) (string, error) {
 // softKillProcessChecked.
 func readProcessIdentity(budget context.Context, pid int) (string, error) {
 	data, err := readProcStatWithin(budget, pid)
-	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		errors.Is(err, errProcStatReadsStalled)) {
 		// The read stalled. Do not fall back to ps, which reads the same file
 		// and would stall too: report no identity, which fails closed.
 		return "", err
@@ -2091,7 +2092,17 @@ var readProcStatFile = func(pid int) ([]byte, error) {
 // guard calls this with no budget of its own, so a stalled read would hang the
 // teardown. The read runs on its own goroutine; on a deadline miss it is
 // abandoned (it ends when the kernel lets it) and the caller gets an error.
+//
+// Abandoned reads are capped at maxStalledProcStatReads: past that, the kernel
+// is not answering these reads at all, and starting more would only pile up
+// blocked threads, one per probed pid per sweep. Further reads then fail at
+// once with errProcStatReadsStalled, which callers treat like a timeout: no
+// identity, no signal.
 func readProcStatWithin(budget context.Context, pid int) ([]byte, error) {
+	if procStatReadsInFlight.Add(1) > maxStalledProcStatReads {
+		procStatReadsInFlight.Add(-1)
+		return nil, fmt.Errorf("/proc/%d/stat: %w", pid, errProcStatReadsStalled)
+	}
 	ctx, cancel := context.WithTimeout(budget, processProbeTimeout)
 	defer cancel()
 	type result struct {
@@ -2101,6 +2112,7 @@ func readProcStatWithin(budget context.Context, pid int) ([]byte, error) {
 	done := make(chan result, 1) // buffered: an abandoned read never blocks on send
 	read := readProcStatFile     // load the seam here, not on the abandoned goroutine
 	go func() {
+		defer procStatReadsInFlight.Add(-1)
 		data, err := read(pid)
 		done <- result{data, err}
 	}()
@@ -2117,6 +2129,19 @@ func readProcStatWithin(budget context.Context, pid int) ([]byte, error) {
 		return nil, fmt.Errorf("/proc/%d/stat: %w", pid, ctx.Err())
 	}
 }
+
+// errProcStatReadsStalled says readProcStatWithin refused to start another
+// read because maxStalledProcStatReads earlier ones are still blocked.
+var errProcStatReadsStalled = errors.New("too many /proc/<pid>/stat reads still blocked")
+
+// maxStalledProcStatReads caps the /proc/<pid>/stat reads in flight at once,
+// including ones abandoned after a deadline miss. Healthy reads finish in
+// microseconds, so the cap is only ever reached while the kernel is stalled.
+var maxStalledProcStatReads int32 = 32
+
+// procStatReadsInFlight counts reads started by readProcStatWithin that have
+// not returned yet.
+var procStatReadsInFlight atomic.Int32
 
 // processIdentityOf is the seam the PID-reuse tests swap to make a pid appear
 // to change hands mid-grace. Forcing a real reuse would take a full pid_max

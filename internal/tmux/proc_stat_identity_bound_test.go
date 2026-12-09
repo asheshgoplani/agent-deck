@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -75,4 +76,60 @@ func TestEscalationGuard_StalledProcStatReadFailsClosed(t *testing.T) {
 			t.Error("stillSameIncarnation must refuse when the identity read stalls")
 		}
 	})
+}
+
+// A stall that outlasts many probes must not pile up one blocked thread per
+// probe: past the cap, reads fail at once (no identity, no signal) and the
+// in-flight count drains when the kernel lets the stalled reads go.
+func TestReadProcStatWithin_CapsAbandonedReads(t *testing.T) {
+	waitNoReadsInFlight(t) // reads stalled by earlier tests drain asynchronously
+	release := make(chan struct{})
+	prevRead, prevTimeout, prevCap := readProcStatFile, processProbeTimeout, maxStalledProcStatReads
+	readProcStatFile = func(int) ([]byte, error) {
+		<-release
+		return nil, context.Canceled
+	}
+	processProbeTimeout = 20 * time.Millisecond
+	maxStalledProcStatReads = 3
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(release)
+		}
+		readProcStatFile, processProbeTimeout, maxStalledProcStatReads = prevRead, prevTimeout, prevCap
+	})
+
+	for i := 0; i < 3; i++ {
+		if _, err := readProcStatWithin(context.Background(), 4242); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("read %d: err = %v, want a deadline miss", i, err)
+		}
+	}
+	processProbeTimeout = time.Hour // a capped read must not wait at all
+	var err error
+	withinOrFail(t, 2*time.Second, "capped readProcStatWithin", func() {
+		_, err = readProcStatWithin(context.Background(), 4242)
+	})
+	if !errors.Is(err, errProcStatReadsStalled) {
+		t.Fatalf("err = %v, want errProcStatReadsStalled once the cap is reached", err)
+	}
+	withinOrFail(t, 2*time.Second, "capped readProcessIdentity", func() {
+		if _, err := readProcessIdentity(context.Background(), 4242); err == nil {
+			t.Error("a capped read must fail closed with no identity")
+		}
+	})
+
+	close(release)
+	released = true
+	waitNoReadsInFlight(t)
+}
+
+func waitNoReadsInFlight(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for procStatReadsInFlight.Load() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("in-flight /proc/<pid>/stat reads = %d, want 0", procStatReadsInFlight.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
