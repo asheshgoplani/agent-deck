@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 var chatLog = logging.ForComponent("remotechat")
@@ -335,7 +336,8 @@ func (s *Store) Dismiss(id string) error {
 	if err != nil {
 		return err
 	}
-	if !in.Final() {
+	if !in.Final() && in.Held == "" {
+		// A held intent can be dismissed too: the user gives up on it.
 		return fmt.Errorf("remotechat: intent %s is not final", id)
 	}
 	path, _ := s.intentPath(id)
@@ -535,6 +537,20 @@ func (s *Store) Hold(id, owner, reason string) (*Intent, error) {
 	})
 }
 
+// MarkUncertain ends owner's claim as uncertain: the remote holds another
+// send under this intent's key, so whether this text reached it cannot be
+// known and it is never sent again. Dismiss removes it.
+func (s *Store) MarkUncertain(id, owner, reason string) (*Intent, error) {
+	return s.update(id, func(in *Intent) error {
+		if in.State != StateClaimed || in.Owner != owner {
+			return ErrNotClaimable
+		}
+		in.State, in.Owner, in.LeaseUntil, in.Held = StateUncertain, "", "", ""
+		in.Reason = cutText(termtext.CleanField(reason), maxRemoteText)
+		return nil
+	})
+}
+
 // Retry clears Held, so the next ClaimNext sends the intent again.
 func (s *Store) Retry(id string) (*Intent, error) {
 	return s.update(id, func(in *Intent) error {
@@ -557,8 +573,10 @@ func (s *Store) Mirror(id string, st RemoteStatus) (*Intent, error) {
 			return errUnchanged
 		}
 		before := *in
-		in.RemoteState = cutText(st.State, 64)
-		in.Verdict, in.Reason = cutText(st.Verdict, maxRemoteText), cutText(st.Reason, maxRemoteText)
+		// Remote text: cleaned of terminal controls before it is stored.
+		in.RemoteState = cutText(termtext.CleanField(st.State), 64)
+		in.Verdict = cutText(termtext.CleanField(st.Verdict), maxRemoteText)
+		in.Reason = cutText(termtext.CleanField(st.Reason), maxRemoteText)
 		if st.LandedRowID != "" && len(st.LandedRowID) <= 512 && in.LandedRowID != st.LandedRowID {
 			in.LandedRowID = st.LandedRowID
 			in.LandedSeenAt = s.stamp()

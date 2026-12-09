@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
+	"github.com/mattn/go-runewidth"
 )
 
 // ChatKinds are the row kinds a chat shows and caches.
@@ -57,6 +58,13 @@ var (
 	// so nothing was queued under its key (the session is gone, an option
 	// was refused).
 	ErrRefused = errors.New("remotechat: the remote refused the send")
+	// ErrKeyConflict: the remote already holds a send with other text,
+	// target or options under this key (an earlier upload that was cut,
+	// or a key reused by mistake). This text is never sent under it.
+	ErrKeyConflict = errors.New("remotechat: the remote holds a different send under this key")
+	// ErrNoSendID: the remote reported success without a send_id (a
+	// muted send); a retry would get the same answer.
+	ErrNoSendID = errors.New("remotechat: the remote accepted the send without a send_id")
 	// errAnswerTooLarge: an answer or frame was over its cap. The remote
 	// answered; the link is fine.
 	errAnswerTooLarge = fmt.Errorf("remotechat: the remote answer is too large: %w", errRemoteAnswer)
@@ -260,7 +268,7 @@ func (e *Engine) report(rows bool, err error, transport bool) {
 	if err != nil {
 		// Remote text: no terminal controls, bounded, before it can reach
 		// a status line.
-		msg = cutText(termtext.CleanField(err.Error()), maxStatusErr)
+		msg = runewidth.Truncate(termtext.CleanField(err.Error()), maxStatusErr, "…")
 	}
 	if rows {
 		e.rowsErr, e.rowsDown = msg, err != nil && transport
@@ -273,7 +281,7 @@ func (e *Engine) report(rows bool, err error, transport bool) {
 	e.status.Offline = e.rowsDown || e.sendDown
 	switch {
 	case e.rowsErr != "" && e.sendErr != "" && e.rowsErr != e.sendErr:
-		e.status.Err = cutText(e.rowsErr+"; "+e.sendErr, maxStatusErr)
+		e.status.Err = runewidth.Truncate(e.rowsErr+"; "+e.sendErr, maxStatusErr, "…")
 	case e.rowsErr != "":
 		e.status.Err = e.rowsErr
 	default:
@@ -333,7 +341,7 @@ func (e *Engine) backoff(prev time.Duration) time.Duration {
 // answer: the link failed or the call timed out.
 func isTransport(err error) bool {
 	return err != nil && !errors.Is(err, ErrResync) && !errors.Is(err, ErrUnsupported) && !errors.Is(err, errRemoteAnswer) &&
-		!errors.Is(err, ErrRefused) && !errors.Is(err, ErrSendGone)
+		!errors.Is(err, ErrRefused) && !errors.Is(err, ErrSendGone) && !errors.Is(err, ErrKeyConflict) && !errors.Is(err, ErrNoSendID)
 }
 
 // errRemoteAnswer wraps an error the remote itself answered.
@@ -344,6 +352,9 @@ var errRemoteAnswer = errors.New("remote answered")
 // and a backoff wait before the next follow.
 func (e *Engine) rowsLoop(ctx context.Context) {
 	var wait time.Duration
+	// stall grows while the stream delivers nothing (it fails at once, or
+	// the remote keeps asking for a resync) and resets once it delivers.
+	var stall time.Duration
 	var noFollowUntil time.Time
 	lastResync := false
 	for ctx.Err() == nil {
@@ -374,7 +385,8 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 				applied := e.applied
 				err = e.follow(ctx, cursor)
 				if e.applied != applied {
-					lastResync = false // the stream delivered since the last resync
+					// The stream delivered: it is healthy again.
+					lastResync, stall = false, 0
 				}
 			}
 			if ctx.Err() != nil {
@@ -387,12 +399,21 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 			}
 			if err != nil && !errors.Is(err, ErrResync) {
 				// The stream failed or there is none: poll once so the cache
-				// still moves. A poll that worked waits Poll before the next
-				// stream; one that failed backs off below.
+				// still moves. A poll that worked waits before the next
+				// stream: Poll without follow, a growing stall after a
+				// stream that failed without delivering. A failed poll backs
+				// off below.
+				streamErr := err
 				err = e.read(ctx, cursor, false)
 				if err == nil {
 					wait = 0
-					if !sleep(ctx, e.opts.Poll, nil) {
+					d := e.opts.Poll
+					if following && !errors.Is(streamErr, ErrUnsupported) {
+						stall = e.backoff(stall)
+						d = max(d, stall)
+						e.report(true, streamErr, false)
+					}
+					if !sleep(ctx, d, nil) {
 						return
 					}
 					continue
@@ -408,8 +429,13 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 				continue
 			} else {
 				// A resync right after a resync: the remote keeps asking.
-				// Read again, but only after a backoff.
-				err = fmt.Errorf("remotechat: the remote keeps asking for a resync: %w", errRemoteAnswer)
+				// Read again after a wait that grows until it delivers.
+				stall = e.backoff(stall)
+				e.report(true, fmt.Errorf("remotechat: the remote keeps asking for a resync: %w", errRemoteAnswer), false)
+				if !sleep(ctx, stall, nil) {
+					return
+				}
+				continue
 			}
 		}
 		if ctx.Err() != nil {
@@ -606,8 +632,18 @@ func (e *Engine) dispatchOne(ctx context.Context) (sent bool, err error) {
 	sctx, cancel := context.WithTimeout(ctx, e.opts.SendTimeout)
 	reply, serr := e.remote.Send(sctx, e.store.Key().Session, in.Text, in.ID)
 	cancel()
-	if reply.SendID == "" && errors.Is(serr, ErrRefused) {
-		// Refused before anything was queued: hold this message for the
+	if reply.SendID == "" && errors.Is(serr, ErrKeyConflict) {
+		// Something else is queued under this key: never send this text
+		// under it; whether it reached the agent cannot be known.
+		if _, err := e.store.MarkUncertain(in.ID, e.opts.Owner, "the remote holds a different send under this key (an earlier upload may have been cut)"); err != nil && !errors.Is(err, ErrNotClaimable) {
+			return false, err
+		}
+		e.notify()
+		return true, nil
+	}
+	if reply.SendID == "" && (errors.Is(serr, ErrRefused) || errors.Is(serr, ErrNoSendID)) {
+		// Refused before anything was queued, or accepted without a
+		// send_id: a retry gets the same answer. Hold this message for the
 		// user and go on with the next one.
 		if _, err := e.store.Hold(in.ID, e.opts.Owner, cutText(termtext.CleanField(serr.Error()), maxRemoteText)); err != nil && !errors.Is(err, ErrNotClaimable) {
 			return false, err
@@ -659,16 +695,22 @@ func (e *Engine) mirror(ctx context.Context) (tracking bool, err error) {
 		if ctx.Err() != nil {
 			return true, nil
 		}
-		if errors.Is(serr, ErrSendGone) {
-			// Past the remote's retention: nothing more will be known.
+		if errors.Is(serr, ErrSendGone) && pastRetention(in, e.store.now()) {
+			// Past the remote's retention: nothing more will be known. A
+			// younger send's NOT_FOUND is the remote's read trouble.
 			st, serr = RemoteStatus{State: StateExpired, Reason: "the remote no longer keeps this send"}, nil
 		}
 		if serr != nil {
-			// One failing read must not stop the others.
 			tracking = true
 			if err == nil {
 				err = serr
 			}
+			if isTransport(serr) {
+				// The link is down: the other reads would fail the same
+				// way. The backoff runs before the next pass.
+				return tracking, err
+			}
+			// A remote answer for one send must not stop the others.
 			continue
 		}
 		got, merr := e.store.Mirror(in.ID, st)
@@ -687,6 +729,15 @@ func (e *Engine) mirror(ctx context.Context) (tracking bool, err error) {
 		}
 	}
 	return tracking, err
+}
+
+// pastRetention reports a send older than the remote keeps its records.
+func pastRetention(in *Intent, now time.Time) bool {
+	t := parseStamp(in.FirstClaimAt)
+	if t.IsZero() {
+		t = parseStamp(in.CreatedAt)
+	}
+	return !t.IsZero() && now.Sub(t) > KeyWindow
 }
 
 // errShrunk tells rowsLoop to read again at once with the smaller tail.

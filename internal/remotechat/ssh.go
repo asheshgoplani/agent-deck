@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +13,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"sync"
 )
 
@@ -106,7 +110,7 @@ func (e *remoteAnswerErr) Is(target error) bool {
 // JSON error the remote printed, a remote exit without JSON (the remote
 // ran and failed), or a link failure (ssh's own exit 255, a signal, a
 // context deadline).
-func answerError(out *cappedBuffer, runErr error) error {
+func answerError(out *cappedBuffer, errOut *headWriter, runErr error) error {
 	if out.over {
 		return errAnswerTooLarge
 	}
@@ -123,9 +127,23 @@ func answerError(out *cappedBuffer, runErr error) error {
 	}
 	var exitErr *exec.ExitError
 	if errors.As(runErr, &exitErr) && exitErr.ExitCode() > 0 && exitErr.ExitCode() != 255 {
-		return fmt.Errorf("remote command exited %d: %w", exitErr.ExitCode(), errRemoteAnswer)
+		return fmt.Errorf("remote command exited %d%s: %w", exitErr.ExitCode(), stderrNote(errOut), errRemoteAnswer)
 	}
 	return fmt.Errorf("remote call failed: %w", runErr)
+}
+
+// stderrNote is the last non-empty line of the remote's stderr, cleaned of
+// terminal controls and bounded, for an error message.
+func stderrNote(errOut *headWriter) string {
+	if errOut == nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(errOut.String()), "\n")
+	last := termtext.CleanField(lines[len(lines)-1])
+	if last == "" {
+		return ""
+	}
+	return " (" + cutText(last, 200) + ")"
 }
 
 // Timeline runs `recall timeline <session> --json --kinds=user,assistant`
@@ -147,7 +165,7 @@ func (r *SSHRemote) Timeline(ctx context.Context, session, since string, tail in
 	out := &cappedBuffer{max: maxAnswerBytes}
 	errOut := &headWriter{max: 64 << 10}
 	if err := r.Runner.RunReadIO(ctx, nil, out, errOut, unsupportedMarker, false, args...); err != nil || out.over {
-		return Page{}, answerError(out, err)
+		return Page{}, answerError(out, errOut, err)
 	}
 	if bytes.Equal(bytes.TrimSpace(out.Bytes()), bytes.TrimSpace(unsupportedMarker)) {
 		return Page{}, ErrUnsupported
@@ -255,22 +273,27 @@ func (r *SSHRemote) supportsKey(ctx context.Context) error {
 	errOut := &headWriter{max: 1 << 20}
 	err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send", "--help")
 	help := out.String() + errOut.String()
-	if strings.Contains(help, "-idempotency-key") {
+	if strings.Contains(help, "-idempotency-key") && strings.Contains(help, "-message-sha256") {
 		r.mu.Lock()
 		r.keyProbed = true
 		r.mu.Unlock()
 		return nil
 	}
-	if err != nil && !strings.Contains(help, "Usage:") {
+	var exitErr *exec.ExitError
+	if err != nil && !strings.Contains(help, "Usage:") && !(errors.As(err, &exitErr) && exitErr.ExitCode() > 0 && exitErr.ExitCode() != 255) {
+		// The link failed (ssh's 255, a signal, a deadline): try again
+		// with the next send. A remote exit (127: no agent-deck there)
+		// is an answer.
 		return fmt.Errorf("remote help probe failed: %w", err)
 	}
 	return ErrUnsupported
 }
 
 // Send runs `session send <session> --queue --json --no-tag
-// --idempotency-key=<key> --message-file=-` with text on stdin, after
-// checking once that the remote knows the key flag (an older remote would
-// queue the text with no protection against a retry).
+// --idempotency-key=<key> --message-sha256=<sum> --message-file=-` with
+// text on stdin, after checking once that the remote knows both flags (an
+// older remote would queue the text with no protection against a retry,
+// or a cut upload as a whole message).
 func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendReply, error) {
 	if !componentRE.MatchString(session) {
 		return SendReply{}, fmt.Errorf("remotechat: invalid session id %q", session)
@@ -286,7 +309,7 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 	out := &cappedBuffer{max: maxAnswerBytes}
 	errOut := &headWriter{max: 64 << 10}
 	runErr := r.Runner.RunIO(ctx, strings.NewReader(text), out, errOut,
-		"session", "send", "--queue", "--json", "--no-tag", "--idempotency-key="+key, "--message-file=-", session)
+		"session", "send", "--queue", "--json", "--no-tag", "--idempotency-key="+key, "--message-sha256="+messageSHA256(text), "--message-file=-", session)
 	var ans struct {
 		SendID      string `json:"send_id"`
 		State       string `json:"state"`
@@ -307,18 +330,35 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 		return reply, nil
 	}
 	if runErr == nil {
-		// Success without a send_id: the remote may hold it.
-		return SendReply{}, fmt.Errorf("remotechat: the remote send answered no send_id: %w", errRemoteAnswer)
+		// Success without a send_id (a muted send): retrying would get
+		// the same answer.
+		return SendReply{}, fmt.Errorf("remotechat: the remote send answered no send_id: %w", ErrNoSendID)
 	}
-	err := answerError(out, runErr)
+	err := answerError(out, errOut, runErr)
 	var re *remoteAnswerErr
-	if errors.As(err, &re) {
-		// The remote's CLI refused with a JSON error and no send_id: with
-		// --queue every path that queues answers a send_id, so nothing is
-		// queued under this key.
+	var exitErr *exec.ExitError
+	switch {
+	case !errors.As(err, &re):
+		return SendReply{}, err
+	case strings.Contains(re.msg, "idempotency key already used"):
+		// Only answered when a send is already recorded under this key
+		// with other text, target or options: something was queued.
+		return SendReply{}, fmt.Errorf("%w: %s", ErrKeyConflict, re.msg)
+	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2:
+		// Exit 2 is the CLI's usage class (no such session, a refused
+		// option, a cut message), checked before anything is queued.
 		return SendReply{}, fmt.Errorf("%w: %s", ErrRefused, re.msg)
 	}
+	// Any other JSON error without a send_id (a busy state database, a
+	// target not running) may pass: retried under the same key.
 	return SendReply{}, err
+}
+
+// messageSHA256 is the lowercase hex sha256 of text as the remote reads
+// it: --message-file trims trailing newlines.
+func messageSHA256(text string) string {
+	sum := sha256.Sum256([]byte(strings.TrimRight(text, "\r\n")))
+	return hex.EncodeToString(sum[:])
 }
 
 // SendStatus runs `session send-status <send_id> --json`.
@@ -329,7 +369,7 @@ func (r *SSHRemote) SendStatus(ctx context.Context, sendID string) (RemoteStatus
 	out := &cappedBuffer{max: maxAnswerBytes} // echoes the message too
 	errOut := &headWriter{max: 64 << 10}
 	if err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send-status", "--json", sendID); err != nil || out.over {
-		return RemoteStatus{}, answerError(out, err)
+		return RemoteStatus{}, answerError(out, errOut, err)
 	}
 	var st RemoteStatus
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &st); err != nil || st.State == "" {

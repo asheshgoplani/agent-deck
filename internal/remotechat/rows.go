@@ -428,12 +428,20 @@ func mergeRow(r, u row) (row, bool) {
 // trimmed.
 const landedGrace = time.Minute
 
-// trimmed reports a landed intent whose row the cache should hold by now:
+// trimmedSkew allows for the remote's clock running behind this one.
+const trimmedSkew = 10 * time.Minute
+
+// trimmed reports a landed intent whose row was trimmed from the cache:
 // the cache was written well after the landing was seen and still lacks
-// it, so the row was trimmed. Both times are on the local clock.
-func trimmed(updated time.Time, in Intent) bool {
+// it (updated and LandedSeenAt are both on the local clock), and the
+// intent is older than the oldest cached row. The second test keeps a
+// landing whose row is never cached (a slash command lands as a
+// "command" row) in the chat.
+func trimmed(updated, oldest time.Time, in Intent) bool {
 	seen := parseStamp(in.LandedSeenAt)
-	return !updated.IsZero() && !seen.IsZero() && updated.After(seen.Add(landedGrace))
+	created := parseStamp(in.CreatedAt)
+	return !updated.IsZero() && !seen.IsZero() && updated.After(seen.Add(landedGrace)) &&
+		!oldest.IsZero() && !created.IsZero() && created.Before(oldest.Add(-trimmedSkew))
 }
 
 // ClearCache drops the cached rows and the cursor. Drafts and the outbox
@@ -460,8 +468,8 @@ type Message struct {
 // order, with an intent attached to the row it landed as (LandedRowID), and
 // the intents not shown as a row yet after them, oldest first. A pending
 // intent and its landed row are therefore one message, never two. A landed
-// intent whose row the cache should hold by now but does not (trimmed; see
-// trimmed) is left out: it is history, not something still on its way.
+// intent whose row was trimmed from the cache (see trimmed) is left out:
+// it is history, not something still on its way.
 // updated is when the cache was last written (Store.Cache).
 func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Message {
 	byRow := map[string]*Intent{}
@@ -484,6 +492,13 @@ func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Messag
 		}
 		out = append(out, m)
 	}
+	var oldest time.Time
+	if len(rows) > 0 {
+		var r row
+		if json.Unmarshal(rows[0], &r) == nil {
+			oldest = rowTime(r)
+		}
+	}
 	pending := append([]Intent(nil), intents...)
 	sortIntents(pending)
 	for i := range pending {
@@ -491,7 +506,7 @@ func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Messag
 			continue
 		}
 		in := pending[i]
-		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(updated, in) {
+		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(updated, oldest, in) {
 			continue
 		}
 		out = append(out, Message{Intent: &in})

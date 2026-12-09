@@ -10,33 +10,36 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/mattn/go-runewidth"
 )
 
 // fakeRemote is an owner host in memory: a timeline, a follow stream fed
 // by the test, and a send queue that honours idempotency keys.
 type fakeRemote struct {
-	mu        sync.Mutex
-	timelines []Page // answers to Timeline, in order; the last one repeats
-	tlCalls   []string
-	tlTails   []int
-	tlErr     error
-	tlTooBig  int              // tail reads above this answer an oversized error (0: off)
-	resyncs   int              // the next N follows answer resync_required at once
-	refuse    map[string]error // key -> definitive refusal, nothing queued
-	statusErr map[string]error // send_id -> SendStatus error
-	follow    chan json.RawMessage
-	followErr error
-	sends     map[string]string // key -> send_id
-	texts     map[string]string // send_id -> text
-	sendCalls []string          // keys, in call order
-	loseReply int               // the next N sends are queued but answer a transport error
-	sendErr   error
-	status    map[string]RemoteStatus
-	inFlight  atomic.Int32
-	statusN   atomic.Int32
-	followN   atomic.Int32
-	afterStop atomic.Int32
-	stopped   atomic.Bool
+	mu         sync.Mutex
+	timelines  []Page // answers to Timeline, in order; the last one repeats
+	tlCalls    []string
+	tlTails    []int
+	tlErr      error
+	tlTooBig   int              // tail reads above this answer an oversized error (0: off)
+	resyncs    int              // the next N follows answer resync_required at once
+	refuse     map[string]error // key -> definitive refusal, nothing queued
+	statusErr  map[string]error // send_id -> SendStatus error
+	follow     chan json.RawMessage
+	followErr  error
+	sends      map[string]string // key -> send_id
+	texts      map[string]string // send_id -> text
+	sendCalls  []string          // keys, in call order
+	loseReply  int               // the next N sends are queued but answer a transport error
+	sendErr    error
+	status     map[string]RemoteStatus
+	inFlight   atomic.Int32
+	statusN    atomic.Int32
+	statusErrN atomic.Int32
+	followN    atomic.Int32
+	afterStop  atomic.Int32
+	stopped    atomic.Bool
 }
 
 func newFakeRemote() *fakeRemote {
@@ -135,6 +138,7 @@ func (f *fakeRemote) SendStatus(ctx context.Context, sendID string) (RemoteStatu
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := f.statusErr[sendID]; err != nil {
+		f.statusErrN.Add(1)
 		return RemoteStatus{}, err
 	}
 	st, ok := f.status[sendID]
@@ -477,7 +481,10 @@ func TestEngineSettledSendStopsPolling(t *testing.T) {
 // not stop the tracking of the others.
 func TestEngineNotFoundStatusExpiresOnlyThatSend(t *testing.T) {
 	f := newFakeRemote()
-	s, e := startTest(t, f)
+	c := newClock()
+	s, _ := openTest(t, WithClock(c.now))
+	e := Start(s, f, fastOpts())
+	t.Cleanup(e.Close)
 	a, _ := s.Add("a")
 	b, _ := s.Add("b")
 	e.Kick()
@@ -488,6 +495,7 @@ func TestEngineNotFoundStatusExpiresOnlyThatSend(t *testing.T) {
 	})
 	x, _ := s.Get(a.ID)
 	y, _ := s.Get(b.ID)
+	c.add(KeyWindow + time.Hour) // past the remote's retention
 	f.mu.Lock()
 	f.statusErr[x.SendID] = fmt.Errorf("remote: send %s: unknown send: %w", x.SendID, ErrSendGone)
 	f.mu.Unlock()
@@ -514,7 +522,9 @@ func TestEngineMirrorContinuesPastOneError(t *testing.T) {
 	x, _ := s.Get(a.ID)
 	y, _ := s.Get(b.ID)
 	f.mu.Lock()
-	f.statusErr[x.SendID] = errors.New("ssh: connection reset")
+	// A remote answer about one send (a link failure ends the pass, see
+	// TestEngineMirrorStopsOnTransport).
+	f.statusErr[x.SendID] = fmt.Errorf("remote: send-status failed: %w", errRemoteAnswer)
 	f.mu.Unlock()
 	f.land(y.SendID, "row-b")
 	waitFor(t, "b mirrored", func() bool { y, _ := s.Get(b.ID); return y.RemoteState == "landed" })
@@ -567,7 +577,7 @@ func TestEngineStatusErrIsClean(t *testing.T) {
 	_, e := startTest(t, f)
 	waitFor(t, "error", func() bool { return e.Status().Err != "" })
 	got := e.Status().Err
-	if strings.ContainsAny(got, "\x1b\x07") || len(got) > maxStatusErr {
+	if strings.ContainsAny(got, "\x1b\x07") || runewidth.StringWidth(got) > maxStatusErr {
 		t.Fatalf("status error not cleaned: %q (%d bytes)", got[:min(len(got), 80)], len(got))
 	}
 }

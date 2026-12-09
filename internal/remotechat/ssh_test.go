@@ -73,7 +73,7 @@ func exitErr(t *testing.T) error {
 	return err
 }
 
-const keyHelp = "Usage: agent-deck session send <id> <message> [options]\n  -idempotency-key string\n  -json\n"
+const keyHelp = "Usage: agent-deck session send <id> <message> [options]\n  -idempotency-key string\n  -json\n  -message-sha256 string\n"
 
 func TestSSHSendArgsAndProbeOnce(t *testing.T) {
 	r := &fakeRunner{answer: func(args []string, stdin string, _ io.Writer) (string, string, error) {
@@ -94,7 +94,7 @@ func TestSSHSendArgsAndProbeOnce(t *testing.T) {
 	if len(sends) != 3 {
 		t.Fatalf("calls = %v, want one probe and two sends", r.calls)
 	}
-	want := []string{"session", "send", "--queue", "--json", "--no-tag", "--idempotency-key=" + key, "--message-file=-", "abc-123"}
+	want := []string{"session", "send", "--queue", "--json", "--no-tag", "--idempotency-key=" + key, "--message-sha256=" + messageSHA256("-rf / is just text\nline 2"), "--message-file=-", "abc-123"}
 	if strings.Join(sends[1], " ") != strings.Join(want, " ") {
 		t.Fatalf("send args = %q, want %q", sends[1], want)
 	}
@@ -380,7 +380,7 @@ func TestSSHAnswerKinds(t *testing.T) {
 		case args[len(args)-1] == "--help":
 			return "", keyHelp, nil
 		case args[1] == "send":
-			return `{"success":false,"error":"session not found: abc","code":"NOT_FOUND"}`, "", exitErr(t)
+			return `{"success":false,"error":"session not found: abc","code":"NOT_FOUND"}`, "", exitCode(t, 2)
 		case args[3] == "s-gone":
 			return `{"success":false,"error":"send s-gone: unknown send","code":"NOT_FOUND"}`, "", exitErr(t)
 		}
