@@ -524,3 +524,34 @@ func TestRemoteChat_PausedWhileEmbedded(t *testing.T) {
 		t.Fatal("the chat engine stayed paused after leaving the embedded session")
 	}
 }
+
+// A held message that stays claimed (an earlier claim may have queued it)
+// can only leave the chat through d: it must not be refused as unfinished.
+func TestRemoteChat_DismissHeldMessage(t *testing.T) {
+	h, _ := buildRemoteChatHome(t, &chatFakeRemote{block: true})
+	h, _ = pressChat(t, h, "alt+c")
+	chatEngine(t, h).SetPaused(true)
+	store := chatStore(t, h, "run-1")
+	in, err := store.Add("refused twice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ { // two claims: the hold keeps it claimed
+		if _, err := store.Claim(in.ID, "other-tui", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			if _, err := store.Release(in.ID, "other-tui", true); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := store.Hold(in.ID, "other-tui", "muted"); err != nil {
+		t.Fatal(err)
+	}
+	h.remoteChatView.reload()
+	_, _ = pressChat(t, h, "tab", "d")
+	if intents, _ := store.List(); len(intents) != 0 {
+		t.Fatalf("d did not dismiss the held message: %+v", intents)
+	}
+}

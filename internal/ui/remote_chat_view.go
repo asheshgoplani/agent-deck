@@ -384,7 +384,7 @@ func (v *RemoteChatView) endEdit() {
 
 // updateList is a key on the message list: j/k move between your
 // messages, e edits and x cancels a message not sent yet, r retries a held
-// one, d dismisses a finished one, Tab or i returns to the composer.
+// one, d dismisses a finished or held one, Tab or i returns to the composer.
 func (v *RemoteChatView) updateList(k string) tea.Cmd {
 	switch k {
 	case "esc", "q":
@@ -442,8 +442,9 @@ func (v *RemoteChatView) updateList(k string) tea.Cmd {
 		if in == nil {
 			return nil
 		}
-		if !in.Final() {
-			v.notice = "Only a finished message can be dismissed"
+		if !in.Final() && in.Held == "" {
+			// A held message can be dismissed too: the user gives up on it.
+			v.notice = "Only a finished or held message can be dismissed"
 			return nil
 		}
 		if err := v.store.Dismiss(in.ID); err != nil {
