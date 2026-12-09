@@ -111,6 +111,7 @@ func handleSessionSend(profile string, args []string) {
 	noTag := fs.Bool("no-tag", false, "Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)")
 	requireInputPrompt := fs.Bool("require-input-prompt", false, "Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch")
 	sourceFlag := fs.String("source", "", sendSourceFlagHelp)
+	idempotencyKey := fs.String("idempotency-key", "", idempotencyKeyFlagHelp)
 	var images imageList
 	fs.Var(&images, "image", "Attach an image (repeatable): Claude Code and Gemini get @<copy under .agentdeck-images/>; Codex and other harnesses exit 2")
 
@@ -151,6 +152,10 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send")
 		fmt.Println("  fails with a reason, and a sender session gets the failure in its inbox.")
 		fmt.Println("  Exit 0 queued, 1 failed at once (e.g. target not running).")
+		fmt.Println("--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns")
+		fmt.Println("  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send")
+		fmt.Println("  ends. Retry a send whose reply was lost without typing it twice. The same key with another")
+		fmt.Println("  target or text is refused.")
 		fmt.Println("Claude-to-Claude sends start with [agent-deck from:<your session id>];")
 		fmt.Println("  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude")
 		fmt.Println("  sends include the same source id, but require an explicit session send reply.")
@@ -196,6 +201,14 @@ func handleSessionSend(profile string, args []string) {
 	if *deferIfBusy && *noWait {
 		out.Error("--defer-if-busy is incompatible with --no-wait", ErrCodeInvalidOperation)
 		exitCLI(1)
+	}
+
+	if *idempotencyKey != "" {
+		queued := *queue || (*jsonOutput && !*wait && !*stream && !*draft && !*deferIfBusy && !*noWait)
+		if msg := idempotencyKeyError(*idempotencyKey, queued && !*queueWorker, len(images) > 0); msg != "" {
+			out.Error(msg, ErrCodeInvalidOperation)
+			exitCLI(2)
+		}
 	}
 
 	sessionRef := remaining[0]
@@ -327,7 +340,7 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, out) // exits on failure
+			queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) // exits on failure
 			recordSent()
 			fire.record(triggers.OutcomeQueued)
 			return

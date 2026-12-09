@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -156,7 +157,7 @@ func ledgerQueuedSend(r *sendqueue.Record, inboxOwned bool) {
 
 // queueSend records the send and hands it to the target's worker. It never
 // types anything itself; it returns at once.
-func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, out *CLIOutput) {
+func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey string, out *CLIOutput) {
 	now := time.Now()
 	status := "unknown"
 	s := sendqueue.Send{
@@ -171,10 +172,32 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	if session.IsClaudeCompatible(inst.Tool) {
 		s.ClaudeSessionID = inst.ClaudeSessionID
 	}
-	rec, err := sendqueue.Enqueue(profile, sendQueueDir(storage), s, now)
+	var rec *sendqueue.Record
+	var err error
+	replay := false
+	if idempotencyKey != "" {
+		s.Key = sendIdempotencyKeyPrefix + idempotencyKey
+		var created bool
+		rec, created, err = sendqueue.EnqueueOnce(profile, sendQueueDir(storage), s, now)
+		if err == nil && !created {
+			if rec.SessionID != s.SessionID || rec.Message != s.Message {
+				// Never hand back another send's record (or its text): the
+				// caller reused a key for a different intent.
+				out.Error("idempotency key already used for a different send (another target or text); use a new key", ErrCodeInvalidOperation)
+				exitCLI(1)
+			}
+			replay = true
+		}
+	} else {
+		rec, err = sendqueue.Enqueue(profile, sendQueueDir(storage), s, now)
+	}
 	if err != nil {
 		out.Error(fmt.Sprintf("cannot queue send: %v", err), ErrCodeInvalidOperation)
 		exitCLI(1)
+	}
+	if replay {
+		replayQueuedSend(profile, rec, tagged, out)
+		return
 	}
 	if rec.State == sendqueue.StateFailed {
 		out.ErrorWithData(fmt.Sprintf("send %s failed: %s", rec.SendID, rec.Reason), ErrCodeDeliveryFailed, queuedSendFields(rec))
@@ -192,6 +215,59 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	summary := fmt.Sprintf("Queued %s for '%s' (%s)", rec.SendID, inst.Title, status)
 	out.Success(summary, fields)
 	out.QuietNotice(summary + "; not delivered yet, see session send-status")
+}
+
+// sendIdempotencyKeyPrefix keeps the keys callers pass to
+// `session send --idempotency-key` apart from the keys agent-deck queues
+// under itself (watcher deliveries), which share the queue's key index.
+const sendIdempotencyKeyPrefix = "send:"
+
+// maxIdempotencyKeyLen bounds a caller's key; a UUID or ULID fits easily.
+const maxIdempotencyKeyLen = 128
+
+// idempotencyKeyPattern is the key alphabet: no whitespace, no path
+// separators, and no leading '-', so a key can never read as an option on a
+// remote command line.
+var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
+
+const idempotencyKeyFlagHelp = "Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target or text is refused. 1-128 chars of A-Z a-z 0-9 . _ : -"
+
+// idempotencyKeyError reports why --idempotency-key cannot be used, or "".
+// queued says the send goes through the durable queue (--queue, or --json
+// on its own); the key means nothing to a synchronous send. An image is
+// copied anew on every call, so a repeat would never carry the same text.
+func idempotencyKeyError(key string, queued, images bool) string {
+	switch {
+	case len(key) > maxIdempotencyKeyLen || !idempotencyKeyPattern.MatchString(key):
+		return fmt.Sprintf("invalid --idempotency-key: use 1-%d characters of A-Z a-z 0-9 . _ : - (not starting with a symbol)", maxIdempotencyKeyLen)
+	case !queued:
+		return "--idempotency-key needs a queued send: add --queue (or use --json without --wait, --stream, --draft, --no-wait, --defer-if-busy)"
+	case images:
+		return "--idempotency-key cannot be combined with --image"
+	}
+	return ""
+}
+
+// replayQueuedSend answers a repeat of an idempotent send with the record
+// the first call queued. Nothing is queued or typed; a worker is kicked
+// for a record still pending (a no-op when one is running), so a retry
+// after a lost reply also restarts delivery that a reboot interrupted.
+func replayQueuedSend(profile string, rec *sendqueue.Record, tagged bool, out *CLIOutput) {
+	fields := queuedSendFields(rec)
+	fields["tagged"] = tagged
+	fields["idempotent_replay"] = true
+	if rec.State == sendqueue.StateFailed {
+		out.ErrorWithData(fmt.Sprintf("send %s failed: %s", rec.SendID, rec.Reason), ErrCodeDeliveryFailed, fields)
+		exitCLI(1)
+	}
+	if !rec.Final() {
+		if err := sendqueue.SpawnWorker(profile, rec.SessionID); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not start the delivery worker yet: %v\n", err)
+		}
+	}
+	summary := fmt.Sprintf("Already queued as %s (%s); nothing queued again", rec.SendID, rec.State)
+	out.Success(summary, fields)
+	out.QuietNotice(summary + "; see session send-status")
 }
 
 // queuedSendFields is the immediate --json reply for a queued send: the
