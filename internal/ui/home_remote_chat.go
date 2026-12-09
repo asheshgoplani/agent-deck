@@ -117,11 +117,21 @@ func (h *Home) remoteChatEntryFor(remoteName, sessionID string) (*remoteChatEntr
 	if err != nil {
 		return nil, fmt.Errorf("resolving the profile directory: %w", err)
 	}
-	store, err := remotechat.Open(profileDir, key)
+	// [remote] chat_cache_rows and chat_retain_days; the defaults when the
+	// config cannot be read.
+	var settings session.RemoteAttachSettings
+	if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil {
+		settings = cfg.Remote
+	}
+	store, err := remotechat.Open(profileDir, key, remotechat.WithMaxRows(settings.ChatCacheRowsOrDefault()))
 	if err != nil {
 		return nil, fmt.Errorf("opening the local chat store: %w", err)
 	}
-	e := &remoteChatEntry{store: store, engine: remotechat.Start(store, remote, h.remoteChatEngineOpts)}
+	opts := h.remoteChatEngineOpts
+	if opts.Retain == 0 {
+		opts.Retain = settings.ChatRetainOrDefault()
+	}
+	e := &remoteChatEntry{store: store, engine: remotechat.Start(store, remote, opts)}
 	if rc.engines == nil {
 		rc.engines = map[remotechat.Key]*remoteChatEntry{}
 	}

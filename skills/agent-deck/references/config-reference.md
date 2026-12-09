@@ -1435,6 +1435,21 @@ goal setting and applies whether or not `budgets.enforce` is on.
 These keys are also readable and settable with `agent-deck config get|set costs.budgets.enforce` and `costs.run_budget.<key>`.
 The values above are the prime-agent defaults for short autonomous runs; long goals want larger caps.
 
+## [remote] Chat mode
+
+How much the TUI's Chat mode for remote sessions (`alt+c` on a remote session row) keeps on this machine, per chat, under the profile directory (`<profile dir>/remotechat/<remote>/<remote profile>/<session>`).
+
+```toml
+[remote]
+chat_cache_rows = 2000
+chat_retain_days = 7
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `chat_cache_rows` | int | `2000` | Transcript rows cached per chat; the oldest are dropped first. Kept within 100 to 20000; 0 or less means the default. `agent-deck remote clear-chat-cache <name> [session]` drops the cache. |
+| `chat_retain_days` | int | `7` | Days a finished outgoing message (delivered, failed, cancelled, or uncertain: never sent again on its own) stays in a chat's local outbox; `d` in the chat removes one at once. Kept within 1 to 365; 0 or less means the default. Unsent and in-flight messages are never dropped. |
+
 ## [remotes.<name>] Talkback
 
 Remotes are added with `agent-deck remote add <name> <user@host>`; this key makes the notify-daemon pull a remote's child records on its own instead of waiting for a conductor to run `agent-deck remote drain`.
