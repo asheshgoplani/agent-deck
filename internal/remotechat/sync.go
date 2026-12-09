@@ -98,6 +98,10 @@ type Status struct {
 	Following bool
 	// Err is the last error worth showing, "" when the last calls worked.
 	Err string
+	// Unsupported is set while the last remote call of either loop failed
+	// with ErrUnsupported: the remote's agent-deck is too old for Chat mode,
+	// so the view explains that and offers Terminal instead.
+	Unsupported bool
 }
 
 // EngineOptions tune an Engine; zero values take the defaults.
@@ -177,8 +181,9 @@ type Engine struct {
 	kick    chan struct{}
 	changed chan struct{}
 
-	tail    int // the first read's --tail; rowsLoop only
-	applied int // follow batches applied; rowsLoop only
+	tail     int                  // the first read's --tail; rowsLoop only
+	notFound map[string]time.Time // intent id -> first NOT_FOUND; outboxLoop only
+	applied  int                  // follow batches applied; rowsLoop only
 
 	mu        sync.Mutex
 	status    Status
@@ -187,6 +192,8 @@ type Engine struct {
 	sendErr   string
 	rowsDown  bool
 	sendDown  bool
+	rowsOld   bool // the rows loop's last error was ErrUnsupported
+	sendOld   bool // the outbox loop's last error was ErrUnsupported
 	closeOnce sync.Once
 }
 
@@ -195,7 +202,7 @@ func Start(store *Store, remote Remote, opts EngineOptions) *Engine {
 	opts.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		store: store, remote: remote, opts: opts, cancel: cancel, tail: opts.Tail,
+		store: store, remote: remote, opts: opts, cancel: cancel, tail: opts.Tail, notFound: map[string]time.Time{},
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	e.refreshCounts()
@@ -270,15 +277,17 @@ func (e *Engine) report(rows bool, err error, transport bool) {
 		// a status line.
 		msg = runewidth.Truncate(termtext.CleanField(err.Error()), maxStatusErr, "…")
 	}
+	old := errors.Is(err, ErrUnsupported)
 	if rows {
-		e.rowsErr, e.rowsDown = msg, err != nil && transport
+		e.rowsErr, e.rowsDown, e.rowsOld = msg, err != nil && transport, old
 		if err == nil {
 			e.status.LastSync = e.store.now()
 		}
 	} else {
-		e.sendErr, e.sendDown = msg, err != nil && transport
+		e.sendErr, e.sendDown, e.sendOld = msg, err != nil && transport, old
 	}
 	e.status.Offline = e.rowsDown || e.sendDown
+	e.status.Unsupported = e.rowsOld || e.sendOld
 	switch {
 	case e.rowsErr != "" && e.sendErr != "" && e.rowsErr != e.sendErr:
 		e.status.Err = runewidth.Truncate(e.rowsErr+"; "+e.sendErr, maxStatusErr, "…")
@@ -352,11 +361,12 @@ var errRemoteAnswer = errors.New("remote answered")
 // and a backoff wait before the next follow.
 func (e *Engine) rowsLoop(ctx context.Context) {
 	var wait time.Duration
-	// stall grows while the stream delivers nothing (it fails at once, or
-	// the remote keeps asking for a resync) and resets once it delivers.
-	var stall time.Duration
-	var noFollowUntil time.Time
-	lastResync := false
+	// followStall spaces follow attempts while the stream fails without
+	// delivering (the poll keeps its own pace meanwhile); it resets once a
+	// stream delivers. resyncStall spaces resyncs that come close together
+	// (within twice BackoffMax), whatever the stream delivered between them.
+	var followStall, resyncStall time.Duration
+	var noFollowUntil, followAt, lastResyncAt time.Time
 	for ctx.Err() == nil {
 		_, cursor, err := e.store.Rows()
 		if err != nil {
@@ -380,13 +390,13 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 			}
 		} else {
 			err = ErrUnsupported
-			following := time.Now().After(noFollowUntil)
+			following := time.Now().After(noFollowUntil) && time.Now().After(followAt)
 			if following {
 				applied := e.applied
 				err = e.follow(ctx, cursor)
 				if e.applied != applied {
 					// The stream delivered: it is healthy again.
-					lastResync, stall = false, 0
+					followStall = 0
 				}
 			}
 			if ctx.Err() != nil {
@@ -398,22 +408,20 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 				noFollowUntil = time.Now().Add(e.opts.FollowRetry)
 			}
 			if err != nil && !errors.Is(err, ErrResync) {
-				// The stream failed or there is none: poll once so the cache
-				// still moves. A poll that worked waits before the next
-				// stream: Poll without follow, a growing stall after a
-				// stream that failed without delivering. A failed poll backs
-				// off below.
+				// The stream failed, there is none, or it is not due yet:
+				// poll once so the cache still moves, then wait Poll. A
+				// stream that failed without delivering is tried again only
+				// after followStall. A failed poll backs off below.
 				streamErr := err
 				err = e.read(ctx, cursor, false)
 				if err == nil {
 					wait = 0
-					d := e.opts.Poll
 					if following && !errors.Is(streamErr, ErrUnsupported) {
-						stall = e.backoff(stall)
-						d = max(d, stall)
+						followStall = e.backoff(followStall)
+						followAt = time.Now().Add(followStall)
 						e.report(true, streamErr, false)
 					}
-					if !sleep(ctx, d, nil) {
+					if !sleep(ctx, e.opts.Poll, nil) {
 						return
 					}
 					continue
@@ -423,16 +431,20 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 		if errors.Is(err, ErrResync) {
 			if cerr := e.store.ClearCache(); cerr != nil {
 				err = cerr
-			} else if !lastResync {
-				lastResync = true
-				wait = 0
-				continue
 			} else {
-				// A resync right after a resync: the remote keeps asking.
-				// Read again after a wait that grows until it delivers.
-				stall = e.backoff(stall)
+				now := time.Now()
+				near := !lastResyncAt.IsZero() && now.Sub(lastResyncAt) <= 2*e.opts.BackoffMax
+				lastResyncAt = now
+				if !near {
+					// A rare resync: read again at once.
+					resyncStall, wait = 0, 0
+					continue
+				}
+				// Resyncs close together: the remote keeps asking. Read
+				// again after a wait that grows.
+				resyncStall = e.backoff(resyncStall)
 				e.report(true, fmt.Errorf("remotechat: the remote keeps asking for a resync: %w", errRemoteAnswer), false)
-				if !sleep(ctx, stall, nil) {
+				if !sleep(ctx, resyncStall, nil) {
 					return
 				}
 				continue
@@ -695,10 +707,25 @@ func (e *Engine) mirror(ctx context.Context) (tracking bool, err error) {
 		if ctx.Err() != nil {
 			return true, nil
 		}
-		if errors.Is(serr, ErrSendGone) && pastRetention(in, e.store.now()) {
-			// Past the remote's retention: nothing more will be known. A
-			// younger send's NOT_FOUND is the remote's read trouble.
+		if errors.Is(serr, ErrSendGone) {
+			// Past the remote's retention, or answered NOT_FOUND for
+			// notFoundGrace: nothing more will be known. Before that it may
+			// be the remote's read trouble: keep tracking it without
+			// holding up the others.
+			now := e.store.now()
+			first, seen := e.notFound[in.ID]
+			if !seen {
+				first = now
+				e.notFound[in.ID] = now
+			}
+			if !pastRetention(in, now) && now.Sub(first) <= notFoundGrace {
+				tracking = true
+				continue
+			}
+			delete(e.notFound, in.ID)
 			st, serr = RemoteStatus{State: StateExpired, Reason: "the remote no longer keeps this send"}, nil
+		} else if serr == nil {
+			delete(e.notFound, in.ID)
 		}
 		if serr != nil {
 			tracking = true
@@ -730,6 +757,10 @@ func (e *Engine) mirror(ctx context.Context) (tracking bool, err error) {
 	}
 	return tracking, err
 }
+
+// notFoundGrace is how long a young send may answer NOT_FOUND before it
+// counts as expired.
+const notFoundGrace = 10 * time.Minute
 
 // pastRetention reports a send older than the remote keeps its records.
 func pastRetention(in *Intent, now time.Time) bool {

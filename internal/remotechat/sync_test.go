@@ -17,29 +17,30 @@ import (
 // fakeRemote is an owner host in memory: a timeline, a follow stream fed
 // by the test, and a send queue that honours idempotency keys.
 type fakeRemote struct {
-	mu         sync.Mutex
-	timelines  []Page // answers to Timeline, in order; the last one repeats
-	tlCalls    []string
-	tlTails    []int
-	tlErr      error
-	tlTooBig   int              // tail reads above this answer an oversized error (0: off)
-	resyncs    int              // the next N follows answer resync_required at once
-	refuse     map[string]error // key -> definitive refusal, nothing queued
-	statusErr  map[string]error // send_id -> SendStatus error
-	follow     chan json.RawMessage
-	followErr  error
-	sends      map[string]string // key -> send_id
-	texts      map[string]string // send_id -> text
-	sendCalls  []string          // keys, in call order
-	loseReply  int               // the next N sends are queued but answer a transport error
-	sendErr    error
-	status     map[string]RemoteStatus
-	inFlight   atomic.Int32
-	statusN    atomic.Int32
-	statusErrN atomic.Int32
-	followN    atomic.Int32
-	afterStop  atomic.Int32
-	stopped    atomic.Bool
+	mu              sync.Mutex
+	timelines       []Page // answers to Timeline, in order; the last one repeats
+	tlCalls         []string
+	tlTails         []int
+	tlErr           error
+	tlTooBig        int              // tail reads above this answer an oversized error (0: off)
+	resyncs         int              // the next N follows answer resync_required at once
+	batchThenResync bool             // every follow delivers one batch, then resync_required
+	refuse          map[string]error // key -> definitive refusal, nothing queued
+	statusErr       map[string]error // send_id -> SendStatus error
+	follow          chan json.RawMessage
+	followErr       error
+	sends           map[string]string // key -> send_id
+	texts           map[string]string // send_id -> text
+	sendCalls       []string          // keys, in call order
+	loseReply       int               // the next N sends are queued but answer a transport error
+	sendErr         error
+	status          map[string]RemoteStatus
+	inFlight        atomic.Int32
+	statusN         atomic.Int32
+	statusErrN      atomic.Int32
+	followN         atomic.Int32
+	afterStop       atomic.Int32
+	stopped         atomic.Bool
 }
 
 func newFakeRemote() *fakeRemote {
@@ -94,6 +95,12 @@ func (f *fakeRemote) Follow(ctx context.Context, session, after string, fn func(
 		return ferr
 	}
 	if resync {
+		return fn(json.RawMessage(`{"frame":"resync_required","reason":"source_replaced"}`))
+	}
+	if f.batchThenResync {
+		if err := fn(json.RawMessage(`{"frame":"row","row":{"id":"x","kind":"user"},"cursor":"cx"}`)); err != nil {
+			return err
+		}
 		return fn(json.RawMessage(`{"frame":"resync_required","reason":"source_replaced"}`))
 	}
 	for {

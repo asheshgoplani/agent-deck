@@ -320,7 +320,9 @@ func TestEngineNotFoundYoungSendKeepsTracking(t *testing.T) {
 	f.mu.Lock()
 	f.statusErr[x.SendID] = fmt.Errorf("remote: send %s: unknown send: %w", x.SendID, ErrSendGone)
 	f.mu.Unlock()
-	waitFor(t, "a status error", func() bool { return e.Status().Err != "" })
+	// Polled again and again without ending it (and, since the stage 4
+	// follow-up, without pinning an error on the others).
+	waitFor(t, "a polled a few times", func() bool { return f.statusErrN.Load() >= 3 })
 	if y, _ := s.Get(a.ID); y.RemoteState == StateExpired || y.Final() {
 		t.Fatalf("a young send was expired: %+v", y)
 	}

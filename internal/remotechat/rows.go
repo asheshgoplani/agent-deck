@@ -428,7 +428,8 @@ func mergeRow(r, u row) (row, bool) {
 // trimmed.
 const landedGrace = time.Minute
 
-// trimmedSkew allows for the remote's clock running behind this one.
+// trimmedSkew allows for the remote's clock running ahead of this one
+// (its row ts later than the local time the intent was written).
 const trimmedSkew = 10 * time.Minute
 
 // trimmed reports a landed intent whose row was trimmed from the cache:
@@ -506,10 +507,39 @@ func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Messag
 			continue
 		}
 		in := pending[i]
-		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(updated, oldest, in) {
+		landed := in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed"
+		if landed && trimmed(updated, oldest, in) {
+			continue
+		}
+		if landed {
+			// Landed, but its row is not cached (a slash command lands as
+			// a command row): place it at its time among the rows, not
+			// after all of them.
+			out = insertByTime(out, Message{Intent: &in}, parseStamp(in.CreatedAt))
 			continue
 		}
 		out = append(out, Message{Intent: &in})
 	}
 	return out
+}
+
+// insertByTime puts m before the first row message later than t (the
+// remote's row ts against a local time: a skew only moves it a little).
+func insertByTime(out []Message, m Message, t time.Time) []Message {
+	if t.IsZero() {
+		return append(out, m)
+	}
+	for i := range out {
+		if out[i].Row == nil {
+			continue
+		}
+		var r row
+		if json.Unmarshal(out[i].Row, &r) != nil {
+			continue
+		}
+		if rt := rowTime(r); !rt.IsZero() && rt.After(t) {
+			return append(out[:i], append([]Message{m}, out[i:]...)...)
+		}
+	}
+	return append(out, m)
 }

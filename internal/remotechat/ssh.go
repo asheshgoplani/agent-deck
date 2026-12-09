@@ -319,7 +319,8 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 		Settled     bool   `json:"settled"`
 		Error       string `json:"error"`
 	}
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &ans); err == nil && ans.SendID != "" {
+	parseErr := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &ans)
+	if parseErr == nil && ans.SendID != "" {
 		if !sendIDRE.MatchString(ans.SendID) {
 			return SendReply{}, fmt.Errorf("remotechat: the remote answered an invalid send_id: %w", errRemoteAnswer)
 		}
@@ -329,9 +330,14 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 		}
 		return reply, nil
 	}
+	if runErr == nil && parseErr != nil {
+		// Exit 0 with output that is not the answer (stray output, a cut
+		// answer): the remote may have queued it, so retry under the key.
+		return SendReply{}, fmt.Errorf("remotechat: parse the remote send answer: %w", errRemoteAnswer)
+	}
 	if runErr == nil {
-		// Success without a send_id (a muted send): retrying would get
-		// the same answer.
+		// A JSON success without a send_id (a muted send): retrying would
+		// get the same answer.
 		return SendReply{}, fmt.Errorf("remotechat: the remote send answered no send_id: %w", ErrNoSendID)
 	}
 	err := answerError(out, errOut, runErr)
@@ -344,13 +350,14 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 		// Only answered when a send is already recorded under this key
 		// with other text, target or options: something was queued.
 		return SendReply{}, fmt.Errorf("%w: %s", ErrKeyConflict, re.msg)
-	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2:
+	case errors.As(runErr, &exitErr) && exitErr.ExitCode() == 2, re.code == "BUDGET_EXCEEDED":
 		// Exit 2 is the CLI's usage class (no such session, a refused
-		// option, a cut message), checked before anything is queued.
+		// option, a cut message), checked before anything is queued; the
+		// send budget refuses before queueing too. Retrying gets the same.
 		return SendReply{}, fmt.Errorf("%w: %s", ErrRefused, re.msg)
 	}
 	// Any other JSON error without a send_id (a busy state database, a
-	// target not running) may pass: retried under the same key.
+	// key-lookup read error) may pass: retried under the same key.
 	return SendReply{}, err
 }
 
