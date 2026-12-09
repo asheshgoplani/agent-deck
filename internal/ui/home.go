@@ -6565,8 +6565,8 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// The quick local title filter; Tab from it reaches Recall, and G
 		// opens Recall directly.
 		h.search.SetScopedGroup("")
-		h.refreshSearchItems()
 		h.search.Show()
+		h.refreshSearchItems()
 		return h, nil
 
 	case "?":

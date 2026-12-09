@@ -203,21 +203,143 @@ func TestSearchRemote_LocalEnterUnchanged(t *testing.T) {
 	}
 }
 
-// Results stay grouped by remote in name order with a query too: ranking is
-// per remote, so an exact match on a later remote never jumps ahead of an
-// earlier remote's fuzzy match.
-func TestSearchRemote_ResultsKeepRemoteNameOrder(t *testing.T) {
-	h := buildSearchRemoteHome(t, true)
-	h.remoteSessionsMu.Lock()
-	h.remoteSessions = map[string][]session.RemoteSessionInfo{
-		"zeta":  {{ID: "z1", Title: "deploy", Status: "idle", Tool: "claude"}},
-		"alpha": {{ID: "a1", Title: "deplox", Status: "idle", Tool: "claude"}, {ID: "a2", Title: "deploy", Status: "idle", Tool: "claude"}},
+// One ranking for local and remote results: a closer match comes first
+// wherever it lives, and equal matches keep local first, then remote-name
+// order, so an exact remote title is not pushed below weak local matches.
+func TestSearchRemote_RankByMatchAcrossLocalAndRemote(t *testing.T) {
+	tests := []struct {
+		name    string
+		locals  map[string]string // local id -> new title
+		remotes map[string][]session.RemoteSessionInfo
+		want    []string
+	}{
+		{"equal matches keep remote-name order", nil,
+			map[string][]session.RemoteSessionInfo{
+				"zeta":  {{ID: "z1", Title: "deploy", Status: "idle", Tool: "claude"}},
+				"alpha": {{ID: "a1", Title: "deplox", Status: "idle", Tool: "claude"}, {ID: "a2", Title: "deploy", Status: "idle", Tool: "claude"}},
+			},
+			[]string{"alpha/a2", "zeta/z1", "alpha/a1"}},
+		{"exact remote above weak local, local first among equals",
+			map[string]string{"a1": "deplox", "b1": "deploy"},
+			map[string][]session.RemoteSessionInfo{
+				"zeta":  {{ID: "z1", Title: "deploy", Status: "idle", Tool: "claude"}},
+				"alpha": {{ID: "r1", Title: "deplxy", Status: "idle", Tool: "claude"}},
+			},
+			[]string{"b1", "zeta/z1", "a1", "alpha/r1"}},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := buildSearchRemoteHome(t, true)
+			for _, inst := range h.instances {
+				inst.ID = inst.Title
+				if title, ok := tt.locals[inst.ID]; ok {
+					inst.Title = title
+				}
+			}
+			h.remoteSessionsMu.Lock()
+			h.remoteSessions = tt.remotes
+			h.remoteSessionsMu.Unlock()
+			openSearch(h, "deploy")
+			if got := searchResultIDs(h.search); strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Fatalf("results %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The status words find the remote sessions the tree's status filter shows
+// for the same status (remoteMatchesStatus), a status the TUI has no glyph
+// for ("starting") included.
+func TestSearchRemote_StatusWordsMatchTreeStatusFilter(t *testing.T) {
+	h := buildSearchRemoteHome(t, true)
+	remotes := []session.RemoteSessionInfo{
+		{ID: "start-1", Title: "start-1", Status: "starting", Tool: "claude"},
+		{ID: "wait-1", Title: "wait-1", Status: "waiting", Tool: "claude"},
+		{ID: "run-1", Title: "run-1", Status: "running", Tool: "claude"},
+		{ID: "idle-1", Title: "idle-1", Status: "idle", Tool: "claude"},
+		{ID: "err-1", Title: "err-1", Status: "error", Tool: "claude"},
+		{ID: "stop-1", Title: "stop-1", Status: "stopped", Tool: "claude"},
+	}
+	h.remoteSessionsMu.Lock()
+	h.remoteSessions = map[string][]session.RemoteSessionInfo{"dev": remotes}
 	h.remoteSessionsMu.Unlock()
-	openSearch(h, "deploy")
-	want := []string{"alpha/a2", "alpha/a1", "zeta/z1"}
-	if got := searchResultIDs(h.search); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("results %v, want %v", got, want)
+	for _, word := range []string{"waiting", "running", "idle", "error", "stopped"} {
+		var want []string
+		for _, rs := range remotes {
+			if h.remoteMatchesStatus(session.Status(word), rs) {
+				want = append(want, "dev/"+rs.ID)
+			}
+		}
+		openSearch(h, word)
+		var got []string
+		for _, id := range searchResultIDs(h.search) {
+			if strings.HasPrefix(id, "dev/") {
+				got = append(got, id)
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%q: remote results %v, the status filter shows %v", word, got, want)
+		}
+		h.handleSearchKey(tea.KeyMsg{Type: tea.KeyEsc})
+	}
+}
+
+// A remote change while `/` is open (a poll, or an action patching or
+// dropping a row) refills the remote results: renames show, deleted
+// sessions leave, the query stays and the cursor stays on a result.
+func TestSearchRemote_OpenOverlayFollowsRemoteChanges(t *testing.T) {
+	h := buildSearchRemoteHome(t, true)
+	openSearch(h, "")
+	selectSearchResult(t, h.search, "dev/api-1")
+
+	h.patchRemoteSession("dev", "api-1", func(rs *session.RemoteSessionInfo) { rs.Title = "api-renamed" })
+	if _, rs, ok := h.search.SelectedRemote(); !ok || rs.Title != "api-renamed" {
+		t.Fatalf("selected %+v (remote %v) after a rename, want api-1 titled api-renamed", rs, ok)
+	}
+
+	h.dropRemoteSession("dev", "api-1")
+	got := searchResultIDs(h.search)
+	if strings.Contains(strings.Join(got, ","), "dev/api-1") {
+		t.Fatalf("dropped session still listed: %v", got)
+	}
+	if h.search.cursor < 0 || h.search.cursor >= len(got) {
+		t.Fatalf("cursor %d outside the %d results", h.search.cursor, len(got))
+	}
+
+	h.search.input.SetValue("run")
+	h.search.updateResults()
+	h.applyRemoteFetch(remoteSessionsFetchedMsg{sessions: map[string][]session.RemoteSessionInfo{
+		"dev": {{ID: "run-1", Title: "run-2", Group: "work", Status: "running", Tool: "claude", RemoteName: "dev"}},
+	}})
+	if v := h.search.input.Value(); v != "run" {
+		t.Fatalf("query %q after a poll, want run", v)
+	}
+	if _, rs, ok := h.search.SelectedRemote(); !ok || rs.Title != "run-2" {
+		t.Fatalf("selected %+v (remote %v) after a poll, want run-1 titled run-2", rs, ok)
+	}
+}
+
+// Remote stand-ins exist only while the overlay is open: a reload with it
+// closed builds none, and closing it drops the last opening's.
+func TestSearchRemote_ClosedOverlayBuildsNoRemoteItems(t *testing.T) {
+	h := buildSearchRemoteHome(t, true)
+	h.refreshSearchItems()
+	if n := len(h.search.remoteRefs); n != 0 {
+		t.Fatalf("%d remote stand-ins built with the overlay closed", n)
+	}
+	openSearch(h, "")
+	if len(h.search.remoteRefs) == 0 {
+		t.Fatal("precondition: / lists remote results")
+	}
+	h.handleSearchKey(tea.KeyMsg{Type: tea.KeyEsc})
+	h.refreshSearchItems()
+	h.patchRemoteSession("dev", "api-1", func(rs *session.RemoteSessionInfo) { rs.Title = "api-renamed" })
+	if n := len(h.search.remoteRefs); n != 0 {
+		t.Fatalf("%d remote stand-ins kept after closing the overlay", n)
+	}
+	openSearch(h, "api-renamed")
+	if got := searchResultIDs(h.search); strings.Join(got, ",") != "dev/api-1" {
+		t.Fatalf("reopened results %v, want dev/api-1", got)
 	}
 }
 
