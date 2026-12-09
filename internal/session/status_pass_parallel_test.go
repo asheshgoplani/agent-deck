@@ -22,6 +22,16 @@ func parallelTestInstances(n int) []*Instance {
 // each index is visited exactly once, and no more than statusPassWorkersMax
 // run at a time.
 func TestForEachInstanceParallelOverlapsAndVisitsOnce(t *testing.T) {
+	// Pin the pool size: the production cap also follows GOMAXPROCS, which is
+	// 1 on a single-CPU runner and would make the pass inline.
+	prev := statusPassWorkers
+	statusPassWorkers = func(n int) int {
+		if n < statusPassParallelMin {
+			return 1
+		}
+		return min(n, statusPassWorkersMax)
+	}
+	t.Cleanup(func() { statusPassWorkers = prev })
 	instances := parallelTestInstances(100)
 	visits := make([]int32, len(instances))
 	var inflight, peak atomic.Int32
