@@ -20,6 +20,13 @@ type SessionPickerDialog struct {
 	sourceSession *session.Instance
 }
 
+// sessionPickerBaseWidth is the picker's width when its rows are short;
+// sessionPickerMaxWidth caps how wide it grows to fit a long session title.
+const (
+	sessionPickerBaseWidth = 44
+	sessionPickerMaxWidth  = 96
+)
+
 // NewSessionPickerDialog creates a new session picker dialog.
 func NewSessionPickerDialog() *SessionPickerDialog {
 	return &SessionPickerDialog{}
@@ -162,8 +169,9 @@ func (d *SessionPickerDialog) View() string {
 
 	content := strings.Join(lines, "\n")
 
-	// Dialog box
-	dialogWidth := fitDialogWidth(44, 30, d.width)
+	// Dialog box: as wide as its widest row (capped) so a descriptive
+	// session title does not wrap, then clamped to the terminal.
+	dialogWidth := fitDialogWidth(contentDialogWidth(sessionPickerBaseWidth, sessionPickerMaxWidth, lipgloss.Width(content)), 30, d.width)
 
 	box := DialogBoxStyle.
 		Width(dialogWidth).

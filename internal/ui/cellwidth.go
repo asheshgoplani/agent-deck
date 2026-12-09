@@ -361,6 +361,20 @@ func fitDialogWidth(preferred, minWidth, termWidth int) int {
 	return w
 }
 
+// dialogBoxHPadding is DialogBoxStyle's horizontal padding (2 cells a side).
+// lipgloss counts padding inside .Width(), so a DialogBoxStyle box of width w
+// leaves w-dialogBoxHPadding cells for its rows.
+const dialogBoxHPadding = 4
+
+// contentDialogWidth is the preferred width (for fitDialogWidth) of a
+// DialogBoxStyle list dialog whose widest row is contentWidth cells: wide
+// enough that the row does not wrap, never narrower than base and never wider
+// than maxWidth. A fixed preferred width wrapped ordinary group paths and
+// session titles even on a 160-column terminal.
+func contentDialogWidth(base, maxWidth, contentWidth int) int {
+	return min(max(base, contentWidth+dialogBoxHPadding), maxWidth)
+}
+
 // terminalTabWidth is the tab-stop interval every terminal we target uses: a
 // TAB advances the cursor to the next column that is a multiple of 8.
 const terminalTabWidth = 8
