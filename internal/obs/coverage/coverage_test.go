@@ -147,7 +147,7 @@ func TestCoverageMatrix(t *testing.T) {
 		"pi":          {X, X, T, T, X, T, T},
 		"opencode":    {S, S, T, T, S, N, N},
 		"antigravity": {X, X, N, N, X, N, N},
-		"kimi":        {X, X, N, N, X, N, N},
+		"kimi":        {X, X, T, T, X, N, N},
 		"cursor":      {X, X, N, N, X, N, N},
 		"copilot":     {P, P, N, N, P, N, N},
 		CustomHarness: {P, P, N, N, P, N, N},

@@ -26,7 +26,10 @@ type SyncResult struct {
 	SessionsScanned int
 	EventsImported  int
 	EventsSkipped   int
-	Errors          []string
+	// EventsRejected counts usage records refused as malformed (a negative,
+	// fractional or implausibly large token count).
+	EventsRejected int
+	Errors         []string
 }
 
 // SyncSession holds the info needed to locate a session's transcript.

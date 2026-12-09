@@ -41,7 +41,7 @@ table to paste between the markers.
 | `pi` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `opencode` | sse | sse | transcript | transcript | sse | none | none |
 | `antigravity` | exact | exact | none | none | exact | none | none |
-| `kimi` | exact | exact | none | none | exact | none | none |
+| `kimi` | exact | exact | transcript | transcript | exact | none | none |
 | `cursor` | exact | exact | none | none | exact | none | none |
 | `copilot` | pane | pane | none | none | pane | none | none |
 | `omp` | pane | pane | none | none | pane | none | none |
@@ -61,8 +61,25 @@ Notes:
 
 - Hermes and Pi cost depends on the provider: it is priced when the model is in the
   price table; otherwise the session shows tokens only and cost `n/a`.
-- Antigravity, Kimi, Cursor, Copilot and the other built-ins have no usage reader yet, so
-  tokens and cost are `n/a`.
+- Kimi tokens come from Kimi Code CLI's own usage records: every model request appends a
+  `usage.record` entry (`model`, and `usage` with `inputOther`, `output`,
+  `inputCacheRead`, `inputCacheCreation`) to the agent's journal at
+  `sessions/<workspace>/<session>/agents/<agent>/wire.jsonl` under the Kimi Code data dir
+  (`[kimi] config_dir`, else `$KIMI_CODE_HOME`, else `~/.kimi-code`). agent-deck reads the
+  journals of the Kimi session bound to each deck session, sub-agents included, read-only
+  and from where the last read stopped, in the background sync of the TUI or web server
+  and in `agent-deck costs sync`. Only the counts, the model and the record time are kept.
+  Cost is priced when the record's model is in the price table; otherwise the session
+  shows tokens with cost `n/a`. Records with a negative or implausible count are skipped
+  and counted as rejected. Only the Kimi session currently bound to the deck session is
+  read, a relative Kimi Code data dir is refused, and sandboxed or remote Kimi sessions,
+  whose data dir is not on this machine, are not read.
+- Antigravity and Cursor have no usage reader, so tokens and cost are `n/a`. The
+  Antigravity CLI keeps usage only in undocumented protobuf blobs inside its
+  per-conversation SQLite files. Cursor reports token usage only in the `result` event of
+  a headless `--print` run; its hook payloads and agent transcripts carry none, and
+  agent-deck runs Cursor's interactive agent. Copilot and the other pane-only built-ins
+  have no usage reader either.
 - Links and error kinds come from the transcript scan (`internal/obs/links`), which reads
   Claude, Codex, Gemini and Pi transcripts. No hook agent-deck installs carries an error
   kind, and the pane shows an error status at most, never a kind or count, so every other

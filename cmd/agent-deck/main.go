@@ -1452,7 +1452,7 @@ func main() {
 		if syncInterval > 0 {
 			syncCtx, syncCancel := context.WithCancel(context.Background())
 			defer syncCancel()
-			go costs.RunBackgroundSync(syncCtx, costStore, pricer, discoverClaudeCostRoots,
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, discoverClaudeCostRoots, session.GetKimiConfigDir,
 				time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
