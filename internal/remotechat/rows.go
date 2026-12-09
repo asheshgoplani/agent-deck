@@ -72,7 +72,16 @@ type Page struct {
 	Ops     []Op
 	Cursor  string
 	Reset   bool
+	// After is the cursor this page continues from ("" for a page that
+	// does not continue one). Apply refuses such a page with errCacheGone
+	// when the cache has no cursor any more (it was cleared meanwhile): it
+	// would rebuild the cache from the changes alone.
+	After string
 }
+
+// errCacheGone: the cache was cleared under a page that continues it; the
+// caller reads from scratch.
+var errCacheGone = errors.New("remotechat: the chat cache was cleared meanwhile")
 
 // Op is one follow frame: "row" (append or replace Row), "update" (merge
 // Row into the row with its id) or "remove" (drop ID).
@@ -224,6 +233,9 @@ func (s *Store) Apply(p Page) error {
 	if !p.Reset {
 		if rows, cursor, _, err = s.readCache(); err != nil {
 			return err
+		}
+		if p.After != "" && cursor == "" {
+			return errCacheGone
 		}
 	}
 	if p.Cursor != "" {
@@ -569,4 +581,10 @@ func (s *Store) dropMemo() {
 	s.memoMu.Lock()
 	s.memo = nil
 	s.memoMu.Unlock()
+}
+
+// hasCache reports whether the cache file is there (cheap: no read).
+func (s *Store) hasCache() bool {
+	_, err := os.Lstat(filepath.Join(s.dir, cacheFile))
+	return err == nil
 }

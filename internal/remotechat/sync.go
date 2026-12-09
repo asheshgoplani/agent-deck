@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
@@ -402,6 +403,9 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, errCacheGone) {
+				continue // cleared under the stream: read from scratch
+			}
 			if following && errors.Is(err, ErrUnsupported) {
 				// An owner without `recall follow` (or a probe that failed)
 				// is polled for FollowRetry, then follow is tried again.
@@ -453,7 +457,7 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err == nil {
+		if err == nil || errors.Is(err, errCacheGone) {
 			wait = 0
 			continue
 		}
@@ -484,7 +488,7 @@ func (e *Engine) read(ctx context.Context, since string, reset bool) error {
 	if err != nil {
 		return err
 	}
-	p.Reset = reset
+	p.Reset, p.After = reset, since
 	p = keepChatKinds(p)
 	if err := e.store.Apply(p); err != nil {
 		return err
@@ -501,6 +505,34 @@ func (e *Engine) follow(ctx context.Context, cursor string) error {
 	batchBytes := 0
 	e.setFollowing(true)
 	defer e.setFollowing(false)
+	// A quiet stream applies nothing, so a cache cleared under it (by
+	// `remote clear-chat-cache` in another process) would stay empty: check
+	// for the cache file every Poll and end the stream once it is gone.
+	// The watcher is joined before follow returns.
+	fctx, stop := context.WithCancel(ctx)
+	var gone atomic.Bool
+	var watch sync.WaitGroup
+	watch.Add(1)
+	go func() {
+		defer watch.Done()
+		t := time.NewTicker(e.opts.Poll)
+		defer t.Stop()
+		for {
+			select {
+			case <-fctx.Done():
+				return
+			case <-t.C:
+				if !e.store.hasCache() {
+					gone.Store(true)
+					stop()
+					return
+				}
+			}
+		}
+	}()
+	defer watch.Wait()
+	defer stop()
+	ctx = fctx
 	err := e.remote.Follow(ctx, e.store.Key().Session, cursor, func(frame json.RawMessage) error {
 		batch = append(batch, frame)
 		batchBytes += len(frame)
@@ -530,13 +562,18 @@ func (e *Engine) follow(ctx context.Context, cursor string) error {
 		if resync {
 			return ErrResync
 		}
+		p.After = cursor
 		if err := e.store.Apply(keepChatKinds(p)); err != nil {
 			return err
 		}
+		cursor = p.Cursor
 		e.applied++
 		e.report(true, nil, false)
 		return nil
 	})
+	if gone.Load() {
+		return errCacheGone
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
