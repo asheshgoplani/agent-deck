@@ -1415,7 +1415,7 @@ How it works:
   3. BEFORE anything is sent, the CLI shows a disclosure block with:
        - where it goes: a new discussion of its own in the Feedback category
          (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),
-         so only you and the maintainers are notified of replies,
+         so replies do not mail everyone who ever left feedback,
        - that it posts via the `gh` CLI under your GitHub account,
        - your GitHub username (as seen by `gh api user -q .login`),
        - the exact body that will be posted.

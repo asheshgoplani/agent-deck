@@ -1,8 +1,11 @@
 package feedback
 
 import (
+	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
 
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
@@ -57,7 +60,14 @@ func NewSender() *Sender {
 			return err
 		},
 		GhOutput: func(args ...string) ([]byte, error) {
-			return exec.Command("gh", args...).Output()
+			out, err := exec.Command("gh", args...).Output()
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
+					err = fmt.Errorf("%w: %s", err, firstLine(msg))
+				}
+			}
+			return out, err
 		},
 		BrowserCmd: func(url string) error {
 			var cmd *exec.Cmd
@@ -121,4 +131,13 @@ func (s *Sender) Send(version string, rating int, goos, goarch, comment string) 
 		_ = clipErr
 	}
 	return nil
+}
+
+// firstLine returns s up to its first line break, so a gh error stays one
+// line in the TUI.
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }

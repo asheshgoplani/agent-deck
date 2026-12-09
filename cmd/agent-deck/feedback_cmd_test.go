@@ -273,6 +273,14 @@ func TestFeedbackThreads_CategoryMissing_FallsBackToHub(t *testing.T) {
 	if !strings.Contains(stdout.String(), "Posted: https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-9") {
 		t.Errorf("stdout should name the hub comment\n---\n%s", stdout.String())
 	}
+	// The disclosure shown before 'y' must be true in this case too: a
+	// hub comment notifies everyone subscribed there (#679 honesty rule).
+	if !strings.Contains(stdout.String(), "which notifies everyone subscribed there") {
+		t.Errorf("disclosure must say the hub fallback notifies its subscribers\n---\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "only you and the maintainers") {
+		t.Errorf("disclosure must not promise a private audience\n---\n%s", stdout.String())
+	}
 }
 
 // ──────────────────────────────────────────────────────────────────

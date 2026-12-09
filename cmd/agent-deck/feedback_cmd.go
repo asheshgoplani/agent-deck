@@ -232,8 +232,9 @@ func renderFeedbackDisclosure(w io.Writer, body, title, login string) {
 func feedbackWhereNotes(title string) []string {
 	return []string{
 		"a new discussion titled \"" + title + "\" in the Feedback category;",
-		"only you and the maintainers are notified of replies",
-		"(a comment on " + feedback.HubURL + " until that category exists)",
+		"replies reach you and whoever joins your thread, not everyone who",
+		"ever left feedback (until that category exists it is a comment on",
+		feedback.HubURL + ", which notifies everyone subscribed there)",
 	}
 }
 
@@ -351,7 +352,7 @@ func printFeedbackHelp(w io.Writer) {
 	fmt.Fprintln(w, "  3. BEFORE anything is sent, the CLI shows a disclosure block with:")
 	fmt.Fprintln(w, "       - where it goes: a new discussion of its own in the Feedback category")
 	fmt.Fprintln(w, "         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),")
-	fmt.Fprintln(w, "         so only you and the maintainers are notified of replies,")
+	fmt.Fprintln(w, "         so replies do not mail everyone who ever left feedback,")
 	fmt.Fprintln(w, "       - that it posts via the `gh` CLI under your GitHub account,")
 	fmt.Fprintln(w, "       - your GitHub username (as seen by `gh api user -q .login`),")
 	fmt.Fprintln(w, "       - the exact body that will be posted.")

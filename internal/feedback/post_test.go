@@ -2,6 +2,7 @@ package feedback_test
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -141,6 +142,34 @@ func TestPost_IgnoresForeignURL(t *testing.T) {
 	res, err := f.sender().Post("1.16.44", 3, "linux", "amd64", "")
 	require.NoError(t, err)
 	require.Equal(t, "", res.URL)
+}
+
+// Only a plain discussion or discussion-comment URL of this repository is
+// shown; control, C1 and bidi characters from a broken gh are dropped.
+func TestPost_URLMustBeStrict(t *testing.T) {
+	for _, u := range []string{
+		"https://github.com/asheshgoplani/agent-deck/discussions/3601\a",
+		"https://github.com/asheshgoplani/agent-deck/discussions/3601\u009b2J",
+		"https://github.com/asheshgoplani/agent-deck/discussions/36\u202e01",
+		"https://github.com/asheshgoplani/agent-deck/discussions/x",
+		"https://github.com/asheshgoplani/agent-deck/discussions/3601?x=1",
+	} {
+		f := &fakeGh{lookupOut: lookupFound, createOut: `{"data":{"createDiscussion":{"discussion":{"url":` + strconv.Quote(u) + `}}}}`}
+		res, err := f.sender().Post("1.16.44", 3, "linux", "amd64", "")
+		require.NoError(t, err)
+		require.Equal(t, "", res.URL, "url %q must not be shown", u)
+	}
+}
+
+// Every gh call is pinned to github.com, so GH_HOST cannot send the post
+// to a same-named repository on another host.
+func TestPost_PinsGitHubHost(t *testing.T) {
+	f := &fakeGh{lookupOut: lookupFound, createOut: createOK}
+	_, err := f.sender().Post("1.16.44", 3, "linux", "amd64", "")
+	require.NoError(t, err)
+	for _, c := range f.calls {
+		require.Contains(t, strings.Join(c, " "), "--hostname github.com")
+	}
 }
 
 // The title is built only from the version, rating and OS: never from the

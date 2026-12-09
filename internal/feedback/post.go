@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -28,7 +29,9 @@ const (
 	// the fallback target.
 	HubURL = "https://github.com/asheshgoplani/agent-deck/discussions/600"
 
-	discussionsURLPrefix = "https://github.com/asheshgoplani/agent-deck/discussions/"
+	// ghHost pins every call to github.com, so a GH_HOST pointing at an
+	// enterprise host with a same-named repository cannot receive the post.
+	ghHost = "github.com"
 
 	lookupQuery  = `query($owner:String!,$name:String!,$slug:String!){repository(owner:$owner,name:$name){id discussionCategory(slug:$slug){id}}}`
 	createQuery  = `mutation($repo:ID!,$cat:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repo,categoryId:$cat,title:$title,body:$body}){discussion{url}}}`
@@ -36,6 +39,11 @@ const (
 
 	maxTitlePart = 32
 )
+
+// postedURL is the only URL shape shown to the user: a discussion or a
+// discussion comment of this repository. Anything else (including control
+// or bidi characters a broken gh could return) is dropped.
+var postedURL = regexp.MustCompile(`^https://github\.com/asheshgoplani/agent-deck/discussions/[0-9]+(#discussioncomment-[0-9]+)?$`)
 
 // PostResult says where a feedback post landed.
 type PostResult struct {
@@ -56,11 +64,11 @@ type PostResult struct {
 func (s *Sender) Post(version string, rating int, goos, goarch, comment string) (PostResult, error) {
 	run := s.GhOutput
 	if run == nil {
-		return PostResult{}, errors.New("feedback: gh runner is not set")
+		return PostResult{}, errors.New("gh runner is not set")
 	}
 	body := FormatComment(version, rating, goos, goarch, comment)
 
-	out, lookupErr := run("api", "graphql",
+	out, lookupErr := run("api", "graphql", "--hostname", ghHost,
 		"-f", "query="+lookupQuery,
 		"-f", "owner="+RepoOwner,
 		"-f", "name="+RepoName,
@@ -69,7 +77,7 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 	repoID, catID, missing, err := parseLookup(out)
 	if err != nil {
 		if lookupErr != nil {
-			return PostResult{}, fmt.Errorf("finding the feedback category: %w", lookupErr)
+			return PostResult{}, fmt.Errorf("finding the feedback category: %w (%v)", lookupErr, err)
 		}
 		return PostResult{}, fmt.Errorf("finding the feedback category: %w", err)
 	}
@@ -78,7 +86,7 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 	}
 
 	if missing {
-		out, err := run("api", "graphql",
+		out, err := run("api", "graphql", "--hostname", ghHost,
 			"-f", "query="+commentQuery,
 			"-f", "id="+DiscussionNodeID,
 			"-f", "body="+body,
@@ -97,7 +105,7 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 		return PostResult{URL: safeURL(r.Data.AddDiscussionComment.Comment.URL)}, nil
 	}
 
-	out, err = run("api", "graphql",
+	out, err = run("api", "graphql", "--hostname", ghHost,
 		"-f", "query="+createQuery,
 		"-f", "repo="+repoID,
 		"-f", "cat="+catID,
@@ -156,7 +164,7 @@ func parseLookup(out []byte) (repoID, catID string, missing bool, err error) {
 // safeURL returns u only when it points into this repository's
 // discussions; anything else is dropped rather than shown.
 func safeURL(u string) string {
-	if strings.HasPrefix(u, discussionsURLPrefix) && !strings.ContainsAny(u, " \t\r\n\x1b") {
+	if postedURL.MatchString(u) {
 		return u
 	}
 	return ""

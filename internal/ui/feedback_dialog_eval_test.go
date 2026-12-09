@@ -107,7 +107,7 @@ func TestEval_FeedbackCLI_and_TUI_HaveEquivalentDisclosure(t *testing.T) {
 	cliTokens := []string{
 		"posted publicly",
 		"feedback category",
-		"only you and the maintainers",
+		"not everyone who ever left feedback",
 		"gh",
 		"github account",
 	}
