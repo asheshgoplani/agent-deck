@@ -1,0 +1,215 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/bubbles/textinput"
+)
+
+// inputResizeCase is one text field of a dialog whose width follows the
+// terminal (setTextInputWidth). open builds the dialog at w x h and returns
+// its resize (SetSize), the field and the dialog's View.
+type inputResizeCase struct {
+	name string
+	open func(w, h int) (resize func(w, h int), ti *textinput.Model, view func() string)
+}
+
+func inputResizeCases() []inputResizeCase {
+	fork := func(field func(d *ForkDialog) *textinput.Model) func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+		return func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewForkDialog()
+			d.SetSize(w, h)
+			d.Show(scaleSessionName, "/nonexistent/probe-project", scaleGroupPath, nil, "")
+			return d.SetSize, field(d), d.View
+		}
+	}
+	newSession := func(field func(d *NewDialog) *textinput.Model) func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+		return func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewNewDialog()
+			d.SetDefaultTool("claude")
+			d.SetSize(w, h)
+			d.ShowInGroup("projects", "Projects", scaleProjectPath, nil, "")
+			return d.SetSize, field(d), d.View
+		}
+	}
+	groupCreate := func(field func(g *GroupDialog) *textinput.Model) func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+		return func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			g := NewGroupDialog()
+			g.SetSize(w, h)
+			g.ShowCreateWithContext("alpha", "alpha")
+			return g.SetSize, field(g), g.View
+		}
+	}
+	return []inputResizeCase{
+		{"fork name", fork(func(d *ForkDialog) *textinput.Model { return &d.nameInput })},
+		{"fork group", fork(func(d *ForkDialog) *textinput.Model { return &d.groupInput })},
+		{"edit session title", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewEditSessionDialog()
+			d.SetSize(w, h)
+			d.Show(sampleInstance())
+			return d.SetSize, &d.fields[0].input, d.View
+		}},
+		{"worktree finish target", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewWorktreeFinishDialog()
+			d.SetSize(w, h)
+			d.Show("s1", scaleSessionName, scaleBranch, "/srv/repo", "/srv/repo/.worktrees/x", "main")
+			return d.SetSize, &d.targetInput, d.View
+		}},
+		{"new session name", newSession(func(d *NewDialog) *textinput.Model { return &d.nameInput })},
+		{"new session path", newSession(func(d *NewDialog) *textinput.Model { return &d.pathInput })},
+		{"setup wizard config dir", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			wz := NewSetupWizard()
+			wz.SetSize(w, h)
+			wz.Show()
+			wz.currentStep = stepClaudeSettings
+			wz.claudeSettingsCursor = 2
+			wz.useDefaultConfigDir = false
+			return wz.SetSize, &wz.configDirInput, wz.View
+		}},
+		{"group create name", groupCreate(func(g *GroupDialog) *textinput.Model { return &g.nameInput })},
+		{"group create path", groupCreate(func(g *GroupDialog) *textinput.Model { return &g.pathInput })},
+		{"group rename", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			g := NewGroupDialog()
+			g.SetSize(w, h)
+			g.ShowRename("work/platform", "platform")
+			return g.SetSize, &g.nameInput, g.View
+		}},
+		{"rename session", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			g := NewGroupDialog()
+			g.SetSize(w, h)
+			g.ShowRenameSession("s1", scaleSessionName)
+			return g.SetSize, &g.nameInput, g.View
+		}},
+		{"zoxide query", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			z := NewZoxidePicker()
+			z.SetSize(w, h)
+			z.visible = true
+			z.results = []string{scaleProjectPath, "/srv/code/agent-deck"}
+			return z.SetSize, &z.queryInput, z.View
+		}},
+	}
+}
+
+// resizeValue is an n-character value whose every slice is distinct, so a
+// field showing the wrong window of it is told apart.
+func resizeValue(n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, "seg%03d/", i)
+	}
+	return b.String()[:n]
+}
+
+// boxRows is the rows of view from the first box's top border to its bottom
+// border.
+func boxRows(view string) []string {
+	rows := strings.Split(stripAnsi(view), "\n")
+	top, bottom := -1, -1
+	for i, row := range rows {
+		if top < 0 && strings.Contains(row, "╭") {
+			top = i
+		}
+		if top >= 0 && strings.Contains(row, "╰") {
+			bottom = i
+			break
+		}
+	}
+	if top < 0 || bottom < 0 {
+		return nil
+	}
+	return rows[top : bottom+1]
+}
+
+// Feedback item 1, round 3: a dialog's text fields follow its width, and
+// bubbles' textinput only recomputes the visible slice of a long value when
+// the cursor leaves it. Narrowing the terminal (200 -> 80 columns) with the
+// cursor at the start or middle of a long value kept the old, wide slice:
+// the field drew wider than its width and the dialog row wrapped. Widening
+// kept the old, narrow slice. A dialog resized while open must be
+// shaped like the same dialog opened at the new size, its fields showing a
+// full-width slice of the value around the cursor, with the value and the
+// cursor untouched.
+func TestDialogTextInputsRewindowOnResize(t *testing.T) {
+	isolateDialogFitHome(t)
+	type size struct{ w, h int }
+	transitions := []struct{ from, to size }{
+		{size{200, 50}, size{80, 24}},
+		{size{200, 50}, size{60, 15}},
+		{size{80, 24}, size{200, 50}},
+	}
+	cursors := []struct {
+		name string
+		pos  func(n int) int
+	}{
+		{"start", func(int) int { return 0 }},
+		{"middle", func(n int) int { return n / 2 }},
+		{"end", func(n int) int { return n }},
+	}
+	for _, tc := range inputResizeCases() {
+		_, probe, _ := tc.open(80, 24)
+		long := 150
+		if probe.CharLimit > 0 {
+			long = min(long, probe.CharLimit)
+		}
+		for _, n := range []int{45, long} {
+			value := resizeValue(n)
+			for _, cur := range cursors {
+				pos := cur.pos(n)
+				for _, tr := range transitions {
+					name := fmt.Sprintf("%s/len%d/cursor_%s/%dx%d_to_%dx%d", tc.name, n, cur.name, tr.from.w, tr.from.h, tr.to.w, tr.to.h)
+					t.Run(name, func(t *testing.T) {
+						resize, ti, view := tc.open(tr.from.w, tr.from.h)
+						ti.SetValue(value)
+						ti.SetCursor(pos)
+						_ = view()
+						resize(tr.to.w, tr.to.h)
+						got := view()
+
+						if ti.Value() != value {
+							t.Errorf("value changed on resize: got %q, want %q", ti.Value(), value)
+						}
+						if ti.Position() != pos {
+							t.Errorf("cursor moved on resize: at %d, want %d", ti.Position(), pos)
+						}
+						// The field draws its prompt, at most Width cells
+						// of text and the cursor cell.
+						if fw, limit := cellWidth(stripAnsi(ti.View())), cellWidth(ti.Prompt)+ti.Width+1; fw > limit {
+							t.Errorf("field draws %d cells, wider than its %d (width %d):\n%s", fw, limit, ti.Width, stripAnsi(got))
+						}
+						assertNoRowWiderThan(t, got, tr.to.w)
+
+						// The field shows one window of the value, holding
+						// the cursor and as wide as the field allows.
+						shown := strings.TrimRight(strings.TrimPrefix(stripAnsi(ti.View()), ti.Prompt), " ")
+						start := strings.Index(value, shown)
+						if start < 0 {
+							t.Fatalf("field shows %q, not one slice of the value", shown)
+						}
+						if pos < start || pos > start+len(shown) {
+							t.Errorf("cursor %d is outside the shown slice [%d,%d)", pos, start, start+len(shown))
+						}
+						if want := min(n, ti.Width); len(shown) < want {
+							t.Errorf("field shows %d of the value's characters, want at least %d (width %d): %q", len(shown), want, ti.Width, shown)
+						}
+
+						// Nothing wrapped: the box has the shape of the same
+						// dialog opened at this size.
+						_, freshTI, freshView := tc.open(tr.to.w, tr.to.h)
+						freshTI.SetValue(value)
+						freshTI.SetCursor(pos)
+						want := freshView()
+						if g, w := dialogBoxWidth(got), dialogBoxWidth(want); g != w {
+							t.Errorf("box is %d cells wide, want %d as when opened at %dx%d", g, w, tr.to.w, tr.to.h)
+						}
+						if g, w := len(boxRows(got)), len(boxRows(want)); g != w {
+							t.Errorf("box has %d rows, want %d as when opened at %dx%d (a row wrapped)\n--- resized:\n%s\n--- opened at size:\n%s",
+								g, w, tr.to.w, tr.to.h, stripAnsi(got), stripAnsi(want))
+						}
+					})
+				}
+			}
+		}
+	}
+}

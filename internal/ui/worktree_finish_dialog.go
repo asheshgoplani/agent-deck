@@ -38,10 +38,15 @@ type WorktreeFinishDialog struct {
 }
 
 // worktreeFinishBaseWidth is the box's .Width() up to 80 columns and
-// worktreeFinishInputWidth the target field's width at that size.
+// worktreeFinishInputWidth the target field's width at that size: the box's
+// 44 content cells less the "    Target: " label (worktreeFinishTargetLabel
+// cells), the "> " prompt and the cursor cell. It was 30, one cell too many:
+// a long target with the cursor away from its end filled all 31 cells and
+// the row wrapped.
 const (
-	worktreeFinishBaseWidth  = 48
-	worktreeFinishInputWidth = 30
+	worktreeFinishBaseWidth   = 48
+	worktreeFinishTargetLabel = 12
+	worktreeFinishInputWidth  = 29
 )
 
 // NewWorktreeFinishDialog creates a new worktree finish dialog
@@ -260,7 +265,9 @@ func (d *WorktreeFinishDialog) View() string {
 			dialogWidth = 35
 		}
 	}
-	setTextInputWidth(&d.targetInput, grownInputWidth(worktreeFinishInputWidth, worktreeFinishBaseWidth, dialogWidth))
+	// The target field takes the rest of its row (box padding 2+2, label,
+	// prompt, cursor cell), so it grows with the box and never overflows it.
+	setTextInputWidth(&d.targetInput, max(1, dialogWidth-dialogBoxHPadding-worktreeFinishTargetLabel-cellWidth(d.targetInput.Prompt)-1))
 
 	boxBorder := ColorAccent
 	if d.errorMsg != "" {

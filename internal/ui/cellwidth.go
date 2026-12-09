@@ -415,16 +415,28 @@ func grownInputWidth(baseInput, baseDialog, dialogWidth int) int {
 	return baseInput + max(0, dialogWidth-baseDialog)
 }
 
-// setTextInputWidth sets a textinput's width and re-windows its value: the
-// visible slice of a textinput is computed when its value or cursor change,
-// so without this a value set while the input was narrow stays clipped to the
-// old width after the dialog grows.
+// setTextInputWidth sets a textinput's width and re-windows its value for
+// the new width, keeping the value and the cursor position.
+//
+// bubbles' textinput computes the visible slice of a value that is wider
+// than the field (offset..offsetRight) only when the cursor leaves it, so a
+// new Width alone leaves the slice sized for the old width: after growing, a
+// value set while the input was narrow stays clipped to the old width; after
+// shrinking (terminal narrowed from 200 to 80 columns) with the cursor not at
+// the end, the old wide slice is still drawn, wider than the field, and the
+// dialog row wraps. SetCursor(Position()) does not help, as the cursor is
+// still inside the old slice. Moving the cursor to the end recomputes the
+// slice from the end at the new width, and moving it back recomputes it from
+// the cursor if the cursor is left of that slice: the same slice a field
+// opened at this width shows for this value and cursor.
 func setTextInputWidth(ti *textinput.Model, width int) {
 	if ti.Width == width {
 		return
 	}
 	ti.Width = width
-	ti.SetCursor(ti.Position())
+	pos := ti.Position()
+	ti.CursorEnd()
+	ti.SetCursor(pos)
 }
 
 // terminalTabWidth is the tab-stop interval every terminal we target uses: a

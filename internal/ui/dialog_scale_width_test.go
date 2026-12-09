@@ -187,6 +187,27 @@ func dialogScaleCases() []dialogScaleCase {
 			d.ShowNotes(&reportloop.WhatsNew{Versions: []reportloop.VersionNotes{{Version: "1.16.44", Highlights: []string{"Dialogs grow with the terminal."}}}})
 			return d.View()
 		}},
+		{"plugin manager", 72, 72, "Posts review summaries and CI failures to the team Slack channel", func(w, h int) string {
+			d := NewPluginDialog()
+			d.SetSize(w, h)
+			d.visible = true
+			d.items = []pluginDialogItem{{name: "slack-review-notifier", id: "slack-review-notifier@acme-internal-marketplace",
+				description: "Posts review summaries and CI failures to the team Slack channel"}}
+			return d.View()
+		}},
+		{"watcher panel", 62, 62, "github-enterprise-pr-review-notifications", func(w, h int) string {
+			wp := NewWatcherPanel()
+			wp.SetSize(w, h)
+			wp.SetWatchers([]WatcherDisplayItem{{ID: "w1", Name: "github-enterprise-pr-review-notifications", Type: "github", Status: "running"}})
+			wp.Show()
+			return wp.View()
+		}},
+		{"copy code block", 62, 62, "kubectl -n payments rollout restart deploy/gateway", func(w, h int) string {
+			d := NewCodeBlockDialog()
+			d.SetSize(w, h)
+			d.Show(scaleSessionName, []CodeBlock{{Lang: "sh", Content: "kubectl -n payments rollout restart deploy/gateway"}})
+			return d.View()
+		}},
 		{"gemini model", 52, 52, "", func(w, h int) string {
 			d := NewGeminiModelDialog()
 			d.SetSize(w, h)
