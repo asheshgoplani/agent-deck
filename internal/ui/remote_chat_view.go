@@ -1,0 +1,848 @@
+package ui
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textarea"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/asheshgoplani/agent-deck/internal/remotechat"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
+)
+
+// RemoteChatView is Chat mode for a remote session (#3404 stage 4): the
+// remote conversation from the local cache merged with this machine's
+// outbox, a status line from the sync engine, and a composer. The view
+// itself never calls the remote: typing only edits the textarea, the draft
+// is saved to the local store (debounced, and on close), and Enter writes a
+// local intent and kicks the engine, which owns every remote call.
+//
+// Home owns the engine and the store (home_remote_chat.go); the view only
+// holds them while it is open.
+type RemoteChatView struct {
+	visible bool
+	width   int
+	height  int
+
+	remoteName string
+	sessionID  string
+	title      string // remote-derived; cleaned before it is drawn
+	store      *remotechat.Store
+	engine     *remotechat.Engine
+
+	// unsupported, when set, replaces the composer with an explanation and
+	// "press Enter to open Terminal" (an unsupported harness, a remote
+	// that could not be resolved). An engine reporting an old remote
+	// (Status.Unsupported) does the same.
+	unsupported string
+
+	input     textarea.Model
+	listMode  bool   // Tab: keys act on the selected message, not the composer
+	editingID string // the local-unsent intent the composer is editing
+	keptDraft string // the composer text put aside while editing
+
+	messages []remotechat.Message
+	status   remotechat.Status
+	loadErr  string
+	notice   string
+	sel      int // index into messages; only messages with an intent are selected
+
+	draftDirty bool
+	lastEdit   time.Time
+
+	// closed is set when a key closed the view; Home takes it once to
+	// release the engine (TakeClosed).
+	closed bool
+	// openTerminal is set when Enter on the explanation asked for Terminal.
+	openTerminal bool
+
+	tickGen  int
+	closeKey string
+	now      func() time.Time
+}
+
+// remoteChatRefresh paces the check for engine changes while the view is
+// open. The check is a channel poll; the store is re-read only after the
+// engine said something changed.
+const remoteChatRefresh = 250 * time.Millisecond
+
+// remoteChatDraftDelay is how long typing must pause before the draft is
+// written to the local store.
+const remoteChatDraftDelay = time.Second
+
+// remoteChatMaxBodyLines bounds the lines one message shows.
+const remoteChatMaxBodyLines = 12
+
+// remoteChatTickMsg asks the open view to look for engine changes.
+type remoteChatTickMsg struct{ gen int }
+
+// NewRemoteChatView builds a hidden view.
+func NewRemoteChatView() *RemoteChatView {
+	ta := newTextarea()
+	ta.Placeholder = "Message the remote session…"
+	ta.CharLimit = 0
+	ta.ShowLineNumbers = false
+	ta.Prompt = ""
+	ta.SetWidth(60)
+	ta.SetHeight(3)
+	return &RemoteChatView{input: ta, now: time.Now}
+}
+
+// Show opens the view on a chat. store and engine are nil when the chat
+// cannot run (unsupported says why); the view then only explains and
+// offers Terminal.
+func (v *RemoteChatView) Show(remoteName, sessionID, title string, store *remotechat.Store, engine *remotechat.Engine, unsupported string) tea.Cmd {
+	if v == nil {
+		return nil
+	}
+	v.visible, v.closed, v.openTerminal = true, false, false
+	v.remoteName, v.sessionID, v.title = remoteName, sessionID, title
+	v.store, v.engine, v.unsupported = store, engine, unsupported
+	v.listMode, v.editingID, v.keptDraft = false, "", ""
+	v.messages, v.status, v.loadErr, v.notice = nil, remotechat.Status{}, "", ""
+	v.draftDirty = false
+	v.input.SetValue("")
+	if store != nil {
+		if d, err := store.Draft(); err == nil {
+			v.input.SetValue(d)
+		} else {
+			v.notice = "Could not read the draft: " + err.Error()
+		}
+	}
+	v.reload()
+	v.sel = len(v.messages) - 1
+	v.input.Focus()
+	v.tickGen++
+	return v.tick()
+}
+
+func (v *RemoteChatView) tick() tea.Cmd {
+	gen := v.tickGen
+	return tea.Tick(remoteChatRefresh, func(time.Time) tea.Msg { return remoteChatTickMsg{gen: gen} })
+}
+
+// IsVisible reports whether the view is open. Nil-safe.
+func (v *RemoteChatView) IsVisible() bool { return v != nil && v.visible }
+
+// SetSize updates the layout and the composer width.
+func (v *RemoteChatView) SetSize(width, height int) {
+	if v == nil {
+		return
+	}
+	v.width, v.height = width, height
+	v.input.SetWidth(max(v.innerWidth(), 10))
+}
+
+// SetCloseKey sets the key that opened the view; outside the composer it
+// closes it too.
+func (v *RemoteChatView) SetCloseKey(key string) {
+	if v != nil {
+		v.closeKey = key
+	}
+}
+
+// Key is the chat the view shows (zero when it shows only an explanation).
+func (v *RemoteChatView) Key() remotechat.Key {
+	if v == nil || v.store == nil {
+		return remotechat.Key{}
+	}
+	return v.store.Key()
+}
+
+// TakeClosed reports, once, that a key closed the view, and whether the
+// user asked for Terminal instead.
+func (v *RemoteChatView) TakeClosed() (closed, openTerminal bool) {
+	if v == nil || !v.closed {
+		return false, false
+	}
+	closed, openTerminal = v.closed, v.openTerminal
+	v.closed, v.openTerminal = false, false
+	return closed, openTerminal
+}
+
+// Hide closes the view, saving the composer as the draft, and marks it
+// closed so Home releases the engine (TakeClosed).
+func (v *RemoteChatView) Hide() {
+	if v == nil || !v.visible {
+		return
+	}
+	v.saveDraft()
+	v.visible = false
+	v.closed = true
+	v.input.Blur()
+	v.tickGen++ // stop the tick chain
+	v.store, v.engine = nil, nil
+}
+
+// saveDraft writes the composer to the local store when it changed. While
+// editing an intent the composer holds that intent's text, so the draft
+// put aside is what is saved.
+func (v *RemoteChatView) saveDraft() {
+	if v.store == nil || !v.draftDirty {
+		return
+	}
+	text := v.input.Value()
+	if v.editingID != "" {
+		text = v.keptDraft
+	}
+	if err := v.store.SaveDraft(text); err != nil {
+		v.notice = "Draft not saved: " + err.Error()
+		return
+	}
+	v.draftDirty = false
+}
+
+// HandleTick re-reads the chat when the engine signalled a change, saves
+// a draft that has rested, and schedules the next tick while open.
+func (v *RemoteChatView) HandleTick(msg remoteChatTickMsg) tea.Cmd {
+	if v == nil || !v.visible || msg.gen != v.tickGen {
+		return nil
+	}
+	if v.engine != nil {
+		select {
+		case <-v.engine.Changed():
+			v.reload()
+		default:
+			// The status (last sync, offline) can change without a
+			// coalesced signal still pending; it is a mutex read.
+			v.status = v.engine.Status()
+		}
+	}
+	if v.draftDirty && v.now().Sub(v.lastEdit) >= remoteChatDraftDelay {
+		v.saveDraft()
+	}
+	return v.tick()
+}
+
+// reload reads the cache and the outbox (local files only) and merges them.
+func (v *RemoteChatView) reload() {
+	if v.engine != nil {
+		v.status = v.engine.Status()
+	}
+	if v.store == nil {
+		v.messages = nil
+		return
+	}
+	keep := ""
+	if m := v.selected(); m != nil && m.Intent != nil {
+		keep = m.Intent.ID
+	}
+	atEnd := v.sel >= len(v.messages)-1
+	rows, _, updated, err := v.store.Cache()
+	if err != nil {
+		v.loadErr = err.Error()
+		return
+	}
+	intents, err := v.store.List()
+	if err != nil {
+		v.loadErr = err.Error()
+		return
+	}
+	v.loadErr = ""
+	v.messages = remotechat.Merge(rows, intents, updated)
+	switch {
+	case keep != "":
+		for i := range v.messages {
+			if in := v.messages[i].Intent; in != nil && in.ID == keep {
+				v.sel = i
+			}
+		}
+	case atEnd:
+		v.sel = len(v.messages) - 1
+	}
+	if v.sel >= len(v.messages) {
+		v.sel = len(v.messages) - 1
+	}
+}
+
+func (v *RemoteChatView) selected() *remotechat.Message {
+	if v == nil || v.sel < 0 || v.sel >= len(v.messages) {
+		return nil
+	}
+	return &v.messages[v.sel]
+}
+
+// showsExplanation reports whether the composer is replaced by the
+// "open Terminal" explanation.
+func (v *RemoteChatView) showsExplanation() bool {
+	return v.unsupported != "" || v.status.Unsupported
+}
+
+// Update handles a key while the view is open.
+func (v *RemoteChatView) Update(msg tea.Msg) (*RemoteChatView, tea.Cmd) {
+	if v == nil || !v.visible {
+		return v, nil
+	}
+	key, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return v, nil
+	}
+	k := key.String()
+	if v.showsExplanation() {
+		switch k {
+		case "enter":
+			v.Hide()
+			v.openTerminal = true
+		case "esc", "q":
+			v.Hide()
+		default:
+			if v.closeKey != "" && k == v.closeKey {
+				v.Hide()
+			}
+		}
+		return v, nil
+	}
+	if v.listMode {
+		return v, v.updateList(k)
+	}
+	return v, v.updateComposer(key)
+}
+
+// updateComposer is a key in the composer: Enter sends (or saves an
+// edit), Ctrl+J a newline, Tab the message list, Esc closes (or ends an
+// edit). Every other key only edits the textarea.
+func (v *RemoteChatView) updateComposer(key tea.KeyMsg) tea.Cmd {
+	switch key.String() {
+	case "esc":
+		if v.editingID != "" {
+			v.endEdit()
+			v.notice = "Edit cancelled"
+			return nil
+		}
+		v.Hide()
+		return nil
+	case "tab":
+		v.listMode = true
+		v.input.Blur()
+		v.selectLastIntent()
+		return nil
+	case "ctrl+j", "shift+enter", "alt+enter":
+		v.input.InsertString("\n")
+		v.markEdited()
+		return nil
+	case "enter":
+		v.submit()
+		return nil
+	}
+	before := v.input.Value()
+	var cmd tea.Cmd
+	v.input, cmd = v.input.Update(key)
+	if v.input.Value() != before {
+		v.markEdited()
+	}
+	return cmd
+}
+
+func (v *RemoteChatView) markEdited() {
+	v.draftDirty = true
+	v.lastEdit = v.now()
+}
+
+// submit turns the composer into a local intent (or saves an edit) and
+// kicks the engine. The write is local: the engine sends it.
+func (v *RemoteChatView) submit() {
+	text := v.input.Value()
+	if strings.TrimSpace(text) == "" || v.store == nil {
+		return
+	}
+	if v.editingID != "" {
+		if _, err := v.store.Edit(v.editingID, text); err != nil {
+			v.notice = "Not edited: " + chatActionErr(err)
+			return
+		}
+		v.endEdit()
+		v.notice = "Message edited"
+	} else {
+		if _, err := v.store.Add(text); err != nil {
+			v.notice = "Not queued: " + err.Error()
+			return
+		}
+		v.input.SetValue("")
+		v.draftDirty = true
+		v.saveDraft()
+		v.notice = ""
+		v.sel = len(v.messages) // follow the new message
+	}
+	if v.engine != nil {
+		v.engine.Kick()
+	}
+	v.reload()
+}
+
+// endEdit puts the draft back in the composer.
+func (v *RemoteChatView) endEdit() {
+	v.editingID = ""
+	v.input.SetValue(v.keptDraft)
+	v.keptDraft = ""
+}
+
+// updateList is a key on the message list: j/k move between your
+// messages, e edits and x cancels a message not sent yet, r retries a held
+// one, d dismisses a finished one, Tab or i returns to the composer.
+func (v *RemoteChatView) updateList(k string) tea.Cmd {
+	switch k {
+	case "esc", "q":
+		v.Hide()
+		return nil
+	case "tab", "i":
+		v.listMode = false
+		return v.input.Focus()
+	case "j", "down":
+		v.selectNearestIntent(+1)
+	case "k", "up":
+		v.selectNearestIntent(-1)
+	case "e":
+		in := v.selectedIntent()
+		if in == nil || in.State != remotechat.StateLocalUnsent {
+			v.notice = "Only a message not sent yet can be edited"
+			return nil
+		}
+		v.keptDraft = v.input.Value()
+		v.editingID = in.ID
+		v.input.SetValue(in.Text)
+		v.listMode = false
+		v.notice = "Editing; Enter saves, Esc cancels"
+		return v.input.Focus()
+	case "x":
+		in := v.selectedIntent()
+		if in == nil {
+			return nil
+		}
+		if err := v.store.Cancel(in.ID); err != nil {
+			// A claimed or sent message may be on the remote already; its
+			// queue entry is cancelled with `session queue cancel` there.
+			v.notice = "Not cancelled: " + chatActionErr(err)
+			return nil
+		}
+		v.notice = "Message cancelled"
+		v.reload()
+	case "r":
+		in := v.selectedIntent()
+		if in == nil || in.Held == "" {
+			v.notice = "Only a held message can be retried"
+			return nil
+		}
+		if _, err := v.store.Retry(in.ID); err != nil {
+			v.notice = "Not retried: " + chatActionErr(err)
+			return nil
+		}
+		if v.engine != nil {
+			v.engine.Kick()
+		}
+		v.notice = "Retrying"
+		v.reload()
+	case "d":
+		in := v.selectedIntent()
+		if in == nil {
+			return nil
+		}
+		if !in.Final() {
+			v.notice = "Only a finished message can be dismissed"
+			return nil
+		}
+		if err := v.store.Dismiss(in.ID); err != nil {
+			v.notice = "Not dismissed: " + chatActionErr(err)
+			return nil
+		}
+		v.notice = "Dismissed"
+		v.reload()
+	default:
+		if v.closeKey != "" && k == v.closeKey {
+			v.Hide()
+		}
+	}
+	return nil
+}
+
+func chatActionErr(err error) string {
+	if errors.Is(err, remotechat.ErrNotEditable) {
+		return "it was already handed to the remote"
+	}
+	return err.Error()
+}
+
+func (v *RemoteChatView) selectedIntent() *remotechat.Intent {
+	if m := v.selected(); m != nil && m.Intent != nil {
+		return m.Intent
+	}
+	return nil
+}
+
+// selectNearestIntent moves the selection to the next message (dir +1) or
+// the previous one (-1) that has an intent; with none in that direction
+// the selection stays.
+func (v *RemoteChatView) selectNearestIntent(dir int) {
+	for i := v.sel + dir; i >= 0 && i < len(v.messages); i += dir {
+		if v.messages[i].Intent != nil {
+			v.sel = i
+			return
+		}
+	}
+}
+
+// selectLastIntent selects the newest message that has an intent (the
+// list starts there when Tab leaves the composer).
+func (v *RemoteChatView) selectLastIntent() {
+	for i := len(v.messages) - 1; i >= 0; i-- {
+		if v.messages[i].Intent != nil {
+			v.sel = i
+			return
+		}
+	}
+}
+
+// intentMarker is the state an intent shows in the chat.
+func intentMarker(in *remotechat.Intent) string {
+	if in == nil {
+		return ""
+	}
+	if in.Held != "" {
+		return "held"
+	}
+	switch in.State {
+	case remotechat.StateLocalUnsent:
+		return "pending"
+	case remotechat.StateClaimed:
+		return "claimed"
+	case remotechat.StateUncertain:
+		return "uncertain"
+	}
+	switch in.RemoteState {
+	case "landed":
+		return "landed"
+	case "failed", "cancelled", remotechat.StateExpired:
+		return "failed"
+	case "uncertain":
+		return "uncertain"
+	}
+	if in.Settled {
+		return "uncertain"
+	}
+	return "sent"
+}
+
+// chatRow is the part of a cached row the view draws.
+type chatRow struct {
+	Kind      string `json:"kind"`
+	TS        string `json:"ts"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Summary   string `json:"summary"`
+	Truncated bool   `json:"truncated"`
+}
+
+// messageText returns who wrote a message, its text and its time, all
+// still unclean: the caller cleans them.
+func messageText(m remotechat.Message) (who, text, ts string) {
+	if m.Row != nil {
+		var r chatRow
+		if json.Unmarshal(m.Row, &r) == nil {
+			who = "agent"
+			if r.Kind == "user" {
+				who = "you"
+			}
+			text = r.Body
+			if text == "" {
+				text = r.Summary
+			}
+			if text == "" {
+				text = r.Title
+			}
+			if r.Truncated {
+				text = "(too large to show here; open Terminal)"
+			}
+			return who, text, r.TS
+		}
+	}
+	if m.Intent != nil {
+		return "you", m.Intent.Text, m.Intent.CreatedAt
+	}
+	return "agent", "", ""
+}
+
+func (v *RemoteChatView) innerWidth() int {
+	return v.boxWidth() - 4
+}
+
+func (v *RemoteChatView) boxWidth() int {
+	w := v.width - 4
+	if w > 120 {
+		w = 120
+	}
+	if w < 40 {
+		w = 40
+	}
+	return w
+}
+
+// remoteChatChrome is the box's lines around the messages: border (2),
+// padding (2), title, status and gap (3), the gap, label and composer
+// below (2 + composer height), notice and help (2).
+const remoteChatChrome = 11
+
+func (v *RemoteChatView) visibleLines() int {
+	n := v.height - remoteChatChrome - v.input.Height()
+	if n < 3 {
+		n = 3
+	}
+	return n
+}
+
+// messageLines draws every message, each line already cleaned and cut to
+// width. starts[i] is the first line of message i.
+func (v *RemoteChatView) messageLines(width int) (lines []string, starts []int) {
+	dim := lipgloss.NewStyle().Foreground(ColorTextDim)
+	you := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
+	agent := lipgloss.NewStyle().Bold(true).Foreground(ColorGreen)
+	held := lipgloss.NewStyle().Foreground(ColorYellow)
+	bad := lipgloss.NewStyle().Foreground(ColorRed)
+	starts = make([]int, len(v.messages))
+	for i, m := range v.messages {
+		starts[i] = len(lines)
+		who, text, ts := messageText(m)
+		pointer := "  "
+		if v.listMode && i == v.sel {
+			pointer = "> "
+		}
+		head := you.Render(who)
+		if who != "you" {
+			head = agent.Render(who)
+		}
+		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+			head += dim.Render(" " + t.Local().Format("15:04"))
+		}
+		if marker := intentMarker(m.Intent); marker != "" {
+			style := dim
+			switch marker {
+			case "held", "uncertain":
+				style = held
+			case "failed":
+				style = bad
+			}
+			head += " " + style.Render("["+marker+"]")
+		}
+		lines = append(lines, truncateDisplay(pointer+head, width, "…"))
+		if m.Intent != nil && m.Intent.Held != "" {
+			lines = append(lines, held.Render(truncateDisplay("    held: "+termtext.CleanField(m.Intent.Held), width, "…")))
+		} else if m.Intent != nil && (m.Intent.RemoteState == "failed" || m.Intent.RemoteState == "cancelled" || m.Intent.RemoteState == remotechat.StateExpired) && m.Intent.Reason != "" {
+			lines = append(lines, bad.Render(truncateDisplay("    "+termtext.CleanField(m.Intent.Reason), width, "…")))
+		}
+		lines = append(lines, bodyLines(text, width-4)...)
+	}
+	return lines, starts
+}
+
+// bodyLines cleans a message body (no terminal controls survive),
+// wraps it to width and keeps at most remoteChatMaxBodyLines lines.
+func bodyLines(text string, width int) []string {
+	width = max(width, 8)
+	clean := strings.TrimRight(termtext.CleanText(text), "\n")
+	if strings.TrimSpace(clean) == "" {
+		return []string{"    " + lipgloss.NewStyle().Foreground(ColorTextDim).Render("(empty)")}
+	}
+	var out []string
+	more := false
+	for _, src := range strings.Split(clean, "\n") {
+		if len(out) >= remoteChatMaxBodyLines {
+			more = true
+			break
+		}
+		// Bound the line before wrapping, so one huge line costs little.
+		src = truncateDisplay(strings.ReplaceAll(src, "\t", "    "), width*remoteChatMaxBodyLines, "…")
+		for _, l := range strings.Split(ansi.Wrap(src, width, ""), "\n") {
+			if len(out) >= remoteChatMaxBodyLines {
+				more = true
+				break
+			}
+			out = append(out, "    "+truncateDisplay(l, width, "…"))
+		}
+	}
+	if more {
+		out = append(out, "    "+lipgloss.NewStyle().Foreground(ColorTextDim).Render("…"))
+	}
+	return out
+}
+
+// statusLine is the engine's status in one line.
+func (v *RemoteChatView) statusLine() string {
+	st := v.status
+	var parts []string
+	switch {
+	case v.engine == nil:
+		parts = append(parts, "not syncing")
+	case st.Offline:
+		parts = append(parts, "Offline")
+	case st.Following:
+		parts = append(parts, "Following")
+	}
+	if st.Paused {
+		parts = append(parts, "paused while attached in Terminal")
+	}
+	if st.Pending > 0 {
+		parts = append(parts, fmt.Sprintf("%d pending", st.Pending))
+	}
+	if st.Held > 0 {
+		parts = append(parts, fmt.Sprintf("%d held", st.Held))
+	}
+	if st.Uncertain > 0 {
+		parts = append(parts, fmt.Sprintf("%d uncertain", st.Uncertain))
+	}
+	if !st.LastSync.IsZero() {
+		parts = append(parts, "synced "+formatChatAge(v.now().Sub(st.LastSync)))
+	} else if v.engine != nil {
+		parts = append(parts, "not synced yet")
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatChatAge(d time.Duration) string {
+	switch {
+	case d < 5*time.Second:
+		return "just now"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds ago", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	default:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	}
+}
+
+// View draws the chat as a centred box.
+func (v *RemoteChatView) View() string {
+	if v == nil || !v.visible {
+		return ""
+	}
+	width := v.boxWidth()
+	inner := v.innerWidth()
+	dim := lipgloss.NewStyle().Foreground(ColorTextDim)
+	red := lipgloss.NewStyle().Foreground(ColorRed)
+	var b strings.Builder
+
+	title := termtext.CleanField(v.title)
+	if title == "" {
+		title = termtext.CleanField(v.sessionID)
+	}
+	head := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent).Render("Chat") +
+		dim.Render(" · "+title+" on "+termtext.CleanField(v.remoteName))
+	b.WriteString(truncateDisplay(head, inner, "…"))
+	b.WriteByte('\n')
+	b.WriteString(dim.Render(truncateDisplay(v.statusLine(), inner, "…")))
+	b.WriteByte('\n')
+	if st := v.status.Err; st != "" && !v.status.Unsupported {
+		b.WriteString(red.Render(truncateDisplay(termtext.CleanField(st), inner, "…")))
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+
+	rows := v.visibleLines()
+	switch {
+	case v.loadErr != "":
+		b.WriteString(red.Render(truncateDisplay("Unable to read the chat: "+termtext.CleanField(v.loadErr), inner, "…")))
+		b.WriteByte('\n')
+	case len(v.messages) == 0 && !v.showsExplanation():
+		b.WriteString(dim.Render("No messages yet."))
+		b.WriteByte('\n')
+	case len(v.messages) > 0:
+		lines, starts := v.messageLines(inner)
+		end := len(lines)
+		if v.listMode && v.sel >= 0 && v.sel < len(starts) {
+			// Keep the selected message in view.
+			selEnd := len(lines)
+			if v.sel+1 < len(starts) {
+				selEnd = starts[v.sel+1]
+			}
+			end = min(len(lines), max(selEnd, starts[v.sel]+rows))
+			if end-rows > starts[v.sel] {
+				end = starts[v.sel] + rows
+			}
+		}
+		start := max(0, end-rows)
+		if start > 0 {
+			b.WriteString(dim.Render(fmt.Sprintf("  ↑ %d more lines", start)))
+			b.WriteByte('\n')
+		}
+		for _, l := range lines[start:end] {
+			b.WriteString(l)
+			b.WriteByte('\n')
+		}
+		if end < len(lines) {
+			b.WriteString(dim.Render(fmt.Sprintf("  ↓ %d more lines", len(lines)-end)))
+			b.WriteByte('\n')
+		}
+	}
+	b.WriteByte('\n')
+
+	var help string
+	if v.showsExplanation() {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorYellow).Render(truncateDisplay(v.explanation(), inner, "…")))
+		b.WriteByte('\n')
+		b.WriteString(lipgloss.NewStyle().Bold(true).Render("Press Enter to open Terminal"))
+		b.WriteByte('\n')
+		help = "enter open Terminal  esc close"
+	} else {
+		label := "Message"
+		if v.editingID != "" {
+			label = "Edit message"
+		}
+		b.WriteString(dim.Render(label))
+		b.WriteByte('\n')
+		b.WriteString(v.input.View())
+		b.WriteByte('\n')
+		help = "enter send  ctrl+j newline  tab your messages  esc close"
+		if v.listMode {
+			help = "j/k move  e edit  x cancel  r retry held  d dismiss  tab compose  esc close"
+		} else if v.editingID != "" {
+			help = "enter save  esc cancel edit"
+		}
+	}
+	if v.notice != "" {
+		b.WriteString(truncateDisplay(termtext.CleanField(v.notice), inner, "…"))
+		b.WriteByte('\n')
+	}
+	b.WriteString(dim.Render(truncateDisplay(help, inner, "…")))
+
+	box := lipgloss.NewStyle().
+		Width(width).
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorBorder).
+		Padding(1, 2).
+		Render(b.String())
+	return lipgloss.Place(v.width, v.height, lipgloss.Center, lipgloss.Center, box)
+}
+
+// explanation says why Chat cannot show this session.
+func (v *RemoteChatView) explanation() string {
+	if v.unsupported != "" {
+		return termtext.CleanField(v.unsupported)
+	}
+	return "Chat mode is not available: the agent-deck on " + termtext.CleanField(v.remoteName) +
+		" is too old for it (update it with `agent-deck remote update " + termtext.CleanField(v.remoteName) + "`)."
+}
+
+// pendingDraft is the composer text to keep at shutdown ("" and false when
+// nothing changed).
+func (v *RemoteChatView) pendingDraft() (*remotechat.Store, string, bool) {
+	if v == nil || !v.visible || v.store == nil || !v.draftDirty {
+		return nil, "", false
+	}
+	if v.editingID != "" {
+		return v.store, v.keptDraft, true
+	}
+	return v.store, v.input.Value(), true
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour after a
+// live theme switch.
+func (v *RemoteChatView) restylePlaceholders() {
+	if v == nil {
+		return
+	}
+	restyleTextarea(&v.input)
+}

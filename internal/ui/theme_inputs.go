@@ -56,7 +56,7 @@ func (h *Home) restylePlaceholders() {
 		h.editPathsDialog, h.editSessionDialog, h.askDialog, h.setupWizard,
 		h.promptInputDialog,
 		h.worktreeFinishDialog, h.feedbackDialog, h.reportDialog,
-		h.whatsNewDialog, h.zoxidePicker, h.todosPanel,
+		h.whatsNewDialog, h.zoxidePicker, h.todosPanel, h.remoteChatView,
 	} {
 		d.restylePlaceholders()
 	}
