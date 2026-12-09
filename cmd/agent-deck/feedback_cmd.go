@@ -28,7 +28,7 @@ import (
 //
 // Overridable for tests.
 var ghUserLogin = func() string {
-	cmd := exec.Command("gh", "api", "user", "-q", ".login")
+	cmd := exec.Command("gh", "api", "user", "-q", ".login", "--hostname", "github.com")
 	cmd.Env = issuereport.GhEnv() // no prompts, no update notice, childenv
 	out, err := cmd.Output()
 	if err != nil {
@@ -352,7 +352,9 @@ func printFeedbackHelp(w io.Writer) {
 	fmt.Fprintln(w, "  3. BEFORE anything is sent, the CLI shows a disclosure block with:")
 	fmt.Fprintln(w, "       - where it goes: a new discussion of its own in the Feedback category")
 	fmt.Fprintln(w, "         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),")
-	fmt.Fprintln(w, "         so replies do not mail everyone who ever left feedback,")
+	fmt.Fprintln(w, "         so replies do not mail everyone who ever left feedback (until that")
+	fmt.Fprintln(w, "         category exists it is a comment on Discussion #600, which notifies")
+	fmt.Fprintln(w, "         everyone subscribed there),")
 	fmt.Fprintln(w, "       - that it posts via the `gh` CLI under your GitHub account,")
 	fmt.Fprintln(w, "       - your GitHub username (as seen by `gh api user -q .login`),")
 	fmt.Fprintln(w, "       - the exact body that will be posted.")

@@ -52,7 +52,7 @@ type feedbackDismissMsg struct{}
 // or "" on any error. Used by stepConfirm to show users which account will carry the
 // post before they consent (issue #679, v1.7.37 TUI fix). Overridable for tests.
 var ghUserLogin = func() string {
-	out, err := exec.Command("gh", "api", "user", "-q", ".login").Output()
+	out, err := exec.Command("gh", "api", "user", "-q", ".login", "--hostname", "github.com").Output()
 	if err != nil {
 		return ""
 	}
