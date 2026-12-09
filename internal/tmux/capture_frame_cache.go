@@ -39,13 +39,17 @@ import (
 // fields for every active pane with one list-panes client and reuses the frame
 // only when every field is identical and the activity second is before the
 // second the capture started in, so no output can have arrived after it.
-// Anything else (resize, new process, respawned or dead pane, another window
-// selected, a new server, any output at all) captures as before.
+// Anything else (a resize to another size, new process, respawned or dead
+// pane, another window selected, a new server, any output at all) captures
+// as before. A screen change with no pane output at all (`send-keys -R`, a
+// resize away and back that the program does not redraw) is not visible in
+// the key; paneFrameCacheMaxAge bounds how long such a frame can be reused.
 //
 // The frames are pane contents, so they are kept only in the per-user runtime
 // directory ($XDG_RUNTIME_DIR, a tmpfs owned by the user with mode 0700 that
 // is removed at logout), in a 0700 subdirectory, one 0600 file per tmux socket.
-// Without a usable runtime directory nothing is stored or reused.
+// Without a usable runtime directory nothing is stored or reused. The file of
+// a socket whose server is gone is removed.
 
 const (
 	// paneFrameCacheMaxAge bounds how long a stored frame may be reused even
@@ -87,18 +91,28 @@ func defaultPaneFrameCacheDir() string {
 	if testing.Testing() {
 		return ""
 	}
-	rt := os.Getenv("XDG_RUNTIME_DIR")
+	return paneFrameDirUnder(os.Getenv("XDG_RUNTIME_DIR"))
+}
+
+// paneFrameDirUnder is the frame directory below the runtime dir rt, or ""
+// when rt is not this user's alone. rt must be an absolute directory (a
+// symlink to one is fine) owned by the user with no group or other access:
+// then nobody else can reach anything below it. agent-deck below rt must be a
+// real directory owned by the user; its mode does not matter (identity
+// injection creates it with the umask mode). The leaf is checked by
+// privateDir.
+func paneFrameDirUnder(rt string) string {
 	if rt == "" || !filepath.IsAbs(rt) {
 		return ""
 	}
-	// Every directory on the way must be this user's alone: the runtime dir
-	// itself (it may be a symlink, as long as what it names is private) and
-	// agent-deck below it (no symlink). The leaf is checked by privateDir.
 	if fi, err := os.Stat(rt); err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 || !ownedByMe(fi) {
 		return ""
 	}
 	parent := filepath.Join(rt, "agent-deck")
-	if !privateDir(parent) {
+	if err := os.Mkdir(parent, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return ""
+	}
+	if fi, err := os.Lstat(parent); err != nil || !fi.IsDir() || !ownedByMe(fi) {
 		return ""
 	}
 	return filepath.Join(parent, "pane-frames")
@@ -317,7 +331,7 @@ func ownedByMe(fi os.FileInfo) bool {
 }
 
 // paneKeysPrefetchMaxAge bounds how old a prefetched listing may be when a
-// prime uses it; an older one is listed again.
+// prime uses it; with an older one the prime does not reuse frames.
 const paneKeysPrefetchMaxAge = 2 * time.Second
 
 type paneKeysPrefetch struct {
@@ -338,7 +352,7 @@ var (
 // nothing when frames are not stored or fewer than two sessions are given
 // (PrimePaneCaptures would not batch them). The returned func waits for the
 // listings; the caller must call it before it returns. A prime that does not
-// come within paneKeysPrefetchMaxAge lists again.
+// come within paneKeysPrefetchMaxAge reuses nothing and lists nothing.
 func PrefetchPaneFrameKeys(sessions []*Session) (wait func()) {
 	wait = func() {}
 	if len(sessions) < 2 {
@@ -414,4 +428,14 @@ func sweepPaneFrameTemps(dir string, now time.Time) {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}
 	}
+}
+
+// forgetPaneFrames removes the stored frames of socket, whose server is gone.
+func forgetPaneFrames(socket string) {
+	dir := paneFrameCacheDir()
+	if dir == "" {
+		return
+	}
+	sum := sha256.Sum256([]byte(socket))
+	_ = os.Remove(filepath.Join(dir, hex.EncodeToString(sum[:8])+".frames"))
 }

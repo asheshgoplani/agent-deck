@@ -122,6 +122,7 @@ func PrimePaneCaptures(sessions []*Session) int {
 		// would fail on its first capture, and each retry costs one more
 		// client (no_server_proof.go).
 		if hasSessionProvenGone(socket) {
+			forgetPaneFrames(socket)
 			continue
 		}
 		group := bySocket[socket]

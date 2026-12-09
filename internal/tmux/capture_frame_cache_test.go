@@ -449,14 +449,41 @@ func TestPaneFrameKeyRealTmux(t *testing.T) {
 	}
 	t.Cleanup(func() { captureBatchRun = prevRun })
 
-	// Window activity has one-second resolution: wait until the capture
-	// second is past the panes' last output.
-	time.Sleep(1100 * time.Millisecond)
+	// Window activity has one-second resolution: wait until every pane's
+	// last output is in a second before the current one, so the capture
+	// that follows starts in a later second.
+	settle := func() {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			quiet := true
+			for _, n := range names {
+				out, err := exec.Command("tmux", "-L", socket, "display-message", "-p", "-t", n, "#{window_activity}").Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var act int64
+				fmt.Sscan(strings.TrimSpace(string(out)), &act)
+				if act >= time.Now().Unix() {
+					quiet = false
+				}
+			}
+			if quiet {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("panes kept printing for 10s")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // let sh print its prompt
+	settle()
 	first := sessionsFor(names, socket)
 	if got := primeWithPrefetch(first); got != 2 {
 		t.Fatalf("first pass primed %d, want 2", got)
 	}
-	time.Sleep(1100 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond) // the second pass must start after the capture second
 	second := sessionsFor(names, socket)
 	primeWithPrefetch(second)
 	if batches != 1 {
@@ -483,5 +510,69 @@ func TestPaneFrameKeyRealTmux(t *testing.T) {
 	}
 	if got, _ := third[0].CapturePane(); !strings.Contains(got, "changed") {
 		t.Fatalf("changed pane served a stale frame: %q", got)
+	}
+}
+
+// TestPaneFrameDirUnder: frames are kept below a runtime dir only this user
+// can enter, whatever mode the shared agent-deck directory below it has
+// (identity injection creates it with the umask mode, 0775 under umask 002).
+func TestPaneFrameDirUnder(t *testing.T) {
+	rt := t.TempDir()
+	if err := os.Chmod(rt, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(rt, "agent-deck")
+	if err := os.Mkdir(parent, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o775); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(parent, "pane-frames")
+	if got := paneFrameDirUnder(rt); got != want {
+		t.Fatalf("umask-mode agent-deck dir: got %q, want %q", got, want)
+	}
+	if !privateDir(want) {
+		t.Fatal("frame dir below a private runtime dir rejected")
+	}
+
+	if got := paneFrameDirUnder("relative/run"); got != "" {
+		t.Fatalf("relative runtime dir accepted: %q", got)
+	}
+	open := t.TempDir()
+	if err := os.Chmod(open, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := paneFrameDirUnder(open); got != "" {
+		t.Fatalf("runtime dir others can enter accepted: %q", got)
+	}
+	linked := t.TempDir()
+	if err := os.Chmod(linked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(linked, "agent-deck")); err != nil {
+		t.Fatal(err)
+	}
+	if got := paneFrameDirUnder(linked); got != "" {
+		t.Fatalf("symlinked agent-deck dir accepted: %q", got)
+	}
+}
+
+// TestForgetPaneFrames: the frames of a socket whose server is gone are
+// removed, others stay.
+func TestForgetPaneFrames(t *testing.T) {
+	names := frameNames(3)
+	dir := privateTempDir(t)
+	srv := newFakeFrameServer(names, time.Now().Add(-time.Hour).Unix())
+	withFakeFrameServer(t, srv, dir)
+	primeWithPrefetch(sessionsFor(names, "frames-j"))
+	primeWithPrefetch(sessionsFor(names, "frames-k"))
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatalf("frame files = %d, want 2", len(entries))
+	}
+	forgetPaneFrames("frames-j")
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		t.Fatalf("frame files after forgetting one socket = %d, want 1", len(entries))
 	}
 }
