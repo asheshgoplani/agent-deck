@@ -2029,9 +2029,8 @@ func readProcessExe(pid int) (string, error) {
 // state from "the identity changed" and is handled differently — see
 // softKillProcessChecked.
 func readProcessIdentity(budget context.Context, pid int) (string, error) {
-	data, err := readProcStatWithin(budget, pid)
-	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
-		errors.Is(err, errProcStatReadsStalled)) {
+	data, err := readProcStatWithin(pid)
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errProcStatReadsStalled)) {
 		// The read stalled. Do not fall back to ps, which reads the same file
 		// and would stall too: report no identity, which fails closed.
 		return "", err
@@ -2086,8 +2085,7 @@ var readProcStatFile = func(pid int) ([]byte, error) {
 	return os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 }
 
-// readProcStatWithin reads /proc/<pid>/stat under the caller's budget and
-// processProbeTimeout. The read itself has no deadline: on a host with tasks in
+// readProcStatWithin reads /proc/<pid>/stat within processProbeTimeout. The read itself has no deadline: on a host with tasks in
 // uninterruptible sleep it can block in the kernel, and the #3367 escalation
 // guard calls this with no budget of its own, so a stalled read would hang the
 // teardown. The read runs on its own goroutine; on a deadline miss it is
@@ -2098,12 +2096,17 @@ var readProcStatFile = func(pid int) ([]byte, error) {
 // blocked threads, one per probed pid per sweep. Further reads then fail at
 // once with errProcStatReadsStalled, which callers treat like a timeout: no
 // identity, no signal.
-func readProcStatWithin(budget context.Context, pid int) ([]byte, error) {
+//
+// The caller's budget deliberately does not bound this read (it bounds only
+// the ps fallback). A healthy read takes microseconds, and the sweeps re-check
+// identity before the SIGKILL after their budget may already be spent:
+// refusing there would spare a client that ignored SIGTERM.
+func readProcStatWithin(pid int) ([]byte, error) {
 	if procStatReadsInFlight.Add(1) > maxStalledProcStatReads {
 		procStatReadsInFlight.Add(-1)
 		return nil, fmt.Errorf("/proc/%d/stat: %w", pid, errProcStatReadsStalled)
 	}
-	ctx, cancel := context.WithTimeout(budget, processProbeTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), processProbeTimeout)
 	defer cancel()
 	type result struct {
 		data []byte

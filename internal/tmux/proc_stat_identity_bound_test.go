@@ -48,17 +48,21 @@ func TestReadProcessIdentity_StalledProcStatReadIsBounded(t *testing.T) {
 	}
 }
 
-func TestReadProcessIdentity_StalledReadHonoursCallerBudget(t *testing.T) {
-	stallProcStat(t)
-	processProbeTimeout = time.Hour // only the caller's budget can end the read
-	budget, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	var err error
-	withinOrFail(t, 2*time.Second, "readProcessIdentity", func() {
-		_, err = readProcessIdentity(budget, 4242)
-	})
-	if err == nil {
-		t.Fatal("a read cut off by the caller's budget must be an error")
+// The /proc read is bounded by its own cap, not by the caller's budget: a
+// healthy read takes microseconds, and the sweeps re-check identity before the
+// SIGKILL after their budget may be spent. Refusing then would let a client
+// that ignored SIGTERM survive, which the unbounded read never did.
+func TestReadProcessIdentity_SpentBudgetStillReadsProcStat(t *testing.T) {
+	prev := readProcStatFile
+	readProcStatFile = func(int) ([]byte, error) {
+		return []byte("4242 (some (comm)) S 1 4242 4242 0 -1 4194304 1 0 0 0 0 0 0 0 20 0 1 0 987654 1 1"), nil
+	}
+	t.Cleanup(func() { readProcStatFile = prev })
+	budget, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := readProcessIdentity(budget, 4242)
+	if err != nil || got != "987654" {
+		t.Fatalf("readProcessIdentity with a spent budget = %q, %v; want \"987654\", nil", got, err)
 	}
 }
 
@@ -100,14 +104,14 @@ func TestReadProcStatWithin_CapsAbandonedReads(t *testing.T) {
 	})
 
 	for i := 0; i < 3; i++ {
-		if _, err := readProcStatWithin(context.Background(), 4242); !errors.Is(err, context.DeadlineExceeded) {
+		if _, err := readProcStatWithin(4242); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("read %d: err = %v, want a deadline miss", i, err)
 		}
 	}
 	processProbeTimeout = time.Hour // a capped read must not wait at all
 	var err error
 	withinOrFail(t, 2*time.Second, "capped readProcStatWithin", func() {
-		_, err = readProcStatWithin(context.Background(), 4242)
+		_, err = readProcStatWithin(4242)
 	})
 	if !errors.Is(err, errProcStatReadsStalled) {
 		t.Fatalf("err = %v, want errProcStatReadsStalled once the cap is reached", err)
