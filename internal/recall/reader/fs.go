@@ -79,6 +79,12 @@ var errOutsideConfine = errors.New("recall: path resolves outside the confined d
 // that is not a regular file.
 func fsOpen(path string) (*os.File, error) {
 	fsCounts.open.Add(1)
+	return openRegular(path)
+}
+
+// openRegular is fsOpen without the open counter, for side files (the
+// Codex title index) that are not one-open-per-changed-transcript work.
+func openRegular(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err

@@ -183,8 +183,14 @@ func codexTitle(home, threadID, confine string) string {
 }
 
 // readCapped reads at most max bytes of a regular file inside confine.
+// Like the os.ReadFile it replaces, it is not counted as a transcript
+// open (FSCallCounts).
 func readCapped(path, confine string, max int64) ([]byte, error) {
-	f, err := fsOpenIn(path, confine)
+	real, err := confinedPath(path, confine)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openRegular(real)
 	if err != nil {
 		return nil, err
 	}
