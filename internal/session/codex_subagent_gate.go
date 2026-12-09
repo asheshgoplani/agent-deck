@@ -333,3 +333,11 @@ func codexSessionNeedsFork(sessionID, codexHome string) bool {
 	}
 	return codexNonUserThread(readCodexRolloutThreadMeta(path))
 }
+
+// CodexRolloutIsChildThread reports whether the rollout at path is a
+// subagent or guardian-review thread (its session_meta head names a parent
+// or a non-user thread source). An unreadable head is a user thread
+// (fail-open, as CodexSubagentThread).
+func CodexRolloutIsChildThread(path string) bool {
+	return codexNonUserThread(readCodexRolloutThreadMeta(path))
+}

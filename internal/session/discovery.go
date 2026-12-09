@@ -322,3 +322,24 @@ func extractProjectName(projectPath string) string {
 
 	return "unknown"
 }
+
+// ImportableTmuxSessions lists the live tmux sessions on the default socket
+// that another agent-deck profile does not own: the candidates `agent-deck
+// discover` offers for import. Unlike DiscoverExistingTmuxSessions it only
+// reads: it never sets a tmux option and builds no Instance. Filtering out
+// the sessions this profile already tracks is the caller's.
+func ImportableTmuxSessions(profile string) ([]*tmux.Session, error) {
+	tmuxSessions, err := tmux.DiscoverAllTmuxSessions()
+	if err != nil {
+		return nil, err
+	}
+	var out []*tmux.Session
+	for _, sess := range tmuxSessions {
+		foreign, err := tmuxOwnedByOtherProfile(sess, profile)
+		if err != nil || foreign {
+			continue
+		}
+		out = append(out, sess)
+	}
+	return out, nil
+}
