@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 )
 
 // Issue #3404 (stage 1): a client that loses the reply to a queued send, or
@@ -101,11 +103,16 @@ func TestSendIdempotencyKeyMismatchRefused(t *testing.T) {
 	if first.SendID == "" {
 		t.Fatalf("first: %s", stdout)
 	}
-	for _, tc := range []struct{ name, target, text string }{
-		{"other text", a, "different text"},
-		{"other target", b, "secret first text"},
+	for _, tc := range []struct {
+		name, target, text string
+		extra              []string
+	}{
+		{"other text", a, "different text", nil},
+		{"other target", b, "secret first text", nil},
+		{"other delivery option", a, "secret first text", []string{"--require-input-prompt"}},
 	} {
-		stdout, stderr, code := runAgentDeck(t, home, "session", "send", tc.target, tc.text, "--json", "--queue", "--idempotency-key", "k-mismatch")
+		args := append([]string{"session", "send", tc.target, tc.text, "--json", "--queue", "--idempotency-key", "k-mismatch"}, tc.extra...)
+		stdout, stderr, code := runAgentDeck(t, home, args...)
 		if code == 0 || !strings.Contains(stdout+stderr, "idempotency key already used for a different send") {
 			t.Fatalf("%s: exit %d %s %s", tc.name, code, stdout, stderr)
 		}
@@ -307,5 +314,75 @@ func TestRemoteKeyedSendForwarded(t *testing.T) {
 	calls, _ = os.ReadFile(callLog)
 	if strings.Contains(string(calls), "'--help'") {
 		t.Fatalf("text after -- must not trigger the probe, got:\n%s", calls)
+	}
+}
+
+// A retry gets its send back even when a check a first send must pass would
+// now refuse it: here the cost budget was spent after the first send.
+func TestSendIdempotencyKeyReplayBeforeBudget(t *testing.T) {
+	home, id := budgetHome(t, "", 5)
+	stdout, _, _ := runAgentDeck(t, home, "session", "send", id, "wake up", "--json", "--queue", "--idempotency-key", "k-budget")
+	first := decodeKeyedSend(t, stdout)
+	if first.SendID == "" {
+		t.Fatalf("first: %s", stdout)
+	}
+	cfgDir := filepath.Join(home, ".config", "agent-deck")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[costs.budgets]\nenforce = true\ndaily_limit = 1.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, _ := runAgentDeck(t, home, "session", "send", id, "wake up", "--json", "--queue", "--idempotency-key", "k-budget")
+	again := decodeKeyedSend(t, stdout)
+	if again.SendID != first.SendID || !again.IdempotentReplay || strings.Contains(stdout, "BUDGET_EXCEEDED") {
+		t.Fatalf("replay over a spent budget must return %s, got %s %s", first.SendID, stdout, stderr)
+	}
+	// A new key is a new send, so the budget refuses it.
+	stdout, _, _ = runAgentDeck(t, home, "session", "send", id, "wake up", "--json", "--queue", "--idempotency-key", "k-budget-2")
+	if !strings.Contains(stdout, "BUDGET_EXCEEDED") {
+		t.Fatalf("a new key over budget must be refused: %s", stdout)
+	}
+}
+
+// A replay of a send cancelled before delivery reports the cancellation
+// and exits 1 instead of saying "queued".
+func TestSendIdempotencyKeyCancelledReplay(t *testing.T) {
+	home := t.TempDir()
+	id := addSessionJSON(t, home, "key-cancel", "claude")
+	// Any queued send creates the profile's queue directory.
+	_, _, _ = runAgentDeck(t, home, "session", "send", id, "seed", "--json", "--queue")
+	var dir string
+	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Name() == "sendqueue" {
+			dir = p
+		}
+		return nil
+	})
+	if dir == "" {
+		t.Fatal("sendqueue dir not found")
+	}
+	now := time.Now()
+	sendID, err := sendqueue.NextID(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := now.UTC().Format(time.RFC3339Nano)
+	rec := &sendqueue.Record{SendID: sendID, State: sendqueue.StateCancelled, Verdict: "queued", SessionID: id, Message: "hello",
+		Key: "send:k-cancel", CreatedAt: ts, UpdatedAt: ts, Sender: "cli"}
+	if err := sendqueue.Save(dir, rec); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := sendqueue.KeyPath(dir, rec.Key)
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte(sendID), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, code := runAgentDeck(t, home, "session", "send", id, "hello", "--json", "--queue", "--idempotency-key", "k-cancel")
+	r := decodeKeyedSend(t, stdout)
+	if code != 1 || r.SendID != sendID || !r.IdempotentReplay || r.Success == nil || *r.Success || !strings.Contains(stdout+stderr, "cancelled") {
+		t.Fatalf("cancelled replay: exit %d %s %s", code, stdout, stderr)
 	}
 }

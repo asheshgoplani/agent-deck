@@ -4780,7 +4780,7 @@ Options:
   -draft
     	Pre-fill the prompt without submitting (incompatible with --wait/--stream/--no-wait)
   -idempotency-key string
-    	Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target or text is refused. 1-128 chars of A-Z a-z 0-9 . _ : -
+    	Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target, text, --require-input-prompt or --ignore-budget is refused. 1-128 chars of A-Z a-z 0-9 . _ : -
   -ignore-budget
     	Send even when an enforced [costs.budgets] limit is spent (for messages a person starts)
   -image value
@@ -4838,8 +4838,8 @@ Examples:
   Exit 0 queued, 1 failed at once (e.g. target not running).
 --idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns
   the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send
-  ends. Retry a send whose reply was lost without typing it twice. The same key with another
-  target or text is refused.
+  ends, even past a budget spent since. Retry a send whose reply was lost without typing it
+  twice. The same key with another target, text or delivery option is refused.
 Claude-to-Claude sends start with [agent-deck from:<your session id>];
   the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.

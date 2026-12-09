@@ -154,8 +154,8 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  Exit 0 queued, 1 failed at once (e.g. target not running).")
 		fmt.Println("--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns")
 		fmt.Println("  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send")
-		fmt.Println("  ends. Retry a send whose reply was lost without typing it twice. The same key with another")
-		fmt.Println("  target or text is refused.")
+		fmt.Println("  ends, even past a budget spent since. Retry a send whose reply was lost without typing it")
+		fmt.Println("  twice. The same key with another target, text or delivery option is refused.")
 		fmt.Println("Claude-to-Claude sends start with [agent-deck from:<your session id>];")
 		fmt.Println("  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude")
 		fmt.Println("  sends include the same source id, but require an explicit session send reply.")
@@ -315,6 +315,13 @@ func handleSessionSend(profile string, args []string) {
 		out.Error("--queue is incompatible with --wait, --stream, --draft, --no-wait and --defer-if-busy", ErrCodeInvalidOperation)
 		exitCLI(2)
 	}
+	// A keyed retry of a kept send answers with that send and counts as no
+	// new send or fire, before the checks a first send has to pass.
+	if *idempotencyKey != "" && !*queueWorker {
+		if replayKeyedSend(profile, storage, keyedSend(inst, message, *requireInputPrompt, *ignoreBudget), *idempotencyKey, tagged, fire.skip, out) {
+			return
+		}
+	}
 	// Cost budgets (prime-agent adoption C9): with [costs.budgets]
 	// enforce = true, a send is refused before anything is queued or typed
 	// when a limit that applies to the target is spent. A draft only
@@ -340,7 +347,10 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) // exits on failure
+			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) { // exits on failure
+				fire.skip()
+				return
+			}
 			recordSent()
 			fire.record(triggers.OutcomeQueued)
 			return

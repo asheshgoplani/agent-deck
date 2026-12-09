@@ -157,7 +157,9 @@ func ledgerQueuedSend(r *sendqueue.Record, inboxOwned bool) {
 
 // queueSend records the send and hands it to the target's worker. It never
 // types anything itself; it returns at once.
-func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey string, out *CLIOutput) {
+// queueSend reports replayed=true when an --idempotency-key matched a send
+// queued earlier: nothing new was queued, and the caller counts no send.
+func queueSend(profile string, storage *session.Storage, inst *session.Instance, message string, images []string, tagged bool, ledgerSender string, requireInputPrompt, ignoreBudget bool, idempotencyKey string, out *CLIOutput) (replayed bool) {
 	now := time.Now()
 	status := "unknown"
 	s := sendqueue.Send{
@@ -180,12 +182,9 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 		var created bool
 		rec, created, err = sendqueue.EnqueueOnce(profile, sendQueueDir(storage), s, now)
 		if err == nil && !created {
-			if rec.SessionID != s.SessionID || rec.Message != s.Message {
-				// Never hand back another send's record (or its text): the
-				// caller reused a key for a different intent.
-				out.Error("idempotency key already used for a different send (another target or text); use a new key", ErrCodeInvalidOperation)
-				exitCLI(1)
-			}
+			// Another call queued under this key after the caller's
+			// LookupKey found none.
+			refuseKeyMismatch(rec, s, out)
 			replay = true
 		}
 	} else {
@@ -197,7 +196,7 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	}
 	if replay {
 		replayQueuedSend(profile, rec, tagged, out)
-		return
+		return true
 	}
 	if rec.State == sendqueue.StateFailed {
 		out.ErrorWithData(fmt.Sprintf("send %s failed: %s", rec.SendID, rec.Reason), ErrCodeDeliveryFailed, queuedSendFields(rec))
@@ -215,6 +214,7 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	summary := fmt.Sprintf("Queued %s for '%s' (%s)", rec.SendID, inst.Title, status)
 	out.Success(summary, fields)
 	out.QuietNotice(summary + "; not delivered yet, see session send-status")
+	return false
 }
 
 // sendIdempotencyKeyPrefix keeps the keys callers pass to
@@ -230,7 +230,7 @@ const maxIdempotencyKeyLen = 128
 // remote command line.
 var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]*$`)
 
-const idempotencyKeyFlagHelp = "Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target or text is refused. 1-128 chars of A-Z a-z 0-9 . _ : -"
+const idempotencyKeyFlagHelp = "Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target, text, --require-input-prompt or --ignore-budget is refused. 1-128 chars of A-Z a-z 0-9 . _ : -"
 
 // idempotencyKeyError reports why --idempotency-key cannot be used, or "".
 // queued says the send goes through the durable queue (--queue, or --json
@@ -248,6 +248,41 @@ func idempotencyKeyError(key string, queued, images bool) string {
 	return ""
 }
 
+// keyedSend is what a keyed send must match to replay an earlier one.
+func keyedSend(inst *session.Instance, message string, requireInputPrompt, ignoreBudget bool) sendqueue.Send {
+	return sendqueue.Send{SessionID: inst.ID, Message: message, RequireInputPrompt: requireInputPrompt, IgnoreBudget: ignoreBudget}
+}
+
+// refuseKeyMismatch exits 1 when rec, found under the caller's key, is not
+// the send the caller describes. It never hands back that record (or its
+// text): the caller reused a key for a different intent.
+func refuseKeyMismatch(rec *sendqueue.Record, s sendqueue.Send, out *CLIOutput) {
+	if rec.SessionID != s.SessionID || rec.Message != s.Message || rec.RequireInputPrompt != s.RequireInputPrompt || rec.IgnoreBudget != s.IgnoreBudget {
+		out.Error("idempotency key already used for a different send (another target, text or delivery option); use a new key", ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+}
+
+// replayKeyedSend answers a keyed send whose key already names a kept
+// record, before any check that a first send has to pass (budget, prompt
+// delivery): a retry must get its send_id back even when the first send's
+// delivery spent the budget. It reports false when the key is new.
+// onReplay runs before the answer, which may exit.
+func replayKeyedSend(profile string, storage *session.Storage, s sendqueue.Send, key string, tagged bool, onReplay func(), out *CLIOutput) bool {
+	rec, err := sendqueue.LookupKey(sendQueueDir(storage), sendIdempotencyKeyPrefix+key)
+	if err != nil {
+		out.Error(fmt.Sprintf("cannot read the send queued under this idempotency key: %v", err), ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+	if rec == nil {
+		return false
+	}
+	refuseKeyMismatch(rec, s, out)
+	onReplay()
+	replayQueuedSend(profile, rec, tagged, out)
+	return true
+}
+
 // replayQueuedSend answers a repeat of an idempotent send with the record
 // the first call queued. Nothing is queued or typed; a worker is kicked
 // for a record still pending (a no-op when one is running), so a retry
@@ -256,8 +291,13 @@ func replayQueuedSend(profile string, rec *sendqueue.Record, tagged bool, out *C
 	fields := queuedSendFields(rec)
 	fields["tagged"] = tagged
 	fields["idempotent_replay"] = true
-	if rec.State == sendqueue.StateFailed {
+	switch rec.State {
+	case sendqueue.StateFailed:
 		out.ErrorWithData(fmt.Sprintf("send %s failed: %s", rec.SendID, rec.Reason), ErrCodeDeliveryFailed, fields)
+		exitCLI(1)
+	case sendqueue.StateCancelled:
+		fields["success"], fields["delivery"] = false, sendqueue.StateCancelled
+		out.ErrorWithData(fmt.Sprintf("send %s was cancelled before delivery; queue it again under a new key", rec.SendID), ErrCodeDeliveryFailed, fields)
 		exitCLI(1)
 	}
 	if !rec.Final() {
