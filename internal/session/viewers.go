@@ -59,7 +59,12 @@ func ViewersByTmuxSession(ctx context.Context, instances []*Instance) map[string
 		all, listed := bySocket[socketName]
 		if !listed {
 			var err error
-			if all, err = tmux.ListAllViewers(ctx, socketName); err != nil {
+			if tmux.NoViewersProven(socketName) {
+				// The pass's own session listing just showed no client on
+				// any session of this server: list-clients would answer
+				// nothing, so skip its client.
+				all = map[string][]tmux.Viewer{}
+			} else if all, err = tmux.ListAllViewers(ctx, socketName); err != nil {
 				all = nil
 			}
 			bySocket[socketName] = all

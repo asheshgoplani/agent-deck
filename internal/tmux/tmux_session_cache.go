@@ -94,6 +94,9 @@ func RefreshSessionCache() {
 	finish := logging.TraceOp(perfLog, "refresh_session_cache", 100*time.Millisecond)
 	defer finish()
 
+	// Only a listing this call completes may prove that nobody is attached.
+	forgetNoViewersProof()
+
 	// Try control mode pipe first (zero subprocess)
 	if pm := GetPipeManager(); pm != nil {
 		if activities, windows, listed, err := pm.refreshAllActivitiesBySocket(); err == nil && len(activities) > 0 {
@@ -113,13 +116,17 @@ func RefreshSessionCache() {
 		statusLog.Debug("refresh_cache_subprocess_fallback")
 	}
 
-	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when server is dead)
+	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when server is dead).
+	// The viewerProofFormat fields after the window fields tell whether any
+	// session has a client (viewer_proof.go); they are split off before
+	// parseListWindowsOutput, which the pipe path shares.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-windows", "-a", "-F", tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}"))
+	socket := DefaultSocketName()
+	cmd := tmuxExecContext(ctx, socket, "list-windows", "-a", "-F", tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}", viewerProofFormat))
 	output, err := commandOutput(cmd)
 	if err != nil && ctx.Err() == nil {
-		noteNoServer(DefaultSocketName(), err)
+		noteNoServer(socket, err)
 	}
 	// "no server running" is an authoritative empty listing, not a failed
 	// one. Caching it as invalid sent every session's status check to its
@@ -136,7 +143,11 @@ func RefreshSessionCache() {
 		return
 	}
 
-	newSessionCache, newWindowCache := parseListWindowsOutput(string(output))
+	windowsOutput, nobody := splitViewerProof(string(output))
+	newSessionCache, newWindowCache := parseListWindowsOutput(windowsOutput)
+	if nobody {
+		proveNoViewers(socket)
+	}
 
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
