@@ -121,6 +121,10 @@
           "$ref": "#/$defs/session.IntendedSwitchJSON",
           "description": "intended account/model switch: the switch is intended while account and model equal it and now \u003c expires_at; absent when none or expired"
         },
+        "last_accessed_at": {
+          "description": "live; when the user last attached (Instance.LastAccessedAt); absent when never attached, or on a remote older than this field",
+          "type": "string"
+        },
         "last_activity_at": {
           "description": "live",
           "type": "string"
