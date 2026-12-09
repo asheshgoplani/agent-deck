@@ -1,0 +1,328 @@
+package tmux
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeFramePane is one pane of the fake tmux server the frame cache tests
+// run against: what capture-pane prints for it and its paneFrameKeyFormat.
+type fakeFramePane struct {
+	frame string
+	key   string
+}
+
+// fakeFrameServer emulates the batched capture sequence and the active pane
+// listing of a tmux server whose panes are panes (by session name).
+type fakeFrameServer struct {
+	mu       sync.Mutex
+	panes    map[string]*fakeFramePane
+	batches  int
+	listings int
+	captured map[string]int
+}
+
+func newFakeFrameServer(names []string, activity int64) *fakeFrameServer {
+	f := &fakeFrameServer{panes: map[string]*fakeFramePane{}, captured: map[string]int{}}
+	for i, n := range names {
+		f.panes[n] = &fakeFramePane{
+			frame: fmt.Sprintf("\x1b[1mframe of %s\x1b[0m\n$ \n", n),
+			key:   fmt.Sprintf("4242|1700000000|%%%d|%d|120x40|0|%d", i, 5000+i, activity),
+		}
+	}
+	return f
+}
+
+func (f *fakeFrameServer) set(name string, fn func(p *fakeFramePane)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f.panes[name])
+}
+
+func (f *fakeFrameServer) batch(_ context.Context, _ string, args []string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.batches++
+	var out strings.Builder
+	var cmd []string
+	for _, a := range append(args, ";") {
+		if a != ";" {
+			cmd = append(cmd, a)
+			continue
+		}
+		target := cmd[2]
+		if cmd[0] == "display-message" {
+			target = cmd[3]
+		}
+		p := f.panes[target]
+		if p == nil {
+			return []byte(out.String()), fmt.Errorf("can't find pane: %s", target)
+		}
+		switch cmd[0] {
+		case "capture-pane":
+			f.captured[target]++
+			out.WriteString(p.frame)
+		case "display-message":
+			format := cmd[len(cmd)-1]
+			if !strings.HasSuffix(format, tmuxFieldSep+paneFrameKeyFormat) {
+				return nil, fmt.Errorf("marker format %q does not print the pane key", format)
+			}
+			fmt.Fprintf(&out, "%s%s\n", strings.TrimSuffix(format, paneFrameKeyFormat), p.key)
+		}
+		cmd = nil
+	}
+	return []byte(out.String()), nil
+}
+
+func (f *fakeFrameServer) list(_ context.Context, _ string, args []string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listings++
+	var out strings.Builder
+	for name, p := range f.panes {
+		fmt.Fprintf(&out, "11|%s|%s\n", p.key, name)
+		// An inactive pane of the same session must not be taken for it.
+		fmt.Fprintf(&out, "10|4242|1700000000|%%99|99|80x24|0|1|%s\n", name)
+	}
+	return []byte(out.String()), nil
+}
+
+func (f *fakeFrameServer) counts() (batches, listings int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.batches, f.listings
+}
+
+// withFakeFrameServer routes the batched capture and the pane listing to f
+// and keeps frames in a private temp directory.
+func withFakeFrameServer(t *testing.T, f *fakeFrameServer, dir string) {
+	t.Helper()
+	withCaptureBatchRun(t, f.batch)
+	prevList, prevDir := paneListRun, paneFrameCacheDir
+	paneListRun = f.list
+	paneFrameCacheDir = func() string { return dir }
+	t.Cleanup(func() { paneListRun, paneFrameCacheDir = prevList, prevDir })
+}
+
+func frameNames(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("agentdeck_frame_%d", i)
+	}
+	return out
+}
+
+// sessionsFor is a fresh set of Session values, as a new CLI process has.
+func sessionsFor(names []string, socket string) []*Session {
+	out := make([]*Session, len(names))
+	for i, n := range names {
+		out[i] = &Session{Name: n, SocketName: socket}
+	}
+	return out
+}
+
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "pane-frames")
+	return dir
+}
+
+// TestPrimePaneCapturesReusesUnchangedFrames: a second status pass (a new
+// process) over panes tmux shows unchanged since they were captured starts
+// no batched capture client and serves byte-identical frames.
+func TestPrimePaneCapturesReusesUnchangedFrames(t *testing.T) {
+	names := frameNames(70) // two chunks
+	srv := newFakeFrameServer(names, time.Now().Add(-time.Hour).Unix())
+	withFakeFrameServer(t, srv, privateTempDir(t))
+
+	first := sessionsFor(names, "frames-a")
+	if got := PrimePaneCaptures(first); got != len(names) {
+		t.Fatalf("first pass primed %d of %d", got, len(names))
+	}
+	batches1, _ := srv.counts()
+	if batches1 == 0 {
+		t.Fatal("first pass ran no batched capture")
+	}
+
+	reusedBefore := PaneFramesReused()
+	second := sessionsFor(names, "frames-a")
+	if got := PrimePaneCaptures(second); got != len(names) {
+		t.Fatalf("second pass primed %d of %d", got, len(names))
+	}
+	if batches2, _ := srv.counts(); batches2 != batches1 {
+		t.Fatalf("second pass over unchanged panes ran %d batched capture clients, want 0", batches2-batches1)
+	}
+	if got := PaneFramesReused() - reusedBefore; got != int64(len(names)) {
+		t.Fatalf("reused %d frames, want %d", got, len(names))
+	}
+	for _, s := range second {
+		got, err := s.CapturePane()
+		if err != nil {
+			t.Fatalf("%s: CapturePane: %v", s.Name, err)
+		}
+		if want := srv.panes[s.Name].frame; got != want {
+			t.Fatalf("%s: reused frame %q, want %q", s.Name, got, want)
+		}
+	}
+}
+
+// TestPrimePaneCapturesRecapturesChangedPanes: any change in a pane's key
+// (output, resize, new process, dead pane, new server) or output in the
+// second the frame was captured makes that pane, and only it, capture again.
+func TestPrimePaneCapturesRecapturesChangedPanes(t *testing.T) {
+	old := time.Now().Add(-time.Hour).Unix()
+	changes := map[string]func(p *fakeFramePane){
+		"output": func(p *fakeFramePane) {
+			p.frame = "new output\n"
+			p.key = strings.Replace(p.key, fmt.Sprint(old), fmt.Sprint(old+5), 1)
+		},
+		"resize":  func(p *fakeFramePane) { p.key = strings.Replace(p.key, "120x40", "100x30", 1) },
+		"process": func(p *fakeFramePane) { p.key = strings.Replace(p.key, "|500", "|900", 1) },
+		"dead":    func(p *fakeFramePane) { p.key = strings.Replace(p.key, "|0|", "|1|", 1) },
+		"server":  func(p *fakeFramePane) { p.key = strings.Replace(p.key, "4242|", "4343|", 1) },
+	}
+	for what, change := range changes {
+		t.Run(what, func(t *testing.T) {
+			names := frameNames(5)
+			srv := newFakeFrameServer(names, old)
+			withFakeFrameServer(t, srv, privateTempDir(t))
+			PrimePaneCaptures(sessionsFor(names, "frames-b"))
+			srv.set(names[2], change)
+
+			second := sessionsFor(names, "frames-b")
+			PrimePaneCaptures(second)
+			for _, n := range names {
+				want := 1
+				if n == names[2] {
+					want = 2
+				}
+				if got := srv.captured[n]; got != want {
+					t.Fatalf("%s captured %d times, want %d", n, got, want)
+				}
+			}
+			if got, _ := second[2].CapturePane(); got != srv.panes[names[2]].frame {
+				t.Fatalf("changed pane served %q, want its new frame", got)
+			}
+		})
+	}
+
+	t.Run("activity in the capture second", func(t *testing.T) {
+		names := frameNames(3)
+		srv := newFakeFrameServer(names, time.Now().Unix()+1) // not before the capture second
+		withFakeFrameServer(t, srv, privateTempDir(t))
+		PrimePaneCaptures(sessionsFor(names, "frames-c"))
+		PrimePaneCaptures(sessionsFor(names, "frames-c"))
+		for _, n := range names {
+			if got := srv.captured[n]; got != 2 {
+				t.Fatalf("%s captured %d times, want 2 (output may have followed the capture)", n, got)
+			}
+		}
+	})
+}
+
+// TestPrimePaneCapturesStoresFramesOnlyPrivately: without a runtime directory,
+// or with one others can read, nothing is listed, stored or reused.
+func TestPrimePaneCapturesStoresFramesOnlyPrivately(t *testing.T) {
+	names := frameNames(4)
+	old := time.Now().Add(-time.Hour).Unix()
+
+	t.Run("no runtime dir", func(t *testing.T) {
+		srv := newFakeFrameServer(names, old)
+		withFakeFrameServer(t, srv, "")
+		PrimePaneCaptures(sessionsFor(names, "frames-d"))
+		PrimePaneCaptures(sessionsFor(names, "frames-d"))
+		if batches, listings := srv.counts(); batches != 2 || listings != 0 {
+			t.Fatalf("batches=%d listings=%d, want 2 and 0", batches, listings)
+		}
+	})
+
+	t.Run("shared dir", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "shared")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		srv := newFakeFrameServer(names, old)
+		withFakeFrameServer(t, srv, dir)
+		PrimePaneCaptures(sessionsFor(names, "frames-e"))
+		PrimePaneCaptures(sessionsFor(names, "frames-e"))
+		if batches, _ := srv.counts(); batches != 2 {
+			t.Fatalf("batches=%d, want 2 (a group-readable dir must not hold frames)", batches)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Fatalf("frames written to a shared dir: %v", entries)
+		}
+	})
+
+	t.Run("file mode", func(t *testing.T) {
+		dir := privateTempDir(t)
+		srv := newFakeFrameServer(names, old)
+		withFakeFrameServer(t, srv, dir)
+		PrimePaneCaptures(sessionsFor(names, "frames-f"))
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("frame files = %v, %v; want one", entries, err)
+		}
+		fi, err := os.Stat(filepath.Join(dir, entries[0].Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("frame file mode %v, want 0600", fi.Mode().Perm())
+		}
+		di, _ := os.Stat(dir)
+		if di.Mode().Perm() != 0o700 {
+			t.Fatalf("frame dir mode %v, want 0700", di.Mode().Perm())
+		}
+	})
+}
+
+// TestPrefetchPaneFrameKeysFeedsPrime: the listing started ahead of the prime
+// is the one the prime uses; it is not listed twice.
+func TestPrefetchPaneFrameKeysFeedsPrime(t *testing.T) {
+	names := frameNames(6)
+	srv := newFakeFrameServer(names, time.Now().Add(-time.Hour).Unix())
+	withFakeFrameServer(t, srv, privateTempDir(t))
+	PrimePaneCaptures(sessionsFor(names, "frames-g"))
+	_, listings1 := srv.counts()
+
+	second := sessionsFor(names, "frames-g")
+	wait := PrefetchPaneFrameKeys(second)
+	PrimePaneCaptures(second)
+	wait()
+	batches, listings := srv.counts()
+	if listings-listings1 != 1 {
+		t.Fatalf("second pass listed panes %d times, want 1", listings-listings1)
+	}
+	if batches != 1 {
+		t.Fatalf("batches=%d, want only the first pass's", batches)
+	}
+
+	// A single session is never batched, so nothing is prefetched for it.
+	PrefetchPaneFrameKeys(second[:1])()
+	if _, l := srv.counts(); l != listings {
+		t.Fatal("prefetched a listing for a pass that does not batch")
+	}
+}
+
+func TestSplitCaptureBatchKeyed(t *testing.T) {
+	m := "agentdeck-capture-x-"
+	out := "a\n" + m + "0|k0\n" + m + "1\nb\n" + m + "10|k10\n"
+	frames, keys := splitCaptureBatchKeyed(out, m, 2)
+	if len(frames) != 2 || frames[0] != "a\n" || frames[1] != "" || keys[0] != "k0" || keys[1] != "" {
+		t.Fatalf("frames=%q keys=%q", frames, keys)
+	}
+	// marker 1 must not match marker 10's line.
+	frames, _ = splitCaptureBatchKeyed("x\n"+m+"10|k\n", m, 2)
+	if len(frames) != 0 {
+		t.Fatalf("marker 1 matched marker 10: %q", frames)
+	}
+}
