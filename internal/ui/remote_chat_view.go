@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -198,6 +199,7 @@ func (v *RemoteChatView) saveDraft() {
 		return
 	}
 	if err := v.store.SaveDraft(v.draftText()); err != nil {
+		uiLog.Warn("remote_chat_draft_save_failed", slog.String("error", err.Error()))
 		v.notice = "Draft not saved: " + err.Error()
 		return
 	}
@@ -291,7 +293,15 @@ func (v *RemoteChatView) selected() *remotechat.Message {
 // showsExplanation reports whether the composer is replaced by the
 // "open Terminal" explanation.
 func (v *RemoteChatView) showsExplanation() bool {
-	return v.unsupported != "" || v.status.Unsupported
+	return v.unsupported != ""
+}
+
+// oldRemote reports an engine that found the remote too old for Chat. The
+// composer and the list stay: what is written waits in the outbox, where
+// it can still be edited or cancelled, and goes once the remote is
+// updated. Enter on an empty composer opens Terminal.
+func (v *RemoteChatView) oldRemote() bool {
+	return v.unsupported == "" && v.status.Unsupported
 }
 
 // Update handles a key while the view is open.
@@ -352,6 +362,11 @@ func (v *RemoteChatView) updateComposer(key tea.KeyMsg) tea.Cmd {
 		v.markEdited()
 		return nil
 	case "enter":
+		if v.oldRemote() && v.editingID == "" && strings.TrimSpace(v.input.Value()) == "" {
+			v.Hide()
+			v.openTerminal = true
+			return nil
+		}
 		v.submit()
 		return nil
 	}
@@ -825,7 +840,16 @@ func (v *RemoteChatView) View() string {
 	}
 	b.WriteByte('\n')
 
-	rows := v.visibleLines()
+	// The lines around the messages that come and go: the scroll hints,
+	// the error line, the old-remote banner.
+	rows := v.visibleLines() - 2
+	if v.status.Err != "" && !v.status.Unsupported {
+		rows--
+	}
+	if v.oldRemote() {
+		rows -= 2
+	}
+	rows = max(rows, 1)
 	switch {
 	case v.loadErr != "":
 		b.WriteString(red.Render(truncateDisplay("Unable to read the chat: "+termtext.CleanField(v.loadErr), inner, "…")))
@@ -858,6 +882,12 @@ func (v *RemoteChatView) View() string {
 		b.WriteByte('\n')
 		help = "enter open Terminal  esc close"
 	} else {
+		if v.oldRemote() {
+			b.WriteString(lipgloss.NewStyle().Foreground(ColorYellow).Render(truncateDisplay(v.explanation(), inner, "…")))
+			b.WriteByte('\n')
+			b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncateDisplay("Press Enter to open Terminal (on an empty message); what you write waits here", inner, "…")))
+			b.WriteByte('\n')
+		}
 		label := "Message"
 		if v.editingID != "" {
 			label = "Edit message"

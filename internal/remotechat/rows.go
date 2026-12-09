@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -124,6 +126,14 @@ func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 	if err := s.checkTree(); err != nil {
 		return nil, "", time.Time{}, err
 	}
+	// An unchanged file is not decoded again: an atomic rename makes every
+	// write a new file, so the same file, size and time mean the same rows.
+	fi, statErr := os.Lstat(filepath.Join(s.dir, cacheFile))
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if m := s.memo; statErr == nil && m != nil && os.SameFile(m.fi, fi) && m.fi.Size() == fi.Size() && m.fi.ModTime().Equal(fi.ModTime()) {
+		return append([]json.RawMessage(nil), m.rows...), m.cursor, m.updated, nil
+	}
 	rows, cursor, updated, err := s.readCache()
 	if err != nil {
 		return nil, "", time.Time{}, err
@@ -136,7 +146,11 @@ func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 		}
 		out = append(out, b)
 	}
-	return out, cursor, updated, nil
+	s.memo = nil
+	if statErr == nil && fi.Mode().IsRegular() {
+		s.memo = &cacheMemo{fi: fi, rows: out, cursor: cursor, updated: updated}
+	}
+	return append([]json.RawMessage(nil), out...), cursor, updated, nil
 }
 
 // cacheHeader is the first line of cache.jsonl.
@@ -146,7 +160,11 @@ type cacheHeader struct {
 	Updated string `json:"updated,omitempty"`
 }
 
+// cacheDecodes counts cache file decodes (tests).
+var cacheDecodes atomic.Int64
+
 func (s *Store) readCache() ([]row, string, time.Time, error) {
+	cacheDecodes.Add(1)
 	b, err := readFile(filepath.Join(s.dir, cacheFile))
 	if err != nil {
 		return nil, "", time.Time{}, err

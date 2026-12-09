@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -56,6 +57,10 @@ func (f *chatFakeRemote) Follow(ctx context.Context, _, _ string, _ func(json.Ra
 func (f *chatFakeRemote) Send(ctx context.Context, _, _, _ string) (remotechat.SendReply, error) {
 	defer f.enter()()
 	f.sends.Add(1)
+	if errors.Is(f.tlErr, remotechat.ErrUnsupported) {
+		// An old remote refuses at the help probe, before any send.
+		return remotechat.SendReply{}, remotechat.ErrUnsupported
+	}
 	<-ctx.Done()
 	return remotechat.SendReply{}, ctx.Err()
 }

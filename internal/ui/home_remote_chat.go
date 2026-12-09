@@ -33,6 +33,8 @@ type remoteChatState struct {
 	// attachResume ends the pause taken for a Terminal attach (see
 	// pauseRemoteChatForAttach).
 	attachResume func()
+	// shut is set by closeRemoteChats: no engine starts after it.
+	shut bool
 }
 
 type remoteChatEntry struct {
@@ -104,6 +106,9 @@ func (h *Home) remoteChatEntryFor(remoteName, sessionID string) (*remoteChatEntr
 	rc := &h.remoteChat
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
+	if rc.shut {
+		return nil, fmt.Errorf("the TUI is shutting down")
+	}
 	if e := rc.engines[key]; e != nil {
 		return e, nil
 	}
@@ -168,7 +173,7 @@ func (h *Home) closeRemoteChats() {
 	rc := &h.remoteChat
 	rc.mu.Lock()
 	engines := rc.engines
-	rc.engines = nil
+	rc.engines, rc.shut = nil, true
 	rc.mu.Unlock()
 	for _, e := range engines {
 		rc.closing.Add(1)
