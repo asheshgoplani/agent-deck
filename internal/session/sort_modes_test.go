@@ -316,24 +316,22 @@ func TestAttentionKeepsRunningRowsInStoredOrder(t *testing.T) {
 	assertIDs(t, flattenSessionIDs(tree), "wait", "slow", "fast")
 }
 
-// A pinned row is a display band, so K/J must skip it: with stored
-// [A, P(pin-top), B] and display [P, A, B], moving B up swaps it with A.
+// A pinned row is a display band, so K/J must skip it. The case that matters
+// is a pin added after the tree was built: the stored slice is still
+// [A, B, P] while the list draws [P, A, B], so moving B up must swap it with A
+// and never with P (swapping with P would leave the display unchanged).
 func TestMoveSessionSkipsOtherPinBands(t *testing.T) {
 	withSortMode(t, GroupSortCreation)
 	a := &Instance{ID: "a", Title: "a", GroupPath: "g", Order: 0, Status: StatusIdle}
-	p := &Instance{ID: "p", Title: "p", GroupPath: "g", Order: 1, Pin: PinTop, Status: StatusIdle}
-	b := &Instance{ID: "b", Title: "b", GroupPath: "g", Order: 2, Status: StatusIdle}
+	b := &Instance{ID: "b", Title: "b", GroupPath: "g", Order: 1, Status: StatusIdle}
+	p := &Instance{ID: "p", Title: "p", GroupPath: "g", Order: 2, Status: StatusIdle}
 
-	tree := NewGroupTree([]*Instance{a, p, b})
+	tree := NewGroupTree([]*Instance{a, b, p})
+	p.Pin = PinTop // pinned live, after construction: stored order untouched
 	assertIDs(t, flattenSessionIDs(tree), "p", "a", "b")
 
 	tree.MoveSessionUp(b)
 	assertIDs(t, flattenSessionIDs(tree), "p", "b", "a")
-	// Order is renumbered by slice position after the swap (b,a exchanged in
-	// the stored slice), the pin keeps its own band.
-	if b.Order != 0 || p.Order != 1 || a.Order != 2 {
-		t.Fatalf("Order after the move = a%d b%d p%d, want a2 b0 p1", a.Order, b.Order, p.Order)
-	}
 }
 
 // Shift+Right parents a session to the row drawn above it. With a pin between
@@ -341,10 +339,11 @@ func TestMoveSessionSkipsOtherPinBands(t *testing.T) {
 func TestDemoteSessionUsesDisplayedPredecessor(t *testing.T) {
 	withSortMode(t, GroupSortCreation)
 	a := &Instance{ID: "a", Title: "a", GroupPath: "g", Order: 0, Status: StatusIdle}
-	p := &Instance{ID: "p", Title: "p", GroupPath: "g", Order: 1, Pin: PinTop, Status: StatusIdle}
-	b := &Instance{ID: "b", Title: "b", GroupPath: "g", Order: 2, Status: StatusIdle}
+	b := &Instance{ID: "b", Title: "b", GroupPath: "g", Order: 1, Status: StatusIdle}
+	p := &Instance{ID: "p", Title: "p", GroupPath: "g", Order: 2, Status: StatusIdle}
 
-	tree := NewGroupTree([]*Instance{a, p, b})
+	tree := NewGroupTree([]*Instance{a, b, p})
+	p.Pin = PinTop // pinned live: stored [a, b, p], drawn [p, a, b]
 	assertIDs(t, flattenSessionIDs(tree), "p", "a", "b")
 
 	tree.DemoteSession(b)

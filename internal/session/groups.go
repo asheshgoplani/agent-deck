@@ -461,11 +461,22 @@ func CurrentGroupSortMode() string {
 	return currentGroupSortMode()
 }
 
-// sortByStoredOrder sorts a group's sessions by their persisted Order only.
-// It is what the tree itself holds: the manual (K/J) arrangement, never a
-// view-mode order.
+// sortByStoredOrder puts a group's sessions in their persisted order: the pin
+// bands (maestro, pin-top, normal, pin-bottom) and then Order within a band.
+//
+// It is what the tree itself holds — the manual (K/J) arrangement, never a
+// view-mode order. The pin bands are part of that stored order, not of the
+// view: SessionPosition (what `session show` reports and `session set order`
+// consumes) counts positions in it, and storage writes sessions in it, so a
+// pinned row belongs at the top of the slice even before Flatten draws it.
 func sortByStoredOrder(insts []*Instance) {
-	sort.SliceStable(insts, func(i, j int) bool { return insts[i].Order < insts[j].Order })
+	sort.SliceStable(insts, func(i, j int) bool {
+		zi, zj := pinZone(insts[i]), pinZone(insts[j])
+		if zi != zj {
+			return zi < zj
+		}
+		return insts[i].Order < insts[j].Order
+	})
 }
 
 // SortRefreshInterval is how long a group's computed display order is held
