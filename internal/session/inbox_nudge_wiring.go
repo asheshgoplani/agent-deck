@@ -256,7 +256,7 @@ func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) er
 // (composerDraftReaderFor). Any other harness (a pi doorbell fallback with no
 // extension listening, a Hermes or other non-Claude, non-Codex conductor)
 // keeps an unguarded send: the guard cannot read their prompts, so a wake's
-// Enter can reach a dialog there. A refused wake is retried (retryRefusedWake).
+// Enter can reach a dialog there. A refused wake is retried (runWakeRetry).
 func wakeNeedsInputPrompt(target *Instance) bool {
 	if target == nil {
 		return false
@@ -334,7 +334,7 @@ const UnattendedSendEnv = "AGENTDECK_SEND_UNATTENDED"
 // WakeRefusedExitCode is the exit status of a wake send (MachineSendEnv)
 // refused before any key reached the pane: an open menu or dialog, no input
 // prompt, a draft in the input box, or another sender holding the target.
-// Only this status starts the wake retry (retryRefusedWake); a send that may
+// Only this status starts the wake retry (runWakeRetry); a send that may
 // have typed (a timeout, typed-not-submitted, no evidence) is not retried,
 // so a submitted line is never typed twice.
 const WakeRefusedExitCode = 3

@@ -93,6 +93,12 @@ func TestRework2_NumberedDraftUnderNumberedReplyIsNotADialog(t *testing.T) {
 	if err := g2.checkAfterTyping(pane, nil); err != nil {
 		t.Fatalf("numbered draft refused after typing: %v", err)
 	}
+	// A draft of several numbered lines is drawn inside the composer too:
+	// its second line is not a second option of a dialog.
+	multi := "Next steps:\n  1. build\n" + div + "\n❯ 1. do the first thing\n  2. then the second\n" + div + "\n  auto mode on\n"
+	if numberedDialogOpen(multi) {
+		t.Fatal("a numbered multi-line draft in the composer read as a dialog")
+	}
 }
 
 // F5 control: a dialog is still a dialog wherever its highlight sits,
@@ -103,6 +109,10 @@ func TestRework2_NumberedDialogStillRefused(t *testing.T) {
 		"first":   div + "\nBash command\n  echo 'Please run /login'\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n",
 		"last":    div + "\nBash command\n  echo 'Please run /login'\nDo you want to proceed?\n  1. Yes\n  2. Yes, and don't ask again\n❯ 3. No\n",
 		"wrapped": div + "\nBash command\nDo you want to proceed?\n  1. Yes\n  2. Yes, and don't ask again for commands in\n     /a/very/long/path\n❯ 3. No\n",
+		// N1 (review of 45e071b9): Claude's question picker draws a border
+		// line between its options and "Chat about this"; the highlight on
+		// that last row, below the border, is still a dialog.
+		"picker below divider": "⏺ I need one decision.\n" + div + "\n ☐ Storage\nWhich backend? Please run /login first\n  1. SQLite\n  2. Redis\n  3. Type something.\n" + div + "\n❯ 4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n",
 	} {
 		g := &promptGuardTarget{tool: "claude"}
 		if err := g.check(dialog, nil); err == nil {
@@ -111,6 +121,9 @@ func TestRework2_NumberedDialogStillRefused(t *testing.T) {
 		g2 := &promptGuardTarget{tool: "claude", typedBatches: 1}
 		if err := g2.checkAfterTyping(dialog, nil); err == nil {
 			t.Fatalf("%s: dialog passed the guard after typing", name)
+		}
+		if !numberedDialogOpen(dialog) {
+			t.Fatalf("%s: the numbered-dialog check missed it", name)
 		}
 	}
 }

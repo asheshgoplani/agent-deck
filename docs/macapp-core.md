@@ -214,8 +214,15 @@ for it there and sends without it on an older core.
 Under the per-target send lock the core already holds, the pane is read
 immediately before every tmux keystroke batch: the paste or each fallback
 chunk, every Enter (including retry Enters) and every vim insert key. The
-send always uses the tmux transport, never the messaging socket, because a
-socket write has no keystroke boundary to check at.
+send uses the tmux transport, never the messaging socket, because a
+socket write has no keystroke boundary to check at. Two exceptions, under
+`send_transport = "auto"` only: a wake line agent-deck itself runs
+(`AGENTDECK_SEND_MACHINE=1`) and an unattended timer send
+(`AGENTDECK_SEND_UNATTENDED=1`: the conductor heartbeat, standing orders, or
+a timer of your own) take Claude's messaging socket when one resolves, where
+the message joins Claude's own queue and never reaches the input box or a
+dialog; only a typed fallback is guarded. A wake refused before anything was
+typed exits with exit status 3 instead of 1 (docs/comms.md).
 
 - Before anything is typed, an open menu refuses with `delivery: "menu_open"`
   and a missing or unreadable input prompt with `delivery:

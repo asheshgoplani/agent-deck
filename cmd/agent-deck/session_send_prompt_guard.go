@@ -26,10 +26,13 @@ func guardMenuOpen(tool, content string) bool {
 }
 
 // numberedDialogOpen reports a numbered selection dialog at the bottom of the
-// pane: a highlighted "❯ N." option AND another numbered option in the same
-// block, with no composer border line between them. The composer draws typed
-// text as "❯ <text>" between two border lines, so a message that starts with
-// "1. " is not a dialog, even under a reply that ends in a numbered list.
+// pane: a highlighted "❯ N." option AND another numbered option near it. The
+// composer draws typed text as "❯ <text>" directly under a border line, with
+// another border line below the draft, so a highlighted row inside the
+// composer is a draft that starts with "1. ", not a dialog, even under a
+// reply that ends in a numbered list. Any other highlighted row is searched
+// across border lines: Claude's question picker draws one between its options
+// and its last row ("Chat about this").
 func numberedDialogOpen(content string) bool {
 	if _, ok := send.DialogSelection(content); !ok {
 		return false
@@ -39,15 +42,27 @@ func numberedDialogOpen(content string) bool {
 		lines = lines[len(lines)-10:]
 	}
 	for i, l := range lines {
-		if !selectedNumberedOption.MatchString(l) {
+		if !selectedNumberedOption.MatchString(l) || insideComposer(lines, i) {
 			continue
 		}
-		for _, step := range []int{-1, 1} {
-			for j := i + step; j >= 0 && j < len(lines) && !send.IsComposerBorderLine(lines[j]); j += step {
-				if numberedOption.MatchString(lines[j]) && !strings.Contains(lines[j], "❯") {
-					return true
-				}
+		for j, other := range lines {
+			if j != i && numberedOption.MatchString(other) && !strings.Contains(other, "❯") {
+				return true
 			}
+		}
+	}
+	return false
+}
+
+// insideComposer reports that line i is the composer's prompt line: a border
+// line directly above it and another one below it.
+func insideComposer(lines []string, i int) bool {
+	if i == 0 || !send.IsComposerBorderLine(lines[i-1]) {
+		return false
+	}
+	for _, l := range lines[i+1:] {
+		if send.IsComposerBorderLine(l) {
+			return true
 		}
 	}
 	return false

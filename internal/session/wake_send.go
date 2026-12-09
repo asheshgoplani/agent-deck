@@ -335,9 +335,14 @@ func wakeDispatchVia(legs *legTracker, nudger *WakeNudger, parent *Instance, pro
 				// The retries run past the counted leg: a one-shot process
 				// (notify-daemon --once) must not wait out the backoff, a
 				// long-lived daemon carries them on, and its shutdown stops
-				// and joins them (stopWakeRetries).
-				release()
-				retryRefusedWake(nudger, parent, profile, message)
+				// and joins them (stopWakeRetries). The loop is claimed
+				// while the leg is still counted, so a Flush that returns
+				// is followed by a stopWakeRetries that sees the loop.
+				if claimWakeRetry(parent.ID) {
+					release()
+					defer releaseWakeRetry(parent.ID)
+					runWakeRetry(nudger, parent, profile, message)
+				}
 			}
 		}
 	}()
@@ -452,21 +457,18 @@ func wakeRetryActive() bool {
 	return len(wakeRetryInFlight) > 0
 }
 
-// retryRefusedWake retries a refused typed wake on wakeRetryBackoff until it
+// runWakeRetry retries a refused typed wake on wakeRetryBackoff until it
 // is delivered, the record is drained (nothing pending), a try fails other
 // than by an untyped refusal, the daemon stops (stopWakeRetries), or the
 // backoff is used up. A step that finds the pane busy or gone types nothing
 // and waits for the next one. Every try goes through the same guarded send,
 // so a retry can never reach an open dialog, and through nudger's debounce
-// when there is one, so it never types next to a fresh wake.
-func retryRefusedWake(nudger *WakeNudger, parent *Instance, profile, message string) {
-	// One retry loop per parent: a second refusal while one runs adds nothing
-	// (the loop's wake line covers every pending record) and would otherwise
-	// type several wake lines once the pane goes idle.
-	if !claimWakeRetry(parent.ID) {
-		return
-	}
-	defer releaseWakeRetry(parent.ID)
+// when there is one, so it never types next to a fresh wake. The caller has
+// claimed the parent (claimWakeRetry) and releases it afterwards: one retry
+// loop per parent, as a second refusal while one runs adds nothing (the
+// loop's wake line covers every pending record) and would otherwise type
+// several wake lines once the pane goes idle.
+func runWakeRetry(nudger *WakeNudger, parent *Instance, profile, message string) {
 	for i, d := range wakeRetryBackoff {
 		wakeRetrySleep(d)
 		if wakeRetryStopped() || !wakeRetryPending(parent.ID) {

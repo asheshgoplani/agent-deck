@@ -203,3 +203,38 @@ func TestRework2ReplyTargetWakeRetryProbesIdle(t *testing.T) {
 		t.Fatal("a retry must not type into a running turn")
 	}
 }
+
+// N2 (review of 45e071b9): a refused wake's retry loop is claimed before its
+// counted leg is released. Otherwise a Flush could return while the loop was
+// not yet claimed, stopWakeRetries would find nothing to stop, and the loop
+// would start on the fresh stop channel, unjoined. The test holds the retry
+// lock, so a claim cannot happen: the leg must not be released meanwhile.
+func TestRework3WakeRetryClaimedBeforeLegReleased(t *testing.T) {
+	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude", Status: StatusIdle}
+	execs, _ := reworkRetryFixture(t, 1000)
+	var legs legTracker
+	wakeRetryMu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			wakeRetryMu.Unlock()
+		}
+	}
+	defer unlock()
+	if err := wakeDispatch(&legs, conductor, "work", wakeNudgeMessage); err != nil {
+		t.Fatal(err)
+	}
+	reworkWaitFor(t, func() bool { return execs.Load() >= 1 })
+	legs.Wait(300 * time.Millisecond)
+	drained := legs.n.Load() == 0
+	unlock()
+	if drained {
+		t.Fatal("the leg was released before the retry loop was claimed: a shutdown in that gap leaves the loop unjoined")
+	}
+	legs.Wait(5 * time.Second)
+	stopWakeRetries(5 * time.Second)
+	if wakeRetryActive() {
+		t.Fatal("the retry loop outlived stopWakeRetries")
+	}
+}
