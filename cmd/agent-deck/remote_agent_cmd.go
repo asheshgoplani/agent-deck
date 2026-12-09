@@ -419,6 +419,7 @@ func newRemoteAgentProbe(profile string) (remoteAgentProbeFunc, func() (string, 
 		if err != nil {
 			return "", "", err
 		}
+		session.PrefetchListInventory(instances)
 		refresh, cached := session.CLIStatusCandidates(instances)
 		session.RefreshInstancesForCLIStatus(refresh)
 		l, err := buildListJSONStamped(storage.Profile(), instances, cached, core.ReadStatusStamps(storage))

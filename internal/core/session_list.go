@@ -150,6 +150,7 @@ func profileSessionRows(ctx context.Context, storage *session.Storage, profile s
 	started := time.Now()
 	tmuxBefore := tmux.SubprocessStarts()
 	skipsBefore := tmux.CaptureBatchSkips()
+	session.PrefetchListInventory(instances)
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
 	rows = liveSessionRows(ctx, profile, instances, all, cached, transcripts, ReadStatusStamps(storage))

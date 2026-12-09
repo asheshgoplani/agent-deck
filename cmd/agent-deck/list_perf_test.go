@@ -189,20 +189,36 @@ func sessionFixture(t *testing.T, tools ...string) (*harness.Sandbox, []string, 
 			t.Fatal(err)
 		}
 	}
+	// Like tmux, the shim runs every command of a ";" sequence, stops at the
+	// first failing one, and prints the literal text a list-* -F format
+	// starts with ($p) in front of every line.
 	shim := `#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/tmux-calls"
-while [ "$#" -gt 0 ]; do
- case "$1" in
-  list-windows) cat "$HOME/windows"; exit 0;;
-  list-sessions) cat "$HOME/names"; exit 0;;
-  list-panes) case "$*" in *'pane_pid'*) printf '0\n';; *'-a'*) cat "$HOME/panes";; *) printf '0\n';; esac; exit 0;;
-  show-environment) exit 1;;
-  capture-pane) printf '⠋ Working (esc to interrupt)\n'; exit 0;;
-  has-session) exit 0;;
-  display-message) case "$*" in *window_activity*) printf '1\n';; *) printf '0\n';; esac; exit 0;;
- esac
- shift
+run() {
+ p=""
+ prev=""
+ for a in "$@"; do if [ "$prev" = -F ]; then p=${a%%#*}; fi; prev=$a; done
+ while [ "$#" -gt 0 ]; do
+  case "$1" in
+   list-windows) sed "s/^/$p/" "$HOME/windows"; return 0;;
+   list-sessions) sed "s/^/$p/" "$HOME/names"; return 0;;
+   list-panes) case "$*" in *'pane_pid'*) printf '0\n';; *'-a'*) sed "s/^/$p/" "$HOME/panes";; *) printf '0\n';; esac; return 0;;
+   list-clients) return 0;;
+   show-environment) return 1;;
+   capture-pane) printf '⠋ Working (esc to interrupt)\n'; return 0;;
+   has-session) return 0;;
+   display-message) case "$*" in *window_activity*) printf '1\n';; *) printf '0\n';; esac; return 0;;
+  esac
+  shift
+ done
+ return 0
+}
+first=1
+for a in "$@"; do
+ if [ "$first" = 1 ]; then set --; first=0; fi
+ if [ "$a" = ";" ]; then run "$@" || exit 1; set --; else set -- "$@" "$a"; fi
 done
+run "$@" || exit 1
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(sb.ShimDir, "tmux"), []byte(shim), 0700); err != nil {

@@ -113,18 +113,25 @@ func RefreshSessionCache() {
 		statusLog.Debug("refresh_cache_subprocess_fallback")
 	}
 
-	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when server is dead)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-windows", "-a", "-F", tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}"))
-	output, err := commandOutput(cmd)
-	if err != nil && ctx.Err() == nil {
+	// Subprocess fallback: list-windows -a (3s timeout to prevent freeze when
+	// server is dead), unless PrefetchInventory already listed it.
+	listing, prefetched := takeInventory(DefaultSocketName(), inventoryWindows)
+	if !prefetched {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-windows", "-a", "-F", listWindowsFormat)
+		listing.out, listing.err = commandOutput(cmd)
+		listing.expired = ctx.Err() != nil
+		listing.at = time.Now()
+	}
+	output, err := listing.out, listing.err
+	if err != nil && !listing.expired {
 		noteNoServer(DefaultSocketName(), err)
 	}
 	// "no server running" is an authoritative empty listing, not a failed
 	// one. Caching it as invalid sent every session's status check to its
 	// own has-session fork each pass (~37 forks/s with 492 dead rows).
-	if err != nil && ctx.Err() == nil && isEmptyTmuxServerResult(err) {
+	if err != nil && !listing.expired && isEmptyTmuxServerResult(err) {
 		output, err = nil, nil
 	}
 	if err != nil {
@@ -138,17 +145,23 @@ func RefreshSessionCache() {
 
 	newSessionCache, newWindowCache := parseListWindowsOutput(string(output))
 
+	// Stamped with the time tmux answered, so a prefetched listing expires
+	// when its own command's would have.
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
-	sessionCacheTime = time.Now()
+	sessionCacheTime = listing.at
 	sessionCacheListsDefault = true
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
 	windowCacheData = newWindowCache
-	windowCacheTime = time.Now()
+	windowCacheTime = listing.at
 	windowCacheMu.Unlock()
 }
+
+// listWindowsFormat is the `list-windows -a` format parseListWindowsOutput
+// reads.
+var listWindowsFormat = tmuxFmt("#{session_name}", "#{window_activity}", "#{window_index}", "#{window_id}", "#{window_name}")
 
 // parseListWindowsOutput parses the output of `tmux list-windows -a` with the
 // extended format tmuxFmt("#{session_name}", "#{window_activity}",
@@ -261,13 +274,24 @@ func defaultListSessionsOnSocket(socketName string) (map[string]struct{}, error)
 	ctx, cancel := context.WithTimeout(context.Background(), hasSessionProbeTimeout)
 	defer cancel()
 
-	out, err := commandOutput(tmuxExecContext(ctx, socketName, "list-sessions", "-F", "#{session_name}"))
+	out, err := commandOutput(tmuxExecContext(ctx, socketName, "list-sessions", "-F", listSessionsFormat))
+	return sessionNamesFromListing(socketName, tmuxListing{out: out, err: err, expired: ctx.Err() == context.DeadlineExceeded})
+}
+
+// listSessionsFormat is the `list-sessions` format sessionNamesFromListing
+// reads.
+const listSessionsFormat = "#{session_name}"
+
+// sessionNamesFromListing is the session-name set of a `list-sessions`
+// listing on socketName, with ListSessionNamesOnSocket's error contract.
+func sessionNamesFromListing(socketName string, l tmuxListing) (map[string]struct{}, error) {
+	out, err := l.out, l.err
 	if err != nil {
 		// "no server running" / "no sessions" are legitimate empty results; any
 		// other failure (timeout, exec error) is reported so the caller keeps
 		// the previous entry instead of flapping every session to "gone".
-		if ctx.Err() == context.DeadlineExceeded {
-			return nil, ctx.Err()
+		if l.expired {
+			return nil, context.DeadlineExceeded
 		}
 		noteNoServer(socketName, err)
 		if isEmptyTmuxServerResult(err) {
