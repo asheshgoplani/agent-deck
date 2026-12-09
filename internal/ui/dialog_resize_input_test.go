@@ -213,3 +213,58 @@ func TestDialogTextInputsRewindowOnResize(t *testing.T) {
 		}
 	}
 }
+
+// Feedback item 1, review F1: TestDialogTextInputsRewindowOnResize compares a
+// resized dialog with the same dialog opened at the new size and holding the
+// same value, so a field that overflows its row already at open (the worktree
+// finish target fixed at 30 cells, the wizard config field fixed at 40)
+// overflows in both and passes. A dialog opened with a long value in a field
+// must have the shape of the same dialog with that field empty: the field
+// scrolls inside its row, it never wraps it or widens the box.
+func TestDialogTextInputsFitTheirRowWhenOpened(t *testing.T) {
+	isolateDialogFitHome(t)
+	type size struct{ w, h int }
+	sizes := []size{{60, 15}, {80, 24}, {120, 40}, {200, 50}}
+	for _, tc := range inputResizeCases() {
+		if strings.HasPrefix(tc.name, "group create") {
+			// Not yet: Create Group sizes its fields to the box less the
+			// label only (titleWidth-14, as on main), so a name or path
+			// that fills the field still wraps its row. Leaving room
+			// for the prompt and cursor cuts the placeholder "Default path
+			// (optional)" at 80 columns; that needs its own change.
+			continue
+		}
+		_, probe, _ := tc.open(80, 24)
+		long := 150
+		if probe.CharLimit > 0 {
+			long = min(long, probe.CharLimit)
+		}
+		for _, n := range []int{45, long} {
+			value := resizeValue(n)
+			for _, pos := range []int{0, n / 2, n} {
+				for _, sz := range sizes {
+					name := fmt.Sprintf("%s/len%d/cursor%d/%dx%d", tc.name, n, pos, sz.w, sz.h)
+					t.Run(name, func(t *testing.T) {
+						_, emptyTI, emptyView := tc.open(sz.w, sz.h)
+						emptyTI.SetValue("")
+						want := emptyView()
+
+						_, ti, view := tc.open(sz.w, sz.h)
+						ti.SetValue(value)
+						ti.SetCursor(pos)
+						got := view()
+
+						assertNoRowWiderThan(t, got, sz.w)
+						if g, w := dialogBoxWidth(got), dialogBoxWidth(want); g != w {
+							t.Errorf("box is %d cells wide, want %d as with the field empty", g, w)
+						}
+						if g, w := len(boxRows(got)), len(boxRows(want)); g != w {
+							t.Errorf("box has %d rows, want %d as with the field empty (the field's row wrapped)\n--- with value:\n%s\n--- field empty:\n%s",
+								g, w, stripAnsi(got), stripAnsi(want))
+						}
+					})
+				}
+			}
+		}
+	}
+}
