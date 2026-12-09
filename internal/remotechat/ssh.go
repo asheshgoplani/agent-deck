@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,17 +42,34 @@ type SSHRemote struct {
 	keyProbed bool // the remote's `session send --help` lists --idempotency-key
 }
 
-// cappedBuffer fails a write past max instead of growing without bound.
+// cappedBuffer fails a write past max instead of growing without bound,
+// and remembers that it did.
 type cappedBuffer struct {
 	bytes.Buffer
-	max int
+	max  int
+	over bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
 	if c.Len()+len(p) > c.max {
-		return 0, fmt.Errorf("remote answer exceeded %d bytes", c.max)
+		c.over = true
+		return 0, errAnswerTooLarge
 	}
 	return c.Buffer.Write(p)
+}
+
+// headWriter keeps the first max bytes (diagnostics) and accepts the rest
+// without storing it, so a chatty stderr never fails the command.
+type headWriter struct {
+	bytes.Buffer
+	max int
+}
+
+func (h *headWriter) Write(p []byte) (int, error) {
+	if room := h.max - h.Len(); room > 0 {
+		h.Buffer.Write(p[:min(room, len(p))])
+	}
+	return len(p), nil
 }
 
 // remoteError is the JSON error the CLI prints with --json.
@@ -59,11 +78,28 @@ type remoteError struct {
 	Code  string `json:"code"`
 }
 
-// answerError turns a failed run into the engine's error kinds: the
-// unsupported marker, a RESYNC_REQUIRED answer, another JSON error the
-// remote printed, or the transport error itself.
-func answerError(out []byte, runErr error) error {
-	trimmed := bytes.TrimSpace(out)
+// remoteAnswerErr is a JSON error the remote's CLI printed: the remote
+// ran the command and decided, so it is never a link failure.
+type remoteAnswerErr struct {
+	msg, code string
+}
+
+func (e *remoteAnswerErr) Error() string { return "remote: " + e.msg }
+
+func (e *remoteAnswerErr) Is(target error) bool {
+	return target == errRemoteAnswer || (target == ErrSendGone && e.code == "NOT_FOUND")
+}
+
+// answerError turns a failed run into the engine's error kinds: an answer
+// over the cap, the unsupported marker, a RESYNC_REQUIRED answer, another
+// JSON error the remote printed, a remote exit without JSON (the remote
+// ran and failed), or a link failure (ssh's own exit 255, a signal, a
+// context deadline).
+func answerError(out *cappedBuffer, runErr error) error {
+	if out.over {
+		return errAnswerTooLarge
+	}
+	trimmed := bytes.TrimSpace(out.Bytes())
 	if bytes.Equal(trimmed, bytes.TrimSpace(unsupportedMarker)) {
 		return ErrUnsupported
 	}
@@ -72,7 +108,11 @@ func answerError(out []byte, runErr error) error {
 		if re.Code == "RESYNC_REQUIRED" {
 			return fmt.Errorf("%w: %s", ErrResync, re.Error)
 		}
-		return fmt.Errorf("remote: %s: %w", re.Error, errRemoteAnswer)
+		return &remoteAnswerErr{msg: re.Error, code: re.Code}
+	}
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) && exitErr.ExitCode() > 0 && exitErr.ExitCode() != 255 {
+		return fmt.Errorf("remote command exited %d: %w", exitErr.ExitCode(), errRemoteAnswer)
 	}
 	return fmt.Errorf("remote call failed: %w", runErr)
 }
@@ -94,9 +134,9 @@ func (r *SSHRemote) Timeline(ctx context.Context, session, since string, tail in
 	}
 	args = append(args, session)
 	out := &cappedBuffer{max: maxAnswerBytes}
-	errOut := &cappedBuffer{max: 64 << 10}
-	if err := r.Runner.RunReadIO(ctx, nil, out, errOut, unsupportedMarker, false, args...); err != nil {
-		return Page{}, answerError(out.Bytes(), err)
+	errOut := &headWriter{max: 64 << 10}
+	if err := r.Runner.RunReadIO(ctx, nil, out, errOut, unsupportedMarker, false, args...); err != nil || out.over {
+		return Page{}, answerError(out, err)
 	}
 	if bytes.Equal(bytes.TrimSpace(out.Bytes()), bytes.TrimSpace(unsupportedMarker)) {
 		return Page{}, ErrUnsupported
@@ -129,8 +169,10 @@ func (r *SSHRemote) Timeline(ctx context.Context, session, since string, tail in
 }
 
 // Follow runs `recall follow <session> --after=<cursor> --jsonl` and hands
-// each line to fn. The stream runs in a goroutine that Follow always joins
-// before it returns.
+// each line to fn. The owner's follow wrapper ends the stream when its
+// stdin reaches EOF (that is how a dropped controller stops it), so the
+// stream's stdin is a pipe held open until Follow returns. The stream runs
+// in a goroutine that Follow always joins before it returns.
 func (r *SSHRemote) Follow(ctx context.Context, session, after string, fn func(json.RawMessage) error) error {
 	if !componentRE.MatchString(session) {
 		return fmt.Errorf("remotechat: invalid session id %q", session)
@@ -141,10 +183,11 @@ func (r *SSHRemote) Follow(ctx context.Context, session, after string, fn func(j
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pr, pw := io.Pipe()
-	errOut := &cappedBuffer{max: 64 << 10}
+	inR, inW := io.Pipe()
+	errOut := &headWriter{max: 64 << 10}
 	done := make(chan error, 1)
 	go func() {
-		err := r.Runner.RunReadIO(ctx, nil, pw, errOut, unsupportedMarker, true, "recall", "follow", "--jsonl", "--after="+after, session)
+		err := r.Runner.RunReadIO(ctx, inR, pw, errOut, unsupportedMarker, true, "recall", "follow", "--jsonl", "--after="+after, session)
 		_ = pw.CloseWithError(io.EOF)
 		done <- err
 	}()
@@ -171,8 +214,10 @@ func (r *SSHRemote) Follow(ctx context.Context, session, after string, fn func(j
 	// Stop the stream and drain the pipe so the writer never blocks, then
 	// join the goroutine.
 	cancel()
+	_ = inW.Close() // EOF on the remote's stdin ends the stream there too
 	_ = pr.CloseWithError(io.EOF)
 	runErr := <-done
+	_ = inR.Close()
 	switch {
 	case fnErr != nil:
 		return fnErr
@@ -196,7 +241,7 @@ func (r *SSHRemote) supportsKey(ctx context.Context) error {
 		return nil
 	}
 	out := &cappedBuffer{max: 1 << 20}
-	errOut := &cappedBuffer{max: 1 << 20}
+	errOut := &headWriter{max: 1 << 20}
 	err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send", "--help")
 	help := out.String() + errOut.String()
 	if strings.Contains(help, "-idempotency-key") {
@@ -225,8 +270,10 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 	if err := r.supportsKey(ctx); err != nil {
 		return SendReply{}, err
 	}
-	out := &cappedBuffer{max: 1 << 20}
-	errOut := &cappedBuffer{max: 64 << 10}
+	// The answer echoes the message, which JSON may escape to six times its
+	// size: bounded by maxAnswerBytes, not by the message limit.
+	out := &cappedBuffer{max: maxAnswerBytes}
+	errOut := &headWriter{max: 64 << 10}
 	runErr := r.Runner.RunIO(ctx, strings.NewReader(text), out, errOut,
 		"session", "send", "--queue", "--json", "--no-tag", "--idempotency-key="+key, "--message-file=-", session)
 	var ans struct {
@@ -235,22 +282,32 @@ func (r *SSHRemote) Send(ctx context.Context, session, text, key string) (SendRe
 		Verdict     string `json:"verdict"`
 		Reason      string `json:"reason"`
 		LandedRowID string `json:"landed_row_id"`
+		Settled     bool   `json:"settled"`
 		Error       string `json:"error"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &ans); err == nil && ans.SendID != "" {
 		if !sendIDRE.MatchString(ans.SendID) {
 			return SendReply{}, fmt.Errorf("remotechat: the remote answered an invalid send_id: %w", errRemoteAnswer)
 		}
-		reply := SendReply{SendID: ans.SendID, Status: RemoteStatus{State: ans.State, Verdict: ans.Verdict, Reason: ans.Reason, LandedRowID: ans.LandedRowID}}
+		reply := SendReply{SendID: ans.SendID, Status: RemoteStatus{State: ans.State, Verdict: ans.Verdict, Reason: ans.Reason, LandedRowID: ans.LandedRowID, Settled: ans.Settled}}
 		if runErr != nil {
 			return reply, fmt.Errorf("remote: %s: %w", ans.Error, errRemoteAnswer)
 		}
 		return reply, nil
 	}
 	if runErr == nil {
+		// Success without a send_id: the remote may hold it.
 		return SendReply{}, fmt.Errorf("remotechat: the remote send answered no send_id: %w", errRemoteAnswer)
 	}
-	return SendReply{}, answerError(out.Bytes(), runErr)
+	err := answerError(out, runErr)
+	var re *remoteAnswerErr
+	if errors.As(err, &re) {
+		// The remote's CLI refused with a JSON error and no send_id: with
+		// --queue every path that queues answers a send_id, so nothing is
+		// queued under this key.
+		return SendReply{}, fmt.Errorf("%w: %s", ErrRefused, re.msg)
+	}
+	return SendReply{}, err
 }
 
 // SendStatus runs `session send-status <send_id> --json`.
@@ -258,10 +315,10 @@ func (r *SSHRemote) SendStatus(ctx context.Context, sendID string) (RemoteStatus
 	if !sendIDRE.MatchString(sendID) {
 		return RemoteStatus{}, fmt.Errorf("remotechat: invalid send_id %q", sendID)
 	}
-	out := &cappedBuffer{max: 1 << 20}
-	errOut := &cappedBuffer{max: 64 << 10}
-	if err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send-status", "--json", sendID); err != nil {
-		return RemoteStatus{}, answerError(out.Bytes(), err)
+	out := &cappedBuffer{max: maxAnswerBytes} // echoes the message too
+	errOut := &headWriter{max: 64 << 10}
+	if err := r.Runner.RunIO(ctx, nil, out, errOut, "session", "send-status", "--json", sendID); err != nil || out.over {
+		return RemoteStatus{}, answerError(out, err)
 	}
 	var st RemoteStatus
 	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &st); err != nil || st.State == "" {

@@ -295,3 +295,133 @@ func TestSSHFollowJoinsStream(t *testing.T) {
 		t.Fatalf("args = %q", b.gotArgs)
 	}
 }
+
+// eofRunner models the owner's follow wrapper: the stream ends as soon as
+// its stdin reaches EOF (ssh_command_io.go followRemoteCommand).
+type eofRunner struct {
+	fakeRunner
+	exited chan struct{}
+}
+
+func (b *eofRunner) RunReadIO(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, unsupported []byte, follow bool, args ...string) error {
+	defer close(b.exited)
+	eof := make(chan struct{})
+	go func() {
+		if stdin != nil {
+			_, _ = io.Copy(io.Discard, stdin)
+		}
+		close(eof)
+	}()
+	_, _ = io.WriteString(stdout, `{"frame":"row","row":{"id":"a"},"cursor":"k1"}`+"\n")
+	select {
+	case <-eof:
+		return nil // the wrapper exits 0 on stdin EOF
+	case <-time.After(150 * time.Millisecond):
+	}
+	_, _ = io.WriteString(stdout, `{"frame":"row","row":{"id":"b"},"cursor":"k2"}`+"\n")
+	select {
+	case <-eof:
+		return nil
+	case <-ctx.Done():
+		<-eof
+		return ctx.Err()
+	}
+}
+
+func TestSSHFollowKeepsStdinOpen(t *testing.T) {
+	b := &eofRunner{exited: make(chan struct{})}
+	var got []string
+	stop := errors.New("stop")
+	err := (&SSHRemote{Runner: b}).Follow(context.Background(), "abc", "k0", func(f json.RawMessage) error {
+		var m struct {
+			Row struct {
+				ID string `json:"id"`
+			} `json:"row"`
+		}
+		_ = json.Unmarshal(f, &m)
+		got = append(got, m.Row.ID)
+		if m.Row.ID == "b" {
+			return stop
+		}
+		return nil
+	})
+	if !errors.Is(err, stop) || strings.Join(got, ",") != "a,b" {
+		t.Fatalf("Follow = %v, frames %v; the stream ended before its second frame", err, got)
+	}
+	select {
+	case <-b.exited:
+	case <-time.After(time.Second):
+		t.Fatal("stream goroutine not joined")
+	}
+}
+
+// The send answer echoes the message: a 1 MiB message escaped by JSON must
+// still parse.
+func TestSSHSendParsesLargeEcho(t *testing.T) {
+	msg := strings.Repeat("<\"\n", 340<<10) // about 1 MiB, several MiB once escaped
+	r := &fakeRunner{answer: func(args []string, stdin string, _ io.Writer) (string, string, error) {
+		if args[len(args)-1] == "--help" {
+			return "", keyHelp, nil
+		}
+		b, _ := json.Marshal(map[string]any{"success": true, "send_id": "s-1", "state": "queued", "message": stdin})
+		return string(b), "", nil
+	}}
+	reply, err := (&SSHRemote{Runner: r}).Send(context.Background(), "abc", msg, "rc-20261209T120000-0123456789ab")
+	if err != nil || reply.SendID != "s-1" {
+		t.Fatalf("Send = %+v, %v", reply, err)
+	}
+}
+
+// A JSON error without a send_id is a refusal (nothing queued); NOT_FOUND
+// from send-status is ErrNotFound; settled is read.
+func TestSSHAnswerKinds(t *testing.T) {
+	r := &fakeRunner{answer: func(args []string, _ string, _ io.Writer) (string, string, error) {
+		switch {
+		case args[len(args)-1] == "--help":
+			return "", keyHelp, nil
+		case args[1] == "send":
+			return `{"success":false,"error":"session not found: abc","code":"NOT_FOUND"}`, "", exitErr(t)
+		case args[3] == "s-gone":
+			return `{"success":false,"error":"send s-gone: unknown send","code":"NOT_FOUND"}`, "", exitErr(t)
+		}
+		return `{"send_id":"s-1","state":"typed","verdict":"unconfirmed","settled":true}`, "", nil
+	}}
+	rem := &SSHRemote{Runner: r}
+	if _, err := rem.Send(context.Background(), "abc", "x", "rc-20261209T120000-0123456789ab"); !errors.Is(err, ErrRefused) || isTransport(err) {
+		t.Fatalf("refused send = %v, want ErrRefused", err)
+	}
+	if _, err := rem.SendStatus(context.Background(), "s-gone"); !errors.Is(err, ErrSendGone) {
+		t.Fatalf("gone send-status = %v, want ErrSendGone", err)
+	}
+	if st, err := rem.SendStatus(context.Background(), "s-1"); err != nil || !st.Settled {
+		t.Fatalf("settled send-status = %+v, %v", st, err)
+	}
+}
+
+// Exit 255 is ssh's own failure (the link); a remote exit 1 or 2 without a
+// JSON answer is the remote's answer, not the link.
+func TestSSHExitCodeClassification(t *testing.T) {
+	for _, c := range []struct {
+		script    string
+		transport bool
+	}{{"exit 255", true}, {"exit 1", false}, {"exit 2", false}} {
+		runErr := exec.Command("sh", "-c", c.script).Run()
+		r := &fakeRunner{answer: func([]string, string, io.Writer) (string, string, error) { return "", "", runErr }}
+		_, err := (&SSHRemote{Runner: r}).Timeline(context.Background(), "abc", "", 5)
+		if isTransport(err) != c.transport {
+			t.Errorf("%s: transport = %v, want %v (%v)", c.script, isTransport(err), c.transport, err)
+		}
+	}
+}
+
+// An answer over the cap is reported as too large, not as a broken link.
+func TestSSHOversizedAnswerIsNotTransport(t *testing.T) {
+	r := &fakeRunner{answer: func(_ []string, _ string, stdout io.Writer) (string, string, error) {
+		_, err := stdout.Write(make([]byte, maxAnswerBytes+1))
+		return "", "", err
+	}}
+	_, err := (&SSHRemote{Runner: r}).Timeline(context.Background(), "abc", "", 5)
+	if !errors.Is(err, errAnswerTooLarge) || isTransport(err) {
+		t.Fatalf("oversized = %v", err)
+	}
+}

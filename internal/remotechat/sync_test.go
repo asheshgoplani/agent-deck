@@ -18,7 +18,12 @@ type fakeRemote struct {
 	mu        sync.Mutex
 	timelines []Page // answers to Timeline, in order; the last one repeats
 	tlCalls   []string
+	tlTails   []int
 	tlErr     error
+	tlTooBig  int              // tail reads above this answer an oversized error (0: off)
+	resyncs   int              // the next N follows answer resync_required at once
+	refuse    map[string]error // key -> definitive refusal, nothing queued
+	statusErr map[string]error // send_id -> SendStatus error
 	follow    chan json.RawMessage
 	followErr error
 	sends     map[string]string // key -> send_id
@@ -28,6 +33,8 @@ type fakeRemote struct {
 	sendErr   error
 	status    map[string]RemoteStatus
 	inFlight  atomic.Int32
+	statusN   atomic.Int32
+	followN   atomic.Int32
 	afterStop atomic.Int32
 	stopped   atomic.Bool
 }
@@ -36,6 +43,7 @@ func newFakeRemote() *fakeRemote {
 	return &fakeRemote{
 		follow: make(chan json.RawMessage, 64),
 		sends:  map[string]string{}, texts: map[string]string{}, status: map[string]RemoteStatus{},
+		refuse: map[string]error{}, statusErr: map[string]error{},
 	}
 }
 
@@ -52,8 +60,12 @@ func (f *fakeRemote) Timeline(ctx context.Context, session, since string, tail i
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tlCalls = append(f.tlCalls, since)
+	f.tlTails = append(f.tlTails, tail)
 	if f.tlErr != nil {
 		return Page{}, f.tlErr
+	}
+	if f.tlTooBig > 0 && since == "" && tail > f.tlTooBig {
+		return Page{}, errAnswerTooLarge
 	}
 	if len(f.timelines) == 0 {
 		return Page{Cursor: "c0"}, nil
@@ -67,11 +79,19 @@ func (f *fakeRemote) Timeline(ctx context.Context, session, since string, tail i
 
 func (f *fakeRemote) Follow(ctx context.Context, session, after string, fn func(json.RawMessage) error) error {
 	defer f.enter()()
+	f.followN.Add(1)
 	f.mu.Lock()
 	ferr := f.followErr
+	resync := f.resyncs > 0
+	if resync {
+		f.resyncs--
+	}
 	f.mu.Unlock()
 	if ferr != nil {
 		return ferr
+	}
+	if resync {
+		return fn(json.RawMessage(`{"frame":"resync_required","reason":"source_replaced"}`))
 	}
 	for {
 		select {
@@ -93,6 +113,9 @@ func (f *fakeRemote) Send(ctx context.Context, session, text, key string) (SendR
 	if f.sendErr != nil {
 		return SendReply{}, f.sendErr
 	}
+	if err := f.refuse[key]; err != nil {
+		return SendReply{}, err
+	}
 	id, ok := f.sends[key]
 	if !ok {
 		id = fmt.Sprintf("s-%d", len(f.sends)+1)
@@ -108,8 +131,12 @@ func (f *fakeRemote) Send(ctx context.Context, session, text, key string) (SendR
 
 func (f *fakeRemote) SendStatus(ctx context.Context, sendID string) (RemoteStatus, error) {
 	defer f.enter()()
+	f.statusN.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.statusErr[sendID]; err != nil {
+		return RemoteStatus{}, err
+	}
 	st, ok := f.status[sendID]
 	if !ok {
 		return RemoteStatus{}, fmt.Errorf("unknown send: %w", errRemoteAnswer)
@@ -419,4 +446,181 @@ func TestEngineWithoutFollowPollsAtPollRate(t *testing.T) {
 	if n := len(f.tlCalls); n < 3 || n > 9 {
 		t.Fatalf("%d timeline reads in 260ms with Poll=50ms", n)
 	}
+}
+
+func (f *fakeRemote) statusCalls() int {
+	return int(f.statusN.Load())
+}
+
+// A send the remote settled (no transcript proof) is final: no more
+// status reads, and the pending count drops.
+func TestEngineSettledSendStopsPolling(t *testing.T) {
+	f := newFakeRemote()
+	s, e := startTest(t, f)
+	in, _ := s.Add("x")
+	e.Kick()
+	waitFor(t, "handed off", func() bool { x, _ := s.Get(in.ID); return x.State == StateHandedOff })
+	x, _ := s.Get(in.ID)
+	f.mu.Lock()
+	f.status[x.SendID] = RemoteStatus{State: "submitted", Verdict: "unconfirmed", Settled: true}
+	f.mu.Unlock()
+	waitFor(t, "final", func() bool { x, _ := s.Get(in.ID); return x.Final() })
+	waitFor(t, "pending 0", func() bool { return e.Status().Pending == 0 })
+	n := f.statusCalls()
+	time.Sleep(60 * time.Millisecond)
+	if m := f.statusCalls(); m != n {
+		t.Fatalf("%d status reads after the send settled", m-n)
+	}
+}
+
+// A send the remote no longer keeps (NOT_FOUND) ends as expired, and does
+// not stop the tracking of the others.
+func TestEngineNotFoundStatusExpiresOnlyThatSend(t *testing.T) {
+	f := newFakeRemote()
+	s, e := startTest(t, f)
+	a, _ := s.Add("a")
+	b, _ := s.Add("b")
+	e.Kick()
+	waitFor(t, "both handed off", func() bool {
+		x, _ := s.Get(a.ID)
+		y, _ := s.Get(b.ID)
+		return x.State == StateHandedOff && y.State == StateHandedOff
+	})
+	x, _ := s.Get(a.ID)
+	y, _ := s.Get(b.ID)
+	f.mu.Lock()
+	f.statusErr[x.SendID] = fmt.Errorf("remote: send %s: unknown send: %w", x.SendID, ErrSendGone)
+	f.mu.Unlock()
+	f.land(y.SendID, "row-b")
+	waitFor(t, "a expired, b landed", func() bool {
+		x, _ := s.Get(a.ID)
+		y, _ := s.Get(b.ID)
+		return x.RemoteState == StateExpired && x.Final() && y.RemoteState == "landed"
+	})
+}
+
+// One send whose status read keeps failing does not stop the others.
+func TestEngineMirrorContinuesPastOneError(t *testing.T) {
+	f := newFakeRemote()
+	s, e := startTest(t, f)
+	a, _ := s.Add("a")
+	b, _ := s.Add("b")
+	e.Kick()
+	waitFor(t, "both handed off", func() bool {
+		x, _ := s.Get(a.ID)
+		y, _ := s.Get(b.ID)
+		return x.State == StateHandedOff && y.State == StateHandedOff
+	})
+	x, _ := s.Get(a.ID)
+	y, _ := s.Get(b.ID)
+	f.mu.Lock()
+	f.statusErr[x.SendID] = errors.New("ssh: connection reset")
+	f.mu.Unlock()
+	f.land(y.SendID, "row-b")
+	waitFor(t, "b mirrored", func() bool { y, _ := s.Get(b.ID); return y.RemoteState == "landed" })
+}
+
+// A remote that keeps asking for a resync is not hammered.
+func TestEngineRepeatedResyncBacksOff(t *testing.T) {
+	f := newFakeRemote()
+	f.resyncs = 1 << 30
+	s, _ := openTest(t)
+	o := fastOpts()
+	o.BackoffMin, o.BackoffMax = 20*time.Millisecond, 40*time.Millisecond
+	e := Start(s, f, o)
+	time.Sleep(300 * time.Millisecond)
+	e.Close()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := len(f.tlCalls); n > 25 {
+		t.Fatalf("%d timeline reads in 300ms under repeated resync", n)
+	}
+}
+
+// A refusal the remote answered before queueing anything holds that
+// message (editable, retryable) and lets the next one go.
+func TestEngineRefusalHoldsAndContinues(t *testing.T) {
+	f := newFakeRemote()
+	s, e := startTest(t, f)
+	e.SetPaused(true) // nothing is sent until the refusal is set up
+	a, _ := s.Add("a")
+	b, _ := s.Add("b")
+	f.mu.Lock()
+	f.refuse[a.ID] = fmt.Errorf("remote: session not found: %w", ErrRefused)
+	f.mu.Unlock()
+	e.SetPaused(false)
+	waitFor(t, "b handed off", func() bool { y, _ := s.Get(b.ID); return y.State == StateHandedOff })
+	x, _ := s.Get(a.ID)
+	if x.State != StateLocalUnsent || !strings.Contains(x.Held, "session not found") {
+		t.Fatalf("refused intent = %+v", x)
+	}
+	if st := e.Status(); st.Held != 1 || st.Offline {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// Remote error text reaches the status line bounded and without control
+// characters.
+func TestEngineStatusErrIsClean(t *testing.T) {
+	f := newFakeRemote()
+	f.tlErr = fmt.Errorf("remote: \x1b]0;owned\x07\x1b[2Jboom %s: %w", strings.Repeat("y", 5000), errRemoteAnswer)
+	_, e := startTest(t, f)
+	waitFor(t, "error", func() bool { return e.Status().Err != "" })
+	got := e.Status().Err
+	if strings.ContainsAny(got, "\x1b\x07") || len(got) > maxStatusErr {
+		t.Fatalf("status error not cleaned: %q (%d bytes)", got[:min(len(got), 80)], len(got))
+	}
+}
+
+// A first read too large for one answer is retried with a smaller tail.
+func TestEngineShrinksTailOnOversizedRead(t *testing.T) {
+	f := newFakeRemote()
+	f.tlTooBig = 40
+	f.timelines = []Page{{Cursor: "c1", Turns: raws(`{"id":"u1","kind":"user"}`)}}
+	s, _ := startTest(t, f)
+	waitFor(t, "read", func() bool { return cachedIDs(s) == "u1" })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tlTails[0] != 200 || f.tlTails[len(f.tlTails)-1] > 40 {
+		t.Fatalf("tails = %v", f.tlTails)
+	}
+}
+
+// A follow stream that never sends a cursor is cut off, not buffered.
+func TestEngineFollowBatchIsBounded(t *testing.T) {
+	f := newFakeRemote()
+	f.timelines = []Page{{Cursor: "c1", Turns: raws(`{"id":"u1","kind":"user"}`)}}
+	s, _ := startTest(t, f)
+	waitFor(t, "read", func() bool { return cachedIDs(s) == "u1" })
+	go func() {
+		for i := 0; i < maxFollowBatch+10; i++ {
+			f.follow <- json.RawMessage(fmt.Sprintf(`{"frame":"row","row":{"id":"x%d","kind":"user"}}`, i))
+		}
+	}()
+	waitFor(t, "a poll after the cut", func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, c := range f.tlCalls {
+			if c == "c1" {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// An owner without follow is tried again after FollowRetry.
+func TestEngineRetriesFollowLater(t *testing.T) {
+	f := newFakeRemote()
+	f.followErr = ErrUnsupported
+	s, _ := openTest(t)
+	o := fastOpts()
+	o.FollowRetry = 40 * time.Millisecond
+	e := Start(s, f, o)
+	defer e.Close()
+	time.Sleep(20 * time.Millisecond)
+	f.mu.Lock()
+	f.followErr = nil
+	f.mu.Unlock()
+	waitFor(t, "following again", func() bool { return f.inFlight.Load() >= 1 && f.followN.Load() >= 2 })
 }

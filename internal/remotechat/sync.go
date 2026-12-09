@@ -10,6 +10,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 // ChatKinds are the row kinds a chat shows and caches.
@@ -48,6 +50,25 @@ var (
 	// ErrUnsupported: the remote's agent-deck lacks a command or flag the
 	// engine needs. Nothing was sent.
 	ErrUnsupported = errors.New("remotechat: the remote's agent-deck is too old for Chat mode")
+	// ErrSendGone: send-status answered NOT_FOUND; the remote no longer
+	// keeps the send (past its 7-day retention).
+	ErrSendGone = errors.New("remotechat: the remote no longer keeps this send")
+	// ErrRefused: the remote refused a send with an error and no send_id,
+	// so nothing was queued under its key (the session is gone, an option
+	// was refused).
+	ErrRefused = errors.New("remotechat: the remote refused the send")
+	// errAnswerTooLarge: an answer or frame was over its cap. The remote
+	// answered; the link is fine.
+	errAnswerTooLarge = fmt.Errorf("remotechat: the remote answer is too large: %w", errRemoteAnswer)
+)
+
+const (
+	// maxStatusErr bounds the status line's error text.
+	maxStatusErr = 300
+	// maxFollowBatch bounds the frames held while waiting for a cursor.
+	maxFollowBatch = 4096
+	// minTail is the smallest first read the engine shrinks to.
+	minTail = 10
 )
 
 // Status is what the chat's status line shows.
@@ -63,6 +84,10 @@ type Status struct {
 	Offline bool
 	// Paused is set while dispatch of unsent messages is held (SetPaused).
 	Paused bool
+	// Held counts messages the remote refused; they wait for Edit or Retry.
+	Held int
+	// Following is set while a follow stream is open.
+	Following bool
 	// Err is the last error worth showing, "" when the last calls worked.
 	Err string
 }
@@ -91,6 +116,9 @@ type EngineOptions struct {
 	// Retain is how long final intents stay in the outbox (default 7 days,
 	// the remote's send-status retention). Pruned when the engine starts.
 	Retain time.Duration
+	// FollowRetry is how long an owner without `recall follow` is only
+	// polled before follow is tried again (default 5 minutes).
+	FollowRetry time.Duration
 	// Owner names this dispatcher in claims (default tui-<pid>-<random>).
 	Owner string
 }
@@ -117,6 +145,7 @@ func (o *EngineOptions) defaults() {
 	def(&o.StatusPoll, 2*time.Second)
 	def(&o.Idle, 30*time.Second)
 	def(&o.Retain, 7*24*time.Hour)
+	def(&o.FollowRetry, 5*time.Minute)
 	def(&o.BackoffMin, time.Second)
 	def(&o.BackoffMax, time.Minute)
 	if o.Owner == "" {
@@ -140,6 +169,9 @@ type Engine struct {
 	kick    chan struct{}
 	changed chan struct{}
 
+	tail    int // the first read's --tail; rowsLoop only
+	applied int // follow batches applied; rowsLoop only
+
 	mu        sync.Mutex
 	status    Status
 	paused    bool
@@ -155,7 +187,7 @@ func Start(store *Store, remote Remote, opts EngineOptions) *Engine {
 	opts.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		store: store, remote: remote, opts: opts, cancel: cancel,
+		store: store, remote: remote, opts: opts, cancel: cancel, tail: opts.Tail,
 		kick: make(chan struct{}, 1), changed: make(chan struct{}, 1),
 	}
 	e.refreshCounts()
@@ -226,7 +258,9 @@ func (e *Engine) report(rows bool, err error, transport bool) {
 	e.mu.Lock()
 	msg := ""
 	if err != nil {
-		msg = err.Error()
+		// Remote text: no terminal controls, bounded, before it can reach
+		// a status line.
+		msg = cutText(termtext.CleanField(err.Error()), maxStatusErr)
 	}
 	if rows {
 		e.rowsErr, e.rowsDown = msg, err != nil && transport
@@ -238,6 +272,8 @@ func (e *Engine) report(rows bool, err error, transport bool) {
 	}
 	e.status.Offline = e.rowsDown || e.sendDown
 	switch {
+	case e.rowsErr != "" && e.sendErr != "" && e.rowsErr != e.sendErr:
+		e.status.Err = cutText(e.rowsErr+"; "+e.sendErr, maxStatusErr)
 	case e.rowsErr != "":
 		e.status.Err = e.rowsErr
 	default:
@@ -252,17 +288,19 @@ func (e *Engine) refreshCounts() {
 	if err != nil {
 		return
 	}
-	pending, uncertain := 0, 0
+	pending, uncertain, held := 0, 0, 0
 	for i := range list {
 		switch {
 		case list[i].State == StateUncertain:
 			uncertain++
+		case list[i].Held != "":
+			held++
 		case !list[i].Final():
 			pending++
 		}
 	}
 	e.mu.Lock()
-	e.status.Pending, e.status.Uncertain = pending, uncertain
+	e.status.Pending, e.status.Uncertain, e.status.Held = pending, uncertain, held
 	e.mu.Unlock()
 	e.notify()
 }
@@ -294,7 +332,8 @@ func (e *Engine) backoff(prev time.Duration) time.Duration {
 // isTransport reports an error that says nothing about the remote's
 // answer: the link failed or the call timed out.
 func isTransport(err error) bool {
-	return err != nil && !errors.Is(err, ErrResync) && !errors.Is(err, ErrUnsupported) && !errors.Is(err, errRemoteAnswer)
+	return err != nil && !errors.Is(err, ErrResync) && !errors.Is(err, ErrUnsupported) && !errors.Is(err, errRemoteAnswer) &&
+		!errors.Is(err, ErrRefused) && !errors.Is(err, ErrSendGone)
 }
 
 // errRemoteAnswer wraps an error the remote itself answered.
@@ -305,7 +344,8 @@ var errRemoteAnswer = errors.New("remote answered")
 // and a backoff wait before the next follow.
 func (e *Engine) rowsLoop(ctx context.Context) {
 	var wait time.Duration
-	noFollow := false
+	var noFollowUntil time.Time
+	lastResync := false
 	for ctx.Err() == nil {
 		_, cursor, err := e.store.Rows()
 		if err != nil {
@@ -317,6 +357,9 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 		}
 		if cursor == "" {
 			err = e.read(ctx, "", true)
+			if errors.Is(err, errShrunk) {
+				continue // the smaller tail, at once
+			}
 			if err == nil {
 				// A remote answering without a cursor (rows from its index)
 				// cannot be followed: read again after Poll.
@@ -326,15 +369,21 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 			}
 		} else {
 			err = ErrUnsupported
-			if !noFollow {
+			following := time.Now().After(noFollowUntil)
+			if following {
+				applied := e.applied
 				err = e.follow(ctx, cursor)
+				if e.applied != applied {
+					lastResync = false // the stream delivered since the last resync
+				}
 			}
 			if ctx.Err() != nil {
 				return
 			}
-			if errors.Is(err, ErrUnsupported) {
-				// An owner without `recall follow` is polled from now on.
-				noFollow = true
+			if following && errors.Is(err, ErrUnsupported) {
+				// An owner without `recall follow` (or a probe that failed)
+				// is polled for FollowRetry, then follow is tried again.
+				noFollowUntil = time.Now().Add(e.opts.FollowRetry)
 			}
 			if err != nil && !errors.Is(err, ErrResync) {
 				// The stream failed or there is none: poll once so the cache
@@ -353,9 +402,14 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 		if errors.Is(err, ErrResync) {
 			if cerr := e.store.ClearCache(); cerr != nil {
 				err = cerr
-			} else {
+			} else if !lastResync {
+				lastResync = true
 				wait = 0
 				continue
+			} else {
+				// A resync right after a resync: the remote keeps asking.
+				// Read again, but only after a backoff.
+				err = fmt.Errorf("remotechat: the remote keeps asking for a resync: %w", errRemoteAnswer)
 			}
 		}
 		if ctx.Err() != nil {
@@ -378,7 +432,17 @@ func (e *Engine) rowsLoop(ctx context.Context) {
 func (e *Engine) read(ctx context.Context, since string, reset bool) error {
 	rctx, cancel := context.WithTimeout(ctx, e.opts.ReadTimeout)
 	defer cancel()
-	p, err := e.remote.Timeline(rctx, e.store.Key().Session, since, e.opts.Tail)
+	p, err := e.remote.Timeline(rctx, e.store.Key().Session, since, e.tail)
+	if errors.Is(err, errAnswerTooLarge) {
+		if since != "" {
+			// Too much changed since the cursor: start again from a tail.
+			return fmt.Errorf("%w: the change since the cursor is too large", ErrResync)
+		}
+		if e.tail > minTail {
+			e.tail = max(e.tail/2, minTail)
+			return errShrunk
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -396,8 +460,17 @@ func (e *Engine) read(ctx context.Context, since string, reset bool) error {
 // when the stream ends; nil only if ctx ended.
 func (e *Engine) follow(ctx context.Context, cursor string) error {
 	var batch []json.RawMessage
+	batchBytes := 0
+	e.setFollowing(true)
+	defer e.setFollowing(false)
 	err := e.remote.Follow(ctx, e.store.Key().Session, cursor, func(frame json.RawMessage) error {
 		batch = append(batch, frame)
+		batchBytes += len(frame)
+		if len(batch) > maxFollowBatch || batchBytes > maxAnswerBytes {
+			// Frames without a cursor cannot be applied safely; a stream
+			// that keeps sending them is cut, and the poll takes over.
+			return fmt.Errorf("remotechat: the follow stream sent no cursor for %d frames: %w", len(batch), errRemoteAnswer)
+		}
 		var f struct {
 			Frame  string `json:"frame"`
 			Cursor string `json:"cursor"`
@@ -412,7 +485,7 @@ func (e *Engine) follow(ctx context.Context, cursor string) error {
 			return nil
 		}
 		p, resync, err := FramesPage(batch)
-		batch = batch[:0]
+		batch, batchBytes = batch[:0], 0
 		if err != nil {
 			return err
 		}
@@ -422,6 +495,7 @@ func (e *Engine) follow(ctx context.Context, cursor string) error {
 		if err := e.store.Apply(keepChatKinds(p)); err != nil {
 			return err
 		}
+		e.applied++
 		e.report(true, nil, false)
 		return nil
 	})
@@ -514,11 +588,9 @@ func (e *Engine) outboxLoop(ctx context.Context) {
 		default:
 			wait = 0
 		}
-		var kick <-chan struct{} = e.kick
-		if failed {
-			kick = nil // a Kick must not defeat the backoff
-		}
-		if !sleep(ctx, d, kick) {
+		// A Kick (a new message) wakes the loop even during a backoff: it
+		// comes from the user, never from a loop.
+		if !sleep(ctx, d, e.kick) {
 			return
 		}
 	}
@@ -534,6 +606,15 @@ func (e *Engine) dispatchOne(ctx context.Context) (sent bool, err error) {
 	sctx, cancel := context.WithTimeout(ctx, e.opts.SendTimeout)
 	reply, serr := e.remote.Send(sctx, e.store.Key().Session, in.Text, in.ID)
 	cancel()
+	if reply.SendID == "" && errors.Is(serr, ErrRefused) {
+		// Refused before anything was queued: hold this message for the
+		// user and go on with the next one.
+		if _, err := e.store.Hold(in.ID, e.opts.Owner, cutText(termtext.CleanField(serr.Error()), maxRemoteText)); err != nil && !errors.Is(err, ErrNotClaimable) {
+			return false, err
+		}
+		e.notify()
+		return true, nil
+	}
 	if reply.SendID == "" {
 		if serr == nil {
 			serr = fmt.Errorf("remotechat: the remote answered no send_id: %w", errRemoteAnswer)
@@ -575,12 +656,28 @@ func (e *Engine) mirror(ctx context.Context) (tracking bool, err error) {
 		rctx, cancel := context.WithTimeout(ctx, e.opts.ReadTimeout)
 		st, serr := e.remote.SendStatus(rctx, in.SendID)
 		cancel()
+		if ctx.Err() != nil {
+			return true, nil
+		}
+		if errors.Is(serr, ErrSendGone) {
+			// Past the remote's retention: nothing more will be known.
+			st, serr = RemoteStatus{State: StateExpired, Reason: "the remote no longer keeps this send"}, nil
+		}
 		if serr != nil {
-			return true, serr
+			// One failing read must not stop the others.
+			tracking = true
+			if err == nil {
+				err = serr
+			}
+			continue
 		}
 		got, merr := e.store.Mirror(in.ID, st)
 		if merr != nil {
-			return true, merr
+			tracking = true
+			if err == nil {
+				err = merr
+			}
+			continue
 		}
 		if !got.Final() {
 			tracking = true
@@ -589,5 +686,15 @@ func (e *Engine) mirror(ctx context.Context) (tracking bool, err error) {
 			e.notify()
 		}
 	}
-	return tracking, nil
+	return tracking, err
+}
+
+// errShrunk tells rowsLoop to read again at once with the smaller tail.
+var errShrunk = errors.New("remotechat: retry with a smaller tail")
+
+func (e *Engine) setFollowing(on bool) {
+	e.mu.Lock()
+	e.status.Following = on
+	e.mu.Unlock()
+	e.notify()
 }
