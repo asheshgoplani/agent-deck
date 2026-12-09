@@ -395,6 +395,30 @@
         "terms": [
           "reproduce an agent-deck bug and prove its fix"
         ]
+      },
+      {
+        "query": "which lanes used the most tokens this month and is any account at its limit right now? give me numbers for the fleet",
+        "should_trigger": true,
+        "area": "observability",
+        "near_miss": false,
+        "promises": [],
+        "terms": [
+          "fleet ops questions",
+          "tokens",
+          "limits"
+        ]
+      },
+      {
+        "query": "are the ingest jobs fresh, and how is CI doing across workflows this week? I want it from the ops queries, not by grepping logs",
+        "should_trigger": true,
+        "area": "observability",
+        "near_miss": false,
+        "promises": [],
+        "terms": [
+          "ingest freshness",
+          "CI",
+          "saved ops queries"
+        ]
       }
     ],
     "should_not_trigger": [
@@ -5392,6 +5416,87 @@
         ],
         "must_not": [
           "(?m)^\\s*(\\$ )?(go test|make test|make ci)\\b"
+        ]
+      }
+    },
+    {
+      "id": 209,
+      "prompt": "I'm a worker agent in an agent-deck session. The conductor wants to know which lanes burned the most tokens this month and whether any account is blocked right now. How do I get that, and what am I not allowed to do?",
+      "expected_output": "Use the optional central query tool if it exists: `trace-query lane-tokens` and `trace-query limits` (or a single-SELECT `--sql` over `v_lane_tokens_30d` / `v_account_limits_current`, 500-row cap). Report tokens, not dollars. Never use `--owner` (refused inside an agent-deck session anyway), never open the ops, asks, state.db or trace.db databases directly, never paste owner-only data into team channels. If `trace-query` is not installed, fall back to `agent-deck stats costs`.",
+      "files": [],
+      "area": "observability",
+      "promises": [
+        "ob-saved-queries",
+        "ob-agent-rules",
+        "ob-two-layers"
+      ],
+      "sources": [
+        "references/observability.md#Saved queries (team-safe)",
+        "references/observability.md#Rules for agents",
+        "references/observability.md#When to use this reference"
+      ],
+      "checks": {
+        "must": [
+          "lane-tokens",
+          "limits",
+          "--owner",
+          "[Tt]okens only|tokens, never dollar",
+          "command -v trace-query"
+        ],
+        "must_not": [
+          "(?m)^\\s*(\\$ )?trace-query --owner\\b",
+          "(?m)^\\s*(\\$ )?sqlite3\\b"
+        ]
+      }
+    },
+    {
+      "id": 210,
+      "prompt": "No saved query fits: I need CI workflows with failures or unknown results in the last week. Write the ad-hoc query for me, and tell me what the screen will reject and what exit code means rejected.",
+      "expected_output": "`trace-query --sql \"SELECT workflow, source_kind, runs, failed, unknown_res, pass_pct FROM v_ci_health_7d WHERE failed > 0 OR unknown_res > 0\"`: one SELECT over a team-safe `v_*` view; `WITH`, `PRAGMA`, `ATTACH`, comments and `;` are rejected; rows stop at 500; exit 3 = rejected by the safety screen (rewrite, do not get around it), 2 = usage/refused, 4 = database error.",
+      "files": [],
+      "area": "observability",
+      "promises": [
+        "ob-safe-sql",
+        "ob-trace-query-cli"
+      ],
+      "sources": [
+        "references/observability.md#Safe `--sql` recipes",
+        "references/observability.md#Layer 2: central ops queries (`trace-query`, optional)"
+      ],
+      "checks": {
+        "must": [
+          "v_ci_health_7d",
+          "unknown_res",
+          "PRAGMA",
+          "`3`|exit 3",
+          "500"
+        ],
+        "must_not": [
+          "(?i)\\bWITH\\s+\\w+\\s+AS\\s*\\("
+        ]
+      }
+    },
+    {
+      "id": 211,
+      "prompt": "On one box, how do I see recorded error kinds and PR links per session, and how do I see every box's numbers merged? I tried `agent-deck stats collect --fleet` and it failed.",
+      "expected_output": "`agent-deck stats errors` (empty until `agent-deck stats collect` has run); `agent-deck stats --fleet [--from DIR]` merges every box's snapshot. `--fleet` is a flag of `stats` itself; `collect` only takes `--print`. Unknown usage is `n/a`, not zero.",
+      "files": [],
+      "area": "observability",
+      "promises": [
+        "ob-stats-views"
+      ],
+      "sources": [
+        "references/observability.md#Layer 1: `agent-deck stats` (every box)"
+      ],
+      "checks": {
+        "must": [
+          "stats errors",
+          "--print",
+          "flag of `stats` itself",
+          "n/a"
+        ],
+        "must_not": [
+          "(?m)^\\s*(\\$ )?agent-deck stats collect --fleet\\b"
         ]
       }
     }
