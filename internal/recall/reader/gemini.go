@@ -85,7 +85,7 @@ type geminiMessage struct {
 // Ingest streams the whole document (from is ignored: CursorNone) and
 // returns the file size as the cursor.
 func (Gemini) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink, b *Budget) (int64, error) {
-	f, err := fsOpen(src.Path)
+	f, err := fsOpenIn(src.Path, src.Confine)
 	if err != nil {
 		return 0, err
 	}

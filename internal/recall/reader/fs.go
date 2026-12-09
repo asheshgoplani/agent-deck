@@ -1,9 +1,12 @@
 package reader
 
 import (
+	"database/sql"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 )
@@ -63,9 +66,102 @@ func fsStat(path string) (fs.FileInfo, error) {
 	return os.Stat(path)
 }
 
+// errNotRegular refuses a path that is not a regular file (a FIFO, a
+// device, a directory): opening one could block or never end.
+var errNotRegular = errors.New("recall: not a regular file")
+
+// errOutsideConfine refuses a path that resolves outside the root's
+// Confine directory.
+var errOutsideConfine = errors.New("recall: path resolves outside the confined directory")
+
+// fsOpen opens path read-only when it is a regular file. The open is
+// non-blocking, so a FIFO cannot hang it, and fstat then refuses anything
+// that is not a regular file.
 func fsOpen(path string) (*os.File, error) {
 	fsCounts.open.Add(1)
-	return os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errNotRegular
+	}
+	return f, nil
+}
+
+// fsOpenIn is fsOpen for a path that must resolve inside confine ("" for
+// no confinement).
+func fsOpenIn(path, confine string) (*os.File, error) {
+	real, err := confinedPath(path, confine)
+	if err != nil {
+		return nil, err
+	}
+	return fsOpen(real)
+}
+
+// confinedPath returns path with symlinks resolved when it lies inside
+// confine (lexically after resolution), path unchanged when confine is "".
+func confinedPath(path, confine string) (string, error) {
+	if confine == "" {
+		return path, nil
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	base, err := filepath.EvalSymlinks(confine)
+	if err != nil {
+		return "", err
+	}
+	if real != base && !strings.HasPrefix(real, base+string(os.PathSeparator)) {
+		return "", errOutsideConfine
+	}
+	return real, nil
+}
+
+// openSQLiteReadOnly opens another program's SQLite store without writing
+// to it. mode=ro alone still lets SQLite create the -wal and -shm files of
+// a WAL database whose writer has closed it; so unless both already exist
+// (the writer has it open) the database is opened immutable, which reads
+// the main file only and creates nothing. Without a -wal file the main
+// file holds every committed row.
+func openSQLiteReadOnly(path, confine string) (*sql.DB, error) {
+	real, err := confinedPath(path, confine)
+	if err != nil {
+		return nil, err
+	}
+	info, err := fsStat(real)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	dsn := "file:" + real + "?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)"
+	if !sidecarExists(real+"-wal") || !sidecarExists(real+"-shm") {
+		dsn += "&immutable=1"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func sidecarExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
 }
 
 func fsEvalSymlinks(path string) (string, error) {
