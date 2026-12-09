@@ -2029,7 +2029,7 @@ func readProcessExe(pid int) (string, error) {
 // state from "the identity changed" and is handled differently — see
 // softKillProcessChecked.
 func readProcessIdentity(budget context.Context, pid int) (string, error) {
-	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+	if data, err := readProcStatFile(pid); err == nil {
 		// Same parse as readParentPID: the comm field can contain ')', so
 		// split after the LAST one. Fields then start at state (field 3), so
 		// starttime (field 22) sits at index 19.
@@ -2071,6 +2071,12 @@ func ProcessStartTime(pid int) (string, error) {
 		return "", fmt.Errorf("invalid pid %d", pid)
 	}
 	return readProcessIdentity(context.Background(), pid)
+}
+
+// readProcStatFile reads /proc/<pid>/stat. It is a seam so a test can make the
+// read stall the way a kernel read can on a host with tasks in D state.
+var readProcStatFile = func(pid int) ([]byte, error) {
+	return os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 }
 
 // processIdentityOf is the seam the PID-reuse tests swap to make a pid appear
