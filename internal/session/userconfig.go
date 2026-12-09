@@ -708,8 +708,9 @@ type UISettings struct {
 	ActiveIncludesIdle bool `toml:"active_includes_idle,omitempty"`
 
 	// SearchRemoteSessions adds the sessions of every configured remote to the
-	// TUI's `/` search, listed after the local results with the remote's name,
-	// and Enter on one jumps to its row under the remote's group. Valid values:
+	// TUI's `/` search, ranked with the local results (local first on equal
+	// matches) and shown with the remote's name, and Enter on one jumps to its
+	// row under the remote's group. Valid values:
 	// true, false. Default false: `/` searches local sessions only.
 	SearchRemoteSessions bool `toml:"search_remote_sessions,omitempty"`
 

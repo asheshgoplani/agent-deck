@@ -105,25 +105,41 @@ func (h *Home) actionKey(action string) string {
 }
 
 // refreshSearchItems refills the `/` search from the local sessions and, with
-// [ui] search_remote_sessions on, the remote ones.
+// [ui] search_remote_sessions on and the overlay open, the remote ones.
 func (h *Home) refreshSearchItems() {
 	h.setSearchItems(h.instances)
 }
 
 // setSearchItems is refreshSearchItems with the local list given, for callers
-// that already took a copy.
+// that already took a copy. It filters once. Remote stand-ins are built only
+// while the overlay is open, so open it first; with it closed the ones left
+// from the last opening are dropped.
 func (h *Home) setSearchItems(items []*session.Instance) {
+	h.search.setRemoteItems(h.searchRemoteSnapshot())
 	h.search.SetItems(items)
-	var remotes map[string][]session.RemoteSessionInfo
-	if h.searchRemoteSessions {
-		h.remoteSessionsMu.RLock()
-		remotes = make(map[string][]session.RemoteSessionInfo, len(h.remoteSessions))
-		for name, list := range h.remoteSessions {
-			remotes[name] = append([]session.RemoteSessionInfo(nil), list...)
-		}
-		h.remoteSessionsMu.RUnlock()
+}
+
+// refreshSearchRemoteItems refills the remote results of the open `/`
+// overlay after a remote poll, sync or action changed the remote sessions.
+func (h *Home) refreshSearchRemoteItems() {
+	if h.searchRemoteSessions && h.search.IsVisible() {
+		h.search.SetRemoteItems(h.searchRemoteSnapshot())
 	}
-	h.search.SetRemoteItems(remotes)
+}
+
+// searchRemoteSnapshot copies the remote sessions for the `/` search, or
+// returns nil when the option is off or the overlay is closed.
+func (h *Home) searchRemoteSnapshot() map[string][]session.RemoteSessionInfo {
+	if !h.searchRemoteSessions || !h.search.IsVisible() {
+		return nil
+	}
+	h.remoteSessionsMu.RLock()
+	defer h.remoteSessionsMu.RUnlock()
+	remotes := make(map[string][]session.RemoteSessionInfo, len(h.remoteSessions))
+	for name, list := range h.remoteSessions {
+		remotes[name] = append([]session.RemoteSessionInfo(nil), list...)
+	}
+	return remotes
 }
 
 // handleSearchKey handles keys when search is visible
@@ -251,8 +267,8 @@ func (h *Home) handleGlobalSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Check if user wants to switch to local search
 	if h.globalSearch.WantsSwitchToLocal() {
-		h.refreshSearchItems()
 		h.search.Show()
+		h.refreshSearchItems()
 	}
 
 	return h, cmd
