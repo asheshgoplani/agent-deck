@@ -92,6 +92,14 @@ func TestWordKeys_Dialogs(t *testing.T) {
 				t.Errorf("comment = %q, want %q", got, c.want)
 			}
 		})
+		t.Run("settings config dir/"+c.name, func(t *testing.T) {
+			panel := startClaudeConfigDirEdit(t, wordKeysValue)
+			sendWordKey(c, func(m tea.KeyMsg) { panel.Update(m) })
+			panel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if got := panel.claudeConfigDir; got != c.want {
+				t.Errorf("config dir = %q, want %q", got, c.want)
+			}
+		})
 		t.Run("group rename/"+c.name, func(t *testing.T) {
 			g := NewGroupDialog()
 			g.ShowRename("work", "work")
@@ -155,6 +163,14 @@ func TestWordKeys_PathFieldsDeleteBySegment(t *testing.T) {
 			d, _ = d.Update(k.msg)
 			if got, want := d.branchInput.Value(), "feature/"; got != want {
 				t.Errorf("branchInput = %q, want %q", got, want)
+			}
+		})
+		t.Run("settings config dir/"+k.name, func(t *testing.T) {
+			panel := startClaudeConfigDirEdit(t, path)
+			panel.Update(k.msg)
+			panel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if got := panel.claudeConfigDir; got != want {
+				t.Errorf("config dir = %q, want %q", got, want)
 			}
 		})
 		t.Run("edit paths/"+k.name, func(t *testing.T) {

@@ -33,9 +33,9 @@ func applyWordKeys(wordForward, wordBackward, deleteWordBackward, deleteWordForw
 // the shared word keys.
 func newTextInput() textinput.Model {
 	ti := textinput.New()
-	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorTextDim)
 	km := &ti.KeyMap
 	applyWordKeys(&km.WordForward, &km.WordBackward, &km.DeleteWordBackward, &km.DeleteWordForward)
+	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorTextDim)
 	return ti
 }
 
