@@ -1118,6 +1118,7 @@ show_only_installed_tools = true              # Also hide tools not found on PAT
 new_session_enter_advances = true             # Opt IN: Enter walks the new-session form; Create button or Ctrl+S creates
 attach_on_create = true                       # Opt IN: instantly attach to a newly created session
 active_includes_idle = true                   # Opt IN: active-on-top view keeps idle sessions with a live pane on top
+search_remote_sessions = true                 # Opt IN: `/` search also finds remote sessions
 ```
 
 | Key | Type | Default | Description |
@@ -1130,6 +1131,7 @@ active_includes_idle = true                   # Opt IN: active-on-top view keeps
 | `new_session_enter_advances` | bool | `false` | Controls what **Enter** does in the new-session dialog. Default `false`: Enter **creates** the session from any row with the defaults already filled in (an empty name becomes the folder name); Tab/↓ move between rows, and a wrong required field takes focus with the reason. Set `true` to walk the form instead: Enter advances to the next row and only the trailing **[ Create session ]** button creates. **Ctrl+S** creates from any field in both modes. |
 | `attach_on_create` | bool | `false` | When `true`, creating a session in the TUI (`n` new-session dialog) **immediately attaches** to the new session's pane instead of only moving the cursor to it — "instantly open". Default `false`: today's select-only behavior (press **Enter** to attach). Does not affect the CLI; `agent-deck add` / `session start` attach only with an explicit `--attach`. |
 | `active_includes_idle` | bool | `false` | Changes what the active-on-top view (`t`) treats as active. Default `false`: running, waiting and starting sessions sit on top and idle sessions sink below the `idle / done` divider. When `true` (#2452), an idle session whose tmux pane is still alive stays on top too, so the sessions you are juggling no longer jump to the bottom each time one goes idle; only sessions without a live pane (stopped, error, queued) sink, the divider reads `stopped / done`, and a group repeated below it is suffixed `(stopped)`. Pins still win over the split, and the populated-on-top view is unaffected. Read at startup. TUI only: the CLI and web UI have no active-on-top view. |
+| `search_remote_sessions` | bool | `false` | When `true`, the TUI's `/` search also lists the sessions of every configured remote, after the local results, each row ending in `@<remote>`. They match like local ones (title, path, tool, status words). **Enter** on one moves the cursor to its row under the remote, unfolding the remote and group headers and clearing a filter that hides it. Archived remote sessions are left out, and so are all remote sessions in the in-group search. Default `false`: `/` searches local sessions only. Read at startup and when TUI Settings saves. `G`, the web UI and the CLI are unaffected. |
 | `remote_session_refresh_secs` | int | `15` | How often the TUI re-fetches each remote's session list over SSH, in seconds (5-300). |
 
 Filters compose: `hidden_tools` is applied first, then `show_only_installed_tools` (when enabled).

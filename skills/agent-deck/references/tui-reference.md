@@ -348,6 +348,7 @@ A harness or account change is saved on its own (not together with other edits) 
 
 - Fuzzy search session titles and groups
 - Max 10 results
+- Local sessions only by default; `[ui] search_remote_sessions = true` adds remote sessions after them (row ends in `@<remote>`, Enter jumps to the remote row)
 - `↑/↓` or `Ctrl+K/J` navigate
 - `Enter` select | `Tab` switch to global | `Esc` close
 
