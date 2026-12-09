@@ -43,34 +43,45 @@ type SSHRemote struct {
 }
 
 // cappedBuffer fails a write past max instead of growing without bound,
-// and remembers that it did.
+// and remembers that it did. The buffer is a named field, not embedded:
+// an embedded bytes.Buffer would lend it ReadFrom and WriteString, which
+// io.Copy (os/exec's output copy) and io.WriteString call instead of
+// Write, past the cap.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf  bytes.Buffer
 	max  int
 	over bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if c.Len()+len(p) > c.max {
+	if c.buf.Len()+len(p) > c.max {
 		c.over = true
 		return 0, errAnswerTooLarge
 	}
-	return c.Buffer.Write(p)
+	return c.buf.Write(p)
 }
 
+func (c *cappedBuffer) Bytes() []byte  { return c.buf.Bytes() }
+func (c *cappedBuffer) String() string { return c.buf.String() }
+func (c *cappedBuffer) Len() int       { return c.buf.Len() }
+
 // headWriter keeps the first max bytes (diagnostics) and accepts the rest
-// without storing it, so a chatty stderr never fails the command.
+// without storing it, so a chatty stderr never fails the command. Like
+// cappedBuffer it has only Write.
 type headWriter struct {
-	bytes.Buffer
+	buf bytes.Buffer
 	max int
 }
 
 func (h *headWriter) Write(p []byte) (int, error) {
-	if room := h.max - h.Len(); room > 0 {
-		h.Buffer.Write(p[:min(room, len(p))])
+	if room := h.max - h.buf.Len(); room > 0 {
+		h.buf.Write(p[:min(room, len(p))])
 	}
 	return len(p), nil
 }
+
+func (h *headWriter) String() string { return h.buf.String() }
+func (h *headWriter) Len() int       { return h.buf.Len() }
 
 // remoteError is the JSON error the CLI prints with --json.
 type remoteError struct {
