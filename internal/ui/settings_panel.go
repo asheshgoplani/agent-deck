@@ -1089,7 +1089,16 @@ func (s *SettingsPanel) View() string {
 	}
 	line += ": "
 	if s.editingText && s.cursor == int(SettingClaudeConfigDir) {
-		line += "[" + s.textInput.View() + "]"
+		// The input's cursor ends with a full SGR reset, which would drop
+		// the band and text colour for the rest of the row. So every piece
+		// of the row is drawn in the band's colours itself, the input's
+		// text and cursor included (the cursor reverses them).
+		band := highlightStyle.Foreground(ColorText)
+		input := s.textInput
+		input.TextStyle = band
+		input.Cursor.Style = band
+		input.Cursor.TextStyle = band
+		line = band.Render(line+"[") + input.View() + band.Render("]")
 	} else if s.claudeConfigDir == "" {
 		line += dimStyle.Render("~/.claude (default)")
 	} else {
