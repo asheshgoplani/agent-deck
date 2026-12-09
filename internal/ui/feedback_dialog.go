@@ -42,6 +42,7 @@ const (
 type feedbackSentMsg struct {
 	err     error
 	comment string
+	result  feedback.PostResult
 }
 
 // feedbackDismissMsg is returned by the 2-second auto-dismiss timer after stepSent.
@@ -80,6 +81,7 @@ type FeedbackDialog struct {
 	// view renders either a success line or an explicit error line off it.
 	sentErr    error
 	sentResult bool // true once OnSent has been called with a feedbackSentMsg
+	sentPost   feedback.PostResult
 
 	// unsentComment holds a comment whose gh post failed. It survives Hide and
 	// Show, and the next comment step starts from it, so a retry (ctrl+e)
@@ -131,6 +133,7 @@ func (d *FeedbackDialog) Show(version string, st *feedback.State, sender *feedba
 	d.ghLogin = ""
 	d.sentErr = nil
 	d.sentResult = false
+	d.sentPost = feedback.PostResult{}
 	d.commentInput.SetValue("")
 	d.commentInput.Blur()
 	d.layout()
@@ -195,6 +198,7 @@ func isFeedbackNewlineKey(msg tea.KeyMsg) bool {
 func (d *FeedbackDialog) OnSent(msg feedbackSentMsg) {
 	d.sentErr = msg.err
 	d.sentResult = true
+	d.sentPost = msg.result
 	if msg.err != nil {
 		d.unsentComment = msg.comment
 	}
@@ -278,23 +282,17 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 	return d, nil
 }
 
-// sendCmd returns a tea.Cmd that posts the formatted body directly via the injected
-// GhCmd. It deliberately bypasses Sender.Send() — that path has a 3-tier clipboard/
-// browser fallback which would silently publish feedback even when the user's `gh`
-// is broken. On the confirm-y path we want: gh succeeds → post; gh fails → surface
-// the error, post nothing.
+// sendCmd returns a tea.Cmd that posts the feedback via feedback.Sender.Post, which
+// opens its own thread in the Feedback category (or, until that category exists,
+// comments on #600). It deliberately bypasses Sender.Send() — that path has a 3-tier
+// clipboard/browser fallback which would silently publish feedback even when the
+// user's `gh` is broken. On the confirm-y path we want: gh succeeds → post; gh fails
+// → surface the error, post nothing.
 func (d *FeedbackDialog) sendCmd(comment string) tea.Cmd {
-	body := feedback.FormatComment(d.version, d.rating, runtime.GOOS, runtime.GOARCH, comment)
-	gh := d.sender.GhCmd
+	sender, version, rating := d.sender, d.version, d.rating
 	return func() tea.Msg {
-		const ghQuery = `mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{id}}}`
-		err := gh(
-			"api", "graphql",
-			"-f", "query="+ghQuery,
-			"-f", "id="+feedback.DiscussionNodeID,
-			"-f", "body="+body,
-		)
-		return feedbackSentMsg{err: err, comment: comment}
+		res, err := sender.Post(version, rating, runtime.GOOS, runtime.GOARCH, comment)
+		return feedbackSentMsg{err: err, comment: comment, result: res}
 	}
 }
 
@@ -397,7 +395,10 @@ func (d *FeedbackDialog) renderConfirmView(warnStyle, textStyle, dimStyle lipglo
 	warning := warnStyle.Render("This feedback will be posted PUBLICLY on GitHub.")
 
 	details := textStyle.Render(strings.Join([]string{
-		"  Where:  https://github.com/asheshgoplani/agent-deck/discussions/600",
+		"  Where:  a new discussion \"" + feedback.FormatTitle(d.version, d.rating, runtime.GOOS) + "\"",
+		"          in the Feedback category of asheshgoplani/agent-deck",
+		"          (a comment on Discussion #600 until that category exists)",
+		"  Notify: only you and the maintainers are told about replies",
 		"  How:    via the `gh` CLI (already authenticated on this machine)",
 		asLine,
 	}, "\n"))
@@ -431,7 +432,7 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 		return dimStyle.Render("Not posted.")
 	}
 	if !d.sentResult {
-		return dimStyle.Render("Posting to Discussion #600 via gh...")
+		return dimStyle.Render("Posting via gh...")
 	}
 	if d.sentErr != nil {
 		retry := "Check `gh auth status` and try again with ctrl+e."
@@ -444,7 +445,19 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 			dimStyle.Render(retry),
 		)
 	}
-	return greenStyle.Render("Posted to Discussion #600. Thanks!")
+	where := d.sentPost.URL
+	if where == "" {
+		where = "the Feedback category"
+		if !d.sentPost.OwnThread {
+			where = "Discussion #600"
+		}
+	}
+	return lipgloss.JoinVertical(lipgloss.Left,
+		greenStyle.Render("Posted. Thanks!"),
+		dimStyle.Render(where),
+		dimStyle.Render("Replies come by e-mail; answer on the page, not by e-mail reply,"),
+		dimStyle.Render("so your mail signature stays private."),
+	)
 }
 
 // restylePlaceholders re-applies the palette's placeholder colour to the

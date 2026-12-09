@@ -76,7 +76,7 @@ func TestEval_FeedbackTUI_DisclosureStepExists(t *testing.T) {
 			" Regression: pre-v1.7.37 went straight to stepSent.", d.step)
 	}
 	confirmView := d.View()
-	for _, tok := range []string{"PUBLICLY", "discussions/600", "eval-test-user"} {
+	for _, tok := range []string{"PUBLICLY", "Feedback category", "eval-test-user"} {
 		if !strings.Contains(confirmView, tok) {
 			t.Fatalf("stepConfirm view missing %q — disclosure regressed.\nView:\n%s",
 				tok, confirmView)
@@ -106,7 +106,8 @@ func TestEval_FeedbackTUI_DisclosureStepExists(t *testing.T) {
 func TestEval_FeedbackCLI_and_TUI_HaveEquivalentDisclosure(t *testing.T) {
 	cliTokens := []string{
 		"posted publicly",
-		"discussions/600",
+		"feedback category",
+		"only you and the maintainers",
 		"gh",
 		"github account",
 	}

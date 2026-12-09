@@ -2,6 +2,8 @@ package ui
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -21,6 +23,18 @@ type fakeGhSender struct {
 	clipCalls    int
 }
 
+// ghOut answers like gh for feedback.Sender.Post: the Feedback category
+// lookup, then createDiscussion.
+func (f *fakeGhSender) ghOut(args ...string) ([]byte, error) {
+	if err := f.gh(args...); err != nil {
+		return nil, err
+	}
+	if strings.Contains(strings.Join(args, " "), "createDiscussion") {
+		return []byte(`{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`), nil
+	}
+	return []byte(`{"data":{"repository":{"id":"R_x","discussionCategory":{"id":"DIC_fb"}}}}`), nil
+}
+
 func (f *fakeGhSender) gh(args ...string) error {
 	f.ghCalls++
 	// copy to avoid aliasing with caller's slice
@@ -37,6 +51,7 @@ func newDialogWithFakeSender(t *testing.T, version string) (*FeedbackDialog, *fa
 	fs := &fakeGhSender{}
 	sender := &feedback.Sender{
 		GhCmd:          fs.gh,
+		GhOutput:       fs.ghOut,
 		BrowserCmd:     fs.browser,
 		ClipboardCmd:   fs.clip,
 		IsHeadlessFunc: func() bool { return true },
@@ -240,6 +255,37 @@ func TestFeedbackDialog_Confirm_Y_TransitionsToSent(t *testing.T) {
 	if sm.err != nil {
 		t.Errorf("expected nil err on gh success, got %v", sm.err)
 	}
+	// Feedback threads: the post opens its own discussion and never
+	// comments on the shared hub (#600), which mailed every earlier poster.
+	all := fmt.Sprint(fs.ghArgs)
+	if !strings.Contains(all, "createDiscussion") {
+		t.Errorf("expected a createDiscussion call, got %v", fs.ghArgs)
+	}
+	if strings.Contains(all, feedback.DiscussionNodeID) || strings.Contains(all, "addDiscussionComment") {
+		t.Errorf("post must not touch the hub discussion, got %v", fs.ghArgs)
+	}
+	if !sm.result.OwnThread || sm.result.URL != "https://github.com/asheshgoplani/agent-deck/discussions/3601" {
+		t.Errorf("expected the new thread in the result, got %+v", sm.result)
+	}
+}
+
+// TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip verifies the success
+// view names the new thread and tells the poster to answer on the page, not
+// by e-mail reply (a mailed reply can carry the poster's signature).
+func TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip(t *testing.T) {
+	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
+	d.SetSize(80, 30)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/3601", OwnThread: true}})
+	v := d.View()
+	for _, want := range []string{"Posted", "https://github.com/asheshgoplani/agent-deck/discussions/3601", "not by e-mail reply"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("success view missing %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "#600") {
+		t.Errorf("success view must not claim #600 for an own thread:\n%s", v)
+	}
 }
 
 // TestFeedbackDialog_SendCmd_NoSilentFallback_OnGhError verifies gh errors surface as
@@ -276,7 +322,9 @@ func TestFeedbackDialog_ConfirmView_ContainsDisclosure(t *testing.T) {
 
 	mustContain := []string{
 		"PUBLICLY",
-		"https://github.com/asheshgoplani/agent-deck/discussions/600",
+		"a new discussion \"v1.7.37 | 3/5 | " + runtime.GOOS + "\"",
+		"in the Feedback category of asheshgoplani/agent-deck",
+		"only you and the maintainers",
 		"@testuser",
 		"scrollback fix",
 		"1.7.37",
@@ -457,7 +505,7 @@ func TestFeedbackDialog_CommentWidthFillsBox(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fs := &fakeGhSender{}
-			sender := &feedback.Sender{GhCmd: fs.gh, BrowserCmd: fs.browser, ClipboardCmd: fs.clip}
+			sender := &feedback.Sender{GhCmd: fs.gh, GhOutput: fs.ghOut, BrowserCmd: fs.browser, ClipboardCmd: fs.clip}
 			st := &feedback.State{FeedbackEnabled: true, MaxShows: 3}
 			d := NewFeedbackDialog()
 			if tc.showFirst {
@@ -533,5 +581,27 @@ func TestFeedbackDialog_FailedSendKeepsComment(t *testing.T) {
 				t.Errorf("comment after a successful post = %q, want empty", got)
 			}
 		})
+	}
+}
+
+// TestFeedbackDialog_ConfirmView_FitsEightyColumns verifies the longer
+// feedback-thread disclosure (title, category, notify line) and the success
+// view stay inside an 80-column terminal without wrapping the Where lines.
+func TestFeedbackDialog_ConfirmView_FitsEightyColumns(t *testing.T) {
+	d, _ := dialogAtStepConfirm(t, "1.17.0-rc1+dirty", "x")
+	d.SetSize(80, 40)
+	views := map[string]string{"confirm": d.View()}
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/123456", OwnThread: true}})
+	views["sent"] = d.View()
+	for name, v := range views {
+		for _, line := range strings.Split(v, "\n") {
+			if w := lipgloss.Width(line); w > 80 {
+				t.Errorf("%s view line is %d cells wide:\n%s", name, w, line)
+			}
+		}
+	}
+	if !strings.Contains(views["confirm"], "in the Feedback category of asheshgoplani/agent-deck") {
+		t.Errorf("Where line wrapped or missing:\n%s", views["confirm"])
 	}
 }

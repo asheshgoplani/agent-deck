@@ -183,7 +183,7 @@ func handleFeedbackWithSender(args []string, version string, sender *feedback.Se
 		// could drift from what actually hits GitHub.
 		body := feedback.FormatComment(version, rating, runtime.GOOS, runtime.GOARCH, comment)
 
-		renderFeedbackDisclosure(w, body, ghUserLogin())
+		renderFeedbackDisclosure(w, body, feedback.FormatTitle(version, rating, runtime.GOOS), ghUserLogin())
 
 		fmt.Fprint(w, "Post this? [y/N]: ")
 		confirmLine, _ := reader.ReadString('\n')
@@ -198,19 +198,13 @@ func handleFeedbackWithSender(args []string, version string, sender *feedback.Se
 		// Confirmed — post directly via gh. Bypasses sender.Send() so
 		// the clipboard/browser fallback path can NEVER fire from the
 		// CLI (issue #679: no silent side-effects after 'y').
-		const ghQuery = `mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{id}}}`
-		ghErr := sender.GhCmd(
-			"api", "graphql",
-			"-f", "query="+ghQuery,
-			"-f", "id="+feedback.DiscussionNodeID,
-			"-f", "body="+body,
-		)
+		res, ghErr := sender.Post(version, rating, runtime.GOOS, runtime.GOARCH, comment)
 		if ghErr != nil {
 			fmt.Fprintln(feedbackErrOut(w), "Error: could not post via gh. Feedback was NOT sent.")
 			fmt.Fprintln(w, "Make sure `gh auth status` shows you are logged in.")
 			return fmt.Errorf("feedback: gh post failed: %w", ghErr)
 		}
-		fmt.Fprintln(w, "Posted to Discussion #600.")
+		printFeedbackPosted(w, res)
 		return nil
 
 	default:
@@ -226,10 +220,36 @@ func handleFeedbackWithSender(args []string, version string, sender *feedback.Se
 // so it stands apart from prose). login is the authenticated GitHub
 // login from gh; when empty, the "As:" line falls back to a generic
 // string with no @ prefix.
-func renderFeedbackDisclosure(w io.Writer, body, login string) {
+func renderFeedbackDisclosure(w io.Writer, body, title, login string) {
 	renderPublicPostDisclosure(w, publicPost{subject: "This feedback",
-		where: "https://github.com/asheshgoplani/agent-deck/discussions/600",
-		place: "discussion", page: "that discussion page"}, body, login)
+		where: feedback.FeedbackCategoryURL,
+		place: "discussion", page: "that discussion page",
+		notes: feedbackWhereNotes(title)}, body, login)
+}
+
+// feedbackWhereNotes explains, under "Where:", that the post opens its
+// own thread and who is notified. The TUI disclosure shows the same lines.
+func feedbackWhereNotes(title string) []string {
+	return []string{
+		"a new discussion titled \"" + title + "\" in the Feedback category;",
+		"only you and the maintainers are notified of replies",
+		"(a comment on " + feedback.HubURL + " until that category exists)",
+	}
+}
+
+// printFeedbackPosted reports where the feedback landed and how replies
+// reach the poster.
+func printFeedbackPosted(w io.Writer, res feedback.PostResult) {
+	switch {
+	case res.URL != "":
+		fmt.Fprintln(w, "Posted: "+res.URL)
+	case res.OwnThread:
+		fmt.Fprintln(w, "Posted to "+feedback.FeedbackCategoryURL)
+	default:
+		fmt.Fprintln(w, "Posted to "+feedback.HubURL)
+	}
+	fmt.Fprintln(w, "GitHub e-mails you when someone replies. Answer on that page rather")
+	fmt.Fprintln(w, "than by e-mail reply: a reply by e-mail can carry your signature.")
 }
 
 // renderPublicPostDisclosure prints the #679 disclosure for any public
@@ -245,6 +265,9 @@ func renderPublicPostDisclosure(w io.Writer, p publicPost, body, login string) {
 	fmt.Fprintf(w, "%s will be posted PUBLICLY on GitHub.\n", p.subject)
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "  Where:  "+p.where)
+	for _, n := range p.notes {
+		fmt.Fprintln(w, "          "+n)
+	}
 	fmt.Fprintln(w, "  How:    via the `gh` GitHub CLI (already installed and authenticated on this machine)")
 	fmt.Fprintln(w, asLine)
 	fmt.Fprintln(w)
@@ -326,7 +349,9 @@ func printFeedbackHelp(w io.Writer) {
 	fmt.Fprintln(w, "  1. You are asked for a rating (1-5, n to never ask again, q to quit).")
 	fmt.Fprintln(w, "  2. On a valid rating you may add a short comment.")
 	fmt.Fprintln(w, "  3. BEFORE anything is sent, the CLI shows a disclosure block with:")
-	fmt.Fprintln(w, "       - the public URL (https://github.com/asheshgoplani/agent-deck/discussions/600),")
+	fmt.Fprintln(w, "       - where it goes: a new discussion of its own in the Feedback category")
+	fmt.Fprintln(w, "         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),")
+	fmt.Fprintln(w, "         so only you and the maintainers are notified of replies,")
 	fmt.Fprintln(w, "       - that it posts via the `gh` CLI under your GitHub account,")
 	fmt.Fprintln(w, "       - your GitHub username (as seen by `gh api user -q .login`),")
 	fmt.Fprintln(w, "       - the exact body that will be posted.")

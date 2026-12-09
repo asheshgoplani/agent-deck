@@ -280,7 +280,9 @@ Precedence at session creation: `--tmux-socket` flag > `[tmux].socket_name` > em
 
 Found a bug or have an idea? Send feedback without leaving your terminal. Press `Ctrl+E` in the TUI to open the FeedbackDialog, or run `agent-deck feedback` from the shell to submit a rating and a short note.
 
-Feedback posts to a public GitHub Discussion at [Feedback Hub](https://github.com/asheshgoplani/agent-deck/discussions/600) so other users can read along, comment, and upvote. The CLI submit path uses `gh api graphql` under your local GitHub authentication — no telemetry, no third-party services.
+Each rating opens its own public GitHub Discussion in the [Feedback category](https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback), titled like `v1.16.44 | 4/5 | linux`, so only you and the maintainers are notified of replies. The [Feedback Hub](https://github.com/asheshgoplani/agent-deck/discussions/600) links to all of them; until the Feedback category exists, ratings are a comment on the hub, as in older releases. Both surfaces post with `gh api graphql` under your local GitHub authentication — no telemetry, no third-party services.
+
+GitHub e-mails you when someone replies. Answer on the discussion page rather than by replying to that e-mail: GitHub only strips a signature that starts with a `-- ` line, so a reply by e-mail can publish the rest of your signature.
 
 - Press `Ctrl+E` from the main TUI to open the dialog
 - Or run `agent-deck feedback` from the CLI (rating 1-5)

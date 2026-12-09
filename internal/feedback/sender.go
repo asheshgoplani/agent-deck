@@ -24,11 +24,16 @@ const DiscussionNodeID = "D_kwDOQh82-s4Alt9V"
 const DiscussionURL = "https://github.com/asheshgoplani/agent-deck/discussions"
 
 // Sender holds the three-tier send mechanism for feedback submissions.
-// All four function fields are injectable for testing.
+// All function fields are injectable for testing.
 type Sender struct {
 	// GhCmd runs the gh CLI with the given arguments.
 	// Real implementation: exec.Command("gh", args...).CombinedOutput().
 	GhCmd func(args ...string) error
+
+	// GhOutput runs the gh CLI and returns its stdout, also when gh exits
+	// non-zero (GraphQL errors arrive on stdout). Post uses it.
+	// Real implementation: exec.Command("gh", args...).Output().
+	GhOutput func(args ...string) ([]byte, error)
 
 	// BrowserCmd opens the given URL in the default browser.
 	// Real implementation: runtime.GOOS switch (open/xdg-open).
@@ -50,6 +55,9 @@ func NewSender() *Sender {
 		GhCmd: func(args ...string) error {
 			_, err := exec.Command("gh", args...).CombinedOutput()
 			return err
+		},
+		GhOutput: func(args ...string) ([]byte, error) {
+			return exec.Command("gh", args...).Output()
 		},
 		BrowserCmd: func(url string) error {
 			var cmd *exec.Cmd
@@ -73,7 +81,7 @@ func NewSender() *Sender {
 }
 
 // Send submits feedback using a three-tier fallback chain:
-//  1. gh CLI via GraphQL mutation (primary)
+//  1. gh CLI: Post opens a thread in the Feedback category (primary)
 //  2. If gh fails and not headless: copy body to clipboard, then open Discussion URL in browser
 //  3. If gh fails and headless: copy body to clipboard only (no browser)
 //
@@ -83,15 +91,9 @@ func NewSender() *Sender {
 func (s *Sender) Send(version string, rating int, goos, goarch, comment string) error {
 	body := FormatComment(version, rating, goos, goarch, comment)
 
-	const ghQuery = `mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{id}}}`
-	err := s.GhCmd(
-		"api", "graphql",
-		"-f", "query="+ghQuery,
-		"-f", "id="+DiscussionNodeID,
-		"-f", "body="+body,
-	)
+	_, err := s.Post(version, rating, goos, goarch, comment)
 	if err == nil {
-		// gh CLI succeeded — comment posted to GitHub Discussion
+		// gh CLI succeeded — feedback thread opened
 		return nil
 	}
 
