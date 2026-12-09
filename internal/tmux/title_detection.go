@@ -201,6 +201,15 @@ func RefreshPaneInfoCache() {
 		cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-panes", "-a", "-F", listPanesFormat)
 		listing.out, listing.err = commandOutput(cmd)
 		listing.at = time.Now()
+	} else {
+		// A cache already published from a newer listing keeps its answer,
+		// as in RefreshSessionCache.
+		paneCacheMu.RLock()
+		newer := paneCacheTime.After(listing.at)
+		paneCacheMu.RUnlock()
+		if newer {
+			return
+		}
 	}
 	if err := listing.err; err != nil {
 		statusLog.Debug("pane_cache_refresh_failed", "error", err)

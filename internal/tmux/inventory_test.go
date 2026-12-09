@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -22,10 +23,38 @@ func fakeInventoryTmux(t *testing.T, script string) {
 	t.Cleanup(resetInventoryForTest)
 }
 
+// inventoryShim is a fake tmux body that, like tmux, runs every command of a
+// ";" sequence and leaves in $p the literal text the command's -F format
+// starts with (its line prefix). cases are case arms for the commands.
+func inventoryShim(cases ...string) string {
+	return `run() {
+ p=""
+ prev=""
+ for a in "$@"; do if [ "$prev" = -F ]; then p=${a%%#*}; fi; prev=$a; done
+ while [ "$#" -gt 0 ]; do
+  case "$1" in
+` + strings.Join(cases, "\n") + `
+  esac
+  shift
+ done
+ return 0
+}
+first=1
+for a in "$@"; do
+ if [ "$first" = 1 ]; then set --; first=0; fi
+ if [ "$a" = ";" ]; then run "$@" || exit 1; set --; else set -- "$@" "$a"; fi
+done
+run "$@" || exit 1
+`
+}
+
 // TestPrefetchInventorySplitsOneClientIntoItsParts checks that each reader
 // gets exactly the lines its own command would have printed, once.
 func TestPrefetchInventorySplitsOneClientIntoItsParts(t *testing.T) {
-	fakeInventoryTmux(t, `printf 'ad-s|alpha\nad-s|beta\nad-c|alpha\t/dev/pts/1\t/dev/pts/1\t80x24\t1700000000\tme\t0\n'`)
+	fakeInventoryTmux(t, inventoryShim(
+		`list-sessions) printf '%s\n' "${p}alpha" "${p}beta"; return 0;;`,
+		`list-clients) printf '%s\n' "${p}alpha	/dev/pts/1	/dev/pts/1	80x24	1700000000	me	0"; return 0;;`,
+	))
 	const socket = "inventory-split"
 	PrefetchInventory([]string{socket}, func(string) bool { return true })
 
@@ -93,8 +122,8 @@ func TestPrefetchInventoryFailures(t *testing.T) {
 	})
 }
 
-// TestTakeInventoryDropsOldParts: a part older than the session cache TTL is
-// not handed out, so a slow pass lists afresh.
+// TestTakeInventoryDropsOldParts: a part older than inventoryMaxAge is not
+// handed out, so a slow pass lists afresh.
 func TestTakeInventoryDropsOldParts(t *testing.T) {
 	resetInventoryForTest()
 	t.Cleanup(resetInventoryForTest)
@@ -103,5 +132,115 @@ func TestTakeInventoryDropsOldParts(t *testing.T) {
 	inventoryMu.Unlock()
 	if _, ok := takeInventory("old", inventoryPanes); ok {
 		t.Fatal("an expired part was handed out")
+	}
+}
+
+// TestTakeInventoryKeepsPublishedCachesFresh: a part may wait at most
+// inventoryMaxAge, well inside the session cache TTL, so a cache published
+// from it is not close to expiry; a part that waited 1s (the slow-prime
+// rewarm bound) or more is not used.
+func TestTakeInventoryKeepsPublishedCachesFresh(t *testing.T) {
+	if inventoryMaxAge > sessionCacheTTL/2 {
+		t.Fatalf("inventoryMaxAge = %s: a published cache could keep under half of the %s TTL", inventoryMaxAge, sessionCacheTTL)
+	}
+	resetInventoryForTest()
+	t.Cleanup(resetInventoryForTest)
+	inventoryMu.Lock()
+	inventory["aged"] = map[inventoryPart]tmuxListing{
+		inventoryWindows: {at: time.Now().Add(-time.Second)},
+		inventoryPanes:   {at: time.Now().Add(-inventoryMaxAge / 2)},
+	}
+	inventoryMu.Unlock()
+	if _, ok := takeInventory("aged", inventoryWindows); ok {
+		t.Error("a part that waited 1s was handed out")
+	}
+	if _, ok := takeInventory("aged", inventoryPanes); !ok {
+		t.Error("a part younger than inventoryMaxAge was not handed out")
+	}
+}
+
+// TestPrefetchedListingNeverReplacesNewerCache: a refresh that runs between
+// the prefetch and its reader publishes a newer listing; the older part must
+// not overwrite it.
+func TestPrefetchedListingNeverReplacesNewerCache(t *testing.T) {
+	fakeInventoryTmux(t, "echo 'unexpected tmux call' >&2\nexit 1\n")
+	sessionCacheMu.Lock()
+	prevS, prevST, prevL := sessionCacheData, sessionCacheTime, sessionCacheListsDefault
+	sessionCacheMu.Unlock()
+	paneCacheMu.Lock()
+	prevP, prevPT := paneCacheData, paneCacheTime
+	paneCacheMu.Unlock()
+	t.Cleanup(func() {
+		sessionCacheMu.Lock()
+		sessionCacheData, sessionCacheTime, sessionCacheListsDefault = prevS, prevST, prevL
+		sessionCacheMu.Unlock()
+		paneCacheMu.Lock()
+		paneCacheData, paneCacheTime = prevP, prevPT
+		paneCacheMu.Unlock()
+	})
+
+	now := time.Now()
+	older := now.Add(-100 * time.Millisecond)
+	sessionCacheMu.Lock()
+	sessionCacheData, sessionCacheTime, sessionCacheListsDefault = map[string]int64{"newer": 1}, now, true
+	sessionCacheMu.Unlock()
+	paneCacheMu.Lock()
+	paneCacheData, paneCacheTime = map[string]PaneInfo{"newer": {}}, now
+	paneCacheMu.Unlock()
+	inventoryMu.Lock()
+	inventory[strings.TrimSpace(DefaultSocketName())] = map[inventoryPart]tmuxListing{
+		inventoryWindows: {out: []byte("older|1700000000|0|@1|zsh\n"), at: older},
+		inventoryPanes:   {out: []byte("older|zsh|0|0|0|title\n"), at: older},
+	}
+	inventoryMu.Unlock()
+
+	RefreshSessionCache()
+	RefreshPaneInfoCache()
+
+	sessionCacheMu.RLock()
+	_, kept := sessionCacheData["newer"]
+	_, replaced := sessionCacheData["older"]
+	stamp := sessionCacheTime
+	sessionCacheMu.RUnlock()
+	if !kept || replaced || !stamp.Equal(now) {
+		t.Errorf("session cache = %v at %s; want the newer listing kept", sessionCacheData, stamp)
+	}
+	paneCacheMu.RLock()
+	_, kept = paneCacheData["newer"]
+	_, replaced = paneCacheData["older"]
+	pstamp := paneCacheTime
+	paneCacheMu.RUnlock()
+	if !kept || replaced || !pstamp.Equal(now) {
+		t.Errorf("pane cache = %v at %s; want the newer listing kept", paneCacheData, pstamp)
+	}
+}
+
+// TestSplitInventoryOutputRejectsStrayLines: any line that is not a whole
+// line of a requested part rejects the whole inventory.
+func TestSplitInventoryOutputRejectsStrayLines(t *testing.T) {
+	const nonce = "00112233445566778899aabb"
+	parts := []inventoryPart{inventorySessions, inventoryWindows}
+	s := inventoryPrefix(nonce, inventorySessions)
+	w := inventoryPrefix(nonce, inventoryWindows)
+	good := s + "alpha\n" + w + "alpha|1|0|@1|zsh\n"
+	if l, ok := splitInventoryOutput([]byte(good), nonce, parts, time.Now()); !ok ||
+		string(l[inventorySessions].out) != "alpha\n" || string(l[inventoryWindows].out) != "alpha|1|0|@1|zsh\n" {
+		t.Fatalf("clean output: %v, %v", l, ok)
+	}
+	if l, ok := splitInventoryOutput(nil, nonce, parts, time.Now()); !ok || len(l[inventorySessions].out) != 0 {
+		t.Fatalf("empty output: %v, %v; want empty parts", l, ok)
+	}
+	for name, out := range map[string]string{
+		"unprefixed line":    good + "victim|1|0|@9|x\n",
+		"empty line":         s + "alpha\n\n" + w + "alpha|1|0|@1|zsh\n",
+		"other nonce":        good + inventoryPrefix("ffeeddccbbaa998877665544", inventoryWindows) + "victim|1|0|@9|x\n",
+		"static prefix":      good + "ad-w|victim|1|0|@9|x\n",
+		"part not requested": good + inventoryPrefix(nonce, inventoryViewers) + "victim\ta\tb\t80x24\t1\tme\t0\n",
+		"too few fields":     good + w + "victim\n",
+		"newline in a field": s + "alpha\n" + w + "alpha|1|0|@1|z\nsh\n",
+	} {
+		if l, ok := splitInventoryOutput([]byte(out), nonce, parts, time.Now()); ok {
+			t.Errorf("%s: accepted as %v", name, l)
+		}
 	}
 }

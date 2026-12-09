@@ -123,6 +123,17 @@ func RefreshSessionCache() {
 		listing.out, listing.err = commandOutput(cmd)
 		listing.expired = ctx.Err() != nil
 		listing.at = time.Now()
+	} else {
+		// A prefetched listing is older than the moment it is read. A cache
+		// already published from a newer listing (another refresh ran in
+		// between) keeps its answer: the older one would bring back a
+		// session killed, or drop one created, since.
+		sessionCacheMu.RLock()
+		newer := sessionCacheTime.After(listing.at)
+		sessionCacheMu.RUnlock()
+		if newer {
+			return
+		}
 	}
 	output, err := listing.out, listing.err
 	if err != nil && !listing.expired {

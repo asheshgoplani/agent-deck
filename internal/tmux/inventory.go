@@ -2,6 +2,8 @@ package tmux
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"os/exec"
 	"strings"
@@ -26,7 +28,8 @@ import (
 // A part that was never prefetched, was already taken or is older than
 // inventoryMaxAge is not there, and the reader runs its own command as
 // before, so a slow pass (the rewarm after a slow capture prime) still lists
-// afresh.
+// afresh. A cache reader never lets a prefetched part replace a cache that
+// was published from a newer listing.
 type inventoryPart int
 
 const (
@@ -37,21 +40,68 @@ const (
 	inventoryPartCount
 )
 
-// inventoryPrefix starts every line a part's -F format prints, so the
-// combined output splits back into the parts. A tmux client with no attached
-// client rewrites control bytes, newline included, to "_" (see tmuxFieldSep),
-// so no field can start a line of its own and fake another part's prefix.
-var inventoryPrefix = [inventoryPartCount]string{
-	inventorySessions: "ad-s|",
-	inventoryWindows:  "ad-w|",
-	inventoryPanes:    "ad-p|",
-	inventoryViewers:  "ad-c|",
+// inventoryPartTag names each part in its line prefix (see inventoryPrefix).
+var inventoryPartTag = [inventoryPartCount]string{
+	inventorySessions: "s",
+	inventoryWindows:  "w",
+	inventoryPanes:    "p",
+	inventoryViewers:  "c",
 }
 
-// inventoryMaxAge is how long a prefetched part may wait for its reader. It
-// is the session cache TTL: a session or pane listing published any older
-// would already be stale.
-const inventoryMaxAge = sessionCacheTTL
+// inventoryPartFields is the fewest fields (tmuxFieldSep, or TAB for
+// list-clients) a line of each part must have: the fewest its reader's
+// parser uses a line with (parseListWindowsOutput 2, parseListPanesOutput
+// 6, viewersFromListing 5). tmux prints every field of the format, so a
+// shorter line is not one tmux printed for the part. The last field of
+// some formats is free text and may hold more separators.
+var inventoryPartFields = [inventoryPartCount]int{
+	inventorySessions: 1,
+	inventoryWindows:  2,
+	inventoryPanes:    6,
+	inventoryViewers:  5,
+}
+
+// inventoryPrefix starts every line part's -F format prints in the client
+// that nonce belongs to, so the combined output splits back into its parts.
+//
+// tmux does not escape what a format prints: agent-deck runs every client
+// with -u, and a UTF-8 client gets control bytes, newline included, as they
+// are. pane_current_command is a pane process's argv[0], which the process
+// chooses and which may hold a newline, so a pane can print a line of its
+// own into the list-panes part. A fixed prefix would let that line pass for
+// another part (a session in the session cache, a viewer). The nonce is
+// fresh random bytes for every client and appears nowhere before tmux
+// prints it, so a pane process cannot have put it in its argv[0] in
+// advance; and splitInventoryOutput rejects the whole inventory when any
+// line lacks the nonce prefix of a requested part, so the line a newline
+// starts is not dropped silently either: the readers then run their own
+// commands, where such a line can only garble the listing it came from, as
+// before.
+func inventoryPrefix(nonce string, part inventoryPart) string {
+	return "ad-" + nonce + "-" + inventoryPartTag[part] + "|"
+}
+
+// inventoryNonce is a fresh random nonce for one inventory client, or false
+// when the system has no randomness to give (then nothing is prefetched).
+func inventoryNonce() (string, bool) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", false
+	}
+	return hex.EncodeToString(b[:]), true
+}
+
+// inventoryMaxAge is how long a prefetched part may wait for its reader.
+// RefreshSessionCache and RefreshPaneInfoCache stamp their caches with the
+// time tmux answered (the data is that old), and the caches expire after
+// sessionCacheTTL (2s). The status pass that reads them lists again only
+// when its capture prime ran longer than 1s (cliStatusRewarmAfter in
+// internal/session, measured from the prime's start), so it counts on a
+// cache published at least 1s before expiry plus a margin for the rows
+// read after the prime. 500ms keeps 1.5s of the TTL: a part that waited
+// longer (a slow host, other sockets' inventory clients in front of it) is
+// not used, and its reader lists afresh as it did before the inventory.
+const inventoryMaxAge = 500 * time.Millisecond
 
 // tmuxListing is the outcome of one listing command: its stdout, its error,
 // whether its deadline expired, and when it finished.
@@ -119,13 +169,25 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 		return
 	}
 
+	nonce, ok := inventoryNonce()
+	if !ok {
+		return
+	}
 	var args []string
 	for i, part := range missing {
 		if i > 0 {
 			args = append(args, ";")
 		}
-		args = append(args, inventoryCommand(part)...)
+		args = append(args, inventoryCommand(nonce, part)...)
 	}
+	// One deadline for the whole client: tmuxPollTimeout (3s), the bound the
+	// list-windows and list-panes warm-up always had. It replaces the
+	// list-sessions probe's own hasSessionProbeTimeout (2s) and the caller's
+	// context of list-clients (none in a listing pass), so those two now
+	// wait up to 3s. When it expires, every part gets the timeout and stays
+	// unknown, as each listing did on its own timeout; nothing is retried,
+	// so a slow server is never asked by more than this one client at a
+	// time (#3089).
 	ctx, cancel := context.WithTimeout(context.Background(), tmuxPollTimeout)
 	defer cancel()
 	out, err := commandOutput(tmuxExecContext(ctx, socket, args...))
@@ -136,7 +198,13 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 	switch {
 	case err == nil:
 		// Every command ran (tmux stops a sequence at the first failure).
-		listings = splitInventoryOutput(out, missing, at)
+		// Output that does not split cleanly parks nothing, like a failed
+		// command below.
+		var ok bool
+		if listings, ok = splitInventoryOutput(out, nonce, missing, at); !ok {
+			statusLog.Debug("inventory_output_rejected", "socket", socket)
+			return
+		}
 	case expired || inventoryConnectFailed(err):
 		// No command ran or none finished: each part fails exactly as its
 		// own client would have, and its reader judges the error as before
@@ -163,9 +231,9 @@ func prefetchInventory(socket string, parts []inventoryPart) {
 }
 
 // inventoryCommand is the tmux command of part, with its reader's -F format
-// behind the part's line prefix.
-func inventoryCommand(part inventoryPart) []string {
-	pfx := inventoryPrefix[part]
+// behind the part's line prefix for nonce.
+func inventoryCommand(nonce string, part inventoryPart) []string {
+	pfx := inventoryPrefix(nonce, part)
 	switch part {
 	case inventorySessions:
 		return []string{"list-sessions", "-F", pfx + listSessionsFormat}
@@ -179,24 +247,45 @@ func inventoryCommand(part inventoryPart) []string {
 }
 
 // splitInventoryOutput hands every line of a combined listing to the part
-// whose prefix starts it, without the prefix, so each part's text is what
-// its own command would have printed.
-func splitInventoryOutput(out []byte, parts []inventoryPart, at time.Time) map[inventoryPart]tmuxListing {
-	var text [inventoryPartCount]strings.Builder
-	for _, line := range strings.Split(string(out), "\n") {
-		for _, part := range parts {
-			if rest, ok := strings.CutPrefix(line, inventoryPrefix[part]); ok {
-				text[part].WriteString(rest)
-				text[part].WriteByte('\n')
+// whose prefix (for nonce) starts it, without the prefix, so each part's
+// text is what its own command would have printed. It reports false, and
+// nothing is to be used, when any line is not a whole line of a requested
+// part: no prefix of this client's nonce (the rest of a field that held a
+// newline, or a forged line), the prefix of a part that was not asked for,
+// or fewer fields than the part's format prints.
+func splitInventoryOutput(out []byte, nonce string, parts []inventoryPart, at time.Time) (map[inventoryPart]tmuxListing, bool) {
+	text := strings.TrimSuffix(string(out), "\n")
+	var parted [inventoryPartCount]strings.Builder
+	if text != "" {
+		for _, line := range strings.Split(text, "\n") {
+			matched := false
+			for _, part := range parts {
+				rest, ok := strings.CutPrefix(line, inventoryPrefix(nonce, part))
+				if !ok {
+					continue
+				}
+				sep := tmuxFieldSep
+				if part == inventoryViewers {
+					sep = "\t"
+				}
+				if strings.Count(rest, sep)+1 < inventoryPartFields[part] {
+					return nil, false
+				}
+				parted[part].WriteString(rest)
+				parted[part].WriteByte('\n')
+				matched = true
 				break
+			}
+			if !matched {
+				return nil, false
 			}
 		}
 	}
 	listings := make(map[inventoryPart]tmuxListing, len(parts))
 	for _, part := range parts {
-		listings[part] = tmuxListing{out: []byte(text[part].String()), at: at}
+		listings[part] = tmuxListing{out: []byte(parted[part].String()), at: at}
 	}
-	return listings
+	return listings, true
 }
 
 // inventoryConnectFailed reports a client that never reached a server, so

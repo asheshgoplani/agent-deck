@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -259,6 +260,10 @@ func runListFixture(t *testing.T, sb *harness.Sandbox, env []string) {
 	}
 }
 
+// inventoryNonceRE matches the per-call nonce in the inventory client's
+// line prefixes (tmux.inventoryPrefix).
+var inventoryNonceRE = regexp.MustCompile(`ad-[0-9a-f]{24}-`)
+
 // status must count without session discovery, and -v must reuse the counting pass.
 func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 	plain := runStatusFixture(t, statusFixtureTools, nil, "--json")
@@ -280,7 +285,9 @@ func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 			case strings.Contains(c, "capture-pane"):
 				n++
 			case strings.Contains(c, " list-"):
-				refresh = append(refresh, c)
+				// The inventory client's line prefixes carry a fresh
+				// random nonce per call.
+				refresh = append(refresh, inventoryNonceRE.ReplaceAllString(c, "ad-NONCE-"))
 			}
 		}
 		return n, refresh
