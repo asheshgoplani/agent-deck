@@ -2029,7 +2029,13 @@ func readProcessExe(pid int) (string, error) {
 // state from "the identity changed" and is handled differently — see
 // softKillProcessChecked.
 func readProcessIdentity(budget context.Context, pid int) (string, error) {
-	if data, err := readProcStatFile(pid); err == nil {
+	data, err := readProcStatWithin(budget, pid)
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		// The read stalled. Do not fall back to ps, which reads the same file
+		// and would stall too: report no identity, which fails closed.
+		return "", err
+	}
+	if err == nil {
 		// Same parse as readParentPID: the comm field can contain ')', so
 		// split after the LAST one. Fields then start at state (field 3), so
 		// starttime (field 22) sits at index 19.
@@ -2079,12 +2085,46 @@ var readProcStatFile = func(pid int) ([]byte, error) {
 	return os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 }
 
+// readProcStatWithin reads /proc/<pid>/stat under the caller's budget and
+// processProbeTimeout. The read itself has no deadline: on a host with tasks in
+// uninterruptible sleep it can block in the kernel, and the #3367 escalation
+// guard calls this with no budget of its own, so a stalled read would hang the
+// teardown. The read runs on its own goroutine; on a deadline miss it is
+// abandoned (it ends when the kernel lets it) and the caller gets an error.
+func readProcStatWithin(budget context.Context, pid int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(budget, processProbeTimeout)
+	defer cancel()
+	type result struct {
+		data []byte
+		err  error
+	}
+	done := make(chan result, 1) // buffered: an abandoned read never blocks on send
+	read := readProcStatFile     // load the seam here, not on the abandoned goroutine
+	go func() {
+		data, err := read(pid)
+		done <- result{data, err}
+	}()
+	select {
+	case r := <-done:
+		return r.data, r.err
+	case <-ctx.Done():
+		// A read that finished as the deadline fired still counts.
+		select {
+		case r := <-done:
+			return r.data, r.err
+		default:
+		}
+		return nil, fmt.Errorf("/proc/%d/stat: %w", pid, ctx.Err())
+	}
+}
+
 // processIdentityOf is the seam the PID-reuse tests swap to make a pid appear
 // to change hands mid-grace. Forcing a real reuse would take a full pid_max
 // wrap inside a 100ms window.
 var processIdentityOf = readProcessIdentity
 
-// processProbeTimeout caps the `ps` fallback in readProcessIdentity. Like
+// processProbeTimeout caps both the /proc/<pid>/stat read and the `ps`
+// fallback in readProcessIdentity. Like
 // tmuxLiveQueryTimeout it nests inside whatever budget the caller passes — the
 // sweep's single deadline, or a background context for callers that have none —
 // so one wedged probe can spend at most this much of it. Matches
