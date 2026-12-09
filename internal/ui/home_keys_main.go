@@ -339,6 +339,10 @@ func (h *Home) handleNotesEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 	}
 
+	if isShiftEnterKey(msg) {
+		h.notesEditor.InsertString("\n")
+		return h, nil
+	}
 	var cmd tea.Cmd
 	h.notesEditor, cmd = h.notesEditor.Update(msg)
 	return h, cmd

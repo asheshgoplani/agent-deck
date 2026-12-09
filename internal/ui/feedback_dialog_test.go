@@ -7,6 +7,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/feedback"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // fakeGhSender captures calls to Sender.GhCmd / BrowserCmd / ClipboardCmd so tests can
@@ -382,5 +383,155 @@ func TestFeedbackDialog_OnDemandShortcut(t *testing.T) {
 	d1.Show("1.5.1", st1, sender)
 	if !d1.IsVisible() {
 		t.Error("case 1: expected dialog to be visible after on-demand Show() even though LastRatedVersion matches, but IsVisible() returned false")
+	}
+}
+
+// dialogAtStepComment returns a dialog that has been rated and is waiting for
+// a comment.
+func dialogAtStepComment(t *testing.T, version string) (*FeedbackDialog, *fakeGhSender) {
+	t.Helper()
+	d, fs := newDialogWithFakeSender(t, version)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	if d.step != stepComment {
+		t.Fatalf("setup: expected stepComment after rating key, got %d", d.step)
+	}
+	return d, fs
+}
+
+// TestFeedbackDialog_CommentNewlineKeys verifies the comment box takes more
+// than one line: Shift+Enter (relayed as shiftEnterMarker), Ctrl+J and
+// Alt+Enter insert a line break and stay on stepComment, and plain Enter
+// still continues to the confirm step with the whole multi-line comment.
+func TestFeedbackDialog_CommentNewlineKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		key  tea.KeyMsg
+	}{
+		{"shift+enter", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{shiftEnterMarker}}},
+		{"ctrl+j", tea.KeyMsg{Type: tea.KeyCtrlJ}},
+		{"alt+enter", tea.KeyMsg{Type: tea.KeyEnter, Alt: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := dialogAtStepComment(t, "1.16.44")
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("first")})
+			d, _ = d.Update(tc.key)
+			if d.step != stepComment {
+				t.Fatalf("%s should add a line break, but the step moved to %d", tc.name, d.step)
+			}
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("second")})
+			if got, want := d.commentInput.Value(), "first\nsecond"; got != want {
+				t.Fatalf("comment after %s = %q, want %q", tc.name, got, want)
+			}
+
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if d.step != stepConfirm {
+				t.Fatalf("plain Enter should continue to stepConfirm, got %d", d.step)
+			}
+			if d.pendingComment != "first\nsecond" {
+				t.Errorf("pendingComment = %q, want the multi-line comment", d.pendingComment)
+			}
+			if !strings.HasSuffix(d.pendingBody, "\nfirst\nsecond") {
+				t.Errorf("pendingBody = %q, want it to end with the multi-line comment", d.pendingBody)
+			}
+		})
+	}
+}
+
+// TestFeedbackDialog_CommentWidthFillsBox verifies the comment box wraps at
+// the dialog's inner width (box width minus padding), not at the textarea's
+// 40-column default that left the right half of the box empty, and that a
+// long comment never widens the box past the terminal.
+func TestFeedbackDialog_CommentWidthFillsBox(t *testing.T) {
+	cases := []struct {
+		name      string
+		termWidth int
+		showFirst bool
+	}{
+		{"wide terminal", 200, true},
+		{"80 columns", 80, true},
+		{"80 columns, size before show", 80, false},
+		{"narrow terminal", 50, true},
+		{"very narrow terminal", 30, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &fakeGhSender{}
+			sender := &feedback.Sender{GhCmd: fs.gh, BrowserCmd: fs.browser, ClipboardCmd: fs.clip}
+			st := &feedback.State{FeedbackEnabled: true, MaxShows: 3}
+			d := NewFeedbackDialog()
+			if tc.showFirst {
+				d.Show("1.16.44", st, sender)
+				d.SetSize(tc.termWidth, 40)
+			} else {
+				d.SetSize(tc.termWidth, 40)
+				d.Show("1.16.44", st, sender)
+			}
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+
+			boxWidth := fitDialogWidth(80, 40, tc.termWidth)
+			want := boxWidth - 4 // Padding(1, 2): two cells each side
+			if got := d.commentInput.Width(); got != want {
+				t.Errorf("comment width = %d, want %d (inner width of a %d-wide box)", got, want, boxWidth)
+			}
+
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(strings.Repeat("word ", 60))})
+			for _, line := range strings.Split(strings.TrimRight(d.View(), "\n"), "\n") {
+				if w := lipgloss.Width(line); w > tc.termWidth {
+					t.Fatalf("view line is %d cells wide on a %d-column terminal:\n%s", w, tc.termWidth, line)
+				}
+				if w := lipgloss.Width(strings.TrimLeft(line, " ")); w > boxWidth+dialogBorderWidth {
+					t.Fatalf("box line is %d cells wide, want at most %d:\n%s", w, boxWidth+dialogBorderWidth, line)
+				}
+			}
+		})
+	}
+}
+
+// TestFeedbackDialog_FailedSendKeepsComment verifies a comment whose gh post
+// failed is not lost: the error view says so, and reopening the dialog
+// (ctrl+e) puts the same text back in the comment box. A successful post
+// clears it.
+func TestFeedbackDialog_FailedSendKeepsComment(t *testing.T) {
+	cases := []struct {
+		name     string
+		ghErr    error
+		wantKept bool
+	}{
+		{"gh fails", errors.New("gh: not authenticated"), true},
+		{"gh succeeds", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const comment = "line one\nline two"
+			d, fs := dialogAtStepConfirm(t, "1.16.44", comment)
+			fs.ghErr = tc.ghErr
+			d, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+			if cmd == nil {
+				t.Fatal("expected a send command after y")
+			}
+			msg, ok := d.sendCmd(d.pendingComment)().(feedbackSentMsg)
+			if !ok {
+				t.Fatal("sendCmd did not return a feedbackSentMsg")
+			}
+			d.OnSent(msg)
+			if tc.wantKept && !strings.Contains(strings.ToLower(d.View()), "kept") {
+				t.Errorf("error view should say the comment was kept, got:\n%s", d.View())
+			}
+			d.Hide() // the auto-dismiss timer
+
+			d.Show("1.16.44", &feedback.State{FeedbackEnabled: true, MaxShows: 3}, d.sender)
+			if d.commentInput.Value() != "" {
+				t.Errorf("rating step should not show a comment yet, got %q", d.commentInput.Value())
+			}
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+			got := d.commentInput.Value()
+			if tc.wantKept && got != comment {
+				t.Errorf("comment after reopening = %q, want the unsent %q", got, comment)
+			}
+			if !tc.wantKept && got != "" {
+				t.Errorf("comment after a successful post = %q, want empty", got)
+			}
+		})
 	}
 }

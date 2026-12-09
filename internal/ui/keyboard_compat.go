@@ -42,6 +42,13 @@ import (
 // and no standard keyboard or input method can produce.
 const shiftEnterMarker rune = 0xE5E5
 
+// isShiftEnterKey reports whether msg is Shift+Enter relayed as
+// shiftEnterMarker. Multi-line text fields use it to insert a line break;
+// handed to a textarea as is, the marker is typed in as a literal U+E5E5.
+func isShiftEnterKey(msg tea.KeyMsg) bool {
+	return msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == shiftEnterMarker
+}
+
 // dashboardHeldInputWindow is how long, from its introducer, the dashboard
 // input holds an unterminated escape string before releasing it as typed
 // input (#2974), as the attach stdin pump does (#2931). A terminal writes a

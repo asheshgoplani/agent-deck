@@ -37,7 +37,12 @@ const (
 )
 
 // feedbackSentMsg is returned by the async send tea.Cmd when the send completes.
-type feedbackSentMsg struct{ err error }
+// comment is the text that was sent, so a failed post can keep it for a retry
+// even if the dialog was reopened while gh was still running.
+type feedbackSentMsg struct {
+	err     error
+	comment string
+}
 
 // feedbackDismissMsg is returned by the 2-second auto-dismiss timer after stepSent.
 type feedbackDismissMsg struct{}
@@ -75,15 +80,27 @@ type FeedbackDialog struct {
 	// view renders either a success line or an explicit error line off it.
 	sentErr    error
 	sentResult bool // true once OnSent has been called with a feedbackSentMsg
+
+	// unsentComment holds a comment whose gh post failed. It survives Hide and
+	// Show, and the next comment step starts from it, so a retry (ctrl+e)
+	// does not mean typing it again.
+	unsentComment string
 }
+
+// feedbackCommentCharLimit caps the comment at well under GitHub's 65536
+// character comment limit and the kernel's per-argument limit for the gh call.
+const feedbackCommentCharLimit = 4000
 
 // NewFeedbackDialog creates a new FeedbackDialog in hidden state.
 func NewFeedbackDialog() *FeedbackDialog {
 	ta := newTextarea()
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
+	ta.CharLimit = feedbackCommentCharLimit
 	ta.Blur()
-	return &FeedbackDialog{commentInput: ta}
+	d := &FeedbackDialog{commentInput: ta}
+	d.layout()
+	return d
 }
 
 // IsVisible returns true when the dialog is shown.
@@ -116,6 +133,7 @@ func (d *FeedbackDialog) Show(version string, st *feedback.State, sender *feedba
 	d.sentResult = false
 	d.commentInput.SetValue("")
 	d.commentInput.Blur()
+	d.layout()
 }
 
 // Hide hides the dialog and resets internal state.
@@ -129,6 +147,47 @@ func (d *FeedbackDialog) Hide() {
 func (d *FeedbackDialog) SetSize(width, height int) {
 	d.width = width
 	d.height = height
+	d.layout()
+}
+
+// dialogWidth is the value passed to the box's lipgloss .Width(). 80 cols
+// keeps the disclosure URL (62 chars) on a single line after the "  Where:  "
+// prefix, border, and padding. On a terminal narrower than the box it shrinks
+// to fit (the right border used to fall off screen); the URL then word-wraps
+// onto its own row whole.
+func (d *FeedbackDialog) dialogWidth() int { return fitDialogWidth(80, 40, d.width) }
+
+// innerWidth is the content width inside the box: lipgloss counts the
+// Padding(1, 2) inside .Width() and draws the border outside it.
+func (d *FeedbackDialog) innerWidth() int { return max(1, d.dialogWidth()-4) }
+
+// layout sizes the comment box to the dialog: full inner width, so text wraps
+// at the box edge rather than at the textarea's 40-column default, and a few
+// rows so a multi-line comment stays visible.
+func (d *FeedbackDialog) layout() {
+	d.commentInput.SetWidth(d.innerWidth())
+	rows := 6
+	if d.height > 0 {
+		// The comment step's other rows (border, padding, heading, blank
+		// lines, placeholder, hint) take 11 lines.
+		rows = min(6, max(2, d.height-11))
+	}
+	d.commentInput.SetHeight(rows)
+}
+
+// isFeedbackNewlineKey reports whether msg adds a line break to the comment
+// instead of continuing. Bubble Tea v1 has no Shift+Enter key, so it arrives
+// as shiftEnterMarker from the CSI u / modifyOtherKeys reader (issue #1093);
+// Ctrl+J and Alt+Enter work on terminals that send plain CR for Shift+Enter.
+func isFeedbackNewlineKey(msg tea.KeyMsg) bool {
+	if isShiftEnterKey(msg) {
+		return true
+	}
+	switch msg.String() {
+	case "ctrl+j", "alt+enter":
+		return true
+	}
+	return false
 }
 
 // OnSent records the result of a send attempt so stepSent can render success or
@@ -136,6 +195,9 @@ func (d *FeedbackDialog) SetSize(width, height int) {
 func (d *FeedbackDialog) OnSent(msg feedbackSentMsg) {
 	d.sentErr = msg.err
 	d.sentResult = true
+	if msg.err != nil {
+		d.unsentComment = msg.comment
+	}
 }
 
 // Update handles key events for the dialog.
@@ -153,7 +215,7 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 			feedback.RecordRating(d.state, d.version, rating)
 			_ = feedback.SaveState(d.state)
 			d.step = stepComment
-			d.commentInput.SetValue("")
+			d.commentInput.SetValue(d.unsentComment)
 			d.commentInput.Focus()
 		case "n":
 			feedback.RecordOptOut(d.state, d.version)
@@ -165,6 +227,10 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 		}
 
 	case stepComment:
+		if isFeedbackNewlineKey(msg) {
+			d.commentInput.InsertString("\n")
+			return d, nil
+		}
 		switch msg.Type {
 		case tea.KeyEnter:
 			// Capture the comment + build the exact body that will be posted.
@@ -174,6 +240,9 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 			d.pendingComment = d.commentInput.Value()
 			d.pendingBody = feedback.FormatComment(d.version, d.rating, runtime.GOOS, runtime.GOARCH, d.pendingComment)
 			d.ghLogin = ghUserLogin()
+			// The comment now travels in pendingComment; a failed post
+			// stores it again from feedbackSentMsg.
+			d.unsentComment = ""
 			d.step = stepConfirm
 			return d, nil
 		case tea.KeyEsc:
@@ -225,7 +294,7 @@ func (d *FeedbackDialog) sendCmd(comment string) tea.Cmd {
 			"-f", "id="+feedback.DiscussionNodeID,
 			"-f", "body="+body,
 		)
-		return feedbackSentMsg{err: err}
+		return feedbackSentMsg{err: err, comment: comment}
 	}
 }
 
@@ -242,11 +311,7 @@ func (d *FeedbackDialog) View() string {
 		return ""
 	}
 
-	// 80 cols keeps the disclosure URL (62 chars) on a single line after the
-	// "  Where:  " prefix, border, and padding. On a terminal narrower than
-	// the box it shrinks to fit (the right border used to fall off screen);
-	// the URL then word-wraps onto its own row whole.
-	dialogWidth := fitDialogWidth(80, 40, d.width)
+	dialogWidth := d.dialogWidth()
 
 	titleStyle := lipgloss.NewStyle().Foreground(ColorAccent).Bold(true)
 	textStyle := lipgloss.NewStyle().Foreground(ColorText)
@@ -275,7 +340,7 @@ func (d *FeedbackDialog) View() string {
 		} else {
 			commentView = d.commentInput.View()
 		}
-		hint := dimStyle.Render("[Enter] Continue  [Esc] Cancel")
+		hint := dimStyle.Render("[Enter] Continue  [Shift+Enter/Ctrl+J] New line  [Esc] Cancel")
 		content = lipgloss.JoinVertical(lipgloss.Left, header, "", commentView, "", hint)
 
 	case stepConfirm:
@@ -369,10 +434,14 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 		return dimStyle.Render("Posting to Discussion #600 via gh...")
 	}
 	if d.sentErr != nil {
+		retry := "Check `gh auth status` and try again with ctrl+e."
+		if d.unsentComment != "" {
+			retry = "Your comment is kept. Check `gh auth status` and press ctrl+e to try again."
+		}
 		return lipgloss.JoinVertical(lipgloss.Left,
 			errStyle.Render("Error: could not post via gh. Not sent."),
 			"",
-			dimStyle.Render("Check `gh auth status` and try again with ctrl+e."),
+			dimStyle.Render(retry),
 		)
 	}
 	return greenStyle.Render("Posted to Discussion #600. Thanks!")
