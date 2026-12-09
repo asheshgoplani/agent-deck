@@ -277,6 +277,10 @@ func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 	plainCaptures, plainRest := captures(plain)
 	verboseCaptures, verboseRest := captures(verbose)
 	quietCaptures, _ := captures(quietVerbose)
+	// The two refresh clients (windows, panes) run together, so only which
+	// ones ran is a contract, not their order.
+	slices.Sort(verboseRest)
+	slices.Sort(plainRest)
 	if strings.Join(verboseRest, "\n") != strings.Join(plainRest, "\n") {
 		t.Errorf("--json -v refreshed differently from --json:\n-v: %q\nplain: %q", verboseRest, plainRest)
 	}
