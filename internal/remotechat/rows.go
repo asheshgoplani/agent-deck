@@ -266,6 +266,7 @@ func (s *Store) Apply(p Page) error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
+	s.dropMemo() // this process wrote: never trust the file stat alone
 	return writeFile(filepath.Join(s.dir, cacheFile), buf.Bytes())
 }
 
@@ -471,6 +472,7 @@ func (s *Store) ClearCache() error {
 		return err
 	}
 	defer unlock()
+	s.dropMemo() // this process wrote: never trust the file stat alone
 	return removeFile(filepath.Join(s.dir, cacheFile))
 }
 
@@ -560,4 +562,11 @@ func insertByTime(out []Message, m Message, t time.Time) []Message {
 		}
 	}
 	return append(out, m)
+}
+
+// dropMemo forgets the last decoded cache (see Cache).
+func (s *Store) dropMemo() {
+	s.memoMu.Lock()
+	s.memo = nil
+	s.memoMu.Unlock()
 }

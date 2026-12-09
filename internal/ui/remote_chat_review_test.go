@@ -82,7 +82,12 @@ func TestRemoteChat_EditLostRaceKeepsText(t *testing.T) {
 	h = typeChat(t, h, "my draft")
 	h, _ = pressChat(t, h, "tab", "e")
 	store := chatStore(t, h, "run-1")
-	if _, err := store.ClaimNext("other-tui", time.Minute); err != nil { // the engine got there first
+	// The engine got there first and handed it off.
+	in, err := store.ClaimNext("other-tui", time.Minute)
+	if err != nil || in == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := store.HandOff(in.ID, "s-1"); err != nil {
 		t.Fatal(err)
 	}
 	h = typeChat(t, h, " fixed")

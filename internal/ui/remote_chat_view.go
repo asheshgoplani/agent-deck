@@ -115,7 +115,9 @@ func (v *RemoteChatView) Show(remoteName, sessionID, title string, store *remote
 	v.visible, v.closed, v.openTerminal = true, false, false
 	v.remoteName, v.sessionID, v.title = remoteName, sessionID, title
 	v.store, v.engine, v.unsupported = store, engine, unsupported
-	v.listMode, v.editingID, v.keptDraft = false, "", ""
+	// One view serves every chat: nothing of the previous chat's edit
+	// state may carry over.
+	v.listMode, v.editingID, v.keptDraft, v.restoreDraft = false, "", "", ""
 	v.messages, v.status, v.loadErr, v.notice = nil, remotechat.Status{}, "", ""
 	v.draftDirty = false
 	v.input.SetValue("")
@@ -184,6 +186,8 @@ func (v *RemoteChatView) Hide() {
 		return
 	}
 	v.saveDraft()
+	// The draft file now holds this chat's text; the next chat starts clean.
+	v.editingID, v.keptDraft, v.restoreDraft = "", "", ""
 	v.visible = false
 	v.closed = true
 	v.input.Blur()
@@ -211,6 +215,9 @@ func (v *RemoteChatView) saveDraft() {
 // the draft that comes back after it.
 func (v *RemoteChatView) draftText() string {
 	if v.editingID != "" {
+		if v.restoreDraft != "" {
+			return strings.TrimRight(v.keptDraft, "\n") + "\n\n" + v.restoreDraft
+		}
 		return v.keptDraft
 	}
 	if v.restoreDraft != "" {
@@ -393,6 +400,13 @@ func (v *RemoteChatView) submit() {
 	}
 	if v.editingID != "" {
 		if _, err := v.store.Edit(v.editingID, text); err != nil {
+			if in, gerr := v.store.Get(v.editingID); gerr == nil && in.State == remotechat.StateClaimed && in.Claims <= 1 {
+				// Being tried right now (an old remote's probe gives it
+				// back at once): keep the edit open; Enter again saves it
+				// once the message is back to unsent.
+				v.notice = "Being sent right now; Enter again saves the edit if it comes back, Esc cancels"
+				return
+			}
 			if in, gerr := v.store.Get(v.editingID); gerr == nil && in.State != remotechat.StateLocalUnsent {
 				// The engine took the original first: keep the corrected
 				// text in the composer as a new message; the draft put
@@ -834,7 +848,7 @@ func (v *RemoteChatView) View() string {
 	b.WriteByte('\n')
 	b.WriteString(dim.Render(truncateDisplay(v.statusLine(), inner, "…")))
 	b.WriteByte('\n')
-	if st := v.status.Err; st != "" && !v.status.Unsupported {
+	if st := v.status.Err; st != "" {
 		b.WriteString(red.Render(truncateDisplay(termtext.CleanField(st), inner, "…")))
 		b.WriteByte('\n')
 	}
@@ -843,7 +857,7 @@ func (v *RemoteChatView) View() string {
 	// The lines around the messages that come and go: the scroll hints,
 	// the error line, the old-remote banner.
 	rows := v.visibleLines() - 2
-	if v.status.Err != "" && !v.status.Unsupported {
+	if v.status.Err != "" {
 		rows--
 	}
 	if v.oldRemote() {
@@ -885,7 +899,7 @@ func (v *RemoteChatView) View() string {
 		if v.oldRemote() {
 			b.WriteString(lipgloss.NewStyle().Foreground(ColorYellow).Render(truncateDisplay(v.explanation(), inner, "…")))
 			b.WriteByte('\n')
-			b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncateDisplay("Press Enter to open Terminal (on an empty message); what you write waits here", inner, "…")))
+			b.WriteString(lipgloss.NewStyle().Bold(true).Render(truncateDisplay("Press Enter to open Terminal (on an empty message); what you write may wait here until then", inner, "…")))
 			b.WriteByte('\n')
 		}
 		label := "Message"
@@ -923,8 +937,8 @@ func (v *RemoteChatView) explanation() string {
 	if v.unsupported != "" {
 		return termtext.CleanField(v.unsupported)
 	}
-	return "Chat mode is not available: the agent-deck on " + termtext.CleanField(v.remoteName) +
-		" is too old for it (update it with `agent-deck remote update " + termtext.CleanField(v.remoteName) + "`)."
+	return "The agent-deck on " + termtext.CleanField(v.remoteName) +
+		" is too old for part of Chat mode (update it with `agent-deck remote update " + termtext.CleanField(v.remoteName) + "`)."
 }
 
 // pendingDraft is the composer text to keep at shutdown ("" and false when
