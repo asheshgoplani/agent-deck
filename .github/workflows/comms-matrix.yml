@@ -16,8 +16,10 @@ on:
         default: false
         required: false
   # Nightly run (post-tag CI queue): PRs run the rig only when it changes,
-  # so this catches product changes that break it. inputs.advisory is
-  # empty on a schedule, so a failing leg turns this run red.
+  # so this catches product changes that break it. A schedule run has no
+  # inputs, so inputs.advisory is null there: compare it with == true
+  # below (a bare null in continue-on-error is a template error), and a
+  # failing leg turns this run red.
   schedule: [{ cron: '0 2 * * *' }]
 
 permissions:
@@ -39,10 +41,10 @@ jobs:
           persist-credentials: false
       - name: Run isolated local and SSH rig
         id: rig
-        continue-on-error: ${{ inputs.advisory }}
+        continue-on-error: ${{ inputs.advisory == true }}
         run: bash tests/comms_matrix/run.sh "${{ matrix.group }}" "$RUNNER_TEMP/comms-${{ matrix.group }}"
       - name: Report advisory failure
-        if: always() && inputs.advisory && steps.rig.outcome == 'failure'
+        if: always() && inputs.advisory == true && steps.rig.outcome == 'failure'
         run: |
           echo "::warning::Comms matrix leg failed (advisory)"
           echo "Comms matrix leg (${{ matrix.group }}) failed; advisory, so the caller stays green." >> "$GITHUB_STEP_SUMMARY"
