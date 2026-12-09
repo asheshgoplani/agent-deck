@@ -202,3 +202,76 @@ func TestSearchRemote_LocalEnterUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// Results stay grouped by remote in name order with a query too: ranking is
+// per remote, so an exact match on a later remote never jumps ahead of an
+// earlier remote's fuzzy match.
+func TestSearchRemote_ResultsKeepRemoteNameOrder(t *testing.T) {
+	h := buildSearchRemoteHome(t, true)
+	h.remoteSessionsMu.Lock()
+	h.remoteSessions = map[string][]session.RemoteSessionInfo{
+		"zeta":  {{ID: "z1", Title: "deploy", Status: "idle", Tool: "claude"}},
+		"alpha": {{ID: "a1", Title: "deplox", Status: "idle", Tool: "claude"}, {ID: "a2", Title: "deploy", Status: "idle", Tool: "claude"}},
+	}
+	h.remoteSessionsMu.Unlock()
+	openSearch(h, "deploy")
+	want := []string{"alpha/a2", "alpha/a1", "zeta/z1"}
+	if got := searchResultIDs(h.search); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("results %v, want %v", got, want)
+	}
+}
+
+// The local-only openings of the overlay (G with Recall off, Alt+/ with no
+// current group) never show remote results, neither left over from an
+// earlier `/` nor added by a background refill while open.
+func TestSearchRemote_LocalOnlyOpeningsExcludeRemote(t *testing.T) {
+	tests := []struct {
+		name string
+		open func(h *Home)
+	}{
+		{"G with Recall off", func(h *Home) { h.openGlobalSearch() }},
+		{"Alt+/ with no current group", func(h *Home) {
+			h.cursor = h.remoteFlatItemIndex("dev", "run-1")
+			if h.cursor < 0 {
+				t.Fatal("precondition: run-1 row not shown")
+			}
+			if g := h.currentGroupPath(); g != "" {
+				t.Fatalf("precondition: current group %q, want none", g)
+			}
+			h.openInGroupSearch()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := buildSearchRemoteHome(t, true)
+			delete(h.remoteGroupsCollapsed, "remotes/dev")
+			delete(h.remoteGroupsCollapsed, "remotes/dev/work")
+			h.rebuildFlatItems()
+			openSearch(h, "")
+			if !strings.Contains(strings.Join(searchResultIDs(h.search), ","), "dev/") {
+				t.Fatal("precondition: / lists remote results")
+			}
+			h.handleSearchKey(tea.KeyMsg{Type: tea.KeyEsc})
+
+			tt.open(h)
+			if !h.search.IsVisible() {
+				t.Fatal("search not open")
+			}
+			assertNoRemote := func(when string) {
+				t.Helper()
+				got := searchResultIDs(h.search)
+				for _, id := range got {
+					if strings.Contains(id, "/") {
+						t.Fatalf("%s: remote result %s in %v", when, id, got)
+					}
+				}
+				if len(got) != len(h.instances) {
+					t.Fatalf("%s: results %v, want the %d local sessions", when, got, len(h.instances))
+				}
+			}
+			assertNoRemote("on open")
+			h.refreshSearchItems()
+			assertNoRemote("after a background refill")
+		})
+	}
+}

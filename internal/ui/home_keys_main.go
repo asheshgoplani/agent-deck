@@ -272,6 +272,7 @@ func (h *Home) openGlobalSearch() tea.Cmd {
 			notice = recallOffNotice
 		}
 		h.search.SetNotice(notice + "; showing the local title search instead")
+		h.search.SetLocalOnly()
 		h.search.Show()
 		return nil
 	}

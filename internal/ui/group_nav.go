@@ -211,6 +211,8 @@ func (h *Home) jumpToIndex(idx int) {
 func (h *Home) openInGroupSearch() {
 	groupPath := h.currentGroupPath()
 	if groupPath == "" {
+		// No group to scope to; in-group search never lists remote sessions.
+		h.search.SetLocalOnly()
 		h.search.Show()
 		return
 	}

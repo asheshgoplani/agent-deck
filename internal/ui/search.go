@@ -42,11 +42,12 @@ type Search struct {
 	height         int
 	visible        bool
 	allItems       []*session.Instance
-	remoteItems    []*session.Instance             // stand-ins for remote sessions, matched like local ones
+	remoteGroups   []remoteSearchGroup             // stand-ins for remote sessions, one group per remote in name order
 	remoteRefs     map[*session.Instance]remoteRef // stand-in -> the remote session it stands for
 	switchToGlobal bool                            // Flag to signal switch to global search
 	scopedGroup    string                          // Non-empty => filter items to this exact GroupPath (v1.7.60)
 	notice         string                          // why G landed here instead of Recall; drawn under the input until Hide
+	localOnly      bool                            // SetRemoteItems adds nothing until Hide (G fallback, Alt+/ with no group)
 }
 
 // NewSearch creates a new search overlay
@@ -71,14 +72,28 @@ type remoteRef struct {
 	info   session.RemoteSessionInfo
 }
 
+// remoteSearchGroup is one remote's stand-ins. Each group is ranked on its
+// own so results keep the remote-name order.
+type remoteSearchGroup struct {
+	remote string
+	items  []*session.Instance
+}
+
+// SetLocalOnly keeps remote sessions out of this opening of the overlay,
+// background refills included, and drops any already set. Hide clears it.
+func (s *Search) SetLocalOnly() {
+	s.localOnly = true
+	s.SetRemoteItems(nil)
+}
+
 // SetRemoteItems sets the remote sessions to search through, keyed by remote
 // name; their results follow the local ones. Archived sessions are left out
 // (the list never shows their rows), and so is everything while the search is
-// scoped to a local group. nil clears them.
+// scoped to a local group or local-only. nil clears them.
 func (s *Search) SetRemoteItems(remotes map[string][]session.RemoteSessionInfo) {
-	s.remoteItems = nil
+	s.remoteGroups = nil
 	s.remoteRefs = nil
-	if s.scopedGroup == "" && len(remotes) > 0 {
+	if s.scopedGroup == "" && !s.localOnly && len(remotes) > 0 {
 		names := make([]string, 0, len(remotes))
 		for name := range remotes {
 			names = append(names, name)
@@ -86,6 +101,7 @@ func (s *Search) SetRemoteItems(remotes map[string][]session.RemoteSessionInfo) 
 		sort.Strings(names)
 		s.remoteRefs = make(map[*session.Instance]remoteRef)
 		for _, name := range names {
+			group := remoteSearchGroup{remote: name}
 			for _, rs := range remotes[name] {
 				if rs.Archived {
 					continue
@@ -98,8 +114,11 @@ func (s *Search) SetRemoteItems(remotes map[string][]session.RemoteSessionInfo) 
 					Tool:        rs.Tool,
 					Status:      session.Status(strings.ToLower(rs.Status)),
 				}
-				s.remoteItems = append(s.remoteItems, inst)
+				group.items = append(group.items, inst)
 				s.remoteRefs[inst] = remoteRef{remote: name, info: rs}
+			}
+			if len(group.items) > 0 {
+				s.remoteGroups = append(s.remoteGroups, group)
 			}
 		}
 	}
@@ -167,6 +186,7 @@ func (s *Search) Hide() {
 	s.input.Blur()
 	s.scopedGroup = ""
 	s.notice = ""
+	s.localOnly = false
 }
 
 // IsVisible returns whether the search overlay is visible
@@ -255,10 +275,10 @@ func (s *Search) Update(msg tea.Msg) (*Search, tea.Cmd) {
 // updateResults filters the items based on the current input
 func (s *Search) updateResults() {
 	query := s.input.Value()
-	local := session.FilterByQuery(s.allItems, query)
-	remote := session.FilterByQuery(s.remoteItems, query)
-	s.results = make([]*session.Instance, 0, len(local)+len(remote))
-	s.results = append(append(s.results, local...), remote...)
+	s.results = append([]*session.Instance(nil), session.FilterByQuery(s.allItems, query)...)
+	for _, g := range s.remoteGroups {
+		s.results = append(s.results, session.FilterByQuery(g.items, query)...)
+	}
 	s.cursor = 0
 }
 
