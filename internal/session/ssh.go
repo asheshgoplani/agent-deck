@@ -3288,6 +3288,14 @@ type RemoteSessionInfo struct {
 	// "" — see LastActivity below.
 	LastActivityAt string `json:"last_activity_at,omitempty"`
 
+	// LastAccessedAt is the remote's `list --json` last_accessed_at: when the
+	// user last attached there (its Instance.LastAccessedAt). "actionable"
+	// ordering compares attach time, not activity (attaching to look at a
+	// quiet session is a peek, not activity), so a remote row needs this to
+	// agree with its local twin. "" when never attached, or on a remote build
+	// older than this field - callers treat it as unknown.
+	LastAccessedAt string `json:"last_accessed_at,omitempty"`
+
 	// WaitingSince is the remote's `list --json` waiting_since: when a
 	// waiting session's status changed to waiting (its state.db stamp).
 	// "" when not waiting, not recorded, or the remote is too old to send it.
@@ -3355,6 +3363,20 @@ func (r RemoteSessionInfo) LastActivity() (t time.Time, ok bool) {
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, r.LastActivityAt)
 	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+// LastAccess parses LastAccessedAt. ok is false when the field is empty or
+// unparseable (a remote too old to send it, or a malformed value), which
+// callers must treat as "unknown" rather than as a very old attach.
+func (r RemoteSessionInfo) LastAccess() (t time.Time, ok bool) {
+	if r.LastAccessedAt == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, r.LastAccessedAt)
+	if err != nil || parsed.IsZero() {
 		return time.Time{}, false
 	}
 	return parsed, true

@@ -266,24 +266,91 @@ func TestGroupTreeHoldsStoredOrderSoMoveTargetsTheRightRow(t *testing.T) {
 	}
 }
 
-// The attention clock is quantized: activity inside one window keeps the
-// stored order, so a working session does not make its row wander on every
-// repaint. Crossing a window still orders by the older time.
-func TestAttentionSortIsQuantizedToWindows(t *testing.T) {
+// The order is held for SortRefreshInterval: a row whose activity moves does
+// not reorder the list on the next repaint, only when the interval turns.
+func TestAttentionOrderIsHeldBetweenRefreshes(t *testing.T) {
+	previous := SortRefreshInterval
+	t.Cleanup(func() { SortRefreshInterval = previous })
 	withSortMode(t, GroupSortAttention)
-	base := time.Now().Truncate(AttentionSortGranularity)
 
-	// Both in the window that starts at base-30s, ten seconds apart.
+	now := time.Now()
 	first := &Instance{ID: "first", Title: "first", GroupPath: "g", Order: 0, Status: StatusIdle}
-	first.ApplyObservedLastActivity(base.Add(-5 * time.Second))
+	first.ApplyObservedLastActivity(now.Add(-4 * time.Hour))
 	second := &Instance{ID: "second", Title: "second", GroupPath: "g", Order: 1, Status: StatusIdle}
-	second.ApplyObservedLastActivity(base.Add(-20 * time.Second))
-	// One window earlier: genuinely the longest wait.
-	oldest := &Instance{ID: "oldest", Title: "oldest", GroupPath: "g", Order: 2, Status: StatusIdle}
-	oldest.ApplyObservedLastActivity(base.Add(-31 * time.Second))
+	second.ApplyObservedLastActivity(now.Add(-2 * time.Hour))
 
-	tree := NewGroupTree([]*Instance{oldest, first, second})
-	assertIDs(t, flattenSessionIDs(tree), "oldest", "first", "second")
+	tree := NewGroupTree([]*Instance{first, second})
+	assertIDs(t, flattenSessionIDs(tree), "first", "second") // oldest first
+
+	// A clock change inside the interval must not move anything.
+	SortRefreshInterval = time.Hour
+	first.ApplyObservedLastActivity(now.Add(-30 * time.Minute)) // now the newest
+	assertIDs(t, flattenSessionIDs(tree), "first", "second")
+
+	// Once the interval is up, the new order is picked up.
+	SortRefreshInterval = 0
+	assertIDs(t, flattenSessionIDs(tree), "second", "first")
+}
+
+// A running session is not waiting on anyone and its activity timestamp
+// advances on every repaint: it must keep its stored position instead of
+// chasing the clock, or the busiest rows are the ones that keep moving.
+func TestAttentionKeepsRunningRowsInStoredOrder(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	now := time.Now()
+
+	slow := &Instance{ID: "slow", Title: "slow", GroupPath: "g", Order: 0, Status: StatusRunning}
+	slow.ApplyObservedLastActivity(now.Add(-5 * time.Hour)) // long quiet, but running
+	fast := &Instance{ID: "fast", Title: "fast", GroupPath: "g", Order: 1, Status: StatusRunning}
+	fast.ApplyObservedLastActivity(now.Add(-1 * time.Second))
+	waiting := &Instance{ID: "wait", Title: "wait", GroupPath: "g", Order: 2, Status: StatusWaiting}
+	waiting.ApplyObservedLastActivity(now.Add(-1 * time.Minute))
+
+	tree := NewGroupTree([]*Instance{slow, fast, waiting})
+	// Waiting outranks running; the two running rows keep their stored order
+	// (slow was Order 0) even though their clocks differ by hours.
+	assertIDs(t, flattenSessionIDs(tree), "wait", "slow", "fast")
+
+	// Activity moving again changes nothing while the row is running.
+	fast.ApplyObservedLastActivity(now.Add(-6 * time.Hour))
+	assertIDs(t, flattenSessionIDs(tree), "wait", "slow", "fast")
+}
+
+// A pinned row is a display band, so K/J must skip it: with stored
+// [A, P(pin-top), B] and display [P, A, B], moving B up swaps it with A.
+func TestMoveSessionSkipsOtherPinBands(t *testing.T) {
+	withSortMode(t, GroupSortCreation)
+	a := &Instance{ID: "a", Title: "a", GroupPath: "g", Order: 0, Status: StatusIdle}
+	p := &Instance{ID: "p", Title: "p", GroupPath: "g", Order: 1, Pin: PinTop, Status: StatusIdle}
+	b := &Instance{ID: "b", Title: "b", GroupPath: "g", Order: 2, Status: StatusIdle}
+
+	tree := NewGroupTree([]*Instance{a, p, b})
+	assertIDs(t, flattenSessionIDs(tree), "p", "a", "b")
+
+	tree.MoveSessionUp(b)
+	assertIDs(t, flattenSessionIDs(tree), "p", "b", "a")
+	// Order is renumbered by slice position after the swap (b,a exchanged in
+	// the stored slice), the pin keeps its own band.
+	if b.Order != 0 || p.Order != 1 || a.Order != 2 {
+		t.Fatalf("Order after the move = a%d b%d p%d, want a2 b0 p1", a.Order, b.Order, p.Order)
+	}
+}
+
+// Shift+Right parents a session to the row drawn above it. With a pin between
+// the stored and the displayed neighbour, it must pick the displayed one.
+func TestDemoteSessionUsesDisplayedPredecessor(t *testing.T) {
+	withSortMode(t, GroupSortCreation)
+	a := &Instance{ID: "a", Title: "a", GroupPath: "g", Order: 0, Status: StatusIdle}
+	p := &Instance{ID: "p", Title: "p", GroupPath: "g", Order: 1, Pin: PinTop, Status: StatusIdle}
+	b := &Instance{ID: "b", Title: "b", GroupPath: "g", Order: 2, Status: StatusIdle}
+
+	tree := NewGroupTree([]*Instance{a, p, b})
+	assertIDs(t, flattenSessionIDs(tree), "p", "a", "b")
+
+	tree.DemoteSession(b)
+	if b.ParentSessionID != "a" {
+		t.Fatalf("b parented to %q, want the row drawn above it (a)", b.ParentSessionID)
+	}
 }
 
 // A remote row with the zero created_at that old records carry is "unknown",
@@ -317,4 +384,23 @@ func TestSortRemoteSessionInfos_WaitingUsesLastActivity(t *testing.T) {
 	}
 	SortRemoteSessionInfos(infos)
 	assertIDs(t, []string{infos[0].ID, infos[1].ID}, "old-wait", "recent-wait")
+}
+
+// Actionable mode ranks on the attach time, as local rows do: a remote row
+// with a recent attach but old activity must not sink below one with an older
+// attach and more recent activity. Both timestamps are now on the wire.
+func TestSortRemoteSessionInfos_ActionableUsesLastAccess(t *testing.T) {
+	withSortMode(t, GroupSortActionable)
+	now := time.Now()
+
+	infos := []RemoteSessionInfo{
+		{ID: "attached-recently", Title: "attached recently", Status: "waiting",
+			LastAccessedAt: now.Add(-1 * time.Minute).Format(time.RFC3339Nano),
+			LastActivityAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano)},
+		{ID: "attached-long-ago", Title: "attached long ago", Status: "waiting",
+			LastAccessedAt: now.Add(-3 * time.Hour).Format(time.RFC3339Nano),
+			LastActivityAt: now.Add(-2 * time.Hour).Format(time.RFC3339Nano)},
+	}
+	SortRemoteSessionInfos(infos)
+	assertIDs(t, []string{infos[0].ID, infos[1].ID}, "attached-recently", "attached-long-ago")
 }

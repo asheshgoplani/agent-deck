@@ -298,3 +298,82 @@ func TestReorderRefusedWhileSortedRemoteRow(t *testing.T) {
 		t.Fatalf("no refusal message shown: %v", h.err)
 	}
 }
+
+// The embedded flat sidebar replaces Flatten's sorted result with its own
+// builder, so it must ask for the display order too — otherwise the mode has
+// no effect there.
+func TestFlatSidebarFollowsSortMode(t *testing.T) {
+	home := NewHome()
+	home.embeddedLayout = true
+	home.width, home.height = 140, 40
+	home.initialLoading = false
+	rows := []*session.Instance{
+		{ID: "z", Title: "Zulu", GroupPath: "g", Order: 0, Status: session.StatusIdle},
+		{ID: "a", Title: "Alpha", GroupPath: "g", Order: 1, Status: session.StatusIdle},
+	}
+	home.groupTree = session.NewGroupTree(rows)
+	home.sidebarMode = sidebarFlat
+	home.sortModeOverride = session.GroupSortAlphabetical
+	session.SetGroupSortMode(session.GroupSortAlphabetical)
+	t.Cleanup(func() {
+		session.SetGroupSortMode(session.GroupSortCreation)
+		home.sidebarMode = sidebarGrouped
+	})
+	home.rebuildFlatItems()
+
+	var ids []string
+	for _, it := range home.flatItems {
+		if it.Type == session.ItemTypeSession && it.Session != nil {
+			ids = append(ids, it.Session.ID)
+		}
+	}
+	if len(ids) != 2 || ids[0] != "a" || ids[1] != "z" {
+		t.Fatalf("flat sidebar order = %v, want [a z] (alphabetical)", ids)
+	}
+}
+
+// Demote picks the row drawn above the session; while a mode owns the order,
+// that row is not the stored predecessor, so the key is refused.
+func TestDemoteRefusedWhileSorted(t *testing.T) {
+	home, _ := buildTwoGroupHome(t)
+	home.sortModeOverride = ""
+	session.SetGroupSortMode(session.GroupSortCreation)
+	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
+
+	session.SetGroupSortMode(session.GroupSortAlphabetical)
+	home.sortModeOverride = session.GroupSortAlphabetical
+	home.rebuildFlatItems()
+	home.cursor = sessionRowIndex(home)["a2"]
+	home.handleMainKey(tea.KeyMsg{Type: tea.KeyShiftRight})
+
+	if home.groupTree.Groups["alpha"].Sessions[1].ParentSessionID != "" {
+		t.Fatalf("a2 was parented while sorted")
+	}
+	if home.err == nil || !strings.Contains(home.err.Error(), "manual sort") {
+		t.Fatalf("no refusal message shown: %v", home.err)
+	}
+}
+
+// A settings save reloads config.toml (reapplying group_sort) without a
+// rebuild; K must read the effective, overridden mode, not the stale cache.
+func TestReorderUsesOverrideBeforeConfigReload(t *testing.T) {
+	home, _ := buildTwoGroupHome(t)
+	session.SetGroupSortMode(session.GroupSortCreation) // config's mode
+	home.sortModeOverride = session.GroupSortAlphabetical
+	t.Cleanup(func() {
+		session.SetGroupSortMode(session.GroupSortCreation)
+		home.sortModeOverride = ""
+	})
+
+	alpha := home.groupTree.Groups["alpha"]
+	before := alpha.Sessions[1].Order
+	home.cursor = sessionRowIndex(home)["a2"]
+	shiftUp(home) // no rebuild before it: the override must win
+
+	if alpha.Sessions[1].Order != before {
+		t.Fatalf("Order rewritten by K under a stale config mode")
+	}
+	if home.err == nil || !strings.Contains(home.err.Error(), "manual sort") {
+		t.Fatalf("no refusal message shown: %v", home.err)
+	}
+}

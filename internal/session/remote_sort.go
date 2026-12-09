@@ -72,11 +72,13 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 	}
 
 	type key struct {
-		tier    int
-		at      time.Time
-		atKnown bool
-		started time.Time
-		title   string
+		tier     int
+		at       time.Time
+		atKnown  bool
+		access   time.Time
+		accKnown bool
+		started  time.Time
+		title    string
 	}
 	type row struct {
 		info RemoteSessionInfo
@@ -96,7 +98,7 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 			title: strings.ToLower(infos[i].Title),
 		}
 		k.at, k.atKnown = remoteAttentionSince(infos[i])
-		k.at = attentionBucket(k.at)
+		k.access, k.accKnown = infos[i].LastAccess()
 		k.started = remoteStartedAt(infos[i])
 		rows[i] = row{info: infos[i], key: k}
 	}
@@ -109,24 +111,32 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 				return a.title < b.title
 			}
 		case GroupSortActionable:
+			// Same keys as the local comparator (#857): status tier, then the
+			// attach time, most recent first. Attach and activity are different
+			// facts — attaching to a quiet session is a peek, not activity —
+			// and each remote row now carries its own last_accessed_at.
 			if a.tier != b.tier {
 				return a.tier < b.tier
 			}
-			if a.atKnown != b.atKnown {
-				return a.atKnown
+			if a.accKnown != b.accKnown {
+				return a.accKnown
 			}
-			if a.atKnown && !a.at.Equal(b.at) {
-				return a.at.After(b.at) // most recent attention first
+			if a.accKnown && !a.access.Equal(b.access) {
+				return a.access.After(b.access)
 			}
 		case GroupSortAttention:
 			if a.tier != b.tier {
 				return a.tier < b.tier
 			}
-			if a.atKnown != b.atKnown {
-				return a.atKnown
-			}
-			if a.atKnown && !a.at.Equal(b.at) {
-				return a.at.Before(b.at) // longest waiting first
+			// Running/starting rows hold their position (tier 3): their clock
+			// advances constantly and they are not waiting on anyone.
+			if a.tier != 3 && a.tier != 5 {
+				if a.atKnown != b.atKnown {
+					return a.atKnown
+				}
+				if a.atKnown && !a.at.Equal(b.at) {
+					return a.at.Before(b.at) // longest waiting first
+				}
 			}
 		case GroupSortStarted:
 			if !a.started.IsZero() && !b.started.IsZero() && !a.started.Equal(b.started) {

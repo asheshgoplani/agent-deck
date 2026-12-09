@@ -1311,6 +1311,10 @@ type selectedItemIdentity struct {
 // — it only shows up after switching back to manual. It says why in the footer
 // and reports true so the caller stops.
 func (h *Home) sortModeBlocksReorder() bool {
+	// A config reload (a settings save) reapplies group_sort without rebuilding,
+	// so the cached mode can be stale here; re-assert the choice first, or K
+	// would be allowed while the screen still shows the overridden order.
+	h.applySortModeOverride()
 	mode := session.CurrentGroupSortMode()
 	if mode == session.GroupSortCreation {
 		return false
@@ -6247,6 +6251,12 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
+				// Demote picks the row drawn above this one; while a sort mode
+				// owns the order, that row is not the stored predecessor, so
+				// refuse rather than parent the session to the wrong row.
+				if h.sortModeBlocksReorder() {
+					return h, nil
+				}
 				sessionID := item.Session.ID
 				h.groupTree.DemoteSession(item.Session)
 				h.rebuildFlatItems()
@@ -7048,6 +7058,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// without a reload. Preserve the cursor's row identity across the
 		// reorder, same as the 't' and '*' cycles above.
 		selectedBefore := h.captureSelectedItemIdentity()
+		h.applySortModeOverride()
 		mode := session.NextGroupSortMode(session.CurrentGroupSortMode())
 		session.SetGroupSortMode(mode)
 		h.sortModeOverride = mode

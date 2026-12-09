@@ -84,6 +84,7 @@ type SessionRow struct {
 	TranscriptPath    string         `json:"transcript_path,omitempty"`
 	ResolvedCodexHome string         `json:"resolved_codex_home,omitempty"`
 	LastActivityAt    string         `json:"last_activity_at,omitempty" doc:"live"`
+	LastAccessedAt    string         `json:"last_accessed_at,omitempty" doc:"live; when the user last attached (Instance.LastAccessedAt); absent when never attached, or on a remote older than this field"`
 	WaitingSince      string         `json:"waiting_since,omitempty" doc:"live; when a waiting session's status changed to waiting (state.db status_changes); for a session waiting since before that table existed, its last activity time; absent when not waiting or unknown"`
 	Viewers           *[]tmux.Viewer `json:"viewers,omitempty" doc:"live; absent when tmux could not be asked"`
 
@@ -239,6 +240,9 @@ func liveSessionRows(ctx context.Context, profile string, instances, all []*sess
 		row.Supersedes = inst.Supersedes
 		lastActivity := inst.DisplayLastActivityTime()
 		row.LastActivityAt = lastActivity.Format(time.RFC3339Nano)
+		if attached := inst.GetLastAccessedAtThreadSafe(); !attached.IsZero() {
+			row.LastAccessedAt = attached.Format(time.RFC3339Nano)
+		}
 		row.WaitingSince = ListedWaitingSince(row.Status, inst.ID, stamps, lastActivity)
 		if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 			row.TmuxSession = tmuxSess.Name
