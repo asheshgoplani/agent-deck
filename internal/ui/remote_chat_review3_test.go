@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // Stage 4 review round 2 (#3404).
@@ -69,5 +71,35 @@ func TestRemoteChat_EditDuringShortClaimStaysOpen(t *testing.T) {
 	intents, _ := store.List()
 	if len(intents) != 1 || intents[0].Text != "first fixed" {
 		t.Fatalf("after the claim ended: %+v, want one message %q", intents, "first fixed")
+	}
+}
+
+// Zero-width runes have no display width, so width cuts never bound
+// them: a remote row of them must still cost little to draw.
+func TestRemoteChat_BodyBoundsZeroWidthText(t *testing.T) {
+	text := "a" + strings.Repeat("́", 200000) + "\n" + strings.Repeat("­", 200000)
+	lines := bodyLines(text, 80)
+	n := 0
+	for _, l := range lines {
+		n += utf8.RuneCountInString(l)
+	}
+	if limit := 80 * remoteChatMaxBodyLines * 4; n > limit {
+		t.Fatalf("the drawn body holds %d runes, want at most %d", n, limit)
+	}
+}
+
+// A close key rebound to a printable character is typed in the composer;
+// outside it, it still closes the view.
+func TestRemoteChat_PrintableCloseKeyIsTyped(t *testing.T) {
+	h, _ := buildRemoteChatHome(t, &chatFakeRemote{block: true})
+	h, _ = pressChat(t, h, "alt+c")
+	h.remoteChatView.SetCloseKey("C")
+	h = typeChat(t, h, "Cat")
+	if !h.remoteChatView.IsVisible() || h.remoteChatView.input.Value() != "Cat" {
+		t.Fatalf("visible %v, composer %q", h.remoteChatView.IsVisible(), h.remoteChatView.input.Value())
+	}
+	h, _ = pressChat(t, h, "tab", "C")
+	if h.remoteChatView.IsVisible() {
+		t.Fatal("C in the list did not close the view")
 	}
 }

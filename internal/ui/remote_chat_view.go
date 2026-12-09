@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
@@ -345,8 +346,9 @@ func (v *RemoteChatView) Update(msg tea.Msg) (*RemoteChatView, tea.Cmd) {
 // edit), Ctrl+J a newline, Tab the message list, Esc closes (or ends an
 // edit). Every other key only edits the textarea.
 func (v *RemoteChatView) updateComposer(key tea.KeyMsg) tea.Cmd {
-	if v.closeKey != "" && key.String() == v.closeKey {
-		// Before the textarea, which binds some alt keys itself.
+	if v.closeKey != "" && key.String() == v.closeKey && (key.Type != tea.KeyRunes || key.Alt) {
+		// Before the textarea, which binds some alt keys itself; a
+		// printable close key is text here.
 		v.Hide()
 		return nil
 	}
@@ -758,6 +760,11 @@ func bodyLines(text string, width int) []string {
 	clean := strings.TrimRight(termtext.CleanText(text), "\n")
 	if strings.TrimSpace(clean) == "" {
 		return []string{"    " + lipgloss.NewStyle().Foreground(ColorTextDim).Render("(empty)")}
+	}
+	// Zero-width runes have no display width, so the width cuts below do
+	// not bound them: bound the runes first (a rune cut, never a byte cut).
+	if limit := width * remoteChatMaxBodyLines * 2; utf8.RuneCountInString(clean) > limit {
+		clean = string([]rune(clean)[:limit]) + "…"
 	}
 	var out []string
 	more := false
