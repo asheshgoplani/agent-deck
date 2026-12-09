@@ -46,12 +46,19 @@ type RemoteChatView struct {
 	listMode  bool   // Tab: keys act on the selected message, not the composer
 	editingID string // the local-unsent intent the composer is editing
 	keptDraft string // the composer text put aside while editing
+	// restoreDraft is the draft put aside by an edit that lost the race
+	// with the engine: it comes back once the corrected text is sent.
+	restoreDraft string
 
 	messages []remotechat.Message
-	status   remotechat.Status
-	loadErr  string
-	notice   string
-	sel      int // index into messages; only messages with an intent are selected
+	// blocks caches each message's drawn lines (head first, without the
+	// selection pointer) at blockWidth; reload and a width change clear it.
+	blocks     [][]string
+	blockWidth int
+	status     remotechat.Status
+	loadErr    string
+	notice     string
+	sel        int // index into messages; only messages with an intent are selected
 
 	draftDirty bool
 	lastEdit   time.Time
@@ -75,6 +82,9 @@ const remoteChatRefresh = 250 * time.Millisecond
 // remoteChatDraftDelay is how long typing must pause before the draft is
 // written to the local store.
 const remoteChatDraftDelay = time.Second
+
+// remoteChatRenders counts messages drawn from scratch (tests).
+var remoteChatRenders int
 
 // remoteChatMaxBodyLines bounds the lines one message shows.
 const remoteChatMaxBodyLines = 12
@@ -187,15 +197,24 @@ func (v *RemoteChatView) saveDraft() {
 	if v.store == nil || !v.draftDirty {
 		return
 	}
-	text := v.input.Value()
-	if v.editingID != "" {
-		text = v.keptDraft
-	}
-	if err := v.store.SaveDraft(text); err != nil {
+	if err := v.store.SaveDraft(v.draftText()); err != nil {
 		v.notice = "Draft not saved: " + err.Error()
 		return
 	}
 	v.draftDirty = false
+}
+
+// draftText is what the draft file holds: the composer, or the draft put
+// aside while editing; a correction waiting to be sent goes first, then
+// the draft that comes back after it.
+func (v *RemoteChatView) draftText() string {
+	if v.editingID != "" {
+		return v.keptDraft
+	}
+	if v.restoreDraft != "" {
+		return strings.TrimRight(v.input.Value(), "\n") + "\n\n" + v.restoreDraft
+	}
+	return v.input.Value()
 }
 
 // HandleTick re-reads the chat when the engine signalled a change, saves
@@ -246,6 +265,7 @@ func (v *RemoteChatView) reload() {
 	}
 	v.loadErr = ""
 	v.messages = remotechat.Merge(rows, intents, updated)
+	v.blocks = make([][]string, len(v.messages))
 	switch {
 	case keep != "":
 		for i := range v.messages {
@@ -308,6 +328,11 @@ func (v *RemoteChatView) Update(msg tea.Msg) (*RemoteChatView, tea.Cmd) {
 // edit), Ctrl+J a newline, Tab the message list, Esc closes (or ends an
 // edit). Every other key only edits the textarea.
 func (v *RemoteChatView) updateComposer(key tea.KeyMsg) tea.Cmd {
+	if v.closeKey != "" && key.String() == v.closeKey {
+		// Before the textarea, which binds some alt keys itself.
+		v.Hide()
+		return nil
+	}
 	switch key.String() {
 	case "esc":
 		if v.editingID != "" {
@@ -353,6 +378,16 @@ func (v *RemoteChatView) submit() {
 	}
 	if v.editingID != "" {
 		if _, err := v.store.Edit(v.editingID, text); err != nil {
+			if in, gerr := v.store.Get(v.editingID); gerr == nil && in.State != remotechat.StateLocalUnsent {
+				// The engine took the original first: keep the corrected
+				// text in the composer as a new message; the draft put
+				// aside comes back once it is sent.
+				v.editingID, v.restoreDraft, v.keptDraft = "", v.keptDraft, ""
+				v.markEdited()
+				v.notice = "Already being sent; Enter sends your correction as a new message"
+				v.reload()
+				return
+			}
 			v.notice = "Not edited: " + chatActionErr(err)
 			return
 		}
@@ -363,7 +398,8 @@ func (v *RemoteChatView) submit() {
 			v.notice = "Not queued: " + err.Error()
 			return
 		}
-		v.input.SetValue("")
+		v.input.SetValue(v.restoreDraft)
+		v.restoreDraft = ""
 		v.draftDirty = true
 		v.saveDraft()
 		v.notice = ""
@@ -398,6 +434,10 @@ func (v *RemoteChatView) updateList(k string) tea.Cmd {
 	case "k", "up":
 		v.selectNearestIntent(-1)
 	case "e":
+		if v.editingID != "" {
+			v.notice = "Finish the open edit first: Enter saves, Esc cancels"
+			return nil
+		}
 		in := v.selectedIntent()
 		if in == nil || in.State != remotechat.StateLocalUnsent {
 			v.notice = "Only a message not sent yet can be edited"
@@ -419,6 +459,9 @@ func (v *RemoteChatView) updateList(k string) tea.Cmd {
 			// queue entry is cancelled with `session queue cancel` there.
 			v.notice = "Not cancelled: " + chatActionErr(err)
 			return nil
+		}
+		if in.ID == v.editingID {
+			v.endEdit()
 		}
 		v.notice = "Message cancelled"
 		v.reload()
@@ -595,48 +638,88 @@ func (v *RemoteChatView) visibleLines() int {
 	return n
 }
 
-// messageLines draws every message, each line already cleaned and cut to
-// width. starts[i] is the first line of message i.
-func (v *RemoteChatView) messageLines(width int) (lines []string, starts []int) {
+// block returns message i's lines (head first, without the selection
+// pointer), each cleaned and cut to width, drawing it only when it is not
+// cached at this width.
+func (v *RemoteChatView) block(i, width int) []string {
+	if width != v.blockWidth || len(v.blocks) != len(v.messages) {
+		v.blocks, v.blockWidth = make([][]string, len(v.messages)), width
+	}
+	if v.blocks[i] != nil {
+		return v.blocks[i]
+	}
+	remoteChatRenders++
 	dim := lipgloss.NewStyle().Foreground(ColorTextDim)
 	you := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
 	agent := lipgloss.NewStyle().Bold(true).Foreground(ColorGreen)
 	held := lipgloss.NewStyle().Foreground(ColorYellow)
 	bad := lipgloss.NewStyle().Foreground(ColorRed)
-	starts = make([]int, len(v.messages))
-	for i, m := range v.messages {
-		starts[i] = len(lines)
-		who, text, ts := messageText(m)
+	m := v.messages[i]
+	who, text, ts := messageText(m)
+	head := you.Render(who)
+	if who != "you" {
+		head = agent.Render(who)
+	}
+	if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+		head += dim.Render(" " + t.Local().Format("15:04"))
+	}
+	if marker := intentMarker(m.Intent); marker != "" {
+		style := dim
+		switch marker {
+		case "held", "uncertain":
+			style = held
+		case "failed":
+			style = bad
+		}
+		head += " " + style.Render("["+marker+"]")
+	}
+	lines := []string{truncateDisplay(head, width-2, "…")}
+	if m.Intent != nil && m.Intent.Held != "" {
+		lines = append(lines, held.Render(truncateDisplay("    held: "+termtext.CleanField(m.Intent.Held), width, "…")))
+	} else if m.Intent != nil && (m.Intent.RemoteState == "failed" || m.Intent.RemoteState == "cancelled" || m.Intent.RemoteState == remotechat.StateExpired) && m.Intent.Reason != "" {
+		lines = append(lines, bad.Render(truncateDisplay("    "+termtext.CleanField(m.Intent.Reason), width, "…")))
+	}
+	lines = append(lines, bodyLines(text, width-4)...)
+	v.blocks[i] = lines
+	return lines
+}
+
+// visibleMessageLines draws the messages that fill rows lines, ending with
+// the anchor message (the newest, or the selected one in list mode); only
+// those messages are drawn. above and below count the messages left out.
+func (v *RemoteChatView) visibleMessageLines(width, rows int) (lines []string, above, below int) {
+	anchor := len(v.messages) - 1
+	if v.listMode && v.sel >= 0 && v.sel < len(v.messages) {
+		anchor = v.sel
+	}
+	below = len(v.messages) - 1 - anchor
+	first := anchor
+	var blocks [][]string
+	n := 0
+	for i := anchor; i >= 0 && n < rows; i-- {
+		b := v.block(i, width)
 		pointer := "  "
 		if v.listMode && i == v.sel {
 			pointer = "> "
 		}
-		head := you.Render(who)
-		if who != "you" {
-			head = agent.Render(who)
-		}
-		if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
-			head += dim.Render(" " + t.Local().Format("15:04"))
-		}
-		if marker := intentMarker(m.Intent); marker != "" {
-			style := dim
-			switch marker {
-			case "held", "uncertain":
-				style = held
-			case "failed":
-				style = bad
-			}
-			head += " " + style.Render("["+marker+"]")
-		}
-		lines = append(lines, truncateDisplay(pointer+head, width, "…"))
-		if m.Intent != nil && m.Intent.Held != "" {
-			lines = append(lines, held.Render(truncateDisplay("    held: "+termtext.CleanField(m.Intent.Held), width, "…")))
-		} else if m.Intent != nil && (m.Intent.RemoteState == "failed" || m.Intent.RemoteState == "cancelled" || m.Intent.RemoteState == remotechat.StateExpired) && m.Intent.Reason != "" {
-			lines = append(lines, bad.Render(truncateDisplay("    "+termtext.CleanField(m.Intent.Reason), width, "…")))
-		}
-		lines = append(lines, bodyLines(text, width-4)...)
+		withPointer := append([]string{pointer + b[0]}, b[1:]...)
+		blocks = append(blocks, withPointer)
+		n += len(withPointer)
+		first = i
 	}
-	return lines, starts
+	for j := len(blocks) - 1; j >= 0; j-- {
+		lines = append(lines, blocks[j]...)
+	}
+	if len(lines) > rows {
+		if first == anchor {
+			// One message taller than the screen: show its start.
+			lines = lines[:rows]
+		} else {
+			// Cut the oldest drawn message from the top.
+			lines = lines[len(lines)-rows:]
+		}
+	}
+	return lines, first, below
 }
 
 // bodyLines cleans a message body (no terminal controls survive),
@@ -751,30 +834,17 @@ func (v *RemoteChatView) View() string {
 		b.WriteString(dim.Render("No messages yet."))
 		b.WriteByte('\n')
 	case len(v.messages) > 0:
-		lines, starts := v.messageLines(inner)
-		end := len(lines)
-		if v.listMode && v.sel >= 0 && v.sel < len(starts) {
-			// Keep the selected message in view.
-			selEnd := len(lines)
-			if v.sel+1 < len(starts) {
-				selEnd = starts[v.sel+1]
-			}
-			end = min(len(lines), max(selEnd, starts[v.sel]+rows))
-			if end-rows > starts[v.sel] {
-				end = starts[v.sel] + rows
-			}
-		}
-		start := max(0, end-rows)
-		if start > 0 {
-			b.WriteString(dim.Render(fmt.Sprintf("  ↑ %d more lines", start)))
+		lines, above, below := v.visibleMessageLines(inner, rows)
+		if above > 0 {
+			b.WriteString(dim.Render(fmt.Sprintf("  ↑ %d earlier messages", above)))
 			b.WriteByte('\n')
 		}
-		for _, l := range lines[start:end] {
+		for _, l := range lines {
 			b.WriteString(l)
 			b.WriteByte('\n')
 		}
-		if end < len(lines) {
-			b.WriteString(dim.Render(fmt.Sprintf("  ↓ %d more lines", len(lines)-end)))
+		if below > 0 {
+			b.WriteString(dim.Render(fmt.Sprintf("  ↓ %d later messages", below)))
 			b.WriteByte('\n')
 		}
 	}
@@ -833,10 +903,7 @@ func (v *RemoteChatView) pendingDraft() (*remotechat.Store, string, bool) {
 	if v == nil || !v.visible || v.store == nil || !v.draftDirty {
 		return nil, "", false
 	}
-	if v.editingID != "" {
-		return v.store, v.keptDraft, true
-	}
-	return v.store, v.input.Value(), true
+	return v.store, v.draftText(), true
 }
 
 // restylePlaceholders re-applies the palette's placeholder colour after a

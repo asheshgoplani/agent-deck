@@ -114,6 +114,9 @@ func (h *Home) enterInsertMode() bool {
 		h.insertModeRemoteName = target.remoteName
 		h.insertModeRemoteID = target.remoteID
 		h.insertTool = target.remoteTool
+		// Keys go to this remote session: hold the chat's unsent messages
+		// until exitInsertMode.
+		h.pauseRemoteChatForAttach(target.remoteName, target.remoteID)
 	} else {
 		h.insertModeSessionID = target.local.ID
 		h.insertModeRemoteName = ""

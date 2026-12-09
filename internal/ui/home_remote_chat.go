@@ -200,6 +200,9 @@ func (h *Home) remoteChatEngines(remoteName, sessionID string) []*remotechat.Eng
 // never typed into the pane the user is typing in. endRemoteChatAttachPause
 // (the attach's exit) resumes them.
 func (h *Home) pauseRemoteChatForAttach(remoteName, sessionID string) {
+	// End an earlier pause first: resuming it after pausing again would
+	// un-pause the same engines when both name this session.
+	h.endRemoteChatAttachPause()
 	engines := h.remoteChatEngines(remoteName, sessionID)
 	for _, e := range engines {
 		e.SetPaused(true)
@@ -214,12 +217,8 @@ func (h *Home) pauseRemoteChatForAttach(remoteName, sessionID string) {
 	}
 	rc := &h.remoteChat
 	rc.mu.Lock()
-	prev := rc.attachResume
 	rc.attachResume = resume
 	rc.mu.Unlock()
-	if prev != nil {
-		prev()
-	}
 }
 
 // endRemoteChatAttachPause resumes what pauseRemoteChatForAttach held.

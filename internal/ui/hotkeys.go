@@ -71,8 +71,9 @@ const (
 	// hotkeyRemoteChat opens Chat mode on a remote session row (#3404):
 	// the conversation, a status line and a composer whose messages a local
 	// outbox delivers. Enter stays Terminal. Every letter is taken (see
-	// hotkeyReportProblem); "alt+c" (chat) is a chord no main-screen action,
-	// dialog or attach-loop intercept uses.
+	// hotkeyReportProblem); "alt+c" (chat) is a chord no main-screen action
+	// or attach-loop intercept uses. Text areas bind it (capitalize a word);
+	// the Chat view checks its close key before its composer does.
 	hotkeyRemoteChat = "remote_chat"
 	// hotkeyTriggers opens the Triggers panel (#2702): every launchd job,
 	// systemd unit, watcher and bridge that wakes a session. The mockup asks
