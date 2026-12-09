@@ -4259,10 +4259,23 @@ func countByStatus(instances []*session.Instance, wantSubstate func(session.Stat
 	if wantSubstate != nil {
 		substates = make(map[*session.Instance]session.Substate, len(instances))
 	}
-	for _, inst := range instances {
+	// Independent per-session checks run on a pool; the counts are summed in
+	// order afterwards. Each worker writes only its own slot.
+	var read []session.Substate
+	var wanted []bool
+	if wantSubstate != nil {
+		read = make([]session.Substate, len(instances))
+		wanted = make([]bool, len(instances))
+	}
+	session.ForEachInstanceParallel(instances, func(i int, inst *session.Instance) {
 		_ = pass.UpdateStatusOnly(inst)
 		if wantSubstate != nil && wantSubstate(inst.Status) {
-			substates[inst] = inst.Substate()
+			read[i], wanted[i] = inst.Substate(), true
+		}
+	})
+	for i, inst := range instances {
+		if wanted != nil && wanted[i] {
+			substates[inst] = read[i]
 		}
 		switch summaryBucket(inst.Status) {
 		case session.StatusRunning:

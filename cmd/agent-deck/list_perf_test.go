@@ -320,6 +320,35 @@ func TestCountByStatusWithSubstates(t *testing.T) {
 	}
 }
 
+// TestCountByStatusLargeFleetMatchesSmallPass: past the parallel threshold the
+// counts and the per-session substates are what a one-by-one pass reads: every
+// session counted once, and a substate slot only for sessions wantSubstate
+// accepts (here the queued half).
+func TestCountByStatusLargeFleetMatchesSmallPass(t *testing.T) {
+	const n = 64
+	insts := make([]*session.Instance, n)
+	for i := range insts {
+		insts[i] = &session.Instance{ID: fmt.Sprintf("big-%02d", i)}
+		if i%2 == 1 {
+			insts[i].Status = session.StatusQueued
+		}
+	}
+	onlyQueued := func(st session.Status) bool { return st == session.StatusQueued }
+	counts, subs := countByStatus(insts, onlyQueued)
+	if counts.total != n {
+		t.Fatalf("total = %d, want %d", counts.total, n)
+	}
+	if len(subs) != n/2 {
+		t.Fatalf("%d substate slots, want %d (queued sessions only)", len(subs), n/2)
+	}
+	for i, inst := range insts {
+		_, ok := subs[inst]
+		if want := i%2 == 1; ok != want {
+			t.Fatalf("session %d: substate present = %v, want %v", i, ok, want)
+		}
+	}
+}
+
 var statusFixtureTools = []string{
 	"codex", "codex", "codex", "codex", "codex", "codex", "codex", "codex",
 	"opencode", "opencode", "claude", "claude", "gemini", "gemini",
