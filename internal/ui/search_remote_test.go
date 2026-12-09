@@ -319,8 +319,77 @@ func TestSearchRemote_OpenOverlayFollowsRemoteChanges(t *testing.T) {
 	}
 }
 
+// A poll that adds a row above the selected result while `/` is open keeps
+// the cursor on the same session, a remote one by remote and ID, a local one
+// by instance, rather than on whatever row now sits at its old index.
+func TestSearchRemote_RefillKeepsSelectionByIdentity(t *testing.T) {
+	tests := []struct {
+		name    string
+		locals  map[string]string // local id -> new title
+		query   string
+		sel     string
+		fetched []session.RemoteSessionInfo
+	}{
+		{"remote result, row added above", nil, "", "dev/api-1",
+			append([]session.RemoteSessionInfo{{ID: "new-1", Title: "new-1", Group: "work", Status: "idle", Tool: "claude", RemoteName: "dev"}}, remoteFocusSessions()...)},
+		{"local result, closer remote match added above", map[string]string{"b1": "deplox"}, "deploy", "b1",
+			append(remoteFocusSessions(), session.RemoteSessionInfo{ID: "d1", Title: "deploy", Group: "work", Status: "idle", Tool: "claude", RemoteName: "dev"})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := buildSearchRemoteHome(t, true)
+			for _, inst := range h.instances {
+				inst.ID = inst.Title
+				if title, ok := tt.locals[inst.ID]; ok {
+					inst.Title = title
+				}
+			}
+			openSearch(h, tt.query)
+			selectSearchResult(t, h.search, tt.sel)
+			h.applyRemoteFetch(remoteSessionsFetchedMsg{sessions: map[string][]session.RemoteSessionInfo{"dev": tt.fetched}})
+			got := searchResultIDs(h.search)
+			if h.search.cursor < 0 || h.search.cursor >= len(got) {
+				t.Fatalf("cursor %d outside the results %v", h.search.cursor, got)
+			}
+			if got[h.search.cursor] != tt.sel {
+				t.Fatalf("selected %s after the poll (results %v), want %s", got[h.search.cursor], got, tt.sel)
+			}
+		})
+	}
+}
+
+// A poll that brings the same remote sessions (only fields the search does
+// not use changed) leaves the open overlay's stand-ins as they are instead
+// of rebuilding them and filtering again.
+func TestSearchRemote_UnchangedRefillKeepsStandIns(t *testing.T) {
+	h := buildSearchRemoteHome(t, true)
+	openSearch(h, "")
+	before := append([]*session.Instance(nil), h.search.results...)
+	selectSearchResult(t, h.search, "dev/api-1")
+
+	same := remoteFocusSessions()
+	for i := range same {
+		same[i].RemoteName = "dev"
+		same[i].CreatedAt = "2026-01-01T00:00:00Z"
+	}
+	h.applyRemoteFetch(remoteSessionsFetchedMsg{sessions: map[string][]session.RemoteSessionInfo{"dev": same}})
+
+	if len(h.search.results) != len(before) {
+		t.Fatalf("%d results after an unchanged poll, want %d", len(h.search.results), len(before))
+	}
+	for i, r := range h.search.results {
+		if r != before[i] {
+			t.Fatalf("result %d (%s) rebuilt by a poll that changed nothing the search uses", i, r.ID)
+		}
+	}
+	if _, rs, ok := h.search.SelectedRemote(); !ok || rs.ID != "api-1" {
+		t.Fatalf("selected %+v (remote %v), want api-1", rs, ok)
+	}
+}
+
 // Remote stand-ins exist only while the overlay is open: a reload with it
-// closed builds none, and closing it drops the last opening's.
+// closed builds none, and the first reload after closing it drops the last
+// opening's (Hide itself keeps them, and every opening rebuilds them).
 func TestSearchRemote_ClosedOverlayBuildsNoRemoteItems(t *testing.T) {
 	h := buildSearchRemoteHome(t, true)
 	h.refreshSearchItems()
