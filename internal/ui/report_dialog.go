@@ -294,7 +294,11 @@ func (d *ReportDialog) PreviewText() string {
 	return d.issue.Text()
 }
 
-func (d *ReportDialog) dialogWidth() int { return fitDialogWidth(84, 40, d.width) }
+// dialogWidth is the box's .Width(): 84 up to 80 columns (clamped there),
+// growing on a wider terminal; the fields are sized from it.
+func (d *ReportDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(84, dialogMaxWidth, d.width), 40, d.width)
+}
 
 // innerWidth is the content width inside border (2) and padding (4).
 func (d *ReportDialog) innerWidth() int { return max(20, d.dialogWidth()-6) }

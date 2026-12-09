@@ -2,47 +2,47 @@
                                                                                                     
                                                                                                     
                                                                                                     
-       ╭────────────────────────────────────────────────────────────────────────────────────╮       
-       │                                                                                    │       
-       │                                                                                    │       
-       │    New Session                                                                     │       
-       │                                                                                    │       
-       │      in group: default                                                             │       
-       │                                                                                    │       
-       │      Name:  > demo                                                                 │       
-       │                                                                                    │       
-       │      Agent:   shell     claude     gemini     opencode     opencode2               │       
-       │               codex     pi     copilot     crush     muse     cursor agent         │       
-       │               hermes     deepseek     omp     antigravity     kimi                 │       
-       │                                                                                    │       
-       │      Path:  > /home/user/project                                                   │       
-       │                                                                                    │       
-       │    ▶ Model ID:                                                                     │       
-       │      > tool default (↓ to browse)                                                  │       
-       │    ╭──────────────────────────────────────────╮, claude-haiku-4-5                  │       
-       │    │ ▶ ✎ Type custom model ID…                │                                    │       
-       │    │   claude-opus-5-5                        │                                    │       
-       │    │   claude-opus-5                          │                                    │       
-       │    │   claude-sonnet-5                        │multi-repo                          │       
-       │    │   claude-fable-5-1                       │                                    │       
-       │    │   claude-fable-5                         │                                    │       
-       │    │   claude-sonnet-4-6                      │                                    │       
-       │    │   ↓ 4 more below                         │                                    │       
-       │    │  ↑/↓ navigate │ Space select │ Esc back  │                                    │       
-       │    ╰──────────────────────────────────────────╯                                    │       
-       │      [ ] Teammate mode                                                             │       
-       │        Extra args: > e.g. --agent reviewer                                         │       
-       │        Start query: > initial prompt (not split on spaces)                         │       
-       │        Account:                                                                    │       
-       │          inherit     personal     work                                             │       
-       │                                                                                    │       
-       │      [ Create session ]                                                            │       
-       │                                                                                    │       
-       │                                                                                    │       
-       │    Type an ID │ ↓/Space browse IDs │ Enter create │ Esc back                       │       
-       │                                                                                    │       
-       │                                                                                    │       
-       ╰────────────────────────────────────────────────────────────────────────────────────╯       
+    ╭──────────────────────────────────────────────────────────────────────────────────────────╮    
+    │                                                                                          │    
+    │                                                                                          │    
+    │    New Session                                                                           │    
+    │                                                                                          │    
+    │      in group: default                                                                   │    
+    │                                                                                          │    
+    │      Name:  > demo                                                                       │    
+    │                                                                                          │    
+    │      Agent:   shell     claude     gemini     opencode     opencode2     codex           │    
+    │               pi     copilot     crush     muse     cursor agent     hermes              │    
+    │               deepseek     omp     antigravity     kimi                                  │    
+    │                                                                                          │    
+    │      Path:  > /home/user/project                                                         │    
+    │                                                                                          │    
+    │    ▶ Model ID:                                                                           │    
+    │      > tool default (↓ to browse)                                                        │    
+    │    ╭──────────────────────────────────────────╮, claude-haiku-4-5                        │    
+    │    │ ▶ ✎ Type custom model ID…                │                                          │    
+    │    │   claude-opus-5-5                        │                                          │    
+    │    │   claude-opus-5                          │                                          │    
+    │    │   claude-sonnet-5                        │multi-repo                                │    
+    │    │   claude-fable-5-1                       │                                          │    
+    │    │   claude-fable-5                         │                                          │    
+    │    │   claude-sonnet-4-6                      │                                          │    
+    │    │   ↓ 4 more below                         │                                          │    
+    │    │  ↑/↓ navigate │ Space select │ Esc back  │                                          │    
+    │    ╰──────────────────────────────────────────╯                                          │    
+    │      [ ] Teammate mode                                                                   │    
+    │        Extra args: > e.g. --agent reviewer                                               │    
+    │        Start query: > initial prompt (not split on spaces)                               │    
+    │        Account:                                                                          │    
+    │          inherit     personal     work                                                   │    
+    │                                                                                          │    
+    │      [ Create session ]                                                                  │    
+    │                                                                                          │    
+    │                                                                                          │    
+    │    Type an ID │ ↓/Space browse IDs │ Enter create │ Esc back                             │    
+    │                                                                                          │    
+    │                                                                                          │    
+    ╰──────────────────────────────────────────────────────────────────────────────────────────╯    
                                                                                                     
                                                                                                     
                                                                                                     

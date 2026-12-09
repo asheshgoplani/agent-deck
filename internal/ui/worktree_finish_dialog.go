@@ -37,12 +37,19 @@ type WorktreeFinishDialog struct {
 	focusIndex int // 0=merge checkbox, 1=target input, 2=keep-branch checkbox
 }
 
+// worktreeFinishBaseWidth is the box's .Width() up to 80 columns and
+// worktreeFinishInputWidth the target field's width at that size.
+const (
+	worktreeFinishBaseWidth  = 48
+	worktreeFinishInputWidth = 30
+)
+
 // NewWorktreeFinishDialog creates a new worktree finish dialog
 func NewWorktreeFinishDialog() *WorktreeFinishDialog {
 	targetInput := newTextInput()
 	targetInput.Placeholder = "main"
 	targetInput.CharLimit = 100
-	targetInput.Width = 30
+	targetInput.Width = worktreeFinishInputWidth
 
 	return &WorktreeFinishDialog{
 		targetInput:  targetInput,
@@ -243,14 +250,17 @@ func (d *WorktreeFinishDialog) View() string {
 	footerStyle := lipgloss.NewStyle().Foreground(ColorComment)
 	errStyle := lipgloss.NewStyle().Foreground(ColorRed).Bold(true)
 
-	// Responsive dialog width
-	dialogWidth := 48
+	// Responsive dialog width: 48 up to 80 columns, wider on a wider
+	// terminal so a long branch name stays on its row; the target field
+	// grows with it.
+	dialogWidth := scaledDialogWidth(worktreeFinishBaseWidth, dialogMaxWidth, d.width)
 	if d.width > 0 && d.width < dialogWidth+10 {
 		dialogWidth = d.width - 10
 		if dialogWidth < 35 {
 			dialogWidth = 35
 		}
 	}
+	setTextInputWidth(&d.targetInput, grownInputWidth(worktreeFinishInputWidth, worktreeFinishBaseWidth, dialogWidth))
 
 	boxBorder := ColorAccent
 	if d.errorMsg != "" {

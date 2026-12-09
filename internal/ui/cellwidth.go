@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 )
@@ -373,6 +374,57 @@ const dialogBoxHPadding = 4
 // session titles even on a 160-column terminal.
 func contentDialogWidth(base, maxWidth, contentWidth int) int {
 	return min(max(base, contentWidth+dialogBoxHPadding), maxWidth)
+}
+
+// Dialog scaling: one rule for every pop-up that shows a list, paths, names
+// or text inputs. Up to dialogScaleFromWidth terminal columns a dialog keeps
+// its base width (so 80x24 and smaller terminals render exactly as before);
+// past it the dialog takes half of every extra column, up to a cap. A dialog
+// that fitted 80 columns was otherwise the same small box on a 200-column
+// terminal, and group paths, session names and inputs wrapped or scrolled.
+const (
+	// dialogScaleFromWidth is the terminal width a dialog starts growing at.
+	dialogScaleFromWidth = 80
+	// dialogMaxWidth caps forms and lists (the .Width() value; the box is 2
+	// cells wider with its border).
+	dialogMaxWidth = 100
+	// dialogProseMaxWidth caps confirm boxes, which hold sentences and one
+	// name or path: wider than this and the sentences get hard to read.
+	dialogProseMaxWidth = 80
+)
+
+// scaledDialogWidth is the preferred .Width() of a dialog whose width is base
+// on a terminal of dialogScaleFromWidth columns or fewer: base plus half the
+// columns past dialogScaleFromWidth, never more than maxWidth (nor less than
+// base). Callers still clamp the result to the terminal (fitDialogWidth or
+// their own narrow-terminal branch), which only matters below 80 columns,
+// where this returns base unchanged.
+func scaledDialogWidth(base, maxWidth, termWidth int) int {
+	w := base
+	if termWidth > dialogScaleFromWidth {
+		w += (termWidth - dialogScaleFromWidth) / 2
+	}
+	return max(base, min(w, maxWidth))
+}
+
+// grownInputWidth widens a text input with its dialog: an input that is
+// baseInput cells wide in a dialog of baseDialog gains every cell the dialog
+// gains past baseDialog. A dialog at (or below) its base width keeps the
+// input's width unchanged.
+func grownInputWidth(baseInput, baseDialog, dialogWidth int) int {
+	return baseInput + max(0, dialogWidth-baseDialog)
+}
+
+// setTextInputWidth sets a textinput's width and re-windows its value: the
+// visible slice of a textinput is computed when its value or cursor change,
+// so without this a value set while the input was narrow stays clipped to the
+// old width after the dialog grows.
+func setTextInputWidth(ti *textinput.Model, width int) {
+	if ti.Width == width {
+		return
+	}
+	ti.Width = width
+	ti.SetCursor(ti.Position())
 }
 
 // terminalTabWidth is the tab-stop interval every terminal we target uses: a

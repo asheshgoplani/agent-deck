@@ -47,13 +47,25 @@ const (
 	stepReady          = 3
 )
 
+// setupWizardBaseWidth is the wizard's .Width() up to 80 columns and
+// setupWizardInputWidth its config directory field's width before the first
+// render sizes it to its row.
+const (
+	setupWizardBaseWidth  = 60
+	setupWizardInputWidth = 40
+)
+
+// setupWizardCustomLabel is as wide as the row in front of the config
+// directory field ("    " + a radio + " Use custom: ").
+const setupWizardCustomLabel = "    ( ) Use custom: "
+
 // NewSetupWizard creates a new setup wizard
 func NewSetupWizard() *SetupWizard {
 	// Create config dir input
 	configInput := newTextInput()
 	configInput.Placeholder = "~/.claude"
 	configInput.CharLimit = 256
-	configInput.Width = 40
+	configInput.Width = setupWizardInputWidth
 
 	return &SetupWizard{
 		visible:             false,
@@ -346,8 +358,8 @@ func (w *SetupWizard) View() string {
 		Foreground(ColorAccent).
 		Bold(true)
 
-	// Dialog dimensions
-	dialogWidth := 60
+	// Dialog dimensions: 60 up to 80 columns, wider on a wider terminal.
+	dialogWidth := scaledDialogWidth(setupWizardBaseWidth, dialogMaxWidth, w.width)
 	if w.width > 0 && w.width < dialogWidth+10 {
 		dialogWidth = w.width - 10
 		if dialogWidth < 40 {
@@ -364,6 +376,10 @@ func (w *SetupWizard) View() string {
 
 	// Key hints break between items, never mid-hint ("Esc:" / "back").
 	helpWidth := dialogWidth - dialogStyle.GetHorizontalPadding()
+	// The config directory field takes the rest of its row ("    ( ) Use
+	// custom: " + prompt + text + cursor cell), so it grows with the box and
+	// its row does not wrap. A fixed 40 overflowed the 52-cell row.
+	setTextInputWidth(&w.configDirInput, max(10, helpWidth-cellWidth(setupWizardCustomLabel)-cellWidth(w.configDirInput.Prompt)-1))
 
 	// Build content based on current step
 	var content strings.Builder
