@@ -114,34 +114,44 @@ func FramesPage(frames []json.RawMessage) (p Page, resync bool, err error) {
 // complete through ("" when the cache is empty or was cleared). Both come
 // from one file, so they always match.
 func (s *Store) Rows() ([]json.RawMessage, string, error) {
+	rows, cursor, _, err := s.Cache()
+	return rows, cursor, err
+}
+
+// Cache is Rows plus when the cache was last written (zero when never),
+// which Merge needs.
+func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 	if err := s.checkTree(); err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
-	rows, cursor, err := s.readCache()
+	rows, cursor, updated, err := s.readCache()
 	if err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
 	out := make([]json.RawMessage, 0, len(rows))
 	for _, r := range rows {
 		b, err := json.Marshal(r)
 		if err != nil {
-			return nil, "", fmt.Errorf("remotechat: encode a cached row: %w", err)
+			return nil, "", time.Time{}, fmt.Errorf("remotechat: encode a cached row: %w", err)
 		}
 		out = append(out, b)
 	}
-	return out, cursor, nil
+	return out, cursor, updated, nil
 }
 
 // cacheHeader is the first line of cache.jsonl.
 type cacheHeader struct {
 	Cursor string `json:"cursor"`
+	// Updated is when the cache was last written (local clock).
+	Updated string `json:"updated,omitempty"`
 }
 
-func (s *Store) readCache() ([]row, string, error) {
+func (s *Store) readCache() ([]row, string, time.Time, error) {
 	b, err := readFile(filepath.Join(s.dir, cacheFile))
 	if err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
+	var updated time.Time
 	var rows []row
 	cursor := ""
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -152,8 +162,11 @@ func (s *Store) readCache() ([]row, string, error) {
 		if first {
 			first = false
 			var h cacheHeader
-			if json.Unmarshal(line, &h) == nil && validCursor(h.Cursor) {
-				cursor = h.Cursor
+			if json.Unmarshal(line, &h) == nil {
+				if validCursor(h.Cursor) {
+					cursor = h.Cursor
+				}
+				updated = parseStamp(h.Updated)
 			}
 			continue
 		}
@@ -167,9 +180,9 @@ func (s *Store) readCache() ([]row, string, error) {
 		rows = append(rows, r)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, "", fmt.Errorf("remotechat: read %s: %w", cacheFile, err)
+		return nil, "", time.Time{}, fmt.Errorf("remotechat: read %s: %w", cacheFile, err)
 	}
-	return rows, cursor, nil
+	return rows, cursor, updated, nil
 }
 
 // Apply merges p into the cache under the chat lock and saves it in one
@@ -191,7 +204,7 @@ func (s *Store) Apply(p Page) error {
 	var rows []row
 	cursor := ""
 	if !p.Reset {
-		if rows, cursor, err = s.readCache(); err != nil {
+		if rows, cursor, _, err = s.readCache(); err != nil {
 			return err
 		}
 	}
@@ -223,7 +236,7 @@ func (s *Store) Apply(p Page) error {
 		total -= len(encoded[0]) + 1
 		encoded = encoded[1:]
 	}
-	head, err := json.Marshal(cacheHeader{Cursor: cursor})
+	head, err := json.Marshal(cacheHeader{Cursor: cursor, Updated: s.stamp()})
 	if err != nil {
 		return fmt.Errorf("remotechat: encode the cache header: %w", err)
 	}
@@ -294,7 +307,9 @@ func (c *rowSet) put(raw json.RawMessage) error {
 	if id == "" {
 		return nil
 	}
-	r = boundRow(r, len(raw))
+	if b, err := json.Marshal(r); err == nil {
+		r = boundRow(r, len(b)) // measured as stored: Marshal escapes <, > and &
+	}
 	if i, ok := c.index[id]; ok {
 		c.rows[i] = r
 		return nil
@@ -363,8 +378,8 @@ func boundRow(r row, size int) row {
 	if size <= maxRowBytes {
 		return r
 	}
-	out := row{"truncated": json.RawMessage("true")}
-	for _, k := range []string{"id", "kind", "ts", "queued", "finished", "is_error", "tool_id", "raw_type"} {
+	out := row{"truncated": json.RawMessage("true"), "id": r["id"]}
+	for _, k := range []string{"kind", "ts", "queued", "finished", "is_error", "tool_id", "raw_type"} {
 		if v, ok := r[k]; ok && len(v) <= 1024 {
 			out[k] = v
 		}
@@ -408,12 +423,17 @@ func mergeRow(r, u row) (row, bool) {
 	return out, hasTS && string(bytes.TrimSpace(u["queued"])) == "false"
 }
 
-// trimmed reports a landed intent written before the oldest cached row:
-// its row was in the cache once and was dropped. A landed intent whose row
-// simply has not arrived yet is newer than that and stays shown.
-func trimmed(oldest time.Time, in Intent) bool {
-	created := parseStamp(in.CreatedAt)
-	return !oldest.IsZero() && !created.IsZero() && created.Before(oldest)
+// landedGrace is how long after a landing was seen the cache may still lack
+// its row (a follow that lags or reconnects) before the row counts as
+// trimmed.
+const landedGrace = time.Minute
+
+// trimmed reports a landed intent whose row the cache should hold by now:
+// the cache was written well after the landing was seen and still lacks
+// it, so the row was trimmed. Both times are on the local clock.
+func trimmed(updated time.Time, in Intent) bool {
+	seen := parseStamp(in.LandedSeenAt)
+	return !updated.IsZero() && !seen.IsZero() && updated.After(seen.Add(landedGrace))
 }
 
 // ClearCache drops the cached rows and the cursor. Drafts and the outbox
@@ -440,9 +460,10 @@ type Message struct {
 // order, with an intent attached to the row it landed as (LandedRowID), and
 // the intents not shown as a row yet after them, oldest first. A pending
 // intent and its landed row are therefore one message, never two. A landed
-// intent written before the oldest cached row (its row was trimmed) is left
-// out: it is history, not something still on its way.
-func Merge(rows []json.RawMessage, intents []Intent) []Message {
+// intent whose row the cache should hold by now but does not (trimmed; see
+// trimmed) is left out: it is history, not something still on its way.
+// updated is when the cache was last written (Store.Cache).
+func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Message {
 	byRow := map[string]*Intent{}
 	for i := range intents {
 		if id := intents[i].LandedRowID; id != "" {
@@ -463,13 +484,6 @@ func Merge(rows []json.RawMessage, intents []Intent) []Message {
 		}
 		out = append(out, m)
 	}
-	var oldest time.Time
-	if len(rows) > 0 {
-		var r row
-		if json.Unmarshal(rows[0], &r) == nil {
-			oldest = rowTime(r)
-		}
-	}
 	pending := append([]Intent(nil), intents...)
 	sortIntents(pending)
 	for i := range pending {
@@ -477,7 +491,7 @@ func Merge(rows []json.RawMessage, intents []Intent) []Message {
 			continue
 		}
 		in := pending[i]
-		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(oldest, in) {
+		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(updated, in) {
 			continue
 		}
 		out = append(out, Message{Intent: &in})

@@ -54,7 +54,8 @@ var sendIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 // Remote send states that end a send (sendqueue's landed, failed,
 // cancelled).
-var remoteFinal = map[string]bool{"landed": true, "failed": true, "cancelled": true}
+// expired is recorded locally when the remote no longer keeps the send.
+var remoteFinal = map[string]bool{"landed": true, "failed": true, "cancelled": true, StateExpired: true}
 
 // Errors returned by outbox operations.
 var (
@@ -89,12 +90,22 @@ type Intent struct {
 	Verdict     string `json:"verdict,omitempty"`
 	Reason      string `json:"reason,omitempty"`
 	LandedRowID string `json:"landed_row_id,omitempty"`
+	// Settled mirrors the remote's settled flag: a typed, submitted or
+	// uncertain send whose text was not proven in the transcript; the
+	// remote never types it again, so it is final here too.
+	Settled bool `json:"settled,omitempty"`
+	// LandedSeenAt is when this store first saw LandedRowID (local clock).
+	LandedSeenAt string `json:"landed_seen_at,omitempty"`
+	// Held is why the remote refused the send before queueing it (the
+	// session is gone, a flag was refused). ClaimNext skips a held intent
+	// until Edit or Retry clears it, so it does not block later messages.
+	Held string `json:"held,omitempty"`
 }
 
 // Final reports whether nothing more will happen to the intent: the remote
 // ended its send, or it is uncertain.
 func (in *Intent) Final() bool {
-	return in.State == StateUncertain || (in.State == StateHandedOff && remoteFinal[in.RemoteState])
+	return in.State == StateUncertain || (in.State == StateHandedOff && (remoteFinal[in.RemoteState] || in.Settled))
 }
 
 // intentIDRE is what an intent id looks like: a valid send idempotency key
@@ -289,7 +300,7 @@ func (s *Store) Edit(id, text string) (*Intent, error) {
 		if in.State != StateLocalUnsent {
 			return ErrNotEditable
 		}
-		in.Text = text
+		in.Text, in.Held = text, ""
 		return nil
 	})
 }
@@ -410,7 +421,7 @@ func (s *Store) ClaimNext(owner string, lease time.Duration) (*Intent, error) {
 	now := s.now()
 	for i := range list {
 		in := &list[i]
-		if in.State != StateLocalUnsent && in.State != StateClaimed {
+		if (in.State != StateLocalUnsent && in.State != StateClaimed) || in.Held != "" {
 			continue
 		}
 		changed, err := claimable(in, owner, now, lease)
@@ -496,6 +507,43 @@ type RemoteStatus struct {
 	Verdict     string `json:"verdict"`
 	Reason      string `json:"reason"`
 	LandedRowID string `json:"landed_row_id"`
+	Settled     bool   `json:"settled"`
+}
+
+// StateExpired is the remote state recorded when the remote no longer
+// keeps a send (its send-status answers NOT_FOUND after retention).
+const StateExpired = "expired"
+
+// Hold ends owner's claim after the remote refused the send before
+// queueing anything, and records why. The intent is skipped by ClaimNext
+// until Edit or Retry. When this was its only claim it is local-unsent
+// again (editable, cancellable); after an earlier claim, which may have
+// queued it, it stays claimed and keeps its text.
+func (s *Store) Hold(id, owner, reason string) (*Intent, error) {
+	if reason == "" {
+		reason = "refused by the remote"
+	}
+	return s.update(id, func(in *Intent) error {
+		if in.State != StateClaimed || in.Owner != owner {
+			return ErrNotClaimable
+		}
+		in.Owner, in.LeaseUntil, in.Held = "", "", cutText(reason, maxRemoteText)
+		if in.Claims == 1 {
+			in.State, in.FirstClaimAt, in.Claims = StateLocalUnsent, "", 0
+		}
+		return nil
+	})
+}
+
+// Retry clears Held, so the next ClaimNext sends the intent again.
+func (s *Store) Retry(id string) (*Intent, error) {
+	return s.update(id, func(in *Intent) error {
+		if in.Held == "" {
+			return errUnchanged
+		}
+		in.Held = ""
+		return nil
+	})
 }
 
 // Mirror records the remote state of a handed-off intent. Once the remote
@@ -511,9 +559,11 @@ func (s *Store) Mirror(id string, st RemoteStatus) (*Intent, error) {
 		before := *in
 		in.RemoteState = cutText(st.State, 64)
 		in.Verdict, in.Reason = cutText(st.Verdict, maxRemoteText), cutText(st.Reason, maxRemoteText)
-		if st.LandedRowID != "" && len(st.LandedRowID) <= 512 {
+		if st.LandedRowID != "" && len(st.LandedRowID) <= 512 && in.LandedRowID != st.LandedRowID {
 			in.LandedRowID = st.LandedRowID
+			in.LandedSeenAt = s.stamp()
 		}
+		in.Settled = st.Settled
 		if *in == before {
 			return errUnchanged
 		}
