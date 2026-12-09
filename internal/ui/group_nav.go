@@ -220,6 +220,6 @@ func (h *Home) openInGroupSearch() {
 	items := make([]*session.Instance, len(h.instances))
 	copy(items, h.instances)
 	h.instancesMu.RUnlock()
-	h.search.SetItems(items)
+	h.setSearchItems(items)
 	h.search.Show()
 }
