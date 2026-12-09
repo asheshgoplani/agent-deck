@@ -73,6 +73,12 @@ Map of packages and data flow: [docs/architecture.md](docs/architecture.md). Sho
 
 - `cmd/agent-deck/`: CLI entry point and subcommands (`main.go` dispatches them).
 - `internal/session/`: sessions, groups, profiles, tool presets, user config.
+  Session order has exactly two homes: `groups.go` (`SortInstancesByActionable`,
+  the `GroupSort*` modes, pin bands, `Order`) is the local comparator and is
+  applied live by `Flatten`; `remote_sort.go` is its counterpart for
+  `RemoteSessionInfo` rows, which carry no `Order` and no pins. The TUI sort key
+  (`sort_order`, default `alt+s`) only sets the cached mode and stores it in
+  `ui_state` (`internal/ui/home_persist.go`), so nothing else may re-sort a list.
 - `internal/tmux/`: tmux layer, status detection. `internal/ui/`: TUI. `internal/web/`: web UI.
 - `internal/testutil/`: test isolation helpers. `tests/`: e2e, eval and CI script tests.
 - `skills/`: the product's agent skill. Its contributor workflow is

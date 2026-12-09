@@ -228,9 +228,17 @@ func GroupSortModeLabel(mode string) string {
 // attention. For a waiting session that is its waiting stamp (the time it
 // began blocking on input); for every other status it is the last real
 // activity, which is when an idle session went quiet.
+//
+// A waiting session with no recorded stamp (it was already waiting when this
+// process first looked at it, or its tmux tracker is gone) falls back to its
+// last activity rather than to GetWaitingSince's CreatedAt: a session created
+// yesterday and waiting for one minute must not look like the longest wait on
+// the board.
 func attentionSince(inst *Instance) time.Time {
 	if inst.Status == StatusWaiting {
-		return inst.GetWaitingSince()
+		if t, ok := inst.WaitingSince(); ok {
+			return t
+		}
 	}
 	return inst.DisplayLastActivityTime()
 }

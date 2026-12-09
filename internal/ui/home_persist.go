@@ -657,7 +657,8 @@ func (h *Home) loadUIState() {
 	// config is the default for a machine that never pressed the key). Applied
 	// before the first flat-items build, so the restored order is the one drawn.
 	if state.SortMode != "" {
-		session.SetGroupSortMode(state.SortMode)
+		h.sortModeOverride = session.NormalizeGroupSortMode(state.SortMode)
+		session.SetGroupSortMode(h.sortModeOverride)
 	}
 
 	// #1875: restore the manual remote row order. Entries for remotes that no

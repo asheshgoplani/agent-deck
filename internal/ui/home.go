@@ -388,25 +388,30 @@ type Home struct {
 	contextReportCache map[string]contextReportEntry
 
 	// State
-	cursor                int                    // Selected item index in flatItems
-	viewOffset            int                    // First visible item index (for scrolling)
-	previewScrollOffset   int                    // Lines scrolled up from tail in the preview pane (#574). 0 = tail (default). Reset on cursor move.
-	isAttaching           atomic.Bool            // Prevents View() output during attach (fixes Bubble Tea Issue #431) - atomic for thread safety
-	lastRenderedFrame     string                 // Last non-empty frame View produced; re-served while isAttaching so no frame is ever black (#1753). Event-loop goroutine only.
-	pendingFrameOp        string                 // optiming span (tui.first_frame, tui.detach) that ends at the next list frame; set only while timings are on. Event-loop goroutine only.
-	pendingFrameStart     time.Time              // start of pendingFrameOp
-	statusFilter          session.Status         // Filter sessions by status ("" = all, or specific status)
-	groupScope            string                 // Limit TUI to a specific group path ("" = all groups)
-	initialSelect         string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
-	initialSelectDone     bool                   // Guard so preselection only fires once
-	startupNotices        []string               // Warnings for the footer once sessions first load (AddStartupNotice)
-	previewMode           PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
-	groupViewMode         session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
-	timeFilter            session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
-	sidebarMode           sidebarPresentation    // Session navigation: grouped (default) or flat
-	compactSidebar        bool                   // Narrow session rail; manual split resizing opts out
-	embeddedLayout        bool                   // Embedded terminal layout; false preserves classic interaction
-	sidebarDensity        string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
+	cursor              int                    // Selected item index in flatItems
+	viewOffset          int                    // First visible item index (for scrolling)
+	previewScrollOffset int                    // Lines scrolled up from tail in the preview pane (#574). 0 = tail (default). Reset on cursor move.
+	isAttaching         atomic.Bool            // Prevents View() output during attach (fixes Bubble Tea Issue #431) - atomic for thread safety
+	lastRenderedFrame   string                 // Last non-empty frame View produced; re-served while isAttaching so no frame is ever black (#1753). Event-loop goroutine only.
+	pendingFrameOp      string                 // optiming span (tui.first_frame, tui.detach) that ends at the next list frame; set only while timings are on. Event-loop goroutine only.
+	pendingFrameStart   time.Time              // start of pendingFrameOp
+	statusFilter        session.Status         // Filter sessions by status ("" = all, or specific status)
+	groupScope          string                 // Limit TUI to a specific group path ("" = all groups)
+	initialSelect       string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
+	initialSelectDone   bool                   // Guard so preselection only fires once
+	startupNotices      []string               // Warnings for the footer once sessions first load (AddStartupNotice)
+	previewMode         PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
+	groupViewMode       session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
+	timeFilter          session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
+	sidebarMode         sidebarPresentation    // Session navigation: grouped (default) or flat
+	compactSidebar      bool                   // Narrow session rail; manual split resizing opts out
+	embeddedLayout      bool                   // Embedded terminal layout; false preserves classic interaction
+	sidebarDensity      string                 // Embedded sidebar rows per session: full (3), compact (2), minimal (1), auto
+	// sortModeOverride is the within-group sort mode chosen with the sort key
+	// (restored from ui_state). Empty means "use config.toml's group_sort". It
+	// is re-asserted on every rebuild because a config reload (settings save,
+	// onboarding, plugin/MCP edits) reapplies group_sort to the shared cache.
+	sortModeOverride      string
 	err                   error
 	errTime               time.Time  // When error occurred (for auto-dismiss)
 	isReloading           bool       // Visual feedback during auto-reload
@@ -1294,6 +1299,16 @@ type selectedItemIdentity struct {
 	remoteName      string
 	remoteSessionID string
 	remoteGroupPath string
+}
+
+// applySortModeOverride re-asserts the sort mode chosen with the sort key
+// after anything reloaded config.toml (LoadUserConfig reapplies group_sort to
+// the shared cache). Called from every flat-items rebuild, which is also when
+// the order it controls is drawn, so the choice can never be quietly lost.
+func (h *Home) applySortModeOverride() {
+	if h.sortModeOverride != "" && session.CurrentGroupSortMode() != h.sortModeOverride {
+		session.SetGroupSortMode(h.sortModeOverride)
+	}
 }
 
 func (h *Home) saveToolVisibilityConfig() error {
@@ -7008,6 +7023,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		selectedBefore := h.captureSelectedItemIdentity()
 		mode := session.NextGroupSortMode(session.CurrentGroupSortMode())
 		session.SetGroupSortMode(mode)
+		h.sortModeOverride = mode
 		h.rebuildFlatItemsPreservingSelection(selectedBefore)
 		h.skipDivider(1)
 		h.syncViewport()

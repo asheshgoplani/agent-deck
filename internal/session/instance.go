@@ -1393,14 +1393,27 @@ func (inst *Instance) LastObservedActivity() (time.Time, bool) {
 // GetWaitingSince returns when the session transitioned to waiting status
 // Used for sorting notification bar (newest waiting sessions first)
 func (inst *Instance) GetWaitingSince() time.Time {
-	if inst.tmuxSession != nil {
-		waitingSince := inst.tmuxSession.GetWaitingSince()
-		if !waitingSince.IsZero() {
-			return waitingSince
-		}
+	if t, ok := inst.WaitingSince(); ok {
+		return t
 	}
 	// Fallback to CreatedAt if no waiting time tracked
 	return inst.CreatedAt
+}
+
+// WaitingSince returns the recorded time the session transitioned to waiting,
+// and false when there is no usable stamp (no tmux session, or a tracker that
+// never saw a waiting transition). Callers that need a sort key should prefer
+// this over GetWaitingSince, whose CreatedAt fallback can make a recently
+// waiting session look like an old one.
+func (inst *Instance) WaitingSince() (time.Time, bool) {
+	if inst.tmuxSession == nil {
+		return time.Time{}, false
+	}
+	t := inst.tmuxSession.GetWaitingSince()
+	if t.IsZero() {
+		return time.Time{}, false
+	}
+	return t, true
 }
 
 // IsSubSession returns true if this session has a parent

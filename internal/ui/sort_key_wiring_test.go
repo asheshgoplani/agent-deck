@@ -8,6 +8,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ func pressSortKey(home *Home) {
 
 func TestSortKeyCyclesModesAndRestoresManualOrder(t *testing.T) {
 	home, idx := buildTwoGroupHome(t)
+	home.sortModeOverride = ""
 	session.SetGroupSortMode(session.GroupSortCreation)
 	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
 	home.rebuildFlatItems()
@@ -65,6 +67,10 @@ func TestSortKeyNewestStartedFirst(t *testing.T) {
 	home.groupTree.Groups["alpha"].Sessions[1].CreatedAt = now.Add(-5 * time.Hour)
 	home.groupTree.Groups["alpha"].Sessions[2].CreatedAt = now.Add(-1 * time.Minute)
 
+	// Set the mode the way the key does: the machine's own choice overrides the
+	// config default, and a previous test's saved ui_state may have restored
+	// one already.
+	home.sortModeOverride = session.GroupSortStarted
 	session.SetGroupSortMode(session.GroupSortStarted)
 	home.rebuildFlatItems()
 
@@ -125,5 +131,33 @@ func TestBuildRemoteRowsSortModeOrdersRows(t *testing.T) {
 	if got := build(); len(got) != 3 || got[0] != "idle-4h" || got[1] != "idle-2h" || got[2] != "wait-4h" {
 		// Titles: "idle four" < "idle two" < "waiting four".
 		t.Fatalf("alphabetical mode order: got %v", got)
+	}
+}
+
+// The filter bar names the active sort mode (and only then), so a user who
+// cycles it can see which order they are looking at.
+func TestFilterBarShowsActiveSortMode(t *testing.T) {
+	home, _ := buildTwoGroupHome(t)
+	home.width, home.height = 140, 40
+	home.sortModeOverride = ""
+	session.SetGroupSortMode(session.GroupSortCreation)
+	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
+
+	bar := stripAnsi(home.renderFilterBar())
+	if strings.Contains(bar, "sort") && !strings.Contains(bar, "alt+s") {
+		t.Fatalf("manual mode hint should carry the key: %q", bar)
+	}
+	if strings.Contains(bar, "longest waiting") {
+		t.Fatalf("manual mode must not name another mode: %q", bar)
+	}
+
+	session.SetGroupSortMode(session.GroupSortAttention)
+	if bar := stripAnsi(home.renderFilterBar()); !strings.Contains(bar, "longest waiting") {
+		t.Fatalf("attention mode not shown in the filter bar: %q", bar)
+	}
+
+	home.width = 70 // narrow: the long label is shortened, the mode stays named
+	if bar := stripAnsi(home.renderFilterBar()); !strings.Contains(bar, "waiting") {
+		t.Fatalf("narrow attention label missing: %q", bar)
 	}
 }
