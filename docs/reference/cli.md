@@ -152,6 +152,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`remote`](#agent-deck-remote)
   - [`remote add`](#agent-deck-remote-add)
   - [`remote attach`](#agent-deck-remote-attach)
+  - [`remote clear-chat-cache`](#agent-deck-remote-clear-chat-cache)
   - [`remote destroy`](#agent-deck-remote-destroy)
   - [`remote drain`](#agent-deck-remote-drain)
   - [`remote list`](#agent-deck-remote-list)
@@ -3491,6 +3492,8 @@ Commands:
   update [name | --all]     Install/update agent-deck on remote(s)
   update --install-timer [name | --all]
                             Install/migrate each remote's own update timer
+  clear-chat-cache <name> [session]
+                            Drop this machine's Chat mode cache of a remote's chats
 
 Examples:
   agent-deck remote add dev user@dev-box
@@ -3538,6 +3541,20 @@ Usage: agent-deck remote attach [--shell tmux|window] <remote-name> <session-tit
 Use --shell to open a tmux split or window in the remote session's worktree (or project directory) before attaching.
 
 Ctrl+V with an image on this machine's clipboard sends it to the session's Claude, Gemini, or OpenCode composer; off with [remote] paste_images = false.
+```
+
+## agent-deck remote clear-chat-cache
+
+```text
+Usage: agent-deck remote clear-chat-cache <name> [session-id] [--json]
+
+Drops the transcript rows this machine cached for Chat mode on the remote's sessions
+(or one session), under the local profile. Drafts and unsent messages stay; an open
+chat reads its history again. No SSH call.
+
+Options:
+  --json
+        Output as JSON: {"remote","session","cleared"}
 ```
 
 ## agent-deck remote destroy

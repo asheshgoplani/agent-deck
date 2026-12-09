@@ -1491,6 +1491,14 @@ Downloads and installs the correct agent-deck binary (detected platform/arch) on
 <!-- docsgen:ignore: the next line quotes output or keys, not a command -->
 After each remote it updated or found current (not with `--dry-run`), `remote update` runs that remote's `update --ensure-timer --json`, so the remote installs (or migrates a hand-made `agentdeck-autoupdate.timer` to) its own update timer and stops depending on this controller's nudge; the outcome is appended to the remote's report line (`update timer: ...`, or `update timer not ensured: <error>` for a remote too old for the flag) and never fails the update. `remote update --install-timer [name | --all] [--json]` does only that, with the explicit `update --install-timer --json` on each remote (over the same SSH runner, retried on a dedicated connection when the shared ControlMaster refuses a session, since the install is idempotent), then reads the remote's timer back and caches it for `remote list`; text output is one line per remote (`<name>: migrated legacy timer agentdeck-autoupdate.timer -> agent-deck-autoupdate.timer; now timer active (systemd)`), `--json` an array of `{name, host, ok, action, migrated, summary, error, timer}`. A remote whose binary predates JSON timer output still runs its own `--install-timer` and is reported as `remote binary predates timer migration: <its first line>; update the remote's agent-deck first (agent-deck remote update) so it can retire a hand-made legacy timer` (an old binary's install leaves a hand-made legacy timer running beside the new one), with its timer read back as `unknown`. Exit status is 1 when any remote failed. The TUI's remote update action does the same `--ensure-timer` after a successful deploy, and the remote preview shows the timer under the version line (`update timer active (systemd) · next Oct 4 02:00`, `update timer none · updates only when this controller nudges it`, `update timer unknown`), refreshed with the hourly version check.
 
+### remote clear-chat-cache
+
+```bash
+agent-deck remote clear-chat-cache <name> [session-id] [--json]
+```
+
+Drops the transcript rows this machine cached for Chat mode (the TUI's `alt+c` view) for every chat on the remote `<name>`, or only for `session-id`, under the effective local profile. Drafts and messages not yet sent stay. A chat that is open in a running TUI reads its history again from the owner host on its next sync. It makes no SSH call, so it also works for a remote that is unreachable or no longer configured. `--json` prints `{"remote", "session", "cleared"}`, where `cleared` counts the chats whose cache was dropped. Exit status 2 means a name that is not a plain remote or session name. The cache size per chat is `[remote] chat_cache_rows` (see the config reference).
+
 ### Examples
 
 ```bash

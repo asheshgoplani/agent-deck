@@ -199,7 +199,7 @@ _agent_deck_completion() {
             ;;
         remote)
             if ((cword == start + 1)); then
-                COMPREPLY=($(compgen -W 'add remove destroy list sessions drain attach rename update' -- "$cur"))
+                COMPREPLY=($(compgen -W 'add remove destroy list sessions drain attach rename update clear-chat-cache' -- "$cur"))
                 return 0
             fi
             sub=${words[start+1]}
