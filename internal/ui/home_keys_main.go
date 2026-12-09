@@ -104,10 +104,39 @@ func (h *Home) actionKey(action string) string {
 	return actionHotkey(h.hotkeys, action)
 }
 
+// refreshSearchItems refills the `/` search from the local sessions and, with
+// [ui] search_remote_sessions on, the remote ones.
+func (h *Home) refreshSearchItems() {
+	h.setSearchItems(h.instances)
+}
+
+// setSearchItems is refreshSearchItems with the local list given, for callers
+// that already took a copy.
+func (h *Home) setSearchItems(items []*session.Instance) {
+	h.search.SetItems(items)
+	var remotes map[string][]session.RemoteSessionInfo
+	if h.searchRemoteSessions {
+		h.remoteSessionsMu.RLock()
+		remotes = make(map[string][]session.RemoteSessionInfo, len(h.remoteSessions))
+		for name, list := range h.remoteSessions {
+			remotes[name] = append([]session.RemoteSessionInfo(nil), list...)
+		}
+		h.remoteSessionsMu.RUnlock()
+	}
+	h.search.SetRemoteItems(remotes)
+}
+
 // handleSearchKey handles keys when search is visible
 func (h *Home) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
+		if remote, rs, ok := h.search.SelectedRemote(); ok {
+			if !h.SelectRemoteSession(remote, rs.ID) {
+				h.setError(fmt.Errorf("'%s' on %s not visible after clearing filters (session may be gone)", rs.Title, remote))
+			}
+			h.search.Hide()
+			return h, nil
+		}
 		selected := h.search.Selected()
 		if selected != nil {
 			// Unfold the selected child's parent first so the jump lands on a
@@ -222,7 +251,7 @@ func (h *Home) handleGlobalSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Check if user wants to switch to local search
 	if h.globalSearch.WantsSwitchToLocal() {
-		h.search.SetItems(h.instances)
+		h.refreshSearchItems()
 		h.search.Show()
 	}
 
@@ -243,6 +272,7 @@ func (h *Home) openGlobalSearch() tea.Cmd {
 			notice = recallOffNotice
 		}
 		h.search.SetNotice(notice + "; showing the local title search instead")
+		h.search.SetLocalOnly()
 		h.search.Show()
 		return nil
 	}
