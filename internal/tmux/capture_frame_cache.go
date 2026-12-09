@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -90,7 +91,17 @@ func defaultPaneFrameCacheDir() string {
 	if rt == "" || !filepath.IsAbs(rt) {
 		return ""
 	}
-	return filepath.Join(rt, "agent-deck", "pane-frames")
+	// Every directory on the way must be this user's alone: the runtime dir
+	// itself (it may be a symlink, as long as what it names is private) and
+	// agent-deck below it (no symlink). The leaf is checked by privateDir.
+	if fi, err := os.Stat(rt); err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 || !ownedByMe(fi) {
+		return ""
+	}
+	parent := filepath.Join(rt, "agent-deck")
+	if !privateDir(parent) {
+		return ""
+	}
+	return filepath.Join(parent, "pane-frames")
 }
 
 // paneListRun runs the pane listing client. A package var for tests.
@@ -119,18 +130,18 @@ type paneFrameStore struct {
 	dirty bool
 }
 
-// openPaneFrameStore loads socket's stored frames and lists the current key
-// of every active pane. It returns nil (no reuse, nothing stored) when there
-// is no usable private directory or the listing fails.
+// openPaneFrameStore loads socket's stored frames and takes the current key
+// of every active pane from the listing PrefetchPaneFrameKeys started. It
+// returns nil (no reuse, nothing stored) when there is no usable private
+// directory or no fresh, successful prefetched listing. It never starts a
+// tmux client of its own: on a server too slow to answer the listing, the
+// batched capture's probe stays the only client of the pass (#3089).
 func openPaneFrameStore(socket string) *paneFrameStore {
 	dir := paneFrameCacheDir()
 	if dir == "" || !privateDir(dir) {
 		return nil
 	}
 	live, ok := takePrefetchedPaneKeys(socket)
-	if !ok {
-		live, ok = listActivePaneKeys(socket)
-	}
 	if !ok {
 		return nil
 	}
@@ -214,19 +225,32 @@ func (st *paneFrameStore) record(name, key, frame string, capturedAt time.Time) 
 // sessions the listing no longer shows. Concurrent passes race benignly: the
 // last rename wins and every entry is checked against its key before reuse.
 func (st *paneFrameStore) save() {
-	if st == nil || !st.dirty {
+	if st == nil {
 		return
 	}
+	// Frames of sessions that are gone are dropped even when nothing was
+	// captured, so a killed session's last screen does not linger.
 	for name := range st.entries {
 		if _, ok := st.live[name]; !ok {
 			delete(st.entries, name)
+			st.dirty = true
 		}
 	}
+	if !st.dirty {
+		return
+	}
+	dir := filepath.Dir(st.path)
+	sweepPaneFrameTemps(dir, time.Now())
 	var buf bytes.Buffer
 	if gob.NewEncoder(&buf).Encode(paneFrameFile{Version: paneFrameCacheVersion, Entries: st.entries}) != nil {
 		return
 	}
-	dir := filepath.Dir(st.path)
+	if buf.Len() > paneFrameCacheMaxBytes {
+		// Larger than a pass will read back: keep nothing rather than a
+		// file that is rewritten every pass and never used.
+		_ = os.Remove(st.path)
+		return
+	}
 	tmp, err := os.CreateTemp(dir, ".frames-*")
 	if err != nil {
 		return
@@ -252,7 +276,7 @@ func paneFrameKeyActivity(key string) (int64, bool) {
 // privateDir makes dir (mode 0700) if needed and reports whether it is a real
 // directory owned by this user that no one else can read or write.
 func privateDir(dir string) bool {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return false
 	}
 	fi, err := os.Lstat(dir)
@@ -369,4 +393,25 @@ func takePrefetchedPaneKeys(socket string) (map[string]string, bool) {
 		return nil, false
 	}
 	return p.live, true
+}
+
+// paneFrameTempMaxAge is how old a leftover temp file of save (its process
+// was killed between create and rename) must be before a later save removes
+// it. A live save renames its temp file within milliseconds.
+const paneFrameTempMaxAge = time.Minute
+
+// sweepPaneFrameTemps removes leftover temp files of save in dir.
+func sweepPaneFrameTemps(dir string, now time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".frames-") || !e.Type().IsRegular() {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && now.Sub(fi.ModTime()) > paneFrameTempMaxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
