@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -40,8 +41,10 @@ func newSendTestServer(t *testing.T, cfg Config, running bool) *sendTestEnv {
 	}
 	env.srv.menuData = service
 
-	oldWorker, oldRunning, oldNow := chatSendWorker, chatSessionRunning, chatStatusNow
-	t.Cleanup(func() { chatSendWorker, chatSessionRunning, chatStatusNow = oldWorker, oldRunning, oldNow })
+	oldWorker, oldRunning, oldNow, oldDelivery := chatSendWorker, chatSessionRunning, chatStatusNow, chatPromptDeliveryError
+	t.Cleanup(func() {
+		chatSendWorker, chatSessionRunning, chatStatusNow, chatPromptDeliveryError = oldWorker, oldRunning, oldNow, oldDelivery
+	})
 	chatSendWorker = func(profile, id string) error {
 		env.workers = append(env.workers, profile+"/"+id)
 		return nil
@@ -183,13 +186,15 @@ func TestSessionSendRefusals(t *testing.T) {
 	const local = "http://localhost"
 	ok := sendBody("hello", "client-0001")
 	for _, tc := range []struct {
-		name     string
-		cfg      Config
-		stopped  bool
-		limited  bool
-		req      sendTestRequest
-		wantCode int
-		wantErr  string
+		name    string
+		cfg     Config
+		stopped bool
+		limited bool
+		// undeliverable: the session has a PromptDeliveryError.
+		undeliverable bool
+		req           sendTestRequest
+		wantCode      int
+		wantErr       string
 	}{
 		{name: "read-only", cfg: Config{ReadOnly: true, WebMutations: true}, req: sendTestRequest{body: ok, origin: local}, wantCode: 403, wantErr: ErrCodeReadOnly},
 		{name: "mutations off", cfg: Config{}, req: sendTestRequest{body: ok, origin: local}, wantCode: 403, wantErr: ErrCodeForbidden},
@@ -200,10 +205,12 @@ func TestSessionSendRefusals(t *testing.T) {
 		{name: "unknown session", cfg: Config{WebMutations: true}, req: sendTestRequest{path: "/api/sessions/missing/send", body: ok, origin: local}, wantCode: 404, wantErr: ErrCodeNotFound},
 		{name: "bad json", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "empty text", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody(" \n\t", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "only control characters", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("\x01\x1b \u200b\n", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "oversized text", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody(strings.Repeat("x", maxChatSendBytes+1), "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "missing client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":"hello"}`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "bad client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("hello", "../../etc"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
-		{name: "not running", cfg: Config{WebMutations: true}, stopped: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 409, wantErr: ErrCodeBadRequest},
+		{name: "not running", cfg: Config{WebMutations: true}, stopped: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 409, wantErr: ErrCodeSessionNotRunning},
+		{name: "prompt cannot be delivered", cfg: Config{WebMutations: true}, undeliverable: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 409, wantErr: ErrCodePromptUndeliverable},
 		{name: "rate limited", cfg: Config{WebMutations: true}, limited: true, req: sendTestRequest{body: ok, origin: local}, wantCode: 429, wantErr: ErrCodeRateLimited},
 		{name: "wrong method", cfg: Config{WebMutations: true}, req: sendTestRequest{method: http.MethodGet}, wantCode: 405, wantErr: ErrCodeMethodNotAllowed},
 	} {
@@ -211,6 +218,9 @@ func TestSessionSendRefusals(t *testing.T) {
 			env := newSendTestServer(t, tc.cfg, !tc.stopped)
 			if tc.limited {
 				env.srv.mutationLimiter = rate.NewLimiter(0, 0)
+			}
+			if tc.undeliverable {
+				chatPromptDeliveryError = func(*session.Instance) error { return errors.New("no terminal prompt") }
 			}
 			rr := env.do(tc.req)
 			if rr.Code != tc.wantCode || !strings.Contains(rr.Body.String(), `"`+tc.wantErr+`"`) {
@@ -257,7 +267,7 @@ func TestSessionSendStatusListsOnlyThisSession(t *testing.T) {
 	pending := queue(env.id, "still queued", "web-send:"+env.id+":client-0000")
 	var finished []*sendqueue.Record
 	for i := 0; i < maxChatSendStatus+3; i++ {
-		rec := queue(env.id, fmt.Sprintf("done %d", i), "")
+		rec := queue(env.id, fmt.Sprintf("done %d", i), fmt.Sprintf("web-send:%s:client-%04d", env.id, i+1))
 		if _, err := sendqueue.Update(dir, rec.SendID, now, func(r *sendqueue.Record) {
 			r.State, r.Reason = sendqueue.StateFailed, "target busy"
 		}); err != nil {
@@ -266,6 +276,9 @@ func TestSessionSendStatusListsOnlyThisSession(t *testing.T) {
 		finished = append(finished, rec)
 	}
 	queue("send-test-other", "not mine", "web-send:send-test-other:client-0000")
+	// A CLI or conductor send to the same session is not the composer's.
+	queue(env.id, "from the cli", "")
+	queue(env.id, "from a conductor", "conductor:abc")
 
 	if rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"}); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("no token: status=%d", rr.Code)
@@ -291,12 +304,12 @@ func TestSessionSendStatusListsOnlyThisSession(t *testing.T) {
 		t.Fatalf("oldest kept finished send=%s want %s", body.Sends[1].SendID, finished[3].SendID)
 	}
 	last := body.Sends[len(body.Sends)-1]
-	if last.SendID != finished[len(finished)-1].SendID || !last.Final || last.State != sendqueue.StateFailed || last.Reason != "target busy" || last.ClientID != "" {
+	if last.SendID != finished[len(finished)-1].SendID || !last.Final || last.State != sendqueue.StateFailed || last.Reason != "target busy" || last.ClientID != fmt.Sprintf("client-%04d", len(finished)) {
 		t.Fatalf("newest send: %+v", last)
 	}
 	for _, s := range body.Sends {
-		if s.Message == "not mine" {
-			t.Fatalf("another session's send leaked: %+v", s)
+		if s.Message == "not mine" || s.Message == "from the cli" || s.Message == "from a conductor" {
+			t.Fatalf("a send that is not this session's web send leaked: %+v", s)
 		}
 	}
 
@@ -374,11 +387,12 @@ func TestSessionSendStatusStartsWorkerOnlyForUnfinishedSends(t *testing.T) {
 	}
 }
 
-// queueUnfinishedSends writes n queued sends for the env's session.
+// queueUnfinishedSends writes n queued web sends for the env's session.
 func (e *sendTestEnv) queueUnfinishedSends(t *testing.T, n int) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		if _, err := sendqueue.Enqueue("_test", sendQueueTestDir(t), sendqueue.Send{SessionID: e.id, Running: true, Message: "m", Sender: "web"}, time.Now()); err != nil {
+		key := fmt.Sprintf("%s%s:queued-%04d", chatSendKeyPrefix, e.id, i)
+		if _, _, err := sendqueue.EnqueueOnce("_test", sendQueueTestDir(t), sendqueue.Send{SessionID: e.id, Running: true, Message: "m", Sender: "web", Key: key}, time.Now()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -460,5 +474,82 @@ func TestSessionSendSameClientIDOtherTextReturnsFirstRecord(t *testing.T) {
 	records := env.records(t)
 	if len(records) != 1 || records[0].Message != "first text" {
 		t.Fatalf("records=%+v want one record with the first text", records)
+	}
+}
+
+func TestSessionSendCapsUnfinishedWebSends(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	// Sends from the CLI do not count against the web cap.
+	if _, err := sendqueue.Enqueue("_test", sendQueueTestDir(t), sendqueue.Send{SessionID: env.id, Running: true, Message: "cli", Sender: "cli"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxUnfinishedChatSends; i++ {
+		rr := env.do(sendTestRequest{body: sendBody("hello", fmt.Sprintf("client-%04d", i)), origin: "http://localhost"})
+		if rr.Code != http.StatusAccepted {
+			t.Fatalf("send %d: status=%d body=%s", i, rr.Code, rr.Body.String())
+		}
+	}
+	over := env.do(sendTestRequest{body: sendBody("hello", "client-over"), origin: "http://localhost"})
+	if over.Code != http.StatusTooManyRequests || !strings.Contains(over.Body.String(), `"`+ErrCodeRateLimited+`"`) {
+		t.Fatalf("send over the cap: status=%d body=%s", over.Code, over.Body.String())
+	}
+	// A retry of a queued send still gets its record back.
+	if retry := env.do(sendTestRequest{body: sendBody("hello", "client-0000"), origin: "http://localhost"}); retry.Code != http.StatusAccepted {
+		t.Fatalf("retry at the cap: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	// Once one finishes there is room again.
+	dir := sendQueueTestDir(t)
+	for _, rec := range env.records(t) {
+		if rec.Key == chatSendKeyPrefix+env.id+":client-0000" {
+			if _, err := sendqueue.Update(dir, rec.SendID, time.Now(), func(r *sendqueue.Record) { r.State = sendqueue.StateLanded }); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if rr := env.do(sendTestRequest{body: sendBody("hello", "client-over"), origin: "http://localhost"}); rr.Code != http.StatusAccepted {
+		t.Fatalf("send after one finished: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// existsStorage answers InstanceExists, as session.Storage does, and counts
+// full loads.
+type existsStorage struct {
+	fakeStorage
+	loads int
+}
+
+func (s *existsStorage) LoadWithGroups() ([]*session.Instance, []*session.GroupData, error) {
+	s.loads++
+	return s.fakeStorage.LoadWithGroups()
+}
+
+func (s *existsStorage) InstanceExists(id string) (bool, error) {
+	for _, inst := range s.instances {
+		if inst.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestSessionSendStatusDoesNotLoadEverySession(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true}, true)
+	inst := session.NewInstanceWithTool("chat", t.TempDir(), "claude")
+	inst.ID = env.id
+	storage := &existsStorage{fakeStorage: fakeStorage{instances: []*session.Instance{inst}, profile: "_test"}}
+	service := NewSessionDataService("")
+	service.openStorage = func(string) (storageLoader, error) { return storage, nil }
+	env.srv.menuData = service
+	env.queueUnfinishedSends(t, 1)
+
+	rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"})
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"queued-0000"`) {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/missing/send-status"}); rr.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: status=%d", rr.Code)
+	}
+	if storage.loads != 0 {
+		t.Fatalf("send-status loaded every session %d times", storage.loads)
 	}
 }

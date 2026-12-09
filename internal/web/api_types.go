@@ -25,6 +25,11 @@ const (
 	// ErrCodeRemoteOffline: a remote route while the fleet scan sees that
 	// remote offline.
 	ErrCodeRemoteOffline = "REMOTE_OFFLINE"
+	// ErrCodeSessionNotRunning: a send to a session whose pane is not running.
+	ErrCodeSessionNotRunning = "SESSION_NOT_RUNNING"
+	// ErrCodePromptUndeliverable: a send to a session that has no prompt to
+	// type into (Instance.PromptDeliveryError), refused as `session send` does.
+	ErrCodePromptUndeliverable = "PROMPT_UNDELIVERABLE"
 )
 
 // CreateSessionRequest is the body for POST /api/sessions.

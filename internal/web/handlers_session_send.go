@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
@@ -27,6 +28,11 @@ const maxChatSendBytes = 32 << 10
 // sends are always returned.
 const maxChatSendStatus = 20
 
+// maxUnfinishedChatSends caps the web sends of one session that are not
+// final yet. A new send past it is refused with 429 until one finishes, so
+// the queue directory and worker starts stay bounded.
+const maxUnfinishedChatSends = 5
+
 // chatSendKeyPrefix starts the sendqueue key of a web chat send.
 const chatSendKeyPrefix = "web-send:"
 
@@ -42,7 +48,21 @@ var (
 	chatSendWorker     = sendqueue.SpawnWorker
 	chatSessionRunning = func(inst *session.Instance) bool { return inst.Exists() }
 	chatStatusNow      = time.Now
+	// chatPromptDeliveryError is Instance.PromptDeliveryError.
+	chatPromptDeliveryError = func(inst *session.Instance) error { return inst.PromptDeliveryError() }
 )
+
+// hasPrintableChar reports whether text has a character that types something.
+// The tmux layer strips control bytes before typing, so text made only of
+// them and spaces would reach the pane as a bare Enter.
+func hasPrintableChar(text string) bool {
+	for _, r := range text {
+		if unicode.IsGraphic(r) && !unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
 
 // allowStatusWorkerStart reports whether send-status may start the worker
 // of the session keyed by key now, and records the start when it may.
@@ -108,6 +128,51 @@ func (s *Server) chatSendDir(w http.ResponseWriter, id string) (*session.Instanc
 	return inst, profile, sendqueue.Dir(profileDir), true
 }
 
+// instanceExistsChecker is the part of session.Storage that answers whether
+// one session exists without loading them all.
+type instanceExistsChecker interface {
+	InstanceExists(id string) (bool, error)
+}
+
+// chatSendStatusDir is chatSendDir for the 2 s send-status poll: it checks
+// that the session exists with one lookup instead of loading every session.
+func (s *Server) chatSendStatusDir(w http.ResponseWriter, id string) (string, string, bool) {
+	service, ok := s.menuData.(*SessionDataService)
+	if !ok {
+		service = NewSessionDataService(s.cfg.Profile)
+	}
+	storage, profile, err := service.resolveAndOpenStorage()
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load session data")
+		return "", "", false
+	}
+	checker, ok := storage.(instanceExistsChecker)
+	if !ok {
+		_ = storage.Close()
+		_, profile, dir, ok := s.chatSendDir(w, id)
+		return profile, dir, ok
+	}
+	exists, err := checker.InstanceExists(id)
+	_ = storage.Close()
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load session data")
+		return "", "", false
+	}
+	if !exists {
+		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "session not found")
+		return "", "", false
+	}
+	if profile == "" {
+		profile = session.GetEffectiveProfile("")
+	}
+	profileDir, err := session.GetProfileDir(profile)
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to resolve the profile directory")
+		return "", "", false
+	}
+	return profile, sendqueue.Dir(profileDir), true
+}
+
 // handleSessionSend is POST /api/sessions/{id}/send: queue a chat message for
 // a local session through the send queue, as `session send --queue` does.
 // The send is keyed by session and client_id, so a retried POST returns the
@@ -135,7 +200,7 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid request body")
 		return
 	}
-	if strings.TrimSpace(req.Text) == "" {
+	if !hasPrintableChar(req.Text) {
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "text is required")
 		return
 	}
@@ -159,7 +224,18 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	if !chatSessionRunning(inst) {
-		writeAPIError(w, http.StatusConflict, ErrCodeBadRequest, "session is not running")
+		writeAPIError(w, http.StatusConflict, ErrCodeSessionNotRunning, "session is not running")
+		return
+	}
+	if err := chatPromptDeliveryError(inst); err != nil {
+		writeAPIError(w, http.StatusConflict, ErrCodePromptUndeliverable, err.Error())
+		return
+	}
+	// Two sends racing this count can both pass it, so the cap may be
+	// exceeded by the number of concurrent requests. It bounds the queue,
+	// it is not an exact limit.
+	if unfinishedChatSends(dir, inst.ID) >= maxUnfinishedChatSends {
+		writeAPIError(w, http.StatusTooManyRequests, ErrCodeRateLimited, "too many messages are still waiting to be delivered to this session")
 		return
 	}
 	now := time.Now()
@@ -179,6 +255,26 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, created)
+}
+
+// unfinishedChatSends counts the session's web sends that are not final.
+func unfinishedChatSends(dir, sessionID string) int {
+	records, err := sendqueue.List(dir, sessionID)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, rec := range records {
+		if isChatSend(rec, sessionID) && !rec.Final() {
+			n++
+		}
+	}
+	return n
+}
+
+// isChatSend reports whether rec is a web chat send to the session.
+func isChatSend(rec *sendqueue.Record, sessionID string) bool {
+	return strings.HasPrefix(rec.Key, chatSendKeyPrefix+sessionID+":")
 }
 
 // queuedChatSend returns the record queued under key, or nil when there is
@@ -237,43 +333,49 @@ func (s *Server) handleSessionSendStatus(w http.ResponseWriter, r *http.Request,
 		writeAPIError(w, http.StatusMethodNotAllowed, ErrCodeMethodNotAllowed, "method not allowed")
 		return
 	}
-	inst, profile, dir, ok := s.chatSendDir(w, id)
+	profile, dir, ok := s.chatSendStatusDir(w, id)
 	if !ok {
 		return
 	}
-	records, err := sendqueue.List(dir, inst.ID)
+	records, err := sendqueue.List(dir, id)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read send status")
 		return
 	}
-	finished := 0
+	unfinished := false
+	sendRecords := make([]*sendqueue.Record, 0, len(records))
 	for _, rec := range records {
+		unfinished = unfinished || !rec.Final()
+		// The composer shows its own sends only, never the text of a CLI
+		// or conductor send to the same session.
+		if isChatSend(rec, id) {
+			sendRecords = append(sendRecords, rec)
+		}
+	}
+	finished := 0
+	for _, rec := range sendRecords {
 		if rec.Final() {
 			finished++
 		}
 	}
 	// A worker that died (reboot, kill) is restarted by a status read, as
 	// `session send-status` does, unless the server may not write.
-	if finished < len(records) && !s.cfg.ReadOnly && s.cfg.WebMutations && s.allowStatusWorkerStart(profile+"/"+inst.ID, chatStatusNow()) {
-		if err := chatSendWorker(profile, inst.ID); err != nil {
-			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", inst.ID), slog.String("error", err.Error()))
+	if unfinished && !s.cfg.ReadOnly && s.cfg.WebMutations && s.allowStatusWorkerStart(profile+"/"+id, chatStatusNow()) {
+		if err := chatSendWorker(profile, id); err != nil {
+			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", id), slog.String("error", err.Error()))
 		}
 	}
-	keyPrefix := chatSendKeyPrefix + inst.ID + ":"
+	keyPrefix := chatSendKeyPrefix + id + ":"
 	sends := make([]chatSendStatus, 0)
-	for _, rec := range records {
+	for _, rec := range sendRecords {
 		if rec.Final() {
 			finished--
 			if finished >= maxChatSendStatus {
 				continue
 			}
 		}
-		clientID := ""
-		if strings.HasPrefix(rec.Key, keyPrefix) {
-			clientID = strings.TrimPrefix(rec.Key, keyPrefix)
-		}
 		sends = append(sends, chatSendStatus{
-			SendID: rec.SendID, ClientID: clientID, Sender: rec.Sender, State: rec.State,
+			SendID: rec.SendID, ClientID: strings.TrimPrefix(rec.Key, keyPrefix), Sender: rec.Sender, State: rec.State,
 			Final: rec.Final(), Settled: rec.Settled, Message: rec.Message, Reason: rec.Reason,
 			CreatedAt: rec.CreatedAt, UpdatedAt: rec.UpdatedAt, LandedRowID: rec.LandedRowID, LandedAt: rec.LandedAt,
 		})

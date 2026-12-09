@@ -39,12 +39,12 @@ from Chat.
 | Status | When |
 |---|---|
 | 202 | queued, or already queued under this `client_id`. Body: `send_id`, `client_id`, `state`, `final`, `reason`, `created` and a `warning` when the worker could not start |
-| 400 | bad JSON, empty text, text over 32 KiB, `client_id` not 8 to 64 of `[A-Za-z0-9_-]` |
+| 400 | bad JSON, text with no printable character (only spaces or control characters, which the tmux layer strips before typing), text over 32 KiB, `client_id` not 8 to 64 of `[A-Za-z0-9_-]` |
 | 401 | missing or wrong token |
 | 403 | `--read-only` (`READ_ONLY`), mutations off (`MUTATIONS_DISABLED`), cross-origin or missing origin with a token (`CROSS_ORIGIN_BLOCKED`) |
 | 404 | unknown session |
-| 409 | the session is not running and nothing is queued under this `client_id` yet |
-| 429 | the mutation rate limit |
+| 409 | the session is not running and nothing is queued under this `client_id` yet (`SESSION_NOT_RUNNING`), or it has no prompt to type into, the check `session send` makes first (`PROMPT_UNDELIVERABLE`) |
+| 429 | the mutation rate limit, or 5 web sends to this session are not final yet (`RATE_LIMITED`) |
 
 The record matches `session send --queue`: sender `web`, the default 30 minute
 retry budget and `require_input_prompt`. It also sets `ignore_budget`. Every
@@ -58,8 +58,10 @@ composer ties a `client_id` to its text and makes a new one when the text
 changes.
 
 `GET /api/sessions/{id}/send-status` answers `{"sends": [...]}`, oldest first:
-every unfinished send of the session and its last 20 finished ones. Each has
-`send_id`, `client_id` (web sends only), `sender`, `state`, `final`,
+every unfinished web send of the session and its last 20 finished ones. Sends
+from the CLI or a conductor are left out, so the composer never shows their
+text. It checks the session exists with one lookup and does not load every
+session. Each has `send_id`, `client_id`, `sender`, `state`, `final`,
 `settled`, `message`, `reason`, `created_at`, `updated_at`, `landed_row_id`
 and `landed_at`. Like `session send-status`, a read that finds an unfinished
 send starts the session's worker again, at most once per 10 seconds per
