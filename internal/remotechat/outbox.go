@@ -140,10 +140,10 @@ func (s *Store) load(id string) (*Intent, error) {
 	}
 	var in Intent
 	if err := json.Unmarshal(b, &in); err != nil {
-		return nil, fmt.Errorf("remotechat: parse intent %s: %w", id, err)
+		return nil, fmt.Errorf("remotechat: parse intent %s: %v: %w", id, err, errCorrupt)
 	}
 	if in.ID != id {
-		return nil, fmt.Errorf("remotechat: intent file %s names %q", id, in.ID)
+		return nil, fmt.Errorf("remotechat: intent file %s names %q: %w", id, in.ID, errCorrupt)
 	}
 	return &in, nil
 }
@@ -214,10 +214,26 @@ func (s *Store) Add(text string) (*Intent, error) {
 }
 
 // Get returns intent id.
-func (s *Store) Get(id string) (*Intent, error) { return s.load(id) }
+func (s *Store) Get(id string) (*Intent, error) {
+	if err := s.checkTree(); err != nil {
+		return nil, err
+	}
+	return s.load(id)
+}
 
-// List returns every intent, oldest first.
+// List returns every intent, oldest first. A corrupt intent file (one that
+// will never parse) is skipped; any other read error fails the list, so a
+// passing error never lets a later message overtake an earlier one.
 func (s *Store) List() ([]Intent, error) {
+	if err := s.checkTree(); err != nil {
+		return nil, err
+	}
+	return s.list(false)
+}
+
+// list is List; quarantine (lock held) renames a corrupt intent file to
+// <id>.json.corrupt, kept for the user, so it stops being read.
+func (s *Store) list(quarantine bool) ([]Intent, error) {
 	entries, err := os.ReadDir(filepath.Join(s.dir, "outbox"))
 	if err != nil {
 		return nil, fmt.Errorf("remotechat: list the outbox: %w", err)
@@ -232,10 +248,18 @@ func (s *Store) List() ([]Intent, error) {
 		if errors.Is(err, ErrNotFound) {
 			continue // removed between ReadDir and the read
 		}
-		if err != nil {
-			// One unreadable file must not stop the rest of the outbox.
-			chatLog.Warn("remotechat_intent_unreadable", slog.String("id", id), slog.String("error", err.Error()))
+		if errors.Is(err, errCorrupt) {
+			// One corrupt file must not stop the rest of the outbox.
+			if quarantine {
+				p, _ := s.intentPath(id)
+				if rerr := os.Rename(p, p+".corrupt"); rerr == nil {
+					chatLog.Warn("remotechat_intent_quarantined", slog.String("id", id), slog.String("error", err.Error()))
+				}
+			}
 			continue
+		}
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, *in)
 	}
@@ -418,8 +442,9 @@ func (s *Store) ClaimNext(owner string, lease time.Duration) (*Intent, error) {
 	return nil, nil
 }
 
-// listLocked is List for a caller that holds the lock.
-func (s *Store) listLocked() ([]Intent, error) { return s.List() }
+// listLocked is List for a caller that holds the lock (which checked the
+// tree); corrupt files are set aside.
+func (s *Store) listLocked() ([]Intent, error) { return s.list(true) }
 
 // Release ends owner's claim without a send_id. maybeSent says whether
 // the remote may have received the send (the call failed on the link or
@@ -484,8 +509,9 @@ func (s *Store) Mirror(id string, st RemoteStatus) (*Intent, error) {
 			return errUnchanged
 		}
 		before := *in
-		in.RemoteState, in.Verdict, in.Reason = st.State, st.Verdict, st.Reason
-		if st.LandedRowID != "" {
+		in.RemoteState = cutText(st.State, 64)
+		in.Verdict, in.Reason = cutText(st.Verdict, maxRemoteText), cutText(st.Reason, maxRemoteText)
+		if st.LandedRowID != "" && len(st.LandedRowID) <= 512 {
 			in.LandedRowID = st.LandedRowID
 		}
 		if *in == before {

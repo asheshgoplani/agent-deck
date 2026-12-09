@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 )
@@ -165,6 +166,8 @@ func (s *Store) checkTree() error {
 // lock takes the chat's exclusive flock. Every write and every
 // read-modify-write holds it, so two TUIs never interleave.
 func (s *Store) lock() (func(), error) {
+	// Checked before the lock file is created and again once the lock is
+	// held, so neither the lock nor a write lands in a swapped directory.
 	if err := s.checkTree(); err != nil {
 		return nil, err
 	}
@@ -180,10 +183,15 @@ func (s *Store) lock() (func(), error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("remotechat: lock the chat: %w", err)
 	}
-	return func() {
+	unlock := func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
-	}, nil
+	}
+	if err := s.checkTree(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 // readFile reads a regular store file without following a symlink, bounded
@@ -199,14 +207,14 @@ func readFile(path string) ([]byte, error) {
 	}
 	defer f.Close()
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("remotechat: %s is not a regular file", filepath.Base(path))
+		return nil, fmt.Errorf("remotechat: %s is not a regular file: %w", filepath.Base(path), errCorrupt)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("remotechat: read %s: %w", filepath.Base(path), err)
 	}
 	if len(b) > maxFileBytes {
-		return nil, fmt.Errorf("remotechat: %s is larger than %d bytes", filepath.Base(path), maxFileBytes)
+		return nil, fmt.Errorf("remotechat: %s is larger than %d bytes: %w", filepath.Base(path), maxFileBytes, errCorrupt)
 	}
 	return b, nil
 }
@@ -253,3 +261,27 @@ func (s *Store) SaveDraft(text string) error {
 	}
 	return writeFile(path, []byte(text))
 }
+
+// errCorrupt marks a store file that will never read back: not a regular
+// file, too large, or not parseable. Unlike an I/O error it does not pass.
+var errCorrupt = errors.New("corrupt")
+
+// cutText bounds s to max bytes without splitting a rune.
+func cutText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// maxRemoteText bounds each text field the outbox mirrors from the remote
+// (reason, verdict), so an intent file stays small and readable.
+const maxRemoteText = 4 << 10
+
+// maxRowBytes bounds one cached row; a larger row keeps its id, kind and
+// ts but loses its body (truncated: true).
+const maxRowBytes = 1 << 20

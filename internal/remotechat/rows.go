@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"time"
 )
 
 // DefaultMaxRows is how many rows the cache keeps when WithMaxRows is not
@@ -25,8 +26,10 @@ const cacheFile = "cache.jsonl"
 // bytes; the web route accepts up to 64 KiB).
 const maxCursorBytes = 64 << 10
 
-// cursorRE is the base64url alphabet `recall` cursors use. A stored cursor
-// rides on the remote command line later, so nothing else is kept.
+// validCursor accepts the base64url alphabet `recall` cursors use. A
+// stored cursor rides on the remote command line later, so nothing else is
+// kept. base64url allows a leading '-': pass a cursor only inline in its
+// flag (--after=<cursor>, --since=<cursor>), never as its own argument.
 func validCursor(c string) bool {
 	if c == "" || len(c) > maxCursorBytes {
 		return false
@@ -56,9 +59,10 @@ func (r row) id() string {
 // FramesPage (Ops). Reset replaces the cache instead of extending it (a
 // first read, or after resync_required).
 //
-// A timeline page applies its Updates and Removed (changes to rows the
-// cache already holds) before its new Turns; Ops then apply one by one in
-// stream order, as the follow contract says.
+// A timeline page applies its Turns, then Updates, then Removed (as the web
+// client does); Ops then apply one by one in stream order. A row an update
+// moves (`queued:false` with a ts) goes to its ts position, so the result
+// does not depend on that order and replaying a batch is harmless.
 type Page struct {
 	Turns   []json.RawMessage
 	Updates []json.RawMessage
@@ -237,6 +241,11 @@ func (s *Store) Apply(p Page) error {
 func mergeRows(rows []row, p Page) ([]row, error) {
 	c := &rowSet{rows: rows}
 	c.reindex()
+	for _, raw := range p.Turns {
+		if err := c.put(raw); err != nil {
+			return nil, err
+		}
+	}
 	for _, raw := range p.Updates {
 		if err := c.update(raw); err != nil {
 			return nil, err
@@ -244,11 +253,6 @@ func mergeRows(rows []row, p Page) ([]row, error) {
 	}
 	for _, id := range p.Removed {
 		c.remove(id)
-	}
-	for _, raw := range p.Turns {
-		if err := c.put(raw); err != nil {
-			return nil, err
-		}
 	}
 	for _, op := range p.Ops {
 		var err error
@@ -290,6 +294,7 @@ func (c *rowSet) put(raw json.RawMessage) error {
 	if id == "" {
 		return nil
 	}
+	r = boundRow(r, len(raw))
 	if i, ok := c.index[id]; ok {
 		c.rows[i] = r
 		return nil
@@ -311,12 +316,60 @@ func (c *rowSet) update(raw json.RawMessage) error {
 		return nil
 	}
 	merged, move := mergeRow(c.rows[i], u)
+	if b, err := json.Marshal(merged); err == nil {
+		merged = boundRow(merged, len(b))
+	}
 	c.rows[i] = merged
 	if move {
-		c.rows = append(append(c.rows[:i:i], c.rows[i+1:]...), merged)
+		rest := append(c.rows[:i:i], c.rows[i+1:]...)
+		at := insertAt(rest, rowTime(merged))
+		c.rows = append(append(append(make([]row, 0, len(rest)+1), rest[:at]...), merged), rest[at:]...)
 		c.reindex()
 	}
 	return nil
+}
+
+// rowTime is a row's ts, zero when it has none.
+func rowTime(r row) time.Time {
+	var ts string
+	if json.Unmarshal(r["ts"], &ts) != nil {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// insertAt is where a moved row with time t goes: after the last row whose
+// ts is not after t, or at the end when t is zero or no row qualifies.
+func insertAt(rows []row, t time.Time) int {
+	if t.IsZero() {
+		return len(rows)
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rt := rowTime(rows[i]); !rt.IsZero() && !rt.After(t) {
+			return i + 1
+		}
+	}
+	return len(rows)
+}
+
+// boundRow keeps a row of size bytes within maxRowBytes: a larger row keeps
+// its id, kind, ts and flags, loses its text and children, and is marked
+// truncated, so one huge row never pushes the whole history out.
+func boundRow(r row, size int) row {
+	if size <= maxRowBytes {
+		return r
+	}
+	out := row{"truncated": json.RawMessage("true")}
+	for _, k := range []string{"id", "kind", "ts", "queued", "finished", "is_error", "tool_id", "raw_type"} {
+		if v, ok := r[k]; ok && len(v) <= 1024 {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func (c *rowSet) remove(id string) {
@@ -355,6 +408,14 @@ func mergeRow(r, u row) (row, bool) {
 	return out, hasTS && string(bytes.TrimSpace(u["queued"])) == "false"
 }
 
+// trimmed reports a landed intent written before the oldest cached row:
+// its row was in the cache once and was dropped. A landed intent whose row
+// simply has not arrived yet is newer than that and stays shown.
+func trimmed(oldest time.Time, in Intent) bool {
+	created := parseStamp(in.CreatedAt)
+	return !oldest.IsZero() && !created.IsZero() && created.Before(oldest)
+}
+
 // ClearCache drops the cached rows and the cursor. Drafts and the outbox
 // stay: they hold what the user wrote.
 func (s *Store) ClearCache() error {
@@ -379,8 +440,8 @@ type Message struct {
 // order, with an intent attached to the row it landed as (LandedRowID), and
 // the intents not shown as a row yet after them, oldest first. A pending
 // intent and its landed row are therefore one message, never two. A landed
-// intent whose row is not among rows (trimmed from the cache) is left out
-// when rows is not empty: it is history, not something still on its way.
+// intent written before the oldest cached row (its row was trimmed) is left
+// out: it is history, not something still on its way.
 func Merge(rows []json.RawMessage, intents []Intent) []Message {
 	byRow := map[string]*Intent{}
 	for i := range intents {
@@ -402,6 +463,13 @@ func Merge(rows []json.RawMessage, intents []Intent) []Message {
 		}
 		out = append(out, m)
 	}
+	var oldest time.Time
+	if len(rows) > 0 {
+		var r row
+		if json.Unmarshal(rows[0], &r) == nil {
+			oldest = rowTime(r)
+		}
+	}
 	pending := append([]Intent(nil), intents...)
 	sortIntents(pending)
 	for i := range pending {
@@ -409,7 +477,7 @@ func Merge(rows []json.RawMessage, intents []Intent) []Message {
 			continue
 		}
 		in := pending[i]
-		if len(rows) > 0 && in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" {
+		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(oldest, in) {
 			continue
 		}
 		out = append(out, Message{Intent: &in})

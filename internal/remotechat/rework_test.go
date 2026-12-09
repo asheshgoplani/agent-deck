@@ -37,14 +37,14 @@ func TestApplyKeepsFrameOrder(t *testing.T) {
 	}
 }
 
-// Review F1: in a timeline page, updates to earlier rows apply before the
-// new rows.
+// Review F1: in a timeline page, an absorbed message lands at its ts, before
+// a later new row of the same page.
 func TestApplyTimelineUpdatesBeforeNewRows(t *testing.T) {
 	s, _ := openTest(t)
-	if err := s.Apply(Page{Turns: raws(`{"id":"u1","kind":"user"}`, `{"id":"q1","kind":"user","queued":true}`)}); err != nil {
+	if err := s.Apply(Page{Turns: raws(`{"id":"u1","kind":"user","ts":"2026-12-09T12:00:00Z"}`, `{"id":"q1","kind":"user","queued":true,"ts":"2026-12-09T12:00:01Z"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Apply(Page{Turns: raws(`{"id":"a2","kind":"assistant"}`), Updates: raws(`{"id":"q1","queued":false,"ts":"2026-12-09T12:00:05Z"}`)}); err != nil {
+	if err := s.Apply(Page{Turns: raws(`{"id":"a2","kind":"assistant","ts":"2026-12-09T12:00:09Z"}`), Updates: raws(`{"id":"q1","queued":false,"ts":"2026-12-09T12:00:05Z"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids(rawRows(t, s)); got != "u1,q1,a2" {
@@ -56,9 +56,9 @@ func TestApplyTimelineUpdatesBeforeNewRows(t *testing.T) {
 // writes a file it then refuses to read.
 func TestApplyBoundsCacheBytes(t *testing.T) {
 	s, _ := openTest(t)
-	big := strings.Repeat("x", 9<<20)
+	big := strings.Repeat("x", 1000<<10) // under maxRowBytes, so kept whole
 	var turns []json.RawMessage
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 40; i++ {
 		turns = append(turns, json.RawMessage(fmt.Sprintf(`{"id":"r%d","kind":"user","body":%q}`, i, big)))
 	}
 	if err := s.Apply(Page{Cursor: "c1", Turns: turns}); err != nil {
@@ -68,7 +68,7 @@ func TestApplyBoundsCacheBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Rows after a large Apply: %v", err)
 	}
-	if len(rows) == 0 || len(rows) == 8 || cursor != "c1" {
+	if len(rows) == 0 || len(rows) == 40 || cursor != "c1" {
 		t.Fatalf("%d rows, cursor %q; want the newest that fit", len(rows), cursor)
 	}
 	if err := s.Apply(Page{Turns: raws(`{"id":"n","kind":"user"}`)}); err != nil {
@@ -135,7 +135,7 @@ func TestMergeHidesLandedIntentWithoutItsRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	intents, _ := s.List()
-	msgs := Merge(raws(`{"id":"newer","kind":"assistant"}`), intents)
+	msgs := Merge(raws(`{"id":"newer","kind":"assistant","ts":"2026-12-09T13:00:00Z"}`), intents)
 	if len(msgs) != 1 || msgs[0].Intent != nil {
 		t.Fatalf("messages = %+v, want only the row", msgs)
 	}

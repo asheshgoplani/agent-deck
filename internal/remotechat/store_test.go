@@ -519,10 +519,10 @@ func TestApplyMergesByID(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := rawRows(t, s)
-	// Updates and removals (to rows already held) apply before new rows:
-	// q1 was absorbed before a2 was written.
-	if got := ids(rows); got != "t1,a1,q1,a2" {
-		t.Fatalf("order = %s, want t1,a1,q1,a2", got)
+	// Without row timestamps a moved row goes to the end
+	// (TestMovedRowGoesToItsTimestamp covers the ts placement).
+	if got := ids(rows); got != "t1,a1,a2,q1" {
+		t.Fatalf("order = %s, want t1,a1,a2,q1", got)
 	}
 	t1 := rows[0]
 	if t1["finished"] != true || t1["x_future"] != float64(1) {
