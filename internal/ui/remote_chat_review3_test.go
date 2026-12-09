@@ -65,7 +65,7 @@ func TestRemoteChat_EditDuringShortClaimStaysOpen(t *testing.T) {
 	if _, err := store.Release(in.ID, "other-tui", false); err != nil {
 		t.Fatal(err)
 	}
-	h, _ = pressChat(t, h, "enter")
+	_, _ = pressChat(t, h, "enter")
 	intents, _ := store.List()
 	if len(intents) != 1 || intents[0].Text != "first fixed" {
 		t.Fatalf("after the claim ended: %+v, want one message %q", intents, "first fixed")
