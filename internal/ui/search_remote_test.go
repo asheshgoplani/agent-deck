@@ -387,6 +387,113 @@ func TestSearchRemote_UnchangedRefillKeepsStandIns(t *testing.T) {
 	}
 }
 
+// A poll that drops the selected remote session while `/` is open leaves
+// the cursor at its index, moved up when it was the last result, and Enter
+// then lands on the result shown there, never on the gone session's row.
+func TestSearchRemote_RefillDropsSelectedFallsBackToIndex(t *testing.T) {
+	tests := []struct {
+		name string
+		pick func(n int) int // index of the result to select and drop
+	}{
+		{"middle result", func(n int) int { return 1 }},
+		{"last result", func(n int) int { return n - 1 }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := buildSearchRemoteHome(t, true)
+			openSearch(h, "-1")
+			ids := searchResultIDs(h.search)
+			if len(ids) < 3 {
+				t.Fatalf("precondition: want at least 3 results, got %v", ids)
+			}
+			for _, id := range ids {
+				if !strings.HasPrefix(id, "dev/") {
+					t.Fatalf("precondition: want only remote results, got %v", ids)
+				}
+			}
+			idx := tt.pick(len(ids))
+			dropped := ids[idx]
+			selectSearchResult(t, h.search, dropped)
+
+			var fetched []session.RemoteSessionInfo
+			for _, rs := range remoteFocusSessions() {
+				if "dev/"+rs.ID != dropped {
+					rs.RemoteName = "dev"
+					fetched = append(fetched, rs)
+				}
+			}
+			h.applyRemoteFetch(remoteSessionsFetchedMsg{sessions: map[string][]session.RemoteSessionInfo{"dev": fetched}})
+
+			got := searchResultIDs(h.search)
+			if len(got) != len(ids)-1 {
+				t.Fatalf("results %v after dropping %s from %v", got, dropped, ids)
+			}
+			want := min(idx, len(got)-1)
+			if h.search.cursor != want {
+				t.Fatalf("cursor %d after dropping %s (results %v), want %d", h.search.cursor, dropped, got, want)
+			}
+			wantID := got[want]
+			if wantID == dropped {
+				t.Fatalf("dropped %s still selected", dropped)
+			}
+
+			h.handleSearchKey(tea.KeyMsg{Type: tea.KeyEnter})
+			if h.err != nil {
+				t.Fatalf("unexpected error: %v", h.err)
+			}
+			if got := cursorRemoteID(h); got != wantID {
+				t.Fatalf("Enter landed on %q, want %s", got, wantID)
+			}
+		})
+	}
+}
+
+// After a poll that changed nothing the search uses was skipped, a poll that
+// changes a field it does use (the title) still rebuilds the stand-ins: the
+// new title is what the overlay shows and what the query matches.
+func TestSearchRemote_ChangedRefillAfterSkipRebuilds(t *testing.T) {
+	h := buildSearchRemoteHome(t, true)
+	openSearch(h, "")
+	selectSearchResult(t, h.search, "dev/api-1")
+	before := append([]*session.Instance(nil), h.search.results...)
+
+	poll := func(edit func(rs *session.RemoteSessionInfo)) {
+		fetched := remoteFocusSessions()
+		for i := range fetched {
+			fetched[i].RemoteName = "dev"
+			if fetched[i].ID == "api-1" {
+				edit(&fetched[i])
+			}
+		}
+		h.applyRemoteFetch(remoteSessionsFetchedMsg{sessions: map[string][]session.RemoteSessionInfo{"dev": fetched}})
+	}
+
+	poll(func(rs *session.RemoteSessionInfo) { rs.CreatedAt = "2026-01-01T00:00:00Z" })
+	for i, r := range h.search.results {
+		if i >= len(before) || r != before[i] {
+			t.Fatalf("precondition: unchanged poll rebuilt result %d (%s)", i, r.ID)
+		}
+	}
+
+	poll(func(rs *session.RemoteSessionInfo) { rs.Title = "api-renamed" })
+	if _, rs, ok := h.search.SelectedRemote(); !ok || rs.ID != "api-1" || rs.Title != "api-renamed" {
+		t.Fatalf("selected %+v (remote %v), want api-1 titled api-renamed", rs, ok)
+	}
+	if r := h.search.results[h.search.cursor]; r.Title != "api-renamed" {
+		t.Fatalf("selected stand-in titled %q, want api-renamed", r.Title)
+	}
+	h.search.SetSize(120, 40)
+	if view := stripAnsi(h.search.View()); !strings.Contains(view, "api-renamed") {
+		t.Fatalf("renamed title not shown:\n%s", view)
+	}
+
+	h.search.input.SetValue("renamed")
+	h.search.updateResults()
+	if got := searchResultIDs(h.search); strings.Join(got, ",") != "dev/api-1" {
+		t.Fatalf("query renamed found %v, want dev/api-1", got)
+	}
+}
+
 // Remote stand-ins exist only while the overlay is open: a reload with it
 // closed builds none, and the first reload after closing it drops the last
 // opening's (Hide itself keeps them, and every opening rebuilds them).
