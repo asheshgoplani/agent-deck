@@ -143,12 +143,12 @@ func TestFilterBarShowsActiveSortMode(t *testing.T) {
 	session.SetGroupSortMode(session.GroupSortCreation)
 	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
 
+	// Manual is the default and adds nothing to the bar: the line stays exactly
+	// as it was for users who never press the key (and the visualcheck goldens
+	// stay valid).
 	bar := stripAnsi(home.renderFilterBar())
-	if strings.Contains(bar, "sort") && !strings.Contains(bar, "alt+s") {
-		t.Fatalf("manual mode hint should carry the key: %q", bar)
-	}
-	if strings.Contains(bar, "longest waiting") {
-		t.Fatalf("manual mode must not name another mode: %q", bar)
+	if strings.Contains(bar, "longest waiting") || strings.Contains(bar, "alt+s") {
+		t.Fatalf("manual mode must not add a sort segment: %q", bar)
 	}
 
 	session.SetGroupSortMode(session.GroupSortAttention)

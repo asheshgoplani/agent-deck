@@ -2860,9 +2860,5 @@ func (h *Home) renderFilterBarHint() []string {
 		segs = append(segs, mark(timeFilterKey, false)+dim.Render(" time"))
 	}
 
-	// Sort hint, only while the default manual order is active.
-	if sortMode == session.GroupSortCreation {
-		segs = append(segs, mark(sortKey, false)+dim.Render(" sort"))
-	}
 	return segs
 }
