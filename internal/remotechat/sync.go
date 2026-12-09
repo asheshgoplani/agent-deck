@@ -276,9 +276,17 @@ func (e *Engine) report(rows bool, err error, transport bool) {
 	if err != nil {
 		// Remote text: no terminal controls, bounded, before it can reach
 		// a status line.
-		msg = runewidth.Truncate(termtext.CleanField(err.Error()), maxStatusErr, "…")
+		msg = termtext.CleanField(err.Error())
+		// Zero-width runes have no display width: bound the runes first.
+		if r := []rune(msg); len(r) > 2*maxStatusErr {
+			msg = string(r[:2*maxStatusErr])
+		}
+		msg = runewidth.Truncate(msg, maxStatusErr, "…")
 	}
 	old := errors.Is(err, ErrUnsupported)
+	if old {
+		msg = "" // told by Status.Unsupported, not as an error line
+	}
 	if rows {
 		e.rowsErr, e.rowsDown, e.rowsOld = msg, err != nil && transport, old
 		if err == nil {

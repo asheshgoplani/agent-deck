@@ -327,7 +327,7 @@ func TestEngineUnsupportedRemoteKeepsIntent(t *testing.T) {
 	s, e := startTest(t, f)
 	in, _ := s.Add("x")
 	e.Kick()
-	waitFor(t, "error shown", func() bool { return strings.Contains(e.Status().Err, "too old") })
+	waitFor(t, "old remote shown", func() bool { return e.Status().Unsupported })
 	if st := e.Status(); st.Offline {
 		t.Fatalf("an old remote is not offline: %+v", st)
 	}

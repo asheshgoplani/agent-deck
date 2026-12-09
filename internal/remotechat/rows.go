@@ -135,8 +135,11 @@ func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 	if err := s.checkTree(); err != nil {
 		return nil, "", time.Time{}, err
 	}
-	// An unchanged file is not decoded again: an atomic rename makes every
-	// write a new file, so the same file, size and time mean the same rows.
+	// An unchanged file is not decoded again. This process's own writes
+	// drop the memo; another process's write is an atomic rename, told
+	// apart by file identity, size and modification time. A file system
+	// can reuse an inode, so a write by another TUI that keeps the size
+	// within the same time tick can be missed until the next change.
 	fi, statErr := os.Lstat(filepath.Join(s.dir, cacheFile))
 	s.memoMu.Lock()
 	defer s.memoMu.Unlock()

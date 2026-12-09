@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -30,9 +31,9 @@ type remoteChatState struct {
 	mu      sync.Mutex
 	engines map[remotechat.Key]*remoteChatEntry
 	closing sync.WaitGroup
-	// attachResume ends the pause taken for a Terminal attach (see
+	// attachEngines are the engines paused for a Terminal attach (see
 	// pauseRemoteChatForAttach).
-	attachResume func()
+	attachEngines []*remotechat.Engine
 	// shut is set by closeRemoteChats: no engine starts after it.
 	shut bool
 }
@@ -214,38 +215,37 @@ func (h *Home) remoteChatEngines(remoteName, sessionID string) []*remotechat.Eng
 // session while this TUI attaches it in Terminal, so a queued message is
 // never typed into the pane the user is typing in. endRemoteChatAttachPause
 // (the attach's exit) resumes them.
+// setChatEnginePaused pauses or resumes one engine (a seam for tests).
+var setChatEnginePaused = func(e *remotechat.Engine, p bool) { e.SetPaused(p) }
+
 func (h *Home) pauseRemoteChatForAttach(remoteName, sessionID string) {
-	// End an earlier pause first: resuming it after pausing again would
-	// un-pause the same engines when both name this session.
-	h.endRemoteChatAttachPause()
 	engines := h.remoteChatEngines(remoteName, sessionID)
 	for _, e := range engines {
-		e.SetPaused(true)
+		setChatEnginePaused(e, true)
 	}
-	var once sync.Once
-	resume := func() {
-		once.Do(func() {
-			for _, e := range engines {
-				e.SetPaused(false)
-			}
-		})
-	}
+	// End an earlier pause, except for the engines paused again here: a
+	// resume in between would let them send for a moment.
 	rc := &h.remoteChat
 	rc.mu.Lock()
-	rc.attachResume = resume
+	prev := rc.attachEngines
+	rc.attachEngines = engines
 	rc.mu.Unlock()
+	for _, e := range prev {
+		if !slices.Contains(engines, e) {
+			setChatEnginePaused(e, false)
+		}
+	}
 }
 
-// endRemoteChatAttachPause resumes what pauseRemoteChatForAttach held.
-// Safe to call more than once and from the attach's exec goroutine.
+// endRemoteChatAttachPause ends the pause pauseRemoteChatForAttach took.
 func (h *Home) endRemoteChatAttachPause() {
 	rc := &h.remoteChat
 	rc.mu.Lock()
-	resume := rc.attachResume
-	rc.attachResume = nil
+	engines := rc.attachEngines
+	rc.attachEngines = nil
 	rc.mu.Unlock()
-	if resume != nil {
-		resume()
+	for _, e := range engines {
+		setChatEnginePaused(e, false)
 	}
 }
 
