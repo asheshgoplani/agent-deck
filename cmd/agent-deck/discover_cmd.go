@@ -9,10 +9,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"al.essio.dev/pkg/shellescape"
 
@@ -21,23 +24,26 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
+	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
 // discoverUsage is the whole `agent-deck discover --help` text. It is
 // pinned by testdata/goldens/help_discover.golden and docs/reference/cli.md.
 const discoverUsage = `Usage: agent-deck discover [--json] [--days N] [--limit N]
 
-List what you could bring into Agent Deck: live tmux sessions this profile
-does not track, and your most recent conversations of Claude Code, Codex,
-Gemini, OpenCode, pi and Hermes. Strictly read-only: nothing is imported,
-started or written (no state.db, no recall index, no new files), and tmux
-is only queried.
+List what you could bring into Agent Deck: live tmux sessions no profile
+tracks, and your most recent conversations of Claude Code, Codex, Gemini,
+OpenCode, pi and Hermes. Strictly read-only: nothing is imported, started
+or written (no state.db, no recall index, no new files; SQLite stores are
+opened so that no -wal/-shm file is created), and tmux is only queried.
 
 Recent conversations come from the same transcript locations the recall
-index reads. Only a few hundred KiB of each transcript is read, enough for
-its title and working directory. Left out: conversations this profile
-already tracks (by harness session id), subagent and sidechain transcripts,
-and anything that is, or resolves through a symlink to, a path outside
+index reads. Each transcript is read only up to 256 KiB (and 2 s), enough
+for its title and working directory; a Hermes message row is read whole.
+FIFOs and other non-regular files are never opened. Left out: conversations
+any profile already tracks (by harness session id), agent-deck's own pi
+sessions, subagent and sidechain transcripts, and every file (transcript,
+database, index) that is, or resolves through a symlink to, a path outside
 $HOME. Sorted by last activity, newest first.
 
 Flags:
@@ -45,21 +51,25 @@ Flags:
   --days N      only conversations active in the last N days (1-90, default 14)
   --limit N     at most N recent conversations (1-200, default 25)
 
-JSON fields:
-  tmux[]        live tmux sessions not tracked by this profile
+JSON fields (every string is display-safe: escape sequences, control, C1,
+bidi and invisible characters are removed):
+  tmux[]        live tmux sessions not tracked by any profile
     name          tmux session name
     cwd           working directory of its active pane
     command       command running in its active pane
     created       when the session was created (RFC3339)
     agent_deck    true for an agentdeck_* session no profile entry points at
-  recent[]      recent conversations not tracked by this profile
+  recent[]      recent conversations not tracked by any profile
     harness       claude, codex, gemini, opencode, pi or hermes
     native_id     the harness's own conversation id
-    title         sanitized title (or first prompt), at most 80 columns
+    title         title (or first prompt), secrets redacted, at most 80 columns
     cwd           working directory the conversation ran in ("" if unknown)
     last_active   last write to the transcript (RFC3339)
-    resume_hint   a shell command that resumes it, e.g. "claude --resume <id>"
-                  ("" when the harness has no resume-by-id command)
+    resume_hint   a shell command that resumes it, such as
+                  "cd -- /path && claude --resume <id>"; "" when the harness
+                  has no resume-by-id command (gemini, pi) or when the id or a
+                  path in it is unsafe (option-shaped, relative, or holding a
+                  control or invisible character)
     transcript    the transcript file (or database#id for Hermes)
 
 Examples:
@@ -182,7 +192,7 @@ func runDiscover(ctx context.Context, w io.Writer, profile string, opts discover
 	if err != nil {
 		return fmt.Errorf("resolving profile: %w", err)
 	}
-	ids, names, err := discoverTracked(resolved)
+	ids, names, err := discoverTrackedAll(resolved)
 	if err != nil {
 		return err
 	}
@@ -193,6 +203,7 @@ func runDiscover(ctx context.Context, w io.Writer, profile string, opts discover
 	}
 	for _, s := range live {
 		if !names[s.Name] {
+			s.Name, s.CWD, s.Command = discoverCleanField(s.Name), discoverCleanField(s.CWD), discoverCleanField(s.Command)
 			rep.Tmux = append(rep.Tmux, s)
 		}
 	}
@@ -205,6 +216,39 @@ func runDiscover(ctx context.Context, w io.Writer, profile string, opts discover
 		return enc.Encode(rep)
 	}
 	return renderDiscover(w, rep, opts)
+}
+
+// discoverTrackedAll returns the harness session ids and tmux names every
+// profile tracks: the selected one must load, another profile that cannot
+// be read is skipped with a warning. A conversation tracked in any profile
+// is not offered for import again.
+func discoverTrackedAll(profile string) (ids, names map[string]bool, err error) {
+	ids, names, err = discoverTracked(profile)
+	if err != nil {
+		return nil, nil, err
+	}
+	others, err := session.ListProfiles()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: listing profiles: %v\n", err)
+		return ids, names, nil
+	}
+	for _, other := range others {
+		if other == profile {
+			continue
+		}
+		oids, onames, err := discoverTracked(other)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+			continue
+		}
+		for id := range oids {
+			ids[id] = true
+		}
+		for n := range onames {
+			names[n] = true
+		}
+	}
+	return ids, names, nil
 }
 
 // discoverTracked returns the harness session ids and tmux names of every
@@ -278,8 +322,23 @@ func discoverRecentConversations(ctx context.Context, tracked map[string]bool, o
 		if rd == nil || !discoverInside(root.Dir, home) {
 			continue
 		}
+		// Every file a reader opens for this root (transcripts, Codex's
+		// projection db and title index, Hermes's state.db) must resolve
+		// inside $HOME.
+		root.Confine = home
+		// agent-deck runs pi with --session-dir <pi home>/agent-deck/<id>:
+		// those are agent-deck's own sessions, never import candidates.
+		piOwn := ""
+		if root.Harness == reader.HarnessPi {
+			if real, err := filepath.EvalSymlinks(root.Dir); err == nil {
+				piOwn = filepath.Join(real, "agent-deck")
+			}
+		}
 		_ = rd.Discover(ctx, []reader.Root{root}, func(ref reader.SourceRef) error {
 			if ref.IsSidechain || ref.MtimeNS < cutoff || tracked[ref.NativeID] {
+				return nil
+			}
+			if piOwn != "" && strings.HasPrefix(ref.Path, piOwn+string(os.PathSeparator)) {
 				return nil
 			}
 			if ref.Ino != 0 {
@@ -364,7 +423,7 @@ func (s *discoverSink) Count(reader.Counter, int64)    {}
 // transcript holds no conversation yet.
 func discoverRead(ctx context.Context, c discoverCandidate) (discoverRecent, bool) {
 	sink := &discoverSink{}
-	_, err := c.rd.Ingest(ctx, c.ref, 0, sink, reader.NewBudget(discoverFileTime, discoverFileBytes))
+	_, err := c.rd.Ingest(ctx, c.ref, 0, sink, reader.NewRecordBudget(discoverFileTime, discoverFileBytes))
 	if err != nil && !errors.Is(err, reader.ErrBudget) && sink.sessions == 0 {
 		return discoverRecent{}, false
 	}
@@ -387,23 +446,60 @@ func discoverRead(ctx context.Context, c discoverCandidate) (discoverRecent, boo
 		LastActive: time.Unix(0, c.ref.MtimeNS).UTC().Format(time.RFC3339),
 		Transcript: c.ref.Path,
 	}
+	// The hint is built from the raw, validated fields; only then are the
+	// fields made display-safe (a cleaned path is no longer the real one).
 	r.ResumeHint = discoverResumeHint(c, r)
+	r.NativeID, r.CWD, r.Transcript = discoverCleanField(r.NativeID), discoverCleanField(r.CWD), discoverCleanField(r.Transcript)
 	return r, true
 }
 
 // discoverCleanTitle makes a title safe and short: escape sequences and
-// control characters go, whitespace runs collapse, and it is cut to
-// discoverTitleMax columns.
+// control characters go, whitespace runs collapse, secret-shaped values
+// are redacted (trace.Scrub, as stats does for its titles), and it is cut
+// to discoverTitleMax columns.
 func discoverCleanTitle(s string) string {
 	s = strings.Join(strings.Fields(termtext.CleanText(s)), " ")
-	return truncateWidth(termtext.CleanField(s), discoverTitleMax)
+	return truncateWidth(discoverCleanField(trace.Scrub(s)), discoverTitleMax)
+}
+
+// discoverCleanField makes one output string display-safe: escape
+// sequences go whole, control, C1, bidi and invisible characters go.
+func discoverCleanField(s string) string {
+	return termtext.CleanField(s)
+}
+
+// discoverIDRE is what a native id must look like to appear in a resume
+// command: no leading '-' (it would be an option), no shell or terminal
+// metacharacter.
+var discoverIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
+// discoverSafePath reports a path that may appear (quoted) in a resume
+// command: absolute, and every rune printable with nothing the display
+// filter would change (no control, C1, bidi or invisible character, no
+// newline).
+func discoverSafePath(p string) bool {
+	if !strings.HasPrefix(p, "/") || !utf8.ValidString(p) || termtext.CleanField(p) != p {
+		return false
+	}
+	for _, r := range p {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // discoverResumeHint is the command that resumes the conversation in its
 // own directory and, when it is not the harness default, its config home.
+// It is "" when any field it would carry is unsafe (discoverIDRE,
+// discoverSafePath): a hint is printed as is and may be pasted into a
+// shell, so it is validated before quoting and never filtered after.
 func discoverResumeHint(c discoverCandidate, r discoverRecent) string {
 	q := shellescape.Quote
 	id := r.NativeID
+	if !discoverIDRE.MatchString(id) || (r.CWD != "" && !discoverSafePath(r.CWD)) {
+		return ""
+	}
 	var cmd, env string
 	switch r.Harness {
 	case reader.HarnessClaude:
@@ -416,23 +512,25 @@ func discoverResumeHint(c discoverCandidate, r discoverRecent) string {
 		cmd = "opencode --session " + q(id)
 	case reader.HarnessHermes:
 		cmd = "hermes --resume " + q(id)
-	case reader.HarnessPi:
-		cmd = "pi --session " + q(c.ref.Path)
 	default:
-		// Gemini's file name is not an id `gemini --resume` accepts.
+		// Gemini's file name is not an id `gemini --resume` accepts, and
+		// pi's resume-by-file flag is not one agent-deck uses or verifies.
 		return ""
+	}
+	if env == "-" {
+		return "" // a config home that cannot be quoted safely
 	}
 	if env != "" {
 		cmd = env + " " + cmd
 	}
 	if r.CWD != "" {
-		cmd = "cd " + q(r.CWD) + " && " + cmd
+		cmd = "cd -- " + q(r.CWD) + " && " + cmd
 	}
 	return cmd
 }
 
 // discoverHomeEnv returns NAME=dir when dir is not ~/<base>, the harness's
-// own default home.
+// own default home, and "-" when dir is not safe to put in a command.
 func discoverHomeEnv(name, dir, base string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || dir == "" {
@@ -440,6 +538,9 @@ func discoverHomeEnv(name, dir, base string) string {
 	}
 	if filepath.Clean(dir) == filepath.Join(home, base) {
 		return ""
+	}
+	if !discoverSafePath(dir) {
+		return "-"
 	}
 	return name + "=" + shellescape.Quote(dir)
 }
@@ -494,7 +595,7 @@ func renderDiscover(w io.Writer, rep discoverReport, opts discoverOptions) error
 	} else {
 		fmt.Fprintln(tw, "  NAME\tCWD\tCOMMAND")
 		for _, s := range rep.Tmux {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", termtext.CleanField(s.Name), termtext.CleanField(s.CWD), termtext.CleanField(s.Command))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", s.Name, s.CWD, s.Command)
 		}
 	}
 	fmt.Fprintln(tw)
@@ -502,24 +603,29 @@ func renderDiscover(w io.Writer, rep discoverReport, opts discoverOptions) error
 	if len(rep.Recent) == 0 {
 		fmt.Fprintln(tw, "  none")
 	} else {
-		fmt.Fprintln(tw, "  HARNESS\tLAST ACTIVE\tCWD\tTITLE")
-		for _, r := range rep.Recent {
+		fmt.Fprintln(tw, "  #\tHARNESS\tLAST ACTIVE\tCWD\tTITLE")
+		for i, r := range rep.Recent {
 			when := r.LastActive
 			if t, err := time.Parse(time.RFC3339, r.LastActive); err == nil {
 				when = t.Local().Format("2006-01-02 15:04")
 			}
-			fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", r.Harness, when, termtext.CleanField(r.CWD), r.Title)
+			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\n", i+1, r.Harness, when, r.CWD, r.Title)
 		}
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	if len(rep.Recent) > 0 {
+		// Hints are printed verbatim: discoverResumeHint only builds one
+		// from validated fields, and filtering a quoted command for display
+		// could remove a quote and change what a paste runs.
 		fmt.Fprintln(w, "\nResume commands:")
-		for _, r := range rep.Recent {
-			if r.ResumeHint != "" {
-				fmt.Fprintf(w, "  %s\n", termtext.CleanField(r.ResumeHint))
+		for i, r := range rep.Recent {
+			hint := r.ResumeHint
+			if hint == "" {
+				hint = "(no safe resume command)"
 			}
+			fmt.Fprintf(w, "  %d  %s\n", i+1, hint)
 		}
 	}
 	fmt.Fprintln(w, "\nNothing was imported. Use --json for machine-readable output.")
