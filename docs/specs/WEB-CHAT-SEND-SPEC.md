@@ -39,7 +39,7 @@ from Chat.
 | Status | When |
 |---|---|
 | 202 | queued, or already queued under this `client_id`. Body: `send_id`, `client_id`, `state`, `final`, `reason`, `created` and a `warning` when the worker could not start |
-| 400 | bad JSON, text with no printable character (only spaces or control characters, which the tmux layer strips before typing), text over 32 KiB, `client_id` not 8 to 64 of `[A-Za-z0-9_-]` |
+| 400 | bad JSON, text with no printable character once the tmux layer strips escape sequences and control characters (`tmux.MessageText`), which would type a bare Enter, text over 32 KiB, `client_id` not 8 to 64 of `[A-Za-z0-9_-]` |
 | 401 | missing or wrong token |
 | 403 | `--read-only` (`READ_ONLY`), mutations off (`MUTATIONS_DISABLED`), cross-origin or missing origin with a token (`CROSS_ORIGIN_BLOCKED`) |
 | 404 | unknown session |

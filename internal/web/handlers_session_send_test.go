@@ -206,6 +206,8 @@ func TestSessionSendRefusals(t *testing.T) {
 		{name: "bad json", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "empty text", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody(" \n\t", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "only control characters", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("\x01\x1b \u200b\n", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "only escape sequences", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("\x1b[201~", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
+		{name: "colours around spaces", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("\x1b[1;32m \x1b[0m\r\n", "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "oversized text", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody(strings.Repeat("x", maxChatSendBytes+1), "client-0001"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "missing client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: `{"text":"hello"}`, origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},
 		{name: "bad client_id", cfg: Config{WebMutations: true}, req: sendTestRequest{body: sendBody("hello", "../../etc"), origin: local}, wantCode: 400, wantErr: ErrCodeBadRequest},

@@ -14,6 +14,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 var sendLog = logging.ForComponent(logging.CompWeb)
@@ -52,11 +53,12 @@ var (
 	chatPromptDeliveryError = func(inst *session.Instance) error { return inst.PromptDeliveryError() }
 )
 
-// hasPrintableChar reports whether text has a character that types something.
-// The tmux layer strips control bytes before typing, so text made only of
-// them and spaces would reach the pane as a bare Enter.
+// hasPrintableChar reports whether text types something. It checks the body
+// the tmux layer types (tmux.MessageText strips escape sequences whole and
+// control bytes), so text made only of those and spaces, which would reach
+// the pane as a bare Enter, is refused.
 func hasPrintableChar(text string) bool {
-	for _, r := range text {
+	for _, r := range tmux.MessageText(text) {
 		if unicode.IsGraphic(r) && !unicode.IsSpace(r) {
 			return true
 		}
@@ -362,7 +364,11 @@ func (s *Server) handleSessionSendStatus(w http.ResponseWriter, r *http.Request,
 	// `session send-status` does, unless the server may not write.
 	if unfinished && !s.cfg.ReadOnly && s.cfg.WebMutations && s.allowStatusWorkerStart(profile+"/"+id, chatStatusNow()) {
 		if err := chatSendWorker(profile, id); err != nil {
-			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", id), slog.String("error", err.Error()))
+			// The id comes from the request path; strip line breaks so it
+			// cannot forge log lines (code-scanning go/log-injection).
+			sendLog.Warn("web_send_worker_start_failed",
+				slog.String("session_id", strings.ReplaceAll(strings.ReplaceAll(logging.SanitizeValue(id), "\n", ""), "\r", "")),
+				slog.String("error", err.Error()))
 		}
 	}
 	keyPrefix := chatSendKeyPrefix + id + ":"
