@@ -1253,6 +1253,11 @@ type uiState struct {
 	ActiveFilterHideStopped bool   `json:"active_filter_hide_stopped,omitempty"`
 	GroupViewMode           int    `json:"group_view_mode,omitempty"`
 	TimeFilterMode          int    `json:"time_filter_mode,omitempty"`
+	// SortMode is the within-group sort mode chosen with the sort key: one of
+	// session.GroupSort* ("creation" when absent). It is a view preference of
+	// this machine, so it lives here rather than in config.toml, and it is
+	// what makes the choice survive a restart without editing the config.
+	SortMode string `json:"sort_mode,omitempty"`
 	// Collapsed remote headers, keyed like Item.Path. Local group folds live in
 	// groupTree, which is persisted separately by saveGroupState; remote groups
 	// are synthetic UI rows and have no home there.
@@ -6992,6 +6997,22 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		h.skipDivider(1)
 		h.syncViewport()
 		h.saveUIState()
+		return h, h.fetchSelectedPreview()
+
+	case defaultHotkeyBindings[hotkeySortOrder]:
+		// Cycle the list's sort mode: manual → longest waiting → newest started
+		// → name → status → manual. The mode is a view preference (ui_state),
+		// so it applies at once to local groups and to every remote's rows
+		// without a reload. Preserve the cursor's row identity across the
+		// reorder, same as the 't' and '*' cycles above.
+		selectedBefore := h.captureSelectedItemIdentity()
+		mode := session.NextGroupSortMode(session.CurrentGroupSortMode())
+		session.SetGroupSortMode(mode)
+		h.rebuildFlatItemsPreservingSelection(selectedBefore)
+		h.skipDivider(1)
+		h.syncViewport()
+		h.saveUIState()
+		h.setNotice("Sort: %s", session.GroupSortModeLabel(mode))
 		return h, h.fetchSelectedPreview()
 
 	case "*":

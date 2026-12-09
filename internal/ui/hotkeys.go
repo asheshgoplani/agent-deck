@@ -27,6 +27,11 @@ const (
 	hotkeyTogglePreview    = "toggle_preview"
 	hotkeyCycleGroupView   = "cycle_group_view"
 	hotkeyCycleTimeFilter  = "cycle_time_filter"
+	// hotkeySortOrder cycles the list's sort mode (manual → longest waiting →
+	// newest started → name → status). Unlike group_sort in config.toml it is a
+	// viewing preference of this machine and lives in ui_state, so pressing it
+	// reorders the list immediately, remote rows included.
+	hotkeySortOrder = "sort_order"
 	hotkeyMarkUnread       = "mark_unread"
 	hotkeyQuickApprove     = "quick_approve"
 	hotkeyPromptSession    = "prompt_session" // #1410: prompt the highlighted session without attaching
@@ -156,6 +161,7 @@ var hotkeyActionOrder = []string{
 	hotkeyTogglePreview,
 	hotkeyCycleGroupView,
 	hotkeyCycleTimeFilter,
+	hotkeySortOrder,
 	hotkeyMarkUnread,
 	hotkeyQuickApprove,
 	hotkeyPromptSession,
@@ -219,6 +225,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyTogglePreview:    "v",
 	hotkeyCycleGroupView:   "t",
 	hotkeyCycleTimeFilter:  "*",
+	hotkeySortOrder:        "alt+s",
 	hotkeyMarkUnread:       "u",
 	hotkeyQuickApprove:     "a",
 	hotkeyPromptSession:    "o",

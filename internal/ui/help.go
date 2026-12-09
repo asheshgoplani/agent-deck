@@ -286,6 +286,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	previewKey := h.key(hotkeyTogglePreview, "v")
 	groupViewKey := h.key(hotkeyCycleGroupView, "t")
 	timeFilterKey := h.key(hotkeyCycleTimeFilter, "*")
+	sortKey := h.key(hotkeySortOrder, "Alt+S")
 	// Opt-in: empty when switch_session is unbound, so the filter drops the row.
 	switchKey := h.key(hotkeySwitchSession, "")
 	// In-attach scrollback pager (#1491). Its trigger is resolved directly (it is
@@ -491,6 +492,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{"/idle", "In search: only idle sessions"},
 				{groupViewKey, "Cycle view: active-on-top / populated-on-top"},
 				{timeFilterKey, "Cycle time filter: today / 3 / 7 / 30 days / all"},
+				{sortKey, "Cycle sort: manual / longest waiting / newest started / name / status (local and remote rows)"},
 			},
 		},
 		{

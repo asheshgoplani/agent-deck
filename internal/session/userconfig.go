@@ -127,9 +127,12 @@ type UserConfig struct {
 
 	// GroupSort controls the order of sessions within a group.
 	//   "creation"   (default) — fixed creation order; honors K/J manual reorder.
+	//   "attention"            — error/waiting/idle tiers, longest-waiting first.
+	//   "started"              — most recently started session first.
 	//   "actionable"           — issue #857 status→recency→Order surfacing.
 	//   "alphabetical"         — issue #2451 title A→Z (case-insensitive)→Order.
-	// Empty or unrecognized values normalize to "creation".
+	// Empty or unrecognized values normalize to "creation". The TUI's sort key
+	// overrides this per machine (ui_state) without touching this file.
 	GroupSort string `toml:"group_sort,omitempty"`
 
 	// SendTransport selects how `agent-deck session send` delivers to a
@@ -2514,14 +2517,11 @@ func (c *UserConfig) GetPushTitle() bool {
 	return *c.PushTitle
 }
 
-// GetGroupSort returns the normalized within-group sort mode: "actionable" or
-// "alphabetical" only when explicitly set, otherwise "creation" (the default).
+// GetGroupSort returns the normalized within-group sort mode. The supported
+// modes are `creation` (default), `attention`, `started`, `alphabetical` and
+// `actionable`; anything else (including an unset key) means `creation`.
 func (c *UserConfig) GetGroupSort() string {
-	switch c.GroupSort {
-	case "actionable", "alphabetical":
-		return c.GroupSort
-	}
-	return "creation"
+	return NormalizeGroupSortMode(c.GroupSort)
 }
 
 // GetSendTransport returns the normalized send transport: "auto" only when

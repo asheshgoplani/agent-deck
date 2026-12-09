@@ -1,0 +1,192 @@
+package session
+
+// Coverage for the attention and started sort modes (the TUI sort key's two
+// new orders), plus the remote-row comparator that keeps fetched rows in the
+// same order as local ones.
+//
+// The properties that matter:
+//   - the OLDEST attention time sorts first inside a tier, so a session waiting
+//     four hours outranks one waiting two (the reason the mode exists);
+//   - an idle session (nothing running) outranks a busy one, and both sit
+//     below error/waiting, and above parked (stopped) sessions;
+//   - pins still win over the mode;
+//   - `started` is newest first;
+//   - a remote row with no timestamps sorts after every row whose time is
+//     known instead of being treated as ancient;
+//   - `creation` leaves the stored Order untouched (the K/J manual order).
+
+import (
+	"testing"
+	"time"
+)
+
+func withSortMode(t *testing.T, mode string) {
+	t.Helper()
+	previous := CurrentGroupSortMode()
+	SetGroupSortMode(mode)
+	t.Cleanup(func() { SetGroupSortMode(previous) })
+}
+
+func sortedInstanceIDs(insts []*Instance) []string {
+	ids := make([]string, len(insts))
+	for i, inst := range insts {
+		ids[i] = inst.ID
+	}
+	return ids
+}
+
+func assertIDs(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestSortInstancesByActionable_AttentionLongestFirst(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	now := time.Now()
+
+	// Order deliberately inverts the wanted output so a regression to the
+	// manual order shows up as a failure rather than a coincidence.
+	idle4h := &Instance{ID: "idle-4h", Title: "idle four hours", GroupPath: "g", Order: 1, Status: StatusIdle}
+	idle4h.ApplyObservedLastActivity(now.Add(-4 * time.Hour))
+	idle2h := &Instance{ID: "idle-2h", Title: "idle two hours", GroupPath: "g", Order: 2, Status: StatusIdle}
+	idle2h.ApplyObservedLastActivity(now.Add(-2 * time.Hour))
+	running := &Instance{ID: "run", Title: "busy", GroupPath: "g", Order: 3, Status: StatusRunning}
+	running.ApplyObservedLastActivity(now.Add(-6 * time.Hour))
+	errSess := &Instance{ID: "err", Title: "broken", GroupPath: "g", Order: 4, Status: StatusError}
+	errSess.ApplyObservedLastActivity(now.Add(-5 * time.Minute))
+	stopped := &Instance{ID: "stop", Title: "parked", GroupPath: "g", Order: 5, Status: StatusStopped}
+	stopped.ApplyObservedLastActivity(now.Add(-9 * time.Hour))
+
+	tree := NewGroupTree([]*Instance{idle4h, idle2h, running, errSess, stopped})
+	got := sortedInstanceIDs(tree.Groups["g"].Sessions)
+	// error first (its tier outranks everything), then the idle pair oldest
+	// first, then the busy session, then the parked one.
+	assertIDs(t, got, "err", "idle-4h", "idle-2h", "run", "stop")
+}
+
+func TestSortInstancesByActionable_AttentionWaitingUsesWaitingStamp(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	now := time.Now()
+
+	// No tmux session in a unit test, so GetWaitingSince falls back to
+	// CreatedAt — the documented last resort. Two waiting sessions with
+	// different creation times must order oldest first.
+	old := &Instance{ID: "wait-old", Title: "waiting old", GroupPath: "g", Order: 2, Status: StatusWaiting, CreatedAt: now.Add(-4 * time.Hour)}
+	recent := &Instance{ID: "wait-new", Title: "waiting new", GroupPath: "g", Order: 1, Status: StatusWaiting, CreatedAt: now.Add(-2 * time.Hour)}
+
+	tree := NewGroupTree([]*Instance{recent, old})
+	assertIDs(t, sortedInstanceIDs(tree.Groups["g"].Sessions), "wait-old", "wait-new")
+}
+
+func TestSortInstancesByActionable_AttentionHonorsPins(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	now := time.Now()
+
+	pinTop := &Instance{ID: "pin", Title: "pinned", GroupPath: "g", Order: 9, Pin: PinTop, Status: StatusStopped}
+	pinTop.ApplyObservedLastActivity(now.Add(-30 * time.Hour))
+	idle := &Instance{ID: "idle", Title: "idle", GroupPath: "g", Order: 1, Status: StatusIdle}
+	idle.ApplyObservedLastActivity(now.Add(-4 * time.Hour))
+
+	tree := NewGroupTree([]*Instance{idle, pinTop})
+	assertIDs(t, sortedInstanceIDs(tree.Groups["g"].Sessions), "pin", "idle")
+}
+
+func TestSortInstancesByActionable_StartedNewestFirst(t *testing.T) {
+	withSortMode(t, GroupSortStarted)
+	now := time.Now()
+
+	oldest := &Instance{ID: "old", Title: "oldest", GroupPath: "g", Order: 1, CreatedAt: now.Add(-48 * time.Hour)}
+	middle := &Instance{ID: "mid", Title: "middle", GroupPath: "g", Order: 2, CreatedAt: now.Add(-5 * time.Hour)}
+	newest := &Instance{ID: "new", Title: "newest", GroupPath: "g", Order: 3, CreatedAt: now.Add(-1 * time.Minute)}
+
+	tree := NewGroupTree([]*Instance{oldest, middle, newest})
+	assertIDs(t, sortedInstanceIDs(tree.Groups["g"].Sessions), "new", "mid", "old")
+}
+
+// Flatten must apply the mode live: the tree is built once (in creation
+// order) and a mode switch only flips the cached mode, exactly what the TUI
+// sort key does.
+func TestFlatten_AppliesSortModeLive(t *testing.T) {
+	withSortMode(t, GroupSortCreation)
+	now := time.Now()
+
+	a := &Instance{ID: "a", Title: "Alpha", GroupPath: "g", Order: 1, Status: StatusIdle}
+	a.ApplyObservedLastActivity(now.Add(-10 * time.Minute))
+	b := &Instance{ID: "b", Title: "Beta", GroupPath: "g", Order: 2, Status: StatusIdle}
+	b.ApplyObservedLastActivity(now.Add(-4 * time.Hour))
+
+	tree := NewGroupTree([]*Instance{a, b})
+	flattenIDs := func() []string {
+		var ids []string
+		for _, item := range tree.Flatten() {
+			if item.Type == ItemTypeSession && item.Session != nil {
+				ids = append(ids, item.Session.ID)
+			}
+		}
+		return ids
+	}
+
+	assertIDs(t, flattenIDs(), "a", "b") // creation order
+
+	SetGroupSortMode(GroupSortAttention)
+	assertIDs(t, flattenIDs(), "b", "a") // longest waiting first, no reload
+
+	SetGroupSortMode(GroupSortAlphabetical)
+	assertIDs(t, flattenIDs(), "a", "b") // Alpha before Beta
+
+	SetGroupSortMode(GroupSortCreation)
+	assertIDs(t, flattenIDs(), "a", "b") // group.Sessions was never mutated
+}
+
+func TestSortRemoteSessionInfos_AttentionLongestWaitingFirst(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	now := time.Now()
+
+	infos := []RemoteSessionInfo{
+		{ID: "idle-2h", Title: "idle two", Status: "idle", LastActivityAt: now.Add(-2 * time.Hour).Format(time.RFC3339Nano), CreatedAt: now.Add(-10 * time.Hour).Format(time.RFC3339Nano)},
+		{ID: "wait-4h", Title: "waiting four", Status: "waiting", WaitingSince: now.Add(-4 * time.Hour).Format(time.RFC3339Nano), CreatedAt: now.Add(-10 * time.Hour).Format(time.RFC3339Nano)},
+		{ID: "idle-4h", Title: "idle four", Status: "idle", LastActivityAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano), CreatedAt: now.Add(-10 * time.Hour).Format(time.RFC3339Nano)},
+		{ID: "no-times", Title: "old remote", Status: "idle"},
+		{ID: "run", Title: "busy", Status: "running", LastActivityAt: now.Add(-8 * time.Hour).Format(time.RFC3339Nano)},
+	}
+	SortRemoteSessionInfos(infos)
+
+	got := make([]string, len(infos))
+	for i := range infos {
+		got[i] = infos[i].ID
+	}
+	assertIDs(t, got, "wait-4h", "idle-4h", "idle-2h", "no-times", "run")
+}
+
+func TestSortRemoteSessionInfos_CreationLeavesOrderAlone(t *testing.T) {
+	withSortMode(t, GroupSortCreation)
+	infos := []RemoteSessionInfo{
+		{ID: "z", Title: "Zulu", Status: "idle"},
+		{ID: "a", Title: "Alpha", Status: "error"},
+	}
+	SortRemoteSessionInfos(infos)
+	assertIDs(t, []string{infos[0].ID, infos[1].ID}, "z", "a")
+}
+
+func TestNextGroupSortMode_CyclesAndWraps(t *testing.T) {
+	want := []string{
+		GroupSortCreation, GroupSortAttention, GroupSortStarted,
+		GroupSortAlphabetical, GroupSortActionable, GroupSortCreation,
+	}
+	mode := GroupSortCreation
+	SetGroupSortMode(mode)
+	for _, wantMode := range want {
+		if got := CurrentGroupSortMode(); got != wantMode {
+			t.Fatalf("mode = %q, want %q", got, wantMode)
+		}
+		mode = NextGroupSortMode(mode)
+		SetGroupSortMode(mode)
+	}
+}

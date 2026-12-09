@@ -1,0 +1,143 @@
+package session
+
+import (
+	"sort"
+	"strings"
+	"time"
+)
+
+// Sorting remote session rows by the same within-group mode the local tree
+// uses.
+//
+// Remote rows are RemoteSessionInfo values fetched over SSH, not Instances, so
+// they cannot be sorted by SortInstancesByActionable. They carry the same
+// three facts the comparator needs, though — status, CreatedAt and
+// WaitingSince/LastActivityAt (see docs in ssh.go) — so one mode switch orders
+// local and remote rows alike. A remote too old to send a timestamp degrades
+// like any other unknown: it sorts after the rows whose time is known, never
+// into the past.
+//
+// The manual overlay (ui.remoteOrder) is the "creation" mode for remote rows:
+// it replays the order the user arranged with K/J, and it is applied by the
+// caller only while the mode is `creation`. Any other mode replaces it — the
+// row order is then a property of the data, not of the overlay.
+
+// remoteTimestamp parses one of a remote row's RFC3339 timestamps. ok is false
+// when the field is absent or unparseable (an older remote), which callers
+// treat as "unknown".
+func remoteTimestamp(raw string) (time.Time, bool) {
+	if raw == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+// remoteStartedAt is when the remote session was created (zero when unknown).
+func remoteStartedAt(r RemoteSessionInfo) time.Time {
+	if t, ok := remoteTimestamp(r.CreatedAt); ok {
+		return t
+	}
+	return time.Time{}
+}
+
+// remoteAttentionSince mirrors attentionSince for a remote row: the waiting
+// stamp for a waiting session, the last real activity otherwise, and the
+// creation time as the last resort.
+func remoteAttentionSince(r RemoteSessionInfo) (time.Time, bool) {
+	if Status(r.Status) == StatusWaiting {
+		if t, ok := remoteTimestamp(r.WaitingSince); ok {
+			return t, true
+		}
+	}
+	if t, ok := r.LastActivity(); ok {
+		return t, true
+	}
+	if t, ok := remoteTimestamp(r.CreatedAt); ok {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
+// SortRemoteSessionInfos orders infos in place for the active group sort mode.
+// In `creation` mode it does nothing: the caller's order is the remote's own
+// listing order, and the manual overlay is applied on top of it.
+func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
+	mode := currentGroupSortMode()
+	if mode == GroupSortCreation || len(infos) < 2 {
+		return
+	}
+
+	type key struct {
+		tier    int
+		at      time.Time
+		atKnown bool
+		started time.Time
+		title   string
+	}
+	type row struct {
+		info RemoteSessionInfo
+		key  key
+	}
+	rows := make([]row, len(infos))
+	for i := range infos {
+		k := key{
+			tier:  attentionPriority(Status(infos[i].Status)),
+			title: strings.ToLower(infos[i].Title),
+		}
+		k.at, k.atKnown = remoteAttentionSince(infos[i])
+		k.started = remoteStartedAt(infos[i])
+		rows[i] = row{info: infos[i], key: k}
+	}
+
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i].key, rows[j].key
+		switch mode {
+		case GroupSortAlphabetical:
+			if a.title != b.title {
+				return a.title < b.title
+			}
+		case GroupSortActionable:
+			if a.tier != b.tier {
+				return a.tier < b.tier
+			}
+			if a.atKnown != b.atKnown {
+				return a.atKnown
+			}
+			if a.atKnown && !a.at.Equal(b.at) {
+				return a.at.After(b.at) // most recent attention first
+			}
+		case GroupSortAttention:
+			if a.tier != b.tier {
+				return a.tier < b.tier
+			}
+			if a.atKnown != b.atKnown {
+				return a.atKnown
+			}
+			if a.atKnown && !a.at.Equal(b.at) {
+				return a.at.Before(b.at) // longest waiting first
+			}
+		case GroupSortStarted:
+			if !a.started.IsZero() && !b.started.IsZero() && !a.started.Equal(b.started) {
+				return a.started.After(b.started) // newest started first
+			}
+			if a.started.IsZero() != b.started.IsZero() {
+				return !a.started.IsZero() // a known start outranks an unknown one
+			}
+		}
+		// Deterministic tie-break: title, then ID. Without it two rows with the
+		// same key would keep the remote's fetch order, which changes between
+		// polls and would make the list jitter.
+		if a.title != b.title {
+			return a.title < b.title
+		}
+		return rows[i].info.ID < rows[j].info.ID
+	})
+
+	for i := range rows {
+		infos[i] = rows[i].info
+	}
+}

@@ -508,6 +508,7 @@ func (h *Home) saveUIStateErr() error {
 		ActiveFilterHideStopped: h.activeFilterHideStopped,
 		GroupViewMode:           int(h.groupViewMode),
 		TimeFilterMode:          int(h.timeFilter),
+		SortMode:                session.CurrentGroupSortMode(),
 		RemoteSessionOrder:      h.remoteSessionOrder,
 		SidebarMode:             string(h.sidebarMode),
 		SidebarWidthCustomized:  h.embeddedLayout && !h.compactSidebar,
@@ -650,6 +651,13 @@ func (h *Home) loadUIState() {
 	h.timeFilter = session.TimeFilterMode(state.TimeFilterMode)
 	if h.timeFilter < session.TimeFilterAll || h.timeFilter >= session.TimeFilterModeCount {
 		h.timeFilter = session.TimeFilterAll
+	}
+
+	// Sort mode: the key's last choice wins over config.toml's group_sort (the
+	// config is the default for a machine that never pressed the key). Applied
+	// before the first flat-items build, so the restored order is the one drawn.
+	if state.SortMode != "" {
+		session.SetGroupSortMode(state.SortMode)
 	}
 
 	// #1875: restore the manual remote row order. Entries for remotes that no
