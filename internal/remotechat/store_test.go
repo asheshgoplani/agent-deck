@@ -85,7 +85,7 @@ func TestOpenLayoutIsPrivate(t *testing.T) {
 	if err := s.Apply(Page{Turns: []json.RawMessage{json.RawMessage(`{"id":"r1","kind":"user","body":"x"}`)}, Cursor: "abc_-1"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"draft.txt", filepath.Join("outbox", in.ID+".json"), "rows.jsonl", "cursor", ".lock"} {
+	for _, f := range []string{"draft.txt", filepath.Join("outbox", in.ID+".json"), "cache.jsonl", ".lock"} {
 		fi, err := os.Stat(filepath.Join(s.Dir(), f))
 		if err != nil {
 			t.Fatal(err)
@@ -216,7 +216,7 @@ func TestEditAndCancelOnlyWhileUnsent(t *testing.T) {
 		t.Fatalf("Cancel of a claimed intent = %v", err)
 	}
 	// Released claims keep the text fixed: the remote may hold it.
-	if _, err := s.Release(in.ID, "tui-1"); err != nil {
+	if _, err := s.Release(in.ID, "tui-1", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Edit(in.ID, "changed"); !errors.Is(err, ErrNotEditable) {
@@ -519,8 +519,10 @@ func TestApplyMergesByID(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := rawRows(t, s)
-	if got := ids(rows); got != "t1,a1,a2,q1" {
-		t.Fatalf("order = %s, want t1,a1,a2,q1", got)
+	// Updates and removals (to rows already held) apply before new rows:
+	// q1 was absorbed before a2 was written.
+	if got := ids(rows); got != "t1,a1,q1,a2" {
+		t.Fatalf("order = %s, want t1,a1,q1,a2", got)
 	}
 	t1 := rows[0]
 	if t1["finished"] != true || t1["x_future"] != float64(1) {
@@ -586,8 +588,8 @@ func TestApplyRefusesBadCursorAndCapsRows(t *testing.T) {
 
 func TestRowsSkipsTornLines(t *testing.T) {
 	s, _ := openTest(t)
-	body := `{"id":"a","body":"ok"}` + "\n" + `{"id":"b","bo` + "\n" + `{"kind":"no id"}` + "\n" + `{"id":"c"}` + "\n"
-	if err := os.WriteFile(filepath.Join(s.Dir(), "rows.jsonl"), []byte(body), 0o600); err != nil {
+	body := `{"cursor":"k1"}` + "\n" + `{"id":"a","body":"ok"}` + "\n" + `{"id":"b","bo` + "\n" + `{"kind":"no id"}` + "\n" + `{"id":"c"}` + "\n"
+	if err := os.WriteFile(filepath.Join(s.Dir(), "cache.jsonl"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := ids(rawRows(t, s)); got != "a,c" {
@@ -606,7 +608,7 @@ func TestFramesPage(t *testing.T) {
 	if err != nil || resync {
 		t.Fatalf("FramesPage = %v, %v", resync, err)
 	}
-	if len(p.Turns) != 1 || len(p.Updates) != 1 || len(p.Removed) != 1 || p.Cursor != "k2" {
+	if len(p.Ops) != 3 || p.Ops[0].Frame != "row" || p.Ops[1].Frame != "update" || p.Ops[2].ID != "z" || p.Cursor != "k2" {
 		t.Fatalf("page = %+v", p)
 	}
 	_, resync, err = FramesPage(raws(`{"frame":"row","row":{"id":"a"}}`, `{"frame":"resync_required","reason":"source_moved"}`))

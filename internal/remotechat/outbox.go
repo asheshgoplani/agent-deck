@@ -6,13 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
+
+var chatLog = logging.ForComponent("remotechat")
 
 // Intent states. An intent moves local-unsent → claimed → handed-off, or
 // from claimed to uncertain. Remote delivery states after the hand-off are
@@ -37,6 +42,15 @@ const (
 // the remote keeps a send's key while it keeps the record
 // (sendqueue.RetainFinished, 7 days). A margin of one hour covers clock skew.
 const KeyWindow = 7*24*time.Hour - time.Hour
+
+// MaxLease bounds a claim's lease, so a claim taken just inside KeyWindow
+// cannot reach past it.
+const MaxLease = 10 * time.Minute
+
+// sendIDRE is what a remote send_id looks like. It rides on the remote
+// command line later (`session send-status <send_id>`), so nothing else is
+// stored.
+var sendIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 // Remote send states that end a send (sendqueue's landed, failed,
 // cancelled).
@@ -146,6 +160,10 @@ func (s *Store) save(in *Intent) error {
 	return writeFile(path, append(b, '\n'))
 }
 
+// errUnchanged tells update that fn changed nothing: no write, and
+// UpdatedAt (which Prune ages by) keeps its value.
+var errUnchanged = errors.New("unchanged")
+
 // update runs fn on intent id under the chat lock and saves the result.
 func (s *Store) update(id string, fn func(in *Intent) error) (*Intent, error) {
 	unlock, err := s.lock()
@@ -157,7 +175,9 @@ func (s *Store) update(id string, fn func(in *Intent) error) (*Intent, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := fn(in); err != nil {
+	if err := fn(in); errors.Is(err, errUnchanged) {
+		return in, nil
+	} else if err != nil {
 		return in, err
 	}
 	in.UpdatedAt = s.stamp()
@@ -213,7 +233,9 @@ func (s *Store) List() ([]Intent, error) {
 			continue // removed between ReadDir and the read
 		}
 		if err != nil {
-			return nil, err
+			// One unreadable file must not stop the rest of the outbox.
+			chatLog.Warn("remotechat_intent_unreadable", slog.String("id", id), slog.String("error", err.Error()))
+			continue
 		}
 		out = append(out, *in)
 	}
@@ -288,7 +310,7 @@ func (s *Store) Dismiss(id string) error {
 // claimable decides what Claim does with in at now: claim it, or refuse
 // with an error. An expired claim whose key is past KeyWindow becomes
 // uncertain (changed true, error ErrUncertain).
-func claimable(in *Intent, owner string, now time.Time) (changed bool, err error) {
+func claimable(in *Intent, owner string, now time.Time, lease time.Duration) (changed bool, err error) {
 	switch in.State {
 	case StateLocalUnsent:
 		return false, nil
@@ -296,7 +318,9 @@ func claimable(in *Intent, owner string, now time.Time) (changed bool, err error
 		if in.Owner != "" && in.Owner != owner && now.Before(parseStamp(in.LeaseUntil)) {
 			return false, ErrClaimed
 		}
-		if first := parseStamp(in.FirstClaimAt); !first.IsZero() && now.Sub(first) > KeyWindow {
+		// The whole new lease must end inside the key window: a send made
+		// near its end must still find the key on the remote.
+		if first := parseStamp(in.FirstClaimAt); !first.IsZero() && now.Add(lease).Sub(first) > KeyWindow {
 			in.State, in.Owner, in.LeaseUntil = StateUncertain, "", ""
 			in.Reason = "claim expired without a send_id and the key is too old to retry"
 			return true, ErrUncertain
@@ -313,13 +337,13 @@ func claimable(in *Intent, owner string, now time.Time) (changed bool, err error
 // idempotency key and calls HandOff, or Release when the remote could not
 // be reached.
 func (s *Store) Claim(id, owner string, lease time.Duration) (*Intent, error) {
-	if owner == "" || lease <= 0 {
-		return nil, errors.New("remotechat: a claim needs an owner and a lease")
+	if owner == "" || lease <= 0 || lease > MaxLease {
+		return nil, fmt.Errorf("remotechat: a claim needs an owner and a lease of at most %s", MaxLease)
 	}
 	now := s.now()
 	var uncertain bool
 	in, err := s.update(id, func(in *Intent) error {
-		changed, err := claimable(in, owner, now)
+		changed, err := claimable(in, owner, now, lease)
 		if changed {
 			uncertain = true
 			return nil
@@ -347,8 +371,8 @@ func (s *Store) Claim(id, owner string, lease time.Duration) (*Intent, error) {
 // nil when there is nothing to send. Expired claims past KeyWindow become
 // uncertain on the way and are skipped.
 func (s *Store) ClaimNext(owner string, lease time.Duration) (*Intent, error) {
-	if owner == "" || lease <= 0 {
-		return nil, errors.New("remotechat: a claim needs an owner and a lease")
+	if owner == "" || lease <= 0 || lease > MaxLease {
+		return nil, fmt.Errorf("remotechat: a claim needs an owner and a lease of at most %s", MaxLease)
 	}
 	unlock, err := s.lock()
 	if err != nil {
@@ -365,7 +389,7 @@ func (s *Store) ClaimNext(owner string, lease time.Duration) (*Intent, error) {
 		if in.State != StateLocalUnsent && in.State != StateClaimed {
 			continue
 		}
-		changed, err := claimable(in, owner, now)
+		changed, err := claimable(in, owner, now, lease)
 		if changed {
 			in.UpdatedAt = s.stamp()
 			if err := s.save(in); err != nil {
@@ -397,15 +421,22 @@ func (s *Store) ClaimNext(owner string, lease time.Duration) (*Intent, error) {
 // listLocked is List for a caller that holds the lock.
 func (s *Store) listLocked() ([]Intent, error) { return s.List() }
 
-// Release ends owner's claim without a send_id (the remote could not be
-// reached). The intent stays claimed with an expired lease, so any
-// dispatcher retries it under the same key; its text stays fixed.
-func (s *Store) Release(id, owner string) (*Intent, error) {
+// Release ends owner's claim without a send_id. maybeSent says whether
+// the remote may have received the send (the call failed on the link or
+// timed out). Then the intent stays claimed with an expired lease, so any
+// dispatcher retries it under the same key and its text stays fixed.
+// When the dispatcher knows nothing reached the remote (it refused before
+// sending) and this was the intent's only claim, the intent is
+// local-unsent again: editable and cancellable.
+func (s *Store) Release(id, owner string, maybeSent bool) (*Intent, error) {
 	return s.update(id, func(in *Intent) error {
 		if in.State != StateClaimed || in.Owner != owner {
 			return ErrNotClaimable
 		}
 		in.Owner, in.LeaseUntil = "", ""
+		if !maybeSent && in.Claims == 1 {
+			in.State, in.FirstClaimAt, in.Claims = StateLocalUnsent, "", 0
+		}
 		return nil
 	})
 }
@@ -414,13 +445,13 @@ func (s *Store) Release(id, owner string) (*Intent, error) {
 // remote answers every claimant of one key with the same send_id. A
 // repeat with the same send_id is a no-op; another send_id is refused.
 func (s *Store) HandOff(id, sendID string) (*Intent, error) {
-	if sendID == "" {
-		return nil, errors.New("remotechat: empty send_id")
+	if !sendIDRE.MatchString(sendID) {
+		return nil, fmt.Errorf("remotechat: invalid send_id %q", sendID)
 	}
 	return s.update(id, func(in *Intent) error {
 		switch {
 		case in.State == StateHandedOff && in.SendID == sendID:
-			return nil
+			return errUnchanged
 		case in.State == StateHandedOff:
 			return ErrSendID
 		case in.State != StateClaimed && in.State != StateUncertain:
@@ -450,11 +481,15 @@ func (s *Store) Mirror(id string, st RemoteStatus) (*Intent, error) {
 			return ErrNotClaimable
 		}
 		if remoteFinal[in.RemoteState] {
-			return nil
+			return errUnchanged
 		}
+		before := *in
 		in.RemoteState, in.Verdict, in.Reason = st.State, st.Verdict, st.Reason
 		if st.LandedRowID != "" {
 			in.LandedRowID = st.LandedRowID
+		}
+		if *in == before {
+			return errUnchanged
 		}
 		return nil
 	})

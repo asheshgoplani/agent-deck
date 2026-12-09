@@ -9,12 +9,14 @@
 //	  .lock          flock taken by every write
 //	  draft.txt      the composer text not sent yet
 //	  outbox/<id>.json one intent per message (see Intent)
-//	  rows.jsonl     cached rows, one recall row object per line
-//	  cursor         the `recall` cursor the rows are complete through
+//	  cache.jsonl    the `recall` cursor, then the cached rows, one per line
 //
 // Directories are 0700 and files 0600: a chat holds conversation text.
-// Symlinks are refused anywhere below remotechat/, so a link planted in the
-// tree cannot redirect a write.
+// A symlink or a non-regular file (a FIFO) anywhere below remotechat/ is
+// refused: Open checks every directory, each write re-checks the chain
+// under the lock, and files are opened without following a link. The tree
+// is private to the user, so these checks guard against mistakes and
+// leftovers, not against another account.
 package remotechat
 
 import (
@@ -49,7 +51,7 @@ type Key struct {
 
 // componentRE is what each Key part may look like. It keeps every part a
 // single plain path element that cannot read as an option.
-var componentRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var componentRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
 // Validate refuses a Key part that is empty, too long, a dot path or not a
 // plain name.
@@ -66,6 +68,7 @@ func (k Key) Validate() error {
 // several processes: each write holds the chat's flock.
 type Store struct {
 	key  Key
+	root string // profileDir: the chain below it is checked on each write
 	dir  string
 	now  func() time.Time
 	rows int // MaxRows; 0 means DefaultMaxRows
@@ -97,7 +100,7 @@ func Open(profileDir string, k Key, opts ...Option) (*Store, error) {
 			return nil, err
 		}
 	}
-	s := &Store{key: k, dir: filepath.Dir(dir), now: time.Now}
+	s := &Store{key: k, root: profileDir, dir: filepath.Dir(dir), now: time.Now}
 	for _, o := range opts {
 		o(s)
 	}
@@ -127,8 +130,33 @@ func ensurePrivateDir(dir string) error {
 		return fmt.Errorf("remotechat: %s is not a plain directory", dir)
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(dir, 0o700); err != nil {
+		// Through a descriptor opened without following a link, so a link
+		// that replaced dir after the Lstat is never chmod'ed.
+		f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return fmt.Errorf("remotechat: open %s: %w", dir, err)
+		}
+		defer f.Close()
+		if err := f.Chmod(0o700); err != nil {
 			return fmt.Errorf("remotechat: narrow %s to 0700: %w", dir, err)
+		}
+	}
+	return nil
+}
+
+// checkTree verifies that every directory from remotechat/ down to the
+// chat's outbox is still a plain directory, not a symlink that replaced it
+// after Open.
+func (s *Store) checkTree() error {
+	dir := s.root
+	for _, part := range []string{DirName, s.key.Remote, s.key.Profile, s.key.Session, "outbox"} {
+		dir = filepath.Join(dir, part)
+		fi, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("remotechat: inspect %s: %w", dir, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return fmt.Errorf("remotechat: %s is not a plain directory", dir)
 		}
 	}
 	return nil
@@ -137,9 +165,16 @@ func ensurePrivateDir(dir string) error {
 // lock takes the chat's exclusive flock. Every write and every
 // read-modify-write holds it, so two TUIs never interleave.
 func (s *Store) lock() (func(), error) {
-	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err := s.checkTree(); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(s.dir, ".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("remotechat: open the chat lock: %w", err)
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("remotechat: the chat lock is not a regular file")
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		_ = f.Close()
@@ -151,10 +186,11 @@ func (s *Store) lock() (func(), error) {
 	}, nil
 }
 
-// readFile reads a store file without following a symlink, bounded by
-// maxFileBytes. A missing file is (nil, nil).
+// readFile reads a regular store file without following a symlink, bounded
+// by maxFileBytes. A missing file is (nil, nil). O_NONBLOCK keeps the open
+// of a FIFO from waiting for a writer; the file is then refused.
 func readFile(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -162,6 +198,9 @@ func readFile(path string) ([]byte, error) {
 		return nil, fmt.Errorf("remotechat: open %s: %w", filepath.Base(path), err)
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("remotechat: %s is not a regular file", filepath.Base(path))
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("remotechat: read %s: %w", filepath.Base(path), err)
@@ -191,6 +230,9 @@ func removeFile(path string) error {
 
 // Draft returns the saved composer text ("" when there is none).
 func (s *Store) Draft() (string, error) {
+	if err := s.checkTree(); err != nil {
+		return "", err
+	}
 	b, err := readFile(filepath.Join(s.dir, "draft.txt"))
 	return string(b), err
 }

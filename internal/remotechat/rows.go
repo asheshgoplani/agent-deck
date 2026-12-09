@@ -7,12 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 )
 
 // DefaultMaxRows is how many rows the cache keeps when WithMaxRows is not
 // given. Older rows are dropped first; the remote still has them.
 const DefaultMaxRows = 2000
+
+// maxCacheBytes bounds the cache file: past it the oldest rows are
+// dropped, so the store never writes a file readFile would refuse.
+const maxCacheBytes = 32 << 20
+
+// cacheFile holds the cursor (first line) and the rows, so both always
+// change together in one atomic rename.
+const cacheFile = "cache.jsonl"
 
 // maxCursorBytes bounds a stored cursor (recall cursors are a few hundred
 // bytes; the web route accepts up to 64 KiB).
@@ -46,14 +53,27 @@ func (r row) id() string {
 
 // Page is one answer to apply: a `recall timeline` read (Turns, Updates,
 // Removed, through the cursor) or a batch of follow frames converted by
-// FramesPage. Reset replaces the cache instead of extending it (a first
-// read, or after resync_required).
+// FramesPage (Ops). Reset replaces the cache instead of extending it (a
+// first read, or after resync_required).
+//
+// A timeline page applies its Updates and Removed (changes to rows the
+// cache already holds) before its new Turns; Ops then apply one by one in
+// stream order, as the follow contract says.
 type Page struct {
 	Turns   []json.RawMessage
 	Updates []json.RawMessage
 	Removed []string
+	Ops     []Op
 	Cursor  string
 	Reset   bool
+}
+
+// Op is one follow frame: "row" (append or replace Row), "update" (merge
+// Row into the row with its id) or "remove" (drop ID).
+type Op struct {
+	Frame string
+	Row   json.RawMessage
+	ID    string
 }
 
 // FramesPage turns `recall follow` frames into a Page: row frames append,
@@ -72,12 +92,10 @@ func FramesPage(frames []json.RawMessage) (p Page, resync bool, err error) {
 			return Page{}, false, fmt.Errorf("remotechat: parse a follow frame: %w", err)
 		}
 		switch f.Frame {
-		case "row":
-			p.Turns = append(p.Turns, f.Row)
-		case "update":
-			p.Updates = append(p.Updates, f.Row)
+		case "row", "update":
+			p.Ops = append(p.Ops, Op{Frame: f.Frame, Row: f.Row})
 		case "remove":
-			p.Removed = append(p.Removed, f.ID)
+			p.Ops = append(p.Ops, Op{Frame: f.Frame, ID: f.ID})
 		case "resync_required":
 			return Page{}, true, nil
 		}
@@ -89,13 +107,13 @@ func FramesPage(frames []json.RawMessage) (p Page, resync bool, err error) {
 }
 
 // Rows returns the cached rows, oldest first, and the cursor they are
-// complete through ("" when the cache is empty or was cleared).
+// complete through ("" when the cache is empty or was cleared). Both come
+// from one file, so they always match.
 func (s *Store) Rows() ([]json.RawMessage, string, error) {
-	rows, err := s.readRows()
-	if err != nil {
+	if err := s.checkTree(); err != nil {
 		return nil, "", err
 	}
-	c, err := readFile(filepath.Join(s.dir, "cursor"))
+	rows, cursor, err := s.readCache()
 	if err != nil {
 		return nil, "", err
 	}
@@ -107,44 +125,56 @@ func (s *Store) Rows() ([]json.RawMessage, string, error) {
 		}
 		out = append(out, b)
 	}
-	cursor := strings.TrimSpace(string(c))
-	if !validCursor(cursor) {
-		cursor = ""
-	}
 	return out, cursor, nil
 }
 
-func (s *Store) readRows() ([]row, error) {
-	b, err := readFile(filepath.Join(s.dir, "rows.jsonl"))
+// cacheHeader is the first line of cache.jsonl.
+type cacheHeader struct {
+	Cursor string `json:"cursor"`
+}
+
+func (s *Store) readCache() ([]row, string, error) {
+	b, err := readFile(filepath.Join(s.dir, cacheFile))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var rows []row
+	cursor := ""
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	sc.Buffer(make([]byte, 0, 64<<10), maxFileBytes)
+	first := true
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
+		if first {
+			first = false
+			var h cacheHeader
+			if json.Unmarshal(line, &h) == nil && validCursor(h.Cursor) {
+				cursor = h.Cursor
+			}
+			continue
+		}
 		if len(line) == 0 {
 			continue
 		}
 		var r row
 		if json.Unmarshal(line, &r) != nil || r.id() == "" {
-			continue // a torn or foreign line is dropped, not fatal
+			continue // a foreign line is dropped, not fatal
 		}
 		rows = append(rows, r)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("remotechat: read rows.jsonl: %w", err)
+		return nil, "", fmt.Errorf("remotechat: read %s: %w", cacheFile, err)
 	}
-	return rows, nil
+	return rows, cursor, nil
 }
 
-// Apply merges p into the cache under the chat lock and saves it: rows are
-// replaced or appended by id, updates merged into the row with their id
-// (meta keys merged; `queued:false` with a `ts` moves the row to the end,
-// as the follow contract says), removed ids dropped. The rows are written
-// before the cursor, so a crash in between leaves a cursor that is older
-// than the rows, and replaying from it is harmless (every change is by id).
+// Apply merges p into the cache under the chat lock and saves it in one
+// atomic write: rows are replaced or appended by id, updates merged into
+// the row with their id (meta keys merged; `queued:false` with a `ts`
+// moves the row to the end, as the follow contract says), removed ids
+// dropped. The cursor and the rows are one file, so a crash leaves either
+// the old cache or the new one. The oldest rows are dropped past MaxRows
+// or maxCacheBytes.
 func (s *Store) Apply(p Page) error {
 	if p.Cursor != "" && !validCursor(p.Cursor) {
 		return errors.New("remotechat: invalid cursor")
@@ -155,10 +185,14 @@ func (s *Store) Apply(p Page) error {
 	}
 	defer unlock()
 	var rows []row
+	cursor := ""
 	if !p.Reset {
-		if rows, err = s.readRows(); err != nil {
+		if rows, cursor, err = s.readCache(); err != nil {
 			return err
 		}
+	}
+	if p.Cursor != "" {
+		cursor = p.Cursor
 	}
 	rows, err = mergeRows(rows, p)
 	if err != nil {
@@ -171,86 +205,127 @@ func (s *Store) Apply(p Page) error {
 	if len(rows) > max {
 		rows = rows[len(rows)-max:]
 	}
-	var buf bytes.Buffer
-	for _, r := range rows {
+	encoded := make([][]byte, len(rows))
+	total := 0
+	for i, r := range rows {
 		b, err := json.Marshal(r)
 		if err != nil {
 			return fmt.Errorf("remotechat: encode a cached row: %w", err)
 		}
+		encoded[i] = b
+		total += len(b) + 1
+	}
+	for len(encoded) > 0 && total > maxCacheBytes {
+		total -= len(encoded[0]) + 1
+		encoded = encoded[1:]
+	}
+	head, err := json.Marshal(cacheHeader{Cursor: cursor})
+	if err != nil {
+		return fmt.Errorf("remotechat: encode the cache header: %w", err)
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(head) + 1 + total)
+	buf.Write(head)
+	buf.WriteByte('\n')
+	for _, b := range encoded {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
-	if err := writeFile(filepath.Join(s.dir, "rows.jsonl"), buf.Bytes()); err != nil {
-		return err
+	return writeFile(filepath.Join(s.dir, cacheFile), buf.Bytes())
+}
+
+func mergeRows(rows []row, p Page) ([]row, error) {
+	c := &rowSet{rows: rows}
+	c.reindex()
+	for _, raw := range p.Updates {
+		if err := c.update(raw); err != nil {
+			return nil, err
+		}
 	}
-	switch {
-	case p.Cursor != "":
-		return writeFile(filepath.Join(s.dir, "cursor"), []byte(p.Cursor+"\n"))
-	case p.Reset:
-		return removeFile(filepath.Join(s.dir, "cursor"))
+	for _, id := range p.Removed {
+		c.remove(id)
+	}
+	for _, raw := range p.Turns {
+		if err := c.put(raw); err != nil {
+			return nil, err
+		}
+	}
+	for _, op := range p.Ops {
+		var err error
+		switch op.Frame {
+		case "row":
+			err = c.put(op.Row)
+		case "update":
+			err = c.update(op.Row)
+		case "remove":
+			c.remove(op.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return c.rows, nil
+}
+
+// rowSet is the cache's rows with an index by id.
+type rowSet struct {
+	rows  []row
+	index map[string]int
+}
+
+func (c *rowSet) reindex() {
+	c.index = make(map[string]int, len(c.rows))
+	for i, r := range c.rows {
+		c.index[r.id()] = i
+	}
+}
+
+// put appends a row, or replaces the row with its id.
+func (c *rowSet) put(raw json.RawMessage) error {
+	var r row
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return fmt.Errorf("remotechat: parse a row: %w", err)
+	}
+	id := r.id()
+	if id == "" {
+		return nil
+	}
+	if i, ok := c.index[id]; ok {
+		c.rows[i] = r
+		return nil
+	}
+	c.index[id] = len(c.rows)
+	c.rows = append(c.rows, r)
+	return nil
+}
+
+// update merges an update into the row with its id; an unknown id is
+// ignored.
+func (c *rowSet) update(raw json.RawMessage) error {
+	var u row
+	if err := json.Unmarshal(raw, &u); err != nil {
+		return fmt.Errorf("remotechat: parse a row update: %w", err)
+	}
+	i, ok := c.index[u.id()]
+	if !ok {
+		return nil
+	}
+	merged, move := mergeRow(c.rows[i], u)
+	c.rows[i] = merged
+	if move {
+		c.rows = append(append(c.rows[:i:i], c.rows[i+1:]...), merged)
+		c.reindex()
 	}
 	return nil
 }
 
-func mergeRows(rows []row, p Page) ([]row, error) {
-	index := make(map[string]int, len(rows))
-	for i, r := range rows {
-		index[r.id()] = i
+func (c *rowSet) remove(id string) {
+	i, ok := c.index[id]
+	if !ok {
+		return
 	}
-	for _, raw := range p.Turns {
-		var r row
-		if err := json.Unmarshal(raw, &r); err != nil {
-			return nil, fmt.Errorf("remotechat: parse a row: %w", err)
-		}
-		id := r.id()
-		if id == "" {
-			continue
-		}
-		if i, ok := index[id]; ok {
-			rows[i] = r
-			continue
-		}
-		index[id] = len(rows)
-		rows = append(rows, r)
-	}
-	for _, raw := range p.Updates {
-		var u row
-		if err := json.Unmarshal(raw, &u); err != nil {
-			return nil, fmt.Errorf("remotechat: parse a row update: %w", err)
-		}
-		i, ok := index[u.id()]
-		if !ok {
-			continue // an update for a row the cache does not hold is ignored
-		}
-		merged, move := mergeRow(rows[i], u)
-		rows[i] = merged
-		if move {
-			rows = append(append(rows[:i:i], rows[i+1:]...), merged)
-			index = reindex(rows)
-		}
-	}
-	if len(p.Removed) > 0 {
-		drop := make(map[string]bool, len(p.Removed))
-		for _, id := range p.Removed {
-			drop[id] = true
-		}
-		kept := rows[:0]
-		for _, r := range rows {
-			if !drop[r.id()] {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-	return rows, nil
-}
-
-func reindex(rows []row) map[string]int {
-	index := make(map[string]int, len(rows))
-	for i, r := range rows {
-		index[r.id()] = i
-	}
-	return index
+	c.rows = append(c.rows[:i:i], c.rows[i+1:]...)
+	c.reindex()
 }
 
 // mergeRow applies update u to r: fields present in u replace r's, meta
@@ -288,10 +363,7 @@ func (s *Store) ClearCache() error {
 		return err
 	}
 	defer unlock()
-	if err := removeFile(filepath.Join(s.dir, "rows.jsonl")); err != nil {
-		return err
-	}
-	return removeFile(filepath.Join(s.dir, "cursor"))
+	return removeFile(filepath.Join(s.dir, cacheFile))
 }
 
 // Message is one entry of the merged chat: a cached row, a pending intent,
@@ -306,7 +378,9 @@ type Message struct {
 // Merge joins rows and intents into the chat the view shows: every row in
 // order, with an intent attached to the row it landed as (LandedRowID), and
 // the intents not shown as a row yet after them, oldest first. A pending
-// intent and its landed row are therefore one message, never two.
+// intent and its landed row are therefore one message, never two. A landed
+// intent whose row is not among rows (trimmed from the cache) is left out
+// when rows is not empty: it is history, not something still on its way.
 func Merge(rows []json.RawMessage, intents []Intent) []Message {
 	byRow := map[string]*Intent{}
 	for i := range intents {
@@ -335,6 +409,9 @@ func Merge(rows []json.RawMessage, intents []Intent) []Message {
 			continue
 		}
 		in := pending[i]
+		if len(rows) > 0 && in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" {
+			continue
+		}
 		out = append(out, Message{Intent: &in})
 	}
 	return out
