@@ -224,6 +224,25 @@ func GroupSortModeLabel(mode string) string {
 	return "manual"
 }
 
+// AttentionSortGranularity is the resolution of the "longest waiting" clock.
+//
+// Two sessions whose last activity falls in the same window are ordered by
+// their stored Order rather than by the seconds between them. Without this a
+// working session whose activity timestamp advances on every repaint makes its
+// own row (and the rows around it) wander, which is useless churn: nobody acts
+// on a 4.6-hour wait differently from a 4.7-hour one. 30 s is finer than any
+// human decision and coarse enough that the list only moves when a session
+// changes state or its window turns.
+const AttentionSortGranularity = 30 * time.Second
+
+// attentionBucket quantizes an attention timestamp to AttentionSortGranularity.
+func attentionBucket(t time.Time) time.Time {
+	if t.IsZero() {
+		return t
+	}
+	return t.Truncate(AttentionSortGranularity)
+}
+
 // attentionSince returns the instant a session started waiting for the user's
 // attention: its last real activity, whether it is waiting or idle.
 //
@@ -350,10 +369,13 @@ func SortInstancesByActionable(insts []*Instance) {
 	// Snapshot the status of every row once, under each instance's lock: the
 	// background status worker writes Status concurrently (the -race suite
 	// covers it), and a key read per comparison could also change mid-sort and
-	// make the comparator inconsistent.
-	statusOf := make(map[*Instance]Status, len(insts))
-	for _, inst := range insts {
-		statusOf[inst] = inst.GetStatusThreadSafe()
+	// make the comparator inconsistent. Only the status-ranked modes read it.
+	var statusOf map[*Instance]Status
+	if mode == GroupSortActionable || mode == GroupSortAttention {
+		statusOf = make(map[*Instance]Status, len(insts))
+		for _, inst := range insts {
+			statusOf[inst] = inst.GetStatusThreadSafe()
+		}
 	}
 	// Fold each title once rather than on every comparison.
 	var foldedTitle map[*Instance]string
@@ -363,13 +385,13 @@ func SortInstancesByActionable(insts []*Instance) {
 			foldedTitle[inst] = strings.ToLower(inst.Title)
 		}
 	}
-	// Read each attention stamp once too: GetWaitingSince/DisplayLastActivityTime
-	// touch the tmux tracker, which is far too much work per comparison.
+	// Read each attention stamp once too: DisplayLastActivityTime touches the
+	// tmux tracker, which is far too much work per comparison.
 	var attentionAt map[*Instance]time.Time
 	if mode == GroupSortAttention {
 		attentionAt = make(map[*Instance]time.Time, len(insts))
 		for _, inst := range insts {
-			attentionAt[inst] = attentionSince(inst)
+			attentionAt[inst] = attentionBucket(attentionSince(inst))
 		}
 	}
 	sort.SliceStable(insts, func(i, j int) bool {
@@ -449,6 +471,13 @@ func currentGroupSortMode() string {
 // mode, for the UI layer (the sort key's label and the remote row builder).
 func CurrentGroupSortMode() string {
 	return currentGroupSortMode()
+}
+
+// sortByStoredOrder sorts a group's sessions by their persisted Order only.
+// It is what the tree itself holds: the manual (K/J) arrangement, never a
+// view-mode order.
+func sortByStoredOrder(insts []*Instance) {
+	sort.SliceStable(insts, func(i, j int) bool { return insts[i].Order < insts[j].Order })
 }
 
 // orderedForDisplay returns insts in the active sort mode's display order.
@@ -537,12 +566,14 @@ func NewGroupTree(instances []*Instance) *GroupTree {
 		group.Sessions = append(group.Sessions, inst)
 	}
 
-	// Sort sessions within each group by actionability (issue #857).
-	// Persisted Order is preserved as the stable tie-breaker, so
-	// instances without a Status set behave identically to the prior
-	// Order-only sort.
+	// Put each group's sessions in their persisted Order (the K/J arrangement)
+	// and leave them there. The active sort mode is applied to a COPY per
+	// render (orderedForDisplay, used by flatten), because the move functions
+	// (MoveSessionUp/Down) swap by slice position and renumber Order from it:
+	// a mode-sorted group.Sessions would make K/J move the wrong row and
+	// rewrite the manual order the user never saw.
 	for _, group := range tree.Groups {
-		SortInstancesByActionable(group.Sessions)
+		sortByStoredOrder(group.Sessions)
 	}
 
 	// Sort groups alphabetically and assign order
@@ -611,12 +642,14 @@ func NewGroupTreeWithGroups(instances []*Instance, storedGroups []*GroupData) *G
 		group.Sessions = append(group.Sessions, inst)
 	}
 
-	// Sort sessions within each group by actionability (issue #857).
-	// Persisted Order is preserved as the stable tie-breaker, so
-	// instances without a Status set behave identically to the prior
-	// Order-only sort.
+	// Put each group's sessions in their persisted Order (the K/J arrangement)
+	// and leave them there. The active sort mode is applied to a COPY per
+	// render (orderedForDisplay, used by flatten), because the move functions
+	// (MoveSessionUp/Down) swap by slice position and renumber Order from it:
+	// a mode-sorted group.Sessions would make K/J move the wrong row and
+	// rewrite the manual order the user never saw.
 	for _, group := range tree.Groups {
-		SortInstancesByActionable(group.Sessions)
+		sortByStoredOrder(group.Sessions)
 	}
 
 	// Rebuild group list maintaining stored order

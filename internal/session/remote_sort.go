@@ -23,14 +23,15 @@ import (
 // row order is then a property of the data, not of the overlay.
 
 // remoteTimestamp parses one of a remote row's RFC3339 timestamps. ok is false
-// when the field is absent or unparseable (an older remote), which callers
-// treat as "unknown".
+// when the field is absent, unparseable (an older remote), or the zero instant
+// ("0001-01-01T00:00:00Z", which older rows carry for "never"): callers treat
+// all three as "unknown" rather than as "the oldest possible time".
 func remoteTimestamp(raw string) (time.Time, bool) {
 	if raw == "" {
 		return time.Time{}, false
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
+	if err != nil || parsed.IsZero() {
 		return time.Time{}, false
 	}
 	return parsed, true
@@ -44,16 +45,15 @@ func remoteStartedAt(r RemoteSessionInfo) time.Time {
 	return time.Time{}
 }
 
-// remoteAttentionSince mirrors attentionSince for a remote row: the waiting
-// stamp for a waiting session, the last real activity otherwise, and the
-// creation time as the last resort.
+// remoteAttentionSince is the remote twin of attentionSince: the session's
+// last real activity, with its creation time as the last resort.
+//
+// It deliberately does not prefer WaitingSince even for a waiting row. Local
+// rows are ranked on last activity too, because the tmux waiting stamp is
+// reset on every unacknowledged refresh — one clock for both sides keeps a
+// remote row and its local twin in the same order.
 func remoteAttentionSince(r RemoteSessionInfo) (time.Time, bool) {
-	if Status(r.Status) == StatusWaiting {
-		if t, ok := remoteTimestamp(r.WaitingSince); ok {
-			return t, true
-		}
-	}
-	if t, ok := r.LastActivity(); ok {
+	if t, ok := r.LastActivity(); ok && !t.IsZero() {
 		return t, true
 	}
 	if t, ok := remoteTimestamp(r.CreatedAt); ok {
@@ -96,6 +96,7 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 			title: strings.ToLower(infos[i].Title),
 		}
 		k.at, k.atKnown = remoteAttentionSince(infos[i])
+		k.at = attentionBucket(k.at)
 		k.started = remoteStartedAt(infos[i])
 		rows[i] = row{info: infos[i], key: k}
 	}

@@ -1305,6 +1305,25 @@ type selectedItemIdentity struct {
 // after anything reloaded config.toml (LoadUserConfig reapplies group_sort to
 // the shared cache). Called from every flat-items rebuild, which is also when
 // the order it controls is drawn, so the choice can never be quietly lost.
+// sortModeBlocksReorder refuses a manual reorder (K/J) while the list is
+// ordered by a sort mode. The move functions renumber Instance.Order or write
+// the remote overlay, so allowing it would change an order the user cannot see
+// — it only shows up after switching back to manual. It says why in the footer
+// and reports true so the caller stops.
+func (h *Home) sortModeBlocksReorder() bool {
+	mode := session.CurrentGroupSortMode()
+	if mode == session.GroupSortCreation {
+		return false
+	}
+	label := session.GroupSortModeLabel(mode)
+	if key := h.actionKey(hotkeySortOrder); key != "" {
+		h.setNotice("sorted by %s: press %s for manual sort to reorder", label, key)
+	} else {
+		h.setNotice("sorted by %s: switch to manual sort to reorder", label)
+	}
+	return true
+}
+
 func (h *Home) applySortModeOverride() {
 	if h.sortModeOverride != "" && session.CurrentGroupSortMode() != h.sortModeOverride {
 		session.SetGroupSortMode(h.sortModeOverride)
@@ -6126,6 +6145,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Move item up
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
+			// A sorted list has no manual order to move within: reordering a
+			// session row would silently rewrite the hidden Order/overlay.
+			if (item.Type == session.ItemTypeSession || item.Type == session.ItemTypeRemoteSession) && h.sortModeBlocksReorder() {
+				return h, nil
+			}
 			switch item.Type {
 			case session.ItemTypeRemoteSession, session.ItemTypeRemoteGroup:
 				// #1875: remote rows are not Instances in groupTree, so they
@@ -6165,6 +6189,9 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Move item down
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
+			if (item.Type == session.ItemTypeSession || item.Type == session.ItemTypeRemoteSession) && h.sortModeBlocksReorder() {
+				return h, nil
+			}
 			switch item.Type {
 			case session.ItemTypeRemoteSession, session.ItemTypeRemoteGroup:
 				// #1875 — see the shift+up twin above.

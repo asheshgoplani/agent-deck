@@ -232,3 +232,69 @@ func TestSortModePersistenceOnlyStoresExplicitChoice(t *testing.T) {
 		t.Fatalf("restored override = %q, want attention", after.sortModeOverride)
 	}
 }
+
+func shiftUp(home *Home) {
+	home.handleMainKey(tea.KeyMsg{Type: tea.KeyShiftUp})
+}
+
+// K/J swap slice positions and renumber Order (local) or write the manual
+// overlay (remote). Neither means anything while a sort mode orders the list,
+// and doing it silently rewrites a manual order the user cannot see until they
+// switch back. Refuse it and say why.
+func TestReorderRefusedWhileSortedLocalRow(t *testing.T) {
+	home, _ := buildTwoGroupHome(t)
+	home.sortModeOverride = ""
+	session.SetGroupSortMode(session.GroupSortCreation)
+	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
+
+	alpha := home.groupTree.Groups["alpha"]
+	before := make([]int, len(alpha.Sessions))
+	for i, inst := range alpha.Sessions {
+		before[i] = inst.Order
+	}
+
+	session.SetGroupSortMode(session.GroupSortAlphabetical)
+	home.sortModeOverride = session.GroupSortAlphabetical
+	home.rebuildFlatItems()
+	home.cursor = sessionRowIndex(home)["a2"]
+	shiftUp(home)
+
+	for i, inst := range alpha.Sessions {
+		if inst.Order != before[i] {
+			t.Fatalf("Order rewritten while sorted: %s Order %d -> %d", inst.Title, before[i], inst.Order)
+		}
+	}
+	if home.err == nil || !strings.Contains(home.err.Error(), "manual sort") {
+		t.Fatalf("no refusal message shown: %v", home.err)
+	}
+
+	// In manual mode the same key still reorders.
+	session.SetGroupSortMode(session.GroupSortCreation)
+	home.sortModeOverride = ""
+	home.rebuildFlatItems()
+	home.cursor = sessionRowIndex(home)["a2"]
+	shiftUp(home)
+	if alpha.Sessions[0].Title != "a2" {
+		t.Fatalf("manual reorder stopped working: first row is %q", alpha.Sessions[0].Title)
+	}
+}
+
+func TestReorderRefusedWhileSortedRemoteRow(t *testing.T) {
+	h := armHomeForRemoteReorder(t)
+	session.SetGroupSortMode(session.GroupSortCreation)
+	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
+
+	session.SetGroupSortMode(session.GroupSortAlphabetical)
+	h.sortModeOverride = session.GroupSortAlphabetical
+	h.rebuildFlatItems()
+
+	putCursorOnRemoteSession(t, h, "s-gamma")
+	shiftUp(h)
+
+	if got := h.remoteSessionOrder.forRemote("dev")["work"]; len(got) != 0 {
+		t.Fatalf("manual remote overlay written while sorted: %v", got)
+	}
+	if h.err == nil || !strings.Contains(h.err.Error(), "manual sort") {
+		t.Fatalf("no refusal message shown: %v", h.err)
+	}
+}

@@ -286,7 +286,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	previewKey := h.key(hotkeyTogglePreview, "v")
 	groupViewKey := h.key(hotkeyCycleGroupView, "t")
 	timeFilterKey := h.key(hotkeyCycleTimeFilter, "*")
-	sortKey := h.key(hotkeySortOrder, "Alt+S")
+	sortKey := h.key(hotkeySortOrder, "alt+s")
 	// Opt-in: empty when switch_session is unbound, so the filter drops the row.
 	switchKey := h.key(hotkeySwitchSession, "")
 	// In-attach scrollback pager (#1491). Its trigger is resolved directly (it is
