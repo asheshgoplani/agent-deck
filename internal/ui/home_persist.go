@@ -508,10 +508,13 @@ func (h *Home) saveUIStateErr() error {
 		ActiveFilterHideStopped: h.activeFilterHideStopped,
 		GroupViewMode:           int(h.groupViewMode),
 		TimeFilterMode:          int(h.timeFilter),
-		SortMode:                session.CurrentGroupSortMode(),
-		RemoteSessionOrder:      h.remoteSessionOrder,
-		SidebarMode:             string(h.sidebarMode),
-		SidebarWidthCustomized:  h.embeddedLayout && !h.compactSidebar,
+		// Only an explicit choice is persisted: an empty value leaves
+		// config.toml's group_sort in charge, so editing the config is not
+		// frozen out by a stale copy of the previously configured mode.
+		SortMode:               h.sortModeOverride,
+		RemoteSessionOrder:     h.remoteSessionOrder,
+		SidebarMode:            string(h.sidebarMode),
+		SidebarWidthCustomized: h.embeddedLayout && !h.compactSidebar,
 	}
 
 	// Sorted so an unchanged fold state marshals byte-identically and doesn't

@@ -71,15 +71,18 @@ func TestSortInstancesByActionable_AttentionLongestFirst(t *testing.T) {
 	assertIDs(t, got, "err", "idle-4h", "idle-2h", "run", "stop")
 }
 
-func TestSortInstancesByActionable_AttentionWaitingUsesWaitingStamp(t *testing.T) {
+// A waiting session is ordered by its last activity, not by the tmux tracker's
+// waitingSince stamp. That stamp is reset to "now" by every unacknowledged
+// Codex status refresh (ResetAcknowledged), which would put a four-hour wait
+// below a two-hour one; last activity is fixed for the whole wait.
+func TestSortInstancesByActionable_AttentionWaitingUsesLastActivity(t *testing.T) {
 	withSortMode(t, GroupSortAttention)
 	now := time.Now()
 
-	// No tmux session in a unit test, so GetWaitingSince falls back to
-	// CreatedAt — the documented last resort. Two waiting sessions with
-	// different creation times must order oldest first.
-	old := &Instance{ID: "wait-old", Title: "waiting old", GroupPath: "g", Order: 2, Status: StatusWaiting, CreatedAt: now.Add(-4 * time.Hour)}
-	recent := &Instance{ID: "wait-new", Title: "waiting new", GroupPath: "g", Order: 1, Status: StatusWaiting, CreatedAt: now.Add(-2 * time.Hour)}
+	old := &Instance{ID: "wait-old", Title: "waiting old", GroupPath: "g", Order: 2, Status: StatusWaiting, CreatedAt: now.Add(-9 * time.Hour)}
+	old.ApplyObservedLastActivity(now.Add(-4 * time.Hour))
+	recent := &Instance{ID: "wait-new", Title: "waiting new", GroupPath: "g", Order: 1, Status: StatusWaiting, CreatedAt: now.Add(-9 * time.Hour)}
+	recent.ApplyObservedLastActivity(now.Add(-2 * time.Hour))
 
 	tree := NewGroupTree([]*Instance{recent, old})
 	assertIDs(t, sortedInstanceIDs(tree.Groups["g"].Sessions), "wait-old", "wait-new")
@@ -188,5 +191,32 @@ func TestNextGroupSortMode_CyclesAndWraps(t *testing.T) {
 		}
 		mode = NextGroupSortMode(mode)
 		SetGroupSortMode(mode)
+	}
+}
+
+// The remote comparator must use the same tier function as the local one for
+// the active mode: actionable ranks running above idle, attention ranks idle
+// above running.
+func TestSortRemoteSessionInfos_TierFollowsMode(t *testing.T) {
+	now := time.Now()
+	mk := func() []RemoteSessionInfo {
+		return []RemoteSessionInfo{
+			{ID: "idle", Title: "idle", Status: "idle", LastActivityAt: now.Add(-1 * time.Hour).Format(time.RFC3339Nano)},
+			{ID: "run", Title: "run", Status: "running", LastActivityAt: now.Add(-4 * time.Hour).Format(time.RFC3339Nano)},
+		}
+	}
+
+	withSortMode(t, GroupSortActionable)
+	actionable := mk()
+	SortRemoteSessionInfos(actionable)
+	if actionable[0].ID != "run" {
+		t.Fatalf("actionable mode must put running above idle: got %s first", actionable[0].ID)
+	}
+
+	withSortMode(t, GroupSortAttention)
+	attention := mk()
+	SortRemoteSessionInfos(attention)
+	if attention[0].ID != "idle" {
+		t.Fatalf("attention mode must put idle above running: got %s first", attention[0].ID)
 	}
 }

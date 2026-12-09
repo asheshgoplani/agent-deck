@@ -160,4 +160,75 @@ func TestFilterBarShowsActiveSortMode(t *testing.T) {
 	if bar := stripAnsi(home.renderFilterBar()); !strings.Contains(bar, "waiting") {
 		t.Fatalf("narrow attention label missing: %q", bar)
 	}
+
+	// An unbound key ([hotkeys].sort_order = "") must not be advertised beside
+	// the mode: pressing what the bar shows would do nothing.
+	home.width = 140
+	home.hotkeys = map[string]string{hotkeySortOrder: ""}
+	bar = stripAnsi(home.renderFilterBar())
+	if strings.Contains(bar, "alt+s") {
+		t.Fatalf("unbound sort key still advertised: %q", bar)
+	}
+	if !strings.Contains(bar, "longest waiting") {
+		t.Fatalf("mode should still be named when the key is unbound: %q", bar)
+	}
+}
+
+// The key's choice must survive a restart, and a config default that the user
+// never overrode must NOT be frozen into ui_state (otherwise editing
+// group_sort in config.toml later would have no effect).
+func TestSortModePersistenceOnlyStoresExplicitChoice(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	session.SetGroupSortMode(session.GroupSortCreation)
+	t.Cleanup(func() { session.SetGroupSortMode(session.GroupSortCreation) })
+
+	storage, err := session.NewStorageWithProfile("_sort_restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { storage.Close() })
+
+	rows := []*session.Instance{
+		{ID: "s1", Title: "one", GroupPath: "g", Status: session.StatusIdle},
+	}
+	setup := func() *Home {
+		h := NewHome()
+		h.storage = storage
+		h.groupTree = session.NewGroupTree(rows)
+		h.instances = rows
+		h.rebuildFlatItems()
+		return h
+	}
+
+	// No key press: the configured mode is in force but must not be saved as an
+	// override.
+	unchosen := setup()
+	unchosen.sortModeOverride = ""
+	if err := unchosen.saveUIStateErr(); err != nil {
+		t.Fatal(err)
+	}
+	restored := setup()
+	restored.loadUIState()
+	if restored.sortModeOverride != "" {
+		t.Fatalf("an unset choice was persisted as %q", restored.sortModeOverride)
+	}
+
+	// One press: the chosen mode is saved and restored as an override.
+	chosen := setup()
+	chosen.sortModeOverride = ""
+	pressSortKey(chosen) // creation -> attention
+	if got := session.CurrentGroupSortMode(); got != session.GroupSortAttention {
+		t.Fatalf("key did not advance the mode: %q", got)
+	}
+	if err := chosen.saveUIStateErr(); err != nil {
+		t.Fatal(err)
+	}
+	after := setup()
+	after.loadUIState()
+	after.rebuildFlatItems()
+	if after.sortModeOverride != session.GroupSortAttention {
+		t.Fatalf("restored override = %q, want attention", after.sortModeOverride)
+	}
 }

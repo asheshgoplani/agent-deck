@@ -225,21 +225,16 @@ func GroupSortModeLabel(mode string) string {
 }
 
 // attentionSince returns the instant a session started waiting for the user's
-// attention. For a waiting session that is its waiting stamp (the time it
-// began blocking on input); for every other status it is the last real
-// activity, which is when an idle session went quiet.
+// attention: its last real activity, whether it is waiting or idle.
 //
-// A waiting session with no recorded stamp (it was already waiting when this
-// process first looked at it, or its tmux tracker is gone) falls back to its
-// last activity rather than to GetWaitingSince's CreatedAt: a session created
-// yesterday and waiting for one minute must not look like the longest wait on
-// the board.
+// It deliberately does NOT read the tmux tracker's waitingSince stamp.
+// ResetAcknowledged overwrites that stamp with "now" on every unacknowledged
+// status refresh (internal/session/instance.go's Codex waiting path), so it
+// cannot order waits — a four-hour wait refreshed after a two-hour one would
+// sort below it. Last activity is fixed for the whole wait: attaching does not
+// move it (see DisplayLastActivityTime), and it is the moment the turn that
+// left the session waiting finished.
 func attentionSince(inst *Instance) time.Time {
-	if inst.Status == StatusWaiting {
-		if t, ok := inst.WaitingSince(); ok {
-			return t
-		}
-	}
 	return inst.DisplayLastActivityTime()
 }
 
@@ -352,6 +347,14 @@ func stablePinPartition(insts []*Instance) {
 //     TestSessionOrderMigration)
 func SortInstancesByActionable(insts []*Instance) {
 	mode := currentGroupSortMode()
+	// Snapshot the status of every row once, under each instance's lock: the
+	// background status worker writes Status concurrently (the -race suite
+	// covers it), and a key read per comparison could also change mid-sort and
+	// make the comparator inconsistent.
+	statusOf := make(map[*Instance]Status, len(insts))
+	for _, inst := range insts {
+		statusOf[inst] = inst.GetStatusThreadSafe()
+	}
 	// Fold each title once rather than on every comparison.
 	var foldedTitle map[*Instance]string
 	if mode == GroupSortAlphabetical {
@@ -393,7 +396,7 @@ func SortInstancesByActionable(insts []*Instance) {
 				return ti < tj
 			}
 		case GroupSortActionable:
-			pi, pj := actionablePriority(insts[i].Status), actionablePriority(insts[j].Status)
+			pi, pj := actionablePriority(statusOf[insts[i]]), actionablePriority(statusOf[insts[j]])
 			if pi != pj {
 				return pi < pj
 			}
@@ -402,7 +405,7 @@ func SortInstancesByActionable(insts []*Instance) {
 				return ai.After(aj)
 			}
 		case GroupSortAttention:
-			pi, pj := attentionPriority(insts[i].Status), attentionPriority(insts[j].Status)
+			pi, pj := attentionPriority(statusOf[insts[i]]), attentionPriority(statusOf[insts[j]])
 			if pi != pj {
 				return pi < pj
 			}

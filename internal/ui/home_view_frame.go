@@ -2787,10 +2787,9 @@ func (h *Home) renderFilterBarHint() []string {
 	if timeFilterKey == "" {
 		timeFilterKey = "*"
 	}
+	// Empty when the key is unbound ([hotkeys].sort_order = ""): the mode can
+	// still be shown, but never beside a shortcut that does nothing.
 	sortKey := h.actionKey(hotkeySortOrder)
-	if sortKey == "" {
-		sortKey = "alt+s"
-	}
 
 	// Selected modes lead the legend, so they survive its width budget.
 	var segs []string
@@ -2837,7 +2836,11 @@ func (h *Home) renderFilterBarHint() []string {
 				label = "status"
 			}
 		}
-		segs = append(segs, mark(sortKey, true)+dim.Render(" "+label))
+		if sortKey == "" {
+			segs = append(segs, dim.Render(label))
+		} else {
+			segs = append(segs, mark(sortKey, true)+dim.Render(" "+label))
+		}
 	}
 	segs = append(segs, []string{
 		mark("!", h.statusFilter == session.StatusRunning) +

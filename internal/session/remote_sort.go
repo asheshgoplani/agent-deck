@@ -82,10 +82,17 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 		info RemoteSessionInfo
 		key  key
 	}
+	// The tier function follows the active mode: attention ranks idle above
+	// running, actionable (issue #857) ranks running above idle. Reusing one
+	// function for both made a remote row disagree with its local twin.
+	tierOf := attentionPriority
+	if mode == GroupSortActionable {
+		tierOf = actionablePriority
+	}
 	rows := make([]row, len(infos))
 	for i := range infos {
 		k := key{
-			tier:  attentionPriority(Status(infos[i].Status)),
+			tier:  tierOf(Status(infos[i].Status)),
 			title: strings.ToLower(infos[i].Title),
 		}
 		k.at, k.atKnown = remoteAttentionSince(infos[i])
