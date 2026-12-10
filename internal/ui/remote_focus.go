@@ -144,6 +144,28 @@ func remoteSessionIsStopped(rs *session.RemoteSessionInfo) bool {
 	return rs != nil && strings.EqualFold(rs.Status, string(session.StatusStopped))
 }
 
+// remoteSessionFreshDecisionKnown reports whether the remote list carries the
+// conversation id for this row's tool. Other tools are not refused locally:
+// a missing field is not proof they have nothing to drop.
+func remoteSessionFreshDecisionKnown(rs *session.RemoteSessionInfo) bool {
+	if rs == nil {
+		return false
+	}
+	return strings.EqualFold(rs.Tool, "claude") || session.IsClaudeCompatible(rs.Tool) || strings.EqualFold(rs.Tool, "codex")
+}
+
+// remoteSessionCanRestartFresh reports whether the remote list shows a saved
+// conversation the fresh-restart key can drop.
+func remoteSessionCanRestartFresh(rs *session.RemoteSessionInfo) bool {
+	if !remoteSessionFreshDecisionKnown(rs) {
+		return false
+	}
+	if strings.EqualFold(rs.Tool, "codex") && !session.IsClaudeCompatible(rs.Tool) {
+		return rs.CodexSessionID != ""
+	}
+	return rs.ClaudeSessionID != ""
+}
+
 func remoteSessionIsQueued(rs *session.RemoteSessionInfo) bool {
 	return rs != nil && strings.EqualFold(rs.Status, string(session.StatusQueued))
 }

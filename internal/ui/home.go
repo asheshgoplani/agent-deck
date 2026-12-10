@@ -3882,7 +3882,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		})
 		h.setNotice("restarted '%s' on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "restart", msg.sessionID))
 		if msg.action == remoteRestartAndOpen || msg.action == remoteRestartAndAttachSSH {
-			// Don't change the pane if the user moved away during startup.
+			// Open only if this row is selected when the receipt arrives.
+			// Moving off it and back before then still opens: the check is
+			// the cursor now, not the cursor when the restart started.
 			if h.cursor >= 0 && h.cursor < len(h.flatItems) {
 				row := h.flatItems[h.cursor]
 				if row.RemoteName == msg.remoteName && row.RemoteSession != nil && row.RemoteSession.ID == msg.sessionID {
@@ -7176,6 +7178,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.setError(fmt.Errorf("restart fresh: '%s' has no saved %s conversation to drop", item.Session.Title, item.Session.Tool))
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
 				if remoteSessionIsStopped(item.RemoteSession) {
+					if !remoteSessionCanRestartFresh(item.RemoteSession) && remoteSessionFreshDecisionKnown(item.RemoteSession) {
+						h.setError(fmt.Errorf("restart fresh: '%s' has no saved %s conversation to drop", item.RemoteSession.Title, item.RemoteSession.Tool))
+						return h, nil
+					}
 					return h, h.restartRemoteSession(item.RemoteName, item.RemoteSession.ID, item.RemoteSession.Title, remoteRestartFresh)
 				}
 				h.setError(fmt.Errorf("restart fresh: '%s' must be stopped", item.RemoteSession.Title))

@@ -66,6 +66,14 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 	if baseCommand == "" {
 		baseCommand = "claude"
 	}
+	// A fresh restart must not re-run a fork's baked first-start command.
+	// Command keeps `... --session-id <child> --resume <parent> --fork-session`
+	// after the one-shot sentinel is consumed, and that string is not a custom
+	// wrapper (resumeRunsCustomCommand already excludes the same tokens).
+	// Rebuild a new conversation the way a bare "claude" session does.
+	if fresh && persistedClaudeSessionCommand(baseCommand) {
+		baseCommand = "claude"
+	}
 
 	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
 	// resolved per instance: conductor > group (ancestor-walk) > global.
@@ -115,8 +123,11 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 
 	// If baseCommand is just "claude", build the appropriate command
 	if baseCommand == "claude" {
-		// Build extra flags string from options (includes --add-dir if ParentProjectPath set)
-		extraFlags := i.buildClaudeExtraFlags(opts)
+		// Build extra flags string from options (includes --add-dir if ParentProjectPath set).
+		// A fresh restart has no conversation id yet, so the ordinary selector
+		// filter would keep a persisted --resume/--fork-session pair. Drop those
+		// here only; a first start still needs them.
+		extraFlags := i.buildClaudeExtraFlagsFresh(opts, fresh)
 
 		// Handle different session modes
 		mode := opts.SessionMode
@@ -662,14 +673,25 @@ func extraArgsSupplyModel(extraArgs []string) bool {
 // buildClaudeExtraFlags builds extra command-line flags string from ClaudeOptions
 // Also handles instance-level flags like --add-dir for subagent access
 func (i *Instance) buildClaudeExtraFlags(opts *ClaudeOptions) string {
+	return i.buildClaudeExtraFlagsFresh(opts, false)
+}
+
+// buildClaudeExtraFlagsFresh is buildClaudeExtraFlags for a launch that may be
+// an explicit fresh restart. fresh drops persisted session selectors; a first
+// start and a resume pass false.
+func (i *Instance) buildClaudeExtraFlagsFresh(opts *ClaudeOptions, fresh bool) string {
 	launchName := i.ClaudeLaunchName()
 	if opts != nil && ((opts.SessionMode == "continue" && i.recordedClaudeSessionID() == "") || (opts.SessionMode == "resume" && opts.ResumeSessionID == "" && i.recordedClaudeSessionID() == "")) {
 		launchName = "" // An interactive/latest selector has no bound target yet.
 	}
-	return i.buildClaudeExtraFlagsWithName(opts, launchName)
+	return i.buildClaudeExtraFlagsWithNameFresh(opts, launchName, fresh)
 }
 
 func (i *Instance) buildClaudeExtraFlagsWithName(opts *ClaudeOptions, launchName string) string {
+	return i.buildClaudeExtraFlagsWithNameFresh(opts, launchName, false)
+}
+
+func (i *Instance) buildClaudeExtraFlagsWithNameFresh(opts *ClaudeOptions, launchName string, fresh bool) string {
 	var flags []string
 
 	// Instance-level flags (not from ClaudeOptions)
@@ -802,8 +824,13 @@ func (i *Instance) buildClaudeExtraFlagsWithName(opts *ClaudeOptions, launchName
 	// pair) or any other session selector would win (Claude is last-wins) and
 	// fork that other conversation again on every restart. Such selectors are
 	// left out here; see stripStaleSessionSelectors for the exact rules. With
-	// no own id yet (first start) the tokens pass through unchanged.
-	for _, tok := range i.claudeExtraArgsForCommand() {
+	// no own id yet (first start) the tokens pass through unchanged. A fresh
+	// restart also has no id, but must not keep them: dropClaudeSessionSelectors.
+	extraArgs := i.claudeExtraArgsForCommand()
+	if fresh {
+		extraArgs = dropClaudeSessionSelectors(i.ExtraArgs)
+	}
+	for _, tok := range extraArgs {
 		flags = append(flags, shellescape.Quote(tok))
 	}
 
@@ -1613,9 +1640,15 @@ func (i *Instance) buildCopilotCommand(baseCommand string) string {
 // fork's baked command (buildClaudeResumeCommand). The restart token asks it
 // too: such a command may pick a config dir the hooks are not in.
 func (i *Instance) resumeRunsCustomCommand() bool {
-	return i.Command != "" && i.Command != "claude" &&
-		!commandHasToken(i.Command, "--fork-session") &&
-		!commandHasToken(i.Command, "--session-id")
+	return i.Command != "" && i.Command != "claude" && !persistedClaudeSessionCommand(i.Command)
+}
+
+// persistedClaudeSessionCommand reports a fork's baked first-start command, or
+// any other persisted command that already names a conversation. A custom
+// wrapper does not carry these tokens.
+func persistedClaudeSessionCommand(command string) bool {
+	return command != "" && command != "claude" &&
+		(commandHasToken(command, "--fork-session") || commandHasToken(command, "--session-id"))
 }
 
 // buildClaudeResumeCommand builds the claude resume command with proper config options

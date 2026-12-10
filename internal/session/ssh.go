@@ -3211,7 +3211,8 @@ func (r *SSHRunner) RestartStoppedSession(ctx context.Context, sessionID string,
 	if fresh {
 		args = append(args, "--fresh")
 	}
-	output, err := r.Run(ctx, append(args, sessionID)...)
+	// "--" keeps an id that looks like a flag from being parsed as one.
+	output, err := r.Run(ctx, append(args, "--", sessionID)...)
 	if isUnknownFlagError(err) && !fresh {
 		// Older decks could resume from the embedded dashboard with plain
 		// restart. Re-read the status there before falling back to that path.

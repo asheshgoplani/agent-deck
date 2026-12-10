@@ -942,7 +942,7 @@ func TestRemoteStartArgs_NoWaitAndFallback(t *testing.T) {
 }
 
 func TestRemoteStoppedRestartReceipts(t *testing.T) {
-	const restart = "session restart --json --if-stopped id"
+	const restart = "session restart --json --if-stopped -- id"
 	const show = "session show --json id"
 	const legacy = "session restart --json id"
 	for _, tc := range []struct {
@@ -954,11 +954,11 @@ func TestRemoteStoppedRestartReceipts(t *testing.T) {
 		wantCalls []string
 	}{
 		{name: "resume", output: `{"success":true}`, wantCalls: []string{restart}},
-		{name: "fresh", fresh: true, output: `{"success":true}`, wantCalls: []string{"session restart --json --if-stopped --fresh id"}},
+		{name: "fresh", fresh: true, output: `{"success":true}`, wantCalls: []string{"session restart --json --if-stopped --fresh -- id"}},
 		{name: "skipped", output: `{"success":true,"skipped":true,"reason":"auth hold"}`, wantErr: "auth hold", wantCalls: []string{restart}},
 		{name: "legacy resume", oldStatus: "stopped", output: `{"success":true}`, wantCalls: []string{restart, show, legacy}},
 		{name: "stale legacy row", oldStatus: "running", wantErr: "no longer stopped", wantCalls: []string{restart, show}},
-		{name: "legacy fresh", fresh: true, oldStatus: "stopped", wantErr: "update agent-deck", wantCalls: []string{"session restart --json --if-stopped --fresh id"}},
+		{name: "legacy fresh", fresh: true, oldStatus: "stopped", wantErr: "update agent-deck", wantCalls: []string{"session restart --json --if-stopped --fresh -- id"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string

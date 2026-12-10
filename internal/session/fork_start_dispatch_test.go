@@ -174,6 +174,41 @@ func TestRegression_ForkSecondStartDoesNotReuseForkCommandAsCustomCommand(t *tes
 		"second start of a forked session must not re-reference the parent's conversation id")
 }
 
+// A fresh restart of a stopped fork must start a new conversation. The baked
+// fork command stays in Command, and ExtraArgs can still hold the parent
+// selectors; neither may be emitted once the binding has been cleared.
+func TestFreshRestartDropsPersistedForkCommandAndSelectors(t *testing.T) {
+	parent := NewInstanceWithTool("parent", "/tmp", "claude")
+	parent.ClaudeSessionID = "parent-abc-123"
+	parent.ClaudeDetectedAt = time.Now()
+
+	forked, _, err := parent.CreateForkedInstance("forked-fresh", "")
+	require.NoError(t, err)
+	forked.IsForkAwaitingStart = false
+	forked.ClaudeSessionID = ""
+	forked.ExtraArgs = []string{"--resume", "parent-abc-123", "--fork-session", "--verbose"}
+
+	fresh := forked.buildClaudeLaunchCommand(forked.Command, "", true)
+	require.NotContains(t, fresh, "--fork-session")
+	require.NotContains(t, fresh, "parent-abc-123")
+	require.Contains(t, fresh, "--session-id")
+	require.Contains(t, fresh, "--verbose")
+	require.Equal(t, []string{"--resume", "parent-abc-123", "--fork-session", "--verbose"}, forked.ExtraArgs,
+		"building the command must not rewrite the saved extra args")
+
+	// A real wrapper is not a baked fork command and stays as the operator wrote it.
+	wrapper := forked.buildClaudeLaunchCommand("claude-dbx", "", true)
+	require.Contains(t, wrapper, "claude-dbx")
+	require.NotContains(t, wrapper, "--session-id")
+
+	// An ordinary first start still emits the selectors the operator asked for.
+	bare := NewInstanceWithTool("bare", "/tmp", "claude")
+	bare.ExtraArgs = []string{"--resume", "parent-abc-123", "--fork-session", "--verbose"}
+	first := bare.buildClaudeLaunchCommand("claude", "", false)
+	require.Contains(t, first, "--fork-session")
+	require.Contains(t, first, "parent-abc-123")
+}
+
 func TestCodexForkStartDispatchConsumesAwaitingStart(t *testing.T) {
 	requireCodexForkStartGuard(t, "Start")
 	requireCodexForkStartGuard(t, "StartWithMessage")

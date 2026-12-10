@@ -214,13 +214,51 @@ func TestRemoteCloseImmediatelyRoutesEnterThroughRestart(t *testing.T) {
 }
 
 func TestRemoteStoppedRestartFreshKey(t *testing.T) {
-	home, _ := buildRemoteFocusHome(t)
-	if !home.SelectRemoteSession("dev", "stop-1") {
-		t.Fatal("select failed")
+	press := func(t *testing.T, claudeID string, key tea.KeyMsg) (tea.Cmd, *Home) {
+		t.Helper()
+		home, _ := buildRemoteFocusHome(t)
+		for i := range home.remoteSessions["dev"] {
+			if home.remoteSessions["dev"][i].ID == "stop-1" {
+				home.remoteSessions["dev"][i].ClaudeSessionID = claudeID
+			}
+		}
+		home.rebuildFlatItems()
+		if !home.SelectRemoteSession("dev", "stop-1") {
+			t.Fatal("select failed")
+		}
+		_, cmd := home.handleMainKey(key)
+		return cmd, home
 	}
-	_, cmd := home.handleMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'T'}})
-	if got := cmdOutcome(cmd); !strings.HasPrefix(got, "restart dev/stop-1: ") {
-		t.Fatalf("T produced %s, want remote restart", got)
+	restart := func(t *testing.T, cmd tea.Cmd) remoteSessionRestartedMsg {
+		t.Helper()
+		if cmd == nil {
+			t.Fatal("expected a restart command")
+		}
+		got := cmd()
+		msg, ok := got.(remoteSessionRestartedMsg)
+		if !ok {
+			t.Fatalf("got %T, want remoteSessionRestartedMsg", got)
+		}
+		if msg.remoteName != "dev" || msg.sessionID != "stop-1" {
+			t.Fatalf("restart target = %s/%s, want dev/stop-1", msg.remoteName, msg.sessionID)
+		}
+		return msg
+	}
+
+	cmd, _ := press(t, "claude-1", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'T'}})
+	if got := restart(t, cmd); got.action != remoteRestartFresh {
+		t.Fatalf("T action = %d, want remoteRestartFresh", got.action)
+	}
+	cmd, home := press(t, "", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'T'}})
+	if cmd != nil {
+		t.Fatalf("T with no saved conversation produced %s", cmdOutcome(cmd))
+	}
+	if home.err == nil || !strings.Contains(home.err.Error(), "no saved") {
+		t.Fatalf("T with no saved conversation error = %v", home.err)
+	}
+	cmd, _ = press(t, "", tea.KeyMsg{Type: tea.KeyEnter})
+	if got := restart(t, cmd); got.action != remoteRestartAndOpen {
+		t.Fatalf("Enter action = %d, want remoteRestartAndOpen", got.action)
 	}
 }
 
