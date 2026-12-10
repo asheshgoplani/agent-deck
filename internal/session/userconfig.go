@@ -1310,13 +1310,13 @@ type RemoteAttachSettings struct {
 	// ChatCacheRows is how many transcript rows Chat mode keeps per remote
 	// chat in its local cache (oldest dropped first). Default 2000; values
 	// are kept within 100 to 20000, and 0 or less means the default.
-	ChatCacheRows int `toml:"chat_cache_rows,omitempty"`
+	ChatCacheRows int `toml:"chat_cache_rows,omitzero"`
 	// ChatRetainDays is how many days Chat mode keeps finished outgoing
 	// messages (delivered, failed, cancelled, or uncertain) in a chat's
 	// local outbox.
 	// Default 7; values are kept within 1 to 365, and 0 or less means the
 	// default. Unsent and in-flight messages are never dropped.
-	ChatRetainDays int `toml:"chat_retain_days,omitempty"`
+	ChatRetainDays int `toml:"chat_retain_days,omitzero"`
 }
 
 // ChatCacheRowsOrDefault reports [remote] chat_cache_rows (default 2000,

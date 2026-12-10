@@ -169,6 +169,7 @@ func (h *ownerHost) RunIO(ctx context.Context, stdin io.Reader, stdout, stderr i
 	case len(args) >= 2 && args[0] == "session" && args[1] == "send":
 		key, _ := flag(args, "idempotency-key")
 		sum, _ := flag(args, "message-sha256")
+		in = strings.TrimRight(in, "\r\n") // as --message-file=- reads it
 		got := sha256.Sum256([]byte(in))
 		if sum != hex.EncodeToString(got[:]) {
 			_, _ = io.WriteString(stdout, `{"success":false,"error":"message does not match --message-sha256"}`)

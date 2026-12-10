@@ -9,12 +9,13 @@ import (
 
 // ClearCaches drops the cached rows of the chats with remote under
 // profileDir (every profile and session there, or only session when it is
-// not empty) and returns how many chats it cleared. Drafts and outboxes
+// not empty) and returns how many caches it dropped. Drafts and outboxes
 // stay. A chat that is open in a running TUI reads its history again from
 // scratch on its next sync.
 //
 // Only real directories are walked: a symlink among the chats is skipped,
-// never followed.
+// never followed. A chat that cannot be cleared does not stop the others:
+// the errors are joined, and the count covers the caches dropped.
 func ClearCaches(profileDir, remote, session string) (int, error) {
 	probe := Key{Remote: remote, Profile: "default", Session: "x"}
 	if session != "" {
@@ -36,6 +37,7 @@ func ClearCaches(profileDir, remote, session string) (int, error) {
 		return 0, fmt.Errorf("remotechat: read the chats of %q: %w", remote, err)
 	}
 	n := 0
+	var errs []error
 	for _, p := range profiles {
 		if !p.IsDir() || p.Type()&os.ModeSymlink != 0 {
 			continue
@@ -46,7 +48,8 @@ func ClearCaches(profileDir, remote, session string) (int, error) {
 		} else {
 			entries, err := os.ReadDir(filepath.Join(base, p.Name()))
 			if err != nil {
-				return n, fmt.Errorf("remotechat: read the chats of %q: %w", remote, err)
+				errs = append(errs, fmt.Errorf("remotechat: read the chats of %s/%s: %w", remote, p.Name(), err))
+				continue
 			}
 			for _, e := range entries {
 				if e.IsDir() && e.Type()&os.ModeSymlink == 0 {
@@ -65,13 +68,18 @@ func ClearCaches(profileDir, remote, session string) (int, error) {
 			}
 			s, err := Open(profileDir, k)
 			if err != nil {
-				return n, err
+				errs = append(errs, fmt.Errorf("remotechat: open the chat %s/%s/%s: %w", remote, p.Name(), id, err))
+				continue
 			}
+			had := s.hasCache()
 			if err := s.ClearCache(); err != nil {
-				return n, fmt.Errorf("remotechat: clear the cache of %s/%s/%s: %w", remote, p.Name(), id, err)
+				errs = append(errs, fmt.Errorf("remotechat: clear the cache of %s/%s/%s: %w", remote, p.Name(), id, err))
+				continue
 			}
-			n++
+			if had {
+				n++
+			}
 		}
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }

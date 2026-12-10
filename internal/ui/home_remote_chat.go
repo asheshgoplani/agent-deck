@@ -215,9 +215,6 @@ func (h *Home) remoteChatEngines(remoteName, sessionID string) []*remotechat.Eng
 // session while this TUI attaches it in Terminal, so a queued message is
 // never typed into the pane the user is typing in. endRemoteChatAttachPause
 // (the attach's exit) resumes them.
-// setChatEnginePaused pauses or resumes one engine (a seam for tests).
-var setChatEnginePaused = func(e *remotechat.Engine, p bool) { e.SetPaused(p) }
-
 func (h *Home) pauseRemoteChatForAttach(remoteName, sessionID string) {
 	engines := h.remoteChatEngines(remoteName, sessionID)
 	for _, e := range engines {
@@ -236,6 +233,9 @@ func (h *Home) pauseRemoteChatForAttach(remoteName, sessionID string) {
 		}
 	}
 }
+
+// setChatEnginePaused pauses or resumes one engine (a seam for tests).
+var setChatEnginePaused = func(e *remotechat.Engine, p bool) { e.SetPaused(p) }
 
 // endRemoteChatAttachPause ends the pause pauseRemoteChatForAttach took.
 func (h *Home) endRemoteChatAttachPause() {

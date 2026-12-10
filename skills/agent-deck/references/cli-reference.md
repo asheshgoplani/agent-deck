@@ -1497,7 +1497,7 @@ After each remote it updated or found current (not with `--dry-run`), `remote up
 agent-deck remote clear-chat-cache <name> [session-id] [--json]
 ```
 
-Drops the transcript rows this machine cached for Chat mode (the TUI's `alt+c` view) for every chat on the remote `<name>`, or only for `session-id`, under the effective local profile. Drafts and messages not yet sent stay. A chat that is open in a running TUI reads its history again from the owner host on its next sync. It makes no SSH call, so it also works for a remote that is unreachable or no longer configured. `--json` prints `{"remote", "session", "cleared"}`, where `cleared` counts the chats whose cache was dropped. Exit status 2 means a name that is not a plain remote or session name. The cache size per chat is `[remote] chat_cache_rows` (see the config reference).
+Drops the transcript rows this machine cached for Chat mode (the TUI's `alt+c` view) for every chat on the remote `<name>`, or only for `session-id`, under the effective local profile. Drafts and messages not yet sent stay. A chat that is open in a running TUI reads its history again from the owner host on its next sync. It makes no SSH call, so it also works for a remote that is unreachable or no longer configured. `--json` prints `{"remote", "session", "cleared"}`, where `cleared` counts the caches dropped (a chat with nothing cached is not counted). A chat that cannot be opened does not stop the others; the command then reports it and exits 1. Exit status 2 means a name that is not a plain remote or session name. The cache size per chat is `[remote] chat_cache_rows` (see the config reference).
 
 ### Examples
 

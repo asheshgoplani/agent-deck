@@ -55,14 +55,21 @@ func runRemoteClearChatCache(stdout, stderr io.Writer, profile string, args []st
 		fmt.Fprintf(stderr, "Error: %v\n", err)
 		return 2
 	}
-	profileDir, err := session.GetProfileDir(session.GetEffectiveProfile(profile))
+	// The profile the TUI keeps its chats under (an inferred profile that
+	// does not exist falls back to the configured default, as there).
+	resolved, err := session.ResolveProfileForStorageQuiet(profile)
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: resolving the profile: %v\n", err)
+		return 1
+	}
+	profileDir, err := session.GetProfileDir(resolved)
 	if err != nil {
 		fmt.Fprintf(stderr, "Error: resolving the profile directory: %v\n", err)
 		return 1
 	}
 	n, err := remotechat.ClearCaches(profileDir, remote, sess)
 	if err != nil {
-		fmt.Fprintf(stderr, "Error: %v\n", err)
+		fmt.Fprintf(stderr, "Error: %v (cleared %d before it)\n", err, n)
 		return 1
 	}
 	if *jsonOut {

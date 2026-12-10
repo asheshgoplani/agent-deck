@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,5 +84,59 @@ func TestClearCachesSkipsSymlinks(t *testing.T) {
 	}
 	if rows, _, _ := outside.Rows(); len(rows) != 1 {
 		t.Fatal("the symlinked chat outside the profile was cleared")
+	}
+}
+
+// One chat that cannot be opened does not stop the others from being
+// cleared; the error names it.
+func TestClearCachesContinuesPastABrokenChat(t *testing.T) {
+	profileDir := t.TempDir()
+	a := seedChat(t, profileDir, Key{Remote: "dev", Profile: "default", Session: "s-a"})
+	b := seedChat(t, profileDir, Key{Remote: "dev", Profile: "default", Session: "s-b"})
+	outbox := filepath.Join(a.Dir(), "outbox")
+	if err := os.Rename(outbox, outbox+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outbox, nil, 0o600); err != nil { // s-a no longer opens
+		t.Fatal(err)
+	}
+	n, err := ClearCaches(profileDir, "dev", "")
+	if err == nil || !strings.Contains(err.Error(), "s-a") {
+		t.Fatalf("err = %v, want one naming s-a", err)
+	}
+	if n != 1 {
+		t.Fatalf("cleared %d, want 1", n)
+	}
+	if rows, _, _ := b.Rows(); len(rows) != 0 {
+		t.Fatal("s-b, after the broken chat, was not cleared")
+	}
+}
+
+// Only chats that had a cache are counted.
+func TestClearCachesCountsCachesDropped(t *testing.T) {
+	profileDir := t.TempDir()
+	seedChat(t, profileDir, Key{Remote: "dev", Profile: "default", Session: "s-a"})
+	if n, err := ClearCaches(profileDir, "dev", ""); err != nil || n != 1 {
+		t.Fatalf("first clear = %d, %v", n, err)
+	}
+	if n, err := ClearCaches(profileDir, "dev", ""); err != nil || n != 0 {
+		t.Fatalf("second clear = %d, %v; want 0 (nothing was cached)", n, err)
+	}
+}
+
+// A page that continues a cursor is refused once the cache was cleared
+// under it, instead of rebuilding the cache from the changes alone.
+func TestApplyRefusesContinuationOfAClearedCache(t *testing.T) {
+	s, _ := openTest(t)
+	if err := s.Apply(Page{Turns: []json.RawMessage{json.RawMessage(`{"id":"r1","kind":"user"}`)}, Cursor: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearCache(); err != nil {
+		t.Fatal(err)
+	}
+	err := s.Apply(Page{Turns: []json.RawMessage{json.RawMessage(`{"id":"r2","kind":"user"}`)}, Cursor: "c2", After: "c1"})
+	if err == nil {
+		rows, c, _ := s.Rows()
+		t.Fatalf("a continuation of a cleared cache was applied: %d rows, cursor %q", len(rows), c)
 	}
 }
