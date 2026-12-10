@@ -54,6 +54,9 @@ func ValidateAccountSlot(account, tool string) error {
 	if tool == "deepseek" && config.GetProfileDeepSeekConfigDir(account) == "" {
 		return fmt.Errorf("account %q has no DeepSeek config_dir", account)
 	}
+	if tool == "antigravity" && config.GetProfileAntigravityDataDir(account) == "" {
+		return fmt.Errorf("account %q has no Antigravity data_dir", account)
+	}
 	return nil
 }
 

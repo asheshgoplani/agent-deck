@@ -1563,6 +1563,8 @@ func (rc RemoteConfig) GetProfile() string {
 
 // ProfileSettings defines per-profile configuration overrides.
 type ProfileSettings struct {
+	// Antigravity defines Antigravity CLI overrides for a specific profile.
+	Antigravity ProfileAntigravitySettings `toml:"antigravity,omitempty"`
 	// Claude defines Claude Code overrides for a specific profile.
 	Claude ProfileClaudeSettings `toml:"claude,omitempty"`
 	// Codex defines Codex CLI overrides for a specific profile.
@@ -1623,6 +1625,12 @@ func (c *UserConfig) AutoRefreshIdleBuildsEnabled(profile string) bool {
 		return *c.Sessions.AutoRefreshIdleBuilds
 	}
 	return true
+}
+
+// ProfileAntigravitySettings defines profile-specific Antigravity CLI overrides.
+type ProfileAntigravitySettings struct {
+	// DataDir overrides [antigravity].data_dir for this profile or named account slot.
+	DataDir string `toml:"data_dir,omitempty"`
 }
 
 // ProfileClaudeSettings defines profile-specific Claude overrides.
@@ -3033,6 +3041,9 @@ func (c *ClaudeSettings) GetAutoResumeSummary() bool {
 type AntigravitySettings struct {
 	// Command is an executable, path, or shell command. Defaults to "agy".
 	Command string `toml:"command,omitempty"`
+	// DataDir overrides the Antigravity CLI data directory containing conversations/
+	// and cache/. Default: ~/.gemini/antigravity-cli (or ANTIGRAVITY_DATA_DIR env var).
+	DataDir string `toml:"data_dir,omitempty"`
 }
 
 // GeminiSettings defines Gemini CLI configuration
@@ -3154,6 +3165,18 @@ type CodexSettings struct {
 	// Sourced AFTER global [shell].env_files
 	// Path can be absolute, ~ for home, $HOME/${VAR} for env vars, or relative to session working directory
 	EnvFile string `toml:"env_file,omitempty"`
+}
+
+// GetProfileAntigravityDataDir returns the profile-specific Antigravity CLI data directory, if configured.
+func (c *UserConfig) GetProfileAntigravityDataDir(profile string) string {
+	if c == nil || profile == "" || c.Profiles == nil {
+		return ""
+	}
+	profileCfg, ok := c.Profiles[profile]
+	if !ok || strings.TrimSpace(profileCfg.Antigravity.DataDir) == "" {
+		return ""
+	}
+	return ExpandPath(strings.TrimSpace(profileCfg.Antigravity.DataDir))
 }
 
 // GetProfileCodexConfigDir returns the profile-specific Codex config directory, if configured.
