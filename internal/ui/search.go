@@ -44,7 +44,7 @@ type Search struct {
 	allItems       []*session.Instance
 	remoteItems    []*session.Instance                    // stand-ins for remote sessions, in remote-name order
 	remoteRefs     map[*session.Instance]remoteRef        // stand-in -> the remote session it stands for
-	remoteSrc      map[string][]session.RemoteSessionInfo // what the stand-ins were built from, nil when none
+	remoteSrc      map[string][]session.RemoteSessionInfo // what the stand-ins were built from, nil when none; kept as given, so pass a copy (searchRemoteSnapshot's is one), as the live h.remoteSessions would compare equal and miss refreshes
 	switchToGlobal bool                                   // Flag to signal switch to global search
 	scopedGroup    string                                 // Non-empty => filter items to this exact GroupPath (v1.7.60)
 	notice         string                                 // why G landed here instead of Recall; drawn under the input until Hide
