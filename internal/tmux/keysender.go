@@ -270,26 +270,25 @@ func (k *localKeySender) Close() error {
 var errKeySenderNUL = errors.New("keysender: text contains a NUL byte")
 
 // tmuxQuote makes s one argument for tmux's command parser. It single-quotes
-// s, where every byte is literal, with two exceptions that cannot sit inside
-// single quotes:
+// s, where every byte is literal, with these exceptions, each written as a
+// double-quoted piece between single-quoted runs:
 //
-//   - A single quote closes the quoted region, is written as \', and the
-//     region reopens.
-//   - A control byte (C0 or DEL) closes the region and is written as a
-//     double-quoted escape, then the region reopens. A raw LF would end the
-//     control-mode command line, and the rest of the text would run as a
-//     tmux command. tmux joins the adjacent quoted pieces into one
-//     argument, so the pane still receives the original bytes: a
-//     multi-line paste types every line. LF, CR, TAB and ESC use \n, \r,
-//     \t and \e, which every tmux accepts; the rest use octal ("\001"),
-//     which tmux reads from 3.0a on (older tmux types the digits, it runs
-//     nothing).
-//   - Byte 0xFF is escaped too ("\377"): tmux's parser reads the line
-//     through a signed char, where 0xFF equals EOF and would end the quoted
-//     argument early.
+//   - A single quote is written as "'". Closing the quote and writing a
+//     backslash-escaped quote would rely on a backslash escape outside
+//     quotes, which tmux 2.x does not have: there it shifts the quoting and
+//     lets the rest of the text be parsed.
+//   - A control byte (C0 or DEL) is written as an escape. A raw LF would end
+//     the control-mode command line, and the rest of the text would run as
+//     a tmux command. LF, CR, TAB and ESC use \n, \r, \t and \e (tmux 2.x
+//     and 3.x); the rest use octal ("\001"), which tmux reads from 3.0a on
+//     (older tmux types the digits instead).
+//   - Byte 0xFF is written as "\377": tmux 3.x reads the line through a
+//     signed char, where 0xFF equals EOF and would end the argument early.
 //
-// The result never holds a raw control byte or 0xFF. Callers reject NUL before
-// quoting (errKeySenderNUL); tmuxQuote drops one if it gets here.
+// tmux joins the adjacent quoted pieces into one argument, so the pane gets
+// the original bytes: a multi-line paste types every line. The result never
+// holds a raw control byte or 0xFF. Callers reject NUL before quoting
+// (errKeySenderNUL); tmuxQuote drops one if it gets here.
 func tmuxQuote(s string) string {
 	var b strings.Builder
 	b.Grow(len(s) + 2)
@@ -298,7 +297,7 @@ func tmuxQuote(s string) string {
 		c := s[i]
 		switch {
 		case c == '\'':
-			b.WriteString(`'\''`)
+			b.WriteString(`'"'"'`)
 		case c == 0:
 			// Unrepresentable in a tmux argument; see errKeySenderNUL.
 		case c < 0x20 || c == 0x7f || c == 0xff:

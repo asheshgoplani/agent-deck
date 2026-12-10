@@ -37,7 +37,7 @@ func TestTmuxQuote_EncodesControlBytes(t *testing.T) {
 		{"\x01", `''"\001"''`},
 		{"\x7f", `''"\177"''`},
 		{"\xff", `''"\377"''`},
-		{"it's\n", `'it'\''s'"\n"''`},
+		{"it's\n", `'it'"'"'s'"\n"''`},
 	}
 	for _, tc := range cases {
 		if got := tmuxQuote(tc.in); got != tc.want {
@@ -221,5 +221,36 @@ func TestKeySender_RefusesNUL(t *testing.T) {
 	}
 	if !strings.Contains(tmuxQuote("a\x00b"), "ab") {
 		t.Fatalf("tmuxQuote should drop NUL, got %q", tmuxQuote("a\x00b"))
+	}
+}
+
+// TestKeySender_NamedKeyThatLooksLikeAFlagIsAKey checks that a key name is
+// never read as a send-keys option: "-R" must reach the pane as text, not
+// reset the terminal.
+func TestKeySender_NamedKeyThatLooksLikeAFlagIsAKey(t *testing.T) {
+	requireTmux(t)
+	socket, target, out := startRawCatPane(t)
+	sender, err := OpenKeySender(socket, target)
+	if err != nil {
+		t.Fatalf("OpenKeySender: %v", err)
+	}
+	defer sender.Close()
+	if err := sender.SendNamedKey("-R"); err != nil {
+		t.Fatalf("SendNamedKey: %v", err)
+	}
+	if err := sender.SendKeys("|"); err != nil {
+		t.Fatalf("SendKeys: %v", err)
+	}
+	var got []byte
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		got, _ = os.ReadFile(out)
+		if strings.Contains(string(got), "|") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if string(got) != "-R|" {
+		t.Fatalf("pane received %q, want %q", got, "-R|")
 	}
 }
