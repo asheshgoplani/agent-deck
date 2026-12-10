@@ -7,6 +7,137 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.44] - 2026-12-06
+
+### Highlights
+
+- See every session in one place: `agent-deck stats` shows what each session is doing, how long it has been in its state, what it cost today and this week, and how close each account is to its limits. Read-only, local data only, never prompt text (see New features).
+- One view across all your machines: `agent-deck stats collect` writes a small scrubbed snapshot on each box, and `agent-deck stats --fleet` merges the snapshots you copy over into one table, with risky security signals on top (see New features).
+- Costs are recorded again: tokens from every Claude account's transcripts are counted, and `costs projects` and `costs accounts` show where they went (see Fixes).
+- Machines update themselves even when GitHub's limit for anonymous checks is used up: a refused check is retried after the limit resets instead of an hour later (see Fixes).
+- The web server starts far fewer tmux processes on a large quiet fleet (about 1 per second at 57 sessions, was 7 to 13) (thanks @bautrey for the report) (see Performance).
+
+### Upgrade notes
+
+- The state database gets a new `status_history` table the first time v1.16.44 opens it; nothing else changes and v1.16.43 still reads the file. History older than 30 days is pruned when agent-deck starts. Set `[observability] status_history_days` (a negative value keeps everything).
+- The TUI and `agent-deck web` now sync costs every 30 minutes. Set `[costs] sync_interval_minutes = 0` to turn this off.
+- `agent-deck stats security` and `agent-deck stats collect` read host security metadata (logins, failed ssh logins per hour, authorized key fingerprints, listening ports, file modes of secret files). They never store addresses, file contents or key material. Nothing runs them unless you do, or set up a timer for `stats collect`.
+
+### New features
+
+- `agent-deck stats`: one read-only view of every session: status and time in it, what it works on (title, description, substate, branch; never prompt text), tokens and estimated cost today and over 7 days, plan limit % per account. Views: `sessions`, `costs`, `status`, `security`, `harnesses`, `errors`; filters `--tool`, `--group`, `--account`, `--status`, `--all`, `--since`; `--json` and `--markdown` (#3449, #3452).
+- Status history: every status change is recorded, so `stats status` shows the time each session spent in each state today (#3450).
+- PR, issue and review links and error kinds (API error, rate limit, auth, tool error) per session, read from Claude, Codex and Pi transcripts without storing any transcript text (#3446).
+- Security signals: `stats security` probes the host and lists what is new since the first run; a new high-severity signal shows as UNSAFE at the top of `stats` (#3448, #3452).
+- Capture coverage: `stats harnesses` shows what each agent can report, and unknown values print n/a instead of 0 (#3447).
+- Fleet view: `stats collect [--print]` writes `<profile>/obs/snapshot.json` (0600, scrubbed); `stats --fleet [--from DIR]` merges the snapshots of every box, flags boxes older than 30 minutes and sums tokens and cost. agent-deck never uses ssh or the network for this; you copy the files (#3453). Guide: `docs/reference/obs-fleet.md`.
+- `GET /api/stats` on the web server returns the same scrubbed record as `stats --json`, with the same sign-in as the costs API (#3452).
+- Retention for the new data, with `[observability]` keys `status_history_days`, `security_days`, `links_days`, `trace_days` and `security_alert_hours` (#3452).
+
+### Fixes
+
+- Costs: `costs sync` reads every Claude config folder (account slots too), workflow agent transcripts and Stop-hook files written while no TUI ran, so `costs summary` no longer shows $0. New `costs projects` and `costs accounts`. Current models are priced; `costs projects`, `costs accounts` and `stats` mark tokens of an unpriced model as unpriced (#3438).
+- Updates: a check refused by GitHub's rate limit is retried briefly in place, and a missed release nudge is retried after the limit resets, so a machine updates within minutes instead of up to an hour later. The release list is revalidated instead of downloaded again. The GitHub token is only sent to api.github.com, and a token saved with `agent-deck secret set GITHUB_TOKEN` is used by background services (#3444).
+- TUI: storage changes that only update a status are applied in place instead of reloading every session, and overlapping reloads are merged, so the list no longer misses a change (#3425).
+- OpenCode: `mcp attached` lists OpenCode's servers, `mcp attach --global` keeps servers already attached, and the MCP manager (`m`) reads and writes OpenCode's own config files instead of Claude's (#3461, thanks @ryan-saffer for the report).
+- Custom tools from `[tools.*]` start with `AGENTDECK_INSTANCE_ID`, `AGENTDECK_TITLE`, `AGENTDECK_TOOL` and `AGENTDECK_PROFILE` in their environment, also after a restart (#3455, thanks @JonathanTorresHerrera for the report).
+- The latest-prompt preview of a hook-driven Claude session (and Gemini's) stays current instead of showing an old prompt (#3445, thanks @ckjeter for the report).
+- macOS: the TUI no longer fills with "MallocStackLogging: can't turn off malloc stack logging" lines (#3443, thanks @nullifyr for the report).
+- TUI: in the group dialog, path suggestions open below the Default Path row instead of covering it (#3442, thanks @AleBles for the report and the approach).
+- MCP pool: a process exit is logged before the server counts as stopped, which removes a data race (#3439).
+
+### Performance
+
+- `agent-deck web` reads tmux with one batched call per tick and backs off rechecks of quiet sessions, while status changes still show on the next tick: about 1 tmux launch per second at 57 quiet sessions, down from 7 to 13 (#3421, thanks @bautrey for the report).
+
+### Docs and site
+
+- The README, install guide, FAQ and agent-deck.com tell Windows users to run the installer inside WSL, not in PowerShell or Command Prompt (#3441, thanks @yashvatsdev for the report).
+- New observability guide and references: `docs/guide/observability.md`, `docs/reference/stats.md`, `docs/reference/obs-fleet.md` (#3449, #3452, #3453).
+
+### Known issues
+
+- `agent-deck stats` shows the status stored in the database. When only `agent-deck web --no-tui` runs, that can lag behind the live status in the web UI (for example "starting" instead of "waiting").
+- `stats security` can flag agent-deck's own state files, created with mode 0644, as a new risky file mode, and it shows authorized key fingerprints as `SHA256:[redacted]`.
+- `costs summary` still shows $0.00 for a model that has no price yet; `costs projects` and `costs accounts` mark it as unpriced.
+- `stats costs` cuts long project paths in the text view; `--json` has the full path.
+
+## [1.16.43] - 2026-12-06
+
+### Highlights
+
+- Give your sessions API keys safely: `agent-deck secret set NAME` stores a key in the system keychain (or a private file on headless servers), and an env value of `secret:NAME` passes it only to the session's process, never on a command line or in config (see New features).
+- See which version you run and what changed: the TUI header, the web UI and the API show the version, an update mark, and a What's new view (see New features).
+- Web sign-in is harder to attack: weak owner tokens are refused on network binds, and repeated wrong tokens are slowed down without locking you out behind Tailscale Serve or Funnel (see Security and Upgrade notes).
+- `[updates] check_enabled = false` now really turns off every automatic update path (see Fixes).
+- notify-daemon no longer writes to disk all day when nothing changes (thanks @nullifyr for the report) (see Fixes).
+
+### Upgrade notes
+
+- `agent-deck web` on a non-loopback address (for example `--listen 0.0.0.0`) no longer starts with an owner token shorter than 32 characters or with fewer than 8 distinct characters. The error shows the fix: `--token-file` with a token from `openssl rand -hex 32`. On a loopback bind a weak token only gives a warning.
+- Assistant tokens made by v1.16.42 or earlier keep working. They show a "Re-issue this token" notice on `/connect`, in `agent-deck connect list` and in the TUI footer; re-issue them when convenient, because a later release will stop accepting them. Tokens that were minted through the open web API while the server had no owner token stop working once an owner token is set.
+- Behind a plain TCP forwarder that adds no `X-Forwarded-For` header (for example `ssh -L` or `socat`), every client counts as this machine. 20 wrong tokens in a minute from any of them then lock this machine's web sign-in for 1 to 15 minutes, the right token included. Tailscale Serve, Funnel and normal HTTP proxies add the header and are not affected (#3344).
+- Web push now only sends to `https` endpoints on public hosts. Saved subscriptions to other endpoints are dropped.
+- If you set `[updates] check_enabled = false`, the daily timer, the notify daemon, a controller's nudge and the remote sweep now all respect it. `agent-deck update` still works by hand. If you turned updates off under a custom config folder (`XDG_CONFIG_HOME`), run `agent-deck conductor setup` once and restart the notify daemon so it picks up the new environment.
+- config.toml keys that have no effect (for example the deprecated `mcp_pool` keys) now log one `config_key_ignored` warning each. They still load and are kept on save (#3427).
+
+### New features
+
+- Secrets: `agent-deck secret set|list|rm|push NAME`. `set` reads the value from a hidden prompt or stdin, never from the command line; there is no command that prints a value. An env value of exactly `secret:NAME` in a custom tool's `[tools.X].env`, group or conductor env, conductor `meta.json` or `session restart --env` is resolved when the session starts. ssh and sandboxed sessions drop secret entries with a pane warning instead of sending them over (#3360). Guide: `docs/guide/secrets.md`.
+- Version and What's new: the TUI header shows the version and `update X.Y.Z` when a newer release is known; the web UI shows the version under the brand, in the footer and in Settings, with a What's new view; remote cards in Fleet show each remote's version (#3328).
+- `agent-deck session wait` and new `session show` fields (`wait`, `done`) read a session's result from the ledger instead of the pane (#3356, thanks @tarekrached for the proposal).
+- `list --all --json` rows carry the same fields and live status as `list --json` (status, substate, archived, last activity, profile) (#3435).
+- Web: the footer shows each Claude account's usage window when account slots are configured (#3392).
+- Web: Fleet group cards with more than six sessions show "+N more", and every session can be opened from the card (#3341).
+- auto-update.log records the installed binary's path and the time of every self-update (#3345).
+
+### Fixes
+
+- Updates: `[updates] check_enabled = false` now turns off every automatic update check and install: the TUI, `web --no-tui`, the notify daemon, the daily timer, a controller's nudge, the timer heal and the remote sweep. A config.toml that cannot be read keeps them off too. The daily timer and the notify daemon, conductor and standing-orders units now carry a custom `XDG_CONFIG_HOME`, so they read the same config.toml as the run that set them up (#3382).
+- notify-daemon: no more no-op SQLite writes (about 8.6 GB a day of disk writes on a busy machine) (#3417, reported by @nullifyr).
+- Antigravity: the hook status is now used by every status reader, so Antigravity sessions no longer always show idle (#3418, reported by @greenclaw).
+- Fork: a forked session starts with the same env as a normal launch (env files, inline env), so token-only setups fork signed in (#3370, reported by @tsblack).
+- Env: a missing optional env file no longer skips the later env layers; the pane names the missing file (#3375).
+- Done lines: a coordinator that quotes its worker's done line no longer counts as done itself; only a done line on the session's own line counts (#3355, reported by @tarekrached).
+- Inbox: with `send_transport = "auto"`, a wake to a Claude parent goes over the socket instead of being typed into its input box (#3390, reported by @tarekrached). Silent Claude idle settles no longer cause blank urgent parent wakes (#3399, @c2keesey). `notify-daemon --once` waits for a typed wake before it exits (#3336).
+- Theme: running sessions pick up a removed or changed `theme` the next time you attach, with no restart, and a user `status-style` / `status-right` is no longer overwritten (#3348).
+- Remote: an offline remote is marked offline at once; opening one of its sessions answers immediately instead of hanging and printing ssh errors (#3368). Synced remote rows keep the same order as the plain listing (#3339).
+- TUI: jump mode stays open across a background refresh that changes no rows (#3373, @c2keesey), and an automatic restart into a new build waits for an open ask dialog (#3372, @c2keesey).
+- Workers: a start that waited on the spawn lock while its worker was archived is refused instead of running an archived worker (#3335).
+- Send: a send into a custom Codex-compatible tool with a draft in its input box waits, and is refused if the draft stays (#3342); Codex approval options are read only from the real menu (#3387).
+- Conductor bridge: output with a non-UTF-8 byte no longer crashes the bridge (#3397).
+- Resume: a worktree transcript that fails to read further down gives the "could not read" notice instead of a resume from a damaged file (#3343).
+
+### Security
+
+- Web auth, part 1: owner token strength on non-loopback binds, provenance for assistant tokens, a re-issue notice for older tokens, and stricter push endpoints (https, public hosts, no credentials, 16 KiB bodies) (#3337).
+- Web auth, part 2: a failed-auth throttle. A device that sends 20 wrong tokens in a minute waits 1 to 15 minutes. During an attack, this machine and devices that signed in within the last 30 days keep working, also behind Tailscale Serve or Funnel (#3344). Details: `docs/guide/remote-and-web.md`.
+- Web pages carry a script Content Security Policy, and the service worker cache follows the build, so new web code arrives after an update without a manual cache bump (#3361).
+- Agent config files and their backups are written 0600 (#3347).
+- Credentials in MCP and push URLs are redacted in logs, and push send errors are logged as fixed text only (#3365, #3378).
+- The session prompt is kept out of spawn diagnostics (#3381).
+- Command lines end options before user text for agents, ssh, mosh and git; `add --ssh` and `remote add` refuse a destination that starts with `-` (#3364).
+- tmux: agent-deck re-checks a process's identity before SIGKILL, so a process that took over a dying agent's pid is not killed (#3367).
+- `.worktreeinclude` copies stay inside the new worktree; a symlink at an included path is skipped with a warning (#3363).
+- New guide for securing your setup: `docs/guide/security.md` (#3362, #3380, #3436).
+
+### Performance
+
+- config.toml is checked once per bulk pass instead of once per session, and each session's tool data is encoded once per row: faster `list`, `status` and web menu loads (#3394, #3395).
+- The voice desk builds its tables once, so every command starts a little faster (#3393).
+
+### Docs and site
+
+- agent-deck.com is built from the repo, with a full CLI reference, a config key index and the changelog, and a new home page that shows the current release (#3350, #3429). Reference docs regenerated (#3428, #3432, #3437).
+- One contributor checklist and a pre-PR kit (`pr-ready`) for contributors' agents (#3354, #3357, #3353).
+
+### Tests and CI
+
+- CI security fixes for the PR pipeline and fork-run approval (#3352, #3358, #3428, #3369).
+- Regression tests for fixed bugs, three flaky tests made deterministic, and the nightly comms matrix green (#3433, #3434, #3391, #3371). `make verify-docker` test user fix (#3388, @3rwww1).
+- The release workflow can finish a half-done release on re-run (#3340).
+- Unused Go code, web CSS and scripts removed (#3426, #3430, #3431). Go dependency updates (#3384).
+
 ## [1.16.42] - 2026-11-29
 
 ### Highlights

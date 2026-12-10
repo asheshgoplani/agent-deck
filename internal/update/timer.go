@@ -3,15 +3,18 @@ package update
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/unitenv"
 )
 
 // Names of the scheduled-update units on each platform.
@@ -34,6 +37,9 @@ const (
 	// TriggerEnv is the environment variable the timer sets so the run logs
 	// itself as timer-triggered even when the flag is missing.
 	TriggerEnv = "AGENTDECK_UPDATE_TRIGGER"
+	// ConfigHomeEnv is carried into the timer's environment when this run
+	// uses a custom one, so the timer reads the same config.toml.
+	ConfigHomeEnv = unitenv.ConfigHomeEnv
 )
 
 // Timer kinds as TimerStatus.Kind reports them.
@@ -71,6 +77,25 @@ type TimerConfig struct {
 	// and heal never pin such a binary into a timer; the explicit
 	// --install-timer still may.
 	Unpinnable string
+	// ConfigHome is the XDG_CONFIG_HOME the timer's run must see so it
+	// reads the same config.toml (and its [updates] check_enabled) as this
+	// run. Empty when unset or relative (agentpaths ignores a relative
+	// one): the units then carry nothing and stay as they always were.
+	ConfigHome string
+	// InTimer reports that this run is the timer's own job (TriggerEnv is
+	// "timer"). The automatic heal never boots that launchd job out from
+	// under itself.
+	InTimer bool
+	// LaunchdJob is the label of the launchd job this process runs in
+	// (XPC_SERVICE_NAME), "" outside one. The off-mode service heal never
+	// rewrites or reloads that job's own plist.
+	LaunchdJob string
+	// ConfigOff reports whether the config.toml a timer run carrying the
+	// given XDG_CONFIG_HOME ("" for none) reads turns automatic updates
+	// off (session.TimerConfigUpdatesOff). The automatic heal never points
+	// the timer away from such a config.toml; nil means it cannot be told,
+	// and then the heal with updates on never re-points an installed timer.
+	ConfigOff func(configHome string) bool
 	// Now stamps legacy-unit backups; nil means time.Now.
 	Now func() time.Time
 }
@@ -116,7 +141,23 @@ func DefaultTimerConfig() (TimerConfig, error) {
 		SystemdUserDir:  filepath.Join(home, ".config", "systemd", "user"),
 		Minute:          rand.Intn(60), // #nosec G404 -- schedule jitter, not security
 		Unpinnable:      unpinnable,
+		ConfigHome:      timerConfigHome(os.Getenv(ConfigHomeEnv)),
+		InTimer:         os.Getenv(TriggerEnv) == "timer",
+		LaunchdJob:      os.Getenv("XPC_SERVICE_NAME"),
 	}, nil
+}
+
+// timerConfigHome is the XDG_CONFIG_HOME value a timer carries: the
+// trimmed value when absolute, "" otherwise (the rule agentpaths applies,
+// so the timer resolves the same config dir as this run).
+func timerConfigHome(v string) string {
+	return unitenv.Normalize(v)
+}
+
+// configHomeErr refuses a ConfigHome no unit file can carry as one value
+// (see unitenv.Check).
+func (c TimerConfig) configHomeErr() error {
+	return unitenv.Check(ConfigHomeEnv, c.ConfigHome, "the update timer")
 }
 
 // TimerInstallDirs lists the directories a timer may pin the binary in:
@@ -249,7 +290,7 @@ func (c TimerConfig) LaunchdPlist() []byte {
         <key>HOME</key>
         <string>` + esc(c.Home) + `</string>
         <key>` + TriggerEnv + `</key>
-        <string>timer</string>
+        <string>timer</string>` + c.launchdConfigHomeEntry() + `
     </dict>
 </dict>
 </plist>
@@ -265,7 +306,7 @@ After=network-online.target
 [Service]
 Type=oneshot
 Environment=` + TriggerEnv + `=timer
-ExecStart=` + systemdQuote(c.Exe) + ` update --unattended --trigger timer
+` + c.systemdConfigHomeLine() + `ExecStart=` + systemdQuote(c.Exe) + ` update --unattended --trigger timer
 `)
 }
 
@@ -284,6 +325,251 @@ WantedBy=timers.target
 `)
 }
 
+// launchdConfigHomeEntry is the plist EnvironmentVariables entry carrying
+// ConfigHome, "" when there is none. The value is XML-escaped.
+func (c TimerConfig) launchdConfigHomeEntry() string {
+	return unitenv.LaunchdConfigHomeEntry(c.ConfigHome)
+}
+
+// systemdConfigHomeLine is the service's Environment= line carrying
+// ConfigHome (with its newline), "" when there is none, quoted and escaped
+// by unitenv.SystemdLine so the value can never end the line or add a
+// setting.
+func (c TimerConfig) systemdConfigHomeLine() string {
+	return unitenv.SystemdConfigHomeLine(c.ConfigHome)
+}
+
+// ErrTimerConfigHomeUnknown is InstalledTimerConfigHome's answer for a unit
+// it cannot read the value from (an EnvironmentFile=, a specifier, quoting
+// it does not follow, a plist that does not parse).
+var ErrTimerConfigHomeUnknown = errors.New("cannot tell which config.toml the installed update timer reads")
+
+// InstalledTimerConfigHome returns the XDG_CONFIG_HOME the installed
+// canonical timer passes to its run, "" when it passes none (or a value
+// agentpaths ignores), normalised as timerConfigHome does. On Linux the
+// service's <unit>.d/*.conf drop-ins in the user unit dir count, applied
+// after it in file name order as systemd does; only files are read, never
+// the init system. An error
+// wrapping os.ErrNotExist means no canonical timer is installed.
+func InstalledTimerConfigHome(c TimerConfig) (string, error) {
+	switch c.GOOS {
+	case "darwin":
+		data, err := os.ReadFile(c.PlistPath())
+		if err != nil {
+			return "", err
+		}
+		v, ok := plistConfigHome(data)
+		if !ok {
+			return "", ErrTimerConfigHomeUnknown
+		}
+		return timerConfigHome(v), nil
+	case "linux":
+		if !fileExists(c.TimerPath()) {
+			return "", fmt.Errorf("%s: %w", c.TimerPath(), os.ErrNotExist)
+		}
+		data, err := os.ReadFile(c.ServicePath())
+		if err != nil {
+			return "", err
+		}
+		v, ok := systemdUnitConfigHome(c.SystemdUserDir, SystemdTimerService, string(data))
+		if !ok {
+			return "", ErrTimerConfigHomeUnknown
+		}
+		return timerConfigHome(v), nil
+	}
+	return "", fmt.Errorf("update timer is not supported on %s", c.GOOS)
+}
+
+// sameConfigHome reports whether two timerConfigHome values name the same
+// directory.
+func sameConfigHome(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// systemdUnitConfigHome reads the XDG_CONFIG_HOME the service file unit
+// (its text main, in dir) passes once its <unit>.d/*.conf drop-ins in dir
+// are applied in file name order. ok is false when it cannot be told.
+// Type and prefix drop-in dirs (service.d, agent-deck-.service.d) and the
+// system-wide unit dirs are not read.
+func systemdUnitConfigHome(dir, unit, main string) (string, bool) {
+	value, ok := systemdApplyConfigHome(main, "")
+	if !ok {
+		return "", false
+	}
+	for _, p := range systemdDropIns(dir, unit) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return "", false
+		}
+		if value, ok = systemdApplyConfigHome(string(data), value); !ok {
+			return "", false
+		}
+	}
+	return value, true
+}
+
+// systemdDropIns lists dir/<unit>.d/*.conf in the order systemd applies
+// them (file name order).
+func systemdDropIns(dir, unit string) []string {
+	d := filepath.Join(dir, unit+".d")
+	entries, err := os.ReadDir(d)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries { // os.ReadDir sorts by file name
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".conf") {
+			continue
+		}
+		out = append(out, filepath.Join(d, e.Name()))
+	}
+	return out
+}
+
+// systemdConfigHomeDropIns lists the drop-ins of unit in dir that change
+// the XDG_CONFIG_HOME its service passes (set it, reset the environment)
+// or make it impossible to tell: the ones a rewrite of the service moves
+// to a backup so the rewrite takes effect.
+func systemdConfigHomeDropIns(dir, unit string) []string {
+	const untouched = "\x00untouched"
+	var out []string
+	for _, p := range systemdDropIns(dir, unit) {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			out = append(out, p)
+			continue
+		}
+		if v, ok := systemdApplyConfigHome(string(data), untouched); !ok || v != untouched {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// systemdApplyConfigHome applies one unit file or drop-in to value, the
+// XDG_CONFIG_HOME set so far: in its [Service] section the last
+// Environment= assignment wins and an empty Environment= resets the list.
+// ok is false when it cannot be told.
+func systemdApplyConfigHome(unit, value string) (string, bool) {
+	inService := false
+	for _, raw := range strings.Split(unit, "\n") {
+		line := strings.TrimSpace(raw)
+		switch {
+		case line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"):
+			continue
+		case strings.HasPrefix(line, "["):
+			inService = line == "[Service]"
+			continue
+		case strings.HasSuffix(line, "\\"):
+			return "", false // a continued line
+		case !inService:
+			continue
+		}
+		key, rest, _ := strings.Cut(line, "=")
+		switch strings.TrimSpace(key) {
+		case "EnvironmentFile", "PassEnvironment":
+			return "", false
+		case "UnsetEnvironment":
+			if strings.Contains(rest, ConfigHomeEnv) {
+				return "", false
+			}
+		case "Environment":
+			words, ok := systemdWords(strings.TrimSpace(rest))
+			if !ok {
+				return "", false
+			}
+			if len(words) == 0 {
+				value = ""
+			}
+			for _, w := range words {
+				if v, found := strings.CutPrefix(w, ConfigHomeEnv+"="); found {
+					value = v
+				}
+			}
+		}
+	}
+	return value, true
+}
+
+// systemdWords splits an Environment= value the way systemd does: words
+// separated by blanks, single or double quotes, C escapes, then "%%" as
+// "%". ok is false for quoting it does not follow or any other specifier.
+func systemdWords(s string) ([]string, bool) {
+	var words []string
+	var b strings.Builder
+	inWord := false
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case quote != 0 && ch == quote:
+			quote = 0
+		case quote == 0 && (ch == '"' || ch == '\''):
+			quote, inWord = ch, true
+		case quote == 0 && (ch == ' ' || ch == '\t'):
+			if inWord {
+				words = append(words, b.String())
+				b.Reset()
+				inWord = false
+			}
+		case ch == '\\':
+			if i+1 >= len(s) {
+				return nil, false
+			}
+			i++
+			switch s[i] {
+			case '\\', '"', '\'', ' ':
+				b.WriteByte(s[i])
+			case 'n':
+				b.WriteByte('\n')
+			case 't':
+				b.WriteByte('\t')
+			case 'x':
+				if i+2 >= len(s) {
+					return nil, false
+				}
+				n, err := strconv.ParseUint(s[i+1:i+3], 16, 8)
+				if err != nil {
+					return nil, false
+				}
+				b.WriteByte(byte(n))
+				i += 2
+			default:
+				return nil, false
+			}
+			inWord = true
+		default:
+			b.WriteByte(ch)
+			inWord = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if inWord {
+		words = append(words, b.String())
+	}
+	for i, w := range words {
+		var out strings.Builder
+		for j := 0; j < len(w); j++ {
+			if w[j] != '%' {
+				out.WriteByte(w[j])
+				continue
+			}
+			if j+1 >= len(w) || w[j+1] != '%' {
+				return nil, false
+			}
+			out.WriteByte('%')
+			j++
+		}
+		words[i] = out.String()
+	}
+	return words, true
+}
+
 // systemdQuote quotes a path for an ExecStart line.
 func systemdQuote(p string) string {
 	if strings.ContainsAny(p, " \t\"'\\") {
@@ -294,6 +580,9 @@ func systemdQuote(p string) string {
 
 // InstallTimerPlan returns the steps that install (or replace) the timer.
 func InstallTimerPlan(c TimerConfig) (Plan, error) {
+	if err := c.configHomeErr(); err != nil {
+		return Plan{}, err
+	}
 	switch c.GOOS {
 	case "darwin":
 		target := launchctlTarget(c.UID, AutoupdateLabel)

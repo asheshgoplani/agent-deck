@@ -33,6 +33,12 @@ const (
 	// children never transition again. One pass per hour keeps the
 	// disk churn negligible while bounding inbox size to TTL+1h.
 	inboxTTLSweepInterval = time.Hour
+
+	// notifyHeartbeatWriteInterval throttles notify-daemon.heartbeat rewrites
+	// inside the 1-3s poll loop (#3414). NotifyHeartbeatStaleAfter is 90s, so
+	// stamping every 15s keeps 6x headroom while cutting file create+rename
+	// churn by an order of magnitude. The first pass always stamps immediately.
+	notifyHeartbeatWriteInterval = 15 * time.Second
 )
 
 type hookTransitionCandidate struct {
@@ -237,6 +243,20 @@ type TransitionDaemon struct {
 	dormant        map[string]dormantProfile
 	lastSyncEmpty  bool
 	lastPassSynced int
+
+	// confirmedClaudeLinks carries Instance.linkedClaudeSessionID across
+	// per-pass LoadWithGroups reloads (issue #3414). Without it, every 1-2s
+	// pass allocated fresh Instances with linkedClaudeSessionID == "" and
+	// called confirmClaudeSessionLink -> UpsertSessionLink on every live
+	// Claude session, driving ~4.5 SQLite commits/sec with fsync.
+	// Accessed only from the single-threaded Run loop.
+	confirmedClaudeLinks map[string]map[string]string
+
+	// lastHeartbeatAt and lastHeartbeatPath rate-limit notify-daemon.heartbeat
+	// rewrites to notifyHeartbeatWriteInterval while still stamping immediately
+	// on first pass or if the target path changes/disappears (#3414).
+	lastHeartbeatAt   time.Time
+	lastHeartbeatPath string
 }
 
 func NewTransitionDaemon() *TransitionDaemon {
@@ -312,14 +332,14 @@ func (d *TransitionDaemon) SyncOnce(_ context.Context) time.Duration {
 	// Stamp liveness BEFORE the work: the question a drain asks is "is a writer
 	// alive", and a daemon wedged inside a probe should still look alive for one
 	// staleness window rather than flipping to "absent" the moment it stalls.
-	WriteNotifyHeartbeat()
+	now := time.Now()
+	d.maybeWriteNotifyHeartbeat(now)
 
 	d.passStatus = map[string]*HookStatus{}
 	defer func() { d.passStatus = nil }()
 	// Issue #1214 replay reads the completions directory once per pass, not
 	// once per profile (ASK-229: thousands of profiles).
 	completions, _ := loadCompletionRecordsByProfile()
-	now := time.Now()
 	rechecks := dormantRechecksPerPass
 	synced := 0
 	nextInterval := notifyPollSlow
@@ -426,6 +446,29 @@ func (d *TransitionDaemon) maybeSweepInboxTTL() {
 	}
 	d.lastInboxTTLSweep = now
 	_, _ = SweepInboxByTTL(InboxTTL())
+}
+
+// maybeWriteNotifyHeartbeat stamps notify-daemon.heartbeat on the first pass,
+// whenever the resolved path changes or disappears, or at most once per
+// notifyHeartbeatWriteInterval (15s vs 90s staleness window, #3414).
+func (d *TransitionDaemon) maybeWriteNotifyHeartbeat(now time.Time) {
+	path, err := notifyHeartbeatPath()
+	if err != nil {
+		return
+	}
+	if path == d.lastHeartbeatPath && !d.lastHeartbeatAt.IsZero() {
+		monoElapsed := now.Sub(d.lastHeartbeatAt)
+		wallElapsed := now.Round(0).Sub(d.lastHeartbeatAt.Round(0))
+		if monoElapsed >= 0 && monoElapsed < notifyHeartbeatWriteInterval &&
+			wallElapsed >= 0 && wallElapsed < notifyHeartbeatWriteInterval {
+			if _, statErr := os.Stat(path); statErr == nil {
+				return
+			}
+		}
+	}
+	WriteNotifyHeartbeat()
+	d.lastHeartbeatPath = path
+	d.lastHeartbeatAt = now
 }
 
 // statusProbeBudget bounds a single instance's status refresh in the
@@ -604,6 +647,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 	byID := make(map[string]*Instance, len(instances))
 	hookCandidates := make(map[string]hookTransitionCandidate, len(instances))
 	hookStatuses := make(map[string]*HookStatus, len(instances))
+	confirmedLinks := d.confirmedClaudeLinks[profile]
 	for _, inst := range instances {
 		byID[inst.ID] = inst
 		if HookStatusTool(inst.Tool) {
@@ -621,13 +665,36 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 				// Done-signal / transition-candidate handling stays unguarded so
 				// terminal completions are still observed.
 				if isLiveSessionStatus(inst.Status) && inst.Exists() {
+					// Carry forward confirmed Claude session_links across
+					// LoadWithGroups reloads so steady-state polls do not
+					// re-upsert unchanged links on every tick (#3414).
+					if prev := confirmedLinks[inst.ID]; prev != "" && inst.ClaudeSessionID == prev {
+						inst.linkedClaudeSessionID = prev
+					}
 					inst.UpdateHookStatus(hs)
+					if inst.linkedClaudeSessionID != "" {
+						if d.confirmedClaudeLinks == nil {
+							d.confirmedClaudeLinks = map[string]map[string]string{}
+						}
+						if d.confirmedClaudeLinks[profile] == nil {
+							d.confirmedClaudeLinks[profile] = map[string]string{}
+							confirmedLinks = d.confirmedClaudeLinks[profile]
+						}
+						confirmedLinks[inst.ID] = inst.linkedClaudeSessionID
+					} else if confirmedLinks != nil {
+						delete(confirmedLinks, inst.ID)
+					}
 				}
 				hookStatuses[inst.ID] = hs
 				if candidate, ok := terminalHookTransitionCandidate(inst.Tool, hs); ok {
 					hookCandidates[inst.ID] = candidate
 				}
 			}
+		}
+	}
+	for id := range confirmedLinks {
+		if _, ok := byID[id]; !ok {
+			delete(confirmedLinks, id)
 		}
 	}
 
@@ -1905,9 +1972,11 @@ func terminalHookTransitionCandidate(tool string, hs *HookStatus) (hookTransitio
 		// hook file; keyed on the literal "codex" its turn ends never
 		// produced a candidate.
 		toolKey = "codex"
+	} else if IsAntigravityCompatible(tool) {
+		toolKey = "antigravity"
 	}
 	switch toolKey {
-	case "claude":
+	case "claude", "antigravity":
 		// SessionStart is intentionally excluded (initial prompt isn't task completion).
 		if event == "stop" || event == "permissionrequest" || event == "notification" {
 			return hookTransitionCandidate{ToStatus: to, Timestamp: hs.UpdatedAt, Event: hs.Event}, true

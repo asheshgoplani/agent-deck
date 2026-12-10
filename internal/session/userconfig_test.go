@@ -699,6 +699,27 @@ func TestGetTheme_Light(t *testing.T) {
 	}
 }
 
+func TestThemeColorOverrides(t *testing.T) {
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	isolateConfigHomeXDG(t)
+
+	config := &UserConfig{ThemeColors: map[string]map[string]string{
+		"dark": {"text": "#f0f0f0"},
+	}}
+	if err := SaveUserConfig(config); err != nil {
+		t.Fatalf("SaveUserConfig: %v", err)
+	}
+	ClearUserConfigCache()
+
+	if got := ThemeColorOverrides("dark")["text"]; got != "#f0f0f0" {
+		t.Errorf("ThemeColorOverrides(dark)[text] = %q, want #f0f0f0", got)
+	}
+	if got := ThemeColorOverrides("light"); got != nil {
+		t.Errorf("ThemeColorOverrides(light) = %v, want nil", got)
+	}
+}
+
 func TestResolveTheme_COLORFGBGOverridesOS(t *testing.T) {
 	// Setup: explicit "system" theme so ResolveTheme falls through to
 	// auto-detection where COLORFGBG should be checked.
@@ -1927,45 +1948,6 @@ func TestWatcherSettingsFromEmptyConfig(t *testing.T) {
 	}
 }
 
-func TestWatcherAlertsSettingsDefaults(t *testing.T) {
-	ClearUserConfigCache()
-
-	// Zero-value WatcherAlertsSettings (as if no [watcher.alerts] section in config.toml)
-	var as WatcherAlertsSettings
-
-	if got := as.GetDebounceMinutes(); got != 15 {
-		t.Errorf("GetDebounceMinutes() default = %d, want 15", got)
-	}
-	if as.Enabled {
-		t.Error("Enabled default should be false")
-	}
-	if len(as.Channels) != 0 {
-		t.Errorf("Channels default should be empty, got %v", as.Channels)
-	}
-
-	// Explicit override values override defaults
-	as = WatcherAlertsSettings{
-		Enabled:         true,
-		DebounceMinutes: 30,
-		Channels:        []string{"telegram", "slack"},
-	}
-	if got := as.GetDebounceMinutes(); got != 30 {
-		t.Errorf("GetDebounceMinutes() override = %d, want 30", got)
-	}
-	if !as.Enabled {
-		t.Error("Enabled override should be true")
-	}
-	if len(as.Channels) != 2 || as.Channels[0] != "telegram" || as.Channels[1] != "slack" {
-		t.Errorf("Channels override = %v, want [telegram slack]", as.Channels)
-	}
-
-	// Empty-config path: accessing via a zero-value UserConfig
-	var cfg UserConfig
-	if got := cfg.Watcher.Alerts.GetDebounceMinutes(); got != 15 {
-		t.Errorf("empty config: cfg.Watcher.Alerts.GetDebounceMinutes() = %d, want 15", got)
-	}
-}
-
 // TestDetachKey_ConfigurableViaToml exercises issue #434: the PTY-attach
 // detach byte is configurable from config.toml via BOTH [hotkeys].detach
 // (the canonical source) and [tmux].detach_key (the alias requested in #434,
@@ -2614,16 +2596,16 @@ func TestSaveUserConfig_PreservesDefaultTrueBoolsSetToFalse(t *testing.T) {
 		t.Fatalf("LoadUserConfig: %v", err)
 	}
 
-	if loaded.MCPPool.GetAutoStart() {
+	if p := loaded.MCPPool.AutoStart; p == nil || *p {
 		t.Error("MCPPool.AutoStart: expected false after round-trip, got true")
 	}
-	if loaded.MCPPool.GetShutdownOnExit() {
+	if p := loaded.MCPPool.ShutdownOnExit; p == nil || *p {
 		t.Error("MCPPool.ShutdownOnExit: expected false after round-trip, got true")
 	}
 	if loaded.MCPPool.GetFallbackStdio() {
 		t.Error("MCPPool.FallbackStdio: expected false after round-trip, got true")
 	}
-	if loaded.MCPPool.GetShowStatus() {
+	if p := loaded.MCPPool.ShowStatus; p == nil || *p {
 		t.Error("MCPPool.ShowStatus: expected false after round-trip, got true")
 	}
 	if loaded.Logs.GetDebugCompress() {

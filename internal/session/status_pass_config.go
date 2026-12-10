@@ -60,6 +60,12 @@ func (p *StatusUpdatePass) IsCodexCompatible(tool string) bool {
 	return codexCompatible(tool, p.toolDef)
 }
 
+// IsAntigravityCompatible is the package IsAntigravityCompatible answered from
+// this pass's config. A nil pass falls back to the package function.
+func (p *StatusUpdatePass) IsAntigravityCompatible(tool string) bool {
+	return antigravityCompatible(tool, p.toolDef)
+}
+
 // HookStatusTool is the package HookStatusTool answered from this pass's
 // config. A nil pass falls back to the package function.
 func (p *StatusUpdatePass) HookStatusTool(tool string) bool {

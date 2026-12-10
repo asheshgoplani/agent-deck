@@ -145,7 +145,7 @@ const whatsNewKeyGuard = 700 * time.Millisecond
 // NewWhatsNewDialog returns a hidden dialog wired to internal/reportloop and
 // the running agent-deck binary.
 func NewWhatsNewDialog() *WhatsNewDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.CharLimit = 500
 	ti.Placeholder = "optional: anything the maintainer should know"
@@ -998,10 +998,11 @@ func whatsNewStartupSkipped() bool {
 }
 
 // whatsNewStartupCmd is the check Init runs (see WhatsNewDialog.StartupCmd).
-// [updates] check_enabled = false skips it (and so the changelog fetch);
-// the hotkey still opens the dialog on demand.
+// The shared update gate (check_enabled = false, or an unreadable
+// config.toml) skips it and so the changelog fetch; the hotkey still opens
+// the dialog on demand.
 func (h *Home) whatsNewStartupCmd() tea.Cmd {
-	if h.whatsNewDialog == nil || !loadUpdateSettings().GetCheckEnabled() {
+	if h.whatsNewDialog == nil || loadUpdateSettings().AutomaticUpdatesOff() != "" {
 		return nil
 	}
 	return h.whatsNewDialog.StartupCmd()
@@ -1043,4 +1044,13 @@ func (h *Home) maybeShowWhatsNew() {
 	h.whatsNewPending = nil
 	h.whatsNewDialog.ShowNotes(wn)
 	h.whatsNewDialog.SetSize(h.width, h.height)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this WhatsNewDialog keeps, after a live theme switch.
+func (d *WhatsNewDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.comment)
 }

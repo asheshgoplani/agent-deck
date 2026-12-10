@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -102,7 +103,7 @@ func disableTelegramGlobally(configDir string) (bool, error) {
 		return false, fmt.Errorf("re-marshal %s: %w", path, err)
 	}
 	out = append(out, '\n')
-	if err := os.WriteFile(path, out, 0644); err != nil {
+	if err := atomicfile.WritePrivate(path, out); err != nil {
 		return false, fmt.Errorf("write %s: %w", path, err)
 	}
 	return true, nil

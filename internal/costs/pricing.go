@@ -70,6 +70,12 @@ func NewPricer(cfg PricerConfig) *Pricer {
 	p := &Pricer{
 		defaults: map[string]ModelPrice{
 			// Anthropic rates: https://docs.anthropic.com/en/docs/about-claude/pricing
+			// Cache write is the 5-minute rate (1.25x input); 1-hour writes
+			// cost more, so cache-write cost is a floor.
+			"claude-fable-5-2":  priceFromUSD(8.0, 40.0, 0.20, 10.0),
+			"claude-opus-5-5":   priceFromUSD(4.0, 20.0, 0.20, 5.0),
+			"claude-sonnet-5-5": priceFromUSD(2.0, 10.0, 0.10, 2.50),
+			"claude-haiku-5-5":  priceFromUSD(0.10, 0.50, 0.01, 0.125),
 			"claude-opus-4-7":   priceFromUSD(5.0, 25.0, 0.50, 6.25),
 			"claude-opus-4-6":   priceFromUSD(5.0, 25.0, 0.50, 6.25),
 			"claude-sonnet-4-6": priceFromUSD(3.0, 15.0, 0.30, 3.75),

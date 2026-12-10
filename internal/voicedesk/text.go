@@ -96,6 +96,17 @@ func foldPhrase(s string) string {
 	return strings.Join(foldedWords(splitWords(s)), " ")
 }
 
+// foldReplacer is fold's spelling table, built once: a strings.Replacer is
+// safe for concurrent use, and building one per fold call made package init
+// (thousands of grammar words) cost every agent-deck process ~25 ms.
+var foldReplacer = strings.NewReplacer(
+	// aspiration is written or dropped at will ("padho"/"parho", "dhoondo"/"doondo")
+	"rh", "d", "dh", "d", "th", "t", "bh", "b", "kh", "k", "gh", "g", "jh", "j", // rh: ड़/ढ़ heard as "parho"
+	"aa", "a", "ee", "i", "ii", "i", "oo", "u", "uu", "u",
+	"ph", "f", "ck", "k", "q", "k", "w", "v", "z", "j", "x", "ks",
+	"ou", "o", "au", "o", "ai", "e", "ei", "e", "y", "i",
+)
+
 // fold collapses the spellings a listener uses for the same Roman Hindi
 // word: aa/a, ee/i, oo/u, w/v, z/j, ph/f, q/k, ck/k, c/k (not ch), doubled
 // letters, aspirates (dh/d, th/t ...), a final "h" after a vowel, a final
@@ -110,14 +121,7 @@ func fold(s string) string {
 	for strings.Contains(s, "hh") { // "padhho", "chhota"
 		s = strings.ReplaceAll(s, "hh", "h")
 	}
-	r := strings.NewReplacer(
-		// aspiration is written or dropped at will ("padho"/"parho", "dhoondo"/"doondo")
-		"rh", "d", "dh", "d", "th", "t", "bh", "b", "kh", "k", "gh", "g", "jh", "j", // rh: ड़/ढ़ heard as "parho"
-		"aa", "a", "ee", "i", "ii", "i", "oo", "u", "uu", "u",
-		"ph", "f", "ck", "k", "q", "k", "w", "v", "z", "j", "x", "ks",
-		"ou", "o", "au", "o", "ai", "e", "ei", "e", "y", "i",
-	)
-	s = r.Replace(s)
+	s = foldReplacer.Replace(s)
 	// c -> k except in "ch".
 	var b strings.Builder
 	rs := []rune(s)
@@ -325,6 +329,12 @@ func vowelClass(folded string) string {
 	return b.String()
 }
 
+// phoneticKey's tables, built once like foldReplacer.
+var (
+	phoneticSuffixReplacer    = strings.NewReplacer("tion", "shan", "sion", "shan")                                                                                         // station / steshan
+	phoneticConsonantReplacer = strings.NewReplacer("tch", "C", "ch", "C", "sch", "sk", "ck", "k", "ph", "f", "sh", "s", "x", "ks", "q", "k", "z", "s", "j", "s", "w", "v") // j/z: "myoojik" = music
+)
+
 // phoneticKey is the sound of a Roman word as the listener may spell it:
 // "recipe"/"resipee", "kitchen"/"kichan", "weather"/"vedar",
 // "dashboard"/"daishbord", "music"/"myoozik" give the same key. Consonants
@@ -333,9 +343,8 @@ func vowelClass(folded string) string {
 // and h, y dropped, doubled letters once.
 func phoneticKey(roman string) string {
 	s := strings.ToLower(toRoman(roman))
-	s = strings.NewReplacer("tion", "shan", "sion", "shan").Replace(s)                                                                               // station / steshan
-	r := strings.NewReplacer("tch", "C", "ch", "C", "sch", "sk", "ck", "k", "ph", "f", "sh", "s", "x", "ks", "q", "k", "z", "s", "j", "s", "w", "v") // j/z: "myoojik" = music
-	s = r.Replace(s)
+	s = phoneticSuffixReplacer.Replace(s)
+	s = phoneticConsonantReplacer.Replace(s)
 	rs := []rune(s)
 	var b []rune
 	for i, c := range rs {

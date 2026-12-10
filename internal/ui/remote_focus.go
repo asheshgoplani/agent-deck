@@ -121,11 +121,15 @@ func (h *Home) SelectRemoteSession(remote, id string) bool {
 }
 
 // openRemoteSessionRow is Enter on a remote session row, shared by the Enter
-// key and `session focus --remote --attach`. A stopped row must restart before
-// either layout can attach.
+// key and `session focus --remote --attach`. An offline host is refused
+// before either attempt. A stopped row must restart before either layout can
+// attach; the receipt then opens the pane.
 func (h *Home) openRemoteSessionRow(remoteName string, rs *session.RemoteSessionInfo) tea.Cmd {
 	if rs == nil || h.showRemoteQueueNotice(remoteName, rs) {
 		return nil
+	}
+	if cmd, refused := h.refuseOfflineAttach(remoteName); refused {
+		return cmd
 	}
 	if remoteSessionIsStopped(rs) {
 		return h.restartRemoteSession(remoteName, rs.ID, rs.Title, remoteRestartAndOpen)

@@ -89,7 +89,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `Shift+U` | Unarchive session; does NOT auto-start tmux (**rebindable**) |
 | `^` | Toggle archived view (**rebindable**) |
 | `M` | Move session to a different group (**rebindable**) |
-| `m` | MCP Manager (Claude/Gemini/Cursor) (**rebindable**) |
+| `m` | MCP Manager (Claude/Codex/Gemini/Cursor/OpenCode) (**rebindable**) |
 | `L` | Plugin Manager (Claude) (**rebindable**) |
 | `s` | Skills Manager (**rebindable**) |
 | `$` | Cost Dashboard |
@@ -348,6 +348,7 @@ A harness or account change is saved on its own (not together with other edits) 
 
 - Fuzzy search session titles and groups
 - Max 10 results
+- Local sessions only by default; `[ui] search_remote_sessions = true` adds remote sessions (row ends in `@<remote>`, Enter jumps to the remote row). Closer matches come first; on equal matches local sessions come before remote ones
 - `↑/↓` or `Ctrl+K/J` navigate
 - `Enter` select | `Tab` switch to global | `Esc` close
 

@@ -68,6 +68,7 @@ func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxPushBodyBytes)
 	var sub pushSubscription
 	if err := json.NewDecoder(r.Body).Decode(&sub); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid subscription payload")
@@ -104,6 +105,7 @@ func (s *Server) handlePushUnsubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxPushBodyBytes)
 	var req pushUnsubscribeRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	req.Endpoint = strings.TrimSpace(req.Endpoint)
@@ -137,6 +139,7 @@ func (s *Server) handlePushPresence(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxPushBodyBytes)
 	var req pushPresenceRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeAPIError(w, http.StatusBadRequest, "INVALID_REQUEST", "invalid presence payload")

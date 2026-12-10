@@ -110,6 +110,14 @@ it.each([[503, 'RECALL_DISABLED', /\[recall\] enabled/i], [501, 'NOT_IMPLEMENTED
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+it('does not point a remote session to a Terminal it does not have', async () => {
+  reply({ error: { code: 'NOT_IMPLEMENTED' } }, 501)
+  mount(view('one', true, 'remote box'))
+  await tick(4000)
+  expect(screen.getByText('No chat for this remote session.')).toBeVisible()
+  expect(screen.queryByText(/use Terminal/i)).toBeNull()
+})
+
 it('retries a transient remote failure without losing the transcript', async () => {
   reply(page(['keep']))
   mount(view('one', true, 'remote box'))

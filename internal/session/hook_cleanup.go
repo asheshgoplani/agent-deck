@@ -86,6 +86,9 @@ func markHookStartupSweep(stamp string) {
 func PruneHookArtifacts() error { return pruneHookArtifacts("") }
 
 func pruneHookArtifacts(deletedID string) error {
+	// Independent of the registry: a secret launch env file is removed once
+	// left unread, whether or not its session still exists.
+	sweepStaleSecretLaunchEnvFiles()
 	ids, err := hookRegistryIDs()
 	if err != nil {
 		return err

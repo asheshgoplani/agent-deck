@@ -235,7 +235,7 @@ exit 255
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[1], "ControlPath=none") || !strings.Contains(lines[1], "BatchMode=yes") || !strings.Contains(lines[1], "ConnectTimeout=10") {
+	if len(lines) != 2 || !strings.Contains(lines[1], "ControlPath=none") || !strings.Contains(lines[1], "BatchMode=yes") || !strings.Contains(lines[1], "ConnectTimeout=5") {
 		t.Fatalf("dedicated args lost options: %q", calls)
 	}
 }

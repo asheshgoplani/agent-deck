@@ -2686,19 +2686,10 @@ func (r *SSHRunner) sshConnOpts() []string {
 // argument injection: passed as a discrete argv element, ssh parses it as a
 // flag and can be coerced into running an arbitrary local command. Whitespace
 // and empty hosts are rejected too. Hosts come from the user's own config, but
-// this closes the option-injection vector cheaply (#1206).
+// this closes the option-injection vector cheaply (#1206). The rule lives in
+// internal/sshcontrol so internal/terminal's attach launcher shares it.
 func ValidateSSHHost(host string) error {
-	h := strings.TrimSpace(host)
-	if h == "" {
-		return fmt.Errorf("ssh host is empty")
-	}
-	if strings.HasPrefix(h, "-") {
-		return fmt.Errorf("invalid ssh host %q: must not begin with '-' (ssh would parse it as an option)", host)
-	}
-	if strings.ContainsAny(h, " \t\r\n") {
-		return fmt.Errorf("invalid ssh host %q: must not contain whitespace", host)
-	}
-	return nil
+	return sshcontrol.ValidateHost(host)
 }
 
 // sshBaseArgs returns common SSH args for running a raw command on the
@@ -2708,7 +2699,8 @@ func ValidateSSHHost(host string) error {
 // kill the CLI and leave nothing else to bound its ssh.
 func (r *SSHRunner) sshBaseArgs(remoteCmd string) []string {
 	args := append(r.sshConnOpts(), sshServerAliveOpts...)
-	return append(args, r.Host, remoteCmd)
+	// "--" ends ssh's options, so the host is always the destination.
+	return append(args, "--", r.Host, remoteCmd)
 }
 
 // sshChannelArgs is sshBaseArgs for the persistent channel (#2174) and the
@@ -2778,7 +2770,7 @@ func (r *SSHRunner) buildAttachArgs(sessionID string) []string {
 func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 	remoteCmd := "env TERM=" + shellQuote(remoteAttachTERM()) + " " + r.buildRemoteCommand(args...)
 	sshArgs := append([]string{"-tt"}, r.sshConnOpts()...)
-	return append(sshArgs, r.Host, remoteCmd)
+	return append(sshArgs, "--", r.Host, remoteCmd)
 }
 
 // moshAttachArgs is the mosh argv that runs an agent-deck command on the

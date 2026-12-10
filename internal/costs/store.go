@@ -3,7 +3,10 @@ package costs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -31,27 +34,75 @@ func (s *Store) DB() *sql.DB {
 
 // WriteCostEvent inserts a cost event.
 func (s *Store) WriteCostEvent(ev CostEvent) error {
-	_, err := s.db.Exec(`
+	_, err := s.db.Exec(insertCostEventSQL, costEventArgs(ev)...)
+	return err
+}
+
+const insertCostEventSQL = `
 		INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
-			cache_read_tokens, cache_write_tokens, cost_microdollars)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.ID, ev.SessionID, ev.Timestamp.UTC().Format(time.RFC3339), ev.Model,
+			cache_read_tokens, cache_write_tokens, cost_microdollars,
+			message_id, harness_session_id, project_path, account, source)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+func costEventArgs(ev CostEvent) []any {
+	return []any{ev.ID, ev.SessionID, ev.Timestamp.UTC().Format(time.RFC3339), ev.Model,
 		ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens,
 		ev.CostMicrodollars,
-	)
-	return err
+		ev.MessageID, ev.HarnessSessionID, ev.ProjectPath, ev.Account, ev.Source}
+}
+
+// execer is a *sql.DB or a *sql.Tx.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// UpsertUsageTx stores one usage row once. A row for the same API message
+// (message_id) or the same id already stored is kept, and only its blank
+// project, account and harness session are filled in (a Stop hook row
+// learns them from a later transcript scan). It reports whether a new row
+// was written.
+func (s *Store) UpsertUsageTx(x execer, ev CostEvent) (bool, error) {
+	if x == nil {
+		x = s.db
+	}
+	var existing string
+	err := x.QueryRow(`SELECT id FROM cost_events WHERE id = ? OR (message_id != '' AND message_id = ?) LIMIT 1`,
+		ev.ID, ev.MessageID).Scan(&existing)
+	switch {
+	case err == nil:
+		_, uerr := x.Exec(`UPDATE cost_events SET
+			project_path = CASE WHEN project_path = '' THEN ? ELSE project_path END,
+			account = CASE WHEN account = '' THEN ? ELSE account END,
+			harness_session_id = CASE WHEN harness_session_id = '' THEN ? ELSE harness_session_id END,
+			message_id = CASE WHEN message_id = '' THEN ? ELSE message_id END
+			WHERE id = ? AND (project_path = '' OR account = '' OR harness_session_id = '' OR message_id = '')`,
+			ev.ProjectPath, ev.Account, ev.HarnessSessionID, ev.MessageID, existing)
+		if uerr != nil && ev.MessageID != "" {
+			// message_id already owned by another row: leave it.
+			_, uerr = x.Exec(`UPDATE cost_events SET
+				project_path = CASE WHEN project_path = '' THEN ? ELSE project_path END,
+				account = CASE WHEN account = '' THEN ? ELSE account END
+				WHERE id = ?`, ev.ProjectPath, ev.Account, existing)
+		}
+		return false, uerr
+	case errors.Is(err, sql.ErrNoRows):
+		// OR IGNORE: another process (TUI and web server both sync) may
+		// store the same message between the SELECT and this INSERT.
+		res, ierr := x.Exec(strings.Replace(insertCostEventSQL, "INSERT INTO", "INSERT OR IGNORE INTO", 1), costEventArgs(ev)...)
+		if ierr != nil {
+			return false, ierr
+		}
+		n, _ := res.RowsAffected()
+		return n > 0, nil
+	default:
+		return false, err
+	}
 }
 
 // WriteCostEventTx inserts a cost event within a transaction.
 func (s *Store) WriteCostEventTx(tx *sql.Tx, ev CostEvent) error {
-	_, err := tx.Exec(`
-		INSERT INTO cost_events (id, session_id, timestamp, model, input_tokens, output_tokens,
-			cache_read_tokens, cache_write_tokens, cost_microdollars)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		ev.ID, ev.SessionID, ev.Timestamp.UTC().Format(time.RFC3339), ev.Model,
-		ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens,
-		ev.CostMicrodollars,
-	)
+	_, err := tx.Exec(insertCostEventSQL, costEventArgs(ev)...)
 	return err
 }
 
@@ -147,6 +198,68 @@ func (s *Store) topSessionsByCost(limit int, where periodClause) ([]SessionCost,
 // CostByModel returns total cost per model.
 func (s *Store) CostByModel() (map[string]int64, error) {
 	return s.costByModel("")
+}
+
+// ModelCost is one model's stored estimated cost and token count.
+// Unpriced marks a model with no known price: its tokens are left out of
+// every estimate, so its cost is not a real $0 (see FormatModelCost).
+type ModelCost struct {
+	Model            string
+	CostMicrodollars int64
+	Tokens           int64
+	Unpriced         bool
+}
+
+// ModelCosts returns every model's stored cost and tokens, highest cost
+// first (then by name). A model is unpriced when pricer has no price for
+// it; with a nil pricer, when it has tokens but no stored cost.
+func (s *Store) ModelCosts(pricer *Pricer) ([]ModelCost, error) {
+	rows, err := s.db.Query(`
+		SELECT model, COALESCE(SUM(cost_microdollars), 0),
+			COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0)
+		FROM cost_events
+		GROUP BY model`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelCost
+	for rows.Next() {
+		var m ModelCost
+		if err := rows.Scan(&m.Model, &m.CostMicrodollars, &m.Tokens); err != nil {
+			return nil, err
+		}
+		if pricer != nil {
+			_, known := pricer.GetPrice(m.Model)
+			m.Unpriced = !known
+		} else {
+			m.Unpriced = m.CostMicrodollars == 0 && m.Tokens > 0
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(a, b int) bool {
+		if out[a].CostMicrodollars != out[b].CostMicrodollars {
+			return out[a].CostMicrodollars > out[b].CostMicrodollars
+		}
+		return out[a].Model < out[b].Model
+	})
+	return out, nil
+}
+
+// FormatModelCost prints a model's cost: "unpriced" for an unpriced model
+// with no stored cost, a stored cost of an unpriced model marked with "*",
+// else the dollar amount.
+func FormatModelCost(m ModelCost) string {
+	switch {
+	case m.Unpriced && m.CostMicrodollars == 0:
+		return "unpriced"
+	case m.Unpriced:
+		return FormatUSD(m.CostMicrodollars) + "*"
+	}
+	return FormatUSD(m.CostMicrodollars)
 }
 
 func (s *Store) costByModel(where periodClause) (map[string]int64, error) {
@@ -247,11 +360,25 @@ func (s *Store) RunningTotal(tx *sql.Tx, sessionID string, since time.Time) (int
 }
 
 // GlobalRunningTotal returns the sum of all costs within a time window (for use in a transaction).
+// deckSessionsOnly limits a budget sum to deck sessions: the transcript
+// sync also records conversations no deck session owns (plain `claude`
+// runs, other accounts) under "claude:<session id>", and those must not
+// spend the budgets that gate agent-deck's own sends and wakes.
+const deckSessionsOnly = `session_id NOT LIKE 'claude:%'`
+
+// DeckTotalSince is GlobalRunningTotal outside a transaction.
+func (s *Store) DeckTotalSince(since time.Time) int64 {
+	var total sql.NullInt64
+	_ = s.db.QueryRow(`SELECT SUM(cost_microdollars) FROM cost_events WHERE timestamp >= ? AND `+deckSessionsOnly,
+		since.UTC().Format(time.RFC3339)).Scan(&total)
+	return total.Int64
+}
+
 func (s *Store) GlobalRunningTotal(tx *sql.Tx, since time.Time) (int64, error) {
 	var total sql.NullInt64
 	err := tx.QueryRow(`
 		SELECT SUM(cost_microdollars) FROM cost_events
-		WHERE timestamp >= ?`, since.UTC().Format(time.RFC3339)).Scan(&total)
+		WHERE timestamp >= ? AND `+deckSessionsOnly, since.UTC().Format(time.RFC3339)).Scan(&total)
 	if err != nil {
 		return 0, err
 	}

@@ -122,7 +122,7 @@ func NewAskDialog(profile string) *AskDialog {
 }
 
 func newAskInput(secret bool) textinput.Model {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.Placeholder = ""
 	ti.ShowSuggestions = false
@@ -666,4 +666,13 @@ func (h *Home) canShowAsk(now time.Time) bool {
 	return h.askDialog != nil && !h.isAttaching.Load() && !h.insertMode && !h.embeddedMode &&
 		!h.hasModalVisible() && h.width >= minTerminalWidth && h.height >= minTerminalHeight &&
 		now.Sub(h.lastUserInputTime) >= askTypingGuard
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs Show built, so an open dialog follows a live theme switch.
+func (d *AskDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.input)
 }
