@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -139,7 +140,7 @@ func TestOpenKeySender_NamedKeyAndEnter(t *testing.T) {
 	}
 	defer sender.Close()
 
-	if err := sender.SendKeys("abc"); err != nil {
+	if err := sender.SendKeys("echo bspace-okX"); err != nil {
 		t.Fatalf("SendKeys: %v", err)
 	}
 	if err := sender.SendNamedKey("BSpace"); err != nil {
@@ -149,21 +150,19 @@ func TestOpenKeySender_NamedKeyAndEnter(t *testing.T) {
 		t.Fatalf("SendEnter: %v", err)
 	}
 
-	time.Sleep(150 * time.Millisecond)
-
-	pane, err := exec.Command("tmux", "-L", socket, "capture-pane", "-t", target, "-p").CombinedOutput()
-	if err != nil {
-		t.Fatalf("capture-pane: %v: %s", err, pane)
-	}
-	// After "abc" + BSpace + Enter, the bash prompt sees "ab" submitted.
-	// Without asserting exact prompt layout (varies by user shell), we
-	// at least require "ab" appears and "abc" does not (BSpace took effect).
-	got := string(pane)
-	if !strings.Contains(got, "ab") {
-		t.Errorf("pane missing 'ab' after BSpace+Enter:\n%s", got)
-	}
-	if strings.Contains(got, "abc") {
-		t.Errorf("pane still shows 'abc' — BSpace did not take effect:\n%s", got)
+	// A whole-line match: the prompt shows the hostname, which may contain any short substring.
+	var pane []byte
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		pane, err = exec.Command("tmux", "-L", socket, "capture-pane", "-t", target, "-p").CombinedOutput()
+		if err != nil {
+			t.Fatalf("capture-pane: %v: %s", err, pane)
+		}
+		if slices.Contains(strings.Split(string(pane), "\n"), "bspace-ok") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pane has no 'bspace-ok' output line after BSpace+Enter:\n%s", pane)
+		}
 	}
 }
 
