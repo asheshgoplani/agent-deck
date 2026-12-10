@@ -140,6 +140,7 @@ func TestOpenKeySender_NamedKeyAndEnter(t *testing.T) {
 	}
 	defer sender.Close()
 
+	// The trailing X exists only for BSpace to delete: a lost BSpace prints bspace-okX instead of bspace-ok.
 	if err := sender.SendKeys("echo bspace-okX"); err != nil {
 		t.Fatalf("SendKeys: %v", err)
 	}
