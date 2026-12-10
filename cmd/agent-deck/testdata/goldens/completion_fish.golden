@@ -111,6 +111,8 @@ complete -c agent-deck -f -n "__agent_deck_at profile default 3" -a "(agent-deck
 complete -c agent-deck -f -n "__agent_deck_at profile delete 3" -a "(agent-deck (__agent_deck_profile_arg) __complete profiles)"
 complete -c agent-deck -f -n "__agent_deck_at remote attach 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
 complete -c agent-deck -f -n "__agent_deck_at remote attach 4" -a "(agent-deck (__agent_deck_profile_arg) __complete remote-sessions (__agent_deck_toks)[-1])"
+complete -c agent-deck -f -n "__agent_deck_at remote clear-chat-cache 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
+complete -c agent-deck -f -n "__agent_deck_at remote clear-chat-cache 4" -a "(agent-deck (__agent_deck_profile_arg) __complete remote-sessions (__agent_deck_toks)[-1])"
 complete -c agent-deck -f -n "__agent_deck_at remote destroy 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
 complete -c agent-deck -f -n "__agent_deck_at remote remove 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
 complete -c agent-deck -f -n "__agent_deck_at remote rename 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"

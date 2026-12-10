@@ -59,7 +59,8 @@ func TestRemoteClearChatCache(t *testing.T) {
 	if code := runRemoteClearChatCache(&out, &errOut, "", []string{"dev"}); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	if !strings.Contains(out.String(), "2 chats") {
+	if !strings.Contains(out.String(), "1 chat on dev") { // run-1 was cleared already
+
 		t.Fatalf("text answer %q", out.String())
 	}
 	if d, _ := stores[1].Draft(); d != "draft run-2" {

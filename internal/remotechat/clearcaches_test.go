@@ -45,8 +45,8 @@ func TestClearCachesKeepsDraftsAndOutbox(t *testing.T) {
 		t.Fatal("s-b was cleared by a clear of s-a")
 	}
 	n, err = ClearCaches(profileDir, "dev", "")
-	if err != nil || n != 2 {
-		t.Fatalf("ClearCaches(dev) = %d, %v; want 2", n, err)
+	if err != nil || n != 1 { // s-a has nothing cached any more
+		t.Fatalf("ClearCaches(dev) = %d, %v; want 1", n, err)
 	}
 	if rows, _, _ := b.Rows(); len(rows) != 0 {
 		t.Fatal("s-b kept its rows")
