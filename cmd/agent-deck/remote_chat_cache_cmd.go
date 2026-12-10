@@ -18,10 +18,11 @@ func handleRemoteClearChatCache(profile string, args []string) {
 }
 
 func printRemoteClearChatCacheUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: agent-deck remote clear-chat-cache <name> [session-id] [--json]")
+	fmt.Fprintln(w, "Usage: agent-deck remote clear-chat-cache <name> [session] [--json]")
 	fmt.Fprintln(w, "\nDrops the transcript rows this machine cached for Chat mode on the remote's sessions")
 	fmt.Fprintln(w, "(or one session), under the local profile. Drafts and unsent messages stay; an open")
-	fmt.Fprintln(w, "chat reads its history again. No SSH call.")
+	fmt.Fprintln(w, "chat reads its recent history again. No SSH call. Exit status: 0 done, 1 a chat could")
+	fmt.Fprintln(w, "not be cleared (the others were), 2 a bad name or usage.")
 	fmt.Fprintln(w, "\nOptions:")
 	fmt.Fprintln(w, "  --json")
 	fmt.Fprintln(w, "        Output as JSON: {\"remote\",\"session\",\"cleared\"}")

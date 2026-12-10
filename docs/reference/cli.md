@@ -3546,11 +3546,12 @@ Ctrl+V with an image on this machine's clipboard sends it to the session's Claud
 ## agent-deck remote clear-chat-cache
 
 ```text
-Usage: agent-deck remote clear-chat-cache <name> [session-id] [--json]
+Usage: agent-deck remote clear-chat-cache <name> [session] [--json]
 
 Drops the transcript rows this machine cached for Chat mode on the remote's sessions
 (or one session), under the local profile. Drafts and unsent messages stay; an open
-chat reads its history again. No SSH call.
+chat reads its recent history again. No SSH call. Exit status: 0 done, 1 a chat could
+not be cleared (the others were), 2 a bad name or usage.
 
 Options:
   --json
