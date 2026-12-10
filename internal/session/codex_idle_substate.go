@@ -33,12 +33,16 @@ const (
 	codexTurnEndMaxScanBytes     = int64(1 << 20)
 )
 
-// codexTurnEndMemo is the last rollout read, keyed by the file's identity, so
-// an unchanged rollout is not read again on every sweep.
+// codexTurnEndMemo is the last rollout read. The path is kept for the thread
+// it was resolved for (a rollout never changes thread, and its head is read
+// once), and the verdict for the file's size and mtime, so the status sweep
+// neither globs the day directories nor reads an unchanged rollout again.
 type codexTurnEndMemo struct {
+	thread     string
 	path       string
 	size       int64
 	mtime      time.Time
+	read       bool      // size/mtime/completeAt describe a read of path
 	completeAt time.Time // when the final turn event is task_complete; zero otherwise
 }
 
@@ -71,14 +75,8 @@ func (i *Instance) codexLastTurnCompleted() bool {
 	if id == "" || since.IsZero() {
 		return false // no thread bound, or no start to measure staleness from
 	}
-	// The exact rollout of the stored thread only: never a directory scan,
-	// which could pick up another session's or the user's own Codex thread.
-	path, err := i.codexRolloutPath()
-	if err != nil {
-		return false
-	}
-	head, ok := readCodexRolloutHead(path)
-	if !ok || head.Subagent || head.ID != id {
+	path := i.codexOwnRolloutPath(id)
+	if path == "" {
 		return false
 	}
 	info, err := os.Stat(path)
@@ -89,6 +87,34 @@ func (i *Instance) codexLastTurnCompleted() bool {
 	return ok && !completeAt.Before(since)
 }
 
+// codexOwnRolloutPath is the exact rollout of the stored thread, or "": never
+// a directory scan, which could pick up another session's or the user's own
+// Codex thread. The rollout must be a regular file (not a symlink) whose
+// session_meta names that thread and is not a sub-agent's. The resolved path
+// is memoised for the thread while it is still a regular file.
+func (i *Instance) codexOwnRolloutPath(thread string) string {
+	i.mu.RLock()
+	memo := i.codexTurnEnd
+	i.mu.RUnlock()
+	if memo.thread == thread && memo.path != "" {
+		if info, err := os.Lstat(memo.path); err == nil && info.Mode().IsRegular() {
+			return memo.path
+		}
+	}
+	path, err := i.codexRolloutPath()
+	if err != nil {
+		return ""
+	}
+	head, ok := readCodexRolloutHead(path)
+	if !ok || head.Subagent || head.ID != thread {
+		return ""
+	}
+	i.mu.Lock()
+	i.codexTurnEnd = codexTurnEndMemo{thread: thread, path: path}
+	i.mu.Unlock()
+	return path
+}
+
 // codexTurnCompleteAt returns the timestamp of the rollout's final turn event
 // when that event is task_complete, memoised on the file's path, size and
 // mtime.
@@ -96,7 +122,7 @@ func (i *Instance) codexTurnCompleteAt(path string, info os.FileInfo) (time.Time
 	i.mu.RLock()
 	memo := i.codexTurnEnd
 	i.mu.RUnlock()
-	if memo.path == path && memo.size == info.Size() && memo.mtime.Equal(info.ModTime()) {
+	if memo.read && memo.path == path && memo.size == info.Size() && memo.mtime.Equal(info.ModTime()) {
 		return memo.completeAt, !memo.completeAt.IsZero()
 	}
 	completeAt, err := codexFinalTurnComplete(path)
@@ -104,7 +130,10 @@ func (i *Instance) codexTurnCompleteAt(path string, info os.FileInfo) (time.Time
 		return time.Time{}, false // not memoised: a read error is retried
 	}
 	i.mu.Lock()
-	i.codexTurnEnd = codexTurnEndMemo{path: path, size: info.Size(), mtime: info.ModTime(), completeAt: completeAt}
+	if i.codexTurnEnd.path == path {
+		i.codexTurnEnd.size, i.codexTurnEnd.mtime = info.Size(), info.ModTime()
+		i.codexTurnEnd.read, i.codexTurnEnd.completeAt = true, completeAt
+	}
 	i.mu.Unlock()
 	return completeAt, !completeAt.IsZero()
 }

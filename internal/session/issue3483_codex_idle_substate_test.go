@@ -172,6 +172,20 @@ func TestIssue3483CodexIdleSubstate(t *testing.T) {
 		}
 	})
 
+	t.Run("a rollout removed after a memoised verdict changes nothing", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		path := write(issue3483Thread, "", turnStart, turnDone)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateIdleAtEmptyPrompt {
+			t.Fatalf("substate = %q, want idle first", got)
+		}
+		if err := os.Rename(path, path+".moved"); err != nil {
+			t.Fatal(err)
+		}
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate after the rollout went away = %q, want none", got)
+		}
+	})
+
 	t.Run("the read is bounded to the tail", func(t *testing.T) {
 		inst, write := issue3483Setup(t, start)
 		filler := `{"timestamp":"2026-12-10T02:00:00.000Z","type":"response_item","payload":{"type":"message","text":"` +
@@ -209,4 +223,57 @@ func TestIssue3483IdleRefreshAcceptsCodexIdle(t *testing.T) {
 	if got := idleRefreshPaneBlocker("codex", idleRefreshPaneView{Substate: SubstateInteractiveMenu, Raw: string(raw)}); got != "substate interactive-menu" {
 		t.Fatalf("codex menu: blocker = %q", got)
 	}
+}
+
+// The status sweep calls Substate for every session on every pass. With the
+// rollout unchanged, a call reuses the memoised path and verdict: an Lstat
+// and a Stat, no glob of the day directories and no read.
+func BenchmarkIssue3483CodexIdleSubstate(b *testing.B) {
+	home := b.TempDir()
+	b.Setenv("CODEX_HOME", home)
+	cwd := b.TempDir()
+	start := time.Now().Add(-10 * time.Minute)
+	// A year of day directories with other rollouts, as on a long-used host.
+	for d := 0; d < 365; d++ {
+		day := filepath.Join(home, "sessions", "2025", fmt.Sprintf("%02d", d/31+1), fmt.Sprintf("%02d", d%31+1))
+		if err := os.MkdirAll(day, 0o755); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(day, fmt.Sprintf("rollout-2025-01-01T00-00-00-019b0c3e-0000-7000-8000-%012d.jsonl", d)), []byte("{}\n"), 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	day := filepath.Join(home, "sessions", "2026", "12", "10")
+	if err := os.MkdirAll(day, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"timestamp":"2026-12-10T00:00:00.000Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"source":"cli","thread_source":"user"}}`+"\n", issue3483Thread, cwd) +
+		strings.Repeat(`{"timestamp":"2026-12-10T00:00:00.000Z","type":"response_item","payload":{"type":"message"}}`+"\n", 2000) +
+		issue3483Event(start.Add(time.Minute), "task_started", "t1") + "\n" +
+		issue3483Event(start.Add(2*time.Minute), "task_complete", "t1") + "\n"
+	if err := os.WriteFile(filepath.Join(day, "rollout-2026-12-10T00-00-00-"+issue3483Thread+".jsonl"), []byte(body), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	inst := &Instance{ID: "c3483", Tool: "codex", ProjectPath: cwd, CodexSessionID: issue3483Thread,
+		CreatedAt: start.Add(-time.Hour), LastStartedAt: start}
+	b.Run("cold", func(b *testing.B) {
+		for n := 0; n < b.N; n++ {
+			inst.codexTurnEnd = codexTurnEndMemo{}
+			if inst.codexIdleSubstate(SubstateNone, true) != SubstateIdleAtEmptyPrompt {
+				b.Fatal("not idle")
+			}
+		}
+	})
+	b.Run("memoised", func(b *testing.B) {
+		for n := 0; n < b.N; n++ {
+			if inst.codexIdleSubstate(SubstateNone, true) != SubstateIdleAtEmptyPrompt {
+				b.Fatal("not idle")
+			}
+		}
+	})
+	b.Run("pane not at composer", func(b *testing.B) {
+		for n := 0; n < b.N; n++ {
+			_ = inst.codexIdleSubstate(SubstateNone, false)
+		}
+	})
 }
