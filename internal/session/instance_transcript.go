@@ -390,6 +390,14 @@ func (i *Instance) GetLastResponseBestEffortChecked(peers []*Instance) (*Respons
 			return nil, fmt.Errorf("refusing to read a colliding transcript: %w", err)
 		}
 	}
+	return i.GetLastResponseBestEffortAmong(peers)
+}
+
+// GetLastResponseBestEffortAmong is GetLastResponseBestEffort for a caller
+// that knows the instance's profile peers, without the #1400 collision check
+// (callers such as `session send --wait` run that check first). Its disk-scan
+// fallback never returns a transcript bound to another peer (#3520).
+func (i *Instance) GetLastResponseBestEffortAmong(peers []*Instance) (*ResponseOutput, error) {
 	return i.getLastResponseBestEffort(peerClaudeSessionIDs(i, peers))
 }
 
@@ -609,7 +617,8 @@ func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*R
 		// Issue #3520 (diagnosis by Tarek Rached): when the bound id DOES
 		// have a local file, that file is this session's own conversation.
 		// If it has no assistant text yet (only the kickoff, or a
-		// thinking/tool_use record) the honest answer is "no reply yet". The
+		// thinking/tool_use record) the honest answer is "no reply yet": the
+		// session's own pane text below, or empty content without a pane. The
 		// scan used to run here too, and none of the guards stops it: the
 		// #2303 gate passes because the file exists, a sibling written after
 		// LastStartedAt passes the #2299 mtime filter, and a sibling in the

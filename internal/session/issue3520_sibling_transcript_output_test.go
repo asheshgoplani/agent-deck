@@ -159,8 +159,8 @@ func TestIssue3520_ParentReadingChild_GetsNoReplyYet(t *testing.T) {
 	}
 	resp, versioned, err := child.GetLastResponseAtVersion(peers, version)
 	assertNoSiblingReply(t, child, resp, err)
-	if versioned && resp.Content != "" {
-		t.Fatal("a non-empty response must not carry the child's content version")
+	if versioned {
+		t.Fatal("the fallback read must not report the child's content version")
 	}
 
 	resp, err = child.GetLastResponseBestEffortChecked(peers)
