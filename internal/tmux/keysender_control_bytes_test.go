@@ -15,11 +15,11 @@ import (
 // to a tmux control-mode client, which ends a command at LF; a raw LF in the
 // quoted text would end the line early.
 func TestTmuxQuote_NeverEmitsRawControlBytes(t *testing.T) {
-	for c := 1; c < 0x80; c++ {
-		in := "a" + string(rune(c)) + "b"
+	for c := 1; c < 0x100; c++ {
+		in := "a" + string([]byte{byte(c)}) + "b"
 		got := tmuxQuote(in)
 		for i := 0; i < len(got); i++ {
-			if got[i] < 0x20 || got[i] == 0x7f {
+			if got[i] < 0x20 || got[i] == 0x7f || got[i] == 0xff {
 				t.Errorf("tmuxQuote(%q) = %q: raw byte 0x%02x at %d", in, got, got[i], i)
 				break
 			}
@@ -27,14 +27,17 @@ func TestTmuxQuote_NeverEmitsRawControlBytes(t *testing.T) {
 	}
 }
 
-// TestTmuxQuote_EncodesControlBytesAsOctal pins the exact encoding.
-func TestTmuxQuote_EncodesControlBytesAsOctal(t *testing.T) {
+// TestTmuxQuote_EncodesControlBytes pins the exact encoding.
+func TestTmuxQuote_EncodesControlBytes(t *testing.T) {
 	cases := []struct{ in, want string }{
-		{"a\nb", `'a'"\012"'b'`},
-		{"\r", `''"\015"''`},
-		{"x\x1by", `'x'"\033"'y'`},
+		{"a\nb", `'a'"\n"'b'`},
+		{"\r", `''"\r"''`},
+		{"\t", `''"\t"''`},
+		{"x\x1by", `'x'"\e"'y'`},
+		{"\x01", `''"\001"''`},
 		{"\x7f", `''"\177"''`},
-		{"it's\n", `'it'\''s'"\012"''`},
+		{"\xff", `''"\377"''`},
+		{"it's\n", `'it'\''s'"\n"''`},
 	}
 	for _, tc := range cases {
 		if got := tmuxQuote(tc.in); got != tc.want {
@@ -97,6 +100,8 @@ func TestKeySender_LineBreakInTextDoesNotRunTmuxCommand(t *testing.T) {
 		{name: "lf-after-backslash", sep: "\\\n"},
 		{name: "lf-after-semicolon", sep: ";\n"},
 		{name: "esc-lf", sep: "\x1b\n"},
+		{name: "byte-ff", sep: "\xff ; "},
+		{name: "named-key-ff", sep: "\xff ; ", named: true},
 		{name: "vt", sep: "\x0b"},
 		{name: "ff", sep: "\x0c"},
 		{name: "named-key-lf", sep: "\n", named: true},
@@ -186,7 +191,7 @@ func TestKeySender_MultiLinePasteTypesEveryByte(t *testing.T) {
 	}
 	defer sender.Close()
 
-	want := "first line\nsecond 'quoted' \"line\"\n\tindented $HOME ~ #{pane_id} \\ ;\nCR\rTAB\tDEL\x7fend é ✓\n"
+	want := "first line\nsecond 'quoted' \"line\"\n\tindented $HOME ~ #{pane_id} \\ ;\nCR\rTAB\tDEL\x7fFF\xffend é ✓ \\012\x01\n"
 	if err := sender.SendKeys(want); err != nil {
 		t.Fatalf("SendKeys: %v", err)
 	}

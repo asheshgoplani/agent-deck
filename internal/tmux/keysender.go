@@ -204,7 +204,7 @@ func (k *localKeySender) SendNamedKey(key string) error {
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("keysender: empty named key")
 	}
-	return k.writeCmd("send-keys -t", k.target, key)
+	return k.writeCmd("send-keys -t", k.target, "--", key)
 }
 
 func (k *localKeySender) SendEnter() error {
@@ -276,13 +276,19 @@ var errKeySenderNUL = errors.New("keysender: text contains a NUL byte")
 //   - A single quote closes the quoted region, is written as \', and the
 //     region reopens.
 //   - A control byte (C0 or DEL) closes the region and is written as a
-//     double-quoted octal escape ("\012" for LF), then the region reopens.
-//     A raw LF would end the control-mode command line, and the rest of the
-//     text would run as a tmux command. tmux joins the adjacent quoted
-//     pieces into one argument, so the pane still receives the original
-//     bytes: a multi-line paste types every line.
+//     double-quoted escape, then the region reopens. A raw LF would end the
+//     control-mode command line, and the rest of the text would run as a
+//     tmux command. tmux joins the adjacent quoted pieces into one
+//     argument, so the pane still receives the original bytes: a
+//     multi-line paste types every line. LF, CR, TAB and ESC use \n, \r,
+//     \t and \e, which every tmux accepts; the rest use octal ("\001"),
+//     which tmux reads from 3.0a on (older tmux types the digits, it runs
+//     nothing).
+//   - Byte 0xFF is escaped too ("\377"): tmux's parser reads the line
+//     through a signed char, where 0xFF equals EOF and would end the quoted
+//     argument early.
 //
-// The result never holds a raw control byte. Callers reject NUL before
+// The result never holds a raw control byte or 0xFF. Callers reject NUL before
 // quoting (errKeySenderNUL); tmuxQuote drops one if it gets here.
 func tmuxQuote(s string) string {
 	var b strings.Builder
@@ -295,8 +301,21 @@ func tmuxQuote(s string) string {
 			b.WriteString(`'\''`)
 		case c == 0:
 			// Unrepresentable in a tmux argument; see errKeySenderNUL.
-		case c < 0x20 || c == 0x7f:
-			fmt.Fprintf(&b, `'"\%03o"'`, c)
+		case c < 0x20 || c == 0x7f || c == 0xff:
+			b.WriteString(`'"`)
+			switch c {
+			case '\n':
+				b.WriteString(`\n`)
+			case '\r':
+				b.WriteString(`\r`)
+			case '\t':
+				b.WriteString(`\t`)
+			case 0x1b:
+				b.WriteString(`\e`)
+			default:
+				fmt.Fprintf(&b, `\%03o`, c)
+			}
+			b.WriteString(`"'`)
 		default:
 			b.WriteByte(c)
 		}
