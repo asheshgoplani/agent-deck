@@ -208,6 +208,20 @@ func localSnapshot(ctx context.Context, profile string, now time.Time) (*fleet.S
 // variable for tests).
 var listedTranscriptPaths = session.ListedTranscriptPaths
 
+// newLinkScanResolver returns the per-pass finder of Gemini, Pi and
+// OpenCode records (a variable for tests).
+var newLinkScanResolver = func() func(*session.Instance) (session.LinkScanSource, bool) {
+	return session.NewLinkScanResolver().Source
+}
+
+// linkScanTimeout bounds one session's scan, so one transcript that makes
+// a scan hang cannot stop `stats collect` (a variable for
+// tests).
+var linkScanTimeout = 2 * time.Minute
+
+// scanOneLink scans one session in a pass (a variable for tests).
+var scanOneLink = links.Scan
+
 // sessionLinkTargets loads the profile's sessions and picks the live ones
 // the link scanner supports.
 func sessionLinkTargets(storage *session.Storage) ([]linkScanTarget, error) {
@@ -232,7 +246,9 @@ func scanLiveSessionLinks(ctx context.Context, instances []*session.Instance, pr
 }
 
 // liveLinkTargets picks the live (not archived) sessions of a harness the
-// link scanner supports that have a transcript path.
+// link scanner supports that have a transcript: Claude and Codex through
+// the listed transcript paths, Gemini, Pi and OpenCode through
+// their stored native identities.
 func liveLinkTargets(instances []*session.Instance) []linkScanTarget {
 	var live []*session.Instance
 	for _, inst := range instances {
@@ -241,23 +257,27 @@ func liveLinkTargets(instances []*session.Instance) []linkScanTarget {
 		}
 	}
 	paths := listedTranscriptPaths(live)
+	linkScanSource := newLinkScanResolver()
 	var targets []linkScanTarget
 	for _, inst := range live {
-		path, ok := paths[inst]
-		if !ok || path == "" {
-			continue
-		}
-		tool := ""
+		var tg linkScanTarget
 		switch {
 		case session.IsClaudeCompatible(inst.Tool):
-			tool = "claude"
+			tg = linkScanTarget{tool: "claude", path: paths[inst]}
 		case session.IsCodexCompatible(inst.Tool):
-			tool = "codex"
+			tg = linkScanTarget{tool: "codex", path: paths[inst]}
+		default:
+			src, ok := linkScanSource(inst)
+			if !ok {
+				continue
+			}
+			tg = linkScanTarget{tool: src.Tool, path: src.Path}
 		}
-		if tool == "" || !links.Supported(tool) {
+		if tg.path == "" || !links.Supported(tg.tool) {
 			continue
 		}
-		targets = append(targets, linkScanTarget{id: inst.ID, tool: tool, path: path})
+		tg.id = inst.ID
+		targets = append(targets, tg)
 	}
 	return targets
 }
@@ -282,7 +302,10 @@ func scanLinkTargets(ctx context.Context, targets []linkScanTarget, profileDir s
 	scanned, failed := 0, 0
 	var errs []error
 	for _, tg := range targets {
-		if _, _, err := links.Scan(ctx, st.DB(), roots, links.Session{ID: tg.id, Tool: tg.tool, TranscriptPath: tg.path}); err != nil {
+		sctx, cancel := context.WithTimeout(ctx, linkScanTimeout)
+		_, _, err := scanOneLink(sctx, st.DB(), roots, links.Session{ID: tg.id, Tool: tg.tool, TranscriptPath: tg.path})
+		cancel()
+		if err != nil {
 			failed++
 			if len(errs) < 3 {
 				errs = append(errs, err)
