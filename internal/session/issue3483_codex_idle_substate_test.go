@@ -206,8 +206,44 @@ func TestIssue3483CodexIdleSubstate(t *testing.T) {
 		if codexThreadDayDirs("h", issue3483Other) == nil {
 			t.Fatal("a v7 id dated 2025 has no day dirs")
 		}
+		// The 25-hour autumn DST day: 23:30 plus 24 hours is still the same
+		// date, so 24-hour steps repeated a directory (Fable review F8).
+		berlin, err := time.LoadLocation("Europe/Berlin")
+		if err != nil {
+			t.Skip("no tzdata:", err)
+		}
+		dst := time.Date(2026, 10, 25, 23, 30, 0, 0, berlin)
+		var dstID uuid.UUID
+		ms := dst.UnixMilli()
+		for b := 0; b < 6; b++ {
+			dstID[b] = byte(ms >> (40 - 8*b))
+		}
+		dstID[6], dstID[8] = 0x70, 0x80
+		got := codexThreadDayDirsIn("h", dstID.String(), berlin)
+		want := []string{filepath.Join("h", "sessions", "2026", "10", "24"), filepath.Join("h", "sessions", "2026", "10", "25"), filepath.Join("h", "sessions", "2026", "10", "26")}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("DST day dirs = %v, want %v", got, want)
+		}
 		if codexThreadDayDirs("h", "not-a-uuid") != nil {
 			t.Fatal("a non-UUID id must fall back to the full search")
+		}
+	})
+
+	t.Run("a miss is held for the retry window, then looked up again", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("no rollout yet: substate = %q, want none", got)
+		}
+		if inst.codexTurnEnd.missAt.IsZero() {
+			t.Fatal("the miss was not memoised")
+		}
+		write(issue3483Thread, "", turnStart, turnDone)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("inside the retry window: substate = %q, want none (no new lookup)", got)
+		}
+		inst.codexTurnEnd.missAt = time.Now().Add(-codexRolloutMissRetry - time.Second)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateIdleAtEmptyPrompt {
+			t.Fatalf("after the retry window: substate = %q, want idle", got)
 		}
 	})
 

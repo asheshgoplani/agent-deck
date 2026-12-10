@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -178,18 +179,29 @@ func (i *Instance) lookupCodexOwnRollout(thread string) string {
 // can be filed under, or nil when the id carries no usable time (then every
 // day directory is searched).
 func codexThreadDayDirs(home, thread string) []string {
+	return codexThreadDayDirsIn(home, thread, time.Local)
+}
+
+// codexThreadDayDirsIn is codexThreadDayDirs for the local time zone loc.
+func codexThreadDayDirsIn(home, thread string, loc *time.Location) []string {
 	id, err := uuid.Parse(thread)
 	if err != nil || id.Version() != 7 {
 		return nil
 	}
 	ms := int64(id[0])<<40 | int64(id[1])<<32 | int64(id[2])<<24 | int64(id[3])<<16 | int64(id[4])<<8 | int64(id[5])
-	at := time.UnixMilli(ms)
+	at := time.UnixMilli(ms).In(loc)
 	if at.Year() < 2020 || at.After(time.Now().Add(48*time.Hour)) {
 		return nil
 	}
+	// Calendar days, not 24-hour steps: on a 25-hour DST day a 24-hour step
+	// lands on the same date, and a repeated directory would match the
+	// rollout twice and refuse it as ambiguous.
 	var dirs []string
-	for _, d := range []time.Time{at.Add(-24 * time.Hour), at, at.Add(24 * time.Hour)} {
-		dirs = append(dirs, filepath.Join(home, "sessions", d.Format("2006"), d.Format("01"), d.Format("02")))
+	for _, d := range []time.Time{at.AddDate(0, 0, -1), at, at.AddDate(0, 0, 1)} {
+		dir := filepath.Join(home, "sessions", d.Format("2006"), d.Format("01"), d.Format("02"))
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
 	}
 	return dirs
 }
