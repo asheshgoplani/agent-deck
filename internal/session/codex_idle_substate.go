@@ -2,8 +2,11 @@ package session
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/asheshgoplani/agent-deck/internal/send"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -46,6 +49,7 @@ type codexTurnEndMemo struct {
 	path       string
 	size       int64
 	mtime      time.Time
+	missAt     time.Time // the last lookup that found no rollout for thread
 	read       bool      // size/mtime/completeAt describe a read of path
 	completeAt time.Time // when the final turn event is task_complete; zero otherwise
 }
@@ -99,21 +103,67 @@ func (i *Instance) codexLastTurnCompleted() bool {
 	return ok && !completeAt.Before(since)
 }
 
+// codexRolloutMissRetry is how long a thread whose rollout did not resolve
+// is left before the next lookup, so a long-lived status loop does not
+// search again on every sweep for a session that has no rollout yet.
+const codexRolloutMissRetry = 15 * time.Second
+
 // codexOwnRolloutPath is the exact rollout of the stored thread, or "": never
 // a directory scan, which could pick up another session's or the user's own
 // Codex thread. The rollout must be a regular file (not a symlink) whose
 // session_meta names that thread and is not a sub-agent's. The resolved path
-// is memoised for the thread while it is still a regular file.
+// is memoised for the thread while it is still a regular file, and a miss
+// for codexRolloutMissRetry.
 func (i *Instance) codexOwnRolloutPath(thread string) string {
 	i.mu.RLock()
 	memo := i.codexTurnEnd
 	i.mu.RUnlock()
-	if memo.thread == thread && memo.path != "" {
-		if info, err := os.Lstat(memo.path); err == nil && info.Mode().IsRegular() {
-			return memo.path
+	if memo.thread == thread {
+		if memo.path != "" {
+			if info, err := os.Lstat(memo.path); err == nil && info.Mode().IsRegular() {
+				return memo.path
+			}
+		} else if !memo.missAt.IsZero() && time.Since(memo.missAt) < codexRolloutMissRetry {
+			return ""
 		}
 	}
-	path, err := i.codexRolloutPath()
+	path := i.lookupCodexOwnRollout(thread)
+	i.mu.Lock()
+	if path == "" {
+		i.codexTurnEnd = codexTurnEndMemo{thread: thread, missAt: time.Now()}
+	} else {
+		i.codexTurnEnd = codexTurnEndMemo{thread: thread, path: path}
+	}
+	i.mu.Unlock()
+	return path
+}
+
+func (i *Instance) lookupCodexOwnRollout(thread string) string {
+	if validateExactSessionID(thread) != nil || !i.CodexRolloutIsResolvableLocally() {
+		return ""
+	}
+	home := ExpandPath(i.getCodexHomeDir())
+	// A UUIDv7 thread id carries its creation time, and Codex files the
+	// rollout under that local day: look there first (and the days on
+	// either side, for time zones and midnight), so a fresh CLI process does
+	// not glob every day directory (#3483 review). Anything else, or no
+	// match there, falls back to the full search.
+	var matches []string
+	for _, dir := range codexThreadDayDirs(home, thread) {
+		m, err := filepath.Glob(filepath.Join(dir, "rollout-*-"+thread+".jsonl"))
+		if err != nil {
+			return ""
+		}
+		matches = append(matches, m...)
+	}
+	if len(matches) == 0 {
+		m, err := exactCodexRolloutMatches(thread, home)
+		if err != nil {
+			return ""
+		}
+		matches = m
+	}
+	path, err := uniqueRegularArtifact(matches, "rollout for "+thread)
 	if err != nil {
 		return ""
 	}
@@ -121,10 +171,27 @@ func (i *Instance) codexOwnRolloutPath(thread string) string {
 	if !ok || head.Subagent || head.ID != thread {
 		return ""
 	}
-	i.mu.Lock()
-	i.codexTurnEnd = codexTurnEndMemo{thread: thread, path: path}
-	i.mu.Unlock()
 	return path
+}
+
+// codexThreadDayDirs returns the day directories a UUIDv7 thread's rollout
+// can be filed under, or nil when the id carries no usable time (then every
+// day directory is searched).
+func codexThreadDayDirs(home, thread string) []string {
+	id, err := uuid.Parse(thread)
+	if err != nil || id.Version() != 7 {
+		return nil
+	}
+	ms := int64(id[0])<<40 | int64(id[1])<<32 | int64(id[2])<<24 | int64(id[3])<<16 | int64(id[4])<<8 | int64(id[5])
+	at := time.UnixMilli(ms)
+	if at.Year() < 2020 || at.After(time.Now().Add(48*time.Hour)) {
+		return nil
+	}
+	var dirs []string
+	for _, d := range []time.Time{at.Add(-24 * time.Hour), at, at.Add(24 * time.Hour)} {
+		dirs = append(dirs, filepath.Join(home, "sessions", d.Format("2006"), d.Format("01"), d.Format("02")))
+	}
+	return dirs
 }
 
 // codexTurnCompleteAt returns the timestamp of the rollout's final turn event

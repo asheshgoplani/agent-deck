@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -186,6 +188,29 @@ func TestIssue3483CodexIdleSubstate(t *testing.T) {
 		}
 	})
 
+	t.Run("a UUIDv7 thread is found under its own day", func(t *testing.T) {
+		inst, _ := issue3483Setup(t, start)
+		v7, err := uuid.NewV7()
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst.CodexSessionID = v7.String()
+		dirs := codexThreadDayDirs(ExpandPath(inst.getCodexHomeDir()), inst.CodexSessionID)
+		if len(dirs) != 3 || !strings.HasSuffix(dirs[1], filepath.Join("sessions", time.Now().Format("2006"), time.Now().Format("01"), time.Now().Format("02"))) {
+			t.Fatalf("day dirs = %v", dirs)
+		}
+		writeRollout(t, ExpandPath(inst.getCodexHomeDir()), inst.CodexSessionID, inst.ProjectPath, "", turnStart+"\n"+turnDone, time.Now())
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateIdleAtEmptyPrompt {
+			t.Fatalf("substate = %q, want idle", got)
+		}
+		if codexThreadDayDirs("h", issue3483Other) == nil {
+			t.Fatal("a v7 id dated 2025 has no day dirs")
+		}
+		if codexThreadDayDirs("h", "not-a-uuid") != nil {
+			t.Fatal("a non-UUID id must fall back to the full search")
+		}
+	})
+
 	t.Run("the read is bounded to the tail", func(t *testing.T) {
 		inst, write := issue3483Setup(t, start)
 		filler := `{"timestamp":"2026-12-10T02:00:00.000Z","type":"response_item","payload":{"type":"message","text":"` +
@@ -243,18 +268,25 @@ func BenchmarkIssue3483CodexIdleSubstate(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	day := filepath.Join(home, "sessions", "2026", "12", "10")
+	// A real UUIDv7 thread, filed under its own day as Codex does.
+	v7, err := uuid.NewV7()
+	if err != nil {
+		b.Fatal(err)
+	}
+	thread := v7.String()
+	now := time.Now()
+	day := filepath.Join(home, "sessions", now.Format("2006"), now.Format("01"), now.Format("02"))
 	if err := os.MkdirAll(day, 0o755); err != nil {
 		b.Fatal(err)
 	}
-	body := fmt.Sprintf(`{"timestamp":"2026-12-10T00:00:00.000Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"source":"cli","thread_source":"user"}}`+"\n", issue3483Thread, cwd) +
+	body := fmt.Sprintf(`{"timestamp":"2026-12-10T00:00:00.000Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"source":"cli","thread_source":"user"}}`+"\n", thread, cwd) +
 		strings.Repeat(`{"timestamp":"2026-12-10T00:00:00.000Z","type":"response_item","payload":{"type":"message"}}`+"\n", 2000) +
 		issue3483Event(start.Add(time.Minute), "task_started", "t1") + "\n" +
 		issue3483Event(start.Add(2*time.Minute), "task_complete", "t1") + "\n"
-	if err := os.WriteFile(filepath.Join(day, "rollout-2026-12-10T00-00-00-"+issue3483Thread+".jsonl"), []byte(body), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(day, "rollout-"+now.Format("2006-01-02T15-04-05")+"-"+thread+".jsonl"), []byte(body), 0o644); err != nil {
 		b.Fatal(err)
 	}
-	inst := &Instance{ID: "c3483", Tool: "codex", ProjectPath: cwd, CodexSessionID: issue3483Thread,
+	inst := &Instance{ID: "c3483", Tool: "codex", ProjectPath: cwd, CodexSessionID: thread,
 		CreatedAt: start.Add(-time.Hour), LastStartedAt: start}
 	b.Run("cold", func(b *testing.B) {
 		for n := 0; n < b.N; n++ {
@@ -269,6 +301,14 @@ func BenchmarkIssue3483CodexIdleSubstate(b *testing.B) {
 			if inst.codexIdleSubstate(SubstateNone, true) != SubstateIdleAtEmptyPrompt {
 				b.Fatal("not idle")
 			}
+		}
+	})
+	b.Run("cold, no rollout (full search)", func(b *testing.B) {
+		missing := &Instance{ID: "c3483m", Tool: "codex", ProjectPath: cwd, CodexSessionID: issue3483Other,
+			CreatedAt: start.Add(-time.Hour), LastStartedAt: start}
+		for n := 0; n < b.N; n++ {
+			missing.codexTurnEnd = codexTurnEndMemo{}
+			_ = missing.codexIdleSubstate(SubstateNone, true)
 		}
 	})
 	b.Run("pane not at composer", func(b *testing.B) {
