@@ -671,7 +671,10 @@ func (i *Instance) Substate() Substate {
 	if tmuxSess == nil {
 		return SubstateNone
 	}
-	sub, liveSpinner := tmuxSess.GetSubstateWithLiveSpinner()
+	sub, liveSpinner, codexAtComposer := tmuxSess.GetSubstateEvidence()
+	// Codex: the pane cannot tell a finished turn from an idle composer, the
+	// rollout can (#3483). Only a bare composer is refined.
+	sub = i.codexIdleSubstate(sub, codexAtComposer)
 	// The substate capture can be newer than the waiting-hook probe. Use its
 	// narrow current-composer cue, never generic running text in scrollback.
 	if sub == SubstateRunning && liveSpinner {

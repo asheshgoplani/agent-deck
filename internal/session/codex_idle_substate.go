@@ -1,0 +1,140 @@
+package session
+
+import (
+	"os"
+	"strings"
+	"time"
+)
+
+// Issue #3483: a Codex session that has finished its turn never read
+// idle-at-empty-prompt, because Codex always draws its composer placeholder
+// and the pane cannot tell a finished turn from an idle composer. The
+// session's rollout can: Codex writes task_started when a turn begins and
+// task_complete when it ends. The substate is reported only when both halves
+// agree:
+//
+//   - the pane shows the bare composer, with no working status, picker,
+//     approval prompt, dialog or error banner (tmux.CodexPaneAtComposer);
+//   - the last turn event in the session's own rollout is task_complete,
+//     written since the session last started.
+//
+// A pending approval is inside a turn (task_started, no task_complete yet)
+// and draws a picker, so it fails both halves. Everything else leaves the
+// substate as it was: no rollout, a rollout of another thread (a sub-agent,
+// or a head naming a different id), a turn still open or aborted, a turn end
+// from before the last start, or a final turn event beyond the bounded tail.
+
+const (
+	// codexTurnEndInitialScanBytes and codexTurnEndMaxScanBytes bound the
+	// backward read for the final turn event. The status sweep runs often,
+	// so only the tail is read; a final turn event further back than the
+	// ceiling (a huge tool output after it) reads as unknown.
+	codexTurnEndInitialScanBytes = int64(16 << 10)
+	codexTurnEndMaxScanBytes     = int64(1 << 20)
+)
+
+// codexTurnEndMemo is the last rollout read, keyed by the file's identity, so
+// an unchanged rollout is not read again on every sweep.
+type codexTurnEndMemo struct {
+	path       string
+	size       int64
+	mtime      time.Time
+	completeAt time.Time // when the final turn event is task_complete; zero otherwise
+}
+
+// codexIdleSubstate refines a Codex pane verdict with the rollout (see the
+// comment above). sub and paneAtComposer come from one capture of the pane.
+func (i *Instance) codexIdleSubstate(sub Substate, paneAtComposer bool) Substate {
+	if sub != SubstateNone || !paneAtComposer || !IsCodexCompatible(i.Tool) {
+		return sub
+	}
+	if i.codexLastTurnCompleted() {
+		return SubstateIdleAtEmptyPrompt
+	}
+	return sub
+}
+
+// codexLastTurnCompleted reports whether the last turn event in this
+// session's own rollout is task_complete, written at or after the session's
+// last start.
+func (i *Instance) codexLastTurnCompleted() bool {
+	if !IsCodexCompatible(i.Tool) || !i.CodexRolloutIsResolvableLocally() {
+		return false
+	}
+	i.mu.RLock()
+	id := strings.TrimSpace(i.CodexSessionID)
+	since := i.LastStartedAt
+	if since.IsZero() {
+		since = i.CreatedAt
+	}
+	i.mu.RUnlock()
+	if id == "" || since.IsZero() {
+		return false // no thread bound, or no start to measure staleness from
+	}
+	// The exact rollout of the stored thread only: never a directory scan,
+	// which could pick up another session's or the user's own Codex thread.
+	path, err := i.codexRolloutPath()
+	if err != nil {
+		return false
+	}
+	head, ok := readCodexRolloutHead(path)
+	if !ok || head.Subagent || head.ID != id {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	completeAt, ok := i.codexTurnCompleteAt(path, info)
+	return ok && !completeAt.Before(since)
+}
+
+// codexTurnCompleteAt returns the timestamp of the rollout's final turn event
+// when that event is task_complete, memoised on the file's path, size and
+// mtime.
+func (i *Instance) codexTurnCompleteAt(path string, info os.FileInfo) (time.Time, bool) {
+	i.mu.RLock()
+	memo := i.codexTurnEnd
+	i.mu.RUnlock()
+	if memo.path == path && memo.size == info.Size() && memo.mtime.Equal(info.ModTime()) {
+		return memo.completeAt, !memo.completeAt.IsZero()
+	}
+	completeAt, err := codexFinalTurnComplete(path)
+	if err != nil {
+		return time.Time{}, false // not memoised: a read error is retried
+	}
+	i.mu.Lock()
+	i.codexTurnEnd = codexTurnEndMemo{path: path, size: info.Size(), mtime: info.ModTime(), completeAt: completeAt}
+	i.mu.Unlock()
+	return completeAt, !completeAt.IsZero()
+}
+
+// codexFinalTurnComplete reads the rollout's tail backwards to its final turn
+// event. It returns that event's timestamp when it is task_complete (or
+// turn_complete, its older name), and the zero time when it is a turn start,
+// an abort, unreadable, or not within codexTurnEndMaxScanBytes of the end.
+func codexFinalTurnComplete(path string) (time.Time, error) {
+	var at time.Time
+	_, err := scanCodexRolloutBackwardBounded(path, codexTurnEndInitialScanBytes, codexTurnEndMaxScanBytes, func() func(codexRolloutRecord) bool {
+		at = time.Time{}
+		return func(record codexRolloutRecord) bool {
+			if record.Type != "event_msg" {
+				return false
+			}
+			switch record.Payload.Type {
+			case "task_complete", "turn_complete":
+				if t, err := time.Parse(time.RFC3339Nano, record.Timestamp); err == nil {
+					at = t
+				}
+				return true
+			case "task_started", "turn_started", "turn_aborted":
+				return true
+			}
+			return false
+		}
+	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	return at, nil
+}

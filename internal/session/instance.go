@@ -389,6 +389,9 @@ type Instance struct {
 	usageLimitSessionID  string
 	usageLimitScanGen    uint64
 	lastCodexProbeAt     time.Time // Rate-limits expensive Codex process-file probes
+	// codexTurnEnd memoises the last read of the rollout's final turn event
+	// for the Codex idle-at-empty-prompt substate (#3483). Guarded by i.mu.
+	codexTurnEnd codexTurnEndMemo
 	// pendingCodexRestartWarning is consumed by UI/CLI after Restart() succeeds.
 	// It is intentionally transient and never persisted.
 	pendingCodexRestartWarning string `json:"-"`

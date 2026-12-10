@@ -1498,7 +1498,7 @@ func (s *Session) substateDetailLocked(content string) string {
 // behavior stays byte-stable. Returns SubstateNone on a dead/absent pane, a
 // non-claude tool; a capture failure retains the previous substate.
 func (s *Session) GetSubstate() Substate {
-	sub, _, _ := s.getSubstate()
+	sub, _, _, _ := s.getSubstate()
 	return sub
 }
 
@@ -1506,14 +1506,22 @@ func (s *Session) GetSubstate() Substate {
 // same successful capture. A failed read is unknown, not cached evidence that
 // can promote a newly waiting session back to running.
 func (s *Session) GetSubstateWithLiveSpinner() (Substate, bool) {
-	sub, liveSpinner, err := s.getSubstate()
-	if err != nil {
-		return SubstateNone, false
-	}
+	sub, liveSpinner, _ := s.GetSubstateEvidence()
 	return sub, liveSpinner
 }
 
-func (s *Session) getSubstate() (Substate, bool, error) {
+// GetSubstateEvidence is GetSubstateWithLiveSpinner plus whether the same
+// capture showed a codex pane at its bare composer (CodexPaneAtComposer). A
+// failed read reports SubstateNone and no evidence of either kind.
+func (s *Session) GetSubstateEvidence() (sub Substate, liveSpinner, codexAtComposer bool) {
+	sub, liveSpinner, codexAtComposer, err := s.getSubstate()
+	if err != nil {
+		return SubstateNone, false, false
+	}
+	return sub, liveSpinner, codexAtComposer
+}
+
+func (s *Session) getSubstate() (Substate, bool, bool, error) {
 	if !s.Exists() || s.IsPaneDead() {
 		// A dead/absent pane has no live substate; clear the cached value so a
 		// stale auth/model-unavailable glyph does not linger on a stopped
@@ -1523,14 +1531,14 @@ func (s *Session) getSubstate() (Substate, bool, error) {
 		s.lastSubstateDetail = ""
 		s.lastSubstateAt = time.Now()
 		s.mu.Unlock()
-		return SubstateNone, false, nil
+		return SubstateNone, false, false, nil
 	}
 	rawContent, err := s.CapturePane()
 	if err != nil {
 		s.mu.Lock()
 		cached := s.lastSubstate
 		s.mu.Unlock()
-		return cached, false, err
+		return cached, false, false, err
 	}
 	// Hold s.mu across classifySubstate: it mutates the shared
 	// cachedPromptDetector, which GetStatus also touches under the same lock.
@@ -1538,8 +1546,9 @@ func (s *Session) getSubstate() (Substate, bool, error) {
 	content := s.prepareFrame(StripANSI(rawContent))
 	sub := s.classifyFrameLocked(content)
 	liveSpinner := s.isClaudeTool() && hasClaudeLiveSpinner(content)
+	codexAtComposer := s.cachedPromptDetectorTool == "codex" && sub == SubstateNone && CodexPaneAtComposer(content)
 	s.mu.Unlock()
-	return sub, liveSpinner, nil
+	return sub, liveSpinner, codexAtComposer, nil
 }
 
 // classifyFrameLocked records everything a captured (ANSI-stripped) pane

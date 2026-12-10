@@ -1,0 +1,212 @@
+package session
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
+
+// Issue #3483: a Codex session that finished its turn reads
+// idle-at-empty-prompt when, and only when, the last turn event in its own
+// rollout is task_complete and the pane shows the bare composer. A pending
+// approval never reads idle; no rollout, a stale rollout or another session's
+// rollout changes nothing.
+
+const (
+	issue3483Thread = "019b0c3e-3483-7000-8000-00000000c0de"
+	issue3483Other  = "019b0c3e-3483-7000-8000-0000000000ff"
+
+	issue3483IdlePane = "• Worked for 1m 2s · done 5:01 PM\n" +
+		"› Ask Codex to do anything\n" +
+		"  gpt-6-sol · /work/sb · Context 100% left · Context 0% used · weekly 87% left"
+	issue3483ApprovalPane = "  Would you like to run the following command?\n\n  $ touch /etc/probe\n\n" +
+		"› 1. Yes, proceed (y)\n" +
+		"  2. Yes, and don't ask again for commands that start with `touch /etc/probe` (p)\n" +
+		"  3. No, and tell Codex what to do differently (esc)\n\n" +
+		"  Press enter to confirm or esc to cancel\n"
+	// The approval rows without a footer this binary knows: the rows alone
+	// still read as not at the composer.
+	issue3483ApprovalNoFooterPane = "  Would you like to run the following command?\n\n  $ touch /etc/probe\n\n" +
+		"› 1. Yes, proceed (y)\n" +
+		"  2. No, and tell Codex what to do differently (esc)\n"
+)
+
+func issue3483Event(at time.Time, typ, turn string) string {
+	return fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":%q,"turn_id":%q}}`,
+		at.UTC().Format("2006-01-02T15:04:05.000Z"), typ, turn)
+}
+
+// issue3483Setup gives a Codex instance started at start, with its own Codex
+// home, and returns it with the rollout writer.
+func issue3483Setup(t *testing.T, start time.Time) (*Instance, func(id, parent string, lines ...string) string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	cwd := t.TempDir()
+	inst := &Instance{ID: "c3483", Tool: "codex", ProjectPath: cwd, CodexSessionID: issue3483Thread,
+		CreatedAt: start.Add(-time.Hour), LastStartedAt: start}
+	write := func(id, parent string, lines ...string) string {
+		return writeRollout(t, home, id, cwd, parent, strings.Join(lines, "\n"), time.Now())
+	}
+	return inst, write
+}
+
+// issue3483Verdict runs the pane through the real codex classifiers, as
+// Instance.Substate does with one capture, then the rollout refinement.
+func issue3483Verdict(inst *Instance, pane string) Substate {
+	sub := tmux.NewPromptDetector("codex").ClassifySubstate(pane)
+	return inst.codexIdleSubstate(sub, sub == SubstateNone && tmux.CodexPaneAtComposer(pane))
+}
+
+func TestIssue3483CodexIdleSubstate(t *testing.T) {
+	start := time.Now().Add(-10 * time.Minute)
+	turnStart := issue3483Event(start.Add(time.Minute), "task_started", "t1")
+	turnDone := issue3483Event(start.Add(2*time.Minute), "task_complete", "t1")
+	approval := `{"timestamp":"2026-12-10T02:00:00.000Z","type":"event_msg","payload":{"type":"exec_approval_request","call_id":"c1","turn_id":"t2"}}`
+
+	t.Run("task_complete and clean pane reads idle-at-empty-prompt", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "", turnStart, turnDone)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateIdleAtEmptyPrompt {
+			t.Fatalf("substate = %q, want %q", got, SubstateIdleAtEmptyPrompt)
+		}
+	})
+
+	t.Run("task_complete with an approval menu on the pane never reads idle", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "", turnStart, turnDone)
+		if got := issue3483Verdict(inst, issue3483ApprovalPane); got != SubstateInteractiveMenu {
+			t.Fatalf("substate = %q, want %q", got, SubstateInteractiveMenu)
+		}
+		if got := issue3483Verdict(inst, issue3483ApprovalNoFooterPane); got == SubstateIdleAtEmptyPrompt {
+			t.Fatal("approval rows without a known footer read idle-at-empty-prompt")
+		}
+	})
+
+	t.Run("task_started still open changes nothing", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "", turnStart, turnDone,
+			issue3483Event(start.Add(3*time.Minute), "task_started", "t2"),
+			`{"timestamp":"2026-12-10T02:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant"}}`)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate = %q, want none", got)
+		}
+	})
+
+	t.Run("no rollout changes nothing", func(t *testing.T) {
+		inst, _ := issue3483Setup(t, start)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate = %q, want none", got)
+		}
+	})
+
+	t.Run("a pending approval never reads idle", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "", turnStart, turnDone,
+			issue3483Event(start.Add(3*time.Minute), "task_started", "t2"), approval)
+		for name, pane := range map[string]string{
+			"approval pane":           issue3483ApprovalPane,
+			"approval rows no footer": issue3483ApprovalNoFooterPane,
+			"composer-looking pane":   issue3483IdlePane, // pane redrawn mid-approval: the rollout still says open
+		} {
+			if got := issue3483Verdict(inst, pane); got == SubstateIdleAtEmptyPrompt {
+				t.Fatalf("%s: pending approval read idle-at-empty-prompt", name)
+			}
+		}
+	})
+
+	t.Run("task_complete from before the last start is stale", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "",
+			issue3483Event(start.Add(-5*time.Minute), "task_started", "t0"),
+			issue3483Event(start.Add(-4*time.Minute), "task_complete", "t0"))
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate = %q, want none", got)
+		}
+	})
+
+	t.Run("a rollout of another thread changes nothing", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		// Another session's thread in the same directory, and a sub-agent of
+		// this one: neither is this session's rollout.
+		write(issue3483Other, "", turnStart, turnDone)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("other thread: substate = %q, want none", got)
+		}
+		inst2, write2 := issue3483Setup(t, start)
+		write2(issue3483Thread, issue3483Other, turnStart, turnDone)
+		if got := issue3483Verdict(inst2, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("sub-agent thread: substate = %q, want none", got)
+		}
+	})
+
+	t.Run("turn_aborted changes nothing", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "", turnStart, turnDone,
+			issue3483Event(start.Add(3*time.Minute), "task_started", "t2"),
+			issue3483Event(start.Add(4*time.Minute), "turn_aborted", "t2"))
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate = %q, want none", got)
+		}
+	})
+
+	t.Run("a new turn after a memoised verdict is seen", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		path := write(issue3483Thread, "", turnStart, turnDone)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateIdleAtEmptyPrompt {
+			t.Fatalf("substate = %q, want idle first", got)
+		}
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(issue3483Event(start.Add(3*time.Minute), "task_started", "t2") + "\n")
+		_ = f.Close()
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate after a new turn started = %q, want none", got)
+		}
+	})
+
+	t.Run("the read is bounded to the tail", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		filler := `{"timestamp":"2026-12-10T02:00:00.000Z","type":"response_item","payload":{"type":"message","text":"` +
+			strings.Repeat("x", 4096) + `"}}`
+		lines := []string{turnStart, turnDone}
+		for n := int64(0); n < codexTurnEndMaxScanBytes/4096+8; n++ {
+			lines = append(lines, filler)
+		}
+		write(issue3483Thread, "", lines...)
+		if got := issue3483Verdict(inst, issue3483IdlePane); got != SubstateNone {
+			t.Fatalf("substate = %q, want none: the final turn event is beyond the bounded tail", got)
+		}
+	})
+
+	t.Run("non-codex tools are untouched", func(t *testing.T) {
+		inst, write := issue3483Setup(t, start)
+		write(issue3483Thread, "", turnStart, turnDone)
+		inst.Tool = "gemini"
+		if got := inst.codexIdleSubstate(SubstateNone, true); got != SubstateNone {
+			t.Fatalf("substate = %q, want none", got)
+		}
+	})
+}
+
+// The idle build refresh treated any Codex substate as "not plainly idle".
+// idle-at-empty-prompt from the rollout is plainly idle; a menu is not.
+func TestIssue3483IdleRefreshAcceptsCodexIdle(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "tmux", "testdata", "pane_status", "codex-idle.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idleRefreshPaneBlocker("codex", idleRefreshPaneView{Substate: SubstateIdleAtEmptyPrompt, Raw: string(raw)}); strings.HasPrefix(got, "substate") {
+		t.Fatalf("codex idle-at-empty-prompt blocked the refresh: %q", got)
+	}
+	if got := idleRefreshPaneBlocker("codex", idleRefreshPaneView{Substate: SubstateInteractiveMenu, Raw: string(raw)}); got != "substate interactive-menu" {
+		t.Fatalf("codex menu: blocker = %q", got)
+	}
+}
