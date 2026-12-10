@@ -277,3 +277,66 @@ func BenchmarkIssue3483CodexIdleSubstate(b *testing.B) {
 		}
 	})
 }
+
+// issue3483FakeTmux puts a tmux on PATH whose capture-pane prints the file
+// named by $ISSUE3483_PANE, so Instance.Substate runs its real capture and
+// wiring with no tmux server.
+func issue3483FakeTmux(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := `#!/bin/sh
+for arg in "$@"; do
+ case "$arg" in
+ has-session) exit 0 ;;
+ list-panes|display-message) printf '0\n'; exit 0 ;;
+ capture-pane) cat "$ISSUE3483_PANE"; exit 0 ;;
+ esac
+done
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	pane := filepath.Join(dir, "pane.txt")
+	t.Setenv("ISSUE3483_PANE", pane)
+	return pane
+}
+
+// Through the real wiring: tmux capture -> GetSubstateEvidence ->
+// Instance.Substate -> reconcile, for a waiting Codex session whose rollout
+// ends in task_complete.
+func TestIssue3483CodexIdleSubstateThroughInstanceSubstate(t *testing.T) {
+	start := time.Now().Add(-10 * time.Minute)
+	const dim, reset = "\x1b[2m", "\x1b[0m"
+	idleRaw := "• Worked for 1m 2s · done 5:01 PM\n" +
+		"› " + dim + "Ask Codex to do anything" + reset + "\n" +
+		"  gpt-6-sol · /work/sb · Context 100% left\n"
+	cases := []struct {
+		name string
+		pane string
+		want Substate
+	}{
+		{"finished turn at the empty composer", idleRaw, SubstateIdleAtEmptyPrompt},
+		{"approval picker", issue3483ApprovalPane, SubstateInteractiveMenu},
+		{"typed draft in the composer", "• Worked for 1m 2s · done 5:01 PM\n› fix the flaky test next\n  gpt-6-sol · /work/sb · Context 100% left\n", SubstateNone},
+		{"background terminal still running", "• Worked for 1m 2s · done 5:01 PM\n  1 background terminal running · /ps to view\n› " + dim + "Ask Codex to do anything" + reset + "\n  gpt-6-sol · /work/sb · Context 100% left\n", SubstateNone},
+	}
+	for n, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pane := issue3483FakeTmux(t)
+			if err := os.WriteFile(pane, []byte(tc.pane), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			inst, write := issue3483Setup(t, start)
+			write(issue3483Thread, "",
+				issue3483Event(start.Add(time.Minute), "task_started", "t1"),
+				issue3483Event(start.Add(2*time.Minute), "task_complete", "t1"))
+			inst.Status = StatusWaiting
+			inst.tmuxSession = &tmux.Session{Name: fmt.Sprintf("agentdeck_issue3483_%d", n), Command: "codex", SocketName: "issue3483"}
+			if got := inst.Substate(); got != tc.want {
+				t.Fatalf("Substate() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

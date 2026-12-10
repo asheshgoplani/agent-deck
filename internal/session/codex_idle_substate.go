@@ -4,6 +4,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/send"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // Issue #3483: a Codex session that has finished its turn never read
@@ -13,8 +16,9 @@ import (
 // task_complete when it ends. The substate is reported only when both halves
 // agree:
 //
-//   - the pane shows the bare composer, with no working status, picker,
-//     approval prompt, dialog or error banner (tmux.CodexPaneAtComposer);
+//   - the pane shows the bare composer, with no working status, background
+//     terminal, picker, approval prompt, dialog or error banner
+//     (tmux.CodexPaneAtComposer), and no typed draft (codexComposerEmpty);
 //   - the last turn event in the session's own rollout is task_complete,
 //     written since the session last started.
 //
@@ -44,6 +48,14 @@ type codexTurnEndMemo struct {
 	mtime      time.Time
 	read       bool      // size/mtime/completeAt describe a read of path
 	completeAt time.Time // when the final turn event is task_complete; zero otherwise
+}
+
+// codexComposerEmpty reports whether a codex capture (ANSI intact) shows its
+// composer with no operator draft: a send would append to a draft, and
+// closing the session would drop it, so a draft is not an empty prompt.
+func codexComposerEmpty(raw string) bool {
+	draft, visible := send.CodexComposerDraft(raw, tmux.StripANSI)
+	return visible && draft == ""
 }
 
 // codexIdleSubstate refines a Codex pane verdict with the rollout (see the

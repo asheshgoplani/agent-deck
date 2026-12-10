@@ -34,6 +34,8 @@ func TestCodexPaneAtComposer(t *testing.T) {
 		{"usage-limit banner", "■ You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at Oct 10th, 2026 8:03 AM.\n› Ask Codex to do anything\n  gpt-5.6 · ~/work", false},
 		{"auth banner", "■ Your access token could not be refreshed. Please run `codex login` again.\n› Ask Codex to do anything\n  gpt-5.6 · ~/work", false},
 		{"no composer drawn", "• Booting MCP server: github\n", false},
+		{"background terminal in the footer", "• Done.\n› Ask Codex to do anything\n  gpt-5.6 · ~/work · 1 background terminal running", false},
+		{"background terminal row", "• Done.\n  2 background terminals running · /ps to view\n› Ask Codex to do anything\n  gpt-5.6 · ~/work", false},
 	}
 	entries, err := os.ReadDir(filepath.Join("testdata", "issue3463"))
 	if err != nil {

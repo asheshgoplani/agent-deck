@@ -223,8 +223,8 @@ var codexComposerOptionRowRe = regexp.MustCompile(`^\s*›\s*\d+\.\s`)
 
 // CodexPaneAtComposer reports whether a codex pane (ANSI stripped) shows
 // its bare composer and nothing that waits on the operator: the "›" prompt
-// marker is drawn, no turn is working, and there is no picker, approval
-// prompt, dialog or error banner. Codex always draws its composer
+// marker is drawn, no turn is working, no background terminal is running,
+// and there is no picker, approval prompt, dialog or error banner. Codex always draws its composer
 // placeholder, so this alone never means idle: it is the pane half of the
 // codex idle-at-empty-prompt verdict, and the session layer adds the other
 // half, a task_complete as the last turn event of the session's own rollout
@@ -239,6 +239,11 @@ func CodexPaneAtComposer(content string) bool {
 	}
 	for _, line := range recentTailLines(content, 15) {
 		row := strings.ToLower(strings.TrimSpace(line))
+		if strings.Contains(row, "background terminal") {
+			// "1 background terminal running": work the turn started is
+			// still going, and closing the session would kill it.
+			return false
+		}
 		if codexComposerOptionRowRe.MatchString(line) ||
 			strings.HasSuffix(row, "esc to cancel") || strings.HasSuffix(row, "esc to go back") {
 			// An approval or picker row, even under a footer this

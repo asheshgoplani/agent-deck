@@ -1506,22 +1506,35 @@ func (s *Session) GetSubstate() Substate {
 // same successful capture. A failed read is unknown, not cached evidence that
 // can promote a newly waiting session back to running.
 func (s *Session) GetSubstateWithLiveSpinner() (Substate, bool) {
-	sub, liveSpinner, _ := s.GetSubstateEvidence()
-	return sub, liveSpinner
+	ev := s.GetSubstateEvidence()
+	return ev.Substate, ev.LiveSpinner
 }
 
-// GetSubstateEvidence is GetSubstateWithLiveSpinner plus whether the same
-// capture showed a codex pane at its bare composer (CodexPaneAtComposer). A
-// failed read reports SubstateNone and no evidence of either kind.
-func (s *Session) GetSubstateEvidence() (sub Substate, liveSpinner, codexAtComposer bool) {
-	sub, liveSpinner, codexAtComposer, err := s.getSubstate()
+// SubstateEvidence is what one pane capture tells the substate accessors.
+type SubstateEvidence struct {
+	Substate    Substate
+	LiveSpinner bool
+	// CodexAtComposer: a codex pane at its bare composer
+	// (CodexPaneAtComposer). CodexRaw is that capture with ANSI intact, for
+	// the composer-draft check; "" otherwise.
+	CodexAtComposer bool
+	CodexRaw        string
+}
+
+// GetSubstateEvidence is GetSubstateWithLiveSpinner plus the codex composer
+// evidence from the same capture. A failed read reports SubstateNone and no
+// evidence of any kind.
+func (s *Session) GetSubstateEvidence() SubstateEvidence {
+	sub, liveSpinner, raw, err := s.getSubstate()
 	if err != nil {
-		return SubstateNone, false, false
+		return SubstateEvidence{}
 	}
-	return sub, liveSpinner, codexAtComposer
+	return SubstateEvidence{Substate: sub, LiveSpinner: liveSpinner, CodexAtComposer: raw != "", CodexRaw: raw}
 }
 
-func (s *Session) getSubstate() (Substate, bool, bool, error) {
+// getSubstate returns the substate, the live-spinner cue and, for a codex
+// pane at its bare composer, the raw capture ("" otherwise).
+func (s *Session) getSubstate() (Substate, bool, string, error) {
 	if !s.Exists() || s.IsPaneDead() {
 		// A dead/absent pane has no live substate; clear the cached value so a
 		// stale auth/model-unavailable glyph does not linger on a stopped
@@ -1531,14 +1544,14 @@ func (s *Session) getSubstate() (Substate, bool, bool, error) {
 		s.lastSubstateDetail = ""
 		s.lastSubstateAt = time.Now()
 		s.mu.Unlock()
-		return SubstateNone, false, false, nil
+		return SubstateNone, false, "", nil
 	}
 	rawContent, err := s.CapturePane()
 	if err != nil {
 		s.mu.Lock()
 		cached := s.lastSubstate
 		s.mu.Unlock()
-		return cached, false, false, err
+		return cached, false, "", err
 	}
 	// Hold s.mu across classifySubstate: it mutates the shared
 	// cachedPromptDetector, which GetStatus also touches under the same lock.
@@ -1546,9 +1559,12 @@ func (s *Session) getSubstate() (Substate, bool, bool, error) {
 	content := s.prepareFrame(StripANSI(rawContent))
 	sub := s.classifyFrameLocked(content)
 	liveSpinner := s.isClaudeTool() && hasClaudeLiveSpinner(content)
-	codexAtComposer := s.cachedPromptDetectorTool == "codex" && sub == SubstateNone && CodexPaneAtComposer(content)
+	codexRaw := ""
+	if s.cachedPromptDetectorTool == "codex" && sub == SubstateNone && CodexPaneAtComposer(content) {
+		codexRaw = rawContent
+	}
 	s.mu.Unlock()
-	return sub, liveSpinner, codexAtComposer, nil
+	return sub, liveSpinner, codexRaw, nil
 }
 
 // classifyFrameLocked records everything a captured (ANSI-stripped) pane
