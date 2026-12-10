@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -196,21 +197,37 @@ func (k *localKeySender) SendKeys(text string) error {
 	if text == "" {
 		return nil
 	}
-	return k.writeCmd("send-keys -l -t " + tmuxQuote(k.target) + " -- " + tmuxQuote(text))
+	return k.writeCmd("send-keys -l -t", k.target, "--", text)
 }
 
 func (k *localKeySender) SendNamedKey(key string) error {
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("keysender: empty named key")
 	}
-	return k.writeCmd("send-keys -t " + tmuxQuote(k.target) + " " + tmuxQuote(key))
+	return k.writeCmd("send-keys -t", k.target, key)
 }
 
 func (k *localKeySender) SendEnter() error {
-	return k.writeCmd("send-keys -t " + tmuxQuote(k.target) + " Enter")
+	return k.writeCmd("send-keys -t", k.target, "Enter")
 }
 
-func (k *localKeySender) writeCmd(line string) error {
+// writeCmd writes one control-mode command: the fixed command words in
+// `verb`, then each of `args` quoted with tmuxQuote. Every argument goes
+// through tmuxQuote, so no caller can hand-assemble a line around raw text.
+// The assembled line is checked once more before it is written: tmux ends a
+// control-mode command at the first LF, so a line holding one would let the
+// rest run as a second command.
+func (k *localKeySender) writeCmd(verb string, args ...string) error {
+	line := verb
+	for _, a := range args {
+		if strings.IndexByte(a, 0) >= 0 {
+			return errKeySenderNUL
+		}
+		line += " " + tmuxQuote(a)
+	}
+	if strings.ContainsAny(line, "\n\r") {
+		return fmt.Errorf("keysender: refusing a command line with a line break")
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.closed {
@@ -247,11 +264,43 @@ func (k *localKeySender) Close() error {
 	return nil
 }
 
-// tmuxQuote wraps s in single quotes for tmux's command parser, escaping
-// embedded single quotes by closing the quoted region, inserting a
-// backslash-escaped single quote, then re-opening. Single quotes treat
-// every other byte as literal, so this is safe for arbitrary user input
-// (e.g., insert-mode rune bursts that may contain ", $, \, backticks).
+// errKeySenderNUL is returned for text holding a NUL byte. tmux arguments
+// are C strings, so a NUL cannot be typed; the per-call send-keys path
+// refuses it too (exec rejects NUL in argv).
+var errKeySenderNUL = errors.New("keysender: text contains a NUL byte")
+
+// tmuxQuote makes s one argument for tmux's command parser. It single-quotes
+// s, where every byte is literal, with two exceptions that cannot sit inside
+// single quotes:
+//
+//   - A single quote closes the quoted region, is written as \', and the
+//     region reopens.
+//   - A control byte (C0 or DEL) closes the region and is written as a
+//     double-quoted octal escape ("\012" for LF), then the region reopens.
+//     A raw LF would end the control-mode command line, and the rest of the
+//     text would run as a tmux command. tmux joins the adjacent quoted
+//     pieces into one argument, so the pane still receives the original
+//     bytes: a multi-line paste types every line.
+//
+// The result never holds a raw control byte. Callers reject NUL before
+// quoting (errKeySenderNUL); tmuxQuote drops one if it gets here.
 func tmuxQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('\'')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '\'':
+			b.WriteString(`'\''`)
+		case c == 0:
+			// Unrepresentable in a tmux argument; see errKeySenderNUL.
+		case c < 0x20 || c == 0x7f:
+			fmt.Fprintf(&b, `'"\%03o"'`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
 }
