@@ -14,13 +14,17 @@ import (
 // call carries and records every call.
 type fakeGh struct {
 	calls [][]string
-	// lookupOut/lookupErr answer the category lookup query.
-	lookupOut string
-	lookupErr error
+	// lookupOut/lookupErr answer the category lookup query for the
+	// feedback slug; lookups for any other slug get generalOut/generalErr.
+	lookupOut  string
+	lookupErr  error
+	generalOut string
+	generalErr error
 	// createOut/createErr answer createDiscussion.
 	createOut string
 	createErr error
-	// commentOut/commentErr answer addDiscussionComment (#600 fallback).
+	// commentOut/commentErr answer addDiscussionComment, which Post must
+	// never send (it was the #600 hub path).
 	commentOut string
 	commentErr error
 }
@@ -34,6 +38,9 @@ func (f *fakeGh) run(args ...string) ([]byte, error) {
 	case strings.Contains(q, "addDiscussionComment"):
 		return []byte(f.commentOut), f.commentErr
 	case strings.Contains(q, "discussionCategory"):
+		if slug, _ := argValue(args, "slug"); slug != feedback.FeedbackCategorySlug {
+			return []byte(f.generalOut), f.generalErr
+		}
 		return []byte(f.lookupOut), f.lookupErr
 	}
 	return nil, errors.New("unexpected gh call: " + q)
@@ -56,10 +63,12 @@ func argValue(args []string, key string) (string, bool) {
 }
 
 const (
-	lookupFound   = `{"data":{"repository":{"id":"R_kgDOQh82-g","discussionCategory":{"id":"DIC_feedback123"}}}}`
-	lookupMissing = `{"data":{"repository":{"id":"R_kgDOQh82-g","discussionCategory":null}},"errors":[{"type":"NOT_FOUND","path":["repository","discussionCategory"],"message":"Could not resolve to a DiscussionCategory with the slug feedback."}]}`
-	createOK      = `{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`
-	commentOK     = `{"data":{"addDiscussionComment":{"comment":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-1"}}}}`
+	lookupFound    = `{"data":{"repository":{"id":"R_kgDOQh82-g","discussionCategory":{"id":"DIC_feedback123"}}}}`
+	lookupMissing  = `{"data":{"repository":{"id":"R_kgDOQh82-g","discussionCategory":null}},"errors":[{"type":"NOT_FOUND","path":["repository","discussionCategory"],"message":"Could not resolve to a DiscussionCategory with the slug feedback."}]}`
+	generalFound   = `{"data":{"repository":{"id":"R_kgDOQh82-g","discussionCategory":{"id":"DIC_general456"}}}}`
+	generalMissing = `{"data":{"repository":{"id":"R_kgDOQh82-g","discussionCategory":null}},"errors":[{"type":"NOT_FOUND","path":["repository","discussionCategory"],"message":"Could not resolve to a DiscussionCategory with the slug general."}]}`
+	createOK       = `{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`
+	commentOK      = `{"data":{"addDiscussionComment":{"comment":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-1"}}}}`
 )
 
 // The core fix: a post opens its own discussion in the Feedback category
@@ -68,7 +77,7 @@ func TestPost_CreatesOwnDiscussionInFeedbackCategory(t *testing.T) {
 	f := &fakeGh{lookupOut: lookupFound, createOut: createOK}
 	res, err := f.sender().Post("1.16.44", 4, "linux", "amd64", "line one\nline two")
 	require.NoError(t, err)
-	require.True(t, res.OwnThread, "post must open its own thread")
+	require.Equal(t, feedback.FeedbackCategorySlug, res.Category, "post must open its own thread in Feedback")
 	require.Equal(t, "https://github.com/asheshgoplani/agent-deck/discussions/3601", res.URL)
 
 	require.Len(t, f.calls, 2, "one lookup, one create")
@@ -85,7 +94,7 @@ func TestPost_CreatesOwnDiscussionInFeedbackCategory(t *testing.T) {
 	body, _ := argValue(create, "body")
 	require.Equal(t, "R_kgDOQh82-g", repo)
 	require.Equal(t, "DIC_feedback123", cat)
-	require.Equal(t, "v1.16.44 | 4/5 | linux", title)
+	require.Equal(t, "Feedback: v1.16.44 | 4/5 | linux", title)
 	require.Equal(t, feedback.FormatComment("1.16.44", 4, "linux", "amd64", "line one\nline two"), body)
 
 	// The lookup asks for the feedback slug in the agent-deck repo.
@@ -98,17 +107,55 @@ func TestPost_CreatesOwnDiscussionInFeedbackCategory(t *testing.T) {
 	require.Equal(t, "agent-deck", name)
 }
 
-// Until the owner creates the category, posts keep going to #600 (today's
-// behaviour) instead of failing.
-func TestPost_FallsBackToHubWhenCategoryMissing(t *testing.T) {
-	f := &fakeGh{lookupOut: lookupMissing, lookupErr: errors.New("exit status 1"), commentOut: commentOK}
+// Until the owner creates the Feedback category, a post opens its own
+// thread in General instead. It never comments on the shared hub (#600):
+// every comment there e-mailed everyone who ever posted feedback.
+func TestPost_FallsBackToGeneralWhenFeedbackCategoryMissing(t *testing.T) {
+	f := &fakeGh{lookupOut: lookupMissing, lookupErr: errors.New("exit status 1"), generalOut: generalFound, createOut: createOK}
 	res, err := f.sender().Post("1.16.44", 5, "darwin", "arm64", "")
 	require.NoError(t, err)
-	require.False(t, res.OwnThread)
-	require.Equal(t, "https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-1", res.URL)
+	require.Equal(t, feedback.FallbackCategorySlug, res.Category)
+	require.Equal(t, "general", feedback.FallbackCategorySlug)
+	require.Equal(t, "https://github.com/asheshgoplani/agent-deck/discussions/3601", res.URL)
+	require.Len(t, f.calls, 3, "feedback lookup, general lookup, create")
+	slug, _ := argValue(f.calls[1], "slug")
+	require.Equal(t, "general", slug)
+	q, _ := argValue(f.calls[2], "query")
+	require.Contains(t, q, "createDiscussion")
+	cat, _ := argValue(f.calls[2], "cat")
+	require.Equal(t, "DIC_general456", cat)
+	title, _ := argValue(f.calls[2], "title")
+	require.Equal(t, "Feedback: v1.16.44 | 5/5 | darwin", title)
+	assertNeverTouchesHub(t, f.calls)
+}
+
+// With neither category the post fails and nothing is posted (the caller
+// keeps the text); it must not fall back to #600.
+func TestPost_NoCategoryFailsWithoutPosting(t *testing.T) {
+	f := &fakeGh{lookupOut: lookupMissing, lookupErr: errors.New("exit status 1"), generalOut: generalMissing, generalErr: errors.New("exit status 1"), commentOut: commentOK}
+	_, err := f.sender().Post("1.16.44", 5, "darwin", "arm64", "keep me")
+	require.Error(t, err)
+	require.Len(t, f.calls, 2, "two lookups, no post")
+	assertNeverTouchesHub(t, f.calls)
+}
+
+// A failure on the General lookup (auth, network) posts nothing either.
+func TestPost_GeneralLookupFailureDoesNotPost(t *testing.T) {
+	f := &fakeGh{lookupOut: lookupMissing, lookupErr: errors.New("exit status 1"), generalOut: "", generalErr: errors.New("exit status 4")}
+	_, err := f.sender().Post("1.16.44", 5, "darwin", "arm64", "keep me")
+	require.Error(t, err)
 	require.Len(t, f.calls, 2)
-	id, _ := argValue(f.calls[1], "id")
-	require.Equal(t, feedback.DiscussionNodeID, id)
+	assertNeverTouchesHub(t, f.calls)
+}
+
+func assertNeverTouchesHub(t *testing.T, calls [][]string) {
+	t.Helper()
+	for _, c := range calls {
+		for _, a := range c {
+			require.NotContains(t, a, feedback.DiscussionNodeID, "must never touch #600")
+			require.NotContains(t, a, "addDiscussionComment", "must never comment on a shared thread")
+		}
+	}
 }
 
 // Auth, network or rate-limit errors on the lookup must not post anywhere
@@ -124,6 +171,7 @@ func TestPost_LookupFailureDoesNotPost(t *testing.T) {
 			_, err := f.sender().Post("1.16.44", 3, "linux", "amd64", "keep me")
 			require.Error(t, err)
 			require.Len(t, f.calls, 1, "nothing may be posted after a failed lookup")
+			assertNeverTouchesHub(t, f.calls)
 		})
 	}
 }
@@ -132,7 +180,8 @@ func TestPost_CreateFailureIsAnError(t *testing.T) {
 	f := &fakeGh{lookupOut: lookupFound, createErr: errors.New("exit status 1")}
 	_, err := f.sender().Post("1.16.44", 3, "linux", "amd64", "keep me")
 	require.Error(t, err)
-	require.Len(t, f.calls, 2, "no fallback post to #600 after a failed create")
+	require.Len(t, f.calls, 2, "no fallback post after a failed create")
+	assertNeverTouchesHub(t, f.calls)
 }
 
 // A URL from the response that is not on the repo's discussions page is
@@ -175,8 +224,8 @@ func TestPost_PinsGitHubHost(t *testing.T) {
 // The title is built only from the version, rating and OS: never from the
 // user's comment, and stripped to a safe character set.
 func TestFormatTitle(t *testing.T) {
-	require.Equal(t, "v1.16.44 | 4/5 | linux", feedback.FormatTitle("1.16.44", 4, "linux"))
-	require.Equal(t, "v1.17.0-rc1+dirty | 1/5 | darwin", feedback.FormatTitle("1.17.0-rc1+dirty", 1, "darwin"))
+	require.Equal(t, "Feedback: v1.16.44 | 4/5 | linux", feedback.FormatTitle("1.16.44", 4, "linux"))
+	require.Equal(t, "Feedback: v1.17.0-rc1+dirty | 1/5 | darwin", feedback.FormatTitle("1.17.0-rc1+dirty", 1, "darwin"))
 	got := feedback.FormatTitle("1.0\n@everyone <b>x</b> [link](http://e)", 9, "lin ux\r\n#600")
 	require.NotContains(t, got, "\n")
 	require.NotContains(t, got, "@")
@@ -184,6 +233,6 @@ func TestFormatTitle(t *testing.T) {
 	require.NotContains(t, got, "#")
 	require.NotContains(t, got, "](")
 	require.Contains(t, got, "| 5/5 |", "rating is clamped to 1..5")
-	require.LessOrEqual(t, len(feedback.FormatTitle(strings.Repeat("9", 500), 3, strings.Repeat("x", 500))), 80)
-	require.Equal(t, "v? | 1/5 | ?", feedback.FormatTitle("", 0, ""))
+	require.LessOrEqual(t, len(feedback.FormatTitle(strings.Repeat("9", 500), 3, strings.Repeat("x", 500))), 90)
+	require.Equal(t, "Feedback: v? | 1/5 | ?", feedback.FormatTitle("", 0, ""))
 }

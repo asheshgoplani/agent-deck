@@ -26,7 +26,8 @@ type feedbackMocks struct {
 	lastGhArgs  []string
 	ghCalls     [][]string
 	// categoryMissing makes the Feedback category lookup answer
-	// NOT_FOUND, as before the owner creates the category.
+	// NOT_FOUND, as before the owner creates the category. General
+	// still resolves.
 	categoryMissing bool
 }
 
@@ -51,7 +52,7 @@ func newFeedbackMocks() *feedbackMocks {
 				return []byte(`{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`), nil
 			case strings.Contains(q, "addDiscussionComment"):
 				return []byte(`{"data":{"addDiscussionComment":{"comment":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-9"}}}}`), nil
-			case m.categoryMissing:
+			case m.categoryMissing && strings.Contains(q, "slug="+feedback.FeedbackCategorySlug):
 				return []byte(`{"data":{"repository":{"id":"R_x","discussionCategory":null}},"errors":[{"type":"NOT_FOUND","path":["repository","discussionCategory"]}]}`), errors.New("exit status 1")
 			default:
 				return []byte(`{"data":{"repository":{"id":"R_x","discussionCategory":{"id":"DIC_fb"}}}}`), nil
@@ -203,7 +204,7 @@ func TestIssue679_ConfirmN_DoesNotPost(t *testing.T) {
 // ──────────────────────────────────────────────────────────────────
 // (b) rating + comment + 'y' + gh success → GhCmd called with graphql
 //
-//	mutation args; stdout 'Posted to Discussion #600.'
+//	createDiscussion args; stdout names the new thread.
 //
 // ──────────────────────────────────────────────────────────────────
 func TestIssue679_ConfirmY_GhSuccess_Posts(t *testing.T) {
@@ -253,9 +254,10 @@ func TestIssue679_ConfirmY_GhSuccess_Posts(t *testing.T) {
 	}
 }
 
-// Until the owner creates the Feedback category the CLI keeps posting to
-// the hub (#600), as released clients do, instead of failing.
-func TestFeedbackThreads_CategoryMissing_FallsBackToHub(t *testing.T) {
+// Until the owner creates the Feedback category the CLI opens the thread
+// in General. It never comments on the hub (#600), which mailed everyone
+// who ever left feedback.
+func TestFeedbackThreads_CategoryMissing_FallsBackToGeneral(t *testing.T) {
 	isolateFeedbackHome(t)
 	defer withStdin(t, pipeInput(t, "4", "ok", "y"))()
 	defer withFeedbackLogin(t, "octocat")()
@@ -266,17 +268,32 @@ func TestFeedbackThreads_CategoryMissing_FallsBackToHub(t *testing.T) {
 	if err := handleFeedbackWithSender([]string{}, "1.7.35", m.sender, os.Stdin, &stdout); err != nil {
 		t.Fatalf("handleFeedbackWithSender returned error: %v", err)
 	}
-	joined := strings.Join(m.lastGhArgs, " ")
-	if !strings.Contains(joined, "addDiscussionComment") || !strings.Contains(joined, feedback.DiscussionNodeID) {
-		t.Errorf("fallback must comment on the hub: %v", m.lastGhArgs)
+	var sawGeneral bool
+	for _, c := range m.ghCalls {
+		joined := strings.Join(c, " ")
+		if strings.Contains(joined, "addDiscussionComment") || strings.Contains(joined, feedback.DiscussionNodeID) {
+			t.Errorf("fallback must never comment on the hub: %v", c)
+		}
+		if strings.Contains(joined, "slug="+feedback.FallbackCategorySlug) {
+			sawGeneral = true
+		}
 	}
-	if !strings.Contains(stdout.String(), "Posted: https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-9") {
-		t.Errorf("stdout should name the hub comment\n---\n%s", stdout.String())
+	if !sawGeneral {
+		t.Errorf("fallback must look up the General category: %v", m.ghCalls)
 	}
-	// The disclosure shown before 'y' must be true in this case too: a
-	// hub comment notifies everyone subscribed there (#679 honesty rule).
-	if !strings.Contains(stdout.String(), "which notifies everyone subscribed there") {
-		t.Errorf("disclosure must say the hub fallback notifies its subscribers\n---\n%s", stdout.String())
+	if !strings.Contains(strings.Join(m.lastGhArgs, " "), "createDiscussion") {
+		t.Errorf("fallback must open its own discussion: %v", m.lastGhArgs)
+	}
+	if !strings.Contains(stdout.String(), "Posted: https://github.com/asheshgoplani/agent-deck/discussions/3601") {
+		t.Errorf("stdout should name the new thread\n---\n%s", stdout.String())
+	}
+	// The disclosure shown before 'y' names the General fallback and no
+	// longer mentions the hub.
+	if !strings.Contains(stdout.String(), "(General until that category exists)") {
+		t.Errorf("disclosure must name the General fallback\n---\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "#600") || strings.Contains(stdout.String(), "discussions/600") {
+		t.Errorf("disclosure must not mention the hub any more\n---\n%s", stdout.String())
 	}
 	if strings.Contains(stdout.String(), "only you and the maintainers") {
 		t.Errorf("disclosure must not promise a private audience\n---\n%s", stdout.String())
@@ -426,10 +443,13 @@ func TestIssue679_Disclosure_ShowsLogin(t *testing.T) {
 	if !strings.Contains(out, "PUBLIC") {
 		t.Errorf("disclosure should call out that the post is PUBLIC\n---\n%s", out)
 	}
-	if !strings.Contains(out, "discussions/categories/feedback") {
-		t.Errorf("disclosure should link to the Feedback category\n---\n%s", out)
+	if !strings.Contains(out, "https://github.com/asheshgoplani/agent-deck/discussions") || !strings.Contains(out, "in the Feedback category") {
+		t.Errorf("disclosure should link to the discussions and name the Feedback category\n---\n%s", out)
 	}
-	if !strings.Contains(out, "new discussion titled \"v1.7.35 | 4/5 | "+runtime.GOOS+"\"") {
+	if !strings.Contains(out, "public on GitHub") {
+		t.Errorf("the comment prompt must say the comment is public\n---\n%s", out)
+	}
+	if !strings.Contains(out, "new discussion titled \"Feedback: v1.7.35 | 4/5 | "+runtime.GOOS+"\"") {
 		t.Errorf("disclosure should name the new thread's title\n---\n%s", out)
 	}
 	if !strings.Contains(out, "gh") {

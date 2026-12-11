@@ -108,6 +108,7 @@ func TestEval_FeedbackCLI_and_TUI_HaveEquivalentDisclosure(t *testing.T) {
 		"posted publicly",
 		"feedback category",
 		"not everyone who ever left feedback",
+		"general until that category exists",
 		"gh",
 		"github account",
 	}

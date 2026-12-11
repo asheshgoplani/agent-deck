@@ -170,7 +170,7 @@ func handleFeedbackWithSender(args []string, version string, sender *feedback.Se
 			fmt.Fprintf(os.Stderr, "feedback: save state: %v\n", saveErr)
 		}
 
-		fmt.Fprint(w, "Comment (optional, press Enter to skip): ")
+		fmt.Fprint(w, "Comment (optional, public on GitHub; Enter to skip): ")
 		commentLine, commentErr := reader.ReadString('\n')
 		if commentErr != nil && commentErr != io.EOF {
 			commentLine = ""
@@ -222,7 +222,7 @@ func handleFeedbackWithSender(args []string, version string, sender *feedback.Se
 // string with no @ prefix.
 func renderFeedbackDisclosure(w io.Writer, body, title, login string) {
 	renderPublicPostDisclosure(w, publicPost{subject: "This feedback",
-		where: feedback.FeedbackCategoryURL,
+		where: feedback.DiscussionURL,
 		place: "discussion", page: "that discussion page",
 		notes: feedbackWhereNotes(title)}, body, login)
 }
@@ -231,10 +231,9 @@ func renderFeedbackDisclosure(w io.Writer, body, title, login string) {
 // own thread and who is notified. The TUI disclosure shows the same lines.
 func feedbackWhereNotes(title string) []string {
 	return []string{
-		"a new discussion titled \"" + title + "\" in the Feedback category;",
-		"replies reach you and whoever joins your thread, not everyone who",
-		"ever left feedback (until that category exists it is a comment on",
-		feedback.HubURL + ", which notifies everyone subscribed there)",
+		"a new discussion titled \"" + title + "\" in the Feedback category",
+		"(General until that category exists); replies reach you and whoever",
+		"joins your thread, not everyone who ever left feedback",
 	}
 }
 
@@ -244,10 +243,10 @@ func printFeedbackPosted(w io.Writer, res feedback.PostResult) {
 	switch {
 	case res.URL != "":
 		fmt.Fprintln(w, "Posted: "+res.URL)
-	case res.OwnThread:
-		fmt.Fprintln(w, "Posted to "+feedback.FeedbackCategoryURL)
+	case res.Category == feedback.FallbackCategorySlug:
+		fmt.Fprintln(w, "Posted to the General category of "+feedback.DiscussionURL)
 	default:
-		fmt.Fprintln(w, "Posted to "+feedback.HubURL)
+		fmt.Fprintln(w, "Posted to "+feedback.FeedbackCategoryURL)
 	}
 	fmt.Fprintln(w, "GitHub e-mails you when someone replies. Answer on that page rather")
 	fmt.Fprintln(w, "than by e-mail reply: a reply by e-mail can carry your signature.")
@@ -352,9 +351,8 @@ func printFeedbackHelp(w io.Writer) {
 	fmt.Fprintln(w, "  3. BEFORE anything is sent, the CLI shows a disclosure block with:")
 	fmt.Fprintln(w, "       - where it goes: a new discussion of its own in the Feedback category")
 	fmt.Fprintln(w, "         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),")
-	fmt.Fprintln(w, "         so replies do not mail everyone who ever left feedback (until that")
-	fmt.Fprintln(w, "         category exists it is a comment on Discussion #600, which notifies")
-	fmt.Fprintln(w, "         everyone subscribed there),")
+	fmt.Fprintln(w, "         (General until that category exists), so replies do not mail")
+	fmt.Fprintln(w, "         everyone who ever left feedback,")
 	fmt.Fprintln(w, "       - that it posts via the `gh` CLI under your GitHub account,")
 	fmt.Fprintln(w, "       - your GitHub username (as seen by `gh api user -q .login`),")
 	fmt.Fprintln(w, "       - the exact body that will be posted.")

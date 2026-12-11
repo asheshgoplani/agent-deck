@@ -283,8 +283,8 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 }
 
 // sendCmd returns a tea.Cmd that posts the feedback via feedback.Sender.Post, which
-// opens its own thread in the Feedback category (or, until that category exists,
-// comments on #600). It deliberately bypasses Sender.Send() — that path has a 3-tier
+// opens its own thread in the Feedback category (General until that category
+// exists; never a comment on #600). It deliberately bypasses Sender.Send() — that path has a 3-tier
 // clipboard/browser fallback which would silently publish feedback even when the
 // user's `gh` is broken. On the confirm-y path we want: gh succeeds → post; gh fails
 // → surface the error, post nothing.
@@ -329,6 +329,7 @@ func (d *FeedbackDialog) View() string {
 	case stepComment:
 		emoji := feedback.RatingEmoji(d.rating)
 		header := titleStyle.Render("Thanks! " + emoji + "  Add a comment? (optional)")
+		publicNote := dimStyle.Render(feedbackCommentPublicNote)
 		var commentView string
 		if d.commentInput.Value() == "" {
 			commentView = lipgloss.JoinVertical(lipgloss.Left,
@@ -339,7 +340,7 @@ func (d *FeedbackDialog) View() string {
 			commentView = d.commentInput.View()
 		}
 		hint := dimStyle.Render("[Enter] Continue  [Shift+Enter/Ctrl+J] New line  [Esc] Cancel")
-		content = lipgloss.JoinVertical(lipgloss.Left, header, "", commentView, "", hint)
+		content = lipgloss.JoinVertical(lipgloss.Left, header, publicNote, "", commentView, "", hint)
 
 	case stepConfirm:
 		content = d.renderConfirmView(warnStyle, textStyle, dimStyle)
@@ -383,6 +384,11 @@ func (d *FeedbackDialog) View() string {
 	return dialogBox
 }
 
+// feedbackCommentPublicNote tells the user, while typing, that the comment
+// is public. The confirm step then shows the exact text before anything is
+// sent.
+const feedbackCommentPublicNote = "Public: anyone on GitHub can read it. You see the exact post before it is sent."
+
 // renderConfirmView builds the disclosure block shown before any gh post fires. It
 // mirrors the CLI's renderFeedbackDisclosure wording so both surfaces give users the
 // same information (URL, gh login, full body preview) before requiring an explicit y.
@@ -397,10 +403,9 @@ func (d *FeedbackDialog) renderConfirmView(warnStyle, textStyle, dimStyle lipglo
 	details := textStyle.Render(strings.Join([]string{
 		"  Where:  a new discussion \"" + feedback.FormatTitle(d.version, d.rating, runtime.GOOS) + "\"",
 		"          in the Feedback category of asheshgoplani/agent-deck",
+		"          (General until that category exists)",
 		"  Notify: replies reach you and whoever joins your thread,",
 		"          not everyone who ever left feedback",
-		"          (until that category exists it is a comment on Discussion",
-		"          #600, which notifies everyone subscribed there)",
 		"  How:    via the `gh` CLI (already authenticated on this machine)",
 		asLine,
 	}, "\n"))
@@ -450,8 +455,8 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 	where := d.sentPost.URL
 	if where == "" {
 		where = "the Feedback category"
-		if !d.sentPost.OwnThread {
-			where = "Discussion #600"
+		if d.sentPost.Category == feedback.FallbackCategorySlug {
+			where = "the General category"
 		}
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,

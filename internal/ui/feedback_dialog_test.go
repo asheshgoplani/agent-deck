@@ -264,7 +264,7 @@ func TestFeedbackDialog_Confirm_Y_TransitionsToSent(t *testing.T) {
 	if strings.Contains(all, feedback.DiscussionNodeID) || strings.Contains(all, "addDiscussionComment") {
 		t.Errorf("post must not touch the hub discussion, got %v", fs.ghArgs)
 	}
-	if !sm.result.OwnThread || sm.result.URL != "https://github.com/asheshgoplani/agent-deck/discussions/3601" {
+	if sm.result.Category != feedback.FeedbackCategorySlug || sm.result.URL != "https://github.com/asheshgoplani/agent-deck/discussions/3601" {
 		t.Errorf("expected the new thread in the result, got %+v", sm.result)
 	}
 }
@@ -276,7 +276,7 @@ func TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
 	d.SetSize(80, 30)
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/3601", OwnThread: true}})
+	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/3601", Category: feedback.FeedbackCategorySlug}})
 	v := d.View()
 	for _, want := range []string{"Posted", "https://github.com/asheshgoplani/agent-deck/discussions/3601", "not by e-mail reply"} {
 		if !strings.Contains(v, want) {
@@ -285,6 +285,37 @@ func TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip(t *testing.T) {
 	}
 	if strings.Contains(v, "#600") {
 		t.Errorf("success view must not claim #600 for an own thread:\n%s", v)
+	}
+}
+
+// TestFeedbackDialog_OnSent_GeneralFallbackNamesGeneral: while the Feedback
+// category does not exist the thread opens in General, and a success
+// without a usable URL names that category, never the hub.
+func TestFeedbackDialog_OnSent_GeneralFallbackNamesGeneral(t *testing.T) {
+	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
+	d.SetSize(80, 30)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	d.OnSent(feedbackSentMsg{result: feedback.PostResult{Category: feedback.FallbackCategorySlug}})
+	v := d.View()
+	if !strings.Contains(v, "the General category") {
+		t.Errorf("success view should name the General category:\n%s", v)
+	}
+	if strings.Contains(v, "#600") {
+		t.Errorf("success view must never point at the hub (#600):\n%s", v)
+	}
+}
+
+// TestFeedbackDialog_CommentStepSaysPublic: while the user types the free
+// text, the dialog says it will be public, before the confirm step.
+func TestFeedbackDialog_CommentStepSaysPublic(t *testing.T) {
+	d, _ := newDialogWithFakeSender(t, "1.16.44")
+	d.SetSize(100, 30)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	if d.step != stepComment {
+		t.Fatalf("after '4', expected stepComment, got %v", d.step)
+	}
+	if v := d.View(); !strings.Contains(v, "Public: anyone on GitHub can read it.") {
+		t.Errorf("comment step must say the comment is public:\n%s", v)
 	}
 }
 
@@ -322,10 +353,10 @@ func TestFeedbackDialog_ConfirmView_ContainsDisclosure(t *testing.T) {
 
 	mustContain := []string{
 		"PUBLICLY",
-		"a new discussion \"v1.7.37 | 3/5 | " + runtime.GOOS + "\"",
+		"a new discussion \"Feedback: v1.7.37 | 3/5 | " + runtime.GOOS + "\"",
 		"in the Feedback category of asheshgoplani/agent-deck",
+		"(General until that category exists)",
 		"everyone who ever left feedback",
-		"which notifies everyone subscribed there",
 		"@testuser",
 		"scrollback fix",
 		"1.7.37",
@@ -386,8 +417,11 @@ func TestFeedbackDialog_OnSent_SuccessRendersPostedMessage(t *testing.T) {
 	d.OnSent(feedbackSentMsg{err: nil})
 
 	v := d.View()
-	if !strings.Contains(v, "#600") && !strings.Contains(v, "Posted") {
-		t.Errorf("expected 'Posted' or '#600' on success view, got:\n%s", v)
+	if !strings.Contains(v, "Posted") {
+		t.Errorf("expected 'Posted' on success view, got:\n%s", v)
+	}
+	if strings.Contains(v, "#600") {
+		t.Errorf("success view must never point at the hub (#600):\n%s", v)
 	}
 }
 
@@ -593,7 +627,7 @@ func TestFeedbackDialog_ConfirmView_FitsEightyColumns(t *testing.T) {
 	d.SetSize(80, 40)
 	views := map[string]string{"confirm": d.View()}
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/123456", OwnThread: true}})
+	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/123456", Category: feedback.FeedbackCategorySlug}})
 	views["sent"] = d.View()
 	for name, v := range views {
 		for _, line := range strings.Split(v, "\n") {

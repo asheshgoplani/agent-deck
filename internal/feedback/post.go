@@ -9,33 +9,40 @@ import (
 )
 
 // Where feedback goes. Each rating opens its own discussion in the
-// Feedback category, so a new post notifies only the repository's
-// watchers and maintainers, and a reply notifies only that thread's
-// poster. Commenting on the shared Feedback Hub (#600) e-mailed every
-// earlier poster on every new comment.
+// Feedback category (General until the owner creates Feedback), so a new
+// post notifies only the repository's watchers and maintainers, and a
+// reply notifies only that thread's poster. Commenting on the shared
+// Feedback Hub (#600) e-mailed every earlier poster on every new comment,
+// so Post never comments there.
 const (
 	RepoOwner = "asheshgoplani"
 	RepoName  = "agent-deck"
 
 	// FeedbackCategorySlug is the discussion category new feedback opens
-	// threads in. The repository owner creates it; until then Post falls
-	// back to a comment on the Feedback Hub (#600).
+	// threads in. The repository owner creates it (GitHub has no API for
+	// that); until then Post uses FallbackCategorySlug.
 	FeedbackCategorySlug = "feedback"
+
+	// FallbackCategorySlug is used while the Feedback category does not
+	// exist. General is an open-ended category: anyone can start a thread
+	// (Announcements is maintainer-only), it has no answer marking (Q&A
+	// would show every rating as an unanswered question) and it is not the
+	// Ideas category, which holds the hub and feature requests.
+	FallbackCategorySlug = "general"
 
 	// FeedbackCategoryURL lists every feedback thread.
 	FeedbackCategoryURL = "https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback"
 
-	// HubURL is the Feedback Hub discussion (#600), the landing page and
-	// the fallback target.
+	// HubURL is the Feedback Hub discussion (#600): the old shared thread.
+	// Post never writes to it.
 	HubURL = "https://github.com/asheshgoplani/agent-deck/discussions/600"
 
 	// ghHost pins every call to github.com, so a GH_HOST pointing at an
 	// enterprise host with a same-named repository cannot receive the post.
 	ghHost = "github.com"
 
-	lookupQuery  = `query($owner:String!,$name:String!,$slug:String!){repository(owner:$owner,name:$name){id discussionCategory(slug:$slug){id}}}`
-	createQuery  = `mutation($repo:ID!,$cat:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repo,categoryId:$cat,title:$title,body:$body}){discussion{url}}}`
-	commentQuery = `mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{url}}}`
+	lookupQuery = `query($owner:String!,$name:String!,$slug:String!){repository(owner:$owner,name:$name){id discussionCategory(slug:$slug){id}}}`
+	createQuery = `mutation($repo:ID!,$cat:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repo,categoryId:$cat,title:$title,body:$body}){discussion{url}}}`
 
 	maxTitlePart = 32
 )
@@ -47,20 +54,22 @@ var postedURL = regexp.MustCompile(`^https://github\.com/asheshgoplani/agent-dec
 
 // PostResult says where a feedback post landed.
 type PostResult struct {
-	// URL of the new discussion (or the #600 comment). Empty when gh
-	// answered with a URL outside this repository's discussions.
+	// URL of the new discussion. Empty when gh answered with a URL
+	// outside this repository's discussions.
 	URL string
-	// OwnThread is true when the post opened its own discussion, false
-	// when it fell back to a comment on the Feedback Hub (#600).
-	OwnThread bool
+	// Category is the slug of the category the thread was opened in:
+	// FeedbackCategorySlug, or FallbackCategorySlug while Feedback does
+	// not exist.
+	Category string
 }
 
 // Post publishes one feedback rating through gh. It looks up the
-// Feedback category, then opens a discussion titled by FormatTitle with
-// the FormatComment body. When the category does not exist it comments on
-// #600 instead. Any other failure (gh missing, not logged in, network,
-// rate limit) returns an error and posts nothing, so the caller can keep
-// the user's text. It never falls back to the clipboard or a browser.
+// Feedback category (General while Feedback does not exist), then opens a
+// discussion titled by FormatTitle with the FormatComment body. Any
+// failure (gh missing, not logged in, network, rate limit, neither
+// category present) returns an error and posts nothing, so the caller
+// can keep the user's text. It never comments on the shared hub (#600)
+// and never falls back to the clipboard or a browser.
 func (s *Sender) Post(version string, rating int, goos, goarch, comment string) (PostResult, error) {
 	run := s.GhOutput
 	if run == nil {
@@ -68,44 +77,22 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 	}
 	body := FormatComment(version, rating, goos, goarch, comment)
 
-	out, lookupErr := run("api", "graphql", "--hostname", ghHost,
-		"-f", "query="+lookupQuery,
-		"-f", "owner="+RepoOwner,
-		"-f", "name="+RepoName,
-		"-f", "slug="+FeedbackCategorySlug,
-	)
-	repoID, catID, missing, err := parseLookup(out)
-	if err != nil {
-		if lookupErr != nil {
-			return PostResult{}, fmt.Errorf("finding the feedback category: %w (%v)", lookupErr, err)
-		}
-		return PostResult{}, fmt.Errorf("finding the feedback category: %w", err)
-	}
-	if lookupErr != nil && !missing {
-		return PostResult{}, fmt.Errorf("finding the feedback category: %w", lookupErr)
-	}
-
-	if missing {
-		out, err := run("api", "graphql", "--hostname", ghHost,
-			"-f", "query="+commentQuery,
-			"-f", "id="+DiscussionNodeID,
-			"-f", "body="+body,
-		)
+	var repoID, catID, slug string
+	for _, try := range []string{FeedbackCategorySlug, FallbackCategorySlug} {
+		id, cat, missing, err := lookupCategory(run, try)
 		if err != nil {
-			return PostResult{}, fmt.Errorf("posting to the feedback hub: %w", err)
+			return PostResult{}, err
 		}
-		var r struct {
-			Data struct {
-				AddDiscussionComment struct {
-					Comment struct{ URL string } `json:"comment"`
-				} `json:"addDiscussionComment"`
-			} `json:"data"`
+		if !missing {
+			repoID, catID, slug = id, cat, try
+			break
 		}
-		_ = json.Unmarshal(out, &r)
-		return PostResult{URL: safeURL(r.Data.AddDiscussionComment.Comment.URL)}, nil
+	}
+	if catID == "" {
+		return PostResult{}, fmt.Errorf("no %q or %q discussion category in %s/%s", FeedbackCategorySlug, FallbackCategorySlug, RepoOwner, RepoName)
 	}
 
-	out, err = run("api", "graphql", "--hostname", ghHost,
+	out, err := run("api", "graphql", "--hostname", ghHost,
 		"-f", "query="+createQuery,
 		"-f", "repo="+repoID,
 		"-f", "cat="+catID,
@@ -123,7 +110,30 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 		} `json:"data"`
 	}
 	_ = json.Unmarshal(out, &r)
-	return PostResult{URL: safeURL(r.Data.CreateDiscussion.Discussion.URL), OwnThread: true}, nil
+	return PostResult{URL: safeURL(r.Data.CreateDiscussion.Discussion.URL), Category: slug}, nil
+}
+
+// lookupCategory asks GitHub for one discussion category. missing is true
+// only when the repository resolved and GitHub said that slug does not
+// exist; every other failure is an error.
+func lookupCategory(run func(args ...string) ([]byte, error), slug string) (repoID, catID string, missing bool, err error) {
+	out, lookupErr := run("api", "graphql", "--hostname", ghHost,
+		"-f", "query="+lookupQuery,
+		"-f", "owner="+RepoOwner,
+		"-f", "name="+RepoName,
+		"-f", "slug="+slug,
+	)
+	repoID, catID, missing, err = parseLookup(out)
+	if err != nil {
+		if lookupErr != nil {
+			return "", "", false, fmt.Errorf("finding the %s discussion category: %w (%v)", slug, lookupErr, err)
+		}
+		return "", "", false, fmt.Errorf("finding the %s discussion category: %w", slug, err)
+	}
+	if lookupErr != nil && !missing {
+		return "", "", false, fmt.Errorf("finding the %s discussion category: %w", slug, lookupErr)
+	}
+	return repoID, catID, missing, nil
 }
 
 // parseLookup reads the category lookup. missing is true only when the
@@ -171,7 +181,8 @@ func safeURL(u string) string {
 }
 
 // FormatTitle builds a feedback thread title such as
-// "v1.16.44 | 4/5 | linux". It never contains the user's comment; the
+// "Feedback: v1.16.44 | 4/5 | linux", which reads alone in any category
+// list or notification. It never contains the user's comment; the
 // version and OS are cut to [A-Za-z0-9.+-] and 32 characters, and the
 // rating is clamped to 1..5, so the title cannot carry mentions, links,
 // markup or line breaks.
@@ -182,7 +193,7 @@ func FormatTitle(version string, rating int, goos string) string {
 	if rating > 5 {
 		rating = 5
 	}
-	return fmt.Sprintf("v%s | %d/5 | %s", titlePart(version), rating, titlePart(goos))
+	return fmt.Sprintf("Feedback: v%s | %d/5 | %s", titlePart(version), rating, titlePart(goos))
 }
 
 func titlePart(s string) string {
