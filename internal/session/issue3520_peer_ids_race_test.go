@@ -51,3 +51,46 @@ func TestPeerClaudeSessionIDs_NoRaceWithLockedWrite(t *testing.T) {
 		t.Fatalf("peer ids = %v, want exactly the peer's id", got)
 	}
 }
+
+// TestGetLastResponseBestEffortAmong_NoRaceOnOwnSessionID pins the rest of
+// the copy/send-output path: the instance's own ClaudeSessionID is read
+// (getClaudeLastResponse) while the status worker rebinds it under mu. Run
+// with -race.
+func TestGetLastResponseBestEffortAmong_NoRaceOnOwnSessionID(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+
+	self := &Instance{ID: "self", Tool: "claude", ProjectPath: t.TempDir(), ClaudeSessionID: "self-sid-0"}
+	peer := &Instance{ID: "peer", Tool: "claude", ClaudeSessionID: "peer-sid"}
+	peers := []*Instance{self, peer}
+
+	// The writer keeps rebinding until the reader is done, so the two
+	// overlap however the goroutines are scheduled.
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		ids := []string{"self-sid-1", "self-sid-2"}
+		for k := 0; ; k++ {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			self.mu.Lock()
+			self.ClaudeSessionID = ids[k%2]
+			self.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		for k := 0; k < 100; k++ {
+			_, _ = self.GetLastResponseBestEffortAmong(peers)
+		}
+	}()
+	wg.Wait()
+}

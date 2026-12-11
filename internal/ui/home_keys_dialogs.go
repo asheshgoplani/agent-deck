@@ -2027,10 +2027,11 @@ func getSessionContent(inst *session.Instance, peers []*session.Instance) (strin
 // ID (may be empty), prefer it over any stored ID before reading the last
 // response, then fall back to tmux scrollback.
 func getSessionContentWithLive(inst *session.Instance, liveClaudeID string, peers []*session.Instance) (string, error) {
-	if session.IsClaudeCompatible(inst.Tool) && liveClaudeID != "" && liveClaudeID != inst.ClaudeSessionID {
-		inst.ClaudeSessionID = liveClaudeID
+	// This runs on a command goroutine while the status worker rebinds the
+	// id under the instance's lock, so read and write it through the lock.
+	if session.IsClaudeCompatible(inst.Tool) && liveClaudeID != "" && liveClaudeID != inst.ClaudeSessionIDThreadSafe() {
 		// #1815: read from this session's OWN pane env — weak vouch.
-		session.NoteClaudeSessionIDFromOwnPane(inst)
+		session.BindClaudeSessionIDFromOwnPane(inst, liveClaudeID)
 	}
 
 	// Use best-effort: richer recovery than GetLastResponse if the refreshed

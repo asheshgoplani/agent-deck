@@ -582,10 +582,8 @@ func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*R
 	if IsClaudeCompatible(i.Tool) {
 		// Refresh from tmux env (fast path)
 		if sessionID := i.GetSessionIDFromTmux(); sessionID != "" {
-			i.ClaudeSessionID = sessionID
 			// #1815: own pane env — weak vouch.
-			i.noteClaudeSessionIDFromOwnPane()
-			i.ClaudeDetectedAt = time.Now()
+			i.bindClaudeSessionIDFromOwnPane(sessionID, true)
 			if recovered, recoverErr := i.getClaudeLastResponse(); recoverErr == nil {
 				return recovered, nil
 			}
@@ -627,7 +625,7 @@ func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*R
 		// is no bound id) AND LastStartedAt is known; with zero LastStartedAt
 		// there is no evidence at all (#2303). Even then it skips any
 		// transcript bound to another known session (foreignIDs).
-		if i.GetJSONLPath() == "" && !i.LastStartedAt.IsZero() {
+		if i.claudeJSONLPath(i.claudeSessionIDSnapshot()) == "" && !i.LastStartedAt.IsZero() {
 			if id, recovered := i.findLatestClaudeTranscriptOnDiskExcluding(foreignIDs); recovered != nil {
 				// #1815: this is an mtime-based disk scan — the same evidence
 				// class as the restart discovery prelude, and in a shared working
@@ -638,8 +636,12 @@ func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*R
 				// launder a scanned id into a "bound from my own tmux env" one on
 				// the next status poll, which is exactly the resume this guard
 				// exists to prevent.
-				i.adoptDiscoveredClaudeSessionID(id)
+				// Taint first, as adoptDiscoveredClaudeSessionID does.
+				i.markClaudeSessionIDFromDiskScan(id)
+				i.mu.Lock()
+				i.ClaudeSessionID = id
 				i.ClaudeDetectedAt = time.Now()
+				i.mu.Unlock()
 				return recovered, nil
 			}
 		}
@@ -1143,7 +1145,14 @@ func globClaudeTranscript(projectsDir, sessionID string) string {
 // session's conversation to every caller of this function — analytics, the
 // transition notifier, the TUI, and GetJSONLPathChecked.
 func (i *Instance) GetJSONLPath() string {
-	if !IsClaudeCompatible(i.Tool) || i.ClaudeSessionID == "" {
+	return i.claudeJSONLPath(i.ClaudeSessionID)
+}
+
+// claudeJSONLPath is GetJSONLPath for the Claude session id sessionID. A
+// caller that does not hold mu passes claudeSessionIDSnapshot(); GetJSONLPath
+// reads the field directly because the status pass calls it under mu.
+func (i *Instance) claudeJSONLPath(sessionID string) string {
+	if !IsClaudeCompatible(i.Tool) || sessionID == "" {
 		return ""
 	}
 	if !i.TranscriptIsResolvableLocally() {
@@ -1154,11 +1163,11 @@ func (i *Instance) GetJSONLPath() string {
 	// process-wide dir never has it. The process-wide dir stays as a fallback
 	// for transcripts written before an account switch.
 	instanceDir := GetClaudeConfigDirForInstance(i)
-	if path := resolveClaudeTranscriptPath(instanceDir, i.ProjectPath, i.ClaudeSessionID, i.EffectiveWorkingDir()); path != "" {
+	if path := resolveClaudeTranscriptPath(instanceDir, i.ProjectPath, sessionID, i.EffectiveWorkingDir()); path != "" {
 		return path
 	}
 	if globalDir := GetClaudeConfigDir(); globalDir != instanceDir {
-		return resolveClaudeTranscriptPath(globalDir, i.ProjectPath, i.ClaudeSessionID, i.EffectiveWorkingDir())
+		return resolveClaudeTranscriptPath(globalDir, i.ProjectPath, sessionID, i.EffectiveWorkingDir())
 	}
 	return ""
 }
@@ -1202,8 +1211,11 @@ func (i *Instance) claudeReaderConfigDirs() []string {
 
 // getClaudeLastResponse extracts the last assistant message from Claude's JSONL file
 func (i *Instance) getClaudeLastResponse() (*ResponseOutput, error) {
+	// The output readers run off the status worker, which rebinds the id
+	// under mu: read it once under mu.
+	sessionID := i.claudeSessionIDSnapshot()
 	// Require stored session ID - no fallback to file scanning
-	if i.ClaudeSessionID == "" {
+	if sessionID == "" {
 		return nil, fmt.Errorf("no Claude session ID available for this instance")
 	}
 
@@ -1218,12 +1230,12 @@ func (i *Instance) getClaudeLastResponse() (*ResponseOutput, error) {
 	// claudeReaderConfigDirs.
 	sessionFile := ""
 	for _, dir := range i.claudeReaderConfigDirs() {
-		if sessionFile = resolveClaudeTranscriptPath(dir, i.ProjectPath, i.ClaudeSessionID, i.EffectiveWorkingDir()); sessionFile != "" {
+		if sessionFile = resolveClaudeTranscriptPath(dir, i.ProjectPath, sessionID, i.EffectiveWorkingDir()); sessionFile != "" {
 			break
 		}
 	}
 	if sessionFile == "" {
-		return nil, fmt.Errorf("session file not found for claude_session_id %s", i.ClaudeSessionID)
+		return nil, fmt.Errorf("session file not found for claude_session_id %s", sessionID)
 	}
 
 	// Read and parse the JSONL file
@@ -2710,4 +2722,42 @@ func findSessionFileInAllProjects(inst *Instance, sessionID string) string {
 	}
 
 	return ""
+}
+
+// claudeSessionIDSnapshot reads ClaudeSessionID under mu, for the session
+// output readers that run off the status worker (a TUI command goroutine,
+// the web server) while the status pass rebinds the id under mu
+// (updateClaudeSession). The caller must not hold mu.
+func (i *Instance) claudeSessionIDSnapshot() string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.ClaudeSessionID
+}
+
+// bindClaudeSessionIDFromOwnPane stores id, read back from this instance's
+// own pane environment, under mu, and records the weak #1815 vouch for it.
+// detected also stamps ClaudeDetectedAt. The caller must not hold mu.
+func (i *Instance) bindClaudeSessionIDFromOwnPane(id string, detected bool) {
+	i.mu.Lock()
+	i.ClaudeSessionID = id
+	if detected {
+		i.ClaudeDetectedAt = time.Now()
+	}
+	i.mu.Unlock()
+	i.noteClaudeSessionIDValueFromOwnPane(id)
+}
+
+// ClaudeSessionIDThreadSafe returns ClaudeSessionID read under mu, for
+// callers off the status worker.
+func (i *Instance) ClaudeSessionIDThreadSafe() string {
+	return i.claudeSessionIDSnapshot()
+}
+
+// BindClaudeSessionIDFromOwnPane is the exported bindClaudeSessionIDFromOwnPane
+// (without the detection stamp) for the TUI's session output refresh.
+func BindClaudeSessionIDFromOwnPane(inst *Instance, id string) {
+	if inst == nil {
+		return
+	}
+	inst.bindClaudeSessionIDFromOwnPane(id, false)
 }
