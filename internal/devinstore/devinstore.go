@@ -9,6 +9,7 @@ package devinstore
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 
 	_ "modernc.org/sqlite"
@@ -21,7 +22,10 @@ func Open(path string) (*sql.DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("devin session store: %w", err)
 	}
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
+	// The path goes into a URI, so it is escaped: a '?' or '#' in a data
+	// directory must not end the path and open another file.
+	uri := url.URL{Scheme: "file", Path: path}
+	db, err := sql.Open("sqlite", uri.String()+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
 	if err != nil {
 		return nil, fmt.Errorf("opening devin session store %s: %w", path, err)
 	}
