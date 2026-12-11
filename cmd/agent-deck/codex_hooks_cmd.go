@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -381,18 +382,9 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	// long. codex-notify runs detached from Codex, so waiting longer costs
 	// nobody anything; the budget stays bounded so a wedged writer cannot
 	// pile up notify processes.
-	locked := false
-	deadline := time.Now().Add(codexWriterLockBudget)
-	for {
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-			locked = true
-			break
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(codexWriterLockRetry)
-	}
+	locked := acquireCodexWriterLock(func() error {
+		return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}, codexWriterLockBudget, codexWriterLockRetry)
 	if !locked {
 		logCodexNotifyDropped("writer_lock_timeout", instanceID, sessionID, turnID, event, codexNotifyHome())
 		return
