@@ -520,7 +520,8 @@ func (h *Home) hasModalVisible() bool {
 		(h.feedbackDialog != nil && h.feedbackDialog.IsVisible()) ||
 		h.reportDialog.IsVisible() || h.whatsNewDialog.IsVisible() ||
 		h.askDialog.IsVisible() ||
-		h.zoxidePicker.IsVisible()
+		h.zoxidePicker.IsVisible() ||
+		h.showCostDashboard
 }
 
 // markNavigationAndFetchPreview sets navigation tracking state and returns a debounced preview command

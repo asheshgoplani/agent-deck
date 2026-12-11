@@ -232,3 +232,52 @@ func TestPreviewClickKeyboardPathUnchanged(t *testing.T) {
 			inst.ID, h.embeddedMode, h.insertModeSessionID, cmd != nil)
 	}
 }
+
+func TestPreviewClickBlockedOnCostDashboard(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		embedded bool
+		exists   bool
+	}{
+		{"classic running", false, true},
+		{"embedded running", true, true},
+		{"classic stopped", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, _ := newPreviewClickTestHome(100, 30, tc.embedded)
+			home.sessionExists = func(*session.Instance) bool { return tc.exists }
+			home.showCostDashboard = true
+
+			model, cmd := home.Update(tea.MouseMsg{X: 60, Y: 10, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			h := model.(*Home)
+			if h.isAttaching.Load() || h.embeddedMode || cmd != nil || len(h.resumingSessions) > 0 {
+				t.Fatalf("click on cost dashboard should not attach or restart (isAttaching=%v embeddedMode=%v cmd=%v resuming=%d)",
+					h.isAttaching.Load(), h.embeddedMode, cmd != nil, len(h.resumingSessions))
+			}
+		})
+	}
+}
+
+func TestPreviewClickBlockedDuringSessionRefPick(t *testing.T) {
+	for _, embedded := range []bool{false, true} {
+		name := "classic"
+		if embedded {
+			name = "embedded"
+		}
+		t.Run(name, func(t *testing.T) {
+			home, inst := newPreviewClickTestHome(100, 30, embedded)
+			home.sessionRef.srcID = inst.ID
+			home.sessionRef.srcTitle = inst.Title
+
+			model, cmd := home.Update(tea.MouseMsg{X: 60, Y: 10, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+			h := model.(*Home)
+			if h.isAttaching.Load() || h.embeddedMode || cmd != nil {
+				t.Fatalf("preview click during session-ref pick should not attach (isAttaching=%v embeddedMode=%v cmd=%v)",
+					h.isAttaching.Load(), h.embeddedMode, cmd != nil)
+			}
+			if !h.sessionRefPicking() {
+				t.Fatalf("session-ref pick should remain active after ignored preview click")
+			}
+		})
+	}
+}
