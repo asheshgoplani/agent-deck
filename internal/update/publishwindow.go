@@ -37,10 +37,10 @@ const StillPublishingHint = "the newest release is still publishing (its binarie
 
 // HasPlatformAsset reports whether release is actually installable for
 // goos/goarch: it must carry both the platform tarball and the checksums.txt
-// that the tarball is verified against. Requiring both matters — a release whose
-// tarballs have uploaded but whose checksums.txt has not would otherwise be
-// chosen and then rejected by DownloadVerifiedBinary's integrity gate, turning a
-// transient window into a hard failure.
+// that the tarball is verified against. Requiring both matters — a release
+// whose tarballs have uploaded but whose checksums.txt has not would otherwise
+// be chosen and then rejected by DownloadVerifiedBinaryContext's integrity
+// gate, turning a transient window into a hard failure.
 func HasPlatformAsset(release *Release, goos, goarch string) bool {
 	if release == nil {
 		return false

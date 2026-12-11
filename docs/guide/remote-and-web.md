@@ -58,7 +58,59 @@ Open the left menu + browser terminal UI:
 
 ```bash
 agent-deck web
+# Web server: http://127.0.0.1:8420/?token=<64 hex characters>
+# Web owner token: kept in ~/.local/share/agent-deck/web-default-token (reused on restart; delete the file to make a new one)
 ```
+
+The web server requires an owner token by default. With no `--token` or
+`--token-file` on a loopback `--listen` (the default), it generates a random
+one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in
+`web-default-token` in the agent-deck data directory (`~/.local/share/agent-deck`, or
+`~/.agent-deck` on the legacy layout), and prints the `/?token=` link to open
+on stdout. The link names the address the server really bound, not the host
+you typed: `--listen localhost:9000` binds only `127.0.0.1:9000`, so the link
+says `http://127.0.0.1:9000/?token=...` (a `localhost` link could reach
+another process on `[::1]:9000` first). The TUI also shows that link on its own footer row until you press
+Esc; on a terminal too narrow for the whole link it shows the token file path
+instead (never a cut token), and the full link is on the screen the TUI
+covers, so quit to see what `agent-deck web` printed. The token is printed
+nowhere else: agent-deck's own logs (the TUI debug log and its crash-dump
+buffer) show `<redacted>` instead. Standard output is not one of those logs:
+if a service manager (systemd, launchd) or a script saves what
+`agent-deck web` prints, that saved output holds the link with the token,
+so keep it private. With `--push`, notification
+links carry the token, encrypted to the subscribed browser.
+Open the link once: the browser keeps a 30-day cookie (below).
+The file is created with mode 0600 (its directory 0700) and reused on every
+start, so signed-in browsers stay signed in and the printed link keeps
+working. A missing file, or
+one that does not hold a token in the generated format (64 lower-case hex
+characters; a hand-written token belongs in `--token-file`), is replaced by
+a new token; agent-deck
+processes that start at the same time agree on one token. A token file
+that is a symlink, not a regular file, group- or world-accessible, or owned by
+another user is refused and the server does not start: remove it (a new token
+is written), or `chmod 600` it if it is your own file and only its mode is
+too open. Delete the file to rotate the token; every
+browser then has to open the new link. One file serves every profile and
+port, because the auth cookie belongs to the host, not the port.
+
+Scripts that call the web API now need the token, as an
+`Authorization: Bearer` header. With a token set, a request that changes
+something (POST, PUT, PATCH, DELETE) must also send an `Origin` or `Referer`
+header that matches the server, or it gets 403. Assistant tokens minted on
+the `/connect` page while the server ran without an owner token are refused
+once it has one; mint them again.
+
+To keep the old no-token behaviour on a loopback bind, pass `--no-auth`. It
+is unsafe: any local user or process on the machine can read your sessions,
+type into them and start new ones. Every start with `--no-auth` prints a
+multi-line `WARNING` on stderr and a warning on its own TUI footer row
+(until Esc). `--no-auth`
+together with `--token` or `--token-file` is an error, and so is `--no-auth`
+with a non-loopback `--listen`, with or without `--insecure-bind`.
+`--insecure-bind` is unchanged: it only allows a non-loopback bind without a
+token, and on a loopback bind it does not turn the generated token off.
 
 Read-only browser mode (output only):
 
@@ -215,7 +267,7 @@ window for desktop viewers of the same session. This needs tmux 3.2 or newer
 on the session's socket. On an older tmux the touch device sizes the window
 like any other viewer.
 
-The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions.
+The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 
 ## Fleet board: semantic status
 

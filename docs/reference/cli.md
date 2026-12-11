@@ -1414,7 +1414,10 @@ How it works:
   1. You are asked for a rating (1-5, n to never ask again, q to quit).
   2. On a valid rating you may add a short comment.
   3. BEFORE anything is sent, the CLI shows a disclosure block with:
-       - the public URL (https://github.com/asheshgoplani/agent-deck/discussions/600),
+       - where it goes: a new discussion of its own in the Feedback category
+         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),
+         (General until that category exists), so replies do not mail
+         everyone who ever left feedback,
        - that it posts via the `gh` CLI under your GitHub account,
        - your GitHub username (as seen by `gh api user -q .login`),
        - the exact body that will be posted.
@@ -1939,7 +1942,7 @@ Examples:
 Usage: agent-deck harness list [--json]
        agent-deck harness status <name> [--json]
 
-Registered harnesses (antigravity, claude, codex, gemini, hermes, kimi, opencode, pi) with:
+Registered harnesses (antigravity, claude, codex, devin, gemini, hermes, kimi, opencode, pi) with:
 installed, path, version, logged_in, accounts, hooks_installed, last_used, sessions,
 state (ready | not_logged_in | not_installed | limit_reached) and the official
 install_command, login_command and docs_url from the core table (internal/harness),
@@ -6399,6 +6402,8 @@ Options:
     	Allow binding a non-loopback address with no --token or --token-file (UNSAFE: exposes an unauthenticated RCE surface to the network)
   -listen string
     	Listen address for web server (default "127.0.0.1:8420")
+  -no-auth
+    	Run a loopback server with no owner token (UNSAFE: any local user or process can drive your sessions); refused with --token, --token-file or a non-loopback --listen
   -no-tui
     	Run in headless mode (HTTP server only, no bubbletea TUI)
   -phone-view
@@ -6426,10 +6431,16 @@ Examples:
   agent-deck web --phone-view             # phone layout on phone-sized screens
   agent-deck web --no-tui                 # headless, perf win
   agent-deck web --no-tui --listen 127.0.0.1:9000
+  agent-deck web --no-auth                # loopback, no owner token (UNSAFE: the old default)
   (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)
   agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token  # expose to LAN (token REQUIRED)
 
-Security: the server binds loopback (127.0.0.1) by default. Binding a
+Security: the server binds loopback (127.0.0.1) by default and requires an
+owner token. Without --token or --token-file it generates one, keeps it in
+web-default-token in the agent-deck data dir (0600, reused on restart) and
+prints the http://127.0.0.1:8420/?token=... link to open. --no-auth runs a
+loopback server with no token, as before (UNSAFE: any local user or process
+can drive your sessions; warned on every start). Binding a
 non-loopback address without --token or --token-file is refused — it would
 expose an unauthenticated remote-code-execution surface. Override with
 --insecure-bind (unsafe) only when you understand the risk.

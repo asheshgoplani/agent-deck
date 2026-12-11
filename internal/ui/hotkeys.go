@@ -703,11 +703,6 @@ type ScrollbackTrigger struct {
 	OnPageUp bool
 }
 
-// Enabled reports whether any trigger is configured.
-func (t ScrollbackTrigger) Enabled() bool {
-	return t.KeyByte != 0 || t.OnPageUp
-}
-
 // Label returns a short human-readable label for the configured trigger
 // (e.g. "PageUp", "Ctrl+G"), or "" when disabled.
 func (t ScrollbackTrigger) Label() string {

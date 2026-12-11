@@ -60,7 +60,7 @@ var pollSubcommands = map[string]struct{}{
 // no-op rather than a corrupted half-state.
 // The status-bar and key-binding commands join them for the same reason, one
 // round later: the notification sweep (syncNotificationsBackground) drives
-// SetStatusLeft / ClearStatusLeftGlobal / RefreshStatusBarImmediate and the
+// SetStatusLeftGlobal / ClearStatusLeftGlobal / RefreshStatusBarImmediate and the
 // Ctrl+b N rebinds on a timer, and refresh-client spawns one client per
 // attached client per bar change. They are change-gated, but flapping
 // running/waiting statuses fire them repeatedly — a cadence by any other name.

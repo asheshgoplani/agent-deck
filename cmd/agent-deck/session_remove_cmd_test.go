@@ -300,3 +300,84 @@ func TestSessionRemove_NotFound_Exit2(t *testing.T) {
 		t.Fatalf("expected exit 2 for not-found, got %d", code)
 	}
 }
+
+// TestSessionRemove_RecordsRecentlyDeleted: a delete through the CLI must leave
+// the same recently-deleted row the TUI's own delete leaves. A remote deck
+// deletes exclusively through the CLI ('X' is `session remove`, the delete key
+// is `remove --force`), so without this every session deleted on a remote was
+// missing from the recent list the new-session dialog offers for re-creation.
+func TestSessionRemove_RecordsRecentlyDeleted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	home := t.TempDir()
+	workPath := filepath.Join(home, "proj")
+	id := addTestSession(t, home, workPath, "remove-records-recent")
+	forceSetStatus(t, home, id, session.StatusStopped)
+
+	if _, stderr, code := runAgentDeck(t, home, "session", "remove", id, "--json"); code != 0 {
+		t.Fatalf("session remove failed (exit %d)\nstderr: %s", code, stderr)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	storage, err := session.NewStorageWithProfile("")
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer func() { _ = storage.Close() }()
+
+	recents, err := storage.LoadRecentSessions()
+	if err != nil {
+		t.Fatalf("load recent sessions: %v", err)
+	}
+	for _, r := range recents {
+		if r.Title != "remove-records-recent" {
+			continue
+		}
+		if r.ProjectPath != workPath {
+			t.Errorf("recent row project path = %q, want %q", r.ProjectPath, workPath)
+		}
+		if r.DeletedAt.IsZero() {
+			t.Error("recent row has no deleted_at: the TUI orders the list by it")
+		}
+		return
+	}
+	t.Fatalf("removed session is not in the recently-deleted list: %+v", recents)
+}
+
+// TestRemove_RecordsRecentlyDeleted covers the other delete entry point: the
+// top-level `remove`, which is what a remote deck's delete key runs
+// (`remove <id> --force`). Both paths must leave the same recent row.
+func TestRemove_RecordsRecentlyDeleted(t *testing.T) {
+	if testing.Short() {
+		t.Skip("subprocess CLI test skipped in short mode")
+	}
+	home := t.TempDir()
+	workPath := filepath.Join(home, "proj")
+	id := addTestSession(t, home, workPath, "remove-records-top")
+	forceSetStatus(t, home, id, session.StatusStopped)
+
+	if _, stderr, code := runAgentDeck(t, home, "remove", id); code != 0 {
+		t.Fatalf("remove failed (exit %d)\nstderr: %s", code, stderr)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	storage, err := session.NewStorageWithProfile("")
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer func() { _ = storage.Close() }()
+
+	recents, err := storage.LoadRecentSessions()
+	if err != nil {
+		t.Fatalf("load recent sessions: %v", err)
+	}
+	for _, r := range recents {
+		if r.Title == "remove-records-top" {
+			return
+		}
+	}
+	t.Fatalf("session removed with `remove` is not in the recently-deleted list: %+v", recents)
+}
