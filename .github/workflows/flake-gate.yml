@@ -1,0 +1,134 @@
+name: Changed-test flake gate
+
+# Mode 1 (flaky tests / main red after landing) defect-prevention gate:
+# every Go test function added or modified by a PR must pass 3/3 iterations
+# under `go test -race -count=3` with zero retries. `go-test.yml` uses
+# `gotestsum --rerun-fails=2`, which hides a newly-introduced flaky test when it
+# fails once and passes on retry. This gate catches new timing/race flakes in
+# the PR's own tests before they land on main.
+#
+# PRs that add or modify no Go tests pass at once, so this can be a required
+# check. A maintainer (admin or maintain permission) can add the
+# `flake-gate-exempt` label for intentionally multi-minute integration tests;
+# the log names who added it.
+#
+# Trust: identical to fix-regression-gate.yml (PR #3214). The checker is built
+# from the BASE branch tip (`trusted` checkout), never from the PR. The step
+# that runs the PR's tests holds no token and runs with an isolated HOME.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: flake-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  AGENTDECK_SKIP_UPDATE_CHECK: "1"
+
+jobs:
+  gate:
+    name: Changed-test flake gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out the base (the checker comes from here)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Check out the PR (only its tests run)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: head/go.mod
+          cache: false
+
+      - name: Build the checker from the base
+        id: checker
+        working-directory: trusted
+        run: |
+          set -euo pipefail
+          if [ ! -d ./scripts/check-flake-gate ]; then
+            echo "::notice title=Changed-test flake gate::the base branch predates scripts/check-flake-gate; skipping until this gate lands on base"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          go build -o "$RUNNER_TEMP/flake-gate" ./scripts/check-flake-gate
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Check maintainer exemption (reads GitHub; runs no PR code)
+        if: steps.checker.outputs.ready == 'true'
+        working-directory: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          set +e
+          "$RUNNER_TEMP/flake-gate" --pr "$PR" --repo "$REPO" \
+            --exempt-label flake-gate-exempt --run-out "$RUNNER_TEMP/run.txt" 2>&1 | tee "$RUNNER_TEMP/exempt.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          while IFS= read -r line; do
+            case $line in
+              exempt:*|*ignored:*) echo "::notice title=flake-gate-exempt::$line" ;;
+              check-flake-gate:*) echo "::error title=Changed-test flake gate::$line" ;;
+            esac
+          done < "$RUNNER_TEMP/exempt.log"
+          exit "$rc"
+
+      - name: Install tmux and zoxide
+        if: steps.checker.outputs.ready == 'true'
+        timeout-minutes: 5
+        run: |
+          if [ "$(cat "$RUNNER_TEMP/run.txt")" != yes ]; then
+            exit 0
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y tmux zoxide
+
+      - name: Stress changed Go tests under -race (runs the PR's tests; no token)
+        if: steps.checker.outputs.ready == 'true'
+        working-directory: head
+        env:
+          PERF_BUDGET_MULTIPLIER: "2.0"
+        run: |
+          set -euo pipefail
+          if [ "$(cat "$RUNNER_TEMP/run.txt")" != yes ]; then
+            echo "exempt: skipping flake stress run"
+            exit 0
+          fi
+          tip=$(git -C "$GITHUB_WORKSPACE/trusted" rev-parse HEAD)
+          git fetch -q --no-tags origin "$tip" 2>/dev/null || true
+          base=$(git merge-base "$tip" HEAD)
+          echo "base=$base head=$(git rev-parse HEAD)"
+          export HOME="$RUNNER_TEMP/home" CI=true
+          mkdir -p "$HOME"
+          set +e
+          "$RUNNER_TEMP/flake-gate" --range "$base..HEAD" --assume-run --count 3 --timeout 10m 2>&1 | tee "$RUNNER_TEMP/stress.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          while IFS= read -r line; do
+            case $line in
+              flake-gate-failed:*|check-flake-gate:*) echo "::error title=Changed-test flake gate::$line" ;;
+            esac
+          done < "$RUNNER_TEMP/stress.log"
+          { echo "### Changed-test flake gate (-race -count=3, base $base)"; echo '```'; cat "$RUNNER_TEMP/stress.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
