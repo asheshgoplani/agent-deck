@@ -4792,6 +4792,8 @@ Options:
     	Output as JSON; on its own (no --wait/--stream/--draft/--no-wait) it delivers through the queue and returns a send_id
   -message-file string
     	Read the message from a file ('-' for stdin) instead of a positional argument; avoids shell quoting of long prompts
+  -message-sha256 string
+    	Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload
   -no-tag
     	Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)
   -no-wait

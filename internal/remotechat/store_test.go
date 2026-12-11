@@ -637,7 +637,7 @@ func TestMergeJoinsLandedIntentWithItsRow(t *testing.T) {
 	}
 	rows, _, _ := s.Rows()
 	intents, _ := s.List()
-	msgs := Merge(rows, intents)
+	msgs := Merge(rows, intents, time.Time{})
 	if len(msgs) != 4 {
 		t.Fatalf("%d messages, want 4 (3 rows + 1 pending): %+v", len(msgs), msgs)
 	}

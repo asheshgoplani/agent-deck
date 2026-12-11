@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -112,6 +114,7 @@ func handleSessionSend(profile string, args []string) {
 	requireInputPrompt := fs.Bool("require-input-prompt", false, "Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch")
 	sourceFlag := fs.String("source", "", sendSourceFlagHelp)
 	idempotencyKey := fs.String("idempotency-key", "", idempotencyKeyFlagHelp)
+	messageSHA256 := fs.String("message-sha256", "", "Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload")
 	var images imageList
 	fs.Var(&images, "image", "Attach an image (repeatable): Claude Code and Gemini get @<copy under .agentdeck-images/>; Codex and other harnesses exit 2")
 
@@ -211,11 +214,24 @@ func handleSessionSend(profile string, args []string) {
 		}
 	}
 
+	if *messageSHA256 != "" && !sha256HexRE.MatchString(*messageSHA256) {
+		out.Error("--message-sha256 must be 64 lowercase hex characters", ErrCodeInvalidOperation)
+		exitCLI(2)
+	}
+
 	sessionRef := remaining[0]
 	message, err := resolveMessageInput(strings.Join(remaining[1:], " "), *messageFile, os.Stdin)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
+	}
+	if *messageSHA256 != "" {
+		// Checked before anything is looked up or queued: a cut upload
+		// reads as a clean EOF on stdin.
+		if sum := sha256.Sum256([]byte(message)); hex.EncodeToString(sum[:]) != *messageSHA256 {
+			out.Error("the message does not match --message-sha256 (cut or changed in transit); nothing was sent", ErrCodeInvalidOperation)
+			exitCLI(2)
+		}
 	}
 
 	if strings.TrimSpace(message) == "" && len(images) == 0 {

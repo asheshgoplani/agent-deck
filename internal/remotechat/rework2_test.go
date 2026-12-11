@@ -93,11 +93,13 @@ func TestMergeTellsTrimmedFromNotYetFetched(t *testing.T) {
 	}
 	intents, _ := s.List()
 	older := raws(`{"id":"u1","kind":"user","ts":"2026-12-09T11:00:00Z"}`)
-	if msgs := Merge(older, intents); len(msgs) != 2 || msgs[1].Intent == nil {
+	// Cache written 10 s after the landing was seen: the row may still come.
+	if msgs := Merge(older, intents, c.now().Add(10*time.Second)); len(msgs) != 2 || msgs[1].Intent == nil {
 		t.Fatalf("a landed message not fetched yet vanished: %+v", msgs)
 	}
 	newer := raws(`{"id":"u20","kind":"user","ts":"2026-12-09T13:00:00Z"}`)
-	if msgs := Merge(newer, intents); len(msgs) != 1 {
+	// Cache written 5 min later and still without the row: trimmed.
+	if msgs := Merge(newer, intents, c.now().Add(5*time.Minute)); len(msgs) != 1 {
 		t.Fatalf("a trimmed landed message is shown again: %+v", msgs)
 	}
 }

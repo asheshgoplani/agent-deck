@@ -569,6 +569,8 @@ Pi-to-Pi and Pi-to-Claude sends include the same envelope as source attribution.
 
 `--idempotency-key KEY` (queued sends only: `--queue`, or `--json` on its own) makes a send safe to retry when its reply was lost or the caller died before saving the `send_id`: a repeat with the same key, target and text returns the first record with `idempotent_replay: true` and queues and types nothing, for 7 days after that send ends (`send-status` retention); the replay is answered before the budget check and is not counted as a new send. The same key with another target, text, `--require-input-prompt` or `--ignore-budget` is refused (exit 1); a key is 1-128 characters of `A-Z a-z 0-9 . _ : -` and cannot be combined with `--image` (exit 2). A send that failed at once (target not running) replays as failed, and a cancelled one as cancelled (exit 1): retry either under a new key. `remote <name> session send … --idempotency-key` is refused before anything is sent when the remote's `session send --help` does not list the flag.
 
+`--message-sha256 HEX` (64 lowercase hex characters) refuses the send with exit 2, before anything is looked up or queued, unless the message (after trailing newlines are trimmed) has that sha256. A message read from stdin has no end marker, so over a link that drops mid-upload the remote would read a cut message as a whole one; the remote Chat mode always sends it.
+
 ```bash
 git diff | agent-deck session send my-project --message-file -
 agent-deck session send my-project --message-file task.md --wait
