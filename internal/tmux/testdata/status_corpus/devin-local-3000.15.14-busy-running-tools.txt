@@ -1,0 +1,19 @@
+
+ ✓ Trust /tmp/project?
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.15.14
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ <plan and quota redacted>
+
+❭ List the files in this directory and count them.
+
+ ● Running command
+
+⢀⣀ Running tools · 1s (esc twice to interrupt)
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── List the files in this directory and co… ─
+❭ Guide Devin while it works
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Claude Opus 5.5 High                                                                                                                                                                              Use /help to see all available slash commands

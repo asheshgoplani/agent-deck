@@ -106,7 +106,7 @@ func waitForSessionList(t *testing.T, sessionName string) string {
 }
 
 // pinnedToolchain returns the toolchain pinned by go.mod's go directive
-// (for example "go1.26.11") and its release line (for example "go1.26"), so the
+// (for example "go1.26.12") and its release line (for example "go1.26"), so the
 // smoke tests follow the pin instead of repeating it.
 func pinnedToolchain(t *testing.T) (exact, line string) {
 	t.Helper()

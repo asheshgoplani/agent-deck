@@ -73,7 +73,7 @@ func NewSetupWizard() *SetupWizard {
 		visible:             false,
 		complete:            false,
 		currentStep:         0,
-		toolOptions:         []string{"claude", "gemini", "opencode", "opencode2", "codex", "pi", "shell", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi"},
+		toolOptions:         []string{"claude", "gemini", "opencode", "opencode2", "codex", "pi", "shell", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi", "devin"},
 		selectedTool:        0, // Default to Claude
 		dangerousMode:       false,
 		useDefaultConfigDir: true,
@@ -451,6 +451,7 @@ func (w *SetupWizard) View() string {
 			"muse":        "Muse Code - Meta's terminal AI coding assistant",
 			"shell":       "Shell - No AI tool (plain terminal)",
 			"cursor":      "Cursor Agent - Cursor CLI (agent / cursor agent)",
+			"devin":       "Devin CLI - Cognition's AI software engineer",
 		}
 
 		for i, tool := range w.toolOptions {
