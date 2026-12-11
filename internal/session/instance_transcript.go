@@ -390,14 +390,26 @@ func (i *Instance) GetLastResponseBestEffortAmong(peers []*Instance) (*ResponseO
 // instances in peers (#3520). A transcript named by one of them belongs to
 // that session, so the disk-scan fallback must never return it as this
 // instance's reply.
+//
+// Each ClaudeSessionID is read under its instance's mu: the TUI runs this
+// from a command goroutine while the status worker rebinds session ids
+// under mu (updateClaudeSession).
 func peerClaudeSessionIDs(self *Instance, peers []*Instance) map[string]struct{} {
+	selfID := ""
+	if self != nil {
+		self.mu.RLock()
+		selfID = self.ClaudeSessionID
+		self.mu.RUnlock()
+	}
 	var ids map[string]struct{}
 	for _, p := range peers {
 		if p == nil || p == self || (self != nil && p.ID == self.ID) {
 			continue
 		}
+		p.mu.RLock()
 		id := p.ClaudeSessionID
-		if id == "" || (self != nil && id == self.ClaudeSessionID) {
+		p.mu.RUnlock()
+		if id == "" || id == selfID {
 			continue
 		}
 		if ids == nil {
