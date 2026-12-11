@@ -77,7 +77,7 @@ func recordUpdateAttempt(from, to string, kind telemetry.UpdateKind, source stri
 	return nil
 }
 
-// installLogPath is where appendInstallLogLine writes: auto-update.log in
+// installLogPath is where appendInstallLogLineWithPath writes: auto-update.log in
 // the agent-deck log dir, the file the launchd timer's output already goes
 // to. A seam so tests never write the host's log.
 var installLogPath = func() (string, error) {
@@ -88,15 +88,10 @@ var installLogPath = func() (string, error) {
 	return filepath.Join(dir, update.TimerLogFileName), nil
 }
 
-// appendInstallLogLine appends one line per install attempt, e.g.
+// appendInstallLogLineWithPath appends one line per install attempt, e.g.
 // "2026-10-19T00:27:35+02:00 install 1.16.29 -> 1.16.30 ok source=web pid=1 ppid=2".
-// Best effort: a log that cannot be written never fails the install.
-func appendInstallLogLine(now time.Time, from, to, source string, installErr error) {
-	appendInstallLogLineWithPath(now, from, to, source, "", installErr)
-}
-
-// appendInstallLogLineWithPath is appendInstallLogLine that also names
-// binPath, the path the new binary was installed at, when it is set:
+// Best effort: a log that cannot be written never fails the install. It also
+// names binPath, the path the new binary was installed at, when it is set:
 // "... ppid=2 path=/Users/me/.local/bin/agent-deck" (quoted when it holds
 // spaces, so it stays one field).
 func appendInstallLogLineWithPath(now time.Time, from, to, source, binPath string, installErr error) {
@@ -710,10 +705,6 @@ func runTimerCommand(action string, opts timerCommandOptions, out io.Writer) int
 		return 1
 	}
 	return runTimerCommandOpts(cfg, update.ExecRunner{}, action, opts, out)
-}
-
-func runTimerCommandWith(cfg update.TimerConfig, r update.Runner, action string, dryRun bool, out io.Writer) int {
-	return runTimerCommandOpts(cfg, r, action, timerCommandOptions{DryRun: dryRun, ManageTimer: true}, out)
 }
 
 // timerEnsureJSON is the --install-timer / --ensure-timer --json document.

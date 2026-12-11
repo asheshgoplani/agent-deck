@@ -2037,7 +2037,7 @@ func extractProfileFlag(args []string) (string, []string) {
 // extractAllowRepoScriptsFlag extracts --run-hooks (and its pre-1.16.22
 // spelling --allow-repo-scripts) plus --trust from args, returning whether
 // each was present and the args with them removed. Mirrors
-// extractNoTuiFlag's boolean-flag scan (web_cmd.go): supports the bare flag
+// the usual boolean-flag scan: supports the bare flag
 // and =true/false/1. --trust is only consumed when a run-hooks flag is
 // present, so it never steals a --trust meant for another subcommand.
 func extractAllowRepoScriptsFlag(args []string) (allow, trust bool, remaining []string) {
@@ -2140,88 +2140,8 @@ func extractSelectFlag(args []string) (string, []string) {
 	return selectVal, remaining
 }
 
-// reorderArgsForFlagParsing moves the path argument to the end of args
-// so Go's flag package can parse all flags correctly.
-// Go's flag package stops parsing at the first non-flag argument,
-// so "add . -c claude" would fail to parse -c without this fix.
-// This reorders to "add -c claude ." which parses correctly.
-//
-// Issue #974: Go's flag package treats `-parent` and `--parent` as the
-// same flag, but this reorder pass historically only matched the exact
-// double-dash spelling. The result was that `launch -parent <pid>` did
-// not pair `-parent` with `<pid>` — `<pid>` got demoted to a positional
-// and the wrong arg ended up as the parent value. We now match flag
-// names by their normalized form (dashes stripped from the left) so
-// `-parent` and `--parent` behave identically here too.
-func reorderArgsForFlagParsing(args []string) []string {
-	if len(args) == 0 {
-		return args
-	}
-
-	// Known flag *names* (no leading dashes) that take a value.
-	// Note: -b/--new-branch are boolean flags (no value), so not included here.
-	valueFlagNames := map[string]bool{
-		"t": true, "title": true,
-		"g": true, "group": true,
-		"c": true, "cmd": true,
-		"m": true, "message": true, "message-file": true,
-		"p": true, "parent": true,
-		"mcp":               true,
-		"channel":           true,
-		"plugin":            true,
-		"extra-arg":         true,
-		"instructions-file": true,
-		"wrapper":           true,
-		"model":             true,
-		"effort":            true,
-		"startup-query":     true, "additional-path": true,
-		"w":              true,
-		"worktree":       true,
-		"location":       true,
-		"resume-session": true,
-		"sandbox-image":  true,
-		"ssh":            true,
-		"remote-path":    true,
-		"tmux-socket":    true,
-		// #928 follow-up: account was missing here, so `--account work` had its
-		// value stripped off as a positional and reordered away from the flag.
-		// That mis-parse predates the #1923 guard; the guard only made it loud.
-		"account": true,
-	}
-
-	var flags []string
-	var positional []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-
-		// Check if it's a flag
-		if strings.HasPrefix(arg, "-") && arg != "-" {
-			flags = append(flags, arg)
-
-			// `-foo=bar` carries its value in the same token.
-			if strings.Contains(arg, "=") {
-				continue
-			}
-
-			// Normalize "-foo" / "--foo" to "foo" for lookup.
-			name := strings.TrimLeft(arg, "-")
-			if valueFlagNames[name] && i+1 < len(args) {
-				i++
-				flags = append(flags, args[i])
-			}
-		} else {
-			// Non-flag argument (path)
-			positional = append(positional, arg)
-		}
-	}
-
-	// Return flags first, then positional args
-	return append(flags, positional...)
-}
-
-// isDuplicateSession and generateUniqueTitle moved to session_location.go, where
-// they compare WHERE A SESSION RUNS instead of its ProjectPath string. For an
+// isDuplicateSessionAt and generateUniqueTitleAt live in session_location.go,
+// where they compare WHERE A SESSION RUNS instead of its ProjectPath string. For an
 // --ssh session ProjectPath is only a local placeholder, so the old string
 // comparison reported every remote session registered from one directory as
 // co-located with every other one (#1850, #1852).
@@ -2570,10 +2490,10 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	// name, so otherwise the session is created against a bogus account and only
 	// surfaces later as a quota error the user cannot trace back to here.
 	//
-	// Runs on the ORIGINAL argv, before reordering. reorderArgsForFlagParsing
-	// moves a flag's value when it does not recognise the flag as value-taking,
-	// which can leave two flags adjacent that the user never wrote that way —
-	// so checking after it reports a mistake the user did not make (#1928).
+	// Runs on the ORIGINAL argv, before reordering. A reorder pass that does
+	// not recognise a flag as value-taking moves its value away, which can
+	// leave two flags adjacent that the user never wrote that way — so
+	// checking after it reports a mistake the user did not make (#1928).
 	if err := checkFlagValueNotFlag(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -3666,29 +3586,15 @@ func emitListStats(stats session.ListStats) {
 	fmt.Fprintln(os.Stderr, session.ListStatsPrefix+string(encoded))
 }
 
-// buildListJSON is the body of `list --json`: every session with its status
-// refreshed, as the indented array the CLI prints, trailing newline included.
-// handleList prints it and the remote agent's change probe (#2177) pushes it,
-// so a listing that arrives by push is byte-identical to one that was
-// fetched. Callers warm the status caches first
-// (session.RefreshInstancesForCLIStatus); an empty profile yields "[]".
-func buildListJSON(profileName string, instances []*session.Instance, cachedStatus ...map[*session.Instance]bool) ([]byte, error) {
-	var cached map[*session.Instance]bool
-	if len(cachedStatus) != 0 {
-		cached = cachedStatus[0]
-	}
-	return buildListJSONRows(profileName, instances, instances, cached, nil)
-}
-
-// buildListJSONStamped is buildListJSON with the profile's status-change
-// stamps, so a listing pushed by the remote agent carries waiting_since
+// buildListJSONStamped is buildListJSONRows over the whole profile, with the
+// profile's status-change stamps, so a listing pushed by the remote agent carries waiting_since
 // like a fetched one.
 func buildListJSONStamped(profileName string, instances []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) ([]byte, error) {
 	return buildListJSONRows(profileName, instances, instances, cached, stamps)
 }
 
-// buildListJSONRows is buildListJSON for a subset of the profile's rows
-// (`list --no-archived`): instances are the rows listed, all the full set
+// buildListJSONRows builds the `list --json` output, also for a subset of the
+// profile's rows (`list --no-archived`): instances are the rows listed, all the full set
 // their parent paths are recovered from.
 func buildListJSONRows(profileName string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) ([]byte, error) {
 	type sessionJSON struct {
@@ -4417,7 +4323,7 @@ func handleStatus(profile string, args []string) {
 		SubstateDetail string `json:"substate_detail,omitempty"`
 		Path           string `json:"path"`
 
-		// BackgroundWork: see buildListJSON (issue #2473).
+		// BackgroundWork: see buildListJSONRows (issue #2473).
 		BackgroundWork *tmux.BackgroundWork `json:"background_work,omitempty"`
 	}
 	type statusJSON struct {

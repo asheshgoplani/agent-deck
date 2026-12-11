@@ -134,27 +134,6 @@ func (d *ForkDialog) currentFocus() forkFocusTarget {
 	return targets[i]
 }
 
-// currentFocusName returns the lowercase name of the current focus target.
-func (d *ForkDialog) currentFocusName() string {
-	switch d.currentFocus() {
-	case forkFocusName:
-		return "name"
-	case forkFocusGroup:
-		return "group"
-	case forkFocusConductor:
-		return "conductor"
-	case forkFocusBranch:
-		return "branch"
-	case forkFocusCarryState:
-		return "carryState"
-	case forkFocusGitignored:
-		return "gitignored"
-	case forkFocusOptions:
-		return "options"
-	}
-	return ""
-}
-
 // setFocus moves focus to the given target if it is currently visible, then
 // refreshes the focused input.
 func (d *ForkDialog) setFocus(target forkFocusTarget) {

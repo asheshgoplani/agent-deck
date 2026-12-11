@@ -20,10 +20,6 @@ type accountListEntry struct {
 	Exists bool `json:"exists"`
 }
 
-func configuredAccountSlots(config *session.UserConfig) []accountListEntry {
-	return configuredAccountSlotsForHarness(config, "claude")
-}
-
 // accountsHarnessOK canonicalises the --harness value to the harness families
 // that have named account slots (a config_dir / codex_home binding).
 func accountsHarnessOK(harness string) (string, error) {

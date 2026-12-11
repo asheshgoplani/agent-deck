@@ -1926,9 +1926,6 @@ const (
 	parentageCandidateGone
 )
 
-// reapable reports whether this verdict authorises a signal. Exactly one does.
-func (v parentageVerdict) reapable() bool { return v == parentageOrphaned }
-
 // controlClientOrphanOf is the seam both sweeps call through, so their handling
 // of an indeterminate verdict can be tested without a host on which /proc reads
 // genuinely fail. isControlClientOrphanFor covers the decision itself.

@@ -402,49 +402,6 @@ func (s *Session) HasUpdated() (bool, error) {
 	return false, nil
 }
 
-// isSustainedActivity checks if activity is sustained (real work) or a spike.
-// Checks 5 times over 1 second, counts timestamp changes.
-// Returns true if 1+ changes detected AFTER initial check (sustained activity).
-// Returns false if no additional changes (spike - status bar update, etc).
-//
-// This filters out false positives from:
-// - Status bar time updates (e.g., Claude Code's auto-compact %)
-// - Single cursor movements
-// - Terminal refresh events
-func (s *Session) isSustainedActivity() bool {
-	const (
-		checkCount    = 5
-		checkInterval = 200 * time.Millisecond
-	)
-
-	prevTS, err := s.GetWindowActivity()
-	if err != nil {
-		return false
-	}
-
-	changes := 0
-	for i := 0; i < checkCount; i++ {
-		time.Sleep(checkInterval)
-		currentTS, err := s.GetWindowActivity()
-		if err != nil {
-			continue
-		}
-		if currentTS != prevTS {
-			changes++
-			prevTS = currentTS
-		}
-	}
-
-	isSustained := changes >= 1 // At least 1 MORE change after initial detection
-	statusLog.Debug(
-		"is_sustained_activity",
-		slog.String("session", s.DisplayName),
-		slog.Int("changes", changes),
-		slog.Bool("sustained", isSustained),
-	)
-	return isSustained
-}
-
 // SetStartupTimeoutHint sets the paragraph the startup-timeout hold shows
 // between its banner and the recovery command; "" shows none.
 func (s *Session) SetStartupTimeoutHint(hint string) {

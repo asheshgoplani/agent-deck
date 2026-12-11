@@ -47,15 +47,10 @@ func AccountForConfigDirIn(dir string, slots map[string]string) string {
 	return AccountForConfigDir(dir)
 }
 
-// AccountForTranscript names the account of a transcript at
+// AccountForTranscriptIn names the account of a transcript at
 // <configdir>/projects/<slug>/<id>.jsonl (or deeper, for subagents), or ""
-// when the path has no projects/ segment.
-func AccountForTranscript(path string) string {
-	return AccountForTranscriptIn(path, nil)
-}
-
-// AccountForTranscriptIn is AccountForTranscript with the configured slot
-// names of AccountForConfigDirIn.
+// when the path has no projects/ segment. Configured slot names are applied
+// as in AccountForConfigDirIn.
 func AccountForTranscriptIn(path string, slots map[string]string) string {
 	clean := filepath.Clean(path)
 	for dir := filepath.Dir(clean); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {

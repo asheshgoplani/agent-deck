@@ -8,7 +8,7 @@ import (
 
 // AllLinks returns every stored link keyed by session id, each session's
 // links oldest first: one query, for readers that show many sessions
-// (`agent-deck stats` on 1,000 sessions) instead of Links per session.
+// (`agent-deck stats` on 1,000 sessions) instead of one query per session.
 func AllLinks(db *sql.DB) (map[string][]Link, error) {
 	rows, err := db.Query(`SELECT session_id, kind, owner, repo, number, url, first_seen FROM obs_session_link
 		ORDER BY session_id, first_seen, url`)

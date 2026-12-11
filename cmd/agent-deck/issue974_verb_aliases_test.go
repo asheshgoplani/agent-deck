@@ -1,6 +1,8 @@
 package main
 
 import (
+	"flag"
+	"io"
 	"reflect"
 	"testing"
 )
@@ -63,45 +65,52 @@ func TestCLI_VerbAliases_Accepted_RegressionFor974(t *testing.T) {
 			t.Errorf("group rm: expected (delete, true), got (%q, %v)", canonical, ok)
 		}
 	})
-
+	// #974 row 3: single-dash -parent must stay paired with its value when the
+	// path comes first. Checked against the production creation flag set and
+	// normalizeCreationArgs (the pass launch and add use before parsing).
 	t.Run("launch_single_dash_parent_keeps_value_paired", func(t *testing.T) {
-		in := []string{"/some/path", "-t", "X", "-c", "claude", "-parent", "parent-id"}
-		got := reorderArgsForFlagParsing(in)
-
-		// After reorder, `-parent` must be immediately followed by its value
-		// (`parent-id`), not by the path. Otherwise downstream parsing pairs
-		// `-parent` with `/some/path` and treats `parent-id` as the path.
-		idx := -1
-		for i, a := range got {
-			if a == "-parent" {
-				idx = i
-				break
-			}
+		fs := parseCreationArgsForTest(t, "launch", []string{"/some/path", "-t", "X", "-c", "claude", "-parent", "parent-id"})
+		if got := fs.Lookup("parent").Value.String(); got != "parent-id" {
+			t.Errorf("launch -parent: parent=%q, want parent-id (args=%v)", got, fs.Args())
 		}
-		if idx == -1 {
-			t.Fatalf("launch -parent: flag missing from reordered args: %v", got)
-		}
-		if idx+1 >= len(got) {
-			t.Fatalf("launch -parent: no following arg in %v", got)
-		}
-		if got[idx+1] != "parent-id" {
-			t.Errorf("launch -parent: expected next arg=parent-id, got %q (full=%v)", got[idx+1], got)
+		if fs.NArg() != 1 || fs.Arg(0) != "/some/path" {
+			t.Errorf("launch -parent: positional args=%v, want [/some/path]", fs.Args())
 		}
 	})
 
 	// Sanity: the canonical double-dash form must still pair correctly.
 	t.Run("launch_double_dash_parent_keeps_value_paired", func(t *testing.T) {
-		in := []string{"/some/path", "-t", "X", "-c", "claude", "--parent", "parent-id"}
-		got := reorderArgsForFlagParsing(in)
-		idx := -1
-		for i, a := range got {
-			if a == "--parent" {
-				idx = i
-				break
-			}
+		fs := parseCreationArgsForTest(t, "launch", []string{"/some/path", "-t", "X", "-c", "claude", "--parent", "parent-id"})
+		if got := fs.Lookup("parent").Value.String(); got != "parent-id" {
+			t.Errorf("launch --parent: parent=%q, want parent-id (args=%v)", got, fs.Args())
 		}
-		if idx == -1 || idx+1 >= len(got) || got[idx+1] != "parent-id" {
-			t.Errorf("launch --parent: expected value=parent-id immediately after flag, got %v", got)
+		if fs.NArg() != 1 || fs.Arg(0) != "/some/path" {
+			t.Errorf("launch --parent: positional args=%v, want [/some/path]", fs.Args())
 		}
 	})
+}
+
+// parseCreationArgsForTest captures the real flag set of `add` or `launch`
+// (through the same inspect hook the creation catalog uses), runs args
+// through normalizeCreationArgs and parses them, as the command does.
+func parseCreationArgsForTest(t *testing.T, command string, args []string) *flag.FlagSet {
+	t.Helper()
+	var fs *flag.FlagSet
+	inspect := func(f *flag.FlagSet) { fs = f }
+	switch command {
+	case "add":
+		handleAddCommand("", nil, inspect)
+	case "launch":
+		handleLaunchCommand("", nil, inspect)
+	default:
+		t.Fatalf("unknown creation command %q", command)
+	}
+	if fs == nil {
+		t.Fatalf("%s: inspect hook did not run", command)
+	}
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(normalizeCreationArgs(fs, args)); err != nil {
+		t.Fatalf("%s %v: parse: %v", command, args, err)
+	}
+	return fs
 }

@@ -43,7 +43,7 @@ type ProfileSessions struct {
 // SessionRow is one listed session. Status is the raw session status; the
 // fields marked live are only filled with live_status.
 //
-// Field order and tags mirror the sessionJSON struct of buildListJSON in
+// Field order and tags mirror the sessionJSON struct of buildListJSONRows in
 // cmd/agent-deck/main.go: `list --json` marshals these rows directly, so a
 // reorder here changes its bytes.
 type SessionRow struct {

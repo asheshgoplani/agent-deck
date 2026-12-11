@@ -34,7 +34,6 @@ internal/watcher/
 ├── adapter.go         # WatcherAdapter interface, AdapterConfig, normalized Event struct
 ├── engine.go          # Runs adapters, dispatches events to router + event_log
 ├── event_log.go       # SQLite-backed dedupe (INSERT OR IGNORE on (name, event_id))
-├── health_bridge.go   # Cross-links watcher health with the session reviver
 ├── layout.go          # ~/.agent-deck/watcher/<name>/ folder layout (REQ-WF-6)
 ├── router.go          # Maps events → target conductor/group via clients.json
 ├── state.go           # Per-watcher state.json (last seen, failure counts)
