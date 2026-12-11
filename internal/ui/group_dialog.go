@@ -63,6 +63,41 @@ const groupDialogPathLabel = "Default Path: "
 // groupDialogInputWidth is the text inputs' width when the dialog has room.
 const groupDialogInputWidth = 30
 
+// groupDialogBaseWidth is the dialog's width when its content is short on a
+// terminal of up to 80 columns; past that it grows with the terminal
+// (scaledDialogWidth). groupDialogMaxWidth is how wide it grows, with the
+// terminal or to fit long group paths, parent or remote names.
+// fitDialogWidth still shrinks it on narrow terminals.
+const (
+	groupDialogBaseWidth = 44
+	groupDialogMaxWidth  = dialogMaxWidth
+)
+
+// groupDialogItemPadding is the move list's per-row padding (1 cell a side).
+const groupDialogItemPadding = 2
+
+// preferredWidth sizes the dialog to the wider of the shared terminal-scaled
+// width and its widest content row, so a nested group path or a long parent
+// name does not wrap on a terminal with room.
+func (g *GroupDialog) preferredWidth() int {
+	widest := 0
+	switch g.mode {
+	case GroupDialogMove:
+		for _, p := range g.groupPaths {
+			widest = max(widest, cellWidth(p)+groupDialogItemPadding)
+		}
+	case GroupDialogCreate:
+		if g.parentName != "" {
+			widest = max(widest, cellWidth("Parent: "+g.parentName))
+		}
+		if g.remoteName != "" {
+			widest = max(widest, cellWidth("Remote: "+g.remoteName))
+		}
+	}
+	base := scaledDialogWidth(groupDialogBaseWidth, groupDialogMaxWidth, g.width)
+	return contentDialogWidth(base, groupDialogMaxWidth, widest)
+}
+
 // NewGroupDialog creates a new group dialog
 func NewGroupDialog() *GroupDialog {
 	ti := newTextInput()
@@ -602,8 +637,8 @@ func (g *GroupDialog) View() string {
 		return ""
 	}
 
-	// Responsive dialog width
-	dialogWidth := fitDialogWidth(44, 30, g.width)
+	// Responsive dialog width: grows with the content, shrinks with the terminal.
+	dialogWidth := fitDialogWidth(g.preferredWidth(), 30, g.width)
 	titleWidth := dialogWidth - 4
 
 	var title string
@@ -615,8 +650,11 @@ func (g *GroupDialog) View() string {
 		// A label (14 cells) plus a 30-cell input is wider than the 40-cell
 		// content of the box, and the centred block below then wrapped every
 		// line of the dialog. Shrink the inputs to what the box leaves.
-		inputWidth := max(min(groupDialogInputWidth, titleWidth-14), 1)
-		g.nameInput.Width, g.pathInput.Width = inputWidth, inputWidth
+		// On a wider box the inputs grow with it, so a long name or default
+		// path does not scroll inside 30 cells.
+		inputWidth := max(min(grownInputWidth(groupDialogInputWidth, groupDialogBaseWidth, dialogWidth), titleWidth-14), 1)
+		setTextInputWidth(&g.nameInput, inputWidth)
+		setTextInputWidth(&g.pathInput, inputWidth)
 		// Issue #918: show "Name" + optional "Default Path" fields stacked.
 		nameRow := labelStyle.Render("Name:         ") + g.nameInput.View()
 		pathRow := labelStyle.Render(groupDialogPathLabel) + g.pathInput.View()
@@ -663,12 +701,16 @@ func (g *GroupDialog) View() string {
 		}
 	case GroupDialogRename:
 		title = "Rename Group"
-		g.nameInput.Width = groupDialogInputWidth
+		setTextInputWidth(&g.nameInput, grownInputWidth(groupDialogInputWidth, groupDialogBaseWidth, dialogWidth))
 		content = g.nameInput.View()
 	case GroupDialogMove:
 		title = "Move to Group"
+		// A path wider than the box keeps its end (the target group) on
+		// one row instead of wrapping; the selection still uses the full path.
+		pathWidth := max(titleWidth-groupDialogItemPadding, 1)
 		var items []string
 		for i, groupPath := range g.groupPaths {
+			groupPath = truncateDisplayLeft(groupPath, pathWidth, "…")
 			if i == g.selected {
 				items = append(items, lipgloss.NewStyle().
 					Foreground(ColorBg).
@@ -686,7 +728,7 @@ func (g *GroupDialog) View() string {
 		content = strings.Join(items, "\n")
 	case GroupDialogRenameSession:
 		title = "Rename Session"
-		g.nameInput.Width = groupDialogInputWidth
+		setTextInputWidth(&g.nameInput, grownInputWidth(groupDialogInputWidth, groupDialogBaseWidth, dialogWidth))
 		content = g.nameInput.View()
 	}
 

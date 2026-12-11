@@ -385,14 +385,13 @@ func (h *Home) handleNotesEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 	}
 
+	if isShiftEnterKey(msg) {
+		h.notesEditor.InsertString("\n")
+		return h, nil
+	}
 	var cmd tea.Cmd
 	h.notesEditor, cmd = h.notesEditor.Update(msg)
 	return h, cmd
-}
-
-// overlayJumpHint paints the hint in the row gutter.
-func (h *Home) overlayJumpHint(line string, hint string, buffer string) string {
-	return h.overlayJumpHintAtWidth(line, hint, buffer, h.width)
 }
 
 func (h *Home) overlayJumpHintAtWidth(line string, hint string, buffer string, width int) string {
@@ -419,29 +418,6 @@ func (h *Home) overlayJumpHintAtWidth(line string, hint string, buffer string, w
 		return cellTruncate(hintRendered+" "+ansi.Cut(line, leftGutterWidth, cellWidth(line)), width, "")
 	}
 	return replaceVisibleRange(line, 0, leftGutterWidth, hintRendered+strings.Repeat(" ", leftGutterWidth-len(hint)))
-}
-
-// jumpItemName returns the display name for an item, used to locate hint badge position.
-func jumpItemName(item session.Item) string {
-	switch item.Type {
-	case session.ItemTypeGroup:
-		if item.Group != nil {
-			return item.Group.Name
-		}
-	case session.ItemTypeSession:
-		if item.Session != nil {
-			return item.Session.Title
-		}
-	case session.ItemTypeWindow:
-		return item.WindowName
-	case session.ItemTypeRemoteGroup:
-		return "remotes/" + item.RemoteName
-	case session.ItemTypeRemoteSession:
-		if item.RemoteSession != nil {
-			return item.RemoteSession.Title
-		}
-	}
-	return ""
 }
 
 func selectableItemIndices(items []session.Item) []int {

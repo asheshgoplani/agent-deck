@@ -203,8 +203,8 @@ Times are unix seconds.
 links.EnsureSchema(db *sql.DB) error
 links.TranscriptRoots(homes []reader.Root) []links.Root
 links.Scan(ctx, db, roots []links.Root, links.Session{ID, Tool, TranscriptPath}) (newLinks, newErrors int, err error)
-links.Links(db, sessionID) ([]links.Link, error)        // oldest first
-links.Errors(db, sessionID) ([]links.ErrorCount, error) // most recent first
+links.AllLinks(db) (map[string][]links.Link, error)        // by session, oldest first
+links.AllErrors(db) (map[string][]links.ErrorCount, error) // by session, most recent first
 links.Prune(db, olderThan time.Time) (int64, error)
 links.Supported(tool string) bool
 ```

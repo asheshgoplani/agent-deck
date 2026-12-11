@@ -257,7 +257,7 @@ type Home struct {
 
 	// headless is true when running `web --no-tui`: no bubbletea loop ever
 	// boots, so the in-memory instances/groupTree are never populated by the
-	// TUI's loadSessions cycle. The WebMutator hydrates them from storage on
+	// TUI's session load cycle (sessionLoadCmd). The WebMutator hydrates them from storage on
 	// each mutation instead (#1397). In live-TUI mode this stays false and the
 	// bubbletea loop owns this state.
 	headless bool
@@ -1828,10 +1828,11 @@ func (h *Home) backgroundStatusUpdate() {
 		defer sod.Finish(opID)
 	}
 
-	// Refresh tmux session cache
+	// Refresh the tmux session, window and pane caches. Without a control
+	// pipe this is one batched tmux client, reused when the web menu pass or
+	// the live-pipe reconciler took one within PollCacheReuseAge (#3419).
 	refreshStart := time.Now()
-	tmux.RefreshExistingSessions()
-	tmux.RefreshPaneInfoCache()
+	tmux.RefreshPollCaches(tmux.PollCacheReuseAge)
 	refreshDur := time.Since(refreshStart)
 	if refreshDur > 100*time.Millisecond {
 		perfLog.Warn("slow_refresh", slog.Duration("duration", refreshDur))
@@ -3807,6 +3808,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// fetch says.
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
 		}
+		if session.IsRemoteTimedOut(msg.err) {
+			// The deadline expired while the remote may have been
+			// half-way through kill-then-unlink: not a failure.
+			return h, h.remoteOutcomeSlow(msg.remoteName)
+		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to delete '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
 			return h, nil
@@ -3823,6 +3829,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// fetch says.
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
 		}
+		if session.IsRemoteTimedOut(msg.err) {
+			return h, h.remoteOutcomeSlow(msg.remoteName)
+		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to remove '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
 			return h, nil
@@ -3836,6 +3845,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.noteRemoteActionSettled(msg.remoteName)
 		if session.IsRemoteInterrupted(msg.err) {
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
+		}
+		if session.IsRemoteTimedOut(msg.err) {
+			// A close that was already delivering its kill is not a
+			// failure either; the listing decides.
+			return h, h.remoteOutcomeSlow(msg.remoteName)
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to close '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
@@ -3853,6 +3867,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.noteRemoteActionSettled(msg.remoteName)
 		if session.IsRemoteInterrupted(msg.err) {
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
+		}
+		if session.IsRemoteTimedOut(msg.err) {
+			return h, h.remoteOutcomeSlow(msg.remoteName)
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to %s '%s' on %s: %w", verb, msg.title, msg.remoteName, msg.err))
@@ -3876,6 +3893,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.noteRemoteActionSettled(msg.remoteName)
 		if session.IsRemoteInterrupted(msg.err) {
 			return h, h.remoteOutcomeUnknown(msg.remoteName)
+		}
+		if session.IsRemoteTimedOut(msg.err) {
+			// The kill and the respawn are one remote operation; a local
+			// deadline in the middle of it is not a failed restart.
+			return h, h.remoteOutcomeSlow(msg.remoteName)
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to restart '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
@@ -4205,15 +4227,18 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case feedbackSentMsg:
 		// Route the result into the dialog so stepSent renders success or an explicit
-		// error line (v1.7.37, #679 TUI follow-up). Auto-dismiss still fires via timer.
+		// error line (v1.7.37, #679 TUI follow-up).
+		// OnSent returns the close timer: the dialog stays up until the
+		// result is shown.
 		if h.feedbackDialog != nil {
-			h.feedbackDialog.OnSent(msg)
+			return h, h.feedbackDialog.OnSent(msg)
 		}
 		return h, nil
 
 	case feedbackDismissMsg:
-		// Auto-dismiss timer fired after stepSent confirmation.
-		if h.feedbackDialog != nil && h.feedbackDialog.IsVisible() {
+		// Close timer fired: only one from the dialog's current opening
+		// may close it.
+		if h.feedbackDialog != nil && h.feedbackDialog.DismissGen(msg.gen) {
 			h.feedbackDialog.Hide()
 		}
 		return h, nil
@@ -4317,7 +4342,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			theme = "dark"
 		}
 		// Update COLORFGBG in our process environment so that all downstream
-		// code (ResolveTheme, ThemeColorFGBG, themeEnvExport, currentTmuxThemeStyle)
+		// code (ResolveTheme, ThemeColorFGBG, themeEnvExport, tmux window styles)
 		// sees the correct theme. Without this, the stale COLORFGBG inherited
 		// from the parent terminal at launch time takes precedence over the OS
 		// dark mode change, causing sessions to stay in the wrong color scheme.
@@ -7520,12 +7545,7 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		tmuxSess.EnsureConfigured()
 		parentInst.SyncSessionIDsToTmux()
 		parentInst.MarkAccessed()
-		if parentInst.GetStatusThreadSafe() == session.StatusWaiting {
-			parentInst.AcknowledgeVisit()
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(parentInst.ID, true)
-			}
-		}
+		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
@@ -8079,12 +8099,9 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 	// - GREEN (running) sessions stay green when attached/detached
 	// - YELLOW (waiting) sessions turn gray when user looks at them
 	// - Detach just lets polling take over naturally
-	if inst.GetStatusThreadSafe() == session.StatusWaiting {
-		inst.AcknowledgeVisit()
-		// Persist ack to SQLite so other instances see it
-		if db := statedb.GetGlobal(); db != nil {
-			_ = db.SetAcknowledged(inst.ID, true)
-		}
+	// acknowledgeWaitingVisit persists the ack to SQLite so other instances
+	// see it; the web visit (#3472) goes through the same helper.
+	if acknowledgeWaitingVisit(inst) {
 		statusLog.Debug("acknowledged_on_attach", slog.String("title", inst.Title))
 	}
 
@@ -8759,7 +8776,7 @@ func (h *Home) renderSessionItem(
 	titleStyle := rowTitleStyle(instStatus)
 
 	// Issue #391: per-session color tint. When the user has set
-	// Instance.Color (validated CLI-side in isValidSessionColor), override
+	// Instance.Color (validated CLI-side by session.IsValidSessionColor), override
 	// the title foreground with that color. Bold/underline from the
 	// status-based style above is preserved — only the hue changes, so
 	// colorblind accessibility via weight still works. Empty Color is the

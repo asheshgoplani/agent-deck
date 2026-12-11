@@ -180,6 +180,14 @@ func (s *Server) handleSessionByAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Codex approval: GET /api/sessions/{id}/input-prompt reads the prompt,
+	// POST /api/sessions/{id}/input-prompt/choice answers it as
+	// `agent-deck session approve` does.
+	if action == "input-prompt" || action == "input-prompt/choice" {
+		s.handleSessionInputPrompt(w, r, sessionID, action == "input-prompt/choice")
+		return
+	}
+
 	// Worktree sub-route: POST /api/sessions/{id}/worktree/finish
 	// (issue #1126 — closes the "Finish worktree" MISSING row in
 	// tests/web/PARITY_MATRIX.md, mirrors TUI W/shift+w + CLI
@@ -285,6 +293,8 @@ func (s *Server) handleSessionByAction(w http.ResponseWriter, r *http.Request) {
 			}
 			s.notifyMenuChanged()
 			writeJSON(w, http.StatusOK, SessionActionResponse{SessionID: sessionID})
+		case "acknowledge":
+			s.handleSessionAcknowledge(w, sessionID)
 		case "move":
 			s.handleSessionMove(w, r, sessionID)
 		case "unarchive":

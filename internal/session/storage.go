@@ -252,6 +252,12 @@ type InstanceData struct {
 
 	KimiSessionID  string    `json:"kimi_session_id,omitempty"`
 	KimiDetectedAt time.Time `json:"-"`
+	// DevinSessionID mirrors Instance.DevinSessionID, stored in the tool_data
+	// extras zone (devin_session_persist.go).
+	DevinSessionID string `json:"devin_session_id,omitempty"`
+	// DevinDetectedAt is when the binding was recorded (tool_data
+	// devin_detected_at).
+	DevinDetectedAt time.Time `json:"-"`
 }
 
 // GroupData represents serializable group data
@@ -1205,6 +1211,10 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 	antigravityCleared := inst.antigravitySessionCleared
 	antigravityForkParent := inst.antigravityForkParentID
 	inst.mu.RUnlock()
+	// Devin's captured conversation id rides the same extras zone; a save that
+	// never observed the binding omits the key and MergeToolDataExtras keeps it.
+	// One snapshot under devinMu, taken before the edit.
+	devinSID, devinDetectedAt := inst.devinBinding()
 	// The tool_data extras zone: every key outside MarshalToolData's
 	// positional fields, applied as edits to one decoded blob (decoded and
 	// encoded once per row, not once per key).
@@ -1290,6 +1300,8 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyKimiSessionID(m, inst.KimiSessionID)
 		applyAntigravitySessionID(m, antigravityID, antigravityDetectedAt, antigravityCleared)
 		applyAntigravityForkParent(m, antigravityForkParent)
+		applyDevinSessionID(m, devinSID)
+		applyDevinDetectedAt(m, devinDetectedAt)
 		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
 		return true
 	})
@@ -1382,116 +1394,7 @@ func (s *Storage) LoadLite() ([]*InstanceData, []*GroupData, error) {
 	// Convert to InstanceData format (for backward compat with CLI commands)
 	instances := make([]*InstanceData, len(dbRows))
 	for i, r := range dbRows {
-		claudeSID, claudeAt,
-			geminiSID, geminiAt,
-			geminiYolo, geminiModel,
-			opencodeSID, opencodeAt,
-			codexSID, codexAt,
-			latestPrompt, notes, loadedMCPs,
-			toolOpts,
-			sandboxJSON, sandboxContainer,
-			sshHost2, sshRemotePath2,
-			mrEnabled2, addPaths2,
-			mrTempDir2, mrWorktrees2,
-			channels2,
-			extraArgs2,
-			plugins2,
-			pluginChannelLinkDisabled2,
-			autoLinkedChannels2,
-			color2 := statedb.UnmarshalToolData(r.ToolData)
-		sandboxCfg := decodeSandboxConfig(sandboxJSON)
-
-		instances[i] = &InstanceData{
-			ID:                        r.ID,
-			Title:                     termtext.Clean(r.Title),
-			ProjectPath:               r.ProjectPath,
-			GroupPath:                 r.GroupPath,
-			Order:                     r.Order,
-			ParentSessionID:           r.ParentSessionID,
-			IsConductor:               r.IsConductor,
-			NoTransitionNotify:        r.NoTransitionNotify,
-			TitleLocked:               r.TitleLocked,
-			AutoName:                  r.AutoName,
-			AutoNameDescription:       r.AutoNameDescription,
-			Command:                   r.Command,
-			Wrapper:                   r.Wrapper,
-			Tool:                      r.Tool,
-			Status:                    Status(r.Status),
-			CreatedAt:                 r.CreatedAt,
-			LastAccessedAt:            r.LastAccessed,
-			ArchivedAt:                r.ArchivedAt,
-			TmuxSession:               r.TmuxSession,
-			TmuxSocketName:            r.TmuxSocketName,
-			WorktreePath:              r.WorktreePath,
-			WorktreeRepoRoot:          r.WorktreeRepo,
-			WorktreeBranch:            r.WorktreeBranch,
-			Account:                   r.Account,
-			Pin:                       PinMode(r.Pin),
-			ClaudeSessionID:           claudeSID,
-			ClaudeDetectedAt:          claudeAt,
-			GeminiSessionID:           geminiSID,
-			GeminiDetectedAt:          geminiAt,
-			GeminiYoloMode:            geminiYolo,
-			GeminiModel:               geminiModel,
-			OpenCodeSessionID:         opencodeSID,
-			OpenCodeDetectedAt:        opencodeAt,
-			OpenCodeSessionDir:        ReadOpenCodeSessionDirFromToolData(r.ToolData, opencodeSID),
-			CodexSessionID:            codexSID,
-			CodexDetectedAt:           codexAt,
-			LatestPrompt:              latestPrompt,
-			Notes:                     notes,
-			ToolOptionsJSON:           toolOpts,
-			LoadedMCPNames:            loadedMCPs,
-			Sandbox:                   sandboxCfg,
-			SandboxContainer:          sandboxContainer,
-			SSHHost:                   sshHost2,
-			SSHRemotePath:             sshRemotePath2,
-			MultiRepoEnabled:          mrEnabled2,
-			AdditionalPaths:           addPaths2,
-			MultiRepoTempDir:          mrTempDir2,
-			MultiRepoWorktrees:        mrWorktrees2,
-			Channels:                  channels2,
-			ExtraArgs:                 extraArgs2,
-			Plugins:                   plugins2,
-			PluginChannelLinkDisabled: pluginChannelLinkDisabled2,
-			AutoLinkedChannels:        autoLinkedChannels2,
-			Color:                     color2,
-			IdleTimeoutSecs:           ReadIdleTimeoutSecsFromToolData(r.ToolData),
-			Favorite:                  ReadFavoriteFromToolData(r.ToolData),
-			SubcommandPassthrough:     ReadSubcommandPassthroughFromToolData(r.ToolData),
-			TrackCommandExit:          readTrackCommandExitFromToolData(r.ToolData),
-			PiSocketExported:          rowPiSocketExported(r),
-			LaunchedTool:              rowLaunchedTool(r),
-			IdentityInjectionDisabled: ReadIdentityInjectionDisabledFromToolData(r.ToolData),
-			ConductorName:             ReadConductorNameFromToolData(r.ToolData),
-			ReportsTo:                 ReadReportsToFromToolData(r.ToolData),
-			ContextLevel:              ReadContextLevelFromToolData(r.ToolData),
-			InstructionsFiles:         ReadInstructionsFilesFromToolData(r.ToolData),
-			QueuedMessage:             ReadQueuedMessageFromToolData(r.ToolData),
-			PromptSuggestions:         ReadPromptSuggestionsFromToolData(r.ToolData),
-			WaitTimeout:               ReadWaitTimeoutFromToolData(r.ToolData),
-			IntendedSwitch:            ReadIntendedSwitchFromToolData(r.ToolData),
-			LimitVerdictResetAt:       ReadLimitVerdictResetFromToolData(r.ToolData),
-			ClaudeSessionIDUnverified: ReadClaudeSessionUnverifiedFromToolData(r.ToolData),
-			LastStartedAt:             ReadLastStartedAtFromToolData(r.ToolData),
-			GenericSessionID:          ReadGenericSessionIDFromToolData(r.ToolData),
-			GenericDetectedAt:         ReadGenericDetectedAtFromToolData(r.ToolData),
-			GenericSessionTool:        genericScopeTool(r.ToolData),
-			GenericSessionCommand:     genericScopeCommand(r.ToolData),
-			GenericSessionLocation:    genericScopeLocation(r.ToolData),
-			LastActivityAt:            ReadLastActivityAtFromToolData(r.ToolData),
-			HookLag:                   ReadHookLagFromToolData(r.ToolData),
-			DeepSeekTask:              ReadDeepSeekTaskFromToolData(r.ToolData),
-			HermesSessionID:           ReadHermesSessionIDFromToolData(r.ToolData),
-			HermesDetectedAt:          ReadHermesDetectedAtFromToolData(r.ToolData),
-			KimiSessionID:             ReadKimiSessionIDFromToolData(r.ToolData),
-			KimiDetectedAt:            ReadKimiDetectedAtFromToolData(r.ToolData),
-			AntigravitySessionID:      ReadAntigravitySessionIDFromToolData(r.ToolData),
-			AntigravityDetectedAt:     ReadAntigravityDetectedAtFromToolData(r.ToolData),
-			AntigravityForkParentID:   ReadAntigravityForkParentFromToolData(r.ToolData),
-			SupersededBy:              ReadCrossHarnessSupersededByFromToolData(r.ToolData),
-			Supersedes:                ReadCrossHarnessSupersedesFromToolData(r.ToolData),
-		}
+		instances[i] = instanceDataFromRow(r)
 	}
 
 	// Convert groups
@@ -1542,116 +1445,7 @@ func (s *Storage) LoadWithGroupsSnapshot() ([]*Instance, []*GroupData, *statedb.
 		Instances: make([]*InstanceData, len(dbRows)),
 	}
 	for i, r := range dbRows {
-		claudeSID, claudeAt,
-			geminiSID, geminiAt,
-			geminiYolo, geminiModel,
-			opencodeSID, opencodeAt,
-			codexSID, codexAt,
-			latestPrompt, notes, loadedMCPs,
-			toolOpts,
-			sandboxJSON, sandboxContainer,
-			sshHost, sshRemotePath,
-			mrEnabled, addPaths,
-			mrTempDir, mrWorktrees,
-			channels,
-			extraArgs,
-			plugins,
-			pluginChannelLinkDisabled,
-			autoLinkedChannels,
-			color := statedb.UnmarshalToolData(r.ToolData)
-		sandboxCfg := decodeSandboxConfig(sandboxJSON)
-
-		data.Instances[i] = &InstanceData{
-			ID:                        r.ID,
-			Title:                     termtext.Clean(r.Title),
-			ProjectPath:               r.ProjectPath,
-			GroupPath:                 r.GroupPath,
-			Order:                     r.Order,
-			ParentSessionID:           r.ParentSessionID,
-			IsConductor:               r.IsConductor,
-			NoTransitionNotify:        r.NoTransitionNotify,
-			TitleLocked:               r.TitleLocked,
-			AutoName:                  r.AutoName,
-			AutoNameDescription:       r.AutoNameDescription,
-			Command:                   r.Command,
-			Wrapper:                   r.Wrapper,
-			Tool:                      r.Tool,
-			Status:                    Status(r.Status),
-			CreatedAt:                 r.CreatedAt,
-			LastAccessedAt:            r.LastAccessed,
-			ArchivedAt:                r.ArchivedAt,
-			TmuxSession:               r.TmuxSession,
-			TmuxSocketName:            r.TmuxSocketName,
-			WorktreePath:              r.WorktreePath,
-			WorktreeRepoRoot:          r.WorktreeRepo,
-			WorktreeBranch:            r.WorktreeBranch,
-			Account:                   r.Account,
-			Pin:                       PinMode(r.Pin),
-			ClaudeSessionID:           claudeSID,
-			ClaudeDetectedAt:          claudeAt,
-			GeminiSessionID:           geminiSID,
-			GeminiDetectedAt:          geminiAt,
-			GeminiYoloMode:            geminiYolo,
-			GeminiModel:               geminiModel,
-			OpenCodeSessionID:         opencodeSID,
-			OpenCodeDetectedAt:        opencodeAt,
-			OpenCodeSessionDir:        ReadOpenCodeSessionDirFromToolData(r.ToolData, opencodeSID),
-			CodexSessionID:            codexSID,
-			CodexDetectedAt:           codexAt,
-			LatestPrompt:              latestPrompt,
-			Notes:                     notes,
-			ToolOptionsJSON:           toolOpts,
-			LoadedMCPNames:            loadedMCPs,
-			Sandbox:                   sandboxCfg,
-			SandboxContainer:          sandboxContainer,
-			SSHHost:                   sshHost,
-			SSHRemotePath:             sshRemotePath,
-			MultiRepoEnabled:          mrEnabled,
-			AdditionalPaths:           addPaths,
-			MultiRepoTempDir:          mrTempDir,
-			MultiRepoWorktrees:        mrWorktrees,
-			Channels:                  channels,
-			ExtraArgs:                 extraArgs,
-			Plugins:                   plugins,
-			PluginChannelLinkDisabled: pluginChannelLinkDisabled,
-			AutoLinkedChannels:        autoLinkedChannels,
-			Color:                     color,
-			IdleTimeoutSecs:           ReadIdleTimeoutSecsFromToolData(r.ToolData),
-			Favorite:                  ReadFavoriteFromToolData(r.ToolData),
-			SubcommandPassthrough:     ReadSubcommandPassthroughFromToolData(r.ToolData),
-			TrackCommandExit:          readTrackCommandExitFromToolData(r.ToolData),
-			PiSocketExported:          rowPiSocketExported(r),
-			LaunchedTool:              rowLaunchedTool(r),
-			IdentityInjectionDisabled: ReadIdentityInjectionDisabledFromToolData(r.ToolData),
-			ConductorName:             ReadConductorNameFromToolData(r.ToolData),
-			ReportsTo:                 ReadReportsToFromToolData(r.ToolData),
-			ContextLevel:              ReadContextLevelFromToolData(r.ToolData),
-			InstructionsFiles:         ReadInstructionsFilesFromToolData(r.ToolData),
-			QueuedMessage:             ReadQueuedMessageFromToolData(r.ToolData),
-			PromptSuggestions:         ReadPromptSuggestionsFromToolData(r.ToolData),
-			WaitTimeout:               ReadWaitTimeoutFromToolData(r.ToolData),
-			IntendedSwitch:            ReadIntendedSwitchFromToolData(r.ToolData),
-			LimitVerdictResetAt:       ReadLimitVerdictResetFromToolData(r.ToolData),
-			ClaudeSessionIDUnverified: ReadClaudeSessionUnverifiedFromToolData(r.ToolData),
-			LastStartedAt:             ReadLastStartedAtFromToolData(r.ToolData),
-			GenericSessionID:          ReadGenericSessionIDFromToolData(r.ToolData),
-			GenericDetectedAt:         ReadGenericDetectedAtFromToolData(r.ToolData),
-			GenericSessionTool:        genericScopeTool(r.ToolData),
-			GenericSessionCommand:     genericScopeCommand(r.ToolData),
-			GenericSessionLocation:    genericScopeLocation(r.ToolData),
-			LastActivityAt:            ReadLastActivityAtFromToolData(r.ToolData),
-			HookLag:                   ReadHookLagFromToolData(r.ToolData),
-			DeepSeekTask:              ReadDeepSeekTaskFromToolData(r.ToolData),
-			HermesSessionID:           ReadHermesSessionIDFromToolData(r.ToolData),
-			HermesDetectedAt:          ReadHermesDetectedAtFromToolData(r.ToolData),
-			KimiSessionID:             ReadKimiSessionIDFromToolData(r.ToolData),
-			KimiDetectedAt:            ReadKimiDetectedAtFromToolData(r.ToolData),
-			AntigravitySessionID:      ReadAntigravitySessionIDFromToolData(r.ToolData),
-			AntigravityDetectedAt:     ReadAntigravityDetectedAtFromToolData(r.ToolData),
-			AntigravityForkParentID:   ReadAntigravityForkParentFromToolData(r.ToolData),
-			SupersededBy:              ReadCrossHarnessSupersededByFromToolData(r.ToolData),
-			Supersedes:                ReadCrossHarnessSupersedesFromToolData(r.ToolData),
-		}
+		data.Instances[i] = instanceDataFromRow(r)
 	}
 
 	// Convert groups
@@ -1986,6 +1780,8 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			hermesBoundAt:                instData.HermesDetectedAt,
 			KimiSessionID:                instData.KimiSessionID,
 			kimiBoundAt:                  instData.KimiDetectedAt,
+			DevinSessionID:               instData.DevinSessionID,
+			DevinDetectedAt:              instData.DevinDetectedAt,
 			SubcommandPassthrough:        instData.SubcommandPassthrough,
 			TrackCommandExit:             instData.TrackCommandExit,
 			PiSocketExported:             instData.PiSocketExported,

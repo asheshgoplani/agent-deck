@@ -467,9 +467,11 @@ func renderSearchResult(item *session.Instance, remote string, selected bool, wi
 	return resultItemStyle.Render(prefix + name + meta)
 }
 
-// searchOverlayWidth returns the responsive overlay width for a screen width.
+// searchOverlayWidth returns the responsive overlay width for a screen width:
+// 60 up to 80 columns, growing on a wider terminal (scaledDialogWidth) so a
+// result keeps its group and project on the row.
 func searchOverlayWidth(screenWidth int) int {
-	const preferred = 60
+	preferred := scaledDialogWidth(60, dialogMaxWidth, screenWidth)
 	if screenWidth > 0 && screenWidth < preferred+10 {
 		return max(screenWidth-10, 30)
 	}

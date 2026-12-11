@@ -524,7 +524,9 @@ func (d *AskDialog) View() string {
 		return ""
 	}
 	r := d.rec
-	dialogWidth := fitDialogWidth(84, 40, d.width)
+	// Grows on a terminal wider than 80 columns; the answer field is sized
+	// from it.
+	dialogWidth := fitDialogWidth(scaledDialogWidth(84, dialogMaxWidth, d.width), 40, d.width)
 	inner := dialogWidth - 6
 	san := func(s string, n int) string { return ask.SanitizeText(s, n) }
 

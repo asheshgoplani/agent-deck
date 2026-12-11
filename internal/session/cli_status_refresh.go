@@ -1,6 +1,7 @@
 package session
 
 import (
+	"sync"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -34,10 +35,10 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	// Warm the shared tmux caches so the title fast-path in GetStatus can
 	// read pane titles (braille spinner while Claude is working) without
 	// hitting a subprocess per instance. Both listings come from one tmux
-	// client (PrefetchListInventory's when the listing pass ran it).
+	// client (PrefetchListInventory's when the listing pass ran it); if the
+	// combined inventory falls back, warmTmuxCaches runs both concurrently.
 	tmux.PrefetchCacheWarmInventory()
-	tmux.RefreshExistingSessions()
-	tmux.RefreshPaneInfoCache()
+	warmTmuxCaches()
 	// Capture every live pane with one tmux client per socket instead of one
 	// `capture-pane` process per session: GetStatus and Substate then read
 	// the primed frame. This is the O(sessions) subprocess cost of every
@@ -51,8 +52,7 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	// them once more instead.
 	if time.Since(primeStarted) > cliStatusRewarmAfter {
 		tmux.PrefetchCacheWarmInventory()
-		tmux.RefreshExistingSessions()
-		tmux.RefreshPaneInfoCache()
+		warmTmuxCaches()
 	}
 
 	// Cold-load hook status files for every tool that emits lifecycle
@@ -105,4 +105,18 @@ func cliStatusTmuxSessions(instances []*Instance) []*tmux.Session {
 		}
 	}
 	return sessions
+}
+
+// warmTmuxCaches refreshes the session/window inventory and the pane-info
+// cache. They are separate tmux clients with no data dependency, so they run
+// together and a listing pays the slower round trip, not the sum.
+func warmTmuxCaches() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tmux.RefreshExistingSessions()
+	}()
+	tmux.RefreshPaneInfoCache()
+	wg.Wait()
 }

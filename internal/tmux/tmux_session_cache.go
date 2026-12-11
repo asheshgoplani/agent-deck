@@ -151,6 +151,8 @@ func RefreshSessionCache() {
 		sessionCacheTime = time.Time{}
 		sessionCacheListsDefault = false
 		sessionCacheMu.Unlock()
+		// A poller must not reuse a snapshot whose session cache is gone.
+		forgetPollSnapshot()
 		return
 	}
 

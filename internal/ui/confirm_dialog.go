@@ -1016,8 +1016,9 @@ func (c *ConfirmDialog) View() string {
 		buttons,
 	)
 
-	// Dialog box
-	dialogWidth := 50
+	// Dialog box: 50 wide up to 80 columns, growing with the terminal (capped
+	// lower than forms: it holds sentences) so a long name or path fits.
+	dialogWidth := scaledDialogWidth(50, dialogProseMaxWidth, c.width)
 	if c.width > 0 && c.width < dialogWidth+10 {
 		dialogWidth = c.width - 10
 	}

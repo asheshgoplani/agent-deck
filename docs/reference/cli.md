@@ -1413,7 +1413,10 @@ How it works:
   1. You are asked for a rating (1-5, n to never ask again, q to quit).
   2. On a valid rating you may add a short comment.
   3. BEFORE anything is sent, the CLI shows a disclosure block with:
-       - the public URL (https://github.com/asheshgoplani/agent-deck/discussions/600),
+       - where it goes: a new discussion of its own in the Feedback category
+         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),
+         (General until that category exists), so replies do not mail
+         everyone who ever left feedback,
        - that it posts via the `gh` CLI under your GitHub account,
        - your GitHub username (as seen by `gh api user -q .login`),
        - the exact body that will be posted.
@@ -1938,7 +1941,7 @@ Examples:
 Usage: agent-deck harness list [--json]
        agent-deck harness status <name> [--json]
 
-Registered harnesses (antigravity, claude, codex, gemini, hermes, kimi, opencode, pi) with:
+Registered harnesses (antigravity, claude, codex, devin, gemini, hermes, kimi, opencode, pi) with:
 installed, path, version, logged_in, accounts, hooks_installed, last_used, sessions,
 state (ready | not_logged_in | not_installed | limit_reached) and the official
 install_command, login_command and docs_url from the core table (internal/harness),
@@ -4789,6 +4792,8 @@ Options:
     	Output as JSON; on its own (no --wait/--stream/--draft/--no-wait) it delivers through the queue and returns a send_id
   -message-file string
     	Read the message from a file ('-' for stdin) instead of a positional argument; avoids shell quoting of long prompts
+  -message-sha256 string
+    	Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload
   -no-tag
     	Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)
   -no-wait

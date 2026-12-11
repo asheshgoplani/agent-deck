@@ -53,6 +53,15 @@ linters:
           - staticcheck
         path: _test\.go
         text: 'SA5011'
+      # github.com/charmbracelet/x/vt v0.1.2 marks the module deprecated in
+      # favour of charm.land/cvt. Until the embedded terminal moves to cvt,
+      # silence exactly that one SA1019 message in internal/ui (the only
+      # importer). Any other deprecation still fails lint. Drop this rule
+      # with the cvt migration.
+      - linters:
+          - staticcheck
+        path: ^internal/ui/
+        text: 'SA1019: "?github\.com/charmbracelet/x/vt"? is deprecated: use charm\.land/cvt instead'
       # forbidigo (os.Environ ban, #1163) applies to spawn paths. Test files,
       # the childenv chokepoint itself, and non-spawn helpers are exempt:
       #   - internal/childenv: the one allow-listed home for os.Environ()

@@ -224,13 +224,6 @@ type linkScanTarget struct {
 	id, tool, path string
 }
 
-// scanLiveSessionLinks scans the live sessions among instances. The
-// supported sessions with a transcript are picked first, and trace.db is
-// opened (and so created) only when there is at least one.
-func scanLiveSessionLinks(ctx context.Context, instances []*session.Instance, profileDir string) (int, int, error) {
-	return scanLinkTargets(ctx, liveLinkTargets(instances), profileDir)
-}
-
 // liveLinkTargets picks the live (not archived) sessions of a harness the
 // link scanner supports that have a transcript path.
 func liveLinkTargets(instances []*session.Instance) []linkScanTarget {

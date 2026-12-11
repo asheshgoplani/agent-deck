@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // startClaudeConfigDirEdit opens the text editor on the Claude config dir
@@ -45,5 +47,55 @@ func TestSettingsPanel_TextEdit_TypesNonASCIIRunes(t *testing.T) {
 
 	if want := "/home/u/éa Док"; panel.claudeConfigDir != want {
 		t.Fatalf("got %q, want %q", panel.claudeConfigDir, want)
+	}
+}
+
+// TestSettingsPanel_TextEdit_KeepsOldRules checks that moving the field to a
+// textinput kept what the hand-built buffer did: Enter saves, Esc drops the
+// edit, and Alt+letter chords and pastes type nothing.
+func TestSettingsPanel_TextEdit_KeepsOldRules(t *testing.T) {
+	const start = "/home/u/.claude"
+	cases := []struct {
+		name string
+		keys []tea.KeyMsg
+		want string
+	}{
+		{"enter saves typed text", []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("-x")}, {Type: tea.KeyEnter}}, start + "-x"},
+		{"esc drops typed text", []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("-x")}, {Type: tea.KeyEsc}}, start},
+		{"alt+letter types nothing", []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("x"), Alt: true}, {Type: tea.KeyEnter}}, start},
+		{"bracketed paste types nothing", []tea.KeyMsg{{Type: tea.KeyRunes, Runes: []rune("/p"), Paste: true}, {Type: tea.KeyEnter}}, start},
+		{"ctrl+v reads no clipboard", []tea.KeyMsg{{Type: tea.KeyCtrlV}, {Type: tea.KeyEnter}}, start},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			panel := startClaudeConfigDirEdit(t, start)
+			for _, k := range c.keys {
+				if _, cmd, _ := panel.Update(k); cmd != nil {
+					t.Errorf("%v returned a command; the field must not start any", k)
+				}
+			}
+			if panel.editingText {
+				t.Error("still editing after enter/esc")
+			}
+			if panel.claudeConfigDir != c.want {
+				t.Errorf("config dir = %q, want %q", panel.claudeConfigDir, c.want)
+			}
+		})
+	}
+}
+
+// TestSettingsPanel_TextEdit_ShowsCursorWhereItIs checks that the field draws
+// the text around the cursor after a word move, not always at the end.
+func TestSettingsPanel_TextEdit_ShowsCursorWhereItIs(t *testing.T) {
+	panel := startClaudeConfigDirEdit(t, "/home/u/my conf")
+	panel.Update(tea.KeyMsg{Type: tea.KeyCtrlLeft})
+	panel.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("X")})
+	view := ansi.Strip(panel.View())
+	if !strings.Contains(view, "[/home/u/my Xconf") {
+		t.Errorf("view does not show the edited value in brackets:\n%s", view)
+	}
+	panel.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if got, want := panel.claudeConfigDir, "/home/u/my Xconf"; got != want {
+		t.Errorf("config dir = %q, want %q", got, want)
 	}
 }

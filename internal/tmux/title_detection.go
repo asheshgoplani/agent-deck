@@ -375,6 +375,14 @@ func RefreshSessionAndPaneCaches() {
 		statusLog.Debug("session_pane_cache_subprocess_fallback")
 	}
 
+	// One batched client lists windows, panes and clients together, so the
+	// status sweep and the live-pipe reconciler can reuse this listing
+	// instead of starting their own (#3419 follow-up). It never reuses an
+	// older snapshot: this refresh must see the server as it is now.
+	if err := takePollSnapshot(time.Now(), pipeFailedOtherSocket); err != errPollSnapshotShape {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
@@ -393,6 +401,7 @@ func RefreshSessionAndPaneCaches() {
 	if err != nil {
 		statusLog.Debug("session_pane_cache_refresh_failed", "error", err)
 		invalidateSessionAndPaneCaches()
+		forgetPollSnapshot()
 		return
 	}
 
@@ -580,32 +589,6 @@ func AnalyzePaneTitle(title, _ string) TitleState {
 	}
 
 	return TitleStateUnknown
-}
-
-// CleanPaneTitle strips spinner/done-marker characters from a tmux pane title
-// and returns the task description. Returns "" for empty or generic tool titles
-// ("Claude Code", "Gemini CLI", "Codex CLI").
-//
-// This is the canonical implementation shared by internal/ui (TUI) and
-// internal/web (web server). Both packages import internal/tmux, so placing
-// the logic here avoids a circular dependency.
-func CleanPaneTitle(title string) string {
-	if title == "" {
-		return ""
-	}
-	// Strip known spinner/done-marker runes (·✳✽✶✻✢ and braille ⠋⠙⠹…).
-	cleaned := StripSpinnerRunes(title)
-	// Also strip any remaining Braille characters (U+2800-28FF) that Claude Code
-	// may use as spinner frames beyond the canonical set.
-	cleaned = strings.TrimLeftFunc(cleaned, func(r rune) bool {
-		return r >= 0x2800 && r <= 0x28FF
-	})
-	cleaned = strings.TrimSpace(cleaned)
-	switch cleaned {
-	case "", "Claude Code", "Gemini CLI", "Codex CLI":
-		return ""
-	}
-	return cleaned
 }
 
 // containsBrailleChar returns true if the string contains any Unicode Braille

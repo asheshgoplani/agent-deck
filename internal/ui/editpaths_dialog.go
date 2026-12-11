@@ -249,7 +249,7 @@ func (d *EditPathsDialog) Update(msg tea.Msg) (*EditPathsDialog, tea.Cmd) {
 			}
 			return d, nil
 
-		case "ctrl+w":
+		case "ctrl+w", "alt+backspace":
 			// Path-aware backward word delete; default bubbles behaviour
 			// wipes the whole field for spaceless paths. Issue #896.
 			deleteWordBackwardPath(&d.pathInput)
@@ -340,7 +340,9 @@ func (d *EditPathsDialog) View() string {
 	activeLabelStyle := lipgloss.NewStyle().Foreground(ColorCyan).Bold(true)
 	dimStyle := lipgloss.NewStyle().Foreground(ColorComment)
 
-	dialogWidth := 60
+	// 60 up to 80 columns, wider on a wider terminal so long repo paths
+	// are not cut; the path field is sized from it.
+	dialogWidth := scaledDialogWidth(60, dialogMaxWidth, d.width)
 	if d.width > 0 && d.width < dialogWidth+10 {
 		dialogWidth = d.width - 10
 		if dialogWidth < 40 {

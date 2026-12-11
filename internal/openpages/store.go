@@ -248,18 +248,6 @@ func LastExisting(profile, sessionID string) (Page, error) {
 	return Page{}, ErrNotFound
 }
 
-// Last returns the newest page of a session.
-func Last(profile, sessionID string) (Page, error) {
-	pages, err := List(profile, sessionID)
-	if err != nil {
-		return Page{}, err
-	}
-	if len(pages) == 0 {
-		return Page{}, ErrNotFound
-	}
-	return pages[0], nil
-}
-
 func readSession(dir, sessionID string) ([]Page, error) {
 	f, err := os.OpenFile(filepath.Join(dir, sessionID+".json"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
