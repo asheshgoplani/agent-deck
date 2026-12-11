@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -591,5 +593,51 @@ func TestSessionSendRefusesWhenTheQueueCannotBeCounted(t *testing.T) {
 	}
 	if n := len(env.records(t)); n != 1 {
 		t.Fatalf("records=%d want 1", n)
+	}
+}
+
+// The other tests stub chatSendBudget. This one keeps the real gate and
+// spends past an enforced daily limit, so the route is shown to run
+// session.WakeBudget.
+func TestSessionSendRefusesAgainstARealEnforcedBudget(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	cfgDir := filepath.Join(home, "config", "agent-deck")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("[costs.budgets]\nenforce = true\ndaily_limit = 1.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+
+	realBudget := chatSendBudget
+	env := newSendTestServer(t, Config{WebMutations: true, ChatSend: true}, true)
+	chatSendBudget = realBudget
+
+	storage, err := session.NewStorageWithProfile("_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := costs.NewStore(storage.GetDB().DB()).WriteCostEvent(costs.CostEvent{
+		ID: "ev-" + env.id, SessionID: env.id, Timestamp: time.Now(), Model: "claude-test",
+		InputTokens: 1000, CostMicrodollars: 5_000_000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"})
+	if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), `"`+ErrCodeBudgetExceeded+`"`) ||
+		!strings.Contains(rr.Body.String(), "daily global limit exceeded") {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if n := len(env.records(t)); n != 0 {
+		t.Fatalf("an over-budget send queued %d records", n)
 	}
 }
