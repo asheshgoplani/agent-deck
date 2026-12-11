@@ -47,6 +47,14 @@ func SyncFromTranscripts(store *Store, pricer *Pricer, sessions []SyncSession) S
 		result.Errors = append(result.Errors, fmt.Sprintf("get home dir: %v", err))
 		return result
 	}
+	// Sessions of an account slot keep their transcripts in that slot's
+	// config dir (~/.claude-<slot>, CLAUDE_CONFIG_DIR), not in ~/.claude:
+	// looking only in ~/.claude found none of them.
+	configured := []string{claudeDir}
+	if env := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); env != "" {
+		configured = append(configured, env)
+	}
+	roots := DiscoverClaudeRoots(filepath.Dir(claudeDir), configured)
 
 	importer := NewUsageImporter(store, pricer)
 	for _, sess := range sessions {
@@ -54,13 +62,18 @@ func SyncFromTranscripts(store *Store, pricer *Pricer, sessions []SyncSession) S
 			continue
 		}
 
-		result.SessionsScanned++
-
-		// Derive transcript path: ~/.claude/projects/<slugified-path>/<session-id>.jsonl
+		// ~/<config dir>/projects/<slugified-path>/<session-id>.jsonl
 		sluggedPath := slugifyProjectPath(sess.ProjectPath)
-		transcriptPath := filepath.Join(claudeDir, "projects", sluggedPath, sess.ClaudeSessionID+".jsonl")
-
-		if _, err := os.Stat(transcriptPath); os.IsNotExist(err) {
+		transcriptPath := ""
+		for _, root := range roots {
+			p := filepath.Join(root.Dir, "projects", sluggedPath, sess.ClaudeSessionID+".jsonl")
+			if _, err := os.Stat(p); err == nil {
+				transcriptPath = p
+				break
+			}
+		}
+		result.SessionsScanned++
+		if transcriptPath == "" {
 			continue
 		}
 
@@ -152,9 +165,21 @@ func (u *UsageImporter) Import(instanceID string, events []reader.Usage) (import
 			CacheReadTokens:  ev.CacheR,
 			CacheWriteTokens: ev.CacheW,
 			CostMicrodollars: u.pricer.ComputeCost(ev.Model, ev.In, ev.Out, ev.CacheR, ev.CacheW),
+			MessageID:        ev.MessageID,
+			HarnessSessionID: ev.SessionID,
+			ProjectPath:      ev.CWD,
+			Source:           "transcript",
 		}
-		if err := u.store.WriteCostEvent(costEvent); err != nil {
+		// A transcript scan of every account may already hold this message
+		// under its own id: keep that row instead of failing on message_id.
+		wrote, err := u.store.UpsertUsageTx(nil, costEvent)
+		if err != nil {
 			errs = append(errs, fmt.Sprintf("write event: %v", err))
+			continue
+		}
+		if !wrote {
+			skipped++
+			u.existing[dedupKey] = true
 			continue
 		}
 		u.existing[dedupKey] = true

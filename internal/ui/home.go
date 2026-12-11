@@ -586,6 +586,11 @@ type Home struct {
 	// Optional in-memory web menu data sink for web mode.
 	webMenuData   *menudata.MemoryMenuData
 	webMenuDataMu sync.RWMutex
+	// webSentPrompts is each session's LatestPrompt as publishWebSessionStates
+	// last sent it, so a status pass that changed only a prompt still
+	// publishes (webLatestPromptsChanged). Guarded by webSentPromptsMu.
+	webSentPrompts   map[string]string
+	webSentPromptsMu sync.Mutex
 
 	// System theme watcher (active when theme="system"; nil otherwise)
 	themeWatcher *ThemeWatcher
@@ -817,6 +822,11 @@ type Home struct {
 	// moving the cursor to it (config.toml [ui] attach_on_create). Default
 	// false: today's select-only behavior. See sessionCreatedMsg handling.
 	attachOnCreate bool
+
+	// searchRemoteSessions adds remote sessions to the `/` search (config.toml
+	// [ui] search_remote_sessions, default false). Read at startup and again
+	// when the settings panel saves.
+	searchRemoteSessions bool
 
 	// viewModeOpts tunes the `t` view-mode partition from config.toml [ui]
 	// (active_includes_idle, #2452). Zero value: today's split.
@@ -1717,6 +1727,15 @@ func (h *Home) beginAttachReturnGrace(now time.Time) {
 	h.navigationHotUntil.Store(now.Add(attachReturnHotDuration).UnixNano())
 }
 
+// attachReturnTerminalCmds is what every message that brings the TUI back
+// from an attach returns, extra commands included: tmux detach-client resets
+// mouse reporting, and SIGWINCH through nested SSH is late or lost (#936), so
+// the size is polled. Legacy keyboard reporting is restored earlier, in the
+// exec callback (restoreKeyboardAfterExec), so no handler can skip it.
+func attachReturnTerminalCmds(extra ...tea.Cmd) tea.Cmd {
+	return tea.Batch(append([]tea.Cmd{tea.EnableMouseCellMotion, tea.WindowSize()}, extra...)...)
+}
+
 // Status-sweep cadence (issue #1366). The sweep normally runs every
 // baseStatusInterval. When a sweep overruns that interval — which happens at
 // large session counts when the tmux control-mode pipe is unavailable/degraded
@@ -2111,9 +2130,13 @@ func (h *Home) backgroundStatusUpdate() {
 		}
 	}
 
-	// Invalidate cache if status changed
+	// Invalidate cache if status changed. A pass that changed only a latest
+	// prompt (the session stays running under fresh hooks) publishes too, or
+	// the web keeps the old prompt until the next full rebuild.
 	if statusChanged.Load() {
 		h.cachedStatusCounts.valid.Store(false)
+		h.publishWebSessionStates(instances)
+	} else if h.webLatestPromptsChanged(instances) {
 		h.publishWebSessionStates(instances)
 	}
 	h.refreshSessionRenderSnapshot(instances)
@@ -2822,7 +2845,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			h.search.SetItems(h.instances)
+			h.refreshSearchItems()
 
 			// Re-apply pending title changes that were lost during reload.
 			// This happens when a rename's save was skipped (isReloading=true)
@@ -3025,7 +3048,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Add to existing group tree instead of rebuilding
 			h.groupTree.AddSession(msg.instance)
 			h.rebuildFlatItems()
-			h.search.SetItems(h.instances)
+			h.refreshSearchItems()
 
 			// Auto-select the new session
 			for i, item := range h.flatItems {
@@ -3128,7 +3151,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Add to existing group tree instead of rebuilding
 			h.groupTree.AddSession(msg.instance)
 			h.rebuildFlatItems()
-			h.search.SetItems(h.instances)
+			h.refreshSearchItems()
 
 			// Auto-select the forked session
 			for i, item := range h.flatItems {
@@ -3224,7 +3247,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		h.rebuildFlatItems()
 		// Update search items
-		h.search.SetItems(h.instances)
+		h.refreshSearchItems()
 		// Undoable: record the pending sweep before the row goes, so a crash
 		// after the delete still leaves it for the startup reconcile.
 		if deletedInstance != nil {
@@ -3354,7 +3377,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Add to group tree and rebuild
 		h.groupTree.AddSession(msg.instance)
 		h.rebuildFlatItems()
-		h.search.SetItems(h.instances)
+		h.refreshSearchItems()
 
 		// Move cursor to restored session
 		for i, item := range h.flatItems {
@@ -3803,7 +3826,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 		h.dropRemoteSession(msg.remoteName, msg.sessionID)
-		h.setError(fmt.Errorf("removed '%s' from the registry on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "remove", msg.sessionID)))
+		h.setNotice("removed '%s' from the registry on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "remove", msg.sessionID))
 		return h, h.fetchRemoteSessions
 
 	case remoteSessionClosedMsg:
@@ -3913,7 +3936,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.pendingRemoteCreate = &pending
 		h.confirmDialog.ShowCreateRemoteDirectory(msg.remoteName, msg.opts.Path)
 		h.beginAttachReturnGrace(time.Now())
-		return h, tea.Batch(tea.EnableMouseCellMotion, RestoreLegacyKeyboardCmd(os.Stdout), tea.WindowSize())
+		return h, attachReturnTerminalCmds()
 
 	case remoteSessionCreatedMsg:
 		if msg.err != nil {
@@ -3934,14 +3957,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// create+attach. Mirror the statusUpdateMsg attach-return cleanup so
 		// detaching from a newly created remote session leaves the terminal in
 		// the same state as detaching from an existing one: re-enable mouse
-		// reporting, restore legacy keyboard mode, force a resize, and schedule
-		// the delayed repaint (see the statusUpdateMsg case for the rationale).
+		// reporting, force a resize, and schedule the delayed repaint (see the
+		// statusUpdateMsg case for the rationale).
 		h.beginAttachReturnGrace(time.Now())
-		return h, tea.Batch(
+		return h, attachReturnTerminalCmds(
 			h.fetchRemoteSessions,
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
 
@@ -4305,6 +4325,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			os.Setenv("COLORFGBG", "0;15")
 		}
 		InitTheme(theme)
+		h.restylePlaceholders()
 		h.propagateThemeToSessions()
 		// IMPORTANT: Re-issue listener to keep watching for theme changes.
 		// Without this, the watcher silently disconnects.
@@ -4409,8 +4430,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if reloading {
 			// syncCmd still has to run: the inline refresh it replaced happened
 			// before this early return, so dropping it here would leave the row we
-			// just detached from unreconciled.
-			return h, tea.Batch(tea.EnableMouseCellMotion, syncCmd)
+			// just detached from unreconciled. The terminal cleanup has to run
+			// too: this is still a return from an attach.
+			return h, attachReturnTerminalCmds(syncCmd)
 		}
 
 		h.followAttachReturnCwd(msg)
@@ -4421,19 +4443,15 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// We'll let the next tickMsg handle background save if needed.
 
 		// Re-enable mouse mode after returning from tea.Exec (tmux detach-client
-		// resets mouse reporting), restore legacy keyboard reporting (tmux's
-		// extended-keys setting leaves Kitty/modifyOtherKeys on the outer terminal;
-		// see RestoreLegacyKeyboardCmd for the full rationale), force-poll
-		// terminal dimensions (#936: SIGWINCH propagation through nested SSH is
+		// resets mouse reporting), force-poll terminal dimensions (#936: SIGWINCH propagation through nested SSH is
 		// late or lost — a host-terminal Cmd++ zoom during attach would otherwise
 		// land us back in the menu with stale pre-zoom column counts, making the
 		// input line render above the real viewport bottom and run off the
 		// right edge), and schedule a delayed repaint for any pane-title/content
 		// cache changes that settle just after tmux restores the outer client.
-		return h, tea.Batch(
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
+		// Legacy keyboard reporting was already restored in the exec callback
+		// (restoreKeyboardAfterExec).
+		return h, attachReturnTerminalCmds(
 			syncCmd,
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
@@ -4461,10 +4479,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// an O(fleet) tmux stall, and the stale value is a secondary hint, never a
 		// status.
 		h.openSessionSwitcher(msg.fromSessionID, true)
-		return h, tea.Batch(
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
+		return h, attachReturnTerminalCmds(
 			syncCmd,
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
@@ -4484,13 +4499,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			attachedWorkDir:   msg.attachedWorkDir,
 		})
 		captureCmd := h.openScrollbackPager(msg.fromSessionID)
-		return h, tea.Batch(
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
-			syncCmd,
-			captureCmd,
-		)
+		return h, attachReturnTerminalCmds(syncCmd, captureCmd)
 
 	case contextReportMsg:
 		// Cache first, then install: a result that arrives after the user closed
@@ -4821,7 +4830,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.groupTree.RemoveSession(inst)
 		}
 		h.rebuildFlatItems()
-		h.search.SetItems(h.instances)
+		h.refreshSearchItems()
 
 		// Delete from database and save
 		cleanup, err := h.storage.DeleteInstanceDeferredCleanup(msg.sessionID)
@@ -5337,6 +5346,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				h.showSessionTimestamps = config.Display.ShowSessionTimestamps
 				h.showPaneTitles = config.Display.ShowPaneTitles
 				h.hiddenToolBadge = hiddenToolBadgeFor(config)
+				h.searchRemoteSessions = config.UI.GetSearchRemoteSessions()
 				h.setAccountSlotsConfigured(len(session.ConfiguredAccountNames(config)) > 0)
 				h.applySavedLayoutSettings(config.UI)
 				h.rebuildFlatItemsPreservingSelection(h.captureSelectedItemIdentity())
@@ -5345,6 +5355,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 				h.stopThemeWatcher()
 				resolvedTheme := session.ResolveTheme()
 				InitTheme(resolvedTheme)
+				h.restylePlaceholders()
 				h.propagateThemeToSessions()
 				var themeCmd tea.Cmd
 				if config.Theme == "system" {
@@ -6255,7 +6266,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 
 	case "m":
-		// MCP Manager — Claude, Gemini, and Cursor Agent CLI
+		// MCP Manager — Claude, Codex, Gemini, Cursor Agent CLI, and OpenCode
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
 			if item.Type == session.ItemTypeSession && item.Session != nil {
@@ -6266,6 +6277,11 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				h.mcpDialog.SetSize(h.width, h.height)
 				if err := h.mcpDialog.Show(item.Session.ProjectPath, item.Session.ID, item.Session.Tool); err != nil {
 					h.setError(err)
+				} else if session.CanonicalToolName(item.Session.Tool) == "opencode" {
+					// The session's writers keep OpenCode v2's native
+					// mcp.servers format, which the tool-level writers
+					// cannot detect on their own (#3457).
+					h.mcpDialog.SetWriters(item.Session.WriteLocalMCPConfig, item.Session.WriteGlobalMCPConfig)
 				}
 			} else {
 				h.explainKeyNeedsSession("MCP manager")
@@ -6543,8 +6559,8 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// The quick local title filter; Tab from it reaches Recall, and G
 		// opens Recall directly.
 		h.search.SetScopedGroup("")
-		h.search.SetItems(h.instances)
 		h.search.Show()
+		h.refreshSearchItems()
 		return h, nil
 
 	case "?":
@@ -7441,7 +7457,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return h, nil
 		}
 		h.showCostDashboard = true
-		h.costDashboard = newCostDashboard(h.costStore, h.width, h.height)
+		h.costDashboard = newCostDashboardPriced(h.costStore, h.costPricer, h.width, h.height)
 		return h, nil
 
 	case FilterKeyError, "shift+7":
@@ -8454,7 +8470,8 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 			}
 		}
 		// Routed as the remote message so the terminal cleanup after
-		// tea.Exec (mouse, keyboard mode, resize) runs on failure too.
+		// tea.Exec (mouse, resize) runs on failure too; the keyboard mode is
+		// restored in the exec callback (restoreKeyboardAfterExec).
 		return remoteSessionCreatedMsg{err: fmt.Errorf("on %s: %w", remoteName, err)}
 	}
 	if createdID == "" {
@@ -8859,7 +8876,7 @@ func (h *Home) renderSessionItem(
 	if inst.IsSSH() {
 		host := inst.SSHHost
 		host = truncateDisplay(host, 20, "...")
-		sshStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // yellow
+		sshStyle := lipgloss.NewStyle().Foreground(ColorYellow)
 		if selected {
 			sshStyle = SessionStatusSelStyle
 		}

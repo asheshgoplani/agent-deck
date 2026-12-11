@@ -234,6 +234,8 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
     - [`skill source add`](#agent-deck-skill-source-add)
     - [`skill source list`](#agent-deck-skill-source-list)
     - [`skill source remove`](#agent-deck-skill-source-remove)
+- [`stats`](#agent-deck-stats)
+  - [`stats collect`](#agent-deck-stats-collect)
 - [`status`](#agent-deck-status)
 - [`switch`](#agent-deck-switch)
 - [`system`](#agent-deck-system)
@@ -368,6 +370,7 @@ Commands:
   events           Follow, publish and count events: events follow|stats|publish [--jsonl]
   feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed
   costs            Spend per session and day: costs summary [--json]
+  stats            Every session at a glance: status, tokens, cost, limits, security, errors [<view>] [--json]
   hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]
   whats-new        What changed since the version you last saw, your fixed reports first
   telemetry        Opt-in anonymous usage reports: status|enable|disable|preview|show-last|reset-id (see TELEMETRY.md)
@@ -1288,7 +1291,7 @@ or, with --url, over HTTP (POST <url>/mcp). Prints ok and the session count.
 ## agent-deck costs
 
 ```text
-Usage: agent-deck costs <sync|summary|recompute|daily|sessions|models|groups|budgets>
+Usage: agent-deck costs <sync|summary|projects|accounts|recompute|daily|sessions|models|groups|budgets>
 ```
 
 ## agent-deck cursor-hooks
@@ -5576,6 +5579,88 @@ Usage of skill source remove:
   -q	Minimal output (short)
   -quiet
     	Minimal output
+```
+
+## agent-deck stats
+
+```text
+Usage: agent-deck stats [sessions|costs|status|security|harnesses|errors] [flags]
+       agent-deck stats collect [--print]
+       agent-deck stats --fleet [--from DIR] [--json|--markdown]
+
+One read-only view of every session in this profile: its status and how
+long it has been in it, what it is working on (title, task description,
+substate, branch; never prompt text), tokens and estimated cost today and
+over 7 days, plan limit % per account, time in each status today when
+status history exists, PR links and error kinds. Local data only: state.db
+and trace.db (both opened read-only) and the quota cache. The status is
+live, as "agent-deck status" resolves it (tmux is only queried). No
+network. Unknown usage prints n/a, never 0 or $0; so does a signal the
+session's harness cannot report. An UNSAFE block heads the default view
+when a new high security signal is active.
+
+Views:
+  sessions   one line per session, sorted by status then last activity (default)
+  costs      tokens and estimated cost per project path, account and tool
+  status     sessions per status, and time in each status today
+  security   probe the host now (SSH logins and keys, listening ports, secret file modes) and show what is new
+  harnesses  what each harness can report (capture coverage), with session counts
+  errors     per-session error kinds and PR/issue/review links
+
+Only "stats security" and "stats collect" probe and write (trace.db, and
+for collect the snapshot); every view reads what the last run stored.
+
+  collect    probe, scan transcripts for links and errors, prune, and write
+             the scrubbed <profile>/obs/snapshot.json (see stats collect --help)
+  --fleet    every box at once: this profile merged with the snapshots in
+             <profile>/obs/fleet (or --from DIR), each box's age, stale boxes
+             (older than 30m) flagged, tokens and cost summed, unsafe first.
+             Local files only, never SSH or network.
+
+Flags:
+  --json             the full agent-deck.stats/v1 record as JSON (same for every view)
+  --markdown         Markdown tables instead of the text table
+  --tool <list>      only these tools (comma-separated)
+  --group <list>     only these groups and their subgroups (comma-separated)
+  --account <list>   only these accounts (comma-separated)
+  --status <list>    only these statuses (comma-separated)
+  --all              include archived sessions
+  --since <dur>      only sessions active within this duration (30m, 24h, 7d)
+  --fleet            the fleet view instead of this profile's sessions
+  --from <dir>       with --fleet: read box snapshots from this directory
+
+Reference: docs/reference/stats.md, docs/reference/obs-fleet.md.
+Guide: docs/guide/observability.md.
+```
+
+## agent-deck stats collect
+
+```text
+Usage: agent-deck stats collect [--print]
+
+One idempotent collector run for this profile, for the fleet view:
+
+  1. probes the host security signals (as "stats security") and stores them
+  2. scans the transcripts of live Claude and Codex sessions for PR/issue/
+     review links and error kinds (read-only, inside the tool's transcript
+     roots)
+     (skipped, without opening trace.db, when no live session has such a
+     transcript; step 1 always runs and creates trace.db 0600 if needed)
+  3. prunes old observability rows ([observability] retention keys)
+  4. writes <profile>/obs/snapshot.json (0600, written atomically): the
+     agent-deck.snapshot/v1 record, numbers and metadata only
+
+The snapshot never carries prompt text, transcript lines or paths, file
+contents, env values or key material, and never a title, "working on",
+description, group, branch or substate. Project paths are reduced to
+"~/<last two segments>" under your home and "(outside-home)" elsewhere.
+Every field is checked against a strict allow-list before the file is
+written. No network: an ops collector copies the file off the box.
+
+Flags:
+  --print   also write the snapshot JSON to stdout (nothing else on stdout)
+
+Run it from a timer every 10 minutes: docs/reference/obs-fleet.md.
 ```
 
 ## agent-deck status

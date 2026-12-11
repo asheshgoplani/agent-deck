@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.44] - 2026-12-06
+
+### Highlights
+
+- See every session in one place: `agent-deck stats` shows what each session is doing, how long it has been in its state, what it cost today and this week, and how close each account is to its limits. Read-only, local data only, never prompt text (see New features).
+- One view across all your machines: `agent-deck stats collect` writes a small scrubbed snapshot on each box, and `agent-deck stats --fleet` merges the snapshots you copy over into one table, with risky security signals on top (see New features).
+- Costs are recorded again: tokens from every Claude account's transcripts are counted, and `costs projects` and `costs accounts` show where they went (see Fixes).
+- Machines update themselves even when GitHub's limit for anonymous checks is used up: a refused check is retried after the limit resets instead of an hour later (see Fixes).
+- The web server starts far fewer tmux processes on a large quiet fleet (about 1 per second at 57 sessions, was 7 to 13) (thanks @bautrey for the report) (see Performance).
+
+### Upgrade notes
+
+- The state database gets a new `status_history` table the first time v1.16.44 opens it; nothing else changes and v1.16.43 still reads the file. History older than 30 days is pruned when agent-deck starts. Set `[observability] status_history_days` (a negative value keeps everything).
+- The TUI and `agent-deck web` now sync costs every 30 minutes. Set `[costs] sync_interval_minutes = 0` to turn this off.
+- `agent-deck stats security` and `agent-deck stats collect` read host security metadata (logins, failed ssh logins per hour, authorized key fingerprints, listening ports, file modes of secret files). They never store addresses, file contents or key material. Nothing runs them unless you do, or set up a timer for `stats collect`.
+
+### New features
+
+- `agent-deck stats`: one read-only view of every session: status and time in it, what it works on (title, description, substate, branch; never prompt text), tokens and estimated cost today and over 7 days, plan limit % per account. Views: `sessions`, `costs`, `status`, `security`, `harnesses`, `errors`; filters `--tool`, `--group`, `--account`, `--status`, `--all`, `--since`; `--json` and `--markdown` (#3449, #3452).
+- Status history: every status change is recorded, so `stats status` shows the time each session spent in each state today (#3450).
+- PR, issue and review links and error kinds (API error, rate limit, auth, tool error) per session, read from Claude, Codex and Pi transcripts without storing any transcript text (#3446).
+- Security signals: `stats security` probes the host and lists what is new since the first run; a new high-severity signal shows as UNSAFE at the top of `stats` (#3448, #3452).
+- Capture coverage: `stats harnesses` shows what each agent can report, and unknown values print n/a instead of 0 (#3447).
+- Fleet view: `stats collect [--print]` writes `<profile>/obs/snapshot.json` (0600, scrubbed); `stats --fleet [--from DIR]` merges the snapshots of every box, flags boxes older than 30 minutes and sums tokens and cost. agent-deck never uses ssh or the network for this; you copy the files (#3453). Guide: `docs/reference/obs-fleet.md`.
+- `GET /api/stats` on the web server returns the same scrubbed record as `stats --json`, with the same sign-in as the costs API (#3452).
+- Retention for the new data, with `[observability]` keys `status_history_days`, `security_days`, `links_days`, `trace_days` and `security_alert_hours` (#3452).
+
+### Fixes
+
+- Costs: `costs sync` reads every Claude config folder (account slots too), workflow agent transcripts and Stop-hook files written while no TUI ran, so `costs summary` no longer shows $0. New `costs projects` and `costs accounts`. Current models are priced; `costs projects`, `costs accounts` and `stats` mark tokens of an unpriced model as unpriced (#3438).
+- Updates: a check refused by GitHub's rate limit is retried briefly in place, and a missed release nudge is retried after the limit resets, so a machine updates within minutes instead of up to an hour later. The release list is revalidated instead of downloaded again. The GitHub token is only sent to api.github.com, and a token saved with `agent-deck secret set GITHUB_TOKEN` is used by background services (#3444).
+- TUI: storage changes that only update a status are applied in place instead of reloading every session, and overlapping reloads are merged, so the list no longer misses a change (#3425).
+- OpenCode: `mcp attached` lists OpenCode's servers, `mcp attach --global` keeps servers already attached, and the MCP manager (`m`) reads and writes OpenCode's own config files instead of Claude's (#3461, thanks @ryan-saffer for the report).
+- Custom tools from `[tools.*]` start with `AGENTDECK_INSTANCE_ID`, `AGENTDECK_TITLE`, `AGENTDECK_TOOL` and `AGENTDECK_PROFILE` in their environment, also after a restart (#3455, thanks @JonathanTorresHerrera for the report).
+- The latest-prompt preview of a hook-driven Claude session (and Gemini's) stays current instead of showing an old prompt (#3445, thanks @ckjeter for the report).
+- macOS: the TUI no longer fills with "MallocStackLogging: can't turn off malloc stack logging" lines (#3443, thanks @nullifyr for the report).
+- TUI: in the group dialog, path suggestions open below the Default Path row instead of covering it (#3442, thanks @AleBles for the report and the approach).
+- MCP pool: a process exit is logged before the server counts as stopped, which removes a data race (#3439).
+
+### Performance
+
+- `agent-deck web` reads tmux with one batched call per tick and backs off rechecks of quiet sessions, while status changes still show on the next tick: about 1 tmux launch per second at 57 quiet sessions, down from 7 to 13 (#3421, thanks @bautrey for the report).
+
+### Docs and site
+
+- The README, install guide, FAQ and agent-deck.com tell Windows users to run the installer inside WSL, not in PowerShell or Command Prompt (#3441, thanks @yashvatsdev for the report).
+- New observability guide and references: `docs/guide/observability.md`, `docs/reference/stats.md`, `docs/reference/obs-fleet.md` (#3449, #3452, #3453).
+
+### Known issues
+
+- `agent-deck stats` shows the status stored in the database. When only `agent-deck web --no-tui` runs, that can lag behind the live status in the web UI (for example "starting" instead of "waiting").
+- `stats security` can flag agent-deck's own state files, created with mode 0644, as a new risky file mode, and it shows authorized key fingerprints as `SHA256:[redacted]`.
+- `costs summary` still shows $0.00 for a model that has no price yet; `costs projects` and `costs accounts` mark it as unpriced.
+- `stats costs` cuts long project paths in the text view; `--json` has the full path.
+
 ## [1.16.43] - 2026-12-06
 
 ### Highlights

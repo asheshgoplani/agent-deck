@@ -39,6 +39,8 @@ func TestRegression_Issue1150_ReleaseFetchesAuthenticate(t *testing.T) {
 	origURL := apiBaseURL
 	apiBaseURL = srv.URL
 	t.Cleanup(func() { apiBaseURL = origURL })
+	// The token goes only to api.github.com; opt this fake server in.
+	allowTokenFor(t, srv)
 
 	fetches := []struct {
 		name  string

@@ -183,7 +183,8 @@ func copilotSessionHasConversationData(sessionID string) bool {
 // buildCopilotCommand builds the copilot CLI command for an Instance.
 // Handles new sessions, resume, model selection, and auto-approve mode.
 func buildCopilotCommand(i *Instance) string {
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	// Determine model flag
 	modelFlag := ""

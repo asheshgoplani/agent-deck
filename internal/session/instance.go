@@ -461,10 +461,23 @@ type Instance struct {
 	// changes rendering for users who don't set it.
 	Color string `json:"color,omitempty"`
 
-	// JSONL tail-read cache: skip re-reading if file hasn't grown
-	lastJSONLSize int64
+	// JSONL tail-read cache: skip re-reading if the file is unchanged
+	// (same file, size and modification time as lastJSONLInfo, the same
+	// lastJSONLMark bytes and the same prompt line).
+	lastJSONLInfo os.FileInfo
 	lastJSONLPath string
 	cachedPrompt  string
+	// lastJSONLScanned is the offset just past the last complete transcript
+	// line readJSONLTail has searched; the next read starts there.
+	lastJSONLScanned int64
+	// lastJSONLMark holds the bytes just before lastJSONLScanned; if they
+	// change, the transcript was rewritten rather than appended to.
+	lastJSONLMark []byte
+	// lastJSONLPromptLine is where cachedPrompt's line is, and
+	// lastJSONLPromptSum a hash of its bytes; if they change, the transcript
+	// was rewritten.
+	lastJSONLPromptLine claudeLineSpan
+	lastJSONLPromptSum  []byte
 
 	// Docker sandbox support.
 	Sandbox          *SandboxConfig `json:"sandbox,omitempty"`
@@ -1197,6 +1210,16 @@ func (inst *Instance) SetStatusThreadSafe(s Status) {
 	inst.mu.Lock()
 	inst.Status = s
 	inst.mu.Unlock()
+}
+
+// GetLatestPromptThreadSafe returns LatestPrompt under the instance lock: the
+// status pass writes it from the transcript while the TUI publishes it to the
+// web.
+func (inst *Instance) GetLatestPromptThreadSafe() string {
+	inst.mu.RLock()
+	p := inst.LatestPrompt
+	inst.mu.RUnlock()
+	return p
 }
 
 // GetToolThreadSafe returns the configured launch tool with read-lock protection.
@@ -2869,22 +2892,12 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.Status = StatusError
 		}
 		i.applyHookSessionIDLocked()
-		// Keep Antigravity conversation ID discovery alive even when fresh hooks
-		// take the fast path, so resume/fork bindings are not starved while the
-		// session is actively emitting hooks (#3416).
-		if syncMetadata && pass.IsAntigravityCompatible(i.Tool) && (i.Status == StatusRunning || i.Status == StatusWaiting) {
-			interval := 2 * time.Second
-			if i.AntigravitySessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-			if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
-				i.lastSessionMetaSync = time.Now()
-				i.mu.Unlock()
-				i.UpdateAntigravitySession()
-				i.mu.Lock()
-				if i.Status == StatusStopped {
-					return nil
-				}
+		// Fresh hooks must not starve the metadata the pane path syncs: the
+		// latest-prompt preview and Gemini analytics (#3406), Antigravity
+		// conversation discovery (#3416).
+		if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
+			if stopped := i.syncHookFastPathMetadataLocked(pass); stopped {
+				return nil
 			}
 		}
 		// A1: For Hermes, run the gateway reachability check even on the fast path.
@@ -3168,26 +3181,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// This path can perform filesystem and tmux env reads while i.mu is held, so
 	// rate-limit it to reduce intermittent render/key handling stalls under load.
 	if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
-		interval := 2 * time.Second
-		// Bootstrap unknown IDs faster for newly-started sessions.
-		switch {
-		case pass.IsClaudeCompatible(i.Tool):
-			if i.ClaudeSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case i.Tool == "gemini":
-			if i.GeminiSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case i.Tool == "antigravity":
-			if i.AntigravitySessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case pass.IsCodexCompatible(i.Tool):
-			if i.CodexSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		}
+		interval := i.sessionMetaSyncIntervalLocked(pass.IsClaudeCompatible(i.Tool), i.Tool == "gemini",
+			i.Tool == "antigravity", pass.IsCodexCompatible(i.Tool))
 		if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
 			i.lastSessionMetaSync = time.Now()
 
@@ -3228,6 +3223,69 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	}
 
 	return nil
+}
+
+// sessionMetaSyncIntervalLocked is the rate limit of the metadata sync, shared
+// by the pane path and the hook fast path so both poll alike: 500ms while the
+// session ID of the tool's kind is still unknown (to bind a newly started
+// session quickly), 2s otherwise. A tool of more than one kind is rated by the
+// first one in the order Claude, Gemini, Antigravity, Codex. Caller holds i.mu.
+func (i *Instance) sessionMetaSyncIntervalLocked(claude, gemini, antigravity, codex bool) time.Duration {
+	var bound bool
+	switch {
+	case claude:
+		bound = i.ClaudeSessionID != ""
+	case gemini:
+		bound = i.GeminiSessionID != ""
+	case antigravity:
+		bound = i.AntigravitySessionID != ""
+	case codex:
+		bound = i.CodexSessionID != ""
+	default:
+		return 2 * time.Second
+	}
+	if bound {
+		return 2 * time.Second
+	}
+	return 500 * time.Millisecond
+}
+
+// syncHookFastPathMetadataLocked is the metadata sync for a status the hook
+// fast path decided, rate limited like the pane path's sync. The hook already
+// bound the session ID (applyHookSessionIDLocked), so Claude and Gemini only
+// refresh what is read from their transcripts: the latest prompt and Gemini's
+// analytics. Without this a session that keeps emitting hooks kept the
+// preview from before hooks took over (#3406). Antigravity still needs its
+// conversation discovery here (#3416). A tool of more than one kind gets the
+// refresh of each. Caller holds i.mu; it reports true when a concurrent Kill()
+// stopped the session while i.mu was released.
+func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopped bool) {
+	claude := pass.IsClaudeCompatible(i.Tool)
+	gemini := i.Tool == "gemini"
+	antigravity := pass.IsAntigravityCompatible(i.Tool)
+	if !claude && !gemini && !antigravity {
+		return false
+	}
+	interval := i.sessionMetaSyncIntervalLocked(claude, gemini, antigravity, false)
+	if !i.lastSessionMetaSync.IsZero() && time.Since(i.lastSessionMetaSync) < interval {
+		return false
+	}
+	i.lastSessionMetaSync = time.Now()
+	if claude {
+		i.refreshClaudeLatestPrompt()
+	}
+	if gemini {
+		i.updateGeminiAnalytics()
+		i.updateGeminiLatestPrompt()
+	}
+	// Last, since it releases i.mu.
+	if antigravity {
+		i.mu.Unlock()
+		i.UpdateAntigravitySession()
+		i.mu.Lock()
+		return i.Status == StatusStopped
+	}
+	return false
 }
 
 // GetAutoNameDescription returns the last captured Claude task description for
@@ -3579,6 +3637,13 @@ func (i *Instance) GetMCPInfo() *MCPInfo {
 		return GetGeminiMCPInfo(i.ProjectPath)
 	case i.Tool == "cursor":
 		return GetCursorMCPInfo(i.ProjectPath)
+	case CanonicalToolName(i.Tool) == "opencode":
+		// <project>/opencode.json (local) + ~/.config/opencode/opencode.json
+		// (global), the same files WriteLocalMCPConfig/WriteGlobalMCPConfig
+		// write. Without this, `mcp attached` lists nothing and a global
+		// attach/detach rebuilds the list from empty, dropping catalog
+		// servers already attached (#3457).
+		return GetOpenCodeMCPInfo(i.ProjectPath)
 	default:
 		return nil
 	}
@@ -3588,7 +3653,7 @@ func (i *Instance) GetMCPInfo() *MCPInfo {
 // This should be called when a session starts or restarts, so we can track
 // which MCPs are actually loaded in the running Claude session vs just configured
 func (i *Instance) CaptureLoadedMCPs() {
-	if !IsClaudeCompatible(i.Tool) && !IsCodexCompatible(i.Tool) && i.Tool != "cursor" {
+	if !IsClaudeCompatible(i.Tool) && !IsCodexCompatible(i.Tool) && i.Tool != "cursor" && CanonicalToolName(i.Tool) != "opencode" {
 		i.LoadedMCPNames = nil
 		return
 	}

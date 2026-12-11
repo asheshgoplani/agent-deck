@@ -1372,7 +1372,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 	}
 
 	// OpenCode-specific info (session ID)
-	if selected.Tool == "opencode" {
+	if session.CanonicalToolName(selected.Tool) == "opencode" {
 		opencodeHeader := renderSectionDivider("OpenCode", width-4)
 		b.WriteString(opencodeHeader)
 		b.WriteString("\n")
@@ -1429,6 +1429,9 @@ func (h *Home) renderPreviewPane(width, height int) string {
 				renderLaunchModelInfoLines(&b, selected)
 			}
 		}
+
+		// opencode.json MCPs (project + ~/.config/opencode), as for Cursor (#3457).
+		renderSimpleMCPLine(&b, selected.GetMCPInfo(), width)
 	}
 
 	// Codex-specific info (session ID, detection)
@@ -1944,7 +1947,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 		consecutiveEmpty := 0
 		const maxConsecutiveEmpty = 2 // Allow up to 2 consecutive empty lines
 
-		isLightTheme := GetCurrentTheme() == ThemeLight
+		isLightTheme := paletteIsLight()
 		for _, line := range lines {
 			// Strip dangerous control characters (\r, \b, etc.) but preserve
 			// ANSI escape sequences (ESC = 0x1b) so colors and formatting
@@ -1957,7 +1960,7 @@ func (h *Home) renderPreviewPane(width, height int) string {
 			// background beyond the pane's truncation point. See #579.
 			safeLine = stripDisplayErasingEscapes(safeLine)
 
-			// In light theme, remap captured dark ANSI background colors to
+			// On a light background, remap captured dark ANSI background colors to
 			// the current preview surface instead of stripping them. Dark
 			// bands (e.g. Codex, #322) stop bleeding through, and light
 			// backgrounds a tool already draws pass through unchanged (#2449).

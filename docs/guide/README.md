@@ -6,6 +6,8 @@
 
 **Run all your coding agents side by side, on your own machines.** Running Claude Code on ten projects, OpenCode on five more, Codex or Gemini CLI in the background? One terminal shows every session — running, waiting, or idle — and one keystroke switches between them. Groups, search, forking, git worktrees, cost tracking, and a [conductor](conductor.md) that reports to your chat app keep a whole fleet manageable.
 
+**Demo video:** [a short tour of the deck](https://github.com/user-attachments/assets/e4f55917-435c-45ba-92cc-89737d0d1401) (recorded on an older version; the screenshots in the README are current).
+
 ## Documentation
 
 **Onboarding** — five-minute walkthroughs for new users:
@@ -37,6 +39,9 @@
 | [TUI Reference](../../skills/agent-deck/references/tui-reference.md) | Keyboard shortcuts, status indicators, navigation |
 | [Troubleshooting](../../skills/agent-deck/references/troubleshooting.md) | Common issues, debugging, recovery, uninstalling |
 | [Capability Checklist](../../docs/verification/README.md) | User-level verification matrix: every capability exercised against the real binary, per surface |
+| [Observability](observability.md) | `agent-deck stats`: what every session is doing, tokens, cost, limits, time in state, PR links and errors, host security signals; what each harness reports; retention; `/api/stats`; privacy ([flags and JSON schema](../reference/stats.md)) |
+| [Fleet view](../reference/obs-fleet.md) | `agent-deck stats collect` (scrubbed per-box snapshot, privacy classes, timer examples) and `stats --fleet` (every box merged, freshness, unsafe first) |
+| [Security signals](../reference/obs-security-signals.md) | Metadata-only host security signals (SSH logins, authorized keys, listening ports, secret file modes): sources per OS, severity, privacy |
 | [Performance](../../docs/performance.md) | How fast each operation is, targets, how it is measured, `agent-deck perf` |
 | [Architecture Diagrams](../../docs/conductor/assets/) | D2 sources + rendered SVGs for the conductor, channels and fleet diagrams (session lifecycle: [docs/diagrams/](../../docs/diagrams/)) |
 
