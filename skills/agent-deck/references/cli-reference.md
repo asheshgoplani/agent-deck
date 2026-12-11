@@ -212,7 +212,7 @@ agent-deck whats-new --mark-seen       # remember the current version as seen
 ### feedback - Report a problem, track it, say whether the fix works
 
 ```bash
-agent-deck feedback                    # rate agent-deck (Discussion #600, disclosure + y/N)
+agent-deck feedback                    # rate agent-deck (own thread in the Feedback discussions category, disclosure + y/N)
 agent-deck feedback bug|idea [flags]   # file an issue; full text shown, y/N (see --help)
 agent-deck feedback bug --from-agent --title T --what W [--expected E] [--steps S] [--tool X] [--json]
 agent-deck feedback mine [--json]      # reports filed from this machine and their state
