@@ -1107,7 +1107,7 @@ func (s *Storage) PersistRevivedInstances(instances []*Instance) error {
 		}
 		updates = append(updates, statedb.InstanceStatusUpdate{
 			ID:     inst.ID,
-			Status: string(inst.Status),
+			Status: string(inst.GetStatusThreadSafe()),
 		})
 	}
 	if len(updates) == 0 {

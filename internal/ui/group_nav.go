@@ -211,6 +211,8 @@ func (h *Home) jumpToIndex(idx int) {
 func (h *Home) openInGroupSearch() {
 	groupPath := h.currentGroupPath()
 	if groupPath == "" {
+		// No group to scope to; in-group search never lists remote sessions.
+		h.search.SetLocalOnly()
 		h.search.Show()
 		return
 	}
@@ -220,6 +222,6 @@ func (h *Home) openInGroupSearch() {
 	items := make([]*session.Instance, len(h.instances))
 	copy(items, h.instances)
 	h.instancesMu.RUnlock()
-	h.search.SetItems(items)
+	h.setSearchItems(items)
 	h.search.Show()
 }

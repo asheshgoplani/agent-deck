@@ -38,7 +38,7 @@ type PromptInputDialog struct {
 
 // NewPromptInputDialog creates the inline prompt input (hidden).
 func NewPromptInputDialog() *PromptInputDialog {
-	ti := textarea.New()
+	ti := newTextarea()
 	ti.Placeholder = "Type a message…"
 	ti.CharLimit = 0
 	ti.ShowLineNumbers = false
@@ -208,4 +208,13 @@ func editPrompt(text string) tea.Cmd {
 		data, err := os.ReadFile(path)
 		return promptEditorMsg{text: string(data), err: err}
 	})
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this PromptInputDialog keeps, after a live theme switch.
+func (d *PromptInputDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextarea(&d.input)
 }
