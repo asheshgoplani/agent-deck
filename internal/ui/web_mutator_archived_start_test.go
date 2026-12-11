@@ -96,3 +96,36 @@ func TestWebMutatorFailedStartOfArchivedSessionKeepsArchive(t *testing.T) {
 		t.Fatalf("stored archived_at after failed web start = %v, want restored to %v", got, webArchivedAt)
 	}
 }
+
+// PR 2988 follow-up: web StartSession and RestartSession must verify the
+// spawned pane (VerifySpawned) inside UnarchiveAround so a pane that dies
+// immediately rolls back the archive flag instead of leaving a dead unarchived row.
+func TestWebMutatorVerifySpawnedRollsBackArchiveOnFastExit(t *testing.T) {
+	skipIfNoTmuxBinaryUI(t)
+	for _, action := range []string{"start", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			h, storage := newHeadlessHomeForTest(t, fmt.Sprintf("_test_web_%s_fastexit_%d", action, time.Now().UnixNano()))
+			inst := session.NewInstance("web-fastexit-"+action, t.TempDir())
+			inst.Command = "exit 1"
+			inst.Status = session.StatusStopped
+			inst.ArchivedAt = webArchivedAt
+			if err := storage.SaveWithGroups([]*session.Instance{inst}, session.NewGroupTree([]*session.Instance{inst})); err != nil {
+				t.Fatalf("seed SaveWithGroups: %v", err)
+			}
+			killWebSessionOnCleanup(t, h, inst.ID)
+
+			var err error
+			if action == "start" {
+				err = NewWebMutator(h).StartSession(inst.ID)
+			} else {
+				err = NewWebMutator(h).RestartSession(inst.ID)
+			}
+			if err == nil {
+				t.Fatalf("%s of immediately-exiting command succeeded, want VerifySpawned error", action)
+			}
+			if got := storedArchivedAt(t, storage, inst.ID); !got.Equal(webArchivedAt) {
+				t.Fatalf("stored archived_at after fast-exit %s = %v, want restored to %v", action, got, webArchivedAt)
+			}
+		})
+	}
+}
