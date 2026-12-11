@@ -3516,6 +3516,7 @@ func handleList(profile string, args []string) {
 		statusStarted := time.Now()
 		tmuxBefore := tmux.SubprocessStarts()
 		skipsBefore := tmux.CaptureBatchSkips()
+		session.PrefetchListInventory(instances)
 		refresh, cached := session.CLIStatusCandidates(instances)
 		session.RefreshInstancesForCLIStatus(refresh)
 		output, err := buildListJSONRows(storage.Profile(), instances, all, cached, core.ReadStatusStamps(storage))
@@ -3755,6 +3756,7 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance) ([]json.RawMessage, error) {
 	started := time.Now()
 	tmuxBefore := tmux.SubprocessStarts()
+	session.PrefetchListInventory(instances)
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
 	output, err := buildListJSONRows(profileName, instances, all, cached, core.ReadStatusStamps(storage))
