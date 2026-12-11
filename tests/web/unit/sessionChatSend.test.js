@@ -2,7 +2,7 @@ import { h, options, render } from 'preact'
 import { fireEvent, screen } from '@testing-library/preact'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SessionChat } from '../../../internal/web/static/app/SessionChat.js'
-import { applySettings, mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
+import { applySettings, chatSendSignal, mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
 
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 const json = (data, status = 200) => Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => data })
@@ -53,12 +53,14 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(route))
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   mutationsEnabledSignal.value = true
+  chatSendSignal.value = true
 })
 afterEach(() => {
   render(null, root)
   root.remove()
   options.requestAnimationFrame = originalRAF
   mutationsEnabledSignal.value = true
+  chatSendSignal.value = false
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -216,6 +218,18 @@ it('hides the composer when the settings say the server is read-only', async () 
   applySettings({ webMutations: true, readOnly: true })
   await tick()
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+})
+
+it('hides the composer unless the settings turn chat send on', async () => {
+  mount()
+  await tick()
+  expect(box()).toBeVisible()
+  applySettings({ webMutations: true })
+  await tick()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  applySettings({ webMutations: true, chatSend: true })
+  await tick()
+  expect(box()).toBeVisible()
 })
 
 it('keeps a failed send with its reason and stops polling', async () => {

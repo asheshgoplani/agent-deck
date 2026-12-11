@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -52,6 +53,10 @@ var (
 	chatListSends      = sendqueue.List
 	// chatPromptDeliveryError is Instance.PromptDeliveryError.
 	chatPromptDeliveryError = func(inst *session.Instance) error { return inst.PromptDeliveryError() }
+	// chatSendBudget is the [costs.budgets] gate `session send` uses.
+	chatSendBudget = func(profile string, inst *session.Instance, instances []*session.Instance) costs.BudgetResult {
+		return session.WakeBudget(profile, inst, instances, nil)
+	}
 )
 
 // hasPrintableChar reports whether text types something. It checks the body
@@ -86,49 +91,49 @@ var errChatSessionNotFound = errors.New("session not found")
 
 // loadChatSession loads a session of the server's profile and returns the
 // profile storage actually opened, resolved as rule 2 asks.
-func (s *Server) loadChatSession(id string) (*session.Instance, string, error) {
+func (s *Server) loadChatSession(id string) (*session.Instance, []*session.Instance, string, error) {
 	service, ok := s.menuData.(*SessionDataService)
 	if !ok {
 		service = NewSessionDataService(s.cfg.Profile)
 	}
 	storage, profile, err := service.resolveAndOpenStorage()
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	defer func() { _ = storage.Close() }()
 	instances, _, err := storage.LoadWithGroups()
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	if profile == "" {
 		profile = session.GetEffectiveProfile("")
 	}
 	for _, inst := range instances {
 		if inst != nil && inst.ID == id {
-			return inst, profile, nil
+			return inst, instances, profile, nil
 		}
 	}
-	return nil, "", errChatSessionNotFound
+	return nil, nil, "", errChatSessionNotFound
 }
 
 // chatSendDir loads the session and its profile's send queue directory, or
 // writes the error response and returns false.
-func (s *Server) chatSendDir(w http.ResponseWriter, id string) (*session.Instance, string, string, bool) {
-	inst, profile, err := s.loadChatSession(id)
+func (s *Server) chatSendDir(w http.ResponseWriter, id string) (*session.Instance, []*session.Instance, string, string, bool) {
+	inst, instances, profile, err := s.loadChatSession(id)
 	if errors.Is(err, errChatSessionNotFound) {
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, "session not found")
-		return nil, "", "", false
+		return nil, nil, "", "", false
 	}
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load session data")
-		return nil, "", "", false
+		return nil, nil, "", "", false
 	}
 	profileDir, err := session.GetProfileDir(profile)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to resolve the profile directory")
-		return nil, "", "", false
+		return nil, nil, "", "", false
 	}
-	return inst, profile, sendqueue.Dir(profileDir), true
+	return inst, instances, profile, sendqueue.Dir(profileDir), true
 }
 
 // instanceExistsChecker is the part of session.Storage that answers whether
@@ -152,7 +157,7 @@ func (s *Server) chatSendStatusDir(w http.ResponseWriter, id string) (string, st
 	checker, ok := storage.(instanceExistsChecker)
 	if !ok {
 		_ = storage.Close()
-		_, profile, dir, ok := s.chatSendDir(w, id)
+		_, _, profile, dir, ok := s.chatSendDir(w, id)
 		return profile, dir, ok
 	}
 	exists, err := checker.InstanceExists(id)
@@ -189,7 +194,14 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		writeAPIError(w, http.StatusForbidden, ErrCodeReadOnly, "the server is read-only")
 		return
 	}
-	if !s.checkMutationsAllowed(w) || !s.checkMutationRateLimit(w) {
+	if !s.checkMutationsAllowed(w) {
+		return
+	}
+	if !s.cfg.ChatSend {
+		writeAPIError(w, http.StatusForbidden, ErrCodeForbidden, "sending from Chat is off; set [web] chat_send = true")
+		return
+	}
+	if !s.checkMutationRateLimit(w) {
 		return
 	}
 	var req struct {
@@ -215,7 +227,7 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "client_id must be 8 to 64 letters, digits, '-' or '_'")
 		return
 	}
-	inst, profile, dir, ok := s.chatSendDir(w, id)
+	inst, instances, profile, dir, ok := s.chatSendDir(w, id)
 	if !ok {
 		return
 	}
@@ -232,6 +244,13 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 	}
 	if err := chatPromptDeliveryError(inst); err != nil {
 		writeAPIError(w, http.StatusConflict, ErrCodePromptUndeliverable, err.Error())
+		return
+	}
+	// The same [costs.budgets] gate as `session send`. The queue worker
+	// checks it again before typing, for a send that waits.
+	if budget := chatSendBudget(profile, inst, instances); budget.Action == costs.BudgetActionStop {
+		session.PublishBudgetExceeded(profile, inst.ID, "web", budget)
+		writeAPIError(w, http.StatusConflict, ErrCodeBudgetExceeded, session.BudgetRefusal(inst.Title, budget))
 		return
 	}
 	// Two sends racing this count can both pass it, so the cap may be
@@ -252,7 +271,7 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: true,
 		Message: req.Text, Sender: "web", Deadline: now.Add(sendqueue.DefaultRetryBudget),
 		Key:                key,
-		RequireInputPrompt: true, IgnoreBudget: true,
+		RequireInputPrompt: true,
 	}
 	if session.IsClaudeCompatible(inst.Tool) {
 		queued.ClaudeSessionID = inst.ClaudeSessionID
@@ -370,7 +389,7 @@ func (s *Server) handleSessionSendStatus(w http.ResponseWriter, r *http.Request,
 	}
 	// A worker that died (reboot, kill) is restarted by a status read, as
 	// `session send-status` does, unless the server may not write.
-	if unfinished && !s.cfg.ReadOnly && s.cfg.WebMutations && s.allowStatusWorkerStart(profile+"/"+id, chatStatusNow()) {
+	if unfinished && !s.cfg.ReadOnly && s.cfg.WebMutations && s.cfg.ChatSend && s.allowStatusWorkerStart(profile+"/"+id, chatStatusNow()) {
 		if err := chatSendWorker(profile, id); err != nil {
 			// The id comes from the request path; strip line breaks so it
 			// cannot forge log lines (code-scanning go/log-injection).

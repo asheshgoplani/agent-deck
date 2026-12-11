@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { authHeaders } from './api.js'
 import { chatRows } from './chatRows.js'
 import { renderMarkdown } from './miniMarkdown.js'
-import { mutationsEnabledSignal } from './state.js'
+import { chatSendSignal, mutationsEnabledSignal } from './state.js'
 
 function appendChanges(previous, data) {
   const byId = new Map(previous.map(row => [row.id, row]))
@@ -129,7 +129,7 @@ export function SessionChat({ sessionId, remoteName, active }) {
   const [waiting, setWaiting] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
   const [sends, setSends] = useState(() => pageSends.get(sessionId) || [])
-  const canSend = !remoteName && mutationsEnabledSignal.value
+  const canSend = !remoteName && mutationsEnabledSignal.value && chatSendSignal.value
   const waitingSend = sends.some(sendUnfinished)
   const list = useRef(null)
   const scrollAfterRender = useRef(null)

@@ -179,6 +179,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		TrustedDomains:      session.GetWebTrustedDomains(),
 		ConfirmLinkOpen:     &confirmLinkOpen,
 		PhoneView:           resolvePhoneView(options),
+		ChatSend:            session.GetWebChatSend(),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
 		PushVAPIDPublicKey:  resolvedPushPublic,

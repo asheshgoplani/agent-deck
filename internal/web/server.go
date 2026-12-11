@@ -45,7 +45,10 @@ type Config struct {
 	FileLinkRoots []string
 	// PhoneView is the effective [web] phone_view (or --phone-view): the
 	// browser switches to the phone layout on a phone-sized screen.
-	PhoneView           bool
+	PhoneView bool
+	// ChatSend is [web] chat_send: the Chat tab may send messages
+	// (POST /api/sessions/{id}/send). It needs WebMutations as well.
+	ChatSend            bool
 	MenuData            MenuDataLoader
 	PushVAPIDPublicKey  string
 	PushVAPIDPrivateKey string

@@ -109,3 +109,17 @@ test('no composer while web mutations are off', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Chat history' }).getByText('Ready when you are')).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Message' })).toHaveCount(0)
 })
+
+test('no composer while chat send is off', async ({ page }) => {
+  await page.route('**/api/settings', async route => {
+    const response = await route.fetch()
+    const json = { ...(await response.json()), chatSend: false }
+    await route.fulfill({ response, json })
+  })
+  await page.route('**/api/sessions/sess-001/timeline?*', timeline)
+  await page.routeWebSocket('**/ws/session/sess-001*', () => {})
+  await page.addInitScript(() => localStorage.setItem('agentdeck.sessionView', 'chat'))
+  await page.goto('/s/sess-001')
+  await expect(page.getByRole('region', { name: 'Chat history' }).getByText('Ready when you are')).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Message' })).toHaveCount(0)
+})
