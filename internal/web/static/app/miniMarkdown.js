@@ -10,13 +10,17 @@
 // list items.
 import { html } from 'htm/preact'
 import { highlightCode } from './codeHighlight.js'
+import { hasUnsafeLinkChars, escapeUnsafeLinkChars } from './linkSafety.js'
 
 const MAX_NESTING = 16
 
 const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>`]+)/gi
 
-function link(href, label) {
-  return html`<a href=${href} target="_blank" rel="noopener noreferrer">${label}</a>`
+function link(href, label, rawFallback) {
+  if (hasUnsafeLinkChars(href)) {
+    return escapeUnsafeLinkChars(rawFallback)
+  }
+  return html`<a href=${href} target="_blank" rel="noopener noreferrer">${escapeUnsafeLinkChars(label)}</a>`
 }
 
 // Drops trailing punctuation, but keeps a ")" that closes a "(" in the URL.
@@ -46,15 +50,16 @@ function inline(text) {
     } else if (tok.startsWith('`')) {
       out.push(html`<code>${tok.slice(1, -1)}</code>`)
     } else if (tok.startsWith('<')) {
-      out.push(link(tok.slice(1, -1), tok.slice(1, -1)))
+      const href = tok.slice(1, -1)
+      out.push(link(href, href, tok))
     } else if (/^https?:/i.test(tok)) {
       tok = trimUrlTrail(tok)
-      out.push(link(tok, tok))
+      out.push(link(tok, tok, tok))
     } else {
       const [, label, href] = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
       out.push(/^https?:\/\//i.test(href)
-        ? link(href, label)
-        : tok)
+        ? link(href, label, tok)
+        : escapeUnsafeLinkChars(tok))
     }
     last = m.index + tok.length
   }

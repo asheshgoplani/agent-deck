@@ -379,3 +379,62 @@ describe('miniMarkdown nesting limits', () => {
     expect(list.querySelectorAll('li')).toHaveLength(2)
   })
 })
+
+describe('miniMarkdown bidi, C1, and C0 link hardening', () => {
+  const cases = [
+    ['RLO U+202E', '\u202e', '\\u202e'],
+    ['LRI U+2066', '\u2066', '\\u2066'],
+    ['PDI U+2069', '\u2069', '\\u2069'],
+    ['LRM U+200E', '\u200e', '\\u200e'],
+    ['RLM U+200F', '\u200f', '\\u200f'],
+    ['ALM U+061C', '\u061c', '\\u061c'],
+    ['C1 U+0080', '\u0080', '\\u0080'],
+    ['C1 CSI U+009B', '\u009b', '\\u009b'],
+    ['C1 U+009F', '\u009f', '\\u009f'],
+    ['C0 BEL U+0007', '\u0007', '\\u0007'],
+    ['C0 ESC U+001B', '\u001b', '\\u001b'],
+    ['DEL U+007F', '\u007f', '\\u007f'],
+  ]
+
+  for (const [name, ch, escaped] of cases) {
+    it(`refuses bare URL containing ${name} and shows escaped text`, () => {
+      const c = mount(`See https://evil.example/path/${ch}moc.detsurt now.`)
+      expect(c.querySelector('a')).toBeNull()
+      expect(c.textContent).toContain(escaped)
+      expect(c.textContent).not.toContain(ch)
+    })
+  }
+
+  it('refuses autolinks and markdown links whose target contains bidi, C1, or C0 controls', () => {
+    const c = mount('<https://evil.example/\u202efake> and [docs](https://evil.example/\u009b31m) and [x](https://evil.example/\u0007a)')
+    expect(c.querySelectorAll('a')).toHaveLength(0)
+    expect(c.textContent).toContain('\\u202e')
+    expect(c.textContent).toContain('\\u009b')
+    expect(c.textContent).toContain('\\u0007')
+    expect(c.textContent).not.toContain('\u202e')
+    expect(c.textContent).not.toContain('\u009b')
+    expect(c.textContent).not.toContain('\u0007')
+  })
+
+  it('escapes bidi, C1, and C0 controls in markdown link labels when the target is clean', () => {
+    const c = mount('[report\u202egnp.exe\u009b31m\u061c](https://example.com/report)')
+    const a = c.querySelector('a')
+    expect(a).not.toBeNull()
+    expect(a.getAttribute('href')).toBe('https://example.com/report')
+    expect(a.textContent).toBe('report\\u202egnp.exe\\u009b31m\\u061c')
+    expect(a.textContent).not.toContain('\u202e')
+    expect(a.textContent).not.toContain('\u009b')
+    expect(a.textContent).not.toContain('\u061c')
+  })
+
+  it('preserves legitimate IDN links and RTL script labels', () => {
+    const c = mount('https://m\u00fcnchen.example/caf\u00e9 and [\u062a\u0642\u0631\u064a\u0631](https://example.com/ar) and [\u05e9\u05dc\u05d5\u05dd](https://example.com/he)')
+    const links = [...c.querySelectorAll('a')]
+    expect(links).toHaveLength(3)
+    expect(links[0].getAttribute('href')).toBe('https://m\u00fcnchen.example/caf\u00e9')
+    expect(links[1].getAttribute('href')).toBe('https://example.com/ar')
+    expect(links[1].textContent).toBe('\u062a\u0642\u0631\u064a\u0631')
+    expect(links[2].getAttribute('href')).toBe('https://example.com/he')
+    expect(links[2].textContent).toBe('\u05e9\u05dc\u05d5\u05dd')
+  })
+})

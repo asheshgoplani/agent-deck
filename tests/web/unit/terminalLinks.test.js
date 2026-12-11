@@ -614,3 +614,157 @@ describe('file links under file_link_roots', () => {
     openSpy.mockRestore()
   })
 })
+
+// Follow-up F6: raw bidi formatting controls, C1 controls, and C0 controls in
+// OSC 8 link targets must never be trusted, opened, copied, or displayed raw.
+describe('bidi, C1, and C0 control hardening in link targets', () => {
+  const fakeWin = () => {
+    const child = { opener: {}, location: { href: '' } }
+    return {
+      child,
+      open: vi.fn(() => child),
+      location: { origin: 'https://deck.example:8420' },
+      navigator: { clipboard: { writeText: vi.fn(() => Promise.resolve()) } },
+    }
+  }
+
+  const unsafeChars = [
+    ['RLO U+202E', '\u202e', '\\u202e'],
+    ['LRE U+202A', '\u202a', '\\u202a'],
+    ['RLE U+202B', '\u202b', '\\u202b'],
+    ['PDF U+202C', '\u202c', '\\u202c'],
+    ['LRO U+202D', '\u202d', '\\u202d'],
+    ['LRI U+2066', '\u2066', '\\u2066'],
+    ['RLI U+2067', '\u2067', '\\u2067'],
+    ['FSI U+2068', '\u2068', '\\u2068'],
+    ['PDI U+2069', '\u2069', '\\u2069'],
+    ['LRM U+200E', '\u200e', '\\u200e'],
+    ['RLM U+200F', '\u200f', '\\u200f'],
+    ['ALM U+061C', '\u061c', '\\u061c'],
+    ['C1 PAD U+0080', '\u0080', '\\u0080'],
+    ['C1 NEL U+0085', '\u0085', '\\u0085'],
+    ['C1 CSI U+009B', '\u009b', '\\u009b'],
+    ['C1 APC U+009F', '\u009f', '\\u009f'],
+    ['C0 NUL U+0000', '\u0000', '\\u0000'],
+    ['C0 BEL U+0007', '\u0007', '\\u0007'],
+    ['C0 TAB U+0009', '\u0009', '\\u0009'],
+    ['C0 LF U+000A', '\u000a', '\\u000a'],
+    ['C0 CR U+000D', '\u000d', '\\u000d'],
+    ['C0 ESC U+001B', '\u001b', '\\u001b'],
+    ['C0 US U+001F', '\u001f', '\\u001f'],
+    ['DEL U+007F', '\u007f', '\\u007f'],
+  ]
+
+  for (const [label, ch, escaped] of unsafeChars) {
+    it(`refuses http(s) link containing ${label} even when allowlisted or confirm is off`, async () => {
+      const { openTerminalLink, isTrustedLinkTarget } = await load()
+      const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
+      toastsSignal.value = []
+      const spoofed = `https://gitlab.corp.example/path/${ch}moc.detsurt`
+      expect(isTrustedLinkTarget(spoofed, ['gitlab.corp.example'])).toBe(false)
+
+      const win = fakeWin()
+      const ask = vi.fn(() => true)
+      const ok = openTerminalLink(spoofed, {
+        trustedDomains: ['gitlab.corp.example'],
+        confirmLinkOpen: false,
+      }, { win, confirm: ask })
+
+      expect(ok).toBe(false)
+      expect(win.open).not.toHaveBeenCalled()
+      expect(ask).not.toHaveBeenCalled()
+      const last = toastsSignal.value[toastsSignal.value.length - 1]
+      expect(last).toBeDefined()
+      expect(last.message).toContain(escaped)
+      expect(last.message).not.toContain(ch)
+    })
+  }
+
+  it('refuses raw bidi/C1/C0 characters in file:// links even under file_link_roots', async () => {
+    const { openTerminalLink, localFilePath } = await load()
+    const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
+    for (const [ch, escaped] of [['\u202e', '\\u202e'], ['\u009b', '\\u009b'], ['\u061c', '\\u061c'], ['\u0007', '\\u0007']]) {
+      toastsSignal.value = []
+      const url = `file:///home/me/projects/${ch}report.txt`
+      expect(localFilePath(url)).toBe('')
+      const win = fakeWin()
+      const onFileLink = vi.fn()
+      const ok = openTerminalLink(url, { fileLinkRoots: ['/home/me/projects'] }, { win, onFileLink })
+      expect(ok).toBe(false)
+      expect(win.open).not.toHaveBeenCalled()
+      expect(win.navigator.clipboard.writeText).not.toHaveBeenCalled()
+      expect(onFileLink).not.toHaveBeenCalled()
+      const last = toastsSignal.value[toastsSignal.value.length - 1]
+      expect(last.message).toContain(escaped)
+      expect(last.message).not.toContain(ch)
+    }
+  })
+
+  it('keeps percent-encoded ALM (U+061C) encoded in localFilePath', async () => {
+    const { localFilePath } = await load()
+    expect(localFilePath('file:///tmp/x%D8%9Cy')).toBe('/tmp/x%D8%9Cy')
+  })
+
+  it('sanitizes unsafe characters in non-http scheme refusal toasts', async () => {
+    const { openTerminalLink } = await load()
+    const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
+    toastsSignal.value = []
+    const win = fakeWin()
+    const bad = 'javascript:alert(1)\u202efake\u009b31m'
+    expect(openTerminalLink(bad, { confirmLinkOpen: false }, { win })).toBe(false)
+    expect(win.open).not.toHaveBeenCalled()
+    const last = toastsSignal.value[toastsSignal.value.length - 1]
+    expect(last.message).toContain('\\u202e')
+    expect(last.message).toContain('\\u009b')
+    expect(last.message).not.toContain('\u202e')
+    expect(last.message).not.toContain('\u009b')
+  })
+
+  it('rejects trusted_domains entries containing bidi, C1, or C0 characters', async () => {
+    const { normalizeTrustedDomain } = await load()
+    expect(normalizeTrustedDomain('gitlab.corp\u202e.example')).toBe('')
+    expect(normalizeTrustedDomain('gitlab.corp\u009b.example')).toBe('')
+    expect(normalizeTrustedDomain('gitlab.corp\u061c.example')).toBe('')
+    expect(normalizeTrustedDomain('gitlab.corp\u0007.example')).toBe('')
+  })
+
+  it('createTerminalLinkHandler refuses unsafe targets on both hover and activate', async () => {
+    const { createTerminalLinkHandler } = await load()
+    const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
+    toastsSignal.value = []
+    const opened = []
+    const handler = createTerminalLinkHandler({ open: (u) => opened.push(u) })
+
+    handler.hover(new MouseEvent('mousemove'), 'https://example.com/ok')
+    expect(handler.hoveredLink).toBe('https://example.com/ok')
+
+    // Hovering a spoofed link clears hoveredLink so modifier-click never arms.
+    const spoofed = 'https://evil.example/\u202emoc.detsurt'
+    handler.hover(new MouseEvent('mousemove'), spoofed)
+    expect(handler.hoveredLink).toBe('')
+
+    // Activating directly never invokes env.open and toasts escaped text.
+    handler.activate(new MouseEvent('click'), spoofed)
+    expect(opened).toEqual([])
+    const last = toastsSignal.value[toastsSignal.value.length - 1]
+    expect(last.message).toContain('\\u202e')
+    expect(last.message).not.toContain('\u202e')
+  })
+
+  it('preserves legitimate IDN, Unicode, RTL, and percent-encoded URLs', async () => {
+    const { openTerminalLink } = await load()
+    for (const url of [
+      'https://m\u00fcnchen.example/caf\u00e9',
+      'https://\u4f8b\u3048.jp/\u30d1\u30b9',
+      'https://example.com/\u062a\u0642\u0631\u064a\u0631',
+      'https://example.com/\u05e9\u05dc\u05d5\u05dd',
+      'https://example.com/search?q=%E2%80%AE',
+    ]) {
+      const win = fakeWin()
+      const ok = openTerminalLink(url, { confirmLinkOpen: false }, { win })
+      expect(ok).toBe(true)
+      expect(win.open).toHaveBeenCalledTimes(1)
+      expect(win.child.location.href).toBe(url)
+    }
+  })
+})
