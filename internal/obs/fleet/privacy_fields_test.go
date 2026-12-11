@@ -1,5 +1,8 @@
 package fleet
 
+// Moved from internal/obs/fleet/privacy.go: the privacy field walk is used
+// only by the golden privacy tests.
+
 import (
 	"reflect"
 	"strings"

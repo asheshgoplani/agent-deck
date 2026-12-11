@@ -258,7 +258,7 @@ type Home struct {
 
 	// headless is true when running `web --no-tui`: no bubbletea loop ever
 	// boots, so the in-memory instances/groupTree are never populated by the
-	// TUI's loadSessions cycle. The WebMutator hydrates them from storage on
+	// TUI's session load cycle (sessionLoadCmd). The WebMutator hydrates them from storage on
 	// each mutation instead (#1397). In live-TUI mode this stays false and the
 	// bubbletea loop owns this state.
 	headless bool
@@ -4354,7 +4354,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			theme = "dark"
 		}
 		// Update COLORFGBG in our process environment so that all downstream
-		// code (ResolveTheme, ThemeColorFGBG, themeEnvExport, currentTmuxThemeStyle)
+		// code (ResolveTheme, ThemeColorFGBG, themeEnvExport, tmux window styles)
 		// sees the correct theme. Without this, the stale COLORFGBG inherited
 		// from the parent terminal at launch time takes precedence over the OS
 		// dark mode change, causing sessions to stay in the wrong color scheme.
@@ -7570,12 +7570,7 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		tmuxSess.EnsureConfigured()
 		parentInst.SyncSessionIDsToTmux()
 		parentInst.MarkAccessed()
-		if parentInst.GetStatusThreadSafe() == session.StatusWaiting {
-			parentInst.AcknowledgeVisit()
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(parentInst.ID, true)
-			}
-		}
+		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
@@ -8138,12 +8133,9 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 	// - GREEN (running) sessions stay green when attached/detached
 	// - YELLOW (waiting) sessions turn gray when user looks at them
 	// - Detach just lets polling take over naturally
-	if inst.GetStatusThreadSafe() == session.StatusWaiting {
-		inst.AcknowledgeVisit()
-		// Persist ack to SQLite so other instances see it
-		if db := statedb.GetGlobal(); db != nil {
-			_ = db.SetAcknowledged(inst.ID, true)
-		}
+	// acknowledgeWaitingVisit persists the ack to SQLite so other instances
+	// see it; the web visit (#3472) goes through the same helper.
+	if acknowledgeWaitingVisit(inst) {
 		statusLog.Debug("acknowledged_on_attach", slog.String("title", inst.Title))
 	}
 
@@ -8825,7 +8817,7 @@ func (h *Home) renderSessionItem(
 	titleStyle := rowTitleStyle(instStatus)
 
 	// Issue #391: per-session color tint. When the user has set
-	// Instance.Color (validated CLI-side in isValidSessionColor), override
+	// Instance.Color (validated CLI-side by session.IsValidSessionColor), override
 	// the title foreground with that color. Bold/underline from the
 	// status-based style above is preserved — only the hue changes, so
 	// colorblind accessibility via weight still works. Empty Color is the

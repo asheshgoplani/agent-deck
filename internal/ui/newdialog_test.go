@@ -61,11 +61,12 @@ func TestNewDialog_SetSize_syncsPathInputWidth(t *testing.T) {
 	d := NewNewDialog()
 
 	d.SetSize(120, 40)
-	// Preferred outer width 84 → text fields 84 − 12 = 72; Path carries its
-	// label on the same line (ASK-211), 7 columns more than the old indent,
-	// and one cell for the field bar's cursor cell (round 2).
-	if got := d.pathInput.Width; got != 64 {
-		t.Fatalf("wide terminal: pathInput.Width = %d, want 64", got)
+	// Outer width 84 + (120 − 80)/2 = 104, capped at 100 (scaledDialogWidth)
+	// → text fields 100 − 12 = 88; Path carries its label on the same line
+	// (ASK-211), 7 columns more than the old indent, and one cell for the
+	// field bar's cursor cell (round 2).
+	if got := d.pathInput.Width; got != 80 {
+		t.Fatalf("wide terminal: pathInput.Width = %d, want 80", got)
 	}
 
 	d.SetSize(55, 40)

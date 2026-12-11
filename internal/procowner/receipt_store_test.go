@@ -194,7 +194,7 @@ func TestStore_ClearPreservesCorruptReceiptForExplicitAbandon(t *testing.T) {
 }
 
 func TestNewStore_RequiresExplicitLockChoice(t *testing.T) {
-	assert.PanicsWithValue(t, "procowner: NewStore needs a lock; pass NoCrossProcessLock to opt out", func() {
+	assert.PanicsWithValue(t, "procowner: NewStore needs a lock; single-process tests opt out with NoCrossProcessLock", func() {
 		NewStore(t.TempDir(), nil)
 	})
 }

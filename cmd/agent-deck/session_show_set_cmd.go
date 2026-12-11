@@ -1380,12 +1380,3 @@ func handleSessionSetTitleLock(profile string, args []string) {
 		"title_locked":  locked,
 	})
 }
-
-// isValidSessionColor is a thin delegator to session.IsValidSessionColor
-// (issue #391). The validator now lives in the session package so the TUI
-// EditSessionDialog and CLI session_set share one source of truth; this
-// wrapper stays so cmd-package callers and the existing
-// TestIsValidSessionColor table in session_color_test.go keep working.
-func isValidSessionColor(v string) bool {
-	return session.IsValidSessionColor(v)
-}

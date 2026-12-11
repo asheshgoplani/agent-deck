@@ -1334,9 +1334,6 @@ type sendDeliveryResult struct {
 	// draftSaved is the operator draft that was cleared from the composer to
 	// make way for the automated send (empty when no clear was needed).
 	draftSaved string
-	// draftCleared reports whether the guard confirmed the composer emptied
-	// after Ctrl+C.
-	draftCleared bool
 	// draftRestored reports whether the saved operator draft was typed back
 	// (without Enter) after the automated delivery.
 	draftRestored bool

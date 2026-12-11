@@ -55,10 +55,6 @@ func renderLabelPills(labels []string, cursor int) string {
 	return renderPills(labels, cursor, "", 0)
 }
 
-func renderToolPills(presets []string, cursor int) string {
-	return renderLabelPills(toolPillLabels(presets), cursor)
-}
-
 // renderToolPillsMarked is renderPills for the New Session tool row with
 // missing tools (missing[i] true) drawn grey (onboarding, ASK-211). A nil
 // missing slice renders exactly like renderPills.

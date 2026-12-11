@@ -4,34 +4,34 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                             ╭────────────────────────────────────────────────────────────╮                             
-                             │                                                            │                             
-                             │                                                            │                             
-                             │    Edit Session on lab                                     │                             
-                             │                                                            │                             
-                             │      in group: work                                        │                             
-                             │      session: remote session                               │                             
-                             │      Current: claude/personal → NEW codex/codexwork        │                             
-                             │      source kept                                           │                             
-                             │                                                            │                             
-                             │      Title:                                                │                             
-                             │      > remote session                                      │                             
-                             │      Harness (choose destination first):                   │                             
-                             │        shell     claude     gemini     opencode            │                             
-                             │        opencode2     codex     pi     copilot              │                             
-                             │        crush     muse     cursor agent     hermes          │                             
-                             │        deepseek     omp     antigravity     kimi           │                             
-                             │        devin                                               │                             
-                             │    ▶ Account for selected harness (configured; auth u…:    │                             
-                             │        inherit     codexwork                               │                             
-                             │                                                            │                             
-                             │      Slots and harnesses are lab's; the switch runs        │                             
-                             │    there.                                                  │                             
-                             │                                                            │                             
-                             │    ←/→ account │ Enter switch (asks first) │ Esc cancel    │                             
-                             │                                                            │                             
-                             │                                                            │                             
-                             ╰────────────────────────────────────────────────────────────╯                             
+                                                                                                                        
+                   ╭────────────────────────────────────────────────────────────────────────────────╮                   
+                   │                                                                                │                   
+                   │                                                                                │                   
+                   │    Edit Session on lab                                                         │                   
+                   │                                                                                │                   
+                   │      in group: work                                                            │                   
+                   │      session: remote session                                                   │                   
+                   │      Current: claude/personal → NEW codex/codexwork                            │                   
+                   │      source kept                                                               │                   
+                   │                                                                                │                   
+                   │      Title:                                                                    │                   
+                   │      > remote session                                                          │                   
+                   │      Harness (choose destination first):                                       │                   
+                   │        shell     claude     gemini     opencode     opencode2     codex        │                   
+                   │        pi     copilot     crush     muse     cursor agent     hermes           │                   
+                   │        deepseek     omp     antigravity     kimi     devin                     │                   
+                   │    ▶ Account for selected harness (configured; auth unverified):               │                   
+                   │        inherit     codexwork                                                   │                   
+                   │                                                                                │                   
+                   │      Slots and harnesses are lab's; the switch runs there.                     │                   
+                   │                                                                                │                   
+                   │    ←/→ account │ Enter switch (asks first) │ Esc cancel                        │                   
+                   │                                                                                │                   
+                   │                                                                                │                   
+                   ╰────────────────────────────────────────────────────────────────────────────────╯                   
+                                                                                                                        
+                                                                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         

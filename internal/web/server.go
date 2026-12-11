@@ -528,12 +528,6 @@ func (s *Server) trackInFlight(next http.Handler) http.Handler {
 	})
 }
 
-// InFlightRequests is the number of requests currently inside a handler,
-// event streams excluded.
-func (s *Server) InFlightRequests() int64 {
-	return s.inFlight.Load()
-}
-
 // Idle reports whether no request (event streams excluded) is being
 // served right now. `web --no-tui` uses it as the self-restart gate.
 func (s *Server) Idle() bool {

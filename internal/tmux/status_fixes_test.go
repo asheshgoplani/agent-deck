@@ -554,33 +554,6 @@ func TestClaudeCode2125_NormalizeContent(t *testing.T) {
 	}
 }
 
-func TestClaudeCode2125_SpinnerActiveRegex(t *testing.T) {
-	tests := []struct {
-		input string
-		want  bool
-	}{
-		{"✳ gusting…", true},
-		{"· sublimating…", true},
-		{"✻ cooking…", true},
-		{"✢ channelling…", true},
-		{"✶ Fixing Scanner Buffer Overflow…", true},  // multi-word task name
-		{"✻ Adding mcp-proxy subcommand…", true},     // multi-word with excluded spinner
-		{"· Installing package dependencies…", true}, // multi-word with · at line start
-		{"✳ Running tests and building…", true},      // multi-word
-		{"✻ worked for 54s", false},                  // done state, no ellipsis
-		{"✻ churned for 47s", false},                 // done state, no ellipsis
-		{"some random text…", false},                 // no spinner symbol
-		{"✻ ", false},                                // no content after spinner
-	}
-
-	for _, tt := range tests {
-		got := claudeSpinnerActivePattern.MatchString(tt.input)
-		if got != tt.want {
-			t.Errorf("claudeSpinnerActivePattern.MatchString(%q) = %v, want %v", tt.input, got, tt.want)
-		}
-	}
-}
-
 // =============================================================================
 // VALIDATION 7.0: Opencode Status Detection (#129)
 // =============================================================================
