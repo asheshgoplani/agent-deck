@@ -681,7 +681,8 @@ func TestWhatsNewDialogOnDemandClearsPending(t *testing.T) {
 }
 
 // Fix 7: the README hotkey table and the "What you can do" page name the key.
-var whatsNewReadme, _ = filepath.Abs("../../README.md")
+// The full hotkey table lives in the quick-start guide (the README keeps a short summary).
+var whatsNewReadme, _ = filepath.Abs("../../docs/guide/quick-start.md")
 
 func TestWhatsNewDialogDocumented(t *testing.T) {
 	raw, err := os.ReadFile(whatsNewReadme)
@@ -695,7 +696,7 @@ func TestWhatsNewDialogDocumented(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error("README hotkey table has no `Alt+N` What's new row")
+		t.Error("quick-start hotkey table has no `Alt+N` What's new row")
 	}
 	o := NewOnboardingOverlay()
 	o.show(onboardingPageTour, false, "/work", NewHome().onboardingKeys())
