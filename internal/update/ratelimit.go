@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -66,10 +68,18 @@ const (
 	// rateLimitResetSlack is added to a reset time before trying again:
 	// X-RateLimit-Reset has one-second resolution and clocks drift.
 	rateLimitResetSlack = 2 * time.Second
+	// nudgeRetryJitterMax spreads retries across hosts sharing an IP so a
+	// release nudge does not wake every host in the same second after a reset.
+	nudgeRetryJitterMax = 15 * time.Second
 	// maxRateLimitWaitSecs caps a Retry-After so a huge value cannot
 	// overflow time.Duration (and turn into an immediate retry).
 	maxRateLimitWaitSecs = 24 * 60 * 60
 )
+
+// nudgeRetryJitter returns a random offset in [0, nudgeRetryJitterMax).
+var nudgeRetryJitter = func() time.Duration {
+	return rand.N(nudgeRetryJitterMax)
+}
 
 // RateLimitError is a GitHub answer that refused the request for its rate
 // limit (403 or 429 with rate-limit headers, or an anonymous 403). ResetAt
@@ -172,10 +182,10 @@ func inlineRateLimitWait(rl *RateLimitError, attempt int, now time.Time) (time.D
 	if rl.ResetAt.IsZero() {
 		return time.Second << attempt, true
 	}
-	wait := rl.ResetAt.Sub(now)
-	if wait < 0 {
-		wait = 0
+	if !rl.ResetAt.After(now) {
+		return 0, false
 	}
+	wait := rl.ResetAt.Sub(now)
 	if wait > inlineRateLimitMaxWait {
 		return 0, false
 	}
@@ -243,11 +253,19 @@ func CheckWithRetry(ctx context.Context, check func() (*UpdateInfo, error), opts
 			return info, attempt, err
 		}
 		now := opts.Now()
+		elapsed := now.Sub(start)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		remaining := opts.Budget - elapsed
 		var wait time.Duration
 		reason := "error"
 		if rl, ok := AsRateLimit(err); ok && rl.ResetAt.After(now) {
 			reason = "rate_limit"
-			wait = rl.ResetAt.Sub(now) + rateLimitResetSlack
+			wait = rl.ResetAt.Sub(now)
+			if wait <= remaining && wait <= math.MaxInt64-rateLimitResetSlack-nudgeRetryJitterMax {
+				wait += rateLimitResetSlack + nudgeRetryJitter()
+			}
 		} else {
 			// No reset time, or one already past by this host's clock (a
 			// clock ahead of GitHub's): back off rather than retry every
@@ -261,7 +279,7 @@ func CheckWithRetry(ctx context.Context, check func() (*UpdateInfo, error), opts
 				backoff = nudgeRetryBackoffMax
 			}
 		}
-		if now.Add(wait).Sub(start) > opts.Budget {
+		if wait > remaining {
 			opts.Log.Warn("unattended_check_retry_gave_up", slog.Int("attempt", attempt), slog.String("reason", reason), slog.Duration("next_wait", wait))
 			return info, attempt, err
 		}

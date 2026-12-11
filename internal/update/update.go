@@ -843,7 +843,7 @@ const maxRecheckHold = time.Hour
 func recheckAtFor(rl *RateLimitError) time.Time {
 	now := timeNow()
 	at := rl.ResetAt
-	if at.IsZero() {
+	if at.IsZero() || !at.After(now) {
 		at = now.Add(time.Minute)
 	}
 	at = at.Add(rateLimitResetSlack)
