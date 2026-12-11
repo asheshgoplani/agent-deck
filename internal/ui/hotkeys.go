@@ -68,6 +68,13 @@ const (
 	// letter is taken (see hotkeyReportProblem); "alt+o" (to-dO) is a chord
 	// no main-screen action, dialog or attach-loop intercept uses.
 	hotkeyTodos = "todos"
+	// hotkeyRemoteChat opens Chat mode on a remote session row (#3404):
+	// the conversation, a status line and a composer whose messages a local
+	// outbox delivers. Enter stays Terminal. Every letter is taken (see
+	// hotkeyReportProblem); "alt+c" (chat) is a chord no main-screen action
+	// or attach-loop intercept uses. Text areas bind it (capitalize a word);
+	// the Chat view checks its close key before its composer does.
+	hotkeyRemoteChat = "remote_chat"
 	// hotkeyTriggers opens the Triggers panel (#2702): every launchd job,
 	// systemd unit, watcher and bridge that wakes a session. The mockup asks
 	// for "T", which is restart_fresh; "alt+t" keeps the mnemonic on a chord
@@ -188,6 +195,7 @@ var hotkeyActionOrder = []string{
 	hotkeyWatcherPanel,
 	hotkeyDeadLetters,
 	hotkeyTodos,
+	hotkeyRemoteChat,
 	hotkeyTriggers,
 	hotkeyAgentsPanel,
 	hotkeyReportProblem,
@@ -251,6 +259,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyWatcherPanel:     "w",
 	hotkeyDeadLetters:      "alt+d",
 	hotkeyTodos:            "alt+o",
+	hotkeyRemoteChat:       "alt+c",
 	hotkeyTriggers:         "alt+t",
 	hotkeyAgentsPanel:      "alt+a",
 	hotkeyReportProblem:    "Z",

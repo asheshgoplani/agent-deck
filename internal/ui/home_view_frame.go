@@ -588,6 +588,9 @@ func (h *Home) renderFrame() string {
 	if h.todosPanel.IsVisible() {
 		return h.todosPanel.View()
 	}
+	if h.remoteChatView.IsVisible() {
+		return h.remoteChatView.View()
+	}
 	if h.agentsPanel.IsVisible() {
 		return h.agentsPanel.View()
 	}

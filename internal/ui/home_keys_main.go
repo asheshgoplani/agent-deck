@@ -483,6 +483,7 @@ func (h *Home) hasModalVisible() bool {
 		h.agentsPanel.IsVisible() || // hotkeyAgentsPanel overlay
 		(h.deadLetterPanel != nil && h.deadLetterPanel.IsVisible()) || // hotkeyDeadLetters overlay
 		h.todosPanel.IsVisible() || // hotkeyTodos overlay
+		h.remoteChatView.IsVisible() || // hotkeyRemoteChat view
 		h.triggersPanel.IsVisible() || // hotkeyTriggers overlay
 		h.helpOverlay.IsVisible() || h.search.IsVisible() || h.globalSearch.IsVisible() ||
 		h.newDialog.IsVisible() || h.groupDialog.IsVisible() || h.forkDialog.IsVisible() ||

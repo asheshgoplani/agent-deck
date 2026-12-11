@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -124,6 +126,14 @@ func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 	if err := s.checkTree(); err != nil {
 		return nil, "", time.Time{}, err
 	}
+	// An unchanged file is not decoded again: an atomic rename makes every
+	// write a new file, so the same file, size and time mean the same rows.
+	fi, statErr := os.Lstat(filepath.Join(s.dir, cacheFile))
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if m := s.memo; statErr == nil && m != nil && os.SameFile(m.fi, fi) && m.fi.Size() == fi.Size() && m.fi.ModTime().Equal(fi.ModTime()) {
+		return append([]json.RawMessage(nil), m.rows...), m.cursor, m.updated, nil
+	}
 	rows, cursor, updated, err := s.readCache()
 	if err != nil {
 		return nil, "", time.Time{}, err
@@ -136,7 +146,11 @@ func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 		}
 		out = append(out, b)
 	}
-	return out, cursor, updated, nil
+	s.memo = nil
+	if statErr == nil && fi.Mode().IsRegular() {
+		s.memo = &cacheMemo{fi: fi, rows: out, cursor: cursor, updated: updated}
+	}
+	return append([]json.RawMessage(nil), out...), cursor, updated, nil
 }
 
 // cacheHeader is the first line of cache.jsonl.
@@ -146,7 +160,11 @@ type cacheHeader struct {
 	Updated string `json:"updated,omitempty"`
 }
 
+// cacheDecodes counts cache file decodes (tests).
+var cacheDecodes atomic.Int64
+
 func (s *Store) readCache() ([]row, string, time.Time, error) {
+	cacheDecodes.Add(1)
 	b, err := readFile(filepath.Join(s.dir, cacheFile))
 	if err != nil {
 		return nil, "", time.Time{}, err
@@ -248,6 +266,7 @@ func (s *Store) Apply(p Page) error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
+	s.dropMemo() // this process wrote: never trust the file stat alone
 	return writeFile(filepath.Join(s.dir, cacheFile), buf.Bytes())
 }
 
@@ -428,7 +447,8 @@ func mergeRow(r, u row) (row, bool) {
 // trimmed.
 const landedGrace = time.Minute
 
-// trimmedSkew allows for the remote's clock running behind this one.
+// trimmedSkew allows for the remote's clock running ahead of this one
+// (its row ts later than the local time the intent was written).
 const trimmedSkew = 10 * time.Minute
 
 // trimmed reports a landed intent whose row was trimmed from the cache:
@@ -452,6 +472,7 @@ func (s *Store) ClearCache() error {
 		return err
 	}
 	defer unlock()
+	s.dropMemo() // this process wrote: never trust the file stat alone
 	return removeFile(filepath.Join(s.dir, cacheFile))
 }
 
@@ -506,10 +527,46 @@ func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Messag
 			continue
 		}
 		in := pending[i]
-		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(updated, oldest, in) {
+		landed := in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed"
+		if landed && trimmed(updated, oldest, in) {
+			continue
+		}
+		if landed {
+			// Landed, but its row is not cached (a slash command lands as
+			// a command row): place it at its time among the rows, not
+			// after all of them.
+			out = insertByTime(out, Message{Intent: &in}, parseStamp(in.CreatedAt))
 			continue
 		}
 		out = append(out, Message{Intent: &in})
 	}
 	return out
+}
+
+// insertByTime puts m before the first row message later than t (the
+// remote's row ts against a local time: a skew only moves it a little).
+func insertByTime(out []Message, m Message, t time.Time) []Message {
+	if t.IsZero() {
+		return append(out, m)
+	}
+	for i := range out {
+		if out[i].Row == nil {
+			continue
+		}
+		var r row
+		if json.Unmarshal(out[i].Row, &r) != nil {
+			continue
+		}
+		if rt := rowTime(r); !rt.IsZero() && rt.After(t) {
+			return append(out[:i], append([]Message{m}, out[i:]...)...)
+		}
+	}
+	return append(out, m)
+}
+
+// dropMemo forgets the last decoded cache (see Cache).
+func (s *Store) dropMemo() {
+	s.memoMu.Lock()
+	s.memo = nil
+	s.memoMu.Unlock()
 }

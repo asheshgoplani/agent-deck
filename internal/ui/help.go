@@ -298,6 +298,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	watcherPanelKey := h.key(hotkeyWatcherPanel, "w")
 	deadLettersKey := h.key(hotkeyDeadLetters, "alt+d")
 	todosKey := h.key(hotkeyTodos, "alt+o")
+	remoteChatKey := h.key(hotkeyRemoteChat, "alt+c")
 	triggersKey := h.key(hotkeyTriggers, "alt+t")
 	agentsPanelKey := h.key(hotkeyAgentsPanel, "alt+a")
 	reportKey := h.key(hotkeyReportProblem, "Z")
@@ -409,6 +410,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{contextInspectorKey, "Inspect full context (everything the agent is being sent, ranked by cost)"},
 				{sendKey, "Send output to session"},
 				{sessionRefKey, "Hand a reference to another session (pick, move, ⏎ drop; never sent)"},
+				{remoteChatKey, "Chat with a remote session (Enter stays Terminal)"},
 				{execShellKey, "Exec shell in sandbox container"},
 				{openShellHereKey, "Open shell in session's worktree (split pane / window)"},
 				{editPathsKey, "Edit multi-repo paths"},
