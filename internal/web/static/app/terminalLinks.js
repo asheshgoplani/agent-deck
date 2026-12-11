@@ -240,13 +240,15 @@ export function openTerminalLink(url, options = {}, env = {}) {
   // The handler sets allowNonHttpProtocols so file:// links exist at all, which
   // also lets other schemes through. Only http(s) navigates: a javascript: URL
   // would run in the blank window, which shares the deck's origin.
+  // `url` already passed hasUnsafeLinkChars above, so it carries no raw
+  // control or bidi characters here.
   if (!isWebLink(url)) {
-    addToast(`Only http(s) and file links open from the web terminal: ${clip(escapeUnsafeLinkChars(url))}`, 'info')
+    addToast(`Only http(s) and file links open from the web terminal: ${clip(String(url))}`, 'info')
     return false
   }
   if (shouldConfirmLinkOpen(url, options)) {
     const ask = env.confirm || win.confirm.bind(win)
-    if (!ask(`Do you want to navigate to ${escapeUnsafeLinkChars(url)}?\n\nWARNING: This link could potentially be dangerous`)) {
+    if (!ask(`Do you want to navigate to ${url}?\n\nWARNING: This link could potentially be dangerous`)) {
       return false
     }
   }

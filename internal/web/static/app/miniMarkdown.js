@@ -10,11 +10,13 @@
 // list items.
 import { html } from 'htm/preact'
 import { highlightCode } from './codeHighlight.js'
-import { hasUnsafeLinkChars, escapeUnsafeLinkChars } from './linkSafety.js'
+import { hasUnsafeLinkChars, escapeUnsafeLinkChars, escapeBidiChars } from './linkSafety.js'
 
 const MAX_NESTING = 16
 
-const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\)|<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>`]+)/gi
+// Use explicit ASCII whitespace (not \s) inside URL tokens so U+2028/U+2029
+// stay inside the matched token and are refused + escaped by link().
+const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^) \t\r\n\f\v]+\)|<https?:\/\/[^ \t\r\n\f\v<>]+>|https?:\/\/[^ \t\r\n\f\v<>`]+)/gi
 
 function link(href, label, rawFallback) {
   if (hasUnsafeLinkChars(href)) {
@@ -43,7 +45,7 @@ function inline(text) {
   const out = []
   let last = 0
   for (const m of text.matchAll(INLINE)) {
-    if (m.index > last) out.push(text.slice(last, m.index))
+    if (m.index > last) out.push(escapeBidiChars(text.slice(last, m.index)))
     let tok = m[0]
     if (tok.startsWith('**')) {
       out.push(html`<strong>${inline(tok.slice(2, -2))}</strong>`)
@@ -56,14 +58,14 @@ function inline(text) {
       tok = trimUrlTrail(tok)
       out.push(link(tok, tok, tok))
     } else {
-      const [, label, href] = tok.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
+      const [, label, href] = tok.match(/^\[([^\]]+)\]\(([^) \t\r\n\f\v]+)\)$/)
       out.push(/^https?:\/\//i.test(href)
         ? link(href, label, tok)
         : escapeUnsafeLinkChars(tok))
     }
     last = m.index + tok.length
   }
-  if (last < text.length) out.push(text.slice(last))
+  if (last < text.length) out.push(escapeBidiChars(text.slice(last)))
   return out
 }
 

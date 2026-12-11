@@ -394,6 +394,8 @@ describe('miniMarkdown bidi, C1, and C0 link hardening', () => {
     ['C0 BEL U+0007', '\u0007', '\\u0007'],
     ['C0 ESC U+001B', '\u001b', '\\u001b'],
     ['DEL U+007F', '\u007f', '\\u007f'],
+    ['LS U+2028', '\u2028', '\\u2028'],
+    ['PS U+2029', '\u2029', '\\u2029'],
   ]
 
   for (const [name, ch, escaped] of cases) {
@@ -425,6 +427,12 @@ describe('miniMarkdown bidi, C1, and C0 link hardening', () => {
     expect(a.textContent).not.toContain('\u202e')
     expect(a.textContent).not.toContain('\u009b')
     expect(a.textContent).not.toContain('\u061c')
+  })
+
+  it('escapes bidi overrides placed immediately outside links in prose', () => {
+    const c = mount('\u202ehttps://evil.example/moc.elgoog//:sptth and \u202e https://evil.example/a and \u202e [docs](https://evil.example/b)')
+    expect(c.textContent).not.toContain('\u202e')
+    expect(c.textContent.match(/\\u202e/g)).toHaveLength(3)
   })
 
   it('preserves legitimate IDN links and RTL script labels', () => {

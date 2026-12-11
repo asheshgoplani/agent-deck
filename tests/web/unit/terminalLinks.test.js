@@ -653,6 +653,8 @@ describe('bidi, C1, and C0 control hardening in link targets', () => {
     ['C0 ESC U+001B', '\u001b', '\\u001b'],
     ['C0 US U+001F', '\u001f', '\\u001f'],
     ['DEL U+007F', '\u007f', '\\u007f'],
+    ['LS U+2028', '\u2028', '\\u2028'],
+    ['PS U+2029', '\u2029', '\\u2029'],
   ]
 
   for (const [label, ch, escaped] of unsafeChars) {
@@ -705,7 +707,7 @@ describe('bidi, C1, and C0 control hardening in link targets', () => {
     expect(localFilePath('file:///tmp/x%D8%9Cy')).toBe('/tmp/x%D8%9Cy')
   })
 
-  it('sanitizes unsafe characters in non-http scheme refusal toasts', async () => {
+  it('refuses non-http links containing unsafe characters with escaped text', async () => {
     const { openTerminalLink } = await load()
     const { toastsSignal } = await import('../../../internal/web/static/app/toasts.js')
     toastsSignal.value = []

@@ -1150,7 +1150,7 @@ body[data-rail="hidden"] .rightrail { display: none; }
 .cc-md ol { list-style: decimal; }
 .cc-md li { margin: 1px 0; }
 .cc-md code { font-family: var(--mono); font-size: 11.5px; padding: 0 3px; border-radius: 2px; background: rgba(120,124,153,0.14); }
-.cc-md a { color: var(--accent); }
+.cc-md a { color: var(--accent); unicode-bidi: isolate; }
 .cc-md h6 { margin: 8px 0 4px; color: var(--text-hi); font-size: 12.5px; }
 .cc-md blockquote { margin: 6px 0; padding-left: 12px; border-left: 2px solid var(--border); }
 .cc-md hr { border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
