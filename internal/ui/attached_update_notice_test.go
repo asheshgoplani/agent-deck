@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -206,6 +207,86 @@ func TestAttachedUpdate_NoNoticeWhenRestartBlocked(t *testing.T) {
 		runAttachWorker(t, h, time.Now())
 		if got := notices(); len(got) != 0 {
 			t.Fatalf("unrunnable binary: notices = %q, want none", got)
+		}
+	})
+}
+
+// TestAttachedUpdate_HoldExpiryAndUpdaterFinishWhileAttached pins AUN(3):
+// held and updating state are not frozen at attach start.
+func TestAttachedUpdate_HoldExpiryAndUpdaterFinishWhileAttached(t *testing.T) {
+	t.Run("hold_expires_while_attached", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		h := newAutoRestartTestHome(t)
+		t0 := time.Now()
+		h.autoRestartHoldUntil = t0.Add(time.Minute)
+		h.autoRestartHoldReason = "new binary failed its dry run (x)"
+		stubStatBinary(t, fpAt(2, 2), nil)
+		prevProbe := probeBinaryVersion
+		probeBinaryVersion = func(string) (string, error) { return "1.16.1", nil }
+		t.Cleanup(func() { probeBinaryVersion = prevProbe })
+
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+		runAttachWorker(t, h, t0)
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("during hold: notices = %q, want none", got)
+		}
+
+		// After the hold expires while still attached, the worker notices the build.
+		runAttachWorker(t, h, t0.Add(2*time.Minute))
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && len(notices()) == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := notices(); len(got) != 1 || !strings.Contains(got[0], "v1.16.1") {
+			t.Fatalf("after hold expiry: notices = %q, want notice for v1.16.1", got)
+		}
+	})
+
+	t.Run("updater_finishes_while_attached", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		stubUpdateSettings(t, session.UpdateSettings{})
+		h := newRestartTestHome(t)
+
+		release := make(chan struct{})
+		prevRun := runUnattendedUpdate
+		runUnattendedUpdate = func(context.Context, string) (string, error) {
+			<-release
+			return "updated", nil
+		}
+		t.Cleanup(func() { runUnattendedUpdate = prevRun })
+
+		cmd := h.startUnattendedRun("1.16.1")
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = cmd()
+		}()
+
+		stubStatBinary(t, fpAt(2, 2), nil)
+		prevProbe := probeBinaryVersion
+		probeBinaryVersion = func(string) (string, error) { return "1.16.1", nil }
+		t.Cleanup(func() { probeBinaryVersion = prevProbe })
+
+		t0 := time.Now()
+		runAttachWorker(t, h, t0)
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("while updater running: notices = %q, want none", got)
+		}
+
+		close(release)
+		<-done
+
+		runAttachWorker(t, h, t0.Add(10*time.Second))
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && len(notices()) == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := notices(); len(got) != 1 || !strings.Contains(got[0], "v1.16.1") {
+			t.Fatalf("after updater finished while attached: notices = %q, want notice for v1.16.1", got)
 		}
 	})
 }

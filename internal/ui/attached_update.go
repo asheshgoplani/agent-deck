@@ -30,12 +30,13 @@ type attachUpdate struct {
 	mu        sync.Mutex
 	exe       string
 	running   string
-	probed    binaryFingerprint // file the loop last probed
-	installed string            // newer build the loop knows of
-	held      bool              // the loop holds that build back (failed dry run)
-	updating  bool              // the unattended updater is still running
-	blocked   bool              // a non-attach restartBlockReason would refuse at detach
-	gen       uint64            // bumped by each detach; a probe from before it is dropped
+	probed      binaryFingerprint // file the loop last probed
+	installed   string            // newer build the loop knows of
+	holdUntil   time.Time         // the loop holds that build back until this time (failed dry run)
+	updating    bool              // the unattended updater is still running
+	updaterDone bool              // the unattended updater goroutine finished while attached
+	blocked     bool              // a non-attach restartBlockReason would refuse at detach
+	gen         uint64            // bumped by each detach; a probe from before it is dropped
 	found     binaryFingerprint // file the worker probed while attached
 	foundVer  string            // its version when newer, else ""
 	failed    binaryFingerprint // file whose probe failed
@@ -58,9 +59,32 @@ func (h *Home) shareUpdateState() {
 	a.exe, a.running, a.probed, a.installed = w.execPath, w.runningVersion, w.probed, w.installedVersion
 	// A detach would not restart into a held target or past a running
 	// updater (maybeAutoRestart), so the notice must not say it would.
-	a.held = time.Now().Before(h.autoRestartHoldUntil)
-	a.updating = h.autoInstallInFlight != ""
+	// Store holdUntil (not a frozen bool) so a hold that expires during a
+	// long attach stops suppressing the notice, and respect updaterDone so
+	// an updater goroutine that finishes while attached clears updating.
+	a.holdUntil = h.autoRestartHoldUntil
+	if h.autoInstallInFlight == "" {
+		a.updating = false
+		a.updaterDone = false
+	} else if !a.updaterDone {
+		a.updating = true
+	}
 	a.blocked = h.restartBlockedExcludingAttach()
+}
+
+// setUpdaterActive updates the attach worker's view of the unattended updater
+// goroutine so an attach that started while the updater was running notices
+// when the updater finishes before detach.
+func (a *attachUpdate) setUpdaterActive(active bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if active {
+		a.updating = true
+		a.updaterDone = false
+	} else {
+		a.updating = false
+		a.updaterDone = true
+	}
 }
 
 // attachUpdateNotice is the line shown in the attach.
@@ -80,7 +104,7 @@ func (h *Home) attachedUpdateTick(now time.Time) {
 		a.mu.Unlock()
 		return
 	}
-	version := h.attachedUpdateVersion()
+	version := h.attachedUpdateVersion(now)
 	if version == "" || !h.autoRestartEnabled() {
 		return
 	}
@@ -99,15 +123,16 @@ func (h *Home) attachedUpdateTick(now time.Time) {
 // the loop's, or one that landed during the attach (one stat per tick, one
 // probe per distinct file, retried like the loop's, off the loop). "" while
 // the updater runs or the loop holds the build it knows back.
-func (h *Home) attachedUpdateVersion() string {
+func (h *Home) attachedUpdateVersion(now time.Time) string {
 	a := &h.attachUpdate
 	a.mu.Lock()
-	exe, running, probed, installed, held, updating, blocked := a.exe, a.running, a.probed, a.installed, a.held, a.updating, a.blocked
+	exe, running, probed, installed, holdUntil, updating, blocked := a.exe, a.running, a.probed, a.installed, a.holdUntil, a.updating, a.blocked
 	found, foundVer, failed, failures, gen := a.found, a.foundVer, a.failed, a.failures, a.gen
 	a.mu.Unlock()
 	if updating || blocked {
 		return ""
 	}
+	held := !holdUntil.IsZero() && now.Before(holdUntil)
 	if !held && (installed != "" || exe == "") {
 		return installed
 	}
