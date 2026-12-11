@@ -743,7 +743,7 @@ func GetClaudeSessionID(projectPath string) (string, error) {
 	}
 
 	// Fall back to lastSessionId from config
-	configFile := filepath.Join(configDir, ".claude.json")
+	configFile := claudeConfigFilePath()
 	data, err := os.ReadFile(configFile)
 	if err != nil {
 		return "", fmt.Errorf("failed to read Claude config: %w", err)
