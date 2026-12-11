@@ -1,0 +1,7 @@
+name: other
+description: action definition outside .github/actions (fixture)
+runs:
+  using: composite
+  steps:
+    - uses: docker://ghcr.io/example/tool:latest
+    - uses: some-org/some-action@v1
