@@ -23,6 +23,7 @@ Reads the voice daemon's state file (`$CLAUDE_VOICE_STATE_DIR`, else `~/.claude/
 - `source` (mac, glasses, phone) is empty until the daemon's state file carries it.
 - `switching` is `{id, title, host, profile}` while a spoken switch is under way (the daemon writes it before its first ssh call), else `null`. It is a hint only: `target` is the session that holds the mic.
 - No live voice (no file, `on: false`, dead daemon, stale file) prints `{"on":false,"phase":"off",…,"from":"none"}` and exits 0.
+- `agent-deck list --json` and `agent-deck list --all --json` read the same state file read-only and set `"voice_target": true` on the single row holding the mic (matched by session id, plus profile for local rows or `ssh_host` case-insensitively for remote rows; absent on all other rows and on any missing, stale, inactive or corrupt file).
 
 ## needs-me
 

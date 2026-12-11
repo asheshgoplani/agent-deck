@@ -145,6 +145,8 @@ Both JSON forms always include `account`: the exact stored per-session slot, inc
 
 `list --json`, `list --all --json` and `remote sessions <name> --json` also carry `transcript_path` and the harness native id (`claude_session_id` or `codex_session_id`) when the core knows them. The path belongs to the host that owns the session. A missing field means unknown: the listing never inspects panes or scans conversation bodies to find it, and an SSH session never resolves a transcript on the controller.
 
+`list --json` and `list --all --json` add `"voice_target": true` on the one row that currently holds the local voice mic (read-only from `$CLAUDE_VOICE_STATE_DIR` or `~/.claude/voice`, `current.json` else `mirror.json`), matching by session id (and profile for local rows, or `ssh_host` case-insensitively for remote rows; never by title, and unmarked when more than one row matches). The field is absent on every other row, and a missing, stale, inactive, or corrupt state file omits the field without error.
+
 ### remove - Remove session
 
 ```bash
