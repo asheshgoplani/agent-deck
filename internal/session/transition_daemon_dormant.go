@@ -93,6 +93,7 @@ func (d *TransitionDaemon) releaseEmptyProfileStore(profile string, now time.Tim
 		_ = s.Close()
 	}
 	delete(d.storages, profile)
+	delete(d.prevInstances, profile)
 	dir, err := GetProfileDir(profile)
 	if err != nil {
 		return

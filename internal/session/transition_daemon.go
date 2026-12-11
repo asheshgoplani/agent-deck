@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,6 +258,19 @@ type TransitionDaemon struct {
 	// on first pass or if the target path changes/disappears (#3414).
 	lastHeartbeatAt   time.Time
 	lastHeartbeatPath string
+
+	// prevInstances carries the last no-TUI pass's successfully probed
+	// instances per profile so CarryOverReloadState and InheritQuietProbeState
+	// preserve tmux activity/background-work trackers and idle/error probe
+	// throttles across per-pass LoadWithGroups reloads. Timed-out and
+	// CAS-rejected probes are excluded; cleared whenever a live TUI takes over
+	// or a profile becomes dormant. Run loop only.
+	prevInstances map[string][]*Instance
+
+	// passTmuxRefreshed deduplicates the global tmux session/pane cache
+	// refreshes across multiple active profiles within a single SyncOnce pass.
+	// Reset at SyncOnce entry/exit; always false on direct syncProfile calls.
+	passTmuxRefreshed bool
 }
 
 func NewTransitionDaemon() *TransitionDaemon {
@@ -336,7 +350,11 @@ func (d *TransitionDaemon) SyncOnce(_ context.Context) time.Duration {
 	d.maybeWriteNotifyHeartbeat(now)
 
 	d.passStatus = map[string]*HookStatus{}
-	defer func() { d.passStatus = nil }()
+	d.passTmuxRefreshed = false
+	defer func() {
+		d.passStatus = nil
+		d.passTmuxRefreshed = false
+	}()
 	// Issue #1214 replay reads the completions directory once per pass, not
 	// once per profile (ASK-229: thousands of profiles).
 	completions, _ := loadCompletionRecordsByProfile()
@@ -508,12 +526,23 @@ type statusProbeFunc = func(inst *Instance) error
 // no-live-TUI sync path, held in an atomic.Value so the production read at
 // probe-spawn time stays race-free against tests that swap it (a detached probe
 // goroutine may still be parked when a test restores the seam). Production
-// points it at (*Instance).UpdateStatus, set once in init; tests Store a
-// controllable blocking probe to prove a hung tmux call can't freeze the loop.
-var updateInstanceStatus atomic.Value
+// runs StatusUpdatePass.UpdateStatusOnly (sharing per-pass socket listings and
+// config, and skipping metadata/transcript-prompt discovery that the daemon
+// never persists); tests may Store a controllable blocking probe to prove a
+// hung tmux call can't freeze the loop.
+var (
+	updateInstanceStatus atomic.Value
+	defaultProbeAddr     uintptr
+)
+
+func defaultStatusProbe(inst *Instance) error {
+	return inst.updateStatus(nil, false)
+}
 
 func init() {
-	updateInstanceStatus.Store(statusProbeFunc(func(inst *Instance) error { return inst.UpdateStatus() }))
+	fn := statusProbeFunc(defaultStatusProbe)
+	defaultProbeAddr = reflect.ValueOf(fn).Pointer()
+	updateInstanceStatus.Store(fn)
 }
 
 // refreshInstanceStatusBounded runs the status probe for inst under
@@ -531,8 +560,8 @@ func init() {
 // times out again next pass instead of wedging the daemon, and the leak is
 // bounded in practice because the subprocess context timeouts let the detached
 // probe return within a few seconds.
-func (d *TransitionDaemon) refreshInstanceStatusBounded(profile string, inst *Instance) (timedOut bool) {
-	if refreshStatusBounded(inst, statusProbeBudget) {
+func (d *TransitionDaemon) refreshInstanceStatusBounded(profile string, pass *StatusUpdatePass, inst *Instance) (timedOut bool) {
+	if refreshStatusBoundedWithPass(pass, inst, statusProbeBudget) {
 		d.logProbeStall(profile, inst.ID, "probe_budget")
 		return true
 	}
@@ -540,17 +569,24 @@ func (d *TransitionDaemon) refreshInstanceStatusBounded(profile string, inst *In
 }
 
 // refreshStatusBounded runs the status probe seam (hook-driven state first,
-// pane fallback: (*Instance).UpdateStatus) for inst under budget. It reports
-// timedOut=true when the probe did not finish in time; see
-// refreshInstanceStatusBounded for why the caller must then not touch
-// lock-guarded instance state. Shared by the daemon's sync pass and the
-// wake-nudge idle gate (review round 2, P2-D).
+// pane fallback) for inst under budget. It reports timedOut=true when the probe
+// did not finish in time; see refreshInstanceStatusBounded for why the caller
+// must then not touch lock-guarded instance state. Shared by the daemon's sync
+// pass and the wake-nudge idle gate (review round 2, P2-D).
 func refreshStatusBounded(inst *Instance, budget time.Duration) (timedOut bool) {
+	return refreshStatusBoundedWithPass(nil, inst, budget)
+}
+
+func refreshStatusBoundedWithPass(pass *StatusUpdatePass, inst *Instance, budget time.Duration) (timedOut bool) {
 	probe := updateInstanceStatus.Load().(statusProbeFunc)
+	run := probe
+	if pass != nil && reflect.ValueOf(probe).Pointer() == defaultProbeAddr {
+		run = pass.UpdateStatusOnly
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = probe(inst)
+		_ = run(inst)
 	}()
 	select {
 	case <-done:
@@ -558,6 +594,69 @@ func refreshStatusBounded(inst *Instance, budget time.Duration) (timedOut bool) 
 	case <-time.After(budget):
 		return true
 	}
+}
+
+// carryOverDaemonProbeState transfers per-instance probe caches from the
+// previous no-TUI pass onto freshly reloaded Instance structs so steady-state
+// passes avoid redundant tmux capture-pane and ghost-row probes:
+//   - CarryOverReloadState carries cached substates and (when sameReloadIdentity
+//     holds) lastIdleCheck / lastKnownActivity / lastErrorCheck.
+//   - For non-running sessions whose reload identity is unchanged,
+//     InheritQuietProbeState carries the tmux activity tracker, tool detection,
+//     and BackgroundWorkSince cache so quiet panes skip capture-pane while
+//     window_activity has not moved (running sessions are always probed freshly).
+//   - Any idle session carrying a fresh hook that can move it out of idle clears
+//     lastIdleCheck so the hook fast path runs immediately even when
+//     window_activity has not changed yet.
+func carryOverDaemonProbeState(prev, next []*Instance, hookStatuses map[string]*HookStatus) {
+	CarryOverReloadState(prev, next)
+	prevByID := make(map[string]*Instance, len(prev))
+	for _, p := range prev {
+		if p != nil {
+			prevByID[p.ID] = p
+		}
+	}
+	for _, inst := range next {
+		if inst == nil {
+			continue
+		}
+		if prevInst := prevByID[inst.ID]; prevInst != nil &&
+			prevInst.GetStatusThreadSafe() != StatusRunning &&
+			sameReloadIdentity(prevInst, inst) {
+			if nextTS, prevTS := inst.GetTmuxSession(), prevInst.GetTmuxSession(); nextTS != nil && prevTS != nil {
+				nextTS.InheritQuietProbeState(prevTS)
+			}
+		}
+		if hs := hookStatuses[inst.ID]; hs != nil && daemonHookInvalidatesIdleThrottle(inst, hs) {
+			inst.ForceNextStatusCheck()
+		}
+	}
+}
+
+// daemonHookInvalidatesIdleThrottle reports whether a hook record on an idle
+// instance could transition it out of StatusIdle on the hook fast path and
+// therefore must bypass the 10s idle polling skip.
+func daemonHookInvalidatesIdleThrottle(inst *Instance, hs *HookStatus) bool {
+	if inst == nil || hs == nil || inst.GetStatusThreadSafe() != StatusIdle {
+		return false
+	}
+	status := normalizeStatusString(hs.Status)
+	if status == "" || status == string(StatusIdle) {
+		return false
+	}
+	if !hs.UpdatedAt.IsZero() &&
+		time.Since(hs.UpdatedAt) >= hookFastPathFreshnessForTool(inst.Tool, status) {
+		return false
+	}
+	if status == string(StatusWaiting) {
+		if hs.Event == "PermissionRequest" || hs.Event == "Notification" {
+			return true
+		}
+		if ts := inst.GetTmuxSession(); ts != nil && ts.IsAcknowledged() {
+			return false
+		}
+	}
+	return true
 }
 
 // logProbeStall appends a breadcrumb to notifier-probe-stalls.log when a status
@@ -632,7 +731,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		return notifyPollSlow
 	}
 	d.lastSyncEmpty = len(instances) == 0
-	if len(instances) > 0 {
+	if len(instances) > 0 && !d.passTmuxRefreshed {
 		// Issue #2770: warm the shared tmux caches once per pass, as the TUI
 		// (backgroundStatusUpdate), web and CLI status paths do once per tick.
 		// Without it every Exists() (hook rebind gate, turn liveness) and
@@ -642,6 +741,9 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// (or a session on another socket) with a direct probe.
 		tmux.RefreshExistingSessions()
 		tmux.RefreshPaneInfoCache()
+		if d.passStatus != nil {
+			d.passTmuxRefreshed = true
+		}
 	}
 
 	byID := make(map[string]*Instance, len(instances))
@@ -714,6 +816,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// The TUI owns the verdicts while it is alive; a prior carried from an
 		// earlier no-TUI pass would be hours old by the time the TUI exits.
 		delete(d.livePrior, profile)
+		delete(d.prevInstances, profile)
 		// The TUI enforces idle timeouts too (#1143). Drop this daemon's pane
 		// baselines so a TUI that closes later never leaves a stale one.
 		delete(d.idleTimeouts, profile)
@@ -741,6 +844,10 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 		// reasoning.
 		passStart := time.Now()
 		passBudgetSpent := false
+		var statusPass StatusUpdatePass
+		if prev := d.prevInstances[profile]; len(prev) > 0 {
+			carryOverDaemonProbeState(prev, instances, hookStatuses)
+		}
 		priors := d.livePrior[profile]
 		nextPriors := make(map[string]liveStatusPrior, len(instances))
 		// probed holds the instances this pass sampled itself. A timed-out
@@ -765,7 +872,7 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 				statuses[inst.ID] = previousStatus
 				continue
 			}
-			if d.refreshInstanceStatusBounded(profile, inst) {
+			if d.refreshInstanceStatusBounded(profile, &statusPass, inst) {
 				// Probe exceeded its per-instance budget. A detached goroutine is
 				// still inside UpdateStatus and may hold inst.mu, so reading
 				// GetStatusThreadSafe would block on that same lock — fall back to
@@ -802,6 +909,10 @@ func (d *TransitionDaemon) syncProfile(profile string) time.Duration {
 			}
 		}
 		d.livePrior[profile] = nextPriors
+		if d.prevInstances == nil {
+			d.prevInstances = map[string][]*Instance{}
+		}
+		d.prevInstances[profile] = probed
 		// Issue #3271: with no TUI, nothing else enforces idle timeouts.
 		d.enforceIdleTimeouts(profile, storage, probed, statuses)
 	}
