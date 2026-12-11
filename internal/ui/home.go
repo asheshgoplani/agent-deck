@@ -4461,6 +4461,15 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
 		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		if restartCmd := h.restartOnDetach(); restartCmd != nil {
+			return h, tea.Batch(
+				tea.EnableMouseCellMotion,
+				RestoreLegacyKeyboardCmd(os.Stdout),
+				tea.WindowSize(),
+				syncCmd,
+				restartCmd,
+			)
+		}
 		selectedBefore := h.captureSelectedItemIdentity()
 		h.rebuildFlatItemsPreservingSelection(selectedBefore)
 		h.followAttachReturnCwd(statusUpdateMsg{
@@ -4492,6 +4501,15 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.isAttaching.Store(false)
 		h.beginAttachReturnGrace(time.Now())
 		syncCmd := h.attachReturnSyncCmd(msg.fromSessionID)
+		if restartCmd := h.restartOnDetach(); restartCmd != nil {
+			return h, tea.Batch(
+				tea.EnableMouseCellMotion,
+				RestoreLegacyKeyboardCmd(os.Stdout),
+				tea.WindowSize(),
+				syncCmd,
+				restartCmd,
+			)
+		}
 		selectedBefore := h.captureSelectedItemIdentity()
 		h.rebuildFlatItemsPreservingSelection(selectedBefore)
 		h.followAttachReturnCwd(statusUpdateMsg{

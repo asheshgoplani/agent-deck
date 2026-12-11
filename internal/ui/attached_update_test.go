@@ -76,3 +76,27 @@ func TestAttachedUpdate_DetachRunsRestart(t *testing.T) {
 		}
 	})
 }
+
+// TestAttachedUpdate_SwitcherAndScrollbackLeaveRunRestart pins AUN(1): leaving
+// an attach via the in-attach switcher or scrollback key runs restartOnDetach
+// instead of waiting for a later tick.
+func TestAttachedUpdate_SwitcherAndScrollbackLeaveRunRestart(t *testing.T) {
+	cases := []struct {
+		name string
+		msg  interface{}
+	}{
+		{"switcher", openSwitcherMsg{fromSessionID: "s1"}},
+		{"scrollback", openScrollbackMsg{fromSessionID: "s1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newAutoRestartTestHome(t)
+			h.isAttaching.Store(true)
+			_ = h.maybeAutoRestart()
+			_, cmd := h.Update(tc.msg)
+			if cmd == nil || !h.restartRequested || !h.isQuitting {
+				t.Fatalf("%s leave: requested=%v quitting=%v, want restart armed", tc.name, h.restartRequested, h.isQuitting)
+			}
+		})
+	}
+}
