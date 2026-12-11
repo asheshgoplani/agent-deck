@@ -2938,6 +2938,32 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Pick up where the process we were exec'd from left off.
 			if firstLoad {
+				if msg.initialCosts != nil {
+					h.costRefreshTime = time.Now()
+					h.costToday.Store(msg.initialCosts.today)
+					h.costYesterday.Store(msg.initialCosts.yesterday)
+					h.costWeek.Store(msg.initialCosts.week)
+					h.costLastWeek.Store(msg.initialCosts.lastWeek)
+					h.costThisMonth.Store(msg.initialCosts.thisMonth)
+					h.costLastMonth.Store(msg.initialCosts.lastMonth)
+					h.costProjected.Store(msg.initialCosts.projected)
+				}
+				if msg.initialPreviewFetched && msg.initialPreviewKey != "" {
+					h.previewCacheMu.Lock()
+					h.previewCacheTime[msg.initialPreviewKey] = time.Now()
+					if msg.initialPreviewErr == nil {
+						h.previewCache[msg.initialPreviewKey] = expandTabs(msg.initialPreviewContent)
+					}
+					h.previewCacheMu.Unlock()
+				}
+				h.refreshAgentsPanel()
+				if msg.initialTriggers != nil {
+					if cmd := h.handleTriggersMsg(*msg.initialTriggers); cmd != nil {
+						detectionCmds = append(detectionCmds, cmd)
+					}
+				} else if cmd := h.triggersPollCmd(); cmd != nil {
+					detectionCmds = append(detectionCmds, cmd)
+				}
 				if cmd := h.applyRestartHandoff(); cmd != nil {
 					detectionCmds = append(detectionCmds, cmd)
 				}
@@ -2949,10 +2975,12 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var followUpCmds []tea.Cmd
 			followUpCmds = append(followUpCmds, detectionCmds...)
 			if selected := h.getSelectedSession(); selected != nil {
-				h.previewCacheMu.Lock()
-				h.previewFetchingID = selected.ID
-				h.previewCacheMu.Unlock()
-				followUpCmds = append(followUpCmds, h.fetchPreview(selected, selected.ID, -1))
+				if !(msg.initialPreviewFetched && msg.initialPreviewKey == selected.ID) {
+					h.previewCacheMu.Lock()
+					h.previewFetchingID = selected.ID
+					h.previewCacheMu.Unlock()
+					followUpCmds = append(followUpCmds, h.fetchPreview(selected, selected.ID, -1))
+				}
 			}
 			if trailingReload {
 				followUpCmds = append(followUpCmds, h.startWatcherReload())
@@ -2965,8 +2993,20 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return h, nil
 		}
+		var errCmds []tea.Cmd
+		if firstLoad {
+			if cmd := h.triggersPollCmd(); cmd != nil {
+				errCmds = append(errCmds, cmd)
+			}
+		}
 		if trailingReload {
-			return h, h.startWatcherReload()
+			errCmds = append(errCmds, h.startWatcherReload())
+		}
+		if len(errCmds) == 1 {
+			return h, errCmds[0]
+		}
+		if len(errCmds) > 1 {
+			return h, tea.Batch(errCmds...)
 		}
 		return h, nil
 

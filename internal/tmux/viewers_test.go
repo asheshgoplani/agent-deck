@@ -353,3 +353,26 @@ func TestViewerNotice_CountsAsSubprocess(t *testing.T) {
 	s.logSharedViewFit(context.Background(), 200, 60)
 	assert.GreaterOrEqual(t, SubprocessStarts(), before+1, "logSharedViewFit's display-message is counted")
 }
+
+func TestWarmViewersCache_PopulatesKnownSynchronously(t *testing.T) {
+	ResetViewersCacheForTest()
+	t.Cleanup(ResetViewersCacheForTest)
+
+	orig := listAllViewersOnSocket
+	t.Cleanup(func() { listAllViewersOnSocket = orig })
+
+	calls := 0
+	listAllViewersOnSocket = func(socketName string) (map[string][]Viewer, error) {
+		calls++
+		return map[string][]Viewer{
+			"sess-a": {{User: "alice", Width: 120, Height: 40}},
+		}, nil
+	}
+
+	WarmViewersCache("warm-test-sock")
+	viewers, known := ViewersCached("warm-test-sock", "sess-a")
+	assert.True(t, known, "WarmViewersCache must populate known=true before first render")
+	assert.Len(t, viewers, 1)
+	assert.Equal(t, "alice", viewers[0].User)
+	assert.Equal(t, 1, calls, "ViewersCached after WarmViewersCache must hit the warm cache")
+}

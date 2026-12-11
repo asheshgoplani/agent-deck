@@ -65,7 +65,20 @@ func NewStorageWatcher(db *statedb.StateDB) (*StorageWatcher, error) {
 		_ = observer.Close()
 		return nil, err
 	}
-	return &StorageWatcher{observer: observer, reloadCh: make(chan struct{}, 1), closeCh: make(chan struct{}), acknowledged: snapshot, scannedVersion: after, pending: true}, nil
+	_, epoch, err := observer.Probe()
+	if err != nil {
+		_ = observer.Close()
+		return nil, err
+	}
+	return &StorageWatcher{
+		observer:       observer,
+		reloadCh:       make(chan struct{}, 1),
+		closeCh:        make(chan struct{}),
+		acknowledged:   snapshot,
+		scannedVersion: after,
+		scannedEpoch:   epoch,
+		pending:        true,
+	}, nil
 }
 func (sw *StorageWatcher) Start() { go sw.pollLoop() }
 func (sw *StorageWatcher) pollLoop() {
