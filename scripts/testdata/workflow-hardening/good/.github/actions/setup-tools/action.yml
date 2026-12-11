@@ -1,0 +1,11 @@
+name: setup-tools
+description: composite action with pinned steps (fixture)
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@1111111111111111111111111111111111111111 # v7.0.0
+    - uses: ./.github/actions/scan
+    - uses: docker://alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    - uses: docker://ghcr.io/example/tool:1.2@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    - run: echo ok
+      shell: bash
