@@ -65,7 +65,7 @@ func Line(r Record, names Names) string {
 	case r.Kind == KindStatus && body == "":
 		body = r.State
 	}
-	body = strings.Join(strings.Fields(stripControl(body)), " ")
+	body = TrimBlank(strings.Join(strings.Fields(stripControl(body)), " "))
 	if r.Q {
 		tag += " ?"
 	}
