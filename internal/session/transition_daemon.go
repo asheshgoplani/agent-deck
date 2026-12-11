@@ -1588,6 +1588,8 @@ func (d *TransitionDaemon) shutdown() {
 	// Flush any in-flight async dispatches before closing storage so their
 	// logEvent/logMissed writes aren't lost when the process exits.
 	d.Flush()
+	// Stop and join the wake retry loops (they run past the counted legs).
+	stopWakeRetries(wakeLegBound)
 	d.closeCommsLedgers()
 	for _, s := range d.storages {
 		if s != nil {
