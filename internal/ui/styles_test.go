@@ -139,9 +139,16 @@ func TestToolStyleCache_ReinitializedOnThemeChange(t *testing.T) {
 }
 
 func TestApplyColorOverrides(t *testing.T) {
+	// Registered before the lock is taken; the reset takes themeMu itself
+	// because cleanups run after the deferred unlock.
+	t.Cleanup(func() {
+		themeMu.Lock()
+		defer themeMu.Unlock()
+		setPalette(ThemeDark)
+		initStyles()
+	})
 	themeMu.Lock()
 	defer themeMu.Unlock()
-	t.Cleanup(func() { setPalette(ThemeDark); initStyles() })
 
 	setPalette(ThemeDark)
 	applyColorOverrides(map[string]string{

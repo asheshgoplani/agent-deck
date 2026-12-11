@@ -1287,6 +1287,9 @@ func main() {
 		// Same shape: the profile store root decision, made long before the
 		// log file was open, is emitted here exactly once.
 		session.LogStoreRootSelection()
+		// ui.InitTheme ran above, before logging was up; log the
+		// [theme_colors] entries it skipped now that they reach the file.
+		ui.FlushThemeColorWarnings()
 
 		if debugMode {
 			logging.ForComponent(logging.CompUI).Info("instance_started",

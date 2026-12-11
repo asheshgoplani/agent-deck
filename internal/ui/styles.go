@@ -108,6 +108,18 @@ var (
 // Write lock held by InitTheme; read lock held by GetToolStyle (map access).
 var themeMu sync.RWMutex
 
+// themeLogReady and pendingIgnoredThemeColors hold back theme warnings:
+// InitTheme runs at startup before logging.Init, while uiLog still discards.
+// Until FlushThemeColorWarnings marks logging ready, the [theme_colors] entries
+// skipped by the latest InitTheme are kept here and logged by the flush.
+// Guarded by themeMu.
+var (
+	themeLogReady             bool
+	pendingIgnoredThemeColors []ignoredThemeColor
+)
+
+type ignoredThemeColor struct{ key, value string }
+
 // InitTheme sets the active color palette based on theme name, then applies
 // the user's [theme_colors.<theme>] overrides.
 // Must be called before any UI rendering
@@ -120,10 +132,36 @@ func InitTheme(theme string) {
 	overrides := session.ThemeColorOverrides(string(resolved))
 
 	themeMu.Lock()
-	defer themeMu.Unlock()
 	setPalette(resolved)
-	applyColorOverrides(overrides)
+	ignored := applyColorOverrides(overrides)
 	initStyles()
+	logReady := themeLogReady
+	if !logReady {
+		pendingIgnoredThemeColors = ignored
+	}
+	themeMu.Unlock()
+
+	if logReady {
+		logIgnoredThemeColors(ignored)
+	}
+}
+
+// FlushThemeColorWarnings logs the [theme_colors] entries skipped before
+// logging was initialized; later InitTheme calls log them directly. Call it
+// once, right after logging.Init.
+func FlushThemeColorWarnings() {
+	themeMu.Lock()
+	pending := pendingIgnoredThemeColors
+	pendingIgnoredThemeColors = nil
+	themeLogReady = true
+	themeMu.Unlock()
+	logIgnoredThemeColors(pending)
+}
+
+func logIgnoredThemeColors(ignored []ignoredThemeColor) {
+	for _, e := range ignored {
+		uiLog.Warn("theme_color_ignored", slog.String("key", e.key), slog.String("value", e.value))
+	}
 }
 
 // dropdownStep is how far colorDropdownBg moves from Surface toward Text when
@@ -173,10 +211,10 @@ func setPalette(theme Theme) {
 }
 
 // applyColorOverrides replaces the palette entries named in overrides.
-// Unknown keys and values that are not #rrggbb are skipped with a warning.
+// Unknown keys and values that are not #rrggbb are skipped and returned.
 // brand_running, brand_waiting and brand_idle set the brand mark dots, and an
 // overridden surface also re-derives the floating menu background from it.
-func applyColorOverrides(overrides map[string]string) {
+func applyColorOverrides(overrides map[string]string) (ignored []ignoredThemeColor) {
 	brands := map[string]*lipgloss.CompleteColor{
 		"brand_running": &ColorBrandRunning,
 		"brand_waiting": &ColorBrandWaiting,
@@ -204,7 +242,7 @@ func applyColorOverrides(overrides map[string]string) {
 		slot, isSlot := slots[name]
 		brand, isBrand := brands[name]
 		if (!isSlot && !isBrand) || !isHexColor(value) {
-			uiLog.Warn("theme_color_ignored", slog.String("key", key), slog.String("value", value))
+			ignored = append(ignored, ignoredThemeColor{key: key, value: value})
 			continue
 		}
 		if isBrand {
@@ -219,6 +257,7 @@ func applyColorOverrides(overrides map[string]string) {
 	if surfaceSet {
 		colorDropdownBg = mixHex(ColorSurface, ColorText, dropdownStep)
 	}
+	return ignored
 }
 
 // mixHex returns a moved fraction t of the way from a to b. Both must be
