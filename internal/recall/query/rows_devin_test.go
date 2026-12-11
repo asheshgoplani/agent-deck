@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -434,11 +435,23 @@ func TestRowsFollowDevinStoreGone(t *testing.T) {
 			frames := make(chan RowFrame, 16)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			// extra runs once per poll, after the follow has opened the store
+			// and recorded which file it opened: the first call means the
+			// baseline is in place, so the change below is seen as a replace.
+			ready := make(chan struct{})
+			var once sync.Once
+			extra := func() []RowFrame { once.Do(func() { close(ready) }); return nil }
 			done := make(chan error, 1)
 			go func() {
-				done <- FollowRows(ctx, src, after, 10*time.Millisecond, nil, nil, func(f RowFrame) error { frames <- f; return nil })
+				done <- FollowRows(ctx, src, after, 10*time.Millisecond, nil, extra, func(f RowFrame) error { frames <- f; return nil })
 			}()
-			time.Sleep(50 * time.Millisecond)
+			select {
+			case <-ready:
+			case err := <-done:
+				t.Fatalf("follow ended before its first poll: %v", err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("follow never reached its first poll")
+			}
 			tc.change(t, src)
 			select {
 			case err := <-done:
