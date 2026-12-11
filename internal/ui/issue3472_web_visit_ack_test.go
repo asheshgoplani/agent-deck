@@ -176,3 +176,49 @@ func TestIssue3472_HeadlessWebVisitUnknownSession(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, acked)
 }
+
+// TestIssue3472_VisitAcksWhenStoredRowStillRunning: the incremental status
+// poll turns a session waiting in memory (and on screen) a few seconds
+// before the full sweep persists it, so state.db can still say running when
+// the user opens it. The visit must still land in state.db, as it did
+// before #3473, or other TUIs, the web and the next start keep it unseen.
+func TestIssue3472_VisitAcksWhenStoredRowStillRunning(t *testing.T) {
+	visits := map[string]func(t *testing.T, h *Home, inst *session.Instance, at time.Time) bool{
+		"tui attach": func(t *testing.T, h *Home, inst *session.Instance, at time.Time) bool {
+			return acknowledgeWaitingVisitAt(inst, at)
+		},
+		"web visit": func(t *testing.T, h *Home, inst *session.Instance, at time.Time) bool {
+			acked, err := webAcknowledge(t, h, inst.ID, at)
+			require.NoError(t, err)
+			return acked
+		},
+	}
+	for name, visit := range visits {
+		t.Run(name, func(t *testing.T) {
+			h, inst, db := issue3472Home(t, session.StatusWaiting)
+			// The sweep has not persisted the poll's waiting yet.
+			require.NoError(t, db.WriteStatus(inst.ID, string(session.StatusRunning), inst.Tool))
+
+			at := time.Now().Add(-time.Second).Truncate(time.Millisecond)
+			require.True(t, visit(t, h, inst, at), "a waiting session is acked")
+			require.True(t, inst.GetTmuxSession().IsAcknowledged(), "in-memory seen mark")
+
+			rows, err := db.ReadAllStatuses()
+			require.NoError(t, err)
+			require.True(t, rows[inst.ID].Acknowledged, "state.db acknowledged")
+			require.True(t, rows[inst.ID].AcknowledgedAt.Equal(at),
+				"acknowledged_at = %v, want %v", rows[inst.ID].AcknowledgedAt, at)
+			require.Equal(t, string(session.StatusWaiting), rows[inst.ID].Status,
+				"stored status follows the waiting the user saw")
+		})
+	}
+
+	// A session that is running in memory too is not acked, and its stored
+	// status is left alone.
+	t.Run("running in memory", func(t *testing.T) {
+		_, inst, db := issue3472Home(t, session.StatusRunning)
+		require.NoError(t, db.WriteStatus(inst.ID, string(session.StatusRunning), inst.Tool))
+		require.False(t, acknowledgeWaitingVisitAt(inst, time.Now()))
+		require.False(t, storedAck(t, db, inst.ID))
+	})
+}
