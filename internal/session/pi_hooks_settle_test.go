@@ -17,6 +17,7 @@ import (
 type piStep struct {
 	Event   string         `json:"event"`
 	Payload map[string]any `json:"payload,omitempty"`
+	SleepMs int            `json:"sleepMs,omitempty"` // heartbeat tests only: wait this long after the step
 }
 
 // piSent is what the extension handed to hook-handler during one step.

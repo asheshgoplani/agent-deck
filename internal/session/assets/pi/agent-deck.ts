@@ -1,4 +1,4 @@
-// AGENTDECK PI HOOK EXTENSION v6
+// AGENTDECK PI HOOK EXTENSION v7
 //
 // Managed by `agent-deck pi-hooks install`. Local edits are overwritten on the
 // next install/upgrade, and `agent-deck pi-hooks uninstall` deletes this file.
@@ -12,6 +12,16 @@
 //                                  also carries injected_token, the receipt)
 //   turn_end         -> waiting   (back at the prompt)
 //   session_shutdown -> dead      (the session runtime is being torn down)
+//
+// tool_heartbeat carries no status either. pi fires nothing while one tool call
+// runs, so a long call (a build, a remote shell) would let the turn_start
+// "running" record age out of agent-deck's 2 minute hook window and the session
+// would read as waiting mid-work. While any tool executes, the extension sends
+// one every HEARTBEAT_MS (45 s). hook-handler only renews the time of a
+// "running" record of the same run_id, so a heartbeat that arrives late cannot
+// turn a finished turn back into running. It stops at tool_execution_end, at
+// turn_end (a tool the user aborted never ends), at agent_settled and at
+// session_shutdown, and a guest of the pane sends none.
 //
 // agent_settled carries no status. pi fires it once per run, after retries
 // and compaction, when it will not continue on its own. The extension then
@@ -92,6 +102,13 @@ const INSTANCE_ID = (process.env.AGENTDECK_INSTANCE_ID ?? "").trim();
 const SOCKET = (process.env.AGENTDECK_PI_SOCKET ?? "").trim();
 const HOST_PID_ENV = "AGENTDECK_PI_HOST_PID";
 const EMIT_TIMEOUT_MS = 2000;
+// How often a running tool call renews the "running" record. It must stay well
+// inside agent-deck's 2 minute hook window. The environment variable is for
+// tests only.
+const HEARTBEAT_MS = (() => {
+  const ms = Number(process.env.AGENTDECK_PI_HEARTBEAT_MS);
+  return Number.isFinite(ms) && ms >= 10 ? ms : 45 * 1000;
+})();
 // before_agent_start's answer becomes the run's injected context, so it gets
 // longer than a status emit: a slow handler must not silently drop it.
 const INJECT_TIMEOUT_MS = 10 * 1000;
@@ -572,6 +589,19 @@ export default function (pi: ExtensionAPI) {
   // receipt reaches the ledger even if the daemon has not ingested the echo.
   let lastInjected: string | undefined;
   let lastReported: string | undefined;
+  // The tool calls running now, and the timer that renews the "running" record
+  // while any does (see the header). heartbeatSent is the last heartbeat handed
+  // to hook-handler: the next lifecycle event waits for it, so a heartbeat can
+  // never land after the turn_end that followed it.
+  const toolsRunning = new Set<string>();
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let heartbeatSent: Promise<void> | undefined;
+  const stopHeartbeat = async () => {
+    toolsRunning.clear();
+    if (heartbeat) clearInterval(heartbeat);
+    heartbeat = undefined;
+    await heartbeatSent;
+  };
   // Every payload of a guest of the pane says so, and so does every payload of
   // the pi serving the socket (see the header).
   const mark = (fields: Record<string, unknown> = {}) =>
@@ -596,16 +626,39 @@ export default function (pi: ExtensionAPI) {
     injectedToken = undefined;
     return emit("turn_start", mark({ ...runFields(), injected_token: token }));
   });
-  pi.on("turn_end", (event?: any) => {
+  pi.on("tool_execution_start", (event?: any) => {
+    // A guest's run id is never the host's record's, so its heartbeat would only
+    // start a process that finds nothing to renew.
+    if (guest) return;
+    toolsRunning.add(String(event?.toolCallId ?? ""));
+    if (heartbeat) return;
+    heartbeat = setInterval(() => {
+      if (!runOpen || heartbeatSent) return;
+      const sent = emit("tool_heartbeat", mark(runFields()));
+      heartbeatSent = sent;
+      void sent.then(() => {
+        if (heartbeatSent === sent) heartbeatSent = undefined;
+      });
+    }, HEARTBEAT_MS);
+    heartbeat.unref();
+  });
+  pi.on("tool_execution_end", async (event?: any) => {
+    toolsRunning.delete(String(event?.toolCallId ?? ""));
+    if (toolsRunning.size === 0) await stopHeartbeat();
+  });
+  pi.on("turn_end", async (event?: any) => {
     lastTurn = {
       entryId: typeof event?.messageEntryId === "string" ? event.messageEntryId : "",
       text: assistantText(event?.message),
       outcome: String(event?.outcome ?? ""),
       stopReason: String(event?.message?.stopReason ?? ""),
     };
+    // A tool the user aborted never ends, so the turn's end stops the timer.
+    await stopHeartbeat();
     return emit("turn_end", mark(runFields()));
   });
-  pi.on("agent_settled", (event?: any, ctx?: any) => {
+  pi.on("agent_settled", async (event?: any, ctx?: any) => {
+    await stopHeartbeat();
     const turn = lastTurn;
     const prompt = lastInput;
     lastTurn = undefined;
@@ -630,6 +683,7 @@ export default function (pi: ExtensionAPI) {
     }));
   });
   pi.on("session_shutdown", async () => {
+    await stopHeartbeat();
     await wake?.stop();
     await emit("session_shutdown", mark());
   });
