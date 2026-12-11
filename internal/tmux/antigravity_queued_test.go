@@ -2,8 +2,9 @@ package tmux
 
 import "testing"
 
-// Realistic captured Antigravity CLI pane fixtures (no secrets or host paths)
-// covering a running turn with a follow-up message queued behind it.
+// Synthesized Antigravity CLI pane fixtures (no secrets or host paths)
+// covering a running turn with a follow-up message queued behind it, plus
+// transcript/stale-frame negatives that must remain idle/waiting.
 const (
 	antigravityQueuedInComposerPane = "" +
 		"  Antigravity CLI v2.4.0 · Gemini Pro\n" +
@@ -32,10 +33,18 @@ const (
 		"  ? for shortcuts                                         Gemini Pro · 18% ctx\n" +
 		"  Press up to edit queued messages\n"
 
-	antigravityQueuedAboveComposerPane = "" +
-		"  Running go test ./internal/tmux/...\n" +
-		"  Queued (1): Also check go vet once the tests finish.\n" +
+	antigravityQueuedTranscriptLineAboveComposerPane = "" +
+		"  The CLI shows this hint:\n" +
 		"  Press up to edit queued messages\n" +
+		"────────────────────────────────────────────────────────────────────────────────\n" +
+		"> \n" +
+		"────────────────────────────────────────────────────────────────────────────────\n" +
+		"  ? for shortcuts                                         Gemini Pro · 18% ctx\n"
+
+	antigravityQueuedTranscriptBlankAboveComposerPane = "" +
+		"  The CLI shows this hint:\n" +
+		"  • press up to edit queued messages\n" +
+		"\n" +
 		"────────────────────────────────────────────────────────────────────────────────\n" +
 		"> \n" +
 		"────────────────────────────────────────────────────────────────────────────────\n" +
@@ -98,11 +107,18 @@ func TestAntigravityQueuedMessageStatus(t *testing.T) {
 			wantVerdict: FrameActive,
 		},
 		{
-			name:        "queued hint immediately above composer top rule",
-			pane:        antigravityQueuedAboveComposerPane,
-			wantBusy:    true,
-			wantPrompt:  false,
-			wantVerdict: FrameActive,
+			name:        "standalone transcript line above idle composer stays waiting",
+			pane:        antigravityQueuedTranscriptLineAboveComposerPane,
+			wantBusy:    false,
+			wantPrompt:  true,
+			wantVerdict: FrameWaiting,
+		},
+		{
+			name:        "bulleted lowercase transcript line and blank above idle composer stays waiting",
+			pane:        antigravityQueuedTranscriptBlankAboveComposerPane,
+			wantBusy:    false,
+			wantPrompt:  true,
+			wantVerdict: FrameWaiting,
 		},
 		{
 			name:        "queued phrase quoted in transcript above idle composer",

@@ -114,9 +114,10 @@ const (
 	antigravityReadyFooter     = antigravityComposerFrame + `\? for shortcuts\b` + antigravityFooterEnd
 	antigravityBusyFooter      = antigravityComposerFrame + `(?i:\besc to (?:cancel|interrupt)\b)` + antigravityFooterEnd
 	// When a turn is running with follow-up input queued, Antigravity renders
-	// "Press up to edit queued messages" in the composer placeholder, in the
-	// footer below the composer, or immediately above the composer's top rule,
-	// even while "? for shortcuts" stays visible in the footer.
+	// "Press up to edit queued messages" in the composer placeholder or in the
+	// footer below the composer, even while "? for shortcuts" stays visible in
+	// the footer. Lines above the composer's top rule are transcript output and
+	// are deliberately excluded so agent prose cannot spoof busy status.
 	antigravityQueuedComposer = antigravityComposerTop +
 		`[ \t]*>[ \t\x{00a0}]*(?i:Press up to edit queued messages)[ \t\x{00a0}]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n` +
 		antigravityComposerBot +
@@ -124,10 +125,7 @@ const (
 	antigravityQueuedFooter = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot +
 		`(?:[ \t]*[^─\n][^\n]*\n|[ \t]*\n){0,3}[^\n]*(?i:\bPress up to edit queued messages\b)` +
 		antigravityNoRuleFooterEnd
-	antigravityQueuedAbove = `(?m)^[ \t]*(?:[↑▲↳•·][ \t]*)?(?i:Press up to edit queued messages)[ \t]*\n(?:[ \t]*\n)?` +
-		`[ \t]*─{5,}[ \t]*\n` + antigravityComposerBody + antigravityComposerBot +
-		`[^\n]*` + antigravityNoRuleFooterEnd
-	antigravityQueuedBusy = `(?:` + antigravityQueuedComposer + `|` + antigravityQueuedFooter + `|` + antigravityQueuedAbove + `)`
+	antigravityQueuedBusy = `(?:` + antigravityQueuedComposer + `|` + antigravityQueuedFooter + `)`
 )
 
 var (
