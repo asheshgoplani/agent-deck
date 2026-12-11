@@ -413,7 +413,8 @@ func (v *RemoteChatView) submit() {
 				// The engine took the original first: keep the corrected
 				// text in the composer as a new message; the draft put
 				// aside comes back once it is sent.
-				v.editingID, v.restoreDraft, v.keptDraft = "", v.keptDraft, ""
+				// A draft put aside by an earlier lost race is kept too.
+				v.editingID, v.restoreDraft, v.keptDraft = "", joinDrafts(v.keptDraft, v.restoreDraft), ""
 				v.markEdited()
 				v.notice = "Already being sent; Enter sends your correction as a new message"
 				v.reload()
@@ -524,6 +525,9 @@ func (v *RemoteChatView) updateList(k string) tea.Cmd {
 		if err := v.store.Dismiss(in.ID); err != nil {
 			v.notice = "Not dismissed: " + chatActionErr(err)
 			return nil
+		}
+		if in.ID == v.editingID {
+			v.endEdit()
 		}
 		v.notice = "Dismissed"
 		v.reload()
@@ -964,4 +968,16 @@ func (v *RemoteChatView) restylePlaceholders() {
 		return
 	}
 	restyleTextarea(&v.input)
+}
+
+// joinDrafts joins two drafts put aside, skipping an empty one.
+func joinDrafts(a, b string) string {
+	a, b = strings.TrimRight(a, "\n"), strings.TrimRight(b, "\n")
+	switch {
+	case strings.TrimSpace(a) == "":
+		return b
+	case strings.TrimSpace(b) == "":
+		return a
+	}
+	return a + "\n\n" + b
 }
