@@ -512,19 +512,40 @@ func softWrappedComposerMatchesMessage(stripped, message string, minPrefix int) 
 	return softWrappedRowsMatchMessage(rows, message, minPrefix)
 }
 
+// maxTrailingEcho bounds the short trailing addition a terminal may echo
+// after the full message (e.g. a cursor glyph such as "█"), shared by both
+// composerBodyIsOurMessage and softWrappedRowsMatchMessage so EnterAttribution
+// and TypedComposerCheck stay aligned.
+const maxTrailingEcho = 4
+
 func softWrappedRowsMatchMessage(rows []string, message string, minPrefix int) bool {
 	want := NormalizePromptText(message)
 	if want == "" || len(rows) == 0 {
 		return false
 	}
-	if !strings.HasPrefix(want, rows[0]) {
+	nonEmpty := make([]string, 0, len(rows))
+	for _, r := range rows {
+		if r != "" {
+			nonEmpty = append(nonEmpty, r)
+		}
+	}
+	if len(nonEmpty) == 0 {
 		return false
 	}
-	positions := []int{len(rows[0])}
-	for _, row := range rows[1:] {
-		if row == "" {
-			continue
-		}
+	matchesFinalWithEcho := func(row, rem string) bool {
+		return len(rem) > 0 && strings.HasPrefix(row, rem) && len(row)-len(rem) <= maxTrailingEcho
+	}
+	first := nonEmpty[0]
+	if len(nonEmpty) == 1 && matchesFinalWithEcho(first, want) {
+		return true
+	}
+	if !strings.HasPrefix(want, first) {
+		return false
+	}
+	positions := []int{len(first)}
+	for i := 1; i < len(nonEmpty); i++ {
+		row := nonEmpty[i]
+		isLast := i == len(nonEmpty)-1
 		next := make([]int, 0, len(positions)*2)
 		seen := make(map[int]struct{}, len(positions)*2)
 		addPos := func(p int) {
@@ -535,12 +556,20 @@ func softWrappedRowsMatchMessage(rows []string, message string, minPrefix int) b
 		}
 		for _, pos := range positions {
 			// Mid-word / mid-token soft-wrap: row continues directly without a space.
-			if strings.HasPrefix(want[pos:], row) {
+			rem := want[pos:]
+			if strings.HasPrefix(rem, row) {
 				addPos(pos + len(row))
+			} else if isLast && matchesFinalWithEcho(row, rem) {
+				return true
 			}
 			// Word-boundary wrap or hard newline: row follows a single normalized space.
-			if pos < len(want) && want[pos] == ' ' && strings.HasPrefix(want[pos+1:], row) {
-				addPos(pos + 1 + len(row))
+			if pos < len(want) && want[pos] == ' ' {
+				remSpace := want[pos+1:]
+				if strings.HasPrefix(remSpace, row) {
+					addPos(pos + 1 + len(row))
+				} else if isLast && matchesFinalWithEcho(row, remSpace) {
+					return true
+				}
 			}
 		}
 		if len(next) == 0 {

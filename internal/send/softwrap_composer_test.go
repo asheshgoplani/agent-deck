@@ -69,6 +69,23 @@ func TestTypedComposerCheck_NarrowSoftWrappedComposer(t *testing.T) {
 				"  e.",
 			),
 		},
+		{
+			name: "single-row message with trailing cursor echo glyph",
+			msg:  plainMsg,
+			raw: narrowPane(60,
+				"\x1b[39m❯ "+plainMsg+"█",
+			),
+		},
+		{
+			name: "narrow soft-wrapped message with trailing cursor echo glyph",
+			msg:  plainMsg,
+			raw: narrowPane(16,
+				"\x1b[39m❯ Check the stat",
+				"  us of the depl",
+				"  oyment right n",
+				"  ow█",
+			),
+		},
 	}
 
 	for _, tc := range passCases {
@@ -119,6 +136,20 @@ func TestTypedComposerCheck_NarrowSoftWrappedComposer(t *testing.T) {
 				"  us of the depl",
 				"  oyment right n",
 				"  ow and wipe db",
+			),
+		},
+		{
+			name: "single-row foreign text sharing first 16 bytes of message",
+			msg:  plainMsg,
+			raw: narrowPane(60,
+				"\x1b[39m❯ Check the status and delete everything",
+			),
+		},
+		{
+			name: "single-row trailing text exceeding maxTrailingEcho",
+			msg:  plainMsg,
+			raw: narrowPane(60,
+				"\x1b[39m❯ "+plainMsg+" extra",
 			),
 		},
 		{

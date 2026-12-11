@@ -246,7 +246,6 @@ func composerBodyIsOurMessage(content, message string) bool {
 	// worktrees", so the two-line comment's promise only holds if the
 	// extra bytes beyond msg are capped to what a terminal actually adds,
 	// not left open to arbitrary foreign continuation text.
-	const maxTrailingEcho = 4
 	if promptBody == msg {
 		return true
 	}
@@ -255,14 +254,16 @@ func composerBodyIsOurMessage(content, message string) bool {
 	}
 
 	// Wrapped prompts: Claude often shows only the first visual line of the
-	// current composer input, or soft-wraps a long token across narrow rows.
-	// A substantial prefix match (or exact soft-wrapped full match) is safe
-	// because every visible row must match OUR message in order with no foreign
-	// text.
+	// current composer input. A substantial prefix match is safe because it
+	// can only agree with OUR message, not an unrelated foreign one, absent
+	// a coincidence over minWrappedPrefixLen characters.
 	const minWrappedPrefixLen = 16
 	if len(promptBody) >= minWrappedPrefixLen && strings.HasPrefix(msg, promptBody) {
 		return true
 	}
+	// Soft-wrapped narrow-pane fallback: when CurrentComposerPrompt's
+	// space-joined draft missed because a long token wrapped mid-word across
+	// rows, match the framed composer's visual rows sequentially against msg.
 	if softWrappedComposerMatchesMessage(content, message, minWrappedPrefixLen) {
 		return true
 	}
