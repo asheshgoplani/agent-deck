@@ -37,7 +37,7 @@ import tempfile
 EVALS_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(EVALS_DIR)
 REPO_DIR = os.path.dirname(os.path.dirname(SKILL_DIR))
-AREAS = ("core", "fleet", "session-share", "recall", "retro", "repro", "contributing")
+AREAS = ("core", "fleet", "session-share", "recall", "retro", "repro", "contributing", "observability")
 TRIGGER_MINIMUMS = {"per_area": 2, "near_miss": 5}
 CHECKERS = ("cli-drift", "config-drift", "trigger-terms")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")

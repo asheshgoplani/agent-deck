@@ -175,6 +175,9 @@ func TestSend_GhAuthFailure(t *testing.T) {
 	s.GhCmd = func(args ...string) error {
 		return &fakeExitError{code: 4}
 	}
+	s.GhOutput = func(args ...string) ([]byte, error) {
+		return nil, &fakeExitError{code: 4}
+	}
 	// ClipboardCmd records the body it receives
 	s.ClipboardCmd = func(text string) error {
 		clipboardCalled = true
@@ -208,6 +211,9 @@ func TestSend_Headless(t *testing.T) {
 	// ghCmd returns exit code 4 (auth failure)
 	s.GhCmd = func(args ...string) error {
 		return &fakeExitError{code: 4}
+	}
+	s.GhOutput = func(args ...string) ([]byte, error) {
+		return nil, &fakeExitError{code: 4}
 	}
 	// Force headless — only clipboard should fire, browser must NOT
 	s.IsHeadlessFunc = func() bool { return true }

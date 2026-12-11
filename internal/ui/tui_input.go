@@ -123,6 +123,8 @@ func holdInputForExec() (done func()) {
 // before Bubble Tea releases the terminal, and reads again once the program
 // returns (or the exec fails before it runs). Every tea.Exec of the TUI goes
 // through it. Built under holdInputForExec, it keeps the hold already taken.
+// It is also the one place that restores legacy keyboard reporting after an
+// exec (restoreKeyboardAfterExec), so no way back into the TUI can skip it.
 func execHoldingInput(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 	var preHold *time.Timer
 	if tuiInputPreHeld.Swap(false) {
@@ -138,22 +140,38 @@ func execHoldingInput(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 				tuiInputHeld.Add(-1)
 			}
 		}
-		return tea.Exec(heldExec{ExecCommand: c, release: release}, func(err error) tea.Msg {
-			release() // also when the release itself failed and Run never ran
-			if fn == nil {
-				return nil
-			}
-			return fn(err)
-		})()
+		var ran atomic.Bool
+		return tea.Exec(heldExec{ExecCommand: c, release: release, ran: &ran}, execReturnCallback(&ran, release, fn))()
+	}
+}
+
+// execReturnCallback is the callback of every TUI exec. Bubble Tea runs it on
+// its event loop once the exec is over. When the program ran, it undoes the
+// keyboard mode the program may have left on (tmux's extended keys) before
+// the TUI reads again, whatever message fn returns and however its handler
+// exits (#382). When Bubble Tea could not release the terminal, nothing ran
+// and the TUI never gave the terminal up, so there is nothing to undo.
+func execReturnCallback(ran *atomic.Bool, release func(), fn tea.ExecCallback) tea.ExecCallback {
+	return func(err error) tea.Msg {
+		if ran.Load() {
+			restoreKeyboardAfterExec()
+		}
+		release() // also when the release itself failed and Run never ran
+		if fn == nil {
+			return nil
+		}
+		return fn(err)
 	}
 }
 
 type heldExec struct {
 	tea.ExecCommand
 	release func()
+	ran     *atomic.Bool // set once Run starts: the program had the terminal
 }
 
 func (h heldExec) Run() error {
+	h.ran.Store(true)
 	defer h.release()
 	return h.ExecCommand.Run()
 }

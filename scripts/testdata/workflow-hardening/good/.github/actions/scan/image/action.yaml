@@ -1,0 +1,5 @@
+name: scan
+description: docker action pinned by digest (fixture)
+runs:
+  using: docker
+  image: docker://ghcr.io/example/scanner@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

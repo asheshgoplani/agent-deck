@@ -1,0 +1,5 @@
+name: docker-action
+description: docker action outside .github with capitalised keys (fixture)
+Runs:
+  using: docker
+  Image: docker://alpine:3.20

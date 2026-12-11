@@ -310,6 +310,7 @@ func NewHomeWithProfileAndMode(profile string, headless bool) *Home {
 		h.footerMode = cfg.UI.GetFooter()
 		h.attachOnCreate = cfg.UI.GetAttachOnCreate()
 		h.viewModeOpts.ActiveIncludesIdle = cfg.UI.GetActiveIncludesIdle()
+		h.searchRemoteSessions = cfg.UI.GetSearchRemoteSessions()
 	} else {
 		h.fullRepaint = (session.DisplaySettings{}).GetFullRepaint()
 		h.activeFilterExcludes = (session.DisplaySettings{}).GetActiveFilterExcludes()

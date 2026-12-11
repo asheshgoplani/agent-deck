@@ -375,7 +375,37 @@ func (i *Instance) GetLastResponseBestEffortChecked(peers []*Instance) (*Respons
 			return nil, fmt.Errorf("refusing to read a colliding transcript: %w", err)
 		}
 	}
-	return i.GetLastResponseBestEffort()
+	return i.GetLastResponseBestEffortAmong(peers)
+}
+
+// GetLastResponseBestEffortAmong is GetLastResponseBestEffort for a caller
+// that knows the instance's profile peers, without the #1400 collision check
+// (callers such as `session send --wait` run that check first). Its disk-scan
+// fallback never returns a transcript bound to another peer (#3520).
+func (i *Instance) GetLastResponseBestEffortAmong(peers []*Instance) (*ResponseOutput, error) {
+	return i.getLastResponseBestEffort(peerClaudeSessionIDs(i, peers))
+}
+
+// peerClaudeSessionIDs returns the Claude session ids bound to the OTHER known
+// instances in peers (#3520). A transcript named by one of them belongs to
+// that session, so the disk-scan fallback must never return it as this
+// instance's reply.
+func peerClaudeSessionIDs(self *Instance, peers []*Instance) map[string]struct{} {
+	var ids map[string]struct{}
+	for _, p := range peers {
+		if p == nil || p == self || (self != nil && p.ID == self.ID) {
+			continue
+		}
+		id := p.ClaudeSessionID
+		if id == "" || (self != nil && id == self.ClaudeSessionID) {
+			continue
+		}
+		if ids == nil {
+			ids = make(map[string]struct{})
+		}
+		ids[id] = struct{}{}
+	}
+	return ids
 }
 
 // responseVersionedFile is the one file the primary last-response read parses
@@ -502,8 +532,11 @@ func (i *Instance) GetLastResponseAtVersion(peers []*Instance, version string) (
 // Behavior for Claude:
 //  1. Try structured JSONL read via stored ClaudeSessionID.
 //  2. Refresh ID from tmux env and retry.
-//  3. If the currently bound ID already has a local transcript file, scan for a
-//     /clear rollover. A missing file is not ownership of a neighboring JSONL.
+//  3. Only when the bound ID has NO local transcript file (or there is no bound
+//     ID) and LastStartedAt is known, scan the project dir for a transcript
+//     written since the start. A bound ID whose file exists is the session's
+//     own conversation: when it has no assistant text yet the answer is "no
+//     reply yet", never a neighbour's newest transcript (#3520).
 //  4. Fallback to terminal parsing.
 //  5. If still unavailable, return an empty response (no error).
 //
@@ -514,6 +547,13 @@ func (i *Instance) GetLastResponseAtVersion(peers []*Instance, version string) (
 // 4. Fallback to terminal parsing.
 // 5. If still unavailable, return an empty response (no error).
 func (i *Instance) GetLastResponseBestEffort() (*ResponseOutput, error) {
+	return i.getLastResponseBestEffort(nil)
+}
+
+// getLastResponseBestEffort is GetLastResponseBestEffort with the Claude
+// session ids of other known sessions (#3520): the disk-scan fallback skips
+// their transcripts.
+func (i *Instance) getLastResponseBestEffort(foreignIDs map[string]struct{}) (*ResponseOutput, error) {
 	if IsCodexCompatible(i.Tool) {
 		// Prefer the exact rollout response, avoiding a tmux subprocess on the
 		// normal local path. On failure, retain the historical terminal fallback.
@@ -559,13 +599,24 @@ func (i *Instance) GetLastResponseBestEffort() (*ResponseOutput, error) {
 		// OLD id is "" in that window, so the unconditional gate would wrongly
 		// refuse the newer, legitimate rollover transcript.
 		//
-		// Only require #2303's stronger "already owns a local file" evidence
-		// when LastStartedAt itself gives no evidence (zero/unknown). When
-		// LastStartedAt is known, the existing per-candidate mtime filter
-		// alone is sufficient and rollover recovery must not be blocked by
-		// the bound id's own file having not appeared yet.
-		if !i.LastStartedAt.IsZero() || i.GetJSONLPath() != "" {
-			if id, recovered := i.findLatestClaudeTranscriptOnDisk(); recovered != nil {
+		// Issue #3520 (diagnosis by Tarek Rached): when the bound id DOES
+		// have a local file, that file is this session's own conversation.
+		// If it has no assistant text yet (only the kickoff, or a
+		// thinking/tool_use record) the honest answer is "no reply yet": the
+		// session's own pane text below, or empty content without a pane. The
+		// scan used to run here too, and none of the guards stops it: the
+		// #2303 gate passes because the file exists, a sibling written after
+		// LastStartedAt passes the #2299 mtime filter, and a sibling in the
+		// same cwd passes the #1727 check. So `session output <child>`
+		// returned the PARENT's reply. A /clear rollover is bound by the
+		// SessionStart hook, not by this scan.
+		//
+		// So the scan runs only when the bound id has no local file (or there
+		// is no bound id) AND LastStartedAt is known; with zero LastStartedAt
+		// there is no evidence at all (#2303). Even then it skips any
+		// transcript bound to another known session (foreignIDs).
+		if i.GetJSONLPath() == "" && !i.LastStartedAt.IsZero() {
+			if id, recovered := i.findLatestClaudeTranscriptOnDiskExcluding(foreignIDs); recovered != nil {
 				// #1815: this is an mtime-based disk scan — the same evidence
 				// class as the restart discovery prelude, and in a shared working
 				// directory the newest transcript can belong to another session.
@@ -1194,11 +1245,18 @@ func (i *Instance) getClaudeLastResponse() (*ResponseOutput, error) {
 // early once ClaudeSessionID is non-empty). Hence the same unconditional gate the
 // other two doors have.
 func (i *Instance) findLatestClaudeTranscriptOnDisk() (string, *ResponseOutput) {
+	return i.findLatestClaudeTranscriptOnDiskExcluding(nil)
+}
+
+// findLatestClaudeTranscriptOnDiskExcluding is findLatestClaudeTranscriptOnDisk
+// that never returns a transcript whose id is in foreignIDs: those belong to
+// other known sessions (#3520).
+func (i *Instance) findLatestClaudeTranscriptOnDiskExcluding(foreignIDs map[string]struct{}) (string, *ResponseOutput) {
 	if !i.TranscriptIsResolvableLocally() {
 		return "", nil
 	}
 	for _, dir := range i.claudeReaderConfigDirs() {
-		if id, resp := i.findLatestClaudeTranscriptInDir(dir); resp != nil {
+		if id, resp := i.findLatestClaudeTranscriptInDir(dir, foreignIDs); resp != nil {
 			return id, resp
 		}
 	}
@@ -1207,7 +1265,7 @@ func (i *Instance) findLatestClaudeTranscriptOnDisk() (string, *ResponseOutput) 
 
 // findLatestClaudeTranscriptInDir is the scan of findLatestClaudeTranscriptOnDisk
 // against one config dir.
-func (i *Instance) findLatestClaudeTranscriptInDir(configDir string) (string, *ResponseOutput) {
+func (i *Instance) findLatestClaudeTranscriptInDir(configDir string, foreignIDs map[string]struct{}) (string, *ResponseOutput) {
 
 	resolvedPath := i.ProjectPath
 	if resolved, err := filepath.EvalSymlinks(i.ProjectPath); err == nil {
@@ -1258,6 +1316,11 @@ func (i *Instance) findLatestClaudeTranscriptInDir(configDir string) (string, *R
 		// means "unknown" and does not filter, preserving prior recovery
 		// behavior for those records.
 		if !i.LastStartedAt.IsZero() && c.mod.Before(i.LastStartedAt) {
+			continue
+		}
+		// Issue #3520: a transcript bound to another known session is that
+		// session's conversation, never this one's rollover.
+		if _, foreign := foreignIDs[c.id]; foreign {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(projectDir, c.id+".jsonl"))

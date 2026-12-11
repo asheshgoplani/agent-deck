@@ -210,19 +210,24 @@ func liveSessionRows(ctx context.Context, profile string, instances, all []*sess
 	defer session.HoldUserConfig()()
 	viewers := session.ViewersByTmuxSession(ctx, instances)
 	var pass session.StatusUpdatePass
-	for i, inst := range instances {
+	// The status checks are the CPU-heavy part and independent per session, so
+	// they run on a pool; rows are then built in order from the settled state.
+	substates := make([]string, len(instances))
+	session.ForEachInstanceParallel(instances, func(i int, inst *session.Instance) {
 		// Listings need live status, not native-session discovery.
 		if !cached[inst] {
 			_ = pass.UpdateStatusOnly(inst)
 		}
 		// The substate read is this pass's one pane capture and can settle
 		// the status (hook lag): take it before the status.
-		substate := ""
 		if !cached[inst] {
-			substate = string(inst.Substate())
+			substates[i] = string(inst.Substate())
 		} else {
-			substate = string(inst.HistoricalSubstate())
+			substates[i] = string(inst.HistoricalSubstate())
 		}
+	})
+	for i, inst := range instances {
+		substate := substates[i]
 		row := staticSessionRow(inst, all, profile, transcripts)
 		row.StatusSource = listedStatusSource(inst, cached[inst])
 		row.Substate = substate

@@ -706,6 +706,13 @@ type UISettings struct {
 	// today's working-vs-idle split. Issue #2452.
 	ActiveIncludesIdle bool `toml:"active_includes_idle,omitempty"`
 
+	// SearchRemoteSessions adds the sessions of every configured remote to the
+	// TUI's `/` search, ranked with the local results (local first on equal
+	// matches) and shown with the remote's name, and Enter on one jumps to its
+	// row under the remote's group. Valid values:
+	// true, false. Default false: `/` searches local sessions only.
+	SearchRemoteSessions bool `toml:"search_remote_sessions,omitempty"`
+
 	// RemotePreview configures which fields the remote preview panel
 	// (right side, `remotes/<name>` host row selected) shows, and in what
 	// order. See RemotePreviewSettings.
@@ -1103,6 +1110,12 @@ func (u UISettings) GetActiveIncludesIdle() bool {
 	return u.ActiveIncludesIdle
 }
 
+// GetSearchRemoteSessions reports whether the TUI's `/` search includes
+// remote sessions. Default false.
+func (u UISettings) GetSearchRemoteSessions() bool {
+	return u.SearchRemoteSessions
+}
+
 // GetRemoteLatencyRefreshSecs returns the remote latency refresh interval
 // in seconds, clamped to [2, 300]. When the user has not set this value
 // it falls back to fallbackSecs (typically the system_stats refresh
@@ -1149,6 +1162,15 @@ type WebSettings struct {
 	// hosts that are NOT on TrustedDomains. nil (omitted) defaults to true.
 	// Setting it false accepts the risk and opens every link directly.
 	ConfirmLinkOpen *bool `toml:"confirm_link_open,omitempty"`
+
+	// OSC52Clipboard decides whether a program in a web-terminal pane may
+	// write the browser clipboard with OSC 52: "off" drops every write,
+	// "gesture" (the default, also used for an empty value) allows a write
+	// only within 2 s of a keypress or click in that terminal, and "on"
+	// allows every write. An unknown value warns at `agent-deck web` start
+	// and acts as "gesture". Clipboard reads (OSC 52 queries) are never
+	// answered in any mode.
+	OSC52Clipboard string `toml:"osc52_clipboard,omitempty"`
 
 	// FileLinkRoots lists directories whose files the web terminal may open
 	// through the deck when a file:// link points into them (issue #2676).
@@ -5411,6 +5433,12 @@ func GetToolCommand(toolName string) string {
 		return toolName
 	}
 	switch toolName {
+	case "devin":
+		// There is no [devin] section: a [tools.devin] command, set while
+		// devin was a custom tool, stays the override now that it is built in.
+		if command := strings.TrimSpace(config.Tools["devin"].Command); command != "" {
+			return command
+		}
 	case "claude":
 		if config.Claude.Command != "" {
 			return config.Claude.Command
@@ -5504,6 +5532,8 @@ func GetToolIcon(toolName string) string {
 		return "🐋"
 	case "pi":
 		return "π"
+	case "devin":
+		return "◇"
 	case "omp":
 		return "⌥"
 	case "shell":
@@ -5641,6 +5671,48 @@ func GetWebConfirmLinkOpen() bool {
 		return true
 	}
 	return *config.Web.ConfirmLinkOpen
+}
+
+// `[web] osc52_clipboard` modes (WUI-1).
+const (
+	WebOSC52ClipboardOff     = "off"
+	WebOSC52ClipboardGesture = "gesture"
+	WebOSC52ClipboardOn      = "on"
+)
+
+// ParseWebOSC52Clipboard maps a raw `[web] osc52_clipboard` value to a mode.
+// Case and surrounding space are ignored. Empty means the default, gesture.
+// An unknown value also yields gesture, with known=false so the caller can
+// warn.
+func ParseWebOSC52Clipboard(raw string) (mode string, known bool) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "":
+		return WebOSC52ClipboardGesture, true
+	case WebOSC52ClipboardOff, WebOSC52ClipboardGesture, WebOSC52ClipboardOn:
+		return v, true
+	default:
+		return WebOSC52ClipboardGesture, false
+	}
+}
+
+// GetWebOSC52Clipboard returns the effective `[web] osc52_clipboard` mode.
+func GetWebOSC52Clipboard() string {
+	mode, _ := GetWebOSC52ClipboardChecked()
+	return mode
+}
+
+// GetWebOSC52ClipboardChecked is GetWebOSC52Clipboard plus a warning line
+// ("" when none) for a value it did not recognise.
+func GetWebOSC52ClipboardChecked() (mode, warning string) {
+	config, err := LoadUserConfig()
+	if err != nil || config == nil {
+		return WebOSC52ClipboardGesture, ""
+	}
+	mode, known := ParseWebOSC52Clipboard(config.Web.OSC52Clipboard)
+	if !known {
+		warning = fmt.Sprintf("[web] osc52_clipboard %q is not off, gesture or on; using gesture", config.Web.OSC52Clipboard)
+	}
+	return mode, warning
 }
 
 // NormalizeTrustedDomains reduces raw `[web].trusted_domains` entries to
