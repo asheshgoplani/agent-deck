@@ -1,16 +1,15 @@
-// Package sessionmatch holds the fuzzy scoring the voice desk
-// (`agent-deck voice do`) uses to resolve a spoken session name. Its rules are
-// a copy of the `agent-deck switch` matcher's fuzzy score
-// (cmd/agent-deck/switch_match.go, the voice daemon's strict matchSession
-// port: the title, with the group path as extra words). `switch` does not use
-// this package yet: unifying the two is a follow-up, and until then a change
-// to one must be made in the other.
+// Package sessionmatch holds the shared fuzzy session matcher used by both
+// `agent-deck switch` (cmd/agent-deck/switch_match.go) and the voice desk
+// (`agent-deck voice do`, internal/voicedesk/resolve.go). It implements the
+// voice daemon's strict matchSession scoring over the title, with the group
+// path as extra words.
 package sessionmatch
 
 import (
 	"math"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -55,11 +54,33 @@ var (
 	stopWords = map[string]bool{"the": true, "session": true, "a": true, "to": true, "my": true, "one": true, "please": true}
 )
 
-// Tokens is the voice daemon's tokens(): lowercase Latin, Devanagari
-// and digit words, punctuation as spaces, stop words dropped.
+// Fold maps s to a form in which two strings are equal exactly when
+// strings.EqualFold reports them equal, for code that needs a key (a map,
+// a prefix or substring test) rather than a pairwise comparison. Each rune
+// becomes the smallest lowercase rune of its simple case-folding orbit (the
+// smallest rune of the orbit when it has no lowercase one), so ASCII letters
+// come out lowercase.
+func Fold(s string) string {
+	return strings.Map(foldRune, s)
+}
+
+func foldRune(r rune) rune {
+	best, bestLower := r, unicode.IsLower(r)
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		lower := unicode.IsLower(f)
+		if (lower && !bestLower) || (lower == bestLower && f < best) {
+			best, bestLower = f, lower
+		}
+	}
+	return best
+}
+
+// Tokens is the voice daemon's tokens(): case-folded Latin, Devanagari
+// and digit words, punctuation as spaces, stop words dropped. Words are folded
+// with Fold so two words are equal exactly when strings.EqualFold says so.
 func Tokens(text string) []string {
 	var out []string
-	for _, w := range strings.Fields(nonWord.ReplaceAllString(strings.ToLower(text), " ")) {
+	for _, w := range strings.Fields(nonWord.ReplaceAllString(Fold(text), " ")) {
 		if !stopWords[w] {
 			out = append(out, w)
 		}

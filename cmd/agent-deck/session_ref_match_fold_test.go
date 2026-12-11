@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/sessionmatch"
 )
 
 // A title matched ignoring case is matched as strings.EqualFold matches it,
@@ -68,14 +69,14 @@ func TestSwitchCaseOnlyTieUsesEqualFold(t *testing.T) {
 // The fuzzy pass of switch compares words in the same folded form, so
 // "sync" reads the same as "ſync" there too.
 func TestSwitchFuzzyWordsFoldLikeEqualFold(t *testing.T) {
-	if got := switchTitleScore("sync", "ſync"); got != 1 {
-		t.Errorf("switchTitleScore(sync, ſync) = %v, want 1", got)
+	if got := sessionmatch.TitleScore("sync", "ſync"); got != 1 {
+		t.Errorf("sessionmatch.TitleScore(sync, ſync) = %v, want 1", got)
 	}
-	if got := switchTitleScore("SYNC", "sync"); got != 1 {
-		t.Errorf("switchTitleScore(SYNC, sync) = %v, want 1", got)
+	if got := sessionmatch.TitleScore("SYNC", "sync"); got != 1 {
+		t.Errorf("sessionmatch.TitleScore(SYNC, sync) = %v, want 1", got)
 	}
-	if got := switchTitleScore("i", "İ"); got == 1 {
-		t.Errorf("switchTitleScore(i, İ) = 1, want them apart as EqualFold keeps them")
+	if got := sessionmatch.TitleScore("i", "İ"); got == 1 {
+		t.Errorf("sessionmatch.TitleScore(i, İ) = 1, want them apart as EqualFold keeps them")
 	}
 }
 
