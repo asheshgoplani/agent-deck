@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -242,4 +244,198 @@ func TestIdentityAppendFile_LocalHostOnlyForRemoteSession(t *testing.T) {
 	if !strings.Contains(text, marker) {
 		t.Fatalf("SSH session identity block must carry locally-read identity_append_file:\n%s", text)
 	}
+}
+
+func TestIdentityAppendFile_InlineBudgetPreservesBaseBlock(t *testing.T) {
+	home := identityTestEnv(t)
+
+	// 8100-byte file (inside the 8 KiB cap) that pushes base + append over
+	// identityInlineMaxBytes (8 KiB) for SSH/sandboxed (both full and primer)
+	// and local Codex launches.
+	prefix := "OWNER-REMOTE-PREFIX\n"
+	content := prefix + strings.Repeat("x", 8050) + "\nOWNER-REMOTE-TAIL\n"
+	rulesPath := filepath.Join(home, "remote-rules.md")
+	if err := os.WriteFile(rulesPath, []byte(content), 0o600); err != nil {
+		t.Fatalf("write remote rules: %v", err)
+	}
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"~/remote-rules.md\"\n")
+
+	var buf bytes.Buffer
+	origLog := sessionLog
+	sessionLog = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() { sessionLog = origLog })
+
+	for _, tc := range []struct {
+		name string
+		inst *Instance
+	}{
+		{"ssh claude full", func() *Instance { i := identityTestInstance("claude"); i.SSHHost = "remote.example"; return i }()},
+		{"ssh claude primer", func() *Instance {
+			i := identityTestInstance("claude")
+			i.SSHHost = "remote.example"
+			i.ContextLevel = ContextLevelPrimer
+			return i
+		}()},
+		{"ssh codex full", func() *Instance { i := identityTestInstance("codex"); i.SSHHost = "remote.example"; return i }()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, ok := tc.inst.identityRemoteText()
+			if !ok {
+				t.Fatalf("%s: identityRemoteText returned ok=false (base identity block was silently dropped!)", tc.name)
+			}
+			if !strings.Contains(text, "- session id: abc12345-1700000000") {
+				t.Fatalf("%s: base identity block missing:\n%s", tc.name, text)
+			}
+			if !strings.Contains(text, "identity_append_file") || (!strings.Contains(text, "truncated") && !strings.Contains(text, "omitted")) {
+				t.Fatalf("%s: expected clear inline truncation/omission note for identity_append_file:\n%s", tc.name, text)
+			}
+			if !utf8.ValidString(text) {
+				t.Fatalf("%s: trimmed block is not valid UTF-8", tc.name)
+			}
+		})
+	}
+
+	// Local Codex must also stay inside the inline budget rather than pushing
+	// an oversized -c developer_instructions past identityInlineMaxBytes.
+	t.Run("local codex respects inline budget", func(t *testing.T) {
+		codexInst := identityTestInstance("codex")
+		val, ok := codexInst.codexIdentityOverride(filepath.Join(home, ".codex"), "/tmp/proj")
+		if !ok {
+			t.Fatal("local codex override returned ok=false")
+		}
+		if len(val) > identityInlineMaxBytes {
+			t.Fatalf("local codex override len = %d, exceeds inline budget %d", len(val), identityInlineMaxBytes)
+		}
+		if !strings.Contains(val, "abc12345-1700000000") {
+			t.Fatalf("local codex override lost base identity block")
+		}
+	})
+
+	if !strings.Contains(buf.String(), "identity_append_file_inline_") {
+		t.Fatalf("expected structured warning when trimming/omitting identity_append_file for inline budget; logs:\n%s", buf.String())
+	}
+}
+
+func TestIdentityAppendFile_RejectsRelativePathAndEnvVars(t *testing.T) {
+	home := identityTestEnv(t)
+
+	// Create a rules.md inside the process cwd (a temp dir) to prove relative
+	// paths are NEVER resolved against cwd.
+	workDir := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	if err := os.Chdir(workDir); err != nil {
+		t.Fatalf("Chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	const relMarker = "RELATIVE-CWD-RULE-MUST-NOT-LOAD"
+	if err := os.WriteFile(filepath.Join(workDir, "rules.md"), []byte(relMarker+"\n"), 0o600); err != nil {
+		t.Fatalf("write cwd rules.md: %v", err)
+	}
+
+	var buf bytes.Buffer
+	origLog := sessionLog
+	sessionLog = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() { sessionLog = origLog })
+
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"rules.md\"\n")
+	inst := identityTestInstance("claude")
+	got := inst.BuildIdentityPrompt()
+	if strings.Contains(got, relMarker) {
+		t.Fatalf("relative identity_append_file must not be read from cwd:\n%s", got)
+	}
+	if !strings.Contains(buf.String(), "identity_append_file_unreadable") {
+		t.Fatalf("expected warning for relative path; logs:\n%s", buf.String())
+	}
+
+	// Environment variable references must NOT be expanded.
+	const envMarker = "ENV-EXPANDED-RULE-MUST-NOT-LOAD"
+	envFile := filepath.Join(home, "env-rules.md")
+	if err := os.WriteFile(envFile, []byte(envMarker+"\n"), 0o600); err != nil {
+		t.Fatalf("write env-rules.md: %v", err)
+	}
+	t.Setenv("TEST_APPEND_RULES_PATH", envFile)
+	buf.Reset()
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"$TEST_APPEND_RULES_PATH\"\n")
+	got = inst.BuildIdentityPrompt()
+	if strings.Contains(got, envMarker) {
+		t.Fatalf("identity_append_file must not expand environment variables:\n%s", got)
+	}
+	if !strings.Contains(buf.String(), "identity_append_file_unreadable") {
+		t.Fatalf("expected warning for unexpanded env var path; logs:\n%s", buf.String())
+	}
+}
+
+func TestIdentityAppendFile_RejectsBinaryInvalidUTF8AndNonRegular(t *testing.T) {
+	home := identityTestEnv(t)
+	inst := identityTestInstance("claude")
+
+	var buf bytes.Buffer
+	origLog := sessionLog
+	sessionLog = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	t.Cleanup(func() { sessionLog = origLog })
+
+	t.Run("NUL byte rejected", func(t *testing.T) {
+		buf.Reset()
+		p := filepath.Join(home, "binary-nul.md")
+		if err := os.WriteFile(p, []byte("NUL-MARKER\x00secret"), 0o600); err != nil {
+			t.Fatalf("write binary file: %v", err)
+		}
+		writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"~/binary-nul.md\"\n")
+		got := inst.BuildIdentityPrompt()
+		if strings.Contains(got, "NUL-MARKER") {
+			t.Fatalf("file containing NUL byte must be rejected:\n%s", got)
+		}
+		if !strings.Contains(buf.String(), "not UTF-8 text") {
+			t.Fatalf("expected not UTF-8 text warning; logs:\n%s", buf.String())
+		}
+	})
+
+	t.Run("invalid UTF-8 rejected", func(t *testing.T) {
+		buf.Reset()
+		p := filepath.Join(home, "invalid-utf8.md")
+		if err := os.WriteFile(p, []byte{0xff, 0xfe, 'B', 'A', 'D', 'U', 'T', 'F', '8'}, 0o600); err != nil {
+			t.Fatalf("write invalid utf8 file: %v", err)
+		}
+		writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"~/invalid-utf8.md\"\n")
+		got := inst.BuildIdentityPrompt()
+		if strings.Contains(got, "BADUTF8") {
+			t.Fatalf("invalid UTF-8 file must be rejected:\n%s", got)
+		}
+		if !strings.Contains(buf.String(), "not UTF-8 text") {
+			t.Fatalf("expected not UTF-8 text warning; logs:\n%s", buf.String())
+		}
+	})
+
+	t.Run("FIFO and /dev/zero skipped without blocking", func(t *testing.T) {
+		fifo := filepath.Join(home, "rules.fifo")
+		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"fifo", fifo},
+			{"devzero", "/dev/zero"},
+		} {
+			buf.Reset()
+			writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \""+tc.path+"\"\n")
+			start := time.Now()
+			_, _, ok := inst.ensureIdentityFile()
+			elapsed := time.Since(start)
+			if !ok {
+				t.Fatalf("%s: non-regular identity_append_file must never fail launch", tc.name)
+			}
+			if elapsed > time.Second {
+				t.Fatalf("%s: took %s (possible blocking open)", tc.name, elapsed)
+			}
+			if !strings.Contains(buf.String(), "not a regular file") {
+				t.Fatalf("%s: expected 'not a regular file' warning; logs:\n%s", tc.name, buf.String())
+			}
+		}
+	})
 }

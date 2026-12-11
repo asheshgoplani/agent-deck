@@ -203,7 +203,7 @@ var configKeys = []ConfigKey{
 	{Key: "launch.context_level", Section: "Sessions", Label: "Context level", Help: "Global default for the identity block launched sessions receive: none, primer or full (inject_identity = false reads as none); group and session overrides win", Type: "enum", Values: []string{ContextLevelNone, ContextLevelPrimer, ContextLevelFull},
 		get: func(c *UserConfig) any { return globalContextLevel(c) },
 		set: func(c *UserConfig, v any) { c.Launch.ContextLevel = v.(string) }},
-	{Key: "launch.identity_append_file", Section: "Sessions", Label: "Identity append file", Help: "Local plain-text file (with ~ expansion) appended to the injected identity block of every session (8 KiB cap; missing file warns once and skips)", Type: "string",
+	{Key: "launch.identity_append_file", Section: "Sessions", Label: "Identity append file", Help: "Absolute local plain-text file (leading ~/ expanded) appended to the injected identity block of every session (8 KiB cap; missing or relative path warns once and skips)", Type: "string",
 		get: func(c *UserConfig) any { return c.Launch.IdentityAppendFile },
 		set: func(c *UserConfig, v any) { c.Launch.IdentityAppendFile = v.(string) }},
 }

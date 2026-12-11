@@ -155,51 +155,78 @@ func trimIncompleteTrailingUTF8(b []byte) []byte {
 	return b
 }
 
-// identityAppendText reads [launch] identity_append_file from the local host
-// (with ~ expansion), enforcing the 8 KiB cap and plain-text sanitization.
-// Missing or unreadable files warn once per path and return "" so launches
-// never fail.
-func identityAppendText() string {
+// expandIdentityAppendPath expands a leading "~" / "~/" prefix and verifies
+// that the resulting path is absolute and free of control characters. Relative
+// paths and environment-variable references are rejected so the file read never
+// depends on the launching process's working directory or ambient environment.
+func expandIdentityAppendPath(raw string) (string, error) {
+	if strings.ContainsFunc(raw, isInstructionsControlRune) {
+		return "", fmt.Errorf("path contains control characters")
+	}
+	p := raw
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("cannot resolve home directory")
+		}
+		if p == "~" {
+			p = home
+		} else {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("path must be absolute (or start with ~/)")
+	}
+	return filepath.Clean(p), nil
+}
+
+// readIdentityAppendFile reads [launch] identity_append_file from the local
+// host (absolute path or ~/... only), enforcing the 8 KiB cap and plain-text
+// sanitization. Missing, relative, non-regular, or unreadable files warn once
+// per path and return ok=false so launches never fail.
+func readIdentityAppendFile() (text, path string, ok bool) {
 	cfg, _ := LoadUserConfig()
 	if cfg == nil {
-		return ""
+		return "", "", false
 	}
 	raw := strings.TrimSpace(cfg.Launch.IdentityAppendFile)
 	if raw == "" {
-		return ""
+		return "", "", false
 	}
-	path := ExpandPath(raw)
-	if strings.ContainsFunc(path, isInstructionsControlRune) {
-		warnIdentityAppendOnce(raw, "path contains control characters")
-		return ""
+	expanded, err := expandIdentityAppendPath(raw)
+	if err != nil {
+		warnIdentityAppendOnce(raw, err.Error())
+		return "", "", false
 	}
+	path = expanded
 	st, err := os.Stat(path)
 	if err != nil {
 		warnIdentityAppendOnce(path, instructionsOpenReason(err))
-		return ""
+		return "", "", false
 	}
 	if !st.Mode().IsRegular() {
 		warnIdentityAppendOnce(path, "not a regular file")
-		return ""
+		return "", "", false
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- operator-configured local path, read only
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- operator-configured absolute local path, read only
 	if err != nil {
 		warnIdentityAppendOnce(path, instructionsOpenReason(err))
-		return ""
+		return "", "", false
 	}
 	defer f.Close()
 	if st, err = f.Stat(); err != nil {
 		warnIdentityAppendOnce(path, "cannot stat the file")
-		return ""
+		return "", "", false
 	}
 	if !st.Mode().IsRegular() {
 		warnIdentityAppendOnce(path, "not a regular file")
-		return ""
+		return "", "", false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, identityAppendMaxBytes+1))
 	if err != nil {
 		warnIdentityAppendOnce(path, "read failed")
-		return ""
+		return "", "", false
 	}
 	truncated := len(data) > identityAppendMaxBytes
 	if truncated {
@@ -207,17 +234,76 @@ func identityAppendText() string {
 	}
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 		warnIdentityAppendOnce(path, "not UTF-8 text")
-		return ""
+		return "", "", false
 	}
 	clearIdentityAppendWarned(path)
-	text := sanitizeInstructionsText(string(data))
+	text = sanitizeInstructionsText(string(data))
 	if strings.TrimSpace(text) == "" && !truncated {
-		return ""
+		return "", path, false
 	}
 	if truncated {
 		text += identityAppendTruncatedNote
 	}
+	return text, path, true
+}
+
+func identityAppendText() string {
+	text, _, ok := readIdentityAppendFile()
+	if !ok {
+		return ""
+	}
 	return text
+}
+
+// fitIdentityAppendForBudget appends identity_append_file content onto base
+// while respecting inline launch budgets (SSH, sandbox, local Codex). When the
+// full file would push base + append over the inline cap, the appended text is
+// trimmed cleanly at a UTF-8 boundary (or replaced with a one-line omission
+// note) and logged as a warning, so the base identity block is never silently
+// dropped.
+func fitIdentityAppendForBudget(base, appendText, path string, budget identityBudget, existing, instanceID string) string {
+	full := base + "\n" + appendText
+	if budget == budgetFile || budget.fits(full, existing) {
+		return full
+	}
+	note := fmt.Sprintf("[truncated: identity_append_file trimmed to fit inline launch budget; full file on controller host: %s]\n", identityField(path))
+	// Binary search for the longest UTF-8-safe prefix of appendText that fits
+	// alongside base and the inline truncation note.
+	lo, hi := 0, len(appendText)
+	best := ""
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		prefix := string(trimIncompleteTrailingUTF8([]byte(appendText[:mid])))
+		trimmed := strings.TrimRight(prefix, "\n")
+		var candidate string
+		if trimmed == "" {
+			candidate = base + "\n" + note
+		} else {
+			candidate = base + "\n" + trimmed + "\n" + note
+		}
+		if budget.fits(candidate, existing) {
+			best = candidate
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best != "" {
+		sessionLog.Warn("identity_append_file_inline_truncated",
+			slog.String("instance_id", instanceID),
+			slog.String("path", path),
+			slog.Int("original_bytes", len(appendText)))
+		return best
+	}
+	omitted := fmt.Sprintf("[omitted: identity_append_file exceeded inline launch budget; read %s on controller host]\n", identityField(path))
+	sessionLog.Warn("identity_append_file_inline_omitted",
+		slog.String("instance_id", instanceID),
+		slog.String("path", path),
+		slog.Int("original_bytes", len(appendText)))
+	if budget.fits(base+"\n"+omitted, existing) {
+		return base + "\n" + omitted
+	}
+	return base
 }
 
 // identityPrecedenceNote ends every identity block that carries guidance
@@ -506,6 +592,14 @@ func (i *Instance) IdentityFilePath() (string, error) {
 // (LOCKED DECISION 3: under ~40 lines) — it is a pointer to the CLI, not a
 // manual; the agent-deck skill and `agent-deck --help` carry the rest.
 func (i *Instance) BuildIdentityPrompt() string {
+	base := i.buildBaseIdentityPrompt()
+	if extra := identityAppendText(); extra != "" {
+		return base + "\n" + extra
+	}
+	return base
+}
+
+func (i *Instance) buildBaseIdentityPrompt() string {
 	profile := sessionProfileEnvValue()
 	if strings.TrimSpace(profile) == "" {
 		profile = DefaultProfile
@@ -578,10 +672,6 @@ func (i *Instance) BuildIdentityPrompt() string {
 	}
 	b.WriteString("\n" + identityPrecedenceNote)
 	fmt.Fprintf(&b, "It is at $%s and is regenerated on every start/restart.\n", IdentityFileEnv)
-	if extra := identityAppendText(); extra != "" {
-		b.WriteString("\n")
-		b.WriteString(extra)
-	}
 	return b.String()
 }
 
@@ -618,6 +708,14 @@ func (i *Instance) IdentityCarriesSentinel() bool {
 // the harness to know who it is without spending the full ~40-line budget
 // on it. Pure, like BuildIdentityPrompt, and never longer than it.
 func (i *Instance) BuildPrimerPrompt() string {
+	base := i.buildBasePrimerPrompt()
+	if extra := identityAppendText(); extra != "" {
+		return base + "\n" + extra
+	}
+	return base
+}
+
+func (i *Instance) buildBasePrimerPrompt() string {
 	var b strings.Builder
 	b.WriteString("# agent-deck session (primer)\n")
 	b.WriteString("You are running inside agent-deck, a terminal session manager for AI coding agents.\n")
@@ -634,11 +732,16 @@ func (i *Instance) BuildPrimerPrompt() string {
 	}
 	b.WriteString("Run `agent-deck session current --json` for the full record and CLI reference.\n")
 	fmt.Fprintf(&b, "It is at $%s and is regenerated on every start/restart.\n", IdentityFileEnv)
-	if extra := identityAppendText(); extra != "" {
-		b.WriteString("\n")
-		b.WriteString(extra)
-	}
 	return b.String()
+}
+
+func (i *Instance) buildBaseContextPromptForLevel(level string) string {
+	switch level {
+	case ContextLevelPrimer:
+		return i.buildBasePrimerPrompt()
+	default:
+		return i.buildBaseIdentityPrompt()
+	}
 }
 
 // BuildContextPromptForLevel renders the block for the given resolved
@@ -930,11 +1033,10 @@ func (i *Instance) codexIdentityOverride(codexHome, projectPath string) (string,
 	if !found {
 		existing = ""
 	}
-	if !i.identityRunsElsewhere() && len(i.InstructionsFiles) > 0 {
-		// The file carries every instruction file in full; the inline
-		// override fits them into codex's budget together with the
-		// configured developer_instructions it is merged with, a pointer
-		// line standing in for each one that does not fit (#3206; #3215
+	if !i.identityRunsElsewhere() && (len(i.InstructionsFiles) > 0 || identityAppendConfigured()) {
+		// The file carries identity_append_file and instruction files in full;
+		// the inline override fits them into codex's budget together with the
+		// configured developer_instructions it is merged with (#3206; #3215
 		// review R-2).
 		level, _ := i.EffectiveContextLevel()
 		merged, _ = i.contextBlock(level, budgetCodexLocal, existing)
