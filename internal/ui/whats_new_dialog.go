@@ -226,7 +226,7 @@ func (d *WhatsNewDialog) SetSize(width, height int) {
 		return
 	}
 	d.width, d.height = width, height
-	d.comment.Width = max(10, d.innerWidth()-3)
+	setTextInputWidth(&d.comment, max(10, d.innerWidth()-3))
 }
 
 func (d *WhatsNewDialog) stopInFlight() {

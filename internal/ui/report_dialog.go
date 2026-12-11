@@ -305,7 +305,7 @@ func (d *ReportDialog) innerWidth() int { return max(20, d.dialogWidth()-6) }
 
 func (d *ReportDialog) layout() {
 	w := d.innerWidth()
-	d.title.Width = w - 3
+	setTextInputWidth(&d.title, w-3)
 	rows := 3
 	if d.height > 0 {
 		// The form's fixed rows (border, padding, headings, labels, hints)

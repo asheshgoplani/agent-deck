@@ -480,7 +480,9 @@ func (gs *GlobalSearch) View() string {
 	leftWidth := totalWidth * 38 / 100
 	rightWidth := totalWidth - leftWidth - 4
 	previewHeight := max(gs.height-12, 6)
-	gs.input.Width = max(leftWidth-8, 10)
+	// The box is leftWidth-4 wide including its padding; the field draws
+	// its prompt, Width cells and the cursor cell inside it.
+	setTextInputWidth(&gs.input, max(leftWidth-4-globalSearchBoxStyle.GetHorizontalPadding()-cellWidth(gs.input.Prompt)-1, 10))
 
 	var left strings.Builder
 	var resultRows []string

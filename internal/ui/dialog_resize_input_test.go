@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 
+	"github.com/asheshgoplani/agent-deck/internal/ask"
+	"github.com/asheshgoplani/agent-deck/internal/reportloop"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -108,6 +111,38 @@ func inputResizeCases() []inputResizeCase {
 			d.editing = true
 			d.pathInput.Focus()
 			return d.SetSize, &d.pathInput, d.View
+		}},
+		// The siblings in the other dialogs #3494 scales.
+		{"report title", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewReportDialog()
+			d.SetSize(w, h)
+			d.Show("claude")
+			return d.SetSize, &d.title, d.View
+		}},
+		{"ask answer", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewAskDialog("default")
+			d.SetSize(w, h)
+			d.visible = true
+			d.rec = ask.Record{RequestID: "r1", Kind: ask.KindText, SessionID: "s1", SessionTitle: scaleSessionName,
+				Question: "Which database should the migration target?", ExpiresAt: time.Now().Add(time.Hour)}
+			d.input.Focus()
+			return d.SetSize, &d.input, d.View
+		}},
+		{"whats new comment", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewWhatsNewDialog()
+			d.SetSize(w, h)
+			d.ShowNotes(&reportloop.WhatsNew{Fixed: []reportloop.FixedReport{{Number: 3540, Title: "Dialogs grow with the terminal"}}})
+			d.step = whatsNewStepComment
+			d.answering, d.answer = 0, "yes"
+			d.comment.Focus()
+			return d.SetSize, &d.comment, d.View
+		}},
+		{"recall query", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			gs := NewGlobalSearch()
+			gs.SetSource(newStubRecall())
+			gs.SetSize(w, h)
+			gs.Show()
+			return gs.SetSize, &gs.input, gs.View
 		}},
 	}
 }
@@ -278,10 +313,11 @@ func TestDialogTextInputsFitTheirRowWhenOpened(t *testing.T) {
 						if g, w := dialogBoxWidth(got), dialogBoxWidth(want); g != w {
 							t.Errorf("box is %d cells wide, want %d as with the field empty", g, w)
 						}
-						// The search overlay's body follows its query (an empty
-						// query shows a tip, a query results or "No results"),
-						// so only its width is compared with the empty field.
-						if g, w := len(boxRows(got)), len(boxRows(want)); g != w && tc.name != "search query" {
+						// The search overlays' body follows their query (an
+						// empty query shows a tip, a query results or "No
+						// results"), so only their width is compared with the
+						// empty field.
+						if g, w := len(boxRows(got)), len(boxRows(want)); g != w && tc.name != "search query" && tc.name != "recall query" {
 							t.Errorf("box has %d rows, want %d as with the field empty (the field's row wrapped)\n--- with value:\n%s\n--- field empty:\n%s",
 								g, w, stripAnsi(got), stripAnsi(want))
 						}

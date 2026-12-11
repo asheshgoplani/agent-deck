@@ -610,7 +610,7 @@ func (d *AskDialog) View() string {
 			} else {
 				add(yellow.Render(lipgloss.NewStyle().Width(inner).Render("Your answer goes to the agent and its transcript. Never type a secret here.")))
 			}
-			d.input.Width = inner - 4
+			setTextInputWidth(&d.input, inner-4)
 			field := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(ColorTextDim).
 				Width(inner - 2).Render(d.input.View())
 			add(dim.Render(fieldLabel), field)
