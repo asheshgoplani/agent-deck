@@ -89,13 +89,20 @@ var rows = []Row{
 	// status only, and OpenCode's per-session JSON tree is not scanned for
 	// links yet: links and error kinds n/a.
 	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: None, Errors: None},
-	// Hooks for status through agent-deck hook-handler (#3416); no usage reader
-	// yet: tokens and cost are n/a.
+	// Hooks for status through agent-deck hook-handler (#3416). No usage
+	// reader: the CLI keeps usage only in undocumented protobuf blobs of its
+	// per-conversation SQLite files, so tokens and cost are n/a.
 	{Harness: "antigravity", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
-	// Hooks for status (hookStatusToolNames); no usage reader yet.
-	{Harness: "kimi", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
+	// Hooks for status (hookStatusToolNames). Tokens from the usage.record
+	// entries of the bound Kimi Code session's agent journals
+	// ($KIMI_CODE_HOME/sessions/<workspace>/<session>/agents/*/wire.jsonl,
+	// costs.SyncKimiCode), each with the model alias that ran; cost is priced
+	// when that model is in the price table, otherwise tokens with cost n/a.
+	{Harness: "kimi", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: None, Errors: None},
 	// Cursor emits hook events agent-deck consumes for status
-	// (hookStatusToolNames in internal/session/hook_status_tools.go).
+	// (hookStatusToolNames in internal/session/hook_status_tools.go). No usage
+	// reader: Cursor reports token usage only in the result event of headless
+	// `--print` runs; its hook payloads and agent transcripts carry none.
 	{Harness: "cursor", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
 	paneOnly("copilot"),
 	// Status from the pane (no hooks); Devin keeps its conversation in its own
