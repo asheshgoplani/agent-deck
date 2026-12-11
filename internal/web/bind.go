@@ -79,6 +79,13 @@ func ExposedTokenStrong(token string) bool {
 	return len(seen) >= minExposedTokenDistinct
 }
 
+// IsLoopbackBind reports whether listenAddr binds a loopback interface only
+// (127.0.0.0/8, ::1 or "localhost"). An empty host or a hostname it cannot
+// classify is not loopback.
+func IsLoopbackBind(listenAddr string) (bool, error) {
+	return bindIsLoopback(listenAddr)
+}
+
 // bindIsLoopback reports whether listenAddr binds to a loopback interface only.
 // An empty host (e.g. ":9000") means all interfaces and is NOT loopback.
 func bindIsLoopback(listenAddr string) (bool, error) {

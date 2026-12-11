@@ -6,7 +6,7 @@ agent-deck is a research preview. It is provided as is, under its [license](../.
 
 ## The short version
 
-- Keep `agent-deck web` on loopback (the default). If anything else can reach it, give it a token with `--token-file`.
+- Keep `agent-deck web` on loopback (the default). It makes its own token there; never turn that off with **--no-auth**. If anything else can reach it, give it a strong token with `--token-file`.
 - Never put a token in a command line, a chat message or a link you share.
 - Tailscale Funnel puts the web UI on the public internet. Only use it with a strong token.
 - Add remotes by `~/.ssh/config` host alias. Leave host key checking on.
@@ -20,15 +20,32 @@ agent-deck is a research preview. It is provided as is, under its [license](../.
 
 `agent-deck web` starts the browser UI. It listens on `127.0.0.1:8420` by default, so only this machine can reach it. The web UI can type into your sessions and start new ones. Anyone who can use it can run commands as you.
 
-### What happens with no token
+### The token agent-deck makes for you
 
-With no token, the server lets in every request that reaches it. On loopback, that means every program and every user account on this machine. On a laptop that only you use, that may be fine. On a shared machine, or when you run tools you do not fully trust, set a token even on loopback.
+On a loopback address (the default) with no `--token` or `--token-file`, `agent-deck web` makes a token for you. This covers the TUI with the web server and `agent-deck web --no-tui` alike:
 
-agent-deck refuses to listen on a non-loopback address without a token. The MCP admin routes of the HTTP API stay off when there is no token. `--insecure-bind` turns the first check off. Do not use it.
+- It is 32 random bytes from the operating system (`crypto/rand`), written as 64 hex characters.
+- It is kept in `web-default-token` in the data folder (`~/.local/share/agent-deck/web-default-token`, or `~/.agent-deck/web-default-token` on older installs). The file is written at mode `0600`, and a data folder that agent-deck creates gets mode `0700`.
+- Every start reuses it, so a signed-in browser stays signed in after a restart and the printed link still works. A missing file, or one that does not hold a token in that format (64 lower-case hex characters), is replaced with a new token. A token you choose yourself belongs in a `--token-file` (below), not in this file. Several agent-deck processes that start at the same time agree on one token.
+- agent-deck refuses to start when that file is a symlink, is not a regular file, is group- or world-accessible, or belongs to another user account: someone else may know the token. Delete the file (a new token is written on the next start). If it is your own file and only its mode is too open, `chmod 600` works too.
+- At start it prints the link to open on standard output, `Web server: http://127.0.0.1:8420/?token=<token>`, and the line `Web owner token: kept in <file> ...`. The TUI shows the same link on its own footer row until you press Esc. On a terminal too narrow for the whole link, that row names the token file instead and never shows part of the token; quit the TUI to see the link `agent-deck web` printed before it. agent-deck prints the token nowhere else. Its own logs, the debug log and the crash dump, write `<redacted>` in its place. Standard output is not one of those logs: if a service manager (systemd, launchd) or a script saves what `agent-deck web` prints, that saved output holds the link with the token, so keep it private. If you turn on push notifications, their links carry the token, encrypted for the browser that subscribed.
+- To change the token, delete the file and restart `agent-deck web`. Every signed-in device is signed out and has to open the new link.
 
-### Set a token
+One file serves every profile and port, because the sign-in cookie belongs to the host, not the port. It is a different file from the `web-token` file you create for `--token-file` below, and agent-deck never writes to that one.
 
-Keep the token in a file. Create the folder (mode `0700`) and the file (mode `0600`) first, then write the token into it:
+A program that calls the web API on loopback without the token now gets HTTP 401. Give it the token from the file, as an `Authorization: Bearer` header. A request that changes something (POST, PUT, PATCH or DELETE) must also send an `Origin` or `Referer` header that matches the server's address, or it gets HTTP 403. Assistant tokens made on the `/connect` page while the server had no token are refused once it has one: make them again.
+
+### Turning the token off: **--no-auth**
+
+**--no-auth** runs a loopback server with no token, the way `agent-deck web` worked before. The server then lets in every request that reaches it: every program and every user account on this machine can read your sessions, type into them and start new ones. Every start with it prints a `WARNING` block on standard error and a warning on its own TUI footer row, until you press Esc. Do not use it on a machine other people log into, or when you run tools you do not fully trust.
+
+**--no-auth** together with `--token` or `--token-file` is an error. So is **--no-auth** with a non-loopback `--listen`, with or without `--insecure-bind`.
+
+agent-deck refuses to listen on a non-loopback address without a token. The MCP admin routes of the HTTP API stay off when there is no token. `--insecure-bind` turns the first check off. **Warning:** a non-loopback server started with `--insecure-bind` and no `--token` or `--token-file` has no token at all. Anyone who can reach it over the network can read your sessions, type into them and run commands as you. Do not use it. Never use it on a network you do not fully control. On a loopback address `--insecure-bind` changes nothing: the token agent-deck made is still required.
+
+### Set your own token
+
+To choose the token yourself, or to use one on a non-loopback address, keep it in a file. Create the folder (mode `0700`) and the file (mode `0600`) first, then write the token into it:
 
 ```bash
 install -d -m 700 ~/.config/agent-deck
@@ -45,7 +62,7 @@ Do not use `--token`. A command line is visible to every user on the machine (in
 
 ### Signing in from a browser
 
-Open `http://127.0.0.1:8420/?token=<your token>` once, on your own device. The server then sets an HttpOnly cookie that lasts 30 days, and you can use the plain address.
+Open the link agent-deck printed at start, or `http://127.0.0.1:8420/?token=<your token>` for a token of your own, once, on your own device. The server then sets an HttpOnly cookie that lasts 30 days, and you can use the plain address.
 
 That first link holds the token. Do not bookmark it, paste it into chat, or share a screenshot of it. If a token leaks, write a new one to the file and restart `agent-deck web`. Every signed-in device is signed out.
 
@@ -201,6 +218,7 @@ These files hold secrets. agent-deck writes the ones it creates with the modes s
 |------|---------------|------|
 | `~/.config/agent-deck/config.toml` (older installs: `~/.agent-deck/config.toml`) | bridge tokens, MCP `env` and `headers` | `0600`, folder `0700` |
 | your web token file | the web owner token | `0600` (refused otherwise) |
+| `web-default-token` in the data folder | the web owner token agent-deck made | `0600` (refused otherwise, and refused as a symlink) |
 | `profiles/<profile>/web_push_vapid_keys.json` in the data folder (`~/.local/share/agent-deck`, or `~/.agent-deck` on older installs) | web push signing keys | `0600` |
 | `assistants/<name>.token` in the data folder | assistant tokens | `0600` |
 | `.mcp.json` in a project (also `.cursor/mcp.json`, `opencode.json`) | MCP `env` values for that project | `0600`, added to `.git/info/exclude` |
@@ -243,7 +261,7 @@ In both blocks, each `if` line skips a folder or file you do not have yet.
 On a machine other people log into:
 
 - Keep your home folder at `0700`.
-- Set a web token even on loopback.
+- Never start `agent-deck web` with **--no-auth**.
 - Never pass a secret as a command-line flag. Other users can see command lines.
 - Keep the `agent-deck` binary where only you can write it. Hooks and timers run it as you.
 
