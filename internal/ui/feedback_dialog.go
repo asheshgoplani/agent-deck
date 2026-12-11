@@ -397,8 +397,8 @@ func (d *FeedbackDialog) renderConfirmView(warnStyle, textStyle, dimStyle lipglo
 	details := textStyle.Render(strings.Join([]string{
 		"  Where:  a new discussion \"" + feedback.FormatTitle(d.version, d.rating, runtime.GOOS) + "\"",
 		"          in the Feedback category of asheshgoplani/agent-deck",
-		"  Notify: replies reach you and whoever joins your thread, not",
-		"          everyone who ever left feedback",
+		"  Notify: replies reach you and whoever joins your thread,",
+		"          not everyone who ever left feedback",
 		"          (until that category exists it is a comment on Discussion",
 		"          #600, which notifies everyone subscribed there)",
 		"  How:    via the `gh` CLI (already authenticated on this machine)",
