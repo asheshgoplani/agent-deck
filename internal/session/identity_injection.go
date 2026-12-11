@@ -61,6 +61,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
+	"unicode/utf8"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/BurntSushi/toml"
@@ -94,6 +97,127 @@ func fanoutHintEnabled() bool {
 // per step", which compounds at every level.
 func (i *Instance) fanoutHintApplies() bool {
 	return i != nil && IsClaudeCompatible(i.Tool) && fanoutHintEnabled()
+}
+
+const (
+	// identityAppendMaxBytes caps [launch] identity_append_file content read
+	// into the identity block. Larger files are truncated cleanly at a UTF-8
+	// boundary with identityAppendTruncatedNote appended.
+	identityAppendMaxBytes      = 8 << 10
+	identityAppendTruncatedNote = "[truncated: identity_append_file exceeded 8 KiB limit]\n"
+)
+
+var (
+	identityAppendWarnedMu sync.Mutex
+	identityAppendWarned   = map[string]struct{}{}
+)
+
+func identityAppendConfigured() bool {
+	cfg, _ := LoadUserConfig()
+	return cfg != nil && strings.TrimSpace(cfg.Launch.IdentityAppendFile) != ""
+}
+
+func warnIdentityAppendOnce(path, reason string) {
+	identityAppendWarnedMu.Lock()
+	if _, already := identityAppendWarned[path]; already {
+		identityAppendWarnedMu.Unlock()
+		return
+	}
+	identityAppendWarned[path] = struct{}{}
+	identityAppendWarnedMu.Unlock()
+	sessionLog.Warn("identity_append_file_unreadable",
+		slog.String("path", path),
+		slog.String("error", reason))
+}
+
+func clearIdentityAppendWarned(path string) {
+	identityAppendWarnedMu.Lock()
+	delete(identityAppendWarned, path)
+	identityAppendWarnedMu.Unlock()
+}
+
+// trimIncompleteTrailingUTF8 trims an incomplete UTF-8 rune split by a fixed
+// byte cap, without hiding genuine invalid UTF-8 bytes earlier in b.
+func trimIncompleteTrailingUTF8(b []byte) []byte {
+	n := len(b)
+	if n == 0 {
+		return b
+	}
+	// Walk back at most utf8.UTFMax-1 continuation bytes (10xxxxxx) to find
+	// the leading byte of the trailing sequence.
+	start := n - 1
+	for start > 0 && n-start < utf8.UTFMax && (b[start]&0xc0) == 0x80 {
+		start--
+	}
+	if !utf8.FullRune(b[start:]) {
+		return b[:start]
+	}
+	return b
+}
+
+// identityAppendText reads [launch] identity_append_file from the local host
+// (with ~ expansion), enforcing the 8 KiB cap and plain-text sanitization.
+// Missing or unreadable files warn once per path and return "" so launches
+// never fail.
+func identityAppendText() string {
+	cfg, _ := LoadUserConfig()
+	if cfg == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(cfg.Launch.IdentityAppendFile)
+	if raw == "" {
+		return ""
+	}
+	path := ExpandPath(raw)
+	if strings.ContainsFunc(path, isInstructionsControlRune) {
+		warnIdentityAppendOnce(raw, "path contains control characters")
+		return ""
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		warnIdentityAppendOnce(path, instructionsOpenReason(err))
+		return ""
+	}
+	if !st.Mode().IsRegular() {
+		warnIdentityAppendOnce(path, "not a regular file")
+		return ""
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- operator-configured local path, read only
+	if err != nil {
+		warnIdentityAppendOnce(path, instructionsOpenReason(err))
+		return ""
+	}
+	defer f.Close()
+	if st, err = f.Stat(); err != nil {
+		warnIdentityAppendOnce(path, "cannot stat the file")
+		return ""
+	}
+	if !st.Mode().IsRegular() {
+		warnIdentityAppendOnce(path, "not a regular file")
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, identityAppendMaxBytes+1))
+	if err != nil {
+		warnIdentityAppendOnce(path, "read failed")
+		return ""
+	}
+	truncated := len(data) > identityAppendMaxBytes
+	if truncated {
+		data = trimIncompleteTrailingUTF8(data[:identityAppendMaxBytes])
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		warnIdentityAppendOnce(path, "not UTF-8 text")
+		return ""
+	}
+	clearIdentityAppendWarned(path)
+	text := sanitizeInstructionsText(string(data))
+	if strings.TrimSpace(text) == "" && !truncated {
+		return ""
+	}
+	if truncated {
+		text += identityAppendTruncatedNote
+	}
+	return text
 }
 
 // identityPrecedenceNote ends every identity block that carries guidance
@@ -454,6 +578,10 @@ func (i *Instance) BuildIdentityPrompt() string {
 	}
 	b.WriteString("\n" + identityPrecedenceNote)
 	fmt.Fprintf(&b, "It is at $%s and is regenerated on every start/restart.\n", IdentityFileEnv)
+	if extra := identityAppendText(); extra != "" {
+		b.WriteString("\n")
+		b.WriteString(extra)
+	}
 	return b.String()
 }
 
@@ -506,6 +634,10 @@ func (i *Instance) BuildPrimerPrompt() string {
 	}
 	b.WriteString("Run `agent-deck session current --json` for the full record and CLI reference.\n")
 	fmt.Fprintf(&b, "It is at $%s and is regenerated on every start/restart.\n", IdentityFileEnv)
+	if extra := identityAppendText(); extra != "" {
+		b.WriteString("\n")
+		b.WriteString(extra)
+	}
 	return b.String()
 }
 
@@ -670,11 +802,12 @@ func (i *Instance) ensureIdentityFile() (dir, file string, ok bool) {
 			names = append(names, filepath.Join(copilotIdentitySubdir, copilotIdentityFileName))
 		}
 	}
-	// With instruction files (#3206) the block carries their text, so the
-	// copies are owner-only and never more readable than a private source
-	// file; without them the mode is 0644 as before.
+	// With instruction files (#3206) or [launch] identity_append_file the block
+	// carries user-supplied file text, so the copies are owner-only and never
+	// more readable than a private source file; without them the mode is 0644
+	// as before.
 	perm := os.FileMode(0o644)
-	if len(i.InstructionsFiles) > 0 {
+	if len(i.InstructionsFiles) > 0 || identityAppendConfigured() {
 		perm = 0o600
 	}
 	for _, name := range names {

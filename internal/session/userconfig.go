@@ -2379,6 +2379,14 @@ type LaunchSettings struct {
 	// It rides on identity injection: --no-identity, inject_identity=false
 	// or context_level "none" leave no block to carry it.
 	FanoutHint *bool `toml:"fanout_hint,omitempty"`
+
+	// IdentityAppendFile is a local host path (with ~ expansion) to a plain-text
+	// file whose contents are appended to the injected identity block for every
+	// session. Missing or unreadable files warn once and are skipped (never
+	// failing a launch). Files larger than 8 KiB are truncated with a note.
+	// Disabled when identity injection is off (inject_identity=false,
+	// context_level="none", or --no-identity).
+	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
 }
 
 // GetFanoutHint returns whether the fan-out hint is added to the identity
