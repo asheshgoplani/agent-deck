@@ -60,22 +60,30 @@ type ForkDialog struct {
 	conductorCursor   int // 0 = None, 1..n = conductorSessions[0..n-1]
 }
 
+// forkDialogBaseWidth is the Fork box's .Width() up to 80 columns and
+// forkDialogInputWidth its fields' width at that size; both grow on a wider
+// terminal.
+const (
+	forkDialogBaseWidth  = 50
+	forkDialogInputWidth = 40
+)
+
 // NewForkDialog creates a new fork dialog
 func NewForkDialog() *ForkDialog {
 	nameInput := newTextInput()
 	nameInput.Placeholder = "Session name"
 	nameInput.CharLimit = MaxNameLength
-	nameInput.Width = 40
+	nameInput.Width = forkDialogInputWidth
 
 	groupInput := newTextInput()
 	groupInput.Placeholder = "Group path (optional)"
 	groupInput.CharLimit = 64
-	groupInput.Width = 40
+	groupInput.Width = forkDialogInputWidth
 
 	branchInput := newTextInput()
 	branchInput.Placeholder = "fork/branch-name"
 	branchInput.CharLimit = 100
-	branchInput.Width = 40
+	branchInput.Width = forkDialogInputWidth
 
 	return &ForkDialog{
 		nameInput:    nameInput,
@@ -599,13 +607,19 @@ func (d *ForkDialog) View() string {
 		Foreground(ColorAccent).
 		Bold(true)
 
-	// Responsive dialog width
-	dialogWidth := 50
+	// Responsive dialog width: 50 up to 80 columns, wider on a wider
+	// terminal (scaledDialogWidth), shrunk on a narrow one.
+	dialogWidth := scaledDialogWidth(forkDialogBaseWidth, dialogMaxWidth, d.width)
 	if d.width > 0 && d.width < dialogWidth+10 {
 		dialogWidth = d.width - 10
 		if dialogWidth < 35 {
 			dialogWidth = 35
 		}
+	}
+	// The fields grow with the box, so a long name or group path shows whole.
+	inputWidth := grownInputWidth(forkDialogInputWidth, forkDialogBaseWidth, dialogWidth)
+	for _, in := range []*textinput.Model{&d.nameInput, &d.groupInput, &d.branchInput} {
+		setTextInputWidth(in, inputWidth)
 	}
 
 	boxStyle := lipgloss.NewStyle().

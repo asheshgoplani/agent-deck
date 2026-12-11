@@ -229,8 +229,9 @@ func (d *CodeBlockDialog) View() string {
 	// 2 cols) can never exceed the screen — that would wrap the whole dialog and
 	// break the one-row-per-block height accounting (#1412, Codex review). The
 	// shared helper folds in the last-resort narrow-terminal cap this dialog used
-	// to apply by hand.
-	dialogWidth := fitDialogWidth(60, 36, d.width)
+	// to apply by hand. Past 80 columns the box grows (scaledDialogWidth) so
+	// longer first lines of code show before the cut.
+	dialogWidth := fitDialogWidth(scaledDialogWidth(60, dialogMaxWidth, d.width), 36, d.width)
 
 	// innerWidth is the content width INSIDE DialogBoxStyle's Padding(1,2):
 	// dialogWidth minus 2 columns of padding on each side. EVERY rendered row is

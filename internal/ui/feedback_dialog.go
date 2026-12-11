@@ -191,8 +191,11 @@ func (d *FeedbackDialog) SetSize(width, height int) {
 // keeps the disclosure URL (62 chars) on a single line after the "  Where:  "
 // prefix, border, and padding. On a terminal narrower than the box it shrinks
 // to fit (the right border used to fall off screen); the URL then word-wraps
-// onto its own row whole.
-func (d *FeedbackDialog) dialogWidth() int { return fitDialogWidth(80, 40, d.width) }
+// onto its own row whole. On a terminal wider than 80 columns it grows
+// (scaledDialogWidth).
+func (d *FeedbackDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(80, dialogMaxWidth, d.width), 40, d.width)
+}
 
 // innerWidth is the content width inside the box: lipgloss counts the
 // Padding(1, 2) inside .Width() and draws the border outside it.

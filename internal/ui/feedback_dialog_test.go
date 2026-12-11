@@ -552,7 +552,7 @@ func TestFeedbackDialog_CommentWidthFillsBox(t *testing.T) {
 			}
 			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
 
-			boxWidth := fitDialogWidth(80, 40, tc.termWidth)
+			boxWidth := fitDialogWidth(scaledDialogWidth(80, dialogMaxWidth, tc.termWidth), 40, tc.termWidth)
 			want := boxWidth - 4 // Padding(1, 2): two cells each side
 			if got := d.commentInput.Width(); got != want {
 				t.Errorf("comment width = %d, want %d (inner width of a %d-wide box)", got, want, boxWidth)
