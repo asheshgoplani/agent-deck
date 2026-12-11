@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -157,11 +158,13 @@ func (d *TransitionDaemon) codexTurnGate(profile string, inst *Instance, event *
 			return false, noop
 		case hook == tr.absorbedHook:
 			return true, noop // the late hook already absorbed, re-observed
-		case !codexHookStampedAfter(inst.ID, tr.decidedAt.Add(codexLateHookSlack)):
-			tr.absorbedHook = hook
-			sessionLog.Debug("codex_turn_late_hook_absorbed",
-				slog.String("instance", inst.ID), slog.Uint64("run", tr.epoch))
-			return true, noop
+		default:
+			if after, readable := codexHookStampedAfter(inst, tr.decidedAt.Add(codexLateHookSlack)); readable && !after {
+				tr.absorbedHook = hook
+				sessionLog.Debug("codex_turn_late_hook_absorbed",
+					slog.String("instance", inst.ID), slog.Uint64("run", tr.epoch))
+				return true, noop
+			}
 		}
 		// A completion stamped after the decided run could have reported is
 		// a new turn that ran between two polls: open a run for it.
@@ -299,10 +302,22 @@ func codexContentAtComposer(tool, content string) bool {
 }
 
 // codexHookStampedAfter reports whether the child's hook status file holds a
-// completion stamped after t. No readable file reads as not after.
-func codexHookStampedAfter(instanceID string, t time.Time) bool {
-	hs := readHookStatusForPass(instanceID)
-	return hs != nil && !hs.UpdatedAt.IsZero() && hs.UpdatedAt.After(t)
+// completion for this thread stamped after t, and whether the file was
+// readable (or absent). A foreign-thread stamp is ignored; an unreadable or
+// corrupt hook file returns readable=false so callers do not absorb or seed
+// over an unknown completion.
+func codexHookStampedAfter(inst *Instance, t time.Time) (after, readable bool) {
+	hs := readHookStatusForPass(inst.ID)
+	if hs == nil {
+		if _, err := os.Stat(hookStatusFilePath(inst.ID)); err != nil && os.IsNotExist(err) {
+			return false, true
+		}
+		return false, false
+	}
+	if inst.codexHookFromForeignThread(hs) {
+		return false, true
+	}
+	return !hs.UpdatedAt.IsZero() && hs.UpdatedAt.After(t), true
 }
 
 // codexRunRecordCovers reports whether the child's last record carries a
@@ -322,5 +337,6 @@ func (d *TransitionDaemon) codexRunRecordCovers(inst *Instance, to string) bool 
 		attentionClass(lastTo) != attentionClass(normalizeStatusString(to)) {
 		return false
 	}
-	return !codexHookStampedAfter(inst.ID, at.Add(codexLateHookSlack))
+	after, readable := codexHookStampedAfter(inst, at.Add(codexLateHookSlack))
+	return readable && !after
 }

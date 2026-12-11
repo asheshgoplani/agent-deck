@@ -526,3 +526,57 @@ func TestIssue2900_SyncProfile_RestartStillRecordsTurnEndedWhileDown(t *testing.
 		t.Fatalf("turn C ended while the daemon was down: %d records, want 1", got)
 	}
 }
+
+// PR 2998 follow-up: codexHookStampedAfter must ignore a hook stamped by a
+// foreign thread (subagent) and treat an unreadable hook file conservatively
+// (do not absorb a completion hook when the status file cannot be read).
+func TestIssue2900_CodexHookStampedAfterForeignThreadAndUnreadable(t *testing.T) {
+	t.Run("foreign_thread_ignored_in_restart_cover", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 5)
+		f.recordUnsignalledTurns(t)
+		// Write a fresh hook belonging to a DIFFERENT Codex thread/subagent.
+		foreignSID := "019a0000-0000-7000-8000-ffffffffffff"
+		b, err := json.Marshal(map[string]any{
+			"status":                     "waiting",
+			"session_id":                 foreignSID,
+			"event":                      "agent-turn-complete",
+			"ts":                         time.Now().Unix(),
+			"codex_started_generation":   foreignSID + ":sub-1",
+			"codex_completed_generation": foreignSID + ":sub-1",
+			"codex_started_session_id":   foreignSID,
+			"codex_completed_session_id": foreignSID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !f.d.codexRunRecordCovers(f.child, "waiting") {
+			t.Fatal("foreign-thread hook stamp broke codexRunRecordCovers, want true")
+		}
+	})
+
+	t.Run("unreadable_hook_file_not_absorbed", func(t *testing.T) {
+		f := newCodexTurnFixture(t, "codex")
+		now := time.Now()
+		// Decide a run under a run signal (no hook file yet).
+		f.pass(t, "running", now)
+		f.pass(t, "waiting", now.Add(time.Second))
+		if got := f.records(t); got != 1 {
+			t.Fatalf("initial run records = %d, want 1", got)
+		}
+		// Corrupt the hook file on disk, then pass a new hook signal into codexTurnGate.
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ev := TransitionNotificationEvent{ToStatus: string(StatusWaiting), LastOutputHash: "codex-hook:new-turn"}
+		drop, _ := f.d.codexTurnGate("default", f.child, &ev, now.Add(2*time.Second))
+		if drop {
+			t.Fatal("codexTurnGate absorbed a hook completion when the hook file was unreadable")
+		}
+	})
+}
