@@ -415,3 +415,95 @@ func TestAttachedUpdate_SlowProbeDoesNotDelayHeartbeat(t *testing.T) {
 		t.Fatalf("after probe completed: notices = %q, want v1.16.1 notice", got)
 	}
 }
+
+// Rework F3 & G3: maybeShowAttachedUpdateNotice must re-check attaching,
+// blocked, and updating state under lock, and runAttachedHeartbeat must join
+// any in-flight async probe goroutine before returning on ctx cancellation.
+func TestAttachedUpdate_NoticeRechecksStateAndWorkerJoinsProbe(t *testing.T) {
+	t.Run("notice_rechecks_blocked_and_updating_under_lock", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		h := newAutoRestartTestHome(t)
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+
+		h.attachUpdate.mu.Lock()
+		h.attachUpdate.blocked = true
+		h.attachUpdate.mu.Unlock()
+		h.maybeShowAttachedUpdateNotice(time.Now(), "1.16.1")
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("blocked notice emitted: %q, want none", got)
+		}
+
+		h.attachUpdate.mu.Lock()
+		h.attachUpdate.blocked = false
+		h.attachUpdate.updating = true
+		h.attachUpdate.mu.Unlock()
+		h.maybeShowAttachedUpdateNotice(time.Now(), "1.16.1")
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("updating notice emitted: %q, want none", got)
+		}
+
+		h.attachUpdate.mu.Lock()
+		h.attachUpdate.updating = false
+		h.attachUpdate.mu.Unlock()
+		h.isAttaching.Store(false)
+		h.maybeShowAttachedUpdateNotice(time.Now(), "1.16.1")
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("detached notice emitted: %q, want none", got)
+		}
+	})
+
+	t.Run("worker_joins_probe_goroutine_on_shutdown", func(t *testing.T) {
+		stubUpdateSettings(t, session.UpdateSettings{})
+		h := newRestartTestHome(t)
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+
+		stubStatBinary(t, fpAt(2, 2), nil)
+		probeStarted := make(chan struct{})
+		releaseProbe := make(chan struct{})
+		var startOnce sync.Once
+		prevProbe := probeBinaryVersion
+		probeBinaryVersion = func(string) (string, error) {
+			startOnce.Do(func() { close(probeStarted) })
+			<-releaseProbe
+			return "1.16.1", nil
+		}
+		t.Cleanup(func() { probeBinaryVersion = prevProbe })
+
+		ctx, cancel := context.WithCancel(context.Background())
+		ticks := make(chan time.Time)
+		workerDone := make(chan struct{})
+		go func() {
+			defer close(workerDone)
+			h.runAttachedHeartbeat(ctx, ticks)
+		}()
+
+		ticks <- time.Now()
+		select {
+		case <-probeStarted:
+		case <-time.After(2 * time.Second):
+			close(releaseProbe)
+			cancel()
+			<-workerDone
+			t.Fatal("probe did not start")
+		}
+
+		// Cancel the worker while the probe is still running: runAttachedHeartbeat
+		// must wait to join the probe goroutine before returning.
+		cancel()
+		select {
+		case <-workerDone:
+			close(releaseProbe)
+			t.Fatal("runAttachedHeartbeat returned without joining the in-flight probe goroutine")
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(releaseProbe)
+		select {
+		case <-workerDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("runAttachedHeartbeat did not exit after probe finished")
+		}
+	})
+}

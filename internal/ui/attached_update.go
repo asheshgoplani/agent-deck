@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 	tea "github.com/charmbracelet/bubbletea"
@@ -28,7 +29,8 @@ const attachUpdateNoticeEvery = 10 * time.Minute
 // what it probed itself while attached, and the detach hands that back.
 type attachUpdate struct {
 	mu          sync.Mutex
-	noticeMu    sync.Mutex // serialises ShowAttachNotice calls between tick and async probe
+	noticeMu    sync.Mutex     // serialises ShowAttachNotice calls between tick and async probe
+	probeWG     sync.WaitGroup // joined when runAttachedHeartbeat exits
 	exe         string
 	running     string
 	probed      binaryFingerprint // file the loop last probed
@@ -118,15 +120,25 @@ func (h *Home) attachedUpdateTick(now time.Time) {
 }
 
 func (h *Home) maybeShowAttachedUpdateNotice(now time.Time, version string) {
+	h.maybeShowAttachedUpdateNoticeForGen(now, version, 0, false)
+}
+
+func (h *Home) maybeShowAttachedUpdateNoticeForGen(now time.Time, version string, gen uint64, checkGen bool) {
 	a := &h.attachUpdate
 	a.noticeMu.Lock()
 	defer a.noticeMu.Unlock()
 	a.mu.Lock()
+	if !h.isAttaching.Load() || a.blocked || a.updating || (checkGen && a.gen != gen) {
+		a.mu.Unlock()
+		return
+	}
 	due := a.noticeAt.IsZero() || now.Sub(a.noticeAt) >= attachUpdateNoticeEvery || version != a.noticeVer
 	a.mu.Unlock()
 	if due && tmux.ShowAttachNotice(attachUpdateNotice(version)) {
 		a.mu.Lock()
-		a.noticeAt, a.noticeVer = now, version
+		if !checkGen || a.gen == gen {
+			a.noticeAt, a.noticeVer = now, version
+		}
 		a.mu.Unlock()
 		uiLog.Info("tui_update_notice_attached", slog.String("running", Version), slog.String("installed", version))
 	}
@@ -167,9 +179,10 @@ func (h *Home) attachedUpdateVersionOrStartProbe(now time.Time) string {
 		return ""
 	}
 	a.probing = true
+	a.probeWG.Add(1)
 	a.mu.Unlock()
-	orphanFn, checkFn, probeFn := orphanCheck, checkRestartExecutable, probeBinaryVersion
-	go h.probeAttachedUpdate(exe, running, fp, gen, now, orphanFn, checkFn, probeFn)
+	orphanFn, checkFn, probeFn, loadSettingsFn := orphanCheck, checkRestartExecutable, probeBinaryVersion, loadUpdateSettings
+	go h.probeAttachedUpdate(exe, running, fp, gen, now, orphanFn, checkFn, probeFn, loadSettingsFn)
 	return ""
 }
 
@@ -181,8 +194,10 @@ func (h *Home) probeAttachedUpdate(
 	orphanFn func(string) string,
 	checkFn func(string) error,
 	probeFn func(string) (string, error),
+	loadSettingsFn func() session.UpdateSettings,
 ) {
 	a := &h.attachUpdate
+	defer a.probeWG.Done()
 	var version string
 	var err error
 	if orphanFn(exe) != "" || checkFn(exe) != nil {
@@ -210,8 +225,8 @@ func (h *Home) probeAttachedUpdate(
 	}
 	a.found, a.foundVer = fp, version
 	a.mu.Unlock()
-	if version != "" && h.isAttaching.Load() && h.autoRestartEnabled() {
-		h.maybeShowAttachedUpdateNotice(now, version)
+	if version != "" && h.autoUpdateSuppressedReason == "" && loadSettingsFn().GetAutoRestart() {
+		h.maybeShowAttachedUpdateNoticeForGen(now, version, gen, true)
 	}
 }
 
