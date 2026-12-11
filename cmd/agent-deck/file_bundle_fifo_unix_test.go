@@ -52,3 +52,23 @@ func TestReadBundleFileRejectsFIFO(t *testing.T) {
 		t.Fatal("readBundleFile hung on FIFO")
 	}
 }
+
+// Rework B1: openBundleFileNoBlock must reject a non-regular file (e.g. FIFO)
+// via pre-open root.Lstat before open(2) runs, matching internal/filelinks.
+func TestOpenBundleFileNoBlockRejectsNonRegularBeforeOpen(t *testing.T) {
+	folder := t.TempDir()
+	p := filepath.Join(folder, "pipe.html")
+	if err := syscall.Mkfifo(p, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	f, err := openBundleFileNoBlock(root, "pipe.html")
+	if err == nil {
+		_ = f.Close()
+		t.Fatal("openBundleFileNoBlock opened a FIFO instead of rejecting it via pre-open Lstat")
+	}
+}
