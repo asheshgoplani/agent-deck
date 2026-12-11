@@ -60,12 +60,15 @@ func TestBuildWebServer_ServesOSC52Clipboard(t *testing.T) {
 	for _, mode := range []string{"off", "on", "gesture"} {
 		t.Run(mode, func(t *testing.T) {
 			withTempHomeAndConfig(t, "[web]\nosc52_clipboard = \""+mode+"\"\n")
-			srv, err := buildWebServer("test-profile", []string{"--listen", "127.0.0.1:0"}, emptyMenuData{}, noopMutator{})
+			// An explicit token keeps this test independent of the loopback
+			// default-auth rule: the request below authenticates either way.
+			srv, err := buildWebServer("test-profile", []string{"--listen", "127.0.0.1:0", "--token", "osc52-test-token"}, emptyMenuData{}, noopMutator{})
 			if err != nil {
 				t.Fatalf("buildWebServer: %v", err)
 			}
 			req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 			req.Host = "localhost"
+			req.Header.Set("Authorization", "Bearer osc52-test-token")
 			rec := httptest.NewRecorder()
 			srv.Handler().ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
