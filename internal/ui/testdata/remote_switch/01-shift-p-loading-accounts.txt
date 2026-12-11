@@ -20,7 +20,7 @@
                    │      Harness (choose destination first):                                       │                   
                    │        shell     claude     gemini     opencode     opencode2     codex        │                   
                    │        pi     copilot     crush     muse     cursor agent     hermes           │                   
-                   │        deepseek     omp     antigravity     kimi                               │                   
+                   │        deepseek     omp     antigravity     kimi     devin                     │                   
                    │      Account for selected harness (configured; auth unverified):               │                   
                    │        inherit     personal (not configured)                                   │                   
                    │                                                                                │                   
