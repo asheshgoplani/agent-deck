@@ -1372,11 +1372,13 @@ func (h *Home) attachOptions(sess *tmux.Session) tmux.AttachOptions {
 // from, through the live attach's notice sink (tmux.ShowAttachNotice). Only
 // this attach sets OnCtrlV; the CLI attach a remote attach runs on the box
 // (#2775) never does.
-func withSSHPasteHint(opts tmux.AttachOptions, tool string, pane func() string, notice func(string)) tmux.AttachOptions {
-	if hint := session.NewSSHPasteHint(tool, pane, notice); hint != nil {
-		opts.OnCtrlV = hint.CtrlV
+func withSSHPasteHint(opts tmux.AttachOptions, tool string, pane func() string, notice func(string)) (tmux.AttachOptions, func()) {
+	hint := session.NewSSHPasteHint(tool, pane, notice)
+	if hint == nil {
+		return opts, func() {}
 	}
-	return opts
+	opts.OnCtrlV = hint.CtrlV
+	return opts, hint.Stop
 }
 
 func (h *Home) setHotkeys(bindings map[string]string) {
@@ -8125,7 +8127,7 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 			_ = session.WriteTUIAttach(db, session.TUIAttach{Socket: tmuxSess.SocketName, ClientPID: pid})
 		}
 	}
-	opts = withSSHPasteHint(opts, inst.Tool,
+	opts, stopPasteHint := withSSHPasteHint(opts, inst.Tool,
 		func() string { pane, _ := tmuxSess.CapturePane(); return pane },
 		func(msg string) { tmux.ShowAttachNotice(msg) })
 	return execHoldingInput(attachCmd{
@@ -8141,6 +8143,7 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 		// between — the event loop is parked inside Program.exec for the whole
 		// attach.
 		onExit: func() {
+			stopPasteHint()
 			if db := statedb.GetGlobal(); db != nil && clientPID != 0 {
 				_ = session.ClearTUIAttach(db, clientPID)
 			}

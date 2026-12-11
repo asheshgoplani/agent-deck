@@ -14,19 +14,27 @@ func TestWithSSHPasteHint_ArmsTheTUIAttachOnlyOverSSH(t *testing.T) {
 	base := tmux.AttachOptions{DetachByte: 17, SwitchKeyByte: 7}
 
 	t.Setenv("SSH_CONNECTION", "10.0.0.2 52144 10.0.0.9 22")
-	opts := withSSHPasteHint(base, "claude", pane, notice)
+	opts, stop := withSSHPasteHint(base, "claude", pane, notice)
 	if opts.OnCtrlV == nil {
 		t.Fatal("over ssh, a Claude attach reports Ctrl+V to the hint")
 	}
+	if stop == nil {
+		t.Fatal("withSSHPasteHint must return a non-nil stop func")
+	}
+	stop()
 	if opts.DetachByte != 17 || opts.SwitchKeyByte != 7 {
 		t.Fatalf("the other attach options are kept: %+v", opts)
 	}
-	if withSSHPasteHint(base, "shell", pane, notice).OnCtrlV != nil {
+	shellOpts, shellStop := withSSHPasteHint(base, "shell", pane, notice)
+	if shellOpts.OnCtrlV != nil {
 		t.Fatal("a shell reads no pasted image: no hint")
 	}
+	shellStop()
 
 	t.Setenv("SSH_CONNECTION", "")
-	if withSSHPasteHint(base, "claude", pane, notice).OnCtrlV != nil {
+	localOpts, localStop := withSSHPasteHint(base, "claude", pane, notice)
+	if localOpts.OnCtrlV != nil {
 		t.Fatal("not over ssh: no hint")
 	}
+	localStop()
 }

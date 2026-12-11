@@ -118,6 +118,39 @@ func TestSSHPasteHint_CtrlVNeverWaitsForTheCheck(t *testing.T) {
 	}
 }
 
+// SPH(1): Stop() prevents an in-flight check from firing its notice after
+// detach (which would otherwise leak onto the next attach's global sink).
+func TestSSHPasteHint_StopPreventsLateHintAfterDetach(t *testing.T) {
+	rec := &hintRecorder{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	hint := newSSHPasteHint(overSSH, func() clipboardRead {
+		close(started)
+		<-release
+		return clipboardRead{}
+	}, "claude", func() string { return claudeComposerPane }, rec.notice)
+
+	hint.CtrlV()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("check goroutine did not start")
+	}
+	hint.Stop()
+	close(release)
+	time.Sleep(50 * time.Millisecond)
+	if n := rec.snapshot(); len(n) != 0 {
+		t.Fatalf("stopped hint leaked notice after detach: %q", n)
+	}
+	// CtrlV after Stop is also a no-op.
+	hint.CtrlV()
+	time.Sleep(50 * time.Millisecond)
+	if n := rec.snapshot(); len(n) != 0 {
+		t.Fatalf("CtrlV after Stop emitted notice: %q", n)
+	}
+}
+
 // #2775 stays as it was: a remote attach from the owner's machine (where
 // SSH_CONNECTION can be set too, e.g. a Mac reached over ssh) uploads the
 // clipboard image and types its host path, with no hint among its notices.
