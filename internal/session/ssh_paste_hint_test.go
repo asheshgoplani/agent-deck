@@ -151,6 +151,47 @@ func TestSSHPasteHint_StopPreventsLateHintAfterDetach(t *testing.T) {
 	}
 }
 
+// Rework G2: Stop() must serialize with an in-flight notice call so no notice
+// can still be executing or begin after Stop() returns.
+func TestSSHPasteHint_StopSerializesWithInFlightNotice(t *testing.T) {
+	noticeEntered := make(chan struct{})
+	releaseNotice := make(chan struct{})
+	hint := newSSHPasteHint(overSSH, func() clipboardRead { return clipboardRead{} }, "claude",
+		func() string { return claudeComposerPane },
+		func(string) {
+			close(noticeEntered)
+			<-releaseNotice
+		})
+
+	hint.CtrlV()
+	select {
+	case <-noticeEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseNotice)
+		t.Fatal("notice callback did not start")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		hint.Stop()
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		close(releaseNotice)
+		t.Fatal("Stop() returned while an in-flight notice callback was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseNotice)
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop() did not return after in-flight notice finished")
+	}
+}
+
 // #2775 stays as it was: a remote attach from the owner's machine (where
 // SSH_CONNECTION can be set too, e.g. a Mac reached over ssh) uploads the
 // clipboard image and types its host path, with no hint among its notices.

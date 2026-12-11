@@ -31,6 +31,7 @@ type SSHPasteHint struct {
 	pane      func() string
 	notice    func(string)
 
+	noticeMu sync.Mutex // serializes Stop() with an in-flight notice call
 	mu       sync.Mutex
 	checking bool
 	shown    bool
@@ -54,12 +55,14 @@ func newSSHPasteHint(getenv func(string) string, readImage func() clipboardRead,
 }
 
 // Stop prevents any in-flight or future check from delivering a notice after
-// this attach has ended, so a slow check cannot leak onto the next attach's
-// global notice sink.
+// this attach has ended, serializing with any notice call already in flight so
+// nothing can leak onto the next attach's global notice sink after Stop returns.
 func (h *SSHPasteHint) Stop() {
 	if h == nil {
 		return
 	}
+	h.noticeMu.Lock()
+	defer h.noticeMu.Unlock()
 	h.mu.Lock()
 	h.stopped = true
 	h.mu.Unlock()
@@ -94,6 +97,8 @@ func (h *SSHPasteHint) check() {
 	if !tmux.AgentComposerVisible(h.agent, h.pane()) {
 		return // an editor, a shell or a dialog: Ctrl+V was not an image paste
 	}
+	h.noticeMu.Lock()
+	defer h.noticeMu.Unlock()
 	h.mu.Lock()
 	stopped := h.stopped
 	h.mu.Unlock()
