@@ -30,19 +30,50 @@ const (
 	ActiveBonus = 0.02
 )
 
+// Matcher runs the shared fuzzy session scoring with a caller-selected case
+// normalizer. A nil Normalize defaults to strings.ToLower.
+type Matcher struct {
+	Normalize func(string) string
+}
+
+// DefaultMatcher uses strings.ToLower, matching internal/voicedesk's word
+// coverage normalization so voice-desk resolution stays unchanged for Unicode
+// characters such as U+0130 (İ).
+var DefaultMatcher = Matcher{Normalize: strings.ToLower}
+
+// EqualFoldMatcher uses Fold so two tokens compare equal exactly when
+// strings.EqualFold reports them equal, matching `agent-deck switch` and
+// exact session-ref title folding.
+var EqualFoldMatcher = Matcher{Normalize: Fold}
+
+func (m Matcher) normalize(text string) string {
+	if m.Normalize == nil {
+		return strings.ToLower(text)
+	}
+	return m.Normalize(text)
+}
+
+// TargetScore is the fuzzy score of one session using DefaultMatcher: its
+// title alone or its group path words followed by the title, whichever is
+// better. A number in the query must appear exactly among those words ("0956"
+// is not "0955").
+func TargetScore(query string, t Target) float64 {
+	return DefaultMatcher.TargetScore(query, t)
+}
+
 // TargetScore is the fuzzy score of one session: its title alone or
 // its group path words followed by the title, whichever is better. A number
 // in the query must appear exactly among those words ("0956" is not "0955").
-func TargetScore(query string, t Target) float64 {
-	named := append(Tokens(t.Group), Tokens(t.Title)...)
-	for _, w := range Tokens(query) {
+func (m Matcher) TargetScore(query string, t Target) float64 {
+	named := append(m.Tokens(t.Group), m.Tokens(t.Title)...)
+	for _, w := range m.Tokens(query) {
 		if strings.IndexFunc(w, isASCIIDigit) >= 0 && !containsString(named, w) {
 			return 0
 		}
 	}
-	score := TitleScore(query, t.Title)
+	score := m.TitleScore(query, t.Title)
 	if t.Group != "" {
-		score = math.Max(score, TitleScore(query, t.Group+" "+t.Title))
+		score = math.Max(score, m.TitleScore(query, t.Group+" "+t.Title))
 	}
 	return score
 }
@@ -75,12 +106,17 @@ func foldRune(r rune) rune {
 	return best
 }
 
-// Tokens is the voice daemon's tokens(): case-folded Latin, Devanagari
-// and digit words, punctuation as spaces, stop words dropped. Words are folded
-// with Fold so two words are equal exactly when strings.EqualFold says so.
+// Tokens is the voice daemon's tokens() using DefaultMatcher: lowercased
+// Latin, Devanagari and digit words, punctuation as spaces, stop words dropped.
 func Tokens(text string) []string {
+	return DefaultMatcher.Tokens(text)
+}
+
+// Tokens splits text into normalized Latin, Devanagari and digit words,
+// treating punctuation as spaces and dropping stop words.
+func (m Matcher) Tokens(text string) []string {
 	var out []string
-	for _, w := range strings.Fields(nonWord.ReplaceAllString(Fold(text), " ")) {
+	for _, w := range strings.Fields(nonWord.ReplaceAllString(m.normalize(text), " ")) {
 		if !stopWords[w] {
 			out = append(out, w)
 		}
@@ -88,10 +124,16 @@ func Tokens(text string) []string {
 	return out
 }
 
+// TitleScore is the voice daemon's titleScore() using DefaultMatcher: 0..1
+// from exact, containment, token overlap and edit distance.
+func TitleScore(query, title string) float64 {
+	return DefaultMatcher.TitleScore(query, title)
+}
+
 // TitleScore is the voice daemon's titleScore(): 0..1 from exact,
 // containment, token overlap and edit distance.
-func TitleScore(query, title string) float64 {
-	q, t := Tokens(query), Tokens(title)
+func (m Matcher) TitleScore(query, title string) float64 {
+	q, t := m.Tokens(query), m.Tokens(title)
 	if len(q) == 0 || len(t) == 0 {
 		return 0
 	}

@@ -59,11 +59,11 @@ func TestSimilar_PinnedBehaviour(t *testing.T) {
 		a, b string
 		want bool
 	}{
-		{"api", "apx", false},        // len < 4
-		{"servr", "server", true},    // distance 1 <= max(1, 5/4)
-		{"server", "servxx", false},  // distance 2 > max(1, 6/4)
+		{"api", "apx", false},       // len < 4
+		{"servr", "server", true},   // distance 1 <= max(1, 5/4)
+		{"server", "servxx", false}, // distance 2 > max(1, 6/4)
 		{"conductr", "conductor", true},
-		{"ab", "abcdef", false},      // length diff > 2
+		{"ab", "abcdef", false}, // length diff > 2
 	}
 	for _, tc := range tests {
 		if got := Similar(tc.a, tc.b); got != tc.want {
@@ -128,16 +128,29 @@ func TestTargetScore_PinnedBehaviour(t *testing.T) {
 }
 
 // TestTitleScore_FoldsLikeEqualFold pins the Unicode case-folding agreement
-// between the switch CLI matcher and internal/sessionmatch: long-s ("ſ") folds
-// with "s" like strings.EqualFold, while dotted capital "İ" stays apart from "i".
+// of EqualFoldMatcher for `agent-deck switch`: long-s ("ſ") folds with "s"
+// like strings.EqualFold, while dotted capital "İ" stays apart from "i".
 func TestTitleScore_FoldsLikeEqualFold(t *testing.T) {
-	if got := TitleScore("sync", "ſync"); !almostEqual(got, 1) {
-		t.Errorf("TitleScore(%q, %q) = %v, want 1", "sync", "ſync", got)
+	if got := EqualFoldMatcher.TitleScore("sync", "ſync"); !almostEqual(got, 1) {
+		t.Errorf("EqualFoldMatcher.TitleScore(%q, %q) = %v, want 1", "sync", "ſync", got)
 	}
-	if got := TitleScore("SYNC", "sync"); !almostEqual(got, 1) {
-		t.Errorf("TitleScore(%q, %q) = %v, want 1", "SYNC", "sync", got)
+	if got := EqualFoldMatcher.TitleScore("SYNC", "sync"); !almostEqual(got, 1) {
+		t.Errorf("EqualFoldMatcher.TitleScore(%q, %q) = %v, want 1", "SYNC", "sync", got)
 	}
-	if got := TitleScore("i", "İ"); almostEqual(got, 1) {
-		t.Errorf("TitleScore(%q, %q) = 1, want < 1 (EqualFold keeps them apart)", "i", "İ")
+	if got := EqualFoldMatcher.TitleScore("i", "İ"); almostEqual(got, 1) {
+		t.Errorf("EqualFoldMatcher.TitleScore(%q, %q) = 1, want < 1 (EqualFold keeps them apart)", "i", "İ")
+	}
+}
+
+// TestDefaultTokens_PreservesToLowerForVoiceDesk guards that default package
+// Tokens/TargetScore keep strings.ToLower semantics (e.g. U+0130 İ -> "i")
+// so internal/voicedesk resolution does not drift when switch uses Fold.
+func TestDefaultTokens_PreservesToLowerForVoiceDesk(t *testing.T) {
+	if got := Tokens("İstanbul"); !reflect.DeepEqual(got, []string{"istanbul"}) {
+		t.Errorf("Tokens(%q) = %#v, want [istanbul]", "İstanbul", got)
+	}
+	t1 := Target{ID: "s1", Title: "İstanbul deploy", Group: "türkiye", Status: "running"}
+	if got := TargetScore("ISTANBUL", t1); !almostEqual(got, 0.9) {
+		t.Errorf("TargetScore(%q, %+v) = %v, want 0.9", "ISTANBUL", t1, got)
 	}
 }

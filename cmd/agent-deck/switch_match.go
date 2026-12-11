@@ -129,7 +129,7 @@ type scoredSwitchTarget struct {
 func fuzzySwitchMatch(query string, targets []switchTarget) switchMatchResult {
 	var scored []scoredSwitchTarget
 	for _, t := range targets {
-		base := sessionmatch.TargetScore(query, t)
+		base := sessionmatch.EqualFoldMatcher.TargetScore(query, t)
 		score := base
 		if t.Status == string(session.StatusRunning) || t.Status == string(session.StatusWaiting) {
 			score += sessionmatch.ActiveBonus // live sessions win ties, idle ones still match

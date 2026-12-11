@@ -54,15 +54,15 @@ func TestSwitchAndSessionMatch_Parity(t *testing.T) {
 	}
 
 	// Pin that Unicode EqualFold scoring agrees between matchSwitchTarget and
-	// internal/sessionmatch (e.g. "sync" vs "ſync" and "i" vs "İ").
+	// sessionmatch.EqualFoldMatcher (e.g. "sync" vs "ſync" and "i" vs "İ").
 	foldTargets := []switchTarget{
 		{ID: "f1111111-1700000001", Title: "ſync worker", Group: "ops", Status: "running"},
 	}
 	if got := matchSwitchTarget("sync", foldTargets); got.Kind != switchMatchOne || got.Target.ID != "f1111111-1700000001" {
 		t.Fatalf("matchSwitchTarget(sync) = %+v, want f1111111-1700000001", got)
 	}
-	if got := sessionmatch.TitleScore("sync", "ſync"); math.Abs(got-1) > 1e-9 {
-		t.Fatalf("sessionmatch.TitleScore(sync, ſync) = %v, want 1", got)
+	if got := sessionmatch.EqualFoldMatcher.TitleScore("sync", "ſync"); math.Abs(got-1) > 1e-9 {
+		t.Fatalf("sessionmatch.EqualFoldMatcher.TitleScore(sync, ſync) = %v, want 1", got)
 	}
 	if got := sessionmatch.Tokens("please open the API-Server session"); !reflect.DeepEqual(got, []string{"open", "api", "server"}) {
 		t.Fatalf("sessionmatch.Tokens = %#v, want [open api server]", got)

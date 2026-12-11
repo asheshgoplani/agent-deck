@@ -69,14 +69,14 @@ func TestSwitchCaseOnlyTieUsesEqualFold(t *testing.T) {
 // The fuzzy pass of switch compares words in the same folded form, so
 // "sync" reads the same as "ſync" there too.
 func TestSwitchFuzzyWordsFoldLikeEqualFold(t *testing.T) {
-	if got := sessionmatch.TitleScore("sync", "ſync"); got != 1 {
-		t.Errorf("sessionmatch.TitleScore(sync, ſync) = %v, want 1", got)
+	if got := sessionmatch.EqualFoldMatcher.TitleScore("sync", "ſync"); got != 1 {
+		t.Errorf("sessionmatch.EqualFoldMatcher.TitleScore(sync, ſync) = %v, want 1", got)
 	}
-	if got := sessionmatch.TitleScore("SYNC", "sync"); got != 1 {
-		t.Errorf("sessionmatch.TitleScore(SYNC, sync) = %v, want 1", got)
+	if got := sessionmatch.EqualFoldMatcher.TitleScore("SYNC", "sync"); got != 1 {
+		t.Errorf("sessionmatch.EqualFoldMatcher.TitleScore(SYNC, sync) = %v, want 1", got)
 	}
-	if got := sessionmatch.TitleScore("i", "İ"); got == 1 {
-		t.Errorf("sessionmatch.TitleScore(i, İ) = 1, want them apart as EqualFold keeps them")
+	if got := sessionmatch.EqualFoldMatcher.TitleScore("i", "İ"); got == 1 {
+		t.Errorf("sessionmatch.EqualFoldMatcher.TitleScore(i, İ) = 1, want them apart as EqualFold keeps them")
 	}
 }
 
