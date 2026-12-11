@@ -137,3 +137,75 @@ func TestAttachedUpdate_ProbeRetriedWhileAttached(t *testing.T) {
 		t.Fatalf("notices = %q after %d probes, want the retried probe's notice", got, probes)
 	}
 }
+
+// TestAttachedUpdate_NoNoticeWhenRestartBlocked pins AUN(2): the attach worker
+// must not promise "detach to restart" when restartBlockReason would refuse at
+// detach (open modal, insert mode, non-attach session action in flight, or an
+// orphaned/unrunnable newly landed binary).
+func TestAttachedUpdate_NoNoticeWhenRestartBlocked(t *testing.T) {
+	t.Run("modal_open", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		h := newAutoRestartTestHome(t)
+		h.jumpMode = true
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+		runAttachWorker(t, h, time.Now())
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("modal open: notices = %q, want none", got)
+		}
+	})
+
+	t.Run("session_action_in_flight", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		h := newAutoRestartTestHome(t)
+		h.launchingSessions["s1"] = time.Now()
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+		runAttachWorker(t, h, time.Now())
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("session action in flight: notices = %q, want none", got)
+		}
+	})
+
+	t.Run("orphan_target_landed_while_attached", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		stubUpdateSettings(t, session.UpdateSettings{})
+		h := newRestartTestHome(t)
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+
+		stubStatBinary(t, fpAt(2, 2), nil)
+		prevOrphan := orphanCheck
+		orphanCheck = func(string) string { return "binary is orphaned" }
+		t.Cleanup(func() { orphanCheck = prevOrphan })
+		prevProbe := probeBinaryVersion
+		probeBinaryVersion = func(string) (string, error) { return "1.16.1", nil }
+		t.Cleanup(func() { probeBinaryVersion = prevProbe })
+
+		runAttachWorker(t, h, time.Now())
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("orphaned binary: notices = %q, want none", got)
+		}
+	})
+
+	t.Run("unrunnable_target_landed_while_attached", func(t *testing.T) {
+		notices := captureAttachNotices(t)
+		stubUpdateSettings(t, session.UpdateSettings{})
+		h := newRestartTestHome(t)
+		h.isAttaching.Store(true)
+		_ = h.maybeAutoRestart()
+
+		stubStatBinary(t, fpAt(2, 2), nil)
+		prevCheck := checkRestartExecutable
+		checkRestartExecutable = func(string) error { return errors.New("not executable") }
+		t.Cleanup(func() { checkRestartExecutable = prevCheck })
+		prevProbe := probeBinaryVersion
+		probeBinaryVersion = func(string) (string, error) { return "1.16.1", nil }
+		t.Cleanup(func() { probeBinaryVersion = prevProbe })
+
+		runAttachWorker(t, h, time.Now())
+		if got := notices(); len(got) != 0 {
+			t.Fatalf("unrunnable binary: notices = %q, want none", got)
+		}
+	})
+}

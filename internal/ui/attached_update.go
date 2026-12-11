@@ -34,6 +34,7 @@ type attachUpdate struct {
 	installed string            // newer build the loop knows of
 	held      bool              // the loop holds that build back (failed dry run)
 	updating  bool              // the unattended updater is still running
+	blocked   bool              // a non-attach restartBlockReason would refuse at detach
 	gen       uint64            // bumped by each detach; a probe from before it is dropped
 	found     binaryFingerprint // file the worker probed while attached
 	foundVer  string            // its version when newer, else ""
@@ -59,6 +60,7 @@ func (h *Home) shareUpdateState() {
 	// updater (maybeAutoRestart), so the notice must not say it would.
 	a.held = time.Now().Before(h.autoRestartHoldUntil)
 	a.updating = h.autoInstallInFlight != ""
+	a.blocked = h.restartBlockedExcludingAttach()
 }
 
 // attachUpdateNotice is the line shown in the attach.
@@ -100,10 +102,10 @@ func (h *Home) attachedUpdateTick(now time.Time) {
 func (h *Home) attachedUpdateVersion() string {
 	a := &h.attachUpdate
 	a.mu.Lock()
-	exe, running, probed, installed, held, updating := a.exe, a.running, a.probed, a.installed, a.held, a.updating
+	exe, running, probed, installed, held, updating, blocked := a.exe, a.running, a.probed, a.installed, a.held, a.updating, a.blocked
 	found, foundVer, failed, failures, gen := a.found, a.foundVer, a.failed, a.failures, a.gen
 	a.mu.Unlock()
-	if updating {
+	if updating || blocked {
 		return ""
 	}
 	if !held && (installed != "" || exe == "") {
@@ -122,7 +124,12 @@ func (h *Home) attachedUpdateVersion() string {
 	if fp.Equal(failed) && failures >= binaryProbeMaxFailures {
 		return ""
 	}
-	version, err := probeBinaryVersion(exe)
+	var version string
+	if orphanCheck(exe) != "" || checkRestartExecutable(exe) != nil {
+		err = errRestartBlocked
+	} else {
+		version, err = probeBinaryVersion(exe)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.gen != gen {
