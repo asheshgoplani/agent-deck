@@ -400,6 +400,8 @@ type Home struct {
 	initialSelect         string                 // Session ID or title to preselect on first load (#709). Does NOT scope groups.
 	initialSelectDone     bool                   // Guard so preselection only fires once
 	startupNotices        []string               // Warnings for the footer once sessions first load (AddStartupNotice)
+	webAccessNotice       WebAccessNotice        // Web owner-auth line on its own footer row until Esc (SetWebAccessNotice)
+	logSecrets            []string               // Never written to the debug log, for the life of the TUI (redactLog)
 	previewMode           PreviewMode            // What to show in preview pane (both, output-only, analytics-only)
 	groupViewMode         session.GroupViewMode  // List partition: normal, active-on-top, populated-on-top (cycled by hotkey 't')
 	timeFilter            session.TimeFilterMode // Recency filter: all, today, 3 days, 7 days, 30 days (cycled by hotkey '*')
@@ -1690,7 +1692,7 @@ func (h *Home) setError(err error) {
 		h.errTime = time.Now()
 		// Footer errors are otherwise invisible in debug.log, making
 		// post-hoc diagnosis of failed UI actions impossible.
-		uiLog.Error("ui_error", slog.String("err", err.Error()))
+		uiLog.Error("ui_error", slog.String("err", h.redactLog(err.Error())))
 	}
 }
 
@@ -1725,6 +1727,15 @@ func (h *Home) beginAttachReturnGrace(now time.Time) {
 	h.lastNavigationTime = now
 	h.isNavigating = true
 	h.navigationHotUntil.Store(now.Add(attachReturnHotDuration).UnixNano())
+}
+
+// attachReturnTerminalCmds is what every message that brings the TUI back
+// from an attach returns, extra commands included: tmux detach-client resets
+// mouse reporting, and SIGWINCH through nested SSH is late or lost (#936), so
+// the size is polled. Legacy keyboard reporting is restored earlier, in the
+// exec callback (restoreKeyboardAfterExec), so no handler can skip it.
+func attachReturnTerminalCmds(extra ...tea.Cmd) tea.Cmd {
+	return tea.Batch(append([]tea.Cmd{tea.EnableMouseCellMotion, tea.WindowSize()}, extra...)...)
 }
 
 // Status-sweep cadence (issue #1366). The sweep normally runs every
@@ -3927,7 +3938,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.pendingRemoteCreate = &pending
 		h.confirmDialog.ShowCreateRemoteDirectory(msg.remoteName, msg.opts.Path)
 		h.beginAttachReturnGrace(time.Now())
-		return h, tea.Batch(tea.EnableMouseCellMotion, RestoreLegacyKeyboardCmd(os.Stdout), tea.WindowSize())
+		return h, attachReturnTerminalCmds()
 
 	case remoteSessionCreatedMsg:
 		if msg.err != nil {
@@ -3948,14 +3959,11 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// create+attach. Mirror the statusUpdateMsg attach-return cleanup so
 		// detaching from a newly created remote session leaves the terminal in
 		// the same state as detaching from an existing one: re-enable mouse
-		// reporting, restore legacy keyboard mode, force a resize, and schedule
-		// the delayed repaint (see the statusUpdateMsg case for the rationale).
+		// reporting, force a resize, and schedule the delayed repaint (see the
+		// statusUpdateMsg case for the rationale).
 		h.beginAttachReturnGrace(time.Now())
-		return h, tea.Batch(
+		return h, attachReturnTerminalCmds(
 			h.fetchRemoteSessions,
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
 
@@ -4424,8 +4432,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if reloading {
 			// syncCmd still has to run: the inline refresh it replaced happened
 			// before this early return, so dropping it here would leave the row we
-			// just detached from unreconciled.
-			return h, tea.Batch(tea.EnableMouseCellMotion, syncCmd)
+			// just detached from unreconciled. The terminal cleanup has to run
+			// too: this is still a return from an attach.
+			return h, attachReturnTerminalCmds(syncCmd)
 		}
 
 		h.followAttachReturnCwd(msg)
@@ -4436,19 +4445,15 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// We'll let the next tickMsg handle background save if needed.
 
 		// Re-enable mouse mode after returning from tea.Exec (tmux detach-client
-		// resets mouse reporting), restore legacy keyboard reporting (tmux's
-		// extended-keys setting leaves Kitty/modifyOtherKeys on the outer terminal;
-		// see RestoreLegacyKeyboardCmd for the full rationale), force-poll
-		// terminal dimensions (#936: SIGWINCH propagation through nested SSH is
+		// resets mouse reporting), force-poll terminal dimensions (#936: SIGWINCH propagation through nested SSH is
 		// late or lost — a host-terminal Cmd++ zoom during attach would otherwise
 		// land us back in the menu with stale pre-zoom column counts, making the
 		// input line render above the real viewport bottom and run off the
 		// right edge), and schedule a delayed repaint for any pane-title/content
 		// cache changes that settle just after tmux restores the outer client.
-		return h, tea.Batch(
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
+		// Legacy keyboard reporting was already restored in the exec callback
+		// (restoreKeyboardAfterExec).
+		return h, attachReturnTerminalCmds(
 			syncCmd,
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
@@ -4476,10 +4481,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// an O(fleet) tmux stall, and the stale value is a secondary hint, never a
 		// status.
 		h.openSessionSwitcher(msg.fromSessionID, true)
-		return h, tea.Batch(
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
+		return h, attachReturnTerminalCmds(
 			syncCmd,
 			tea.Tick(attachReturnRefreshDelay, func(time.Time) tea.Msg { return attachReturnRefreshMsg{} }),
 		)
@@ -4499,13 +4501,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			attachedWorkDir:   msg.attachedWorkDir,
 		})
 		captureCmd := h.openScrollbackPager(msg.fromSessionID)
-		return h, tea.Batch(
-			tea.EnableMouseCellMotion,
-			RestoreLegacyKeyboardCmd(os.Stdout),
-			tea.WindowSize(),
-			syncCmd,
-			captureCmd,
-		)
+		return h, attachReturnTerminalCmds(syncCmd, captureCmd)
 
 	case contextReportMsg:
 		// Cache first, then install: a result that arrives after the user closed
@@ -5757,6 +5753,10 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// Dismiss the >5-releases-behind update nudge for this session.
 		if h.shouldRenderUpdateNudge() {
 			h.handleUpdateNudgeDismiss(msg)
+			return h, nil
+		}
+		// Hide the web link / --no-auth footer row (OLD-W-1).
+		if h.dismissWebAccessNotice() {
 			return h, nil
 		}
 		// Dismiss maintenance banner if visible
@@ -8476,7 +8476,8 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 			}
 		}
 		// Routed as the remote message so the terminal cleanup after
-		// tea.Exec (mouse, keyboard mode, resize) runs on failure too.
+		// tea.Exec (mouse, resize) runs on failure too; the keyboard mode is
+		// restored in the exec callback (restoreKeyboardAfterExec).
 		return remoteSessionCreatedMsg{err: fmt.Errorf("on %s: %w", remoteName, err)}
 	}
 	if createdID == "" {
