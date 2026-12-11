@@ -12,13 +12,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/filelinks"
 	"github.com/asheshgoplani/agent-deck/internal/macapp"
 	"github.com/asheshgoplani/agent-deck/internal/openpages"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 const openUsage = "Usage: agent-deck open <file|url> [--session <id|title>] [--json] [--browser-profile <name>] [--wait <duration>]\n" +
@@ -72,7 +75,7 @@ func runOpen(profile string, args []string, out, errOut io.Writer) error {
 	identifier := fs.String("session", "", "session id or title (default: $AGENTDECK_INSTANCE_ID, then the calling tmux session)")
 	browserProfile := fs.String("browser-profile", "", "Browser panel profile in the app (optional; letters, digits, '.', '_', '-', at most 64, no leading '.')")
 	wait := fs.Duration("wait", openAckTimeout, "how long to wait for the app to acknowledge before reporting Queued (at most 2m0s)")
-	jsonOut := fs.Bool("json", false, "print one JSON object: {status, where, session, title, path, url, page_id, page_title, name, kind, phone, elapsed_ms}")
+	jsonOut := fs.Bool("json", false, "print one JSON object: {status, where, session, title, path, url, page_id, page_title, name, kind, phone, client, host, elapsed_ms}")
 	last := fs.Bool("last", false, "open the newest page this session opened again (exit 2 when it has none)")
 	list := fs.Bool("list", false, "list the pages this session opened, newest first (with --json)")
 	show := fs.String("show", "", "print one opened page as a self-contained HTML document (--json: with metadata)")
@@ -151,18 +154,19 @@ func runOpen(profile string, args []string, out, errOut io.Writer) error {
 	req.BrowserProfile = *browserProfile
 	bus := events.OpenProfile(profile)
 	defer bus.Close()
-	acknowledged, err := publishOpenRequest(bus, req, *wait, func(req MacappOpenRequest) { launchLocalMacapp(profile, req) })
+	receipt, err := publishOpenRequestAck(bus, req, *wait, func(req MacappOpenRequest) { launchLocalMacapp(profile, req) })
 	if err != nil {
 		return fail(err, "error")
 	}
 	page, phone := recordOpenedPage(profile, bus, inst, req, errOut)
 	if !*jsonOut {
-		// The text answer is unchanged for scripts; where the page went
-		// (phone, outside the roots) is in --json.
-		_, err = fmt.Fprintln(out, openResultMessage(inst.Title, acknowledged))
+		// The text answer keeps its prefix for scripts and adds the
+		// acknowledging client/host when the app reports them; where the
+		// page went (phone, outside the roots) is in --json.
+		_, err = fmt.Fprintln(out, formatOpenResultMessage(inst.Title, receipt))
 		return err
 	}
-	return json.NewEncoder(out).Encode(openResultJSON(inst, req, page, phone, acknowledged, time.Since(started)))
+	return json.NewEncoder(out).Encode(openResultJSON(inst, req, page, phone, receipt, time.Since(started)))
 }
 
 // Values of the "phone" field of `open --json`.
@@ -225,17 +229,21 @@ type openResult struct {
 	Name      string `json:"name"`
 	Kind      string `json:"kind"`
 	Phone     string `json:"phone"`
+	Client    string `json:"client,omitempty"`
+	Host      string `json:"host,omitempty"`
 	ElapsedMS int64  `json:"elapsed_ms"`
 }
 
-func openResultJSON(inst *session.InstanceData, req MacappOpenRequest, page openpages.Page, phone string, acknowledged bool, elapsed time.Duration) openResult {
+func openResultJSON(inst *session.InstanceData, req MacappOpenRequest, page openpages.Page, phone string, ack openAckReceipt, elapsed time.Duration) openResult {
 	r := openResult{Status: "queued", Session: inst.ID, Title: inst.Title, Path: req.Path, URL: req.URL, PageID: page.ID, PageTitle: page.Title, Name: page.Name, Kind: page.Kind, Phone: phone, ElapsedMS: elapsed.Milliseconds()}
-	if acknowledged {
+	if ack.Acknowledged {
 		r.Status = "opened"
+		r.Client = ack.Client
+		r.Host = ack.Host
 	}
 	onPhone := phone == openPhoneShown || phone == openPhoneURL
 	switch {
-	case onPhone && acknowledged:
+	case onPhone && ack.Acknowledged:
 		r.Where = "both"
 	case onPhone:
 		r.Where = "phone"
@@ -543,20 +551,33 @@ func resolveOpenTarget(target string) (path, webURL string, err error) {
 	return path, "", nil
 }
 
+// openAckReceipt records the correlated acknowledgment from the AgentDeck app
+// that displayed a macapp.open request, including optional client/host identity.
+type openAckReceipt struct {
+	Acknowledged bool
+	Client       string
+	Host         string
+}
+
 func publishOpenRequest(bus *events.Bus, req MacappOpenRequest, timeout time.Duration, launch func(MacappOpenRequest)) (bool, error) {
+	receipt, err := publishOpenRequestAck(bus, req, timeout, launch)
+	return receipt.Acknowledged, err
+}
+
+func publishOpenRequestAck(bus *events.Bus, req MacappOpenRequest, timeout time.Duration, launch func(MacappOpenRequest)) (openAckReceipt, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	before := bus.Stats()
 	if !before.Enabled {
-		return false, errors.New("events bus is disabled; request was not queued")
+		return openAckReceipt{}, errors.New("events bus is disabled; request was not queued")
 	}
 	sub, err := bus.Subscribe(ctx, before.Cursor)
 	if err != nil {
-		return false, err
+		return openAckReceipt{}, err
 	}
 	req.EventID = bus.PublishWithID(events.KindMacappOpen, req.SessionID, req)
 	if req.EventID == "" || !bus.Flush(openCommitTimeout) || bus.Stats().Written <= before.Written {
-		return false, errors.New("events bus did not commit the request; request was not queued")
+		return openAckReceipt{}, errors.New("events bus did not commit the request; request was not queued")
 	}
 	// The acknowledgment window starts once the request is on disk, so a slow
 	// commit never eats into the time the app has to answer.
@@ -565,45 +586,102 @@ func publishOpenRequest(bus *events.Bus, req MacappOpenRequest, timeout time.Dur
 	// A connected app acknowledges during the deadline. Only an unacknowledged
 	// local request needs the URL-scheme launch fallback; remote hosts never do.
 	for frame := range sub.Frames() {
-		if matched, err := openAcknowledged(frame, req); matched {
-			return err == nil, err
+		if receipt, matched, err := parseOpenAck(frame, req); matched {
+			return receipt, err
 		}
 	}
 	if err := sub.Err(); err != nil {
-		return false, fmt.Errorf("request queued but acknowledgment stream failed: %w", err)
+		return openAckReceipt{}, fmt.Errorf("request queued but acknowledgment stream failed: %w", err)
 	}
 	if launch != nil {
 		launch(req)
 	}
-	return false, nil
+	return openAckReceipt{}, nil
 }
 
 func openAcknowledged(frame events.Frame, req MacappOpenRequest) (bool, error) {
+	_, matched, err := parseOpenAck(frame, req)
+	return matched, err
+}
+
+func parseOpenAck(frame events.Frame, req MacappOpenRequest) (openAckReceipt, bool, error) {
 	if frame.Kind != events.KindMacappOpenAck || frame.SessionID != req.SessionID {
-		return false, nil
+		return openAckReceipt{}, false, nil
 	}
 	var ack struct {
 		OpenEventID string `json:"open_event_id"`
 		Opened      bool   `json:"opened"`
 		Error       string `json:"error"`
+		Client      string `json:"client"`
+		AppID       string `json:"app_id"`
+		Host        string `json:"host"`
+		Mac         string `json:"mac"`
 	}
 	if json.Unmarshal(frame.Data, &ack) != nil || req.EventID == "" || ack.OpenEventID != req.EventID {
-		return false, nil
+		return openAckReceipt{}, false, nil
 	}
 	if !ack.Opened || ack.Error != "" {
 		if ack.Error == "" {
 			ack.Error = "the app did not open the page"
 		}
-		return true, fmt.Errorf("AgentDeck could not open the page: %s", ack.Error)
+		return openAckReceipt{}, true, fmt.Errorf("AgentDeck could not open the page: %s", ack.Error)
 	}
-	return true, nil
+	client := sanitizeAckLabel(ack.Client)
+	if client == "" {
+		client = sanitizeAckLabel(ack.AppID)
+	}
+	host := sanitizeAckLabel(ack.Host)
+	if host == "" {
+		host = sanitizeAckLabel(ack.Mac)
+	}
+	return openAckReceipt{Acknowledged: true, Client: client, Host: host}, true, nil
+}
+
+const maxOpenAckLabelRunes = 128
+
+// sanitizeAckLabel strips ANSI escapes and collapses control/whitespace runes
+// from untrusted ack metadata so terminal output stays single-line and safe.
+func sanitizeAckLabel(s string) string {
+	s = tmux.StripANSI(s)
+	var b strings.Builder
+	prevSpace := false
+	runes := 0
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if b.Len() > 0 && !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+				runes++
+			}
+		} else {
+			b.WriteRune(r)
+			prevSpace = false
+			runes++
+		}
+		if runes >= maxOpenAckLabelRunes {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func openResultMessage(title string, acknowledged bool) string {
-	if acknowledged {
-		return fmt.Sprintf("Opened in AgentDeck (session %s)", title)
+	return formatOpenResultMessage(title, openAckReceipt{Acknowledged: acknowledged})
+}
+
+func formatOpenResultMessage(title string, ack openAckReceipt) string {
+	if !ack.Acknowledged {
+		return openQueuedMessage
 	}
-	return openQueuedMessage
+	parts := make([]string, 0, 3)
+	parts = append(parts, "session "+title)
+	if ack.Client != "" && ack.Client != ack.Host {
+		parts = append(parts, "client "+ack.Client)
+	}
+	if ack.Host != "" {
+		parts = append(parts, "host "+ack.Host)
+	}
+	return fmt.Sprintf("Opened in AgentDeck (%s)", strings.Join(parts, ", "))
 }
 
 func localMacappLaunchAllowed(goos string, getenv func(string) string) bool {
