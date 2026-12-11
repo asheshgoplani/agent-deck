@@ -56,6 +56,9 @@ const (
 	// formatDocument: one JSON document rewritten on every turn (Gemini),
 	// reparsed whole whenever it changes; error counts are totals.
 	formatDocument
+	// formatOpenCodeTree: OpenCode's per-session tree of JSON files,
+	// reparsed whole whenever it changes (opencode.go).
+	formatOpenCodeTree
 )
 
 type harness struct {
@@ -64,13 +67,13 @@ type harness struct {
 }
 
 // harnesses maps a tool name to its reader. Hermes (rows in its own
-// SQLite store) and OpenCode (a tree of JSON files per session) are not
-// single transcript files and are not read yet.
+// SQLite store) is not a transcript file and is not read.
 var harnesses = map[string]harness{
-	"claude": {format: formatJSONL, errors: claudeErrors},
-	"codex":  {format: formatJSONL, errors: codexErrors},
-	"pi":     {format: formatJSONL, errors: piErrors},
-	"gemini": {format: formatDocument},
+	"claude":   {format: formatJSONL, errors: claudeErrors},
+	"codex":    {format: formatJSONL, errors: codexErrors},
+	"pi":       {format: formatJSONL, errors: piErrors},
+	"gemini":   {format: formatDocument},
+	"opencode": {format: formatOpenCodeTree},
 }
 
 // Supported reports whether Scan reads tool's transcripts.
@@ -87,7 +90,9 @@ func Supported(tool string) bool {
 // openTranscript): any other path returns ErrOutsideRoots, and a directory,
 // FIFO or device ErrNotRegular, before anything is read or stored. A
 // missing transcript inside a root is not an error (0, 0, nil); an
-// unsupported tool returns ErrUnsupportedTool.
+// unsupported tool returns ErrUnsupportedTool. An OpenCode session is read
+// from its tree of JSON files (opencode.go), under the same containment
+// rules.
 // The tables must exist (EnsureSchema). Scans of one session may run at
 // once: the first to commit wins and the other writes nothing (0, 0, nil).
 func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, newErrors int, err error) {
@@ -98,6 +103,14 @@ func Scan(ctx context.Context, db *sql.DB, roots []Root, s Session) (newLinks, n
 	if !ok {
 		return 0, 0, fmt.Errorf("scanning session %q links: tool %q: %w", s.ID, s.Tool, ErrUnsupportedTool)
 	}
+	if h.format == formatOpenCodeTree {
+		return scanOpenCode(ctx, db, roots, s)
+	}
+	return scanFile(ctx, db, roots, s, h)
+}
+
+// scanFile is Scan for a harness whose session is one transcript file.
+func scanFile(ctx context.Context, db *sql.DB, roots []Root, s Session, h harness) (newLinks, newErrors int, err error) {
 	f, contained, err := openTranscript(roots, s.Tool, s.TranscriptPath)
 	if err != nil {
 		if errors.Is(err, errMissing) {
