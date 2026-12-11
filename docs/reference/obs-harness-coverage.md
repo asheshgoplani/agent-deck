@@ -44,6 +44,7 @@ table to paste between the markers.
 | `kimi` | exact | exact | transcript | transcript | exact | none | none |
 | `cursor` | exact | exact | none | none | exact | none | none |
 | `copilot` | pane | pane | none | none | pane | none | none |
+| `devin` | pane | pane | none | none | pane | none | none |
 | `omp` | pane | pane | none | none | pane | none | none |
 | `crush` | pane | pane | none | none | pane | none | none |
 | `muse` | pane | pane | none | none | pane | none | none |
@@ -78,8 +79,8 @@ Notes:
   Antigravity CLI keeps usage only in undocumented protobuf blobs inside its
   per-conversation SQLite files. Cursor reports token usage only in the `result` event of
   a headless `--print` run; its hook payloads and agent transcripts carry none, and
-  agent-deck runs Cursor's interactive agent. Copilot and the other pane-only built-ins
-  have no usage reader either.
+  agent-deck runs Cursor's interactive agent. Copilot, Devin and the other pane-only
+  built-ins have no usage reader either.
 - Links and error kinds come from the transcript scan (`internal/obs/links`), which reads
   Claude, Codex, Gemini and Pi transcripts. No hook agent-deck installs carries an error
   kind, and the pane shows an error status at most, never a kind or count, so every other

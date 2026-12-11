@@ -1,0 +1,7 @@
+name: merged-image
+description: runs.image brought in through a merge key (fixture)
+x-image: &img
+  image: docker://alpine:3.21
+runs:
+  using: docker
+  <<: *img

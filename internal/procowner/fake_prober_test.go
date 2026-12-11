@@ -25,6 +25,8 @@ type fakeProber struct {
 	// snapshot that fails as a whole.
 	cmds    map[int][]string
 	cmdsErr error
+	// argsUnknown scripts a row whose argv could not be read (D state).
+	argsUnknown map[int]bool
 	// onInspect fires before each Inspect, so a test can mutate the table
 	// mid-verification (pid reuse racing a signal).
 	onInspect func(pid int)
@@ -33,12 +35,13 @@ type fakeProber struct {
 
 func newFakeProber() *fakeProber {
 	return &fakeProber{
-		name:     ProviderLinuxProc,
-		boot:     "boot-1",
-		procs:    map[int]ProcInfo{},
-		errs:     map[int]error{},
-		children: map[int][]int{},
-		cmds:     map[int][]string{},
+		name:        ProviderLinuxProc,
+		boot:        "boot-1",
+		procs:       map[int]ProcInfo{},
+		errs:        map[int]error{},
+		children:    map[int][]int{},
+		cmds:        map[int][]string{},
+		argsUnknown: map[int]bool{},
 	}
 }
 
@@ -46,6 +49,13 @@ func (f *fakeProber) setArgs(pid int, args ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cmds[pid] = args
+}
+
+// setArgsUnknown marks pid as a row whose argv could not be read.
+func (f *fakeProber) setArgsUnknown(pid int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.argsUnknown[pid] = true
 }
 
 // Commands implements CommandReader over the scripted table.
@@ -57,7 +67,7 @@ func (f *fakeProber) Commands() (map[int]ProcCommand, error) {
 	}
 	out := make(map[int]ProcCommand, len(f.procs))
 	for pid, info := range f.procs {
-		out[pid] = ProcCommand{PPID: info.PPID, Args: f.cmds[pid]}
+		out[pid] = ProcCommand{PPID: info.PPID, Args: f.cmds[pid], ArgsUnknown: f.argsUnknown[pid]}
 	}
 	return out, nil
 }

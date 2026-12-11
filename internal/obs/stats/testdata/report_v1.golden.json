@@ -620,6 +620,17 @@
       "sessions": 0
     },
     {
+      "harness": "devin",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
       "harness": "omp",
       "status": "pane",
       "transitions": "pane",
