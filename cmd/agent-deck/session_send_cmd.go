@@ -1988,7 +1988,8 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 	var lastErr error
 
 	for time.Now().Before(deadline) {
-		resp, err := inst.GetLastResponseBestEffort()
+		// #3520: the disk-scan fallback must not return a peer's transcript.
+		resp, err := inst.GetLastResponseBestEffortAmong(peers)
 		if err != nil {
 			lastErr = err
 			time.Sleep(pollInterval)
