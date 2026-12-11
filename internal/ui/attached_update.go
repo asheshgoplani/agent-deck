@@ -28,7 +28,7 @@ const attachUpdateNoticeEvery = 10 * time.Minute
 // what it probed itself while attached, and the detach hands that back.
 type attachUpdate struct {
 	mu          sync.Mutex
-	noticeMu    sync.Mutex        // serialises ShowAttachNotice calls between tick and async probe
+	noticeMu    sync.Mutex // serialises ShowAttachNotice calls between tick and async probe
 	exe         string
 	running     string
 	probed      binaryFingerprint // file the loop last probed
