@@ -200,13 +200,13 @@ func TestIssue3451_CustomToolEnvIsShellSafe(t *testing.T) {
 func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 	writeToolsEnvConfig(t, "")
 	builders := map[string]func(*Instance) string{
-		"gemini":   func(i *Instance) string { return i.buildGeminiCommand("gemini") },
-		"opencode": func(i *Instance) string { return i.buildOpenCodeCommand("opencode") },
+		"gemini":        func(i *Instance) string { return i.buildGeminiCommand("gemini") },
+		"opencode":      func(i *Instance) string { return i.buildOpenCodeCommand("opencode") },
 		"crush":         func(i *Instance) string { return i.buildCrushCommand("crush") },
 		"copilot":       func(i *Instance) string { return i.buildCopilotCommand("copilot") },
 		"copilot-hooks": func(i *Instance) string { return buildCopilotCommand(i) },
 		"cursor":        func(i *Instance) string { return i.buildCursorCommand("cursor", false) },
-		"muse":     func(i *Instance) string { return i.buildMuseCommand("muse") },
+		"muse":          func(i *Instance) string { return i.buildMuseCommand("muse") },
 		"muse-resume": func(i *Instance) string {
 			return i.buildMuseResumeCommand("0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b")
 		},
