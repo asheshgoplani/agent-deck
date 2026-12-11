@@ -27,22 +27,24 @@ const attachUpdateNoticeEvery = 10 * time.Minute
 // loop publishes its binary watch here (shareUpdateState), the worker adds
 // what it probed itself while attached, and the detach hands that back.
 type attachUpdate struct {
-	mu        sync.Mutex
-	exe       string
-	running   string
+	mu          sync.Mutex
+	noticeMu    sync.Mutex        // serialises ShowAttachNotice calls between tick and async probe
+	exe         string
+	running     string
 	probed      binaryFingerprint // file the loop last probed
 	installed   string            // newer build the loop knows of
 	holdUntil   time.Time         // the loop holds that build back until this time (failed dry run)
 	updating    bool              // the unattended updater is still running
 	updaterDone bool              // the unattended updater goroutine finished while attached
 	blocked     bool              // a non-attach restartBlockReason would refuse at detach
+	probing     bool              // an async version probe goroutine is currently running
 	gen         uint64            // bumped by each detach; a probe from before it is dropped
-	found     binaryFingerprint // file the worker probed while attached
-	foundVer  string            // its version when newer, else ""
-	failed    binaryFingerprint // file whose probe failed
-	failures  int               // failed probes of it, up to binaryProbeMaxFailures
-	noticeAt  time.Time
-	noticeVer string
+	found       binaryFingerprint // file the worker probed while attached
+	foundVer    string            // its version when newer, else ""
+	failed      binaryFingerprint // file whose probe failed
+	failures    int               // failed probes of it, up to binaryProbeMaxFailures
+	noticeAt    time.Time
+	noticeVer   string
 }
 
 // shareUpdateState publishes the binary watch for the attach worker. Event
@@ -95,7 +97,8 @@ func attachUpdateNotice(version string) string {
 // attachedUpdateTick is the attach worker's update look: while attached it
 // shows the notice when a newer build waits and auto_restart is on, at most
 // every attachUpdateNoticeEvery or when the version changes. It never
-// restarts anything.
+// restarts anything and never blocks the heartbeat worker on a slow version
+// probe: probing a newly landed file runs on its own goroutine.
 func (h *Home) attachedUpdateTick(now time.Time) {
 	a := &h.attachUpdate
 	if !h.isAttaching.Load() {
@@ -104,10 +107,20 @@ func (h *Home) attachedUpdateTick(now time.Time) {
 		a.mu.Unlock()
 		return
 	}
-	version := h.attachedUpdateVersion(now)
-	if version == "" || !h.autoRestartEnabled() {
+	if !h.autoRestartEnabled() {
 		return
 	}
+	version := h.attachedUpdateVersionOrStartProbe(now)
+	if version == "" {
+		return
+	}
+	h.maybeShowAttachedUpdateNotice(now, version)
+}
+
+func (h *Home) maybeShowAttachedUpdateNotice(now time.Time, version string) {
+	a := &h.attachUpdate
+	a.noticeMu.Lock()
+	defer a.noticeMu.Unlock()
 	a.mu.Lock()
 	due := a.noticeAt.IsZero() || now.Sub(a.noticeAt) >= attachUpdateNoticeEvery || version != a.noticeVer
 	a.mu.Unlock()
@@ -119,14 +132,13 @@ func (h *Home) attachedUpdateTick(now time.Time) {
 	}
 }
 
-// attachedUpdateVersion is the newer build a detach would restart into:
-// the loop's, or one that landed during the attach (one stat per tick, one
-// probe per distinct file, retried like the loop's, off the loop). "" while
-// the updater runs or the loop holds the build it knows back.
-func (h *Home) attachedUpdateVersion(now time.Time) string {
+// attachedUpdateVersionOrStartProbe returns a ready newer version without
+// blocking, or starts at most one background goroutine to probe a newly landed
+// binary off the heartbeat worker.
+func (h *Home) attachedUpdateVersionOrStartProbe(now time.Time) string {
 	a := &h.attachUpdate
 	a.mu.Lock()
-	exe, running, probed, installed, holdUntil, updating, blocked := a.exe, a.running, a.probed, a.installed, a.holdUntil, a.updating, a.blocked
+	exe, running, probed, installed, holdUntil, updating, blocked, probing := a.exe, a.running, a.probed, a.installed, a.holdUntil, a.updating, a.blocked, a.probing
 	found, foundVer, failed, failures, gen := a.found, a.foundVer, a.failed, a.failures, a.gen
 	a.mu.Unlock()
 	if updating || blocked {
@@ -136,7 +148,7 @@ func (h *Home) attachedUpdateVersion(now time.Time) string {
 	if !held && (installed != "" || exe == "") {
 		return installed
 	}
-	if exe == "" {
+	if exe == "" || probing {
 		return ""
 	}
 	fp, err := statBinary(exe)
@@ -149,16 +161,31 @@ func (h *Home) attachedUpdateVersion(now time.Time) string {
 	if fp.Equal(failed) && failures >= binaryProbeMaxFailures {
 		return ""
 	}
+	a.mu.Lock()
+	if a.probing || a.gen != gen {
+		a.mu.Unlock()
+		return ""
+	}
+	a.probing = true
+	a.mu.Unlock()
+	go h.probeAttachedUpdate(exe, running, fp, gen, now)
+	return ""
+}
+
+func (h *Home) probeAttachedUpdate(exe, running string, fp binaryFingerprint, gen uint64, now time.Time) {
+	a := &h.attachUpdate
 	var version string
+	var err error
 	if orphanCheck(exe) != "" || checkRestartExecutable(exe) != nil {
 		err = errRestartBlocked
 	} else {
 		version, err = probeBinaryVersion(exe)
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
+	a.probing = false
 	if a.gen != gen {
-		return "" // a detach came in between; this probe is stale
+		a.mu.Unlock()
+		return // a detach came in between; this probe is stale
 	}
 	if err != nil || version == "" {
 		if fp.Equal(a.failed) {
@@ -166,13 +193,17 @@ func (h *Home) attachedUpdateVersion(now time.Time) string {
 		} else {
 			a.failed, a.failures = fp, 1
 		}
-		return ""
+		a.mu.Unlock()
+		return
 	}
 	if !update.InstalledVersionNeedsRestart(version, running) {
 		version = ""
 	}
 	a.found, a.foundVer = fp, version
-	return version
+	a.mu.Unlock()
+	if version != "" && h.isAttaching.Load() && h.autoRestartEnabled() {
+		h.maybeShowAttachedUpdateNotice(now, version)
+	}
 }
 
 // restartOnDetach runs when an attach returns to the home screen: it hands

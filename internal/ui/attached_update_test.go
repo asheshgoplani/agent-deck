@@ -63,6 +63,16 @@ func TestAttachedUpdate_DetachRunsRestart(t *testing.T) {
 		probeBinaryVersion = func(string) (string, error) { return "1.16.1", nil }
 		t.Cleanup(func() { probeBinaryVersion = prev })
 		runAttachWorker(t, h, time.Now())
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			h.attachUpdate.mu.Lock()
+			got := h.attachUpdate.foundVer
+			h.attachUpdate.mu.Unlock()
+			if got != "" {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		if h.restartRequested {
 			t.Fatal("the attach worker must never restart")
 		}

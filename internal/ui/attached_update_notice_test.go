@@ -10,6 +10,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
+	"github.com/asheshgoplani/agent-deck/internal/update"
 )
 
 // TestAttachedUpdate_NoticeWhileAttachedNoRestart pins (a): while attached
@@ -121,21 +122,43 @@ func TestAttachedUpdate_ProbeRetriedWhileAttached(t *testing.T) {
 	_ = h.maybeAutoRestart() // nothing newer yet
 
 	stubStatBinary(t, fpAt(2, 2), nil)
+	var probeMu sync.Mutex
 	var probes int
 	prev := probeBinaryVersion
 	probeBinaryVersion = func(string) (string, error) {
+		probeMu.Lock()
 		probes++
-		if probes == 1 {
+		n := probes
+		probeMu.Unlock()
+		if n == 1 {
 			return "", errors.New("timed out")
 		}
 		return "1.16.1", nil
 	}
 	t.Cleanup(func() { probeBinaryVersion = prev })
 	t0 := time.Now()
-	runAttachWorker(t, h, t0, t0.Add(5*time.Second))
+	runAttachWorker(t, h, t0)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		h.attachUpdate.mu.Lock()
+		f := h.attachUpdate.failures
+		h.attachUpdate.mu.Unlock()
+		if f >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	runAttachWorker(t, h, t0.Add(5*time.Second))
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(notices()) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	probeMu.Lock()
+	totalProbes := probes
+	probeMu.Unlock()
 	got := notices()
 	if len(got) != 1 || !strings.Contains(got[0], "v1.16.1") {
-		t.Fatalf("notices = %q after %d probes, want the retried probe's notice", got, probes)
+		t.Fatalf("notices = %q after %d probes, want the retried probe's notice", got, totalProbes)
 	}
 }
 
@@ -289,4 +312,86 @@ func TestAttachedUpdate_HoldExpiryAndUpdaterFinishWhileAttached(t *testing.T) {
 			t.Fatalf("after updater finished while attached: notices = %q, want notice for v1.16.1", got)
 		}
 	})
+}
+
+// TestAttachedUpdate_SlowProbeDoesNotDelayHeartbeat pins AUN(4): a slow
+// probeBinaryVersion must run off the heartbeat worker goroutine so attached
+// heartbeat writes are never stalled.
+func TestAttachedUpdate_SlowProbeDoesNotDelayHeartbeat(t *testing.T) {
+	notices := captureAttachNotices(t)
+	stubUpdateSettings(t, session.UpdateSettings{})
+	h := newRestartTestHome(t)
+	dir := t.TempDir()
+	h.heartbeatDir = dir
+
+	t0 := time.Now().Add(-time.Hour)
+	h.maybeWriteHeartbeat(t0)
+	h.isAttaching.Store(true)
+	_ = h.maybeAutoRestart()
+
+	stubStatBinary(t, fpAt(2, 2), nil)
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+	var startOnce sync.Once
+	prevProbe := probeBinaryVersion
+	probeBinaryVersion = func(string) (string, error) {
+		startOnce.Do(func() { close(probeStarted) })
+		<-releaseProbe
+		return "1.16.1", nil
+	}
+	t.Cleanup(func() { probeBinaryVersion = prevProbe })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ticks := make(chan time.Time)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		h.runAttachedHeartbeat(ctx, ticks)
+	}()
+	defer func() {
+		select {
+		case <-releaseProbe:
+		default:
+			close(releaseProbe)
+		}
+		cancel()
+		<-workerDone
+	}()
+
+	// First tick starts the slow probe.
+	ticks <- t0.Add(time.Second)
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe did not start")
+	}
+
+	// While probeBinaryVersion is still blocked, the next heartbeat tick must
+	// be processed promptly and write the attached heartbeat file.
+	t1 := t0.Add(update.TUIHeartbeatEvery + 5*time.Second)
+	select {
+	case ticks <- t1:
+	case <-time.After(time.Second):
+		t.Fatal("heartbeat worker blocked on slow version probe")
+	}
+	// Send one more tick so we know t1's heartbeat write completed.
+	select {
+	case ticks <- t1.Add(time.Second):
+	case <-time.After(time.Second):
+		t.Fatal("heartbeat worker stalled after t1")
+	}
+	hb := readOnlyHeartbeat(t, dir)
+	if !hb.Attached || hb.UpdatedAt.Before(t1) {
+		t.Fatalf("heartbeat while probe blocked = %+v, want Attached=true UpdatedAt>=%v", hb, t1)
+	}
+
+	// Once the probe completes, the update notice is delivered.
+	close(releaseProbe)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && len(notices()) == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := notices(); len(got) != 1 || !strings.Contains(got[0], "v1.16.1") {
+		t.Fatalf("after probe completed: notices = %q, want v1.16.1 notice", got)
+	}
 }
