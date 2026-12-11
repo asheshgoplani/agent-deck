@@ -57,8 +57,12 @@ on:
       - '**/action.yaml'
       - '.github/dependabot.yml'
 
-# One in-flight run per PR (or per branch on push). Rapid follow-up pushes
-# cancel the stale run instead of stacking 20-minute jobs.
+# One in-flight run per PR: rapid follow-up pushes to a PR cancel the stale
+# run instead of stacking 20-minute jobs. A push to main is never cancelled:
+# its group is the run id, so a newer main push cannot supersede it. Before
+# this, back-to-back merges cancelled the earlier main run, and every job in
+# it (including "Required macOS native SSH acceptance") showed as cancelled,
+# which reads as a red main. tests/ci/go-test-concurrency.test.sh guards this.
 # Every job here builds or launches the agent-deck binary. Since v1.16.7 a
 # TUI or daemon installs a newer release on its own and restarts in place;
 # a release landing mid-run must never hijack a test (issue #2251). The
@@ -68,8 +72,8 @@ env:
   AGENTDECK_SKIP_UPDATE_CHECK: "1"
 
 concurrency:
-  group: go-test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: go-test-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -156,6 +160,8 @@ jobs:
       # The detector's own cases (a few throwaway git repos, under a second).
       # A broken detector fails this job, and with it the gate. This tests
       # the PR's copy of the script; the decision below uses the base's copy.
+      - name: Self-test the concurrency policy
+        run: bash tests/ci/go-test-concurrency.test.sh
       - name: Self-test the version-only detector
         if: github.event_name == 'pull_request' && steps.gochanges.outputs.go == 'true'
         run: bash tests/ci/version-only-diff.test.sh

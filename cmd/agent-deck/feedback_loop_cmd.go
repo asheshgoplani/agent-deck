@@ -647,10 +647,11 @@ func runFeedbackFixed(ctx context.Context, args []string, version string, in io.
 
 // publicPost describes where a public post lands, for the disclosure.
 type publicPost struct {
-	subject string // "This feedback"
-	where   string // URL
-	place   string // "discussion" / "issue"
-	page    string // "that discussion page"
+	subject string   // "This feedback"
+	where   string   // URL
+	place   string   // "discussion" / "issue"
+	page    string   // "that discussion page"
+	notes   []string // extra lines under Where, already worded
 }
 
 func issueDisclosure(n int) publicPost {

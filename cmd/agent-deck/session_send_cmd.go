@@ -454,10 +454,11 @@ func handleSessionSend(profile string, args []string) {
 		if data == nil {
 			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
 			out.Error(msg, code)
-		} else {
-			out.ErrorWithData(msg, code, data)
+			exitCLI(1)
 		}
-		exitCLI(1)
+		out.ErrorWithData(msg, code, data)
+		// A menu refusal while waiting for readiness typed nothing.
+		exitCLI(sendFailureExitCode(sendDeliveryResult{delivery: deliveryMenuOpen, untyped: true}))
 	}
 	readyWaited := false
 
@@ -755,7 +756,7 @@ func handleSessionSend(profile string, args []string) {
 			out.ErrorWithData(fmt.Sprintf("failed to send message: %v", sendErr), ErrCodeInvalidOperation, extra)
 		}
 		recordSendEvent(profile, inst.ID, sendDetail)
-		exitCLI(1)
+		exitCLI(sendFailureExitCode(sendRes))
 	}
 	recordSent()
 	// Delivered: a later --wait/--stream failure is about the reply, not
@@ -1480,8 +1481,10 @@ type sendExecTuning struct {
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
 	// covers only the typed leg, which a socket refusal still falls back to.
-	// Set only for agent-deck's own wake lines (machineWakeSend); a guarded
-	// send anyone else runs keeps the tmux transport.
+	// Set only for sends agent-deck itself runs unattended: its wake lines
+	// (machineWakeSend) and the conductor heartbeat and standing-order
+	// sends (unattendedSend). A guarded send anyone else runs keeps the
+	// tmux transport.
 	guardTypedLegOnly bool
 	// guardHold bounds the #1409 hold-and-retry phase: how long an automated
 	// send waits for a non-empty operator draft to clear on its own before
@@ -1507,13 +1510,38 @@ type sendExecTuning struct {
 	residueSender string
 }
 
+// sendFailureExitCode is the exit status of a failed send. A wake line
+// agent-deck runs (machineWakeSend) that was refused before any key reached
+// the pane exits with session.WakeRefusedExitCode, so the daemon retries only
+// a send that typed nothing; every other failure, and every failure of any
+// other send, exits 1.
+func sendFailureExitCode(res sendDeliveryResult) int {
+	if machineWakeSend() && sendRefusedUntyped(res) {
+		return session.WakeRefusedExitCode
+	}
+	return 1
+}
+
+// sendRefusedUntyped reports a refusal that typed nothing: a draft in the
+// input box, another sender holding the target, or the input-prompt guard
+// refusing before the first keystroke batch.
+func sendRefusedUntyped(res sendDeliveryResult) bool {
+	switch res.delivery {
+	case deliveryComposerBlocked, deliveryTargetBusy:
+		return true
+	case deliveryMenuOpen:
+		return res.untyped
+	}
+	return false
+}
+
 func sendTuning(noWait, requireInputPrompt bool) sendExecTuning {
 	tun := defaultSendTuning()
 	if noWait {
 		tun = noWaitSendTuning()
 	}
 	tun.requireInputPrompt = requireInputPrompt
-	tun.guardTypedLegOnly = requireInputPrompt && machineWakeSend()
+	tun.guardTypedLegOnly = requireInputPrompt && (machineWakeSend() || unattendedSend())
 	return tun
 }
 
@@ -1976,7 +2004,8 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 	var lastErr error
 
 	for time.Now().Before(deadline) {
-		resp, err := inst.GetLastResponseBestEffort()
+		// #3520: the disk-scan fallback must not return a peer's transcript.
+		resp, err := inst.GetLastResponseBestEffortAmong(peers)
 		if err != nil {
 			lastErr = err
 			time.Sleep(pollInterval)
