@@ -59,7 +59,10 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 		}
 	case "antigravity":
 		return &RawPatterns{
-			BusyPatterns: []string{"re:" + antigravityBusyFooter},
+			BusyPatterns: []string{
+				"re:" + antigravityBusyFooter,
+				"re:" + antigravityQueuedBusy,
+			},
 			PromptPatterns: []string{
 				"re:" + antigravityReadyFooter,
 				// The session is waiting for a person, not ready for a

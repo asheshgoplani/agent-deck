@@ -59,6 +59,7 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 		content = StripANSI(content)
 		return antigravityPrompt.MatchString(content) &&
 			!antigravityBusy.MatchString(content) &&
+			!antigravityQueued.MatchString(content) &&
 			!antigravityMenuAfterFooter(content)
 
 	case "codex":
@@ -100,17 +101,39 @@ func (d *PromptDetector) HasPrompt(content string) bool {
 // footer at the end of the pane: inline mode can leave old frames in view.
 // A bare '>' also appears in transcripts and onboarding menus.
 const (
-	antigravityComposerFrame = `(?m)^[ \t]*─{5,}[ \t]*\n[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n[ \t]*─{5,}[ \t]*\n[^\n]*`
+	antigravityComposerTop   = `(?m)^[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerBody  = `[ \t]*>[^\n]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n`
+	antigravityComposerBot   = `[ \t]*─{5,}[ \t]*\n`
+	antigravityComposerFrame = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot + `[^\n]*`
 	// Allow a toast or extra status rows, but not enough lines for a newer
 	// composer to have replaced the matched one.
-	antigravityFooterEnd   = `[^\n]*(?:\n[^\n]*){0,3}(?:\n[ \t]*)*\z`
-	antigravityReadyFooter = antigravityComposerFrame + `\? for shortcuts\b` + antigravityFooterEnd
-	antigravityBusyFooter  = antigravityComposerFrame + `(?i:\besc to (?:cancel|interrupt)\b)` + antigravityFooterEnd
+	antigravityFooterEnd = `[^\n]*(?:\n[^\n]*){0,3}(?:\n[ \t]*)*\z`
+	// Same bounded tail, refusing any line starting with a horizontal rule so a
+	// stale composer cannot match across a newer composer frame below it.
+	antigravityNoRuleFooterEnd = `[^\n]*(?:\n[ \t]*(?:[^─\n][^\n]*)?){0,3}(?:\n[ \t]*)*\z`
+	antigravityReadyFooter     = antigravityComposerFrame + `\? for shortcuts\b` + antigravityFooterEnd
+	antigravityBusyFooter      = antigravityComposerFrame + `(?i:\besc to (?:cancel|interrupt)\b)` + antigravityFooterEnd
+	// When a turn is running with follow-up input queued, Antigravity renders
+	// "Press up to edit queued messages" in the composer placeholder, in the
+	// footer below the composer, or immediately above the composer's top rule,
+	// even while "? for shortcuts" stays visible in the footer.
+	antigravityQueuedComposer = antigravityComposerTop +
+		`[ \t]*>[ \t\x{00a0}]*(?i:Press up to edit queued messages)[ \t\x{00a0}]*(?:\n[ \t]*(?:[^─ \t\n][^\n]*)?)*\n` +
+		antigravityComposerBot +
+		`[^\n]*` + antigravityNoRuleFooterEnd
+	antigravityQueuedFooter = antigravityComposerTop + antigravityComposerBody + antigravityComposerBot +
+		`(?:[ \t]*[^─\n][^\n]*\n|[ \t]*\n){0,3}[^\n]*(?i:\bPress up to edit queued messages\b)` +
+		antigravityNoRuleFooterEnd
+	antigravityQueuedAbove = `(?m)^[ \t]*(?:[↑▲↳•·][ \t]*)?(?i:Press up to edit queued messages)[ \t]*\n(?:[ \t]*\n)?` +
+		`[ \t]*─{5,}[ \t]*\n` + antigravityComposerBody + antigravityComposerBot +
+		`[^\n]*` + antigravityNoRuleFooterEnd
+	antigravityQueuedBusy = `(?:` + antigravityQueuedComposer + `|` + antigravityQueuedFooter + `|` + antigravityQueuedAbove + `)`
 )
 
 var (
 	antigravityPrompt = regexp.MustCompile(antigravityReadyFooter)
 	antigravityBusy   = regexp.MustCompile(antigravityBusyFooter)
+	antigravityQueued = regexp.MustCompile(antigravityQueuedBusy)
 	// antigravityMenuRow matches a sign-in, workspace-trust or first-run row.
 	antigravityMenuRow = regexp.MustCompile(`(?i)(?:Trust this folder\?|Do you trust the contents of this project\?|Select login method:|\d+\. Google OAuth\b|(?:Choose|Select) (?:your |a )?(?:colou?r scheme|rendering mode)|Rendering mode\b)`)
 )
