@@ -293,6 +293,8 @@ func (s *Server) handleSessionByAction(w http.ResponseWriter, r *http.Request) {
 			}
 			s.notifyMenuChanged()
 			writeJSON(w, http.StatusOK, SessionActionResponse{SessionID: sessionID})
+		case "acknowledge":
+			s.handleSessionAcknowledge(w, sessionID)
 		case "move":
 			s.handleSessionMove(w, r, sessionID)
 		case "unarchive":
