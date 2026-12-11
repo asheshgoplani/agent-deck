@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/bubbles/textinput"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
 // inputResizeCase is one text field of a dialog whose width follows the
@@ -88,6 +90,24 @@ func inputResizeCases() []inputResizeCase {
 			z.visible = true
 			z.results = []string{scaleProjectPath, "/srv/code/agent-deck"}
 			return z.SetSize, &z.queryInput, z.View
+		}},
+		// #3494 made the / search overlay and the multi-repo path editor
+		// grow with the terminal; their fields must re-window like the rest.
+		{"search query", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			s := NewSearch()
+			s.SetSize(w, h)
+			s.Show()
+			return s.SetSize, &s.input, s.View
+		}},
+		{"edit paths path", func(w, h int) (func(w, h int), *textinput.Model, func() string) {
+			d := NewEditPathsDialog()
+			d.SetSize(w, h)
+			d.Show(&session.Instance{ID: "s1", Title: scaleSessionName, ProjectPath: scaleProjectPath}, nil)
+			d.paths = []string{scaleProjectPath, "/srv/code/agent-deck"}
+			d.pathCursor = 0
+			d.editing = true
+			d.pathInput.Focus()
+			return d.SetSize, &d.pathInput, d.View
 		}},
 	}
 }
@@ -258,7 +278,10 @@ func TestDialogTextInputsFitTheirRowWhenOpened(t *testing.T) {
 						if g, w := dialogBoxWidth(got), dialogBoxWidth(want); g != w {
 							t.Errorf("box is %d cells wide, want %d as with the field empty", g, w)
 						}
-						if g, w := len(boxRows(got)), len(boxRows(want)); g != w {
+						// The search overlay's body follows its query (an empty
+						// query shows a tip, a query results or "No results"),
+						// so only its width is compared with the empty field.
+						if g, w := len(boxRows(got)), len(boxRows(want)); g != w && tc.name != "search query" {
 							t.Errorf("box has %d rows, want %d as with the field empty (the field's row wrapped)\n--- with value:\n%s\n--- field empty:\n%s",
 								g, w, stripAnsi(got), stripAnsi(want))
 						}

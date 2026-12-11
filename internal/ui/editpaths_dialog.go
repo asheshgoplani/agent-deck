@@ -383,12 +383,15 @@ func (d *EditPathsDialog) View() string {
 		}
 		labelPrefix := fmt.Sprintf("%s%d. ", prefix, i+1)
 		if isSelected && d.editing {
-			// Constrain textinput width to fit inside the dialog frame
-			inputWidth := innerWidth - lipgloss.Width(labelPrefix)
+			// Constrain textinput width to fit inside the dialog frame:
+			// the field draws its prompt, Width cells and the cursor cell.
+			// setTextInputWidth re-windows a long path when the dialog
+			// narrows (#3494).
+			inputWidth := innerWidth - lipgloss.Width(labelPrefix) - cellWidth(d.pathInput.Prompt) - 1
 			if inputWidth < 10 {
 				inputWidth = 10
 			}
-			d.pathInput.Width = inputWidth
+			setTextInputWidth(&d.pathInput, inputWidth)
 			content.WriteString(labelPrefix)
 			content.WriteString(d.pathInput.View())
 			content.WriteString("\n")
