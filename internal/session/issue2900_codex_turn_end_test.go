@@ -580,3 +580,21 @@ func TestIssue2900_CodexHookStampedAfterForeignThreadAndUnreadable(t *testing.T)
 		}
 	})
 }
+
+// PR 2998 follow-up: after a daemon restart, a Codex child whose last record
+// was waiting under a codex-run signal and which is now idle (same attention
+// class) must be seeded so it is not re-recorded as idle.
+func TestIssue2900_SyncProfile_RestartWaitingToIdleStaysQuiet(t *testing.T) {
+	f := newCodexSyncFixture(t, 6)
+	f.recordUnsignalledTurns(t)
+	before := f.nudges
+	f.restart()
+	f.pass(t, "idle")
+	f.pass(t, "idle")
+	if got := f.records(t); got != 0 {
+		t.Fatalf("after restart waiting->idle: %d records re-delivered, want 0", got)
+	}
+	if n := f.nudges - before; n != 0 {
+		t.Fatalf("after restart waiting->idle: %d wake-nudges, want 0", n)
+	}
+}

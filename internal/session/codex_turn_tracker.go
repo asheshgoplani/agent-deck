@@ -269,9 +269,10 @@ func (d *TransitionDaemon) emitCodexTurnFallbacks(profile string, byID map[strin
 		if !probe(inst) {
 			continue
 		}
-		sessionLog.Info("codex_turn_end_fallback",
-			slog.String("instance", id), slog.String("status", to), slog.Uint64("run", tr.epoch))
-		_, _ = d.emitTurn(profile, inst, byID, string(StatusRunning), to, now, true)
+		if _, ok := d.emitTurn(profile, inst, byID, string(StatusRunning), to, now, true); ok {
+			sessionLog.Info("codex_turn_end_fallback",
+				slog.String("instance", id), slog.String("status", to), slog.Uint64("run", tr.epoch))
+		}
 	}
 }
 
