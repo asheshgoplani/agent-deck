@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
-	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // insertKeySender is the local interface the insert-mode dispatch path uses
@@ -63,7 +62,7 @@ func defaultInsertOpenKeySender(target insertTargetRef) (insertKeySender, error)
 	if target.hasWindow {
 		tmuxTarget = fmt.Sprintf("%s:%d", tmuxSess.Name, target.windowIndex)
 	}
-	ks, err := tmux.OpenKeySender(tmuxSess.SocketName, tmuxTarget)
+	ks, err := tmuxSess.OpenKeySenderTo(tmuxTarget)
 	if err != nil {
 		return nil, err
 	}

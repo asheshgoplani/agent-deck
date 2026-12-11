@@ -62,6 +62,7 @@ type rowToolData struct {
 	HermesDetectedAt          int64                   `json:"hermes_detected_at"`
 	KimiDetectedAt            int64                   `json:"kimi_detected_at"`
 	AntigravityDetectedAt     int64                   `json:"antigravity_detected_at"`
+	DevinDetectedAt           int64                   `json:"devin_detected_at"`
 
 	// Keys the helpers look up in a map; see the type comment.
 	DeepSeekTask            json.RawMessage `json:"deepseek_task"`
@@ -69,6 +70,7 @@ type rowToolData struct {
 	KimiSessionID           json.RawMessage `json:"kimi_session_id"`
 	AntigravitySessionID    json.RawMessage `json:"antigravity_session_id"`
 	AntigravityForkParentID json.RawMessage `json:"antigravity_fork_parent_id"`
+	DevinSessionID          json.RawMessage `json:"devin_session_id"`
 	SupersededBy            json.RawMessage `json:"cross_harness_superseded_by"`
 	Supersedes              json.RawMessage `json:"cross_harness_supersedes"`
 }
@@ -185,6 +187,7 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 	d.HermesDetectedAt = unixSecondsUTC(v.HermesDetectedAt)
 	d.KimiDetectedAt = unixSecondsUTC(v.KimiDetectedAt)
 	d.AntigravityDetectedAt = unixSecondsUTC(v.AntigravityDetectedAt)
+	d.DevinDetectedAt = unixSecondsUTC(v.DevinDetectedAt)
 
 	if v.DeepSeekTask != nil {
 		d.DeepSeekTask = ReadDeepSeekTaskFromToolData(td)
@@ -200,6 +203,9 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 	}
 	if v.AntigravityForkParentID != nil {
 		d.AntigravityForkParentID = ReadAntigravityForkParentFromToolData(td)
+	}
+	if v.DevinSessionID != nil {
+		d.DevinSessionID = ReadDevinSessionIDFromToolData(td)
 	}
 	if v.SupersededBy != nil {
 		d.SupersededBy = ReadCrossHarnessSupersededByFromToolData(td)
@@ -277,6 +283,8 @@ func applyRowToolDataSlow(d *InstanceData, r *statedb.InstanceRow) {
 	d.AntigravitySessionID = ReadAntigravitySessionIDFromToolData(r.ToolData)
 	d.AntigravityDetectedAt = ReadAntigravityDetectedAtFromToolData(r.ToolData)
 	d.AntigravityForkParentID = ReadAntigravityForkParentFromToolData(r.ToolData)
+	d.DevinSessionID = ReadDevinSessionIDFromToolData(r.ToolData)
+	d.DevinDetectedAt = ReadDevinDetectedAtFromToolData(r.ToolData)
 	d.SupersededBy = ReadCrossHarnessSupersededByFromToolData(r.ToolData)
 	d.Supersedes = ReadCrossHarnessSupersedesFromToolData(r.ToolData)
 }
