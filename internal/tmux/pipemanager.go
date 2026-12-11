@@ -76,6 +76,16 @@ func NewPipeManager(ctx context.Context, onOutput func(sessionName string)) *Pip
 // by socketName (Session.SocketName). Pass "" to target the user's default
 // server. Safe to call repeatedly; a live pipe short-circuits and returns nil.
 func (pm *PipeManager) Connect(sessionName, socketName string) error {
+	return pm.connect(sessionName, socketName, false)
+}
+
+// connect is Connect. tokenHeld says the caller already set
+// pm.reconnecting[sessionName] and clears it itself, as watchPipe does around
+// its retry loop. Without it, connect would take the caller's own token for
+// another goroutine's connect and return nil without starting a pipe (#3419
+// follow-up). Other callers still stop at the token check, which comes before
+// the stale-client sweep and the pipe spawn, so only the holder gets there.
+func (pm *PipeManager) connect(sessionName, socketName string, tokenHeld bool) error {
 	// Background sessions are not wanted — connecting them is what scaled pipe
 	// count to instances×sessions. Silent no-op so existing callers (startup
 	// loop, new-session hook, reviver, sweep) need no per-call gating.
@@ -104,19 +114,21 @@ func (pm *PipeManager) Connect(sessionName, socketName string) error {
 	}
 
 	// Prevent concurrent pipe creation for the same session (TOCTOU guard)
-	pm.reconnectMu.Lock()
-	if pm.reconnecting[sessionName] {
-		pm.reconnectMu.Unlock()
-		return nil // Another goroutine is already connecting
-	}
-	pm.reconnecting[sessionName] = true
-	pm.reconnectMu.Unlock()
-
-	defer func() {
+	if !tokenHeld {
 		pm.reconnectMu.Lock()
-		delete(pm.reconnecting, sessionName)
+		if pm.reconnecting[sessionName] {
+			pm.reconnectMu.Unlock()
+			return nil // Another goroutine is already connecting
+		}
+		pm.reconnecting[sessionName] = true
 		pm.reconnectMu.Unlock()
-	}()
+
+		defer func() {
+			pm.reconnectMu.Lock()
+			delete(pm.reconnecting, sessionName)
+			pm.reconnectMu.Unlock()
+		}()
+	}
 
 	// Kill stale control-mode clients left over from previous TUI instances.
 	// Without this, each TUI reconnect accumulates orphan `tmux -C attach-session`
@@ -243,6 +255,32 @@ func selectPipesPerSocket(pipes map[string]*ControlPipe) []*ControlPipe {
 		selected = append(selected, p)
 	}
 	return selected
+}
+
+// AttachedSessionsViaPipe runs list-clients through a live control pipe on
+// socket ("" = default server) and returns the sessions that have a client
+// that is not a control-mode client. It errors when this manager holds no
+// live pipe on that socket.
+func (pm *PipeManager) AttachedSessionsViaPipe(socket string) ([]string, error) {
+	socket = strings.TrimSpace(socket)
+	pm.mu.RLock()
+	var pipe *ControlPipe
+	for _, p := range pm.pipes {
+		if p != nil && p.IsAlive() && strings.TrimSpace(p.socketName) == socket {
+			pipe = p
+			break
+		}
+	}
+	pm.mu.RUnlock()
+	if pipe == nil {
+		return nil, fmt.Errorf("no alive pipe on socket %q", socket)
+	}
+	// tmux control mode requires the format string double-quoted.
+	out, err := pipe.SendCommand(`list-clients -F "` + tmuxFmt("#{session_name}", "#{client_control_mode}") + `"`)
+	if err != nil {
+		return nil, fmt.Errorf("list-clients via pipe: %w", err)
+	}
+	return parseAttachedClients(out), nil
 }
 
 // RefreshAllActivities sends a list-windows command through one pipe per distinct
@@ -721,10 +759,17 @@ func (pm *PipeManager) watchPipe(sessionName string, pipe *ControlPipe) {
 			continue
 		}
 
-		err := pm.Connect(sessionName, reconnectSocket)
-		if err == nil {
+		// This goroutine holds the reconnecting token, so connect must not
+		// try to take it again (#3419 follow-up).
+		err := pm.connect(sessionName, reconnectSocket, true)
+		if err == nil && pm.IsConnected(sessionName) {
 			pipeLog.Info("pipe_reconnected", slog.String("session", sessionName))
 			return
+		}
+		if err == nil {
+			// connect can return nil without a pipe (the session stopped
+			// being wanted in the meantime). Do not claim a reconnect.
+			err = errors.New("no live pipe after connect")
 		}
 
 		pipeLog.Debug("pipe_reconnect_failed",

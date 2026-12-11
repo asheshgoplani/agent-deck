@@ -66,6 +66,10 @@ var table = []Entry{
 		InstallCommand: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
 		LoginCommand:   "kimi login",
 		DocsURL:        "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started.html"},
+	{Name: "devin", DisplayName: "Devin CLI", Binary: "devin", VersionArgs: []string{"--version"},
+		InstallCommand: "curl -fsSL https://cli.devin.ai/install.sh | bash",
+		LoginCommand:   "devin auth login",
+		DocsURL:        "https://docs.devin.ai"},
 }
 
 // All returns the table with overrides applied, in table order.

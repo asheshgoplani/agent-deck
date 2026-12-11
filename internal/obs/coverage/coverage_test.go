@@ -150,6 +150,7 @@ func TestCoverageMatrix(t *testing.T) {
 		"kimi":        {X, X, N, N, X, N, N},
 		"cursor":      {X, X, N, N, X, N, N},
 		"copilot":     {P, P, N, N, P, N, N},
+		"devin":       {P, P, N, N, P, N, N},
 		CustomHarness: {P, P, N, N, P, N, N},
 		"shell":       {P, P, N, N, P, N, N},
 	}
@@ -203,7 +204,7 @@ func TestCoverageFallsBackToCustom(t *testing.T) {
 	if !ok {
 		t.Fatalf("no %q row", CustomHarness)
 	}
-	for _, tool := range []string{"", "my-wrapper", "devin", "aider-fork"} {
+	for _, tool := range []string{"", "my-wrapper", "made-up-agent", "aider-fork"} {
 		if got := Coverage(tool); got != custom {
 			t.Errorf("Coverage(%q) = %+v, want the custom row", tool, got)
 		}

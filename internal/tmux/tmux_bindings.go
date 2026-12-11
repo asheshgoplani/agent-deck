@@ -66,20 +66,7 @@ func attachedSessionsOnSocket(socket string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	var sessions []string
-	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		parts := strings.SplitN(line, tmuxFieldSep, 2)
-		if len(parts) != 2 || parts[0] == "" {
-			continue
-		}
-		// Skip control mode clients
-		if parts[1] == "1" {
-			continue
-		}
-		sessions = append(sessions, parts[0])
-	}
-	return sessions, nil
+	return parseAttachedClients(string(output)), nil
 }
 
 // BindSwitchKey binds a number key to switch to target session.

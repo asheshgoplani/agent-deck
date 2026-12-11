@@ -70,6 +70,9 @@ func (s *Session) GetStatus() (string, error) {
 		slog.String("session", s.TmuxName()))
 	defer finish()
 
+	// Taken before any early return so a pending capture only ever applies to the next poll.
+	captureDue := s.statusCaptureDue.Swap(false)
+
 	shortName := s.DisplayName
 	if len(shortName) > 12 {
 		shortName = shortName[:12]
@@ -170,11 +173,17 @@ func (s *Session) GetStatus() (string, error) {
 		}
 	}
 
+	capture := s.CapturePane
+	if captureDue {
+		// A capture that read the pane before the send can still publish its frame to the cache, so ask tmux directly.
+		capture = s.CapturePaneFresh
+	}
+
 	// Get current activity timestamp (fast: ~4ms)
 	currentTS, err := s.GetWindowActivity()
 	if err != nil {
 		// Fallback to content-hash based detection
-		return s.getStatusFallback()
+		return s.getStatusFallback(capture)
 	}
 
 	s.mu.Lock()
@@ -182,7 +191,7 @@ func (s *Session) GetStatus() (string, error) {
 
 	// Skip expensive busy indicator check if no activity change and not in active state
 	// This is the key optimization: only call CapturePane() when activity detected
-	needsBusyCheck := false
+	needsBusyCheck := captureDue
 	if s.stateTracker != nil {
 		// Check busy indicator if:
 		// Check busy indicator if:
@@ -201,7 +210,7 @@ func (s *Session) GetStatus() (string, error) {
 	if needsBusyCheck {
 		// Release lock for slow CapturePane operation
 		s.mu.Unlock()
-		rawContent, err := s.CapturePane()
+		rawContent, err := capture()
 		s.mu.Lock()
 
 		// Strip ANSI escape sequences for pattern matching.
@@ -437,7 +446,7 @@ func (s *Session) GetStatus() (string, error) {
 			if s.stateTracker.activityChangeCount >= 2 {
 				// Gate the spike: confirm with content check before setting GREEN
 				s.mu.Unlock()
-				content, captureErr := s.CapturePane()
+				content, captureErr := capture()
 				s.mu.Lock()
 				if captureErr == nil {
 					content = s.prepareFrame(StripANSI(content))
@@ -658,7 +667,7 @@ func (s *Session) GetStatus() (string, error) {
 
 // getStatusFallback uses content-hash based detection as fallback
 // when activity timestamp detection fails
-func (s *Session) getStatusFallback() (string, error) {
+func (s *Session) getStatusFallback(capture func() (string, error)) (string, error) {
 	// Once-per-session WARN landmark; closes logging-review G8.
 	s.recordHashFallbackUsed()
 
@@ -667,7 +676,7 @@ func (s *Session) getStatusFallback() (string, error) {
 		shortName = shortName[:12]
 	}
 
-	rawContent, err := s.CapturePane()
+	rawContent, err := capture()
 	if err != nil {
 		if errors.Is(err, ErrCaptureTimeout) {
 			// Timeout: preserve previous state instead of going inactive

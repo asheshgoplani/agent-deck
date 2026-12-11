@@ -94,6 +94,9 @@ var rows = []Row{
 	// (hookStatusToolNames in internal/session/hook_status_tools.go).
 	{Harness: "cursor", Status: Exact, Transitions: Exact, Tokens: None, Cost: None, WorkingOn: Exact, Links: None, Errors: None},
 	paneOnly("copilot"),
+	// Status from the pane (no hooks); Devin keeps its conversation in its own
+	// SQLite store, which no usage reader or link scanner reads yet.
+	paneOnly("devin"),
 	// Other built-in tools, watched through the pane only.
 	paneOnly("omp"),
 	paneOnly("crush"),

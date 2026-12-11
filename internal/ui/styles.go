@@ -331,6 +331,7 @@ const (
 	IconOpenCode = "🌐"
 	IconCodex    = "💻"
 	IconPi       = "π"
+	IconDevin    = "◇"
 	IconOMP      = "⌥"
 	IconShell    = "🐚"
 )
@@ -722,6 +723,8 @@ func ToolIcon(tool string) string {
 		return "🐋"
 	case "pi":
 		return IconPi
+	case "devin":
+		return IconDevin
 	case "omp":
 		return IconOMP
 	case "shell":

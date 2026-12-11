@@ -4,7 +4,6 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
                              ╭────────────────────────────────────────────────────────────╮                             
                              │                                                            │                             
                              │                                                            │                             
@@ -22,6 +21,7 @@
                              │        opencode2     codex     pi     copilot              │                             
                              │        crush     muse     cursor agent     hermes          │                             
                              │        deepseek     omp     antigravity     kimi           │                             
+                             │        devin                                               │                             
                              │      Account for selected harness (configured; auth u…:    │                             
                              │        inherit     personal (not configured)               │                             
                              │                                                            │                             

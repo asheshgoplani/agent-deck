@@ -22,11 +22,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/logging"
 )
 
 // EnsurePIDsDead blocks until every pid in `pids` is dead (signal-0
@@ -52,9 +53,9 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	// `tmux kill-session`) a chance to take effect before we escalate.
 	sleepUntilOrDuration(deadline, 250*time.Millisecond)
 
-	alive := filterAliveOurProcesses(pids)
+	alive, unverified := filterAliveOurProcesses(pids, deadline)
 	if len(alive) == 0 {
-		return nil
+		return processReapResult(unverified)
 	}
 
 	respawnLog.Info("ensure_pids_dead_sigterm",
@@ -66,7 +67,18 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	identities := make(map[int]string, len(alive))
 	for _, pid := range alive {
 		identities[pid] = captureEscalationIdentity(pid)
-		if !escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose) {
+		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose)
+		if probeErr != nil {
+			// The re-probe could not answer: signal nothing and report the pid as
+			// unverified, so EnsurePIDsDead still tells the caller its death is
+			// unproven instead of silently succeeding.
+			respawnLog.Warn("ensure_pids_dead_sigterm_skipped_probe_timeout",
+				slog.Int("pid", pid),
+				slog.String("error", probeErr.Error()))
+			unverified = append(unverified, pid)
+			continue
+		}
+		if !stillOurs {
 			respawnLog.Warn("ensure_pids_dead_sigterm_skipped_identity_unverified", slog.Int("pid", pid))
 			continue
 		}
@@ -78,16 +90,25 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	// Stage 2: give SIGTERM time to propagate.
 	sleepUntilOrDuration(deadline, 750*time.Millisecond)
 
-	stubborn := filterAliveOurProcesses(alive)
+	stubborn, moreUnverified := filterAliveOurProcesses(alive, deadline)
+	unverified = append(unverified, moreUnverified...)
 	if len(stubborn) == 0 {
-		return nil
+		return processReapResult(unverified)
 	}
 
 	respawnLog.Info("ensure_pids_dead_sigkill",
 		slog.Int("count", len(stubborn)),
 		slog.Any("pids", stubborn))
 	for _, pid := range stubborn {
-		if !escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose) {
+		stillOurs, probeErr := escalationTargetStillOurs(pid, identities[pid], isOurProcessLoose)
+		if probeErr != nil {
+			respawnLog.Warn("ensure_pids_dead_sigkill_skipped_probe_timeout",
+				slog.Int("pid", pid),
+				slog.String("error", probeErr.Error()))
+			unverified = append(unverified, pid)
+			continue
+		}
+		if !stillOurs {
 			respawnLog.Warn("ensure_pids_dead_sigkill_skipped_identity_unverified", slog.Int("pid", pid))
 			continue
 		}
@@ -99,15 +120,21 @@ func EnsurePIDsDead(pids []int, timeout time.Duration) error {
 	// Stage 3: wait for SIGKILL to complete, polling signal-0 so we
 	// return as soon as they're all gone rather than sleeping blindly.
 	for time.Now().Before(deadline) {
-		if len(filterAliveOurProcesses(stubborn)) == 0 {
-			return nil
+		stillAlive, timedOut := filterAliveOurProcesses(stubborn, deadline)
+		unverified = append(unverified, timedOut...)
+		if len(stillAlive) == 0 {
+			return processReapResult(unverified)
 		}
+		stubborn = stillAlive
 		time.Sleep(50 * time.Millisecond)
 	}
-	return processReapResult(filterAliveOurProcesses(stubborn))
+	final, timedOut := filterAliveOurProcesses(stubborn, deadline)
+	unverified = append(unverified, timedOut...)
+	return processReapResult(append(final, unverified...))
 }
 
 func processReapResult(alive []int) error {
+	alive = uniquePIDs(alive)
 	if len(alive) == 0 {
 		return nil
 	}
@@ -135,53 +162,138 @@ func sleepUntilOrDuration(deadline time.Time, d time.Duration) {
 	time.Sleep(d)
 }
 
+// pidLivenessState is what a kill(pid, 0) probe established about a pid.
+//
+// The third state exists because "the probe failed" is not "the process is
+// gone": on Linux a live process owned by another UID answers EPERM, and Go
+// preserves that errno. Reading it as death is how a reap reports success
+// while a captured descendant is still running.
+type pidLivenessState int
+
+const (
+	livenessAlive pidLivenessState = iota
+	livenessDead
+	livenessUnknown // the probe could not answer; existence was not disproved
+)
+
+// pidSignalZero is the kill(pid, 0) seam: tests inject EPERM and the other
+// errnos rather than depending on a real pid owned by another UID.
+var pidSignalZero = func(pid int) error {
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	return proc.Signal(syscall.Signal(0))
+}
+
+// pidLivenessOf classifies a pid by the result of kill(pid, 0).
+//
+// Dead is claimed only when absence is established (ESRCH / ErrProcessDone).
+// EPERM and any errno we do not recognise leave the process unproven, never
+// dead: the caller reports those as "death unverified" instead of success.
+func pidLivenessOf(pid int) pidLivenessState {
+	err := pidSignalZero(pid)
+	switch {
+	case err == nil:
+		return livenessAlive
+	case errors.Is(err, os.ErrProcessDone), errors.Is(err, syscall.ESRCH):
+		return livenessDead
+	default:
+		// Includes EPERM (alive, another UID) and transient probe errors.
+		return livenessUnknown
+	}
+}
+
 // filterAliveOurProcesses returns the subset of `pids` that are still
-// alive AND match one of our known-process binaries (PID reuse guard).
-func filterAliveOurProcesses(pids []int) []int {
-	var alive []int
-	for _, pid := range pids {
+// alive AND match one of our known-process binaries (PID reuse guard), plus
+// the pids whose state could not be verified.
+func filterAliveOurProcesses(pids []int, deadline time.Time) (alive, unverified []int) {
+	for idx, pid := range pids {
 		if pid <= 0 {
 			continue
 		}
-		proc, err := os.FindProcess(pid)
-		if err != nil {
+		if !time.Now().Before(deadline) {
+			// No budget left for a ps probe. Still distinguish dead from
+			// alive with the cheap signal-0 check, so a short overall timeout
+			// does not report an already-dead pid as "unverified" — and so a
+			// pid we are not allowed to signal is not mistaken for one that
+			// exited.
+			for _, rest := range pids[idx:] {
+				if rest <= 0 {
+					continue
+				}
+				if pidLivenessOf(rest) != livenessDead {
+					unverified = append(unverified, rest)
+				}
+			}
+			break
+		}
+		switch pidLivenessOf(pid) {
+		case livenessDead:
+			continue
+		case livenessUnknown:
+			// EPERM means the process exists under another UID: it is not ours
+			// to signal, but it also must not be recorded as dead.
+			unverified = append(unverified, pid)
 			continue
 		}
-		if err := proc.Signal(syscall.Signal(0)); err != nil {
-			continue // already dead
+		ours, probeErr := isOurProcessLooseWithin(pid, remainingBudget(deadline))
+		if errors.Is(probeErr, errProbeTimeout) {
+			// A probe that could not answer must never be read as "not ours":
+			// dropping the pid here would let EnsurePIDsDead return success
+			// while the process is still alive. Report it as unverified.
+			respawnLog.Warn("process_probe_timeout",
+				slog.Int("pid", pid),
+				slog.String("error", probeErr.Error()))
+			unverified = append(unverified, pid)
+			continue
 		}
-		if !isOurProcessLoose(pid) {
+		if !ours {
 			continue
 		}
 		alive = append(alive, pid)
 	}
-	return alive
+	return alive, unverified
 }
 
-// isOurProcessLoose mirrors isOurProcess (tmux.go) with a broader
-// allowlist so EnsurePIDsDead can reap any pane-descendant process the
-// callers hand it (the existing tmux.go guard is narrower because it
-// runs on a hot-path during respawn). Includes "dash" / "sleep" so the
-// test harness (sh -c 'trap "" HUP; sleep …', where /bin/sh is dash
-// on Debian/Ubuntu) exercises the real primitive.
+// isOurProcessLoose is isOurProcessLooseWithin with the default per-probe
+// budget, for callers that hold no shared deadline (the escalation identity
+// re-checks run one pid at a time).
+func isOurProcessLoose(pid int) (bool, error) {
+	return isOurProcessLooseWithin(pid, procProbeTimeout)
+}
+
+// isOurProcessLooseWithin is the pid-reuse guard EnsurePIDsDead applies
+// before signalling: does this pid still run one of the binaries a pane
+// descendant can be? It mirrors isOurProcess (tmux.go) with a broader
+// allowlist so EnsurePIDsDead can reap any pane-descendant process the callers
+// hand it (the existing tmux.go guard is narrower because it runs on a
+// hot-path during respawn). Includes "dash" / "sleep" so the test harness (sh
+// -c 'trap "" HUP; sleep …', where /bin/sh is dash on Debian/Ubuntu) exercises
+// the real primitive.
 //
-// The PID-reuse concern is bounded by the short capture→kill window;
-// callers that care about stricter filtering can pre-filter before
-// handing PIDs in.
-func isOurProcessLoose(pid int) bool {
+// The PID-reuse concern is bounded by the short capture→kill window; callers
+// that care about stricter filtering can pre-filter before handing PIDs in.
+//
+// A timeout is returned as errProbeTimeout, distinct from "ps ran and this pid
+// is not one of ours".
+func isOurProcessLooseWithin(pid int, budget time.Duration) (bool, error) {
 	// #nosec G204 -- "ps" is a fixed binary and the only varying arg is
 	// strconv.Itoa(int), never external input.
-	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "comm=").Output()
+	out, err := procProbeOutputWithin(budget, "ps", "-p", strconv.Itoa(pid), "-o", "comm=")
 	if err != nil {
-		return false
+		if errors.Is(err, errProbeTimeout) {
+			return false, err
+		}
+		return false, nil
 	}
 	name := strings.ToLower(strings.TrimSpace(string(out)))
 	for _, known := range []string{"claude", "node", "zsh", "bash", "sh", "dash", "ash", "fish", "cat", "npm", "bun", "uv", "python", "sleep"} {
 		if strings.Contains(name, known) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // KillAndWait is the synchronous variant of Session.Kill. When it
@@ -197,7 +309,30 @@ func (s *Session) KillAndWait() error {
 	}
 	_ = os.Remove(s.LogFile())
 
-	_, oldPIDs := s.getPaneProcessTree()
+	// Keep the discovery error: paneProcessTree returns the pids it found
+	// before a walk timeout, and an incomplete walk is itself a teardown
+	// failure — a descendant it never saw was never signalled. Errors that
+	// mean the tree could not even be enumerated (a gone session, a failed
+	// list-panes) leave nothing to escalate and are not reported here.
+	_, oldPIDs, treeErr := s.paneProcessTree()
+	switch {
+	case treeErr == nil:
+	case errors.Is(treeErr, errPaneTreeIncomplete):
+		respawnLog.Warn("pane_process_tree_incomplete",
+			slog.String("session", logging.SanitizeValue(s.TmuxName())),
+			slog.Any("pids", oldPIDs),
+			slog.String("error", treeErr.Error()))
+	default:
+		// The tree could not be enumerated at all (list-panes timed out or
+		// failed, so there is nothing to escalate). Non-fatal, as before — but
+		// not silent: an undiscovered descendant survives this teardown, and a
+		// successful kill-session would otherwise be the only record. Same
+		// event name as getPaneProcessTree's caller, so the gap stays greppable.
+		respawnLog.Warn("pane_process_tree_probe_failed",
+			slog.String("session", logging.SanitizeValue(s.TmuxName())),
+			slog.String("error", treeErr.Error()))
+		treeErr = nil
+	}
 
 	// Bounded — see tmuxMutationTimeout. This must use the same per-session
 	// socket-aware command construction as Spawn and Exists: an unqualified
@@ -209,6 +344,12 @@ func (s *Session) KillAndWait() error {
 	killErr := commandRun(s.tmuxCmdContext(killCtx, "kill-session", "-t", s.Name))
 
 	reapErr := EnsurePIDsDead(oldPIDs, 3*time.Second)
+	// A partial walk covered only the pids it found; report the gap alongside
+	// any reap failure rather than letting the escalation's success stand in
+	// for a complete teardown.
+	if treeErr != nil {
+		reapErr = errors.Join(reapErr, treeErr)
+	}
 
 	// Killing an already-dead session is success (see Session.Kill): tmux
 	// `kill-session` exits non-zero for a session that no longer exists. CLI

@@ -25,7 +25,7 @@ different subcommand.
                         v                           v
           per-profile state.db (SQLite)       tmux server(s)  <-- the session substrate
           hooks/, inboxes/, bus/, comms/      agentdeck_* sessions running claude,
-                        ^                     codex, gemini, opencode, pi, shell, kimi...
+                        ^                     codex, gemini, opencode, pi, shell, kimi, devin...
                         |                           |
           +-------------+--------------+            | harness hooks run
           | notify-daemon              |            v `agent-deck hook-handler`
@@ -145,6 +145,7 @@ packages. Packages marked *(test-only)* are not linked into the binary.
 | `procfd`, `procowner` | Open files of a process; durable process-ownership receipts |
 | `quota` | Subscription allowance left, from the provider's numbers (`limits`) |
 | `recall` (+ `cards`, `classify`, `enrich`, `ingest`, `mcp`, `query`, `reader`, `store`) | recall.db: cross-harness conversation index, its readers, writer, query side and MCP server (docs/recall.md) |
+| `remotechat` | Chat mode for remote sessions (#3404): per remote/profile/session drafts, an outbox of message intents with an atomic claim, and a cache of the remote's recall rows |
 | `safego`, `safeio` | Panic-safe goroutines; never-lose-user-data file primitives |
 | `sandboxguard` | Stops a test from resolving a path in the real home |
 | `selfheal` | Deterministic self-heal policy |
@@ -204,6 +205,7 @@ and no marker legacy wins (WARN; run `migrate-paths`).
 |---|---|---|
 | Sessions, groups, watchers, costs, triggers | `D/profiles/<profile>/state.db` (SQLite, WAL) | `session.GetDBPathForProfile`, `internal/statedb`, docs/internal/state-db-schema.md |
 | Send queue | `D/profiles/<profile>/sendqueue/` | `internal/sendqueue` |
+| Remote chats (drafts, outbox, row cache) | `D/profiles/<profile>/remotechat/<remote>/<remote profile>/<session>/` | `internal/remotechat` |
 | User config | `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/agent-deck/`), or `~/.agent-deck/config.toml` if only that exists | `session.GetUserConfigPath`, `internal/session/userconfig.go` |
 | Global profile config | `config.json` beside config.toml, same rule | `session.GetConfigPath` |
 | Hook status | `D/hooks/<instance-id>.json` | `session.GetHooksDir` |
