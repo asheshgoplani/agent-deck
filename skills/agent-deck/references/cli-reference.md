@@ -163,6 +163,14 @@ agent-deck status [-v|-q|--json]
 - `-q`: Just waiting count (for scripts)
 - Archived sessions are not counted or listed: archiving stops the pane on purpose, so their stopped/error status is not news. `list --json` still includes them, each with `"archived": true`.
 
+### discover - Sessions you could import
+
+```bash
+agent-deck discover [--json] [--days N] [--limit N]
+```
+
+Strictly read-only list for a first run: live tmux sessions no profile tracks (`tmux[]`: `name`, `cwd`, `command`, `created`, `agent_deck`) and the most recent Claude Code, Codex, Gemini, OpenCode, pi and Hermes conversations (`recent[]`: `harness`, `native_id`, `title`, `cwd`, `last_active` RFC3339, `resume_hint` such as `cd -- /path && claude --resume <id>`, `transcript`). Conversations come from the recall index's transcript locations, read up to 256 KiB each for title and cwd. Left out: sessions any profile already tracks, agent-deck's own pi sessions, subagent transcripts, FIFOs, and any file outside `$HOME`. Every JSON string is display-safe and titles have secrets redacted; `resume_hint` is empty when the harness has no resume-by-id command (Gemini, pi) or the id or a path is unsafe (option-shaped, relative, control or invisible characters), and the text view then prints `(no safe resume command)`. `--days` 1-90 (default 14), `--limit` 1-200 (default 25), newest first. Nothing is imported, started or written, and SQLite stores are opened without creating `-wal`/`-shm` files.
+
 ### migrate-paths - Copy legacy data into XDG layout
 
 ```bash
