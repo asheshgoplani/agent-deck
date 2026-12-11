@@ -106,7 +106,8 @@ func TestWebMutatorVerifySpawnedRollsBackArchiveOnFastExit(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			h, storage := newHeadlessHomeForTest(t, fmt.Sprintf("_test_web_%s_fastexit_%d", action, time.Now().UnixNano()))
 			inst := session.NewInstance("web-fastexit-"+action, t.TempDir())
-			inst.Command = "exit 1"
+			inst.Tool = "customfail2988"
+			inst.Command = "sh -c 'exit 3'"
 			inst.Status = session.StatusStopped
 			inst.ArchivedAt = webArchivedAt
 			if err := storage.SaveWithGroups([]*session.Instance{inst}, session.NewGroupTree([]*session.Instance{inst})); err != nil {
