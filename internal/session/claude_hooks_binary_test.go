@@ -264,3 +264,56 @@ func TestRemoveClaudeHooks_RemovesAbsoluteEntries(t *testing.T) {
 		t.Fatal("hooks must be gone after uninstall")
 	}
 }
+
+func TestIsAgentDeckHookCommand_RenamedBinary(t *testing.T) {
+	exe := stubHookBinary(t, t.TempDir())
+
+	wantMatch := []string{
+		"agent-deck hook-handler",
+		"agent-deck-bin hook-handler",
+		"/usr/local/bin/agent-deck-bin hook-handler",
+		StopHookSyncMarkerEnv + "=1 /usr/local/bin/agent-deck-bin hook-handler",
+		"/opt/agent-deck/agent-deck-v1.16.36 hook-handler",
+		"/opt/agent-deck/agent-deck_dev hook-handler",
+		"/opt/agent-deck/agent-deck.old hook-handler",
+		"/opt/agent-deck/agent-deck-bin.exe hook-handler",
+	}
+	for _, cmd := range wantMatch {
+		if !isAgentDeckHookCommand(cmd) {
+			t.Errorf("isAgentDeckHookCommand(%q) = false, want true", cmd)
+		}
+	}
+
+	wantNoMatch := []string{
+		"other-tool hook-handler",
+		"/usr/local/bin/other-tool hook-handler",
+		"my-agent-deck hook-handler",
+		"agent-decked hook-handler",
+		"/usr/local/bin/agent-deck-bin other-subcommand",
+		"echo agent-deck-bin hook-handler",
+		"/opt/agent-deck/ hook-handler",
+	}
+	for _, cmd := range wantNoMatch {
+		if isAgentDeckHookCommand(cmd) {
+			t.Errorf("isAgentDeckHookCommand(%q) = true, want false", cmd)
+		}
+	}
+
+	// Reinstall replaces an older agent-deck-bin entry in place and keeps foreign hooks.
+	configDir := t.TempDir()
+	existing := `{"hooks":{"SessionStart":[{"hooks":[` +
+		`{"type":"command","command":"/usr/local/bin/agent-deck-bin hook-handler","async":true},` +
+		`{"type":"command","command":"other-tool hook-handler"}` +
+		`]}]}}`
+	if err := os.WriteFile(filepath.Join(configDir, "settings.json"), []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := InjectClaudeHooks(configDir); err != nil || !installed {
+		t.Fatalf("InjectClaudeHooks: installed=%v err=%v", installed, err)
+	}
+	got := strings.Join(readHookCommands(t, configDir)["SessionStart"], "|")
+	want := exe + " hook-handler|other-tool hook-handler"
+	if got != want {
+		t.Fatalf("SessionStart commands = %q, want %q", got, want)
+	}
+}

@@ -165,12 +165,20 @@ func isAgentDeckHookCommand(command string) bool {
 	if words[0] == "agent-deck" {
 		return true
 	}
-	// An absolute form: ours if it is the binary the install would write now,
-	// or any agent-deck binary a previous install wrote.
+	// An absolute or renamed form: ours if it is the binary the install would
+	// write now, or any agent-deck binary (including renamed copies such as
+	// agent-deck-bin) a previous install wrote.
 	if exe, err := hookExecutablePath(); err == nil && exe != "" && words[0] == exe {
 		return true
 	}
-	return strings.TrimSuffix(filepath.Base(words[0]), ".exe") == "agent-deck"
+	if strings.HasSuffix(words[0], "/") || strings.HasSuffix(words[0], string(os.PathSeparator)) {
+		return false
+	}
+	base := strings.TrimSuffix(filepath.Base(words[0]), ".exe")
+	return base == "agent-deck" ||
+		strings.HasPrefix(base, "agent-deck-") ||
+		strings.HasPrefix(base, "agent-deck_") ||
+		strings.HasPrefix(base, "agent-deck.")
 }
 
 // stripLeadingEnvAssignments drops the leading VAR=value words a hook command
