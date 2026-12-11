@@ -254,7 +254,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `hermes.dashboard_url` | `string` | Ignored (deprecated): DashboardURL has no effect (no dashboard integration exists); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.env_file` | `string` | is a .env file specific to Hermes sessions (sourced before the `hermes` command runs). Optional. |
 | `hermes.gateway_url` | `string` | is the WebSocket URL of the Hermes gateway for health checks. Default: "" (no gateway health check) |
-| `hermes.workspace_dir` | `string` | is the base directory for Hermes shared workspace sessions. Default: "" (uses os.TempDir()/hermes-workspaces) |
+| `hermes.workspace_dir` | `string` | Ignored (deprecated): WorkspaceDir has no effect (nothing reads it); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.yolo_mode` | `bool` | enables --yolo flag for Hermes sessions (auto-approve all tool calls). Default: false |
 | `hotkeys` | `map[string]string` | overrides default keyboard shortcuts in the TUI. Keys are action names, values are key bindings (e.g., "delete" = "backspace"). Set an action to "" to explicitly unbind it. |
 | `inbox` | `InboxConfig` | tunes what reaches a parent session and when (issue #2469): which tiers wake it, how much child text a record carries, the info digest window. See InboxConfig. |

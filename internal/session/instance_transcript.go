@@ -190,10 +190,6 @@ func isCodexTurnStart(record codexRolloutRecord) bool {
 		(record.Payload.Type == "task_started" || record.Payload.Type == "turn_started")
 }
 
-func latestCodexTurnIDFromRollout(path string) (string, error) {
-	return latestCodexTurnIDFromRolloutWithin(path, codexTurnGenerationScanMaxBytes)
-}
-
 // latestCodexTurnIDFromRolloutWithin is latestCodexTurnIDFromRollout with an
 // explicit backward-scan ceiling. An empty result with a nil error means "no
 // turn start was found within the ceiling", which callers must treat as
@@ -227,17 +223,6 @@ func codexUserInputEncoding(record codexRolloutRecord) string {
 		return "event"
 	}
 	return ""
-}
-
-// codexTurnTookInputSinceFromRollout reports whether turnID is the newest turn
-// in the rollout and took up user input recorded at or after since, beyond
-// the input that opened it (issue #2836). Codex starts no turn for input sent
-// while a turn runs; the running turn records it as one more user input. The
-// earliest input of each encoding in the turn is its opening input. Only
-// record types, turn ids and timestamps are read. A turn start beyond the
-// scan window, or a newer turn, reports false.
-func codexTurnTookInputSinceFromRollout(path, turnID string, since time.Time) (bool, error) {
-	return codexTurnTookInputSinceFromRolloutWithin(path, turnID, since, codexTurnGenerationScanMaxBytes)
 }
 
 // codexTurnTookInputSinceFromRolloutWithin is codexTurnTookInputSinceFromRollout
@@ -1663,25 +1648,6 @@ func claudePromptFromLine(line []byte) string {
 	}
 	// Single-line display: collapse newlines and runs of spaces.
 	return strings.Join(strings.Fields(text), " ")
-}
-
-// parseClaudeLatestUserPrompt parses Claude JSONL data and returns the last
-// operator prompt in it. Lines are split in memory, so a record of any size
-// (a large tool result) never hides the records after it.
-func parseClaudeLatestUserPrompt(data []byte) (string, error) {
-	var latestPrompt string
-	for len(data) > 0 {
-		line := data
-		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
-			line, data = data[:idx], data[idx+1:]
-		} else {
-			data = nil
-		}
-		if prompt := claudePromptFromLine(line); prompt != "" {
-			latestPrompt = prompt
-		}
-	}
-	return latestPrompt, nil
 }
 
 const (

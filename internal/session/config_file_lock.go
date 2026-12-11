@@ -45,9 +45,6 @@ var configFileMu sync.Map // map[string]*sync.Mutex
 // cannot distinguish, because both orderings finish identically.
 var configLockAcquisitions atomic.Int64
 
-// ConfigLockAcquisitionsForTest reports the acquisition count. Test-only.
-func ConfigLockAcquisitionsForTest() int64 { return configLockAcquisitions.Load() }
-
 // ConfigFileLock is held for the whole read-modify-write cycle and released
 // with Release, conventionally by defer.
 type ConfigFileLock struct {

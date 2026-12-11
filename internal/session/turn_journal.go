@@ -149,24 +149,6 @@ func LastTurnJournalEntry(childID string) *TurnJournalEntry {
 	return last
 }
 
-// ReadTurnJournal returns the child's journaled turns with Seq > sinceSeq,
-// oldest first. sinceSeq 0 returns everything retained.
-func ReadTurnJournal(childID string, sinceSeq int64) ([]TurnJournalEntry, error) {
-	turnJournalMu.Lock()
-	defer turnJournalMu.Unlock()
-	entries, err := readTurnJournalLocked(TurnJournalPath(childID))
-	if err != nil {
-		return nil, err
-	}
-	out := entries[:0]
-	for _, e := range entries {
-		if e.Seq > sinceSeq {
-			out = append(out, e)
-		}
-	}
-	return out, nil
-}
-
 // RemoveTurnJournal deletes a child's journal (session removal sweep).
 func RemoveTurnJournal(childID string) {
 	turnJournalMu.Lock()
@@ -377,15 +359,6 @@ func (c InboxConfig) GetJournalKeep() int {
 
 // inboxConfigOverride is a test seam: when set it replaces the loaded config.
 var inboxConfigOverride *InboxConfig
-
-// ResolveInboxConfig returns the [inbox] settings for a parent, with the
-// conductor's [conductors.<name>.inbox] override applied when the parent title
-// is (a possibly decorated) conductor-<name>. A missing config yields the
-// defaults. Prefer ResolveInboxConfigForInstance when the parent instance is
-// at hand: it also follows a renamed conductor's stored name.
-func ResolveInboxConfig(parentTitle string) InboxConfig {
-	return resolveInboxConfigForConductor(inboxConductorNameFromTitle(parentTitle))
-}
 
 // ResolveInboxConfigForInstance is ResolveInboxConfig keyed by the parent's
 // resolved conductor name (ResolveConductorName). A nil parent yields the
