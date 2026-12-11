@@ -155,7 +155,7 @@ func handleSessionStart(profile string, args []string) {
 		return spawnErr
 	})
 	if spawnErr != nil {
-		failSpawnVerification(out, "start", storage, instances, groups, inst, spawnErr)
+		failSpawnVerification(out, "start", storage, instances, groups, inst, err)
 	}
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to start session: %v", err), ErrCodeInvalidOperation)
@@ -967,7 +967,7 @@ func handleSessionRestart(profile string, args []string) {
 		return spawnErr
 	})
 	if spawnErr != nil {
-		failSpawnVerification(out, "restart", storage, instances, groups, inst, spawnErr)
+		failSpawnVerification(out, "restart", storage, instances, groups, inst, err)
 	}
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to restart session: %v", err), ErrCodeInvalidOperation)
