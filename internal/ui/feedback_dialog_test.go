@@ -32,7 +32,7 @@ func (f *fakeGhSender) ghOut(args ...string) ([]byte, error) {
 	if strings.Contains(strings.Join(args, " "), "createDiscussion") {
 		return []byte(`{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`), nil
 	}
-	return []byte(`{"data":{"repository":{"id":"R_x","discussionCategory":{"id":"DIC_fb"}}}}`), nil
+	return []byte(`{"data":{"repository":{"id":"R_x","feedback":{"id":"DIC_fb"},"general":{"id":"DIC_gen"}}}}`), nil
 }
 
 func (f *fakeGhSender) gh(args ...string) error {
@@ -276,7 +276,7 @@ func TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
 	d.SetSize(80, 30)
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/3601", Category: feedback.FeedbackCategorySlug}})
+	d.OnSent(feedbackSentMsg{gen: d.gen, result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/3601", Category: feedback.FeedbackCategorySlug}})
 	v := d.View()
 	for _, want := range []string{"Posted", "https://github.com/asheshgoplani/agent-deck/discussions/3601", "not by e-mail reply"} {
 		if !strings.Contains(v, want) {
@@ -295,7 +295,7 @@ func TestFeedbackDialog_OnSent_GeneralFallbackNamesGeneral(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
 	d.SetSize(80, 30)
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{result: feedback.PostResult{Category: feedback.FallbackCategorySlug}})
+	d.OnSent(feedbackSentMsg{gen: d.gen, result: feedback.PostResult{Category: feedback.FallbackCategorySlug}})
 	v := d.View()
 	if !strings.Contains(v, "the General category") {
 		t.Errorf("success view should name the General category:\n%s", v)
@@ -394,7 +394,7 @@ func TestFeedbackDialog_ConfirmView_FallsBackWhenGhLoginEmpty(t *testing.T) {
 func TestFeedbackDialog_OnSent_ErrorRendersInSentView(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.7.37", "x")
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{err: errors.New("gh api: authentication required")})
+	d.OnSent(feedbackSentMsg{gen: d.gen, err: errors.New("gh api: authentication required")})
 
 	v := d.View()
 	lv := strings.ToLower(v)
@@ -414,7 +414,7 @@ func TestFeedbackDialog_OnSent_ErrorRendersInSentView(t *testing.T) {
 func TestFeedbackDialog_OnSent_SuccessRendersPostedMessage(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.7.37", "x")
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{err: nil})
+	d.OnSent(feedbackSentMsg{gen: d.gen, err: nil})
 
 	v := d.View()
 	if !strings.Contains(v, "Posted") {
@@ -627,7 +627,7 @@ func TestFeedbackDialog_ConfirmView_FitsEightyColumns(t *testing.T) {
 	d.SetSize(80, 40)
 	views := map[string]string{"confirm": d.View()}
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/123456", Category: feedback.FeedbackCategorySlug}})
+	d.OnSent(feedbackSentMsg{gen: d.gen, result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/123456", Category: feedback.FeedbackCategorySlug}})
 	views["sent"] = d.View()
 	for name, v := range views {
 		for _, line := range strings.Split(v, "\n") {

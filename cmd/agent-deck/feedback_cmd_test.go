@@ -52,10 +52,10 @@ func newFeedbackMocks() *feedbackMocks {
 				return []byte(`{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`), nil
 			case strings.Contains(q, "addDiscussionComment"):
 				return []byte(`{"data":{"addDiscussionComment":{"comment":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-9"}}}}`), nil
-			case m.categoryMissing && strings.Contains(q, "slug="+feedback.FeedbackCategorySlug):
-				return []byte(`{"data":{"repository":{"id":"R_x","discussionCategory":null}},"errors":[{"type":"NOT_FOUND","path":["repository","discussionCategory"]}]}`), errors.New("exit status 1")
+			case m.categoryMissing && strings.Contains(q, "discussionCategory"):
+				return []byte(`{"data":{"repository":{"id":"R_x","feedback":null,"general":{"id":"DIC_gen"}}},"errors":[{"type":"NOT_FOUND","path":["repository","feedback"]}]}`), errors.New("exit status 1")
 			default:
-				return []byte(`{"data":{"repository":{"id":"R_x","discussionCategory":{"id":"DIC_fb"}}}}`), nil
+				return []byte(`{"data":{"repository":{"id":"R_x","feedback":{"id":"DIC_fb"},"general":{"id":"DIC_gen"}}}}`), nil
 			}
 		},
 		BrowserCmd: func(url string) error {
@@ -268,18 +268,19 @@ func TestFeedbackThreads_CategoryMissing_FallsBackToGeneral(t *testing.T) {
 	if err := handleFeedbackWithSender([]string{}, "1.7.35", m.sender, os.Stdin, &stdout); err != nil {
 		t.Fatalf("handleFeedbackWithSender returned error: %v", err)
 	}
-	var sawGeneral bool
 	for _, c := range m.ghCalls {
 		joined := strings.Join(c, " ")
 		if strings.Contains(joined, "addDiscussionComment") || strings.Contains(joined, feedback.DiscussionNodeID) {
 			t.Errorf("fallback must never comment on the hub: %v", c)
 		}
-		if strings.Contains(joined, "slug="+feedback.FallbackCategorySlug) {
-			sawGeneral = true
-		}
 	}
-	if !sawGeneral {
-		t.Errorf("fallback must look up the General category: %v", m.ghCalls)
+	// One lookup (both categories at once) and one create: the E2E run
+	// showed three sequential gh calls outlasting the TUI dialog.
+	if len(m.ghCalls) != 2 {
+		t.Errorf("fallback must take one lookup and one create, got %d calls: %v", len(m.ghCalls), m.ghCalls)
+	}
+	if !strings.Contains(strings.Join(m.lastGhArgs, " "), "cat=DIC_gen") {
+		t.Errorf("fallback must open the thread in General: %v", m.lastGhArgs)
 	}
 	if !strings.Contains(strings.Join(m.lastGhArgs, " "), "createDiscussion") {
 		t.Errorf("fallback must open its own discussion: %v", m.lastGhArgs)

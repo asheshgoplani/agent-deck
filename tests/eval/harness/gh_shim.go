@@ -67,7 +67,7 @@ case "${1:-}:${2:-}" in
   api:graphql)
     case "$*" in
       *createDiscussion*) echo '{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/9999"}}}}' ;;
-      *discussionCategory*) echo '{"data":{"repository":{"id":"R_FAKE","discussionCategory":{"id":"DIC_FAKE"}}}}' ;;
+      *discussionCategory*) echo '{"data":{"repository":{"id":"R_FAKE","feedback":{"id":"DIC_FAKE"},"general":{"id":"DIC_FAKE_GEN"}}}}' ;;
       *) echo '{"data":{"addDiscussionComment":{"comment":{"id":"FAKE","url":"https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-1"}}}}' ;;
     esac ;;
   *) ;;

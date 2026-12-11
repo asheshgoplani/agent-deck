@@ -1,6 +1,7 @@
 package feedback
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,7 +42,12 @@ const (
 	// enterprise host with a same-named repository cannot receive the post.
 	ghHost = "github.com"
 
-	lookupQuery = `query($owner:String!,$name:String!,$slug:String!){repository(owner:$owner,name:$name){id discussionCategory(slug:$slug){id}}}`
+	// lookupQuery asks for the repository and both categories in one
+	// call; a missing category comes back null with a NOT_FOUND error at
+	// its alias. The aliases are the slugs.
+	lookupQuery = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id ` +
+		FeedbackCategorySlug + `:discussionCategory(slug:"` + FeedbackCategorySlug + `"){id} ` +
+		FallbackCategorySlug + `:discussionCategory(slug:"` + FallbackCategorySlug + `"){id}}}`
 	createQuery = `mutation($repo:ID!,$cat:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repo,categoryId:$cat,title:$title,body:$body}){discussion{url}}}`
 
 	maxTitlePart = 32
@@ -64,32 +70,47 @@ type PostResult struct {
 }
 
 // Post publishes one feedback rating through gh. It looks up the
-// Feedback category (General while Feedback does not exist), then opens a
-// discussion titled by FormatTitle with the FormatComment body. Any
-// failure (gh missing, not logged in, network, rate limit, neither
-// category present) returns an error and posts nothing, so the caller
-// can keep the user's text. It never comments on the shared hub (#600)
-// and never falls back to the clipboard or a browser.
+// Feedback and General categories in one query, then opens a discussion
+// titled by FormatTitle with the FormatComment body in Feedback (General
+// while Feedback does not exist). Any failure (gh missing, not logged in,
+// network, rate limit, neither category present) returns an error and
+// posts nothing, so the caller can keep the user's text. It never
+// comments on the shared hub (#600) and never falls back to the clipboard
+// or a browser.
 func (s *Sender) Post(version string, rating int, goos, goarch, comment string) (PostResult, error) {
-	run := s.GhOutput
-	if run == nil {
+	return s.PostContext(context.Background(), version, rating, goos, goarch, comment)
+}
+
+// PostContext is Post with a context: every gh call gets ctx (gh is
+// killed when it is done), and no gh call starts once it is done.
+func (s *Sender) PostContext(ctx context.Context, version string, rating int, goos, goarch, comment string) (PostResult, error) {
+	var run func(args ...string) ([]byte, error)
+	switch {
+	case s.GhOutputContext != nil:
+		run = func(args ...string) ([]byte, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return s.GhOutputContext(ctx, args...)
+		}
+	case s.GhOutput != nil:
+		run = func(args ...string) ([]byte, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return s.GhOutput(args...)
+		}
+	default:
 		return PostResult{}, errors.New("gh runner is not set")
+	}
+	if err := ctx.Err(); err != nil {
+		return PostResult{}, err
 	}
 	body := FormatComment(version, rating, goos, goarch, comment)
 
-	var repoID, catID, slug string
-	for _, try := range []string{FeedbackCategorySlug, FallbackCategorySlug} {
-		id, cat, missing, err := lookupCategory(run, try)
-		if err != nil {
-			return PostResult{}, err
-		}
-		if !missing {
-			repoID, catID, slug = id, cat, try
-			break
-		}
-	}
-	if catID == "" {
-		return PostResult{}, fmt.Errorf("no %q or %q discussion category in %s/%s", FeedbackCategorySlug, FallbackCategorySlug, RepoOwner, RepoName)
+	repoID, catID, slug, err := lookupCategory(run)
+	if err != nil {
+		return PostResult{}, err
 	}
 
 	out, err := run("api", "graphql", "--hostname", ghHost,
@@ -113,39 +134,39 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 	return PostResult{URL: safeURL(r.Data.CreateDiscussion.Discussion.URL), Category: slug}, nil
 }
 
-// lookupCategory asks GitHub for one discussion category. missing is true
-// only when the repository resolved and GitHub said that slug does not
-// exist; every other failure is an error.
-func lookupCategory(run func(args ...string) ([]byte, error), slug string) (repoID, catID string, missing bool, err error) {
+// lookupCategory asks GitHub, in one query, for the repository and the
+// Feedback and General categories, and picks Feedback, else General. A
+// category counts as missing only when GitHub answered NOT_FOUND for it;
+// any other failure, or neither category, is an error.
+func lookupCategory(run func(args ...string) ([]byte, error)) (repoID, catID, slug string, err error) {
 	out, lookupErr := run("api", "graphql", "--hostname", ghHost,
 		"-f", "query="+lookupQuery,
 		"-f", "owner="+RepoOwner,
 		"-f", "name="+RepoName,
-		"-f", "slug="+slug,
 	)
-	repoID, catID, missing, err = parseLookup(out)
+	repoID, catID, slug, err = parseLookup(out, lookupErr != nil)
 	if err != nil {
 		if lookupErr != nil {
-			return "", "", false, fmt.Errorf("finding the %s discussion category: %w (%v)", slug, lookupErr, err)
+			return "", "", "", fmt.Errorf("finding the feedback discussion category: %w (%v)", lookupErr, err)
 		}
-		return "", "", false, fmt.Errorf("finding the %s discussion category: %w", slug, err)
+		return "", "", "", fmt.Errorf("finding the feedback discussion category: %w", err)
 	}
-	if lookupErr != nil && !missing {
-		return "", "", false, fmt.Errorf("finding the %s discussion category: %w", slug, lookupErr)
-	}
-	return repoID, catID, missing, nil
+	return repoID, catID, slug, nil
 }
 
-// parseLookup reads the category lookup. missing is true only when the
-// repository resolved and GitHub said the category slug does not exist.
-func parseLookup(out []byte) (repoID, catID string, missing bool, err error) {
+// parseLookup reads the category lookup. ghFailed says gh exited non-zero,
+// which it does whenever the reply carries GraphQL errors; that is fine
+// only when every error is a NOT_FOUND for one of the two categories.
+func parseLookup(out []byte, ghFailed bool) (repoID, catID, slug string, err error) {
+	type category struct {
+		ID string `json:"id"`
+	}
 	var r struct {
 		Data struct {
 			Repository *struct {
-				ID                 string `json:"id"`
-				DiscussionCategory *struct {
-					ID string `json:"id"`
-				} `json:"discussionCategory"`
+				ID       string    `json:"id"`
+				Feedback *category `json:"feedback"`
+				General  *category `json:"general"`
 			} `json:"repository"`
 		} `json:"data"`
 		Errors []struct {
@@ -154,21 +175,48 @@ func parseLookup(out []byte) (repoID, catID string, missing bool, err error) {
 		} `json:"errors"`
 	}
 	if jerr := json.Unmarshal(out, &r); jerr != nil {
-		return "", "", false, fmt.Errorf("reading gh output: %w", jerr)
+		return "", "", "", fmt.Errorf("reading gh output: %w", jerr)
 	}
 	repo := r.Data.Repository
 	if repo == nil || repo.ID == "" {
-		return "", "", false, errors.New("repository not found in gh output")
+		return "", "", "", errors.New("repository not found in gh output")
 	}
-	if repo.DiscussionCategory != nil && repo.DiscussionCategory.ID != "" {
-		return repo.ID, repo.DiscussionCategory.ID, false, nil
-	}
+	notFound := map[string]bool{}
 	for _, e := range r.Errors {
-		if e.Type == "NOT_FOUND" && len(e.Path) == 2 && e.Path[1] == "discussionCategory" {
-			return repo.ID, "", true, nil
+		if e.Type == "NOT_FOUND" && len(e.Path) == 2 && e.Path[0] == "repository" &&
+			(e.Path[1] == FeedbackCategorySlug || e.Path[1] == FallbackCategorySlug) {
+			notFound[e.Path[1]] = true
+			continue
 		}
+		return "", "", "", fmt.Errorf("gh output carries a %s error", e.Type)
 	}
-	return "", "", false, errors.New("feedback category not in gh output")
+	if ghFailed && len(notFound) == 0 {
+		return "", "", "", errors.New("gh failed without a category answer")
+	}
+	pick := func(c *category, name string) (string, bool, error) {
+		if c != nil && c.ID != "" {
+			return c.ID, true, nil
+		}
+		if notFound[name] {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("%s category not in gh output", name)
+	}
+	id, ok, err := pick(repo.Feedback, FeedbackCategorySlug)
+	if err != nil {
+		return "", "", "", err
+	}
+	if ok {
+		return repo.ID, id, FeedbackCategorySlug, nil
+	}
+	id, ok, err = pick(repo.General, FallbackCategorySlug)
+	if err != nil {
+		return "", "", "", err
+	}
+	if ok {
+		return repo.ID, id, FallbackCategorySlug, nil
+	}
+	return "", "", "", fmt.Errorf("no %q or %q discussion category in %s/%s", FeedbackCategorySlug, FallbackCategorySlug, RepoOwner, RepoName)
 }
 
 // safeURL returns u only when it points into this repository's

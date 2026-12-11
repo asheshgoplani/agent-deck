@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -39,14 +41,25 @@ const (
 // feedbackSentMsg is returned by the async send tea.Cmd when the send completes.
 // comment is the text that was sent, so a failed post can keep it for a retry
 // even if the dialog was reopened while gh was still running.
+// gen is the dialog generation the post was started in: a result from an
+// earlier opening of the dialog does not change what the user sees now.
 type feedbackSentMsg struct {
 	err     error
 	comment string
 	result  feedback.PostResult
+	gen     int
 }
 
-// feedbackDismissMsg is returned by the 2-second auto-dismiss timer after stepSent.
-type feedbackDismissMsg struct{}
+// feedbackDismissMsg is returned by the 2-second auto-dismiss timer. It
+// closes the dialog only in the generation that started it.
+type feedbackDismissMsg struct{ gen int }
+
+// feedbackPostTimeout caps one post: past it the dialog says the post was
+// not sent (timed out), keeps the text and kills gh. A variable for tests.
+var feedbackPostTimeout = 20 * time.Second
+
+// errFeedbackPostTimedOut is the error a post gets at feedbackPostTimeout.
+var errFeedbackPostTimedOut = errors.New("timed out")
 
 // ghUserLogin returns the authenticated GitHub account login from the local `gh` CLI,
 // or "" on any error. Used by stepConfirm to show users which account will carry the
@@ -83,10 +96,19 @@ type FeedbackDialog struct {
 	sentResult bool // true once OnSent has been called with a feedbackSentMsg
 	sentPost   feedback.PostResult
 
-	// unsentComment holds a comment whose gh post failed. It survives Hide and
-	// Show, and the next comment step starts from it, so a retry (ctrl+e)
-	// does not mean typing it again.
+	// unsentComment holds a comment whose gh post failed, timed out or was
+	// left with Esc while in flight. It survives Hide and Show, and the next
+	// comment step starts from it, so a retry (ctrl+e) does not mean typing
+	// it again.
 	unsentComment string
+
+	// gen counts Show calls; posts and close timers carry the gen they
+	// started in, so a late one cannot change a reopened dialog.
+	gen int
+	// posting is true from y until the post's result arrives. The dialog
+	// stays open while it is true: the close timer starts only once the
+	// result is on screen.
+	posting bool
 }
 
 // feedbackCommentCharLimit caps the comment at well under GitHub's 65536
@@ -123,6 +145,8 @@ func (d *FeedbackDialog) Show(version string, st *feedback.State, sender *feedba
 		return
 	}
 	d.visible = true
+	d.gen++
+	d.posting = false
 	d.step = stepRating
 	d.rating = 0
 	d.version = version
@@ -195,13 +219,28 @@ func isFeedbackNewlineKey(msg tea.KeyMsg) bool {
 
 // OnSent records the result of a send attempt so stepSent can render success or
 // an explicit error message. Called by the TUI runtime on feedbackSentMsg.
-func (d *FeedbackDialog) OnSent(msg feedbackSentMsg) {
+//
+// The dialog stays open while a post is in flight, so the result is always
+// shown; OnSent returns the close timer, which starts only now. A result
+// from an earlier opening of the dialog changes only the kept text: a
+// failure keeps it, a success of the same text clears it.
+func (d *FeedbackDialog) OnSent(msg feedbackSentMsg) tea.Cmd {
+	if msg.err != nil {
+		d.unsentComment = msg.comment
+	} else if d.unsentComment == msg.comment {
+		d.unsentComment = ""
+	}
+	if msg.gen != d.gen {
+		return nil
+	}
+	d.posting = false
 	d.sentErr = msg.err
 	d.sentResult = true
 	d.sentPost = msg.result
-	if msg.err != nil {
-		d.unsentComment = msg.comment
+	if !d.visible || d.step != stepSent {
+		return nil
 	}
+	return d.dismissAfter2s()
 }
 
 // Update handles key events for the dialog.
@@ -252,7 +291,7 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 		case tea.KeyEsc:
 			// Esc at stepComment cancels — no post, no silent fallback.
 			d.step = stepDismissed
-			return d, dismissAfter2s()
+			return d, d.dismissAfter2s()
 		default:
 			var cmd tea.Cmd
 			d.commentInput, cmd = d.commentInput.Update(msg)
@@ -262,8 +301,12 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 	case stepConfirm:
 		switch msg.String() {
 		case "y", "Y":
+			// The dialog stays open showing "Posting via gh..." until the
+			// result arrives (OnSent starts the close timer), so a slow gh
+			// can never hide the outcome.
 			d.step = stepSent
-			return d, tea.Batch(d.sendCmd(d.pendingComment), dismissAfter2s())
+			d.posting = true
+			return d, d.sendCmd(d.pendingComment)
 		default:
 			// Anything else — 'n', 'N', Esc, Enter, stray keys — declines.
 			// v1.7.38: decline at disclosure is a persistent opt-out, not a
@@ -272,36 +315,81 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 			_ = feedback.SaveState(d.state)
 			syncOptOutToConfig()
 			d.step = stepDismissed
-			return d, dismissAfter2s()
+			return d, d.dismissAfter2s()
 		}
 
-	case stepSent, stepDismissed:
+	case stepSent:
+		// Esc closes at once. While the post is in flight the text is kept
+		// (OnSent clears it if the post then lands); the result still
+		// arrives and is recorded, but does not reopen the dialog.
+		if msg.Type == tea.KeyEsc {
+			if d.posting {
+				d.unsentComment = d.pendingComment
+			}
+			d.Hide()
+		}
+
+	case stepDismissed:
 		// Timer handles the rest; consume keys silently.
 	}
 
 	return d, nil
 }
 
-// sendCmd returns a tea.Cmd that posts the feedback via feedback.Sender.Post, which
+// sendCmd returns a tea.Cmd that posts the feedback via feedback.Sender.PostContext, which
 // opens its own thread in the Feedback category (General until that category
 // exists; never a comment on #600). It deliberately bypasses Sender.Send() — that path has a 3-tier
 // clipboard/browser fallback which would silently publish feedback even when the
 // user's `gh` is broken. On the confirm-y path we want: gh succeeds → post; gh fails
 // → surface the error, post nothing.
+//
+// The post is capped at feedbackPostTimeout: then the context kills gh and the
+// result is errFeedbackPostTimedOut. The goroutine running the post ends when
+// PostContext returns, which the killed gh makes prompt.
 func (d *FeedbackDialog) sendCmd(comment string) tea.Cmd {
-	sender, version, rating := d.sender, d.version, d.rating
+	sender, version, rating, gen := d.sender, d.version, d.rating, d.gen
+	timeout := feedbackPostTimeout
 	return func() tea.Msg {
-		res, err := sender.Post(version, rating, runtime.GOOS, runtime.GOARCH, comment)
-		return feedbackSentMsg{err: err, comment: comment, result: res}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		type result struct {
+			res feedback.PostResult
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			res, err := sender.PostContext(ctx, version, rating, runtime.GOOS, runtime.GOARCH, comment)
+			done <- result{res, err}
+		}()
+		var r result
+		select {
+		case r = <-done:
+		case <-ctx.Done():
+			select {
+			case r = <-done: // finished at the deadline: report what happened
+			default:
+				r.err = errFeedbackPostTimedOut
+			}
+		}
+		if r.err != nil && errors.Is(r.err, context.DeadlineExceeded) {
+			r.err = errFeedbackPostTimedOut
+		}
+		return feedbackSentMsg{err: r.err, comment: comment, result: r.res, gen: gen}
 	}
 }
 
-// dismissAfter2s returns a tea.Cmd that fires feedbackDismissMsg after 2 seconds.
-func dismissAfter2s() tea.Cmd {
+// dismissAfter2s returns a tea.Cmd that fires feedbackDismissMsg for this
+// generation of the dialog after 2 seconds.
+func (d *FeedbackDialog) dismissAfter2s() tea.Cmd {
+	gen := d.gen
 	return tea.Tick(2*time.Second, func(_ time.Time) tea.Msg {
-		return feedbackDismissMsg{}
+		return feedbackDismissMsg{gen: gen}
 	})
 }
+
+// DismissGen reports whether a close timer from generation gen may close
+// the dialog now.
+func (d *FeedbackDialog) DismissGen(gen int) bool { return d.visible && gen == d.gen }
 
 // View renders the dialog. Returns "" when hidden.
 func (d *FeedbackDialog) View() string {
@@ -439,15 +527,23 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 		return dimStyle.Render("Not posted.")
 	}
 	if !d.sentResult {
-		return dimStyle.Render("Posting via gh...")
+		return lipgloss.JoinVertical(lipgloss.Left,
+			dimStyle.Render("Posting via gh..."),
+			"",
+			dimStyle.Render("[Esc] Close (your text is kept)"),
+		)
 	}
 	if d.sentErr != nil {
 		retry := "Check `gh auth status` and try again with ctrl+e."
 		if d.unsentComment != "" {
 			retry = "Your comment is kept. Check `gh auth status` and press ctrl+e to try again."
 		}
+		notSent := "Error: could not post via gh. Not sent."
+		if errors.Is(d.sentErr, errFeedbackPostTimedOut) {
+			notSent = "Error: could not post via gh. Not sent (timed out)."
+		}
 		return lipgloss.JoinVertical(lipgloss.Left,
-			errStyle.Render("Error: could not post via gh. Not sent."),
+			errStyle.Render(notSent),
 			"",
 			dimStyle.Render(retry),
 		)

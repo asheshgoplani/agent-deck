@@ -1,6 +1,7 @@
 package feedback
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -38,6 +39,12 @@ type Sender struct {
 	// Real implementation: exec.Command("gh", args...).Output().
 	GhOutput func(args ...string) ([]byte, error)
 
+	// GhOutputContext is GhOutput with a context: gh is killed when ctx
+	// is done, so the TUI's time cap stops a hanging gh. PostContext uses
+	// it when set, and GhOutput otherwise.
+	// Real implementation: exec.CommandContext(ctx, "gh", args...).Output().
+	GhOutputContext func(ctx context.Context, args ...string) ([]byte, error)
+
 	// BrowserCmd opens the given URL in the default browser.
 	// Real implementation: runtime.GOOS switch (open/xdg-open).
 	BrowserCmd func(url string) error
@@ -60,15 +67,9 @@ func NewSender() *Sender {
 			return err
 		},
 		GhOutput: func(args ...string) ([]byte, error) {
-			out, err := exec.Command("gh", args...).Output()
-			var ee *exec.ExitError
-			if errors.As(err, &ee) {
-				if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
-					err = fmt.Errorf("%w: %s", err, firstLine(msg))
-				}
-			}
-			return out, err
+			return ghOutput(context.Background(), args...)
 		},
+		GhOutputContext: ghOutput,
 		BrowserCmd: func(url string) error {
 			var cmd *exec.Cmd
 			switch runtime.GOOS {
@@ -131,6 +132,23 @@ func (s *Sender) Send(version string, rating int, goos, goarch, comment string) 
 		_ = clipErr
 	}
 	return nil
+}
+
+// ghOutput runs gh and returns its stdout, also when gh exits non-zero
+// (GraphQL errors arrive on stdout); the error carries gh's first stderr
+// line. gh is killed when ctx is done.
+func ghOutput(ctx context.Context, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "gh", args...).Output()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return out, ctxErr
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
+			err = fmt.Errorf("%w: %s", err, firstLine(msg))
+		}
+	}
+	return out, err
 }
 
 // firstLine returns s up to its first line break, so a gh error stays one
