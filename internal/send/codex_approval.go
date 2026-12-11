@@ -1,6 +1,7 @@
 package send
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -20,17 +21,102 @@ type CodexApprovalTarget interface {
 }
 
 // CodexApprovalOptions controls the bounded post-key verification.
+// ExpectedFingerprint, when set to the Fingerprint of an Answerable
+// CodexApprovalPrompt, makes ApproveCodexPrompt send nothing unless both reads
+// before the key show an answerable request with that fingerprint, and confirm
+// the answer only from full reads (see the verify loop).
 type CodexApprovalOptions struct {
-	VerifyTimeout time.Duration
-	PollInterval  time.Duration
+	VerifyTimeout       time.Duration
+	PollInterval        time.Duration
+	ExpectedFingerprint string
+}
+
+// ErrNoCodexApprovalPrompt and ErrCodexApprovalPromptChanged mean no key was sent.
+var (
+	ErrNoCodexApprovalPrompt      = errors.New("no active Codex approval prompt found")
+	ErrCodexApprovalPromptChanged = errors.New("Codex approval prompt changed before the key could be sent")
+)
+
+// CodexApprovalPrompt is a read-only view of the approval overlay on screen.
+// Options come from the menu detectCodexApprovalPrompt parses and Fingerprint
+// is a hash of its fingerprint (the capture down to the menu). Answerable is
+// true only when the whole request, from Codex's own header down to the menu,
+// is on screen (codexApprovalRequest). Question is then every row from the
+// history row above the header down to the menu, verbatim, so whatever the
+// menu belongs to is on the card. Otherwise Question and Options are empty
+// and the prompt must be answered in the terminal.
+//
+// RequestKey names the request regardless of where it sits on screen or how
+// it wraps (a hash of codexApprovalRequestKey), the same key the verify loop
+// uses to tell another request from the pending one. When not Answerable it
+// equals Fingerprint.
+type CodexApprovalPrompt struct {
+	Answerable  bool
+	Fingerprint string
+	RequestKey  string
+	Question    string
+	Options     []CodexApprovalPromptOption
+}
+
+// CodexApprovalPromptOption is one displayed option. Number is the digit
+// ApproveCodexPrompt sends for it.
+type CodexApprovalPromptOption struct {
+	Number int
+	Label  string
+}
+
+// InspectCodexApprovalPrompt captures the pane once and never sends a key.
+// It returns nil when no approval overlay is showing. When Codex's header or
+// a cursor row is on screen but the menu cannot be parsed, it returns a prompt
+// that is not Answerable, fingerprinted by the whole capture.
+func InspectCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, error) {
+	prompt, _, err := ReadCodexApprovalPrompt(target)
+	return prompt, err
+}
+
+// ReadCodexApprovalPrompt is InspectCodexApprovalPrompt that also reports
+// whether the read was clear: no part of an approval overlay on screen and
+// Codex's composer back (the rule ApproveCodexPrompt's verify loop uses). A
+// nil prompt with clear false is a partial or busy frame, not proof that the
+// prompt has gone.
+func ReadCodexApprovalPrompt(target CodexApprovalTarget) (*CodexApprovalPrompt, bool, error) {
+	if target == nil {
+		return nil, false, fmt.Errorf("approval target is nil")
+	}
+	raw, err := target.CapturePaneFresh()
+	if err != nil {
+		return nil, false, fmt.Errorf("capture Codex pane: %w", err)
+	}
+	content := tmux.StripANSI(raw)
+	prompt := parseCodexApprovalCapture(content)
+	if prompt == nil {
+		if codexApprovalWaiting(content) {
+			fingerprint := fingerprintHash(strings.TrimRight(content, " \t\n"))
+			return &CodexApprovalPrompt{Fingerprint: fingerprint, RequestKey: fingerprint}, false, nil
+		}
+		return nil, codexApprovalClear(content), nil
+	}
+	out := &CodexApprovalPrompt{Fingerprint: fingerprintHash(prompt.fingerprint)}
+	out.RequestKey = out.Fingerprint
+	if !prompt.answerable {
+		return out, false, nil
+	}
+	out.Answerable, out.Question = true, prompt.display
+	out.RequestKey = fingerprintHash(codexApprovalRequestKey(prompt))
+	for _, option := range prompt.options {
+		out.Options = append(out.Options, CodexApprovalPromptOption{Number: option.number, Label: option.label})
+	}
+	return out, false, nil
 }
 
 // CodexApprovalResult describes the option selected and whether the original
-// approval overlay was observed disappearing.
+// approval overlay was observed disappearing. KeyAttempted is set right before
+// the key is dispatched: when it is false, no key reached the pane.
 type CodexApprovalResult struct {
 	Choice         string
 	OptionNumber   int
 	OptionLabel    string
+	KeyAttempted   bool
 	KeySent        bool
 	Verified       bool
 	NextPromptSeen bool
@@ -44,6 +130,13 @@ type codexApprovalOption struct {
 type codexApprovalPrompt struct {
 	fingerprint string
 	options     []codexApprovalOption
+	// menuStart is the line of the first menu row in the capture.
+	menuStart int
+	// request and answerable come from codexApprovalRequest; only callers
+	// that pass ExpectedFingerprint use them.
+	request    string
+	display    string
+	answerable bool
 }
 
 var codexApprovalOptionPattern = regexp.MustCompile(`^\s*(›\s*)?([1-9][0-9]*)\.\s+(.+?)\s*$`)
@@ -71,7 +164,10 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 		return result, err
 	}
 	if first == nil {
-		return result, fmt.Errorf("no active Codex approval prompt found")
+		return result, ErrNoCodexApprovalPrompt
+	}
+	if !opts.matches(first) {
+		return result, ErrCodexApprovalPromptChanged
 	}
 
 	selected, normalizedChoice, err := selectCodexApprovalOption(first, choice)
@@ -89,22 +185,24 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	if err != nil {
 		return result, err
 	}
-	if second == nil || second.fingerprint != first.fingerprint {
-		return result, fmt.Errorf("Codex approval prompt changed before the key could be sent")
+	if second == nil || second.fingerprint != first.fingerprint || !opts.matches(second) {
+		return result, ErrCodexApprovalPromptChanged
 	}
 	if _, _, err := selectCodexApprovalOption(second, strconv.Itoa(selected.number)); err != nil {
 		return result, fmt.Errorf("Codex approval option changed before dispatch: %w", err)
 	}
 
+	result.KeyAttempted = true
 	if err := target.SendNamedKey(strconv.Itoa(selected.number)); err != nil {
 		return result, fmt.Errorf("send Codex approval key: %w", err)
 	}
 	result.KeySent = true
 
 	deadline := time.Now().Add(opts.VerifyTimeout)
+	cleared := 0
 	for {
-		current, captureErr := captureCodexApprovalPrompt(target)
-		if captureErr == nil {
+		current, clearRead, captureErr := readCodexApprovalPrompt(target)
+		if captureErr == nil && opts.ExpectedFingerprint == "" {
 			if current == nil {
 				result.Verified = true
 				return result, nil
@@ -113,6 +211,33 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 				result.Verified = true
 				result.NextPromptSeen = true
 				return result, nil
+			}
+		}
+		// With ExpectedFingerprint only a full read confirms: two clear reads
+		// in a row (no part of an overlay, Codex's composer back), or an
+		// answerable request whose request block (header to menu) differs.
+		// The same request block shifted on screen (history scrolled, so the
+		// whole-capture fingerprint changed) is still the pending request. A
+		// partial frame confirms nothing.
+		if captureErr != nil {
+			cleared = 0
+		} else if opts.ExpectedFingerprint != "" {
+			switch {
+			case clearRead:
+				if cleared++; cleared >= 2 {
+					result.Verified = true
+					return result, nil
+				}
+			case current == nil:
+				// Part of an overlay the parser refuses, or no composer yet:
+				// neither clear nor another request.
+				cleared = 0
+			case current.answerable && codexApprovalRequestKey(current) != codexApprovalRequestKey(first):
+				result.Verified = true
+				result.NextPromptSeen = true
+				return result, nil
+			default:
+				cleared = 0
 			}
 		}
 		if !time.Now().Before(deadline) {
@@ -125,12 +250,65 @@ func ApproveCodexPrompt(target CodexApprovalTarget, choice string, opts CodexApp
 	}
 }
 
+// matches reports whether prompt is the request ExpectedFingerprint names.
+// With no ExpectedFingerprint every prompt matches, as `session approve` has
+// always behaved.
+func (opts CodexApprovalOptions) matches(prompt *codexApprovalPrompt) bool {
+	if opts.ExpectedFingerprint == "" {
+		return true
+	}
+	return prompt.answerable && fingerprintHash(prompt.fingerprint) == opts.ExpectedFingerprint
+}
+
 func captureCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, error) {
+	prompt, _, err := readCodexApprovalPrompt(target)
+	return prompt, err
+}
+
+// readCodexApprovalPrompt captures the pane once. The bool reports that the
+// read shows no part of an approval overlay (codexApprovalOverlayVisible) and
+// that Codex's live composer is back (codexLiveComposer).
+func readCodexApprovalPrompt(target CodexApprovalTarget) (*codexApprovalPrompt, bool, error) {
 	raw, err := target.CapturePaneFresh()
 	if err != nil {
-		return nil, fmt.Errorf("capture Codex pane: %w", err)
+		return nil, false, fmt.Errorf("capture Codex pane: %w", err)
 	}
-	return detectCodexApprovalPrompt(tmux.StripANSI(raw)), nil
+	content := tmux.StripANSI(raw)
+	if prompt := parseCodexApprovalCapture(content); prompt != nil {
+		return prompt, false, nil
+	}
+	return nil, codexApprovalClear(content), nil
+}
+
+// codexApprovalClear reports a read with no part of an approval overlay on
+// screen and Codex's normal composer visible.
+func codexApprovalClear(content string) bool {
+	return codexLiveComposer(content) && !codexApprovalOverlayVisible(content)
+}
+
+// codexApprovalRequestKey names a request by what Codex draws for it: the
+// request text from the header down to the menu and the option labels, with
+// all whitespace removed. Where it sits on screen (scrolling, redraw) and how
+// it wraps (a resize) do not change it. It only decides whether the verify
+// loop sees another request, so two requests that differ only in whitespace
+// read as the same pending one, which leaves the answer unconfirmed (safe).
+func codexApprovalRequestKey(prompt *codexApprovalPrompt) string {
+	var b strings.Builder
+	b.WriteString(prompt.request)
+	for _, option := range prompt.options {
+		b.WriteString(strconv.Itoa(option.number) + "." + option.label)
+	}
+	return strings.Join(strings.Fields(b.String()), "")
+}
+
+// parseCodexApprovalCapture is detectCodexApprovalPrompt plus the request
+// text the web card shows (codexApprovalRequest).
+func parseCodexApprovalCapture(content string) *codexApprovalPrompt {
+	prompt := detectCodexApprovalPrompt(content)
+	if prompt != nil {
+		prompt.request, prompt.display, prompt.answerable = codexApprovalRequest(strings.Split(content, "\n"), prompt.menuStart, prompt.options)
+	}
+	return prompt
 }
 
 // codexApprovalFooterPattern matches the hint row Codex draws right under the
@@ -287,7 +465,9 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	fingerprintLines := make([]string, 0, lastOptionLine+1)
 	for i := 0; i <= lastOptionLine; i++ {
 		line := lines[i]
-		if rest, ok := strings.CutPrefix(line, "›"); ok {
+		// Only a menu row's cursor is blanked: a "›" in column 0 above the
+		// menu is history ("› your message") and stays as drawn.
+		if rest, ok := strings.CutPrefix(line, "›"); ok && i >= menuStart {
 			line = " " + rest
 		}
 		fingerprintLines = append(fingerprintLines, strings.TrimRight(line, " \t"))
@@ -296,6 +476,7 @@ func detectCodexApprovalPrompt(content string) *codexApprovalPrompt {
 	return &codexApprovalPrompt{
 		fingerprint: strings.Join(fingerprintLines, "\n"),
 		options:     options,
+		menuStart:   menuStart,
 	}
 }
 

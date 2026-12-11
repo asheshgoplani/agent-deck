@@ -671,7 +671,11 @@ func (i *Instance) Substate() Substate {
 	if tmuxSess == nil {
 		return SubstateNone
 	}
-	sub, liveSpinner := tmuxSess.GetSubstateWithLiveSpinner()
+	ev := tmuxSess.GetSubstateEvidence()
+	sub, liveSpinner := ev.Substate, ev.LiveSpinner
+	// Codex: the pane cannot tell a finished turn from an idle composer, the
+	// rollout can (#3483). Only a bare, empty composer is refined.
+	sub = i.codexIdleSubstate(sub, ev.CodexAtComposer && codexComposerEmpty(ev.CodexRaw))
 	// The substate capture can be newer than the waiting-hook probe. Use its
 	// narrow current-composer cue, never generic running text in scrollback.
 	if sub == SubstateRunning && liveSpinner {
@@ -1012,10 +1016,17 @@ func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
 // (attach, embedded focus, notification switch) and records the visit time in
 // memory, matching the time SetAcknowledged stores in SQLite.
 func (i *Instance) AcknowledgeVisit() {
+	i.AcknowledgeVisitAt(time.Now())
+}
+
+// AcknowledgeVisitAt is AcknowledgeVisit for a visit observed at at, a
+// little before this call (a web visit, #3472): a Stop received after at
+// stays unseen.
+func (i *Instance) AcknowledgeVisitAt(at time.Time) {
 	if ts := i.GetTmuxSession(); ts != nil {
 		ts.Acknowledge()
 	}
-	i.noteVisit(time.Now())
+	i.noteVisit(at)
 }
 
 // noteVisit moves the in-memory visit time forward to at. It never moves it

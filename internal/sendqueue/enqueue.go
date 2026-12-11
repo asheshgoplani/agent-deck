@@ -112,6 +112,30 @@ func EnqueueOnce(profile, dir string, s Send, now time.Time) (_ *Record, created
 	return rec, true, nil
 }
 
+// LookupKey returns the record queued under key while it is kept, or nil
+// when there is none. It writes nothing; EnqueueOnce stays the only way to
+// claim a key, so two callers racing past a nil here still queue once.
+func LookupKey(dir, key string) (*Record, error) {
+	b, err := os.ReadFile(KeyPath(dir, key))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec, err := Load(dir, strings.TrimSpace(string(b)))
+	if errors.Is(err, ErrUnknown) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sendqueue: read the record queued under key %q: %w", key, err)
+	}
+	if rec.Key != key {
+		return nil, nil
+	}
+	return rec, nil
+}
+
 // KeyPath is the file naming the record queued under key.
 func KeyPath(dir, key string) string {
 	sum := sha256.Sum256([]byte(key))

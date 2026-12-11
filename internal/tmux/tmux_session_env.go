@@ -55,57 +55,13 @@ func ReconnectSession(tmuxName, displayName, workDir, command string) *Session {
 	return sess
 }
 
-// ReconnectSessionWithStatus creates a Session with pre-initialized state based on previous status
-// This restores the exact status state across app restarts:
-//   - "idle" (gray): acknowledged=true, cooldown expired
-//   - "waiting" (yellow): acknowledged=false, cooldown expired
-//   - "active" (green): will be recalculated based on actual content changes
-func ReconnectSessionWithStatus(tmuxName, displayName, workDir, command string, previousStatus string) *Session {
-	sess := ReconnectSession(tmuxName, displayName, workDir, command)
-
-	switch previousStatus {
-	case "error":
-		// "error" is shared by startup timeouts and live tool failures (auth,
-		// connection, unavailable model). Do not make that lossy persisted value
-		// terminal. GetStatus reclassifies current pane content; the distinctive
-		// timeout hold remains recoverable because a reconnected session has no
-		// fresh startup generation.
-		sess.lastStableStatus = "error"
-
-	case "idle":
-		// Session was acknowledged (user saw it) - restore as GRAY
-		sess.stateTracker = &StateTracker{
-			lastHash:       "",                                // Will be set on first GetStatus
-			lastChangeTime: time.Now().Add(-10 * time.Second), // Cooldown expired
-			acknowledged:   true,
-		}
-		sess.lastStableStatus = "idle"
-
-	case "waiting", "active":
-		// Session needs attention - restore as YELLOW
-		// Active sessions will show green when content changes
-		sess.stateTracker = &StateTracker{
-			lastHash:       "",                                // Will be set on first GetStatus
-			lastChangeTime: time.Now().Add(-10 * time.Second), // Cooldown expired
-			acknowledged:   false,
-		}
-		sess.lastStableStatus = "waiting"
-
-	default:
-		// Unknown status - default to waiting
-		sess.lastStableStatus = "waiting"
-	}
-
-	return sess
-}
-
 // ReconnectSessionLazy creates a Session object without running any tmux configuration.
 // PERFORMANCE: This is used during TUI startup to avoid subprocess overhead.
 // Non-essential configuration (EnableMouseMode, ConfigureStatusBar)
 // is deferred until first user interaction via EnsureConfigured().
 //
 // Use this for bulk session loading where immediate configuration is not needed.
-// For sessions that need immediate configuration, use ReconnectSession or ReconnectSessionWithStatus.
+// For sessions that need immediate configuration, use ReconnectSession.
 func ReconnectSessionLazy(tmuxName, displayName, workDir, command string, previousStatus string) *Session {
 	sess := &Session{
 		Name:                  tmuxName,
@@ -125,8 +81,8 @@ func ReconnectSessionLazy(tmuxName, displayName, workDir, command string, previo
 	// Restore state tracker based on previous status (without running tmux commands)
 	switch previousStatus {
 	case "error":
-		// See ReconnectSessionWithStatus: generic persisted errors must remain
-		// recoverable from the pane's current content.
+		// Generic persisted errors must remain recoverable from the pane's
+		// current content.
 		sess.lastStableStatus = "error"
 
 	case "idle":

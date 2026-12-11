@@ -85,10 +85,6 @@ type OutcomeRules struct {
 // IsNoise reports whether a Claude record type is distill.py noise.
 func (r *Rules) IsNoise(recordType string) bool { return r.noise[recordType] }
 
-// RulesJSON returns the embedded rules.json bytes (for the drift test and
-// for `recall status --json`).
-func RulesJSON() []byte { return rulesJSON }
-
 var rules = mustRules()
 
 // Current returns the embedded rules.

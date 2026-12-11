@@ -225,12 +225,6 @@ func openNoFollow(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
-// parseAuthorizedKeys parses data without a digest key: option values are
-// not in the tokens.
-func parseAuthorizedKeys(data []byte, display string) []Signal {
-	return mergeAuthorizedKeys(nil, map[string]*keyState{}, data, display, nil)
-}
-
 // keyState is what the lines seen so far say about one key.
 type keyState struct {
 	pos int // index in signals
@@ -367,15 +361,11 @@ func (st *keyState) forcedCommand() *bool {
 	return &v
 }
 
-// mergeAuthorizedKeys appends one signal per new fingerprint in data;
-// index tracks each fingerprint's signal, forced-command state and option
-// lines. digestKey keys the option-value digests (nil: no values).
-func mergeAuthorizedKeys(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte) []Signal {
-	return mergeAuthorizedKeysFile(signals, index, data, display, digestKey, false)
-}
-
-// mergeAuthorizedKeysFile is mergeAuthorizedKeys for one file; skippable
-// (a file sshd with StrictModes may refuse) makes every line uncertain.
+// mergeAuthorizedKeysFile appends one signal per new fingerprint in one
+// file's data; index tracks each fingerprint's signal, forced-command state
+// and option lines. digestKey keys the option-value digests (nil: no
+// values). skippable (a file sshd with StrictModes may refuse) makes every
+// line uncertain.
 func mergeAuthorizedKeysFile(signals []Signal, index map[string]*keyState, data []byte, display string, digestKey []byte, skippable bool) []Signal {
 	for _, raw := range strings.Split(string(data), "\n") {
 		// sshd skips space and tab, then a comment or an empty line.

@@ -46,12 +46,6 @@ var ErrBadInstanceID = errors.New("invalid instance id for an ownership receipt"
 // cycle. The session layer wires the real one in; see ownershipStoreAt.
 type LockFunc func(path string) (release func(), err error)
 
-// NoCrossProcessLock is an explicit opt-out, for single-process tests that
-// document why they do not need cross-process serialization. It is a named,
-// greppable function rather than a nil default: a store that silently skips its
-// lock is the failure this whole file exists to prevent.
-func NoCrossProcessLock(string) (func(), error) { return func() {}, nil }
-
 // Store persists receipts as one file per instance.
 //
 // A file, not a row: the receipt has to be readable and writable by a different
@@ -71,7 +65,7 @@ type Store struct {
 // NewStore returns a store rooted at dir, serialized by lock.
 func NewStore(dir string, lock LockFunc) *Store {
 	if lock == nil {
-		panic("procowner: NewStore needs a lock; pass NoCrossProcessLock to opt out")
+		panic("procowner: NewStore needs a lock; single-process tests opt out with NoCrossProcessLock")
 	}
 	return &Store{dir: dir, lock: lock}
 }

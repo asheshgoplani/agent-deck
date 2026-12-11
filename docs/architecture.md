@@ -25,7 +25,7 @@ different subcommand.
                         v                           v
           per-profile state.db (SQLite)       tmux server(s)  <-- the session substrate
           hooks/, inboxes/, bus/, comms/      agentdeck_* sessions running claude,
-                        ^                     codex, gemini, opencode, pi, shell, kimi...
+                        ^                     codex, gemini, opencode, pi, shell, kimi, devin...
                         |                           |
           +-------------+--------------+            | harness hooks run
           | notify-daemon              |            v `agent-deck hook-handler`
@@ -145,6 +145,7 @@ packages. Packages marked *(test-only)* are not linked into the binary.
 | `procfd`, `procowner` | Open files of a process; durable process-ownership receipts |
 | `quota` | Subscription allowance left, from the provider's numbers (`limits`) |
 | `recall` (+ `cards`, `classify`, `enrich`, `ingest`, `mcp`, `query`, `reader`, `store`) | recall.db: cross-harness conversation index, its readers, writer, query side and MCP server (docs/recall.md) |
+| `remotechat` | Chat mode for remote sessions (#3404): per remote/profile/session drafts, an outbox of message intents with an atomic claim, and a cache of the remote's recall rows |
 | `safego`, `safeio` | Panic-safe goroutines; never-lose-user-data file primitives |
 | `sandboxguard` | Stops a test from resolving a path in the real home |
 | `selfheal` | Deterministic self-heal policy |
@@ -204,6 +205,7 @@ and no marker legacy wins (WARN; run `migrate-paths`).
 |---|---|---|
 | Sessions, groups, watchers, costs, triggers | `D/profiles/<profile>/state.db` (SQLite, WAL) | `session.GetDBPathForProfile`, `internal/statedb`, docs/internal/state-db-schema.md |
 | Send queue | `D/profiles/<profile>/sendqueue/` | `internal/sendqueue` |
+| Remote chats (drafts, outbox, row cache) | `D/profiles/<profile>/remotechat/<remote>/<remote profile>/<session>/` | `internal/remotechat` |
 | User config | `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/agent-deck/`), or `~/.agent-deck/config.toml` if only that exists | `session.GetUserConfigPath`, `internal/session/userconfig.go` |
 | Global profile config | `config.json` beside config.toml, same rule | `session.GetConfigPath` |
 | Hook status | `D/hooks/<instance-id>.json` | `session.GetHooksDir` |
@@ -238,7 +240,7 @@ Tests must never resolve any of these under a real home: `agentpaths` and
 | Add a flag to a command | The command's `flag.NewFlagSet`: in `cmd/agent-deck/<name>_cmd.go` (`session_cmd.go` dispatches `session ...`; the subcommands are in `session_*_cmd.go`), or in `main.go` for `add`/`list`/`remove`/`rename`/`status`/`update`/`uninstall` (grep `flag.NewFlagSet("<name>"`). For a new top-level command, also the `switch` and `commandRegistry` in `main.go`, `printHelp` (`main.go`), `completionTree` (`completion_cmd.go`), `telemetry_features.go` |
 | Add a config key | The struct with the `toml:"..."` tag in `internal/session/userconfig.go`; `agent-deck config schema` lists settable keys (`cmd/agent-deck/config_cmd.go`); user docs in `skills/agent-deck/references/config-reference.md` |
 | Add a tool/harness | `builtinTools()` in `internal/session/builtins.go` (name, detection), `internal/harness/table.go` (install facts), command building in `internal/session/instance_cmd_build.go`, status patterns in `internal/tmux` (`patterns.go`, `frame_classify.go`), hooks installer if it has hooks (`internal/session/*_hooks.go`, `cmd/agent-deck/*_hooks_cmd.go`), transcript reader in `internal/recall/reader` |
-| Change status detection | docs/status-detection.md first. Pane layer: `Session.GetStatus` in `internal/tmux/tmux_status.go`, `tmux.ClassifyPaneFrame`; instance layer: `Instance.updateStatus` in `internal/session/instance.go`; hook layer: `cmd/agent-deck/hook_handler.go`, `internal/sessionstatus`. Golden corpus: `internal/tmux/testdata/status_corpus` |
+| Change status detection | docs/status-detection.md first. Pane layer: `Session.GetStatus` in `internal/tmux/tmux_status.go` (test oracle: the test-only `ClassifyPaneFrame`); instance layer: `Instance.updateStatus` in `internal/session/instance.go`; hook layer: `cmd/agent-deck/hook_handler.go`, `internal/sessionstatus`. Golden corpus: `internal/tmux/testdata/status_corpus` |
 | Add or change a TUI key | `internal/ui/hotkeys.go` (action names, user rebinding via `[hotkeys]`), `Home.handleMainKey` in `internal/ui/home.go`, help overlay in `internal/ui/help.go` |
 | Add a web endpoint | Core routes in `NewServer` in `internal/web/server.go`; feature routes register from `handlers_<feature>.go` via `registerFeatureRoutes` (`routes.go`). Mutations go through `SessionMutator` (`internal/menudata/mutator.go`, aliased in `internal/web`) and `ui.WebMutator` |
 | Change remote behaviour | `internal/session/ssh.go`, `internal/session/remote_channel.go` and the other `remote_*.go`; CLI side `cmd/agent-deck/remote_cmd.go`, `remote_agent_cmd.go`, `remote_exec.go`; TUI side `internal/ui/remote_*.go` |
