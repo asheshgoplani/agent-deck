@@ -232,6 +232,8 @@ func ToolColor(tool string) lipgloss.Color {
 		return ColorYellow // Gold for Hermes Agent
 	case "deepseek":
 		return ColorCyan // DeepSeek Harness
+	case "devin":
+		return ColorPurple // Devin CLI
 	case "pi":
 		return ColorAccent
 	case "omp":

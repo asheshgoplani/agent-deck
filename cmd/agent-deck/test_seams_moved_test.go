@@ -232,7 +232,8 @@ func buildWebServer(profile string, args []string, menuData web.MenuDataLoader, 
 		}
 		return nil, err
 	}
-	return buildWebServerFromOptions(profile, options, menuData, mutator)
+	server, _, err := buildWebServerFromOptions(profile, options, menuData, mutator)
+	return server, err
 }
 
 // Moved from cmd/agent-deck/update_cli.go.
