@@ -21,9 +21,28 @@ import (
 // It supports both the legacy 6-field list-panes format and the 7-field
 // format that includes #{window_activity}.
 const fakeTmux3419 = `#!/bin/sh
-printf '%s\n' "$*" >> "$ISSUE3419_FIXTURE/calls"
+if [ -z "$ISSUE3419_SEGMENT" ]; then
+	printf '%s\n' "$*" >> "$ISSUE3419_FIXTURE/calls"
+fi
 if [ "$1" = -u ]; then shift; fi
 if [ "$1" = -L ] || [ "$1" = -S ]; then shift 2; fi
+# A command sequence ("a ; b ; c") runs each command in turn, as tmux does.
+# The fixture's arguments carry no spaces, so word splitting is safe here.
+case " $* " in
+*" ; "*)
+	seg=""
+	for a in "$@"; do
+		if [ "$a" = ";" ]; then
+			ISSUE3419_SEGMENT=1 "$0" $seg || exit 1
+			seg=""
+		else
+			seg="$seg $a"
+		fi
+	done
+	if [ -n "$seg" ]; then ISSUE3419_SEGMENT=1 "$0" $seg || exit 1; fi
+	exit 0
+	;;
+esac
 sub="$1"
 shift
 case "$sub" in
@@ -68,7 +87,11 @@ show-environment)
 	printf 'CLAUDE_SESSION_ID=claude-env-1\n'
 	;;
 display-message)
-	printf '1700000000\n'
+	if [ "$1" = -p ] && [ $# -eq 2 ]; then
+		printf '%s\n' "$2"
+	else
+		printf '1700000000\n'
+	fi
 	;;
 *)
 	exit 0
@@ -541,9 +564,12 @@ func TestIssue3419_57SessionsSteadyStateTmuxLaunches(t *testing.T) {
 	}
 
 	calls := f.readCalls(t)
-	var listWindows, listPanes, captures, showEnv int
+	var batched, listWindows, listPanes, captures, showEnv int
 	for _, c := range calls {
 		switch {
+		case strings.Contains(c, " ; "):
+			// One client listing windows, panes and clients together.
+			batched++
 		case strings.Contains(c, "list-windows"):
 			listWindows++
 		case strings.Contains(c, "list-panes"):
@@ -555,11 +581,20 @@ func TestIssue3419_57SessionsSteadyStateTmuxLaunches(t *testing.T) {
 		}
 	}
 	launchesPerSec := float64(len(calls)) / float64(steadyTicks)
-	t.Logf("57 sessions over %ds steady state: total=%d (%.2f/s) [list-windows=%d list-panes=%d capture-pane=%d show-env=%d]",
-		steadyTicks, len(calls), launchesPerSec, listWindows, listPanes, captures, showEnv)
+	t.Logf("57 sessions over %ds steady state: total=%d (%.2f/s) [batched=%d list-windows=%d list-panes=%d capture-pane=%d show-env=%d]",
+		steadyTicks, len(calls), launchesPerSec, batched, listWindows, listPanes, captures, showEnv)
 
-	if listWindows > 0 {
-		t.Errorf("expected batched list-panes -a with 0 list-windows calls, got %d", listWindows)
+	if listWindows > 0 || listPanes > 0 {
+		t.Errorf("expected only batched listings, got %d list-windows and %d list-panes clients of their own", listWindows, listPanes)
+	}
+	// One batched listing per menu pass at most, each listing panes.
+	if batched > steadyTicks {
+		t.Errorf("batched listings = %d over %d passes, want at most one per pass", batched, steadyTicks)
+	}
+	for _, c := range calls {
+		if strings.Contains(c, " ; ") && !strings.Contains(c, "list-panes -a") {
+			t.Errorf("batched listing without list-panes -a: %s", c)
+		}
 	}
 	if captures > 0 {
 		t.Errorf("expected 0 capture-pane calls while no pane activity changed, got %d", captures)

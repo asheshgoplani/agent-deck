@@ -1938,7 +1938,7 @@ Examples:
 Usage: agent-deck harness list [--json]
        agent-deck harness status <name> [--json]
 
-Registered harnesses (antigravity, claude, codex, gemini, hermes, kimi, opencode, pi) with:
+Registered harnesses (antigravity, claude, codex, devin, gemini, hermes, kimi, opencode, pi) with:
 installed, path, version, logged_in, accounts, hooks_installed, last_used, sessions,
 state (ready | not_logged_in | not_installed | limit_reached) and the official
 install_command, login_command and docs_url from the core table (internal/harness),

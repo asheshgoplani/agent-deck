@@ -20,14 +20,22 @@ import (
 //
 // The command line is read only to EXCLUDE a member. It can turn "owned" into
 // "shared" and nothing else, so it never widens what may be signalled, and a
-// snapshot that cannot be read leaves every verdict exactly as before. The argv
-// is matched in memory and never stored or printed: command lines can carry
-// secrets.
+// snapshot that cannot be read leaves every verdict exactly as before. A row
+// whose argv could not be read at all (ArgsUnknown) is not silently treated as
+// "not a service": the member is reported as unknown instead, because an
+// unproven shared service must never be signalled. The argv is matched in
+// memory and never stored or printed: command lines can carry secrets.
 
 // ProcCommand is one row of a command-line snapshot.
 type ProcCommand struct {
 	PPID int
 	Args []string
+	// ArgsUnknown means the row's argv could not be read (the task was in
+	// uninterruptible sleep, or the whole scan timed out). It is NOT the same
+	// as "argv is empty": an unknown argv can still be the host-wide OpenCode
+	// service, so a member whose ancestry walk crosses this row must be left
+	// unsignalled rather than treated as owned.
+	ArgsUnknown bool
 }
 
 // CommandReader is implemented by providers that can read live command lines.
@@ -64,10 +72,15 @@ func isOpenCodeSharedService(args []string) bool {
 // non-leader member whose live process is a host-wide shared service or runs
 // under one. The walk goes up from the member and stops at the receipt's
 // leader: what runs above the session never exempts the session's own tree.
-func sharedServiceMembers(p Prober, r *Receipt, members []Member) map[string]string {
+//
+// A walk that crosses a row with an unknown argv returns the member in the
+// second map instead. An unknown argv could be `opencode serve --service`, and
+// the consequence of guessing wrong is signalling a host-wide service, so the
+// caller must leave that member alone and report it as unknown.
+func sharedServiceMembers(p Prober, r *Receipt, members []Member) (shared, unknown map[string]string) {
 	reader, ok := p.(CommandReader)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	var candidates []Member
 	for _, m := range members {
@@ -76,13 +89,24 @@ func sharedServiceMembers(p Prober, r *Receipt, members []Member) map[string]str
 		}
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, nil
 	}
 	table, err := reader.Commands()
 	if err != nil {
-		return nil
+		// A failed scan (timeout, or another scan already in flight) is NOT
+		// "there are no shared services": it is "argv unknown for every
+		// candidate". Returning no exemptions here made Reap treat a host-wide
+		// OpenCode service, and everything under it, as owned — exactly the
+		// situation the scan deadline exists for.
+		unknown = make(map[string]string, len(candidates))
+		reason := fmt.Sprintf(
+			"command-line scan failed (%v); ancestry cannot be classified, so nothing under it is treated as owned", err)
+		for _, m := range candidates {
+			unknown[m.Key()] = reason
+		}
+		return nil, unknown
 	}
-	out := map[string]string{}
+	shared = map[string]string{}
 	for _, m := range candidates {
 		pid := m.PID
 		for hop := 0; hop < maxSharedServiceHops; hop++ {
@@ -93,14 +117,23 @@ func sharedServiceMembers(p Prober, r *Receipt, members []Member) map[string]str
 			if !found {
 				break
 			}
+			if row.ArgsUnknown {
+				if unknown == nil {
+					unknown = map[string]string{}
+				}
+				unknown[m.Key()] = fmt.Sprintf(
+					"command line for pid %d could not be read (uninterruptible sleep); ancestry cannot be classified, so nothing under it is treated as owned",
+					pid)
+				break
+			}
 			if isOpenCodeSharedService(row.Args) {
-				out[m.Key()] = sharedServiceDetail(m.PID, pid)
+				shared[m.Key()] = sharedServiceDetail(m.PID, pid)
 				break
 			}
 			pid = row.PPID
 		}
 	}
-	return out
+	return shared, unknown
 }
 
 func sharedServiceDetail(memberPID, servicePID int) string {

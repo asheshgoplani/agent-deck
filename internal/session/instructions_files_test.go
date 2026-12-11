@@ -115,7 +115,7 @@ func TestInstructionsFiles_SectionAndSafetyRules(t *testing.T) {
 
 	// The written identity file (what claude, pi, gemini, opencode, copilot and
 	// env-only tools read) carries exactly that text, for every harness.
-	for _, tool := range []string{"claude", "pi", "omp", "gemini", "opencode", "copilot", "hermes", "cursor", "crush", "shell"} {
+	for _, tool := range []string{"claude", "pi", "omp", "gemini", "opencode", "copilot", "hermes", "cursor", "crush", "devin", "shell"} {
 		ti := identityTestInstance(tool)
 		ti.InstructionsFiles = []string{role}
 		_, file, ok := ti.ensureIdentityFile()
