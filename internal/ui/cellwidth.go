@@ -539,3 +539,13 @@ func escapeSequenceLen(s string) int {
 		return 2
 	}
 }
+
+// dialogHeaderWithHint is a dialog's title row with its key hint pushed to
+// the right so the hint ends at width, the column where the dashed divider
+// under the title ends. A fixed pad only lines up at one dialog width, and
+// dialogs scale with the terminal (#3494). At least two spaces separate the
+// title from the hint.
+func dialogHeaderWithHint(title, hint string, width int) string {
+	pad := max(width-cellWidth(title)-cellWidth(hint), 2)
+	return title + strings.Repeat(" ", pad) + hint
+}

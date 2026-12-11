@@ -1042,8 +1042,7 @@ func (s *SettingsPanel) View() string {
 	var content strings.Builder
 
 	// Title
-	content.WriteString(titleStyle.Render("Settings"))
-	content.WriteString(dimStyle.Render("                                    [Esc] Close"))
+	content.WriteString(dialogHeaderWithHint(titleStyle.Render("Settings"), dimStyle.Render("[Esc] Close"), dialogWidth-4))
 	content.WriteString("\n")
 	content.WriteString(strings.Repeat("-", dialogWidth-4))
 	content.WriteString("\n\n")

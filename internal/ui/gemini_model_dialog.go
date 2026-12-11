@@ -171,8 +171,7 @@ func (d *GeminiModelDialog) View() string {
 	var content strings.Builder
 
 	// Title
-	content.WriteString(titleStyle.Render("Select Gemini Model"))
-	content.WriteString(dimStyle.Render("            [Esc] Cancel"))
+	content.WriteString(dialogHeaderWithHint(titleStyle.Render("Select Gemini Model"), dimStyle.Render("[Esc] Cancel"), dialogWidth-4))
 	content.WriteString("\n")
 	content.WriteString(strings.Repeat("-", dialogWidth-4))
 	content.WriteString("\n\n")
