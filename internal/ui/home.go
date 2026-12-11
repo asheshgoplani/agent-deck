@@ -7547,11 +7547,17 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 			}
 		}
 		h.isAttaching.Store(true)
+		opts, stopPasteHint := h.windowAttachOptions(tmuxSess, parentInst.Tool)
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
 			windowIndex: item.WindowIndex,
-			detachByte:  h.detachByte(),
-			onExit:      func() { h.isAttaching.Store(false) },
+			detachByte:  opts.DetachByte,
+			opts:        opts,
+			hasOpts:     true,
+			onExit: func() {
+				stopPasteHint()
+				h.isAttaching.Store(false)
+			},
 		}, func(err error) tea.Msg {
 			h.isAttaching.Store(false)
 			parentInst.MarkAccessed()
@@ -8514,11 +8520,30 @@ func remoteCreateOutcomeMsg(remoteName string, opts session.RemoteAddOptions, cr
 	}}
 }
 
+// windowAttachOptions builds the AttachOptions for attaching to a specific
+// tmux window, wiring the SSH paste hint and client-pid pane capture so window
+// attaches match attachSession.
+func (h *Home) windowAttachOptions(tmuxSess *tmux.Session, tool string) (tmux.AttachOptions, func()) {
+	opts := tmux.AttachOptions{DetachByte: h.detachByte()}
+	var clientPID atomic.Int64
+	opts.OnClientStarted = func(pid int) {
+		clientPID.Store(int64(pid))
+	}
+	return withSSHPasteHint(opts, tool,
+		func() string {
+			pane, _ := tmuxSess.CaptureClientPane(context.Background(), int(clientPID.Load()))
+			return pane
+		},
+		func(msg string) { tmux.ShowAttachNotice(msg) })
+}
+
 // attachWindowCmd implements tea.ExecCommand for attaching to a specific tmux window
 type attachWindowCmd struct {
 	session     *tmux.Session
 	windowIndex int
 	detachByte  byte
+	opts        tmux.AttachOptions
+	hasOpts     bool
 	// onExit: same contract as attachCmd.onExit (#1753).
 	onExit func()
 }
@@ -8528,6 +8553,10 @@ func (a attachWindowCmd) Run() error {
 		defer a.onExit()
 	}
 	ctx := context.Background()
+	if a.hasOpts {
+		_, err := a.session.AttachWindowWithOptions(ctx, a.windowIndex, a.opts)
+		return err
+	}
 	return a.session.AttachWindow(ctx, a.windowIndex, a.detachByte)
 }
 
