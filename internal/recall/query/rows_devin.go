@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 	"time"
 
@@ -452,10 +453,20 @@ func followDevinRows(ctx context.Context, src RowsSource, after string, poll tim
 		return err
 	}
 	defer r.close()
+	// The reader keeps one connection, which keeps reading a store that was
+	// removed or replaced. Check the path still names the file it opened, as
+	// the line-based follow does.
+	opened, err := os.Stat(src.Path)
+	if err != nil {
+		return resync("source_missing")
+	}
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	checked := int64(-1)
 	for {
+		if info, err := os.Stat(src.Path); err != nil || !os.SameFile(info, opened) {
+			return resync("source_replaced")
+		}
 		chain, err := r.chain(ctx)
 		var frames []RowFrame
 		if err == nil {

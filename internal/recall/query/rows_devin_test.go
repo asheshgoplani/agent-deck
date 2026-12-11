@@ -411,6 +411,66 @@ func TestRowsFollowDevinResync(t *testing.T) {
 	}
 }
 
+// A follow keeps one connection to sessions.db, which would keep reading a
+// store that was removed or replaced. Either way the follow answers
+// resync_required instead of going quiet.
+func TestRowsFollowDevinStoreGone(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, src RowsSource)
+	}{
+		{"removed", func(t *testing.T, src RowsSource) { removeDevinStore(t, src.Path) }},
+		{"replaced", func(t *testing.T, src RowsSource) {
+			other := devinStore(t)
+			removeDevinStore(t, src.Path)
+			if err := os.Rename(other.Path, src.Path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := devinStore(t)
+			after := readDevin(t, src, RowsOptions{}).ThroughCursor
+			frames := make(chan RowFrame, 16)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- FollowRows(ctx, src, after, 10*time.Millisecond, nil, nil, func(f RowFrame) error { frames <- f; return nil })
+			}()
+			time.Sleep(50 * time.Millisecond)
+			tc.change(t, src)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("FollowRows: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				cancel()
+				<-done
+				t.Fatal("follow kept running on a store that is gone")
+			}
+			close(frames)
+			var last RowFrame
+			for f := range frames {
+				last = f
+			}
+			if last.Frame != "resync_required" || last.Reason != "source_replaced" {
+				t.Fatalf("last frame = %+v, want resync_required source_replaced", last)
+			}
+		})
+	}
+}
+
+func removeDevinStore(t *testing.T, path string) {
+	t.Helper()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDevinToolKind(t *testing.T) {
 	tests := []struct{ name, state, want string }{
 		{"exec", "execute", "bash"},
