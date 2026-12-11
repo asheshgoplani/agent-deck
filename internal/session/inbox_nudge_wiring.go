@@ -143,7 +143,14 @@ func parentIsNudgeableIdle(parent *Instance, targetKind string) bool {
 	if parent == nil || !isWakeTarget(parent, targetKind) {
 		return false
 	}
-	if refreshStatusBounded(parent, statusProbeBudget) {
+	return parentPaneIdle(parent)
+}
+
+// parentPaneIdle re-probes parent's status under the probe budget and
+// reports whether it is idle or waiting (not mid-turn). A probe that
+// overruns the budget counts as not idle.
+func parentPaneIdle(parent *Instance) bool {
+	if parent == nil || refreshStatusBounded(parent, statusProbeBudget) {
 		return false
 	}
 	switch parent.Status {
@@ -233,34 +240,28 @@ func sendWakeNudge(parent *Instance, profile, message string) error {
 // dispatch is the wiring's own sendWakeNudge: its doorbells are counted on
 // this wiring, so its notifier's Flush waits for them and for no one else's.
 func (w *wakeNudgeWiring) dispatch(parent *Instance, profile, message string) error {
-	return wakeDispatch(&w.legs, parent, profile, message)
+	return wakeDispatchVia(&w.legs, w.nudger, parent, profile, message)
 }
 
 // wakeNeedsInputPrompt reports whether a typed wake into target is sent with
-// --require-input-prompt (issue #3131): a Claude-compatible session that is
-// not a conductor. Those are ordinary sessions (a reply target, a parent
-// woken by a kickoff reply or [inbox] wake_parents), often the one a person
-// is working in, and the idle gate admits StatusWaiting, which also covers a
-// pane sitting at a permission dialog or a picker. The guard refuses an open
-// menu before any key is typed; the record still drains at the next turn.
-// Every wake into a Codex-compatible pane, a conductor's included, also
-// carries the guard (issue #3165): it refuses an open Codex approval and a
-// pane without an idle prompt, so a wake line never answers an approval.
+// --require-input-prompt: every Claude- or Codex-compatible session, a
+// conductor included (issues #3131, #3165). The idle gate admits
+// StatusWaiting, which also covers a pane sitting at a permission dialog or a
+// picker, and the Enter of an unguarded wake line answers it. The guard
+// refuses an open menu or approval, and a pane without an input prompt,
+// before any key is typed; the record stays in the inbox for a later drain.
 // It is deliberately wider than isWakeableCodexTool: a custom Codex-compatible
-// conductor is woken as a conductor (as before this change), and the guard
-// refuses an open menu or approval there. A half-written message in that
-// conductor's input box is protected by the composer-draft guard, which reads
-// every Codex-compatible tool's composer (composerDraftReaderFor).
-// Claude conductor wakes, and the typed fallback for other harnesses (a pi
-// doorbell with no extension listening), keep the send they always had.
+// conductor is woken as a conductor and still gets the guard. A half-written
+// message in an input box is protected by the composer-draft guard
+// (composerDraftReaderFor). Any other harness (a pi doorbell fallback with no
+// extension listening, a Hermes or other non-Claude, non-Codex conductor)
+// keeps an unguarded send: the guard cannot read their prompts, so a wake's
+// Enter can reach a dialog there. A refused wake is retried (runWakeRetry).
 func wakeNeedsInputPrompt(target *Instance) bool {
 	if target == nil {
 		return false
 	}
-	if IsCodexCompatible(target.Tool) && !IsClaudeCompatible(target.Tool) {
-		return true
-	}
-	return IsClaudeCompatible(target.Tool) && !isConductorSession(target)
+	return IsClaudeCompatible(target.Tool) || IsCodexCompatible(target.Tool)
 }
 
 // sendWakeNudgeTyped types one wake line into target's pane through the
@@ -320,6 +321,23 @@ var wakeNudgeExec = func(ctx context.Context, bin string, args ...string) error 
 // wake line: the Comms Ledger records it as a wake, never as a send. An
 // environment variable, not a flag, so an older binary simply ignores it.
 const MachineSendEnv = "AGENTDECK_SEND_MACHINE"
+
+// UnattendedSendEnv marks a `session send` agent-deck runs on a timer with
+// nobody watching: the conductor heartbeat (script and bridge) and the
+// standing-order timer. Their --require-input-prompt guard then covers only
+// the typed leg, as a wake's does (#3389): with send_transport = "auto" they
+// take Claude's messaging socket, which never reaches the input box or a
+// dialog, and only a typed fallback is guarded. They are still recorded as
+// sends. An environment variable, so an older binary simply ignores it.
+const UnattendedSendEnv = "AGENTDECK_SEND_UNATTENDED"
+
+// WakeRefusedExitCode is the exit status of a wake send (MachineSendEnv)
+// refused before any key reached the pane: an open menu or dialog, no input
+// prompt, a draft in the input box, or another sender holding the target.
+// Only this status starts the wake retry (runWakeRetry); a send that may
+// have typed (a timeout, typed-not-submitted, no evidence) is not retried,
+// so a submitted line is never typed twice.
+const WakeRefusedExitCode = 3
 
 // sendWakeNudgeNoWait shells out to `agent-deck [-p profile] session send <ref>
 // <msg> --no-wait -q`. --no-wait keeps it fire-and-forget: it neither blocks for

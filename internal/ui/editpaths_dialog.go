@@ -249,7 +249,7 @@ func (d *EditPathsDialog) Update(msg tea.Msg) (*EditPathsDialog, tea.Cmd) {
 			}
 			return d, nil
 
-		case "ctrl+w":
+		case "ctrl+w", "alt+backspace":
 			// Path-aware backward word delete; default bubbles behaviour
 			// wipes the whole field for spaceless paths. Issue #896.
 			deleteWordBackwardPath(&d.pathInput)

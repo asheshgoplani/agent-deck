@@ -401,6 +401,19 @@ func (d *ReportDialog) Update(msg tea.KeyMsg) (*ReportDialog, tea.Cmd) {
 }
 
 func (d *ReportDialog) updateForm(msg tea.KeyMsg) (*ReportDialog, tea.Cmd) {
+	if isShiftEnterKey(msg) {
+		// A line break in the multi-line fields, like Ctrl+J; the title and
+		// kind rows take no line break, so it is dropped there.
+		switch d.focus {
+		case reportFieldWhat:
+			d.what.InsertString("\n")
+		case reportFieldExpected:
+			d.expected.InsertString("\n")
+		case reportFieldSteps:
+			d.steps.InsertString("\n")
+		}
+		return d, nil
+	}
 	key := msg.String()
 	switch key {
 	case "tab", "down":

@@ -1,6 +1,8 @@
 package tmux
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -285,7 +287,7 @@ func DetachClientsOnSockets(sockets ...string) (bool, error) {
 		for _, c := range attachedClientNames(socket) {
 			// Bounded — see tmuxMutationTimeout. Same shape as the switch sweep
 			// above: per-client, and a timeout degrades to detached=false.
-			if err := runBoundedMutation(socket, "detach-client", "-c", c); err != nil {
+			if err := detachClientNamed(socket, c); err != nil {
 				if firstErr == nil {
 					firstErr = err
 				}
@@ -313,11 +315,52 @@ func DetachClientByPID(socket string, pid int) (bool, error) {
 	if name == "" {
 		return false, nil
 	}
-	if err := runBoundedMutation(socket, "detach-client", "-c", name); err != nil {
+	if err := detachClientNamed(socket, name); err != nil {
 		return false, err
 	}
 	return true, nil
 }
+
+// detachClientNamed detaches the client named name (a tty path from
+// list-clients) on socket ("" = default server). The target client of
+// detach-client is -t: unlike switch-client, detach-client has no -c flag,
+// and passing one made tmux refuse every detach ("unknown flag -c"), which
+// reached the CLI as a bare "exit status 1" (#3526).
+//
+// Bounded like runBoundedMutation (see tmuxMutationTimeout), but tmux's
+// stderr is kept so a failure names the command, the socket and what tmux
+// said. name goes to tmux as its own argv element; no shell is involved.
+func detachClientNamed(socket, name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), tmuxMutationTimeout)
+	defer cancel()
+	cmd := tmuxExecContext(ctx, socket, "detach-client", "-t", name)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := annotateDeadline(ctx.Err(), commandRun(cmd))
+	if err == nil {
+		return nil
+	}
+	where := "the default tmux server"
+	if s := strings.TrimSpace(socket); s != "" {
+		where = "-L " + s
+	}
+	msg := fmt.Sprintf("tmux detach-client -t %s on %s: %v", name, where, err)
+	if out := strings.TrimSpace(stderr.String()); out != "" {
+		msg += ": " + out
+	}
+	return &tmuxCommandError{msg: msg, err: err}
+}
+
+// tmuxCommandError is a tmux subprocess failure described for a person
+// (command, socket, tmux's own message) that still unwraps to the exec
+// error, so errors.Is(err, errTmuxTimeout) keeps working.
+type tmuxCommandError struct {
+	msg string
+	err error
+}
+
+func (e *tmuxCommandError) Error() string { return e.msg }
+func (e *tmuxCommandError) Unwrap() error { return e.err }
 
 // clientNameForPID parses list-clients output of control-mode flag, client
 // pid and client name, and returns the name of the non-control client with

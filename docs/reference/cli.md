@@ -1413,7 +1413,10 @@ How it works:
   1. You are asked for a rating (1-5, n to never ask again, q to quit).
   2. On a valid rating you may add a short comment.
   3. BEFORE anything is sent, the CLI shows a disclosure block with:
-       - the public URL (https://github.com/asheshgoplani/agent-deck/discussions/600),
+       - where it goes: a new discussion of its own in the Feedback category
+         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),
+         (General until that category exists), so replies do not mail
+         everyone who ever left feedback,
        - that it posts via the `gh` CLI under your GitHub account,
        - your GitHub username (as seen by `gh api user -q .login`),
        - the exact body that will be posted.

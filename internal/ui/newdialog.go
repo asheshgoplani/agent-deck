@@ -2656,7 +2656,7 @@ func (d *NewDialog) Update(msg tea.Msg) (*NewDialog, tea.Cmd) {
 			d.moveFocus(-1)
 			return d, nil
 
-		case "ctrl+w":
+		case "ctrl+w", "alt+backspace":
 			// Path-aware backward word delete: stop at '/', not just whitespace.
 			// Default bubbles textinput behaviour wipes the entire field for
 			// path values that contain no spaces. Issue #896.
