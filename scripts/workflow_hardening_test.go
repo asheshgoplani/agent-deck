@@ -2,9 +2,11 @@ package scripts
 
 import (
 	"encoding/base64"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -16,7 +18,7 @@ import (
 )
 
 // Workflow hardening rules for everything under .github/workflows (and,
-// for the pin rule, every action.yml / action.yaml anywhere under .github):
+// for the pin rule, every action.yml / action.yaml anywhere in the repository):
 //   - every action is pinned to a full commit SHA (tags can be moved), with
 //     the tag it came from as a trailing comment so Dependabot and reviewers
 //     can read it; a docker:// image is pinned by @sha256 digest;
@@ -40,50 +42,150 @@ func workflowFiles(t *testing.T) []string {
 	return files
 }
 
-func parseWorkflowNode(t *testing.T, path string) *yaml.Node {
+// parseYAMLDocs returns the top-level mapping of every YAML document in
+// path. GitHub reads a workflow or action file as one document; callers
+// treat a second one as an error, and the pin check still walks it.
+func parseYAMLDocs(t *testing.T, path string) []*yaml.Node {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("parsing %s: %v", path, err)
+	defer f.Close()
+	dec := yaml.NewDecoder(f)
+	var docs []*yaml.Node
+	for {
+		var doc yaml.Node
+		if err := dec.Decode(&doc); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatalf("parsing %s: %v", path, err)
+		}
+		if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+			t.Fatalf("%s: top level is not a mapping", path)
+		}
+		docs = append(docs, doc.Content[0])
 	}
-	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
-		t.Fatalf("%s: top level is not a mapping", path)
+	if len(docs) == 0 {
+		t.Fatalf("%s: no YAML document", path)
 	}
-	return doc.Content[0]
+	return docs
 }
 
-// mapGet returns the value node for key in a mapping node, or nil.
+func parseWorkflowNode(t *testing.T, path string) *yaml.Node {
+	t.Helper()
+	docs := parseYAMLDocs(t, path)
+	if len(docs) > 1 {
+		t.Fatalf("%s:%d: more than one YAML document; GitHub reads only one", path, docs[1].Line)
+	}
+	return docs[0]
+}
+
+// resolveAlias follows a YAML alias (*name) to the node its anchor names.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	for depth := 0; n != nil && n.Kind == yaml.AliasNode; depth++ {
+		if depth > 64 {
+			return nil
+		}
+		n = n.Alias
+	}
+	return n
+}
+
+// mapGet returns the value node for key in a mapping node, or nil. Aliases
+// on the mapping, the key and the value are resolved.
 func mapGet(m *yaml.Node, key string) *yaml.Node {
+	m = resolveAlias(m)
 	if m == nil || m.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return m.Content[i+1]
+		if k := resolveAlias(m.Content[i]); k != nil && k.Kind == yaml.ScalarNode && k.Value == key {
+			return resolveAlias(m.Content[i+1])
 		}
 	}
 	return nil
 }
 
-// walkUses calls fn for every `uses:` key anywhere in the document.
-func walkUses(n *yaml.Node, fn func(key, val *yaml.Node)) {
-	if n == nil {
-		return
-	}
-	if n.Kind == yaml.MappingNode {
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value == "uses" && n.Content[i+1].Kind == yaml.ScalarNode {
-				fn(n.Content[i], n.Content[i+1])
+// mapEntriesFold returns every key/value pair of mapping m whose key matches
+// key in any case: duplicate keys each count, and pairs brought in through
+// a <<: merge key (a mapping or a list of mappings) are included. The nodes
+// are returned as written (either may be an alias).
+func mapEntriesFold(m *yaml.Node, key string) [][2]*yaml.Node {
+	var pairs [][2]*yaml.Node
+	seen := map[*yaml.Node]bool{}
+	var walk func(m *yaml.Node)
+	walk = func(m *yaml.Node) {
+		m = resolveAlias(m)
+		if m == nil || seen[m] {
+			return
+		}
+		seen[m] = true
+		if m.Kind == yaml.SequenceNode {
+			for _, c := range m.Content {
+				walk(c)
+			}
+			return
+		}
+		if m.Kind != yaml.MappingNode {
+			return
+		}
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			k := resolveAlias(m.Content[i])
+			if k == nil || k.Kind != yaml.ScalarNode {
+				continue
+			}
+			if k.ShortTag() == "!!merge" {
+				walk(m.Content[i+1])
+			} else if strings.EqualFold(k.Value, key) {
+				pairs = append(pairs, [2]*yaml.Node{m.Content[i], m.Content[i+1]})
 			}
 		}
 	}
-	for _, c := range n.Content {
-		walkUses(c, fn)
+	walk(m)
+	return pairs
+}
+
+// walkMappings calls fn once for every mapping node in the document,
+// following aliases (so a mapping reached through *name or a <<: merge key
+// is visited too) and visiting each node once.
+func walkMappings(n *yaml.Node, fn func(m *yaml.Node)) {
+	seen := map[*yaml.Node]bool{}
+	var walk func(*yaml.Node)
+	walk = func(n *yaml.Node) {
+		n = resolveAlias(n)
+		if n == nil || seen[n] {
+			return
+		}
+		seen[n] = true
+		if n.Kind == yaml.MappingNode {
+			fn(n)
+		}
+		for _, c := range n.Content {
+			walk(c)
+		}
 	}
+	walk(n)
+}
+
+// walkUses calls fn for every uses: key anywhere in the document, matching
+// the key in any case and through aliases. key and val are the nodes as
+// written: val may be an alias or a non-scalar, which callers must handle.
+func walkUses(n *yaml.Node, fn func(key, val *yaml.Node)) {
+	walkMappings(n, func(m *yaml.Node) {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if k := resolveAlias(m.Content[i]); k != nil && k.Kind == yaml.ScalarNode && strings.EqualFold(k.Value, "uses") {
+				fn(m.Content[i], m.Content[i+1])
+			}
+		}
+	})
+}
+
+// hasDockerScheme reports whether ref names a docker:// image, with the
+// scheme in any case: a mixed-case scheme is checked (and fails), not
+// skipped.
+func hasDockerScheme(ref string) bool {
+	return len(ref) >= len("docker://") && strings.EqualFold(ref[:len("docker://")], "docker://")
 }
 
 var (
@@ -96,15 +198,24 @@ var (
 )
 
 // actionFiles returns every action definition (action.yml or action.yaml)
-// anywhere under root/.github: composite and docker actions in
-// .github/actions/** run with the caller's token just like workflow steps.
+// anywhere under root: composite and docker actions run with the caller's
+// token just like workflow steps, wherever in the repository they live.
+// .git, node_modules and testdata directories (fixtures, such as the ones
+// these tests use) are skipped; a workflow that points uses: at a skipped
+// path is reported, because only scanned definitions count as local actions.
 func actionFiles(t *testing.T, root string) []string {
 	t.Helper()
-	dir := filepath.Join(root, ".github")
+	dir := root
 	var files []string
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && path != dir {
+			switch d.Name() {
+			case ".git", "node_modules", "testdata":
+				return filepath.SkipDir
+			}
 		}
 		if !d.IsDir() && (d.Name() == "action.yml" || d.Name() == "action.yaml") {
 			files = append(files, path)
@@ -119,12 +230,13 @@ func actionFiles(t *testing.T, root string) []string {
 }
 
 // usesProblem reports why an action or image reference fails the pin rule,
-// or "" if it passes. key/val carry the trailing tag comment, if any.
+// or "" if it passes. key/val (as written) carry the trailing tag comment,
+// if any; for an alias, the anchored value's own comment also counts.
 func usesProblem(ref string, key, val *yaml.Node) string {
 	if localRef.MatchString(ref) {
 		return ""
 	}
-	if strings.HasPrefix(ref, "docker://") {
+	if hasDockerScheme(ref) {
 		if !dockerDigest.MatchString(ref) {
 			return "is a docker:// image not pinned by @sha256 digest"
 		}
@@ -137,38 +249,109 @@ func usesProblem(ref string, key, val *yaml.Node) string {
 	if comment == "" && key != nil {
 		comment = strings.TrimSpace(key.LineComment)
 	}
+	if comment == "" {
+		if r := resolveAlias(val); r != nil {
+			comment = strings.TrimSpace(r.LineComment)
+		}
+	}
 	if !tagComment.MatchString(comment) {
 		return "has no trailing '# vX' tag comment (got " + strconv.Quote(comment) + ")"
 	}
 	return ""
 }
 
+// localRefProblem reports why a local uses: reference (./path) is not
+// covered by the pin check, or "" if it names a scanned file: a workflow in
+// files, or a directory holding a scanned action.yml / action.yaml. A path
+// that does not exist in the repository (filled in at run time, for example
+// by a checkout of another repository) would run code nobody checked.
+func localRefProblem(ref string, scanned map[string]bool) string {
+	p := path.Clean(strings.TrimPrefix(ref, "./"))
+	if p == ".." || strings.HasPrefix(p, "../") {
+		return "points outside the repository"
+	}
+	dir := p + "/"
+	if p == "." {
+		dir = ""
+	}
+	if scanned[p] || scanned[dir+"action.yml"] || scanned[dir+"action.yaml"] {
+		return ""
+	}
+	return "is a local action or workflow the pin check did not scan (no action.yml / action.yaml or workflow file at that path in the repository)"
+}
+
 // pinProblems checks every uses: reference in files, plus runs.image in
 // action definitions, and returns one "path:line: ..." line per violation,
 // with path relative to root, and how many external references it checked.
+// Aliases are resolved, keys are matched in any case (and a key the rule
+// reads that is not written in lowercase is itself a violation), and local
+// references must name one of files.
 func pinProblems(t *testing.T, root string, files []string) (problems []string, checked int) {
 	t.Helper()
-	for _, f := range files {
+	relOf := func(f string) string {
 		rel, err := filepath.Rel(root, f)
 		if err != nil {
 			rel = f
 		}
-		rel = filepath.ToSlash(rel)
+		return filepath.ToSlash(rel)
+	}
+	scanned := map[string]bool{}
+	for _, f := range files {
+		scanned[relOf(f)] = true
+	}
+	for _, f := range files {
+		rel := relOf(f)
+		add := func(line int, msg string) {
+			problems = append(problems, rel+":"+strconv.Itoa(line)+": "+msg)
+		}
 		check := func(key, val *yaml.Node) {
-			ref := val.Value
+			v := resolveAlias(val)
+			if v == nil || v.Kind != yaml.ScalarNode {
+				checked++
+				add(val.Line, "the "+strconv.Quote(resolveAlias(key).Value)+" value is not a plain string")
+				return
+			}
+			ref := v.Value
 			if localRef.MatchString(ref) {
-				return // a workflow or action in this repository
+				// A workflow or action in this repository.
+				if p := localRefProblem(ref, scanned); p != "" {
+					add(val.Line, strconv.Quote(ref)+" "+p)
+				}
+				return
 			}
 			checked++
 			if p := usesProblem(ref, key, val); p != "" {
-				problems = append(problems, rel+":"+strconv.Itoa(val.Line)+": "+strconv.Quote(ref)+" "+p)
+				add(val.Line, strconv.Quote(ref)+" "+p)
 			}
 		}
-		doc := parseWorkflowNode(t, f)
-		walkUses(doc, check)
-		// A docker action's image: docker://... is pulled like uses: docker://.
-		if img := mapGet(mapGet(doc, "runs"), "image"); img != nil && img.Kind == yaml.ScalarNode && strings.HasPrefix(img.Value, "docker://") {
-			check(nil, img)
+		// A key the rule reads, written in another case, is a violation.
+		keyCase := func(key *yaml.Node, want string) {
+			if k := resolveAlias(key); k != nil && k.Value != want {
+				add(key.Line, "key "+strconv.Quote(k.Value)+" must be written "+strconv.Quote(want))
+			}
+		}
+		docs := parseYAMLDocs(t, f)
+		if len(docs) > 1 {
+			add(docs[1].Line, "more than one YAML document; GitHub reads only one")
+		}
+		for _, doc := range docs {
+			// uses: is read in any mapping (walkUses), so its case is too.
+			walkUses(doc, func(key, val *yaml.Node) {
+				keyCase(key, "uses")
+				check(key, val)
+			})
+			// A docker action's image: docker://... is pulled like uses:
+			// docker://. Every runs and image key counts: duplicates and
+			// ones brought in through <<: merge keys too.
+			for _, runs := range mapEntriesFold(doc, "runs") {
+				keyCase(runs[0], "runs")
+				for _, img := range mapEntriesFold(runs[1], "image") {
+					keyCase(img[0], "image")
+					if r := resolveAlias(img[1]); r == nil || r.Kind != yaml.ScalarNode || hasDockerScheme(r.Value) {
+						check(img[0], img[1])
+					}
+				}
+			}
 		}
 	}
 	return problems, checked
@@ -201,8 +384,8 @@ func fixtureFiles(t *testing.T, name string) (root string, workflows, actions []
 	return root, workflows, actionFiles(t, root)
 }
 
-// Every action.yml / action.yaml under .github is found, at any depth and
-// outside .github/actions too.
+// In the bad fixture, where every action definition lives under .github,
+// each one is found at any depth, outside .github/actions too.
 func TestActionDefinitionsAreFound(t *testing.T) {
 	root, _, got := fixtureFiles(t, "bad")
 	var rel []string
@@ -502,40 +685,121 @@ func TestReleaseRefCheckKeepsTokenOutOfArgv(t *testing.T) {
 	}
 }
 
-// Each tag comment names one commit: the same action and tag must not be
-// pinned to two different SHAs, which would mean one of the comments is
-// stale (a moving major tag like v7 relabelled on an old v7.0.0 pin).
-func TestWorkflowPinTagCommentsAreConsistent(t *testing.T) {
-	type pin struct{ sha, where string }
-	seen := map[string]pin{} // "owner/repo@tag" -> first pin
-	for _, f := range repoPinnedFiles(t) {
-		root := parseWorkflowNode(t, f)
-		walkUses(root, func(key, val *yaml.Node) {
-			ref := val.Value
-			if localRef.MatchString(ref) || !pinnedUses.MatchString(ref) {
-				return // reported by TestWorkflowActionsArePinnedToCommitSHA
+// pinUse is one SHA-pinned external uses: reference.
+type pinUse struct {
+	repo, sha, tag, comment, where string
+}
+
+// actionRepoKey is the key two uses: references share when they name the
+// same action repository, in any case.
+func actionRepoKey(owner, repo string) string {
+	// GitHub resolves owner/repo in any case.
+	return strings.ToLower(owner + "/" + repo)
+}
+
+// pinnedUsesIn returns every SHA-pinned external uses: reference in files.
+// Local and unpinned references are left to
+// TestWorkflowActionsArePinnedToCommitSHA, which reports them.
+func pinnedUsesIn(t *testing.T, files []string) []pinUse {
+	t.Helper()
+	var uses []pinUse
+	for _, f := range files {
+		walkUses(parseWorkflowNode(t, f), func(key, val *yaml.Node) {
+			v := resolveAlias(val)
+			if v == nil || v.Kind != yaml.ScalarNode || localRef.MatchString(v.Value) || !pinnedUses.MatchString(v.Value) {
+				return
 			}
+			ref := v.Value
+			at := strings.LastIndex(ref, "@")
+			parts := strings.SplitN(ref[:at], "/", 3)
 			comment := strings.TrimSpace(val.LineComment)
 			if comment == "" {
 				comment = strings.TrimSpace(key.LineComment)
 			}
-			fields := strings.Fields(strings.TrimPrefix(comment, "#"))
-			if len(fields) == 0 {
-				return
+			tag := ""
+			if fields := strings.Fields(strings.TrimPrefix(comment, "#")); len(fields) > 0 {
+				tag = fields[0]
 			}
-			at := strings.LastIndex(ref, "@")
-			parts := strings.SplitN(ref[:at], "/", 3)
-			k := parts[0] + "/" + parts[1] + "@" + fields[0]
-			p := pin{sha: ref[at+1:], where: filepath.Base(f) + ":" + strconv.Itoa(val.Line)}
-			if prev, ok := seen[k]; !ok {
-				seen[k] = p
-			} else if prev.sha != p.sha {
-				t.Errorf("%s is pinned to %s at %s but to %s at %s; one tag comment is stale", k, prev.sha, prev.where, p.sha, p.where)
-			}
+			uses = append(uses, pinUse{
+				repo:    actionRepoKey(parts[0], parts[1]),
+				sha:     ref[at+1:],
+				tag:     tag,
+				comment: comment,
+				where:   filepath.Base(f) + ":" + strconv.Itoa(val.Line),
+			})
 		})
 	}
-	if len(seen) == 0 {
+	return uses
+}
+
+// tagPinProblems reports an action and tag comment pinned to two different
+// SHAs, which means one of the comments is stale.
+func tagPinProblems(uses []pinUse) []string {
+	var problems []string
+	seen := map[string]pinUse{} // "owner/repo@tag" -> first pin
+	for _, p := range uses {
+		if p.tag == "" {
+			continue
+		}
+		k := p.repo + "@" + p.tag
+		if prev, ok := seen[k]; !ok {
+			seen[k] = p
+		} else if prev.sha != p.sha {
+			problems = append(problems, k+" is pinned to "+prev.sha+" at "+prev.where+" but to "+p.sha+" at "+p.where+"; one tag comment is stale")
+		}
+	}
+	return problems
+}
+
+// onePinProblems reports an action pinned to two different SHAs anywhere,
+// whatever tag comments they carry.
+func onePinProblems(uses []pinUse) []string {
+	var problems []string
+	seen := map[string]pinUse{} // "owner/repo" -> first pin
+	for _, p := range uses {
+		if prev, ok := seen[p.repo]; !ok {
+			seen[p.repo] = p
+		} else if prev.sha != p.sha {
+			problems = append(problems, p.repo+" is pinned to "+prev.sha+" ("+prev.comment+") at "+prev.where+" but to "+p.sha+" ("+p.comment+") at "+p.where+"; pin every use to one commit")
+		}
+	}
+	return problems
+}
+
+// Each tag comment names one commit: the same action and tag must not be
+// pinned to two different SHAs, which would mean one of the comments is
+// stale (a moving major tag like v7 relabelled on an old v7.0.0 pin).
+func TestWorkflowPinTagCommentsAreConsistent(t *testing.T) {
+	uses := pinnedUsesIn(t, repoPinnedFiles(t))
+	for _, p := range tagPinProblems(uses) {
+		t.Error(p)
+	}
+	tagged := 0
+	for _, u := range uses {
+		if u.tag != "" {
+			tagged++
+		}
+	}
+	if tagged == 0 {
 		t.Fatal("found no tagged pins; the walker is broken")
+	}
+}
+
+// GitHub resolves owner/repo in uses: in any case, so Actions/Checkout is
+// the same action as actions/checkout and a second pin of it must be seen.
+func TestOnePinChecksIgnoreOwnerRepoCase(t *testing.T) {
+	_, workflows, _ := fixtureFiles(t, "pins")
+	uses := pinnedUsesIn(t, workflows)
+	if len(uses) != 4 {
+		t.Fatalf("pins fixture: found %d pinned uses, want 4", len(uses))
+	}
+	for name, got := range map[string][]string{
+		"one pin per action": onePinProblems(uses),
+		"one pin per tag":    tagPinProblems(uses),
+	} {
+		if len(got) != 1 || !strings.Contains(got[0], "ci.yml:8") || !strings.Contains(got[0], "ci.yml:9") {
+			t.Errorf("%s: want one problem naming ci.yml:8 and ci.yml:9 (actions/checkout vs Actions/Checkout), got:\n%s", name, strings.Join(got, "\n"))
+		}
 	}
 }
 
@@ -677,7 +941,10 @@ func TestGoTestGateRunsForWorkflowOnlyChanges(t *testing.T) {
 	for _, f := range workflowFiles(t) {
 		changed = append(changed, ".github/workflows/"+filepath.Base(f))
 	}
-	changed = append(changed, ".github/workflows/new-workflow.yml")
+	// Names git quotes in plain --name-only output (non-ASCII, a double
+	// quote, a backslash) must match too.
+	changed = append(changed, ".github/workflows/new-workflow.yml",
+		".github/workflows/\u00e9.yml", `.github/workflows/q"x.yml`, `.github/workflows/back\slash.yml`)
 	for _, c := range changed {
 		if got := runGoChanges(t, script, c); got != "true" {
 			t.Errorf("a PR changing only %s gets go=%s; the workflow hardening tests would not run", c, got)
@@ -706,6 +973,136 @@ func TestGoTestGateRunsForWorkflowOnlyChanges(t *testing.T) {
 	}
 	for _, c := range changed {
 		if !covered(c) {
+			t.Errorf("go-test.yml push paths do not cover %s", c)
+		}
+	}
+}
+
+// The pin check must not be sidestepped by how the YAML is written: a uses:
+// value given through an alias, a uses/runs/image key in another case, a
+// local action that lives outside .github, or a local reference to a path
+// the check never scanned (for example a directory filled in at run time).
+func TestPinWalkerCannotBeBypassed(t *testing.T) {
+	root, workflows, actions := fixtureFiles(t, "bypass")
+	problems, _ := pinProblems(t, root, append(workflows, actions...))
+	assertProblems(t, problems, [][2]string{
+		{".github/workflows/ci.yml:12", "actions/checkout@v7\" is not pinned"},
+		{".github/workflows/ci.yml:13", "key \"Uses\""},
+		{".github/workflows/ci.yml:14", "key \"USES\""},
+		{".github/workflows/ci.yml:14", "actions/cache@main\" is not pinned"},
+		{".github/workflows/ci.yml:15", "actions/upload-artifact@v7\" is not pinned"},
+		{".github/workflows/ci.yml:17", "./ext/fetched\" is a local action or workflow the pin check did not scan"},
+		{".github/workflows/ci.yml:19", "tag comment"},
+		{"tools/local-action/action.yml:6", "some-org/some-action@v2\" is not pinned"},
+		{"tools/docker-action/action.yaml:3", "key \"Runs\""},
+		{"tools/docker-action/action.yaml:5", "key \"Image\""},
+		{"tools/docker-action/action.yaml:5", "docker://alpine:3.20\" is a docker:// image not pinned"},
+		// A second YAML document is an error, and its uses: are still checked.
+		{".github/workflows/two-docs.yml:6", "more than one YAML document"},
+		{".github/workflows/two-docs.yml:10", "actions/checkout@v7\" is not pinned"},
+		// runs and runs.image through <<: merge keys, a duplicate image key,
+		// and a docker scheme not written in lowercase.
+		{"tools/merged-runs/action.yml:6", "docker://alpine:3.20\" is a docker:// image not pinned"},
+		{"tools/merged-image/action.yml:4", "docker://alpine:3.21\" is a docker:// image not pinned"},
+		{"tools/duplicate-image/action.yml:6", "docker://alpine:3.22\" is a docker:// image not pinned"},
+		{"tools/mixed-scheme/action.yml:5", "Docker://alpine:latest\" is a docker:// image not pinned"},
+	})
+}
+
+// Action definitions are found anywhere in the repository, not only under
+// .github: a workflow can run ./tools/<x> as a local action.
+func TestActionDefinitionsAreFoundOutsideGithub(t *testing.T) {
+	root, _, got := fixtureFiles(t, "bypass")
+	var rel []string
+	for _, f := range got {
+		r, _ := filepath.Rel(root, f)
+		rel = append(rel, filepath.ToSlash(r))
+	}
+	want := []string{
+		"tools/docker-action/action.yaml",
+		"tools/duplicate-image/action.yml",
+		"tools/local-action/action.yml",
+		"tools/merged-image/action.yml",
+		"tools/merged-runs/action.yml",
+		"tools/mixed-scheme/action.yml",
+	}
+	if strings.Join(rel, "\n") != strings.Join(want, "\n") {
+		t.Errorf("action definitions found:\n%s\nwant:\n%s", strings.Join(rel, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// Every use of an action is pinned to the same commit across the repository,
+// whatever tag comment it carries, so one workflow cannot lag behind on an
+// older release of an action the others have moved off.
+func TestWorkflowActionsUseOnePinPerAction(t *testing.T) {
+	uses := pinnedUsesIn(t, repoPinnedFiles(t))
+	for _, p := range onePinProblems(uses) {
+		t.Error(p)
+	}
+	if len(uses) == 0 {
+		t.Fatal("found no pinned actions; the walker is broken")
+	}
+}
+
+// globCovers reports whether a GitHub paths filter entry matches file, for
+// the pattern shapes go-test.yml uses: an exact path, "dir/**" and "**/name".
+func globCovers(pattern, file string) bool {
+	if pattern == file {
+		return true
+	}
+	if prefix, ok := strings.CutSuffix(pattern, "/**"); ok && strings.HasPrefix(file, prefix+"/") {
+		return true
+	}
+	if name, ok := strings.CutPrefix(pattern, "**/"); ok && !strings.ContainsAny(name, "*?[") {
+		return file == name || strings.HasSuffix(file, "/"+name)
+	}
+	return false
+}
+
+// A PR or push that changes only an action definition (composite or docker
+// action under .github/actions, or an action.yml / action.yaml elsewhere)
+// must run the Go suite, where the pin check for those files lives.
+func TestGoTestGateRunsForActionOnlyChanges(t *testing.T) {
+	script := goChangesStep(t)
+	changed := []string{
+		".github/actions/setup/action.yml",
+		".github/actions/setup/action.yaml",
+		".github/actions/setup/entrypoint.sh",
+		".github/actions/nested/deep/action.yaml",
+		"tools/local-action/action.yml",
+		"action.yaml",
+		// Names git quotes in plain --name-only output.
+		"tools/\u00e9/action.yml",
+		".github/actions/\u00e9/action.yml",
+		".github/actions/\u00e9/entrypoint.sh",
+		`tools/q"x/action.yml`,
+		`tools/back\slash/action.yaml`,
+	}
+	for _, c := range changed {
+		if got := runGoChanges(t, script, c); got != "true" {
+			t.Errorf("a PR changing only %s gets go=%s; the action pin check would not run", c, got)
+		}
+	}
+	for _, c := range []string{"docs/action.yml.md", "docs/README.md", "docs/\u00e9.md", `docs/q"x.md`} {
+		if got := runGoChanges(t, script, c); got != "false" {
+			t.Errorf("a PR changing only %s gets go=%s, want false (control)", c, got)
+		}
+	}
+
+	root := parseWorkflowNode(t, filepath.Join("..", ".github", "workflows", "go-test.yml"))
+	paths := mapGet(mapGet(mapGet(root, "on"), "push"), "paths")
+	if paths == nil || paths.Kind != yaml.SequenceNode {
+		t.Fatal("go-test.yml push trigger has no paths list")
+	}
+	for _, c := range changed {
+		covered := false
+		for _, p := range paths.Content {
+			if globCovers(p.Value, c) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
 			t.Errorf("go-test.yml push paths do not cover %s", c)
 		}
 	}
