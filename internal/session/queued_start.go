@@ -231,6 +231,9 @@ func queuedMessagePreview(message string) string {
 // or Ctrl-C between the claim and the enqueue loses it, and nothing sends it
 // twice.
 func (s *Storage) StartQueued(inst *Instance) (QueuedStart, error) {
+	if inst == nil || inst.IsArchived() {
+		return QueuedStart{}, nil
+	}
 	db := s.GetDB()
 	if db == nil {
 		return QueuedStart{}, fmt.Errorf("storage database not initialized")

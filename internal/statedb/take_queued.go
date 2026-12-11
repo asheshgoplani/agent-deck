@@ -47,13 +47,14 @@ func (s *StateDB) TakeQueued(id, tool string, claim bool) (message, status strin
 		}()
 		var current string
 		var raw []byte
-		if err := conn.QueryRowContext(ctx, `SELECT status, tool_data, tmux_session FROM instances WHERE id = ?`, id).Scan(&current, &raw, &tmuxName); err != nil {
+		var archivedUnix int64
+		if err := conn.QueryRowContext(ctx, `SELECT status, tool_data, tmux_session, archived_at FROM instances WHERE id = ?`, id).Scan(&current, &raw, &tmuxName, &archivedUnix); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
 		}
-		if claim && current != "queued" {
+		if claim && (current != "queued" || archivedUnix > 0) {
 			return nil
 		}
 		td := map[string]json.RawMessage{}
