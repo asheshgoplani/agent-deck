@@ -8118,17 +8118,20 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 		opts.TimingStart, opts.DetachedAt = attachStart, &detachedAt
 	}
 	// #2704: record the client this attach runs in, so `session focus
-	// --remote --attach` can detach exactly it to bring the TUI back. Both
-	// callbacks run inside attachCmd.Run, on one goroutine.
-	clientPID := 0
+	// --remote --attach` can detach exactly it to bring the TUI back, and so
+	// the SSH paste hint captures whichever session this client switched to.
+	var clientPID atomic.Int64
 	opts.OnClientStarted = func(pid int) {
-		clientPID = pid
+		clientPID.Store(int64(pid))
 		if db := statedb.GetGlobal(); db != nil {
 			_ = session.WriteTUIAttach(db, session.TUIAttach{Socket: tmuxSess.SocketName, ClientPID: pid})
 		}
 	}
 	opts, stopPasteHint := withSSHPasteHint(opts, inst.Tool,
-		func() string { pane, _ := tmuxSess.CapturePane(); return pane },
+		func() string {
+			pane, _ := tmuxSess.CaptureClientPane(context.Background(), int(clientPID.Load()))
+			return pane
+		},
 		func(msg string) { tmux.ShowAttachNotice(msg) })
 	return execHoldingInput(attachCmd{
 		session: tmuxSess,
@@ -8144,8 +8147,10 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 		// attach.
 		onExit: func() {
 			stopPasteHint()
-			if db := statedb.GetGlobal(); db != nil && clientPID != 0 {
-				_ = session.ClearTUIAttach(db, clientPID)
+			if pid := int(clientPID.Load()); pid != 0 {
+				if db := statedb.GetGlobal(); db != nil {
+					_ = session.ClearTUIAttach(db, pid)
+				}
 			}
 			h.isAttaching.Store(false)
 		},
