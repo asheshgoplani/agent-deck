@@ -329,10 +329,13 @@ func TestL316_DaemonNoTUISteadyState_WorkPerTickBounded(t *testing.T) {
 		steadyTicks, tmuxDelta, tmuxPerTick)
 
 	// One SyncOnce pass should run only the shared tmux cache refreshes
-	// (RefreshExistingSessions + RefreshPaneInfoCache = 2) with zero per-session
-	// capture-pane, show-environment, or non-default-socket dead-row probes.
-	if tmuxPerTick > 3.0 {
-		t.Errorf("steady-state no-TUI daemon started %.2f tmux subprocesses/tick (%d over %d ticks); want <= 3.0/tick",
+	// (RefreshExistingSessions + RefreshPaneInfoCache = 2) plus at most one
+	// shared list-sessions for the non-default socket (= 3/tick, with +1/tick
+	// headroom for a slow CI runner crossing passSessionListMaxAge), with zero
+	// per-session capture-pane, show-environment, or dead-row probes (36/tick
+	// before the fix).
+	if tmuxPerTick > 4.0 {
+		t.Errorf("steady-state no-TUI daemon started %.2f tmux subprocesses/tick (%d over %d ticks); want <= 4.0/tick",
 			tmuxPerTick, tmuxDelta, steadyTicks)
 	}
 
@@ -399,5 +402,264 @@ func TestL316_DaemonNoTUISteadyState_WorkPerTickBounded(t *testing.T) {
 	d.SyncOnce(context.Background())
 	if got := d.lastStatus["alpha"][idleTarget.ID]; got != string(StatusRunning) {
 		t.Fatalf("after fresh running hook on quiet idle pane: status = %q, want %q", got, StatusRunning)
+	}
+}
+
+// TestL316_PermissionPromptAfterQuietPanePass_NotDroppedAsSilentSettle guards
+// against Verdict 1 F1: a pane substate (idle-at-empty-prompt) cached during an
+// earlier pane-path pass must not ride across a subsequent hook-fast-path turn
+// into PermissionRequest, where emitTurnInner would drop the unclassified turn
+// as a silent settle and suppress the parent alert.
+func TestL316_PermissionPromptAfterQuietPanePass_NotDroppedAsSilentSettle(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	const profile = "_test_l316_perm_prompt"
+	d, storage := bootstrapDaemonProfile(t, profile)
+	ResetInboxFingerprintCacheForTest()
+	t.Cleanup(ResetInboxFingerprintCacheForTest)
+
+	projDir := filepath.Join(t.TempDir(), "proj-perm")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir proj: %v", err)
+	}
+	hooksDir := GetHooksDir()
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatalf("mkdir hooks: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	parent := NewInstanceWithGroupAndTool("conductor-l316", projDir, DefaultGroupPath, "claude")
+	parent.IsConductor = true
+	parent.Status = StatusIdle
+	parent.LastStartedAt = now.Add(-10 * time.Minute)
+
+	child := NewInstanceWithGroupAndTool("child-l316-perm", projDir, DefaultGroupPath, "shell")
+	// Render a realistic Claude empty prompt so the pane-path pass classifies
+	// SubstateIdleAtEmptyPrompt.
+	promptCmd := `printf '────────────────────\n❯ \n────────────────────\n  ? for shortcuts\n'; exec sleep 3600`
+	if err := child.tmuxSession.Start(promptCmd); err != nil {
+		t.Fatalf("tmux start child: %v", err)
+	}
+	sess := child.tmuxSession
+	t.Cleanup(func() { _ = sess.Kill() })
+	// Give the shell a moment to print the prompt into the pane.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if out, err := sess.CapturePane(); err == nil && strings.Contains(out, "for shortcuts") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	sid := "cccc1111-2222-4333-8444-555566667777"
+	child.Tool = "claude"
+	child.Command = "claude"
+	child.ParentSessionID = parent.ID
+	child.Status = StatusWaiting
+	child.ClaudeSessionID = sid
+	child.ClaudeDetectedAt = now
+	child.LastStartedAt = now.Add(-10 * time.Minute)
+
+	claudeDir := filepath.Join(os.Getenv("HOME"), ".claude", "projects", ConvertToClaudeDirName(projDir))
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatalf("mkdir claude proj: %v", err)
+	}
+	transcriptPath := filepath.Join(claudeDir, sid+".jsonl")
+	initialTranscript := fxHuman("u0", "first task") + "\n" + fxAssistantText("a0", "done.") + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(initialTranscript), 0o644); err != nil {
+		t.Fatalf("write initial transcript: %v", err)
+	}
+
+	// Stale Stop hook (> hookFastPathWindow = 2m) forces the daemon onto the
+	// pane path, where GetStatus caches SubstateIdleAtEmptyPrompt.
+	writeHook := func(status, event string, ts int64) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"status":     status,
+			"session_id": sid,
+			"event":      event,
+			"ts":         ts,
+			"cwd":        projDir,
+		})
+		if err := os.WriteFile(filepath.Join(hooksDir, child.ID+".json"), payload, 0o600); err != nil {
+			t.Fatalf("write hook %s/%s: %v", status, event, err)
+		}
+	}
+	writeHook("waiting", "Stop", now.Add(-5*time.Minute).Unix())
+
+	all := []*Instance{parent, child}
+	if err := storage.SaveWithGroups(all, NewGroupTree(all)); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+
+	// Pass 1 & 2: pane path classifies idle-at-empty-prompt.
+	d.SyncOnce(context.Background())
+	d.SyncOnce(context.Background())
+	if got := d.lastJournaled[profile][child.ID]; got != "waiting|idle-at-empty-prompt" {
+		t.Fatalf("baseline journal key = %q, want waiting|idle-at-empty-prompt (fixture must reach pane substate)", got)
+	}
+	if lines := readInboxLines(t, parent.ID); len(lines) != 0 {
+		t.Fatalf("baseline parent inbox = %d lines, want 0", len(lines))
+	}
+
+	// New turn starts on the hook fast path (UserPromptSubmit -> running).
+	writeHook("running", "UserPromptSubmit", time.Now().Unix())
+	d.SyncOnce(context.Background())
+	if got := d.lastStatus[profile][child.ID]; got != string(StatusRunning) {
+		t.Fatalf("mid-turn status = %q, want running", got)
+	}
+
+	// Transcript now ends with a user prompt and a tool_use block (no assistant
+	// text yet, simulating a child blocked on PermissionRequest). Backdate mtime
+	// past turnFlushRaceWindow (10s) so emitTurnInner treats the turn as
+	// unclassified immediately instead of pending.
+	toolUse := `{"type":"assistant","uuid":"a1-tool","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}`
+	blockedTranscript := initialTranscript + fxHuman("u1", "run command") + "\n" + toolUse + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(blockedTranscript), 0o644); err != nil {
+		t.Fatalf("write blocked transcript: %v", err)
+	}
+	past := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(transcriptPath, past, past); err != nil {
+		t.Fatalf("chtimes transcript: %v", err)
+	}
+
+	// PermissionRequest hook fires (waiting, inside blockingHookGrace so no
+	// pane capture runs on the hook fast path).
+	writeHook("waiting", "PermissionRequest", time.Now().Unix())
+	d.SyncOnce(context.Background())
+	d.Flush()
+
+	if got := d.lastJournaled[profile][child.ID]; strings.Contains(got, "idle-at-empty-prompt") {
+		t.Errorf("journaled stale carried substate %q after PermissionRequest hook", got)
+	}
+	lines := readInboxLines(t, parent.ID)
+	if len(lines) == 0 {
+		t.Fatalf("parent inbox has 0 records after PermissionRequest; stale carried substate dropped the alert as a silent settle")
+	}
+}
+
+// TestL316_ErrorRowRevivedSameName_DetectedImmediately guards against Verdict 1
+// F2 / Verdict 2 F2: an error row whose tmux session is recreated under the
+// same name (without updating LastStartedAt in SQLite) must be detected on the
+// next daemon pass rather than staying stuck at error for errorRecheckInterval.
+func TestL316_ErrorRowRevivedSameName_DetectedImmediately(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	const profile = "_test_l316_err_revive"
+	d, storage := bootstrapDaemonProfile(t, profile)
+
+	projDir := filepath.Join(t.TempDir(), "proj-revive")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir proj: %v", err)
+	}
+
+	inst := NewInstanceWithGroupAndTool("l316-revive-row", projDir, DefaultGroupPath, "shell")
+	if err := inst.tmuxSession.Start("exec sleep 3600"); err != nil {
+		t.Fatalf("tmux start: %v", err)
+	}
+	tmuxName := inst.tmuxSession.TmuxName()
+	t.Cleanup(func() {
+		_ = exec.Command("tmux", "kill-session", "-t", tmuxName).Run()
+	})
+	inst.Tool = "claude"
+	inst.Status = StatusWaiting
+	inst.CreatedAt = time.Now().Add(-10 * time.Minute)
+	inst.LastStartedAt = time.Now().Add(-10 * time.Minute)
+	if err := storage.SaveWithGroups([]*Instance{inst}, NewGroupTree([]*Instance{inst})); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+
+	// Confirm live baseline, then kill the tmux session and let the daemon mark error.
+	d.SyncOnce(context.Background())
+	if err := inst.tmuxSession.Kill(); err != nil {
+		t.Fatalf("tmux kill: %v", err)
+	}
+	d.SyncOnce(context.Background())
+	d.SyncOnce(context.Background())
+	if got := d.lastStatus[profile][inst.ID]; got != string(StatusError) {
+		t.Fatalf("after kill status = %q, want %q", got, StatusError)
+	}
+
+	// Recreate the tmux session out-of-band under the exact same name without
+	// changing LastStartedAt in SQLite.
+	if out, err := exec.Command("tmux", "new-session", "-d", "-s", tmuxName, "exec sleep 3600").CombinedOutput(); err != nil {
+		t.Fatalf("tmux new-session revive: %v %s", err, out)
+	}
+
+	d.SyncOnce(context.Background())
+	if got := d.lastStatus[profile][inst.ID]; got == string(StatusError) {
+		t.Fatalf("revived tmux session stayed %q on next pass; carried lastErrorCheck hid the revival", got)
+	}
+}
+
+// TestL316_IdlePaneDeathWithRemainOnExit_DetectedImmediately guards against
+// Verdict 2 F1: a quiet idle session whose process exits with remain-on-exit on
+// (leaving window_activity unchanged) must be detected on the next pass rather
+// than delayed ~10s by a carried lastIdleCheck throttle.
+func TestL316_IdlePaneDeathWithRemainOnExit_DetectedImmediately(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	const profile = "_test_l316_idle_death"
+	d, storage := bootstrapDaemonProfile(t, profile)
+
+	projDir := filepath.Join(t.TempDir(), "proj-idle-death")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("mkdir proj: %v", err)
+	}
+
+	inst := NewInstanceWithGroupAndTool("l316-idle-death", projDir, DefaultGroupPath, "shell")
+	if err := inst.tmuxSession.Start("exec sleep 3600"); err != nil {
+		t.Fatalf("tmux start: %v", err)
+	}
+	sess := inst.tmuxSession
+	tmuxName := sess.TmuxName()
+	t.Cleanup(func() { _ = sess.Kill() })
+
+	if out, err := exec.Command("tmux", "set-option", "-t", tmuxName, "remain-on-exit", "on").CombinedOutput(); err != nil {
+		t.Fatalf("set remain-on-exit: %v %s", err, out)
+	}
+
+	inst.Status = StatusIdle
+	inst.LastStartedAt = time.Now().Add(-10 * time.Minute)
+	sess.Acknowledge()
+	if err := storage.SaveWithGroups([]*Instance{inst}, NewGroupTree([]*Instance{inst})); err != nil {
+		t.Fatalf("SaveWithGroups: %v", err)
+	}
+	_ = storage.GetDB().SetAcknowledged(inst.ID, true)
+
+	// Two warm-up passes settle the idle session.
+	d.SyncOnce(context.Background())
+	d.SyncOnce(context.Background())
+	if got := d.lastStatus[profile][inst.ID]; got != string(StatusIdle) {
+		t.Fatalf("baseline idle status = %q, want %q", got, StatusIdle)
+	}
+
+	// Terminate only the pane's exact sleep PID so the pane dies silently with
+	// remain-on-exit on (no output written, window_activity unchanged).
+	pidOut, err := exec.Command("tmux", "list-panes", "-t", tmuxName, "-F", "#{pane_pid}").Output()
+	if err != nil {
+		t.Fatalf("list-panes pid: %v", err)
+	}
+	panePID, err := strconv.Atoi(strings.TrimSpace(string(pidOut)))
+	if err != nil || panePID <= 0 {
+		t.Fatalf("invalid pane_pid %q: %v", string(pidOut), err)
+	}
+	proc, err := os.FindProcess(panePID)
+	if err != nil {
+		t.Fatalf("FindProcess(%d): %v", panePID, err)
+	}
+	if err := proc.Kill(); err != nil {
+		t.Fatalf("Kill(%d): %v", panePID, err)
+	}
+	// Wait until tmux marks the pane dead.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := exec.Command("tmux", "list-panes", "-t", tmuxName, "-F", "#{pane_dead}").Output()
+		if err == nil && strings.TrimSpace(string(out)) == "1" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	d.SyncOnce(context.Background())
+	if got := d.lastStatus[profile][inst.ID]; got == string(StatusIdle) {
+		t.Fatalf("dead remain-on-exit pane stayed %q on next pass; carried lastIdleCheck delayed detection", got)
 	}
 }
