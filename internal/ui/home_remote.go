@@ -179,9 +179,12 @@ func (h *Home) setRemotePending(sessionID, verb string) {
 // remote caches and keeps the cursor on the row it was on. A plain rebuild
 // only clamps the cursor's index, so a remote row added or removed above it
 // would slide the cursor onto a neighbouring row. When the selected row
-// itself is gone the cursor stays at its position.
+// itself is gone the cursor stays at its position. Every change to the
+// remote sessions redraws through here, so it also refills the remote
+// results of an open `/` search.
 func (h *Home) rebuildFlatItemsKeepingSelection() {
 	h.rebuildFlatItemsPreservingSelection(h.captureSelectedItemIdentity())
+	h.refreshSearchRemoteItems()
 }
 
 // patchRemoteSession applies fn to the cached copy of one remote session and

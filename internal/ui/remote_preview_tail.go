@@ -43,7 +43,7 @@ func fitRemotePreviewTail(content string, rows, width int) []string {
 	if maxWidth < 10 {
 		maxWidth = 10
 	}
-	isLightTheme := GetCurrentTheme() == ThemeLight
+	isLightTheme := paletteIsLight()
 	out := make([]string, 0, len(lines)+1)
 	if marker != "" {
 		out = append(out, marker)

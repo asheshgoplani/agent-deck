@@ -89,12 +89,12 @@ jobs:
         with:
           go-version-file: go.mod
         env:
-          GOTOOLCHAIN: go1.26.11
+          GOTOOLCHAIN: go1.26.12
 
       - name: Build binary
         run: make build
         env:
-          GOTOOLCHAIN: go1.26.11
+          GOTOOLCHAIN: go1.26.12
 
       - name: Build headless test server
         # The main `agent-deck web` subcommand falls through to a Bubble Tea
@@ -105,7 +105,7 @@ jobs:
         # See cmd/agent-deck-test-server/main.go and issue #943.
         run: go build -o ./build/agent-deck-test-server ./cmd/agent-deck-test-server
         env:
-          GOTOOLCHAIN: go1.26.11
+          GOTOOLCHAIN: go1.26.12
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
