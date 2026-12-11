@@ -555,6 +555,7 @@ func TestIssue2900_CodexHookStampedAfterForeignThreadAndUnreadable(t *testing.T)
 		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		f.restart()
 		if !f.d.codexRunRecordCovers(f.child, "waiting") {
 			t.Fatal("foreign-thread hook stamp broke codexRunRecordCovers, want true")
 		}
