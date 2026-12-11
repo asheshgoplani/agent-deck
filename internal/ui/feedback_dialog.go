@@ -54,12 +54,18 @@ type feedbackSentMsg struct {
 // closes the dialog only in the generation that started it.
 type feedbackDismissMsg struct{ gen int }
 
-// feedbackPostTimeout caps one post: past it the dialog says the post was
-// not sent (timed out), keeps the text and kills gh. A variable for tests.
+// feedbackPostTimeout caps one post: past it gh is killed, the dialog says
+// the post was not sent (timed out), or that it may have been sent when the
+// cap hit the create call, and keeps the text. A variable for tests.
 var feedbackPostTimeout = 20 * time.Second
 
-// errFeedbackPostTimedOut is the error a post gets at feedbackPostTimeout.
+// errFeedbackPostTimedOut is the error a post gets at feedbackPostTimeout
+// before the create call started: nothing was sent.
 var errFeedbackPostTimedOut = errors.New("timed out")
+
+// errFeedbackPostCancelled is the error a post gets when Esc stopped it
+// before the create call started.
+var errFeedbackPostCancelled = errors.New("cancelled")
 
 // ghUserLogin returns the authenticated GitHub account login from the local `gh` CLI,
 // or "" on any error. Used by stepConfirm to show users which account will carry the
@@ -109,6 +115,9 @@ type FeedbackDialog struct {
 	// stays open while it is true: the close timer starts only once the
 	// result is on screen.
 	posting bool
+	// cancelPost stops the post in flight (Esc while posting); nil when
+	// none is.
+	cancelPost context.CancelFunc
 }
 
 // feedbackCommentCharLimit caps the comment at well under GitHub's 65536
@@ -147,6 +156,7 @@ func (d *FeedbackDialog) Show(version string, st *feedback.State, sender *feedba
 	d.visible = true
 	d.gen++
 	d.posting = false
+	d.cancelPost = nil
 	d.step = stepRating
 	d.rating = 0
 	d.version = version
@@ -223,17 +233,21 @@ func isFeedbackNewlineKey(msg tea.KeyMsg) bool {
 // The dialog stays open while a post is in flight, so the result is always
 // shown; OnSent returns the close timer, which starts only now. A result
 // from an earlier opening of the dialog changes only the kept text: a
-// failure keeps it, a success of the same text clears it.
+// failure keeps its text unless a newer one is kept already, a success of
+// the kept text clears it.
 func (d *FeedbackDialog) OnSent(msg feedbackSentMsg) tea.Cmd {
-	if msg.err != nil {
+	stale := msg.gen != d.gen
+	switch {
+	case msg.err != nil && (!stale || d.unsentComment == ""):
 		d.unsentComment = msg.comment
-	} else if d.unsentComment == msg.comment {
+	case msg.err == nil && d.unsentComment == msg.comment:
 		d.unsentComment = ""
 	}
-	if msg.gen != d.gen {
+	if stale {
 		return nil
 	}
 	d.posting = false
+	d.cancelPost = nil
 	d.sentErr = msg.err
 	d.sentResult = true
 	d.sentPost = msg.result
@@ -319,12 +333,16 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 		}
 
 	case stepSent:
-		// Esc closes at once. While the post is in flight the text is kept
-		// (OnSent clears it if the post then lands); the result still
-		// arrives and is recorded, but does not reopen the dialog.
+		// Esc closes at once. While the post is in flight it also stops
+		// it (gh is killed) and keeps the text; OnSent clears the text if
+		// the post had landed after all. The result does not reopen the
+		// dialog.
 		if msg.Type == tea.KeyEsc {
 			if d.posting {
 				d.unsentComment = d.pendingComment
+				if d.cancelPost != nil {
+					d.cancelPost()
+				}
 			}
 			d.Hide()
 		}
@@ -343,38 +361,26 @@ func (d *FeedbackDialog) Update(msg tea.KeyMsg) (*FeedbackDialog, tea.Cmd) {
 // user's `gh` is broken. On the confirm-y path we want: gh succeeds → post; gh fails
 // → surface the error, post nothing.
 //
-// The post is capped at feedbackPostTimeout: then the context kills gh and the
-// result is errFeedbackPostTimedOut. The goroutine running the post ends when
-// PostContext returns, which the killed gh makes prompt.
+// The post's context starts now and is capped at feedbackPostTimeout; Esc
+// cancels it (d.cancelPost). Either way gh is killed and PostContext returns
+// soon after, so the Cmd runs the post synchronously and no goroutine
+// outlives it.
 func (d *FeedbackDialog) sendCmd(comment string) tea.Cmd {
 	sender, version, rating, gen := d.sender, d.version, d.rating, d.gen
-	timeout := feedbackPostTimeout
+	ctx, cancel := context.WithTimeout(context.Background(), feedbackPostTimeout)
+	d.cancelPost = cancel
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		type result struct {
-			res feedback.PostResult
-			err error
-		}
-		done := make(chan result, 1)
-		go func() {
-			res, err := sender.PostContext(ctx, version, rating, runtime.GOOS, runtime.GOARCH, comment)
-			done <- result{res, err}
-		}()
-		var r result
-		select {
-		case r = <-done:
-		case <-ctx.Done():
-			select {
-			case r = <-done: // finished at the deadline: report what happened
-			default:
-				r.err = errFeedbackPostTimedOut
+		res, err := sender.PostContext(ctx, version, rating, runtime.GOOS, runtime.GOARCH, comment)
+		if err != nil && !errors.Is(err, feedback.ErrPostUnconfirmed) {
+			switch {
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				err = errFeedbackPostTimedOut
+			case errors.Is(ctx.Err(), context.Canceled):
+				err = errFeedbackPostCancelled
 			}
 		}
-		if r.err != nil && errors.Is(r.err, context.DeadlineExceeded) {
-			r.err = errFeedbackPostTimedOut
-		}
-		return feedbackSentMsg{err: r.err, comment: comment, result: r.res, gen: gen}
+		return feedbackSentMsg{err: err, comment: comment, result: res, gen: gen}
 	}
 }
 
@@ -530,13 +536,21 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 		return lipgloss.JoinVertical(lipgloss.Left,
 			dimStyle.Render("Posting via gh..."),
 			"",
-			dimStyle.Render("[Esc] Close (your text is kept)"),
+			dimStyle.Render("[Esc] Stop and close (your text is kept)"),
 		)
 	}
 	if d.sentErr != nil {
 		retry := "Check `gh auth status` and try again with ctrl+e."
 		if d.unsentComment != "" {
 			retry = "Your comment is kept. Check `gh auth status` and press ctrl+e to try again."
+		}
+		if errors.Is(d.sentErr, feedback.ErrPostUnconfirmed) {
+			return lipgloss.JoinVertical(lipgloss.Left,
+				errStyle.Render("Timed out while posting: it may have been sent."),
+				"",
+				dimStyle.Render("Check "+feedback.DiscussionURL),
+				dimStyle.Render("before trying again; your comment is kept for ctrl+e."),
+			)
 		}
 		notSent := "Error: could not post via gh. Not sent."
 		if errors.Is(d.sentErr, errFeedbackPostTimedOut) {

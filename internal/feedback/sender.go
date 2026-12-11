@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
@@ -35,13 +36,14 @@ type Sender struct {
 	GhCmd func(args ...string) error
 
 	// GhOutput runs the gh CLI and returns its stdout, also when gh exits
-	// non-zero (GraphQL errors arrive on stdout). Post uses it.
-	// Real implementation: exec.Command("gh", args...).Output().
+	// non-zero (GraphQL errors arrive on stdout). When set it wins over
+	// GhOutputContext, so a runner a caller (or test) puts here is always
+	// the one used. NewSender leaves it nil.
 	GhOutput func(args ...string) ([]byte, error)
 
-	// GhOutputContext is GhOutput with a context: gh is killed when ctx
-	// is done, so the TUI's time cap stops a hanging gh. PostContext uses
-	// it when set, and GhOutput otherwise.
+	// GhOutputContext is the context-aware runner Post uses when GhOutput
+	// is nil: gh is killed when ctx is done, so the TUI's time cap and Esc
+	// stop a hanging gh.
 	// Real implementation: exec.CommandContext(ctx, "gh", args...).Output().
 	GhOutputContext func(ctx context.Context, args ...string) ([]byte, error)
 
@@ -65,9 +67,6 @@ func NewSender() *Sender {
 		GhCmd: func(args ...string) error {
 			_, err := exec.Command("gh", args...).CombinedOutput()
 			return err
-		},
-		GhOutput: func(args ...string) ([]byte, error) {
-			return ghOutput(context.Background(), args...)
 		},
 		GhOutputContext: ghOutput,
 		BrowserCmd: func(url string) error {
@@ -134,13 +133,22 @@ func (s *Sender) Send(version string, rating int, goos, goarch, comment string) 
 	return nil
 }
 
+// ghWaitDelay is how long ghOutput waits for gh's output pipes once gh
+// was killed (a child of gh may hold them open).
+const ghWaitDelay = 2 * time.Second
+
 // ghOutput runs gh and returns its stdout, also when gh exits non-zero
 // (GraphQL errors arrive on stdout); the error carries gh's first stderr
-// line. gh is killed when ctx is done.
+// line. gh is killed when ctx is done, and WaitDelay bounds the wait for
+// its output pipes after that, so the call returns soon after ctx is done.
 func ghOutput(ctx context.Context, args ...string) ([]byte, error) {
-	out, err := exec.CommandContext(ctx, "gh", args...).Output()
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return out, ctxErr
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.WaitDelay = ghWaitDelay
+	out, err := cmd.Output()
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return out, fmt.Errorf("%w (%v)", ctxErr, err)
+		}
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {

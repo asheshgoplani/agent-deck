@@ -46,7 +46,6 @@ func (f *fakeGh) run(args ...string) ([]byte, error) {
 func (f *fakeGh) sender() *feedback.Sender {
 	s := feedback.NewSender()
 	s.GhOutput = f.run
-	s.GhOutputContext = nil
 	s.GhCmd = func(args ...string) error { _, err := f.run(args...); return err }
 	return s
 }
@@ -286,4 +285,50 @@ func TestFormatTitle(t *testing.T) {
 	require.Contains(t, got, "| 5/5 |", "rating is clamped to 1..5")
 	require.LessOrEqual(t, len(feedback.FormatTitle(strings.Repeat("9", 500), 3, strings.Repeat("x", 500))), 90)
 	require.Equal(t, "Feedback: v? | 1/5 | ?", feedback.FormatTitle("", 0, ""))
+}
+
+// A GhOutput a caller sets on NewSender() is the runner Post uses: the
+// default context runner must never bypass it (review F1 on bd860209: tests
+// that mocked GhOutput on NewSender() ran the real gh).
+func TestPost_CallerGhOutputWinsOverDefaultRunner(t *testing.T) {
+	s := feedback.NewSender()
+	require.Nil(t, s.GhOutput, "NewSender must leave GhOutput for callers")
+	require.NotNil(t, s.GhOutputContext)
+	var calls int
+	s.GhOutputContext = func(ctx context.Context, args ...string) ([]byte, error) {
+		t.Fatal("the default runner ran although GhOutput was set")
+		return nil, nil
+	}
+	f := &fakeGh{lookupOut: lookupFound, createOut: createOK}
+	s.GhOutput = func(args ...string) ([]byte, error) { calls++; return f.run(args...) }
+	_, err := s.Post("1.16.44", 3, "linux", "amd64", "")
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}
+
+// A create call stopped by the deadline may already have reached GitHub:
+// PostContext says so (ErrPostUnconfirmed) instead of a plain failure. A
+// lookup stopped by the deadline posted nothing and is not unconfirmed.
+func TestPostContext_StoppedCreateIsUnconfirmed(t *testing.T) {
+	run := func(blockOn string) error {
+		s := feedback.NewSender()
+		s.GhOutputContext = func(ctx context.Context, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), blockOn) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return []byte(lookupBoth), nil
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_, err := s.PostContext(ctx, "1.16.44", 3, "linux", "amd64", "x")
+		return err
+	}
+	err := run("createDiscussion")
+	require.ErrorIs(t, err, feedback.ErrPostUnconfirmed)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	err = run("discussionCategory")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, feedback.ErrPostUnconfirmed)
 }

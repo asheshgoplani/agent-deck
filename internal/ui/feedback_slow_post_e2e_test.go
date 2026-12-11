@@ -204,7 +204,6 @@ func TestFeedbackSlowPost_HardCapTimesOut(t *testing.T) {
 
 	ctxDone := make(chan struct{}, 1)
 	sender := &feedback.Sender{
-		GhOutput: func(args ...string) ([]byte, error) { select {} },
 		GhOutputContext: func(ctx context.Context, args ...string) ([]byte, error) {
 			<-ctx.Done()
 			ctxDone <- struct{}{}
@@ -238,21 +237,29 @@ func TestFeedbackSlowPost_HardCapTimesOut(t *testing.T) {
 }
 
 // Esc while the post is in flight closes the dialog at once and keeps the
-// text; a failure that lands afterwards keeps it too, and a success that
-// lands afterwards clears it (it was sent).
+// text. With a runner that cannot be interrupted: Esc during the lookup
+// stops the post before the create (text kept); Esc during the create lets
+// it land, and its success clears the text (it was sent). A failure that
+// lands afterwards keeps it.
 func TestFeedbackSlowPost_EscWhilePostingKeepsText(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		fail     bool
+		escAfter time.Duration // gh takes 300ms per call
 		wantKept bool
+		wantGh   int
 	}{
-		{"post then fails", true, true},
-		{"post then succeeds", false, false},
+		{"esc during lookup, post stops", false, 100 * time.Millisecond, true, 1},
+		{"esc during create, post lands", false, 450 * time.Millisecond, false, 2},
+		{"esc during lookup, gh fails", true, 100 * time.Millisecond, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := &slowGh{delay: 300 * time.Millisecond, failAll: tc.fail}
 			h := slowHome(t, &feedback.Sender{GhOutput: g.out})
 			cmd := typeAndConfirm(t, h, "esc text")
+			result := make(chan tea.Msg, 1)
+			go func() { result <- cmd() }()
+			time.Sleep(tc.escAfter)
 
 			d, _ := h.feedbackDialog.Update(tea.KeyMsg{Type: tea.KeyEsc})
 			h.feedbackDialog = d
@@ -262,13 +269,21 @@ func TestFeedbackSlowPost_EscWhilePostingKeepsText(t *testing.T) {
 			if d.unsentComment != "esc text" {
 				t.Fatalf("Esc while posting must keep the text, got %q", d.unsentComment)
 			}
-			drive(t, h, cmd, 5*time.Second, nil)
+			select {
+			case m := <-result:
+				h.Update(m)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the post never returned")
+			}
 			if h.feedbackDialog.IsVisible() {
 				t.Error("a late result must not reopen the dialog")
 			}
 			kept := h.feedbackDialog.unsentComment == "esc text"
 			if kept != tc.wantKept {
 				t.Errorf("text kept=%v after the late result, want %v", kept, tc.wantKept)
+			}
+			if g.n() != tc.wantGh {
+				t.Errorf("gh calls = %d, want %d", g.n(), tc.wantGh)
 			}
 		})
 	}
@@ -289,5 +304,116 @@ func TestFeedbackSlowPost_StaleMessagesIgnoredAfterReopen(t *testing.T) {
 	}
 	if h.feedbackDialog.unsentComment != "first" {
 		t.Errorf("the earlier failed text must still be kept, got %q", h.feedbackDialog.unsentComment)
+	}
+}
+
+// The cap hitting the create call: the discussion may exist, so the dialog
+// must not say "Not sent"; it says it may have been sent and where to look.
+func TestFeedbackSlowPost_TimeoutDuringCreateSaysMayHaveBeenSent(t *testing.T) {
+	old := feedbackPostTimeout
+	feedbackPostTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { feedbackPostTimeout = old })
+	sender := &feedback.Sender{
+		GhOutputContext: func(ctx context.Context, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), "createDiscussion") {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return []byte(`{"data":{"repository":{"id":"R_x","feedback":{"id":"DIC_fb"},"general":{"id":"DIC_gen"}}}}`), nil
+		},
+	}
+	h := slowHome(t, sender)
+	cmd := typeAndConfirm(t, h, "maybe sent")
+	saw := false
+	drive(t, h, cmd, 5*time.Second, func(m tea.Msg) {
+		if _, ok := m.(feedbackSentMsg); ok {
+			v := h.feedbackDialog.View()
+			if !strings.Contains(v, "may have been sent") || strings.Contains(v, "Not sent") {
+				t.Errorf("a create stopped by the cap must say it may have been sent, not Not sent:\n%s", v)
+			}
+			saw = true
+		}
+	})
+	if !saw {
+		t.Fatal("the cap never fired")
+	}
+}
+
+// Esc while posting stops the post: the running gh gets the cancelled
+// context at once, and the text is kept.
+func TestFeedbackSlowPost_EscCancelsThePost(t *testing.T) {
+	started := make(chan struct{}, 1)
+	cancelled := make(chan struct{}, 1)
+	sender := &feedback.Sender{
+		GhOutputContext: func(ctx context.Context, args ...string) ([]byte, error) {
+			started <- struct{}{}
+			<-ctx.Done()
+			cancelled <- struct{}{}
+			return nil, ctx.Err()
+		},
+	}
+	h := slowHome(t, sender)
+	cmd := typeAndConfirm(t, h, "stop me")
+	result := make(chan tea.Msg, 1)
+	go func() { result <- cmd() }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the post never started")
+	}
+	d, _ := h.feedbackDialog.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	h.feedbackDialog = d
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("Esc while posting did not cancel the running gh")
+	}
+	m := (<-result).(feedbackSentMsg)
+	if !errors.Is(m.err, errFeedbackPostCancelled) {
+		t.Errorf("a post stopped by Esc before the create must report cancelled, got %v", m.err)
+	}
+	h.Update(m)
+	if h.feedbackDialog.IsVisible() || h.feedbackDialog.unsentComment != "stop me" {
+		t.Errorf("after Esc: visible=%v kept=%q", h.feedbackDialog.IsVisible(), h.feedbackDialog.unsentComment)
+	}
+}
+
+// A close timer from an earlier opening (here: the decline at the confirm
+// step) must not close the dialog the user reopened since.
+func TestFeedbackSlowPost_StaleCloseTimerIgnored(t *testing.T) {
+	h := newTestHomeWithItems(120, 40, nil)
+	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
+	h.feedbackDialog = d
+	d, timer := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if timer == nil {
+		t.Fatal("decline must start the close timer")
+	}
+	d.Show("1.16.44", &feedback.State{FeedbackEnabled: true, MaxShows: 3}, d.sender)
+	h.Update(timer()) // fires after 2s
+	if !h.feedbackDialog.IsVisible() {
+		t.Error("a close timer from before the reopen closed the reopened dialog")
+	}
+}
+
+// A result from an earlier opening must not replace what a newer post in
+// flight shows.
+func TestFeedbackSlowPost_StaleResultDoesNotReplaceNewPost(t *testing.T) {
+	g := &slowGh{delay: 3 * time.Second}
+	h := slowHome(t, &feedback.Sender{GhOutput: g.out})
+	_ = typeAndConfirm(t, h, "second post")
+	h.Update(feedbackSentMsg{err: errors.New("exit status 1"), comment: "first post", gen: h.feedbackDialog.gen - 1})
+	v := h.feedbackDialog.View()
+	if !strings.Contains(v, "Posting via gh") || strings.Contains(v, "Not sent") {
+		t.Errorf("a stale result replaced the post in flight:\n%s", v)
+	}
+}
+
+// A stale failure does not overwrite a newer kept text.
+func TestFeedbackSlowPost_StaleFailureKeepsNewerText(t *testing.T) {
+	d, _ := newDialogWithFakeSender(t, "1.16.44")
+	d.unsentComment = "newer"
+	d.OnSent(feedbackSentMsg{err: errors.New("exit status 1"), comment: "older", gen: d.gen - 1})
+	if d.unsentComment != "newer" {
+		t.Errorf("kept text = %q, want the newer text", d.unsentComment)
 	}
 }

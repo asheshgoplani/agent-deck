@@ -58,6 +58,15 @@ const (
 // or bidi characters a broken gh could return) is dropped.
 var postedURL = regexp.MustCompile(`^https://github\.com/asheshgoplani/agent-deck/discussions/[0-9]+(#discussioncomment-[0-9]+)?$`)
 
+// ErrPostUnconfirmed marks a post whose create call was stopped (time cap
+// or cancel) while it may already have reached GitHub: the discussion may
+// exist, so the caller must not say "not sent".
+var ErrPostUnconfirmed = errors.New("the post was stopped while being created and may have been sent")
+
+// errNotStarted marks a gh call that was never started because ctx was
+// already done.
+var errNotStarted = errors.New("gh not started")
+
 // PostResult says where a feedback post landed.
 type PostResult struct {
 	// URL of the new discussion. Empty when gh answered with a URL
@@ -81,24 +90,26 @@ func (s *Sender) Post(version string, rating int, goos, goarch, comment string) 
 	return s.PostContext(context.Background(), version, rating, goos, goarch, comment)
 }
 
-// PostContext is Post with a context: every gh call gets ctx (gh is
-// killed when it is done), and no gh call starts once it is done.
+// PostContext is Post with a context: no gh call starts once ctx is done,
+// and with GhOutputContext (NewSender's runner) a running gh is killed. A
+// create call stopped that way returns ErrPostUnconfirmed. A GhOutput set
+// by the caller wins over GhOutputContext and is not interrupted.
 func (s *Sender) PostContext(ctx context.Context, version string, rating int, goos, goarch, comment string) (PostResult, error) {
 	var run func(args ...string) ([]byte, error)
 	switch {
-	case s.GhOutputContext != nil:
-		run = func(args ...string) ([]byte, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return s.GhOutputContext(ctx, args...)
-		}
 	case s.GhOutput != nil:
 		run = func(args ...string) ([]byte, error) {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w: %w", errNotStarted, err)
 			}
 			return s.GhOutput(args...)
+		}
+	case s.GhOutputContext != nil:
+		run = func(args ...string) ([]byte, error) {
+			if err := ctx.Err(); err != nil {
+				return nil, fmt.Errorf("%w: %w", errNotStarted, err)
+			}
+			return s.GhOutputContext(ctx, args...)
 		}
 	default:
 		return PostResult{}, errors.New("gh runner is not set")
@@ -121,6 +132,9 @@ func (s *Sender) PostContext(ctx context.Context, version string, rating int, go
 		"-f", "body="+body,
 	)
 	if err != nil {
+		if ctx.Err() != nil && !errors.Is(err, errNotStarted) {
+			return PostResult{}, fmt.Errorf("opening a feedback discussion: %w: %w", ErrPostUnconfirmed, err)
+		}
 		return PostResult{}, fmt.Errorf("opening a feedback discussion: %w", err)
 	}
 	var r struct {
@@ -188,7 +202,11 @@ func parseLookup(out []byte, ghFailed bool) (repoID, catID, slug string, err err
 			notFound[e.Path[1]] = true
 			continue
 		}
-		return "", "", "", fmt.Errorf("gh output carries a %s error", e.Type)
+		typ := e.Type
+		if typ == "" {
+			typ = "untyped"
+		}
+		return "", "", "", fmt.Errorf("gh output carries a GraphQL error (%s)", typ)
 	}
 	if ghFailed && len(notFound) == 0 {
 		return "", "", "", errors.New("gh failed without a category answer")
