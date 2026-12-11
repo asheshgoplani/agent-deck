@@ -51,6 +51,6 @@ jobs:
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
       && (github.event_name != 'release' || !github.event.release.prerelease)
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Verify homebrew tap publishes a working formula
         run: bash scripts/verify-homebrew-install.sh

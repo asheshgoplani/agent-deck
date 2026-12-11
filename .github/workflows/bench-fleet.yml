@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Measure isolated fleet
         run: make bench-fleet BENCH_ARGS='-runs 3 -machine github-ubuntu-latest -out bench/ci.json'
       - name: Compare when a matching runner baseline exists

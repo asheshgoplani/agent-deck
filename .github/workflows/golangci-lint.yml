@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7
         with: { go-version: '1.26.12' }
       # Bumped v6 → v9 in #1054 alongside the Go 1.25.10 toolchain bump: the

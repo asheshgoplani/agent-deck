@@ -50,13 +50,13 @@ jobs:
       # stale on synchronize events (seen: it stayed on the branch's old tip after
       # the branch moved), which would build an older checker.
       - name: Check out the base (the checker comes from here)
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.base.ref }}
           path: trusted
           persist-credentials: false
       - name: Check out the PR (only its tests run)
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: head
