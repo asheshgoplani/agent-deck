@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -96,15 +97,35 @@ func typedComposerProblem(raw, message string, strip func(string) string) error 
 	if ComposerBodyIsSuggestion(raw) {
 		return ErrSubmitDeferred
 	}
+	stripped := strip(raw)
 	draft, visible := ComposerDraft(raw, strip)
-	if !visible || draft == "" || HasUnsentPastedPrompt(draft) || HasUnsentComposerPrompt(strip(raw), message) {
+	if !visible || draft == "" || HasUnsentPastedPrompt(draft) {
 		return nil
 	}
-	prefix := draft[:min(typedPrefixLen, len(draft))]
+	if rows, ok := composerVisualRows(stripped); ok && len(rows) > 0 {
+		if softWrappedRowsMatchMessage(rows, message, 0) {
+			return nil
+		}
+		return errComposerHoldsOtherText
+	}
+	if HasUnsentComposerPrompt(stripped, message) {
+		return nil
+	}
+	prefix := utf8Prefix(draft, typedPrefixLen)
 	if strings.HasPrefix(NormalizePromptText(message), prefix) {
 		return nil
 	}
 	return errComposerHoldsOtherText
+}
+
+func utf8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
 }
 
 // SubmitWhenTyped finishes a deferred submit (ErrSubmitDeferred): it re-reads

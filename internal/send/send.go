@@ -401,11 +401,17 @@ func HasUnsentComposerPrompt(content, message string) bool {
 		return true
 	}
 
+	// Narrow-pane soft-wrapped prompts: join framed composer rows allowing
+	// either mid-word (no space) or word-boundary (single space) wraps.
+	const minWrappedPrefixLen = 16
+	if softWrappedComposerMatchesMessage(content, message, minWrappedPrefixLen) {
+		return true
+	}
+
 	// Wrapped prompts: Claude often shows only the first visual line of the
 	// current composer input (message wraps to following indented lines).
 	// If the visible prompt line is a substantial prefix of the message,
 	// Enter was not accepted yet.
-	const minWrappedPrefixLen = 16
 	if len(promptBody) >= minWrappedPrefixLen && strings.HasPrefix(msg, promptBody) {
 		return true
 	}
@@ -446,5 +452,106 @@ func HasUnsentComposerPrompt(content, message string) bool {
 		return true
 	}
 
+	return false
+}
+
+// composerVisualRows extracts the non-empty normalized visual rows inside the
+// framed composer box (between ComposerBounds' borders), stripping the leading
+// prompt marker (❯ or ›) from the first row. Both indented and column-0
+// soft-wrapped continuation rows are included.
+func composerVisualRows(stripped string) ([]string, bool) {
+	lines := composerSearchLines(stripped)
+	top, bottom := ComposerBounds(lines)
+	if top < 0 || top+1 >= bottom {
+		return nil, false
+	}
+	block := lines[top+1 : bottom]
+	for i := 0; i < len(block); i++ {
+		line := strings.TrimRight(block[i], " \t\r")
+		trimmed := strings.TrimLeft(line, " \t")
+		if trimmed == "" {
+			continue
+		}
+		markerLen := 0
+		for _, marker := range []string{"❯", "›"} {
+			if strings.HasPrefix(trimmed, marker) {
+				markerLen = len(marker)
+				break
+			}
+		}
+		if markerLen == 0 {
+			continue
+		}
+		var rows []string
+		if first := NormalizePromptText(trimmed[markerLen:]); first != "" {
+			rows = append(rows, first)
+		}
+		for j := i + 1; j < len(block); j++ {
+			if row := NormalizePromptText(block[j]); row != "" {
+				rows = append(rows, row)
+			}
+		}
+		return rows, true
+	}
+	return nil, false
+}
+
+// softWrappedComposerMatchesMessage reports whether the visual rows of the
+// framed composer in stripped match message when soft-wrap line breaks are
+// joined with either "" (mid-word/mid-token wrap) or " " (word-boundary wrap
+// or hard line break). Every visible row must match message in order with no
+// foreign text before, between, or after.
+//
+// Either the entire normalized message must be matched, or at least minPrefix
+// bytes of it must be matched (for vertically clipped composers).
+func softWrappedComposerMatchesMessage(stripped, message string, minPrefix int) bool {
+	rows, ok := composerVisualRows(stripped)
+	if !ok || len(rows) == 0 {
+		return false
+	}
+	return softWrappedRowsMatchMessage(rows, message, minPrefix)
+}
+
+func softWrappedRowsMatchMessage(rows []string, message string, minPrefix int) bool {
+	want := NormalizePromptText(message)
+	if want == "" || len(rows) == 0 {
+		return false
+	}
+	if !strings.HasPrefix(want, rows[0]) {
+		return false
+	}
+	positions := []int{len(rows[0])}
+	for _, row := range rows[1:] {
+		if row == "" {
+			continue
+		}
+		next := make([]int, 0, len(positions)*2)
+		seen := make(map[int]struct{}, len(positions)*2)
+		addPos := func(p int) {
+			if _, dup := seen[p]; !dup {
+				seen[p] = struct{}{}
+				next = append(next, p)
+			}
+		}
+		for _, pos := range positions {
+			// Mid-word / mid-token soft-wrap: row continues directly without a space.
+			if strings.HasPrefix(want[pos:], row) {
+				addPos(pos + len(row))
+			}
+			// Word-boundary wrap or hard newline: row follows a single normalized space.
+			if pos < len(want) && want[pos] == ' ' && strings.HasPrefix(want[pos+1:], row) {
+				addPos(pos + 1 + len(row))
+			}
+		}
+		if len(next) == 0 {
+			return false
+		}
+		positions = next
+	}
+	for _, pos := range positions {
+		if pos == len(want) || pos >= minPrefix {
+			return true
+		}
+	}
 	return false
 }

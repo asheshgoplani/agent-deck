@@ -255,11 +255,15 @@ func composerBodyIsOurMessage(content, message string) bool {
 	}
 
 	// Wrapped prompts: Claude often shows only the first visual line of the
-	// current composer input. A substantial prefix match is safe because it
-	// can only agree with OUR message, not an unrelated foreign one, absent
-	// a coincidence over minWrappedPrefixLen characters.
+	// current composer input, or soft-wraps a long token across narrow rows.
+	// A substantial prefix match (or exact soft-wrapped full match) is safe
+	// because every visible row must match OUR message in order with no foreign
+	// text.
 	const minWrappedPrefixLen = 16
 	if len(promptBody) >= minWrappedPrefixLen && strings.HasPrefix(msg, promptBody) {
+		return true
+	}
+	if softWrappedComposerMatchesMessage(content, message, minWrappedPrefixLen) {
 		return true
 	}
 
