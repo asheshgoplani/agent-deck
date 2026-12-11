@@ -12,6 +12,9 @@ import (
 // they saw it. Run one after another, the first never sees the second.
 const overlapTmux = `#!/bin/sh
 for a in "$@"; do
+  [ "$a" = ";" ] && exit 1
+done
+for a in "$@"; do
   case "$a" in
     list-windows) me=w; other=p;;
     list-panes) me=p; other=w;;

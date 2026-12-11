@@ -193,29 +193,45 @@ func RefreshPaneInfoCache() {
 	// Package-level probe: routes through tmuxExecContext + DefaultSocketName()
 	// so installations with [tmux].socket_name set see their isolated server
 	// (#687 follow-up, v1.7.55).
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
-	// other field is a sanitized name, integer, or 0/1 flag that cannot
-	// contain tmuxFieldSep. See tmuxFieldSep for why TAB is unusable here.
-	cmd := tmuxExecContext(ctx, DefaultSocketName(),
-		"list-panes", "-a", "-F",
-		tmuxFmt("#{session_name}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
-	output, err := commandOutput(cmd)
-	if err != nil {
+	// PrefetchInventory may already have listed it.
+	listing, prefetched := takeInventory(DefaultSocketName(), inventoryPanes)
+	if !prefetched {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-panes", "-a", "-F", listPanesFormat)
+		listing.out, listing.err = commandOutput(cmd)
+		listing.at = time.Now()
+	} else {
+		// A cache already published from a newer listing keeps its answer,
+		// as in RefreshSessionCache.
+		paneCacheMu.RLock()
+		newer := paneCacheTime.After(listing.at)
+		paneCacheMu.RUnlock()
+		if newer {
+			return
+		}
+	}
+	if err := listing.err; err != nil {
 		statusLog.Debug("pane_cache_refresh_failed", "error", err)
 		return
 	}
 
-	newCache, windowTools := parseListPanesOutput(string(output))
+	newCache, windowTools := parseListPanesOutput(string(listing.out))
 
+	// Stamped with the time tmux answered, as RefreshSessionCache does.
 	paneCacheMu.Lock()
 	paneCacheData = newCache
-	paneCacheTime = time.Now()
+	paneCacheTime = listing.at
 	paneCacheMu.Unlock()
 
 	updateWindowToolCache(windowTools)
 }
+
+// listPanesFormat is the `list-panes -a` format parseListPanesOutput reads.
+// pane_title is free-text (apps set it via OSC) so it goes LAST; every other
+// field is a sanitized name, integer, or 0/1 flag that cannot contain
+// tmuxFieldSep. See tmuxFieldSep for why TAB is unusable here.
+var listPanesFormat = tmuxFmt("#{session_name}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}")
 
 // invalidateSessionAndPaneCaches clears the session, pane, window-tool, and
 // per-socket caches together so a failed refresh never leaves stale pane or

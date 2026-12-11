@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // Codex subagent-thread rebind poisoning (incident 2026-07-15, ares fleet).
@@ -118,11 +119,16 @@ func CodexRolloutPathForInstance(inst *Instance) string {
 // Returns the zero value on any read/parse failure (fail-open: an unreadable
 // head is treated as a user thread).
 func readCodexRolloutThreadMeta(path string) codexThreadMeta {
-	f, err := os.Open(path)
+	// Non-blocking open plus a regular-file check: a FIFO in place of a
+	// rollout must not hang the caller.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return codexThreadMeta{}
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return codexThreadMeta{}
+	}
 
 	// session_meta lines embed full base_instructions and can exceed
 	// bufio.Scanner's 64KB default token size by a wide margin.
@@ -331,5 +337,13 @@ func codexSessionNeedsFork(sessionID, codexHome string) bool {
 	if path == "" {
 		return false
 	}
+	return codexNonUserThread(readCodexRolloutThreadMeta(path))
+}
+
+// CodexRolloutIsChildThread reports whether the rollout at path is a
+// subagent or guardian-review thread (its session_meta head names a parent
+// or a non-user thread source). An unreadable head is a user thread
+// (fail-open, as CodexSubagentThread).
+func CodexRolloutIsChildThread(path string) bool {
 	return codexNonUserThread(readCodexRolloutThreadMeta(path))
 }

@@ -378,6 +378,12 @@ func PrefetchPaneFrameKeys(sessions []*Session) (wait func()) {
 	var wg sync.WaitGroup
 	paneKeysPrefetchMu.Lock()
 	for _, socket := range sockets {
+		if p := paneKeysPrefetched[socket]; p != nil && p.pendingOrFresh() {
+			// A listing pass started this socket's listing alongside its
+			// inventory client (session.PrefetchListInventory) and no prime
+			// has taken it yet: a second one would only replace it.
+			continue
+		}
 		p := &paneKeysPrefetch{done: make(chan struct{})}
 		paneKeysPrefetched[socket] = p
 		wg.Add(1)
@@ -390,6 +396,17 @@ func PrefetchPaneFrameKeys(sessions []*Session) (wait func()) {
 	}
 	paneKeysPrefetchMu.Unlock()
 	return wg.Wait
+}
+
+// pendingOrFresh reports whether p is still listing or listed recently
+// enough (half paneKeysPrefetchMaxAge) for a prime that follows to use it.
+func (p *paneKeysPrefetch) pendingOrFresh() bool {
+	select {
+	case <-p.done:
+		return time.Since(p.at) < paneKeysPrefetchMaxAge/2
+	default:
+		return true
+	}
 }
 
 // takePrefetchedPaneKeys consumes socket's prefetched listing, waiting for it

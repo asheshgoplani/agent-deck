@@ -169,8 +169,8 @@ read (read-only, incrementally, only inside the tool's transcript roots):
 
 `agent-deck stats errors` lists the sessions with errors or links, and every
 session's JSON carries `links` and `errors`. The scanner that fills these
-tables runs from the collector, `agent-deck stats collect` (live Claude and
-Codex sessions); the view reads whatever it stored.
+tables runs from the collector, `agent-deck stats collect` (live local Claude,
+Codex, Gemini, Pi and OpenCode sessions); the view reads whatever it stored.
 
 ## Privacy
 

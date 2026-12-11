@@ -34,7 +34,10 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	defer tmux.PrefetchPaneFrameKeys(cliStatusTmuxSessions(instances))()
 	// Warm the shared tmux caches so the title fast-path in GetStatus can
 	// read pane titles (braille spinner while Claude is working) without
-	// hitting a subprocess per instance.
+	// hitting a subprocess per instance. Both listings come from one tmux
+	// client (PrefetchListInventory's when the listing pass ran it); if the
+	// combined inventory falls back, warmTmuxCaches runs both concurrently.
+	tmux.PrefetchCacheWarmInventory()
 	warmTmuxCaches()
 	// Capture every live pane with one tmux client per socket instead of one
 	// `capture-pane` process per session: GetStatus and Substate then read
@@ -48,6 +51,7 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	// display-message: 58 live rows cost 164 tmux calls in #3089), so warm
 	// them once more instead.
 	if time.Since(primeStarted) > cliStatusRewarmAfter {
+		tmux.PrefetchCacheWarmInventory()
 		warmTmuxCaches()
 	}
 

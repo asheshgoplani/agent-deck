@@ -571,8 +571,8 @@
       "tokens": "transcript",
       "cost": "transcript",
       "working_on": "sse",
-      "links": "none",
-      "errors": "none",
+      "links": "transcript",
+      "errors": "transcript",
       "sessions": 0
     },
     {

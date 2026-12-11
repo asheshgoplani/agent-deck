@@ -81,10 +81,9 @@ var rows = []Row{
 	// read yet: links and error kinds n/a.
 	{Harness: "hermes", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: None, Errors: None},
 	{Harness: "pi", Status: Exact, Transitions: Exact, Tokens: Transcript, Cost: Transcript, WorkingOn: Exact, Links: Transcript, Errors: Transcript},
-	// Status from the OpenCode server's SSE stream. The stream handler reads
-	// status only, and OpenCode's per-session JSON tree is not scanned for
-	// links yet: links and error kinds n/a.
-	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: None, Errors: None},
+	// Status from the OpenCode server's SSE stream (status only). Links and
+	// error kinds come from OpenCode's per-session JSON tree (internal/obs/links).
+	{Harness: "opencode", Status: SSE, Transitions: SSE, Tokens: Transcript, Cost: Transcript, WorkingOn: SSE, Links: Transcript, Errors: Transcript},
 	// Hooks for status through agent-deck hook-handler (#3416). No usage
 	// reader: the CLI keeps usage only in undocumented protobuf blobs of its
 	// per-conversation SQLite files, so tokens and cost are n/a.

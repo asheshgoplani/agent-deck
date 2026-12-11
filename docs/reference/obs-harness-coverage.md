@@ -39,7 +39,7 @@ table to paste between the markers.
 | `gemini` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `hermes` | exact | exact | transcript | transcript | exact | none | none |
 | `pi` | exact | exact | transcript | transcript | exact | transcript | transcript |
-| `opencode` | sse | sse | transcript | transcript | sse | none | none |
+| `opencode` | sse | sse | transcript | transcript | sse | transcript | transcript |
 | `antigravity` | exact | exact | none | none | exact | none | none |
 | `kimi` | exact | exact | transcript | transcript | exact | none | none |
 | `cursor` | exact | exact | none | none | exact | none | none |
@@ -81,12 +81,21 @@ Notes:
   a headless `--print` run; its hook payloads and agent transcripts carry none, and
   agent-deck runs Cursor's interactive agent. Copilot, Devin and the other pane-only
   built-ins have no usage reader either.
-- Links and error kinds come from the transcript scan (`internal/obs/links`), which reads
-  Claude, Codex, Gemini and Pi transcripts. No hook agent-deck installs carries an error
-  kind, and the pane shows an error status at most, never a kind or count, so every other
-  harness shows errors as `n/a`. Hermes keeps its messages in its own SQLite store and
-  OpenCode in a per-session JSON tree; neither is scanned yet, and OpenCode's event stream
-  carries status only.
+- Links and error kinds come from the transcript scan (`internal/obs/links`), which
+  `agent-deck stats collect` runs on every live local session of Claude, Codex, Gemini, Pi
+  and OpenCode. It finds each session's record from the identity agent-deck stored for it
+  (Gemini: the chat whose `sessionId` matches; Pi: the session's own document; OpenCode:
+  `storage/session/<project>/<id>.json` and that session's message and part files) and
+  reads it only inside that harness's own directory. A session without a stored identity,
+  a remote one, (except Pi) a containerised one, or a custom tool wrapping one of these
+  harnesses is not scanned. No hook agent-deck installs carries an error kind, and the
+  pane shows an error status at most, never a kind or count, so every other harness shows
+  errors as `n/a`.
+- Hermes keeps every session in one SQLite store, which the scan does not read (opening a
+  SQLite store read-only can still write its `-shm` index and take locks); its links and
+  errors are `n/a`. OpenCode errors are failed tool calls and an assistant message's error
+  (provider auth, API error by status, unknown); an abort is not counted. The OpenCode
+  scan reads the per-session JSON tree; OpenCode's event stream carries status only.
 - `TestLinksModeMatchesScanner` fails when the links or errors column disagrees with the
   tools the scanner reads, and `TestNoPaneErrors` when a row claims errors from the pane.
 

@@ -58,14 +58,17 @@ var errMissing = errors.New("transcript does not exist")
 // TranscriptRoots maps recall harness homes (session.RecallRoots) to the
 // directories each tool keeps its transcripts in, the roots Scan accepts:
 // claude <dir>/projects; codex <dir>/sessions and <dir>/archived_sessions;
-// gemini <dir>/tmp; pi <dir>/agent/sessions and <dir>/agent-deck. Homes of
-// tools Scan does not read are left out.
+// gemini <dir>/tmp; pi <dir>/agent/sessions and <dir>/agent-deck; opencode
+// the storage dir itself (recall's OpenCode home is already
+// <data>/opencode/storage). Homes of tools Scan does not read (Hermes) are
+// left out.
 func TranscriptRoots(homes []reader.Root) []Root {
 	subdirs := map[string][]string{
-		reader.HarnessClaude: {"projects"},
-		reader.HarnessCodex:  {"sessions", "archived_sessions"},
-		reader.HarnessGemini: {"tmp"},
-		reader.HarnessPi:     {filepath.Join("agent", "sessions"), "agent-deck"},
+		reader.HarnessClaude:   {"projects"},
+		reader.HarnessCodex:    {"sessions", "archived_sessions"},
+		reader.HarnessGemini:   {"tmp"},
+		reader.HarnessPi:       {filepath.Join("agent", "sessions"), "agent-deck"},
+		reader.HarnessOpenCode: {"."},
 	}
 	var out []Root
 	for _, h := range homes {
@@ -105,24 +108,111 @@ func toolRoots(roots []Root, tool string) (configured, real []string) {
 // not exist, ErrOutsideRoots or ErrNotRegular for one it refuses. Errors
 // never carry the path.
 func openTranscript(roots []Root, tool, path string) (*os.File, func() bool, error) {
+	realRoot, rel, err := resolveTranscript(roots, tool, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if afterResolve != nil {
+		afterResolve()
+	}
+	return openUnder(realRoot, rel)
+}
+
+// resolveTranscript resolves path under the containment rules above
+// (steps 1 and 2) and returns the real root it is inside and its path
+// relative to that root (never "."). It opens nothing. Errors never carry
+// the path.
+func resolveTranscript(roots []Root, tool, path string) (string, string, error) {
 	if path == "" || strings.ContainsRune(path, 0) || !filepath.IsAbs(path) {
-		return nil, nil, ErrOutsideRoots
+		return "", "", ErrOutsideRoots
 	}
 	path = filepath.Clean(path)
 	configured, realRoots := toolRoots(roots, tool)
 	resolved, err := resolveInRoots(path, configured, realRoots)
 	if err != nil {
-		return nil, nil, err
+		return "", "", err
 	}
 	for _, realRoot := range realRoots {
 		if rel, ok := within(realRoot, resolved); ok && rel != "." {
-			if afterResolve != nil {
-				afterResolve()
-			}
-			return openUnder(realRoot, rel)
+			return realRoot, rel, nil
 		}
 	}
-	return nil, nil, ErrOutsideRoots
+	return "", "", ErrOutsideRoots
+}
+
+// openDirAt opens the directory realRoot/rel ("." for the root itself), a
+// path with no symlink in it at resolve time, one component at a time from
+// "/" with O_DIRECTORY|O_NOFOLLOW, and returns its fd (the caller closes
+// it). A component swapped for a symlink fails the open instead of being
+// followed.
+func openDirAt(realRoot, rel string) (int, error) {
+	full := filepath.Join(realRoot, rel)
+	dir, name, err := walkToParent(full)
+	if err != nil {
+		return -1, err
+	}
+	defer func() { _ = unix.Close(dir) }()
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, openError(err)
+	}
+	return fd, nil
+}
+
+// openChildDir opens the directory name inside the directory fd dir with
+// O_DIRECTORY|O_NOFOLLOW: a symlink (in or out of the roots) is refused
+// with ErrOutsideRoots, a missing one is errMissing.
+func openChildDir(dir int, name string) (int, error) {
+	if !plainName(name) {
+		return -1, ErrOutsideRoots
+	}
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, openError(err)
+	}
+	return fd, nil
+}
+
+// openChildFile opens the regular file name inside the directory fd dir
+// read-only with O_NOFOLLOW|O_NONBLOCK: a symlink is refused with
+// ErrOutsideRoots, anything not a regular file with ErrNotRegular (a FIFO
+// or device is never opened), a missing file is errMissing. The returned
+// file is named without its path.
+func openChildFile(dir int, name string) (*os.File, error) {
+	if !plainName(name) {
+		return nil, ErrOutsideRoots
+	}
+	var st unix.Stat_t
+	if err := unix.Fstatat(dir, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return nil, openError(err)
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFREG:
+	case unix.S_IFLNK:
+		return nil, ErrOutsideRoots
+	default:
+		return nil, ErrNotRegular
+	}
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, openError(err)
+	}
+	f := os.NewFile(uintptr(fd), "transcript")
+	var after unix.Stat_t
+	if err := unix.Fstat(fd, &after); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("reading transcript info: %w", err)
+	}
+	if after.Mode&unix.S_IFMT != unix.S_IFREG || after.Dev != st.Dev || after.Ino != st.Ino {
+		_ = f.Close()
+		return nil, ErrOutsideRoots // swapped between the check and the open
+	}
+	return f, nil
+}
+
+// plainName reports whether name is one literal path component.
+func plainName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsRune(name, 0) && !strings.ContainsRune(name, filepath.Separator)
 }
 
 // maxSymlinks bounds the symlinks one resolution follows (the kernel's
