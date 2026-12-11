@@ -1,22 +1,25 @@
 // unit/phoneTerminalKeyboardScroll.test.js -- phone web Terminal acceptance
-// test: dismissing the software keyboard keeps scroll position stable
-// (idea credited to Guo Mengyue, GitHub Discussion #3124).
+// test: opening and dismissing the software keyboard keeps scroll position
+// stable (idea credited to Guo Mengyue, GitHub Discussion #3124).
 //
-// Exercises the real TerminalPanel + installViewportInsets lifecycle under
-// simulated phone visualViewport keyboard open/dismiss cycles:
-//   1. Reading scrollback (scrolled up): opening and dismissing the keyboard
-//      keeps the terminal anchored to the same top buffer line instead of
-//      drifting or jumping to the bottom.
-//   2. Following live output (at bottom): opening and dismissing the keyboard
-//      keeps the terminal pinned at the bottom.
-//   3. Visual-viewport-only keyboard dismissal (mobile browsers that fire
-//      visualViewport.resize without window.resize) still triggers a
-//      scroll-preserving fit and cleans up on unmount.
-//   4. Outer document scroll offset (iOS Safari scrolling window.scrollY while
-//      the keyboard was open) is reset to (0, 0) on keyboard dismissal so the
-//      phone shell is not stranded off-screen.
+// Runs against the real vendored xterm.js 6.0.0 engine
+// (internal/web/static/vendor/xterm.mjs) — no invented scroll-drift model —
+// together with the real TerminalPanel and installViewportInsets modules:
+//   1. Normal buffer, scrolled up: real xterm's native resize shifts
+//      viewportY down (42 -> 59) while the keyboard shrinks the viewport;
+//      TerminalPanel's fitPreservingScroll keeps it top-anchored (42 -> 42 -> 42)
+//      and installViewportInsets clears stranded outer window.scrollY on
+//      keyboard dismissal.
+//   2. Normal buffer, at bottom: real xterm stays pinned at baseY across
+//      keyboard open and dismissal (165 -> 182 -> 165).
+//   3. Alternate screen (ESC[?1049h, as emitted by tmux attach-session):
+//      baseY and viewportY remain 0 across keyboard open and dismissal while
+//      visualViewport resize still refits and outer window.scrollY resets to 0.
+//   4. Visual-viewport-only keyboard dismissal refits even without
+//      window.resize or ResizeObserver, and unmounting cleans up the listener.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { Terminal as RealXterm } from '../../../internal/web/static/vendor/xterm.mjs'
 
 const harness = vi.hoisted(() => ({
   terms: [],
@@ -25,85 +28,41 @@ const harness = vi.hoisted(() => ({
   resizeCallbacks: [],
 }))
 
-const xtermMockFactory = () => {
-  const TOTAL_LINES = 200
-  const ROW_PX = 20
+const ROW_PX = 20
 
-  class Terminal {
-    constructor() {
-      this.cols = 80
-      this.rows = Math.max(4, Math.floor(harness.containerHeight / ROW_PX))
-      this.totalLines = TOTAL_LINES
-      this.disposed = false
-      this.element = document.createElement('div')
-      this.element.className = 'xterm'
-      const baseY = Math.max(0, this.totalLines - this.rows)
-      this._buf = { baseY, viewportY: baseY }
-      this.buffer = { active: this._buf }
-      this.options = {}
-      this.scrollToBottomCalls = 0
-      this.scrollToLineCalls = []
+// Thin jsdom adapter over the real vendored xterm.js Terminal. Buffer state,
+// write/VT parsing, alternate screen (ESC[?1049h), resize reflow, scrollToLine
+// and scrollToBottom all run on real xterm.mjs; only DOM open() is stubbed so
+// jsdom does not need a canvas renderer.
+const xtermFactory = () => {
+  class Terminal extends RealXterm {
+    constructor(opts = {}) {
+      const rows = Math.max(4, Math.floor(harness.containerHeight / ROW_PX))
+      super({ ...opts, cols: 80, rows, allowProposedApi: true })
+      this._domEl = document.createElement('div')
+      this._domEl.className = 'xterm'
       harness.terms.push(this)
     }
+    get element() { return this._domEl }
     loadAddon(addon) {
       if (addon && typeof addon.fit === 'function') {
         addon.fit = () => {
           harness.fitCalls += 1
-          this._fitToHeight(harness.containerHeight)
+          const nextRows = Math.max(4, Math.floor(harness.containerHeight / ROW_PX))
+          this.resize(80, nextRows)
         }
       }
     }
-    open(container) {
-      container.appendChild(this.element)
-    }
+    open(container) { container.appendChild(this._domEl) }
     focus() {}
-    write() {}
-    writeln() {}
     getSelection() { return '' }
     onSelectionChange() { return { dispose() {} } }
-    onData() { return { dispose() {} } }
-    onResize() { return { dispose() {} } }
     attachCustomKeyEventHandler() {}
     registerLinkProvider() { return { dispose() {} } }
-    get parser() { return { registerOscHandler: () => ({ dispose() {} }) } }
-    scrollToBottom() {
-      this.scrollToBottomCalls += 1
-      this._buf.viewportY = this._buf.baseY
-    }
-    scrollToLine(line) {
-      this.scrollToLineCalls.push(line)
-      this._buf.viewportY = Math.max(0, Math.min(this._buf.baseY, line))
-    }
-    // Simulate xterm's row reflow drift on height change when fitAddon.fit()
-    // is called without preserving scroll:
-    //   - shrinking rows (keyboard open) increases baseY while leaving
-    //     viewportY behind (detaching an at-bottom terminal from live output)
-    //     and shifting scrolled-up lines upward;
-    //   - expanding rows (keyboard dismiss) decreases baseY and shifts
-    //     viewportY by the row delta.
-    _fitToHeight(heightPx) {
-      const nextRows = Math.max(4, Math.floor(heightPx / ROW_PX))
-      const deltaRows = nextRows - this.rows
-      this.rows = nextRows
-      this._buf.baseY = Math.max(0, this.totalLines - this.rows)
-      if (deltaRows < 0) {
-        // Keyboard opened (fewer rows): viewportY drifts upward by half the
-        // lost rows and no longer tracks the increased baseY.
-        this._buf.viewportY = Math.max(0, this._buf.viewportY + deltaRows)
-      } else if (deltaRows > 0) {
-        // Keyboard dismissed (more rows): viewportY shifts toward bottom.
-        this._buf.viewportY = Math.max(0, Math.min(this._buf.baseY, this._buf.viewportY + deltaRows))
-      }
-    }
-    dispose() { this.disposed = true }
   }
 
   class FitAddon {
-    activate(term) { this._term = term }
-    fit() {
-      harness.fitCalls += 1
-      if (this._term) this._term._fitToHeight(harness.containerHeight)
-    }
+    fit() {}
     dispose() {}
   }
 
@@ -115,7 +74,7 @@ const xtermMockFactory = () => {
   return { Terminal, FitAddon, WebglAddon }
 }
 
-vi.mock('../helpers/xtermStub.js', () => xtermMockFactory())
+vi.mock('../helpers/xtermStub.js', () => xtermFactory())
 
 function makeVisualViewport(height = 812, offsetTop = 0) {
   const listeners = new Map()
@@ -139,7 +98,13 @@ function makeVisualViewport(height = 812, offsetTop = 0) {
   }
 }
 
-describe('phone web Terminal: keyboard dismissal keeps scroll position stable', () => {
+async function writeLines(term, count) {
+  let payload = ''
+  for (let i = 0; i < count; i++) payload += `line ${i}\r\n`
+  await new Promise((resolve) => term.write(payload, resolve))
+}
+
+describe('phone web Terminal (real xterm.mjs): keyboard dismissal scroll stability', () => {
   let root
   let renderFn
   let origVisualViewport
@@ -190,6 +155,7 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     if (renderFn && root) renderFn(null, root)
     if (root) root.remove()
     root = null
@@ -203,7 +169,6 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     window.matchMedia = origMatchMedia
     if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth)
     if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', origOffsetHeight)
-    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -228,7 +193,6 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     act(() => { render(h(TerminalPanel, {}), root) })
     await vi.waitFor(() => expect(harness.terms).toHaveLength(1))
     expect(harness.fitCalls).toBeGreaterThan(0)
-    vi.useFakeTimers()
     return { term: harness.terms[0], insetsController }
   }
 
@@ -236,20 +200,26 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     for (const cb of [...harness.resizeCallbacks]) cb()
   }
 
-  it('keeps scrolled-up scrollback position stable across soft keyboard open and dismiss', async () => {
+  it('keeps scrolled-up normal-buffer history top-anchored across keyboard open/dismiss and resets stranded window.scrollY', async () => {
     const vv = makeVisualViewport(812, 0)
     let scrollY = 0
     Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY })
     window.scrollTo = vi.fn((_x, y) => { scrollY = y })
 
     const { term, insetsController } = await mountPhoneTerminal(vv)
+    await writeLines(term, 200)
+    vi.useFakeTimers()
 
-    // User scrolls up to read line 42 in scrollback (well above baseY=164).
+    expect(term.rows).toBe(36)
+    expect(term.buffer.active.baseY).toBeGreaterThan(150)
+
+    // User scrolls up to read line 42 in scrollback.
     term.scrollToLine(42)
     expect(term.buffer.active.viewportY).toBe(42)
 
-    // Soft keyboard opens: visualViewport shrinks, iOS shifts window.scrollY,
-    // --keyboard-inset shrinks the terminal container from 720px to 384px.
+    // Keyboard opens: container shrinks 720 -> 384 (36 -> 19 rows) and iOS
+    // scrolls outer window.scrollY to 84. Real xterm natively shifts viewportY
+    // to 59 on shrink; fitPreservingScroll keeps line 42 anchored at top.
     vv.height = 476
     scrollY = 84
     vv.dispatch('resize')
@@ -258,10 +228,11 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     harness.containerHeight = 384
     triggerResizeObserver()
     vi.advanceTimersByTime(150)
+    expect(term.rows).toBe(19)
     expect(term.buffer.active.viewportY).toBe(42)
 
-    // Soft keyboard dismisses: visualViewport restores to 812px,
-    // --keyboard-inset returns to 0px, container returns to 720px.
+    // Keyboard dismisses: visualViewport restores to 812, outer window.scrollY
+    // resets to 0, container grows back 384 -> 720 (19 -> 36 rows).
     vv.height = 812
     vv.dispatch('resize')
     expect(document.documentElement.style.getPropertyValue('--keyboard-inset')).toBe('0px')
@@ -271,38 +242,81 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     harness.containerHeight = 720
     triggerResizeObserver()
     vi.advanceTimersByTime(150)
-
+    expect(term.rows).toBe(36)
     expect(term.buffer.active.viewportY).toBe(42)
+
     insetsController.abort()
   })
 
-  it('keeps an at-bottom terminal pinned to the bottom across keyboard open and dismiss', async () => {
+  it('keeps an at-bottom normal-buffer terminal pinned to baseY across keyboard open and dismiss', async () => {
     const vv = makeVisualViewport(812, 0)
     const { term, insetsController } = await mountPhoneTerminal(vv)
+    await writeLines(term, 200)
+    vi.useFakeTimers()
 
     expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY)
 
-    // Keyboard opens -> container shrinks.
     vv.height = 476
     vv.dispatch('resize')
     harness.containerHeight = 384
     triggerResizeObserver()
     vi.advanceTimersByTime(150)
+    expect(term.rows).toBe(19)
     expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY)
 
-    // Keyboard dismisses -> container grows back.
     vv.height = 812
     vv.dispatch('resize')
     harness.containerHeight = 720
     triggerResizeObserver()
     vi.advanceTimersByTime(150)
+    expect(term.rows).toBe(36)
     expect(term.buffer.active.viewportY).toBe(term.buffer.active.baseY)
+
     insetsController.abort()
   })
 
-  it('refits and preserves scroll on visualViewport resize even without window.resize or ResizeObserver, and cleans up on unmount', async () => {
+  it('stays stable on the alternate screen (tmux attach-session) and resets outer window.scrollY on keyboard dismissal', async () => {
+    const vv = makeVisualViewport(812, 0)
+    let scrollY = 0
+    Object.defineProperty(window, 'scrollY', { configurable: true, get: () => scrollY })
+    window.scrollTo = vi.fn((_x, y) => { scrollY = y })
+
+    const { term, insetsController } = await mountPhoneTerminal(vv)
+    // Enter alternate screen buffer just as `tmux attach-session` does.
+    await new Promise((resolve) => term.write('\x1b[?1049h\x1b[Htmux pane', resolve))
+    vi.useFakeTimers()
+
+    expect(term.buffer.active.type).toBe('alternate')
+    expect(term.buffer.active.baseY).toBe(0)
+    expect(term.buffer.active.viewportY).toBe(0)
+
+    vv.height = 476
+    scrollY = 96
+    harness.containerHeight = 384
+    vv.dispatch('resize')
+    vi.advanceTimersByTime(150)
+    expect(term.rows).toBe(19)
+    expect(term.buffer.active.baseY).toBe(0)
+    expect(term.buffer.active.viewportY).toBe(0)
+
+    vv.height = 812
+    harness.containerHeight = 720
+    vv.dispatch('resize')
+    vi.advanceTimersByTime(150)
+    expect(term.rows).toBe(36)
+    expect(term.buffer.active.baseY).toBe(0)
+    expect(term.buffer.active.viewportY).toBe(0)
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 0)
+    expect(scrollY).toBe(0)
+
+    insetsController.abort()
+  })
+
+  it('refits on visualViewport resize without window.resize or ResizeObserver and cleans up on unmount', async () => {
     const vv = makeVisualViewport(812, 0)
     const { term, insetsController } = await mountPhoneTerminal(vv)
+    await writeLines(term, 200)
+    vi.useFakeTimers()
 
     term.scrollToLine(55)
     const beforeFits = harness.fitCalls
@@ -314,6 +328,7 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     vi.advanceTimersByTime(150)
 
     expect(harness.fitCalls).toBeGreaterThan(beforeFits)
+    expect(term.rows).toBe(19)
     expect(term.buffer.active.viewportY).toBe(55)
 
     // Dismiss via visualViewport only.
@@ -322,6 +337,7 @@ describe('phone web Terminal: keyboard dismissal keeps scroll position stable', 
     vv.dispatch('resize')
     vi.advanceTimersByTime(150)
 
+    expect(term.rows).toBe(36)
     expect(term.buffer.active.viewportY).toBe(55)
 
     // Unmounting TerminalPanel removes its visualViewport listener via AbortController.

@@ -1,10 +1,13 @@
 // terminalFit.js -- scroll-preserving wrapper around xterm's FitAddon.fit().
 //
-// When a phone's software keyboard opens or dismisses, the terminal container
-// shrinks and grows again and fitAddon.fit() changes terminal.rows. Without
-// anchoring the viewport across fit(), an at-bottom session can detach from
-// live output and a scrolled-up session can drift to different scrollback
-// lines. Idea credited to Guo Mengyue (GitHub Discussion #3124).
+// When a phone's software keyboard opens and shrinks the terminal container,
+// xterm's default resize keeps scrolled-up normal-buffer lines bottom-anchored
+// (shifting viewportY down by the lost rows while the keyboard is open).
+// Wrapping fitAddon.fit() keeps scrolled-up normal-buffer scrollback
+// top-anchored to the line the user was reading, keeps at-bottom sessions
+// pinned to baseY, and acts as a safe no-op on the alternate screen buffer
+// (baseY === 0, viewportY === 0, used by tmux attach-session).
+// Idea credited to Guo Mengyue (GitHub Discussion #3124).
 
 export function fitPreservingScroll(terminal, fitAddon) {
   const before = terminal?.buffer?.active
