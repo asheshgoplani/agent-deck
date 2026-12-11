@@ -56,7 +56,7 @@ func NewZoxidePicker() *ZoxidePicker {
 }
 
 func newZoxidePickerWithQueryFn(fn zoxideQueryFunc) *ZoxidePicker {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "fragment of a path you've visited"
 	ti.CharLimit = 256
 	ti.Width = 40
@@ -270,4 +270,13 @@ func (z *ZoxidePicker) renderResults() string {
 
 func (z *ZoxidePicker) dialogWidth() int {
 	return fitDialogWidth(70, 40, z.width)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this ZoxidePicker keeps, after a live theme switch.
+func (z *ZoxidePicker) restylePlaceholders() {
+	if z == nil {
+		return
+	}
+	restyleTextInput(&z.queryInput)
 }

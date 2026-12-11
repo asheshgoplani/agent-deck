@@ -1529,15 +1529,20 @@ func (p *ContextPager) View() string {
 		width = 1
 	}
 
-	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("24"))
+	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorBg).Background(ColorAccent)
 	subStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
 	tabActive := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent)
 	tabIdle := lipgloss.NewStyle().Foreground(ColorTextDim)
-	footerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("236"))
+	footerStyle := lipgloss.NewStyle().Foreground(ColorText).Background(ColorSurface)
 	dimStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
 	headStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorText)
 	badStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorError)
-	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("238"))
+	selStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorText).Background(ColorBorder)
+	if paletteIsLight() {
+		// Text on Border is about 3.9:1 in the light palette. Inverting text
+		// and background keeps the dark selection bar at about 7.6:1.
+		selStyle = lipgloss.NewStyle().Bold(true).Foreground(ColorBg).Background(ColorText)
+	}
 
 	var b strings.Builder
 

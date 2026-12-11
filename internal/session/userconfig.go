@@ -707,6 +707,13 @@ type UISettings struct {
 	// today's working-vs-idle split. Issue #2452.
 	ActiveIncludesIdle bool `toml:"active_includes_idle,omitempty"`
 
+	// SearchRemoteSessions adds the sessions of every configured remote to the
+	// TUI's `/` search, ranked with the local results (local first on equal
+	// matches) and shown with the remote's name, and Enter on one jumps to its
+	// row under the remote's group. Valid values:
+	// true, false. Default false: `/` searches local sessions only.
+	SearchRemoteSessions bool `toml:"search_remote_sessions,omitempty"`
+
 	// RemotePreview configures which fields the remote preview panel
 	// (right side, `remotes/<name>` host row selected) shows, and in what
 	// order. See RemotePreviewSettings.
@@ -1102,6 +1109,12 @@ func (u UISettings) GetAttachOnCreate() bool {
 // sessions with a live pane in its top section. Default false.
 func (u UISettings) GetActiveIncludesIdle() bool {
 	return u.ActiveIncludesIdle
+}
+
+// GetSearchRemoteSessions reports whether the TUI's `/` search includes
+// remote sessions. Default false.
+func (u UISettings) GetSearchRemoteSessions() bool {
+	return u.SearchRemoteSessions
 }
 
 // GetRemoteLatencyRefreshSecs returns the remote latency refresh interval
