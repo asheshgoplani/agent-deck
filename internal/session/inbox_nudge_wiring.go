@@ -339,15 +339,6 @@ const UnattendedSendEnv = "AGENTDECK_SEND_UNATTENDED"
 // so a submitted line is never typed twice.
 const WakeRefusedExitCode = 3
 
-// sendWakeNudgeNoWait shells out to `agent-deck [-p profile] session send <ref>
-// <msg> --no-wait -q`. --no-wait keeps it fire-and-forget: it neither blocks for
-// the agent's ready state nor waits for a reply, so it returns fast even if the
-// pane is wedged. The context deadline is a belt-and-suspenders backstop for the
-// case where even the subprocess itself hangs.
-func sendWakeNudgeNoWait(profile, ref, message string) error {
-	return sendWakeNudgeCmd(profile, ref, message, false)
-}
-
 // sendWakeNudgeCmd is sendWakeNudgeNoWait with the input-prompt guard
 // chosen by the caller (wakeNeedsInputPrompt).
 func sendWakeNudgeCmd(profile, ref, message string, guardPrompt bool) error {

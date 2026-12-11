@@ -16,11 +16,6 @@ type MultiRepoWorktreeResult struct {
 	Warnings    []string
 }
 
-func CreateMultiRepoWorktrees(allPaths []string, parentDir string, branch string, setupTimeout time.Duration) MultiRepoWorktreeResult {
-	result, _ := createMultiRepoWorktrees(allPaths, parentDir, branch, setupTimeout, WorktreeSettings{}, false)
-	return result
-}
-
 // CreateMultiRepoWorktreesWithOptions is CreateMultiRepoWorktrees driven by
 // the caller-resolved [worktree] settings: setup timeout, #1708 sparse-checkout
 // inheritance and #2366 checkout_git_config. Each repo inherits from its OWN

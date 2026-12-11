@@ -739,16 +739,6 @@ func extractCodexSessionIDFromPath(path string) string {
 	return matches[1]
 }
 
-func extractCodexSessionIDFromLsofOutput(output []byte) string {
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	for scanner.Scan() {
-		if sessionID := extractCodexSessionIDFromPath(scanner.Text()); sessionID != "" {
-			return sessionID
-		}
-	}
-	return ""
-}
-
 func (i *Instance) extractAcceptedCodexSessionIDFromOutput(output []byte) string {
 	seen := make(map[string]bool)
 	scanner := bufio.NewScanner(bytes.NewReader(output))

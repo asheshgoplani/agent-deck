@@ -792,7 +792,7 @@ func LoadConductorMeta(name string) (*ConductorMeta, error) {
 	// An agent this build doesn't recognize (the older-binary/newer-data
 	// case: a release that adds a conductor runtime, as hermes and pi were
 	// added) must not make the whole conductor disappear from ListConductors,
-	// getConductorEnv, and ConductorClearOnCompact. Keep the record and
+	// conductorEnvExports, and ConductorClearOnCompact. Keep the record and
 	// preserve the raw agent value instead of silently coercing it to claude;
 	// a warning is attached so a caller that must not treat it as safe to
 	// recreate (the bridge's fresh-create path) can see it's unrecognized.
@@ -862,7 +862,7 @@ func writeConductorMetaFile(dir string, data []byte, perm os.FileMode) error {
 	metaPath := filepath.Join(dir, "meta.json")
 	// Write atomically via unique temp-file + rename so a crash mid-write
 	// cannot truncate or corrupt meta.json. Same pattern used by
-	// event_writer.go, mcp_catalog.go, transition_notifier.go, and
+	// mcp_catalog.go, transition_notifier.go, and
 	// userconfig.go. We use a unique suffix (CreateTemp) so concurrent
 	// writers don't clobber each other's staging file.
 	tmpFile, err := os.CreateTemp(dir, "meta.json.tmp.*")
@@ -1099,12 +1099,6 @@ func uniqueBackupPath(path string, now time.Time) (string, error) {
 		}
 		candidate = fmt.Sprintf("%s-%d", base, i)
 	}
-}
-
-// SetupConductor creates a Claude conductor for backward compatibility.
-// New callers should prefer SetupConductorWithAgent.
-func SetupConductor(name, profile string, heartbeatEnabled bool, clearOnCompact bool, description string, customClaudeMD string, customPolicyMD string, customHeartbeatRulesMD string, env map[string]string, envFile string) error {
-	return SetupConductorWithAgent(name, profile, ConductorAgentClaude, heartbeatEnabled, clearOnCompact, description, customClaudeMD, customPolicyMD, customHeartbeatRulesMD, env, envFile)
 }
 
 // SetupConductorWithAgent creates the conductor directory, agent-specific instructions file, and meta.json.
@@ -1977,12 +1971,6 @@ func InstallSharedConductorInstructions(agent, customPath string) error {
 		return fmt.Errorf("failed to write shared %s: %w", spec.InstructionsFileName, err)
 	}
 	return nil
-}
-
-// InstallSharedClaudeMD writes the shared CLAUDE.md to the conductor base directory.
-// Deprecated: use InstallSharedConductorInstructions with the Claude agent.
-func InstallSharedClaudeMD(customPath string) error {
-	return InstallSharedConductorInstructions(ConductorAgentClaude, customPath)
 }
 
 // InstallLearningsMD writes the default LEARNINGS.md to the conductor base directory.

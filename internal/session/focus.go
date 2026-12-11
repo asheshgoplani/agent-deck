@@ -77,11 +77,6 @@ func focusRequestFresh(ts, nowNano int64, ttl time.Duration) bool {
 	return age <= int64(ttl) && age >= -int64(ttl)
 }
 
-// EncodeFocusRequest serializes a select-only focus request payload.
-func EncodeFocusRequest(id string, nowNano int64) (string, error) {
-	return EncodeFocusRequestAttach(id, nowNano, false)
-}
-
 // EncodeFocusRequestAttach serializes a focus request, optionally asking the TUI
 // to attach the session rather than just selecting it.
 func EncodeFocusRequestAttach(id string, nowNano int64, attach bool) (string, error) {
@@ -90,15 +85,6 @@ func EncodeFocusRequestAttach(id string, nowNano int64, attach bool) (string, er
 		return "", err
 	}
 	return string(b), nil
-}
-
-// DecodeFocusRequest parses a stored payload. fresh is true only when the
-// payload is well-formed, has a non-empty id, and ts is within ttl of nowNano.
-// A stale-but-parseable payload returns its id with fresh=false so the caller
-// can still log/clear it.
-func DecodeFocusRequest(val string, nowNano int64, ttl time.Duration) (id string, fresh bool) {
-	id, _, fresh = DecodeFocusRequestAttach(val, nowNano, ttl)
-	return id, fresh
 }
 
 // DecodeFocusRequestAttach parses a stored payload and additionally reports
@@ -130,12 +116,6 @@ func WriteFocusRequestAttach(db *statedb.StateDB, id string, nowNano int64, atta
 // ReadFocusRequest returns the raw stored payload ("" if none).
 func ReadFocusRequest(db *statedb.StateDB) (string, error) {
 	return db.GetMeta(FocusRequestKey)
-}
-
-// ClearFocusRequest consumes the request (consume-once). statedb has no
-// DeleteMeta, so an empty value is the documented "no request" sentinel.
-func ClearFocusRequest(db *statedb.StateDB) error {
-	return db.SetMeta(FocusRequestKey, "")
 }
 
 // TakeFocusRequest atomically reads and clears the pending request in one
