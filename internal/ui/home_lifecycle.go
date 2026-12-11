@@ -785,7 +785,7 @@ func (h *Home) setRemoteSessionTitle(remoteName, sessionID, title string) string
 		}
 	}
 	h.remoteSessionsMu.Unlock()
-	h.rebuildFlatItems()
+	h.rebuildFlatItemsKeepingSelection()
 	return old
 }
 
