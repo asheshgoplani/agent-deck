@@ -2105,11 +2105,19 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 // a running TUI never reloads, and its next forced full-table save replays a
 // stale snapshot over this row, reverting the archive.
 func (s *StateDB) SetArchived(id string, at time.Time) error {
+	var rows int64
 	if err := withBusyRetry(func() error {
-		_, err := s.db.Exec("UPDATE instances SET archived_at = ? WHERE id = ?", archivedAtUnix(at), id)
+		res, err := s.db.Exec("UPDATE instances SET archived_at = ? WHERE id = ?", archivedAtUnix(at), id)
+		if err != nil {
+			return err
+		}
+		rows, err = res.RowsAffected()
 		return err
 	}); err != nil {
 		return err
+	}
+	if rows == 0 {
+		return fmt.Errorf("session %q not found in state database", id)
 	}
 	return s.touchWithRetry()
 }
