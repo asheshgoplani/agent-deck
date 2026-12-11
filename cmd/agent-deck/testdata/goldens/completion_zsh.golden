@@ -216,7 +216,7 @@ _agent_deck() {
         ;;
     remote)
         if (( CURRENT == start + 1 )); then
-            subs=(add remove destroy list sessions drain attach rename update)
+            subs=(add remove destroy list sessions drain attach rename update clear-chat-cache)
             compadd -a subs
             return
         fi
@@ -393,6 +393,8 @@ _agent_deck() {
     profile:delete:0) kind=profiles ;;
     remote:attach:0) kind=remotes ;;
     remote:attach:1) kind=remote-sessions ;;
+    remote:clear-chat-cache:0) kind=remotes ;;
+    remote:clear-chat-cache:1) kind=remote-sessions ;;
     remote:destroy:0) kind=remotes ;;
     remote:remove:0) kind=remotes ;;
     remote:rename:0) kind=remotes ;;

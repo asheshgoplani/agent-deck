@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -30,9 +31,9 @@ type remoteChatState struct {
 	mu      sync.Mutex
 	engines map[remotechat.Key]*remoteChatEntry
 	closing sync.WaitGroup
-	// attachResume ends the pause taken for a Terminal attach (see
+	// attachEngines are the engines paused for a Terminal attach (see
 	// pauseRemoteChatForAttach).
-	attachResume func()
+	attachEngines []*remotechat.Engine
 	// shut is set by closeRemoteChats: no engine starts after it.
 	shut bool
 }
@@ -117,11 +118,21 @@ func (h *Home) remoteChatEntryFor(remoteName, sessionID string) (*remoteChatEntr
 	if err != nil {
 		return nil, fmt.Errorf("resolving the profile directory: %w", err)
 	}
-	store, err := remotechat.Open(profileDir, key)
+	// [remote] chat_cache_rows and chat_retain_days; the defaults when the
+	// config cannot be read.
+	var settings session.RemoteAttachSettings
+	if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil {
+		settings = cfg.Remote
+	}
+	store, err := remotechat.Open(profileDir, key, remotechat.WithMaxRows(settings.ChatCacheRowsOrDefault()))
 	if err != nil {
 		return nil, fmt.Errorf("opening the local chat store: %w", err)
 	}
-	e := &remoteChatEntry{store: store, engine: remotechat.Start(store, remote, h.remoteChatEngineOpts)}
+	opts := h.remoteChatEngineOpts
+	if opts.Retain == 0 {
+		opts.Retain = settings.ChatRetainOrDefault()
+	}
+	e := &remoteChatEntry{store: store, engine: remotechat.Start(store, remote, opts)}
 	if rc.engines == nil {
 		rc.engines = map[remotechat.Key]*remoteChatEntry{}
 	}
@@ -205,37 +216,36 @@ func (h *Home) remoteChatEngines(remoteName, sessionID string) []*remotechat.Eng
 // never typed into the pane the user is typing in. endRemoteChatAttachPause
 // (the attach's exit) resumes them.
 func (h *Home) pauseRemoteChatForAttach(remoteName, sessionID string) {
-	// End an earlier pause first: resuming it after pausing again would
-	// un-pause the same engines when both name this session.
-	h.endRemoteChatAttachPause()
 	engines := h.remoteChatEngines(remoteName, sessionID)
 	for _, e := range engines {
-		e.SetPaused(true)
+		setChatEnginePaused(e, true)
 	}
-	var once sync.Once
-	resume := func() {
-		once.Do(func() {
-			for _, e := range engines {
-				e.SetPaused(false)
-			}
-		})
-	}
+	// End an earlier pause, except for the engines paused again here: a
+	// resume in between would let them send for a moment.
 	rc := &h.remoteChat
 	rc.mu.Lock()
-	rc.attachResume = resume
+	prev := rc.attachEngines
+	rc.attachEngines = engines
 	rc.mu.Unlock()
+	for _, e := range prev {
+		if !slices.Contains(engines, e) {
+			setChatEnginePaused(e, false)
+		}
+	}
 }
 
-// endRemoteChatAttachPause resumes what pauseRemoteChatForAttach held.
-// Safe to call more than once and from the attach's exec goroutine.
+// setChatEnginePaused pauses or resumes one engine (a seam for tests).
+var setChatEnginePaused = func(e *remotechat.Engine, p bool) { e.SetPaused(p) }
+
+// endRemoteChatAttachPause ends the pause pauseRemoteChatForAttach took.
 func (h *Home) endRemoteChatAttachPause() {
 	rc := &h.remoteChat
 	rc.mu.Lock()
-	resume := rc.attachResume
-	rc.attachResume = nil
+	engines := rc.attachEngines
+	rc.attachEngines = nil
 	rc.mu.Unlock()
-	if resume != nil {
-		resume()
+	for _, e := range engines {
+		setChatEnginePaused(e, false)
 	}
 }
 

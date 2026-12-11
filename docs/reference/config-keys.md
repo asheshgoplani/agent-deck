@@ -451,6 +451,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `recall.remote_cards` | `*bool` | allows conversation-derived cards (titles, hints, tags, 200-character previews, derived summaries; never bodies or paths) to cross the SSH boundary: `recall export` on this machine and `recall pull`/`recall import` into it (default false). The federated query (`recall search --remote`) never depends… |
 | `recall.text_tier` | `string` | is the stored body per message: "clipped" (default, 8 KiB) or "full". |
 | `remote` | `RemoteAttachSettings` | holds settings for every remote attach ([remote]). |
+| `remote.chat_cache_rows` | `int` | is how many transcript rows Chat mode keeps per remote chat in its local cache (oldest dropped first). Default 2000; values are kept within 100 to 20000, and 0 or less means the default. |
+| `remote.chat_retain_days` | `int` | is how many days Chat mode keeps finished outgoing messages (delivered, failed, cancelled, or uncertain) in a chat's local outbox. Default 7; values are kept within 1 to 365, and 0 or less means the default. Unsent and in-flight messages are never dropped. |
 | `remote.paste_images` | `*bool` | lets Ctrl+V with an image on this machine's clipboard upload it to the attached remote session and type its host path, when that session's agent (Claude, Gemini, OpenCode) shows its input composer. Default on; false leaves Ctrl+V to the remote untouched. |
 | `remotes` | `map[string]RemoteConfig` | defines named SSH remote agent-deck instances |
 | `remotes.<name>.agent_deck_path` | `string` | is the path to agent-deck binary on the remote (default: "agent-deck") |

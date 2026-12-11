@@ -1328,6 +1328,35 @@ type RemoteAttachSettings struct {
 	// session's agent (Claude, Gemini, OpenCode) shows its input composer. Default on;
 	// false leaves Ctrl+V to the remote untouched.
 	PasteImages *bool `toml:"paste_images,omitempty"`
+	// ChatCacheRows is how many transcript rows Chat mode keeps per remote
+	// chat in its local cache (oldest dropped first). Default 2000; values
+	// are kept within 100 to 20000, and 0 or less means the default.
+	ChatCacheRows int `toml:"chat_cache_rows,omitzero"`
+	// ChatRetainDays is how many days Chat mode keeps finished outgoing
+	// messages (delivered, failed, cancelled, or uncertain) in a chat's
+	// local outbox.
+	// Default 7; values are kept within 1 to 365, and 0 or less means the
+	// default. Unsent and in-flight messages are never dropped.
+	ChatRetainDays int `toml:"chat_retain_days,omitzero"`
+}
+
+// ChatCacheRowsOrDefault reports [remote] chat_cache_rows (default 2000,
+// within 100 to 20000).
+func (s RemoteAttachSettings) ChatCacheRowsOrDefault() int {
+	if s.ChatCacheRows <= 0 {
+		return 2000
+	}
+	return min(max(s.ChatCacheRows, 100), 20000)
+}
+
+// ChatRetainOrDefault reports [remote] chat_retain_days as a duration
+// (default 7 days, within 1 to 365 days).
+func (s RemoteAttachSettings) ChatRetainOrDefault() time.Duration {
+	days := s.ChatRetainDays
+	if days <= 0 {
+		days = 7
+	}
+	return time.Duration(min(max(days, 1), 365)) * 24 * time.Hour
 }
 
 // PasteImagesEnabled reports the [remote] paste_images setting (default true).

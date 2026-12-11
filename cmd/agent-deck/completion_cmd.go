@@ -244,14 +244,15 @@ var completionTree = []completionNode{
 	{name: "oc", subs: []string{"sync", "bridge", "status", "list", "send"}},
 	{
 		name: "remote",
-		subs: []string{"add", "remove", "destroy", "list", "sessions", "drain", "attach", "rename", "update"},
+		subs: []string{"add", "remove", "destroy", "list", "sessions", "drain", "attach", "rename", "update", "clear-chat-cache"},
 		args: map[string][]argKind{
-			"remove":   {argRemote},
-			"destroy":  {argRemote},
-			"sessions": {argRemote},
-			"attach":   {argRemote, argRemoteSession},
-			"rename":   {argRemote, argRemoteSession},
-			"update":   {argRemote},
+			"remove":           {argRemote},
+			"destroy":          {argRemote},
+			"sessions":         {argRemote},
+			"attach":           {argRemote, argRemoteSession},
+			"rename":           {argRemote, argRemoteSession},
+			"clear-chat-cache": {argRemote, argRemoteSession},
+			"update":           {argRemote},
 		},
 	},
 	{
