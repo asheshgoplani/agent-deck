@@ -207,6 +207,16 @@ func TestAttachedUpdate_NoNoticeWhenRestartBlocked(t *testing.T) {
 		t.Cleanup(func() { probeBinaryVersion = prevProbe })
 
 		runAttachWorker(t, h, time.Now())
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			h.attachUpdate.mu.Lock()
+			f := h.attachUpdate.failures
+			h.attachUpdate.mu.Unlock()
+			if f >= 1 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		if got := notices(); len(got) != 0 {
 			t.Fatalf("orphaned binary: notices = %q, want none", got)
 		}
@@ -228,6 +238,16 @@ func TestAttachedUpdate_NoNoticeWhenRestartBlocked(t *testing.T) {
 		t.Cleanup(func() { probeBinaryVersion = prevProbe })
 
 		runAttachWorker(t, h, time.Now())
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			h.attachUpdate.mu.Lock()
+			f := h.attachUpdate.failures
+			h.attachUpdate.mu.Unlock()
+			if f >= 1 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		if got := notices(); len(got) != 0 {
 			t.Fatalf("unrunnable binary: notices = %q, want none", got)
 		}

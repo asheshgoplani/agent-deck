@@ -168,18 +168,27 @@ func (h *Home) attachedUpdateVersionOrStartProbe(now time.Time) string {
 	}
 	a.probing = true
 	a.mu.Unlock()
-	go h.probeAttachedUpdate(exe, running, fp, gen, now)
+	orphanFn, checkFn, probeFn := orphanCheck, checkRestartExecutable, probeBinaryVersion
+	go h.probeAttachedUpdate(exe, running, fp, gen, now, orphanFn, checkFn, probeFn)
 	return ""
 }
 
-func (h *Home) probeAttachedUpdate(exe, running string, fp binaryFingerprint, gen uint64, now time.Time) {
+func (h *Home) probeAttachedUpdate(
+	exe, running string,
+	fp binaryFingerprint,
+	gen uint64,
+	now time.Time,
+	orphanFn func(string) string,
+	checkFn func(string) error,
+	probeFn func(string) (string, error),
+) {
 	a := &h.attachUpdate
 	var version string
 	var err error
-	if orphanCheck(exe) != "" || checkRestartExecutable(exe) != nil {
+	if orphanFn(exe) != "" || checkFn(exe) != nil {
 		err = errRestartBlocked
 	} else {
-		version, err = probeBinaryVersion(exe)
+		version, err = probeFn(exe)
 	}
 	a.mu.Lock()
 	a.probing = false
