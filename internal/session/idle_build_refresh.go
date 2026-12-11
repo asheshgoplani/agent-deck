@@ -153,9 +153,10 @@ func idleRefreshPaneBlocker(tool string, v idleRefreshPaneView) string {
 	var draft string
 	var visible bool
 	if tool == "codex" {
-		// Codex has no idle-at-empty-prompt substate; any refinement at all
-		// (menu, usage limit, auth banner) means it is not plainly idle.
-		if v.Substate != SubstateNone {
+		// Codex reads idle-at-empty-prompt only from a finished turn in its
+		// rollout (#3483); any other refinement (menu, usage limit, auth
+		// banner) means it is not plainly idle.
+		if v.Substate != SubstateNone && v.Substate != SubstateIdleAtEmptyPrompt {
 			return "substate " + string(v.Substate)
 		}
 		if strings.Contains(strings.ToLower(tailOf(tmux.StripANSI(v.Raw), 15)), "background terminal") {

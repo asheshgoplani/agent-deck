@@ -1,23 +1,50 @@
 package ui
 
 import (
+	bubbleskey "github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 )
 
+// Word keys shared by every text field, single and multi-line. bubbles binds
+// Ctrl+Left/Right in textinput but not in textarea, so a dialog's comment box
+// jumped by word only with Alt. Ctrl+Backspace is not bound: most terminals
+// send it as ctrl+h (or as plain backspace), which must keep deleting one
+// character. bubbletea v1 has no name for Ctrl+Delete, so it cannot be bound.
+var (
+	wordForwardKeys        = []string{"alt+right", "ctrl+right", "alt+f"}
+	wordBackwardKeys       = []string{"alt+left", "ctrl+left", "alt+b"}
+	deleteWordBackwardKeys = []string{"alt+backspace", "ctrl+w"}
+	deleteWordForwardKeys  = []string{"alt+delete", "alt+d"}
+)
+
+// applyWordKeys gives a field the shared word keys. newTextInput and
+// newTextarea call it, so every field built through them gets the same keys.
+func applyWordKeys(wordForward, wordBackward, deleteWordBackward, deleteWordForward *bubbleskey.Binding) {
+	wordForward.SetKeys(wordForwardKeys...)
+	wordBackward.SetKeys(wordBackwardKeys...)
+	deleteWordBackward.SetKeys(deleteWordBackwardKeys...)
+	deleteWordForward.SetKeys(deleteWordForwardKeys...)
+}
+
 // newTextInput is textinput.New with the placeholder in ColorTextDim instead
-// of the bubbles default (fixed 256-color 240), so a palette sets it too.
+// of the bubbles default (fixed 256-color 240), so a palette sets it too, and
+// the shared word keys.
 func newTextInput() textinput.Model {
 	ti := textinput.New()
+	km := &ti.KeyMap
+	applyWordKeys(&km.WordForward, &km.WordBackward, &km.DeleteWordBackward, &km.DeleteWordForward)
 	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorTextDim)
 	return ti
 }
 
 // newTextarea is textarea.New with the placeholder in ColorTextDim, focused
-// or not.
+// or not, and the shared word keys.
 func newTextarea() textarea.Model {
 	ta := textarea.New()
+	km := &ta.KeyMap
+	applyWordKeys(&km.WordForward, &km.WordBackward, &km.DeleteWordBackward, &km.DeleteWordForward)
 	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
 	// New points the active style at its own blurred copy, so re-point it at

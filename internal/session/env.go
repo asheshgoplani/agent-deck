@@ -556,28 +556,17 @@ func isFilePath(s string) bool {
 		strings.HasPrefix(s, "~")
 }
 
-// getToolInlineEnv returns shell export commands for inline env vars from
-// [tools.X].env, without "secret:NAME" entries (their values only ever go
-// through offloadEnvExports into a launch file). Returns "" when the tool has
-// no inline env. Keys are sorted; invalid env names are skipped and single
-// quotes in values are escaped.
-func (i *Instance) getToolInlineEnv() string {
-	return i.toolInlineEnvExports(nil).plain
-}
-
+// toolInlineEnvExports returns the export statements for the inline env vars
+// of [tools.X].env. "secret:NAME" entries resolve through res and only ever go
+// into a launch file (offloadEnvExports). Empty when the tool has no inline
+// env. Keys are sorted; invalid env names are skipped and single quotes in
+// values are escaped.
 func (i *Instance) toolInlineEnvExports(res *secretResolver) envExports {
 	def := GetToolDef(i.Tool)
 	if def == nil || len(def.Env) == 0 {
 		return envExports{}
 	}
 	return buildEnvMapExports("tools."+i.Tool+".env", def.Env, res)
-}
-
-// buildEnvExports returns deterministic, shell-quoted export statements,
-// without "secret:NAME" entries. Invalid keys are omitted defensively; public
-// callers validate and report them before a restart begins.
-func buildEnvExports(env map[string]string) string {
-	return buildEnvMapExports("restart env", env, nil).plain
 }
 
 func (i *Instance) buildRestartEnvPrefix() string {
@@ -594,7 +583,7 @@ func (i *Instance) buildRestartEnvPrefix() string {
 // groups root-first → exact group → conductor block. Keys are sorted for
 // deterministic output; invalid env names are skipped and single quotes in
 // values are escaped — same rules as the conductor meta.json env
-// (getConductorEnv) and [tools.X].env (getToolInlineEnv).
+// (conductorEnvExports) and [tools.X].env (toolInlineEnvExports).
 func (i *Instance) claudeInlineEnvExports(config *UserConfig, res *secretResolver) envExports {
 	if config == nil {
 		return envExports{}
@@ -636,7 +625,7 @@ func (i *Instance) getToolEnvFile() string {
 	switch effectiveTool {
 	case "claude":
 		// Conductor block wins over group (CFG-08 precedence chain).
-		// NOTE: This is separate from getConductorEnv below which sources
+		// NOTE: This is separate from conductorEnvExports below which sources
 		// conductor meta.json env_file. Both can be set; the TOML path
 		// sources here (via buildEnvSourceCommand step 4) and meta.json
 		// sources later (step 6 — overrides). CFG-08 layer, not a
@@ -697,14 +686,10 @@ func (i *Instance) getToolEnvFile() string {
 	return ""
 }
 
-// getConductorEnv returns shell export commands for conductor-specific env vars.
-// Checks if this session is a conductor (ResolveConductorName: stored name, or
-// a possibly decorated "conductor-<name>" title) and loads env and env_file
-// from the conductor's meta.json.
-func (i *Instance) getConductorEnv(ignoreMissing bool) string {
-	return i.conductorEnvExports(ignoreMissing, nil).plain
-}
-
+// conductorEnvExports returns the export statements for conductor-specific env
+// vars. It checks whether this session is a conductor (ResolveConductorName:
+// stored name, or a possibly decorated "conductor-<name>" title) and loads env
+// and env_file from the conductor's meta.json.
 func (i *Instance) conductorEnvExports(ignoreMissing bool, res *secretResolver) envExports {
 	name := i.ResolveConductorName()
 	if name == "" {

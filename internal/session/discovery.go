@@ -1,7 +1,6 @@
 package session
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -138,19 +137,6 @@ func UntrackedTmuxSessions(instances []*Instance) ([]UntrackedTmuxSession, error
 	return untracked, nil
 }
 
-// GroupByProject groups sessions by their parent project directory
-func GroupByProject(instances []*Instance) map[string][]*Instance {
-	groups := make(map[string][]*Instance)
-
-	for _, inst := range instances {
-		// Extract parent directory name
-		projectName := extractProjectName(inst.ProjectPath)
-		groups[projectName] = append(groups[projectName], inst)
-	}
-
-	return groups
-}
-
 // FilterByQuery filters sessions by title, project path, tool, or status.
 // Text matches substrings with a query-length-dependent Levenshtein tolerance:
 // zero edits for 1–3 characters, one for 4–5, and two for longer queries.
@@ -207,17 +193,6 @@ func FilterByQuery(instances []*Instance, query string) []*Instance {
 		filtered[i] = m.inst
 	}
 	return filtered
-}
-
-// matchesLocalQuery compares a normalized query with any substring of text.
-// A zero-cost start at each text position preserves substring search while
-// allowing up to two insertions, deletions, or substitutions for longer queries.
-// Short queries use a smaller tolerance to avoid matching nearly every session.
-// Work on runes so non-ASCII characters count as single edits, not multiple
-// UTF-8 bytes.
-func matchesLocalQuery(text, query string) bool {
-	_, ok := localQueryDistance(text, query)
-	return ok
 }
 
 // localQueryDistance returns the smallest edit distance between query and any
@@ -294,33 +269,6 @@ func detectToolFromName(name string) string {
 	}
 
 	return "shell"
-}
-
-// extractProjectName extracts the parent directory name from a path
-func extractProjectName(projectPath string) string {
-	// Clean the path and split into parts
-	cleanPath := filepath.Clean(projectPath)
-	parts := strings.Split(cleanPath, string(filepath.Separator))
-
-	// Filter out empty parts
-	var filteredParts []string
-	for _, part := range parts {
-		if part != "" {
-			filteredParts = append(filteredParts, part)
-		}
-	}
-
-	// For /home/user/projects/devops, we want "projects" (second-to-last)
-	if len(filteredParts) >= 2 {
-		return filteredParts[len(filteredParts)-2]
-	}
-
-	// Fallback to the last part
-	if len(filteredParts) > 0 {
-		return filteredParts[len(filteredParts)-1]
-	}
-
-	return "unknown"
 }
 
 // ImportableTmuxSessions lists the live tmux sessions on the default socket

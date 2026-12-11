@@ -20,30 +20,10 @@ import "encoding/json"
 // on disk.
 const toolDataClaudeSessionUnverifiedKey = "claude_session_id_unverified"
 
-// WriteClaudeSessionUnverifiedToToolData merges the taint flag into a
+// applyClaudeSessionUnverified merges the taint flag into a
 // tool_data blob. false writes the key explicitly rather than deleting it,
 // keeping the write idempotent (see the comment below); a legacy row with no
 // key at all still reads as "not tainted" via ReadClaudeSessionUnverifiedFromToolData.
-func WriteClaudeSessionUnverifiedToToolData(td json.RawMessage, unverified bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		if err := json.Unmarshal(td, &m); err != nil {
-			// Malformed or non-object blob: leave it untouched rather than
-			// silently replacing every other persisted tool_data key
-			// (claude_session_id, sandbox, extra_args, plugins, ...) with a
-			// blob containing only the taint marker (CodeRabbit finding on
-			// #1830).
-			return td
-		}
-	}
-	applyClaudeSessionUnverified(m, unverified)
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
-}
-
 func applyClaudeSessionUnverified(m toolDataFields, unverified bool) bool {
 	// The key is written EXPLICITLY in both directions, never deleted.
 	// MergeToolDataExtras preserves keys absent from the replacement blob, so

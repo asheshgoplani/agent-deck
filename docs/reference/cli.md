@@ -1466,7 +1466,10 @@ How it works:
   1. You are asked for a rating (1-5, n to never ask again, q to quit).
   2. On a valid rating you may add a short comment.
   3. BEFORE anything is sent, the CLI shows a disclosure block with:
-       - the public URL (https://github.com/asheshgoplani/agent-deck/discussions/600),
+       - where it goes: a new discussion of its own in the Feedback category
+         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),
+         (General until that category exists), so replies do not mail
+         everyone who ever left feedback,
        - that it posts via the `gh` CLI under your GitHub account,
        - your GitHub username (as seen by `gh api user -q .login`),
        - the exact body that will be posted.
@@ -1991,7 +1994,7 @@ Examples:
 Usage: agent-deck harness list [--json]
        agent-deck harness status <name> [--json]
 
-Registered harnesses (antigravity, claude, codex, gemini, hermes, kimi, opencode, pi) with:
+Registered harnesses (antigravity, claude, codex, devin, gemini, hermes, kimi, opencode, pi) with:
 installed, path, version, logged_in, accounts, hooks_installed, last_used, sessions,
 state (ready | not_logged_in | not_installed | limit_reached) and the official
 install_command, login_command and docs_url from the core table (internal/harness),
@@ -4832,6 +4835,8 @@ Options:
     	Max time --defer-if-busy holds a busy target before dropping the message with a non-zero exit (default 30m0s)
   -draft
     	Pre-fill the prompt without submitting (incompatible with --wait/--stream/--no-wait)
+  -idempotency-key string
+    	Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target, text, --require-input-prompt or --ignore-budget is refused. 1-128 chars of A-Z a-z 0-9 . _ : -
   -ignore-budget
     	Send even when an enforced [costs.budgets] limit is spent (for messages a person starts)
   -image value
@@ -4840,6 +4845,8 @@ Options:
     	Output as JSON; on its own (no --wait/--stream/--draft/--no-wait) it delivers through the queue and returns a send_id
   -message-file string
     	Read the message from a file ('-' for stdin) instead of a positional argument; avoids shell quoting of long prompts
+  -message-sha256 string
+    	Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload
   -no-tag
     	Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)
   -no-wait
@@ -4887,6 +4894,10 @@ Examples:
   target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send
   fails with a reason, and a sender session gets the failure in its inbox.
   Exit 0 queued, 1 failed at once (e.g. target not running).
+--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns
+  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send
+  ends, even past a budget spent since. Retry a send whose reply was lost without typing it
+  twice. The same key with another target, text or delivery option is refused.
 Claude-to-Claude sends start with [agent-deck from:<your session id>];
   the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.
@@ -6426,6 +6437,8 @@ Options:
     	Allow binding a non-loopback address with no --token or --token-file (UNSAFE: exposes an unauthenticated RCE surface to the network)
   -listen string
     	Listen address for web server (default "127.0.0.1:8420")
+  -no-auth
+    	Run a loopback server with no owner token (UNSAFE: any local user or process can drive your sessions); refused with --token, --token-file or a non-loopback --listen
   -no-tui
     	Run in headless mode (HTTP server only, no bubbletea TUI)
   -phone-view
@@ -6453,10 +6466,16 @@ Examples:
   agent-deck web --phone-view             # phone layout on phone-sized screens
   agent-deck web --no-tui                 # headless, perf win
   agent-deck web --no-tui --listen 127.0.0.1:9000
+  agent-deck web --no-auth                # loopback, no owner token (UNSAFE: the old default)
   (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)
   agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token  # expose to LAN (token REQUIRED)
 
-Security: the server binds loopback (127.0.0.1) by default. Binding a
+Security: the server binds loopback (127.0.0.1) by default and requires an
+owner token. Without --token or --token-file it generates one, keeps it in
+web-default-token in the agent-deck data dir (0600, reused on restart) and
+prints the http://127.0.0.1:8420/?token=... link to open. --no-auth runs a
+loopback server with no token, as before (UNSAFE: any local user or process
+can drive your sessions; warned on every start). Binding a
 non-loopback address without --token or --token-file is refused — it would
 expose an unauthenticated remote-code-execution surface. Override with
 --insecure-bind (unsafe) only when you understand the risk.

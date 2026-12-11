@@ -156,7 +156,7 @@ type ContainerConfig struct {
 	workingDir string
 
 	// containerHome is the home directory inside the container (default: /root).
-	// Override with WithContainerHome for non-root images.
+	// Set it for non-root images.
 	containerHome string
 
 	// volumes are bind mounts (host path → container path).
@@ -217,22 +217,6 @@ func DefaultImage() string {
 // IsManagedContainer returns true if the name matches the agent-deck naming convention.
 func IsManagedContainer(name string) bool {
 	return len(name) > len(containerNamePrefix) && strings.HasPrefix(name, containerNamePrefix)
-}
-
-// AgentConfigMounts returns a shallow clone of all tool config mount definitions.
-// Callers receive their own slice and cannot mutate the package-level configuration.
-func AgentConfigMounts() []AgentConfigMount {
-	return slices.Clone(agentConfigMounts)
-}
-
-// WithContainerHome overrides the default container home directory (/root).
-// Use this for non-root images where the home directory differs.
-func WithContainerHome(home string) ContainerConfigOption {
-	return func(cfg *ContainerConfig) {
-		if home != "" {
-			cfg.containerHome = home
-		}
-	}
 }
 
 // WithGitConfig mounts the host gitconfig file read-only inside the container.
@@ -318,34 +302,6 @@ func WithVolumeIgnores(dirs []string) ContainerConfigOption {
 				continue
 			}
 			cfg.anonymousVolumes = append(cfg.anonymousVolumes, filepath.Join(containerWorkDir, dir))
-		}
-	}
-}
-
-// WithWorktree mounts the full repository root and adjusts workingDir to the worktree subdirectory.
-// repoRoot is the absolute host path to the git repository root.
-// relativePath is the worktree path relative to repoRoot.
-func WithWorktree(repoRoot string, relativePath string) ContainerConfigOption {
-	return func(cfg *ContainerConfig) {
-		if repoRoot == "" {
-			return
-		}
-		// Rebuild volumes slice, replacing the project mount with the repo root.
-		newVols := make([]VolumeMount, 0, len(cfg.volumes))
-		for _, v := range cfg.volumes {
-			if v.containerPath == containerWorkDir {
-				newVols = append(newVols, VolumeMount{
-					hostPath:      repoRoot,
-					containerPath: containerWorkDir,
-				})
-			} else {
-				newVols = append(newVols, v)
-			}
-		}
-		cfg.volumes = newVols
-		// Adjust working directory to the worktree subdirectory.
-		if relativePath != "" {
-			cfg.workingDir = filepath.Join(containerWorkDir, relativePath)
 		}
 	}
 }

@@ -102,12 +102,6 @@ func (i *Instance) promptSuggestionExport() string {
 	return "export " + promptSuggestionOffEnv + "; "
 }
 
-// WritePromptSuggestionsToToolData merges the per-session override into the
-// tool_data blob, removing the key when mode is empty. Sibling keys survive.
-func WritePromptSuggestionsToToolData(td json.RawMessage, mode string) json.RawMessage {
-	return writeToolDataString(td, toolDataPromptSuggestionsKey, mode)
-}
-
 // ReadPromptSuggestionsFromToolData returns the per-session override, or ""
 // (unset) for missing, malformed or legacy rows.
 func ReadPromptSuggestionsFromToolData(td json.RawMessage) string {

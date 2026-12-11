@@ -343,24 +343,3 @@ func defaultProbeSocketProtocolMismatch(socketName string) bool {
 	}
 	return isTmuxProtocolMismatch(string(stderr))
 }
-
-// resetSocketMismatchCacheForTest clears every cached verdict.
-func resetSocketMismatchCacheForTest() {
-	socketMismatchMu.Lock()
-	defer socketMismatchMu.Unlock()
-	socketMismatchCache = map[string]socketMismatchVerdict{}
-}
-
-// setSocketMismatchProbeForTest swaps the classifier and returns a restore func.
-func setSocketMismatchProbeForTest(probe func(string) bool) func() {
-	socketMismatchMu.Lock()
-	defer socketMismatchMu.Unlock()
-
-	prev := probeSocketProtocolMismatch
-	probeSocketProtocolMismatch = probe
-	return func() {
-		socketMismatchMu.Lock()
-		defer socketMismatchMu.Unlock()
-		probeSocketProtocolMismatch = prev
-	}
-}

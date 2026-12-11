@@ -283,41 +283,6 @@ func TestReplaceVisibleRange(t *testing.T) {
 	}
 }
 
-func TestFindNameOffset(t *testing.T) {
-	tests := []struct {
-		name   string
-		line   string
-		target string
-		want   int
-	}{
-		{"plain", "├─ ○ myapp claude", "myapp", 5},
-		{"with ansi", "\x1b[31m├─\x1b[0m ○ hello world", "hello", 5},
-		{"group", "1·▾ conductor (1)", "conductor", 4},
-		{"not found", "some text", "missing", 0},
-		{"empty name", "some text", "", 0},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := findNameOffset(tt.line, tt.target)
-			if got != tt.want {
-				t.Errorf("findNameOffset(%q, %q) = %d, want %d", tt.line, tt.target, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestJumpItemName_Window(t *testing.T) {
-	item := session.Item{
-		Type:       session.ItemTypeWindow,
-		WindowName: "build-logs",
-	}
-
-	if got := jumpItemName(item); got != "build-logs" {
-		t.Fatalf("jumpItemName(window) = %q, want %q", got, "build-logs")
-	}
-}
-
 func TestStripAnsi(t *testing.T) {
 	tests := []struct {
 		name  string

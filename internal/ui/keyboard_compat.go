@@ -42,6 +42,13 @@ import (
 // and no standard keyboard or input method can produce.
 const shiftEnterMarker rune = 0xE5E5
 
+// isShiftEnterKey reports whether msg is Shift+Enter relayed as
+// shiftEnterMarker. Multi-line text fields use it to insert a line break;
+// handed to a textarea as is, the marker is typed in as a literal U+E5E5.
+func isShiftEnterKey(msg tea.KeyMsg) bool {
+	return msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == shiftEnterMarker
+}
+
 // dashboardHeldInputWindow is how long, from its introducer, the dashboard
 // input holds an unterminated escape string before releasing it as typed
 // input (#2974), as the attach stdin pump does (#2931). A terminal writes a
@@ -59,23 +66,29 @@ func DisableKittyKeyboard(w io.Writer) {
 	_, _ = io.WriteString(w, "\x1b[<u")
 }
 
-// RestoreLegacyKeyboardCmd returns a tea.Cmd that pops the Kitty keyboard
-// protocol stack, restoring legacy key reporting on the given writer.
+// execReturnKeyboardOut is the terminal restoreKeyboardAfterExec writes to:
+// the TUI's own output. Tests swap it for a buffer.
+var execReturnKeyboardOut io.Writer = os.Stdout
+
+// restoreKeyboardAfterExec pops the Kitty keyboard protocol stack (and, with
+// extended keys off, resets modifyOtherKeys), restoring legacy key reporting
+// on the terminal the TUI just took back.
 //
 // This is the cleanup half of the attach/detach symmetry: when the dashboard
 // hands control to tmux via tea.Exec, tmux's extended-keys setting activates
 // Kitty/modifyOtherKeys on the outer terminal. Those settings persist after
 // the user detaches, so the outer terminal keeps sending CSI u sequences that
 // Bubble Tea v1.3.10 cannot parse, silently dropping shifted keys (capitals)
-// on the dashboard. Dispatching this command after tea.Exec returns undoes the
-// state tmux set.
+// on the dashboard (#382).
 //
-// Takes a writer so tests can substitute a buffer for os.Stdout.
-func RestoreLegacyKeyboardCmd(w io.Writer) tea.Cmd {
-	return func() tea.Msg {
-		restoreLegacyKeyboard(w, session.GetTmuxSettings().ExtendedKeysOff())
-		return nil
-	}
+// It has exactly one caller, execHoldingInput, which every tea.Exec of the
+// TUI goes through (TestTUIExecsAllHoldTheInput), and runs there in the exec
+// callback, after Bubble Tea restores the terminal and before the TUI reads
+// input again. No message handler has to remember it: a handler that took an
+// early return (the storage-reload path of statusUpdateMsg did) used to leave
+// Shift hotkeys dead.
+func restoreKeyboardAfterExec() {
+	restoreLegacyKeyboard(execReturnKeyboardOut, session.GetTmuxSettings().ExtendedKeysOff())
 }
 
 // restoreLegacyKeyboard pops Kitty mode and, when extendedKeysOff, also resets
@@ -87,16 +100,6 @@ func restoreLegacyKeyboard(w io.Writer, extendedKeysOff bool) {
 	if extendedKeysOff {
 		DisableModifyOtherKeys(w)
 	}
-}
-
-// EnableKittyKeyboard writes the escape sequence that pushes Kitty keyboard
-// mode 1 (disambiguate) onto the protocol stack. This re-enables extended key
-// reporting so that sequences like Shift+Enter are sent as CSI u codes.
-// Call this before attaching to a session that needs Kitty keyboard support
-// (e.g. Claude Code). Pair with DisableKittyKeyboard to pop the stack on
-// return.
-func EnableKittyKeyboard(w io.Writer) {
-	_, _ = io.WriteString(w, "\x1b[>1u")
 }
 
 // EnableModifyOtherKeys writes the xterm escape sequence that requests

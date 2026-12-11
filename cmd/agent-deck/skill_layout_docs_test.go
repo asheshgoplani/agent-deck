@@ -133,7 +133,7 @@ func TestAgentDeckSkillEvalsCoverEveryArea(t *testing.T) {
 		}
 		count[e.Area]++
 	}
-	for _, area := range []string{"core", "fleet", "session-share", "recall", "retro", "repro", "contributing"} {
+	for _, area := range []string{"core", "fleet", "session-share", "recall", "retro", "repro", "contributing", "observability"} {
 		if count[area] < 2 {
 			t.Errorf("area %q has %d task evals, want at least 2", area, count[area])
 		}

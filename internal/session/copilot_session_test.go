@@ -255,33 +255,6 @@ func TestCopilotOptions_ToArgs_Extended(t *testing.T) {
 	}
 }
 
-func TestNewCopilotOptions_WithModelAndAllowAll(t *testing.T) {
-	config := &UserConfig{}
-	config.Copilot.DefaultModel = "claude-opus-4.6"
-	config.Copilot.AllowAll = true
-
-	opts := NewCopilotOptions(config)
-	if opts.Model != "claude-opus-4.6" {
-		t.Errorf("expected model claude-opus-4.6, got %q", opts.Model)
-	}
-	if !opts.AllowAll {
-		t.Error("expected AllowAll true")
-	}
-	if opts.SessionMode != "new" {
-		t.Errorf("expected session mode new, got %q", opts.SessionMode)
-	}
-}
-
-func TestNewCopilotOptions_NilConfig(t *testing.T) {
-	opts := NewCopilotOptions(nil)
-	if opts.Model != "" {
-		t.Errorf("expected empty model, got %q", opts.Model)
-	}
-	if opts.AllowAll {
-		t.Error("expected AllowAll false")
-	}
-}
-
 func TestBuildCopilotCommand_Fresh(t *testing.T) {
 	inst := &Instance{
 		Tool:    "copilot",

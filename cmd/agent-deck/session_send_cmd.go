@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -111,6 +113,8 @@ func handleSessionSend(profile string, args []string) {
 	noTag := fs.Bool("no-tag", false, "Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)")
 	requireInputPrompt := fs.Bool("require-input-prompt", false, "Refuse with menu_open unless an input prompt is visible immediately before each keystroke batch")
 	sourceFlag := fs.String("source", "", sendSourceFlagHelp)
+	idempotencyKey := fs.String("idempotency-key", "", idempotencyKeyFlagHelp)
+	messageSHA256 := fs.String("message-sha256", "", "Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload")
 	var images imageList
 	fs.Var(&images, "image", "Attach an image (repeatable): Claude Code and Gemini get @<copy under .agentdeck-images/>; Codex and other harnesses exit 2")
 
@@ -151,6 +155,10 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send")
 		fmt.Println("  fails with a reason, and a sender session gets the failure in its inbox.")
 		fmt.Println("  Exit 0 queued, 1 failed at once (e.g. target not running).")
+		fmt.Println("--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns")
+		fmt.Println("  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send")
+		fmt.Println("  ends, even past a budget spent since. Retry a send whose reply was lost without typing it")
+		fmt.Println("  twice. The same key with another target, text or delivery option is refused.")
 		fmt.Println("Claude-to-Claude sends start with [agent-deck from:<your session id>];")
 		fmt.Println("  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude")
 		fmt.Println("  sends include the same source id, but require an explicit session send reply.")
@@ -198,11 +206,32 @@ func handleSessionSend(profile string, args []string) {
 		exitCLI(1)
 	}
 
+	if *idempotencyKey != "" {
+		queued := *queue || (*jsonOutput && !*wait && !*stream && !*draft && !*deferIfBusy && !*noWait)
+		if msg := idempotencyKeyError(*idempotencyKey, queued && !*queueWorker, len(images) > 0); msg != "" {
+			out.Error(msg, ErrCodeInvalidOperation)
+			exitCLI(2)
+		}
+	}
+
+	if *messageSHA256 != "" && !sha256HexRE.MatchString(*messageSHA256) {
+		out.Error("--message-sha256 must be 64 lowercase hex characters", ErrCodeInvalidOperation)
+		exitCLI(2)
+	}
+
 	sessionRef := remaining[0]
 	message, err := resolveMessageInput(strings.Join(remaining[1:], " "), *messageFile, os.Stdin)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeInvalidOperation)
 		exitCLI(1)
+	}
+	if *messageSHA256 != "" {
+		// Checked before anything is looked up or queued: a cut upload
+		// reads as a clean EOF on stdin.
+		if sum := sha256.Sum256([]byte(message)); hex.EncodeToString(sum[:]) != *messageSHA256 {
+			out.Error("the message does not match --message-sha256 (cut or changed in transit); nothing was sent", ErrCodeInvalidOperation)
+			exitCLI(2)
+		}
 	}
 
 	if strings.TrimSpace(message) == "" && len(images) == 0 {
@@ -302,6 +331,13 @@ func handleSessionSend(profile string, args []string) {
 		out.Error("--queue is incompatible with --wait, --stream, --draft, --no-wait and --defer-if-busy", ErrCodeInvalidOperation)
 		exitCLI(2)
 	}
+	// A keyed retry of a kept send answers with that send and counts as no
+	// new send or fire, before the checks a first send has to pass.
+	if *idempotencyKey != "" && !*queueWorker {
+		if replayKeyedSend(profile, storage, keyedSend(inst, message, *requireInputPrompt, *ignoreBudget), *idempotencyKey, tagged, fire.skip, out) {
+			return
+		}
+	}
 	// Cost budgets (prime-agent adoption C9): with [costs.budgets]
 	// enforce = true, a send is refused before anything is queued or typed
 	// when a limit that applies to the target is spent. A draft only
@@ -327,7 +363,10 @@ func handleSessionSend(profile string, args []string) {
 			if *noTag {
 				ledgerSender = "" // --no-tag: never attributed to an inherited session
 			}
-			queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, out) // exits on failure
+			if queueSend(profile, storage, inst, message, copies, tagged, ledgerSender, *requireInputPrompt, *ignoreBudget, *idempotencyKey, out) { // exits on failure
+				fire.skip()
+				return
+			}
 			recordSent()
 			fire.record(triggers.OutcomeQueued)
 			return
@@ -415,10 +454,11 @@ func handleSessionSend(profile string, args []string) {
 		if data == nil {
 			telemetry.ErrorOccurred(telemetry.AreaSend, telemetry.KindTimeout, inst.Tool)
 			out.Error(msg, code)
-		} else {
-			out.ErrorWithData(msg, code, data)
+			exitCLI(1)
 		}
-		exitCLI(1)
+		out.ErrorWithData(msg, code, data)
+		// A menu refusal while waiting for readiness typed nothing.
+		exitCLI(sendFailureExitCode(sendDeliveryResult{delivery: deliveryMenuOpen, untyped: true}))
 	}
 	readyWaited := false
 
@@ -716,7 +756,7 @@ func handleSessionSend(profile string, args []string) {
 			out.ErrorWithData(fmt.Sprintf("failed to send message: %v", sendErr), ErrCodeInvalidOperation, extra)
 		}
 		recordSendEvent(profile, inst.ID, sendDetail)
-		exitCLI(1)
+		exitCLI(sendFailureExitCode(sendRes))
 	}
 	recordSent()
 	// Delivered: a later --wait/--stream failure is about the reply, not
@@ -1294,9 +1334,6 @@ type sendDeliveryResult struct {
 	// draftSaved is the operator draft that was cleared from the composer to
 	// make way for the automated send (empty when no clear was needed).
 	draftSaved string
-	// draftCleared reports whether the guard confirmed the composer emptied
-	// after Ctrl+C.
-	draftCleared bool
 	// draftRestored reports whether the saved operator draft was typed back
 	// (without Enter) after the automated delivery.
 	draftRestored bool
@@ -1441,8 +1478,10 @@ type sendExecTuning struct {
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
 	// covers only the typed leg, which a socket refusal still falls back to.
-	// Set only for agent-deck's own wake lines (machineWakeSend); a guarded
-	// send anyone else runs keeps the tmux transport.
+	// Set only for sends agent-deck itself runs unattended: its wake lines
+	// (machineWakeSend) and the conductor heartbeat and standing-order
+	// sends (unattendedSend). A guarded send anyone else runs keeps the
+	// tmux transport.
 	guardTypedLegOnly bool
 	// guardHold bounds the #1409 hold-and-retry phase: how long an automated
 	// send waits for a non-empty operator draft to clear on its own before
@@ -1468,13 +1507,38 @@ type sendExecTuning struct {
 	residueSender string
 }
 
+// sendFailureExitCode is the exit status of a failed send. A wake line
+// agent-deck runs (machineWakeSend) that was refused before any key reached
+// the pane exits with session.WakeRefusedExitCode, so the daemon retries only
+// a send that typed nothing; every other failure, and every failure of any
+// other send, exits 1.
+func sendFailureExitCode(res sendDeliveryResult) int {
+	if machineWakeSend() && sendRefusedUntyped(res) {
+		return session.WakeRefusedExitCode
+	}
+	return 1
+}
+
+// sendRefusedUntyped reports a refusal that typed nothing: a draft in the
+// input box, another sender holding the target, or the input-prompt guard
+// refusing before the first keystroke batch.
+func sendRefusedUntyped(res sendDeliveryResult) bool {
+	switch res.delivery {
+	case deliveryComposerBlocked, deliveryTargetBusy:
+		return true
+	case deliveryMenuOpen:
+		return res.untyped
+	}
+	return false
+}
+
 func sendTuning(noWait, requireInputPrompt bool) sendExecTuning {
 	tun := defaultSendTuning()
 	if noWait {
 		tun = noWaitSendTuning()
 	}
 	tun.requireInputPrompt = requireInputPrompt
-	tun.guardTypedLegOnly = requireInputPrompt && machineWakeSend()
+	tun.guardTypedLegOnly = requireInputPrompt && (machineWakeSend() || unattendedSend())
 	return tun
 }
 
@@ -1937,7 +2001,8 @@ func waitForFreshOutput(inst *session.Instance, sentAt time.Time, peers []*sessi
 	var lastErr error
 
 	for time.Now().Before(deadline) {
-		resp, err := inst.GetLastResponseBestEffort()
+		// #3520: the disk-scan fallback must not return a peer's transcript.
+		resp, err := inst.GetLastResponseBestEffortAmong(peers)
 		if err != nil {
 			lastErr = err
 			time.Sleep(pollInterval)

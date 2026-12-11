@@ -277,6 +277,10 @@ func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 	plainCaptures, plainRest := captures(plain)
 	verboseCaptures, verboseRest := captures(verbose)
 	quietCaptures, _ := captures(quietVerbose)
+	// The two refresh clients (windows, panes) run together, so only which
+	// ones ran is a contract, not their order.
+	slices.Sort(verboseRest)
+	slices.Sort(plainRest)
 	if strings.Join(verboseRest, "\n") != strings.Join(plainRest, "\n") {
 		t.Errorf("--json -v refreshed differently from --json:\n-v: %q\nplain: %q", verboseRest, plainRest)
 	}
@@ -317,6 +321,35 @@ func TestCountByStatusWithSubstates(t *testing.T) {
 	counts, subs := countByStatus(insts, anyStatus)
 	if counts.total != 2 || len(subs) != 2 || subs[insts[0]] != session.SubstateNone || subs[insts[1]] != session.SubstateNone {
 		t.Fatalf("all statuses: counts=%+v subs=%v, want SubstateNone for both pane-less sessions", counts, subs)
+	}
+}
+
+// TestCountByStatusLargeFleetMatchesSmallPass: past the parallel threshold the
+// counts and the per-session substates are what a one-by-one pass reads: every
+// session counted once, and a substate slot only for sessions wantSubstate
+// accepts (here the queued half).
+func TestCountByStatusLargeFleetMatchesSmallPass(t *testing.T) {
+	const n = 64
+	insts := make([]*session.Instance, n)
+	for i := range insts {
+		insts[i] = &session.Instance{ID: fmt.Sprintf("big-%02d", i)}
+		if i%2 == 1 {
+			insts[i].Status = session.StatusQueued
+		}
+	}
+	onlyQueued := func(st session.Status) bool { return st == session.StatusQueued }
+	counts, subs := countByStatus(insts, onlyQueued)
+	if counts.total != n {
+		t.Fatalf("total = %d, want %d", counts.total, n)
+	}
+	if len(subs) != n/2 {
+		t.Fatalf("%d substate slots, want %d (queued sessions only)", len(subs), n/2)
+	}
+	for i, inst := range insts {
+		_, ok := subs[inst]
+		if want := i%2 == 1; ok != want {
+			t.Fatalf("session %d: substate present = %v, want %v", i, ok, want)
+		}
 	}
 }
 

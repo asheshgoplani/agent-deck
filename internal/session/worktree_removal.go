@@ -206,19 +206,6 @@ func RemoveSessionWorktree(inst *Instance) (removed bool, err error) {
 	return true, nil
 }
 
-// RemoveSessionWorktreeUnlessShared is the shared-worktree-safe entry point
-// (issue #1449). It removes the session's worktree directory only when no OTHER
-// live session still references that worktree; otherwise it skips the
-// destructive git steps and reports removed=false so the caller merely detaches
-// this session from the registry. When this is the last sharer, behaviour is
-// identical to RemoveSessionWorktree (including the #1200 reuse guard).
-func RemoveSessionWorktreeUnlessShared(inst *Instance, others []*Instance) (removed bool, err error) {
-	if OtherSessionsShareWorktree(inst, others) {
-		return false, nil
-	}
-	return RemoveSessionWorktree(inst)
-}
-
 // pathIsOrUnder reports whether p is dir or a path inside it (both canonical).
 func pathIsOrUnder(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))

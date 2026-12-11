@@ -24,6 +24,12 @@ import (
 // carrying a real assistant message and returns its clean text.
 //
 // RED before the disk-scan fallback exists; GREEN after.
+//
+// Issue #3520 narrowed the fallback: a bound id whose transcript EXISTS is the
+// session's own conversation, so an empty one now reads as "no reply yet"
+// instead of a scan (the scan returned a sibling's reply). A /clear rollover
+// is bound by the SessionStart hook. The scan still covers a bound id with no
+// local file yet, with a known start time, which is what this test now sets up.
 func TestGetLastResponseBestEffort_RecoversFromStaleSessionIDViaDiskScan(t *testing.T) {
 	tmpHome := t.TempDir()
 
@@ -60,11 +66,10 @@ func TestGetLastResponseBestEffort_RecoversFromStaleSessionIDViaDiskScan(t *test
 		t.Fatalf("mkdir projects dir: %v", err)
 	}
 
-	// Stale transcript: user record only, no assistant reply (mimics the empty
-	// 7-line file the launch-time env var points at).
+	// Stale id: the launch-time env var points at a transcript that is not on
+	// disk (never flushed). An existing bound file would be read as this
+	// session's own "no reply yet" (#3520).
 	staleID := "11111111-1111-1111-1111-111111111111"
-	staleBody := fmt.Sprintf(`{"type":"user","sessionId":%q,"message":{"role":"user","content":"hi"}}`+"\n", staleID)
-	writeTranscript(t, projectsDir, staleID, staleBody)
 
 	// A subagent SIDECHAIN transcript, newest by mtime, with an assistant reply.
 	// A naive newest-mtime scan would wrongly pick this; the scan must skip it.
@@ -77,15 +82,15 @@ func TestGetLastResponseBestEffort_RecoversFromStaleSessionIDViaDiskScan(t *test
 	writeTranscript(t, projectsDir, realID, realBody)
 	writeTranscript(t, projectsDir, sideID, sideBody)
 
-	// Force mtime ordering: sidechain newest, then real, then stale oldest.
+	// Force mtime ordering: sidechain newest, then real.
 	base := time.Now()
-	mustChtime(t, filepath.Join(projectsDir, staleID+".jsonl"), base.Add(-2*time.Minute))
 	mustChtime(t, filepath.Join(projectsDir, realID+".jsonl"), base.Add(-1*time.Minute))
 	mustChtime(t, filepath.Join(projectsDir, sideID+".jsonl"), base)
 
 	inst := NewInstance("conductor-work", projectPath)
 	inst.Tool = "claude"
-	inst.ClaudeSessionID = staleID // stale: points at the empty transcript
+	inst.ClaudeSessionID = staleID // stale: no transcript on disk
+	inst.LastStartedAt = base.Add(-5 * time.Minute)
 	// No tmuxSession: the only viable recovery is the disk scan.
 
 	resp, err := inst.GetLastResponseBestEffort()

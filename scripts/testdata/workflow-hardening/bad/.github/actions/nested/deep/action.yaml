@@ -1,0 +1,7 @@
+name: nested
+description: composite action in action.yaml with a branch ref and no tag comment (fixture)
+runs:
+  using: composite
+  steps:
+    - uses: actions/upload-artifact@main
+    - uses: actions/download-artifact@1111111111111111111111111111111111111111

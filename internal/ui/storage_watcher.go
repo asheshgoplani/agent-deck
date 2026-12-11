@@ -216,10 +216,6 @@ func (sw *StorageWatcher) issueLoad() storageLoadTicket {
 	return storageLoadTicket{sequence: sw.sequence}
 }
 
-func (sw *StorageWatcher) beginLoad() (storageLoadTicket, error) {
-	return sw.probeLoad(sw.issueLoad())
-}
-
 func (sw *StorageWatcher) probeLoad(ticket storageLoadTicket) (storageLoadTicket, error) {
 	version, epoch, err := sw.observer.Probe()
 	ticket.beforeEpoch = epoch
@@ -236,9 +232,6 @@ func (sw *StorageWatcher) current(ticket storageLoadTicket) bool {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 	return !sw.closed && ticket.sequence == sw.sequence
-}
-func (sw *StorageWatcher) acknowledge(ticket storageLoadTicket, snapshot *statedb.RegistrySnapshotResult, success bool) {
-	sw.acknowledgeWithSignal(ticket, snapshot, success, true)
 }
 
 func (sw *StorageWatcher) acknowledgeWithSignal(ticket storageLoadTicket, snapshot *statedb.RegistrySnapshotResult, success, emitSignal bool) {

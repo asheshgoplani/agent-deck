@@ -294,7 +294,11 @@ func (d *ReportDialog) PreviewText() string {
 	return d.issue.Text()
 }
 
-func (d *ReportDialog) dialogWidth() int { return fitDialogWidth(84, 40, d.width) }
+// dialogWidth is the box's .Width(): 84 up to 80 columns (clamped there),
+// growing on a wider terminal; the fields are sized from it.
+func (d *ReportDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(84, dialogMaxWidth, d.width), 40, d.width)
+}
 
 // innerWidth is the content width inside border (2) and padding (4).
 func (d *ReportDialog) innerWidth() int { return max(20, d.dialogWidth()-6) }
@@ -397,6 +401,19 @@ func (d *ReportDialog) Update(msg tea.KeyMsg) (*ReportDialog, tea.Cmd) {
 }
 
 func (d *ReportDialog) updateForm(msg tea.KeyMsg) (*ReportDialog, tea.Cmd) {
+	if isShiftEnterKey(msg) {
+		// A line break in the multi-line fields, like Ctrl+J; the title and
+		// kind rows take no line break, so it is dropped there.
+		switch d.focus {
+		case reportFieldWhat:
+			d.what.InsertString("\n")
+		case reportFieldExpected:
+			d.expected.InsertString("\n")
+		case reportFieldSteps:
+			d.steps.InsertString("\n")
+		}
+		return d, nil
+	}
 	key := msg.String()
 	switch key {
 	case "tab", "down":

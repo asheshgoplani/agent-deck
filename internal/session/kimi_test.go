@@ -31,11 +31,23 @@ func TestKimiRegistryIdentity(t *testing.T) {
 		t.Errorf("GetToolIcon(kimi) = %q, want 🌙", got)
 	}
 	pickerNames := PickerToolNames()
-	if !containsString(pickerNames, "kimi") {
+	at := -1
+	for i, name := range pickerNames {
+		if name != "kimi" {
+			continue
+		}
+		if at >= 0 {
+			t.Fatalf("PickerToolNames() = %v, want kimi exactly once", pickerNames)
+		}
+		at = i
+	}
+	if at < 0 {
 		t.Fatalf("PickerToolNames() = %v, want kimi", pickerNames)
 	}
-	if pickerNames[len(pickerNames)-1] != "kimi" {
-		t.Fatalf("PickerToolNames() = %v, want kimi last", pickerNames)
+	// Kimi keeps its place in the picker order: built-ins added after it
+	// (devin) follow it rather than displacing it.
+	if at+1 >= len(pickerNames) || pickerNames[at+1] != "devin" {
+		t.Fatalf("PickerToolNames() = %v, want kimi right before devin", pickerNames)
 	}
 }
 
