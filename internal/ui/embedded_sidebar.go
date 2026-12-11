@@ -426,7 +426,7 @@ func renderEmbeddedTerminal(title, status, tool, preview string, width, height, 
 	for i, line := range lines {
 		line = stripControlCharsPreserveANSI(line)
 		line = stripDisplayErasingEscapes(line)
-		if GetCurrentTheme() == ThemeLight {
+		if paletteIsLight() {
 			line = remapANSIBackground(line, previewSurfaceANSI())
 		}
 		if cellWidth(line) > contentWidth {

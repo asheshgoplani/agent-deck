@@ -190,12 +190,12 @@ func TestSearchShowsGroupAndPathForSameName(t *testing.T) {
 
 func TestSearchResultPreservesLongTitle(t *testing.T) {
 	item := &session.Instance{Title: "feature-authentication-session-and-more", Tool: "claude", GroupPath: "my-sessions", ProjectPath: "/work/agent-deck"}
-	got := stripAnsi(renderSearchResult(item, false, 54))
+	got := stripAnsi(renderSearchResult(item, "", false, 54))
 	if !strings.Contains(got, item.Title) || cellWidth(got) > 54 {
 		t.Fatalf("title cut despite row budget: %q", got)
 	}
 	item.Title += "-with-a-long-suffix"
-	got = stripAnsi(renderSearchResult(item, false, 30))
+	got = stripAnsi(renderSearchResult(item, "", false, 30))
 	if !strings.Contains(got, "…") || !strings.Contains(got, " (claude)") {
 		t.Fatalf("overlong title lost its distinguishing suffix: %q", got)
 	}

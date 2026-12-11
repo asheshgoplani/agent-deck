@@ -50,7 +50,7 @@ const (
 // NewSetupWizard creates a new setup wizard
 func NewSetupWizard() *SetupWizard {
 	// Create config dir input
-	configInput := textinput.New()
+	configInput := newTextInput()
 	configInput.Placeholder = "~/.claude"
 	configInput.CharLimit = 256
 	configInput.Width = 40
@@ -590,4 +590,13 @@ func (w *SetupWizard) View() string {
 		lipgloss.Center,
 		dialog,
 	)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this SetupWizard keeps, after a live theme switch.
+func (w *SetupWizard) restylePlaceholders() {
+	if w == nil {
+		return
+	}
+	restyleTextInput(&w.configDirInput)
 }

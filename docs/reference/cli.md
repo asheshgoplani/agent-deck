@@ -4779,6 +4779,8 @@ Options:
     	Max time --defer-if-busy holds a busy target before dropping the message with a non-zero exit (default 30m0s)
   -draft
     	Pre-fill the prompt without submitting (incompatible with --wait/--stream/--no-wait)
+  -idempotency-key string
+    	Queued sends only: make the send idempotent. A repeat with the same key, target and text returns the first send_id (idempotent_replay=true) and queues nothing, for 7 days after that send ends; the same key with another target, text, --require-input-prompt or --ignore-budget is refused. 1-128 chars of A-Z a-z 0-9 . _ : -
   -ignore-budget
     	Send even when an enforced [costs.budgets] limit is spent (for messages a person starts)
   -image value
@@ -4834,6 +4836,10 @@ Examples:
   target_busy) is retried with a doubling wait capped at 1m; after the 30m budget the send
   fails with a reason, and a sender session gets the failure in its inbox.
   Exit 0 queued, 1 failed at once (e.g. target not running).
+--idempotency-key KEY (queued sends only): a repeat with the same key, target and text returns
+  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send
+  ends, even past a budget spent since. Retry a send whose reply was lost without typing it
+  twice. The same key with another target, text or delivery option is refused.
 Claude-to-Claude sends start with [agent-deck from:<your session id>];
   the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.
@@ -6373,6 +6379,8 @@ Options:
     	Allow binding a non-loopback address with no --token or --token-file (UNSAFE: exposes an unauthenticated RCE surface to the network)
   -listen string
     	Listen address for web server (default "127.0.0.1:8420")
+  -no-auth
+    	Run a loopback server with no owner token (UNSAFE: any local user or process can drive your sessions); refused with --token, --token-file or a non-loopback --listen
   -no-tui
     	Run in headless mode (HTTP server only, no bubbletea TUI)
   -phone-view
@@ -6400,10 +6408,16 @@ Examples:
   agent-deck web --phone-view             # phone layout on phone-sized screens
   agent-deck web --no-tui                 # headless, perf win
   agent-deck web --no-tui --listen 127.0.0.1:9000
+  agent-deck web --no-auth                # loopback, no owner token (UNSAFE: the old default)
   (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)
   agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token  # expose to LAN (token REQUIRED)
 
-Security: the server binds loopback (127.0.0.1) by default. Binding a
+Security: the server binds loopback (127.0.0.1) by default and requires an
+owner token. Without --token or --token-file it generates one, keeps it in
+web-default-token in the agent-deck data dir (0600, reused on restart) and
+prints the http://127.0.0.1:8420/?token=... link to open. --no-auth runs a
+loopback server with no token, as before (UNSAFE: any local user or process
+can drive your sessions; warned on every start). Binding a
 non-loopback address without --token or --token-file is refused — it would
 expose an unauthenticated remote-code-execution surface. Override with
 --insecure-bind (unsafe) only when you understand the risk.

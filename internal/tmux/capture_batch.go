@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -45,6 +46,9 @@ import (
 const (
 	// captureBatchMax bounds the argv of one batched client.
 	captureBatchMax = 64
+	// captureBatchWorkers bounds how many batched clients one socket runs at
+	// once (primeSocketChunks).
+	captureBatchWorkers = 4
 	// capturePrimeTTL is how long a primed frame serves CapturePane. It
 	// covers one status pass on a loaded host; the next pass re-primes.
 	capturePrimeTTL = 3 * time.Second
@@ -96,7 +100,7 @@ func PrimePaneCaptures(sessions []*Session) int {
 		// A session the fresh default-socket inventory says is gone would
 		// abort the sequence; leave it to its own (absent) handling.
 		if socket == DefaultSocketName() {
-			if exists, valid := sessionExistsFromCache(s.TmuxName()); valid && !exists {
+			if exists, fresh := defaultSocketListingFromCache(s.TmuxName()); fresh && !exists {
 				continue
 			}
 		}
@@ -114,27 +118,73 @@ func PrimePaneCaptures(sessions []*Session) int {
 	}
 	primed := 0
 	for _, socket := range order {
-		group := bySocket[socket]
 		// A socket proven serverless has no pane to capture: every batch
 		// would fail on its first capture, and each retry costs one more
 		// client (no_server_proof.go).
 		if hasSessionProvenGone(socket) {
 			continue
 		}
-		for len(group) > 0 {
-			n := min(len(group), captureBatchMax)
-			got, timedOut := primeCaptureChunk(socket, group[:n])
-			primed += got
-			group = group[n:]
-			if timedOut {
-				// The socket could not answer one batch in time; another
-				// batch on it would only add its own timeout to the pass.
-				markCaptureSkipped(group, time.Now())
-				break
-			}
-		}
+		primed += primeSocketChunks(socket, bySocket[socket])
 	}
 	return primed
+}
+
+// primeSocketChunks captures one socket's sessions in chunks of at most
+// captureBatchMax. A 500-pane fleet is 8 chunks; run one after another their
+// tmux round trips (about 11 ms each) were the longest stretch of a
+// `list --json` status pass. The first chunk runs alone, as a probe: a socket
+// that cannot answer it in time gets no further client (#3089), exactly as
+// before. When the probe answers, the remaining chunks run with up to
+// captureBatchWorkers clients in flight; the tmux server still answers one at
+// a time, but fork, exec and reading the frames overlap.
+//
+// A timeout among those marks every chunk not yet started capture-skipped and
+// stops starting new ones; at most captureBatchWorkers-1 chunks already in
+// flight keep their own timeouts.
+func primeSocketChunks(socket string, group []*Session) int {
+	var chunks [][]*Session
+	for len(group) > 0 {
+		n := min(len(group), captureBatchMax)
+		chunks = append(chunks, group[:n])
+		group = group[n:]
+	}
+	primed, timedOut := primeCaptureChunk(socket, chunks[0])
+	chunks = chunks[1:]
+	if timedOut {
+		for _, c := range chunks {
+			markCaptureSkipped(c, time.Now())
+		}
+		return primed
+	}
+	var (
+		next     atomic.Int64
+		total    atomic.Int64
+		stopping atomic.Bool
+		wg       sync.WaitGroup
+	)
+	for w := 0; w < min(len(chunks), captureBatchWorkers); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(chunks) {
+					return
+				}
+				if stopping.Load() {
+					markCaptureSkipped(chunks[i], time.Now())
+					continue
+				}
+				got, to := primeCaptureChunk(socket, chunks[i])
+				total.Add(int64(got))
+				if to {
+					stopping.Store(true)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return primed + int(total.Load())
 }
 
 // primeCaptureChunk captures one chunk of sessions on one socket. When a
