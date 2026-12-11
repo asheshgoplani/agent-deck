@@ -33,6 +33,26 @@ const (
 	codexWriterLockRetry  = 5 * time.Millisecond
 )
 
+// acquireCodexWriterLock retries tryLock until budget expires only on lock
+// contention (EWOULDBLOCK/EAGAIN) or EINTR; any other flock error (such as
+// ENOLCK) breaks immediately instead of waiting out the full budget.
+func acquireCodexWriterLock(tryLock func() error, budget, retry time.Duration) bool {
+	deadline := time.Now().Add(budget)
+	for {
+		err := tryLock()
+		if err == nil {
+			return true
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(retry)
+	}
+}
+
 var codexNotifyTableRe = regexp.MustCompile(`(?m)^\s*\[notify\]\s*$`)
 
 // A [table] or [[array]] header: dotted bare or quoted keys (TOML v1.0).
