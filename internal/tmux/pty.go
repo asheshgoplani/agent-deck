@@ -910,7 +910,7 @@ func (s *Session) AttachWindow(ctx context.Context, windowIndex int, detachByte 
 
 // AttachWindowWithOptions selects windowIndex and attaches with opts (such as
 // OnCtrlV and OnClientStarted).
-func (s *Session) AttachWindowWithOptions(ctx context.Context, windowIndex int, opts AttachOptions) (SwitchDirection, error) {
+func (s *Session) AttachWindowWithOptions(ctx context.Context, windowIndex int, opts AttachOptions) (SwitchIntent, error) {
 	if !s.Exists() {
 		return SwitchNone, fmt.Errorf("session %s does not exist", s.Name)
 	}
