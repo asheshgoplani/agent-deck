@@ -24,7 +24,7 @@ var ompModes = []string{"continue", "new", "resume"}
 func NewOMPOptionsPanel() *OMPOptionsPanel {
 	p := &OMPOptionsPanel{}
 	for _, placeholder := range []string{"session id", "model-a,model-b", "fast model", "reasoning model", "planning model", "always-ask | write | yolo", "10m | 1h", "profile name"} {
-		in := textinput.New()
+		in := newTextInput()
 		in.Placeholder = placeholder
 		in.CharLimit = 256
 		in.Width = 42
@@ -183,4 +183,15 @@ func ompCheckbox(label string, checked bool) string {
 		mark = "x"
 	}
 	return "[" + mark + "] " + label
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this OMPOptionsPanel keeps, after a live theme switch.
+func (p *OMPOptionsPanel) restylePlaceholders() {
+	if p == nil {
+		return
+	}
+	for i := range p.inputs {
+		restyleTextInput(&p.inputs[i])
+	}
 }

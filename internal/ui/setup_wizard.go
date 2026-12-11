@@ -50,7 +50,7 @@ const (
 // NewSetupWizard creates a new setup wizard
 func NewSetupWizard() *SetupWizard {
 	// Create config dir input
-	configInput := textinput.New()
+	configInput := newTextInput()
 	configInput.Placeholder = "~/.claude"
 	configInput.CharLimit = 256
 	configInput.Width = 40
@@ -59,7 +59,7 @@ func NewSetupWizard() *SetupWizard {
 		visible:             false,
 		complete:            false,
 		currentStep:         0,
-		toolOptions:         []string{"claude", "gemini", "opencode", "opencode2", "codex", "pi", "shell", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi"},
+		toolOptions:         []string{"claude", "gemini", "opencode", "opencode2", "codex", "pi", "shell", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi", "devin"},
 		selectedTool:        0, // Default to Claude
 		dangerousMode:       false,
 		useDefaultConfigDir: true,
@@ -433,6 +433,7 @@ func (w *SetupWizard) View() string {
 			"muse":        "Muse Code - Meta's terminal AI coding assistant",
 			"shell":       "Shell - No AI tool (plain terminal)",
 			"cursor":      "Cursor Agent - Cursor CLI (agent / cursor agent)",
+			"devin":       "Devin CLI - Cognition's AI software engineer",
 		}
 
 		for i, tool := range w.toolOptions {
@@ -590,4 +591,13 @@ func (w *SetupWizard) View() string {
 		lipgloss.Center,
 		dialog,
 	)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this SetupWizard keeps, after a live theme switch.
+func (w *SetupWizard) restylePlaceholders() {
+	if w == nil {
+		return
+	}
+	restyleTextInput(&w.configDirInput)
 }

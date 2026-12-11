@@ -252,6 +252,12 @@ type InstanceData struct {
 
 	KimiSessionID  string    `json:"kimi_session_id,omitempty"`
 	KimiDetectedAt time.Time `json:"-"`
+	// DevinSessionID mirrors Instance.DevinSessionID, stored in the tool_data
+	// extras zone (devin_session_persist.go).
+	DevinSessionID string `json:"devin_session_id,omitempty"`
+	// DevinDetectedAt is when the binding was recorded (tool_data
+	// devin_detected_at).
+	DevinDetectedAt time.Time `json:"-"`
 }
 
 // GroupData represents serializable group data
@@ -1107,7 +1113,7 @@ func (s *Storage) PersistRevivedInstances(instances []*Instance) error {
 		}
 		updates = append(updates, statedb.InstanceStatusUpdate{
 			ID:     inst.ID,
-			Status: string(inst.Status),
+			Status: string(inst.GetStatusThreadSafe()),
 		})
 	}
 	if len(updates) == 0 {
@@ -1205,6 +1211,10 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 	antigravityCleared := inst.antigravitySessionCleared
 	antigravityForkParent := inst.antigravityForkParentID
 	inst.mu.RUnlock()
+	// Devin's captured conversation id rides the same extras zone; a save that
+	// never observed the binding omits the key and MergeToolDataExtras keeps it.
+	// One snapshot under devinMu, taken before the edit.
+	devinSID, devinDetectedAt := inst.devinBinding()
 	// The tool_data extras zone: every key outside MarshalToolData's
 	// positional fields, applied as edits to one decoded blob (decoded and
 	// encoded once per row, not once per key).
@@ -1290,6 +1300,8 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyKimiSessionID(m, inst.KimiSessionID)
 		applyAntigravitySessionID(m, antigravityID, antigravityDetectedAt, antigravityCleared)
 		applyAntigravityForkParent(m, antigravityForkParent)
+		applyDevinSessionID(m, devinSID)
+		applyDevinDetectedAt(m, devinDetectedAt)
 		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
 		return true
 	})
@@ -1489,6 +1501,8 @@ func (s *Storage) LoadLite() ([]*InstanceData, []*GroupData, error) {
 			AntigravitySessionID:      ReadAntigravitySessionIDFromToolData(r.ToolData),
 			AntigravityDetectedAt:     ReadAntigravityDetectedAtFromToolData(r.ToolData),
 			AntigravityForkParentID:   ReadAntigravityForkParentFromToolData(r.ToolData),
+			DevinSessionID:            ReadDevinSessionIDFromToolData(r.ToolData),
+			DevinDetectedAt:           ReadDevinDetectedAtFromToolData(r.ToolData),
 			SupersededBy:              ReadCrossHarnessSupersededByFromToolData(r.ToolData),
 			Supersedes:                ReadCrossHarnessSupersedesFromToolData(r.ToolData),
 		}
@@ -1649,6 +1663,8 @@ func (s *Storage) LoadWithGroupsSnapshot() ([]*Instance, []*GroupData, *statedb.
 			AntigravitySessionID:      ReadAntigravitySessionIDFromToolData(r.ToolData),
 			AntigravityDetectedAt:     ReadAntigravityDetectedAtFromToolData(r.ToolData),
 			AntigravityForkParentID:   ReadAntigravityForkParentFromToolData(r.ToolData),
+			DevinSessionID:            ReadDevinSessionIDFromToolData(r.ToolData),
+			DevinDetectedAt:           ReadDevinDetectedAtFromToolData(r.ToolData),
 			SupersededBy:              ReadCrossHarnessSupersededByFromToolData(r.ToolData),
 			Supersedes:                ReadCrossHarnessSupersedesFromToolData(r.ToolData),
 		}
@@ -1986,6 +2002,8 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			hermesBoundAt:                instData.HermesDetectedAt,
 			KimiSessionID:                instData.KimiSessionID,
 			kimiBoundAt:                  instData.KimiDetectedAt,
+			DevinSessionID:               instData.DevinSessionID,
+			DevinDetectedAt:              instData.DevinDetectedAt,
 			SubcommandPassthrough:        instData.SubcommandPassthrough,
 			TrackCommandExit:             instData.TrackCommandExit,
 			PiSocketExported:             instData.PiSocketExported,

@@ -65,13 +65,13 @@ const groupDialogInputWidth = 30
 
 // NewGroupDialog creates a new group dialog
 func NewGroupDialog() *GroupDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "Group name"
 	ti.CharLimit = 50
 	ti.Width = groupDialogInputWidth
 
 	// Issue #918: optional default working directory for new groups.
-	pi := textinput.New()
+	pi := newTextInput()
 	pi.Placeholder = "Default path (optional)"
 	pi.CharLimit = 1024
 	pi.Width = groupDialogInputWidth
@@ -851,4 +851,14 @@ func leadingVisibleSpaces(s string) int {
 		n++
 	}
 	return n
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this GroupDialog keeps, after a live theme switch.
+func (g *GroupDialog) restylePlaceholders() {
+	if g == nil {
+		return
+	}
+	restyleTextInput(&g.nameInput)
+	restyleTextInput(&g.pathInput)
 }

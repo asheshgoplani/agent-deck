@@ -38,7 +38,7 @@ type EditPathsDialog struct {
 }
 
 func NewEditPathsDialog() *EditPathsDialog {
-	pi := textinput.New()
+	pi := newTextInput()
 	pi.Placeholder = "/path/to/repo"
 	pi.CharLimit = 512
 	return &EditPathsDialog{pathInput: pi}
@@ -517,4 +517,13 @@ func (d *EditPathsDialog) renderSuggestionsDropdown() string {
 		Padding(0, 1)
 
 	return menuStyle.Render(b.String())
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this EditPathsDialog keeps, after a live theme switch.
+func (d *EditPathsDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.pathInput)
 }

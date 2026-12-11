@@ -36,6 +36,15 @@ type ResolvedPatterns struct {
 	SpinnerActivePattern    *regexp.Regexp
 }
 
+// devinLiveBusyPattern matches Devin's live busy UI only: the status line,
+// which leads with its braille spinner ("⢀⣀ Running tools · 55s (esc twice
+// to interrupt)", captured live), or the busy composer placeholder
+// "❭ Guide Devin while it works". Transcript text that merely contains a
+// status word ("Running tools is optional.") has neither shape.
+const devinLiveBusyPattern = `(?m)^\s*(?:[\x{2800}-\x{28FF}]+\s+(?:Running tools|Subagent\(s\) running|Answering a side question|Retrying connection|.*esc twice to interrupt)|❭\s+Guide Devin while it works)`
+
+var devinLiveBusyRe = regexp.MustCompile(devinLiveBusyPattern)
+
 var kimiErrorBannerRe = regexp.MustCompile(`(?m)^\s*Error: \[[^\]\r\n]+\]`)
 
 // DefaultRawPatterns returns the built-in detection patterns for a known tool.
@@ -307,6 +316,55 @@ func DefaultRawPatterns(toolName string) *RawPatterns {
 			PromptPatterns: []string{
 				"Type @ to search and insert workspace file paths",
 			},
+		}
+	case "devin":
+		// Devin CLI (`devin`, Cognition). PROVENANCE — the busy line was
+		// CAPTURED live from a running devin pane ("⠀⠇ Running tools · 5m 13s
+		// (esc twice to interrupt)"); the rest of the vocabulary comes from
+		// the status-line strings embedded in the binary ("Thinking",
+		// "Typing", "Compacting", "Retrying connection", "Subagent(s)
+		// running", "Answering a side question", "blocked:kind=…", "Devin is
+		// awaiting instructions", "Devin needs authentication", "Devin
+		// crashed. …", "Devin went to sleep") and its idle footer hints.
+		//
+		// "esc twice to interrupt" is the authoritative busy marker: Devin
+		// renders it only on the live status line (every status word sits
+		// next to it) and rewrites that line in place, so it never survives
+		// into scrollback. The status words are secondaries in case the hint
+		// wrapped off a narrow pane. Generic one-word statuses ("Thinking",
+		// "Typing") are deliberately NOT busy patterns: they are ordinary
+		// prose and would false-match transcript text — "esc twice to
+		// interrupt" already covers every state that shows them.
+		//
+		// The composer's placeholder doubles as a state marker: idle it
+		// reads "Ask Devin to build features, fix bugs, or work on your
+		// code"; while a turn runs it reads "Guide Devin while it works"
+		// (both live captures). "blocked:kind=" (question / permission /
+		// auth) and the auth, crash and sleep banners all end in a request
+		// for user input, so they are prompt patterns, not busy ones. The
+		// footer hint strings only render with the live idle composer.
+		return &RawPatterns{
+			// Busy only from the live UI (devinLiveBusyPattern): a status word
+			// quoted in the transcript must not hold an idle pane busy.
+			BusyPatterns: []string{"re:" + devinLiveBusyPattern},
+			PromptPatterns: []string{
+				"Ask Devin to build features, fix bugs, or work on your code",
+				"Type @ to mention files",
+				"Use /help to see all available slash commands",
+				"Use Shift+Tab to cycle permission modes",
+				"send a message first so the agent can start",
+				"Devin is awaiting instructions",
+				"Devin finished",
+				"Devin needs authentication",
+				"Devin went to sleep",
+				"Devin crashed. Send a message to attempt recovery",
+				"Devin encountered an error",
+				"blocked:kind=",
+				// Footer of the tool-approval panel and the trust prompt
+				// (captured live, status_corpus/devin-local-*-tool-approval).
+				"↵ confirm · esc cancel",
+			},
+			SpinnerChars: []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"},
 		}
 	case "shell":
 		return &RawPatterns{

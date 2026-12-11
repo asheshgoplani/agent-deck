@@ -30,7 +30,7 @@ type statusPaneCorpusEntry struct {
 // statusCorpusDetectorTools is every tool with built-in pane patterns
 // (DefaultRawPatterns). Each one's detector is run over every corpus frame.
 var statusCorpusDetectorTools = []string{
-	"claude", "codewhale", "codex", "copilot", "cursor", "deepseek", "gemini",
+	"claude", "codewhale", "codex", "copilot", "cursor", "deepseek", "devin", "gemini",
 	"muse", "omp", "opencode", "openclaw", "pi", "shell", "kimi",
 }
 
@@ -77,7 +77,7 @@ var statusCorpusForeignRunning = map[string]statusCorpusKnownGap{
 		},
 	},
 	"copilot": {
-		why: "plain busy words (Running, Reading, Searching, thinking, esc to interrupt) anywhere in the last 25 lines; no Copilot capture yet; Kimi approval frame tracks #3009",
+		why: "plain busy words (Running, Reading, Searching, thinking, esc to interrupt) anywhere in the last 25 lines; no Copilot capture yet; Kimi approval frame tracks #3009; Devin's approval panel draws \"● Running command\"",
 		frames: []string{
 			"codex/issue2351-quoted-example-bare-prompt.txt",
 			"codex/issue2351-quoted-prose-composer.txt",
@@ -96,6 +96,7 @@ var statusCorpusForeignRunning = map[string]statusCorpusKnownGap{
 			"status_corpus/claude-remote-proj-dbox-conductor-proj-d-worker-c_afd81d46",
 			"status_corpus/codex-idle-ctrlc-prose",
 			"status_corpus/codex-idle-quoted-status-continuation",
+			"status_corpus/devin-local-3000.15.14-tool-approval",
 			"status_corpus/kimi-local-2.4.1-tool-permission",
 			"status_corpus/pi-remote-agentbox-no-cache-field",
 			"status_corpus/synth-codex-agent-quotes-status-line",

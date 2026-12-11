@@ -39,7 +39,7 @@ type WorktreeFinishDialog struct {
 
 // NewWorktreeFinishDialog creates a new worktree finish dialog
 func NewWorktreeFinishDialog() *WorktreeFinishDialog {
-	targetInput := textinput.New()
+	targetInput := newTextInput()
 	targetInput.Placeholder = "main"
 	targetInput.CharLimit = 100
 	targetInput.Width = 30
@@ -408,4 +408,13 @@ func (d *WorktreeFinishDialog) viewConfirm(titleStyle, labelStyle, errStyle, foo
 
 	dialog := boxStyle.Render(b.String())
 	return lipgloss.Place(d.width, d.height, lipgloss.Center, lipgloss.Center, dialog)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this WorktreeFinishDialog keeps, after a live theme switch.
+func (d *WorktreeFinishDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.targetInput)
 }

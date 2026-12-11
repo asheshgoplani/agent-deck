@@ -32,8 +32,7 @@ func IsServerAlive() bool {
 	}
 	serverAliveMu.RUnlock()
 
-	// Quick probe: 1-second timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), tmuxPollTimeout)
 	defer cancel()
 	out, err := commandCombinedOutput(tmuxExecContext(ctx, DefaultSocketName(), "list-sessions", "-F", "#{session_name}"))
 	alive := err == nil || (!strings.Contains(string(out), "server exited") &&
@@ -63,6 +62,8 @@ var (
 	sessionCacheMu   sync.RWMutex
 	sessionCacheData map[string]int64 // session_name -> activity_timestamp (0 if not in cache)
 	sessionCacheTime time.Time
+	// True only when the latest publish listed the default socket itself: retained or other-socket entries prove no absence.
+	sessionCacheListsDefault bool
 )
 
 // sessionCacheTTL is the single TTL governing both sessionExistsFromCache
@@ -95,10 +96,11 @@ func RefreshSessionCache() {
 
 	// Try control mode pipe first (zero subprocess)
 	if pm := GetPipeManager(); pm != nil {
-		if activities, windows, err := pm.RefreshAllActivities(); err == nil && len(activities) > 0 {
+		if activities, windows, listed, err := pm.refreshAllActivitiesBySocket(); err == nil && len(activities) > 0 {
 			sessionCacheMu.Lock()
 			sessionCacheData = activities
 			sessionCacheTime = time.Now()
+			sessionCacheListsDefault = listed[DefaultSocketName()]
 			sessionCacheMu.Unlock()
 
 			windowCacheMu.Lock()
@@ -129,7 +131,10 @@ func RefreshSessionCache() {
 		sessionCacheMu.Lock()
 		sessionCacheData = nil
 		sessionCacheTime = time.Time{}
+		sessionCacheListsDefault = false
 		sessionCacheMu.Unlock()
+		// A poller must not reuse a snapshot whose session cache is gone.
+		forgetPollSnapshot()
 		return
 	}
 
@@ -138,6 +143,7 @@ func RefreshSessionCache() {
 	sessionCacheMu.Lock()
 	sessionCacheData = newSessionCache
 	sessionCacheTime = time.Now()
+	sessionCacheListsDefault = true
 	sessionCacheMu.Unlock()
 
 	windowCacheMu.Lock()
@@ -224,6 +230,7 @@ type socketSessionsEntry struct {
 	refreshedAt time.Time
 	refreshing  bool
 	warm        bool // a probe has completed at least once (success or failure)
+	listed      bool // the last probe succeeded, so names is a real listing
 }
 
 var (
@@ -306,6 +313,12 @@ func isEmptyTmuxServerResult(err error) bool {
 // single background refresh for that socket (at most one in flight per socket)
 // and answers from whatever it currently knows: false when cold.
 func sessionExistsOnSocketCached(socketName, name string) bool {
+	exists, _ := sessionOnSocketFromCache(socketName, name)
+	return exists
+}
+
+// sessionOnSocketFromCache is sessionExistsOnSocketCached plus whether a fresh listing backs the answer.
+func sessionOnSocketFromCache(socketName, name string) (exists, fresh bool) {
 	socket := strings.TrimSpace(socketName)
 
 	socketSessionCacheMu.Lock()
@@ -325,8 +338,8 @@ func sessionExistsOnSocketCached(socketName, name string) bool {
 		go refreshSocketSessionCache(socket, listSessionsOnSocket)
 	}
 
-	_, exists := entry.names[name]
-	return exists
+	_, exists = entry.names[name]
+	return exists, !stale && entry.listed
 }
 
 // refreshSocketSessionCache re-lists one socket off the caller's goroutine and
@@ -347,6 +360,7 @@ func refreshSocketSessionCache(socket string, list func(string) (map[string]stru
 	entry.refreshing = false
 	entry.refreshedAt = time.Now()
 	entry.warm = true
+	entry.listed = err == nil
 	if err == nil {
 		entry.names = names
 	}
@@ -370,6 +384,18 @@ func sessionExistsFromCache(name string) (bool, bool) {
 	}
 
 	_, exists := sessionCacheData[name]
+	return exists, true
+}
+
+// defaultSocketListingFromCache is sessionExistsFromCache, fresh only when the listing covered the default socket.
+func defaultSocketListingFromCache(name string) (exists, fresh bool) {
+	sessionCacheMu.RLock()
+	defer sessionCacheMu.RUnlock()
+
+	if sessionCacheStale() || !sessionCacheListsDefault {
+		return false, false
+	}
+	_, exists = sessionCacheData[name]
 	return exists, true
 }
 

@@ -145,7 +145,7 @@ const whatsNewKeyGuard = 700 * time.Millisecond
 // NewWhatsNewDialog returns a hidden dialog wired to internal/reportloop and
 // the running agent-deck binary.
 func NewWhatsNewDialog() *WhatsNewDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.CharLimit = 500
 	ti.Placeholder = "optional: anything the maintainer should know"
@@ -1044,4 +1044,13 @@ func (h *Home) maybeShowWhatsNew() {
 	h.whatsNewPending = nil
 	h.whatsNewDialog.ShowNotes(wn)
 	h.whatsNewDialog.SetSize(h.width, h.height)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this WhatsNewDialog keeps, after a live theme switch.
+func (d *WhatsNewDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.comment)
 }
