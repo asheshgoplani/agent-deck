@@ -46,7 +46,7 @@ publish its ack on the same host and profile as the request. Only the exact
 session and open event ID match. Old, unrelated and empty acknowledgments cannot
 produce success.
 
-A matching ack with `opened: true` and no error prints `Opened in AgentDeck (session <title>)` (including `, client <client>` and/or `, host <host>` when the ack reports `client`/`app_id` or `host`/`mac`, also exposed as `client` and `host` in `--json`), exit 0. Otherwise,
+A matching ack with `opened: true` and no error prints `Opened in AgentDeck (session <title>)` (or `Opened in AgentDeck (session <title>; reported by client="...", host="...")` when the ack reports `client`/`app_id` or `host`/`mac`, also exposed as `client` and `host` in `--json`), exit 0. Otherwise,
 the CLI prints `Queued for AgentDeck: it opens when the app is connected`, exit 0.
 A correlated rejection (`opened: false`, missing `opened`, or a nonempty `error`)
 exits nonzero with an explicit app error; it cannot claim opened or queued.

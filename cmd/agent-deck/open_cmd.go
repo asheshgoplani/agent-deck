@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -609,13 +610,13 @@ func parseOpenAck(frame events.Frame, req MacappOpenRequest) (openAckReceipt, bo
 		return openAckReceipt{}, false, nil
 	}
 	var ack struct {
-		OpenEventID string `json:"open_event_id"`
-		Opened      bool   `json:"opened"`
-		Error       string `json:"error"`
-		Client      string `json:"client"`
-		AppID       string `json:"app_id"`
-		Host        string `json:"host"`
-		Mac         string `json:"mac"`
+		OpenEventID string          `json:"open_event_id"`
+		Opened      bool            `json:"opened"`
+		Error       string          `json:"error"`
+		Client      json.RawMessage `json:"client"`
+		AppID       json.RawMessage `json:"app_id"`
+		Host        json.RawMessage `json:"host"`
+		Mac         json.RawMessage `json:"mac"`
 	}
 	if json.Unmarshal(frame.Data, &ack) != nil || req.EventID == "" || ack.OpenEventID != req.EventID {
 		return openAckReceipt{}, false, nil
@@ -626,34 +627,53 @@ func parseOpenAck(frame events.Frame, req MacappOpenRequest) (openAckReceipt, bo
 		}
 		return openAckReceipt{}, true, fmt.Errorf("AgentDeck could not open the page: %s", ack.Error)
 	}
-	client := sanitizeAckLabel(ack.Client)
+	client := sanitizeAckLabel(unmarshalOptionalJSONString(ack.Client))
 	if client == "" {
-		client = sanitizeAckLabel(ack.AppID)
+		client = sanitizeAckLabel(unmarshalOptionalJSONString(ack.AppID))
 	}
-	host := sanitizeAckLabel(ack.Host)
+	host := sanitizeAckLabel(unmarshalOptionalJSONString(ack.Host))
 	if host == "" {
-		host = sanitizeAckLabel(ack.Mac)
+		host = sanitizeAckLabel(unmarshalOptionalJSONString(ack.Mac))
 	}
 	return openAckReceipt{Acknowledged: true, Client: client, Host: host}, true, nil
 }
 
+// unmarshalOptionalJSONString decodes raw as a JSON string, returning "" if it
+// is missing, null, or another JSON type so unexpected optional ack metadata
+// never breaks acknowledgment matching.
+func unmarshalOptionalJSONString(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
 const maxOpenAckLabelRunes = 128
 
-// sanitizeAckLabel strips ANSI escapes and collapses control/whitespace runes
-// from untrusted ack metadata so terminal output stays single-line and safe.
+// sanitizeAckLabel strips ANSI escapes, Unicode format characters (category Cf:
+// bidi overrides/isolates, zero-width chars, BOM), and non-printable runes, and
+// collapses control/whitespace runs to single ASCII spaces so untrusted ack
+// metadata stays single-line and safe in terminal and JSON output.
 func sanitizeAckLabel(s string) string {
 	s = tmux.StripANSI(s)
 	var b strings.Builder
 	prevSpace := false
 	runes := 0
 	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			continue
+		}
 		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			if b.Len() > 0 && !prevSpace {
 				b.WriteByte(' ')
 				prevSpace = true
 				runes++
 			}
-		} else {
+		} else if unicode.IsPrint(r) {
 			b.WriteRune(r)
 			prevSpace = false
 			runes++
@@ -673,15 +693,17 @@ func formatOpenResultMessage(title string, ack openAckReceipt) string {
 	if !ack.Acknowledged {
 		return openQueuedMessage
 	}
-	parts := make([]string, 0, 3)
-	parts = append(parts, "session "+title)
+	reported := make([]string, 0, 2)
 	if ack.Client != "" && ack.Client != ack.Host {
-		parts = append(parts, "client "+ack.Client)
+		reported = append(reported, "client="+strconv.Quote(ack.Client))
 	}
 	if ack.Host != "" {
-		parts = append(parts, "host "+ack.Host)
+		reported = append(reported, "host="+strconv.Quote(ack.Host))
 	}
-	return fmt.Sprintf("Opened in AgentDeck (%s)", strings.Join(parts, ", "))
+	if len(reported) == 0 {
+		return fmt.Sprintf("Opened in AgentDeck (session %s)", title)
+	}
+	return fmt.Sprintf("Opened in AgentDeck (session %s; reported by %s)", title, strings.Join(reported, ", "))
 }
 
 func localMacappLaunchAllowed(goos string, getenv func(string) string) bool {

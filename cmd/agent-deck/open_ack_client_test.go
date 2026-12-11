@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 )
@@ -14,7 +15,6 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 	parallelSubprocessTest(t)
 	home := t.TempDir()
 	id := addOpenTestSession(t, home, "Report writer")
-	stats := openTestBusDir(t, home)
 
 	cases := []struct {
 		name       string
@@ -31,7 +31,7 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				"app_id": "mac-studio-app",
 				"host":   "mac-studio",
 			},
-			wantText: "Opened in AgentDeck (session Report writer, client mac-studio-app, host mac-studio)",
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="mac-studio-app", host="mac-studio")`,
 		},
 		{
 			name: "text with client and mac",
@@ -40,7 +40,7 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				"client": "AgentDeck",
 				"mac":    "laptop.local",
 			},
-			wantText: "Opened in AgentDeck (session Report writer, client AgentDeck, host laptop.local)",
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="AgentDeck", host="laptop.local")`,
 		},
 		{
 			name: "text with app_id only",
@@ -48,7 +48,7 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				"opened": true,
 				"app_id": "mac-1",
 			},
-			wantText: "Opened in AgentDeck (session Report writer, client mac-1)",
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="mac-1")`,
 		},
 		{
 			name: "text with host only",
@@ -56,7 +56,7 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				"opened": true,
 				"host":   "studio",
 			},
-			wantText: "Opened in AgentDeck (session Report writer, host studio)",
+			wantText: `Opened in AgentDeck (session Report writer; reported by host="studio")`,
 		},
 		{
 			name: "text legacy ack without client or host",
@@ -72,7 +72,51 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				"client": "\x1b[31mfake\x1b[0m\nspoof",
 				"host":   "box\r\nline",
 			},
-			wantText: "Opened in AgentDeck (session Report writer, client fake spoof, host box line)",
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="fake spoof", host="box line")`,
+		},
+		{
+			name: "text strips Unicode bidi override and zero-width format chars",
+			ackPayload: map[string]any{
+				"opened": true,
+				"client": "x\u202egnp.exe",
+				"host":   "zero\u200bwidth\u2066box\u2069",
+			},
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="xgnp.exe", host="zerowidthbox")`,
+		},
+		{
+			name: "text quotes format-mimicking client and host labels",
+			ackPayload: map[string]any{
+				"opened": true,
+				"client": `x, host trusted-mac)`,
+				"host":   "real",
+			},
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="x, host trusted-mac)", host="real")`,
+		},
+		{
+			name: "text escapes embedded quotes in format-mimicking labels",
+			ackPayload: map[string]any{
+				"opened": true,
+				"client": `x", host="trusted-mac`,
+				"host":   "real",
+			},
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="x\", host=\"trusted-mac", host="real")`,
+		},
+		{
+			name: "text still accepts ack when optional client is non-string",
+			ackPayload: map[string]any{
+				"opened": true,
+				"client": 5,
+			},
+			wantText: "Opened in AgentDeck (session Report writer)",
+		},
+		{
+			name: "text still accepts ack when optional host is object",
+			ackPayload: map[string]any{
+				"opened": true,
+				"host":   map[string]any{"name": "mac"},
+				"app_id": "mac-2",
+			},
+			wantText: `Opened in AgentDeck (session Report writer; reported by client="mac-2")`,
 		},
 		{
 			name: "json includes client and host",
@@ -95,6 +139,28 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 			jsonMode:   true,
 			wantClient: "AgentDeck",
 			wantHost:   "laptop.local",
+		},
+		{
+			name: "json strips Unicode format characters from client and host",
+			ackPayload: map[string]any{
+				"opened": true,
+				"client": "x\u202egnp.exe",
+				"host":   "zero\u200bwidth",
+			},
+			jsonMode:   true,
+			wantClient: "xgnp.exe",
+			wantHost:   "zerowidth",
+		},
+		{
+			name: "json accepts ack with non-string optional client and host",
+			ackPayload: map[string]any{
+				"opened": true,
+				"client": 5,
+				"host":   map[string]any{"name": "mac"},
+			},
+			jsonMode:   true,
+			wantClient: "",
+			wantHost:   "",
 		},
 	}
 
@@ -132,7 +198,7 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				}
 			}()
 
-			args := []string{"open", "https://example.com/report"}
+			args := []string{"open", "https://example.com/report", "--wait", "2s"}
 			if tc.jsonMode {
 				args = append(args, "--json")
 			}
@@ -142,6 +208,11 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 			}
 			if !tc.jsonMode {
 				got := strings.TrimSpace(stdout)
+				for _, r := range got {
+					if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+						t.Errorf("stdout contains format/control rune U+%04X: %q", r, got)
+					}
+				}
 				if got != tc.wantText {
 					t.Errorf("stdout = %q, want %q", got, tc.wantText)
 				}
@@ -152,7 +223,7 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 				t.Fatalf("invalid json %q: %v", stdout, err)
 			}
 			if decoded["status"] != "opened" {
-				t.Errorf("status = %v, want opened", decoded["status"])
+				t.Errorf("status = %v, want opened (raw=%s)", decoded["status"], stdout)
 			}
 			if got, _ := decoded["client"].(string); got != tc.wantClient {
 				t.Errorf("json client = %q, want %q (raw=%s)", got, tc.wantClient, stdout)
@@ -162,5 +233,4 @@ func TestOpenAckReportsClientAndHost(t *testing.T) {
 			}
 		})
 	}
-	_ = stats
 }
