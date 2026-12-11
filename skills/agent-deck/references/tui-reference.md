@@ -258,7 +258,7 @@ completion content are never rendered.
 
 **Fields (order: Name → Tool → Model → Reasoning effort → Path):**
 - Session name (optional: left empty, it is the folder name, made unique and cut to 50 characters; the empty field previews that exact name). With a worktree on, an empty name's branch is taken from that name
-- Command (claude/gemini/opencode/codex/kimi/custom) — the dialog remembers the last-used tool (persisted per profile, never written to config.toml; an explicit `default_tool` in config wins)
+- Command (claude/gemini/opencode/codex/kimi/devin/custom) — the dialog remembers the last-used tool (persisted per profile, never written to config.toml; an explicit `default_tool` in config wins)
 - Model ID (claude/codex/gemini/opencode/kimi): empty means the tool default; `↓` or `Space` opens the list of known IDs, or type any ID (CLI: `--model`)
 - Reasoning effort (claude/codex): `←`/`→` or `Space` cycles the levels (CLI: `--effort`)
 - Project path (required, supports `~/`)
@@ -353,6 +353,7 @@ A harness or account change is saved on its own (not together with other edits) 
 
 - Fuzzy search session titles and groups
 - Max 10 results
+- Local sessions only by default; `[ui] search_remote_sessions = true` adds remote sessions (row ends in `@<remote>`, Enter jumps to the remote row). Closer matches come first; on equal matches local sessions come before remote ones
 - `↑/↓` or `Ctrl+K/J` navigate
 - `Enter` select | `Tab` switch to global | `Esc` close
 
@@ -405,6 +406,7 @@ Before the restart is armed (by the key or on its own) the TUI checks the file i
 | Cursor | 📝 | Blue |
 | Shell | 🐚 | Default |
 | Kimi Code | 🌙 | Purple |
+| Devin CLI | ◇ | Purple |
 
 ## Color Scheme (Tokyo Night)
 

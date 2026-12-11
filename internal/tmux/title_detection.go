@@ -359,6 +359,14 @@ func RefreshSessionAndPaneCaches() {
 		statusLog.Debug("session_pane_cache_subprocess_fallback")
 	}
 
+	// One batched client lists windows, panes and clients together, so the
+	// status sweep and the live-pipe reconciler can reuse this listing
+	// instead of starting their own (#3419 follow-up). It never reuses an
+	// older snapshot: this refresh must see the server as it is now.
+	if err := takePollSnapshot(time.Now(), pipeFailedOtherSocket); err != errPollSnapshotShape {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
@@ -377,6 +385,7 @@ func RefreshSessionAndPaneCaches() {
 	if err != nil {
 		statusLog.Debug("session_pane_cache_refresh_failed", "error", err)
 		invalidateSessionAndPaneCaches()
+		forgetPollSnapshot()
 		return
 	}
 

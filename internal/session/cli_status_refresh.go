@@ -28,6 +28,9 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 		return
 	}
 	defer HoldUserConfig()()
+	// The pane listing the batched capture uses to reuse unchanged frames
+	// runs alongside the cache warm-up below.
+	defer tmux.PrefetchPaneFrameKeys(cliStatusTmuxSessions(instances))()
 	// Warm the shared tmux caches so the title fast-path in GetStatus can
 	// read pane titles (braille spinner while Claude is working) without
 	// hitting a subprocess per instance.
@@ -84,6 +87,11 @@ func ReloadHookStatus(inst *Instance) {
 // primeCLIStatusCaptures batches the pane captures of the instances a status
 // pass is about to read (tmux.PrimePaneCaptures).
 func primeCLIStatusCaptures(instances []*Instance) {
+	tmux.PrimePaneCaptures(cliStatusTmuxSessions(instances))
+}
+
+// cliStatusTmuxSessions is the tmux session of every instance that has one.
+func cliStatusTmuxSessions(instances []*Instance) []*tmux.Session {
 	sessions := make([]*tmux.Session, 0, len(instances))
 	for _, inst := range instances {
 		if inst == nil {
@@ -93,5 +101,5 @@ func primeCLIStatusCaptures(instances []*Instance) {
 			sessions = append(sessions, sess)
 		}
 	}
-	tmux.PrimePaneCaptures(sessions)
+	return sessions
 }

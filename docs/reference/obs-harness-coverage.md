@@ -44,6 +44,7 @@ table to paste between the markers.
 | `kimi` | exact | exact | none | none | exact | none | none |
 | `cursor` | exact | exact | none | none | exact | none | none |
 | `copilot` | pane | pane | none | none | pane | none | none |
+| `devin` | pane | pane | none | none | pane | none | none |
 | `omp` | pane | pane | none | none | pane | none | none |
 | `crush` | pane | pane | none | none | pane | none | none |
 | `muse` | pane | pane | none | none | pane | none | none |
@@ -61,7 +62,7 @@ Notes:
 
 - Hermes and Pi cost depends on the provider: it is priced when the model is in the
   price table; otherwise the session shows tokens only and cost `n/a`.
-- Antigravity, Kimi, Cursor, Copilot and the other built-ins have no usage reader yet, so
+- Antigravity, Kimi, Cursor, Copilot, Devin and the other built-ins have no usage reader yet, so
   tokens and cost are `n/a`.
 - Links and error kinds come from the transcript scan (`internal/obs/links`), which reads
   Claude, Codex, Gemini and Pi transcripts. No hook agent-deck installs carries an error
