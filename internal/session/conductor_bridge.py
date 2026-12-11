@@ -1161,6 +1161,17 @@ def _legacy_submitted_timeout(payload: dict) -> bool:
     )
 
 
+def _submitted_without_receipt(payload: dict) -> bool:
+    """True when the CLI reports the message was submitted (for example a Codex
+    turn whose rollout receipt did not appear before the deadline) so the bridge
+    must report unconfirmed instead of a false failure, without attaching an
+    uncorrelated reply watcher (review-3254 M1)."""
+    return (
+        payload.get("submitted") is True
+        and payload.get("delivery") == "submitted"
+    )
+
+
 def _unconfirmed_send_notice(name: str) -> str:
     """Chat text for a send whose outcome is unknown (#3252)."""
     return (
@@ -1289,6 +1300,13 @@ def send_to_conductor(
                         _wait_send_reservations[key] = _LEGACY_REPLY_CLAIM
                     retain_reservation = True
                 return False, "", True
+            if _submitted_without_receipt(payload):
+                log.warning(
+                    "Conductor %s: message was submitted without an exact "
+                    "accepted-turn receipt; delivery unconfirmed, not resending",
+                    session,
+                )
+                return False, "", _WAIT_SEND_UNCONFIRMED
             error = payload.get("error") or result.stderr.strip()
             if (
                 payload.get("submitted") is not True
