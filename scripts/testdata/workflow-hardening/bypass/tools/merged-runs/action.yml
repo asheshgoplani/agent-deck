@@ -1,0 +1,7 @@
+name: merged-runs
+description: runs brought in through a top-level merge key (fixture)
+x-base: &base
+  runs:
+    using: docker
+    image: docker://alpine:3.20
+<<: *base
