@@ -713,3 +713,45 @@ func TestRowsDevinSinceKeepsCursorOnBatchError(t *testing.T) {
 		t.Fatalf("cursor after a failed batch = %+v, want the input %+v", next, start)
 	}
 }
+
+// TestRowsDevinBeforeKeepsPartialBoundary: a page that ends inside a message
+// keeps that boundary through a Before read. Paging back from it and then
+// resuming from the older page's cursor returns the same remaining rows as
+// resuming the original page.
+func TestRowsDevinBeforeKeepsPartialBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+		kinds []string
+	}{
+		{name: "unfiltered", limit: 3},
+		{name: "filtered", limit: 1, kinds: []string{"thinking", "assistant", "bash"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := devinStore(t)
+			next := func(tl RowsTimeline) string {
+				if tc.kinds != nil {
+					return tl.NextCursor
+				}
+				return tl.ThroughCursor
+			}
+			page := readDevin(t, src, RowsOptions{Limit: tc.limit, Kinds: tc.kinds})
+			if c, _ := decodeRowsCursor(next(page)); c.F == 0 {
+				t.Fatalf("page %v does not end inside a message", rowIDs(page.Turns))
+			}
+			last := page.Turns[len(page.Turns)-1].ID
+			direct := readDevin(t, src, RowsOptions{Since: next(page), Kinds: tc.kinds})
+
+			for name, before := range map[string]string{"through_cursor": next(page), "before_cursor": page.BeforeCursor} {
+				back := readDevin(t, src, RowsOptions{Before: before, Limit: 1, Kinds: tc.kinds})
+				if name == "through_cursor" && !reflect.DeepEqual(rowIDs(back.Turns), []string{last}) {
+					t.Fatalf("Before %s = %v, want the page's last row %s", name, rowIDs(back.Turns), last)
+				}
+				resumed := readDevin(t, src, RowsOptions{Since: next(back), Kinds: tc.kinds})
+				if !reflect.DeepEqual(rowIDs(resumed.Turns), rowIDs(direct.Turns)) || !reflect.DeepEqual(rowIDs(resumed.Updates), rowIDs(direct.Updates)) {
+					t.Fatalf("resume after Before %s:\n got %v + updates %v\nwant %v + updates %v", name, rowIDs(resumed.Turns), rowIDs(resumed.Updates), rowIDs(direct.Turns), rowIDs(direct.Updates))
+				}
+			}
+		})
+	}
+}

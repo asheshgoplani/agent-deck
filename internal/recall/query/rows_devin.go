@@ -369,9 +369,9 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 	}
 	switch {
 	case opts.Before != "":
-		return r.older(ctx, src, chain[:c.O], opts.Limit, c.B, opts)
+		return r.older(ctx, src, chain[:c.O], c.F, opts.Limit, c.B, opts)
 	case opts.Tail > 0 && opts.Since == "":
-		return r.older(ctx, src, chain, opts.Tail, "", opts)
+		return r.older(ctx, src, chain, 0, opts.Tail, "", opts)
 	}
 	set := newRowSet()
 	set.keepForeign = opts.Since != ""
@@ -405,6 +405,7 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 	tl.ThroughCursor = encodeRowsCursor(through)
 	if opts.Since == "" && len(tl.Turns) > 0 {
 		b := devinCursorAt(src, end, anchor, nil)
+		b.F = part
 		b.B = tl.Turns[0].ID
 		tl.BeforeCursor = encodeRowsCursor(b)
 	}
@@ -416,8 +417,10 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 
 // older returns the last n rows of chain before the row boundary (all of
 // chain when boundary is empty), materializing growing windows from the end
-// as readOlderRows does for a file. chain ends at the cursor's snapshot.
-func (r *devinReader) older(ctx context.Context, src RowsSource, chain []int64, n int, boundary string, opts RowsOptions) (RowsTimeline, error) {
+// as readOlderRows does for a file. chain ends at the cursor's snapshot;
+// part is the cursor's frame count, how many frames of chain's last node
+// that snapshot covers (0 for all of them), and the returned cursors keep it.
+func (r *devinReader) older(ctx context.Context, src RowsSource, chain []int64, part, n int, boundary string, opts RowsOptions) (RowsTimeline, error) {
 	var tl RowsTimeline
 	for window := 64; ; window *= 4 {
 		start := max(len(chain)-window, 0)
@@ -427,7 +430,11 @@ func (r *devinReader) older(ctx context.Context, src RowsSource, chain []int64, 
 		}
 		set := newRowSet()
 		for _, node := range nodes {
-			for _, fr := range devinNodeFrames(node, tools) {
+			frames := devinNodeFrames(node, tools)
+			if part > 0 && node.pos == len(chain) {
+				frames = frames[:min(part, len(frames))]
+			}
+			for _, fr := range frames {
 				set.apply(fr)
 			}
 		}
@@ -457,6 +464,7 @@ func (r *devinReader) older(ctx context.Context, src RowsSource, chain []int64, 
 			anchor = nodes[len(nodes)-1].msgID
 		}
 		end := devinCursorAt(src, len(chain), anchor, drop)
+		end.F = part
 		tl.Turns = rows
 		tl.ThroughCursor = encodeRowsCursor(end)
 		if len(rows) > 0 {

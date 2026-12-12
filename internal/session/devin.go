@@ -471,24 +471,37 @@ func isDevinProcess(p devinProcess) bool {
 	return p.comm == "devin"
 }
 
+// devinArgs returns a devin process's arguments after the executable, or
+// nil when the command line does not start with it. The executable is the
+// first "devin" or ".../devin" that ends a word, so an install path with a
+// space in it still splits right, and a prompt or directory that happens to
+// contain a subcommand's words is never read as the subcommand.
+func devinArgs(p devinProcess) []string {
+	if !isDevinProcess(p) {
+		return nil
+	}
+	for i := 0; i+len("devin") <= len(p.args); i++ {
+		end := i + len("devin")
+		if p.args[i:end] == "devin" && (i == 0 || p.args[i-1] == '/') && (end == len(p.args) || p.args[end] == ' ') {
+			return strings.Fields(p.args[end:])
+		}
+	}
+	return nil
+}
+
 // isDevinInProcessAgent reports whether a devin process is an in-process
 // agent ("devin acp --process-model=in-process"), the child a pane's own
 // devin starts when it does not use the shared daemon.
 func isDevinInProcessAgent(p devinProcess) bool {
-	fields := strings.Fields(p.args)
-	return isDevinProcess(p) && slices.Contains(fields, "acp") && slices.Contains(fields, "--process-model=in-process")
+	args := devinArgs(p)
+	return len(args) > 1 && args[0] == "acp" && slices.Contains(args[1:], "--process-model=in-process")
 }
 
 // isDevinDaemon reports whether a devin process is the shared agent daemon
 // ("devin daemon run --for-client").
 func isDevinDaemon(p devinProcess) bool {
-	fields := strings.Fields(p.args)
-	for k := 0; k+1 < len(fields); k++ {
-		if fields[k] == "daemon" && fields[k+1] == "run" {
-			return isDevinProcess(p)
-		}
-	}
-	return false
+	args := devinArgs(p)
+	return len(args) > 1 && args[0] == "daemon" && args[1] == "run"
 }
 
 // devinSessionLocksDir is where Devin keeps one <session-id>.lock per held

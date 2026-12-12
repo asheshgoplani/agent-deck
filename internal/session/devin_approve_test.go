@@ -137,6 +137,49 @@ func TestDevinOwnedSession_InProcessPaneIgnoresUnrelatedDaemon(t *testing.T) {
 	}
 }
 
+// A daemon-mode client whose prompt mentions the in-process subcommand is
+// still a daemon client: the words in its --message are not its subcommand,
+// so the pane is not taken for an in-process one and the fallback binds.
+func TestDevinOwnedSession_DaemonClientPromptNamesSubcommand(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	launch := time.Now().Add(-time.Minute)
+	writeDevinFixtureSession(t, dbPath, "other-panes-conversation", ws, time.Now(), time.Now(), "")
+	writeDevinLock(t, dbPath, "other-panes-conversation", 801)
+	withDevinPaneTrees(t, map[string][]int{"devin-daemon-starter": {800, 801}, "devin-daemon-client": {900}})
+	withDevinProcessArgs(t, map[int]string{
+		800: "devin --process-model=daemon",
+		801: "/opt/devin/bin/devin daemon run --for-client",
+		900: "devin --message explain devin acp --process-model=in-process please",
+	})
+	client := &Instance{ID: "devin-daemon-client", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+	if sid, checked := client.devinOwnedSession(); checked {
+		t.Fatalf("devinOwnedSession = %q, checked; want unchecked so the fallback can bind", sid)
+	}
+}
+
+// An in-process agent installed under a directory named "my daemon run tools" is
+// still an in-process agent, not the shared daemon: the lock it holds is
+// its pane's own.
+func TestDevinOwnedSession_InProcessUnderDaemonRunPath(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	writeDevinFixtureSession(t, dbPath, "own-conversation", ws, time.Now(), time.Now(), "")
+	writeDevinLock(t, dbPath, "own-conversation", 1301)
+	inst := &Instance{ID: "devin-daemon-run-path", Tool: "devin", ProjectPath: ws, LastStartedAt: time.Now().Add(-time.Minute)}
+	withDevinPaneTrees(t, map[string][]int{inst.ID: {1300, 1301}})
+	withDevinProcesses(t, map[int]devinProcess{
+		1300: {comm: "devin", args: "/home/me/my daemon run tools/devin"},
+		1301: {comm: "devin", args: "/home/me/my daemon run tools/devin acp --process-model=in-process"},
+	})
+	inst.UpdateDevinSession()
+	if got := inst.devinBindingID(); got != "own-conversation" {
+		t.Fatalf("bound %q, want own-conversation held by the pane's in-process agent", got)
+	}
+}
+
 // The devin check reads the executable name (ps ucomm), not the first argv
 // field, so devin installed under a path with a space still counts.
 func TestDevinOwnedSession_DevinUnderPathWithSpace(t *testing.T) {
@@ -243,6 +286,12 @@ func TestIsDevinDaemonAndInProcessAgent(t *testing.T) {
 		{devinProcess{"devin", "/Users/me/My Apps/devin acp --process-model=in-process"}, false, true},
 		{devinProcess{"bash", "-bash daemon run"}, false, false},
 		{devinProcess{"bash", "bash acp --process-model=in-process"}, false, false},
+		// Subcommand words in a prompt or a directory name are not the
+		// subcommand: only the arguments right after the executable count.
+		{devinProcess{"devin", "devin --message explain devin acp --process-model=in-process please"}, false, false},
+		{devinProcess{"devin", "/opt/devin/bin/devin --message stop the devin daemon run --for-client"}, false, false},
+		{devinProcess{"devin", "/home/u/my daemon run tools/devin acp --process-model=in-process"}, false, true},
+		{devinProcess{"devin", "/home/u/acp --process-model=in-process/devin daemon run --for-client"}, true, false},
 	} {
 		if got := isDevinDaemon(tc.p); got != tc.daemon {
 			t.Errorf("isDevinDaemon(%+v) = %v, want %v", tc.p, got, tc.daemon)
