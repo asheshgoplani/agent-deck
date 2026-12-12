@@ -769,9 +769,10 @@ Three modes, in the order the design ranks them:
    characters minted once and kept in `recall.db`'s `meta`), then
    `session`, `card`, `artifact` and `edge` rows, then a trailer. It
    never emits a message body, a byte offset, a span or a filesystem
-   path; the only conversation text is the card's 200-character preview,
-   and `TestExport_NeverEmitsOffsetsSpansBodiesOrPaths` asserts all of
-   it. `recall pull <host>` runs that export on the remote from the last
+   path. Both export and import redact recognized secrets in the card's
+   200-byte preview. This filter can miss secrets, especially truncated
+   ones. Local message and preview text stays unchanged.
+   `recall pull <host>` runs that export on the remote from the last
    pull's cursor and imports it here; `recall import --host <alias>
    [file|-]` imports a saved stream. An import is refused when no
    `--host` is given, when the stream carries no `host_uid`, when the

@@ -20,7 +20,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall/testcorpus"
 )
 
-const secret = "the migration secret nobody must export"
+const secret = "the migration secret token=exampleOnlyForRecallTests"
 
 // indexed builds a store over a small Claude corpus whose first prompt
 // carries a known secret, sweeps it (which drains the classifiers) and
@@ -243,5 +243,38 @@ func TestExport_SinceFollowsArtifactChangesOnOldSessions(t *testing.T) {
 	}
 	if tr.Sessions != 1 || tr.Cards != 1 || tr.Artifacts != 3 || !strings.Contains(out.String(), `"native_id":"dddddddd-0000-4000-8000-00000000000d"`) {
 		t.Fatalf("the session with a rewritten artifact must be exported: %+v\n%s", tr, out.String())
+	}
+}
+
+func TestCards_ScrubPreviewOnExportAndImport(t *testing.T) {
+	src, _ := indexed(t)
+	var stream bytes.Buffer
+	if _, err := Export(&stream, src, time.Time{}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	const safe = "the migration secret token=[redacted]"
+	if strings.Contains(stream.String(), "exampleOnlyForRecallTests") || !strings.Contains(stream.String(), safe) {
+		t.Error("export did not redact the first prompt while preserving its context")
+	}
+	var n int
+	if err := src.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", secret).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("local preview changed: count=%d, err=%v", n, err)
+	}
+
+	// An older sender can still send raw preview text.
+	legacy := strings.ReplaceAll(stream.String(), safe, secret)
+	dst, err := store.Open(filepath.Join(t.TempDir(), "recall.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if _, err := Import(strings.NewReader(legacy), dst, "lab", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.R.QueryRow("SELECT count(*) FROM card WHERE preview=?", safe).Scan(&n); err != nil || n != 1 {
+		t.Errorf("import did not scrub the remote preview: count=%d, err=%v", n, err)
+	}
+	if err := dst.R.QueryRow("SELECT count(*) FROM card_fts WHERE card_fts MATCH 'exampleOnlyForRecallTests'").Scan(&n); err != nil || n != 0 {
+		t.Errorf("remote preview token indexed: count=%d, err=%v", n, err)
 	}
 }
