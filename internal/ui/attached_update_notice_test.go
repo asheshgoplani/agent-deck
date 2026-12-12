@@ -507,3 +507,31 @@ func TestAttachedUpdate_NoticeRechecksStateAndWorkerJoinsProbe(t *testing.T) {
 		}
 	})
 }
+
+func TestAttachedUpdate_ExpiredHoldRechecksUnchangedTarget(t *testing.T) {
+	notices := captureAttachNotices(t)
+	h := newAutoRestartTestHome(t)
+	stubStatBinary(t, fpAt(2, 2), nil)
+	stubRestartTarget(t, errors.New("still not runnable"), nil)
+	_ = h.maybeAutoRestart()
+	if h.autoRestartHoldUntil.IsZero() {
+		t.Fatal("failed executable check should put restart on hold")
+	}
+	h.isAttaching.Store(true)
+	_ = h.maybeAutoRestart()
+	expired := h.autoRestartHoldUntil.Add(time.Second)
+	runAttachWorker(t, h, expired)
+	if got := notices(); len(got) != 0 {
+		t.Fatalf("still unrunnable after hold expiry, got %q", got)
+	}
+
+	// Fix the executable without changing its size or modification time.
+	stubRestartTarget(t, nil, nil)
+	oldProbe := probeBinaryVersion
+	probeBinaryVersion = func(string) (string, error) { return "1.16.2", nil }
+	t.Cleanup(func() { probeBinaryVersion = oldProbe })
+	runAttachWorker(t, h, expired.Add(time.Minute))
+	if got := notices(); len(got) != 1 || !strings.Contains(got[0], "v1.16.2") {
+		t.Fatalf("want the revalidated version once, got %q", got)
+	}
+}

@@ -156,15 +156,17 @@ func (h *Home) attachedUpdateVersionOrStartProbe(now time.Time) string {
 	if updating || blocked {
 		return ""
 	}
-	held := !holdUntil.IsZero() && now.Before(holdUntil)
-	if !held && (installed != "" || exe == "") {
+	// A failed restart invalidates the cached version for notice purposes.
+	// At expiry even an unchanged file must pass the asynchronous checks.
+	if holdUntil.IsZero() && installed != "" {
 		return installed
 	}
 	if exe == "" || probing {
 		return ""
 	}
 	fp, err := statBinary(exe)
-	if err != nil || fp.Equal(probed) {
+	retryHeld := !holdUntil.IsZero() && !now.Before(holdUntil)
+	if err != nil || (fp.Equal(probed) && !retryHeld) {
 		return ""
 	}
 	if fp.Equal(found) {
