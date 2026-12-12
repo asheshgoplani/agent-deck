@@ -175,13 +175,6 @@ func (e *OwnedProcessRecoveryRequiredError) Error() string {
 	return b.String()
 }
 
-// IsOwnedProcessRecoveryRequired reports whether err is the fail-closed
-// ownership refusal.
-func IsOwnedProcessRecoveryRequired(err error) bool {
-	var target *OwnedProcessRecoveryRequiredError
-	return errors.As(err, &target)
-}
-
 // OwnershipStatus is the operator-facing view of an instance's receipt.
 type OwnershipStatus struct {
 	InstanceID string

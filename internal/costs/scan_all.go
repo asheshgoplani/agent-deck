@@ -47,15 +47,10 @@ func AccountForConfigDirIn(dir string, slots map[string]string) string {
 	return AccountForConfigDir(dir)
 }
 
-// AccountForTranscript names the account of a transcript at
+// AccountForTranscriptIn names the account of a transcript at
 // <configdir>/projects/<slug>/<id>.jsonl (or deeper, for subagents), or ""
-// when the path has no projects/ segment.
-func AccountForTranscript(path string) string {
-	return AccountForTranscriptIn(path, nil)
-}
-
-// AccountForTranscriptIn is AccountForTranscript with the configured slot
-// names of AccountForConfigDirIn.
+// when the path has no projects/ segment. Configured slot names are applied
+// as in AccountForConfigDirIn.
 func AccountForTranscriptIn(path string, slots map[string]string) string {
 	clean := filepath.Clean(path)
 	for dir := filepath.Dir(clean); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
@@ -386,8 +381,12 @@ func syncSince(last, now time.Time, maxLookback time.Duration) time.Time {
 // an hour before the last completed run of any process sharing the
 // database (a TUI and a web server do not both catch up), and at most
 // maxLookback back, so a deck that was down for days catches up once.
-// roots is called per run so a new account slot is picked up.
-func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots func() []ClaudeRoot, delay, interval, maxLookback time.Duration) {
+// roots is called per run so a new account slot is picked up. When
+// kimiHome is set, each run also reads the usage records of deck sessions
+// bound to a Kimi Code session under the dir it returns (SyncKimiCode).
+// Kimi Code files keep their own per-file cursor, so a Kimi error never
+// holds back the transcript window above.
+func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots func() []ClaudeRoot, kimiHome func() string, delay, interval, maxLookback time.Duration) {
 	if interval <= 0 {
 		return
 	}
@@ -402,6 +401,9 @@ func RunBackgroundSync(ctx context.Context, store *Store, pricer *Pricer, roots 
 		start := time.Now()
 		owners, _ := store.ClaudeSessionOwners()
 		res := SyncAllTranscripts(ctx, store, pricer, roots(), SyncAllOptions{Since: syncSince(store.LastSync(), start, maxLookback), Instances: owners})
+		if kimiHome != nil {
+			_ = SyncKimiCodeOwned(ctx, store, pricer, kimiHome(), KimiCodeSyncOptions{})
+		}
 		// A run with errors (a busy database, an unreadable file) keeps the
 		// old start, so the next run reads those files again.
 		if ctx.Err() == nil && len(res.Errors) == 0 {

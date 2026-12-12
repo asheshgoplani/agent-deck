@@ -1,7 +1,8 @@
 package costs_test
 
 // Red tests for "agent-deck costs summary shows $0.00 (0 events)". Each one
-// uses only API that existed before the fix and fails on it:
+// failed before the fix (the sync test now runs the production
+// SyncAllTranscripts path that replaced the old per-session sync):
 //
 //  1. `costs sync` looked for transcripts only under ~/.claude/projects, but
 //     every account slot keeps its transcripts in ~/.claude-<slot>/projects
@@ -13,6 +14,7 @@ package costs_test
 //     would have shown as $0.00.
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -30,9 +32,7 @@ const slotTranscript = `{"type":"user","message":{"role":"user","content":"hi"},
 
 func TestRedZeroEvents_SyncFindsAccountSlotTranscripts(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
 	slot := filepath.Join(home, ".claude-work")
-	t.Setenv("CLAUDE_CONFIG_DIR", slot)
 	const sid = "22222222-2222-4222-8222-222222222222"
 	proj := filepath.Join(slot, "projects", "-home-x-work-proj")
 	if err := os.MkdirAll(proj, 0o755); err != nil {
@@ -42,9 +42,11 @@ func TestRedZeroEvents_SyncFindsAccountSlotTranscripts(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := testStore(t)
-	res := costs.SyncFromTranscripts(store, costs.NewPricer(costs.PricerConfig{}), []costs.SyncSession{
-		{InstanceID: "deck-1", ClaudeSessionID: sid, ProjectPath: "/home/x/work/proj", Tool: "claude"},
-	})
+	// `costs sync` passes the configured config dirs (CLAUDE_CONFIG_DIR and
+	// the slots); the slot dir is found even when only HOME is given.
+	roots := costs.DiscoverClaudeRoots(home, nil)
+	res := costs.SyncAllTranscripts(context.Background(), store, costs.NewPricer(costs.PricerConfig{}), roots,
+		costs.SyncAllOptions{Instances: map[string]string{sid: "deck-1"}})
 	if res.EventsImported != 2 {
 		t.Fatalf("sync of a ~/.claude-<slot> transcript imported %d messages, want 2 (%+v)", res.EventsImported, res)
 	}

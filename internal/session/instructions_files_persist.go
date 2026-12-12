@@ -8,13 +8,9 @@ package session
 
 import "encoding/json"
 
-// WriteInstructionsFilesToToolData merges the instruction-file list into the
+// applyInstructionsFiles merges the instruction-file list into the
 // given tool_data blob, removing the key when the list is empty. Sibling keys
 // are preserved; a blob that cannot be re-encoded is returned unchanged.
-func WriteInstructionsFilesToToolData(td json.RawMessage, files []string) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyInstructionsFiles(m, files) })
-}
-
 func applyInstructionsFiles(m toolDataFields, files []string) bool {
 	if len(files) == 0 {
 		delete(m, toolDataInstructionsFilesKey)

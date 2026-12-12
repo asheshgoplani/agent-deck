@@ -1,7 +1,6 @@
 package session
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -143,42 +142,4 @@ func conversationConfigDirCandidates(cfg *UserConfig, extras ...string) []string
 		add(dir)
 	}
 	return out
-}
-
-// VerifyConversationInDir confirms cfgDir holds the instance's conversation
-// file (#1571 post-switch verification: never report a successful switch when
-// the target dir cannot actually resume the conversation). wantSize > 0
-// additionally requires the file size to be within 1% of wantSize, so a
-// poisoned stub at the resume path fails loudly instead of masquerading as
-// the migrated conversation.
-func VerifyConversationInDir(inst *Instance, cfgDir string, wantSize int64) error {
-	if inst == nil || inst.ClaudeSessionID == "" {
-		return fmt.Errorf("no claude session id to verify")
-	}
-	dir := ExpandPath(strings.TrimSpace(cfgDir))
-	if dir == "" {
-		return fmt.Errorf("empty config dir")
-	}
-	path := resolveClaudeTranscriptPath(dir, inst.ProjectPath, inst.ClaudeSessionID, inst.EffectiveWorkingDir())
-	if path == "" {
-		return fmt.Errorf("conversation missing from target: %s", filepath.Join(dir, "projects", "*", inst.ClaudeSessionID+".jsonl"))
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return fmt.Errorf("conversation missing from target: %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("conversation path is not a regular file: %s", path)
-	}
-	if wantSize > 0 {
-		diff := info.Size() - wantSize
-		if diff < 0 {
-			diff = -diff
-		}
-		tolerance := wantSize / 100
-		if diff > tolerance {
-			return fmt.Errorf("conversation size mismatch in target: %s has %d bytes, expected ~%d", path, info.Size(), wantSize)
-		}
-	}
-	return nil
 }

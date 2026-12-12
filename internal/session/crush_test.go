@@ -77,42 +77,6 @@ func TestCrushOptions_ToArgs(t *testing.T) {
 	}
 }
 
-func TestNewCrushOptions_Defaults(t *testing.T) {
-	opts := NewCrushOptions(nil)
-	if opts == nil {
-		t.Fatal("NewCrushOptions(nil) returned nil")
-	}
-	if opts.YoloMode != nil {
-		t.Errorf("default YoloMode = %v, want nil", opts.YoloMode)
-	}
-}
-
-func TestNewCrushOptions_WithYoloConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Crush: CrushSettings{YoloMode: true},
-	}
-	opts := NewCrushOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewCrushOptions returned nil")
-	}
-	if opts.YoloMode == nil || !*opts.YoloMode {
-		t.Errorf("YoloMode = %v, want true", opts.YoloMode)
-	}
-}
-
-func TestNewCrushOptions_WithoutYoloConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Crush: CrushSettings{YoloMode: false},
-	}
-	opts := NewCrushOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewCrushOptions returned nil")
-	}
-	if opts.YoloMode != nil {
-		t.Errorf("YoloMode = %v, want nil (not set when config is false)", opts.YoloMode)
-	}
-}
-
 func TestCrushOptions_MarshalUnmarshalRoundtrip(t *testing.T) {
 	yolo := true
 	orig := &CrushOptions{YoloMode: &yolo, ResumeSessionID: "sess-42"}

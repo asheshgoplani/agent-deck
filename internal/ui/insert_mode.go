@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
-	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/terminal"
 )
 
@@ -114,6 +113,9 @@ func (h *Home) enterInsertMode() bool {
 		h.insertModeRemoteName = target.remoteName
 		h.insertModeRemoteID = target.remoteID
 		h.insertTool = target.remoteTool
+		// Keys go to this remote session: hold the chat's unsent messages
+		// until exitInsertMode.
+		h.pauseRemoteChatForAttach(target.remoteName, target.remoteID)
 	} else {
 		h.insertModeSessionID = target.local.ID
 		h.insertModeRemoteName = ""
@@ -170,14 +172,14 @@ func (h *Home) enterEmbeddedMode() bool {
 		h.clearDividerHover()
 		h.previewScrollOffset = 0
 	}
+	if h.insertModeRemoteName != "" {
+		// The pane types into this remote session: hold the chat's unsent
+		// messages until the pane leaves it (exitInsertMode).
+		h.pauseRemoteChatForAttach(h.insertModeRemoteName, h.insertModeRemoteID)
+	}
 	if inst := h.resolveInsertTarget(); inst != nil {
 		h.markSessionVisited(inst) // #2058: embedded focus counts as a visit too
-		if inst.GetStatusThreadSafe() == session.StatusWaiting {
-			inst.AcknowledgeVisit()
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(inst.ID, true)
-			}
-		}
+		acknowledgeWaitingVisit(inst)
 	}
 	return true
 }
@@ -285,6 +287,9 @@ func (h *Home) exitInsertMode() {
 	h.embeddedAppliedRect = terminalCellRect{}
 	h.embeddedRequest = terminal.AttachRequest{}
 	h.embeddedInput = nil
+	if h.insertModeRemoteName != "" {
+		h.endRemoteChatAttachPause()
+	}
 	h.insertMode = false
 	h.embeddedMode = false
 	h.previewScrollOffset = 0

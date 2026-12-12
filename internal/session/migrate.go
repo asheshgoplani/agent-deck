@@ -25,22 +25,6 @@ var ErrNoConversation = errors.New("no conversation file found")
 // session's, and copying a guess across accounts is not acceptable.
 var ErrAmbiguousConversation = errors.New("conversation cannot be attributed to this session")
 
-// MigrateConversation copies the session's Claude conversation file from its
-// currently resolved config dir into targetConfigDir, so `claude --resume`
-// finds the history after an account switch (#924 follow-up). Copy-only: the
-// source is never modified or deleted. Returns the destination path, or ""
-// when source and target resolve to the same directory (no-op).
-//
-// Validated against two real accounts (2026-06-10): `--resume <id>` is a pure
-// file lookup under <config-dir>/projects/<encoded-path>/<id>.jsonl; the id is
-// not bound to the logged-in account.
-func MigrateConversation(inst *Instance, targetConfigDir string) (string, error) {
-	if inst == nil {
-		return "", fmt.Errorf("nil instance")
-	}
-	return MigrateConversationFrom(inst, GetClaudeConfigDirForInstance(inst), targetConfigDir)
-}
-
 // MigrateConversationFrom is MigrateConversation with an explicit source
 // config dir. Callers that mutate inst.Account before migrating must capture
 // the old account's dir first — after the mutation the resolver returns the
@@ -345,8 +329,8 @@ func conversationCount(projDir string) int {
 
 // newestConversationFile returns the most recently modified UUID-named
 // conversation file in projDir (and its session id), skipping agent-*.jsonl.
-// Unlike findActiveSessionIDExcluding it has no recency cutoff: a conversation
-// being migrated may be arbitrarily old.
+// It has no recency cutoff: a conversation being migrated may be arbitrarily
+// old.
 func newestConversationFile(projDir string) (path, sessionID string) {
 	files, err := filepath.Glob(filepath.Join(projDir, "*.jsonl"))
 	if err != nil {

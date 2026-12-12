@@ -50,18 +50,6 @@ var inboxWriteMu sync.Mutex // serializes appends to a single inbox file
 // requirement). See SetFsyncHookForTest and internal/testutil.FsyncCounter.
 var fsyncFile = (*os.File).Sync
 
-// SetFsyncHookForTest swaps the durable-write fsync seam and returns a restore
-// func (defer it). The two perf gates added for the durable per-parent outbox
-// use it: the Tier 2 test wraps it with a counter to assert N messages drain in
-// a CONSTANT number of fsyncs, and the Tier 1 WARM walltime test no-ops it to
-// isolate in-process Go cost from disk. Production never calls it. Package tests
-// run serially (no t.Parallel on the perf tests), so the global swap is safe.
-func SetFsyncHookForTest(fn func(*os.File) error) func() {
-	prev := fsyncFile
-	fsyncFile = fn
-	return func() { fsyncFile = prev }
-}
-
 // maxInboxLineBytes caps a single JSONL line when scanning inbox / WAL /
 // dead-letter files. Audit B6: the old 1 MB cap silently truncated (and failed
 // the whole drain on) an oversized event — a DoneSummary that swallowed a large
@@ -396,45 +384,6 @@ func InboxTTL() time.Duration {
 		return defaultInboxTTL
 	}
 	return d
-}
-
-// SweepInboxByTuple drops every entry in the parent's inbox file whose
-// (child_session_id, from_status, to_status) matches the given tuple.
-// Returns the count of dropped entries.
-//
-// Issue #962 variant: when a transition for (child, from, to) is later
-// delivered successfully, any earlier persisted entry for the same
-// tuple represents an event the operator no longer needs to see — the
-// state it described has already been signaled to the conductor by the
-// live send. Without this sweep, the inbox JSONL grows by one entry
-// every time the target is busy at first-attempt time.
-//
-// Idempotent and best-effort: missing files are not an error. The
-// rewrite is atomic via temp file + rename, mirroring
-// SweepInboxesForChildSession.
-func SweepInboxByTuple(parentSessionID, childSessionID, fromStatus, toStatus string) (int, error) {
-	if strings.TrimSpace(parentSessionID) == "" {
-		return 0, errors.New("inbox tuple sweep: empty parent session id")
-	}
-	if strings.TrimSpace(childSessionID) == "" {
-		return 0, errors.New("inbox tuple sweep: empty child session id")
-	}
-
-	path := InboxPathFor(parentSessionID)
-
-	fileLock, err := acquireInboxLock(parentSessionID)
-	if err != nil {
-		return 0, err
-	}
-	defer fileLock.Release()
-	inboxWriteMu.Lock()
-	defer inboxWriteMu.Unlock()
-
-	return rewriteInboxLocked(path, func(ev TransitionNotificationEvent) bool {
-		return ev.ChildSessionID == childSessionID &&
-			ev.FromStatus == fromStatus &&
-			ev.ToStatus == toStatus
-	})
 }
 
 // SweepInboxByTTL walks every inbox file and drops entries older than

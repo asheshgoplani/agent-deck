@@ -104,10 +104,55 @@ func (h *Home) actionKey(action string) string {
 	return actionHotkey(h.hotkeys, action)
 }
 
+// refreshSearchItems refills the `/` search from the local sessions and, with
+// [ui] search_remote_sessions on and the overlay open, the remote ones.
+func (h *Home) refreshSearchItems() {
+	h.setSearchItems(h.instances)
+}
+
+// setSearchItems is refreshSearchItems with the local list given, for callers
+// that already took a copy. It filters once. Remote stand-ins are built only
+// while the overlay is open, so open it first; with it closed the ones left
+// from the last opening are dropped.
+func (h *Home) setSearchItems(items []*session.Instance) {
+	h.search.setRemoteItems(h.searchRemoteSnapshot())
+	h.search.SetItems(items)
+}
+
+// refreshSearchRemoteItems refills the remote results of the open `/`
+// overlay after a remote poll, sync or action changed the remote sessions.
+func (h *Home) refreshSearchRemoteItems() {
+	if h.searchRemoteSessions && h.search.IsVisible() {
+		h.search.SetRemoteItems(h.searchRemoteSnapshot())
+	}
+}
+
+// searchRemoteSnapshot copies the remote sessions for the `/` search, or
+// returns nil when the option is off or the overlay is closed.
+func (h *Home) searchRemoteSnapshot() map[string][]session.RemoteSessionInfo {
+	if !h.searchRemoteSessions || !h.search.IsVisible() {
+		return nil
+	}
+	h.remoteSessionsMu.RLock()
+	defer h.remoteSessionsMu.RUnlock()
+	remotes := make(map[string][]session.RemoteSessionInfo, len(h.remoteSessions))
+	for name, list := range h.remoteSessions {
+		remotes[name] = append([]session.RemoteSessionInfo(nil), list...)
+	}
+	return remotes
+}
+
 // handleSearchKey handles keys when search is visible
 func (h *Home) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "enter":
+		if remote, rs, ok := h.search.SelectedRemote(); ok {
+			if !h.SelectRemoteSession(remote, rs.ID) {
+				h.setError(fmt.Errorf("'%s' on %s not visible after clearing filters (session may be gone)", rs.Title, remote))
+			}
+			h.search.Hide()
+			return h, nil
+		}
 		selected := h.search.Selected()
 		if selected != nil {
 			// Unfold the selected child's parent first so the jump lands on a
@@ -222,8 +267,8 @@ func (h *Home) handleGlobalSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Check if user wants to switch to local search
 	if h.globalSearch.WantsSwitchToLocal() {
-		h.search.SetItems(h.instances)
 		h.search.Show()
+		h.refreshSearchItems()
 	}
 
 	return h, cmd
@@ -243,6 +288,7 @@ func (h *Home) openGlobalSearch() tea.Cmd {
 			notice = recallOffNotice
 		}
 		h.search.SetNotice(notice + "; showing the local title search instead")
+		h.search.SetLocalOnly()
 		h.search.Show()
 		return nil
 	}
@@ -339,14 +385,13 @@ func (h *Home) handleNotesEditorKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return h, nil
 	}
 
+	if isShiftEnterKey(msg) {
+		h.notesEditor.InsertString("\n")
+		return h, nil
+	}
 	var cmd tea.Cmd
 	h.notesEditor, cmd = h.notesEditor.Update(msg)
 	return h, cmd
-}
-
-// overlayJumpHint paints the hint in the row gutter.
-func (h *Home) overlayJumpHint(line string, hint string, buffer string) string {
-	return h.overlayJumpHintAtWidth(line, hint, buffer, h.width)
 }
 
 func (h *Home) overlayJumpHintAtWidth(line string, hint string, buffer string, width int) string {
@@ -373,29 +418,6 @@ func (h *Home) overlayJumpHintAtWidth(line string, hint string, buffer string, w
 		return cellTruncate(hintRendered+" "+ansi.Cut(line, leftGutterWidth, cellWidth(line)), width, "")
 	}
 	return replaceVisibleRange(line, 0, leftGutterWidth, hintRendered+strings.Repeat(" ", leftGutterWidth-len(hint)))
-}
-
-// jumpItemName returns the display name for an item, used to locate hint badge position.
-func jumpItemName(item session.Item) string {
-	switch item.Type {
-	case session.ItemTypeGroup:
-		if item.Group != nil {
-			return item.Group.Name
-		}
-	case session.ItemTypeSession:
-		if item.Session != nil {
-			return item.Session.Title
-		}
-	case session.ItemTypeWindow:
-		return item.WindowName
-	case session.ItemTypeRemoteGroup:
-		return "remotes/" + item.RemoteName
-	case session.ItemTypeRemoteSession:
-		if item.RemoteSession != nil {
-			return item.RemoteSession.Title
-		}
-	}
-	return ""
 }
 
 func selectableItemIndices(items []session.Item) []int {
@@ -461,6 +483,7 @@ func (h *Home) hasModalVisible() bool {
 		h.agentsPanel.IsVisible() || // hotkeyAgentsPanel overlay
 		(h.deadLetterPanel != nil && h.deadLetterPanel.IsVisible()) || // hotkeyDeadLetters overlay
 		h.todosPanel.IsVisible() || // hotkeyTodos overlay
+		h.remoteChatView.IsVisible() || // hotkeyRemoteChat view
 		h.triggersPanel.IsVisible() || // hotkeyTriggers overlay
 		h.helpOverlay.IsVisible() || h.search.IsVisible() || h.globalSearch.IsVisible() ||
 		h.newDialog.IsVisible() || h.groupDialog.IsVisible() || h.forkDialog.IsVisible() ||

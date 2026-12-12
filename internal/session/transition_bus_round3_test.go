@@ -16,9 +16,6 @@ func TestTransitionBusUsesEventProfileAndStatusIsReserved(t *testing.T) {
 	t.Cleanup(func() { events.SetProfile("default") })
 	publishTransitionEvent("session.transition", TransitionNotificationEvent{Profile: "alpha", ChildSessionID: "a"})
 	publishTransitionEvent("session.transition", TransitionNotificationEvent{Profile: "beta", ChildSessionID: "b"})
-	if err := WriteStatusEvent(StatusEvent{InstanceID: "status-only", Status: "idle"}); err != nil {
-		t.Fatal(err)
-	}
 	if err := events.CloseDefault(); err != nil {
 		t.Fatal(err)
 	}
