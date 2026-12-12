@@ -1184,6 +1184,11 @@ type WebSettings struct {
 	// --phone-view flag, when given, overrides it for one run.
 	PhoneView *bool `toml:"phone_view,omitempty"`
 
+	// ChatSend lets the web UI's Chat tab send messages to a local session
+	// through the send queue. nil (omitted) defaults to false. It is a
+	// separate switch from mutations_enabled, which must also be on.
+	ChatSend *bool `toml:"chat_send,omitempty"`
+
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
 	// default 10 s, which backs off exponentially up to 60 s while unchanged.
@@ -5689,6 +5694,13 @@ func GetWebAllowedHosts() []string {
 func GetWebPhoneView() bool {
 	config, err := LoadUserConfig()
 	return err == nil && config != nil && config.Web.PhoneView != nil && *config.Web.PhoneView
+}
+
+// GetWebChatSend reports whether `[web].chat_send` lets the Chat tab send
+// messages. Defaults to false when omitted.
+func GetWebChatSend() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.ChatSend != nil && *config.Web.ChatSend
 }
 
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before

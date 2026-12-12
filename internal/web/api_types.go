@@ -25,6 +25,14 @@ const (
 	// ErrCodeRemoteOffline: a remote route while the fleet scan sees that
 	// remote offline.
 	ErrCodeRemoteOffline = "REMOTE_OFFLINE"
+	// ErrCodeSessionNotRunning: a send to a session whose pane is not running.
+	ErrCodeSessionNotRunning = "SESSION_NOT_RUNNING"
+	// ErrCodePromptUndeliverable: a send to a session that has no prompt to
+	// type into (Instance.PromptDeliveryError), refused as `session send` does.
+	ErrCodePromptUndeliverable = "PROMPT_UNDELIVERABLE"
+	// ErrCodeBudgetExceeded: a send to a session over an enforced
+	// [costs.budgets] limit.
+	ErrCodeBudgetExceeded = "BUDGET_EXCEEDED"
 )
 
 // CreateSessionRequest is the body for POST /api/sessions.
@@ -179,6 +187,9 @@ type SettingsResponse struct {
 	// PhoneView is the effective [web] phone_view (or --phone-view). The
 	// page itself carries it too, in index.html's agentdeck-phone-view meta.
 	PhoneView bool `json:"phoneView"`
+	// ChatSend is whether the Chat tab may send: [web] chat_send on a
+	// server that accepts writes.
+	ChatSend bool `json:"chatSend"`
 
 	// ModelCatalog carries the same model and effort lists the TUI dialog
 	// uses, keyed by picker tool name, so the web dialog shows models the

@@ -191,6 +191,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		ConfirmLinkOpen:     &confirmLinkOpen,
 		OSC52Clipboard:      webOSC52ClipboardMode(os.Stderr),
 		PhoneView:           resolvePhoneView(options),
+		ChatSend:            session.GetWebChatSend(),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
 		PushVAPIDPublicKey:  resolvedPushPublic,
