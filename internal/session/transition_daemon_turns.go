@@ -172,6 +172,16 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 			event.DeliveryResult = transitionDeliveryDropped
 			return event, true
 		}
+		// Nor is the boot of a Claude child that got no fresh-start token
+		// (fresh_start.go, judgeUntokenedBoot).
+		switch judgeUntokenedBoot(inst, readableTranscript, to, ts, event.Substate) {
+		case freshStartNotYet:
+			return event, false
+		case freshStartBoot:
+			_ = BumpInboxStats(statsParent, func(s *InboxStats) { s.NoiseSuppressed++ })
+			event.DeliveryResult = transitionDeliveryDropped
+			return event, true
+		}
 		if selfConductor {
 			// Issue #2481: no transcript, so no sender to answer; the notifier
 			// would drop it as self_conductor after a registry load.

@@ -259,6 +259,42 @@ func judgeFreshStart(inst *Instance, to string, ts time.Time, substate string) (
 	return tok, freshStartNews
 }
 
+// judgeUntokenedBoot is judgeFreshStart for a Claude child that got no
+// fresh-start token: a custom or wrapped launch command, whose builder branch
+// cannot tell whether it starts a new conversation. Its boot edges took the
+// legacy branch and woke the parent with an untiered, urgent status line. A
+// child with no readable transcript, inside the boot timeout, whose turn_seq
+// is still zero has run no turn; the zero proves that only when every turn
+// bumps it (claudeTurnSeqObservable, #3012). At its empty prompt with a hook
+// fired, the edge is the boot. With no hook yet, or a pane that shows nothing
+// recognisable, it is not judged yet: past the boot timeout it is news, as a
+// login screen must be. A menu or an error is news at once.
+func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts time.Time, substate string) freshStartVerdict {
+	st := normalizeStatusString(to)
+	if readableTranscript || !IsClaudeCompatible(inst.Tool) || (st != string(StatusIdle) && st != string(StatusWaiting)) {
+		return freshStartNews
+	}
+	if inst.CreatedAt.IsZero() || ts.Sub(inst.CreatedAt) > restartBootTimeout() {
+		return freshStartNews
+	}
+	if readHookTurnSeq(inst.ID) != 0 || !claudeTurnSeqObservable(inst) {
+		return freshStartNews
+	}
+	if substate == string(tmux.SubstateNone) {
+		substate = restartPaneSubstate(inst)
+	}
+	switch tmux.Substate(substate) {
+	case tmux.SubstateIdleAtEmptyPrompt:
+		if hs := restartHookStatus(inst.ID); hs != nil && !hookSessionEnd(hs) {
+			return freshStartBoot
+		}
+		return freshStartNotYet
+	case tmux.SubstateNone:
+		return freshStartNotYet
+	}
+	return freshStartNews
+}
+
 // emitFreshStartBoot is emitTurn's result for a fresh child at its prompt: one
 // info line for a parented child. Like the restart's line it goes past the
 // notifier's dedup state, under its own identity in the inbox: the same line
