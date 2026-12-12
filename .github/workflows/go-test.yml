@@ -139,7 +139,7 @@ jobs:
           # -z prints each name as-is: plain --name-only quotes and escapes
           # names with non-ASCII bytes, a double quote or a backslash, and
           # the anchored patterns below would not match them.
-          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
+          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$|^\.github/scripts/apt-install\.sh$|^tests/ci/apt-install\.test\.sh$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
             echo "go=false" >> "$GITHUB_OUTPUT"

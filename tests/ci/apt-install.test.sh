@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Unit tests for .github/scripts/apt-install.sh and a guard checking every
 # workflow step in .github/workflows/ uses resilient APT installation
-# (issue #3547). Plain bash, no root, no network.
+# (issue #3547). Needs bash and python3 with PyYAML, no root or network.
 
 set -euo pipefail
 
@@ -284,6 +284,33 @@ if [ "${#bad_workflows[@]}" -eq 0 ]; then
 else
   fail "unguarded apt-get update found in workflows: ${bad_workflows[*]}"
 fi
+
+# The regression gate checks out the raw head, which may predate the helper.
+# Run the actual install step with stub helpers in the two checkout directories.
+python3 -I - "$WF_DIR/fix-regression-gate.yml" "$TMP" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+import yaml
+
+steps = yaml.safe_load(Path(sys.argv[1]).read_text())["jobs"]["gate"]["steps"]
+install = next(step for step in steps if step.get("name") == "Install tmux")
+for copies in (["trusted"], ["trusted", "head"], ["head"]):
+    workspace = Path(sys.argv[2]) / "-".join(copies)
+    for checkout in ("trusted", "head"):
+        helper = workspace / checkout / ".github/scripts/apt-install.sh"
+        helper.parent.mkdir(parents=True)
+        if checkout in copies:
+            helper.write_text(f'echo "{checkout} $*"\n')
+    output = subprocess.check_output(
+        ["bash", "-e", "-c", install["run"]],
+        cwd=workspace / install.get("working-directory", "."),
+        text=True,
+    )
+    if output.strip() != f"{copies[0]} tmux":
+        sys.exit(f"FAIL: helpers in {copies}, installer ran {output!r}")
+    print(f"PASS: helpers in {copies}, installed tmux via {copies[0]}")
+PY
 
 if [ "$ERRORS" -ne 0 ]; then
   exit 1
