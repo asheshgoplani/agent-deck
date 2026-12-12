@@ -154,10 +154,7 @@ func (d *PluginDialog) View() string {
 	if !d.visible {
 		return ""
 	}
-	width := d.width
-	if width > 70 || width == 0 {
-		width = 70
-	}
+	width := d.dialogWidth()
 
 	header := lipgloss.NewStyle().Bold(true).Foreground(ColorPurple).Render("Plugin Manager")
 	hint := lipgloss.NewStyle().Faint(true).Render("space toggle · ↑/↓ move · enter apply · esc cancel")
@@ -230,6 +227,22 @@ func (d *PluginDialog) View() string {
 	}
 
 	return centerInScreen(panelBox(body.String(), width), d.width, d.height)
+}
+
+// pluginDialogBaseWidth is the plugin manager's .Width() up to 80 columns.
+const pluginDialogBaseWidth = 70
+
+// dialogWidth is the plugin manager's .Width(): pluginDialogBaseWidth up to
+// 80 columns, growing on a wider terminal (scaledDialogWidth) so plugin ids
+// and descriptions stay on one row. On a terminal too narrow for the box it
+// takes the terminal less its border: it used to take the whole terminal
+// width, and the border then pushed the box past the edge.
+func (d *PluginDialog) dialogWidth() int {
+	w := scaledDialogWidth(pluginDialogBaseWidth, dialogMaxWidth, d.width)
+	if d.width > 0 {
+		w = max(1, min(w, d.width-dialogBorderWidth))
+	}
+	return w
 }
 
 func panelBox(content string, width int) string {

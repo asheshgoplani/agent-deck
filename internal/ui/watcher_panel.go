@@ -193,13 +193,7 @@ func (wp *WatcherPanel) View() string {
 		return ""
 	}
 
-	dialogWidth := 60
-	if wp.width > 0 && wp.width < dialogWidth+10 {
-		dialogWidth = wp.width - 4
-		if dialogWidth < 30 {
-			dialogWidth = 30
-		}
-	}
+	dialogWidth := wp.dialogWidth()
 
 	titleStyle := lipgloss.NewStyle().
 		Bold(true).
@@ -215,6 +209,24 @@ func (wp *WatcherPanel) View() string {
 		return centerInScreen(wp.renderDetail(dialogWidth, titleStyle, borderStyle), wp.width, wp.height)
 	}
 	return centerInScreen(wp.renderList(dialogWidth, titleStyle, borderStyle), wp.width, wp.height)
+}
+
+// watcherPanelBaseWidth is the watcher panel's .Width() up to 80 columns.
+const watcherPanelBaseWidth = 60
+
+// dialogWidth is the watcher panel's .Width(): watcherPanelBaseWidth up to
+// 80 columns, growing on a wider terminal (scaledDialogWidth) so watcher
+// names (cut at dialogWidth-30 cells) and event columns use the extra
+// width, and shrunk on a narrow one.
+func (wp *WatcherPanel) dialogWidth() int {
+	dialogWidth := scaledDialogWidth(watcherPanelBaseWidth, dialogMaxWidth, wp.width)
+	if wp.width > 0 && wp.width < dialogWidth+10 {
+		dialogWidth = wp.width - 4
+		if dialogWidth < 30 {
+			dialogWidth = 30
+		}
+	}
+	return dialogWidth
 }
 
 // renderList renders the list view of all watchers.

@@ -1,0 +1,11 @@
+name: local-action
+description: composite action outside .github (fixture)
+runs:
+  using: composite
+  steps:
+    - uses: some-org/some-action@v2
+    - run: echo "$IMAGE"
+      shell: bash
+      env:
+        IMAGE: an env var, not a runs.image key
+        Runs: also not a runs key

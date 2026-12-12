@@ -84,11 +84,6 @@ func sanitizeContainerName(name string) string {
 	return result
 }
 
-// Name returns the container name.
-func (c *Container) Name() string {
-	return c.name
-}
-
 // Exists returns true if the container exists (running or stopped).
 // A non-zero exit code from docker inspect indicates the container does not exist.
 // Other errors (e.g. Docker daemon unreachable) are propagated.

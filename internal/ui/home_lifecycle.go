@@ -785,7 +785,7 @@ func (h *Home) setRemoteSessionTitle(remoteName, sessionID, title string) string
 		}
 	}
 	h.remoteSessionsMu.Unlock()
-	h.rebuildFlatItems()
+	h.rebuildFlatItemsKeepingSelection()
 	return old
 }
 
@@ -852,9 +852,14 @@ func (h *Home) deleteRemoteSession(remoteName, sessionID, title string) tea.Cmd 
 			}
 		}
 		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err = runner.DeleteSession(ctx, sessionID)
+		// No local deadline shorter than the runner's own budget. Run applies
+		// the remote's command timeout (30s by default,
+		// [remotes.<name>] command_timeout) and never ends a mutating verb
+		// remotely at its deadline, so a tighter deadline here only aborts
+		// the ssh client — after the remote may have killed the process and
+		// before it removed the row. That half-state is a delete that "failed"
+		// and then finished on its own.
+		err = runner.DeleteSession(context.Background(), sessionID)
 		return remoteSessionDeletedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }
@@ -871,9 +876,7 @@ func (h *Home) removeRemoteSession(remoteName, sessionID, title string) tea.Cmd 
 		if err != nil {
 			return remoteSessionRemovedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err = runner.RemoveSession(ctx, sessionID)
+		err = runner.RemoveSession(context.Background(), sessionID)
 		return remoteSessionRemovedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }
@@ -902,9 +905,10 @@ func (h *Home) closeRemoteSession(remoteName, sessionID, title string) tea.Cmd {
 			}
 		}
 		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err = runner.StopSession(ctx, sessionID)
+		// Same budget rule as delete: the kill and the row write are one
+		// remote operation, and a local deadline in the middle of it reports a
+		// failure for work that is still running there.
+		err = runner.StopSession(context.Background(), sessionID)
 		return remoteSessionClosedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }
@@ -995,9 +999,10 @@ func (h *Home) restartRemoteSession(remoteName, sessionID, title string) tea.Cmd
 			}
 		}
 		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		err = runner.RestartSession(ctx, sessionID)
+		// Same budget rule as delete: a local deadline shorter than the
+		// runner's own would abort the ssh client while the kill-and-respawn
+		// is still running on the remote.
+		err = runner.RestartSession(context.Background(), sessionID)
 		return remoteSessionRestartedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }

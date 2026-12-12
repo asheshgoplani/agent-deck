@@ -131,25 +131,3 @@ func TestFilterByQuery(t *testing.T) {
 		}
 	}
 }
-
-func TestGroupByProject(t *testing.T) {
-	instances := []*Instance{
-		{Title: "session-1", ProjectPath: "/home/user/projects/devops"},
-		{Title: "session-2", ProjectPath: "/home/user/projects/frontend"},
-		{Title: "session-3", ProjectPath: "/home/user/personal/blog"},
-	}
-
-	groups := GroupByProject(instances)
-
-	if len(groups) != 2 {
-		t.Errorf("Expected 2 groups, got %d", len(groups))
-	}
-
-	if len(groups["projects"]) != 2 {
-		t.Errorf("Expected 2 sessions in projects, got %d", len(groups["projects"]))
-	}
-
-	if len(groups["personal"]) != 1 {
-		t.Errorf("Expected 1 session in personal, got %d", len(groups["personal"]))
-	}
-}
