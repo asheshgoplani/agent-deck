@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"crypto/rand"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -319,8 +320,11 @@ func TestIdentityAppendFile_InlineBudgetPreservesBaseBlock(t *testing.T) {
 func TestIdentityAppendFile_RejectsRelativePathAndEnvVars(t *testing.T) {
 	home := identityTestEnv(t)
 
-	// Create a rules.md inside the process cwd (a temp dir) to prove relative
-	// paths are NEVER resolved against cwd.
+	// Each run needs fresh path keys because warnings are once per process
+	// per path, even when the test repeats under -count.
+	suffix := rand.Text()
+	relPath := "rules-" + suffix + ".md"
+	envKey := "TEST_APPEND_RULES_PATH_" + suffix
 	workDir := t.TempDir()
 	origWD, err := os.Getwd()
 	if err != nil {
@@ -332,7 +336,7 @@ func TestIdentityAppendFile_RejectsRelativePathAndEnvVars(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
 
 	const relMarker = "RELATIVE-CWD-RULE-MUST-NOT-LOAD"
-	if err := os.WriteFile(filepath.Join(workDir, "rules.md"), []byte(relMarker+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(workDir, relPath), []byte(relMarker+"\n"), 0o600); err != nil {
 		t.Fatalf("write cwd rules.md: %v", err)
 	}
 
@@ -341,7 +345,7 @@ func TestIdentityAppendFile_RejectsRelativePathAndEnvVars(t *testing.T) {
 	sessionLog = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	t.Cleanup(func() { sessionLog = origLog })
 
-	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"rules.md\"\n")
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \""+relPath+"\"\n")
 	inst := identityTestInstance("claude")
 	got := inst.BuildIdentityPrompt()
 	if strings.Contains(got, relMarker) {
@@ -357,9 +361,9 @@ func TestIdentityAppendFile_RejectsRelativePathAndEnvVars(t *testing.T) {
 	if err := os.WriteFile(envFile, []byte(envMarker+"\n"), 0o600); err != nil {
 		t.Fatalf("write env-rules.md: %v", err)
 	}
-	t.Setenv("TEST_APPEND_RULES_PATH", envFile)
+	t.Setenv(envKey, envFile)
 	buf.Reset()
-	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"$TEST_APPEND_RULES_PATH\"\n")
+	writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \"$"+envKey+"\"\n")
 	got = inst.BuildIdentityPrompt()
 	if strings.Contains(got, envMarker) {
 		t.Fatalf("identity_append_file must not expand environment variables:\n%s", got)
@@ -415,12 +419,18 @@ func TestIdentityAppendFile_RejectsBinaryInvalidUTF8AndNonRegular(t *testing.T) 
 		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 			t.Fatalf("Mkfifo: %v", err)
 		}
+		// Stat follows the link to the device while the warning key stays
+		// local to this test's temporary home.
+		zero := filepath.Join(home, "zero")
+		if err := os.Symlink("/dev/zero", zero); err != nil {
+			t.Fatal(err)
+		}
 		for _, tc := range []struct {
 			name string
 			path string
 		}{
 			{"fifo", fifo},
-			{"devzero", "/dev/zero"},
+			{"devzero", zero},
 		} {
 			buf.Reset()
 			writeIdentityAppendConfig(t, "[launch]\nidentity_append_file = \""+tc.path+"\"\n")
