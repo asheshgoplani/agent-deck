@@ -96,10 +96,13 @@ func TestMenuSnapshotHoldsAttentionOrderAcrossReloads(t *testing.T) {
 		session.SortRefreshInterval = interval
 	})
 	session.SetGroupSortMode(session.GroupSortAttention)
+	// The display order survives tree rebuilds and repeated test runs (-count).
+	// Share IDs across these reloads, but not with the previous run's final order.
+	firstID, secondID := session.GenerateID(), session.GenerateID()
 	snapshot := func(status session.Status) []string {
 		return snapshotSessionTitles(t, []*session.Instance{
-			{ID: "one", Title: "first", GroupPath: "reload", Status: session.StatusWaiting},
-			{ID: "two", Title: "second", GroupPath: "reload", Status: status},
+			{ID: firstID, Title: "first", GroupPath: "reload", Status: session.StatusWaiting},
+			{ID: secondID, Title: "second", GroupPath: "reload", Status: status},
 		})
 	}
 	assertTitleOrder(t, snapshot(session.StatusRunning), "first", "second")
