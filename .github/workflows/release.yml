@@ -38,10 +38,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  # Sigstore OIDC + GitHub artifact attestation (SLSA build provenance).
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   # The test shards check out github.ref, so a dispatch must run on the tag
@@ -166,7 +163,7 @@ jobs:
 
   # The same parallel shards that gate PRs (go-test.yml), without the jobs PRs
   # don't require. Runs only when no green result could be reused.
-  tests:
+  tests: # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go and release_test_reuse_test.go require literal ./.github/workflows/go-test.yml
     needs: [ref-check, reuse]
     if: ${{ !cancelled() && needs.ref-check.result == 'success' && needs.reuse.outputs.reuse != 'true' }}
     # A called job may not ask for more than this grants, or GitHub fails the
@@ -209,8 +206,7 @@ jobs:
       - name: Install tmux and zoxide
         timeout-minutes: 5
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+          bash .github/scripts/apt-install.sh tmux zoxide
           tmux -V
           zoxide --version
       - name: Run eval harness (full tier)
@@ -247,9 +243,7 @@ jobs:
           cache: false
       - name: Install tmux and zoxide
         timeout-minutes: 5
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+        run: bash .github/scripts/apt-install.sh tmux zoxide
       - name: Run integration tests (informational)
         timeout-minutes: 15
         run: go test -race -timeout 10m -tags integration ./internal/tmux/... ./internal/integration/... ./internal/tuitest/... ./internal/mcppool/...
@@ -266,6 +260,11 @@ jobs:
       && ((needs.reuse.result == 'success' && needs.reuse.outputs.reuse == 'true' && needs.tests.result == 'skipped')
           || needs.tests.result == 'success') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Sigstore OIDC + GitHub artifact attestation (SLSA build provenance).
+      id-token: write
+      attestations: write
     # The 'release' environment (repo settings) only admits v* tags and holds
     # the run until the owner approves it, so nothing is built, signed or
     # published from an unreviewed run.
@@ -283,6 +282,7 @@ jobs:
           # even when dispatched against main.
           ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
+          persist-credentials: false
 
       # #1759: the empty-release window. If a release already exists for this
       # tag and is already published (an out-of-band `gh release create`, or a

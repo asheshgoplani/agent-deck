@@ -226,18 +226,34 @@ func (LinuxProber) Commands() (map[int]ProcCommand, error) {
 		return nil, fmt.Errorf("%w: a /proc command scan is already in flight", ErrUnreadable)
 	}
 
+	root := procRoot
+	timeout := commandsScanTimeout
+
 	type scanResult struct {
 		table map[int]ProcCommand
 		err   error
 	}
 	done := make(chan scanResult, 1)
 	go func() {
-		defer func() { <-commandsScanSlot }()
-		table, err := scanProcCommands()
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				<-commandsScanSlot
+			}
+		}
+		defer release()
+		table, err := scanProcCommands(root)
+		// Release the single-scan slot BEFORE sending on done so that any
+		// caller waking on `r := <-done` observes an already-free slot by the
+		// Go memory model. Releasing only in a defer lets the next sequential
+		// Commands() call race the exiting goroutine and fail with
+		// "already in flight" (#3542). The defer stays as a panic fallback.
+		release()
 		done <- scanResult{table: table, err: err}
 	}()
 
-	timer := time.NewTimer(commandsScanTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case r := <-done:
@@ -245,16 +261,16 @@ func (LinuxProber) Commands() (map[int]ProcCommand, error) {
 	case <-timer.C:
 		return nil, fmt.Errorf(
 			"%w: /proc command scan did not finish within %s (a task is likely blocked on its mmap lock)",
-			ErrUnreadable, commandsScanTimeout)
+			ErrUnreadable, timeout)
 	}
 }
 
-// scanProcCommands is one unguarded pass over /proc. Callers must go through
+// scanProcCommands is one unguarded pass over root. Callers must go through
 // Commands, which bounds it and admits only one at a time.
-func scanProcCommands() (map[int]ProcCommand, error) {
-	entries, err := os.ReadDir(procRoot)
+func scanProcCommands(root string) (map[int]ProcCommand, error) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read %s: %v", ErrUnreadable, procRoot, err)
+		return nil, fmt.Errorf("%w: read %s: %v", ErrUnreadable, root, err)
 	}
 	table := make(map[int]ProcCommand, len(entries))
 	for _, entry := range entries {
@@ -262,7 +278,7 @@ func scanProcCommands() (map[int]ProcCommand, error) {
 		if convErr != nil || pid <= 0 || !entry.IsDir() {
 			continue
 		}
-		dir := filepath.Join(procRoot, entry.Name())
+		dir := filepath.Join(root, entry.Name())
 		stat, statErr := os.ReadFile(filepath.Join(dir, "stat"))
 		if statErr != nil {
 			continue

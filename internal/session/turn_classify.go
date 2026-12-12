@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/asheshgoplani/agent-deck/internal/comms"
 )
 
 // Turn classification (issue #2469). The notify-daemon used to key a child's
@@ -180,6 +182,10 @@ type TurnFacts struct {
 	// isCompactSummary user record, no prompt, no reply). It is not a turn
 	// and carries nothing for the parent.
 	Compaction bool
+	// Blank means the assistant flushed a reply whose text is only whitespace
+	// and/or zero-width characters (U+200B/U+200C/U+200D/U+FEFF/U+2060) with
+	// no real text or tool call: a no-op turn rather than an unflushed reply.
+	Blank bool
 	// FinalTextPending means a tool call or tool result is newer than the
 	// assistant text found (text X, then a tool call, then the final text Y
 	// not yet flushed, #1186): Text and UUID name interim text, not the
@@ -257,6 +263,8 @@ func contentHasBlock(content json.RawMessage, blockType string) bool {
 func classifyTranscriptTail(lines []string) TurnFacts {
 	var facts TurnFacts
 	foundAssistant := false
+	sawBlankAssistant := false
+	blankUUID := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		var rec transcriptTurnRecord
 		if err := json.Unmarshal([]byte(lines[i]), &rec); err != nil || rec.IsSidechain {
@@ -267,8 +275,16 @@ func classifyTranscriptTail(lines []string) TurnFacts {
 			if foundAssistant {
 				continue
 			}
-			text := strings.TrimSpace(transcriptText(rec.Message.Content))
+			rawText := transcriptText(rec.Message.Content)
+			text := comms.TrimBlank(rawText)
 			if text == "" {
+				if !contentHasBlock(rec.Message.Content, "tool_use") && rawText != "" {
+					sawBlankAssistant = true
+					if blankUUID == "" {
+						blankUUID = rec.UUID
+					}
+					continue
+				}
 				facts.FinalTextPending = true // a tool call after any text found below
 				continue                      // tool_use-only record; keep walking
 			}
@@ -306,6 +322,13 @@ func classifyTranscriptTail(lines []string) TurnFacts {
 				continue
 			}
 			if !foundAssistant {
+				if sawBlankAssistant && !facts.FinalTextPending {
+					facts.Blank = true
+					facts.UUID = blankUUID
+					facts.Trigger, facts.FromID = classifyTrigger(rec)
+					facts.TypedCommand = transcriptTypedCommand(lines[:i+1])
+					return facts
+				}
 				// The reply to this prompt has not flushed yet.
 				facts.Pending = true
 				return facts
@@ -316,6 +339,10 @@ func classifyTranscriptTail(lines []string) TurnFacts {
 		}
 	}
 	if foundAssistant {
+		facts.Trigger = TurnTriggerUnknown
+	} else if sawBlankAssistant && !facts.FinalTextPending {
+		facts.Blank = true
+		facts.UUID = blankUUID
 		facts.Trigger = TurnTriggerUnknown
 	} else {
 		facts.Pending = true
@@ -461,6 +488,9 @@ func attentionClass(status string) string {
 // printing the same line). A NEW turn a human or a send started is never
 // noise, even when the child answers with the same words: the answer is news.
 func ClassifyTurnTier(facts TurnFacts, status string, prev *TurnJournalEntry) string {
+	if !facts.HasDone && normalizeStatusString(status) != string(StatusError) && (facts.Blank || comms.IsBlankText(facts.Text)) {
+		return TurnTierNoise
+	}
 	if prev != nil && attentionClass(prev.Status) == attentionClass(status) &&
 		(!facts.HasDone || (prev.DoneStatus == facts.Done.Status && prev.DoneSummary == facts.Done.Summary)) {
 		sameTurn := facts.UUID != "" && prev.UUID == facts.UUID
