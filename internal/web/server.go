@@ -91,6 +91,7 @@ type Server struct {
 	httpServer  *http.Server
 	menuData    MenuDataLoader
 	push        pushServiceAPI
+	pushTickets pushTicketStore // Deny tickets of approval pushes (push_approval.go)
 	baseCtx     context.Context
 	cancelBase  context.CancelFunc
 	hookWatcher *session.StatusFileWatcher
@@ -225,6 +226,9 @@ func NewServer(cfg Config) *Server {
 		webLog.Warn("push_disabled", slog.String("error", err.Error()))
 	} else {
 		s.push = pushSvc
+		if ps, ok := pushSvc.(*pushService); ok {
+			ps.approvals = s
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -278,6 +282,7 @@ func NewServer(cfg Config) *Server {
 	mux.HandleFunc("/api/push/subscribe", s.handlePushSubscribe)
 	mux.HandleFunc("/api/push/unsubscribe", s.handlePushUnsubscribe)
 	mux.HandleFunc("/api/push/presence", s.handlePushPresence)
+	mux.HandleFunc("/api/push/answer", s.handlePushAnswer)
 	mux.HandleFunc("/events/menu", s.handleMenuEvents)
 	mux.HandleFunc("/events/state", s.handleStateEvents)
 	mux.HandleFunc("/ws/session/", s.handleSessionWS)
