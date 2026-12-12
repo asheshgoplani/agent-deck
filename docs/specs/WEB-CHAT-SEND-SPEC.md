@@ -69,7 +69,8 @@ session. Each has `send_id`, `client_id`, `sender`, `state`, `final`,
 and `landed_at`. Like `session send-status`, a read that finds an unfinished
 send starts the session's worker again, at most once per 10 seconds per
 session, and never on a read-only server, with mutations off or with
-`chat_send` off.
+`chat_send` off. A POST that starts the worker counts as that start, so the
+first status read after a send does not start it a second time.
 
 Both routes resolve the profile from the storage the server opened. Remote
 sessions are not handled here.

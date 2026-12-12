@@ -80,11 +80,32 @@ func (s *Server) allowStatusWorkerStart(key string, now time.Time) bool {
 	if last, ok := s.statusWorkerStarts[key]; ok && now.Sub(last) < statusWorkerInterval {
 		return false
 	}
+	s.recordWorkerStartLocked(key, now)
+	return true
+}
+
+// recordWorkerStart notes that the worker of the session keyed by key was
+// started now, so a send-status read in the next statusWorkerInterval does
+// not start it again.
+func (s *Server) recordWorkerStart(key string, now time.Time) {
+	s.statusWorkerMu.Lock()
+	defer s.statusWorkerMu.Unlock()
+	s.recordWorkerStartLocked(key, now)
+}
+
+// recordWorkerStartLocked records the start and drops the entries whose
+// window has passed, so the map holds only sessions started in the last
+// statusWorkerInterval.
+func (s *Server) recordWorkerStartLocked(key string, now time.Time) {
 	if s.statusWorkerStarts == nil {
 		s.statusWorkerStarts = map[string]time.Time{}
 	}
+	for k, last := range s.statusWorkerStarts {
+		if now.Sub(last) >= statusWorkerInterval {
+			delete(s.statusWorkerStarts, k)
+		}
+	}
 	s.statusWorkerStarts[key] = now
-	return true
 }
 
 var errChatSessionNotFound = errors.New("session not found")
@@ -235,7 +256,7 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 	// A retry of a send the first POST queued gets that record back, even
 	// when the session has stopped since. Only a new send needs it running.
 	if record := queuedChatSend(dir, key); record != nil {
-		writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, false)
+		s.writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, false)
 		return
 	}
 	if !chatSessionRunning(inst) {
@@ -282,7 +303,7 @@ func (s *Server) handleSessionSend(w http.ResponseWriter, r *http.Request, id st
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to queue message")
 		return
 	}
-	writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, created)
+	s.writeChatSendAccepted(w, profile, inst.ID, req.ClientID, record, created)
 }
 
 // unfinishedChatSends counts the session's web sends that are not final. A
@@ -325,7 +346,7 @@ func queuedChatSend(dir, key string) *sendqueue.Record {
 // worker while the record is unfinished. A retry starts it too, since the
 // first start may have failed. A second worker for the same target exits at
 // once on its lock.
-func writeChatSendAccepted(w http.ResponseWriter, profile, sessionID, clientID string, record *sendqueue.Record, created bool) {
+func (s *Server) writeChatSendAccepted(w http.ResponseWriter, profile, sessionID, clientID string, record *sendqueue.Record, created bool) {
 	result := map[string]any{
 		"send_id": record.SendID, "client_id": clientID, "state": record.State,
 		"final": record.Final(), "reason": record.Reason, "created": created,
@@ -338,6 +359,8 @@ func writeChatSendAccepted(w http.ResponseWriter, profile, sessionID, clientID s
 		if err := chatSendWorker(profile, sessionID); err != nil {
 			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			result["warning"] = "queued, but the delivery worker could not start yet"
+		} else {
+			s.recordWorkerStart(profile+"/"+sessionID, chatStatusNow())
 		}
 	}
 	writeJSON(w, http.StatusAccepted, result)
