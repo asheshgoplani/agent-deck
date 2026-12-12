@@ -397,3 +397,47 @@ func TestPushApprovalLogHoldsNoRequestText(t *testing.T) {
 		t.Fatalf("ticket label = %v, want %q", line["ticket"], pushTicketLabel(ticket))
 	}
 }
+
+// TestPushApprovalSkipsUnsendableSubscription checks that subscriptions dropped
+// by sendableSubscription do not mint unused approval tickets (and do not keep
+// refreshPushApprovals polling the pane for 120s).
+func TestPushApprovalSkipsUnsendableSubscription(t *testing.T) {
+	pane := &approvalPane{panes: []string{approvalPaneA}}
+	ipt := newInputPromptTestServer(t, inputPromptTestOpts{cfg: Config{WebMutations: true}}, pane)
+	sender := &fakePushSender{}
+
+	ms := codexMenuSession()
+	ms.ID, ms.Title = ipt.id, "worker"
+	running, waiting := ms, ms
+	running.Status, waiting.Status = "running", "waiting"
+	snap := func(s MenuSession) *MenuSnapshot {
+		return &MenuSnapshot{Profile: "_test", Items: []MenuItem{{Type: MenuItemTypeSession, Session: &s}}}
+	}
+
+	store := newFakePushStore()
+	unfocused := false
+	// Loopback HTTP endpoint fails storedPushSubscriptionCheck and is dropped.
+	_ = store.Upsert(context.Background(), pushSubscription{
+		Endpoint:      "http://127.0.0.1/invalid-sub",
+		ClientFocused: &unfocused,
+		Keys:          pushSubscriptionKeys{P256DH: "k1", Auth: "k2"},
+	})
+
+	svc := &pushService{
+		enabled:    true,
+		menuData:   &rotatingPushMenuData{snapshots: []*MenuSnapshot{snap(running), snap(waiting)}},
+		store:      store,
+		sender:     sender,
+		lastStatus: make(map[string]string),
+		approvals:  ipt.srv,
+	}
+	svc.syncOnce(context.Background())
+	svc.syncOnce(context.Background())
+
+	if len(sender.payloads) != 0 {
+		t.Fatalf("sent %d pushes to unsendable subscription, want 0", len(sender.payloads))
+	}
+	if got := len(ipt.srv.pushTickets.tickets); got != 0 {
+		t.Fatalf("minted %d tickets for unsendable subscription, want 0", got)
+	}
+}

@@ -95,11 +95,29 @@ describe('service worker approval push', () => {
   })
 
   it('a refused or failed Deny says to answer in the app', async () => {
-    for (const fetchImpl of [() => ({ ok: false, status: 409 }), () => { throw new Error('offline') }]) {
+    for (const fetchImpl of [
+      () => ({ ok: false, status: 409 }),
+      () => ({ ok: false, status: 409, json: async () => ({ error: { code: 'TICKET_EXPIRED' } }) }),
+      () => ({ ok: false, status: 500, json: async () => ({ error: { code: 'NOT_SENT' } }) }),
+      () => { throw new Error('offline') },
+    ]) {
       const sw = loadSW({ fetchImpl })
       const shown = await push(sw, approvalPayload)
       await dispatch(sw.listeners.notificationclick, { action: 'deny', notification: notificationFrom(shown) })
       expect(sw.shown.at(-1).options.body).toBe('Not sent. Answer in the app.')
+    }
+  })
+
+  it('an unconfirmed or maybe-sent Deny warns to check in the app instead of claiming not sent', async () => {
+    for (const fetchImpl of [
+      () => ({ ok: false, status: 409, json: async () => ({ error: { code: 'ANSWER_UNCONFIRMED' } }) }),
+      () => ({ ok: false, status: 500, json: async () => ({ error: { code: 'INTERNAL_ERROR' } }) }),
+      () => ({ ok: false, status: 502 }),
+    ]) {
+      const sw = loadSW({ fetchImpl })
+      const shown = await push(sw, approvalPayload)
+      await dispatch(sw.listeners.notificationclick, { action: 'deny', notification: notificationFrom(shown) })
+      expect(sw.shown.at(-1).options.body).toBe('May have been sent. Check in the app.')
     }
   })
 

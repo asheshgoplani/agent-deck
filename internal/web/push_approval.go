@@ -24,7 +24,7 @@ import (
 // app (the input-prompt card). A Claude permission dialog is Review only: no
 // Claude menu parser exists yet that is as strict as Codex's.
 
-// Error codes of POST /api/push/answer. None of them sent a key.
+// Ticket error codes of POST /api/push/answer. None of these sent a key.
 const (
 	ErrCodeTicketUnknown  = "TICKET_UNKNOWN"
 	ErrCodeTicketExpired  = "TICKET_EXPIRED"

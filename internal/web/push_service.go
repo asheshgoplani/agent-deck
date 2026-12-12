@@ -625,31 +625,10 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 		RequireInt: tr.Status == "error",
 	}
 
-	var approvals map[string]*pushApproval
-	if p.approvals != nil && tr.Status == "waiting" {
-		endpoints := make([]string, 0, len(subs))
-		for _, sub := range subs {
-			if shouldNotifySubscription(sub, tr) {
-				endpoints = append(endpoints, sub.Endpoint)
-			}
-		}
-		approvals = p.approvals.pushApprovals(tr.Session, endpoints)
-	}
-
-	baseBody, baseRequire := msg.Body, msg.RequireInt
+	targets := make([]pushSubscription, 0, len(subs))
 	for _, sub := range subs {
 		if !p.sendableSubscription(ctx, sub) {
 			continue
-		}
-		msg.Approval, msg.Body, msg.RequireInt = approvals[sub.Endpoint], baseBody, baseRequire
-		if msg.Approval != nil {
-			msg.Body = pushApprovalBody(msg.Approval)
-			msg.RequireInt = true
-		}
-		payload, err := json.Marshal(msg)
-		if err != nil {
-			pushLog.Error("push_marshal_failed", slog.String("error", err.Error()))
-			return
 		}
 		if !shouldNotifySubscription(sub, tr) {
 			pushLog.Debug("push_skipped",
@@ -659,6 +638,33 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 				slog.String("reason", "focused_state"),
 				slog.String("state", focusStateForLog(sub)))
 			continue
+		}
+		targets = append(targets, sub)
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	var approvals map[string]*pushApproval
+	if p.approvals != nil && tr.Status == "waiting" {
+		endpoints := make([]string, 0, len(targets))
+		for _, sub := range targets {
+			endpoints = append(endpoints, sub.Endpoint)
+		}
+		approvals = p.approvals.pushApprovals(tr.Session, endpoints)
+	}
+
+	baseBody, baseRequire := msg.Body, msg.RequireInt
+	for _, sub := range targets {
+		msg.Approval, msg.Body, msg.RequireInt = approvals[sub.Endpoint], baseBody, baseRequire
+		if msg.Approval != nil {
+			msg.Body = pushApprovalBody(msg.Approval)
+			msg.RequireInt = true
+		}
+		payload, err := json.Marshal(msg)
+		if err != nil {
+			pushLog.Error("push_marshal_failed", slog.String("error", err.Error()))
+			return
 		}
 		statusCode, err := p.sender.Send(payload, sub)
 		if err == nil {
