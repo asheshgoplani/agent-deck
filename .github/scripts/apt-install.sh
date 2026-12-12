@@ -91,21 +91,44 @@ elif [ "$(id -u)" -ne 0 ]; then
 fi
 
 is_official_os_uri() {
-  local uri="$1" host
+  local uri="$1" host mirror_file mline mcount
   case "$uri" in
     http://*|https://*)
       host="${uri#*://}"
       host="${host%%/*}"
       host="${host%%:*}"
       host="${host,,}"
+      case "$host" in
+        ubuntu.com|*.ubuntu.com|debian.org|*.debian.org)
+          return 0
+          ;;
+        *)
+          return 1
+          ;;
+      esac
       ;;
-    *)
-      return 1
-      ;;
-  esac
-  case "$host" in
-    ubuntu.com|*.ubuntu.com|debian.org|*.debian.org)
-      return 0
+    mirror+file:/*)
+      mirror_file="${uri#mirror+file:}"
+      [ -f "$mirror_file" ] && [ -r "$mirror_file" ] || return 1
+      mcount=0
+      while IFS= read -r mline || [ -n "$mline" ]; do
+        mline="${mline%$'\r'}"
+        mline="${mline#"${mline%%[![:space:]]*}"}"
+        [ -n "$mline" ] || continue
+        [[ "$mline" != \#* ]] || continue
+        mline="${mline%%[[:space:]]*}"
+        mcount=$((mcount + 1))
+        case "$mline" in
+          http://*|https://*)
+            is_official_os_uri "$mline" || return 1
+            ;;
+          *)
+            return 1
+            ;;
+        esac
+      done < "$mirror_file"
+      [ "$mcount" -gt 0 ]
+      return $?
       ;;
     *)
       return 1

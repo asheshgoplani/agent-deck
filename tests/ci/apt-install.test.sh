@@ -117,6 +117,45 @@ else
   fail "case 1 failed unexpectedly: $(cat "$C1/out.log")"
 fi
 
+# ---- Case 1b: GitHub ubuntu-26.04 runner layout (mirror+file:/etc/apt/apt-mirrors.txt) ----
+C1B="$TMP/case1b"
+mkdir -p "$C1B/sources.list.d" "$C1B/snap"
+cat > "$C1B/apt-mirrors.txt" <<'EOF'
+http://azure.archive.ubuntu.com/ubuntu/	priority:1
+http://archive.ubuntu.com/ubuntu/	priority:2
+http://security.ubuntu.com/ubuntu/	priority:3
+EOF
+cat > "$C1B/bad-mirrors.txt" <<'EOF'
+https://packages.microsoft.com/ubuntu/26.04/prod
+EOF
+cat > "$C1B/sources.list.d/ubuntu.sources" <<EOF
+Types: deb
+URIs: mirror+file:$C1B/apt-mirrors.txt
+Suites: resolute resolute-updates resolute-backports
+Components: main universe restricted multiverse
+EOF
+cat > "$C1B/sources.list.d/evil-mirror.sources" <<EOF
+Types: deb
+URIs: mirror+file:$C1B/bad-mirrors.txt
+Suites: resolute
+Components: main
+EOF
+cp "$C1/sources.list.d/microsoft-prod.list" "$C1B/sources.list.d/"
+
+if APT_GET_BIN="$FAKE_APT" APT_SUDO="" APT_RETRY_BASE_DELAY=0 \
+  APT_SOURCES_LIST="$C1/sources.list" APT_SOURCES_LIST_D="$C1B/sources.list.d" \
+  FAKE_LOG="$C1B/apt.log" FAKE_COUNT_FILE="$C1B/count" FAKE_SNAP_DIR="$C1B/snap" \
+  bash "$SCRIPT" tmux zoxide >"$C1B/out.log" 2>&1; then
+  parts="$(cat "$C1B/snap/sourceparts.update")"
+  if [ "$parts" = "ubuntu.sources" ] && ! grep -Fq "retry fallback" "$C1B/out.log"; then
+    pass "GitHub runner mirror+file layout keeps ubuntu.sources and rejects third-party mirrorlist"
+  else
+    fail "case 1b unexpected sourceparts='$parts' out='$(cat "$C1B/out.log")'"
+  fi
+else
+  fail "case 1b failed unexpectedly: $(cat "$C1B/out.log")"
+fi
+
 # ---- Case 2: Ubuntu 22.04 layout (sources.list with mixed lines + microsoft-prod.list) ----
 C2="$TMP/case2"
 mkdir -p "$C2/sources.list.d" "$C2/snap"
