@@ -20,8 +20,8 @@
 // one every HEARTBEAT_MS (45 s). hook-handler only renews the time of a
 // "running" record of the same run_id, so a heartbeat that arrives late cannot
 // turn a finished turn back into running. It stops at tool_execution_end, at
-// turn_end (a tool the user aborted never ends), at agent_settled and at
-// session_shutdown, and a guest of the pane sends none.
+// turn_end (a tool the user aborted never ends), at agent_settled, at the
+// next prompt and at session_shutdown. A guest of the pane sends none.
 //
 // agent_settled carries no status. pi fires it once per run, after retries
 // and compaction, when it will not continue on its own. The extension then
@@ -694,6 +694,9 @@ export default function (pi: ExtensionAPI) {
     // Once per prompt: the next agent_start opens a new run (see runOpen).
     runOpen = false;
     wake?.rang(event);
+    // An interrupted tool may have missed every end event. Drain its last
+    // heartbeat before the next agent_start gives this prompt a new run ID.
+    await stopHeartbeat();
     const isWake = event?.messageType === "custom" && event.message?.customType === WAKE_TYPE;
     const prompt = isWake ? event.message.content : event?.messageType === "user" ? event.prompt : undefined;
     if (typeof prompt !== "string") return;

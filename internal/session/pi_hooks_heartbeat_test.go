@@ -19,7 +19,9 @@ ext({ on(ev, h) { handlers[ev] = h; } });
 const ctx = { cwd: process.cwd(), sessionManager: { getSessionId() { return "pi-sess-1"; }, getSessionFile() { return "/tmp/pi-sess-1.jsonl"; } } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 for (const step of JSON.parse(readFileSync(process.argv[2], "utf8"))) {
-  if (step.event !== "sleep") {
+  // Older extensions ignore tool events. Replay them so the assertions can
+  // report missing heartbeats on the merge base.
+  if (step.event !== "sleep" && (handlers[step.event] || !step.event.startsWith("tool_execution_"))) {
     if (!handlers[step.event]) throw new Error("extension has no " + step.event + " handler");
     await handlers[step.event](step.payload ? { type: step.event, ...step.payload } : undefined, ctx);
   }
@@ -181,6 +183,40 @@ func TestPiHookExtension_TurnEndStopsTheHeartbeatEvenWithoutAToolEnd(t *testing.
 	for _, p := range all[turnEnd+1:] {
 		if str(p, "hook_event_name") == "tool_heartbeat" {
 			t.Errorf("heartbeat sent after turn_end: %v", p)
+		}
+	}
+}
+
+// An interrupted run may miss tool_execution_end, turn_end and agent_settled.
+// Only the first run has a tool, so only that run should send heartbeats.
+func TestPiHookExtension_NewPromptStopsInterruptedToolHeartbeat(t *testing.T) {
+	h := piHeartbeatHarness(t, "40")
+	steps := append(piRunOpen(),
+		piToolStart("interrupted"),
+		piStep{Event: "sleep", SleepMs: 250},
+		piStep{Event: "before_agent_start", Payload: map[string]any{}},
+	)
+	steps = append(steps, piRunOpen()...)
+	steps = append(steps, piStep{Event: "sleep", SleepMs: 250})
+	sent := h.run(steps)
+
+	// A heartbeat can arrive in the same step as a turn_start.
+	var runs []string
+	for _, p := range allPayloads(sent) {
+		if str(p, "hook_event_name") == "turn_start" {
+			runs = append(runs, str(p, "run_id"))
+		}
+	}
+	if len(runs) != 2 || runs[0] == "" || runs[1] == "" || runs[0] == runs[1] {
+		t.Fatalf("want two distinct run IDs, got %v", runs)
+	}
+	hb, _ := heartbeats(sent)
+	if len(hb) == 0 {
+		t.Fatal("the first run sent no heartbeat while its tool was running")
+	}
+	for _, p := range hb {
+		if got := str(p, "run_id"); got != runs[0] {
+			t.Fatalf("interrupted tool sent a heartbeat for run %q, want only %q", got, runs[0])
 		}
 	}
 }
