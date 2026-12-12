@@ -129,13 +129,15 @@ func matchesBuildContext(ctx build.Context, rel string, src []byte) (bool, error
 }
 
 // ChangedTests returns per-package targets for every Go test function added or
-// modified in changes that matches the current Go build context (build.Default).
+// modified in changes that matches the race build used by StressChanged.
 // Non-matching platform/tagged test files and ignored directories (testdata,
 // vendor, leading "." or "_") are skipped. When a matching *_test.go file
 // changed without changing any test body (e.g. a helper or table changed),
 // every test in that file is included.
 func ChangedTests(changes []Change, head func(string) ([]byte, error), base func(string) ([]byte, bool, error)) ([]Target, error) {
-	return ChangedTestsForContext(build.Default, changes, head, base)
+	ctx := build.Default
+	ctx.BuildTags = append(ctx.BuildTags[:len(ctx.BuildTags):len(ctx.BuildTags)], "race")
+	return ChangedTestsForContext(ctx, changes, head, base)
 }
 
 // ChangedTestsForContext is ChangedTests parameterized by a Go build.Context.
@@ -208,7 +210,8 @@ func ChangedTestsForContext(ctx build.Context, changes []Change, head func(strin
 
 // EvalRun reads `go test -json` output from a `-count=N` run and counts pass,
 // fail, skip, and package build failures for each wanted top-level test.
-func EvalRun(out []byte, tests []string, _ int) map[string]TestCounts {
+// The second result includes package failures after all tests passed (e.g. TestMain).
+func EvalRun(out []byte, tests []string, _ int) (map[string]TestCounts, bool) {
 	res := map[string]TestCounts{}
 	for _, t := range tests {
 		res[t] = TestCounts{}
@@ -253,7 +256,7 @@ func EvalRun(out []byte, tests []string, _ int) map[string]TestCounts {
 			res[t] = c
 		}
 	}
-	return res
+	return res, pkgFailed
 }
 
 func runPattern(tests []string) string {
@@ -270,11 +273,19 @@ func StressChanged(targets []Target, count int, timeout string, run Runner) Stre
 	if timeout == "" {
 		timeout = "10m"
 	}
-	failed, total := 0, 0
+	failed, total, failedPkgs := 0, 0, 0
 	for _, t := range targets {
 		args := []string{"test", "-race", "-count=" + strconv.Itoa(count), "-timeout", timeout, "-json", "-run", runPattern(t.Tests), t.Pkg}
 		out, err := run("go", args...)
-		counts := EvalRun(out, t.Tests, count)
+		counts, pkgFailed := EvalRun(out, t.Tests, count)
+		if pkgFailed || err != nil {
+			failedPkgs++
+			line := t.Pkg + ": package failed"
+			if err != nil {
+				line += ": " + err.Error()
+			}
+			rep.Lines = append(rep.Lines, line)
+		}
 		for _, name := range t.Tests {
 			total++
 			c := counts[name]
@@ -295,8 +306,8 @@ func StressChanged(targets []Target, count int, timeout string, run Runner) Stre
 			}
 		}
 	}
-	if failed > 0 {
-		rep.Lines = append(rep.Lines, fmt.Sprintf("flake-gate-failed: %d of %d changed Go test(s) failed under -race -count=%d (zero retries)", failed, total, count))
+	if failed > 0 || failedPkgs > 0 {
+		rep.Lines = append(rep.Lines, fmt.Sprintf("flake-gate-failed: %d of %d changed Go test(s) failed, %d package error(s) under -race -count=%d (zero retries)", failed, total, failedPkgs, count))
 		return rep
 	}
 	rep.OK = true
@@ -306,12 +317,11 @@ func StressChanged(targets []Target, count int, timeout string, run Runner) Stre
 
 func parseNameStatus(out []byte) []Change {
 	var cs []Change
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		st, p, ok := strings.Cut(line, "\t")
-		if !ok || st == "" {
-			continue
-		}
-		cs = append(cs, Change{Status: st[:1], Path: p})
+	// With --no-renames -z each record is exactly status NUL path NUL.
+	fields := strings.Split(string(out), "\x00")
+	for len(fields) >= 2 {
+		cs = append(cs, Change{Status: fields[0], Path: fields[1]})
+		fields = fields[2:]
 	}
 	return cs
 }
@@ -321,7 +331,7 @@ func stressRangeMode(run Runner, baseSHA string, count int, timeout string, stdo
 	if err != nil {
 		return false, err
 	}
-	out, err := run("git", "diff", "--name-status", "--no-renames", baseSHA+"...HEAD")
+	out, err := run("git", "diff", "--name-status", "-z", "--no-renames", baseSHA+"...HEAD")
 	if err != nil {
 		return false, fmt.Errorf("git diff: %w", err)
 	}

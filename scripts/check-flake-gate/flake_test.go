@@ -106,7 +106,7 @@ func TestEvalRun_CountsIterationsFlakesSkipsAndBuildFail(t *testing.T) {
 			`{"Action":"pass","Test":"TestSolid"}`,
 			`{"Action":"pass","Test":"TestSolid"}`,
 		}, "\n")
-		got := EvalRun([]byte(stream), []string{"TestFlaky", "TestSolid"}, 3)
+		got, _ := EvalRun([]byte(stream), []string{"TestFlaky", "TestSolid"}, 3)
 		if got["TestFlaky"].Fail != 1 || got["TestFlaky"].Pass != 2 {
 			t.Fatalf("TestFlaky = %+v, want pass=2 fail=1", got["TestFlaky"])
 		}
@@ -117,7 +117,7 @@ func TestEvalRun_CountsIterationsFlakesSkipsAndBuildFail(t *testing.T) {
 
 	t.Run("build fail with no test events marks no-build", func(t *testing.T) {
 		stream := `{"Action":"build-fail","Package":"example.com/p"}` + "\n" + `{"Action":"fail","Package":"example.com/p"}` + "\n"
-		got := EvalRun([]byte(stream), []string{"TestA"}, 3)
+		got, _ := EvalRun([]byte(stream), []string{"TestA"}, 3)
 		if !got["TestA"].NoBuild {
 			t.Fatalf("TestA = %+v, want NoBuild=true", got["TestA"])
 		}
@@ -129,7 +129,7 @@ func TestEvalRun_CountsIterationsFlakesSkipsAndBuildFail(t *testing.T) {
 			`{"Action":"skip","Test":"TestMacOnly"}`,
 			`{"Action":"skip","Test":"TestMacOnly"}`,
 		}, "\n")
-		got := EvalRun([]byte(stream), []string{"TestMacOnly"}, 3)
+		got, _ := EvalRun([]byte(stream), []string{"TestMacOnly"}, 3)
 		if got["TestMacOnly"].Skip != 3 || got["TestMacOnly"].Fail != 0 {
 			t.Fatalf("TestMacOnly = %+v, want skip=3 fail=0", got["TestMacOnly"])
 		}
@@ -249,7 +249,7 @@ func TestAssumeRun_NeverCallsGH(t *testing.T) {
 			t.Fatalf("--assume-run must never call gh: %v", args)
 		}
 		if name == "git" && len(args) > 0 && args[0] == "diff" {
-			return []byte("M\tREADME.md\n"), nil
+			return []byte("M\x00README.md\x00"), nil
 		}
 		return nil, fmt.Errorf("unexpected call: %s %v", name, args)
 	})
@@ -351,5 +351,66 @@ func TestChangedTests_SkipsRealRepoDarwinAndTaggedTestFiles(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("expected 0 targets on Linux for darwin/tagged repo files, got %#v", got)
+	}
+}
+
+func TestStressChanged_PackageFailureAfterPasses(t *testing.T) {
+	passes := strings.Repeat(`{"Action":"pass","Test":"TestOne"}`+"\n", 3)
+	for _, tc := range []struct {
+		name, event string
+		err         error
+	}{
+		{"package", `{"Action":"fail","Package":"example.com/x"}`, nil},
+		{"runner", "", fmt.Errorf("exit status 1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep := StressChanged([]Target{{Pkg: "./x", Tests: []string{"TestOne"}}}, 3, "30m", func(string, ...string) ([]byte, error) {
+				return []byte(passes + tc.event), tc.err
+			})
+			lines := strings.Join(rep.Lines, "\n")
+			if rep.OK || !strings.Contains(lines, "./x: package failed") || (tc.err != nil && !strings.Contains(lines, tc.err.Error())) {
+				t.Fatalf("want package failure with diagnostics, got %v", rep)
+			}
+		})
+	}
+}
+
+func TestChangedTests_SelectsRaceBuild(t *testing.T) {
+	files := map[string]string{
+		"x/a_test.go": "//go:build race\n\npackage x\nfunc TestRace(t *testing.T){}",
+		"x/b_test.go": "//go:build !race\n\npackage x\nfunc TestPlain(t *testing.T){}",
+	}
+	got, err := ChangedTests([]Change{{"A", "x/a_test.go"}, {"A", "x/b_test.go"}},
+		func(p string) ([]byte, error) { return []byte(files[p]), nil },
+		func(string) ([]byte, bool, error) { return nil, false, nil })
+	want := []Target{{Pkg: "./x", Tests: []string{"TestRace"}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("want %v, got %v, err %v", want, got, err)
+	}
+}
+
+func TestStressRange_NonASCIIPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const path = "café_test.go"
+	if err := os.WriteFile(path, []byte("package x\nfunc TestCafe(t *testing.T){}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	ok, err := stressRangeMode(func(name string, args ...string) ([]byte, error) {
+		switch name + " " + args[0] {
+		case "git diff":
+			if strings.Contains(" "+strings.Join(args, " ")+" ", " -z ") {
+				return []byte("M\x00README.md\x00A\x00" + path + "\x00"), nil
+			}
+			return []byte("M\tREADME.md\nA\t\"caf\\303\\251_test.go\"\n"), nil
+		case "git show":
+			return nil, fmt.Errorf("new file")
+		case "go test":
+			return []byte(`{"Action":"pass","Test":"TestCafe"}`), nil
+		}
+		return nil, fmt.Errorf("unexpected call %s %v", name, args)
+	}, "base", 1, "30m", &output)
+	if err != nil || !ok || !strings.Contains(output.String(), "TestCafe: pass=1/1") {
+		t.Fatalf("missing changed test: %v, %s", err, output.String())
 	}
 }
