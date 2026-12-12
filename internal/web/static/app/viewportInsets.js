@@ -33,20 +33,34 @@ export function applyViewportInsets(win, root) {
   // report 0. Publishing it would flatten `.app` to zero height; holding the last
   // good value leaves the CSS `100dvh` fallback in charge until a real
   // measurement arrives.
-  if (!layout) return
+  if (!layout) return null
 
   const visual = win.visualViewport
   const inset = visual ? Math.max(0, layout - visual.height - visual.offsetTop) : 0
 
   root.style.setProperty('--app-height', `${layout}px`)
   root.style.setProperty('--keyboard-inset', `${inset}px`)
+  return inset
 }
 
 // Publishes now and on every event that can move either number. Listeners are
 // registered with the caller's AbortSignal, the teardown convention the rest of
 // the web UI uses (one controller per mount, aborted on unmount).
 export function installViewportInsets(win, root, signal) {
-  const publish = () => applyViewportInsets(win, root)
+  let prevInset = 0
+  const publish = () => {
+    const inset = applyViewportInsets(win, root)
+    if (inset === null) return
+    // On mobile browsers (especially iOS Safari), focusing the terminal helper
+    // textarea while the software keyboard is open can scroll the outer layout
+    // viewport and leave window.scrollY stranded after the keyboard dismisses.
+    // Snap back to (0, 0) on the open -> dismissed transition so the phone
+    // shell stays aligned without interfering with terminal scrollback.
+    if (prevInset > 0 && inset === 0 && (win.scrollY || 0) !== 0 && typeof win.scrollTo === 'function') {
+      win.scrollTo(0, 0)
+    }
+    prevInset = inset
+  }
   const opts = { signal }
 
   publish()

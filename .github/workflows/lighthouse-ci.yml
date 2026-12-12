@@ -121,12 +121,13 @@ jobs:
           go-version: '1.26.12'
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '20'
 
       - name: Install Lighthouse CI
-        run: npm install -g @lhci/cli@0.15.1
+        working-directory: pr/tests/lighthouse
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Build PR head
         working-directory: pr
@@ -138,7 +139,7 @@ jobs:
 
       - name: Collect Lighthouse on PR head
         working-directory: pr
-        run: lhci collect --config=.lighthouserc.json
+        run: tests/lighthouse/node_modules/.bin/lhci collect --config=.lighthouserc.json
 
       - name: Stash PR results
         run: |
@@ -158,7 +159,7 @@ jobs:
         # itself is consistent across the two collects; only the binary differs.
         run: |
           cp ../pr/.lighthouserc.json .lighthouserc.json
-          lhci collect --config=.lighthouserc.json
+          ../pr/tests/lighthouse/node_modules/.bin/lhci collect --config=.lighthouserc.json
 
       - name: Stash base results
         if: steps.base_collect.outcome == 'success'
@@ -172,7 +173,7 @@ jobs:
 
       - name: Assert absolute thresholds (PR head)
         working-directory: pr
-        run: lhci assert --config=.lighthouserc.json
+        run: tests/lighthouse/node_modules/.bin/lhci assert --config=.lighthouserc.json
 
       - name: Compare PR vs base bundle deltas
         id: delta_gate

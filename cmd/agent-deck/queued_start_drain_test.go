@@ -171,6 +171,14 @@ func TestDrainGroupQueue_ClaimLoserStartsTheNextQueued(t *testing.T) {
 // ... but not past the cap: with max_concurrent=1 the session another drainer
 // claimed holds the only slot, so nothing else is started.
 func TestDrainGroupQueue_ClaimLoserRespectsTheCap(t *testing.T) {
+	testSerialDrain(t, false)
+}
+
+func TestDrainGroupQueueArchivedAfterLoad(t *testing.T) {
+	testSerialDrain(t, true)
+}
+
+func testSerialDrain(t *testing.T, archived bool) {
 	t.Setenv("HOME", t.TempDir())
 	storage, err := session.NewStorageWithProfile(fmt.Sprintf("_cmd_drain_cap_%d", time.Now().UnixNano()))
 	if err != nil {
@@ -187,14 +195,23 @@ func TestDrainGroupQueue_ClaimLoserRespectsTheCap(t *testing.T) {
 	if err := saveSessionData(storage, instances, groups); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := storage.GetDB().WriteStatusIfCurrent(older.ID, string(session.StatusQueued), string(session.StatusStarting), older.Tool); err != nil {
+	if archived {
+		if err := storage.GetDB().SetArchived(older.ID, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	} else if _, err := storage.GetDB().WriteStatusIfCurrent(older.ID, string(session.StatusQueued), string(session.StatusStarting), older.Tool); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(session.SetQueuedSpawnForTest(func(i *session.Instance, _ string) error {
 		i.Status = session.StatusStarting
 		return nil
 	}))
-	if got := drainGroupQueue(storage, "workers", instances, groups); got != nil {
+	got := drainGroupQueue(storage, "workers", instances, groups)
+	if archived {
+		if got != newer {
+			t.Fatal("archived worker blocked the next queued worker")
+		}
+	} else if got != nil {
 		t.Fatalf("drained %s past the cap of 1", got.Title)
 	}
 }
