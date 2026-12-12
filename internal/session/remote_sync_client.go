@@ -129,14 +129,6 @@ var remoteSyncSlots = struct {
 	m map[string]*remoteSyncSlot
 }{m: map[string]*remoteSyncSlot{}}
 
-// resetRemoteSyncMemory forgets every in-memory state (tests: a second
-// process starting from the saved files).
-func resetRemoteSyncMemory() {
-	remoteSyncSlots.Lock()
-	remoteSyncSlots.m = map[string]*remoteSyncSlot{}
-	remoteSyncSlots.Unlock()
-}
-
 // remoteSyncFileName maps a remote name to a file name: anything but
 // letters, digits, '.', '_' and '-' becomes '_' (the file also records the
 // name, so two names that map to the same file never share a state).

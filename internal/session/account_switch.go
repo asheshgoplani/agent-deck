@@ -150,19 +150,3 @@ func CommitAccountSwitch(storage *Storage, inst *Instance, result *AccountSwitch
 	}
 	return storage.CommitNativeHarnessSwitch(inst, result.nativeResult)
 }
-
-// AccountSwitchRestartUnsafe remains a public diagnostic helper for callers
-// that want to reject manual restarts without an exact conversation binding.
-func AccountSwitchRestartUnsafe(inst *Instance, locatedDir string, wasRunning, noRestart bool) (bool, string) {
-	if inst == nil || !wasRunning || noRestart {
-		return false, ""
-	}
-	if locatedDir != "" || inst.ClaudeSessionID != "" || inst.ClaudeDetectedAt.IsZero() {
-		return false, ""
-	}
-	return true, "this session previously held a Claude conversation, but none was found in any " +
-		"configured config dir and it has no recorded conversation id; account not switched and " +
-		"session NOT restarted (restarting in this state can adopt a transcript belonging to another " +
-		"session in the same directory). Re-run with --no-restart to switch the account only, then " +
-		"start it manually once the conversation is located"
-}

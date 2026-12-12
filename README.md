@@ -57,10 +57,11 @@ Pick one with `-c` (for example `agent-deck launch . -c codex`) or from the new-
 | Muse | `muse` | screen | newest chat in the folder |
 | DeepSeek Harness | `deepseek` | screen | if `[deepseek].resume_flag` is set |
 | Crush | `crush` | screen | no |
+| Devin CLI | `devin` | screen | yes |
 | Shell | `shell` | prompt | no |
 | Any other CLI | `[tools.<name>]` in config | your patterns | if you set `resume_flag` |
 
-Devin CLI support is in an open pull request ([#3346](https://github.com/asheshgoplani/agent-deck/pull/3346)). Details per harness: [Tools, costs and quotas](docs/guide/tools.md).
+Details per harness: [Tools, costs and quotas](docs/guide/tools.md).
 
 ## Install
 
@@ -90,7 +91,7 @@ agent-deck                        # open the deck: pick a session, press Enter
 
 Inside the deck: `Enter` attaches, `Ctrl+Q` detaches, `n` starts a new session, `/` searches, `?` opens help (`Tab` there lists every key). `Alt+W` gives a short tour, `Alt+N` shows what is new.
 
-To use it from a browser or a phone, run `agent-deck web` and open `http://127.0.0.1:8420`. More: [Quick start and keys](docs/guide/quick-start.md), [Remote machines and the web UI](docs/guide/remote-and-web.md).
+To use it from a browser or a phone, run `agent-deck web` and open the `http://127.0.0.1:8420/?token=...` link it prints; the browser then stays signed in. More: [Quick start and keys](docs/guide/quick-start.md), [Remote machines and the web UI](docs/guide/remote-and-web.md).
 
 ## Research preview: you secure your setup
 
@@ -108,7 +109,7 @@ Agent Deck is a research preview, provided as is under the [MIT License](LICENSE
 
 ## Feedback and contributing
 
-- Questions and ideas: [Discord](https://discord.gg/e4xSs6NBN8) or [Discussions](https://github.com/asheshgoplani/agent-deck/discussions). General feedback goes to the [Feedback Hub](https://github.com/asheshgoplani/agent-deck/discussions/600); `agent-deck feedback` posts there for you after showing you the text.
+- Questions and ideas: [Discord](https://discord.gg/e4xSs6NBN8) or [Discussions](https://github.com/asheshgoplani/agent-deck/discussions). For general feedback, `agent-deck feedback` shows you the text, then opens its own discussion in the [Feedback category](https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback).
 - Bugs: `agent-deck feedback bug`, or `Z` in the deck, or the [issue form](https://github.com/asheshgoplani/agent-deck/issues/new/choose).
 - Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) and [Contributing and development](docs/guide/contributing.md). Thanks to everyone who has sent a fix; many releases ship community PRs.
 

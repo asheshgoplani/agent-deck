@@ -27,7 +27,7 @@ func isFooterNotice(err error) bool {
 func (h *Home) setNotice(format string, args ...any) {
 	h.err = footerNotice{text: fmt.Sprintf(format, args...)}
 	h.errTime = time.Now()
-	uiLog.Info("ui_notice", slog.String("msg", h.err.Error()))
+	uiLog.Info("ui_notice", slog.String("msg", h.redactLog(h.err.Error())))
 }
 
 // lineCount words a number of lines: "1 line", "3 lines".

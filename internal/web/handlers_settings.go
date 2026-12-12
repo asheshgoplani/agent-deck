@@ -52,6 +52,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		PickerTools:        session.PickerToolNames(),
 		TrustedDomains:     trustedDomains,
 		ConfirmLinkOpen:    s.cfg.confirmLinkOpen(),
+		OSC52Clipboard:     s.cfg.osc52Clipboard(),
 		FileLinkRoots:      fileLinkRoots,
 		FileLinkHost:       strings.ToLower(fileLinkHost),
 		PhoneView:          s.cfg.PhoneView,

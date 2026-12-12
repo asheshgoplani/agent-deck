@@ -2,6 +2,7 @@ import { html } from 'htm/preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { authHeaders } from './api.js'
 import { chatRows } from './chatRows.js'
+import { InputPromptCard } from './InputPromptCard.js'
 import { renderMarkdown } from './miniMarkdown.js'
 import { chatSendSignal, mutationsEnabledSignal } from './state.js'
 
@@ -318,5 +319,6 @@ export function SessionChat({ sessionId, remoteName, active }) {
       <p class="chat-send-status">${sendLabel(send)}</p>
     </div>`)}
   </section>
+  ${!remoteName && html`<${InputPromptCard} sessionId=${sessionId} active=${active}/>`}
   ${canSend && html`<${Composer} sendPath=${sendPath} onQueued=${queued}/>`}`
 }

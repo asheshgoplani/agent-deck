@@ -1,8 +1,13 @@
 package feedback
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
+	"strings"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/clipboard"
 	"github.com/asheshgoplani/agent-deck/internal/platform"
@@ -24,11 +29,23 @@ const DiscussionNodeID = "D_kwDOQh82-s4Alt9V"
 const DiscussionURL = "https://github.com/asheshgoplani/agent-deck/discussions"
 
 // Sender holds the three-tier send mechanism for feedback submissions.
-// All four function fields are injectable for testing.
+// All function fields are injectable for testing.
 type Sender struct {
 	// GhCmd runs the gh CLI with the given arguments.
 	// Real implementation: exec.Command("gh", args...).CombinedOutput().
 	GhCmd func(args ...string) error
+
+	// GhOutput runs the gh CLI and returns its stdout, also when gh exits
+	// non-zero (GraphQL errors arrive on stdout). When set it wins over
+	// GhOutputContext, so a runner a caller (or test) puts here is always
+	// the one used. NewSender leaves it nil.
+	GhOutput func(args ...string) ([]byte, error)
+
+	// GhOutputContext is the context-aware runner Post uses when GhOutput
+	// is nil: gh is killed when ctx is done, so the TUI's time cap and Esc
+	// stop a hanging gh.
+	// Real implementation: exec.CommandContext(ctx, "gh", args...).Output().
+	GhOutputContext func(ctx context.Context, args ...string) ([]byte, error)
 
 	// BrowserCmd opens the given URL in the default browser.
 	// Real implementation: runtime.GOOS switch (open/xdg-open).
@@ -51,6 +68,7 @@ func NewSender() *Sender {
 			_, err := exec.Command("gh", args...).CombinedOutput()
 			return err
 		},
+		GhOutputContext: ghOutput,
 		BrowserCmd: func(url string) error {
 			var cmd *exec.Cmd
 			switch runtime.GOOS {
@@ -73,7 +91,7 @@ func NewSender() *Sender {
 }
 
 // Send submits feedback using a three-tier fallback chain:
-//  1. gh CLI via GraphQL mutation (primary)
+//  1. gh CLI: Post opens a thread in the Feedback category (primary)
 //  2. If gh fails and not headless: copy body to clipboard, then open Discussion URL in browser
 //  3. If gh fails and headless: copy body to clipboard only (no browser)
 //
@@ -83,15 +101,9 @@ func NewSender() *Sender {
 func (s *Sender) Send(version string, rating int, goos, goarch, comment string) error {
 	body := FormatComment(version, rating, goos, goarch, comment)
 
-	const ghQuery = `mutation($id:ID!,$body:String!){addDiscussionComment(input:{discussionId:$id,body:$body}){comment{id}}}`
-	err := s.GhCmd(
-		"api", "graphql",
-		"-f", "query="+ghQuery,
-		"-f", "id="+DiscussionNodeID,
-		"-f", "body="+body,
-	)
+	_, err := s.Post(version, rating, goos, goarch, comment)
 	if err == nil {
-		// gh CLI succeeded — comment posted to GitHub Discussion
+		// gh CLI succeeded — feedback thread opened
 		return nil
 	}
 
@@ -119,4 +131,39 @@ func (s *Sender) Send(version string, rating int, goos, goarch, comment string) 
 		_ = clipErr
 	}
 	return nil
+}
+
+// ghWaitDelay is how long ghOutput waits for gh's output pipes once gh
+// was killed (a child of gh may hold them open).
+const ghWaitDelay = 2 * time.Second
+
+// ghOutput runs gh and returns its stdout, also when gh exits non-zero
+// (GraphQL errors arrive on stdout); the error carries gh's first stderr
+// line. gh is killed when ctx is done, and WaitDelay bounds the wait for
+// its output pipes after that, so the call returns soon after ctx is done.
+func ghOutput(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.WaitDelay = ghWaitDelay
+	out, err := cmd.Output()
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return out, fmt.Errorf("%w (%v)", ctxErr, err)
+		}
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		if msg := strings.TrimSpace(string(ee.Stderr)); msg != "" {
+			err = fmt.Errorf("%w: %s", err, firstLine(msg))
+		}
+	}
+	return out, err
+}
+
+// firstLine returns s up to its first line break, so a gh error stays one
+// line in the TUI.
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }

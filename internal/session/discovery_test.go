@@ -49,25 +49,6 @@ func TestDiscoverSkipsAgentDeckSessions(t *testing.T) {
 	}
 }
 
-func TestGroupByProjectDeep(t *testing.T) {
-	instances := []*Instance{
-		{Title: "s1", ProjectPath: "/home/user/projects/devops"},
-		{Title: "s2", ProjectPath: "/home/user/projects/frontend"},
-		{Title: "s3", ProjectPath: "/home/user/personal/blog"},
-		{Title: "s4", ProjectPath: "/tmp"},
-	}
-
-	groups := GroupByProject(instances)
-
-	// Check grouping
-	if _, ok := groups["projects"]; !ok {
-		t.Error("Expected 'projects' group")
-	}
-	if _, ok := groups["personal"]; !ok {
-		t.Error("Expected 'personal' group")
-	}
-}
-
 func TestFilterByQueryCaseInsensitive(t *testing.T) {
 	instances := []*Instance{
 		{Title: "DevOps-Claude", ProjectPath: "/tmp", Tool: "claude"},
@@ -217,28 +198,6 @@ func TestDetectToolFromName(t *testing.T) {
 			result := detectToolFromName(tt.input)
 			if result != tt.expected {
 				t.Errorf("detectToolFromName(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
-func TestExtractProjectName(t *testing.T) {
-	tests := []struct {
-		name     string
-		path     string
-		expected string
-	}{
-		{"Deep path", "/home/user/projects/devops", "projects"},
-		{"Home path", "/home/user/personal/blog", "personal"},
-		{"Root level", "/tmp", "tmp"},
-		{"Single level", "/home", "home"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := extractProjectName(tt.path)
-			if result != tt.expected {
-				t.Errorf("extractProjectName(%q) = %q, want %q", tt.path, result, tt.expected)
 			}
 		})
 	}

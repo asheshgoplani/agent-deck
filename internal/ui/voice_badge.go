@@ -85,7 +85,7 @@ func (h *Home) voiceForLocal(inst *session.Instance) *voicestate.State {
 // remoteName is the one holding the mic, else nil.
 func (h *Home) voiceForRemote(remoteName, id string) *voicestate.State {
 	st := h.voiceState
-	if st == nil || st.Target.Remote == "" || st.Target.SessionID == "" || remoteName != st.Target.Remote || id != st.Target.SessionID {
+	if st == nil || st.Target.Remote == "" || st.Target.SessionID == "" || !strings.EqualFold(remoteName, st.Target.Remote) || id != st.Target.SessionID {
 		return nil
 	}
 	h.remoteSessionsMu.RLock()
@@ -120,7 +120,7 @@ func (h *Home) voiceInLocalGroup(groupPath string) bool {
 // and, for a sub-group header (groupPath != ""), inside that group.
 func (h *Home) voiceInRemoteGroup(remoteName, groupPath string) bool {
 	st := h.voiceState
-	if st == nil || st.Target.Remote != remoteName || st.Target.SessionID == "" {
+	if st == nil || st.Target.Remote == "" || !strings.EqualFold(st.Target.Remote, remoteName) || st.Target.SessionID == "" {
 		return false
 	}
 	h.remoteSessionsMu.RLock()

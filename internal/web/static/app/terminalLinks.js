@@ -18,6 +18,9 @@
 // when the app captures the mouse; see installModifierClickLinks.
 import { trustedDomainsSignal, confirmLinkOpenSignal, fileLinkRootsSignal, fileLinkHostSignal } from './state.js'
 import { addToast } from './toasts.js'
+import { UNSAFE_LINK_CHARS, hasUnsafeLinkChars, escapeUnsafeLinkChars } from './linkSafety.js'
+
+export { UNSAFE_LINK_CHARS, hasUnsafeLinkChars, escapeUnsafeLinkChars }
 
 // Reduces one allowlist entry to a comparable lowercase host, mirroring
 // session.NormalizeTrustedDomains in Go. '' means "unusable, ignore it".
@@ -41,7 +44,7 @@ export function normalizeTrustedDomain(entry) {
     if (colon >= 0 && !s.slice(colon + 1).includes(':')) s = s.slice(0, colon)
   }
   if (s.endsWith('.')) s = s.slice(0, -1)
-  if (!s || /[\s*]/.test(s)) return ''
+  if (!s || /[\s*]/.test(s) || hasUnsafeLinkChars(s)) return ''
   // A wildcard needs a base with a dot, else `*.example` would allow every
   // single-label host on the network.
   if (wildcard) return s.includes('.') ? '*.' + s : ''
@@ -73,6 +76,7 @@ function hostOf(url) {
 // Host-only match: exact (case- and port-insensitive), or a `*.base` entry
 // matching strictly deeper subdomains of `base`.
 export function isTrustedLinkTarget(url, trustedDomains) {
+  if (hasUnsafeLinkChars(url)) return false
   const host = hostOf(url)
   if (!host) return false
   for (const raw of Array.isArray(trustedDomains) ? trustedDomains : []) {
@@ -97,8 +101,8 @@ export function shouldConfirmLinkOpen(url, options = {}) {
 
 // Characters a copied path must not carry decoded: C0 and C1 controls and
 // the U+2028/U+2029 line separators (a newline would add a shell line), and
-// bidi overrides (they can make a path read differently from what it is).
-const UNSAFE_PATH_CHARS = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
+// bidi overrides/marks (they can make a path read differently from what it is).
+const UNSAFE_PATH_CHARS = /[\p{Cc}\u061c\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
 
 function parseFileLink(url) {
   let parsed
@@ -114,6 +118,7 @@ function parseFileLink(url) {
 // unparseable URL. A path that would decode to unsafe characters stays
 // percent-encoded, so a pasted path can't smuggle in a second shell line.
 export function localFilePath(url) {
+  if (hasUnsafeLinkChars(url)) return ''
   const parsed = parseFileLink(url)
   if (!parsed) return ''
   let path = parsed.pathname
@@ -141,10 +146,17 @@ function clip(text, max = 200) {
   return text.length > max ? text.slice(0, max) + '…' : text
 }
 
+function refuseUnsafeLink(url) {
+  addToast(`Refused link with unsafe control or bidi characters: ${clip(escapeUnsafeLinkChars(url))}`, 'info')
+  return false
+}
+
 // Default for a file:// link: copy the path where the clipboard API exists
 // (secure origins only) and tell the user, instead of a tab that stays blank.
 function reportFileLink(path, host, win) {
-  const shown = clip(path) + (host ? ` (on ${host})` : '')
+  const safePath = escapeUnsafeLinkChars(path)
+  const safeHost = host ? escapeUnsafeLinkChars(host) : ''
+  const shown = clip(safePath) + (safeHost ? ` (on ${safeHost})` : '')
   const clipboard = win && win.navigator && win.navigator.clipboard
   if (clipboard && clipboard.writeText) {
     clipboard.writeText(path).then(
@@ -209,6 +221,9 @@ function navigateNewWindow(win, url) {
 export function openTerminalLink(url, options = {}, env = {}) {
   const win = env.win || (typeof window !== 'undefined' ? window : undefined)
   if (!win) return false
+  if (hasUnsafeLinkChars(url)) {
+    return refuseUnsafeLink(url)
+  }
   const filePath = localFilePath(url)
   if (filePath) {
     // Under a configured root the deck serves it; no confirm, the roots are
@@ -225,6 +240,8 @@ export function openTerminalLink(url, options = {}, env = {}) {
   // The handler sets allowNonHttpProtocols so file:// links exist at all, which
   // also lets other schemes through. Only http(s) navigates: a javascript: URL
   // would run in the blank window, which shares the deck's origin.
+  // `url` already passed hasUnsafeLinkChars above, so it carries no raw
+  // control or bidi characters here.
   if (!isWebLink(url)) {
     addToast(`Only http(s) and file links open from the web terminal: ${clip(String(url))}`, 'info')
     return false
@@ -256,13 +273,139 @@ export function createTerminalLinkHandler(env = {}) {
     allowNonHttpProtocols: true,
     hoveredLink: '',
     activate(_event, text) {
+      if (hasUnsafeLinkChars(text)) {
+        refuseUnsafeLink(text)
+        return
+      }
       open(text)
     },
     hover(_event, text) {
-      this.hoveredLink = text
+      this.hoveredLink = hasUnsafeLinkChars(text) ? '' : text
     },
     leave(_event, text) {
       if (this.hoveredLink === text) this.hoveredLink = ''
+    },
+  }
+}
+
+// Issue #3475: xterm's linkHandler only sees OSC 8 hyperlinks, so a bare URL a
+// session prints (Claude Code writes bare URLs in replies) was not clickable.
+// createPlainUrlLinkProvider finds plain http(s) and file URLs in the buffer
+// and hands them to the same handler as OSC 8 links, so the same
+// openTerminalLink policy applies: confirm unless trusted for http(s), and
+// file links open only under `[web] file_link_roots` through GET /api/files
+// (else the path is copied). Only these three schemes are ever matched, so
+// pane output can't make a javascript: or data: link out of plain text.
+// Percent-encoded characters (%20) are part of the match; a raw space ends it.
+const PLAIN_URL_RE = /(?<![\w.+-])(?:https?|file):\/\/[^\s"'<>`{}|\\^\x00-\x1f\x7f]+/giu
+// ASCII sentence punctuation plus the full-width forms (CJK prose).
+const TRAILING_PUNCT = '.,:;!?*。、，．：；！？'
+const SCHEME_RE = /^(?:https?|file):\/\//i
+
+// Drops what usually follows a URL in prose rather than belonging to it:
+// sentence punctuation and a closing bracket with no opener in the URL.
+// Brackets are counted once and the end moves by index, so a long run of
+// trailing punctuation costs linear time on hover.
+function trimUrl(url) {
+  const open = { ')': 0, ']': 0 }
+  const close = { ')': 0, ']': 0 }
+  for (const c of url) {
+    if (c === '(') open[')']++
+    else if (c === '[') open[']']++
+    else if (c === ')' || c === ']') close[c]++
+  }
+  let end = url.length
+  while (end > 0) {
+    const last = url[end - 1]
+    if (TRAILING_PUNCT.includes(last)) {
+      end--
+    } else if ((last === ')' || last === ']') && open[last] < close[last]) {
+      close[last]--
+      end--
+    } else {
+      break
+    }
+  }
+  return url.slice(0, end)
+}
+
+// Plain http(s) and file URLs in text, as { start, end, url } with end
+// exclusive (UTF-16 offsets).
+export function findPlainUrls(text) {
+  const out = []
+  for (const m of String(text).matchAll(PLAIN_URL_RE)) {
+    const url = trimUrl(m[0])
+    // Nothing left past the scheme: not a link.
+    if (url.replace(SCHEME_RE, '') === '') continue
+    out.push({ start: m.index, end: m.index + url.length, url })
+  }
+  return out
+}
+
+// A soft-wrapped line is followed across at most this many rows each way, so
+// a hover over a huge wrapped blob stays cheap.
+const MAX_WRAP_ROWS = 32
+
+// The text of the logical line holding buffer row y (0-based), plus the cell
+// each UTF-16 unit came from, so a match maps back to buffer coordinates.
+function logicalLine(buffer, y) {
+  let top = y
+  while (top > 0 && y - top < MAX_WRAP_ROWS) {
+    const line = buffer.getLine(top)
+    if (!line || !line.isWrapped) break
+    top--
+  }
+  let bottom = y
+  while (bottom - y < MAX_WRAP_ROWS) {
+    const next = buffer.getLine(bottom + 1)
+    if (!next || !next.isWrapped) break
+    bottom++
+  }
+  let text = ''
+  const cells = []
+  for (let row = top; row <= bottom; row++) {
+    const line = buffer.getLine(row)
+    if (!line) break
+    for (let x = 0; x < line.length; x++) {
+      const cell = line.getCell(x)
+      if (!cell) break
+      const width = cell.getWidth()
+      // The trailing half of a wide character carries no text of its own.
+      if (width === 0) continue
+      const chars = cell.getChars() || ' '
+      for (let i = 0; i < chars.length; i++) cells.push({ x, y: row, width })
+      text += chars
+    }
+  }
+  return { text, cells }
+}
+
+// The xterm ILinkProvider for plain-text URLs. Activation, hover and leave go
+// through `handler` (createTerminalLinkHandler), so the open policy and the
+// Cmd-click path (#2675, which reads handler.hoveredLink) match OSC 8 links.
+export function createPlainUrlLinkProvider(terminal, handler) {
+  return {
+    provideLinks(bufferLineNumber, callback) {
+      const y = bufferLineNumber - 1
+      const buffer = terminal.buffer.active
+      const { text, cells } = logicalLine(buffer, y)
+      const links = []
+      for (const m of findPlainUrls(text)) {
+        const first = cells[m.start]
+        const last = cells[m.end - 1]
+        if (!first || !last || first.y > y || last.y < y) continue
+        links.push({
+          range: {
+            start: { x: first.x + 1, y: first.y + 1 },
+            end: { x: last.x + last.width, y: last.y + 1 },
+          },
+          text: m.url,
+          activate: (event, linkText) => handler.activate(event, linkText),
+          hover: (event, linkText) => { if (handler.hover) handler.hover(event, linkText) },
+          leave: (event, linkText) => { if (handler.leave) handler.leave(event, linkText) },
+        })
+      }
+      callback(links.length ? links : undefined)
     },
   }
 }

@@ -7,10 +7,11 @@ import (
 )
 
 // agentDeckSessionEnv returns the AGENTDECK_* NAME=value pairs (raw,
-// unquoted) that tell a spawned process which session it runs in. It is the
-// one builder for these names: a plain shell session gets them at launch
-// (interactiveShellEnv, #2817), every other tool gets them on its command line
-// (agentDeckEnvAssignments / agentDeckEnvExports).
+// unquoted) that tell a spawned process which session it runs in. A plain
+// shell session gets them at launch (interactiveShellEnv, #2817), and the
+// builders using agentDeckEnvAssignments / agentDeckEnvExports put them on
+// their command lines (Claude, Pi, omp, Antigravity and fork still format
+// AGENTDECK_INSTANCE_ID and AGENTDECK_PROFILE directly).
 //
 // They must reach the process when it starts. Setting them on the tmux
 // session after the pane has started (SetEnvironment, ensureProfileEnv) only
@@ -39,11 +40,13 @@ func (i *Instance) agentDeckSessionEnvForTool(tool string) []string {
 
 // quotedEnvPairs renders NAME=value pairs as NAME='value' words. Every value
 // is shell-quoted: the title is user-editable and the id comes from stored
-// state, so either could carry $(...), backticks or quotes.
+// state, so either could carry $(...), backticks or quotes. Embedded NUL bytes
+// are stripped because POSIX argv and environment strings cannot hold them.
 func quotedEnvPairs(pairs []string) string {
 	words := make([]string, 0, len(pairs))
 	for _, kv := range pairs {
 		name, value, _ := strings.Cut(kv, "=")
+		value = strings.ReplaceAll(value, "\x00", "")
 		words = append(words, name+"="+shellescape.Quote(value))
 	}
 	return strings.Join(words, " ")
