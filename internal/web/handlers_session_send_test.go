@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -661,5 +662,61 @@ func TestSessionSendRetryReturnsLandedRowID(t *testing.T) {
 	}
 	if len(env.workers) != 1 || len(env.records(t)) != 1 {
 		t.Fatal("retry restarted delivery")
+	}
+}
+
+func TestSessionSendPostCountsAsTheStatusWorkerStart(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true, ChatSend: true}, true)
+	now := time.Now()
+	chatStatusNow = func() time.Time { return now }
+	if rr := env.do(sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"}); rr.Code != http.StatusAccepted {
+		t.Fatalf("send: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	read := func() {
+		t.Helper()
+		if rr := env.do(sendTestRequest{method: http.MethodGet, path: "/api/sessions/" + env.id + "/send-status"}); rr.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+		}
+	}
+	read()
+	if len(env.workers) != 1 {
+		t.Fatalf("workers=%v want only the POST's start", env.workers)
+	}
+	now = now.Add(statusWorkerInterval)
+	read()
+	if len(env.workers) != 2 {
+		t.Fatalf("workers=%v want a status start once the window passed", env.workers)
+	}
+}
+
+func TestStatusWorkerStartsDropsPassedWindows(t *testing.T) {
+	srv := NewServer(Config{ListenAddr: "127.0.0.1:0"})
+	now := time.Now()
+	for i := range 50 {
+		srv.allowStatusWorkerStart(fmt.Sprintf("_test/session-%d", i), now)
+	}
+	srv.allowStatusWorkerStart("_test/later", now.Add(statusWorkerInterval))
+	srv.statusWorkerMu.Lock()
+	defer srv.statusWorkerMu.Unlock()
+	if len(srv.statusWorkerStarts) != 1 {
+		t.Fatalf("statusWorkerStarts has %d entries, want only the session started last", len(srv.statusWorkerStarts))
+	}
+}
+
+// The web route and the `session send` child the queue worker runs must
+// agree on what is empty: text the route accepts is never one the child
+// refuses as "message is empty".
+func TestHasPrintableCharTextIsNotEmptyAfterTrim(t *testing.T) {
+	parts := []string{" ", "\t", "\n", "\r", "\x1b", "\x1b[0m", "\x1b[201~", "\x01", "​", " ", "　", "a", "é", "中", "!", "\x7f"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for range 5000 {
+		var b strings.Builder
+		for range 1 + rng.IntN(6) {
+			b.WriteString(parts[rng.IntN(len(parts))])
+		}
+		text := b.String()
+		if hasPrintableChar(text) && strings.TrimSpace(text) == "" {
+			t.Fatalf("hasPrintableChar(%q) is true but the worker would trim it to empty", text)
+		}
 	}
 }
