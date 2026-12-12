@@ -146,7 +146,7 @@ func (lk *rowsLookup) resolve(ref string) (*rowsTarget, error) {
 	for _, match := range []func(*session.Instance) bool{
 		func(i *session.Instance) bool { return i.ID == ref },
 		func(i *session.Instance) bool {
-			return ref != "" && (i.ClaudeSessionID == ref || i.CodexSessionID == ref || i.PiSessionID == ref)
+			return ref != "" && (i.ClaudeSessionID == ref || i.CodexSessionID == ref || i.PiSessionID == ref || i.DevinSessionID == ref)
 		},
 	} {
 		for _, i := range instances {

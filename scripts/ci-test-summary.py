@@ -139,9 +139,21 @@ def render(final, ever_failed, module, known):
         out.append("Failed at least once but passed on rerun (flake candidates):")
         out.append("")
         for pkg, test in recovered:
-            out.append("- `%s` `%s`" % (relative_package(pkg, module), test))
+            rel = relative_package(pkg, module)
+            status = "known flake" if is_known_flaky(known, rel, test) else "unlisted flake"
+            out.append("- `%s` `%s` (%s)" % (rel, test, status))
     out.append("")
     return "\n".join(out)
+
+
+def unlisted_recovered(final, ever_failed, module, known):
+    recovered = sorted(k for k in ever_failed if final.get(k) == "pass" and k[1])
+    out = []
+    for pkg, test in recovered:
+        rel = relative_package(pkg, module)
+        if not is_known_flaky(known, rel, test):
+            out.append((rel, test))
+    return out
 
 
 def write_summary(text):
@@ -158,6 +170,10 @@ def main(argv):
     ap.add_argument("--json", default="test-output.json")
     ap.add_argument("--known-flaky", default="tests/known-flaky.txt")
     ap.add_argument("--go-mod", default="go.mod")
+    ap.add_argument("--annotate", action="store_true",
+                    help="emit GitHub Actions ::warning:: annotations for recovered flakes not in tests/known-flaky.txt")
+    ap.add_argument("--fail-on-unlisted-recovered", action="store_true",
+                    help="exit 1 when any test failed and passed on rerun without an entry in tests/known-flaky.txt")
     args = ap.parse_args(argv)
 
     if not os.path.isfile(args.json):
@@ -167,9 +183,21 @@ def main(argv):
 
     events = read_events(args.json)
     final, ever_failed = collect(events)
-    text = render(final, ever_failed, read_module_path(args.go_mod),
-                  load_known_flaky(args.known_flaky))
+    module = read_module_path(args.go_mod)
+    known = load_known_flaky(args.known_flaky)
+    text = render(final, ever_failed, module, known)
     write_summary(text)
+    unlisted = unlisted_recovered(final, ever_failed, module, known)
+    if args.annotate:
+        for rel, test in unlisted:
+            top = test.split("/", 1)[0]
+            sys.stdout.write(
+                "::warning title=Unlisted flaky test::%s %s failed then passed on rerun; "
+                "file an issue and add `%s %s` to tests/known-flaky.txt (repro: go test %s -run '%s' -race -count=10)\n"
+                % (rel, test, rel.lstrip("./") or ".", top, rel, run_regex(test))
+            )
+    if args.fail_on_unlisted_recovered and unlisted:
+        return 1
     return 0
 
 

@@ -76,11 +76,11 @@ egress surfaces from sending a transcript off a recall-off box by default.
 `--v1` and ids only the index knows (`#n`, card ids) need
 `[recall] enabled = true` everywhere (exit 2 otherwise). `<session>` resolves,
 without touching recall.db, as a deck session id,
-a Claude, Codex or Pi conversation id bound to a deck session, a deck title
+a Claude, Codex, Pi or Devin conversation id bound to a deck session, a deck title
 or id prefix, or a conversation id whose file exists under any Claude config
 dir or Codex home. Only then is the index asked (`#n`, card ids, other
 harnesses). The native file is parsed directly, so a session whose source the
-sweep deferred answers at once. Claude Code, Codex and Pi are read and
+sweep deferred answers at once. Claude Code, Codex, Pi and Devin are read and
 streamed directly; Gemini, OpenCode and Hermes come from the index as v1
 turns mapped onto rows (`source: "index"`) and are streamed with `--v1`.
 
@@ -92,6 +92,16 @@ instead, and says which when the index has nothing either. Rows follow the
 file in order, so a Pi session branched with `/tree` shows every branch; a
 `branch_summary` record becomes a `system` row titled "Branch summary" where
 the branch was left. Following only the active branch is not done yet.
+
+A Devin deck session is read from Devin's own store,
+`~/.local/share/devin/cli/sessions.db` (read-only), under the session id the
+deck session recorded; with none recorded yet it has no native transcript.
+Devin keeps the conversation as a tree of messages: rows follow the live
+branch (`sessions.main_chain_id` back to its root), so rewound branches are
+left out, and after a compaction the timeline starts at the summary. A
+cursor is a position on that branch, so a compaction or a rewind answers
+`resync_required`. Tool rows take Devin's own titles and edit line counts
+from `tool_call_state`.
 
 Timeline:
 
@@ -199,7 +209,7 @@ has no `before_cursor`, so paging stops. A `through_cursor` can also bootstrap
 an older-history read from that snapshot's end. Appended records do not move
 the historical snapshot; rewritten, truncated or moved sources require resync.
 `--before` requires a positive limit, cannot combine with `--since`, `--tail`,
-`--agent` or `--v1`, and is supported for directly read Claude, Codex and Pi transcripts.
+`--agent` or `--v1`, and is supported for directly read Claude, Codex, Pi and Devin transcripts.
 Older cores reject the unknown option, allowing clients to fall back to tail
 pagination. Pages transmit only the requested rows. The native parser still
 uses growing windows through the snapshot end to preserve later tool results

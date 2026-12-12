@@ -318,9 +318,35 @@ func LineDropsBody(r Record) bool {
 	return r.Done != "" && r.Summary != "" && text != "" && text != renderedBody(r.Summary)
 }
 
+// IsBlankRune reports whether r is Unicode whitespace or an invisible
+// zero-width / BOM format character (U+200B, U+200C, U+200D, U+FEFF, U+2060).
+func IsBlankRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\ufeff', '\u2060':
+		return true
+	}
+	return false
+}
+
+// TrimBlank trims leading and trailing Unicode whitespace and zero-width
+// characters (U+200B, U+200C, U+200D, U+FEFF, U+2060). Text consisting only of
+// whitespace and zero-width characters trims to "".
+func TrimBlank(s string) string {
+	return strings.TrimFunc(s, IsBlankRune)
+}
+
+// IsBlankText reports whether s contains only Unicode whitespace and
+// zero-width characters (U+200B, U+200C, U+200D, U+FEFF, U+2060).
+func IsBlankText(s string) bool {
+	return TrimBlank(s) == ""
+}
+
 // renderedBody is a body as Line renders it.
 func renderedBody(s string) string {
-	return strings.Join(strings.Fields(stripControl(s)), " ")
+	return TrimBlank(strings.Join(strings.Fields(stripControl(s)), " "))
 }
 
 // QuotedContextLine keeps both a Done summary and its body in hook context.

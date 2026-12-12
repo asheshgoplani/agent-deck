@@ -1397,7 +1397,7 @@ func (t *GroupTree) MoveSessionDown(inst *Instance) {
 
 	topLevel := topLevelSessionsByID(group.Sessions)
 	nested := rendersNested(inst, topLevel)
-	currentIdx, nextSiblingIdx := -1, -1
+	currentIdx, nextSiblingIdx, parentIdx := -1, -1, -1
 	for i, s := range group.Sessions {
 		if s.ID == inst.ID {
 			currentIdx = i
@@ -1405,6 +1405,9 @@ func (t *GroupTree) MoveSessionDown(inst *Instance) {
 		}
 		if currentIdx >= 0 && sameMoveTier(s, inst, topLevel) && nextSiblingIdx < 0 {
 			nextSiblingIdx = i
+		}
+		if nested && s.ID == inst.ParentSessionID {
+			parentIdx = i
 		}
 	}
 	if currentIdx < 0 {
@@ -1415,12 +1418,26 @@ func (t *GroupTree) MoveSessionDown(inst *Instance) {
 	case nextSiblingIdx >= 0:
 		group.Sessions[currentIdx], group.Sessions[nextSiblingIdx] = group.Sessions[nextSiblingIdx], group.Sessions[currentIdx]
 	case nested:
-		// Promote sub-session to top-level. The slice entry already sits
-		// after the parent's other children, so just clearing the parent
-		// pointer is enough — the renderer will place it as a top-level
-		// peer immediately after the parent's block.
+		// Promote sub-session to top-level and place it right after the
+		// parent's contiguous children block so an interleaved orphan or
+		// top-level peer between parent and child is not skipped over.
+		parentID := inst.ParentSessionID
 		inst.ClearParent()
 		inst.ClearReportsTo() // issue #3165: a moved session reports to its new place
+		if parentIdx >= 0 {
+			s := group.Sessions[currentIdx]
+			group.Sessions = append(group.Sessions[:currentIdx], group.Sessions[currentIdx+1:]...)
+			if parentIdx > currentIdx {
+				parentIdx--
+			}
+			insertIdx := parentIdx + 1
+			for insertIdx < len(group.Sessions) &&
+				group.Sessions[insertIdx].ParentSessionID == parentID &&
+				rendersNested(group.Sessions[insertIdx], topLevel) {
+				insertIdx++
+			}
+			group.Sessions = append(group.Sessions[:insertIdx], append([]*Instance{s}, group.Sessions[insertIdx:]...)...)
+		}
 	default:
 		return
 	}

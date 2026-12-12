@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/asheshgoplani/agent-deck/internal/comms"
 )
 
 // Prompt-time inbox delivery (issue #2469, design principle 2). The wake
@@ -238,7 +240,7 @@ func DigestNudgeMessage(records, children int) string {
 
 func firstLine(text string) string {
 	for _, raw := range strings.Split(text, "\n") {
-		if line := strings.TrimSpace(raw); line != "" {
+		if line := comms.TrimBlank(raw); line != "" {
 			return line
 		}
 	}

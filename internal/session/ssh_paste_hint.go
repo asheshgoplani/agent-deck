@@ -31,9 +31,11 @@ type SSHPasteHint struct {
 	pane      func() string
 	notice    func(string)
 
+	noticeMu sync.Mutex // serializes Stop() with an in-flight notice call
 	mu       sync.Mutex
 	checking bool
 	shown    bool
+	stopped  bool
 }
 
 // NewSSHPasteHint returns the hint for one attach of a tool's session; nil
@@ -52,6 +54,20 @@ func newSSHPasteHint(getenv func(string) string, readImage func() clipboardRead,
 	return &SSHPasteHint{agent: agent, readImage: readImage, pane: pane, notice: notice}
 }
 
+// Stop prevents any in-flight or future check from delivering a notice after
+// this attach has ended, serializing with any notice call already in flight so
+// nothing can leak onto the next attach's global notice sink after Stop returns.
+func (h *SSHPasteHint) Stop() {
+	if h == nil {
+		return
+	}
+	h.noticeMu.Lock()
+	defer h.noticeMu.Unlock()
+	h.mu.Lock()
+	h.stopped = true
+	h.mu.Unlock()
+}
+
 // CtrlV is called after a lone Ctrl+V was forwarded. It never waits: the
 // clipboard and pane are read on their own goroutine.
 func (h *SSHPasteHint) CtrlV() {
@@ -60,7 +76,7 @@ func (h *SSHPasteHint) CtrlV() {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.checking || h.shown {
+	if h.stopped || h.checking || h.shown {
 		return
 	}
 	h.checking = true
@@ -80,6 +96,14 @@ func (h *SSHPasteHint) check() {
 	}
 	if !tmux.AgentComposerVisible(h.agent, h.pane()) {
 		return // an editor, a shell or a dialog: Ctrl+V was not an image paste
+	}
+	h.noticeMu.Lock()
+	defer h.noticeMu.Unlock()
+	h.mu.Lock()
+	stopped := h.stopped
+	h.mu.Unlock()
+	if stopped {
+		return
 	}
 	h.notice(sshPasteHintNotice())
 	shown = true

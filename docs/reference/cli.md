@@ -2696,7 +2696,7 @@ Usage: agent-deck open <file|url> [--session <id|title>] [--json] [--browser-pro
   -browser-profile string
     	Browser panel profile in the app (optional; letters, digits, '.', '_', '-', at most 64, no leading '.')
   -json
-    	print one JSON object: {status, where, session, title, path, url, page_id, page_title, name, kind, phone, elapsed_ms}
+    	print one JSON object: {status, where, session, title, path, url, page_id, page_title, name, kind, phone, client, host, elapsed_ms}
   -last
     	open the newest page this session opened again (exit 2 when it has none)
   -list
@@ -4887,7 +4887,7 @@ Options:
   -stream-tool-budget int
     	Tool-event budget for text flush in --stream mode (default 3)
   -timeout duration
-    	Max time to wait for the agent to become ready; with --wait/--stream, one budget for the whole call: readiness, the message's turn starting and finishing, and its reply being read (default 10m0s)
+    	Max time to wait for the agent to become ready; with --wait/--stream, one budget for readiness, the message's turn starting and finishing, and its reply being read (separate from --defer-if-busy/--defer-timeout) (default 10m0s)
   -wait
     	Block until agent finishes processing, then print output (Claude socket waits share --timeout between observing a fresh turn and its completed reply; returns immediately with wait_outcome=unverified_busy_target/unverified_busy_probe_failed if the target could not be shown idle)
 

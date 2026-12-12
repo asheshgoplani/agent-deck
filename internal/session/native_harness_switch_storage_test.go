@@ -498,3 +498,54 @@ func TestCommitNativeHarnessSwitch_WriteFailureLeavesRecoverableExactMutation(t 
 	require.NoError(t, err)
 	require.Equal(t, "spare", got[0].Account)
 }
+
+func TestNativeSwitchBeforeLegacyCommandSave(t *testing.T) {
+	const sid = "11111111-2222-3333-4444-555555555555"
+	for _, edit := range []string{"", "exec claude --resume " + sid, "claude --other"} {
+		t.Run("edit="+edit, func(t *testing.T) {
+			storage := newTestStorage(t)
+			base := &Instance{ID: "legacy", Title: "source", ProjectPath: t.TempDir(), Tool: "claude",
+				Command: "exec claude --session-id " + sid, Account: "personal", ClaudeSessionID: sid, Status: StatusWaiting}
+			require.NoError(t, storage.Save([]*Instance{base}))
+			loaded, err := storage.Load()
+			require.NoError(t, err)
+			require.Len(t, loaded, 1)
+			inst := loaded[0]
+			require.Equal(t, "claude", inst.Command)
+			result := nativeHarnessCommitResult(inst, "spare")
+			inst.Account = "spare"
+			if edit != "" {
+				_, err := storage.db.DB().Exec("UPDATE instances SET command = ? WHERE id = ?", edit, inst.ID)
+				require.NoError(t, err)
+				require.ErrorContains(t, storage.CommitNativeHarnessSwitch(inst, result), "source identity conflict")
+				rows, err := storage.GetDB().LoadInstances()
+				require.NoError(t, err)
+				require.Equal(t, edit, rows[0].Command)
+				require.Equal(t, "personal", rows[0].Account)
+				return
+			}
+			require.NoError(t, storage.CommitNativeHarnessSwitch(inst, result))
+			rows, err := storage.GetDB().LoadInstances()
+			require.NoError(t, err)
+			require.Equal(t, "spare", rows[0].Account)
+			require.Equal(t, "claude", rows[0].Command)
+			require.True(t, instanceSnapshotMatchesNativeTarget(inst, result.nativeTarget))
+		})
+	}
+}
+
+func TestCrossHarnessSwitchBeforeLegacyCommandSave(t *testing.T) {
+	storage := newTestStorage(t)
+	const sid = "11111111-2222-3333-4444-555555555555"
+	source := &Instance{ID: "legacy", Title: "source", ProjectPath: t.TempDir(), Tool: "claude",
+		Command: "exec claude --resume " + sid, ClaudeSessionID: sid, Status: StatusWaiting}
+	target := &Instance{ID: "pending", Title: "target", ProjectPath: source.ProjectPath, Tool: "codex",
+		Command: "codex", Status: StatusWaiting, ArchivedAt: time.Now()}
+	require.NoError(t, storage.Save([]*Instance{source}))
+	loaded, err := storage.Load()
+	require.NoError(t, err)
+	require.Len(t, loaded, 1)
+	require.Equal(t, "claude", loaded[0].Command)
+	require.NoError(t, storage.Save([]*Instance{target}))
+	require.NoError(t, storage.FinalizeCrossHarnessSupersession(loaded[0], target))
+}
