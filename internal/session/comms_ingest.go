@@ -463,7 +463,7 @@ func commsHeldSendReplyTo(inst *Instance, facts TurnFacts, classified bool) (str
 // question are read from the spooled text (capped at commsSpoolTextBytes,
 // which keeps the end of any ordinary reply).
 func commsTurnFacts(inst *Instance, e CommsSpoolEntry, prompt CommsSpoolEntry) (TurnFacts, bool) {
-	text := strings.TrimSpace(e.Text)
+	text := comms.TrimBlank(e.Text)
 	if IsClaudeCompatible(inst.Tool) && e.Harness != "pi" { // a pi run's turn is not in the Claude transcript
 		path := e.TranscriptPath
 		if path == "" {

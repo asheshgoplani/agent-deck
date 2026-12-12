@@ -91,6 +91,18 @@ func writeFileBundle(out io.Writer, target string, maxBytes int64) error {
 		return err
 	}
 	selected := entries
+	if page != "" {
+		foundPage := false
+		for _, entry := range entries {
+			if entry.name == page && !entry.info.IsDir() {
+				foundPage = true
+				break
+			}
+		}
+		if !foundPage {
+			return fmt.Errorf("bundle page missing: %s", page)
+		}
+	}
 	if total := bundleArchiveSize(entries); total > maxBytes {
 		if page == "" {
 			return bundleTooLargeError(target, total, maxBytes, entries, "; open one page file in it to bundle only what that page uses")
@@ -205,6 +217,9 @@ func selectPageEntries(root *os.Root, page string, entries []bundleEntry, maxByt
 	for i, entry := range entries {
 		index[entry.name] = i
 	}
+	if i, ok := index[page]; !ok || entries[i].info.IsDir() {
+		return nil, fmt.Errorf("bundle page missing: %s", page)
+	}
 	keep := make([]bool, len(entries))
 	total := int64(tarTrailerBytes)
 	add := func(i int) {
@@ -280,11 +295,18 @@ func selectPageEntries(root *os.Root, page string, entries []bundleEntry, maxByt
 }
 
 func readBundleFile(root *os.Root, entry bundleEntry) ([]byte, error) {
-	file, err := root.Open(entry.name)
+	file, err := openBundleFileNoBlock(root, entry.name)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || !os.SameFile(entry.info, opened) {
+		return nil, fmt.Errorf("bundle file changed during read: %s", entry.name)
+	}
 	return io.ReadAll(io.LimitReader(file, entry.info.Size()))
 }
 
@@ -326,9 +348,10 @@ func writeBundleEntry(root *os.Root, archive *tar.Writer, entry bundleEntry) err
 	if entry.info.IsDir() {
 		return nil
 	}
-	// Root.Open enforces containment even if an entry is replaced by a symlink
-	// after Lstat. SameFile additionally rejects replacement within the root.
-	file, err := root.Open(entry.name)
+	// Root.OpenFile with O_NONBLOCK enforces containment and avoids hanging on
+	// a FIFO swap after Lstat. SameFile additionally rejects replacement within
+	// the root.
+	file, err := openBundleFileNoBlock(root, entry.name)
 	if err != nil {
 		return err
 	}

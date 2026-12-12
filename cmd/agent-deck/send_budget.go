@@ -28,7 +28,7 @@ var budgetForSend = session.WakeBudget
 
 // budgetRefusal is the error text of a refused send or wake.
 func budgetRefusal(title string, r costs.BudgetResult) string {
-	return fmt.Sprintf("budget exceeded: %s; nothing was sent to '%s'. Raise or remove the limit under [costs.budgets] in config.toml, or pass --ignore-budget", r.Describe(), title)
+	return session.BudgetRefusal(title, r) + ", or pass --ignore-budget"
 }
 
 // budgetRefusalData is the --json detail of a refusal. resets_at is when

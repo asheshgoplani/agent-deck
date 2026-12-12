@@ -151,7 +151,9 @@ def test_codex_timeout_without_exact_receipt_fails_closed():
     with mock.patch("bridge.run_cli", return_value=_completed(1, stdout=payload)):
         assert send_to_conductor(
             "conductor-codex", "hi", profile="work", wait_for_reply=True,
-        ) == (False, "", False)
+            claim_late_reply=True,
+        ) == (False, "", bridge._WAIT_SEND_UNCONFIRMED)
+    assert not bridge._wait_send_reservations
 
 
 def test_wait_success_returns_output():

@@ -27,6 +27,12 @@ func UnarchiveAround(inst *Instance, verb string, persist func(*Instance) error,
 	inst.SetArchivedAtThreadSafe(time.Time{})
 	if err := persist(inst); err != nil {
 		inst.SetArchivedAtThreadSafe(archivedAt)
+		// SetArchived updates the row before touching metadata; if the touch
+		// failed, attempt to write the restored archive timestamp back so the
+		// row is not left unarchived without starting.
+		if rollbackErr := persist(inst); rollbackErr != nil {
+			return false, fmt.Errorf("failed to unarchive session before %s: %w; restoring archive state failed: %v", verb, err, rollbackErr)
+		}
 		return false, fmt.Errorf("failed to unarchive session before %s: %w", verb, err)
 	}
 

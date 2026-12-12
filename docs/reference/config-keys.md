@@ -600,6 +600,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `watcher.max_silence_minutes` | `int` | triggers a health warning when no events received (default: 60) |
 | `web` | `WebSettings` | defines `agent-deck web` HTTP server settings. |
 | `web.allowed_hosts` | `[]string` | adds exact HTTP Host names for reverse proxies and Serve. An entry may include a port; no port allows any port on that host. |
+| `web.chat_send` | `*bool` | lets the web UI's Chat tab send messages to a local session through the send queue. nil (omitted) defaults to false. It is a separate switch from mutations_enabled, which must also be on. |
 | `web.confirm_link_open` | `*bool` | controls the web terminal's link-open confirm for hosts that are NOT on TrustedDomains. nil (omitted) defaults to true. Setting it false accepts the risk and opens every link directly. |
 | `web.file_link_roots` | `[]string` | lists directories whose files the web terminal may open through the deck when a file:// link points into them (issue #2676). `~` and $VARS expand. Empty (the default) keeps file links off: a click only copies the path. |
 | `web.mutations_enabled` | `*bool` | controls whether POST/PATCH/DELETE endpoints accept requests. nil (omitted) defaults to true. Forced off by --read-only. |

@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -58,5 +60,40 @@ func TestCodexHooksUninstallWithoutConfigSkipsLock(t *testing.T) {
 	}
 	if _, err := os.Stat(codexHome); !os.IsNotExist(err) {
 		t.Fatalf("no-op uninstall created the codex dir: %v", err)
+	}
+}
+
+// PR 2998 follow-up: the Codex writer lock retry loop must only retry lock
+// contention (EWOULDBLOCK/EAGAIN/EINTR) and break immediately on fatal flock
+// errors such as ENOLCK instead of burning the full 3 s budget.
+func TestAcquireCodexWriterLockStopsImmediatelyOnNonContentionError(t *testing.T) {
+	attempts := 0
+	start := time.Now()
+	locked := acquireCodexWriterLock(func() error {
+		attempts++
+		return syscall.ENOLCK
+	}, 3*time.Second, 10*time.Millisecond)
+	elapsed := time.Since(start)
+	if locked {
+		t.Fatal("acquireCodexWriterLock reported locked on ENOLCK")
+	}
+	if attempts != 1 {
+		t.Fatalf("attempts = %d on ENOLCK, want 1 (no retry on non-contention error)", attempts)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("elapsed = %v on ENOLCK, want immediate break", elapsed)
+	}
+
+	// Contention (EWOULDBLOCK) still retries until acquired.
+	attempts = 0
+	locked = acquireCodexWriterLock(func() error {
+		attempts++
+		if attempts < 3 {
+			return syscall.EWOULDBLOCK
+		}
+		return nil
+	}, time.Second, 5*time.Millisecond)
+	if !locked || attempts != 3 {
+		t.Fatalf("contention retry: locked=%v attempts=%d, want true, 3", locked, attempts)
 	}
 }

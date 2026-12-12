@@ -150,10 +150,11 @@ Run before pushing to catch budget regressions early:
 
 ```bash
 make build
+npm ci --prefix tests/lighthouse --ignore-scripts
 ./tests/lighthouse/budget-check.sh
 ```
 
-Prerequisites: Go 1.26.12, Node.js >= 18, Chrome/Chromium installed.
+Prerequisites: Go 1.26.12, Node.js >= 22.19, Chrome/Chromium installed.
 
 The script starts a test server on port 19999, runs `lhci collect` + `lhci assert`,
 and exits with the assertion result code.
@@ -165,6 +166,7 @@ asset pipeline updates):
 
 ```bash
 make build
+npm ci --prefix tests/lighthouse --ignore-scripts
 ./tests/lighthouse/calibrate.sh
 ```
 
@@ -183,8 +185,9 @@ Review the output and update `.lighthouserc.json` accordingly. Then verify:
 
 ## Troubleshooting
 
-**"lhci: command not found"**: The scripts use `npx @lhci/cli@0.15.1` which
-downloads on first run. Ensure Node.js >= 18 and npx are in PATH.
+**Missing Lighthouse CI**. Both scripts use the same local CLI as CI. Run
+`npm ci --prefix tests/lighthouse --ignore-scripts` from the repository root
+after the Lighthouse lockfile changes.
 
 **"Server did not become ready"**: The Go binary must be built first (`make build`).
 Check that port 19999 (budget-check) or 19998 (calibrate) is not already in use.

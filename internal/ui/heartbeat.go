@@ -90,8 +90,10 @@ func (h *Home) startAttachedHeartbeat() {
 }
 
 // runAttachedHeartbeat calls attachedHeartbeatTick for every tick until
-// ctx ends. It runs on its own goroutine, never on the event loop.
+// ctx ends. It runs on its own goroutine, never on the event loop, and
+// joins any in-flight async update probe before returning.
 func (h *Home) runAttachedHeartbeat(ctx context.Context, ticks <-chan time.Time) {
+	defer h.attachUpdate.probeWG.Wait()
 	for {
 		select {
 		case <-ctx.Done():
