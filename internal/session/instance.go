@@ -962,6 +962,10 @@ type Instance struct {
 	// Gateway health cache for Hermes sessions (volatile, not persisted).
 	hermesGatewayCheckedAt time.Time
 	hermesGatewayOK        bool
+
+	// OpenCode 2 status poll cache (volatile, not persisted). A sweep reuses
+	// the last answer for openCodeAPIStatusTTL instead of two loopback GETs.
+	openCodeAPIMemo openCodeAPIStatusMemo
 }
 
 // newSpawnGenWatch bumps the generation and hands back both the new generation
@@ -2979,6 +2983,44 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 		i.releaseAuthHoldIfHealthyLocked()
 		i.statusSampledLive = true
 		return nil
+	}
+
+	// OpenCode 2: ask the service whether this session is working. A background
+	// shell stays a running job after the turn leaves session.active, which
+	// the pane reads as idle. A miss keeps the event stream and the pane.
+	// The poll itself is gated like OpenCodeSSETarget (local 2.x, and not
+	// disable_sse_status) and reuses its last answer for a few seconds.
+	if i.Tool == "opencode" && i.OpenCodePort == 0 && i.OpenCodeSessionID != "" &&
+		!(i.sseStatus == "running" && time.Since(i.sseLastUpdate) < opencodeSSEFreshnessWindow) &&
+		!i.IsSSH() && !i.IsSandboxed() {
+		sessionID := i.OpenCodeSessionID
+		i.mu.Unlock()
+		poll := i.openCodeAPIStatus(pass, sessionID)
+		i.mu.Lock()
+		// A restart or a rebind can change the bound id while the poll runs.
+		// A running result for the old id must not move the current session.
+		if i.Status == StatusStopped || i.OpenCodeSessionID != sessionID {
+			return nil
+		}
+		// Waiting ends a turn, including one sampled by a poll still in
+		// flight when the event arrived. A background job can outlive it.
+		newerWaiting := i.sseStatus == "waiting" && i.sseLastUpdate.After(poll.at)
+		if poll.job || (poll.turn && !newerWaiting) {
+			if i.Status != StatusRunning && i.tmuxSession != nil {
+				i.tmuxSession.ResetAcknowledged()
+			}
+			i.Status = StatusRunning
+			i.releaseAuthHoldIfHealthyLocked()
+			i.statusSampledLive = true
+			// This branch returns before the metadata refresh below, so a
+			// long job would keep a stale bound id. Same refresh, outside
+			// the lock, then honour a stop that landed during it.
+			i.refreshOpenCodeBindingLocked(syncMetadata)
+			if i.Status == StatusStopped {
+				return nil
+			}
+			return nil
+		}
 	}
 
 	// SSE FAST PATH (issue #1614): OpenCode publishes session.status over its

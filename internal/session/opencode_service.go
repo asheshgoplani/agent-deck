@@ -55,6 +55,10 @@ func (i *Instance) resolveOpenCodeService() (openCodeService, error) {
 	if !ok {
 		return openCodeService{}, errors.New("opencode binary not found")
 	}
+	return resolveOpenCodeServiceForBinary(binary)
+}
+
+func resolveOpenCodeServiceForBinary(binary string) (openCodeService, error) {
 	out, err := runModelProbeCommand(binary, "service", "status")
 	if err != nil {
 		return openCodeService{}, err
