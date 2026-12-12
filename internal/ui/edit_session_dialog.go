@@ -234,11 +234,19 @@ func toolPillsForInstance(tool string) ([]string, int) {
 	return presets, len(presets) - 1
 }
 
+// editDialogBaseWidth is the Edit Session box's .Width() up to 80 columns and
+// editDialogInputWidth its text fields' width at that size; both grow on a
+// wider terminal (scaledDialogWidth, grownInputWidth).
+const (
+	editDialogBaseWidth  = 60
+	editDialogInputWidth = 48
+)
+
 func mkInput(placeholder string, charLimit int, initial string) textinput.Model {
 	ti := newTextInput()
 	ti.Placeholder = placeholder
 	ti.CharLimit = charLimit
-	ti.Width = 48
+	ti.Width = editDialogInputWidth
 	ti.SetValue(initial)
 	ti.Blur()
 	return ti
@@ -683,7 +691,7 @@ func (d *EditSessionDialog) View() string {
 	dimStyle := lipgloss.NewStyle().Foreground(ColorComment)
 	helpStyle := lipgloss.NewStyle().Foreground(ColorComment).MarginTop(1)
 
-	dialogWidth := 60
+	dialogWidth := scaledDialogWidth(editDialogBaseWidth, dialogMaxWidth, d.width)
 	if d.width > 0 && d.width < dialogWidth+10 {
 		dialogWidth = d.width - 4
 		if dialogWidth < 24 {
@@ -695,6 +703,14 @@ func (d *EditSessionDialog) View() string {
 		lineWidth = 12
 	}
 	compact := dialogWidth < 45
+	// The text fields widen with the box, so a long title or path does not
+	// scroll inside a 48-cell field on a wide terminal.
+	inputWidth := grownInputWidth(editDialogInputWidth, editDialogBaseWidth, dialogWidth)
+	for i := range d.fields {
+		if d.fields[i].kind == editFieldText {
+			setTextInputWidth(&d.fields[i].input, inputWidth)
+		}
+	}
 
 	dialogStyle := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).

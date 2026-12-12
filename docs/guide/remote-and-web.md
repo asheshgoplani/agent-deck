@@ -46,6 +46,10 @@ Remote polling runs in the background. A failed poll shows its reason (`auth fai
 
 Remote configuration is stored under `[remotes]` in `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/agent-deck/config.toml`). `remote list`, `remote sessions` and `remote drain` support `--json` output for scripting. See the [Remote Commands reference](../../skills/agent-deck/references/cli-reference.md#remote-commands) for flags, security behavior, and examples.
 
+### Chat mode
+
+`alt+c` on a remote session row opens Chat: the session's conversation and a composer, without attaching a terminal (`Enter` still opens Terminal). History is cached on this machine under the profile, so it is there offline; typing makes no remote call, and a message is written to a local outbox first. The TUI then delivers it with `session send --queue` under an idempotency key, so a lost reply or a restart never queues it twice, and a message whose fate is unknown is shown as `uncertain` instead of being sent again. Unsent messages wait while the TUI shows that session in Terminal. Chat syncs only while the TUI runs. The owner host needs an agent-deck that knows `session send --idempotency-key`; an older one is reported, and messages wait until `agent-deck remote update <name>`. `agent-deck remote clear-chat-cache <name> [session]` drops the cache, and `[remote] chat_cache_rows` / `chat_retain_days` size it. Keys and states: [Chat mode](../../skills/agent-deck/references/tui-reference.md#chat-mode-for-remote-sessions).
+
 Pressing `n` on a remote group or session opens the full new-session dialog in **remote mode**: path suggestions come from the remote host, the remote session's group is pre-filled, and the create routes over SSH with your chosen tool — sessions are never accidentally created on localhost.
 
 ## Web Mode
@@ -263,7 +267,7 @@ window for desktop viewers of the same session. This needs tmux 3.2 or newer
 on the session's socket. On an older tmux the touch device sizes the window
 like any other viewer.
 
-The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions.
+The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 
 ## Fleet board: semantic status
 

@@ -254,7 +254,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `hermes.dashboard_url` | `string` | Ignored (deprecated): DashboardURL has no effect (no dashboard integration exists); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.env_file` | `string` | is a .env file specific to Hermes sessions (sourced before the `hermes` command runs). Optional. |
 | `hermes.gateway_url` | `string` | is the WebSocket URL of the Hermes gateway for health checks. Default: "" (no gateway health check) |
-| `hermes.workspace_dir` | `string` | is the base directory for Hermes shared workspace sessions. Default: "" (uses os.TempDir()/hermes-workspaces) |
+| `hermes.workspace_dir` | `string` | Ignored (deprecated): WorkspaceDir has no effect (nothing reads it); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.yolo_mode` | `bool` | enables --yolo flag for Hermes sessions (auto-approve all tool calls). Default: false |
 | `hotkeys` | `map[string]string` | overrides default keyboard shortcuts in the TUI. Keys are action names, values are key bindings (e.g., "delete" = "backspace"). Set an action to "" to explicitly unbind it. |
 | `inbox` | `InboxConfig` | tunes what reaches a parent session and when (issue #2469): which tiers wake it, how much child text a record carries, the info digest window. See InboxConfig. |
@@ -451,6 +451,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `recall.remote_cards` | `*bool` | allows conversation-derived cards (titles, hints, tags, 200-character previews, derived summaries; never bodies or paths) to cross the SSH boundary: `recall export` on this machine and `recall pull`/`recall import` into it (default false). The federated query (`recall search --remote`) never depends… |
 | `recall.text_tier` | `string` | is the stored body per message: "clipped" (default, 8 KiB) or "full". |
 | `remote` | `RemoteAttachSettings` | holds settings for every remote attach ([remote]). |
+| `remote.chat_cache_rows` | `int` | is how many transcript rows Chat mode keeps per remote chat in its local cache (oldest dropped first). Default 2000; values are kept within 100 to 20000, and 0 or less means the default. |
+| `remote.chat_retain_days` | `int` | is how many days Chat mode keeps finished outgoing messages (delivered, failed, cancelled, or uncertain) in a chat's local outbox. Default 7; values are kept within 1 to 365, and 0 or less means the default. Unsent and in-flight messages are never dropped. |
 | `remote.paste_images` | `*bool` | lets Ctrl+V with an image on this machine's clipboard upload it to the attached remote session and type its host path, when that session's agent (Claude, Gemini, OpenCode) shows its input composer. Default on; false leaves Ctrl+V to the remote untouched. |
 | `remotes` | `map[string]RemoteConfig` | defines named SSH remote agent-deck instances |
 | `remotes.<name>.agent_deck_path` | `string` | is the path to agent-deck binary on the remote (default: "agent-deck") |

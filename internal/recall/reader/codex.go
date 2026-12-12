@@ -3,9 +3,8 @@ package reader
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"os"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -101,7 +100,7 @@ func codexProjectionStop(src SourceRef) int64 {
 	if src.MtimeNS > 0 && time.Since(time.Unix(0, src.MtimeNS)) > projectionGrace {
 		return 0
 	}
-	cursor, ok := codexProjectionCursor(filepath.Join(src.Aux, codexProjectionDB), src.NativeID)
+	cursor, ok := codexProjectionCursor(filepath.Join(src.Aux, codexProjectionDB), src.NativeID, src.Confine)
 	if !ok {
 		return 0
 	}
@@ -113,16 +112,16 @@ func codexProjectionStop(src SourceRef) int64 {
 
 // codexProjectionCursor reads one thread's next_rollout_byte_offset. Any
 // failure (no database, different schema, no row) means "no cursor".
-func codexProjectionCursor(dbPath, threadID string) (int64, bool) {
+// The database is opened without creating its sidecars (openSQLiteReadOnly).
+func codexProjectionCursor(dbPath, threadID, confine string) (int64, bool) {
 	if _, err := fsStat(dbPath); err != nil {
 		return 0, false
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
+	db, err := openSQLiteReadOnly(dbPath, confine)
 	if err != nil {
 		return 0, false
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 	var cursor int64
 	if err := db.QueryRow(`SELECT next_rollout_byte_offset FROM thread_history_projection_state WHERE thread_id=?`, threadID).Scan(&cursor); err != nil || cursor < 0 {
 		return 0, false
@@ -143,8 +142,14 @@ type codexTitleCache struct {
 	titles  map[string]string
 }
 
+// codexTitleIndexMax caps what is read of session_index.jsonl; thread
+// names past it are not found (the first prompt is the title then).
+const codexTitleIndexMax = 16 << 20
+
 // codexTitle returns the thread_name Codex recorded for a thread, or "".
-func codexTitle(home, threadID string) string {
+// The index is read only when it is a regular file inside confine, and
+// at most codexTitleIndexMax of it.
+func codexTitle(home, threadID, confine string) string {
 	if home == "" {
 		return ""
 	}
@@ -161,7 +166,7 @@ func codexTitle(home, threadID string) string {
 	c, ok := codexTitles.byHome[home]
 	if !ok || c.size != info.Size() || c.mtimeNS != info.ModTime().UnixNano() {
 		c = codexTitleCache{size: info.Size(), mtimeNS: info.ModTime().UnixNano(), titles: map[string]string{}}
-		if data, err := os.ReadFile(path); err == nil {
+		if data, err := readCapped(path, confine, codexTitleIndexMax); err == nil {
 			for _, line := range bytes.Split(data, []byte{'\n'}) {
 				var rec struct {
 					ID   string `json:"id"`
@@ -175,6 +180,22 @@ func codexTitle(home, threadID string) string {
 		codexTitles.byHome[home] = c
 	}
 	return c.titles[threadID]
+}
+
+// readCapped reads at most max bytes of a regular file inside confine.
+// Like the os.ReadFile it replaces, it is not counted as a transcript
+// open (FSCallCounts).
+func readCapped(path, confine string, max int64) ([]byte, error) {
+	real, err := confinedPath(path, confine)
+	if err != nil {
+		return nil, err
+	}
+	f, err := openRegular(real)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, max))
 }
 
 type codexRecord struct {
@@ -272,7 +293,7 @@ func (st *codexState) session() {
 	}
 	s := st.pending
 	s.NativeID = firstNonEmpty(s.NativeID, st.src.NativeID)
-	if title := codexTitle(st.src.Aux, s.NativeID); title != "" {
+	if title := codexTitle(st.src.Aux, s.NativeID, st.src.Confine); title != "" {
 		s.Title, s.TitleSrc = title, "thread_name"
 	}
 	st.emitter.session(s)

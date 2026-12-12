@@ -135,12 +135,13 @@ func TestMergeHidesLandedIntentWithoutItsRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	intents, _ := s.List()
-	msgs := Merge(raws(`{"id":"newer","kind":"assistant","ts":"2026-12-09T13:00:00Z"}`), intents)
+	// The cache was written well after the landing was seen.
+	msgs := Merge(raws(`{"id":"newer","kind":"assistant","ts":"2026-12-09T13:00:00Z"}`), intents, c.now().Add(5*time.Minute))
 	if len(msgs) != 1 || msgs[0].Intent != nil {
 		t.Fatalf("messages = %+v, want only the row", msgs)
 	}
 	// With nothing cached yet the landed message is still shown.
-	if msgs := Merge(nil, intents); len(msgs) != 1 || msgs[0].Intent == nil {
+	if msgs := Merge(nil, intents, time.Time{}); len(msgs) != 1 || msgs[0].Intent == nil {
 		t.Fatalf("empty cache: %+v", msgs)
 	}
 }

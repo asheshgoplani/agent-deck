@@ -42,6 +42,13 @@ import (
 // and no standard keyboard or input method can produce.
 const shiftEnterMarker rune = 0xE5E5
 
+// isShiftEnterKey reports whether msg is Shift+Enter relayed as
+// shiftEnterMarker. Multi-line text fields use it to insert a line break;
+// handed to a textarea as is, the marker is typed in as a literal U+E5E5.
+func isShiftEnterKey(msg tea.KeyMsg) bool {
+	return msg.Type == tea.KeyRunes && len(msg.Runes) == 1 && msg.Runes[0] == shiftEnterMarker
+}
+
 // dashboardHeldInputWindow is how long, from its introducer, the dashboard
 // input holds an unterminated escape string before releasing it as typed
 // input (#2974), as the attach stdin pump does (#2931). A terminal writes a
@@ -93,16 +100,6 @@ func restoreLegacyKeyboard(w io.Writer, extendedKeysOff bool) {
 	if extendedKeysOff {
 		DisableModifyOtherKeys(w)
 	}
-}
-
-// EnableKittyKeyboard writes the escape sequence that pushes Kitty keyboard
-// mode 1 (disambiguate) onto the protocol stack. This re-enables extended key
-// reporting so that sequences like Shift+Enter are sent as CSI u codes.
-// Call this before attaching to a session that needs Kitty keyboard support
-// (e.g. Claude Code). Pair with DisableKittyKeyboard to pop the stack on
-// return.
-func EnableKittyKeyboard(w io.Writer) {
-	_, _ = io.WriteString(w, "\x1b[>1u")
 }
 
 // EnableModifyOtherKeys writes the xterm escape sequence that requests

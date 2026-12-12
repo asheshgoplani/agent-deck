@@ -115,7 +115,7 @@ function AuthRequired({ reason }) {
           <p style="margin: 0 0 12px; color: var(--text-dim); font-size: 12.5px;">
             ${reason === 'rejected'
               ? 'The token in this link was rejected. Paste the current token to sign in.'
-              : 'It was started with --token or --token-file. Open the link it printed, or paste the token here.'}
+              : 'Open the link agent-deck web printed (it carries ?token=), or paste the token here.'}
           </p>
           <div class="field">
             <label for="auth-token-input">Access token</label>

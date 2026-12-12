@@ -32,14 +32,10 @@ const toolDataLastActivityAtKey = "last_activity_at"
 // without passing through ClearHookStatus.
 const lastActivityPersistInterval = 60 * time.Second
 
-// WriteLastActivityAtToToolData merges last_activity_at into the given
+// applyLastActivityAt merges last_activity_at into the given
 // tool_data JSON blob as a Unix-seconds integer. A zero time removes the
 // key, keeping never-active sessions indistinguishable from rows saved by
 // an older binary.
-func WriteLastActivityAtToToolData(td json.RawMessage, t time.Time) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyLastActivityAt(m, t) })
-}
-
 func applyLastActivityAt(m toolDataFields, t time.Time) bool {
 	if !t.IsZero() {
 		raw, _ := json.Marshal(t.Unix())

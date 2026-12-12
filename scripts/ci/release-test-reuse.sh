@@ -127,22 +127,75 @@ same_tree_heads() {
   done <<<"$prs"
 }
 
-# runs_for SHA EVENT -> lines "id status conclusion head_sha head_branch path url"
+# runs_for SHA EVENT -> lines "id status conclusion head_sha head_branch path url attempt"
 runs_for() {
   gh api "repos/${REPO}/actions/workflows/go-test.yml/runs?head_sha=$1&event=$2&per_page=30" \
-    --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion // "none") \(.head_sha) \(.head_branch) \(.path) \(.html_url)"'
+    --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion // "none") \(.head_sha) \(.head_branch) \(.path) \(.html_url) \(.run_attempt // 1)"'
 }
 
-# jobs_green RUN_ID -> 0 when the gate job and every shard job concluded
-# success on the latest attempt.
-jobs_green() {
-  local jobs
-  jobs=$(gh api "repos/${REPO}/actions/runs/$1/jobs?filter=latest&per_page=100" \
-    --jq '.jobs[] | "\(.conclusion // "none")\t\(.name)"') || return 1
-  printf '%s\n' "$jobs" | awk -F'\t' -v gate="$GATE_JOB" '
+# run_jobs_from_attempts RUN_ID ATTEMPTS -> lines "conclusion\tname", keeping
+# each job's outcome(s) from the latest attempt in which it ran. Fails closed
+# if any attempt 1..ATTEMPTS cannot be read.
+run_jobs_from_attempts() {
+  local run_id=$1 attempts=$2 n=1 raw="" chunk line
+  case "$attempts" in "" | *[!0-9]* | 0) return 1 ;; esac
+  while [ "$n" -le "$attempts" ]; do
+    chunk=$(gh api "repos/${REPO}/actions/runs/${run_id}/attempts/${n}/jobs?per_page=100" \
+      --jq '.jobs[] | "\(.conclusion // "none")\t\(.name)"') || return 1
+    if [ -n "$chunk" ]; then
+      while IFS= read -r line; do
+        [ -n "$line" ] && raw+="${n}"$'\t'"${line}"$'\n'
+      done <<<"$chunk"
+    fi
+    n=$((n + 1))
+  done
+  printf '%s' "$raw" | awk -F'\t' '
+    BEGIN { OFS = "\t" }
+    {
+      att = $1 + 0; conc = $2; name = $3
+      if (name == "") next
+      if (!(name in max_att) || att > max_att[name]) {
+        max_att[name] = att
+        count[name] = 1
+        out[name, 1] = conc
+      } else if (att == max_att[name]) {
+        count[name]++
+        out[name, count[name]] = conc
+      }
+    }
+    END {
+      for (name in count) {
+        for (i = 1; i <= count[name]; i++) print out[name, i], name
+      }
+    }'
+}
+
+# _eval_jobs_green JOBS -> 0 green, 1 bad (never fall back), 2 incomplete.
+_eval_jobs_green() {
+  printf '%s\n' "$1" | awk -F'\t' -v gate="$GATE_JOB" '
     $2 == gate { gate_seen = 1; if ($1 != "success") bad = 1 }
     index($2, "Test shard (") == 1 { shards++; if ($1 != "success") bad = 1 }
-    END { exit !(gate_seen && shards > 0 && !bad) }'
+    END {
+      if (bad) exit 1
+      if (gate_seen && shards > 0) exit 0
+      exit 2
+    }'
+}
+
+# jobs_green RUN_ID [ATTEMPTS] -> 0 when the gate job and every shard job
+# concluded success on the latest attempt. When /jobs?filter=latest omits the
+# gate or shards (without any failing job), falls back to /attempts/1..N/jobs.
+jobs_green() {
+  local jobs rc=0
+  jobs=$(gh api "repos/${REPO}/actions/runs/$1/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[] | "\(.conclusion // "none")\t\(.name)"') || return 1
+  _eval_jobs_green "$jobs" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    jobs=$(run_jobs_from_attempts "$1" "${2:-1}") || return 1
+    _eval_jobs_green "$jobs"
+    return $?
+  fi
+  return "$rc"
 }
 
 # Rule R, part 1 (git only, no API): does the tag parent's own detector say
@@ -168,26 +221,41 @@ version_only_diff() {
   rm -f "$detect"
 }
 
-# vo_jobs_green RUN_ID -> 0 when the run is a version-only PR pass: exactly
-# one gate job and one version-only job, both success on the latest attempt,
-# and no shard job that concluded anything but skipped or success.
-vo_jobs_green() {
-  local jobs
-  jobs=$(gh api "repos/${REPO}/actions/runs/$1/jobs?filter=latest&per_page=100" \
-    --jq '.jobs[] | "\(.conclusion // "none")\t\(.name)"') || return 1
-  printf '%s\n' "$jobs" | awk -F'\t' -v gate="$GATE_JOB" -v vo="$VERSION_ONLY_JOB" '
+# _eval_vo_jobs_green JOBS -> 0 green, 1 bad (never fall back), 2 incomplete.
+_eval_vo_jobs_green() {
+  printf '%s\n' "$1" | awk -F'\t' -v gate="$GATE_JOB" -v vo="$VERSION_ONLY_JOB" '
     $2 == gate { g++; if ($1 != "success") bad = 1 }
     $2 == vo { v++; if ($1 != "success") bad = 1 }
     index($2, "Test shard (") == 1 { if ($1 != "skipped" && $1 != "success") bad = 1 }
-    END { exit !(g == 1 && v == 1 && !bad) }'
+    END {
+      if (bad || g > 1 || v > 1) exit 1
+      if (g == 1 && v == 1) exit 0
+      exit 2
+    }'
+}
+
+# vo_jobs_green RUN_ID [ATTEMPTS] -> 0 when the run is a version-only PR pass:
+# exactly one gate job and one version-only job, both success on the latest
+# attempt, and no shard job that concluded anything but skipped or success.
+vo_jobs_green() {
+  local jobs rc=0
+  jobs=$(gh api "repos/${REPO}/actions/runs/$1/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[] | "\(.conclusion // "none")\t\(.name)"') || return 1
+  _eval_vo_jobs_green "$jobs" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    jobs=$(run_jobs_from_attempts "$1" "${2:-1}") || return 1
+    _eval_vo_jobs_green "$jobs"
+    return $?
+  fi
+  return "$rc"
 }
 
 # base_push_state -> "green URL" | "pending URL" | "none -": the tag parent's
 # push run of go-test.yml on main with the gate and every shard green.
 base_push_state() {
-  local runs id status conclusion head_sha branch path url state="none -"
+  local runs id status conclusion head_sha branch path url attempt state="none -"
   runs=$(runs_for "$TAG_PARENTS" push) || { log "rule R: could not list push runs for base ${TAG_PARENTS}"; echo "none -"; return; }
-  while read -r id status conclusion head_sha branch path url; do
+  while read -r id status conclusion head_sha branch path url attempt; do
     [ -n "${id:-}" ] || continue
     if [ "$head_sha" != "$TAG_PARENTS" ] || [ "$path" != "$WORKFLOW_PATH" ] || [ "$branch" != main ]; then
       log "rule R: skip base run ${url}: head ${head_sha} branch ${branch} path ${path}"
@@ -202,7 +270,7 @@ base_push_state() {
       log "rule R: skip base run ${url}: concluded ${conclusion}"
       continue
     fi
-    if ! jobs_green "$id"; then
+    if ! jobs_green "$id" "$attempt"; then
       log "rule R: skip base run ${url}: the gate job or a shard job did not conclude success"
       continue
     fi
@@ -224,7 +292,7 @@ while :; do
   done <<<"$heads"
   while read -r sha event match want_branch; do
     runs=$(runs_for "$sha" "$event") || { log "could not list ${event} runs for ${sha}"; continue; }
-    while read -r id status conclusion head_sha branch path url; do
+    while read -r id status conclusion head_sha branch path url attempt; do
       [ -n "${id:-}" ] || continue
       if [ "$head_sha" != "$sha" ] || [ "$path" != "$WORKFLOW_PATH" ]; then
         log "skip run ${url}: head ${head_sha} path ${path}"
@@ -247,8 +315,8 @@ while :; do
         log "skip run ${url} (${match}): concluded ${conclusion}"
         continue
       fi
-      if ! jobs_green "$id"; then
-        if [ "$match" = same-tree ] && [ "$VO_OK" = 1 ] && vo_jobs_green "$id"; then
+      if ! jobs_green "$id" "$attempt"; then
+        if [ "$match" = same-tree ] && [ "$VO_OK" = 1 ] && vo_jobs_green "$id" "$attempt"; then
           read -r bstate burl <<<"$(base_push_state)"
           case "$bstate" in
             green)

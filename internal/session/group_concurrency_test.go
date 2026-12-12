@@ -157,21 +157,6 @@ func TestGroup_NewGroupDefault_ConfigN(t *testing.T) {
 	}
 }
 
-// TestGroup_CountRunningInGroup verifies the count helper only includes
-// running sessions in the target group (not queued, not other groups).
-func TestGroup_CountRunningInGroup(t *testing.T) {
-	instances := []*Instance{
-		{GroupPath: "g", Status: StatusRunning},
-		{GroupPath: "g", Status: StatusRunning},
-		{GroupPath: "g", Status: StatusQueued},
-		{GroupPath: "g", Status: StatusStopped},
-		{GroupPath: "other", Status: StatusRunning},
-	}
-	if got := CountRunningInGroup(instances, "g"); got != 2 {
-		t.Errorf("CountRunningInGroup: expected 2, got %d", got)
-	}
-}
-
 // A stored "starting" row whose tmux session is gone holds no launch slot:
 // only a live starting session does (see CountLaunchSlotsHeldInGroup).
 func TestGroup_StaleStartingRowDoesNotBlockALaunch(t *testing.T) {

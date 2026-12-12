@@ -46,6 +46,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
   - [`daemon status`](#agent-deck-daemon-status)
 - [`debug-dump`](#agent-deck-debug-dump)
 - [`deepseek`](#agent-deck-deepseek)
+- [`discover`](#agent-deck-discover)
 - [`doctor`](#agent-deck-doctor)
 - [`events`](#agent-deck-events)
 - [`feedback`](#agent-deck-feedback)
@@ -152,6 +153,7 @@ For task-oriented examples see the [CLI guide](../../skills/agent-deck/reference
 - [`remote`](#agent-deck-remote)
   - [`remote add`](#agent-deck-remote-add)
   - [`remote attach`](#agent-deck-remote-attach)
+  - [`remote clear-chat-cache`](#agent-deck-remote-clear-chat-cache)
   - [`remote destroy`](#agent-deck-remote-destroy)
   - [`remote drain`](#agent-deck-remote-drain)
   - [`remote list`](#agent-deck-remote-list)
@@ -370,6 +372,7 @@ Commands:
   events           Follow, publish and count events: events follow|stats|publish [--jsonl]
   feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed
   costs            Spend per session and day: costs summary [--json]
+  discover         Untracked tmux sessions and recent Claude/Codex/... conversations to import (read-only) [--json]
   stats            Every session at a glance: status, tokens, cost, limits, security, errors [<view>] [--json]
   hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]
   whats-new        What changed since the version you last saw, your fixed reports first
@@ -1376,6 +1379,57 @@ Launch a session with:  agent-deck launch -c deepseek
 Install the CLI with:   npm install -g @deepseek-ai/dsh
 ```
 
+## agent-deck discover
+
+```text
+Usage: agent-deck discover [--json] [--days N] [--limit N]
+
+List what you could bring into Agent Deck: live tmux sessions no profile
+tracks, and your most recent conversations of Claude Code, Codex, Gemini,
+OpenCode, pi and Hermes. Strictly read-only: nothing is imported, started
+or written (no state.db, no recall index, no new files; SQLite stores are
+opened so that no -wal/-shm file is created), and tmux is only queried.
+
+Recent conversations come from the same transcript locations the recall
+index reads. Each transcript is read only up to 256 KiB (and 2 s), enough
+for its title and working directory; a Hermes message row is read whole.
+FIFOs and other non-regular files are never opened. Left out: conversations
+any profile already tracks (by harness session id), agent-deck's own pi
+sessions, subagent and sidechain transcripts, and every file (transcript,
+database, index) that is, or resolves through a symlink to, a path outside
+$HOME. Sorted by last activity, newest first.
+
+Flags:
+  --json        machine-readable output (fields below)
+  --days N      only conversations active in the last N days (1-90, default 14)
+  --limit N     at most N recent conversations (1-200, default 25)
+
+JSON fields (every string is display-safe: escape sequences, control, C1,
+bidi and invisible characters are removed):
+  tmux[]        live tmux sessions not tracked by any profile
+    name          tmux session name
+    cwd           working directory of its active pane
+    command       command running in its active pane
+    created       when the session was created (RFC3339)
+    agent_deck    true for an agentdeck_* session no profile entry points at
+  recent[]      recent conversations not tracked by any profile
+    harness       claude, codex, gemini, opencode, pi or hermes
+    native_id     the harness's own conversation id
+    title         title (or first prompt), secrets redacted, at most 80 columns
+    cwd           working directory the conversation ran in ("" if unknown)
+    last_active   last write to the transcript (RFC3339)
+    resume_hint   a shell command that resumes it, such as
+                  "cd -- /path && claude --resume <id>"; "" when the harness
+                  has no resume-by-id command (gemini, pi) or when the id or a
+                  path in it is unsafe (option-shaped, relative, or holding a
+                  control or invisible character)
+    transcript    the transcript file (or database#id for Hermes)
+
+Examples:
+  agent-deck discover
+  agent-deck discover --json --days 30 --limit 50
+```
+
 ## agent-deck doctor
 
 ```text
@@ -1413,7 +1467,10 @@ How it works:
   1. You are asked for a rating (1-5, n to never ask again, q to quit).
   2. On a valid rating you may add a short comment.
   3. BEFORE anything is sent, the CLI shows a disclosure block with:
-       - the public URL (https://github.com/asheshgoplani/agent-deck/discussions/600),
+       - where it goes: a new discussion of its own in the Feedback category
+         (https://github.com/asheshgoplani/agent-deck/discussions/categories/feedback),
+         (General until that category exists), so replies do not mail
+         everyone who ever left feedback,
        - that it posts via the `gh` CLI under your GitHub account,
        - your GitHub username (as seen by `gh api user -q .login`),
        - the exact body that will be posted.
@@ -1938,7 +1995,7 @@ Examples:
 Usage: agent-deck harness list [--json]
        agent-deck harness status <name> [--json]
 
-Registered harnesses (antigravity, claude, codex, gemini, hermes, kimi, opencode, pi) with:
+Registered harnesses (antigravity, claude, codex, devin, gemini, hermes, kimi, opencode, pi) with:
 installed, path, version, logged_in, accounts, hooks_installed, last_used, sessions,
 state (ready | not_logged_in | not_installed | limit_reached) and the official
 install_command, login_command and docs_url from the core table (internal/harness),
@@ -3491,6 +3548,8 @@ Commands:
   update [name | --all]     Install/update agent-deck on remote(s)
   update --install-timer [name | --all]
                             Install/migrate each remote's own update timer
+  clear-chat-cache <name> [session]
+                            Drop this machine's Chat mode cache of a remote's chats
 
 Examples:
   agent-deck remote add dev user@dev-box
@@ -3538,6 +3597,21 @@ Usage: agent-deck remote attach [--shell tmux|window] <remote-name> <session-tit
 Use --shell to open a tmux split or window in the remote session's worktree (or project directory) before attaching.
 
 Ctrl+V with an image on this machine's clipboard sends it to the session's Claude, Gemini, or OpenCode composer; off with [remote] paste_images = false.
+```
+
+## agent-deck remote clear-chat-cache
+
+```text
+Usage: agent-deck remote clear-chat-cache <name> [session] [--json]
+
+Drops the transcript rows this machine cached for Chat mode on the remote's sessions
+(or one session), under the local profile. Drafts and unsent messages stay; an open
+chat reads its recent history again. No SSH call. Exit status: 0 done, 1 a chat could
+not be cleared (the others were), 2 a bad name or usage.
+
+Options:
+  --json
+        Output as JSON: {"remote","session","cleared"}
 ```
 
 ## agent-deck remote destroy
@@ -4789,6 +4863,8 @@ Options:
     	Output as JSON; on its own (no --wait/--stream/--draft/--no-wait) it delivers through the queue and returns a send_id
   -message-file string
     	Read the message from a file ('-' for stdin) instead of a positional argument; avoids shell quoting of long prompts
+  -message-sha256 string
+    	Refuse the send unless the message (trailing newlines trimmed) has this lowercase hex sha256; guards a message read from stdin over a link that can drop mid-upload
   -no-tag
     	Do not prefix the [agent-deck from:<id>] envelope a send from inside a session gets by default ([send] tag_sends)
   -no-wait

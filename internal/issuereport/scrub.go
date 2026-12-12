@@ -399,13 +399,6 @@ var (
 	identityUsers     []string
 )
 
-// resetIdentity drops the cached identity words (tests).
-func resetIdentity() {
-	identityMu.Lock()
-	identityAt = time.Time{}
-	identityMu.Unlock()
-}
-
 func identity() ([]string, []string) {
 	identityMu.Lock()
 	defer identityMu.Unlock()

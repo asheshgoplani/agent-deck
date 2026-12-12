@@ -167,7 +167,7 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		costs.RunBackgroundSync(ctx, store, costs.NewPricer(costs.PricerConfig{}),
-			func() []costs.ClaudeRoot { return costs.DiscoverClaudeRoots(home, nil) },
+			func() []costs.ClaudeRoot { return costs.DiscoverClaudeRoots(home, nil) }, nil,
 			time.Millisecond, time.Hour, 48*time.Hour)
 		close(done)
 	}()
@@ -200,7 +200,7 @@ func TestRunBackgroundSync_RecordsThenStops(t *testing.T) {
 func TestRunBackgroundSync_ZeroIntervalIsOff(t *testing.T) {
 	called := false
 	costs.RunBackgroundSync(context.Background(), testStore(t), costs.NewPricer(costs.PricerConfig{}),
-		func() []costs.ClaudeRoot { called = true; return nil }, 0, 0, time.Hour)
+		func() []costs.ClaudeRoot { called = true; return nil }, nil, 0, 0, time.Hour)
 	if called {
 		t.Fatal("interval 0 must not sync")
 	}

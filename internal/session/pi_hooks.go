@@ -309,14 +309,6 @@ func piSocketFile(profile, instanceID string) (string, error) {
 	return filepath.Join(runtimeDir, "pi", hex.EncodeToString(sum[:])[:12]+".sock"), nil
 }
 
-// piSocketEnvForLaunch is the launch-side caller of PiSocketPath: the
-// AGENTDECK_PI_SOCKET assignment for the pi launch env, or "" when the socket
-// is off, in which case it logs one warning with the version seen and why.
-func piSocketEnvForLaunch(profile, instanceID string, env []string) (string, PiSocketInfo) {
-	bin, found := lookPathIn("pi", pathOf(env))
-	return piSocketLaunch(profile, instanceID, env, bin, found)
-}
-
 // piSocketLaunch is piSocketEnvForLaunch for a pi the caller already resolved.
 // The extension is what serves the socket, so a missing or outdated one comes
 // first, the same order `pi-hooks status` prints. It is looked for where this

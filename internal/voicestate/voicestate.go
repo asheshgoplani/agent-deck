@@ -494,18 +494,18 @@ func (s *State) Badge(now time.Time) Badge {
 	case "hearing", "transcribing":
 		b = Badge{Full: "🎙 hearing", Narrow: "🎙"}
 	case "thinking":
-		b = Badge{Full: "🎙 … thinking" + s.thinkingFor(now), Narrow: "🎙…"}
+		b = Badge{Full: "🎙 … thinking" + s.thinkingFor(now), Narrow: "🎙 …"}
 	case "speaking":
-		b = Badge{Full: "🎙 ▶ speaking", Narrow: "🎙▶"}
+		b = Badge{Full: "🎙 ▶ speaking", Narrow: "🎙 ▶"}
 	case "muted":
-		b = Badge{Full: "🎙 ⏸ muted", Narrow: "🎙⏸", Tone: ToneDim}
+		b = Badge{Full: "🎙 ⏸ muted", Narrow: "🎙 ⏸", Tone: ToneDim}
 		if s.MicReleased {
 			b.Full += " mic off"
 		}
 	case "paused":
-		b = Badge{Full: "🎙 ○ call", Narrow: "🎙○", Tone: ToneDim}
+		b = Badge{Full: "🎙 ○ call", Narrow: "🎙 ○", Tone: ToneDim}
 	case "meeting":
-		b = Badge{Full: "🎙 ○ meeting", Narrow: "🎙○", Tone: ToneDim}
+		b = Badge{Full: "🎙 ○ meeting", Narrow: "🎙 ○", Tone: ToneDim}
 	default:
 		b = Badge{Full: "🎙", Narrow: "🎙"}
 	}
@@ -519,7 +519,11 @@ func (s *State) Badge(now time.Time) Badge {
 		} else {
 			b.Full += " ⚠"
 		}
-		b.Narrow += "⚠"
+		if b.Narrow == "🎙" {
+			b.Narrow += " ⚠"
+		} else {
+			b.Narrow += "⚠"
+		}
 	}
 	return b
 }
