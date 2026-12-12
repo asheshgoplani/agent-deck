@@ -27,15 +27,20 @@ const (
 	hotkeyTogglePreview    = "toggle_preview"
 	hotkeyCycleGroupView   = "cycle_group_view"
 	hotkeyCycleTimeFilter  = "cycle_time_filter"
-	hotkeyMarkUnread       = "mark_unread"
-	hotkeyQuickApprove     = "quick_approve"
-	hotkeyPromptSession    = "prompt_session" // #1410: prompt the highlighted session without attaching
-	hotkeyQueueMessage     = "queue_message"
-	hotkeyToggleYolo       = "toggle_yolo"
-	hotkeyQuickFork        = "quick_fork"
-	hotkeyForkWithOptions  = "fork_with_options"
-	hotkeyCopyOutput       = "copy_output"
-	hotkeyCopyPane         = "copy_pane"
+	// hotkeySortOrder cycles the list's sort mode (manual → longest waiting →
+	// newest started → name → status). Unlike group_sort in config.toml it is a
+	// viewing preference of this machine and lives in ui_state, so pressing it
+	// reorders the list immediately, remote rows included.
+	hotkeySortOrder       = "sort_order"
+	hotkeyMarkUnread      = "mark_unread"
+	hotkeyQuickApprove    = "quick_approve"
+	hotkeyPromptSession   = "prompt_session" // #1410: prompt the highlighted session without attaching
+	hotkeyQueueMessage    = "queue_message"
+	hotkeyToggleYolo      = "toggle_yolo"
+	hotkeyQuickFork       = "quick_fork"
+	hotkeyForkWithOptions = "fork_with_options"
+	hotkeyCopyOutput      = "copy_output"
+	hotkeyCopyPane        = "copy_pane"
 	// hotkeyCopyInfo copies the preview pane's Repo / Path / Branch block
 	// (#791). It shipped hardcoded on "C"; that key now opens the context
 	// inspector, so this moved to "B" and became rebindable like everything
@@ -163,6 +168,7 @@ var hotkeyActionOrder = []string{
 	hotkeyTogglePreview,
 	hotkeyCycleGroupView,
 	hotkeyCycleTimeFilter,
+	hotkeySortOrder,
 	hotkeyMarkUnread,
 	hotkeyQuickApprove,
 	hotkeyPromptSession,
@@ -227,6 +233,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyTogglePreview:    "v",
 	hotkeyCycleGroupView:   "t",
 	hotkeyCycleTimeFilter:  "*",
+	hotkeySortOrder:        "alt+s",
 	hotkeyMarkUnread:       "u",
 	hotkeyQuickApprove:     "a",
 	hotkeyPromptSession:    "o",

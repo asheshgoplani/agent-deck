@@ -23,10 +23,9 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/harness"
 
-	dark "github.com/thiagokokada/dark-mode-go"
-
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
+	"github.com/asheshgoplani/agent-deck/internal/darkmode"
 	"github.com/asheshgoplani/agent-deck/internal/git"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/safeio"
@@ -126,9 +125,12 @@ type UserConfig struct {
 
 	// GroupSort controls the order of sessions within a group.
 	//   "creation"   (default) — fixed creation order; honors K/J manual reorder.
+	//   "attention"            — error/waiting/idle tiers, longest-waiting first.
+	//   "started"              — most recently started session first.
 	//   "actionable"           — issue #857 status→recency→Order surfacing.
 	//   "alphabetical"         — issue #2451 title A→Z (case-insensitive)→Order.
-	// Empty or unrecognized values normalize to "creation".
+	// Empty or unrecognized values normalize to "creation". The TUI's sort key
+	// overrides this per machine (ui_state) without touching this file.
 	GroupSort string `toml:"group_sort,omitempty"`
 
 	// SendTransport selects how `agent-deck session send` delivers to a
@@ -1183,6 +1185,11 @@ type WebSettings struct {
 	// instead of the desktop panes. nil (omitted) defaults to false. The
 	// --phone-view flag, when given, overrides it for one run.
 	PhoneView *bool `toml:"phone_view,omitempty"`
+
+	// ChatSend lets the web UI's Chat tab send messages to a local session
+	// through the send queue. nil (omitted) defaults to false. It is a
+	// separate switch from mutations_enabled, which must also be on.
+	ChatSend *bool `toml:"chat_send,omitempty"`
 
 	// QuietRecheckSeconds sets the initial forced-recheck interval in seconds
 	// for quiet sessions in `agent-deck web` (issue #3419). Values <= 0 use the
@@ -2416,6 +2423,16 @@ type LaunchSettings struct {
 	// It rides on identity injection: --no-identity, inject_identity=false
 	// or context_level "none" leave no block to carry it.
 	FanoutHint *bool `toml:"fanout_hint,omitempty"`
+
+	// IdentityAppendFile is an absolute local host path (leading ~/ expanded;
+	// relative paths and env vars are skipped) to a plain-text file whose
+	// contents are appended to the injected identity block for every session.
+	// Missing or unreadable files warn once and skip (never failing a launch).
+	// Files larger than 8 KiB are truncated with a note; inline launches (SSH,
+	// sandbox, local Codex) trim or omit the appended text with a note and
+	// warning to keep the base identity block intact. Disabled when identity
+	// injection is off.
+	IdentityAppendFile string `toml:"identity_append_file,omitempty"`
 }
 
 // GetFanoutHint returns whether the fan-out hint is added to the identity
@@ -2564,14 +2581,11 @@ func (c *UserConfig) GetPushTitle() bool {
 	return *c.PushTitle
 }
 
-// GetGroupSort returns the normalized within-group sort mode: "actionable" or
-// "alphabetical" only when explicitly set, otherwise "creation" (the default).
+// GetGroupSort returns the normalized within-group sort mode. The supported
+// modes are `creation` (default), `attention`, `started`, `alphabetical` and
+// `actionable`; anything else (including an unset key) means `creation`.
 func (c *UserConfig) GetGroupSort() string {
-	switch c.GroupSort {
-	case "actionable", "alphabetical":
-		return c.GroupSort
-	}
-	return "creation"
+	return NormalizeGroupSortMode(c.GroupSort)
 }
 
 // GetSendTransport returns the normalized send transport: "auto" only when
@@ -5691,6 +5705,13 @@ func GetWebPhoneView() bool {
 	return err == nil && config != nil && config.Web.PhoneView != nil && *config.Web.PhoneView
 }
 
+// GetWebChatSend reports whether `[web].chat_send` lets the Chat tab send
+// messages. Defaults to false when omitted.
+func GetWebChatSend() bool {
+	config, err := LoadUserConfig()
+	return err == nil && config != nil && config.Web.ChatSend != nil && *config.Web.ChatSend
+}
+
 // GetWebConfirmLinkOpen reports whether the web terminal confirms before
 // opening a link whose host is not on `[web].trusted_domains`. Defaults to
 // true when `[web].confirm_link_open` is omitted.
@@ -5905,7 +5926,7 @@ func ResolveTheme() string {
 		}
 	}
 
-	isDark, err := dark.IsDarkMode()
+	isDark, err := darkmode.IsDarkMode()
 	if err != nil {
 		return "dark"
 	}

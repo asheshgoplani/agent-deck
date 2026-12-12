@@ -183,3 +183,42 @@ func TestRemotesAPIOwnerDropsControlChars(t *testing.T) {
 		t.Fatalf("sb1 owner = %q, want the printable %q", got, "ali]0;xce")
 	}
 }
+
+func TestRemotesAPISortsWithinGroups(t *testing.T) {
+	oldMode, oldLabels := session.CurrentGroupSortMode(), loadRemoteLabels
+	t.Cleanup(func() {
+		session.SetGroupSortMode(oldMode)
+		loadRemoteLabels = oldLabels
+	})
+	loadRemoteLabels = func() map[string]remoteLabels { return nil }
+	rows := []session.RemoteSessionInfo{
+		{ID: "z", Group: "work", Title: "Zulu", Status: "running", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "other", Group: "home", Title: "Beta", Status: "error"},
+		{ID: "a", Group: "work", Title: "Alpha", Status: "waiting", CreatedAt: "2026-01-02T00:00:00Z"},
+	}
+	srv := NewServer(Config{RemoteFleet: &fakeRemoteFleetLoader{snapshot: session.RemoteFleetSnapshot{
+		Remotes: []session.RemoteFleetRemote{{Name: "build", Online: true, Sessions: rows}},
+	}}})
+	for _, mode := range []string{session.GroupSortAttention, session.GroupSortAlphabetical, session.GroupSortStarted, session.GroupSortActionable, session.GroupSortCreation} {
+		t.Run(mode, func(t *testing.T) {
+			session.SetGroupSortMode(mode)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, newLocalRequest(http.MethodGet, "/api/remotes", nil))
+			var snap session.RemoteFleetSnapshot
+			if err := json.Unmarshal(rec.Body.Bytes(), &snap); err != nil || len(snap.Remotes) != 1 {
+				t.Fatalf("invalid fleet response: %s", rec.Body.String())
+			}
+			first, last := "a", "z"
+			if mode == session.GroupSortCreation {
+				first, last = last, first
+			}
+			got := snap.Remotes[0].Sessions
+			if len(got) != 3 || got[0].ID != first || got[1].ID != "other" || got[2].ID != last {
+				t.Errorf("want %s, other, %s; got %s", first, last, rec.Body.String())
+			}
+			if rows[0].ID != "z" || rows[2].ID != "a" {
+				t.Fatal("sorting mutated the fleet snapshot")
+			}
+		})
+	}
+}

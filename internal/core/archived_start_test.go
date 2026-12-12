@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,5 +180,63 @@ func TestSessionRestartOfArchivedSessionRestoresArchiveOnFailure(t *testing.T) {
 	got := findByTitle(loadStore(t, profile), inst.Title)
 	if got == nil || !got.ArchivedAt.Equal(archivedAtForTest) {
 		t.Fatalf("stored row after failed restart = %s, want archived_at restored to %v", rowState(got), archivedAtForTest)
+	}
+}
+
+// PR 2988 follow-up: when spawn verification fails AND restoring the archive
+// flag fails (e.g. row deleted concurrently), SessionStart and SessionRestart
+// must pass the combined error from UnarchiveAround to failSpawn rather than
+// dropping the rollback failure.
+func TestSessionStartAndRestartReportArchiveRollbackErrorOnSpawnFailure(t *testing.T) {
+	requireTmux(t)
+	for _, action := range []string{"start", "restart"} {
+		t.Run(action, func(t *testing.T) {
+			archivedStartHome(t)
+			profile, inst := newArchivedShell(t, action+"_rollback_err")
+			inst.Tool = "customfail2988"
+			inst.Command = "sh -c 'exit 3'"
+			seedStore(t, profile, nil, inst)
+			killStored(t, profile, inst.Title)
+
+			// Wait until UnarchiveAround clears archived_at in SQLite, then
+			// delete the row so the post-VerifySpawned rollback fails.
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					st, err := session.NewStorageWithProfile(profile)
+					if err == nil {
+						if loaded, _, lerr := st.LoadWithGroups(); lerr == nil {
+							for _, s := range loaded {
+								if s.ID == inst.ID && !s.IsArchived() {
+									_ = st.GetDB().DeleteInstance(inst.ID)
+									_ = st.Close()
+									return
+								}
+							}
+						}
+						_ = st.Close()
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}()
+
+			var resErr error
+			if action == "start" {
+				_, res := Invoke[SessionStartOut](context.Background(), testRegistry(t, Deps{}), IDSessionStart, SessionStartIn{Profile: profile, Session: inst.Title, NoWait: true})
+				resErr = res.Err
+			} else {
+				_, res := Invoke[SessionRestartOut](context.Background(), testRegistry(t, Deps{}), IDSessionRestart, SessionRestartIn{Profile: profile, Session: inst.Title, Force: true})
+				resErr = res.Err
+			}
+			<-done
+			if resErr == nil {
+				t.Fatalf("%s succeeded on fast-exiting session, want error", action)
+			}
+			if !strings.Contains(resErr.Error(), "restoring archive state failed") {
+				t.Fatalf("%s error = %v, want combined archive rollback failure preserved", action, resErr)
+			}
+		})
 	}
 }

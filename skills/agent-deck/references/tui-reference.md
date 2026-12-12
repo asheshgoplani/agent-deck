@@ -189,6 +189,7 @@ its own mouse capture regardless.
 | `^` | Filter: view archived sessions (toggle) |
 | `t` | Cycle group view: active-on-top / populated-on-top (**rebindable**). Active-on-top puts running/waiting/starting sessions above an `idle / done` divider; set `[ui] active_includes_idle = true` to keep idle sessions with a live pane on top as well (divider becomes `stopped / done`) |
 | `*` | Cycle time filter: today / 3 days / 7 days / 30 days / all (**rebindable**) |
+| `alt+s` | Cycle the list's sort mode: manual / longest waiting / newest started / name / status (**rebindable**: `[hotkeys].sort_order`). Applies at once to local groups and to every remote host's rows, and the choice is remembered across restarts until you cycle back to the configured mode. `longest waiting` puts error → waiting → idle first and, within each, the session that has waited longest on top (the order is held for 30 seconds); `manual` is the creation order and keeps the `K`/`J` arrangement. `K`/`J` is refused while a sort mode is active — switch back to manual to reorder |
 
 Inside the search prompt, the words `waiting`, `running`, `idle`, `error` and `stopped` filter by status; a leading slash (`/waiting`) is accepted too.
 

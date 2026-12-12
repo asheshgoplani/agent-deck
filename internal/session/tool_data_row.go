@@ -111,6 +111,7 @@ func instanceDataFromRow(r *statedb.InstanceRow) *InstanceData {
 		Pin:                 PinMode(r.Pin),
 	}
 	applyRowToolData(d, r)
+	d.Command = normalizeLegacyBakedClaudeCommand(d.Tool, d.Command, d.ClaudeSessionID)
 	return d
 }
 

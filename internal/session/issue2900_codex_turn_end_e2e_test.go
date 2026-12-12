@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"al.essio.dev/pkg/shellescape"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
@@ -65,7 +66,12 @@ func TestIssue2900_E2E_FakeCodexTurnEndsEachYieldOneRecord(t *testing.T) {
 	inst := f.child
 	inst.tmuxSession = tmux.NewSession("fake-codex-2900", dir)
 	inst.tmuxSession.SetDetectPatterns("codex", nil)
-	cmd := fmt.Sprintf("sh %s %s %s %s %s", script, dir, GetHooksDir(), inst.ID, inst.CodexSessionID)
+	cmd := fmt.Sprintf("sh %s %s %s %s %s",
+		shellescape.Quote(script),
+		shellescape.Quote(dir),
+		shellescape.Quote(GetHooksDir()),
+		shellescape.Quote(inst.ID),
+		shellescape.Quote(inst.CodexSessionID))
 	if err := inst.tmuxSession.Start(cmd); err != nil {
 		t.Fatalf("start fake codex pane: %v", err)
 	}

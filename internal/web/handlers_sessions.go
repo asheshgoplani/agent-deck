@@ -180,6 +180,17 @@ func (s *Server) handleSessionByAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Chat send: POST /api/sessions/{id}/send queues a message through the
+	// send queue, GET /api/sessions/{id}/send-status reads its delivery.
+	if action == "send" {
+		s.handleSessionSend(w, r, sessionID)
+		return
+	}
+	if action == "send-status" {
+		s.handleSessionSendStatus(w, r, sessionID)
+		return
+	}
+
 	// Codex approval: GET /api/sessions/{id}/input-prompt reads the prompt,
 	// POST /api/sessions/{id}/input-prompt/choice answers it as
 	// `agent-deck session approve` does.

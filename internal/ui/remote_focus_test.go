@@ -162,8 +162,7 @@ func TestRemoteFocus_UnknownOrArchivedLeavesCursor(t *testing.T) {
 	}
 }
 
-// The focus path must produce what Enter on the same row produces, in the
-// classic layout (SSH attach) and the embedded layout (stopped → restart).
+// The focus path must produce what Enter on the same row produces.
 func TestRemoteFocus_AttachMatchesEnter(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -172,7 +171,7 @@ func TestRemoteFocus_AttachMatchesEnter(t *testing.T) {
 		want     string // pinned outcome: "dev" is not in the test config
 	}{
 		{"classic running", false, "run-1", "attach: cannot attach on dev: "},
-		{"classic stopped", false, "stop-1", "attach: cannot attach on dev: "},
+		{"classic stopped restarts", false, "stop-1", "restart dev/stop-1: "},
 		{"embedded stopped restarts", true, "stop-1", "restart dev/stop-1: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,6 +197,68 @@ func TestRemoteFocus_AttachMatchesEnter(t *testing.T) {
 				t.Fatalf("outcome %q, want prefix %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRemoteCloseImmediatelyRoutesEnterThroughRestart(t *testing.T) {
+	home, _ := buildRemoteFocusHome(t)
+	home.embeddedLayout = false
+	if !home.SelectRemoteSession("dev", "run-1") {
+		t.Fatal("select failed")
+	}
+	home.Update(remoteSessionClosedMsg{remoteName: "dev", sessionID: "run-1"})
+	_, cmd := home.handleMainKey(tea.KeyMsg{Type: tea.KeyEnter})
+	if got := cmdOutcome(cmd); !strings.HasPrefix(got, "restart dev/run-1: ") {
+		t.Fatalf("Enter immediately after close produced %s, want restart", got)
+	}
+}
+
+func TestRemoteStoppedRestartFreshKey(t *testing.T) {
+	press := func(t *testing.T, claudeID string, key tea.KeyMsg) (tea.Cmd, *Home) {
+		t.Helper()
+		home, _ := buildRemoteFocusHome(t)
+		for i := range home.remoteSessions["dev"] {
+			if home.remoteSessions["dev"][i].ID == "stop-1" {
+				home.remoteSessions["dev"][i].ClaudeSessionID = claudeID
+			}
+		}
+		home.rebuildFlatItems()
+		if !home.SelectRemoteSession("dev", "stop-1") {
+			t.Fatal("select failed")
+		}
+		_, cmd := home.handleMainKey(key)
+		return cmd, home
+	}
+	restart := func(t *testing.T, cmd tea.Cmd) remoteSessionRestartedMsg {
+		t.Helper()
+		if cmd == nil {
+			t.Fatal("expected a restart command")
+		}
+		got := cmd()
+		msg, ok := got.(remoteSessionRestartedMsg)
+		if !ok {
+			t.Fatalf("got %T, want remoteSessionRestartedMsg", got)
+		}
+		if msg.remoteName != "dev" || msg.sessionID != "stop-1" {
+			t.Fatalf("restart target = %s/%s, want dev/stop-1", msg.remoteName, msg.sessionID)
+		}
+		return msg
+	}
+
+	cmd, _ := press(t, "claude-1", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'T'}})
+	if got := restart(t, cmd); got.action != remoteRestartFresh {
+		t.Fatalf("T action = %d, want remoteRestartFresh", got.action)
+	}
+	cmd, home := press(t, "", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'T'}})
+	if cmd != nil {
+		t.Fatalf("T with no saved conversation produced %s", cmdOutcome(cmd))
+	}
+	if home.err == nil || !strings.Contains(home.err.Error(), "no saved") {
+		t.Fatalf("T with no saved conversation error = %v", home.err)
+	}
+	cmd, _ = press(t, "", tea.KeyMsg{Type: tea.KeyEnter})
+	if got := restart(t, cmd); got.action != remoteRestartAndOpen {
+		t.Fatalf("Enter action = %d, want remoteRestartAndOpen", got.action)
 	}
 }
 
@@ -479,6 +540,37 @@ func TestRemoteFocus_AttachOnQueuedExplainsQueue(t *testing.T) {
 			}
 			if !isFooterNotice(home.err) || !strings.Contains(home.err.Error(), "group 'work'") {
 				t.Fatalf("expected a queue notice naming the group, got %v", home.err)
+			}
+		})
+	}
+}
+
+func TestRemoteRestartReceiptOpensOnlySelectedRow(t *testing.T) {
+	for _, selected := range []string{"stop-1", "run-1", "filtered"} {
+		t.Run(selected, func(t *testing.T) {
+			h, _ := buildRemoteFocusHome(t)
+			h.embeddedLayout = true
+			h.insertOpenKeySender = func(insertTargetRef) (insertKeySender, error) {
+				return &fakeInsertKeySender{}, nil
+			}
+			filtered := selected == "filtered"
+			if filtered {
+				selected = "stop-1"
+			}
+			if !h.SelectRemoteSession("dev", selected) {
+				t.Fatal("select failed")
+			}
+			if filtered {
+				h.keepEmptyFilter = true
+				h.statusFilter = session.StatusStopped
+				h.rebuildFlatItemsKeepingSelection()
+				if cursorRemoteID(h) != "dev/stop-1" || h.statusFilter != session.StatusStopped {
+					t.Fatal("expected a selected stopped row under the filter")
+				}
+			}
+			h.Update(remoteSessionRestartedMsg{remoteName: "dev", sessionID: "stop-1", action: remoteRestartAndOpen})
+			if got := h.embeddedRemoteSessionIs("dev", "stop-1"); got != (selected == "stop-1") {
+				t.Fatalf("stop-1 opened = %t with %s selected", got, selected)
 			}
 		})
 	}

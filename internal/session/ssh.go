@@ -3198,6 +3198,54 @@ func (r *SSHRunner) RestartSession(ctx context.Context, sessionID string) error 
 	return err
 }
 
+// RestartStoppedSession asks the remote to verify the pane is stopped before
+// restarting, since the dashboard's last observed status can be stale.
+func (r *SSHRunner) RestartStoppedSession(ctx context.Context, sessionID string, fresh bool) error {
+	args := []string{"session", "restart", "--json", "--if-stopped"}
+	if fresh {
+		args = append(args, "--fresh")
+	}
+	// "--" keeps an id that looks like a flag from being parsed as one.
+	output, err := r.Run(ctx, append(args, "--", sessionID)...)
+	if isUnknownFlagError(err) && !fresh {
+		// Older decks could resume from the embedded dashboard with plain
+		// restart. Re-read the status there before falling back to that path.
+		status, showErr := r.Run(ctx, "session", "show", "--json", "--", sessionID)
+		if showErr != nil {
+			return showErr
+		}
+		var row RemoteSessionInfo
+		if err := json.Unmarshal(status, &row); err != nil {
+			return fmt.Errorf("reading remote session status: %w", err)
+		}
+		if row.Status != string(StatusStopped) {
+			return fmt.Errorf("session %q is no longer stopped", sessionID)
+		}
+		output, err = r.Run(ctx, "session", "restart", "--json", "--", sessionID)
+	}
+	if err != nil {
+		if isUnknownFlagError(err) {
+			return fmt.Errorf("update agent-deck on %s to restart a stopped session from this dashboard: %w", r.name, err)
+		}
+		return err
+	}
+	var result struct {
+		Success bool   `json:"success"`
+		Skipped bool   `json:"skipped"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.Unmarshal(output, &result); err != nil {
+		return fmt.Errorf("reading remote restart result: %w", err)
+	}
+	if result.Skipped {
+		return fmt.Errorf("remote skipped restart: %s", result.Reason)
+	}
+	if !result.Success {
+		return fmt.Errorf("remote did not confirm restart")
+	}
+	return nil
+}
+
 // ArchiveSession stops a session on the remote host and marks it archived
 // there (the remote's own `session archive`), so the remote's archived list
 // is the one source of truth and the next `list --json` reports it archived.
@@ -3282,6 +3330,14 @@ type RemoteSessionInfo struct {
 	// "" — see LastActivity below.
 	LastActivityAt string `json:"last_activity_at,omitempty"`
 
+	// LastAccessedAt is the remote's `list --json` last_accessed_at: when the
+	// user last attached there (its Instance.LastAccessedAt). "actionable"
+	// ordering compares attach time, not activity (attaching to look at a
+	// quiet session is a peek, not activity), so a remote row needs this to
+	// agree with its local twin. "" when never attached, or on a remote build
+	// older than this field - callers treat it as unknown.
+	LastAccessedAt string `json:"last_accessed_at,omitempty"`
+
 	// WaitingSince is the remote's `list --json` waiting_since: when a
 	// waiting session's status changed to waiting (its state.db stamp).
 	// "" when not waiting, not recorded, or the remote is too old to send it.
@@ -3349,6 +3405,20 @@ func (r RemoteSessionInfo) LastActivity() (t time.Time, ok bool) {
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, r.LastActivityAt)
 	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+// LastAccess parses LastAccessedAt. ok is false when the field is empty or
+// unparseable (a remote too old to send it, or a malformed value), which
+// callers must treat as "unknown" rather than as a very old attach.
+func (r RemoteSessionInfo) LastAccess() (t time.Time, ok bool) {
+	if r.LastAccessedAt == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, r.LastAccessedAt)
+	if err != nil || parsed.IsZero() {
 		return time.Time{}, false
 	}
 	return parsed, true

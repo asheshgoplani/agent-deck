@@ -22,6 +22,7 @@ import (
 func buildRemoteRows(remoteName string, sessions []session.RemoteSessionInfo, collapsed map[string]bool, order map[string][]string, groupPaths, emptyPaths []string, parentFolds map[string]bool, childCounts map[string]int) []session.Item {
 	items := make([]session.Item, 0, len(sessions)+2)
 
+	sortMode := session.CurrentGroupSortMode()
 	remoteRoot := "remotes/" + remoteName
 
 	// Level-0 remote header. Rendering/latency for this row is unchanged.
@@ -103,8 +104,12 @@ func buildRemoteRows(remoteName string, sessions []session.RemoteSessionInfo, co
 
 		// Sessions sit one level below their owning group header.
 		sessionLevel := len(segments) + 1
-		// #1875: the user's manual order for this bucket, if any.
-		idxs := orderRemoteBucket(sessions, buckets[gp], order[gp])
+		// Keep the manual overlay intact while a view sort is active.
+		displayOrder := order[gp]
+		if sortMode != session.GroupSortCreation {
+			displayOrder = session.RemoteDisplayOrder(remoteName, gp, sessions, buckets[gp])
+		}
+		idxs := orderRemoteBucket(sessions, buckets[gp], displayOrder)
 
 		// #2450: a child whose parent is in this bucket sits directly under
 		// it, one level deeper, like a local sub-session. The overlay order
