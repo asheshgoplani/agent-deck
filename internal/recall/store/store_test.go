@@ -123,3 +123,92 @@ func TestReset_EmptiesDatabase(t *testing.T) {
 		t.Fatalf("after reset: %v %d", err, n)
 	}
 }
+
+func TestOpen_PrivateDatabaseAndSidecars(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", "")
+	path, err := recall.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	checkMode(t, filepath.Dir(path), 0o700)
+	files := []string{path, path + "-wal", path + "-shm"}
+	for _, p := range files {
+		checkMode(t, p, 0o600)
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keep the first handle alive so SQLite cannot unlink the sidecars.
+	other, err := OpenCurrent(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	for _, p := range files {
+		checkMode(t, p, 0o600)
+	}
+}
+
+func checkMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s mode = %04o, want %04o", filepath.Base(path), got, want)
+	}
+}
+
+func TestLock_TightensExistingLock(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), recall.DirName)
+	path := filepath.Join(dir, "sweep.lock")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	checkMode(t, dir, 0o700)
+	checkMode(t, path, 0o600)
+}
+
+func TestOpen_RejectsLinkedDatabaseFiles(t *testing.T) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		t.Run("recall.db"+suffix, func(t *testing.T) {
+			dir := t.TempDir()
+			path, target := filepath.Join(dir, "recall.db"), filepath.Join(dir, "other")
+			if err := os.WriteFile(target, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(target, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path+suffix); err != nil {
+				t.Fatal(err)
+			}
+			if st, err := Open(path); err == nil {
+				st.Close()
+				t.Error("expected a linked database file to be refused")
+			}
+			checkMode(t, target, 0o644)
+		})
+	}
+}

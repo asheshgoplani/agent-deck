@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -49,10 +48,7 @@ func Enqueue(path string, e QueueEntry) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := OpenSidecar(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND)
 	if err != nil {
 		return err
 	}
@@ -73,19 +69,21 @@ func Enqueue(path string, e QueueEntry) (err error) {
 // newest first with duplicate paths collapsed. No queue means no entries
 // and no error.
 func Drain(path string) ([]QueueEntry, error) {
-	tmp := path + ".draining"
-	if err := os.Rename(path, tmp); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, err
+	// Validate the file and its directory before moving the queue. A
+	// failed permission check must leave pending work in place.
+	f, err := OpenSidecar(path, os.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	defer os.Remove(tmp)
-	f, err := os.Open(tmp)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	tmp := path + ".draining"
+	if err := os.Rename(path, tmp); err != nil {
+		return nil, err
+	}
+	defer os.Remove(tmp)
 	var entries []QueueEntry
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
@@ -110,7 +108,7 @@ func Drain(path string) ([]QueueEntry, error) {
 
 // QueueLen reports how many lines wait in the queue (0 when absent).
 func QueueLen(path string) int {
-	f, err := os.Open(path)
+	f, err := OpenSidecar(path, os.O_RDONLY)
 	if err != nil {
 		return 0
 	}
