@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asheshgoplani/agent-deck/internal/recall/query"
 	"github.com/asheshgoplani/agent-deck/internal/recall/testcorpus"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
@@ -528,4 +529,38 @@ func profileStateDB(t *testing.T, home, profile string) string {
 	}
 	t.Fatalf("no state.db for profile %s under %s", profile, home)
 	return ""
+}
+
+func TestRecall_MissingTranscriptLeavesCardWithoutMessages(t *testing.T) {
+	home, stats := recallHome(t, 1)
+	path := stats.Paths[0]
+	// Make the transcript fall inside the retention warning window.
+	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{"cleanupPeriodDays":7}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runAgentDeck(t, home, "recall", "backfill", "--quiet"); code != 0 {
+		t.Fatalf("backfill: %s", stderr)
+	}
+	stdout, stderr, code := runAgentDeck(t, home, "recall", "status")
+	if code != 0 || !strings.Contains(stdout, "sweep removes") || !strings.Contains(stdout, "keeps their cards") {
+		t.Errorf("expected a retention warning explaining what remains: %d %s %s", code, stdout, stderr)
+	}
+	if err := os.Rename(path, path+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, code := runAgentDeck(t, home, "recall", "sweep", "--full"); code != 0 {
+		t.Fatalf("sweep: %s", stderr)
+	}
+	stdout, stderr, code = runAgentDeck(t, home, "recall", "open", stats.Sessions[0], "--dry-run", "--json")
+	if code != 2 || !strings.Contains(stdout, "--tier card") || !strings.Contains(stdout, "messages were removed") {
+		t.Errorf("expected a missing transcript to explain what remains: %d %s %s", code, stdout, stderr)
+	}
+}
+
+func TestRecall_MissingUnownedConversationShowsCardAcrossHarnesses(t *testing.T) {
+	sess := query.SessionRow{SessID: 42, Harness: "codex", Missing: true}
+	_, _, err := recallOpenPlan(&recallEnv{}, sess, "")
+	if err == nil || !strings.Contains(err.Error(), `recall show "#42" --tier card`) {
+		t.Fatalf("missing card guidance: %v", err)
+	}
 }

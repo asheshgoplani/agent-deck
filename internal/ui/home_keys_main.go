@@ -316,11 +316,11 @@ func (h *Home) handleGlobalSearchSelection(result *GlobalSearchResult) tea.Cmd {
 	case result.Sidechain:
 		h.setError(fmt.Errorf("a subagent transcript cannot be resumed; open its parent session (agent-deck recall show %s)", query.Ref(result.SessID)))
 		return nil
+	case result.Missing:
+		h.setError(query.MissingTranscriptError(result.SessID))
+		return nil
 	case result.Harness != reader.HarnessClaude:
 		h.setError(fmt.Errorf("%s conversations are searchable but not resumable yet: agent-deck recall show %s", result.Harness, query.Ref(result.SessID)))
-		return nil
-	case result.Missing:
-		h.setError(fmt.Errorf("the transcript file is gone; its text is still in the index: agent-deck recall show %s", query.Ref(result.SessID)))
 		return nil
 	}
 	return h.createSessionFromGlobalSearch(result)
