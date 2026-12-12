@@ -311,9 +311,14 @@ func piBashExecutionRow(msg map[string]json.RawMessage, ts, id string) Row {
 // toolResult message later merges its output into it by call id.
 func piToolRow(b map[string]json.RawMessage, ts, fallbackID string) Row {
 	name := timelineString(b["name"])
-	callID := firstNonEmptyString(timelineString(b["id"]), fallbackID)
-	row := Row{ID: callID, ToolID: callID, Kind: piToolKind(name), TS: ts, Finished: boolPtr(false), RawType: "message", Meta: map[string]any{"tool_name": name}}
-	detail := timelineToolText(name, b["arguments"])
+	return toolCallRow(piToolKind(name), name, firstNonEmptyString(timelineString(b["id"]), fallbackID), ts, b["arguments"])
+}
+
+// toolCallRow is the unfinished row for a {name, id, arguments} tool call,
+// the shape pi and Devin share; the result merges in later by call id.
+func toolCallRow(kind, name, callID, ts string, args json.RawMessage) Row {
+	row := Row{ID: callID, ToolID: callID, Kind: kind, TS: ts, Finished: boolPtr(false), RawType: "message", Meta: map[string]any{"tool_name": name}}
+	detail := timelineToolText(name, args)
 	switch row.Kind {
 	case "bash":
 		row.Detail = detail
@@ -322,13 +327,13 @@ func piToolRow(b map[string]json.RawMessage, ts, fallbackID string) Row {
 		row.Detail = detail
 		row.Title = firstLine(name+" "+detail, 160)
 		if row.Kind == "edit" {
-			row.Meta["input"] = rawJSONValue(b["arguments"])
+			row.Meta["input"] = rawJSONValue(args)
 		}
 	case "subagent":
 		row.Title, row.Body = name, detail
 	default:
 		row.Title = firstNonEmptyString(name, row.Kind)
-		row.Meta["input"] = rawJSONValue(b["arguments"])
+		row.Meta["input"] = rawJSONValue(args)
 	}
 	return row
 }

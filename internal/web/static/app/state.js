@@ -118,6 +118,10 @@ export const toastHistoryOpenSignal = signal(false)
 // /api/settings and assigns the real value.
 export const mutationsEnabledSignal = signal(true)
 
+// [web] chat_send: the Chat tab shows its composer only when the server
+// says so. Off until /api/settings answers, like the setting itself.
+export const chatSendSignal = signal(false)
+
 // show_only_installed_tools filter (issue #1259), hydrated from /api/settings
 // alongside webMutations. toolFilterFallback: nothing but shell resolved, so
 // the new-session dialog shows all tools plus a hint. The server already
@@ -206,6 +210,11 @@ export function applySettings(data) {
   if (typeof data.webMutations === 'boolean') {
     mutationsEnabledSignal.value = data.webMutations
   }
+  // A read-only server refuses every write, whatever webMutations says.
+  if (data.readOnly === true) {
+    mutationsEnabledSignal.value = false
+  }
+  chatSendSignal.value = data.chatSend === true
   if (typeof data.toolFilterFallback === 'boolean') {
     toolFilterFallbackSignal.value = data.toolFilterFallback
   }

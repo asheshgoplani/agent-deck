@@ -753,6 +753,9 @@ type Instance struct {
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]
 
+	// One-shot prompt path claimed by cleanup at the end of this spawn.
+	spawnPromptPath atomic.Pointer[string]
+
 	paneDeadExitStatusForTest func() (int, bool) // nil uses tmuxSession.PaneDeadExitStatus
 
 	// terminatedPaneSubstate is set alongside i.Status by classifyTerminatedPane

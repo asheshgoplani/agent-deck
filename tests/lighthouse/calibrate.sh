@@ -11,7 +11,7 @@
 #
 # Prerequisites:
 #   - make build (Go binary at ./build/agent-deck)
-#   - Node.js >= 18 with npx
+#   - Node.js >= 22.19 with the locked Lighthouse dependencies
 #   - Chrome/Chromium installed
 
 set -euo pipefail
@@ -22,7 +22,7 @@ cd "$REPO_ROOT"
 BINARY="./build/agent-deck"
 PORT=19998
 SERVER_URL="http://127.0.0.1:${PORT}"
-LHCI_VERSION="0.15.1"
+LHCI="tests/lighthouse/node_modules/.bin/lhci"
 NUM_RUNS=10
 SERVER_PID=""
 WORK_DIR="$(mktemp -d)"
@@ -45,8 +45,8 @@ if [ ! -x "$BINARY" ]; then
   exit 2
 fi
 
-if ! command -v npx &>/dev/null; then
-  echo "ERROR: npx not found. Install Node.js (>= 18)."
+if [ ! -x "$LHCI" ]; then
+  echo "ERROR: Run npm ci --prefix tests/lighthouse --ignore-scripts first (Node.js >= 22.19)."
   exit 2
 fi
 
@@ -107,7 +107,7 @@ sleep 1
 
 echo "[calibrate] Collecting $NUM_RUNS Lighthouse runs (this takes ~3-5 minutes)..."
 LHCI_BUILD_CONTEXT__CURRENT_HASH="$(git rev-parse HEAD 2>/dev/null || echo 'unknown')" \
-  npx "@lhci/cli@${LHCI_VERSION}" collect --config="$CALIB_CONFIG"
+  "$LHCI" collect --config="$CALIB_CONFIG"
 
 # --- Parse results ---
 

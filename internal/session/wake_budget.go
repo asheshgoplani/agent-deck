@@ -105,3 +105,10 @@ func PublishBudgetExceeded(profile, sessionID, via string, r costs.BudgetResult)
 		"via":       via,
 	})
 }
+
+// BudgetRefusal is the message of a send refused because a budget that
+// applies to the session titled title is spent. `session send` adds its
+// --ignore-budget hint; the web chat send shows it as is.
+func BudgetRefusal(title string, r costs.BudgetResult) string {
+	return fmt.Sprintf("budget exceeded: %s; nothing was sent to '%s'. Raise or remove the limit under [costs.budgets] in config.toml", r.Describe(), title)
+}

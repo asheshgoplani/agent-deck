@@ -526,3 +526,252 @@ func TestIssue2900_SyncProfile_RestartStillRecordsTurnEndedWhileDown(t *testing.
 		t.Fatalf("turn C ended while the daemon was down: %d records, want 1", got)
 	}
 }
+
+// PR 2998 follow-up: codexHookStampedAfter must ignore a hook stamped by a
+// foreign thread (subagent) and treat an unreadable hook file conservatively
+// (do not absorb a completion hook when the status file cannot be read).
+func TestIssue2900_CodexHookStampedAfterForeignThreadAndUnreadable(t *testing.T) {
+	t.Run("foreign_thread_ignored_in_restart_cover", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 5)
+		f.recordUnsignalledTurns(t)
+		// Write a fresh hook belonging to a DIFFERENT Codex thread/subagent.
+		foreignSID := "019a0000-0000-7000-8000-ffffffffffff"
+		b, err := json.Marshal(map[string]any{
+			"status":                     "waiting",
+			"session_id":                 foreignSID,
+			"event":                      "agent-turn-complete",
+			"ts":                         time.Now().Unix(),
+			"codex_started_generation":   foreignSID + ":sub-1",
+			"codex_completed_generation": foreignSID + ":sub-1",
+			"codex_started_session_id":   foreignSID,
+			"codex_completed_session_id": foreignSID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.restart()
+		if !f.d.codexRunRecordCovers(f.child, "waiting") {
+			t.Fatal("foreign-thread hook stamp broke codexRunRecordCovers, want true")
+		}
+	})
+
+	t.Run("unreadable_hook_file_not_absorbed", func(t *testing.T) {
+		f := newCodexTurnFixture(t, "codex")
+		now := time.Now()
+		// Decide a run under a run signal (no hook file yet).
+		f.pass(t, "running", now)
+		f.pass(t, "waiting", now.Add(time.Second))
+		if got := f.records(t); got != 1 {
+			t.Fatalf("initial run records = %d, want 1", got)
+		}
+		// Corrupt the hook file on disk, then pass a new hook signal into codexTurnGate.
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ev := TransitionNotificationEvent{ToStatus: string(StatusWaiting), LastOutputHash: "codex-hook:new-turn"}
+		drop, _ := f.d.codexTurnGate("default", f.child, &ev, now.Add(2*time.Second))
+		if drop {
+			t.Fatal("codexTurnGate absorbed a hook completion when the hook file was unreadable")
+		}
+	})
+}
+
+// PR 2998 follow-up: after a daemon restart, a Codex child whose last record
+// was waiting under a codex-run signal and which is now idle (same attention
+// class) must be seeded so it is not re-recorded as idle.
+func TestIssue2900_SyncProfile_RestartWaitingToIdleStaysQuiet(t *testing.T) {
+	f := newCodexSyncFixture(t, 6)
+	f.recordUnsignalledTurns(t)
+	before := f.nudges
+	f.restart()
+	f.pass(t, "idle")
+	f.pass(t, "idle")
+	if got := f.records(t); got != 0 {
+		t.Fatalf("after restart waiting->idle: %d records re-delivered, want 0", got)
+	}
+	if n := f.nudges - before; n != 0 {
+		t.Fatalf("after restart waiting->idle: %d wake-nudges, want 0", n)
+	}
+}
+
+// Rework F1: after a daemon restart, a Codex child whose last turn was recorded
+// under a codex-run: signal with no hook file or only a foreign-thread hook
+// (so codexTurnSignal returns "") sees pass 1 at waiting and pass 2 at idle
+// (normal idle timeout). codexTurnGate must still consult codexRunRecordCovers
+// even when hook == "" so it does not emit a duplicate record and wake-nudge.
+func TestIssue2900_SyncProfile_RestartWaitingThenIdleStaysQuiet(t *testing.T) {
+	t.Run("unsignalled_waiting_then_idle", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 7)
+		f.recordUnsignalledTurns(t)
+		before := f.nudges
+		f.restart()
+		f.pass(t, "waiting")
+		f.pass(t, "idle")
+		if got := f.records(t); got != 0 {
+			t.Fatalf("after restart waiting->idle (unsignalled): %d records, want 0", got)
+		}
+		if n := f.nudges - before; n != 0 {
+			t.Fatalf("after restart waiting->idle (unsignalled): %d wake-nudges, want 0", n)
+		}
+	})
+
+	t.Run("foreign_thread_hook_waiting_then_idle", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 8)
+		f.recordUnsignalledTurns(t)
+		foreignSID := "019a0000-0000-7000-8000-eeeeeeeeeeee"
+		b, err := json.Marshal(map[string]any{
+			"status":                     "waiting",
+			"session_id":                 foreignSID,
+			"event":                      "agent-turn-complete",
+			"ts":                         time.Now().Unix(),
+			"codex_started_generation":   foreignSID + ":sub-2",
+			"codex_completed_generation": foreignSID + ":sub-2",
+			"codex_started_session_id":   foreignSID,
+			"codex_completed_session_id": foreignSID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := f.nudges
+		f.restart()
+		f.pass(t, "waiting")
+		f.pass(t, "idle")
+		if got := f.records(t); got != 0 {
+			t.Fatalf("after restart waiting->idle (foreign hook): %d records, want 0", got)
+		}
+		if n := f.nudges - before; n != 0 {
+			t.Fatalf("after restart waiting->idle (foreign hook): %d wake-nudges, want 0", n)
+		}
+	})
+}
+
+// Rework F2 & G1: empty (0-byte), empty-status, stale-generation, and corrupt
+// hook files must not re-deliver a handled codex-run turn across a daemon
+// restart, and codexHookStampedAfter must use Lstat so a dangling symlink is
+// treated as unreadable rather than absent.
+func TestIssue2900_CodexHookRestartAndLstatEdgeCases(t *testing.T) {
+	t.Run("empty_0byte_hook_across_restart", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 9)
+		f.recordUnsignalledTurns(t)
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if after, readable := codexHookStampedAfter(f.child, time.Now().Add(-time.Hour)); after || !readable {
+			t.Fatalf("0-byte hook: codexHookStampedAfter = (after=%v, readable=%v), want (false, true)", after, readable)
+		}
+		before := f.nudges
+		f.restart()
+		f.pass(t, "waiting")
+		f.pass(t, "waiting")
+		if got := f.records(t); got != 0 || f.nudges-before != 0 {
+			t.Fatalf("0-byte hook across restart: records=%d nudges=%d, want 0, 0", got, f.nudges-before)
+		}
+	})
+
+	t.Run("empty_status_hook_across_restart", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 10)
+		f.recordUnsignalledTurns(t)
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), []byte(`{"status":""}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if after, readable := codexHookStampedAfter(f.child, time.Now().Add(-time.Hour)); after || !readable {
+			t.Fatalf("empty-status hook: codexHookStampedAfter = (after=%v, readable=%v), want (false, true)", after, readable)
+		}
+		before := f.nudges
+		f.restart()
+		f.pass(t, "waiting")
+		f.pass(t, "waiting")
+		if got := f.records(t); got != 0 || f.nudges-before != 0 {
+			t.Fatalf("empty-status hook across restart: records=%d nudges=%d, want 0, 0", got, f.nudges-before)
+		}
+	})
+
+	t.Run("stale_generation_hook_across_restart", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 11)
+		f.recordUnsignalledTurns(t)
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".generation.json"), []byte(`{"generation":"gen-new"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(map[string]any{
+			"status":          "waiting",
+			"session_id":      f.child.CodexSessionID,
+			"event":           "agent-turn-complete",
+			"ts":              time.Now().Unix(),
+			"hook_generation": "gen-old",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if after, readable := codexHookStampedAfter(f.child, time.Now().Add(-time.Hour)); after || !readable {
+			t.Fatalf("stale-generation hook: codexHookStampedAfter = (after=%v, readable=%v), want (false, true)", after, readable)
+		}
+		before := f.nudges
+		f.restart()
+		f.pass(t, "waiting")
+		f.pass(t, "waiting")
+		if got := f.records(t); got != 0 || f.nudges-before != 0 {
+			t.Fatalf("stale-generation hook across restart: records=%d nudges=%d, want 0, 0", got, f.nudges-before)
+		}
+	})
+
+	t.Run("corrupt_hook_across_restart", func(t *testing.T) {
+		f := newCodexSyncFixture(t, 12)
+		f.recordUnsignalledTurns(t)
+		if err := os.MkdirAll(GetHooksDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(GetHooksDir(), f.child.ID+".json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := f.nudges
+		f.restart()
+		f.pass(t, "waiting")
+		f.pass(t, "waiting")
+		if got := f.records(t); got != 0 || f.nudges-before != 0 {
+			t.Fatalf("corrupt hook across restart: records=%d nudges=%d, want 0, 0", got, f.nudges-before)
+		}
+	})
+
+	t.Run("dangling_symlink_hook_unreadable", func(t *testing.T) {
+		f := newCodexTurnFixture(t, "codex")
+		now := time.Now()
+		f.pass(t, "running", now)
+		f.pass(t, "waiting", now.Add(time.Second))
+		p := filepath.Join(GetHooksDir(), f.child.ID+".json")
+		_ = os.Remove(p)
+		if err := os.Symlink(filepath.Join(t.TempDir(), "does-not-exist"), p); err != nil {
+			t.Fatal(err)
+		}
+		if after, readable := codexHookStampedAfter(f.child, now); after || readable {
+			t.Fatalf("dangling symlink hook: codexHookStampedAfter = (after=%v, readable=%v), want (false, false)", after, readable)
+		}
+		ev := TransitionNotificationEvent{ToStatus: string(StatusWaiting), LastOutputHash: "codex-hook:new-turn"}
+		if drop, _ := f.d.codexTurnGate("default", f.child, &ev, now.Add(2*time.Second)); drop {
+			t.Fatal("codexTurnGate absorbed a hook completion when hook path was a dangling symlink")
+		}
+	})
+}

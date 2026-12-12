@@ -56,6 +56,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		FileLinkRoots:      fileLinkRoots,
 		FileLinkHost:       strings.ToLower(fileLinkHost),
 		PhoneView:          s.cfg.PhoneView,
+		ChatSend:           s.cfg.ChatSend && s.cfg.WebMutations && !s.cfg.ReadOnly,
 		ModelCatalog:       modelCatalogForPicker(session.PickerToolNames()),
 	})
 }

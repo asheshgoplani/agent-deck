@@ -1,8 +1,11 @@
 package session
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -138,9 +141,9 @@ func (d *TransitionDaemon) codexTurnGate(profile string, inst *Instance, event *
 	tr := d.codexTrack(profile, inst.ID, false)
 	if tr == nil || tr.epoch == 0 {
 		// No run observed since this daemon started. After a restart the
-		// last record may carry a run signal no one can rebuild; the hook
-		// evidence it covered is not a new turn.
-		if hook != "" && d.codexRunRecordCovers(inst, event.ToStatus) {
+		// last record may carry a run signal no one can rebuild; any same-class
+		// evidence it covered (with or without a hook signal) is not a new turn.
+		if d.codexRunRecordCovers(inst, event.ToStatus) {
 			return true, noop
 		}
 		return false, noop // as before
@@ -157,11 +160,13 @@ func (d *TransitionDaemon) codexTurnGate(profile string, inst *Instance, event *
 			return false, noop
 		case hook == tr.absorbedHook:
 			return true, noop // the late hook already absorbed, re-observed
-		case !codexHookStampedAfter(inst.ID, tr.decidedAt.Add(codexLateHookSlack)):
-			tr.absorbedHook = hook
-			sessionLog.Debug("codex_turn_late_hook_absorbed",
-				slog.String("instance", inst.ID), slog.Uint64("run", tr.epoch))
-			return true, noop
+		default:
+			if after, readable := codexHookStampedAfter(inst, tr.decidedAt.Add(codexLateHookSlack)); readable && !after {
+				tr.absorbedHook = hook
+				sessionLog.Debug("codex_turn_late_hook_absorbed",
+					slog.String("instance", inst.ID), slog.Uint64("run", tr.epoch))
+				return true, noop
+			}
 		}
 		// A completion stamped after the decided run could have reported is
 		// a new turn that ran between two polls: open a run for it.
@@ -266,9 +271,10 @@ func (d *TransitionDaemon) emitCodexTurnFallbacks(profile string, byID map[strin
 		if !probe(inst) {
 			continue
 		}
-		sessionLog.Info("codex_turn_end_fallback",
-			slog.String("instance", id), slog.String("status", to), slog.Uint64("run", tr.epoch))
-		_, _ = d.emitTurn(profile, inst, byID, string(StatusRunning), to, now, true)
+		if _, ok := d.emitTurn(profile, inst, byID, string(StatusRunning), to, now, true); ok {
+			sessionLog.Info("codex_turn_end_fallback",
+				slog.String("instance", id), slog.String("status", to), slog.Uint64("run", tr.epoch))
+		}
 	}
 }
 
@@ -299,10 +305,50 @@ func codexContentAtComposer(tool, content string) bool {
 }
 
 // codexHookStampedAfter reports whether the child's hook status file holds a
-// completion stamped after t. No readable file reads as not after.
-func codexHookStampedAfter(instanceID string, t time.Time) bool {
-	hs := readHookStatusForPass(instanceID)
-	return hs != nil && !hs.UpdatedAt.IsZero() && hs.UpdatedAt.After(t)
+// completion for this thread stamped after t, and whether the file was
+// readable (or absent/empty/empty-status/stale-generation). A foreign-thread
+// stamp is ignored. Uses os.Lstat so a dangling symlink or non-regular file is
+// treated as unreadable (readable=false) rather than absent.
+func codexHookStampedAfter(inst *Instance, t time.Time) (after, readable bool) {
+	hs := readHookStatusForPass(inst.ID)
+	if hs == nil {
+		statusPath := hookStatusFilePath(inst.ID)
+		fi, err := os.Lstat(statusPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return false, true
+			}
+			return false, false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return false, false
+		}
+		data, rerr := readStatusFileNoFollow(statusPath)
+		if rerr != nil {
+			return false, false
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			return false, true // 0-byte / whitespace crash leftover: no completion
+		}
+		var raw struct {
+			Status         string `json:"status"`
+			HookGeneration string `json:"hook_generation"`
+		}
+		if json.Unmarshal(data, &raw) != nil {
+			return false, false // corrupt JSON
+		}
+		if strings.TrimSpace(raw.Status) == "" {
+			return false, true // empty status: no completion
+		}
+		if gen, auth := hookGenerationForInstance(inst.ID); !hookGenerationRecordAccepted(raw.HookGeneration, gen, auth) {
+			return false, true // stale hook_generation from before restart
+		}
+		return false, false
+	}
+	if inst.codexHookFromForeignThread(hs) {
+		return false, true
+	}
+	return !hs.UpdatedAt.IsZero() && hs.UpdatedAt.After(t), true
 }
 
 // codexRunRecordCovers reports whether the child's last record carries a
@@ -322,5 +368,6 @@ func (d *TransitionDaemon) codexRunRecordCovers(inst *Instance, to string) bool 
 		attentionClass(lastTo) != attentionClass(normalizeStatusString(to)) {
 		return false
 	}
-	return !codexHookStampedAfter(inst.ID, at.Add(codexLateHookSlack))
+	after, _ := codexHookStampedAfter(inst, at.Add(codexLateHookSlack))
+	return !after
 }

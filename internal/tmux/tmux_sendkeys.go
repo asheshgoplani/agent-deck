@@ -407,11 +407,7 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 	// Windows-authored --message-file) and a bare-CR body both become LF
 	// line breaks, which routes them through the framed paste below and
 	// keeps the delivered frame CR-free.
-	if strings.Contains(content, "\r") {
-		content = strings.ReplaceAll(content, "\r\n", "\n")
-		content = strings.ReplaceAll(content, "\r", "\n")
-	}
-	content = stripMessageControls(content)
+	content = MessageText(content)
 	if len(content) <= canonicalSafeBytes && !strings.Contains(content, "\n") && !s.framesPastesForSend() {
 		if err := beforeKeyBatch(before); err != nil {
 			return err
@@ -464,6 +460,17 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 		return s.sendKeysChunkedFallbackChecked(target, content, before)
 	}
 	return err
+}
+
+// MessageText is the body a send types into a pane: CR and CRLF become LF,
+// then stripMessageControls runs. Callers that refuse an empty message check
+// this, not the raw text, since an escape-only body types nothing.
+func MessageText(content string) string {
+	if strings.Contains(content, "\r") {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+		content = strings.ReplaceAll(content, "\r", "\n")
+	}
+	return stripMessageControls(content)
 }
 
 // stripMessageControls drops escape sequences whole (termtext.SkipEscape),
