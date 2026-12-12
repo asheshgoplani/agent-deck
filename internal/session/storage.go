@@ -39,6 +39,7 @@ func fixMalformedTildePath(path string) string {
 // Only these exact baked shapes are rewritten; anything else is untouched:
 //   - [CLAUDE_CONFIG_DIR=<dir>] exec claude (--resume|--session-id) <id> [perm-flag]
 //   - exec CLAUDE_CONFIG_DIR=<dir> claude [(--resume|--session-id) <id>] [perm-flag]
+//
 // where perm-flag is at most one of --dangerously-skip-permissions or
 // --allow-dangerously-skip-permissions.
 func normalizeLegacyBakedClaudeCommand(tool, command string) string {
