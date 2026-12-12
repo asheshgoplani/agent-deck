@@ -10,7 +10,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 |-----|------|-------------|
 | `antigravity` | `AntigravitySettings` | defines Google Antigravity CLI integration settings. |
 | `antigravity.command` | `string` | is an executable, path, or shell command. Defaults to "agy". |
-| `antigravity.data_dir` | `string` | overrides the Antigravity CLI data directory containing conversations/ and cache/. Default: ~/.gemini/antigravity-cli (or ANTIGRAVITY_DATA_DIR env var). |
+| `antigravity.data_dir` | `string` | tells Agent Deck where to find conversations/ and cache/. Configure agy or its wrapper to write there too. Default: ~/.gemini/antigravity-cli (or ANTIGRAVITY_DATA_DIR env var). |
 | `ask` | `AskSettings` | holds the `agent-deck ask` switches (docs/ask.md). |
 | `ask.allow_sandboxed` | `bool` | lets sessions that run in a sandbox ask. Default false. |
 | `ask.enabled` | `*bool` | turns `agent-deck ask` on. Default true; false refuses every request and every deliver. |

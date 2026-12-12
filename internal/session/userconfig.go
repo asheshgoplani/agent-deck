@@ -3092,8 +3092,9 @@ func (c *ClaudeSettings) GetAutoResumeSummary() bool {
 type AntigravitySettings struct {
 	// Command is an executable, path, or shell command. Defaults to "agy".
 	Command string `toml:"command,omitempty"`
-	// DataDir overrides the Antigravity CLI data directory containing conversations/
-	// and cache/. Default: ~/.gemini/antigravity-cli (or ANTIGRAVITY_DATA_DIR env var).
+	// DataDir tells Agent Deck where to find conversations/ and cache/. Configure
+	// agy or its wrapper to write there too. Default: ~/.gemini/antigravity-cli
+	// (or ANTIGRAVITY_DATA_DIR env var).
 	DataDir string `toml:"data_dir,omitempty"`
 }
 

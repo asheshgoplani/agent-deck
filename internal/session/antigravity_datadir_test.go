@@ -21,6 +21,7 @@ func setupAntigravityDataDirEnv(t *testing.T, tomlConfig string) (home, workDir 
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("ANTIGRAVITY_DATA_DIR", "")
 	t.Setenv("AGENTDECK_PROFILE", "")
+	t.Setenv("AGENTDECK_ACCOUNT", "")
 
 	workDir = filepath.Join(home, "project")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
@@ -44,6 +45,21 @@ func setupAntigravityDataDirEnv(t *testing.T, tomlConfig string) (home, workDir 
 	return home, workDir
 }
 
+// Exercise the launch and disk paths together using APIs available on main.
+func checkAntigravityDataDir(t *testing.T, inst *Instance, dir string) {
+	t.Helper()
+	id := "conv-" + filepath.Base(dir)
+	writeAntigravityMetadata(t, dir, map[string]any{
+		id: antigravityTestConversationEntry(id, inst.ProjectPath, time.Now(), false),
+	})
+	if cmd := inst.buildAntigravityLaunchCommand("agy"); !strings.Contains(cmd, "export ANTIGRAVITY_DATA_DIR="+shellescape.Quote(dir)+";") {
+		t.Errorf("missing data_dir %q in %q", dir, cmd)
+	}
+	if !inst.antigravityKnownConversations()[id] {
+		t.Errorf("fork snapshot did not read %q", dir)
+	}
+}
+
 func TestAntigravityDataDirPrecedence(t *testing.T) {
 	home, workDir := setupAntigravityDataDirEnv(t, `
 [antigravity]
@@ -59,28 +75,28 @@ data_dir = "~/account-agy2"
 	// Default profile with global override.
 	inst := NewInstance("agy-global", workDir)
 	inst.Tool = "antigravity"
-	if got, want := inst.antigravityDataDir(), filepath.Join(home, "global-agy"); got != want {
-		t.Fatalf("global override: got %q, want %q", got, want)
-	}
+	checkAntigravityDataDir(t, inst, filepath.Join(home, "global-agy"))
 
 	// Active profile override beats global.
 	t.Setenv("AGENTDECK_PROFILE", "work")
-	if got, want := inst.antigravityDataDir(), filepath.Join(home, "profile-work-agy"); got != want {
-		t.Fatalf("profile override: got %q, want %q", got, want)
-	}
+	checkAntigravityDataDir(t, inst, filepath.Join(home, "profile-work-agy"))
 
 	// Process ANTIGRAVITY_DATA_DIR beats active profile and global.
 	envDir := filepath.Join(home, "env-agy")
 	t.Setenv("ANTIGRAVITY_DATA_DIR", envDir)
-	if got := inst.antigravityDataDir(); got != envDir {
-		t.Fatalf("env override: got %q, want %q", got, envDir)
-	}
+	checkAntigravityDataDir(t, inst, envDir)
 
 	// Per-session Account slot beats ANTIGRAVITY_DATA_DIR, profile, and global.
 	inst.Account = "agy2"
-	if got, want := inst.antigravityDataDir(), filepath.Join(home, "account-agy2"); got != want {
-		t.Fatalf("account override: got %q, want %q", got, want)
-	}
+	checkAntigravityDataDir(t, inst, filepath.Join(home, "account-agy2"))
+}
+
+func TestAntigravityRelativeDataDirMatchesLaunch(t *testing.T) {
+	home, project := setupAntigravityDataDirEnv(t, "")
+	t.Chdir(home)
+	t.Setenv("ANTIGRAVITY_DATA_DIR", "relative-agy")
+	inst := NewInstanceWithTool("relative", project, "antigravity")
+	checkAntigravityDataDir(t, inst, filepath.Join(home, "relative-agy"))
 }
 
 func TestValidateAccountSlotAntigravity(t *testing.T) {
@@ -224,9 +240,7 @@ data_dir = "~/.gemini2/antigravity-cli"
 	if forked.Account != "agy2" {
 		t.Fatalf("forked.Account = %q, want %q", forked.Account, "agy2")
 	}
-	if got := forked.antigravityDataDir(); got != secondDir {
-		t.Fatalf("forked.antigravityDataDir() = %q, want %q", got, secondDir)
-	}
+	checkAntigravityDataDir(t, forked, secondDir)
 }
 
 func TestAntigravityLaunchCommandExportsExplicitDataDir(t *testing.T) {
@@ -263,9 +277,7 @@ data_dir = "~/.gemini2/antigravity-cli"
 	if cmd := profileSess.buildAntigravityLaunchCommand("agy"); !strings.Contains(cmd, wantEnvExport) {
 		t.Fatalf("launch command disagreed with ANTIGRAVITY_DATA_DIR env: got %s, want %q", cmd, wantEnvExport)
 	}
-	if got := profileSess.antigravityDataDir(); got != envDir {
-		t.Fatalf("antigravityDataDir() = %q, want %q", got, envDir)
-	}
+	checkAntigravityDataDir(t, profileSess, envDir)
 }
 
 func TestAntigravityCrossProfileDistinctDataDirsBindIndependently(t *testing.T) {
@@ -325,8 +337,8 @@ data_dir = "~/.gemini2/antigravity-cli"
 	inst.Tool, inst.Command = "antigravity", "agy"
 	inst.Account = "claude-only"
 	inst.AntigravityStartedAt = now.Add(-time.Minute).UnixMilli()
-	if got := inst.antigravityDataDir(); got != "" {
-		t.Fatalf("unconfigured account data dir = %q, want empty (fail closed)", got)
+	if got := inst.antigravityKnownConversations(); len(got) != 0 {
+		t.Fatalf("unconfigured account conversations = %v, want empty (fail closed)", got)
 	}
 	if got := inst.SyncAntigravitySessionID(); got != "" {
 		t.Fatalf("unconfigured account bound %q, want empty", got)
@@ -349,8 +361,8 @@ data_dir = "~/.gemini2/antigravity-cli"
 	acctInst.Tool, acctInst.Command = "antigravity", "agy"
 	acctInst.Account = "agy2"
 	acctInst.AntigravityStartedAt = now.Add(-time.Minute).UnixMilli()
-	if got := acctInst.antigravityDataDir(); got != "" {
-		t.Fatalf("corrupt config named account data dir = %q, want empty (fail closed)", got)
+	if got := acctInst.antigravityKnownConversations(); len(got) != 0 {
+		t.Fatalf("corrupt config named account conversations = %v, want empty (fail closed)", got)
 	}
 	if got := acctInst.SyncAntigravitySessionID(); got != "" {
 		t.Fatalf("corrupt config named account bound %q, want empty", got)
@@ -432,5 +444,128 @@ data_dir = "~/work-agy"
 	}
 	if !strings.Contains(cmd, wantDir) {
 		t.Fatalf("launch command missing %q: %s", wantDir, cmd)
+	}
+}
+
+func TestAntigravityInheritedAccountLaunchAndReload(t *testing.T) {
+	home, workDir := setupAntigravityDataDirEnv(t, `
+[profiles.parent.claude]
+config_dir = "~/.claude-parent"
+[antigravity]
+data_dir = "~/agy-global"
+`)
+	t.Setenv("AGENTDECK_ACCOUNT", "parent")
+	dataDir := filepath.Join(home, "agy-global")
+	writeAntigravityMetadata(t, dataDir, map[string]any{
+		"conv-inherited": antigravityTestConversationEntry("conv-inherited", workDir, time.Now(), false),
+	})
+	st := newAntigravityProfileStorage(t, "default")
+	statedb.SetGlobal(st.GetDB())
+	inst := saveAntigravityProfileSession(t, st, "child", workDir, "")
+	typed := NewInstanceWithTool("typed", workDir, "antigravity")
+	t.Setenv("AGENTDECK_ACCOUNT", "")
+	loaded, err := st.Load()
+	if err != nil || len(loaded) != 1 {
+		t.Fatalf("reload: got %d sessions, %v", len(loaded), err)
+	}
+	for _, child := range []*Instance{inst, typed, loaded[0]} {
+		if err := child.ValidateAccount(); err != nil {
+			t.Errorf("%s: inherited slot blocked launch: %v", child.Title, err)
+		}
+		if cmd := child.buildAntigravityLaunchCommand("agy"); !strings.Contains(cmd, "export ANTIGRAVITY_DATA_DIR="+shellescape.Quote(dataDir)+";") {
+			t.Errorf("%s: missing global data_dir export in %q", child.Title, cmd)
+		}
+		if !child.antigravityKnownConversations()["conv-inherited"] {
+			t.Errorf("%s: fork snapshot did not read the launch directory", child.Title)
+		}
+	}
+	if got := inst.WaitForAntigravitySession(AntigravityConfirmWait); got != "conv-inherited" {
+		t.Fatalf("bound %q, want conv-inherited", got)
+	}
+}
+
+func TestAntigravityLegacyAndNamedAccountReload(t *testing.T) {
+	home, workDir := setupAntigravityDataDirEnv(t, `
+[profiles.work.claude]
+config_dir = "~/.claude-work"
+[profiles.work.antigravity]
+data_dir = "~/agy-work"
+`)
+	inst := NewInstanceWithTool("named", workDir, "antigravity")
+	inst.Account = "work"
+	row, err := instanceToRow(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Removing data_dir from a dual-purpose slot must not turn a named
+	// Antigravity session into one using the default account.
+	path := filepath.Join(home, ".config", "agent-deck", "config.toml")
+	if err := os.WriteFile(path, []byte("[profiles.work.claude]\nconfig_dir = '~/.claude-work'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
+	named := instanceDataFromRow(row)
+	if err := ValidateAccountSlot(named.Account, named.Tool); err == nil {
+		t.Error("named slot accepted after removing its data_dir")
+	}
+	// Earlier versions persisted AGENTDECK_ACCOUNT before data_dir existed.
+	legacy := instanceDataFromRow(&statedb.InstanceRow{Tool: "antigravity", Account: "work"})
+	if legacy.Account != "" {
+		t.Errorf("legacy session retained unrelated account %q", legacy.Account)
+	}
+	t.Setenv("AGENTDECK_ACCOUNT", "work")
+	if err := os.WriteFile(path, []byte("[broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ClearUserConfigCache()
+	if err := NewInstanceWithTool("broken", workDir, "antigravity").ValidateAccount(); err == nil {
+		t.Error("corrupt config must not be mistaken for an unrelated slot")
+	}
+}
+
+func TestAntigravityParsedCachesKeepMultiplePathsAndEvict(t *testing.T) {
+	// Both readers accept {}. A malformed file with the same size and mtime
+	// lets us distinguish a cache hit from a fresh read without mutating maps.
+	read := func(path string) bool {
+		_, _, metadataOK := readAntigravityMetadata(path)
+		_, lastOK := readAntigravityLastConversations(path)
+		if metadataOK != lastOK {
+			t.Fatalf("cache results disagree for %s", path)
+		}
+		return metadataOK
+	}
+	newPath := func() string {
+		path := filepath.Join(t.TempDir(), "cache.json")
+		if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !read(path) {
+			t.Fatal("reading valid cache failed")
+		}
+		return path
+	}
+	a, b := newPath(), newPath()
+	// Warm both again in case adding b crossed the eviction boundary.
+	if !read(a) || !read(b) {
+		t.Fatal("warming cache failed")
+	}
+	info, err := os.Stat(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a, []byte("!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(a, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if !read(a) {
+		t.Fatal("reading a second account evicted the first")
+	}
+	for range 32 {
+		newPath()
+	}
+	if read(a) {
+		t.Fatal("cached entry survived 32 more distinct paths")
 	}
 }

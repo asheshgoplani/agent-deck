@@ -22,10 +22,64 @@ func (i *Instance) accountTool() string {
 	return i.Tool
 }
 
+// InheritAccount initializes a new session from the parent environment. The
+// tool can be assigned after NewInstance, so remember which slot came from
+// the parent even when the constructor starts with a shell.
+func (i *Instance) InheritAccount() {
+	i.Account = strings.TrimSpace(os.Getenv("AGENTDECK_ACCOUNT"))
+	if i.Account == "" {
+		return
+	}
+	switch i.accountTool() {
+	case "antigravity":
+		i.Account = inheritedAntigravityAccount(i.Account)
+	case "shell":
+		if inheritedAntigravityAccount(i.Account) == "" {
+			i.nonAntigravityAccount = i.Account
+		}
+	}
+}
+
+// Before Antigravity supported named accounts, sessions could inherit a
+// parent's unrelated slot. Ignore only a known other-tool slot. An unknown
+// name, an empty profile or a config error must still reach strict validation.
+func inheritedAntigravityAccount(account string) string {
+	if account == "" {
+		return ""
+	}
+	cfg, err := LoadUserConfig()
+	if err != nil || cfg == nil || cfg.GetProfileAntigravityDataDir(account) != "" {
+		return account
+	}
+	slot := cfg.Profiles[account]
+	if strings.TrimSpace(slot.Claude.ConfigDir) != "" || strings.TrimSpace(slot.Codex.ConfigDir) != "" ||
+		strings.TrimSpace(slot.DeepSeek.ConfigDir) != "" {
+		return ""
+	}
+	return account
+}
+
+func (i *Instance) antigravityAccount() string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.antigravityAccountLocked()
+}
+
+func (i *Instance) antigravityAccountLocked() string {
+	if i.Account == i.nonAntigravityAccount {
+		return ""
+	}
+	return strings.TrimSpace(i.Account)
+}
+
 // ValidateAccount must run before registration or account-dependent loadout
 // writes, as well as before starting an already registered session.
 func (i *Instance) ValidateAccount() error {
-	return ValidateAccountSlot(i.Account, i.accountTool())
+	tool := i.accountTool()
+	if tool == "antigravity" {
+		return ValidateAccountSlot(i.antigravityAccount(), tool)
+	}
+	return ValidateAccountSlot(i.Account, tool)
 }
 
 // ValidateAccountSlot rejects a named slot that would otherwise fall through

@@ -576,9 +576,7 @@ func (i *Instance) buildAntigravityLaunchCommand(cmd string) string {
 	profile := i.antigravityProfile()
 	envPrefix := fmt.Sprintf("export AGENTDECK_INSTANCE_ID=%s; export AGENTDECK_PROFILE=%s; ",
 		shellescape.Quote(i.ID), shellescape.Quote(profile))
-	i.mu.RLock()
-	account := strings.TrimSpace(i.Account)
-	i.mu.RUnlock()
+	account := i.antigravityAccount()
 	if dataDir := antigravityExplicitDataDirFor(account, profile, true); dataDir != "" {
 		envPrefix += fmt.Sprintf("export ANTIGRAVITY_DATA_DIR=%s; ", shellescape.Quote(dataDir))
 	}
@@ -643,24 +641,37 @@ func antigravityExplicitDataDirFor(account, profile string, useEnv bool) string 
 			return ""
 		}
 		if dir := cfg.GetProfileAntigravityDataDir(account); dir != "" {
-			return sandboxedToolDir("Antigravity CLI data dir", dir)
+			return antigravityAbsoluteDataDir(dir)
 		}
 		return ""
 	}
 	if useEnv {
 		if envDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DATA_DIR")); envDir != "" {
-			return sandboxedToolDir("Antigravity CLI data dir", ExpandPath(envDir))
+			return antigravityAbsoluteDataDir(ExpandPath(envDir))
 		}
 	}
 	if cfg != nil {
 		if dir := cfg.GetProfileAntigravityDataDir(profile); dir != "" {
-			return sandboxedToolDir("Antigravity CLI data dir", dir)
+			return antigravityAbsoluteDataDir(dir)
 		}
 		if dir := strings.TrimSpace(cfg.Antigravity.DataDir); dir != "" {
-			return sandboxedToolDir("Antigravity CLI data dir", ExpandPath(dir))
+			return antigravityAbsoluteDataDir(ExpandPath(dir))
 		}
 	}
 	return ""
+}
+
+// Resolve relative overrides before the pane changes to its project directory.
+// Both the exported path and the disk reader must use the same working directory.
+func antigravityAbsoluteDataDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	return sandboxedToolDir("Antigravity CLI data dir", abs)
 }
 
 // antigravityDataDirFor resolves the Antigravity CLI data directory for
@@ -693,9 +704,7 @@ func (i *Instance) antigravityDataDir() string {
 	if i == nil {
 		return antigravityDataDirFor("", "", true)
 	}
-	i.mu.RLock()
-	account := strings.TrimSpace(i.Account)
-	i.mu.RUnlock()
+	account := i.antigravityAccount()
 	return antigravityDataDirFor(account, i.antigravityProfile(), true)
 }
 
@@ -1336,6 +1345,10 @@ func (i *Instance) antigravityUnboundSiblingSharesWorkspaceInDir(rawOwnDataDir s
 			hasExplicitAccountDir := rowAccount != "" && cfg != nil && cfg.GetProfileAntigravityDataDir(rowAccount) != ""
 			canCompare := cfg != nil && (sameProfile || !hasProcessEnv || hasExplicitAccountDir)
 			if canCompare {
+				if rowAccount != "" && !hasExplicitAccountDir {
+					// Apply the same legacy account handling as a restart.
+					rowAccount = instanceDataFromRow(row).Account
+				}
 				siblingDataDir := normalizePath(antigravityDataDirFor(rowAccount, rowProfile, sameProfile))
 				if siblingDataDir != "" && siblingDataDir != ownDataDir {
 					return false
@@ -1939,7 +1952,7 @@ func (i *Instance) CreateForkedAntigravityInstanceWithOptions(
 	}
 	forked.tmuxSession.SetGroupPath(forked.GroupPath)
 	forked.Tool = "antigravity"
-	forked.Account = i.Account
+	forked.setAccountThreadSafe(i.antigravityAccount())
 	wrapper, ok := stripAntigravityConversationFromWrapper(i.Wrapper)
 	if !ok {
 		return nil, "", fmt.Errorf("cannot fork: Antigravity wrapper %q has no {command} placeholder, so its arguments cannot be rewritten safely", i.Wrapper)

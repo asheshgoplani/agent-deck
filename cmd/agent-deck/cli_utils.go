@@ -21,17 +21,16 @@ import (
 // create worktrees or run setup scripts. Empty commands keep NewInstance's
 // default shell; selecting a configured default tool here would change behavior.
 func resolveCLIAccountSlot(explicitAccount, resolvedTool, resolvedCommand string, passthrough bool) (string, error) {
-	account := strings.TrimSpace(explicitAccount)
-	if account == "" {
-		account = strings.TrimSpace(os.Getenv("AGENTDECK_ACCOUNT"))
-	}
 	candidate := session.Instance{
-		Account:               account,
+		Account:               strings.TrimSpace(explicitAccount),
 		Tool:                  firstNonEmpty(resolvedTool, "shell"),
 		Command:               resolvedCommand,
 		SubcommandPassthrough: passthrough,
 	}
-	return account, candidate.ValidateAccount()
+	if candidate.Account == "" {
+		candidate.InheritAccount()
+	}
+	return candidate.Account, candidate.ValidateAccount()
 }
 
 // defaultCLIAccountSlot applies [claude].default_account (#2895) to a new
