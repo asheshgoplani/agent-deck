@@ -2516,6 +2516,36 @@ func TestCuratedFooterCapsContextHints(t *testing.T) {
 	}
 }
 
+func TestCuratedFooterStoppedRemoteGatesRestartFresh(t *testing.T) {
+	home := curatedHome()
+	row := func(tool, claudeID, codexID string) session.Item {
+		return session.Item{Type: session.ItemTypeRemoteSession, RemoteSession: &session.RemoteSessionInfo{
+			ID: "s1", Title: "s1", Tool: tool, Status: string(session.StatusStopped),
+			ClaudeSessionID: claudeID, CodexSessionID: codexID,
+		}}
+	}
+	labels := func(item session.Item) string {
+		hints := home.curatedContextHints(item)
+		got := make([]string, len(hints))
+		for i, hint := range hints {
+			got[i] = hint.label
+		}
+		return strings.Join(got, ",")
+	}
+	if got := labels(row("claude", "abc", "")); got != "resume,restart fresh" {
+		t.Fatalf("claude with a saved conversation = %q", got)
+	}
+	if got := labels(row("claude", "", "")); got != "resume" {
+		t.Fatalf("claude with no saved conversation = %q", got)
+	}
+	if got := labels(row("codex", "", "codex-1")); got != "resume,restart fresh" {
+		t.Fatalf("codex with a saved conversation = %q", got)
+	}
+	if got := labels(row("gemini", "", "")); got != "resume" {
+		t.Fatalf("a tool whose conversation id is not on the list = %q", got)
+	}
+}
+
 func TestCuratedFooterDeadSessionShowsRestart(t *testing.T) {
 	home := curatedHome()
 	// Stopped Claude session with a known session id → restart + restart fresh.

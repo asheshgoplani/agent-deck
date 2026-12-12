@@ -3909,6 +3909,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.setError(fmt.Errorf("failed to close '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
 			return h, nil
 		}
+		h.patchRemoteSession(msg.remoteName, msg.sessionID, func(s *session.RemoteSessionInfo) {
+			s.Status = string(session.StatusStopped)
+		})
 		h.setNotice("closed '%s' on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "close", msg.sessionID))
 		return h, h.fetchRemoteSessions
 
@@ -3955,10 +3958,28 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			h.setError(fmt.Errorf("failed to restart '%s' on %s: %w", msg.title, msg.remoteName, msg.err))
+			if msg.action != remoteRestartNormally {
+				return h, h.fetchRemoteSessions
+			}
 			return h, nil
 		}
-		h.patchRemoteSession(msg.remoteName, msg.sessionID, func(s *session.RemoteSessionInfo) { s.Status = string(session.StatusRunning) })
+		// Check the cursor when the receipt arrives. Moving away and back
+		// still opens the row. Capture it before the running status can
+		// remove it from a stopped-only view.
+		selected := h.captureSelectedItemIdentity()
+		open := (msg.action == remoteRestartAndOpen || msg.action == remoteRestartAndAttachSSH) &&
+			selected.remoteName == msg.remoteName && selected.remoteSessionID == msg.sessionID
+		h.patchRemoteSession(msg.remoteName, msg.sessionID, func(s *session.RemoteSessionInfo) {
+			s.Status = string(session.StatusRunning)
+			s.Archived = false
+		})
 		h.setNotice("restarted '%s' on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "restart", msg.sessionID))
+		if open && h.SelectRemoteSession(msg.remoteName, msg.sessionID) {
+			if msg.action == remoteRestartAndAttachSSH {
+				return h, h.attachRemoteSession(msg.remoteName, msg.sessionID)
+			}
+			return h, h.openRemoteSessionRow(msg.remoteName, h.flatItems[h.cursor].RemoteSession)
+		}
 		return h, h.fetchRemoteSessions
 
 	case remoteSessionForkedMsg:
@@ -7211,14 +7232,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				h.setError(fmt.Errorf("restart: '%s' is still running; restart applies once it has stopped or failed", item.Session.Title))
 			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
-				restartID := remoteRestartAnimationID(item.RemoteName, item.RemoteSession.ID)
-				if _, restarting := h.remoteRestarting[restartID]; restarting {
-					h.setError(fmt.Errorf("remote session is restarting, please wait..."))
-					return h, nil
-				}
-				h.remoteRestarting[restartID] = struct{}{}
-				h.resumingSessions[restartID] = time.Now()
-				return h, h.restartRemoteSession(item.RemoteName, item.RemoteSession.ID, item.RemoteSession.Title)
+				return h, h.restartRemoteSession(item.RemoteName, item.RemoteSession.ID, item.RemoteSession.Title, remoteRestartNormally)
 			} else {
 				h.explainKeyNeedsSession("restart")
 			}
@@ -7239,6 +7253,15 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return h, h.restartSessionFresh(item.Session)
 				}
 				h.setError(fmt.Errorf("restart fresh: '%s' has no saved %s conversation to drop", item.Session.Title, item.Session.Tool))
+			} else if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
+				if remoteSessionIsStopped(item.RemoteSession) {
+					if !remoteSessionCanRestartFresh(item.RemoteSession) && remoteSessionFreshDecisionKnown(item.RemoteSession) {
+						h.setError(fmt.Errorf("restart fresh: '%s' has no saved %s conversation to drop", item.RemoteSession.Title, item.RemoteSession.Tool))
+						return h, nil
+					}
+					return h, h.restartRemoteSession(item.RemoteName, item.RemoteSession.ID, item.RemoteSession.Title, remoteRestartFresh)
+				}
+				h.setError(fmt.Errorf("restart fresh: '%s' must be stopped", item.RemoteSession.Title))
 			} else {
 				h.explainKeyNeedsSession("restart fresh")
 			}
@@ -7668,6 +7691,9 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		})
 	case session.ItemTypeRemoteSession:
 		if item.RemoteSession != nil && !h.showRemoteQueueNotice(item.RemoteName, item.RemoteSession) {
+			if remoteSessionIsStopped(item.RemoteSession) {
+				return h.restartRemoteSession(item.RemoteName, item.RemoteSession.ID, item.RemoteSession.Title, remoteRestartAndAttachSSH)
+			}
 			return h.attachRemoteSession(item.RemoteName, item.RemoteSession.ID)
 		}
 	}
