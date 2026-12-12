@@ -13,6 +13,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/sessionmatch"
 )
 
 func switchFixture() []switchTarget {
@@ -121,11 +122,11 @@ func TestSwitchTitleScoreMatchesVoice(t *testing.T) {
 		{"voice", "voice test", 0.9},
 		{"", "voice", 0},
 	} {
-		if got := switchTitleScore(tc.q, tc.title); got != tc.want {
-			t.Errorf("switchTitleScore(%q, %q) = %v, want %v", tc.q, tc.title, got, tc.want)
+		if got := sessionmatch.TitleScore(tc.q, tc.title); got != tc.want {
+			t.Errorf("sessionmatch.TitleScore(%q, %q) = %v, want %v", tc.q, tc.title, got, tc.want)
 		}
 	}
-	if levenshtein("कल", "कल") != 0 || levenshtein("claude", "cloud") != 2 {
+	if sessionmatch.Levenshtein("कल", "कल") != 0 || sessionmatch.Levenshtein("claude", "cloud") != 2 {
 		t.Fatal("levenshtein by runes")
 	}
 }
