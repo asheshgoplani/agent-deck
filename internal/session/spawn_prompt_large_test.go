@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -28,28 +29,16 @@ func largeSpawnPrompt() string {
 	return b.String()
 }
 
-// promptOperand returns the final operand of a launch command that carries
-// prompt: either the prompt quoted inline, or a command substitution that
-// reads it back. before is what must precede it (" " or a flag).
-func promptOperand(t *testing.T, command, before, prompt string) string {
+// deliveredOperand runs the staged read and replaces the tool invocation
+// with an argv check, preserving the actual final shell word.
+func deliveredOperand(t *testing.T, command, before string) string {
 	t.Helper()
-	operand := ""
-	if quoted := shellescape.Quote(prompt); strings.HasSuffix(command, before+quoted) {
-		operand = quoted
-	} else if idx := strings.LastIndex(command, before+`"$(`); idx >= 0 {
-		operand = command[idx+len(before):]
+	prefix, _, ok := strings.Cut(command, " || exit 1; ")
+	idx := strings.LastIndex(command, before)
+	if !ok || idx < 0 {
+		t.Fatalf("no staged operand after %q in %.300q", before, command)
 	}
-	if operand == "" {
-		t.Fatalf("no prompt operand after %q at the end of %.300q", before, command)
-	}
-	return operand
-}
-
-// deliveredOperand runs operand through bash the way the launch does, and
-// returns the single argv element it produces.
-func deliveredOperand(t *testing.T, operand string) string {
-	t.Helper()
-	script := `set -- ` + operand + `; [ "$#" -eq 1 ] || { echo "argc=$#" >&2; exit 3; }; printf '%s' "$1"`
+	script := prefix + " || exit 1; set -- " + command[idx+len(before):] + `; [ "$#" -eq 1 ] || exit 3; printf '%s' "$1"`
 	out, err := exec.Command("bash", "-c", script).Output()
 	if err != nil {
 		t.Fatalf("operand did not expand to exactly one argument: %v", err)
@@ -62,7 +51,7 @@ func assertLaunchCommandFitsAndDelivers(t *testing.T, command, before, prompt st
 	if n := len(command); n >= tmuxCommandLimitBytes {
 		t.Fatalf("launch command is %d bytes; tmux rejects commands of %d bytes or more (\"command too long\")", n, tmuxCommandLimitBytes)
 	}
-	if got := deliveredOperand(t, promptOperand(t, command, before, prompt)); got != prompt {
+	if got := deliveredOperand(t, command, before); got != prompt {
 		t.Fatalf("delivered prompt differs: got %d bytes, want %d bytes", len(got), len(prompt))
 	}
 }
@@ -76,7 +65,7 @@ func TestCodexLargeInitialPromptFitsTmuxCommandLimit(t *testing.T) {
 	if !embedded {
 		t.Fatalf("large prompt must still be delivered as codex's argument, not typed")
 	}
-	assertLaunchCommandFitsAndDelivers(t, cmd, " ", prompt)
+	assertLaunchCommandFitsAndDelivers(t, cmd, " -- ", prompt)
 }
 
 func TestCodexLargePromptStagedFileIsPrivateAndConsumed(t *testing.T) {
@@ -85,12 +74,7 @@ func TestCodexLargePromptStagedFileIsPrivateAndConsumed(t *testing.T) {
 	prompt := largeSpawnPrompt()
 
 	cmd, _ := inst.buildCodexCommandWithPrompt("codex", prompt)
-	path := ""
-	for _, f := range strings.Fields(cmd) {
-		if path == "" && strings.Contains(f, ".prompt") {
-			path = strings.Trim(f, `'")`)
-		}
-	}
+	path := inst.spawnPromptPath
 	if path == "" {
 		t.Fatalf("no staged prompt file in %.300q", cmd)
 	}
@@ -101,7 +85,7 @@ func TestCodexLargePromptStagedFileIsPrivateAndConsumed(t *testing.T) {
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("staged prompt file mode = %o, want 600", perm)
 	}
-	if got := deliveredOperand(t, promptOperand(t, cmd, " ", prompt)); got != prompt {
+	if got := deliveredOperand(t, cmd, " -- "); got != prompt {
 		t.Fatalf("delivered prompt differs: got %d bytes, want %d", len(got), len(prompt))
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -140,7 +124,7 @@ func TestAntigravityLargePromptFitsTmuxCommandLimit(t *testing.T) {
 	if !embedded {
 		t.Fatalf("large prompt must still be embedded for bare agy; got %.200q", cmd)
 	}
-	assertLaunchCommandFitsAndDelivers(t, cmd, " --prompt-interactive ", prompt)
+	assertLaunchCommandFitsAndDelivers(t, cmd, " --prompt-interactive=", prompt)
 }
 
 func TestDeepSeekHeadlessLargeTaskFitsTmuxCommandLimit(t *testing.T) {
@@ -159,4 +143,142 @@ func TestDeepSeekHeadlessLargeTaskFitsTmuxCommandLimit(t *testing.T) {
 	}
 	// The headless builder trims the task; the prompt has no outer whitespace.
 	assertLaunchCommandFitsAndDelivers(t, cmd, " ", prompt)
+}
+
+func TestSpawnPromptPrivateStage(t *testing.T) {
+	for _, kind := range []string{"loose", "file-link", "dir-link"} {
+		t.Run(kind, func(t *testing.T) {
+			withTempHome(t)
+			dir, err := runtimeDataPath("start-prompts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := t.TempDir()
+			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "dir-link" {
+				if err := os.Symlink(target, dir); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writeSpawnPromptFile("test", "message"); err == nil {
+					t.Fatal("staged through a directory symlink")
+				}
+				return
+			}
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			old := filepath.Join(dir, "test.prompt")
+			if kind == "file-link" {
+				if err := os.Symlink(filepath.Join(target, "unexpected"), old); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(old, []byte("old"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			path, err := writeSpawnPromptFile("test", "message")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]os.FileMode{dir: 0o700, path: 0o600} {
+				if info, err := os.Lstat(name); err != nil || info.Mode().Perm() != want || info.Mode()&os.ModeSymlink != 0 {
+					t.Errorf("want private path %s with mode %o, got %v, %v", name, want, info, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(target, "unexpected")); !os.IsNotExist(err) {
+				t.Fatal("wrote through an existing link")
+			}
+		})
+	}
+}
+
+func TestSpawnPromptFailedLaunchCleansStage(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	for _, tool := range []string{"codex", "deepseek"} {
+		t.Run(tool, func(t *testing.T) {
+			fake := fakeDshPath(t)
+			isolatedHomeDir(t)
+			t.Setenv("DSH_HOME", "")
+			withConfig(t, &UserConfig{DeepSeek: DeepSeekSettings{Command: fake, ConfigDir: t.TempDir(), Profile: "headless"}})
+			i := NewInstanceWithTool("staged", filepath.Join(t.TempDir(), "gone"), tool)
+			t.Cleanup(func() { clearSpawnFailureRecord(i.ID) })
+			var err error
+			if tool == "deepseek" {
+				i.DeepSeekTask = largeSpawnPrompt()
+				err = i.Start()
+			} else {
+				err = i.StartWithMessage(largeSpawnPrompt())
+			}
+			if err == nil || !strings.Contains(err.Error(), "failed to start tmux session") {
+				t.Fatalf("expected tmux launch failure, got %v", err)
+			}
+			dir, err := runtimeDataPath("start-prompts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("want empty staging directory, got %v, %v", files, err)
+			}
+		})
+	}
+}
+
+func TestSpawnPromptRoundTripAndReplay(t *testing.T) {
+	withTempHome(t)
+	for _, prompt := range []string{largeSpawnPrompt() + "\n\n", strings.Repeat("'", 3700)} {
+		i := &Instance{ID: "replay", Tool: "antigravity", Command: "agy"}
+		cmd, _ := i.buildAntigravityCommandWithPrompt(prompt)
+		if len(cmd) >= tmuxCommandLimitBytes {
+			t.Errorf("quoted command too long: %d bytes", len(cmd))
+		}
+		run := func() ([]byte, error) {
+			return exec.Command("bash", "-c", `agy() { printf '%s' "$1"; }; `+cmd).Output()
+		}
+		if out, err := run(); err != nil || string(out) != "--prompt-interactive="+prompt {
+			t.Errorf("lost prompt bytes: got %d bytes, %v", len(out), err)
+		}
+		if out, err := run(); err == nil || len(out) != 0 {
+			t.Errorf("replayed consumed prompt: %d bytes, %v", len(out), err)
+		}
+	}
+}
+
+func TestSpawnPromptInlineFallback(t *testing.T) {
+	withTempHome(t)
+	dir, err := runtimeDataPath("start-prompts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("occupied"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	i := &Instance{ID: "fallback", Tool: "codex"}
+	prompt := largeSpawnPrompt()
+	cmd, embedded := i.buildCodexCommandWithPrompt("codex", prompt)
+	if !embedded || !strings.HasSuffix(cmd, " -- "+shellescape.Quote(prompt)) || i.spawnPromptPath != "" {
+		t.Fatal("a staging error should preserve the original quoted operand")
+	}
+}
+
+func TestSpawnPromptReaperOwnsOnlyThisLaunch(t *testing.T) {
+	withTempHome(t)
+	first := &Instance{ID: "retry", Tool: "codex"}
+	next := &Instance{ID: first.ID, Tool: first.Tool}
+	first.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
+	next.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
+	a, b := first.spawnPromptPath, next.spawnPromptPath
+	if a == "" || b == "" || a == b {
+		t.Fatal("launches must own distinct staged paths")
+	}
+	first.finishSecretLaunchEnvFiles(os.ErrInvalid)
+	if _, err := os.Stat(a); !os.IsNotExist(err) {
+		t.Fatalf("failed launch retained its prompt: %v", err)
+	}
+	if _, err := os.Stat(b); err != nil {
+		t.Fatalf("cleanup affected the next launch: %v", err)
+	}
 }

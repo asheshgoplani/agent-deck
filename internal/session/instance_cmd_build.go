@@ -1362,7 +1362,7 @@ func (i *Instance) buildAntigravityCommandWithPrompt(prompt string) (string, boo
 	}
 	// One --prompt-interactive=<prompt> word: a prompt starting with '-' is
 	// the option's value, never an option of its own.
-	return command + " --prompt-interactive=" + i.spawnPromptOperand(prompt), true
+	return i.appendSpawnPrompt(command+" --prompt-interactive=", prompt), true
 }
 
 // antigravityBareLauncher reports whether command is exactly one simple
@@ -1415,7 +1415,7 @@ func (i *Instance) buildCodexCommandWithPrompt(baseCommand, prompt string) (stri
 		return command, false
 	}
 	// "--" ends codex's options, so a prompt starting with '-' is the prompt.
-	return command + " -- " + i.spawnPromptOperand(prompt), true
+	return i.appendSpawnPrompt(command+" -- ", prompt), true
 }
 
 // wrapperAppendsAfterCommand reports whether the effective wrapper puts any
@@ -1457,46 +1457,72 @@ func optionSafeOperand(s string) string {
 // The env prefix and flags around the prompt need room in the same budget.
 const maxInlineSpawnPromptBytes = 4 << 10
 
-// spawnPromptOperand returns the shell operand that delivers prompt as one
-// argv element of a launch command. A short prompt is quoted inline, exactly
-// as before. A longer one is written to a private per-instance file that the
-// launching shell reads back, "$(cat FILE && rm -f FILE)", so the tmux command
-// stays small: command-substitution output inside double quotes is one word
-// and is not re-parsed, and the file removes itself once read. The file is on
-// this host, so an SSH or sandboxed launch keeps the inline form, and so does
-// a failed write (logged); tmux's own limit then reports the failure.
-func (i *Instance) spawnPromptOperand(prompt string) string {
-	if len(prompt) <= maxInlineSpawnPromptBytes || i.identityRunsElsewhere() {
-		return shellescape.Quote(prompt)
+// appendSpawnPrompt keeps short prompts inline and stages long ones only on
+// the host that will read them. Count shell quoting in the tmux budget.
+func (i *Instance) appendSpawnPrompt(command, prompt string) string {
+	inline := shellescape.Quote(prompt)
+	if len(inline) <= maxInlineSpawnPromptBytes || i.identityRunsElsewhere() {
+		return command + inline
 	}
-	path, err := writeSpawnPromptFile(i.ID, prompt)
+	if i.launchShellEnabled() {
+		switch filepath.Base(os.Getenv("SHELL")) {
+		case "fish", "csh", "tcsh":
+			// These launch shells do not support the POSIX read below.
+			return command + inline
+		}
+	}
+	file, err := writeSpawnPromptFile(i.ID, prompt)
 	if err != nil {
-		sessionLog.Warn("spawn_prompt_stage_failed",
-			slog.String("instance_id", i.ID),
-			slog.Int("prompt_bytes", len(prompt)),
-			slog.Any("error", err))
-		return shellescape.Quote(prompt)
+		sessionLog.Warn("spawn_prompt_stage_failed", slog.Int("prompt_bytes", len(prompt)), slog.Any("error", err))
+		return command + inline
 	}
-	quoted := shellescape.Quote(path)
-	return `"$(cat ` + quoted + ` && rm -f ` + quoted + `)"`
+	i.spawnPromptPath = file
+	// Read before any part of the launch, so a service replay after consumption
+	// fails closed. A sentinel protects trailing newlines from command
+	// substitution. Expand the result as one argument without re-parsing it.
+	q := shellescape.Quote(file)
+	return `_ad_prompt=$(command -p cat < ` + q + ` && command -p rm -f -- ` + q +
+		` && printf .) || exit 1; ` + command + `"${_ad_prompt%.}"`
 }
 
-// writeSpawnPromptFile stores prompt under the runtime data dir, one file per
-// instance so a retry overwrites rather than accumulates. It holds
-// conversation text, hence 0600 in a 0700 directory.
+// Each launch owns a new file, so a retry cannot read an earlier launch's
+// text or lose its prompt to that launch's delayed cleanup.
 func writeSpawnPromptFile(instanceID, prompt string) (string, error) {
 	dir, err := runtimeDataPath("start-prompts")
 	if err != nil {
 		return "", err
 	}
+	if err := ensureNoSymlinkPath(dir); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, sanitizeInboxName(instanceID)+".prompt")
-	if err := os.WriteFile(path, []byte(prompt), 0o600); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil {
 		return "", err
 	}
-	return path, nil
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o700 {
+		return "", fmt.Errorf("prompt stage is not a private directory")
+	}
+	f, err := os.CreateTemp(dir, launchEnvFileStem(instanceID)+"-*.prompt")
+	if err != nil {
+		return "", err
+	}
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.WriteString(prompt)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
 
 // piAgentDeckSessionDirExpr returns a target-shell expression for the Pi session
