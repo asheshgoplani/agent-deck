@@ -3,10 +3,12 @@
 package darkmode
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 
@@ -45,9 +47,6 @@ func TestIsDarkMode_NoPortalIsAnError(t *testing.T) {
 
 // With no session bus to find, detection fails without autolaunching one.
 func TestIsDarkMode_NoBusDoesNotLaunchOne(t *testing.T) {
-	if _, err := os.Stat(fmt.Sprintf("/run/user/%d/bus", os.Getuid())); err == nil {
-		t.Skip("a session bus socket exists for this user; godbus would discover it")
-	}
 	bin := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "launched")
 	script := "#!/bin/sh\ntouch " + marker + "\nexit 1\n"
@@ -56,12 +55,67 @@ func TestIsDarkMode_NoBusDoesNotLaunchOne(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 
 	if _, err := IsDarkMode(); err == nil {
 		t.Fatal("IsDarkMode() with no session bus returned no error")
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("IsDarkMode() ran dbus-launch to start a session bus")
+	}
+}
+
+// With no session bus to find, Watch fails without autolaunching dbus-launch.
+func TestWatch_NoBusDoesNotLaunchOne(t *testing.T) {
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "launched")
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "dbus-launch"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, _, err := Watch(ctx); err == nil {
+		t.Fatal("Watch() with no session bus returned no error")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("Watch() ran dbus-launch to start a session bus")
+	}
+}
+
+// A hanging Dial (such as a tcp: bus address) must still return when connectCtx
+// expires rather than blocking past detectTimeout.
+func TestDialSessionBus_RespectsContextTimeout(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "tcp:host=127.0.0.1,port=1")
+
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+
+	origDial := dialDBus
+	dialDBus = func(address string, opts ...dbus.ConnOption) (*dbus.Conn, error) {
+		<-unblock
+		return nil, errors.New("late dial failure")
+	}
+	t.Cleanup(func() { dialDBus = origDial })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	conn, err := dialSessionBus(ctx, ctx)
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("dialSessionBus returned non-nil conn on timeout")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dialSessionBus error = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("dialSessionBus took %v, expected prompt timeout", elapsed)
 	}
 }
 

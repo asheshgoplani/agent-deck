@@ -4,6 +4,8 @@ package ui
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,4 +37,26 @@ func TestThemeWatcher_FollowsLinuxPortal(t *testing.T) {
 	next(false)
 	portal.Set(t, 1)
 	next(true)
+}
+
+// With no session bus available, NewThemeWatcher returns nil without running
+// dbus-launch.
+func TestThemeWatcher_NoBusDoesNotLaunchOne(t *testing.T) {
+	bin := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "launched")
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "dbus-launch"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+
+	if tw := NewThemeWatcher(context.Background()); tw != nil {
+		tw.Close()
+		t.Fatal("NewThemeWatcher() with no session bus returned non-nil")
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("NewThemeWatcher() ran dbus-launch to start a session bus")
+	}
 }

@@ -5,8 +5,6 @@ import (
 	"log/slog"
 	"sync"
 
-	dark "github.com/thiagokokada/dark-mode-go"
-
 	"github.com/asheshgoplani/agent-deck/internal/darkmode"
 )
 
@@ -23,9 +21,7 @@ type ThemeWatcher struct {
 func NewThemeWatcher(parentCtx context.Context) *ThemeWatcher {
 	ctx, cancel := context.WithCancel(parentCtx)
 
-	// The library's change watcher is kept; only the value it reads on each
-	// change comes from darkmode, whose Linux query reaches the portal.
-	events, errs, err := dark.NewWatcher(dark.ModeCheckerFunc(darkmode.IsDarkMode), nil).Watch(ctx)
+	events, errs, err := darkmode.Watch(ctx)
 	if err != nil {
 		cancel()
 		uiLog.Warn("theme_watcher_init_failed", slog.String("error", err.Error()))
