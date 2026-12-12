@@ -286,9 +286,11 @@ func (h *Home) startUnattendedRun(key string) tea.Cmd {
 	}
 	h.autoInstallAttempts[key] = time.Now()
 	h.autoInstallInFlight = key
+	h.attachUpdate.setUpdaterActive(true)
 	progress := &update.UnattendedProgress{}
 	h.autoInstallProgress = progress
 	return func() tea.Msg {
+		defer h.attachUpdate.setUpdaterActive(false)
 		ctx, cancel := context.WithTimeout(context.Background(), autoInstallTimeout)
 		defer cancel()
 		ctx = update.WithProgress(ctx, progress)
@@ -304,6 +306,7 @@ func (h *Home) startUnattendedRun(key string) tea.Cmd {
 func (h *Home) handleUnattendedInstallFinished(msg unattendedInstallFinishedMsg) tea.Cmd {
 	h.autoInstallInFlight = ""
 	h.autoInstallProgress = nil
+	h.shareUpdateState()
 	tail := strings.TrimSpace(msg.output)
 	if msg.err != nil {
 		uiLog.Warn("tui_auto_install_failed",

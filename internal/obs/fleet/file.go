@@ -111,21 +111,6 @@ func ownedByMe(info os.FileInfo) bool {
 	return ok && int(st.Uid) == os.Geteuid()
 }
 
-// ReadSnapshot reads and validates one snapshot file. The file must be a
-// regular file (a symlink is refused) of this user, not readable or
-// writable by group or others, of at most MaxSnapshotBytes.
-func ReadSnapshot(path string) (*Snapshot, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, openReject(err)
-	}
-	data, err := readPrivateFD(fd, path)
-	if err != nil {
-		return nil, err
-	}
-	return ParseSnapshot(data)
-}
-
 // openReject maps an open error to its reason: a symlink (ELOOP from
 // O_NOFOLLOW) or anything else unreadable.
 func openReject(err error) error {

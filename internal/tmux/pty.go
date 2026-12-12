@@ -900,8 +900,19 @@ func (f *firstByteTimer) Read(p []byte) (int, error) {
 // AttachWindow attaches to a specific window within this tmux session.
 // Selects the target window first, then uses the standard Attach flow.
 func (s *Session) AttachWindow(ctx context.Context, windowIndex int, detachByte ...byte) error {
+	var db byte
+	if len(detachByte) > 0 {
+		db = detachByte[0]
+	}
+	_, err := s.AttachWindowWithOptions(ctx, windowIndex, AttachOptions{DetachByte: db})
+	return err
+}
+
+// AttachWindowWithOptions selects windowIndex and attaches with opts (such as
+// OnCtrlV and OnClientStarted).
+func (s *Session) AttachWindowWithOptions(ctx context.Context, windowIndex int, opts AttachOptions) (SwitchIntent, error) {
 	if !s.Exists() {
-		return fmt.Errorf("session %s does not exist", s.Name)
+		return SwitchNone, fmt.Errorf("session %s does not exist", s.Name)
 	}
 
 	// Select the target window before attaching. Routes through
@@ -909,10 +920,10 @@ func (s *Session) AttachWindow(ctx context.Context, windowIndex int, detachByte 
 	// don't select a same-named window on the default server (#687).
 	if err := commandRun(s.selectWindowCmd(windowIndex)); err != nil {
 		target := fmt.Sprintf("%s:%d", s.Name, windowIndex)
-		return fmt.Errorf("failed to select window %s: %w", target, err)
+		return SwitchNone, fmt.Errorf("failed to select window %s: %w", target, err)
 	}
 
-	return s.Attach(ctx, detachByte...)
+	return s.AttachWithOptions(ctx, opts)
 }
 
 // Resize changes the terminal size of the tmux session

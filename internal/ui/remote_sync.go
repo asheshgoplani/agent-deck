@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -187,7 +188,7 @@ func (h *Home) remoteHotIDsLocked(name string) []string {
 	if h.remoteHot.selRemote == name {
 		add(h.remoteHot.selID)
 	}
-	if h.remoteHot.voiceRemote == name {
+	if h.remoteHot.voiceRemote != "" && strings.EqualFold(h.remoteHot.voiceRemote, name) {
 		add(h.remoteHot.voiceID)
 	}
 	var rest []string

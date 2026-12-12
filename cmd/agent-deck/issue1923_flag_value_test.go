@@ -78,7 +78,7 @@ func TestIssue1923_GuardAcceptsValidUsage(t *testing.T) {
 }
 
 // #1928: the first version of this guard policed EVERY value-taking flag and
-// ran after reorderArgsForFlagParsing. Both choices produced false rejections of
+// ran after the old argument reorder pass. Both choices produced false rejections of
 // valid commands. These pin the two reported shapes and the original #1923 case
 // together, because the fix has to keep all three true at once.
 func TestIssue1928_ValidCommandsAreNotRejected(t *testing.T) {
@@ -87,7 +87,7 @@ func TestIssue1928_ValidCommandsAreNotRejected(t *testing.T) {
 		args []string
 	}{
 		{
-			// P1. reorderArgsForFlagParsing did not know --account takes a
+			// P1. The old reorder pass did not know --account takes a
 			// value, so it moved "work" away as a positional and left
 			// --account sitting next to -q — a pair the user never wrote.
 			"account with its value, followed by a bool flag",
@@ -141,17 +141,24 @@ func TestIssue1928_OriginalCaseStillRejected(t *testing.T) {
 	}
 }
 
-// The root cause of P1: reorderArgsForFlagParsing keeps a flag and its value
-// together only for flags it knows take one. --account was missing from that
-// map, which separated them before any guard ran — a mis-parse that predates
-// the guard and would have mangled --account on its own.
-func TestIssue1928_ReorderKeepsAccountValue(t *testing.T) {
-	got := reorderArgsForFlagParsing([]string{".", "-t", "title", "--account", "work", "-q"})
-	joined := strings.Join(got, " ")
-	if !strings.Contains(joined, "--account work") {
-		t.Errorf("reorder separated --account from its value: %v", got)
-	}
-	if got[len(got)-1] != "." {
-		t.Errorf("positional path should be last, got %v", got)
+// The root cause of P1: the old reorder pass kept a flag and its value
+// together only for flags it knew took one, and --account was missing, so the
+// value was separated before any guard ran. The production pass
+// (normalizeCreationArgs) reads the real flag set; pin that --account keeps
+// its value for both creation commands.
+func TestIssue1928_CreationArgsKeepAccountValue(t *testing.T) {
+	for _, command := range []string{"add", "launch"} {
+		t.Run(command, func(t *testing.T) {
+			fs := parseCreationArgsForTest(t, command, []string{".", "-t", "title", "--account", "work", "-q"})
+			if got := fs.Lookup("account").Value.String(); got != "work" {
+				t.Errorf("--account=%q, want work (args=%v)", got, fs.Args())
+			}
+			if got := fs.Lookup("q").Value.String(); got != "true" {
+				t.Errorf("-q=%q, want true", got)
+			}
+			if fs.NArg() != 1 || fs.Arg(0) != "." {
+				t.Errorf("positional args=%v, want [.]", fs.Args())
+			}
+		})
 	}
 }

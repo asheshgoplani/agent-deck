@@ -13,6 +13,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/telemetry"
 	"github.com/asheshgoplani/agent-deck/internal/vcs"
 	"github.com/asheshgoplani/agent-deck/internal/vcsbackend"
@@ -191,10 +192,20 @@ func (m *WebMutator) StartSession(id string) error {
 		return fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
 	// Starting an archived session unarchives it durably first, as the CLI
-	// and the TUI do; a failed start restores the exact archive timestamp.
-	_, err = session.UnarchiveAround(inst, "start", m.persistArchived, inst.Start)
+	// and the TUI do; a failed start or immediate pane death restores the
+	// exact archive timestamp.
+	_, err = session.UnarchiveAround(inst, "start", m.persistArchived, func() error {
+		if err := inst.Start(); err != nil {
+			return err
+		}
+		return inst.VerifySpawned(webSpawnVerifyWait)
+	})
 	return err
 }
+
+// webSpawnVerifyWait matches core.SpawnVerifyWait for confirming the pane stays
+// alive after Start/Restart.
+const webSpawnVerifyWait = 2 * time.Second
 
 // StopSession kills (stops) a running session by ID.
 func (m *WebMutator) StopSession(id string) error {
@@ -220,6 +231,83 @@ func (m *WebMutator) StopSession(id string) error {
 	return nil
 }
 
+// AcknowledgeSession marks a session seen because its owner just opened it
+// in the web UI (#3472). shownAt is when the web route saw it waiting. It
+// reports whether it acked.
+//
+// With a live TUI the TUI owns the status, so this is the TUI attach
+// itself (acknowledgeWaitingVisitAt): only a session the TUI has as waiting
+// turns seen, with the same in-memory mark and state.db write, both stamped
+// shownAt.
+//
+// Headless (`web --no-tui`) no process keeps a live status in memory and
+// none may refresh the stored one (the notify daemon does, when it runs):
+// the status the web showed is derived per request, which the route has
+// just done, and the stored row can still say running from the last turn.
+// The loader ignores a seen mark on a running or starting row, so a stale
+// one is first moved to the waiting the web showed, compare-and-set as the
+// notify daemon writes its verdicts: a newer write wins, and a session that
+// another writer has since put back to running is not acked. Then the seen
+// mark is stamped with the visit time shownAt rather than now: a turn that
+// ends after the route's check has a Stop newer than the visit and stays
+// unseen (session.HookPredatesVisit), however the check and these writes
+// interleave, and the mark is written only while the row is not running or
+// starting. No registry hydrate: one row is all it changes.
+func (m *WebMutator) AcknowledgeSession(id string, shownAt time.Time) (bool, error) {
+	if m.h == nil {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
+	}
+	if m.h.IsHeadless() {
+		return acknowledgeHeadlessVisit(id, shownAt)
+	}
+	m.h.instancesMu.RLock()
+	inst := m.h.instanceByID[id]
+	m.h.instancesMu.RUnlock()
+	if inst == nil {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
+	}
+	return acknowledgeWaitingVisitAt(inst, shownAt), nil
+}
+
+func acknowledgeHeadlessVisit(id string, shownAt time.Time) (bool, error) {
+	db := statedb.GetGlobal()
+	if db == nil {
+		return false, fmt.Errorf("acknowledging %s: state database unavailable", id)
+	}
+	rows, err := db.ReadAllStatuses()
+	if err != nil {
+		return false, fmt.Errorf("acknowledging %s: reading its status: %w", id, err)
+	}
+	row, ok := rows[id]
+	if !ok {
+		return false, fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
+	}
+	if stored := session.Status(row.Status); stored == session.StatusRunning || stored == session.StatusStarting {
+		applied, err := db.WriteStatusIfCurrent(id, row.Status, string(session.StatusWaiting), row.Tool)
+		if err != nil {
+			return false, fmt.Errorf("acknowledging %s: storing the waiting status shown: %w", id, err)
+		}
+		if !applied {
+			// Another writer got there first; its verdict stands. A
+			// session it put back to running or starting is not acked.
+			rows, err := db.ReadAllStatuses()
+			if err != nil {
+				return false, fmt.Errorf("acknowledging %s: reading its status: %w", id, err)
+			}
+			if st := session.Status(rows[id].Status); st == session.StatusRunning || st == session.StatusStarting {
+				return false, nil
+			}
+		}
+	}
+	// Conditional on the row not being running or starting: a writer that
+	// put the session back to work after the route's check wins.
+	marked, err := db.SetAcknowledgedAt(id, shownAt)
+	if err != nil {
+		return false, fmt.Errorf("acknowledging %s: %w", id, err)
+	}
+	return marked, nil
+}
+
 // RestartSession restarts a session by ID.
 func (m *WebMutator) RestartSession(id string) error {
 	unlock, err := m.beginHeadlessTx()
@@ -234,7 +322,10 @@ func (m *WebMutator) RestartSession(id string) error {
 		return fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
 	_, err = session.UnarchiveAround(inst, "restart", m.persistArchived, func() error {
-		return inst.RestartFrom(telemetry.SurfaceWeb)
+		if err := inst.RestartFrom(telemetry.SurfaceWeb); err != nil {
+			return err
+		}
+		return inst.VerifySpawned(webSpawnVerifyWait)
 	})
 	return err
 }

@@ -12,6 +12,7 @@ export class Terminal {
   dispose() {}
   onData() { return { dispose() {} } }
   onResize() { return { dispose() {} } }
+  registerLinkProvider() { return { dispose() {} } }
 }
 export class FitAddon { fit() {} dispose() {} }
 export class WebglAddon { dispose() {} }

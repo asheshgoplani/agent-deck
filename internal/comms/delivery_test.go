@@ -88,3 +88,45 @@ func TestLineDropsBody_ComparesTheRenderedForms(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliverable_SkipsZeroWidthOnlyTurn(t *testing.T) {
+	blanks := []string{
+		"\u200b",
+		"\u200c",
+		"\u200d",
+		"\ufeff",
+		"\u2060",
+		" \t\n\u200b\u200c\u200d\ufeff\u2060 ",
+	}
+	for _, txt := range blanks {
+		for _, tier := range []string{"", TierUrgent, TierInfo} {
+			r := Record{
+				ID:   "01J0000000000000000ABCDEF",
+				Kind: KindTurn,
+				From: "child",
+				To:   []string{"parent"},
+				Tier: tier,
+				Text: txt,
+			}
+			if Deliverable(r, "parent") {
+				t.Errorf("Deliverable(text=%q, tier=%q) = true, want false", txt, tier)
+			}
+			if got := Line(r, nil); strings.Contains(got, ": ") {
+				t.Errorf("Line(text=%q) = %q, must not render blank zero-width body", txt, got)
+			}
+			if got := LineDropsBody(Record{ID: r.ID, Kind: KindTurn, From: "child", Done: "ok", Summary: "done", Text: txt}); got {
+				t.Errorf("LineDropsBody(text=%q) = true, want false", txt)
+			}
+		}
+	}
+
+	// Real text with embedded ZWJ/ZWNJ or a Done sentinel stays deliverable.
+	embedded := Record{ID: "01J0000000000000000ABCDEF", Kind: KindTurn, From: "child", To: []string{"parent"}, Tier: TierInfo, Text: "ok\u200d!"}
+	if !Deliverable(embedded, "parent") {
+		t.Errorf("Deliverable for real text with embedded ZWJ = false, want true")
+	}
+	doneRec := Record{ID: "01J0000000000000000ABCDEG", Kind: KindTurn, From: "child", To: []string{"parent"}, Tier: TierUrgent, Done: "ok", Summary: "shipped", Text: "\u200b"}
+	if !Deliverable(doneRec, "parent") {
+		t.Errorf("Deliverable for Done record with zero-width text = false, want true")
+	}
+}

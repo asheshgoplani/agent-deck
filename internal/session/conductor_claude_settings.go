@@ -109,22 +109,6 @@ func conductorWriteDenyPatterns(dir string) []string {
 	}
 }
 
-// WriteConductorClaudeSettings writes (or merges into) the conductor's
-// .claude/settings.json with the auto-allow/ask/deny permission policy from
-// #1358, honoring [conductor] permission_ask. Claude-only; other agents don't
-// use this file.
-//
-// Existing unmanaged keys in settings.json are preserved. Managed permission
-// entries are merged in idempotently: re-running setup keeps the policy current
-// without duplicating entries or discarding user-added permissions.
-func WriteConductorClaudeSettings(name string) error {
-	dir, err := ConductorNameDir(name)
-	if err != nil {
-		return fmt.Errorf("failed to get conductor dir: %w", err)
-	}
-	return writeConductorClaudeSettingsAt(dir, conductorPermissionAskEnabled())
-}
-
 // conductorPermissionAskEnabled reads [conductor] permission_ask. A config
 // that fails to load keeps the ask list, the stricter policy.
 func conductorPermissionAskEnabled() bool {

@@ -90,7 +90,8 @@ const costsSyncUsage = "Usage: agent-deck costs sync [--days N]"
 
 // handleCostsSync records the token use of every Claude transcript of every
 // account on this machine (deck sessions and plain claude runs alike),
-// reading transcripts only. Re-runs add only new messages.
+// reading transcripts only, plus the usage records of deck sessions running
+// Kimi Code CLI. Re-runs add only new messages.
 func handleCostsSync(profile string, args []string) {
 	fs := flag.NewFlagSet("costs sync", flag.ContinueOnError)
 	days := fs.Int("days", 30, "only transcripts changed in the last N days (0: all)")
@@ -131,23 +132,35 @@ func handleCostsSync(profile string, args []string) {
 		}
 	}
 	roots := discoverClaudeCostRoots()
-	if len(roots) == 0 {
-		fmt.Println("No Claude transcripts found.")
-		return
-	}
 	opts := costs.SyncAllOptions{Instances: owners}
 	window := "all time"
 	if *days > 0 {
 		opts.Since = time.Now().AddDate(0, 0, -*days)
 		window = fmt.Sprintf("last %d days", *days)
 	}
-	fmt.Printf("Syncing token usage from %d Claude config dir(s), %s...\n", len(roots), window)
-	result := costs.SyncAllTranscripts(context.Background(), costStore, pricer, roots, opts)
+	var result costs.SyncResult
+	if len(roots) == 0 {
+		fmt.Println("No Claude transcripts found.")
+	} else {
+		fmt.Printf("Syncing token usage from %d Claude config dir(s), %s...\n", len(roots), window)
+		result = costs.SyncAllTranscripts(context.Background(), costStore, pricer, roots, opts)
+	}
+	// Deck sessions running Kimi Code CLI: the usage records of their agent
+	// journals, from where the last sync stopped.
+	kimi := costs.SyncKimiCodeOwned(context.Background(), costStore, pricer, session.GetKimiConfigDir(), costs.KimiCodeSyncOptions{})
+	result.SessionsScanned += kimi.SessionsScanned
+	result.EventsImported += kimi.EventsImported
+	result.EventsSkipped += kimi.EventsSkipped
+	result.EventsRejected += kimi.EventsRejected
+	result.Errors = append(result.Errors, kimi.Errors...)
 
 	fmt.Printf("\nResults:\n")
 	fmt.Printf("  Transcripts scanned: %d\n", result.SessionsScanned)
 	fmt.Printf("  Messages imported:   %d\n", result.EventsImported)
 	fmt.Printf("  Messages skipped:    %d (already tracked)\n", result.EventsSkipped)
+	if result.EventsRejected > 0 {
+		fmt.Printf("  Records rejected:    %d (invalid token counts)\n", result.EventsRejected)
+	}
 	if len(result.Errors) > 0 {
 		fmt.Printf("  Errors:              %d\n", len(result.Errors))
 		for i, e := range result.Errors {

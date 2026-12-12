@@ -74,3 +74,28 @@ func (s *Session) showClientNotice(ctx context.Context, pid int, msg string) {
 		}
 	}
 }
+
+// CaptureClientPane captures the active pane of the tmux session that client
+// pid is currently attached to, following notification-bar switches to other
+// sessions on the same server. Falls back to s.CapturePane when pid is 0 or
+// no matching client is found.
+func (s *Session) CaptureClientPane(ctx context.Context, pid int) (string, error) {
+	if pid > 0 {
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		out, err := commandOutput(s.tmuxCmdContext(qctx, "list-clients", "-F", "#{client_pid}\t#{client_session}"))
+		if err == nil {
+			want := strconv.Itoa(pid)
+			for _, line := range strings.Split(string(out), "\n") {
+				if p, sessName, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok && p == want && sessName != "" {
+					capOut, capErr := commandOutput(s.tmuxCmdContext(qctx, "capture-pane", "-t", sessName, "-p", "-e"))
+					if capErr == nil {
+						return string(capOut), nil
+					}
+					break
+				}
+			}
+		}
+	}
+	return s.CapturePane()
+}

@@ -89,12 +89,6 @@ func SupportsLaunchReasoningEffort(tool string) bool {
 	return len(LaunchReasoningEffortsForTool(tool)) > 0
 }
 
-// ValidateLaunchReasoningEffort checks a user-supplied override without
-// mutating a session. Empty is always valid and means tool default.
-func ValidateLaunchReasoningEffort(tool, effort string) error {
-	return ValidateLaunchReasoningEffortForModel(tool, "", effort)
-}
-
 // ValidateLaunchReasoningEffortForModel is ValidateLaunchReasoningEffort with
 // the selected model taken into account: when the installed CLI was probed and
 // describes that model, only that model's efforts are accepted.

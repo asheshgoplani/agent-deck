@@ -410,21 +410,6 @@ func (d *TransitionDaemon) SyncOnce(_ context.Context) time.Duration {
 	return nextInterval
 }
 
-// ReplayUnackedCompletions re-delivers durable task-worker completion records
-// (issue #1214) that have not yet been acknowledged — the wrapper wrote the
-// record but no live parent was reachable to wake (conductor down/busy at exit).
-// On a successful wake the record is acked so it never fires again. This is the
-// restart-durability half of the kernel-exit mechanism: a completion that
-// happened while the conductor was offline is delivered exactly once when it
-// returns, with no double-wake.
-func (d *TransitionDaemon) ReplayUnackedCompletions(profile string) {
-	recs, err := LoadCompletionRecords(profile)
-	if err != nil {
-		return
-	}
-	d.replayUnackedCompletions(recs)
-}
-
 // replayUnackedCompletions is ReplayUnackedCompletions over records already
 // read (one profile's).
 func (d *TransitionDaemon) replayUnackedCompletions(recs []CompletionRecord) {
@@ -1223,7 +1208,7 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 		}
 		signal := d.turnSignal(inst)
 		if lastTo, lastHash, ok := d.notifier.lastNotifiedTurn(id); ok && (lastTo != to || lastHash != signal) &&
-			!(lastTo == to && d.codexRunRecordCovers(inst, to)) {
+			!(attentionClass(lastTo) == attentionClass(to) && d.codexRunRecordCovers(inst, to)) {
 			// Changed while down: recordTerminalTurns notifies it once. A
 			// Codex record under a run signal never equals the hook signal
 			// (issue #2900): it is seeded when the hook holds nothing newer.
@@ -1705,6 +1690,8 @@ func (d *TransitionDaemon) shutdown() {
 	// Flush any in-flight async dispatches before closing storage so their
 	// logEvent/logMissed writes aren't lost when the process exits.
 	d.Flush()
+	// Stop and join the wake retry loops (they run past the counted legs).
+	stopWakeRetries(wakeLegBound)
 	d.closeCommsLedgers()
 	for _, s := range d.storages {
 		if s != nil {
@@ -2276,14 +2263,4 @@ func (d *TransitionDaemon) notifyDesktop(profile string, inst *Instance, toStatu
 				slog.String("backend", backend))
 		}
 	}()
-}
-
-// waitDesktopNotifications blocks until every in-flight desktop notification
-// has finished. Exists so tests can assert on delivery without racing the
-// fire-and-forget dispatch; production never needs to wait.
-func (d *TransitionDaemon) waitDesktopNotifications() {
-	if d == nil {
-		return
-	}
-	d.desktopWG.Wait()
 }

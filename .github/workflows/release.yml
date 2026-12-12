@@ -38,10 +38,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  # Sigstore OIDC + GitHub artifact attestation (SLSA build provenance).
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   # The test shards check out github.ref, so a dispatch must run on the tag
@@ -50,7 +47,7 @@ jobs:
   # against what it actually tests or builds.
   ref-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -91,6 +88,37 @@ jobs:
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "Tag ${TAG} is commit ${sha}."
 
+      # Releases are cut from main: the release PR lands first, then its
+      # merge commit is tagged. Refuse a tag on any commit that main does not
+      # contain. Only commits and trees are fetched (no file contents), and
+      # the token reaches git through its config environment, never a
+      # command-line argument or a stored git config.
+      - name: Require the tag commit to be on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REMOTE: ${{ github.server_url }}/${{ github.repository }}.git
+          SHA: ${{ steps.resolve.outputs.sha }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/tag-origin"
+          cd "$RUNNER_TEMP/tag-origin"
+          if [ -n "${GH_TOKEN:-}" ]; then
+            # Through git's config environment, not a -c argument, so the
+            # header never shows up in a process command line.
+            GIT_CONFIG_COUNT=1
+            GIT_CONFIG_KEY_0=http.extraheader
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          fi
+          git fetch -q --filter=blob:none --no-tags "$REMOTE" \
+            "+refs/heads/main:refs/remotes/origin/main" "$SHA"
+          if ! git merge-base --is-ancestor "$SHA" origin/main; then
+            echo "::error::Tag ${TAG} is at ${SHA}, which is not on main. Release tags must point at a commit on main."
+            exit 1
+          fi
+          echo "Tag ${TAG} commit ${SHA} is on main."
+
   # #2929: the tag commit is normally the squash merge of the release PR, and
   # the PR-gate `Go tests` run on that PR head (same tree, same parent) or the
   # main push run on the commit itself has already run every shard. When one
@@ -118,7 +146,7 @@ jobs:
       run_url: ${{ steps.lookup.outputs.run_url }}
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.ref-check.outputs.sha }}
           # The parent too: rule R runs the parent's detector on parent..tag.
@@ -135,7 +163,7 @@ jobs:
 
   # The same parallel shards that gate PRs (go-test.yml), without the jobs PRs
   # don't require. Runs only when no green result could be reused.
-  tests:
+  tests: # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go and release_test_reuse_test.go require literal ./.github/workflows/go-test.yml
     needs: [ref-check, reuse]
     if: ${{ !cancelled() && needs.ref-check.result == 'success' && needs.reuse.outputs.reuse != 'true' }}
     # A called job may not ask for more than this grants, or GitHub fails the
@@ -164,12 +192,12 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.ref-check.outputs.sha }}
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -178,14 +206,13 @@ jobs:
       - name: Install tmux and zoxide
         timeout-minutes: 5
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+          bash .github/scripts/apt-install.sh tmux zoxide
           tmux -V
           zoxide --version
       - name: Run eval harness (full tier)
         timeout-minutes: 10
         env:
-          GOTOOLCHAIN: go1.26.11
+          GOTOOLCHAIN: go1.26.12
         # internal/ui is scoped to its eval cases (TestEval_*); the whole
         # internal/ui suite already ran in the test shards and under -race it
         # alone can outlast this step's 6m package timeout.
@@ -205,20 +232,18 @@ jobs:
       contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.ref-check.outputs.sha }}
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
       - name: Install tmux and zoxide
         timeout-minutes: 5
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+        run: bash .github/scripts/apt-install.sh tmux zoxide
       - name: Run integration tests (informational)
         timeout-minutes: 15
         run: go test -race -timeout 10m -tags integration ./internal/tmux/... ./internal/integration/... ./internal/tuitest/... ./internal/mcppool/...
@@ -235,6 +260,15 @@ jobs:
       && ((needs.reuse.result == 'success' && needs.reuse.outputs.reuse == 'true' && needs.tests.result == 'skipped')
           || needs.tests.result == 'success') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Sigstore OIDC + GitHub artifact attestation (SLSA build provenance).
+      id-token: write
+      attestations: write
+    # The 'release' environment (repo settings) only admits v* tags and holds
+    # the run until the owner approves it, so nothing is built, signed or
+    # published from an unreviewed run.
+    environment: release
     timeout-minutes: 90
     # Tag-push runs use the pushed tag; manual dispatch supplies it explicitly.
     env:
@@ -242,12 +276,13 @@ jobs:
       TESTED_SHA: ${{ needs.ref-check.outputs.sha }}
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Check out the tag itself so GoReleaser sees the version tag at HEAD,
           # even when dispatched against main.
           ref: ${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
+          persist-credentials: false
 
       # #1759: the empty-release window. If a release already exists for this
       # tag and is already published (an out-of-band `gh release create`, or a
@@ -331,7 +366,7 @@ jobs:
           echo "Release ${REF_NAME} is now an unpublished draft titled ${REF_NAME}."
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           # Disable the module cache in this write-permission workflow: a

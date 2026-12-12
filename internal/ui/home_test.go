@@ -297,19 +297,18 @@ func TestHomeUpdateResize(t *testing.T) {
 	}
 }
 
-// TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore is a regression guard for
-// PR #613 (Bug 2 from issue #472). After the user detaches from a tmux attach,
-// statusUpdateMsg's non-reload path must return a tea.Batch that includes the
-// RestoreLegacyKeyboardCmd helper alongside tea.EnableMouseCellMotion. If a
-// future refactor drops the keyboard-restore command, capitals silently break
-// on Ghostty after the first tmux attach/detach cycle, and this test catches
-// that regression.
-func TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore(t *testing.T) {
+// TestHomeUpdateStatusUpdateMsgBatchesAttachReturnCmds is a regression guard for
+// PR #613 (Bug 2 from issue #472): statusUpdateMsg's non-reload path must
+// return a tea.Batch (mouse + resize + sync). The keyboard restore itself now
+// runs in the exec callback; TestEveryExecReturnRestoresLegacyKeyboard and
+// TestEveryAttachReturnHandlerRestoresTerminal check what actually reaches the
+// terminal on every way back into the TUI.
+func TestHomeUpdateStatusUpdateMsgBatchesAttachReturnCmds(t *testing.T) {
 	home := NewHome()
 
 	_, cmd := home.Update(statusUpdateMsg{})
 	if cmd == nil {
-		t.Fatal("statusUpdateMsg returned nil cmd; keyboard-restore batch removed?")
+		t.Fatal("statusUpdateMsg returned nil cmd; attach-return batch removed?")
 	}
 
 	msg := cmd()
@@ -317,12 +316,12 @@ func TestHomeUpdateStatusUpdateMsgBatchesKeyboardRestore(t *testing.T) {
 	if !ok {
 		t.Fatalf(
 			"expected statusUpdateMsg to return a tea.BatchMsg (mouse + keyboard restore); got %T. "+
-				"RestoreLegacyKeyboardCmd was likely dropped from the handler, which will regress capitals on Ghostty after tmux detach.",
+				"the attach-return cleanup (attachReturnTerminalCmds) was likely dropped from the handler.",
 			msg,
 		)
 	}
 	if len(batch) < 2 {
-		t.Fatalf("expected batch of >= 2 commands (EnableMouseCellMotion + RestoreLegacyKeyboardCmd); got %d", len(batch))
+		t.Fatalf("expected batch of >= 2 commands (EnableMouseCellMotion + WindowSize); got %d", len(batch))
 	}
 }
 
@@ -3047,7 +3046,7 @@ func TestMouseDoubleClickTogglesGroup(t *testing.T) {
 	t.Error("test-group not found in flatItems after double-click")
 }
 
-func TestMouseClickIgnoredInPreviewPanel(t *testing.T) {
+func TestMouseClickInPreviewPanelKeepsCursorAndAttaches(t *testing.T) {
 	items := []session.Item{
 		{Type: session.ItemTypeSession, Session: &session.Instance{ID: "s1", Title: "S1"}, Level: 0},
 		{Type: session.ItemTypeSession, Session: &session.Instance{ID: "s2", Title: "S2"}, Level: 0},
@@ -3056,7 +3055,8 @@ func TestMouseClickIgnoredInPreviewPanel(t *testing.T) {
 	home := newTestHomeWithItems(100, 30, items) // dual layout (width >= 80)
 	home.cursor = 0
 
-	// Click in preview panel (x=50, well past 35% of 100)
+	// Click in preview panel (x=50, well past 35% of 100): cursor stays on s1
+	// and the preview click initiates attach/restart for the selected session.
 	msg := tea.MouseMsg{
 		X:      50,
 		Y:      5,
@@ -3064,10 +3064,13 @@ func TestMouseClickIgnoredInPreviewPanel(t *testing.T) {
 		Action: tea.MouseActionPress,
 	}
 
-	model, _ := home.Update(msg)
+	model, cmd := home.Update(msg)
 	h := model.(*Home)
 	if h.cursor != 0 {
 		t.Errorf("cursor = %d after click in preview panel, want 0 (unchanged)", h.cursor)
+	}
+	if cmd == nil {
+		t.Errorf("cmd = nil after click in preview panel, want attach/restart cmd for selected session")
 	}
 }
 
@@ -3121,7 +3124,7 @@ func TestMouseIgnoredWhenDialogVisible(t *testing.T) {
 	}
 }
 
-func TestMouseClickInStackedPreviewAreaIgnored(t *testing.T) {
+func TestMouseClickInStackedPreviewAreaKeepsCursorAndAttaches(t *testing.T) {
 	// Generate enough items to fill the list area
 	items := make([]session.Item, 30)
 	for i := range items {
@@ -3141,11 +3144,14 @@ func TestMouseClickInStackedPreviewAreaIgnored(t *testing.T) {
 	home.cursor = 0
 
 	msg := tea.MouseMsg{X: 10, Y: 25, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
-	model, _ := home.Update(msg)
+	model, cmd := home.Update(msg)
 	h := model.(*Home)
 
 	if h.cursor != 0 {
 		t.Errorf("cursor = %d after click in stacked preview area, want 0 (unchanged)", h.cursor)
+	}
+	if cmd == nil {
+		t.Errorf("cmd = nil after click in stacked preview area, want attach/restart cmd for selected session")
 	}
 }
 

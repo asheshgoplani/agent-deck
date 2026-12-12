@@ -6,6 +6,8 @@
 
 **Run all your coding agents side by side, on your own machines.** Running Claude Code on ten projects, OpenCode on five more, Codex or Gemini CLI in the background? One terminal shows every session — running, waiting, or idle — and one keystroke switches between them. Groups, search, forking, git worktrees, cost tracking, and a [conductor](conductor.md) that reports to your chat app keep a whole fleet manageable.
 
+**Demo video:** [a short tour of the deck](https://github.com/user-attachments/assets/e4f55917-435c-45ba-92cc-89737d0d1401) (recorded on an older version; the screenshots in the README are current).
+
 ## Documentation
 
 **Onboarding** — five-minute walkthroughs for new users:
