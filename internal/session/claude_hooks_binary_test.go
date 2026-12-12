@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -315,5 +316,41 @@ func TestIsAgentDeckHookCommand_RenamedBinary(t *testing.T) {
 	want := exe + " hook-handler|other-tool hook-handler"
 	if got != want {
 		t.Fatalf("SessionStart commands = %q, want %q", got, want)
+	}
+}
+
+func TestClaudeHooksPreserveUserCommands(t *testing.T) {
+	exe := stubHookBinary(t, t.TempDir())
+	for _, command := range []string{
+		"agent-deck-notify hook-handler --summary",
+		"agent-deck-notify hook-handler",
+		"/usr/local/bin/agent-deck_custom hook-handler",
+		"agent-deck.local hook-handler",
+		"agent-deck hook-handler --summary",
+		exe + " hook-handler --summary",
+		"CUSTOM=1 agent-deck hook-handler",
+		"AGENTDECK_STOP_SYNC=0 agent-deck hook-handler",
+		"./agent-deck hook-handler",
+	} {
+		t.Run(command, func(t *testing.T) {
+			dir := t.TempDir()
+			settings := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"` + command + `"}]}]}}`
+			if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(settings), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := InjectClaudeHooks(dir); err != nil {
+				t.Fatal(err)
+			}
+			got := readHookCommands(t, dir)["SessionStart"]
+			if len(got) != 2 || !slices.Contains(got, command) || !slices.Contains(got, exe+" hook-handler") {
+				t.Errorf("after install got %q, want both user and generated hooks", got)
+			}
+			if _, err := RemoveClaudeHooks(dir); err != nil {
+				t.Fatal(err)
+			}
+			if got := readHookCommands(t, dir)["SessionStart"]; !slices.Equal(got, []string{command}) {
+				t.Errorf("after removal got %q, want user hook %q", got, command)
+			}
+		})
 	}
 }

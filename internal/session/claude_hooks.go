@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"al.essio.dev/pkg/shellescape"
@@ -142,36 +143,40 @@ func hookCommandProgram(command string) string {
 	return words[0]
 }
 
-// isAgentDeckHookCommand reports whether a settings.json hook command is one
-// of ours, in either the legacy bare form or the absolute-path form. Only the
-// command-position word and the subcommand are inspected, so a user hook that
-// merely mentions agent-deck in an argument is not claimed.
+var versionedHookBinary = regexp.MustCompile(`^agent-deck-v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// isAgentDeckHookCommand recognizes the complete command written by an
+// install. User wrappers, custom environment variables and extra arguments
+// must survive both installation and removal.
 func isAgentDeckHookCommand(command string) bool {
+	if rest, ok := strings.CutPrefix(command, StopHookSyncMarkerEnv+"=1 "); ok {
+		command = rest
+	} else {
+		command = strings.TrimPrefix(command, PreToolHookSyncMarkerEnv+"=1 ")
+	}
 	words, ok := shellwords.Split(command)
-	if !ok {
+	if !ok || len(words) != 2 || command != shellescape.Quote(words[0])+" "+hookHandlerSubcommand {
 		return false
 	}
-	words = stripLeadingEnvAssignments(words)
-	if len(words) < 2 || words[1] != hookHandlerSubcommand {
-		return false
-	}
-	if words[0] == "agent-deck" {
+	program := words[0]
+	if program == "agent-deck" || program == "agent-deck-bin" {
 		return true
 	}
-	// An absolute or renamed form: ours if it is the binary the install would
-	// write now, or any agent-deck binary (including renamed copies such as
-	// agent-deck-bin) a previous install wrote.
-	if exe, err := hookExecutablePath(); err == nil && exe != "" && words[0] == exe {
-		return true
-	}
-	if strings.HasSuffix(words[0], "/") || strings.HasSuffix(words[0], string(os.PathSeparator)) {
+	if !filepath.IsAbs(program) || filepath.Clean(program) != program {
 		return false
 	}
-	base := strings.TrimSuffix(filepath.Base(words[0]), ".exe")
-	return base == "agent-deck" ||
-		strings.HasPrefix(base, "agent-deck-") ||
-		strings.HasPrefix(base, "agent-deck_") ||
-		strings.HasPrefix(base, "agent-deck.")
+	// Keep recognizing known pins after an upgrade, even if the old
+	// executable is gone. Other renamed binaries must match this install.
+	base := strings.TrimSuffix(filepath.Base(program), ".exe")
+	switch base {
+	case "agent-deck", "agent-deck-bin", "agent-deck_dev", "agent-deck.old":
+		return true
+	}
+	if versionedHookBinary.MatchString(base) {
+		return true
+	}
+	exe, err := hookExecutablePath()
+	return err == nil && program == exe
 }
 
 // stripLeadingEnvAssignments drops the leading VAR=value words a hook command
