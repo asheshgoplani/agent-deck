@@ -4,6 +4,7 @@
 import { signal } from '@preact/signals'
 import { apiFetch } from './api.js'
 import { activeTabSignal } from './uiState.js'
+import { normalizeOsc52Mode } from './terminalClipboard.js'
 
 // Session data from SSE snapshot
 export const sessionsSignal = signal([])
@@ -117,6 +118,10 @@ export const toastHistoryOpenSignal = signal(false)
 // /api/settings and assigns the real value.
 export const mutationsEnabledSignal = signal(true)
 
+// [web] chat_send: the Chat tab shows its composer only when the server
+// says so. Off until /api/settings answers, like the setting itself.
+export const chatSendSignal = signal(false)
+
 // show_only_installed_tools filter (issue #1259), hydrated from /api/settings
 // alongside webMutations. toolFilterFallback: nothing but shell resolved, so
 // the new-session dialog shows all tools plus a hint. The server already
@@ -136,6 +141,12 @@ export const modelCatalogSignal = signal({})
 // arrives.
 export const trustedDomainsSignal = signal([])
 export const confirmLinkOpenSignal = signal(true)
+// `[web].osc52_clipboard` (WUI-1): "off", "gesture" or "on" for OSC 52
+// clipboard writes from a pane. Starts at the default, gesture, and stays
+// there until GET /api/settings answers: a deck set to "off" therefore gates
+// writes like "gesture" while the page loads, and for the whole page life if
+// that one fetch fails (it never falls back to "on").
+export const osc52ClipboardSignal = signal('gesture')
 // `[web].file_link_roots` (issue #2676): file:// links under these open through
 // GET /api/files. Empty (the default) keeps the copy-path fallback.
 export const fileLinkRootsSignal = signal([])
@@ -199,6 +210,11 @@ export function applySettings(data) {
   if (typeof data.webMutations === 'boolean') {
     mutationsEnabledSignal.value = data.webMutations
   }
+  // A read-only server refuses every write, whatever webMutations says.
+  if (data.readOnly === true) {
+    mutationsEnabledSignal.value = false
+  }
+  chatSendSignal.value = data.chatSend === true
   if (typeof data.toolFilterFallback === 'boolean') {
     toolFilterFallbackSignal.value = data.toolFilterFallback
   }
@@ -214,6 +230,9 @@ export function applySettings(data) {
   }
   if (typeof data.confirmLinkOpen === 'boolean') {
     confirmLinkOpenSignal.value = data.confirmLinkOpen
+  }
+  if (typeof data.osc52Clipboard === 'string') {
+    osc52ClipboardSignal.value = normalizeOsc52Mode(data.osc52Clipboard)
   }
   if (Array.isArray(data.fileLinkRoots)) {
     fileLinkRootsSignal.value = data.fileLinkRoots

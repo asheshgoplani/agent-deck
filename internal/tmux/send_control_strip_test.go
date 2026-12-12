@@ -140,3 +140,16 @@ func TestSendKeysAndEnter_DeliversCapturedColoursAsText(t *testing.T) {
 		t.Fatalf("delivered %q, want the text without escape bodies", got)
 	}
 }
+
+func TestMessageText(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[201~":              "",
+		"\x1b[1;32m \x1b[0m\r\n": " \n",
+		"a\r\nb\rc":              "a\nb\nc",
+		"plain":                  "plain",
+	} {
+		if got := MessageText(in); got != want {
+			t.Errorf("MessageText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

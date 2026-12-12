@@ -73,6 +73,9 @@ func Deliverable(r Record, consumer string) bool {
 	if r.Tier == TierNoise {
 		return false
 	}
+	if r.Kind == KindTurn && r.Done == "" && r.Summary == "" && r.Err == "" && IsBlankText(r.Text) {
+		return false
+	}
 	if r.Origin != "" {
 		// Pulled from another host (P3): delivered by the talkback inbox
 		// path, which already reaches the parent once; the ledger keeps it

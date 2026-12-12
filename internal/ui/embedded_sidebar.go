@@ -42,7 +42,10 @@ func flatSidebarItemsFromTree(tree *session.GroupTree) []session.Item {
 	}
 	items := make([]session.Item, 0, tree.SessionCount())
 	for _, group := range tree.GroupList {
-		for _, inst := range group.Sessions {
+		// Display order, not the tree's stored Order: the flat sidebar is a
+		// view, and this path replaces Flatten's sorted result. Session order
+		// inside the tree stays untouched for K/J.
+		for _, inst := range session.DisplaySessions(group) {
 			items = append(items, session.Item{
 				Type:         session.ItemTypeSession,
 				Session:      inst,
@@ -141,22 +144,14 @@ func (h *Home) sidebarRowLines() int {
 	return sidebarDensityRowLines(h.sidebarDensity)
 }
 
-func (h *Home) sidebarItemRenderHeightAtWidth(item session.Item, width int) int {
-	return h.sidebarItemRenderHeightAtWidthLines(item, width, h.sidebarRowLines())
-}
-
-// sidebarItemRenderHeightAtWidthLines is sidebarItemRenderHeightAtWidth for a
-// caller that walks many rows: resolve the density once (under "auto" that is
+// sidebarItemRenderHeightAtWidthLines is the sidebar row height at width for
+// a caller that walks many rows: resolve the density once (under "auto" that is
 // a pass over the whole list) and hand it in, instead of once per row.
 func (h *Home) sidebarItemRenderHeightAtWidthLines(item session.Item, width, rowLines int) int {
 	if !h.embeddedLayout {
 		return 1
 	}
 	return sidebarItemRenderHeightAtWidthDensity(item, width, rowLines)
-}
-
-func (h *Home) sidebarItemsHeight(items []session.Item, start, end, width int) int {
-	return h.sidebarItemsHeightWithLines(items, start, end, width, h.sidebarRowLines())
 }
 
 // sidebarItemsHeightWithLines lets a caller that measures repeatedly (the

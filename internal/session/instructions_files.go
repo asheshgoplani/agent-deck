@@ -307,7 +307,14 @@ func instructionsSummary(id string, paths []string, reason string, remote bool) 
 // developer_instructions, already fill the budget) the base block alone, as
 // without the flag, and every file reported not_delivered with the reason.
 func (i *Instance) contextBlock(level string, budget identityBudget, existing string) (string, []InstructionsFileStatus) {
-	base := i.BuildContextPromptForLevel(level)
+	base := i.buildBaseContextPromptForLevel(level)
+	if appendText, appendPath, ok := readIdentityAppendFile(); ok && appendText != "" {
+		instID := ""
+		if i != nil {
+			instID = i.ID
+		}
+		base = fitIdentityAppendForBudget(base, appendText, appendPath, budget, existing, instID)
+	}
 	if i == nil || len(i.InstructionsFiles) == 0 {
 		return base, nil
 	}

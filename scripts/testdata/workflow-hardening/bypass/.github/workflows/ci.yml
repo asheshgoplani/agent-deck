@@ -1,0 +1,23 @@
+on: push
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    env:
+      REF: &unpinned actions/checkout@v7
+      GOOD: &goodref actions/setup-python@1111111111111111111111111111111111111111 # v7
+      KEY: &usesKey uses
+    steps:
+      - uses: *unpinned
+      - Uses: actions/setup-go@1111111111111111111111111111111111111111 # v7
+      - USES: actions/cache@main
+      - *usesKey : actions/upload-artifact@v7
+      - uses: ./tools/local-action
+      - uses: ./ext/fetched
+      - &step
+        uses: actions/setup-node@1111111111111111111111111111111111111111
+      - <<: *step
+        name: merged copy of the step above
+      - uses: *goodref
+      - uses: ./tools/docker-action

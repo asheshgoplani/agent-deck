@@ -3,7 +3,18 @@ package session
 import (
 	"os"
 	"regexp"
+	"strings"
 )
+
+// extractStartDispatch follows the public Start wrapper to its shared
+// implementation. StartWithMessage still owns its separate dispatch.
+func extractStartDispatch(fnName string) string {
+	body := extractFuncBodyInstance(fnName)
+	if fnName == "Start" && strings.TrimSpace(body) == "return i.start(false)" {
+		return extractFuncBodyInstance("start")
+	}
+	return body
+}
 
 // extractFuncBodyInstance returns the body of a Go function declared in
 // internal/session/instance.go. Brace-counting is intentionally simple —

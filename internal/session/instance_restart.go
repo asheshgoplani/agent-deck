@@ -89,7 +89,8 @@ func (i *Instance) ensureClaudeSessionIDFromDiskForRestart() {
 		slog.String("reason", "jsonl_discovery_restart"))
 }
 
-func (i *Instance) clearSessionBindingForFreshStart() {
+func (i *Instance) clearSessionBindingForFreshStart() error {
+	var devinErr error
 	if IsClaudeCompatible(i.Tool) {
 		i.ClaudeSessionID = ""
 		i.ClaudeDetectedAt = time.Time{}
@@ -143,6 +144,12 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		if hadBinding {
 			i.persistAntigravitySessionBinding("", time.Time{})
 		}
+	}
+
+	if i.Tool == "devin" {
+		// Drop the recorded resume ID so the next launch starts a new devin
+		// session; its sessions.db row is captured by detection after spawn.
+		devinErr = i.clearDevinBinding()
 	}
 
 	if i.Tool == "hermes" {
@@ -204,6 +211,7 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 			}
 		}
 	}
+	return devinErr
 }
 
 func (i *Instance) recreateTmuxSession() {
@@ -1113,6 +1121,18 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		} else {
 			command = i.buildMuseCommand(i.Command)
 		}
+	} else if i.Tool == "devin" {
+		// Resume the recorded devin session; with none recorded, re-discover
+		// the workspace's newest session bound since the last start, for the
+		// same self-healing reason as muse/deepseek: a pruned session yields
+		// the current newest, or "" — in which case the launch boots fresh
+		// instead of resuming a dead ID forever.
+		if sid := i.devinResumeTarget(); sid != "" {
+			command = i.buildDevinResumeCommand(sid)
+		} else {
+			i.beginDevinSpawn()
+			command = i.buildDevinCommand(i.Command)
+		}
 	} else {
 		// Route to appropriate command builder based on tool
 		switch {
@@ -1280,6 +1300,29 @@ func (i *Instance) restart(env map[string]string) (err error) {
 // session binding, before the old process is killed. Tests replace it.
 var restartFreshBindingCleared = func(*Instance) {}
 
+const StoppedRestartFlagError = "--if-stopped cannot be combined with --all or --if-idle; --fresh requires --if-stopped and cannot be combined with --env"
+
+// CheckStoppedRestart checks the current pane on the session's host before
+// acting on a potentially stale stopped row from a remote dashboard.
+func (i *Instance) CheckStoppedRestart(fresh bool) error {
+	if i.GetStatusThreadSafe() == StatusQueued {
+		return fmt.Errorf("session %q is queued", i.Title)
+	}
+	if ts := i.GetTmuxSession(); ts != nil {
+		exists, err := ts.ProbeExists()
+		if err != nil {
+			return fmt.Errorf("checking whether session %q is stopped: %w", i.Title, err)
+		}
+		if exists && !ts.AllPanesDead() {
+			return fmt.Errorf("session %q is already running", i.Title)
+		}
+	}
+	if fresh && !i.CanRestartFresh() {
+		return fmt.Errorf("session %q has no saved %s conversation to drop", i.Title, i.Tool)
+	}
+	return nil
+}
+
 // RestartFresh restarts the current tool without resuming the existing tool session.
 // This recreates the tmux session and clears the stored tool session binding first,
 // so the next start gets a brand-new tool session ID.
@@ -1304,7 +1347,12 @@ func (i *Instance) RestartFresh() error {
 		i.hermesStartFresh = true
 	}
 
-	i.clearSessionBindingForFreshStart()
+	// A Devin binding that could not be durably cleared would be read back
+	// on the next load and resumed: fail the fresh restart before anything
+	// is torn down instead of reporting success.
+	if err := i.clearSessionBindingForFreshStart(); err != nil {
+		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+	}
 	restartFreshBindingCleared(i)
 
 	// #1775: same reasoning as the restart-fallback-recreate path above, and
@@ -1330,15 +1378,25 @@ func (i *Instance) RestartFresh() error {
 	// for, so reap what its receipt owns, identity-checked, as a stop does.
 	i.clearOwnershipAfterTeardown(false)
 
+	// A status file from the previous conversation can otherwise bind its
+	// old ID back as soon as a CLI process cold-loads the new session.
+	i.ClearHookStatus()
 	i.recreateTmuxSession()
 
-	if err := i.Start(); err != nil {
+	if err := i.start(true); err != nil {
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		i.hermesStartFresh = false // a failed start must not make a later one fresh
 		i.Status = StatusError
 		return fmt.Errorf("failed to restart session fresh: %w", err)
 	}
 
+	// Retire the same conversation selectors the fresh launch ignored.
+	// Otherwise Start would adopt the discarded ID from the saved command
+	// before consulting the new binding.
+	if IsClaudeCompatible(i.Tool) && persistedClaudeSessionCommand(i.Command) {
+		i.Command = "claude"
+		i.IsForkAwaitingStart = false
+	}
 	return nil
 }
 
@@ -1584,6 +1642,14 @@ func (i *Instance) CanRestart() bool {
 		return true
 	}
 
+	// Devin resumes its recorded session with `--resume <id>` and starts
+	// fresh when none is recorded, so a live Devin session can always restart.
+	// Without this it fell through to CanRestartGeneric, which has no
+	// definition for the built-in name, and a live session was refused.
+	if i.Tool == "devin" {
+		return true
+	}
+
 	// Custom tools: check if they have session resume support
 	if i.CanRestartGeneric() {
 		return true
@@ -1611,6 +1677,11 @@ func (i *Instance) CanRestartFresh() bool {
 	// Hermes and Kimi fresh-restart discard the resume binding and start a new session.
 	if i.Tool == "hermes" || i.Tool == "kimi" {
 		return true
+	}
+	// Devin fresh-restart, like Antigravity's, is only meaningful when there
+	// is a recorded conversation to discard.
+	if i.Tool == "devin" {
+		return i.devinRecordedResumeID() != ""
 	}
 	// Antigravity fresh-restart is only meaningful when a binding exists to
 	// discard; otherwise every restart already starts a new conversation.

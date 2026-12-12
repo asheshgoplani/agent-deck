@@ -967,7 +967,7 @@ func (m *MCPDialog) View() string {
 	}
 
 	// Responsive dialog width
-	dialogWidth := fitDialogWidth(64, 50, m.width)
+	dialogWidth := m.dialogWidth()
 	titleWidth := dialogWidth - 4
 
 	// Hint with consistent styling, on at most two rows broken between
@@ -1109,6 +1109,25 @@ func (m *MCPDialog) renderEmptyStateHelp() string {
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }
 
+// MCP Manager widths up to 80 columns: the box's .Width() and each of the
+// two columns. On a wider terminal the box grows (scaledDialogWidth) and the
+// columns share the extra cells, so long MCP names are not cut at 24 cells.
+const (
+	mcpDialogBaseWidth = 64
+	mcpColumnBaseWidth = 28
+)
+
+// dialogWidth is the box's .Width() for the current terminal.
+func (m *MCPDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(mcpDialogBaseWidth, dialogMaxWidth, m.width), 50, m.width)
+}
+
+// columnWidth is the width of one list column: the base width plus half of
+// what the box gained past its base width.
+func (m *MCPDialog) columnWidth() int {
+	return mcpColumnBaseWidth + max(0, m.dialogWidth()-mcpDialogBaseWidth)/2
+}
+
 // renderColumn renders a single column (Attached or Available)
 func (m *MCPDialog) renderColumn(title string, items []MCPItem, selectedIdx int, focused bool) string {
 	// Header
@@ -1119,7 +1138,7 @@ func (m *MCPDialog) renderColumn(title string, items []MCPItem, selectedIdx int,
 	header := headerStyle.Render("- " + title + " ")
 
 	// Pad header to column width
-	colWidth := 28
+	colWidth := m.columnWidth()
 	headerLen := len("- " + title + " ")
 	headerPad := colWidth - headerLen
 	if headerPad > 0 {
@@ -1168,7 +1187,7 @@ func (m *MCPDialog) renderColumn(title string, items []MCPItem, selectedIdx int,
 			if item.IsOrphan {
 				name = name + " ⚠"
 			}
-			name = truncateDisplay(name, 24, "...")
+			name = truncateDisplay(name, colWidth-4, "...")
 
 			var line string
 			if i == selectedIdx && focused {

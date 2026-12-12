@@ -107,7 +107,8 @@ screenshot baselines regenerated in the pinned Playwright image.
 
 ## Out of scope
 
-- Sending from the chat, approval cards, remote send (step 3).
+- Sending from the chat, approval cards, remote send (step 3, see
+  [WEB-CHAT-SEND-SPEC.md](WEB-CHAT-SEND-SPEC.md)).
 - Harnesses the rows reader does not stream directly (Gemini, OpenCode and the
   rest).
 - Push notifications changes.

@@ -3139,6 +3139,60 @@
    "anchor": "**NEVER run these commands - they destroy ALL agent-deck sessions:**",
    "summary": "Never tmux kill-server or mass kill-session agentdeck sessions.",
    "kind": "behaviour"
+  },
+  {
+   "id": "ob-two-layers",
+   "area": "observability",
+   "file": "references/observability.md",
+   "heading": "When to use this reference",
+   "anchor": "if `command -v trace-query` finds nothing, stop at layer 1 and say so",
+   "summary": "Two layers: agent-deck stats everywhere; trace-query only where an operator installed it.",
+   "kind": "behaviour"
+  },
+  {
+   "id": "ob-stats-views",
+   "area": "observability",
+   "file": "references/observability.md",
+   "heading": "Layer 1: `agent-deck stats` (every box)",
+   "anchor": "`--fleet` is a flag of `stats` itself, not of `collect`",
+   "summary": "stats views, collect --print, --fleet flag; unknown usage is n/a not 0.",
+   "kind": "reference"
+  },
+  {
+   "id": "ob-trace-query-cli",
+   "area": "observability",
+   "file": "references/observability.md",
+   "heading": "Layer 2: central ops queries (`trace-query`, optional)",
+   "anchor": "Exit codes: `0` ok, `2` usage or refused, `3` query rejected by the safety screen, `4` database error.",
+   "summary": "trace-query --list/<name>/--describe/--sql, 500-row cap, exit codes.",
+   "kind": "behaviour"
+  },
+  {
+   "id": "ob-saved-queries",
+   "area": "observability",
+   "file": "references/observability.md",
+   "heading": "Saved queries (team-safe)",
+   "anchor": "| `freshness` | Per-capturer last run and age, plus the ask-intake blackout monitor |",
+   "summary": "The 17 team-safe saved query names and what each answers.",
+   "kind": "reference"
+  },
+  {
+   "id": "ob-safe-sql",
+   "area": "observability",
+   "file": "references/observability.md",
+   "heading": "Safe `--sql` recipes",
+   "anchor": "rejects `WITH`, `PRAGMA`, `ATTACH`, comments (`--`, `/*`) and `;` outside string literals",
+   "summary": "--sql: one SELECT over v_* views only; no WITH/PRAGMA/ATTACH/comments/semicolons; 500 rows.",
+   "kind": "behaviour"
+  },
+  {
+   "id": "ob-agent-rules",
+   "area": "observability",
+   "file": "references/observability.md",
+   "heading": "Rules for agents",
+   "anchor": "**Never use `--owner`.**",
+   "summary": "Agents never use --owner, never open the databases directly, never paste owner data into team channels, report tokens not dollars centrally.",
+   "kind": "behaviour"
   }
  ]
 }

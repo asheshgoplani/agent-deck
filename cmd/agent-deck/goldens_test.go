@@ -278,6 +278,7 @@ func helpSpecs() []goldenSpec {
 		"uninstall", "completion", "costs", "config", "inbox", "feedback", "whats-new",
 		"watcher", "openclaw", "system", "mcp-proxy", "hooks", "hook-handler", "codex-notify",
 		"notify-daemon", "run-task", "open", "switch", "file", "browser", "triggers", "connect", "stats",
+		"discover",
 	}
 
 	subcommands := []string{

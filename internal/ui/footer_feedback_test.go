@@ -24,6 +24,11 @@ func footerFeedbackHome(t *testing.T, where string) *Home {
 		home.instanceByID[inst.ID] = inst
 	}
 	home.instancesMu.Unlock()
+	if home.storage != nil {
+		if err := home.storage.SaveWithGroups(home.instances, home.groupTree); err != nil {
+			t.Fatalf("seed footerFeedbackHome storage: %v", err)
+		}
+	}
 	home.rebuildFlatItems()
 	if where == "group" {
 		home.cursor = 0

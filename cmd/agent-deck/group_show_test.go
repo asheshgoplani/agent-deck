@@ -55,6 +55,7 @@ command = "claude-work"
 model = "claude-sonnet-4-6"
 env = { AGENT_ROLE = "work" }
 skills = ["store/loom"]
+plugins = ["marketplace/helper"]
 mcps = ["memory"]
 `)
 
@@ -79,6 +80,7 @@ mcps = ["memory"]
 			Model         string            `json:"model"`
 			Env           map[string]string `json:"env"`
 			Skills        []string          `json:"skills"`
+			Plugins       []string          `json:"plugins"`
 			MCPs          []string          `json:"mcps"`
 			ConfigError   string            `json:"config_error"`
 		} `json:"claude"`
@@ -103,11 +105,25 @@ mcps = ["memory"]
 	if len(c.Skills) != 1 || c.Skills[0] != "store/loom" {
 		t.Errorf("skills=%v want [store/loom]", c.Skills)
 	}
+	if len(c.Plugins) != 1 || c.Plugins[0] != "marketplace/helper" {
+		t.Errorf("plugins=%v want [marketplace/helper]", c.Plugins)
+	}
 	if len(c.MCPs) != 1 || c.MCPs[0] != "memory" {
 		t.Errorf("mcps=%v want [memory]", c.MCPs)
 	}
 	if c.ConfigError != "" {
 		t.Errorf("unexpected config_error: %s", c.ConfigError)
+	}
+
+	// The text form lists every resolved list the JSON carries.
+	stdout, _, code = runAgentDeck(t, home, "group", "show", "work", "--resolved")
+	if code != 0 {
+		t.Fatalf("group show --resolved failed: %s", stdout)
+	}
+	for _, want := range []string{"skills:     store/loom", "plugins:    marketplace/helper", "mcps:       memory"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("resolved output missing %q:\n%s", want, stdout)
+		}
 	}
 
 	// env_file_exists flips once the file lands.

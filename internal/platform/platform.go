@@ -115,16 +115,6 @@ func IsWSL() bool {
 	return p == PlatformWSL1 || p == PlatformWSL2
 }
 
-// IsWSL1 returns true if running specifically in WSL1
-func IsWSL1() bool {
-	return Detect() == PlatformWSL1
-}
-
-// IsWSL2 returns true if running specifically in WSL2
-func IsWSL2() bool {
-	return Detect() == PlatformWSL2
-}
-
 // SupportsUnixSockets returns true if the platform reliably supports Unix domain sockets
 func SupportsUnixSockets() bool {
 	p := Detect()

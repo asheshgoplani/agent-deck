@@ -6,11 +6,17 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strings"
+	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/asheshgoplani/agent-deck/internal/sysinfo"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // applySavedLayoutSettings applies the [ui] values the settings panel just
@@ -120,11 +126,6 @@ func (h *Home) startWatcherReload() tea.Cmd {
 	return cmd
 }
 
-// loadSessions loads sessions from storage and initializes the pool
-func (h *Home) loadSessions() tea.Msg {
-	return h.sessionLoadCmd(nil, true)()
-}
-
 // sessionLoadCmd issues ordering without database I/O. The returned command
 // probes and reads the captured storage asynchronously, including initial loads.
 func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd {
@@ -141,6 +142,18 @@ func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd
 		h.storageReloadGateSeq = sequence
 	}
 	storage, watcher := h.storage, h.storageWatcher
+	isInitialLoad := restore == nil && initializePool && h.initialLoading
+	costStore := h.costStore
+	sysStats := h.sysStatsCollector
+	triggersFeed := h.triggersFeed
+	triggersGen := h.triggersPollGen
+	profile := h.profile
+	initialSelect := h.initialSelect
+	pendingCursorSessionID := ""
+	if h.pendingCursorRestore != nil {
+		pendingCursorSessionID = h.pendingCursorRestore.CursorSessionID
+	}
+	defaultSocket := tmux.DefaultSocketName()
 	var issuedTicket storageLoadTicket
 	if watcher != nil {
 		issuedTicket = watcher.issueLoad()
@@ -184,12 +197,194 @@ func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd
 				}
 			}
 		}
+		if isInitialLoad && msg.err == nil {
+			warmStartupState(&msg, startupWarmupParams{
+				costStore:              costStore,
+				sysStats:               sysStats,
+				triggersFeed:           triggersFeed,
+				triggersGen:            triggersGen,
+				profile:                profile,
+				initialSelect:          initialSelect,
+				pendingCursorSessionID: pendingCursorSessionID,
+				defaultSocket:          defaultSocket,
+			})
+		}
 		return msg
 	}
 	if h.onSessionLoadCmd != nil {
 		h.onSessionLoadCmd(cmd)
 	}
 	return cmd
+}
+
+const startupWarmupBudget = 150 * time.Millisecond
+
+type startupWarmupParams struct {
+	costStore              *costs.Store
+	sysStats               *sysinfo.Collector
+	triggersFeed           triggersFeed
+	triggersGen            int
+	profile                string
+	initialSelect          string
+	pendingCursorSessionID string
+	defaultSocket          string
+}
+
+// warmStartupState populates the fast startup caches in parallel within a
+// tight time budget before the first populated frame renders, so the screen
+// does not visibly jump 1-2s after launch when header costs/sysstats, tmux
+// pane/window/viewer caches, initial preview, and triggers settle.
+func warmStartupState(msg *loadSessionsMsg, p startupWarmupParams) {
+	type results struct {
+		mu             sync.Mutex
+		costs          *initialCostTotals
+		previewKey     string
+		previewContent string
+		previewErr     error
+		previewFetched bool
+		triggers       *triggersPolledMsg
+	}
+	res := &results{}
+	var wg sync.WaitGroup
+
+	if p.costStore != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			today, _ := p.costStore.TotalToday()
+			yesterday, _ := p.costStore.TotalYesterday()
+			week, _ := p.costStore.TotalThisWeek()
+			lastWeek, _ := p.costStore.TotalLastWeek()
+			thisMonth, _ := p.costStore.TotalThisMonth()
+			lastMonth, _ := p.costStore.TotalLastMonth()
+			projected, _ := p.costStore.ProjectedMonthly()
+			res.mu.Lock()
+			res.costs = &initialCostTotals{
+				today:     today.TotalCostMicrodollars,
+				yesterday: yesterday.TotalCostMicrodollars,
+				week:      week.TotalCostMicrodollars,
+				lastWeek:  lastWeek.TotalCostMicrodollars,
+				thisMonth: thisMonth.TotalCostMicrodollars,
+				lastMonth: lastMonth.TotalCostMicrodollars,
+				projected: projected,
+			}
+			res.mu.Unlock()
+		}()
+	}
+
+	if p.sysStats != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p.sysStats.WaitInitial(startupWarmupBudget)
+		}()
+	}
+
+	if p.triggersFeed != nil {
+		sessions, key := triggerSessionsSnapshotFrom(msg.instances)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rev, err := p.triggersFeed.Rev()
+			if err != nil {
+				polled := triggersPolledMsg{gen: p.triggersGen, err: err}
+				res.mu.Lock()
+				res.triggers = &polled
+				res.mu.Unlock()
+				return
+			}
+			views, err := p.triggersFeed.Load(p.profile, sessions)
+			polled := triggersPolledMsg{gen: p.triggersGen, rev: rev, key: key, views: views, loaded: err == nil, err: err}
+			res.mu.Lock()
+			res.triggers = &polled
+			res.mu.Unlock()
+		}()
+	}
+
+	if len(msg.instances) > 0 {
+		target := pickInitialPreviewTarget(msg.instances, p.initialSelect, p.pendingCursorSessionID)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !tmux.IsServerAlive() {
+				return
+			}
+			var twg sync.WaitGroup
+			twg.Add(2)
+			go func() {
+				defer twg.Done()
+				tmux.RefreshExistingSessions()
+				tmux.RefreshPaneInfoCache()
+			}()
+			go func() {
+				defer twg.Done()
+				tmux.WarmViewersCache(p.defaultSocket)
+				if target != nil && target.TmuxSocketName != "" && target.TmuxSocketName != p.defaultSocket {
+					tmux.WarmViewersCache(target.TmuxSocketName)
+				}
+			}()
+			if target != nil && target.GetTmuxSession() != nil {
+				twg.Add(1)
+				go func() {
+					defer twg.Done()
+					content, err := target.PreviewFull()
+					res.mu.Lock()
+					res.previewKey = target.ID
+					res.previewContent = content
+					res.previewErr = err
+					res.previewFetched = true
+					res.mu.Unlock()
+				}()
+			}
+			twg.Wait()
+		}()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	timer := time.NewTimer(startupWarmupBudget)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+
+	res.mu.Lock()
+	msg.initialCosts = res.costs
+	msg.initialPreviewKey = res.previewKey
+	msg.initialPreviewContent = res.previewContent
+	msg.initialPreviewErr = res.previewErr
+	msg.initialPreviewFetched = res.previewFetched
+	msg.initialTriggers = res.triggers
+	res.mu.Unlock()
+}
+
+func pickInitialPreviewTarget(instances []*session.Instance, initialSelect, pendingCursorSessionID string) *session.Instance {
+	if initialSelect != "" {
+		for _, inst := range instances {
+			if inst != nil && inst.ID == initialSelect {
+				return inst
+			}
+		}
+		wanted := strings.ToLower(strings.TrimSpace(initialSelect))
+		for _, inst := range instances {
+			if inst != nil && (strings.EqualFold(inst.Title, initialSelect) || strings.ToLower(inst.Title) == wanted) {
+				return inst
+			}
+		}
+	}
+	if pendingCursorSessionID != "" {
+		for _, inst := range instances {
+			if inst != nil && inst.ID == pendingCursorSessionID {
+				return inst
+			}
+		}
+	}
+	return nil
 }
 
 // SetHeadless marks this Home as backing a headless (`web --no-tui`) server.
@@ -202,7 +397,7 @@ func (h *Home) IsHeadless() bool { return h.headless }
 
 // HydrateInstancesFromStorage reloads the in-memory instances, instanceByID
 // map, and groupTree from storage. It is the headless-mode equivalent of the
-// loadSessions/loadSessionsMsg cycle that the bubbletea loop runs in TUI mode:
+// sessionLoadCmd/loadSessionsMsg cycle that the bubbletea loop runs in TUI mode:
 // without a running TUI, h.instances stays empty and every WebMutator lookup
 // fails with "session not found" while persistAllInstances ([]) trips the
 // empty-sweep guard (#1397). Safe to call repeatedly; it picks up out-of-band
@@ -508,9 +703,13 @@ func (h *Home) saveUIStateErr() error {
 		ActiveFilterHideStopped: h.activeFilterHideStopped,
 		GroupViewMode:           int(h.groupViewMode),
 		TimeFilterMode:          int(h.timeFilter),
-		RemoteSessionOrder:      h.remoteSessionOrder,
-		SidebarMode:             string(h.sidebarMode),
-		SidebarWidthCustomized:  h.embeddedLayout && !h.compactSidebar,
+		// Only an explicit choice is persisted: an empty value leaves
+		// config.toml's group_sort in charge, so editing the config is not
+		// frozen out by a stale copy of the previously configured mode.
+		SortMode:               h.sortModeOverride,
+		RemoteSessionOrder:     h.remoteSessionOrder,
+		SidebarMode:            string(h.sidebarMode),
+		SidebarWidthCustomized: h.embeddedLayout && !h.compactSidebar,
 	}
 
 	// Sorted so an unchanged fold state marshals byte-identically and doesn't
@@ -650,6 +849,14 @@ func (h *Home) loadUIState() {
 	h.timeFilter = session.TimeFilterMode(state.TimeFilterMode)
 	if h.timeFilter < session.TimeFilterAll || h.timeFilter >= session.TimeFilterModeCount {
 		h.timeFilter = session.TimeFilterAll
+	}
+
+	// Sort mode: the key's last choice wins over config.toml's group_sort (the
+	// config is the default for a machine that never pressed the key). Applied
+	// before the first flat-items build, so the restored order is the one drawn.
+	if state.SortMode != "" {
+		h.sortModeOverride = session.NormalizeGroupSortMode(state.SortMode)
+		session.SetGroupSortMode(h.sortModeOverride)
 	}
 
 	// #1875: restore the manual remote row order. Entries for remotes that no

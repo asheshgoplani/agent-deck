@@ -233,6 +233,36 @@ func TestSettingsLinkPolicy_ServesConfiguredAllowlistAndToggle(t *testing.T) {
 	}
 }
 
+// WUI-1: the browser gates OSC 52 clipboard writes on `[web]
+// osc52_clipboard`. A Config that never set it must report "gesture" (the
+// default), never "on", and an unknown value must not widen the gate.
+func TestSettingsOSC52Clipboard(t *testing.T) {
+	for _, tc := range []struct{ cfg, want string }{
+		{"", "gesture"},
+		{"gesture", "gesture"},
+		{"off", "off"},
+		{"on", "on"},
+		{"always", "gesture"},
+	} {
+		srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Profile: "default", OSC52Clipboard: tc.cfg})
+		srv.menuData = &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}
+
+		req := newLocalRequest(http.MethodGet, "/api/settings", nil)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected status %d, got %d: %s", http.StatusOK, rr.Code, rr.Body.String())
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("decode settings: %v", err)
+		}
+		if got := raw["osc52Clipboard"]; got != tc.want {
+			t.Errorf("Config.OSC52Clipboard=%q: osc52Clipboard = %v, want %q", tc.cfg, got, tc.want)
+		}
+	}
+}
+
 // Issue #2676: the client needs the roots to decide whether a file:// link
 // opens through /api/files or only copies its path.
 func TestSettingsFileLinkRoots(t *testing.T) {
@@ -258,6 +288,34 @@ func TestSettingsFileLinkRoots(t *testing.T) {
 		if err := json.Unmarshal(got["fileLinkHost"], &host); err != nil {
 			t.Errorf("fileLinkHost = %s, want a string", got["fileLinkHost"])
 		}
+	}
+}
+
+func TestSettingsReportsChatSendOnlyWhenTheServerAcceptsWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{name: "off by default", cfg: Config{WebMutations: true}},
+		{name: "on", cfg: Config{WebMutations: true, ChatSend: true}, want: true},
+		{name: "mutations off", cfg: Config{ChatSend: true}},
+		{name: "read-only", cfg: Config{ReadOnly: true, WebMutations: true, ChatSend: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.ListenAddr, tc.cfg.Profile = "127.0.0.1:0", "default"
+			srv := NewServer(tc.cfg)
+			srv.menuData = &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/api/settings", nil))
+			var got SettingsResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || rr.Code != http.StatusOK {
+				t.Fatalf("settings: %d %v", rr.Code, err)
+			}
+			if got.ChatSend != tc.want {
+				t.Errorf("chatSend = %v, want %v", got.ChatSend, tc.want)
+			}
+		})
 	}
 }
 

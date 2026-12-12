@@ -67,6 +67,26 @@ func ViewersCached(socketName, sessionName string) (viewers []Viewer, known bool
 	return viewers, known
 }
 
+// WarmViewersCache performs one synchronous refresh of the viewer cache for
+// socketName when the cache is cold (not yet known). Used during TUI startup
+// warmup so the first rendered frame knows attached viewers instead of showing
+// "viewers unknown" and flipping after the first render.
+func WarmViewersCache(socketName string) {
+	viewersCacheMu.Lock()
+	entry, ok := viewersCache[socketName]
+	if ok && (entry.known || entry.refreshing) {
+		viewersCacheMu.Unlock()
+		return
+	}
+	if !ok {
+		entry = &viewersEntry{}
+		viewersCache[socketName] = entry
+	}
+	entry.refreshing = true
+	viewersCacheMu.Unlock()
+	refreshViewersOnSocket(socketName)
+}
+
 func refreshViewersOnSocket(socketName string) {
 	bySession, err := listAllViewersOnSocket(socketName)
 	viewersCacheMu.Lock()
@@ -103,15 +123,6 @@ func ResetViewersCacheForTest() {
 	viewersCacheMu.Lock()
 	defer viewersCacheMu.Unlock()
 	viewersCache = map[string]*viewersEntry{}
-}
-
-// expireViewersCacheForTest makes the socket's next refresh due now.
-func expireViewersCacheForTest(socketName string) {
-	viewersCacheMu.Lock()
-	defer viewersCacheMu.Unlock()
-	if entry := viewersCache[socketName]; entry != nil {
-		entry.nextRefresh = time.Time{}
-	}
 }
 
 // SeedViewersCacheForTest fills the socket's entry as if a listing had

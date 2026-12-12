@@ -68,6 +68,9 @@ func main() {
 		Profile:      "fixture",
 		ReadOnly:     false,
 		WebMutations: *mutationsAllowed,
+		// [web] chat_send follows the mutations flag, so the Chat composer
+		// specs run against a server that accepts sends.
+		ChatSend: *mutationsAllowed,
 		// Link-open policy (issue #1682). Normalized through the same
 		// helper `agent-deck web` uses so the fixture cannot serve a shape
 		// the real server never would.

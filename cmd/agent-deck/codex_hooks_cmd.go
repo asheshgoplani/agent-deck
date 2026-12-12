@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -31,6 +32,26 @@ const (
 	codexWriterLockBudget = 3 * time.Second
 	codexWriterLockRetry  = 5 * time.Millisecond
 )
+
+// acquireCodexWriterLock retries tryLock until budget expires only on lock
+// contention (EWOULDBLOCK/EAGAIN) or EINTR; any other flock error (such as
+// ENOLCK) breaks immediately instead of waiting out the full budget.
+func acquireCodexWriterLock(tryLock func() error, budget, retry time.Duration) bool {
+	deadline := time.Now().Add(budget)
+	for {
+		err := tryLock()
+		if err == nil {
+			return true
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(retry)
+	}
+}
 
 var codexNotifyTableRe = regexp.MustCompile(`(?m)^\s*\[notify\]\s*$`)
 
@@ -343,19 +364,8 @@ func codexTurnEdge(event string) (started, completed bool) {
 		strings.Contains(canon, "fail") || strings.Contains(canon, "abort") || strings.Contains(canon, "cancel")
 }
 
-// writeCodexHookStatus retains both edges of the current turn under a file
-// lock. Notify invocations are separate processes and can overlap; serializing
-// the read/modify/write makes the generation proof deterministic.
-func writeCodexHookStatus(instanceID, status, sessionID, event string, turnIDs ...string) {
-	turnID := ""
-	if len(turnIDs) > 0 {
-		turnID = turnIDs[0]
-	}
-	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, nil)
-}
-
-// writeCodexHookStatusDone is writeCodexHookStatus plus the turn's completion
-// sentinel. done is persisted as done_status/done_summary in the same locked
+// writeCodexHookStatusDone writes the Codex hook status plus the turn's
+// completion sentinel. done is persisted as done_status/done_summary in the same locked
 // write, so the daemon emits a finished record exactly as for a Claude Stop;
 // nil (no sentinel, or not a completion edge) clears them as before.
 func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID string, done *session.DoneSignal) {
@@ -381,18 +391,9 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	// long. codex-notify runs detached from Codex, so waiting longer costs
 	// nobody anything; the budget stays bounded so a wedged writer cannot
 	// pile up notify processes.
-	locked := false
-	deadline := time.Now().Add(codexWriterLockBudget)
-	for {
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
-			locked = true
-			break
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		time.Sleep(codexWriterLockRetry)
-	}
+	locked := acquireCodexWriterLock(func() error {
+		return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}, codexWriterLockBudget, codexWriterLockRetry)
 	if !locked {
 		logCodexNotifyDropped("writer_lock_timeout", instanceID, sessionID, turnID, event, codexNotifyHome())
 		return

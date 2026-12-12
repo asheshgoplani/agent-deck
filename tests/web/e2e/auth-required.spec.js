@@ -27,7 +27,7 @@ test.describe.configure({ mode: 'serial' })
 test.beforeAll(async () => {
   if (!existsSync(BIN_PATH)) {
     execFileSync('go', ['build', '-o', BIN_PATH, './tests/web/fixtures/cmd/web-fixture/'], {
-      cwd: REPO_ROOT, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: 'go1.26.11' },
+      cwd: REPO_ROOT, stdio: 'inherit', env: { ...process.env, GOTOOLCHAIN: 'go1.26.12' },
     })
   }
   const portFile = join(mkdtempSync(join(tmpdir(), 'ad-auth-gate-')), 'port')

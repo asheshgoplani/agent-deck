@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 func TestSSHRunnerBuildRemoteCommand_QuotesAllDynamicArgs(t *testing.T) {
@@ -941,6 +943,50 @@ func TestRemoteStartArgs_NoWaitAndFallback(t *testing.T) {
 	}
 }
 
+func TestRemoteStoppedRestartReceipts(t *testing.T) {
+	const restart = "session restart --json --if-stopped -- id"
+	const show = "session show --json -- id"
+	const legacy = "session restart --json -- id"
+	for _, tc := range []struct {
+		name      string
+		fresh     bool
+		oldStatus string
+		output    string
+		wantErr   string
+		wantCalls []string
+	}{
+		{name: "resume", output: `{"success":true}`, wantCalls: []string{restart}},
+		{name: "fresh", fresh: true, output: `{"success":true}`, wantCalls: []string{"session restart --json --if-stopped --fresh -- id"}},
+		{name: "skipped", output: `{"success":true,"skipped":true,"reason":"auth hold"}`, wantErr: "auth hold", wantCalls: []string{restart}},
+		{name: "legacy resume", oldStatus: "stopped", output: `{"success":true}`, wantCalls: []string{restart, show, legacy}},
+		{name: "stale legacy row", oldStatus: "running", wantErr: "no longer stopped", wantCalls: []string{restart, show}},
+		{name: "legacy fresh", fresh: true, oldStatus: "stopped", wantErr: "update agent-deck", wantCalls: []string{"session restart --json --if-stopped --fresh -- id"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			runner := &SSHRunner{name: "box", runFn: func(_ context.Context, args ...string) ([]byte, error) {
+				call := strings.Join(args, " ")
+				calls = append(calls, call)
+				switch {
+				case tc.oldStatus != "" && strings.Contains(call, "--if-stopped"):
+					return nil, errors.New("flag provided but not defined: -if-stopped")
+				case call == show:
+					return []byte(`{"status":"` + tc.oldStatus + `"}`), nil
+				default:
+					return []byte(tc.output), nil
+				}
+			}}
+			err := runner.RestartStoppedSession(context.Background(), "id", tc.fresh)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("restart error = %v, want %q", err, tc.wantErr)
+			}
+			if !reflect.DeepEqual(calls, tc.wantCalls) {
+				t.Fatalf("calls = %v, want %v", calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
 // The channel dial carries ServerAlive probes so a dead link is noticed in
 // under a minute (#5); one-shot execs keep the shared options only.
 func TestSSHRunnerChannelArgs_AddServerAlive(t *testing.T) {
@@ -1024,5 +1070,64 @@ func TestBuildRemoteCommandMarksRecallReads(t *testing.T) {
 		if got := r.buildRemoteCommand(args...); strings.Contains(got, RemoteServedEnv) {
 			t.Fatalf("%v: unexpected relay mark in %q", args, got)
 		}
+	}
+}
+
+// A queued-create answer comes from the remote, which may be compromised: the
+// group it names is shown in the TUI notice and the queued row, so it must be
+// cleaned like the title (parse first, then clean; see remote_safe.go). Each
+// path that builds RemoteSessionQueuedError is covered: queued from `launch`,
+// queued from `session start` with its own group, and queued from `session
+// start` falling back to the group `add` answered.
+func TestSSHRunnerCreateSessionWithOptions_QueuedGroupIsCleaned(t *testing.T) {
+	const dirty = `"misc\u001b]52;c;aGk=\u0007\u001b[2J\u009b31m‮"`
+	for _, tc := range []struct {
+		name  string
+		opts  RemoteAddOptions
+		add   string
+		start string
+	}{
+		{
+			name: "launch",
+			opts: RemoteAddOptions{Tool: "claude", StartQuery: "hi"},
+			add:  `{"id":"queued-abc","title":"t","status":"queued","group":` + dirty + `}`,
+		},
+		{
+			name:  "start group",
+			opts:  RemoteAddOptions{Tool: "claude"},
+			add:   `{"id":"queued-abc","title":"t","group":"plain"}`,
+			start: `{"success":true,"id":"queued-abc","status":"queued","group":` + dirty + `}`,
+		},
+		{
+			name:  "add group fallback",
+			opts:  RemoteAddOptions{Tool: "claude"},
+			add:   `{"id":"queued-abc","title":"t","group":` + dirty + `}`,
+			start: `{"success":true,"id":"queued-abc","status":"queued"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &SSHRunner{
+				runFn: func(ctx context.Context, args ...string) ([]byte, error) {
+					if reflect.DeepEqual(args, []string{"add", "--capabilities", "--json"}) {
+						return json.Marshal(creationTestCatalog())
+					}
+					switch {
+					case len(args) > 0 && (args[0] == "add" || args[0] == "launch"):
+						return []byte(tc.add), nil
+					case len(args) >= 2 && args[0] == "session" && args[1] == "start":
+						return []byte(tc.start), nil
+					}
+					return nil, errors.New("unexpected runner call")
+				},
+			}
+			_, err := runner.CreateSessionWithOptions(context.Background(), tc.opts)
+			var queued *RemoteSessionQueuedError
+			if !errors.As(err, &queued) {
+				t.Fatalf("CreateSessionWithOptions error = %#v, want a queued error", err)
+			}
+			if !termtext.Safe(queued.Group) || !strings.HasPrefix(queued.Group, "misc") {
+				t.Fatalf("queued group = %q, want it cleaned of control, C1 and bidi characters", queued.Group)
+			}
+		})
 	}
 }

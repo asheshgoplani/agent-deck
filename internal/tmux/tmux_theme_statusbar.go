@@ -10,7 +10,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
-	dark "github.com/thiagokokada/dark-mode-go"
+	"github.com/asheshgoplani/agent-deck/internal/darkmode"
 )
 
 type tmuxThemeStyle struct {
@@ -64,7 +64,7 @@ func resolvedAgentDeckTheme() string {
 		}
 	}
 
-	isDark, err := dark.IsDarkMode()
+	isDark, err := darkmode.IsDarkMode()
 	if err != nil {
 		return "dark"
 	}
@@ -88,10 +88,6 @@ func themeExplicitSystem() bool {
 		return false
 	}
 	return c.Theme == "system"
-}
-
-func currentTmuxThemeStyle() tmuxThemeStyle {
-	return tmuxThemeStyleFor(resolvedAgentDeckTheme())
 }
 
 // resolveTheme is resolvedAgentDeckTheme, or the session's injected
@@ -465,24 +461,6 @@ func (s *Session) ConfigureStatusBar() {
 	// Bounded — see tmuxPollTimeout. This status set-option batch was one of the
 	// observed orphaned 100%-CPU tmux clients when the server was wedged.
 	_ = s.runBoundedRun(args...)
-}
-
-// SetStatusLeft sets the left side of tmux status bar for a session.
-// Used by NotificationManager to display waiting session notifications.
-//
-// text is a tmux format string: callers escape untrusted parts with
-// FormatLiteral. It is passed as one argv element, so no shell quoting.
-func SetStatusLeft(sessionName, text string) error {
-	// Bounded — see tmuxMutationTimeout. Driven by the notification sweep.
-	return runBoundedMutation(DefaultSocketName(), "set-option", "-t", sessionName, "status-left", text)
-}
-
-// ClearStatusLeft resets status-left to default for a session.
-// Called when notifications are cleared or acknowledged.
-func ClearStatusLeft(sessionName string) error {
-	// -u flag unsets the option, reverting to tmux default
-	// Bounded — see tmuxMutationTimeout.
-	return runBoundedMutation(DefaultSocketName(), "set-option", "-t", sessionName, "-u", "status-left")
 }
 
 // savedStatusLeft holds the original global status-left value before agent-deck overwrites it.

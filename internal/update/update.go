@@ -443,16 +443,10 @@ func statusError(status int, authed bool) error {
 	return fmt.Errorf("GitHub API returned status %d", status)
 }
 
-// fetchRecentReleases fetches the most recent `limit` releases from GitHub
-// (newest first). Used by CheckForUpdate to compute ReleasesBehind.
-func fetchRecentReleases(limit int) ([]Release, error) {
-	releases, _, _, err := fetchRecentReleasesConditional(limit, "")
-	return releases, err
-}
-
-// fetchRecentReleasesConditional is fetchRecentReleases with If-None-Match:
-// on a 304 (notModified) releases is nil and the caller keeps its cached
-// listing; newETag is the answer's ETag either way.
+// fetchRecentReleasesConditional fetches the most recent `limit` releases from
+// GitHub (newest first; CheckForUpdate uses them to compute ReleasesBehind)
+// with If-None-Match: on a 304 (notModified) releases is nil and the caller
+// keeps its cached listing; newETag is the answer's ETag either way.
 func fetchRecentReleasesConditional(limit int, etag string) (releases []Release, newETag string, notModified bool, err error) {
 	if limit <= 0 {
 		limit = recentReleasesLimit
@@ -843,7 +837,7 @@ const maxRecheckHold = time.Hour
 func recheckAtFor(rl *RateLimitError) time.Time {
 	now := timeNow()
 	at := rl.ResetAt
-	if at.IsZero() {
+	if at.IsZero() || !at.After(now) {
 		at = now.Add(time.Minute)
 	}
 	at = at.Add(rateLimitResetSlack)

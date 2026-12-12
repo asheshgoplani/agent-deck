@@ -46,7 +46,7 @@ reproduce in a container as [the repro workflow](skills/agent-deck/references/re
 
 ## Build and check exactly as CI does
 
-- Go 1.26.11 (from `go.mod`; the Makefile sets `GOTOOLCHAIN=go1.26.11`).
+- Go 1.26.12 (from `go.mod`; the Makefile sets `GOTOOLCHAIN=go1.26.12`).
 - Build `go build ./...` (or `make build`: runs `make css` first, downloads Tailwind to
   `~/.local/bin`). Then `gofmt -l .` prints nothing (worktree dirs aside) and `go vet ./...`
   passes, as the lefthook pre-commit hook checks. All safe on a host.
@@ -73,6 +73,16 @@ Map of packages and data flow: [docs/architecture.md](docs/architecture.md). Sho
 
 - `cmd/agent-deck/`: CLI entry point and subcommands (`main.go` dispatches them).
 - `internal/session/`: sessions, groups, profiles, tool presets, user config.
+  Session order has exactly two homes: `groups.go` (`SortInstancesByActionable`,
+  the `GroupSort*` modes, pin bands, `Order`) is the local comparator and is
+  applied to a display COPY by `Flatten` (`orderedForDisplay`); `remote_sort.go`
+  is its counterpart for `RemoteSessionInfo` rows, which carry no `Order` and no
+  pins. `group.Sessions` itself stays in stored `Order` — `MoveSessionUp/Down`
+  swap by slice position and renumber `Order`, so a mode-sorted tree would make
+  K/J move the wrong row. The TUI sort key (`sort_order`, default `alt+s`) only
+  sets the cached mode and stores it in `ui_state`
+  (`internal/ui/home_persist.go`); K/J is refused (with a footer message) while
+  a mode is active, because there is no manual order on screen to move within.
 - `internal/tmux/`: tmux layer, status detection. `internal/ui/`: TUI. `internal/web/`: web UI.
 - `internal/testutil/`: test isolation helpers. `tests/`: e2e, eval and CI script tests.
 - `skills/`: the product's agent skill. Its contributor workflow is

@@ -58,6 +58,7 @@ func (s *Session) SendKeysToPrimaryWindow(keys string) error {
 // SendKeys delegates here against the active window.
 func (s *Session) sendKeysToTarget(target, keys string) error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	// The -l flag makes tmux treat the string as literal text, not key names
 	// This prevents issues like "Enter" being interpreted as the Enter key
 	// and provides a layer of safety against tmux special sequences
@@ -124,6 +125,7 @@ func (s *Session) sendEnterRaw() error {
 // sendEnterRawToTarget is sendEnterRaw against an explicit tmux target.
 func (s *Session) sendEnterRawToTarget(target string) error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	cmd := keySenderExec(s.SocketName, "send-keys", "-t", target, "Enter")
 	return runSendKeysBounded(cmd)
 }
@@ -164,7 +166,39 @@ func (s *Session) SendEnterToPrimaryWindow() error {
 // when the user's tmux can't be reached or the session no longer exists;
 // callers should fall back to per-call SendKeys / SendEnter / SendNamedKey.
 func (s *Session) OpenKeySender() (KeySender, error) {
-	return OpenKeySender(s.SocketName, s.Name)
+	return s.OpenKeySenderTo(s.Name)
+}
+
+// OpenKeySenderTo is OpenKeySender against a target in this session; its sends request the next status capture.
+func (s *Session) OpenKeySenderTo(target string) (KeySender, error) {
+	ks, err := OpenKeySender(s.SocketName, target)
+	if err != nil {
+		return nil, err
+	}
+	return &sessionKeySender{KeySender: ks, s: s}, nil
+}
+
+type sessionKeySender struct {
+	KeySender
+	s *Session
+}
+
+func (k *sessionKeySender) SendKeys(text string) error {
+	k.s.invalidateCache()
+	defer k.s.invalidateAfterSend()
+	return k.KeySender.SendKeys(text)
+}
+
+func (k *sessionKeySender) SendNamedKey(key string) error {
+	k.s.invalidateCache()
+	defer k.s.invalidateAfterSend()
+	return k.KeySender.SendNamedKey(key)
+}
+
+func (k *sessionKeySender) SendEnter() error {
+	k.s.invalidateCache()
+	defer k.s.invalidateAfterSend()
+	return k.KeySender.SendEnter()
 }
 
 // SendNamedKey sends a single tmux named key (e.g. "BSpace", "Up", "Down",
@@ -174,6 +208,7 @@ func (s *Session) OpenKeySender() (KeySender, error) {
 // Backspace, arrow keys, Tab, and Ctrl-{C,D} from the TUI to the focused pane.
 func (s *Session) SendNamedKey(key string) error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	cmd := keySenderExec(s.SocketName, "send-keys", "-t", s.Name, key)
 	return runSendKeysBounded(cmd)
 }
@@ -181,6 +216,7 @@ func (s *Session) SendNamedKey(key string) error {
 // SendNamedKeyToPrimaryWindow sends a tmux key name to the managed agent window.
 func (s *Session) SendNamedKeyToPrimaryWindow(key string) error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	cmd := keySenderExec(s.SocketName, "send-keys", "-t", s.primaryWindowTarget(), key)
 	return runSendKeysBounded(cmd)
 }
@@ -242,6 +278,7 @@ func (s *Session) SendKeysAndEnterCheckedGuarded(keys string, capture func() (st
 // SendKeysAndEnter, SendKeysAndEnterToWindow and SendKeysAndEnterChecked.
 func (s *Session) sendKeysAndEnterCheckedToTarget(target, keys string, capture func() (string, error), check PostPasteCheck, before func() error) error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	// Pin the pane before anything else touches it. A session-name target is
 	// re-resolved by tmux on EVERY command, so the probe, the body and the
 	// Enter are three independent lookups: if the active window or pane
@@ -370,11 +407,7 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 	// Windows-authored --message-file) and a bare-CR body both become LF
 	// line breaks, which routes them through the framed paste below and
 	// keeps the delivered frame CR-free.
-	if strings.Contains(content, "\r") {
-		content = strings.ReplaceAll(content, "\r\n", "\n")
-		content = strings.ReplaceAll(content, "\r", "\n")
-	}
-	content = stripMessageControls(content)
+	content = MessageText(content)
 	if len(content) <= canonicalSafeBytes && !strings.Contains(content, "\n") && !s.framesPastesForSend() {
 		if err := beforeKeyBatch(before); err != nil {
 			return err
@@ -427,6 +460,17 @@ func (s *Session) sendKeysChunkedToTargetChecked(target, content string, before 
 		return s.sendKeysChunkedFallbackChecked(target, content, before)
 	}
 	return err
+}
+
+// MessageText is the body a send types into a pane: CR and CRLF become LF,
+// then stripMessageControls runs. Callers that refuse an empty message check
+// this, not the raw text, since an escape-only body types nothing.
+func MessageText(content string) string {
+	if strings.Contains(content, "\r") {
+		content = strings.ReplaceAll(content, "\r\n", "\n")
+		content = strings.ReplaceAll(content, "\r", "\n")
+	}
+	return stripMessageControls(content)
 }
 
 // stripMessageControls drops escape sequences whole (termtext.SkipEscape),
@@ -532,6 +576,7 @@ func pasteBufferName() string {
 // before runs ahead of the paste (see beforeKeyBatch); nil skips the check.
 func (s *Session) pasteToTargetChecked(target, content string, before func() error) error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 
 	buf := pasteBufferName()
 	load := keySenderExec(s.SocketName, "load-buffer", "-b", buf, "-")
@@ -637,6 +682,7 @@ func splitIntoChunks(content string, maxSize int) []string {
 // SendCtrlC sends Ctrl+C (interrupt signal) to the tmux session
 func (s *Session) SendCtrlC() error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	cmd := s.tmuxCmd("send-keys", "-t", s.Name, "C-c")
 	return runSendKeysBounded(cmd)
 }
@@ -644,6 +690,7 @@ func (s *Session) SendCtrlC() error {
 // SendCtrlU sends Ctrl+U (clear line) to the tmux session
 func (s *Session) SendCtrlU() error {
 	s.invalidateCache()
+	defer s.invalidateAfterSend()
 	cmd := s.tmuxCmd("send-keys", "-t", s.Name, "C-u")
 	return runSendKeysBounded(cmd)
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -38,3 +39,6 @@ func resolveMessageInput(inline, file string, stdin io.Reader) (string, error) {
 	}
 	return msg, nil
 }
+
+// sha256HexRE is the form --message-sha256 accepts.
+var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)

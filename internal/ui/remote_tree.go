@@ -8,73 +8,8 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
-// buildRemoteFlatItems renders a single remote's sessions as a nested
-// group tree instead of a flat Level-1 dump (#1553).
-//
-// Before this helper the remote-append loop in rebuildFlatItems emitted one
-// ItemTypeRemoteGroup header per remote and appended every session flat at
-// Level 1, discarding sessions[i].Group even though RemoteSessionInfo.Group
-// crosses the wire (internal/session/ssh.go). This buckets each remote's
-// sessions by their Group path (empty Group -> session.DefaultGroupPath),
-// emits intermediate headers for nested "a/b/c" paths, and places sessions one
-// level below their owning group — mirroring how the local tree nests groups.
-// A session whose parent_session_id names another session of the same bucket
-// (a conductor's child) sits directly under that parent, one level deeper
-// (#2450, see remoteNestedParents).
-//
-// The returned slice always starts with the Level-0 remote header
-// (Path = "remotes/<name>"), so callers append it directly. Sub-group headers
-// carry Path = "remotes/<name>/<group-path>" so cursor-identity restore, which
-// matches ItemTypeRemoteGroup on RemoteName+Path, keeps working unchanged.
-//
-// collapsed holds the header paths the user has folded shut, keyed exactly like
-// Item.Path. A collapsed header is still emitted — only its descendants are
-// withheld — so the row stays on screen and can be reopened. Passing nil emits
-// the full tree, which is what every caller did before collapsing existed.
-func buildRemoteFlatItems(remoteName string, sessions []session.RemoteSessionInfo, collapsed map[string]bool) []session.Item {
-	return buildRemoteFlatItemsOrdered(remoteName, sessions, collapsed, nil)
-}
-
-// buildRemoteFlatItemsOrdered is buildRemoteFlatItems with the manual
-// row-order overlay (#1875) applied. order holds THIS remote's group path ->
-// session IDs (i.e. remoteOrder.forRemote(remoteName)) and may be nil, in
-// which case each bucket keeps the order the remote listed.
-func buildRemoteFlatItemsOrdered(remoteName string, sessions []session.RemoteSessionInfo, collapsed map[string]bool, order map[string][]string) []session.Item {
-	return buildRemoteFlatItemsWithGroups(remoteName, sessions, collapsed, order, nil)
-}
-
-// buildRemoteFlatItemsWithGroups is buildRemoteFlatItemsWithEmptyGroups with
-// empty groups left out: only groups that currently hold a session get a
-// header row. Filtered views (status, time, archived) use this form so a
-// filter never surfaces an empty folder as if it matched.
-func buildRemoteFlatItemsWithGroups(remoteName string, sessions []session.RemoteSessionInfo, collapsed map[string]bool, order map[string][]string, groupPaths []string) []session.Item {
-	return buildRemoteFlatItemsWithEmptyGroups(remoteName, sessions, collapsed, order, groupPaths, false)
-}
-
-// buildRemoteFlatItemsWithEmptyGroups is buildRemoteFlatItemsOrdered with the
-// remote's OWN group order applied to the group headers. groupPaths is the
-// remote's group list as `group list --json` returned it (see
-// SSHRunner.FetchGroupPaths): siblings in the remote's persisted order, a
-// parent before its children. It may be nil or incomplete, in which case the
-// groups it does not mention keep their lexicographic order, so a remote too
-// old to report the list, or a group seen only on a session, renders exactly
-// as before.
-//
-// With includeEmpty set, every path in groupPaths also gets a header row even
-// when no session lives in it, so a group just created on the remote (or one
-// emptied by moves) stays visible and addressable, the way an empty local
-// group renders as "name (0)". This is the remote's own list, so a remote too
-// old to report one simply shows no empty groups.
-func buildRemoteFlatItemsWithEmptyGroups(remoteName string, sessions []session.RemoteSessionInfo, collapsed map[string]bool, order map[string][]string, groupPaths []string, includeEmpty bool) []session.Item {
-	var emptyPaths []string
-	if includeEmpty {
-		emptyPaths = groupPaths
-	}
-	return buildRemoteRows(remoteName, sessions, collapsed, order, groupPaths, emptyPaths, nil, nil)
-}
-
-// buildRemoteRows is buildRemoteFlatItemsWithEmptyGroups with the two uses of
-// the group list apart: groupPaths only ranks siblings, and each path in
+// buildRemoteRows builds one remote's rows, with the two uses of the group
+// list apart: groupPaths only ranks siblings, and each path in
 // emptyPaths that holds none of sessions gets a header-only row.
 //
 // parentFolds holds the IDs of this remote's parent rows whose child list the
@@ -87,6 +22,7 @@ func buildRemoteFlatItemsWithEmptyGroups(remoteName string, sessions []session.R
 func buildRemoteRows(remoteName string, sessions []session.RemoteSessionInfo, collapsed map[string]bool, order map[string][]string, groupPaths, emptyPaths []string, parentFolds map[string]bool, childCounts map[string]int) []session.Item {
 	items := make([]session.Item, 0, len(sessions)+2)
 
+	sortMode := session.CurrentGroupSortMode()
 	remoteRoot := "remotes/" + remoteName
 
 	// Level-0 remote header. Rendering/latency for this row is unchanged.
@@ -168,8 +104,12 @@ func buildRemoteRows(remoteName string, sessions []session.RemoteSessionInfo, co
 
 		// Sessions sit one level below their owning group header.
 		sessionLevel := len(segments) + 1
-		// #1875: the user's manual order for this bucket, if any.
-		idxs := orderRemoteBucket(sessions, buckets[gp], order[gp])
+		// Keep the manual overlay intact while a view sort is active.
+		displayOrder := order[gp]
+		if sortMode != session.GroupSortCreation {
+			displayOrder = session.RemoteDisplayOrder(remoteName, gp, sessions, buckets[gp])
+		}
+		idxs := orderRemoteBucket(sessions, buckets[gp], displayOrder)
 
 		// #2450: a child whose parent is in this bucket sits directly under
 		// it, one level deeper, like a local sub-session. The overlay order
@@ -232,15 +172,15 @@ func buildRemoteRows(remoteName string, sessions []session.RemoteSessionInfo, co
 	return items
 }
 
-// buildRemoteFlatItemsForViewMode is buildRemoteFlatItemsWithEmptyGroups with
-// the "Active on top" view mode applied inside this one remote's section
-// (#2947). The host header stays first; below it come the groups holding a
-// live session with only those sessions, then a divider, then the groups again
-// with the rest. Empty groups go below the divider. A parent row and its
-// children move as one block (live if any of them is), so a child never
-// renders away from its parent, and a folded group shows once: on top when
-// anything under it is live. Every other mode, a folded host, or a remote
-// with nothing to split builds the rows exactly as before.
+// buildRemoteFlatItemsForViewMode is buildRemoteRows with the "Active on top"
+// view mode applied inside this one remote's section (#2947). The host header
+// stays first; below it come the groups holding a live session with only those
+// sessions, then a divider, then the groups again with the rest. Empty groups
+// go below the divider. A parent row and its children move as one block (live
+// if any of them is), so a child never renders away from its parent, and a
+// folded group shows once: on top when anything under it is live. Every other
+// mode, a folded host, or a remote with nothing to split builds the rows
+// exactly as before.
 //
 // parentFolds and childCounts are passed on to buildRemoteRows: a folded
 // parent's children stay hidden in whichever section the parent's block lands.
@@ -436,7 +376,7 @@ func remoteGroupRank(groupPaths []string) map[string]int {
 }
 
 // sortRemoteGroupPaths orders group paths for the header walk in
-// buildRemoteFlatItemsWithGroups: a parent always precedes its descendants,
+// buildRemoteRows: a parent always precedes its descendants,
 // and two paths that part ways at some segment are ordered by the remote's
 // rank of the prefixes ending in that segment. Prefixes the remote did not
 // rank compare by name, and a ranked prefix precedes an unranked one, which

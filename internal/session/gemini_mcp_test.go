@@ -244,33 +244,6 @@ func TestWriteGeminiMCPSettings_CreatesFile(t *testing.T) {
 	}
 }
 
-func TestGetGeminiMCPNames(t *testing.T) {
-	tmpDir := t.TempDir()
-	geminiConfigDirOverride = tmpDir
-	defer func() { geminiConfigDirOverride = "" }()
-
-	settingsFile := filepath.Join(tmpDir, "settings.json")
-	settingsJSON := `{
-  "mcpServers": {
-    "zeta": {"command": "npx"},
-    "alpha": {"command": "npx"},
-    "beta": {"command": "npx"}
-  }
-}`
-	_ = os.WriteFile(settingsFile, []byte(settingsJSON), 0644)
-
-	names := GetGeminiMCPNames()
-
-	if len(names) != 3 {
-		t.Errorf("Expected 3 names, got %d", len(names))
-	}
-
-	// Should be sorted
-	if names[0] != "alpha" || names[1] != "beta" || names[2] != "zeta" {
-		t.Errorf("Names should be sorted, got %v", names)
-	}
-}
-
 // ASK-102: a settings.json that cannot be parsed (Gemini accepts comments) or
 // has a null root must be refused, not replaced by {"mcpServers":...}; and the
 // user's own non-catalog servers must survive a catalog rewrite.

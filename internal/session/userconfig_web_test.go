@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -216,6 +217,89 @@ func TestWebPhoneView(t *testing.T) {
 		withTempHomeAndConfig(t, tc.doc)
 		if got := GetWebPhoneView(); got != tc.want {
 			t.Errorf("GetWebPhoneView() with %q = %v, want %v", tc.doc, got, tc.want)
+		}
+	}
+}
+
+func TestWebChatSend(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		want bool
+	}{
+		{"[web]\nallowed_hosts = []\n", false},
+		{"[web]\nchat_send = false\n", false},
+		{"[web]\nchat_send = true\n", true},
+		{"[web]\nmutations_enabled = true\n", false},
+	} {
+		withTempHomeAndConfig(t, tc.doc)
+		if got := GetWebChatSend(); got != tc.want {
+			t.Errorf("GetWebChatSend() with %q = %v, want %v", tc.doc, got, tc.want)
+		}
+	}
+}
+
+// --- [web] osc52_clipboard (WUI-1) ------------------------------------------
+
+func TestWebOSC52Clipboard_DefaultsToGesture(t *testing.T) {
+	for _, contents := range []string{"", "[web]\nconfirm_link_open = true\n", "[web]\nosc52_clipboard = \"\"\n"} {
+		withTempHomeAndConfig(t, contents)
+		mode, warning := GetWebOSC52ClipboardChecked()
+		if mode != "gesture" || warning != "" {
+			t.Errorf("config %q: GetWebOSC52ClipboardChecked() = %q, %q; want \"gesture\" and no warning", contents, mode, warning)
+		}
+		if got := GetWebOSC52Clipboard(); got != "gesture" {
+			t.Errorf("config %q: GetWebOSC52Clipboard() = %q, want gesture", contents, got)
+		}
+	}
+}
+
+func TestWebOSC52Clipboard_ReadsKnownValues(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"off", "off"},
+		{"gesture", "gesture"},
+		{"on", "on"},
+		{" ON ", "on"},
+		{"Off", "off"},
+	} {
+		withTempHomeAndConfig(t, "[web]\nosc52_clipboard = \""+tc.raw+"\"\n")
+		mode, warning := GetWebOSC52ClipboardChecked()
+		if mode != tc.want || warning != "" {
+			t.Errorf("osc52_clipboard = %q: got %q, %q; want %q and no warning", tc.raw, mode, warning, tc.want)
+		}
+	}
+}
+
+func TestWebOSC52Clipboard_UnknownWarnsAndUsesGesture(t *testing.T) {
+	withTempHomeAndConfig(t, "[web]\nosc52_clipboard = \"always\"\n")
+	mode, warning := GetWebOSC52ClipboardChecked()
+	if mode != "gesture" {
+		t.Errorf("mode = %q, want gesture for an unknown value", mode)
+	}
+	for _, want := range []string{"osc52_clipboard", `"always"`, "gesture"} {
+		if !strings.Contains(warning, want) {
+			t.Errorf("warning %q does not mention %s", warning, want)
+		}
+	}
+}
+
+func TestParseWebOSC52Clipboard(t *testing.T) {
+	for _, tc := range []struct {
+		raw   string
+		want  string
+		known bool
+	}{
+		{"", "gesture", true},
+		{"  ", "gesture", true},
+		{"off", "off", true},
+		{"gesture", "gesture", true},
+		{"on", "on", true},
+		{"GESTURE", "gesture", true},
+		{"true", "gesture", false},
+		{"allow", "gesture", false},
+	} {
+		got, known := ParseWebOSC52Clipboard(tc.raw)
+		if got != tc.want || known != tc.known {
+			t.Errorf("ParseWebOSC52Clipboard(%q) = %q, %v; want %q, %v", tc.raw, got, known, tc.want, tc.known)
 		}
 	}
 }

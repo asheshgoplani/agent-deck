@@ -254,7 +254,7 @@ func TestExecuteSend_RefusesBusyComposer(t *testing.T) {
 	if mock.ctrlCCalls != 0 || mock.sendKeysCalls != 0 || mock.enterCalls != 0 || mock.chunkedCalls != 0 {
 		t.Fatalf("refusal mutated composer: %+v", mock)
 	}
-	if res.draftSaved != "" || res.draftRestored || res.draftCleared {
+	if res.draftSaved != "" || res.draftRestored {
 		t.Fatalf("draft must stay in place: %+v", res)
 	}
 }
@@ -269,7 +269,7 @@ func TestExecuteSend_RefusesBeforeTypingIntoOccupiedComposer(t *testing.T) {
 	if mock.ctrlCCalls != 0 || mock.sendKeysCalls != 0 || mock.enterCalls != 0 || mock.chunkedCalls != 0 {
 		t.Fatalf("refusal mutated composer: %+v", mock)
 	}
-	if res.draftSaved != "" || res.draftRestored || res.draftCleared {
+	if res.draftSaved != "" || res.draftRestored {
 		t.Fatalf("draft must stay in place: %+v", res)
 	}
 }
@@ -284,7 +284,7 @@ func TestExecuteSend_PreservesDraftWithoutDependingOnRestoration(t *testing.T) {
 	if mock.ctrlCCalls != 0 || mock.sendKeysCalls != 0 || mock.enterCalls != 0 || mock.chunkedCalls != 0 {
 		t.Fatalf("refusal mutated composer: %+v", mock)
 	}
-	if res.draftSaved != "" || res.draftRestored || res.draftCleared {
+	if res.draftSaved != "" || res.draftRestored {
 		t.Fatalf("draft must stay in place: %+v", res)
 	}
 }
@@ -299,7 +299,7 @@ func TestExecuteSend_NoWaitStillGuardsComposer(t *testing.T) {
 	if mock.ctrlCCalls != 0 || mock.sendKeysCalls != 0 || mock.enterCalls != 0 || mock.chunkedCalls != 0 {
 		t.Fatalf("refusal mutated composer: %+v", mock)
 	}
-	if res.draftSaved != "" || res.draftRestored || res.draftCleared {
+	if res.draftSaved != "" || res.draftRestored {
 		t.Fatalf("draft must stay in place: %+v", res)
 	}
 }

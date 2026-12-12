@@ -1865,8 +1865,9 @@ const maxTransferSize = 500 * 1024 // 500KB max for inter-session transfer
 
 // copySessionOutput returns a tea.Cmd that copies the session's last response to clipboard.
 func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
+	peers := h.snapshotInstances()
 	return func() tea.Msg {
-		content, err := getSessionContent(inst)
+		content, err := getSessionContent(inst, peers)
 		if err != nil {
 			return copyResultMsg{err: err}
 		}
@@ -1885,8 +1886,9 @@ func (h *Home) copySessionOutput(inst *session.Instance) tea.Cmd {
 
 // sendOutputToSession returns a tea.Cmd that sends the source session's output to the target.
 func (h *Home) sendOutputToSession(source, target *session.Instance) tea.Cmd {
+	peers := h.snapshotInstances()
 	return func() tea.Msg {
-		content, err := getSessionContent(source)
+		content, err := getSessionContent(source, peers)
 		if err != nil {
 			return sendOutputResultMsg{
 				targetTitle: target.Title,
@@ -2013,27 +2015,29 @@ func (h *Home) getOtherActiveSessions(excludeID string) []*session.Instance {
 //
 // Falls back to tmux scrollback capture when structured response lookup
 // returns no content.
-func getSessionContent(inst *session.Instance) (string, error) {
+func getSessionContent(inst *session.Instance, peers []*session.Instance) (string, error) {
 	var live string
 	if session.IsClaudeCompatible(inst.Tool) {
 		live = inst.GetSessionIDFromTmux()
 	}
-	return getSessionContentWithLive(inst, live)
+	return getSessionContentWithLive(inst, live, peers)
 }
 
 // getSessionContentWithLive is the testable core: given a live Claude session
 // ID (may be empty), prefer it over any stored ID before reading the last
 // response, then fall back to tmux scrollback.
-func getSessionContentWithLive(inst *session.Instance, liveClaudeID string) (string, error) {
-	if session.IsClaudeCompatible(inst.Tool) && liveClaudeID != "" && liveClaudeID != inst.ClaudeSessionID {
-		inst.ClaudeSessionID = liveClaudeID
+func getSessionContentWithLive(inst *session.Instance, liveClaudeID string, peers []*session.Instance) (string, error) {
+	// This runs on a command goroutine while the status worker rebinds the
+	// id under the instance's lock, so read and write it through the lock.
+	if session.IsClaudeCompatible(inst.Tool) && liveClaudeID != "" && liveClaudeID != inst.ClaudeSessionIDThreadSafe() {
 		// #1815: read from this session's OWN pane env — weak vouch.
-		session.NoteClaudeSessionIDFromOwnPane(inst)
+		session.BindClaudeSessionIDFromOwnPane(inst, liveClaudeID)
 	}
 
 	// Use best-effort: richer recovery than GetLastResponse if the refreshed
 	// ID still doesn't resolve to a readable JSONL.
-	if resp, err := inst.GetLastResponseBestEffort(); err == nil && resp != nil && resp.Content != "" {
+	// #3520: never another known session's transcript.
+	if resp, err := inst.GetLastResponseBestEffortAmong(peers); err == nil && resp != nil && resp.Content != "" {
 		return resp.Content, nil
 	}
 

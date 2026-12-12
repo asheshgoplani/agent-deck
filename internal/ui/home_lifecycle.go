@@ -741,8 +741,18 @@ type remoteSessionRestartedMsg struct {
 	remoteName string
 	sessionID  string
 	title      string
+	action     remoteRestartAction
 	err        error
 }
+
+type remoteRestartAction int
+
+const (
+	remoteRestartNormally remoteRestartAction = iota
+	remoteRestartAndOpen
+	remoteRestartAndAttachSSH
+	remoteRestartFresh
+)
 
 func remoteRestartAnimationID(remoteName, sessionID string) string {
 	return "remote:" + remoteName + ":" + sessionID
@@ -785,7 +795,7 @@ func (h *Home) setRemoteSessionTitle(remoteName, sessionID, title string) string
 		}
 	}
 	h.remoteSessionsMu.Unlock()
-	h.rebuildFlatItems()
+	h.rebuildFlatItemsKeepingSelection()
 	return old
 }
 
@@ -852,9 +862,14 @@ func (h *Home) deleteRemoteSession(remoteName, sessionID, title string) tea.Cmd 
 			}
 		}
 		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err = runner.DeleteSession(ctx, sessionID)
+		// No local deadline shorter than the runner's own budget. Run applies
+		// the remote's command timeout (30s by default,
+		// [remotes.<name>] command_timeout) and never ends a mutating verb
+		// remotely at its deadline, so a tighter deadline here only aborts
+		// the ssh client — after the remote may have killed the process and
+		// before it removed the row. That half-state is a delete that "failed"
+		// and then finished on its own.
+		err = runner.DeleteSession(context.Background(), sessionID)
 		return remoteSessionDeletedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }
@@ -871,9 +886,7 @@ func (h *Home) removeRemoteSession(remoteName, sessionID, title string) tea.Cmd 
 		if err != nil {
 			return remoteSessionRemovedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err = runner.RemoveSession(ctx, sessionID)
+		err = runner.RemoveSession(context.Background(), sessionID)
 		return remoteSessionRemovedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }
@@ -902,9 +915,10 @@ func (h *Home) closeRemoteSession(remoteName, sessionID, title string) tea.Cmd {
 			}
 		}
 		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		err = runner.StopSession(ctx, sessionID)
+		// Same budget rule as delete: the kill and the row write are one
+		// remote operation, and a local deadline in the middle of it reports a
+		// failure for work that is still running there.
+		err = runner.StopSession(context.Background(), sessionID)
 		return remoteSessionClosedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
 	}
 }
@@ -972,33 +986,31 @@ func (h *Home) forkRemoteSession(remoteName, sessionID, title string) tea.Cmd {
 }
 
 // restartRemoteSession restarts a remote session.
-func (h *Home) restartRemoteSession(remoteName, sessionID, title string) tea.Cmd {
+func (h *Home) restartRemoteSession(remoteName, sessionID, title string, action remoteRestartAction) tea.Cmd {
+	restartID := remoteRestartAnimationID(remoteName, sessionID)
+	if _, restarting := h.remoteRestarting[restartID]; restarting {
+		h.setError(fmt.Errorf("remote session is restarting, please wait..."))
+		return nil
+	}
+	h.remoteRestarting[restartID] = struct{}{}
+	h.resumingSessions[restartID] = time.Now()
 	h.markRemoteAction(remoteName, "restart", sessionID)
 	h.setRemotePending(sessionID, "restarting…")
 	return func() tea.Msg {
-		config, err := session.LoadUserConfig()
-		if err != nil || config == nil || config.Remotes == nil {
-			return remoteSessionRestartedMsg{
-				remoteName: remoteName,
-				sessionID:  sessionID,
-				title:      title,
-				err:        fmt.Errorf("failed to load remote config"),
-			}
+		msg := remoteSessionRestartedMsg{remoteName: remoteName, sessionID: sessionID, title: title, action: action}
+		runner, err := remoteRunnerFor(remoteName)
+		if err != nil {
+			msg.err = err
+			return msg
 		}
-		rc, ok := config.Remotes[remoteName]
-		if !ok {
-			return remoteSessionRestartedMsg{
-				remoteName: remoteName,
-				sessionID:  sessionID,
-				title:      title,
-				err:        fmt.Errorf("remote '%s' not found", remoteName),
-			}
+		// Let the runner own the restart deadline, including the stopped path.
+		ctx := context.Background()
+		if action == remoteRestartNormally {
+			msg.err = runner.RestartSession(ctx, sessionID)
+		} else {
+			msg.err = runner.RestartStoppedSession(ctx, sessionID, action == remoteRestartFresh)
 		}
-		runner := session.NewSSHRunner(remoteName, rc)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		err = runner.RestartSession(ctx, sessionID)
-		return remoteSessionRestartedMsg{remoteName: remoteName, sessionID: sessionID, title: title, err: err}
+		return msg
 	}
 }
 

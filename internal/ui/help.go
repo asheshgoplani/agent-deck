@@ -9,23 +9,6 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
-// wrapWithHangingIndent wraps text to fit within width, indenting continuation
-// lines with the given indent string so wrapped descriptions stay aligned under
-// their column instead of bleeding back to column 0.
-//
-// width is the visible character budget for each line (excluding the indent on
-// continuation lines). If width <= 0 the text is returned unchanged.
-func wrapWithHangingIndent(text string, width int, indent string) string {
-	if text == "" || width <= 0 {
-		return text
-	}
-	lines := wrapLines(text, width)
-	for i := 1; i < len(lines); i++ {
-		lines[i] = indent + lines[i]
-	}
-	return strings.Join(lines, "\n")
-}
-
 // wrapLines wraps text at word boundaries and returns each visual row as its
 // own slice element, so callers that build a scrollable []string of real
 // screen rows count and align wrapped content correctly.
@@ -286,6 +269,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	previewKey := h.key(hotkeyTogglePreview, "v")
 	groupViewKey := h.key(hotkeyCycleGroupView, "t")
 	timeFilterKey := h.key(hotkeyCycleTimeFilter, "*")
+	sortKey := h.key(hotkeySortOrder, "alt+s")
 	// Opt-in: empty when switch_session is unbound, so the filter drops the row.
 	switchKey := h.key(hotkeySwitchSession, "")
 	// In-attach scrollback pager (#1491). Its trigger is resolved directly (it is
@@ -315,6 +299,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 	watcherPanelKey := h.key(hotkeyWatcherPanel, "w")
 	deadLettersKey := h.key(hotkeyDeadLetters, "alt+d")
 	todosKey := h.key(hotkeyTodos, "alt+o")
+	remoteChatKey := h.key(hotkeyRemoteChat, "alt+c")
 	triggersKey := h.key(hotkeyTriggers, "alt+t")
 	agentsPanelKey := h.key(hotkeyAgentsPanel, "alt+a")
 	reportKey := h.key(hotkeyReportProblem, "Z")
@@ -426,6 +411,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{contextInspectorKey, "Inspect full context (everything the agent is being sent, ranked by cost)"},
 				{sendKey, "Send output to session"},
 				{sessionRefKey, "Hand a reference to another session (pick, move, ⏎ drop; never sent)"},
+				{remoteChatKey, "Chat with a remote session (Enter stays Terminal)"},
 				{execShellKey, "Exec shell in sandbox container"},
 				{openShellHereKey, "Open shell in session's worktree (split pane / window)"},
 				{editPathsKey, "Edit multi-repo paths"},
@@ -491,6 +477,7 @@ func (h *HelpOverlay) allKeySections() []helpSection {
 				{"/idle", "In search: only idle sessions"},
 				{groupViewKey, "Cycle view: active-on-top / populated-on-top"},
 				{timeFilterKey, "Cycle time filter: today / 3 / 7 / 30 days / all"},
+				{sortKey, "Cycle sort: manual / longest waiting / newest started / name / status (local and remote rows)"},
 			},
 		},
 		{

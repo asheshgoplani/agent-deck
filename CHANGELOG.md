@@ -7,6 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.16.45] - 2026-12-11
+
+### Highlights
+
+- `agent-deck web` on loopback now needs an owner token by default. It makes one, keeps it and prints the `/?token=` link to open; `--no-auth` keeps the old open server, with a warning (see Upgrade notes) (#3459, #3460).
+- Security hardening: control bytes are escaped when agent-deck sends keys through tmux control mode, and in the web UI a pane can write your browser clipboard only right after you type or click in that terminal (#3522, #3454).
+- Go 1.26.12 and `golang.org/x/net` v0.64.0 fix GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052. CI actions are pinned to commit SHAs and releases are cut only from main (#3527, #3366, #3379).
+- Chat for remote sessions: `alt+c` on a remote row opens a Chat view that keeps your draft and unsent messages locally and sends them when the link is back, without sending a message twice (#3499, #3504, #3508, #3512, #3519).
+- Devin CLI is a built-in tool: `launch -c devin`, the pickers, status detection and resume of the same conversation after a restart (#3346, thanks @ckjeter).
+- A new, shorter README (#3349).
+- `agent-deck list --json` and `status --json` are faster on large fleets: about half the time at 500 mostly idle sessions (#3502, #3503, #3506, #3510, #3513, #3516).
+
+### Upgrade notes
+
+- `agent-deck web` and `agent-deck web --no-tui` on a loopback address with no `--token` or `--token-file` now create an owner token, keep it in a 0600 `web-default-token` file in the agent-deck data dir (reused on restart) and print `http://127.0.0.1:8420/?token=...`. Open that link once; the browser stays signed in. Scripts, bookmarks and voice or app clients that call the loopback web server without a token now get 401 and need that token. A client that changes something (POST, PUT, PATCH, DELETE) must also send a matching `Origin` or `Referer` header. Assistant tokens made on the `/connect` page while the server had no owner token are refused; make them again. `--no-auth` keeps the old behaviour and warns on every start; it cannot be combined with `--token`, `--token-file` or a non-loopback `--listen` (#3459, #3460).
+- Web terminal clipboard: by default a pane's OSC 52 write reaches the browser clipboard only within 2 seconds of a key press or click in that terminal. Set `[web] osc52_clipboard = "on"` for the old behaviour or `"off"` to block it (#3454).
+- The `status_history` table added in v1.16.44 is rebuilt once, with every row kept, the first time v1.16.45 opens `state.db`. v1.16.43 and v1.16.44 can still share the file (#3464).
+- `state.db` is created with mode 0600, and an existing 0644 one becomes 0600 the next time agent-deck writes to it (#3465).
+- A remote named `clear-chat-cache` must now be reached with `agent-deck remote exec clear-chat-cache ...`, like the other management verbs (#3519).
+- Feedback from `ctrl+e` and `agent-deck feedback` now opens its own discussion thread instead of a comment on the shared Feedback Hub, so other people who left feedback are no longer notified of yours (#3493).
+
+### New features
+
+- Remote Chat, in five parts: `session send --queue --idempotency-key KEY` makes a queued send safe to retry, and `--message-sha256` refuses a message that was cut in transit (#3499, #3508); a local store per chat for the draft, the outbox and seen messages (#3504); a sync engine that sends, follows replies and marks each message pending, sent or uncertain (#3508); the TUI Chat view on `alt+c`, rebindable as `[hotkeys] remote_chat` (#3512); and `agent-deck remote clear-chat-cache <name> [session-id]` with `[remote] chat_cache_rows` and `chat_retain_days`, described in `docs/guide/remote-and-web.md` (#3519).
+- Devin CLI built in: tool pickers, setup wizard, web and remote session creation, status read from Devin's screen, and the conversation id read from Devin's own session store so a restart resumes it (#3346, thanks @ckjeter).
+- `agent-deck discover [--json]` lists, without changing anything, tmux sessions no profile tracks and Claude, Codex, Gemini, Hermes, OpenCode and Pi conversations you could import (#3505).
+- `/` search can find remote sessions: set `[ui] search_remote_sessions = true`. Remote results end in `@<remote>`, are ranked with local ones by match, update while the search is open and keep the selected row (#3501, #3507, #3511, #3515, thanks @ckjeter).
+- Theme: `[theme_colors.<theme>]` overrides single palette colors, and now reaches the colors that stayed fixed before (new-session inputs, pager bars, Plugin Manager, remote badges, brand dots). Open dialogs pick up a live theme switch (#3333, #3478, #3480, thanks @alexideo and @ckjeter).
+- Web phone list: search, status filters, remote sessions and a New session button (#3334, thanks @ckjeter).
+- Web Chat tab: answer a Codex approval prompt with a button instead of switching to Terminal (#3386, thanks @ckjeter).
+- Opening a session in the web UI acknowledges it, as attaching in the TUI does, so a finished session no longer stays yellow when you only use the web UI (#3473, thanks @marttasch for the idea).
+- Codex sessions that finished their turn get the `idle-at-empty-prompt` substate, read from the rollout's `task_complete`, so they can be closed like Claude sessions (#3521, thanks @tarekrached for the design).
+- `agent-deck stats` reads Kimi Code CLI token usage, and scans Gemini, Pi and OpenCode sessions for PR, issue and review links and error kinds (#3509, #3523).
+
+### Fixes
+
+- Follow-ups from the release check: opening a waiting session acknowledges it again even while `state.db` still says running; a data race when `session output` looks up sibling sessions is fixed; the `/` search and Edit Paths fields keep fitting after a resize; open `/` search results for remote sessions follow a move or a rename that was reverted; the `[Esc] Cancel` hint stays right-aligned in the Gemini model picker and Settings on wide terminals; text areas no longer show a black active line in the light theme; README, observability guide and web sign-in text match this release (#3540).
+- `session output <child>` no longer returns another session's reply when the child has not written assistant text yet and shares its folder (#3525, thanks @tarekrached for the report).
+- `session focus --remote <name> <id> --attach` (and local `session focus --attach`) no longer fails with `exit status 1`: the TUI client is detached with the right tmux flag (#3528, thanks @vandiumventures for the report).
+- Codex sessions stuck on a startup dialog (hooks review, folder trust, update, sign-in) show as `interactive-menu` instead of plain `waiting` (#3469, thanks @tarekrached for the report).
+- Web terminal: plain-text `https://` and `file://` URLs are clickable, not only OSC 8 links, and follow `[web] file_link_roots` (#3476, thanks @bautrey).
+- A notify-daemon wake is never typed into a Claude conductor that shows a permission dialog (#3487).
+- After a send, the next status poll captures the pane, so a busy session no longer keeps showing `waiting` or `idle` for a second (#3458, thanks @3rwww1).
+- A dead tmux control pipe is reconnected instead of only being logged as reconnected (#3477, thanks @bautrey for the report).
+- The reviver no longer revives healthy sessions that do not need a control pipe over and over, and no longer drops a real error or trusts an old tmux listing (#3456, #3486, thanks @3rwww1).
+- The status sweep keeps running when tmux is slow to answer on a busy host (#3423, thanks @3rwww1).
+- Control-mode errors log tmux's own message instead of a number (#3422, thanks @3rwww1).
+- `session remove`, `stop` and `restart` no longer hang on a host with processes stuck in the kernel: the `/proc` and `ps` probes have a deadline, and an unanswered probe never sends a signal (#3351, #3500, thanks @barjatiyasaurabh).
+- Remote sessions: a slow delete, close or restart is no longer reported as failed while the remote is still doing it; deleting through the CLI records the session in the recently-deleted list, so it can be created again from the new-session dialog; removing a remote session from the registry shows a notice, not an error (#3409, #3410, #3411, thanks @barjatiyasaurabh).
+- Restarting a Claude session in a folder whose name contains `..` (for example `release..backup`) resumes the conversation instead of starting a blank one (#3401, thanks @jaideeppyne).
+- TUI: Shift hotkeys keep working after you detach while a reload is running (#3396).
+- TUI: pop-up dialogs grow with the terminal width, so group paths no longer wrap mid-word (#3494, thanks @schperplata for the report).
+- TUI: Ctrl+Left/Right, Alt+Backspace and the other word keys work the same in every text field, and the Settings config directory field has a cursor (#3495, thanks @schperplata for the report).
+- TUI: in insert mode, a multi-line paste into a local session types every line, not only the first (#3522).
+- Web UI: the latest-prompt preview updates within a second instead of up to 16 seconds later (#3468).
+- `stats`, `stats --fleet` and `/api/stats` show the live status, as `status` does; the fleet UNSAFE table fills its change column (#3466).
+- `stats security` no longer raises alarms for agent-deck's own files and shows the real key fingerprint instead of `SHA256:[redacted]` (#3465).
+- Costs: no `$0.00` for a model with no price, account slots are named as in `stats`, and long project paths stay distinct (#3467).
+- The group name in a remote queued-session notice is cleaned of control characters like every other remote field (#3517).
+
+### Performance
+
+- `list --json` and `status --json`: per-session checks run on a worker pool, pane captures of large fleets overlap, panes tmux reports as unchanged are not captured again, each socket's inventory comes from one tmux client, the session and pane caches warm together, and each row's tool data is decoded once. At 500 mostly idle sessions both take about half the time (#3502, #3503, #3506, #3510, #3513, #3516).
+- A headless `agent-deck web` lists tmux once per refresh instead of once per poller (#3479, thanks @bautrey for the report and @3rwww1).
+- Each status change writes about as much to the database WAL as in v1.16.43 again, down from 2.3 times that in v1.16.44 (#3464).
+- Repeated per-session status lines in `debug.log` are counted and written as one summary line, so the log keeps more history before it rotates (#3424, thanks @3rwww1).
+
+### Security
+
+- `agent-deck web` requires an owner token on loopback by default; `--no-auth` opts out; see Upgrade notes (#3459, #3460).
+- Control bytes (line breaks, ESC and others) are escaped when keys are sent through a tmux control-mode client, so text cannot end the command early (#3522).
+- In the web UI a pane can write the browser clipboard only right after you touch that terminal, set by `[web] osc52_clipboard` (#3454).
+- Go 1.26.12 and `golang.org/x/net` v0.64.0 for GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (#3527).
+- CI: workflow actions are pinned to commit SHAs with read-only token permissions, the pin check covers every action file, and the release workflow runs only for commits on main (#3366, #3379).
+- Dependencies: bubbles 1.0.1, bubbletea 1.3.11, lipgloss 1.1.1, x/vt 0.1.2, x/sys 0.51.0, modernc.org/sqlite 1.64.0 (#3537).
+
+### Docs and site
+
+- New README: what agent-deck is, why not plain tmux, install and first steps, with new screenshots (#3349).
+- The security guide describes the default web token and `--no-auth` (#3460).
+- The agent-deck skill has an observability reference for `stats` questions (#3498).
+- Remote Chat is documented in `docs/guide/remote-and-web.md` and the config, CLI and TUI references (#3519).
+
+### Known issues
+
+- The web phone list can show "No sessions yet." above remote sessions when there are no local ones (#3334).
+- Word delete keys (Ctrl+W, Alt+Backspace) still delete to the last space in a few fields: the group dialog path, the fork dialog, the setup wizard and the worktree finish dialog. The Settings panel stays 64 columns wide (#3495, #3494).
+- `[theme_colors]` does not reach the `/` and global search boxes, and after a live theme switch an open remote Chat view keeps the old colors on messages until it next updates (#3478, #3512).
+- Fork, rename, move and group actions on a slow remote can still report a failure on a timeout while the remote finishes the action; delete, close and restart are fixed (#3409).
+- A Claude session whose home or config folder name contains `..` no longer follows a conversation that continued in another folder (#3401).
+
 ## [1.16.44] - 2026-12-06
 
 ### Highlights

@@ -172,20 +172,6 @@ func inboxExitCode(err error) int {
 	return 1
 }
 
-// runInbox is the testable seam — handleInbox wires it to os.Stdout/Stderr;
-// tests pass a buffer.
-//
-// Forms:
-//
-//	agent-deck inbox <session-id>          legacy raw drain (read + truncate)
-//	agent-deck inbox drain [--json] <id>   issue #1225 consumer drain — collapses
-//	                                       preserves distinct turns and dedups retries
-//	                                       re-delivery via turn_fingerprint. This
-//	                                       is the conductor's heartbeat step.
-func runInbox(stdout io.Writer, args []string) error {
-	return runInboxWithProfile(stdout, args, "")
-}
-
 func runInboxWithProfile(stdout io.Writer, args []string, explicitProfile string) (retErr error) {
 	tracked := &errorTrackingWriter{Writer: stdout}
 	stdout = tracked

@@ -27,15 +27,20 @@ const (
 	hotkeyTogglePreview    = "toggle_preview"
 	hotkeyCycleGroupView   = "cycle_group_view"
 	hotkeyCycleTimeFilter  = "cycle_time_filter"
-	hotkeyMarkUnread       = "mark_unread"
-	hotkeyQuickApprove     = "quick_approve"
-	hotkeyPromptSession    = "prompt_session" // #1410: prompt the highlighted session without attaching
-	hotkeyQueueMessage     = "queue_message"
-	hotkeyToggleYolo       = "toggle_yolo"
-	hotkeyQuickFork        = "quick_fork"
-	hotkeyForkWithOptions  = "fork_with_options"
-	hotkeyCopyOutput       = "copy_output"
-	hotkeyCopyPane         = "copy_pane"
+	// hotkeySortOrder cycles the list's sort mode (manual → longest waiting →
+	// newest started → name → status). Unlike group_sort in config.toml it is a
+	// viewing preference of this machine and lives in ui_state, so pressing it
+	// reorders the list immediately, remote rows included.
+	hotkeySortOrder       = "sort_order"
+	hotkeyMarkUnread      = "mark_unread"
+	hotkeyQuickApprove    = "quick_approve"
+	hotkeyPromptSession   = "prompt_session" // #1410: prompt the highlighted session without attaching
+	hotkeyQueueMessage    = "queue_message"
+	hotkeyToggleYolo      = "toggle_yolo"
+	hotkeyQuickFork       = "quick_fork"
+	hotkeyForkWithOptions = "fork_with_options"
+	hotkeyCopyOutput      = "copy_output"
+	hotkeyCopyPane        = "copy_pane"
 	// hotkeyCopyInfo copies the preview pane's Repo / Path / Branch block
 	// (#791). It shipped hardcoded on "C"; that key now opens the context
 	// inspector, so this moved to "B" and became rebindable like everything
@@ -68,6 +73,13 @@ const (
 	// letter is taken (see hotkeyReportProblem); "alt+o" (to-dO) is a chord
 	// no main-screen action, dialog or attach-loop intercept uses.
 	hotkeyTodos = "todos"
+	// hotkeyRemoteChat opens Chat mode on a remote session row (#3404):
+	// the conversation, a status line and a composer whose messages a local
+	// outbox delivers. Enter stays Terminal. Every letter is taken (see
+	// hotkeyReportProblem); "alt+c" (chat) is a chord no main-screen action
+	// or attach-loop intercept uses. Text areas bind it (capitalize a word);
+	// the Chat view checks its close key before its composer does.
+	hotkeyRemoteChat = "remote_chat"
 	// hotkeyTriggers opens the Triggers panel (#2702): every launchd job,
 	// systemd unit, watcher and bridge that wakes a session. The mockup asks
 	// for "T", which is restart_fresh; "alt+t" keeps the mnemonic on a chord
@@ -156,6 +168,7 @@ var hotkeyActionOrder = []string{
 	hotkeyTogglePreview,
 	hotkeyCycleGroupView,
 	hotkeyCycleTimeFilter,
+	hotkeySortOrder,
 	hotkeyMarkUnread,
 	hotkeyQuickApprove,
 	hotkeyPromptSession,
@@ -188,6 +201,7 @@ var hotkeyActionOrder = []string{
 	hotkeyWatcherPanel,
 	hotkeyDeadLetters,
 	hotkeyTodos,
+	hotkeyRemoteChat,
 	hotkeyTriggers,
 	hotkeyAgentsPanel,
 	hotkeyReportProblem,
@@ -219,6 +233,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyTogglePreview:    "v",
 	hotkeyCycleGroupView:   "t",
 	hotkeyCycleTimeFilter:  "*",
+	hotkeySortOrder:        "alt+s",
 	hotkeyMarkUnread:       "u",
 	hotkeyQuickApprove:     "a",
 	hotkeyPromptSession:    "o",
@@ -251,6 +266,7 @@ var defaultHotkeyBindings = map[string]string{
 	hotkeyWatcherPanel:     "w",
 	hotkeyDeadLetters:      "alt+d",
 	hotkeyTodos:            "alt+o",
+	hotkeyRemoteChat:       "alt+c",
 	hotkeyTriggers:         "alt+t",
 	hotkeyAgentsPanel:      "alt+a",
 	hotkeyReportProblem:    "Z",
@@ -692,11 +708,6 @@ type ScrollbackTrigger struct {
 	KeyByte byte
 	// OnPageUp reports whether a bare PageUp opens the pager.
 	OnPageUp bool
-}
-
-// Enabled reports whether any trigger is configured.
-func (t ScrollbackTrigger) Enabled() bool {
-	return t.KeyByte != 0 || t.OnPageUp
 }
 
 // Label returns a short human-readable label for the configured trigger

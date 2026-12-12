@@ -5,8 +5,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/charmbracelet/bubbles/cursor"
+	bubbleskey "github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -129,9 +131,10 @@ type SettingsPanel struct {
 	privacyTickLabel       string // daily tick acknowledgment, read on Show
 	privacyLabel           string // "on (full)" / "off", read from telemetry state on Show
 
-	// Text input state
+	// Text input state. textInput is built by newTextInput, so the field
+	// moves and deletes by word with the same keys as every dialog field.
 	editingText bool
-	textBuffer  string
+	textInput   textinput.Model
 
 	// Track if global search settings changed (requires restart)
 	needsRestart bool
@@ -143,8 +146,8 @@ type SettingsPanel struct {
 // builtinToolNames and builtinToolValues are the built-in tools. Custom tools
 // from config are appended dynamically in LoadConfig.
 var (
-	builtinToolNames  = []string{"Claude", "Gemini", "OpenCode", "OpenCode 2", "Codex", "Pi", "Copilot", "Crush", "Muse", "Cursor", "Hermes", "DeepSeek", "Oh My Pi", "Antigravity", "Kimi"}
-	builtinToolValues = []string{"claude", "gemini", "opencode", "opencode2", "codex", "pi", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi"}
+	builtinToolNames  = []string{"Claude", "Gemini", "OpenCode", "OpenCode 2", "Codex", "Pi", "Copilot", "Crush", "Muse", "Cursor", "Hermes", "DeepSeek", "Oh My Pi", "Antigravity", "Kimi", "Devin"}
+	builtinToolValues = []string{"claude", "gemini", "opencode", "opencode2", "codex", "pi", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi", "devin"}
 )
 
 // Search tier names for radio selection
@@ -212,7 +215,21 @@ func NewSettingsPanel() *SettingsPanel {
 		statsShowNetwork:    true,
 		embeddedLayout:      false,
 		sidebarDensity:      defaultSidebarDensityIndex(),
+		textInput:           newSettingsTextInput(),
 	}
+}
+
+// newSettingsTextInput builds the Claude config dir field. Like the ask
+// dialog field it has no prompt, never reads the clipboard (ctrl+v runs a
+// clipboard tool) and has a static cursor, because the panel gets no blink
+// messages.
+func newSettingsTextInput() textinput.Model {
+	ti := newTextInput()
+	ti.Prompt = ""
+	ti.ShowSuggestions = false
+	ti.KeyMap.Paste.SetEnabled(false)
+	ti.Cursor.SetMode(cursor.CursorStatic)
+	return ti
 }
 
 // Show displays the settings panel and loads current config
@@ -418,7 +435,7 @@ func (s *SettingsPanel) buildToolLists(config *session.UserConfig) {
 			"claude": true, "gemini": true, "opencode": true, "opencode2": true,
 			"codex": true, "pi": true, "crush": true, "copilot": true,
 			"shell": true, "cursor": true, "aider": true, "hermes": true,
-			"kimi": true, "deepseek": true, "muse": true, "omp": true, "antigravity": true,
+			"kimi": true, "deepseek": true, "muse": true, "omp": true, "antigravity": true, "devin": true,
 		}
 		var custom []string
 		for name := range config.Tools {
@@ -926,50 +943,54 @@ func (s *SettingsPanel) isTextSetting() bool {
 func (s *SettingsPanel) startTextEdit() {
 	switch SettingType(s.cursor) {
 	case SettingClaudeConfigDir:
-		s.textBuffer = s.claudeConfigDir
+		s.textInput.SetValue(s.claudeConfigDir)
+		s.textInput.CursorEnd()
+		s.textInput.Focus()
 		s.editingText = true
 	}
 }
 
-// handleTextEdit processes keys during text editing
+// handleTextEdit processes keys during text editing. Enter saves and Esc
+// drops the edit; every other key goes to the textinput, so the field moves
+// and deletes by character and by word like the dialog fields.
 func (s *SettingsPanel) handleTextEdit(msg tea.KeyMsg) (*SettingsPanel, tea.Cmd, bool) {
-	key := msg.String()
-
-	switch key {
-	case "enter":
+	km := s.textInput.KeyMap
+	switch {
+	case msg.String() == "enter":
 		// Save the text
 		switch SettingType(s.cursor) {
 		case SettingClaudeConfigDir:
-			s.claudeConfigDir = s.textBuffer
+			s.claudeConfigDir = s.textInput.Value()
 		}
 		s.editingText = false
+		s.textInput.Blur()
 		return s, nil, true
 
-	case "esc":
+	case msg.String() == "esc":
 		// Cancel editing
 		s.editingText = false
+		s.textInput.Blur()
 		return s, nil, false
 
-	case "backspace":
-		if len(s.textBuffer) > 0 {
-			// Drop the whole last rune, not one byte, so non-ASCII paths stay valid UTF-8.
-			_, size := utf8.DecodeLastRuneInString(s.textBuffer)
-			s.textBuffer = s.textBuffer[:len(s.textBuffer)-size]
-		}
+	case msg.String() == "ctrl+w" || msg.String() == "alt+backspace":
+		// Path-aware backward word delete, like the new-session path field:
+		// bubbles would wipe a spaceless path whole. Issue #896.
+		deleteWordBackwardPath(&s.textInput)
+		return s, nil, false
 
-	default:
-		// Add typed characters. msg.String() is longer than one byte for
-		// non-ASCII runes, so append the runes themselves. Alt-chords and
-		// bracketed pastes stay ignored, as before.
-		switch {
-		case msg.Type == tea.KeyRunes && !msg.Alt && !msg.Paste:
-			s.textBuffer += string(msg.Runes)
-		case msg.Type == tea.KeySpace && !msg.Alt:
-			s.textBuffer += " "
-		}
+	case msg.Paste:
+		// Pastes stay ignored, as with the old hand-built buffer.
+		return s, nil, false
+
+	case msg.Type == tea.KeyRunes && msg.Alt &&
+		!bubbleskey.Matches(msg, km.WordForward, km.WordBackward, km.DeleteWordForward):
+		// Alt+letter chords other than the word keys type nothing, as before.
+		return s, nil, false
 	}
 
-	return s, nil, false
+	var cmd tea.Cmd
+	s.textInput, cmd = s.textInput.Update(msg)
+	return s, cmd, false
 }
 
 // View renders the settings panel
@@ -1021,8 +1042,7 @@ func (s *SettingsPanel) View() string {
 	var content strings.Builder
 
 	// Title
-	content.WriteString(titleStyle.Render("Settings"))
-	content.WriteString(dimStyle.Render("                                    [Esc] Close"))
+	content.WriteString(dialogHeaderWithHint(titleStyle.Render("Settings"), dimStyle.Render("[Esc] Close"), dialogWidth-4))
 	content.WriteString("\n")
 	content.WriteString(strings.Repeat("-", dialogWidth-4))
 	content.WriteString("\n\n")
@@ -1068,7 +1088,16 @@ func (s *SettingsPanel) View() string {
 	}
 	line += ": "
 	if s.editingText && s.cursor == int(SettingClaudeConfigDir) {
-		line += "[" + s.textBuffer + "|]"
+		// The input's cursor ends with a full SGR reset, which would drop
+		// the band and text colour for the rest of the row. So every piece
+		// of the row is drawn in the band's colours itself, the input's
+		// text and cursor included (the cursor reverses them).
+		band := highlightStyle.Foreground(ColorText)
+		input := s.textInput
+		input.TextStyle = band
+		input.Cursor.Style = band
+		input.Cursor.TextStyle = band
+		line = band.Render(line+"[") + input.View() + band.Render("]")
 	} else if s.claudeConfigDir == "" {
 		line += dimStyle.Render("~/.claude (default)")
 	} else {

@@ -155,7 +155,7 @@ func handleSessionStart(profile string, args []string) {
 		return spawnErr
 	})
 	if spawnErr != nil {
-		failSpawnVerification(out, "start", storage, instances, groups, inst, spawnErr)
+		failSpawnVerification(out, "start", storage, instances, groups, inst, err)
 	}
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to start session: %v", err), ErrCodeInvalidOperation)
@@ -793,9 +793,8 @@ func persistArchivedCLI(storage *session.Storage, inst *session.Instance, persis
 func drainGroupQueue(storage *session.Storage, groupPath string, instances []*session.Instance, groups []*session.GroupData) *session.Instance {
 	tree := session.NewGroupTreeWithGroups(instances, groups)
 	max := session.GroupMaxConcurrent(tree, groupPath)
-	// The cap is checked on every pass, counting starting sessions too: a
-	// claim lost to another drainer (or to a direct start) means that session
-	// now holds a slot, and its stale copy here is marked starting.
+	// StartQueued refreshes rejected claims before the next cap check:
+	// a competing start holds a slot and an archived row is skipped.
 	for !session.IsAtCap(session.CountOccupiedInGroup(instances, groupPath), max) {
 		next := session.FindNextQueued(instances, groupPath)
 		if next == nil {
@@ -814,8 +813,6 @@ func drainGroupQueue(storage *session.Storage, groupPath string, instances []*se
 		if started.Started {
 			return next
 		}
-		// Claimed by another drainer: this copy is stale.
-		next.Status = session.StatusStarting
 	}
 	return nil
 }
@@ -829,6 +826,8 @@ func handleSessionRestart(profile string, args []string) {
 	force := fs.Bool("force", false, "Restart even if the session is already healthy and fresh (bypasses issue #30 guard)")
 	all := fs.Bool("all", false, "Restart all active sessions")
 	ifIdle := fs.Bool("if-idle", false, "Restart only if the session is idle at an empty prompt, checked under the send lock (skipped otherwise); a conductor gets no recovery turn")
+	ifStopped := fs.Bool("if-stopped", false, "Restart only if the session has no live pane and is not queued")
+	fresh := fs.Bool("fresh", false, "Start a new conversation (requires --if-stopped)")
 	envFlags := newEnvVarFlags()
 	fs.Var(envFlags, "env", "Environment variable in KEY=VALUE format for the restarted process (can be repeated)")
 
@@ -873,6 +872,11 @@ func handleSessionRestart(profile string, args []string) {
 	quietMode := *quiet || *quietShort
 	out := NewCLIOutput(*jsonOutput, quietMode)
 
+	if *ifStopped && (*all || *ifIdle) || *fresh && (!*ifStopped || len(envFlags.Map()) != 0) {
+		out.Error(session.StoppedRestartFlagError, ErrCodeInvalidOperation)
+		exitCLI(1)
+	}
+
 	// Load sessions
 	storage, instances, groups, err := loadSessionData(profile)
 	if err != nil {
@@ -912,6 +916,12 @@ func handleSessionRestart(profile string, args []string) {
 	// must not tear down the fresh scope. It reads the status list shows,
 	// not the stored one.
 	refreshLiveStatus([]*session.Instance{inst})
+	if *ifStopped {
+		if err := inst.CheckStoppedRestart(*fresh); err != nil {
+			out.Error(err.Error(), ErrCodeInvalidOperation)
+			exitCLI(1)
+		}
+	}
 	if skip, reason := session.ShouldSkipRestart(inst, time.Now(), *force || len(envFlags.Map()) > 0); skip {
 		data := map[string]interface{}{
 			"success": true,
@@ -959,7 +969,13 @@ func handleSessionRestart(profile string, args []string) {
 	// a failed restart restores the exact archive timestamp.
 	var spawnErr error
 	unarchived, err := session.UnarchiveAround(inst, "restart", storage.PersistArchived, func() error {
-		if restartErr := inst.RestartWithEnv(envFlags.Map()); restartErr != nil {
+		var restartErr error
+		if *fresh {
+			restartErr = inst.RestartFresh()
+		} else {
+			restartErr = inst.RestartWithEnv(envFlags.Map())
+		}
+		if restartErr != nil {
 			return restartErr
 		}
 		// #2099: confirm the new pane is actually there before reporting success.
@@ -967,7 +983,7 @@ func handleSessionRestart(profile string, args []string) {
 		return spawnErr
 	})
 	if spawnErr != nil {
-		failSpawnVerification(out, "restart", storage, instances, groups, inst, spawnErr)
+		failSpawnVerification(out, "restart", storage, instances, groups, inst, err)
 	}
 	if err != nil {
 		out.Error(fmt.Sprintf("failed to restart session: %v", err), ErrCodeInvalidOperation)
