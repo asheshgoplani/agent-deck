@@ -49,11 +49,11 @@ export function SearchPane() {
     const next = (raw || '').trim()
     setQ(next)
     setHistIndex(-1)
-    if (next) setHistory(rememberSearchQuery(next))
+    if (next) setHistory(prev => rememberSearchQuery(next, prev))
   }, [])
 
   const onSelect = (id) => {
-    if (q.trim()) setHistory(rememberSearchQuery(q))
+    if (q.trim()) setHistory(prev => rememberSearchQuery(q, prev))
     selectSession(id)
     activeTabSignal.value = 'terminal'
   }
@@ -80,13 +80,15 @@ export function SearchPane() {
         return
       }
       if (q.trim()) {
-        setHistory(rememberSearchQuery(q))
+        setHistory(prev => rememberSearchQuery(q, prev))
         setHistIndex(-1)
       }
       return
     }
     if (e.key === 'Escape' && histIndex >= 0) {
+      // stopPropagation: AppShell's Escape handler blurs any focused input.
       e.preventDefault()
+      e.stopPropagation()
       setHistIndex(-1)
     }
   }

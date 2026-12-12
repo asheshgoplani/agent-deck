@@ -102,6 +102,21 @@ test.describe('search pane', () => {
     await expect(page.locator('[data-testid="search-result"]').first()).toHaveAttribute('data-session-id', 'sess-003')
   })
 
+  test('Escape clears history highlight without blurring the input', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('agentdeck.tab', JSON.stringify('search'))
+      localStorage.setItem('agentdeck.search_history', JSON.stringify(['frontend', 'codex']))
+    })
+    await page.goto('/')
+    const input = page.locator('[data-testid="search-input"]')
+    await expect(input).toBeFocused({ timeout: 5000 })
+    await input.press('ArrowDown')
+    await expect(page.locator('[data-testid="search-history-item"].is-active')).toBeVisible()
+    await input.press('Escape')
+    await expect(page.locator('[data-testid="search-history-item"].is-active')).toHaveCount(0)
+    await expect(input).toBeFocused()
+  })
+
   test('initially lists all seeded sessions', async ({ page }) => {
     await gotoSearch(page)
     // Empty query → SearchPane returns the full session list.
