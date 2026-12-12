@@ -641,3 +641,25 @@ func TestSessionSendRefusesAgainstARealEnforcedBudget(t *testing.T) {
 		t.Fatalf("an over-budget send queued %d records", n)
 	}
 }
+
+func TestSessionSendRetryReturnsLandedRowID(t *testing.T) {
+	env := newSendTestServer(t, Config{WebMutations: true, ChatSend: true}, true)
+	req := sendTestRequest{body: sendBody("hello", "client-0001"), origin: "http://localhost"}
+	first := decodeSendResponse(t, env.do(req))
+	if _, err := sendqueue.Update(sendQueueTestDir(t), first.SendID, time.Now(), func(r *sendqueue.Record) {
+		r.State, r.LandedRowID = sendqueue.StateLanded, "user-1"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retry := env.do(req)
+	var got chatSendStatus
+	if err := json.Unmarshal(retry.Body.Bytes(), &got); err != nil || retry.Code != http.StatusAccepted {
+		t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	if got.SendID != first.SendID || !got.Final || got.State != sendqueue.StateLanded || got.LandedRowID != "user-1" {
+		t.Fatalf("retry should identify the delivered timeline row: %s", retry.Body.String())
+	}
+	if len(env.workers) != 1 || len(env.records(t)) != 1 {
+		t.Fatal("retry restarted delivery")
+	}
+}

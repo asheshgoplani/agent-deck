@@ -341,3 +341,80 @@ it('keeps the local approval card available when chat sending is toggled', async
   expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
   expect(posts).toHaveLength(0)
 })
+
+it.each(['before', 'after'])('tracks a POST accepted %s reopening Chat', async when => {
+  const sessionId = mount()
+  await tick(20)
+  let accept
+  answerPost = () => new Promise(resolve => { accept = resolve })
+  await sendText('in flight')
+  render(null, root)
+  if (when === 'after') {
+    mount({ sessionId })
+    await tick(20)
+  }
+  accept(json({ send_id: 'S1', state: 'queued', final: false }, 202))
+  await tick(20)
+  if (when === 'before') {
+    mount({ sessionId })
+    await tick(20)
+  }
+  statusSends = [{ send_id: 'S1', state: 'failed', final: true, reason: 'target stopped' }]
+  await tick(2100)
+  expect(labels()).toEqual(['Not sent: target stopped'])
+  expect(screen.getByText('in flight')).toBeVisible()
+  expect(posts).toHaveLength(1)
+})
+
+it('keeps a delivered retry visible until its timeline row arrives', async () => {
+  mount()
+  await tick(20)
+  answerPost = () => Promise.reject(new TypeError('lost response'))
+  await sendText('retry me')
+  answerPost = () => json({ send_id: 'S1', state: 'landed', final: true, created: false, landed_row_id: 'r1' }, 202)
+  fireEvent.click(sendButton())
+  await tick(20)
+  expect(posts[1].body.client_id).toBe(posts[0].body.client_id)
+  expect(labels()).toEqual(['Delivered'])
+  timelineTurns = [{ id: 'r1', kind: 'user', body: 'retry me' }]
+  await tick(2100)
+  expect(labels()).toEqual([])
+  expect(screen.getByText('retry me')).toBeVisible()
+  expect(statusCalls).toHaveLength(0)
+})
+
+it('retires a displayed send even after it scrolls out of the next timeline tail', async () => {
+  const sessionId = mount()
+  await tick(20)
+  await sendText('already shown')
+  statusSends = [{ send_id: 'S1', state: 'landed', final: true, landed_row_id: 'r1' }]
+  timelineTurns = [{ id: 'r1', kind: 'user', body: 'already shown' }]
+  await tick(2100)
+  expect(labels()).toEqual([])
+  expect(screen.getByText('already shown')).toBeVisible()
+  render(null, root)
+  timelineTurns = Array.from({ length: 60 }, (_, i) => ({ id: 'new-' + i, kind: 'user', body: 'later ' + i }))
+  mount({ sessionId })
+  await tick(20)
+  expect(screen.getByText('later 59')).toBeVisible()
+  expect(labels()).toEqual([])
+  expect(screen.queryByText('already shown')).toBeNull()
+})
+
+it('recovers the row ID from status when a delivered retry omits it', async () => {
+  mount()
+  await tick()
+  answerPost = () => Promise.reject(new TypeError('lost response'))
+  await sendText('retry without row')
+  answerPost = () => json({ send_id: 'S1', state: 'landed', final: true, created: false }, 202)
+  fireEvent.click(sendButton())
+  await tick()
+  expect(posts[1].body.client_id).toBe(posts[0].body.client_id)
+  expect(labels()).toEqual(['Delivered'])
+  statusSends = [{ send_id: 'S1', state: 'landed', final: true, landed_row_id: 'r1' }]
+  timelineTurns = [{ id: 'r1', kind: 'user', body: 'retry without row' }]
+  await tick(4100)
+  expect(labels()).toEqual([])
+  expect(screen.getByText('retry without row')).toBeVisible()
+  expect(statusCalls).toHaveLength(1)
+})

@@ -1,4 +1,5 @@
 import { html } from 'htm/preact'
+import { signal } from '@preact/signals'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { authHeaders } from './api.js'
 import { chatRows } from './chatRows.js'
@@ -40,8 +41,14 @@ const MAX_POLL_MS = 30000
 const SEND_TIMEOUT_MS = 15000
 const SEND_DONE = ['landed', 'failed', 'cancelled']
 const sendUnfinished = send => !send.final && !send.unknown && !SEND_DONE.includes(send.state)
-// Sends made from this page, per session, so a failed one stays until a reload.
+// The POST can finish after Chat unmounts or even after it reopens.
+// Both the callback and the current view use the same local session signal.
 const pageSends = new Map()
+function sendsForSession(id) {
+  if (!pageSends.has(id)) pageSends.set(id, signal([]))
+  return pageSends.get(id)
+}
+
 // Numbers sends in the order they were queued, so a status answer is only
 // trusted about sends queued before its request started.
 let sendSeq = 0
@@ -129,9 +136,10 @@ export function SessionChat({ sessionId, remoteName, active }) {
   const [notice, setNotice] = useState('')
   const [waiting, setWaiting] = useState(false)
   const [visible, setVisible] = useState(document.visibilityState === 'visible')
-  const [sends, setSends] = useState(() => pageSends.get(sessionId) || [])
+  const sendStore = remoteName ? null : sendsForSession(sessionId)
+  const sends = sendStore?.value || []
   const canSend = !remoteName && mutationsEnabledSignal.value && chatSendSignal.value
-  const waitingSend = sends.some(sendUnfinished)
+  const waitingSend = sends.some(send => sendUnfinished(send) || send.lookupRow)
   const list = useRef(null)
   const scrollAfterRender = useRef(null)
   const fillPane = useRef(null)
@@ -140,9 +148,7 @@ export function SessionChat({ sessionId, remoteName, active }) {
   const path = prefix + '/sessions/' + encodeURIComponent(sessionId) + '/timeline?'
   const sendPath = '/api/sessions/' + encodeURIComponent(sessionId) + '/send'
 
-  useEffect(() => { pageSends.set(sessionId, sends) }, [sessionId, sends])
-
-  // Polls the queue only while a send from this page is unfinished.
+  // A landed retry from an older server may need one status read for its row ID.
   useEffect(() => {
     if (!active || !visible || !waitingSend || remoteName) return
     const controller = new AbortController()
@@ -159,8 +165,13 @@ export function SessionChat({ sessionId, remoteName, active }) {
           // An unfinished send the answer should list but does not can no
           // longer be followed. Its outcome is unknown, not failed. A later
           // answer that lists it again restores its real state.
-          setSends(old => old.map(send => latest.has(send.send_id) ? { ...send, ...latest.get(send.send_id), unknown: false }
-            : sendUnfinished(send) && send.seq <= asked ? { ...send, unknown: true } : send))
+          sendStore.value = sendStore.peek().map(send => {
+            if (send.seq > asked) return send
+            const status = latest.get(send.send_id)
+            if (status) return { ...send, ...status, unknown: false, lookupRow: false }
+            if (send.lookupRow) return { ...send, lookupRow: false }
+            return sendUnfinished(send) ? { ...send, unknown: true } : send
+          })
         }
       } catch {
         // The next poll retries.
@@ -177,7 +188,9 @@ export function SessionChat({ sessionId, remoteName, active }) {
   function queued(send) {
     const el = list.current
     if (el) scrollAfterRender.current = () => { el.scrollTop = el.scrollHeight }
-    setSends(old => [...old.filter(s => s.send_id !== send.send_id), { ...send, seq: ++sendSeq }])
+    const lookupRow = send.state === 'landed' && !send.landed_row_id
+    const others = sendStore.peek().filter(s => s.send_id !== send.send_id)
+    sendStore.value = [...others, { ...send, seq: ++sendSeq, lookupRow }]
   }
 
   useEffect(() => {
@@ -305,16 +318,19 @@ export function SessionChat({ sessionId, remoteName, active }) {
     }
   }, [active, visible, path, notice])
 
-  const rowIds = new Set(rows.map(row => row.id))
-  // A landed send shows as delivered until its row reaches the timeline.
-  const shownSends = sends.filter(send => !(send.landed_row_id && rowIds.has(send.landed_row_id)) &&
-    !(send.state === 'landed' && !send.landed_row_id))
+  // Once the timeline owns a send, retire it even if a later tail omits it.
+  useLayoutEffect(() => {
+    if (!sends.length || !rows.length) return
+    const rowIds = new Set(rows.map(row => row.id))
+    const pending = sends.filter(send => !send.landed_row_id || !rowIds.has(send.landed_row_id))
+    if (pending.length !== sends.length) sendStore.value = pending
+  }, [rows, sends, sendStore])
 
   return html`<section ref=${list} class="session-chat" aria-label="Chat history">
     ${notice && html`<p role="status">${notice}</p>`}
-    ${!notice && waiting && !rows.length && !shownSends.length && html`<p role="status">No messages yet.</p>`}
+    ${!notice && waiting && !rows.length && !sends.length && html`<p role="status">No messages yet.</p>`}
     ${chatRows(rows).map(row => html`<${Bubble} key=${row.id} row=${row}/>`)}
-    ${shownSends.map(send => html`<div key=${'send-' + send.send_id} class="chat-send" data-state=${send.state}>
+    ${sends.map(send => html`<div key=${'send-' + send.send_id} class="chat-send" data-state=${send.state}>
       <div class="chat-user">${send.message}</div>
       <p class="chat-send-status">${sendLabel(send)}</p>
     </div>`)}

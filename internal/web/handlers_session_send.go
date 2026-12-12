@@ -330,6 +330,10 @@ func writeChatSendAccepted(w http.ResponseWriter, profile, sessionID, clientID s
 		"send_id": record.SendID, "client_id": clientID, "state": record.State,
 		"final": record.Final(), "reason": record.Reason, "created": created,
 	}
+	// A retry can already be final, so Chat may never poll send-status.
+	if record.LandedRowID != "" {
+		result["landed_row_id"] = record.LandedRowID
+	}
 	if !record.Final() {
 		if err := chatSendWorker(profile, sessionID); err != nil {
 			sendLog.Warn("web_send_worker_start_failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
