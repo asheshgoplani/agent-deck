@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
 	"os/exec"
@@ -438,7 +439,7 @@ func encodeDBusMsg(msgType byte, serial, replySerial uint32, objPath, iface, mem
 	if sig != "" {
 		appendField(8, "g", func(b *bytes.Buffer) { writeDBusSig(b, sig) })
 	}
-	fieldsLen := uint32(fields.Len())
+	fieldsLen := dbusLength(fields.Len())
 	padBuf(&fields, 8)
 
 	var out bytes.Buffer
@@ -446,7 +447,7 @@ func encodeDBusMsg(msgType byte, serial, replySerial uint32, objPath, iface, mem
 	out.WriteByte(msgType)
 	out.WriteByte(0)
 	out.WriteByte(1)
-	_ = binary.Write(&out, binary.LittleEndian, uint32(len(body)))
+	_ = binary.Write(&out, binary.LittleEndian, dbusLength(len(body)))
 	_ = binary.Write(&out, binary.LittleEndian, serial)
 	_ = binary.Write(&out, binary.LittleEndian, fieldsLen)
 	out.Write(fields.Bytes())
@@ -460,15 +461,26 @@ func padBuf(b *bytes.Buffer, align int) {
 	}
 }
 
+func dbusLength(n int) uint32 {
+	if n < 0 || int64(n) > math.MaxUint32 {
+		panic("fake D-Bus length out of range")
+	}
+	return uint32(n)
+}
+
 func writeDBusString(b *bytes.Buffer, s string) {
 	padBuf(b, 4)
-	_ = binary.Write(b, binary.LittleEndian, uint32(len(s)))
+	_ = binary.Write(b, binary.LittleEndian, dbusLength(len(s)))
 	b.WriteString(s)
 	b.WriteByte(0)
 }
 
 func writeDBusSig(b *bytes.Buffer, s string) {
-	b.WriteByte(byte(len(s)))
+	n := len(s)
+	if n > math.MaxUint8 {
+		panic("fake D-Bus signature too long")
+	}
+	b.WriteByte(byte(n))
 	b.WriteString(s)
 	b.WriteByte(0)
 }
