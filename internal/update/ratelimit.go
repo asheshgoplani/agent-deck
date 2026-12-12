@@ -78,7 +78,7 @@ const (
 
 // nudgeRetryJitter returns a random offset in [0, nudgeRetryJitterMax).
 var nudgeRetryJitter = func() time.Duration {
-	return rand.N(nudgeRetryJitterMax)
+	return rand.N(nudgeRetryJitterMax) //nolint:gosec // G404: retry jitter, not crypto
 }
 
 // RateLimitError is a GitHub answer that refused the request for its rate
