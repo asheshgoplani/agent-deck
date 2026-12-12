@@ -823,7 +823,7 @@ func CarryOverReloadState(prev, next []*Instance) {
 	for _, p := range reloadCarryPairs(prev, next) {
 		p.next.InheritCachedSubstate(p.prev)
 	}
-	carryOverTransientProbeState(prev, next)
+	carryOverSameIdentityState(prev, next)
 }
 
 // sameReloadIdentity reports whether prev and next represent the same session
@@ -870,7 +870,7 @@ func sameReloadIdentity(prev, next *Instance) bool {
 		prevPath == nextPath
 }
 
-func carryOverTransientProbeState(prev, next []*Instance) {
+func carryOverSameIdentityState(prev, next []*Instance) {
 	oldByID := make(map[string]*Instance, len(prev))
 	for _, inst := range prev {
 		if inst != nil {
@@ -884,6 +884,11 @@ func carryOverTransientProbeState(prev, next []*Instance) {
 		prevInst := oldByID[nextInst.ID]
 		if !sameReloadIdentity(prevInst, nextInst) {
 			continue
+		}
+		// Defer live verification to first use. Reload itself must not
+		// launch a tmux client for each row.
+		if ts := nextInst.GetTmuxSession(); ts != nil {
+			ts.InheritSetup(prevInst.GetTmuxSession())
 		}
 		prevInst.mu.RLock()
 		prevStatus := prevInst.Status

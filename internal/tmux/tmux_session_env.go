@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,7 +121,8 @@ func ReconnectSessionLazy(tmuxName, displayName, workDir, command string, previo
 // if the session doesn't exist yet.
 // Thread-safe via mutex protection.
 func (s *Session) EnsureConfigured() {
-	if !s.ensureConfiguredOnce() {
+	configured, setup := s.ensureConfiguredOnce()
+	if !configured {
 		return
 	}
 	// Outside s.mu: IsConfigured (UI tick) must not wait on a theme write.
@@ -128,31 +131,122 @@ func (s *Session) EnsureConfigured() {
 			slog.String("session", s.DisplayName),
 			slog.String("error", err.Error()),
 		)
+	} else if setup != nil {
+		s.themeMu.Lock()
+		if s.themeApplied {
+			setup.themeKey = s.appliedThemeKey
+			setup.live = s.liveSetup()
+		}
+		s.themeMu.Unlock()
+		if setup.live != "" {
+			s.mu.Lock()
+			s.setup = setup
+			s.mu.Unlock()
+		}
 	}
 }
 
-// ensureConfiguredOnce runs the deferred configuration if not already done.
-// It reports false when the session is not configured and doesn't exist.
-func (s *Session) ensureConfiguredOnce() bool {
+// A snapshot describes a successful lazy setup, including the desired inputs
+// that can change even when the live tmux options have not.
+type setupSnapshot struct {
+	live, themeKey                 string
+	title                          []string
+	overrides                      map[string]string
+	mouse, status, indic, indicSet bool
+}
+
+// InheritSetup carries only a candidate, even across consecutive reloads.
+// Never trust a stored name alone: tmux can reuse it for another session.
+func (s *Session) InheritSetup(prev *Session) {
+	if prev == nil || prev == s || prev.SocketName != s.SocketName {
+		return
+	}
+	prev.mu.Lock()
+	setup := prev.setup
+	prev.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.configured {
+		s.setup = setup
+	}
+}
+
+// liveSetup reads the exact active target and the options touched by lazy
+// setup in one bounded client. Compare tmux's own serialization, including
+// array indices and unset options. Leave unrelated options like status-left out.
+func (s *Session) liveSetup() string {
+	name := s.TmuxName()
+	target := "=" + name + ":"
+	args := []string{"display-message", "-p", "-t", target, tmuxFmt("#{pid}", "#{start_time}",
+		"#{session_id}", "#{window_id}", "#{pane_id}", "#{pane_pid}", "#{session_name}")}
+	for _, key := range []string{"status", "status-style", "status-left-length", "status-right", "status-right-length",
+		"@agentdeck_project_name", "@agentdeck_display_name", "@agentdeck_group_path", "set-titles", "set-titles-string",
+		"mouse", "allow-passthrough", "window-style", "window-active-style"} {
+		args = append(args, ";", "show-options", "-Aq", "-t", target, key)
+	}
+	for _, key := range []string{"set-clipboard", "escape-time", "extended-keys", "extended-keys-format", "terminal-features", "codepoint-widths"} {
+		args = append(args, ";", "show-options", "-sq", key)
+	}
+	out, err := s.runBoundedOutput(args...)
+	live := string(out)
+	identity, options, ok := strings.Cut(live, "\n")
+	if err != nil || !ok || options == "" || !strings.HasSuffix(options, "\n") {
+		return ""
+	}
+	fields := strings.SplitN(identity, tmuxFieldSep, 7)
+	if len(fields) != 7 || fields[6] != name || slices.Contains(fields[:6], "") {
+		return ""
+	}
+	return live
+}
+
+// Called under mu. Restore the theme record only after both the requested
+// setup and the live target match, so RefreshTheme keeps its normal fast path.
+func (s *Session) reuseSetup() bool {
+	old := s.setup
+	if old == nil || old.mouse != s.mouse || old.status != s.injectStatusLine ||
+		old.indic != s.indicZeroWidthMarks || old.indicSet != s.indicZeroWidthMarksSet ||
+		!maps.Equal(old.overrides, s.OptionOverrides) || !slices.Equal(old.title, s.buildTerminalTitleArgs()) {
+		return false
+	}
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+	if old.themeKey != strings.Join(s.themeArgs(s.resolveTheme(), true), "\x00") || old.live != s.liveSetup() {
+		return false
+	}
+	s.appliedThemeKey, s.themeApplied = old.themeKey, true
+	return true
+}
+
+// ensureConfiguredOnce reports whether the session exists and returns a new
+// snapshot to complete after the theme write, only for a successful full setup.
+func (s *Session) ensureConfiguredOnce() (bool, *setupSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.configured {
-		return true
+	if s.configured || s.reuseSetup() {
+		s.configured = true
+		return true, nil
 	}
-	// Session doesn't exist - nothing to do
+	s.setup = nil
 	if !s.Exists() {
-		return false
+		return false, nil
 	}
 
-	// Run deferred configuration
-	s.ConfigureStatusBar()
-	s.ConfigureTerminalTitle()
-	_ = s.EnableMouseMode()
+	barErr := s.configureStatusBar()
+	title, titleErr := s.configureTerminalTitle()
+	complete, _ := s.enableMouseMode()
 
 	s.configured = true
 	statusLog.Debug("lazy_config_completed", slog.String("session", s.DisplayName))
-	return true
+	if barErr != nil || titleErr != nil || !complete {
+		return true, nil
+	}
+	return true, &setupSnapshot{
+		title: title, overrides: maps.Clone(s.OptionOverrides),
+		mouse: s.mouse, status: s.injectStatusLine,
+		indic: s.indicZeroWidthMarks, indicSet: s.indicZeroWidthMarksSet,
+	}
 }
 
 // IsConfigured returns whether the session has been fully configured.

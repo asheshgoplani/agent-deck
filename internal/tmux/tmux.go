@@ -588,6 +588,7 @@ type Session struct {
 	// When true, ConfigureStatusBar/EnableMouseMode have been run
 	// Allows deferring non-essential tmux configuration until first attach
 	configured bool
+	setup      *setupSnapshot // immutable after publication, verified on first use after reload
 
 	// themeMu serializes every theme write to this live session (Start,
 	// ApplyThemeOptions, RefreshTheme via EnsureConfigured; see writeTheme)
@@ -1934,6 +1935,12 @@ func parsePaneDeadStatus(raw string) (int, bool) {
 // Note: With mouse mode on, hold Shift while selecting to use native terminal selection
 // instead of tmux's selection (useful for copying to system clipboard in some terminals)
 func (s *Session) EnableMouseMode() error {
+	_, err := s.enableMouseMode()
+	return err
+}
+
+// Report incomplete optional enhancements for reload without making them fatal.
+func (s *Session) enableMouseMode() (complete bool, err error) {
 	// #730: when the user opted out via [tmux].mouse = false, skip the mouse
 	// set-option entirely so terminals like VS Code Linux keep click-drag
 	// selection. Enhancements below are unaffected.
@@ -1943,7 +1950,7 @@ func (s *Session) EnableMouseMode() error {
 		// Bounded — see tmuxMutationTimeout. The one option whose failure is
 		// fatal, so it must not be the one that hangs forever.
 		if err := s.runBoundedMutation("set-option", "-t", s.Name, "mouse", "on"); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -1972,9 +1979,7 @@ func (s *Session) EnableMouseMode() error {
 	enhanceCmd := s.tmuxCmd(enhanceArgs...)
 	// Ignore errors - all these are non-fatal enhancements
 	// Older tmux versions may not support some options
-	_ = commandRun(enhanceCmd)
-
-	return nil
+	return commandRun(enhanceCmd) == nil, nil
 }
 
 // Kill terminates the tmux session.
