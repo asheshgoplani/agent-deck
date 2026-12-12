@@ -94,14 +94,16 @@ const devinToolsSQL = `SELECT tool_call_id,
 
 // devinOpenCallsSQL lists the tool calls on a chain snapshot (?2, node ids
 // in chain order) that no tool result on the snapshot answers: the chain
-// index of the message, the call's index in it and its id. Only ids and
-// roles leave SQLite.
+// index of the message, the call's index in it and its id. Only an array
+// is expanded (json_each over a JSON null yields one row with a NULL key),
+// so a missing, null or empty tool_calls lists nothing. Only ids and roles
+// leave SQLite.
 const devinOpenCallsSQL = `WITH chain(pos, node_id) AS (SELECT key, value FROM json_each(?2)),
 nodes AS (SELECT c.pos, m.chat_message AS msg FROM chain c
             JOIN message_nodes m ON m.session_id = ?1 AND m.node_id = c.node_id),
 results AS (SELECT msg ->> '$.tool_call_id' AS id FROM nodes WHERE msg ->> '$.role' = 'tool')
 SELECT n.pos, tc.key, tc.value ->> '$.id' FROM nodes n, json_each(n.msg, '$.tool_calls') tc
- WHERE n.msg ->> '$.role' = 'assistant'
+ WHERE n.msg ->> '$.role' = 'assistant' AND json_type(n.msg, '$.tool_calls') = 'array'
    AND (tc.value ->> '$.id' IS NULL OR tc.value ->> '$.id' NOT IN (SELECT id FROM results WHERE id IS NOT NULL))
  ORDER BY n.pos, tc.key`
 

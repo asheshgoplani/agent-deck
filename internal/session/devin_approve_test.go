@@ -220,6 +220,50 @@ func TestDevinOwnedSession_InProcessUnderDaemonRunPath(t *testing.T) {
 	}
 }
 
+// A pane with a clear in-process child binds its own lock or nothing, even
+// when an ambiguous process is around: an external daemon whose install
+// path reads two ways, or a launcher whose prompt names a devin path. The
+// external conversation is the newest row in the folder, so a fallback
+// would bind it. Checked before the child takes its lock and while it holds
+// it.
+func TestDevinOwnedSession_InProcessPaneIgnoresAmbiguousProcesses(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		launcher string
+		daemon   string
+	}{
+		{name: "ambiguous external daemon", launcher: "devin", daemon: "/opt/devin tools/bin/devin daemon run --for-client"},
+		{name: "launcher prompt names a devin path", launcher: "devin --message see /opt/devin/bin/devin acp --process-model=in-process", daemon: "/opt/devin/bin/devin daemon run --for-client"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withFastDevinDetection(t)
+			dbPath := withDevinFixtureDB(t)
+			ws := devinDetectWorkspace(t)
+			launch := time.Now().Add(-time.Minute)
+			writeDevinFixtureSession(t, dbPath, "own-conversation", ws, time.Now().Add(-10*time.Second), time.Now().Add(-10*time.Second), "")
+			writeDevinFixtureSession(t, dbPath, "external-conversation", ws, time.Now(), time.Now(), "")
+			writeDevinLock(t, dbPath, "external-conversation", 1100)
+
+			inst := &Instance{ID: "devin-in-process-pane", Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+			withDevinPaneTrees(t, map[string][]int{inst.ID: {1000, 1001}})
+			withDevinProcesses(t, map[int]devinProcess{
+				1000: {comm: "devin", args: tc.launcher},
+				1001: {comm: "devin", args: "/opt/devin/bin/devin acp --process-model=in-process"},
+				1100: {comm: "devin", args: tc.daemon},
+			})
+			inst.UpdateDevinSession()
+			if got := inst.devinBindingID(); got != "" {
+				t.Fatalf("before the child's lock: bound %q, want nothing yet", got)
+			}
+			writeDevinLock(t, dbPath, "own-conversation", 1001)
+			inst.UpdateDevinSession()
+			if got := inst.devinBindingID(); got != "own-conversation" {
+				t.Fatalf("with the child's lock: bound %q, want own-conversation", got)
+			}
+		})
+	}
+}
+
 // The devin check reads the executable name (ps ucomm), not the first argv
 // field, so devin installed under a path with a space still counts.
 func TestDevinOwnedSession_DevinUnderPathWithSpace(t *testing.T) {

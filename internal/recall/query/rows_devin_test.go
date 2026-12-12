@@ -791,3 +791,26 @@ func TestRowsDevinOlderDropsOpenCallsAcrossSnapshot(t *testing.T) {
 		})
 	}
 }
+
+// TestRowsDevinNullToolCalls: an assistant message whose tool_calls is JSON
+// null reads like one with no tool_calls at all, on filtered tail and
+// Before pages as on a full read.
+func TestRowsDevinNullToolCalls(t *testing.T) {
+	src := devinStore(t)
+	addDevinNode(t, src, 15, 13, `{"message_id":"m-null","role":"assistant","content":"No tools this time.","tool_calls":null,"metadata":{"created_at":"2026-11-30T00:00:00Z"}}`)
+	addDevinNode(t, src, 16, 15, `{"message_id":"m-empty","role":"assistant","content":"Nor here.","tool_calls":[],"metadata":{"created_at":"2026-11-30T00:00:01Z"}}`)
+	kinds := []string{"user"}
+	full := readDevin(t, src, RowsOptions{Kinds: kinds})
+	for name, opts := range map[string]RowsOptions{
+		"tail":   {Tail: 1, Kinds: kinds},
+		"before": {Before: full.NextCursor, Limit: 1, Kinds: kinds},
+	} {
+		if _, err := ReadRows(context.Background(), src, opts); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	tl := readDevin(t, src, RowsOptions{Tail: 2})
+	if got := rowIDs(tl.Turns); !reflect.DeepEqual(got, []string{"m-null", "m-empty"}) {
+		t.Errorf("tail rows = %v", got)
+	}
+}

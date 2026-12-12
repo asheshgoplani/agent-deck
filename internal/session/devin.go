@@ -596,27 +596,27 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		}
 	}
 	procs := devinProcesses(append(lockPIDs, pids...))
-	// A command line that reads more than one way makes ownership
-	// uncheckable: guessing could adopt another pane's session or skip the
-	// fallback a daemon-mode pane needs.
-	paneInProcess := false
+	// A command line that reads more than one way (see devinProcessRole)
+	// is never attributed: its lock binds nobody directly, and it decides
+	// the fallback only when no clear process settles ownership first.
+	paneInProcess, paneAmbiguous := false, false
 	for _, pid := range pids {
 		switch devinProcessRole(procs[pid]) {
 		case devinAmbiguous:
-			return "", false
+			paneAmbiguous = true
 		case devinInProcess:
 			paneInProcess = true
 		}
 	}
 	held := map[string]bool{}
-	daemonHeld := false
+	daemonHeld, ambiguousHeld := false, false
 	for id, pid := range lockPID {
 		p, alive := procs[pid]
 		switch {
 		case !alive || !isDevinProcess(p):
 			// stale lock: dead PID, or a PID reused by another program
 		case devinProcessRole(p) == devinAmbiguous:
-			return "", false
+			ambiguousHeld = true // could be the shared daemon
 		case isDevinDaemon(p):
 			daemonHeld = true // shared by every daemon-mode pane
 		case inPane[pid]:
@@ -624,11 +624,16 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		}
 	}
 	if len(held) == 0 {
-		if daemonHeld && !paneInProcess {
+		switch {
+		case paneInProcess:
+			// The pane's own devin runs in-process and will hold a lock
+			// of its own: a daemon elsewhere, clear or not, leaves it at
+			// "not yet" rather than the newest-row fallback.
+			return "", true
+		case paneAmbiguous || daemonHeld || ambiguousHeld:
 			// A daemon-mode session's lock names the shared daemon, not
-			// its pane: ownership cannot be checked, use the fallback. A
-			// pane whose own devin runs in-process will hold a lock of its
-			// own, so a daemon elsewhere leaves it at "not yet".
+			// its pane, and an ambiguous process may be that daemon:
+			// ownership cannot be checked, use the fallback.
 			return "", false
 		}
 		return "", true
