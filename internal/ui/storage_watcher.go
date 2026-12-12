@@ -135,6 +135,15 @@ func (sw *StorageWatcher) checkAndNotify() {
 	// in-place apply never pairs a row with a seen mark from a later commit
 	// (#3425 review N1).
 	snapshot, statuses, before, after, err := sw.observer.SnapshotWithStatuses()
+	// A heartbeat can advance data_version during the first poll without
+	// changing a single row. Confirm once on a stable read. Keep the full
+	// reload fallback on any change, read error or further overlap.
+	if err == nil && before != after {
+		next, nextStatuses, start, end, readErr := sw.observer.SnapshotWithStatuses()
+		if readErr == nil && start == end && reflect.DeepEqual(snapshot, next) && reflect.DeepEqual(statuses, nextStatuses) {
+			before, after = start, end
+		}
+	}
 	acks := acknowledgedByID(statuses)
 	sw.mu.Lock()
 	defer sw.mu.Unlock()

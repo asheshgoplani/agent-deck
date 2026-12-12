@@ -556,3 +556,47 @@ func TestBuildGroupRenderStats_ConcurrentStatusUpdate(t *testing.T) {
 	}
 	<-done
 }
+
+// A heartbeat can commit while the first watcher poll reads the registry.
+// Confirm that an overlapping metadata write alone does not flash Reloading,
+// but a new session committed at the same point still invalidates the list.
+func TestStorageWatcherCommitDuringFirstPoll(t *testing.T) {
+	for _, change := range []string{"metadata", "new session"} {
+		t.Run(change, func(t *testing.T) {
+			db := newTestDB(t)
+			w, err := NewStorageWatcher(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = w.Close() }()
+			acknowledgeWatcher(t, w, db)
+			if err := db.SetMeta("poll", "start"); err != nil {
+				t.Fatal(err)
+			}
+			fired := false
+			restore := db.SetRegistryStatusReadHookForTest(func() {
+				if fired {
+					return
+				}
+				fired = true
+				if change == "metadata" {
+					if err := db.SetMeta("poll", "during"); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := db.SaveInstance(&statedb.InstanceRow{ID: "late", Title: "late", Status: "stopped"}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			defer restore()
+			w.checkAndNotify()
+			if !fired {
+				t.Fatal("expected a commit during the registry read")
+			}
+			if change == "metadata" {
+				requireNoWatcherSignal(t, w)
+			} else {
+				requireWatcherSignal(t, w)
+			}
+		})
+	}
+}
