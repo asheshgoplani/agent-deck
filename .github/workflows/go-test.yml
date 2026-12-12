@@ -36,6 +36,8 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/go-test.yml'
+      - '.github/workflows/fix-regression-gate.yml'
+      - '.github/workflows/flake-gate.yml'
       - 'scripts/ci-native-ssh.sh'
       - 'scripts/ci-shared-state-proof.sh'
       - 'scripts/ci-test-summary.py'
@@ -43,6 +45,7 @@ on:
       - 'tests/ci/ci-test-summary.test.sh'
       - 'tests/comms_matrix/**'
       - '.github/workflows/comms-matrix.yml'
+      - 'docs/comms-test-matrix.md'
       - 'sandbox/Dockerfile'
       - '.github/scripts/apt-install.sh'
       - 'tests/ci/apt-install.test.sh'
@@ -82,19 +85,16 @@ permissions:
 
 jobs:
   comms-matrix:
-    # Advisory for the first week; promote only after clean real-PR runs.
-    # advisory: true keeps a failing rig leg from turning the whole Go tests
-    # run red; the leg reports a warning in its summary instead.
-    # Off the PR critical path (post-tag CI queue): on a PR the four rig
-    # legs run only when the rig itself changes (changes.outputs.comms);
-    # every Go push to main still runs them, and comms-matrix.yml runs
-    # nightly on its own schedule.
-    name: Comms matrix advisory
+    # Enforced Mode 5 (notify & inbox delivery) gate: runs on PRs that touch
+    # comms/inbox/notify/hook production paths or the comms matrix rig, on
+    # every Go push to main, and nightly via comms-matrix.yml's schedule.
+    # Unrelated PRs skip it (changes.outputs.comms == 'false').
+    name: Comms matrix
     needs: changes
     if: needs.changes.outputs.comms == 'true' && !inputs.shards_only
     uses: ./.github/workflows/comms-matrix.yml # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go parses ./.github/workflows/ prefix
     with:
-      advisory: true
+      advisory: false
 
   # Docs-only PRs still need the required check to REPORT, but running the
   # full race suite for a README tweak is waste. Decide once here; the shards,
@@ -139,26 +139,27 @@ jobs:
           # -z prints each name as-is: plain --name-only quotes and escapes
           # names with non-ASCII bytes, a double quote or a backslash, and
           # the anchored patterns below would not match them.
-          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$|^\.github/scripts/apt-install\.sh$|^tests/ci/apt-install\.test\.sh$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
+          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^docs/comms-test-matrix\.md$|^sandbox/Dockerfile$|^\.github/scripts/apt-install\.sh$|^tests/ci/apt-install\.test\.sh$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
             echo "go=false" >> "$GITHUB_OUTPUT"
             echo "No Go-relevant changes; passing the gate without running the suite."
           fi
-      # The advisory comms matrix runs on a PR only when the rig changes.
-      # On push to main it follows the Go answer above.
-      - name: Detect comms rig changes
+      # Mode 5 (notify & inbox delivery) gate: run comms-matrix on PRs touching
+      # comms/inbox/notify/hook production paths or the rig itself. Unrelated
+      # PRs skip it; on push to main it follows the Go answer above.
+      - name: Detect comms and inbox changes
         id: commschanges
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "comms=${{ steps.gochanges.outputs.go }}" >> "$GITHUB_OUTPUT"; exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
-          if git diff --name-only "$base"...HEAD | grep -qE '(^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$)'; then
+          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^docs/comms-test-matrix\.md$|^sandbox/Dockerfile$|^internal/comms/|^internal/session/(comms_|inbox|idle_exit_notify|notify_|unowned_inbox|recall_notify|transition_daemon|transition_notifier)|^cmd/agent-deck/(inbox_|notify_|conductor_notify_|remote_drain_|msg_|hook_handler)|^internal/core/session_stop_drain)'; then
             echo "comms=true" >> "$GITHUB_OUTPUT"
           else
             echo "comms=false" >> "$GITHUB_OUTPUT"
-            echo "Comms rig unchanged; the advisory comms matrix runs on main and nightly."
+            echo "Comms/inbox paths unchanged; skipping comms matrix on this PR."
           fi
       # The detector's own cases (a few throwaway git repos, under a second).
       # A broken detector fails this job, and with it the gate. This tests
@@ -343,7 +344,7 @@ jobs:
         if: always() && matrix.shard.packages != 'PROOF'
         run: |
           bash tests/ci/ci-test-summary.test.sh
-          python3 scripts/ci-test-summary.py --json test-output.json --known-flaky tests/known-flaky.txt
+          python3 scripts/ci-test-summary.py --json test-output.json --known-flaky tests/known-flaky.txt --annotate
 
       - name: Upload gotestsum JSON
         if: always() && matrix.shard.packages != 'PROOF'
@@ -401,14 +402,14 @@ jobs:
 
   # The single required context the main ruleset names. It passes when the
   # diff is not Go-relevant, when a version-only release PR passed its
-  # version check, or when every Go shard passed. It fails (and never
-  # skips) otherwise, so a docs-only PR still reports. It also fails when
-  # the changes job itself did not succeed, so a broken detector never
-  # reads as "not Go-relevant". The comms matrix is advisory and
-  # deliberately does not feed this gate.
+  # version check, or when every Go shard passed (plus comms-matrix when
+  # comms/inbox/notify paths changed and shards_only is false). It fails (and
+  # never skips) otherwise, so a docs-only PR still reports. It also fails when
+  # the changes job itself did not succeed, so a broken detector never reads as
+  # "not Go-relevant".
   full-test-suite:
     name: Full test suite (PR gate)
-    needs: [changes, shard, version-only]
+    needs: [changes, shard, version-only, comms-matrix]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -417,6 +418,7 @@ jobs:
         run: |
           echo "changes: ${{ needs.changes.result }}"
           echo "go-relevant: ${{ needs.changes.outputs.go }}"
+          echo "comms-relevant: ${{ needs.changes.outputs.comms }} (${{ needs.comms-matrix.result }})"
           echo "version-only: ${{ needs.changes.outputs.version_only }} (${{ needs.version-only.result }})"
           echo "shards: ${{ needs.shard.result }}"
           if [ "${{ needs.changes.result }}" != "success" ]; then
@@ -430,6 +432,11 @@ jobs:
               echo "Version-only release PR on a green base; version check passed."; exit 0
             fi
             echo "Version-only release check failed or was cancelled."; exit 1
+          fi
+          if [ "${{ needs.changes.outputs.comms }}" = "true" ] && [ "${{ inputs.shards_only }}" != "true" ]; then
+            if [ "${{ needs.comms-matrix.result }}" != "success" ]; then
+              echo "Comms matrix failed or was cancelled."; exit 1
+            fi
           fi
           if [ "${{ needs.shard.result }}" = "success" ]; then
             echo "All shards passed."; exit 0
