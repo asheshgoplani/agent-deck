@@ -31,6 +31,9 @@ func RowsHarness(tool string) string {
 // `recall timeline` and the web timeline route share it.
 func LiveRowsSource(inst *Instance, peers []*Instance) (query.RowsSource, query.RowsSession, error) {
 	h := RowsHarness(inst.Tool)
+	if h == query.DevinHarness {
+		return devinRowsSource(inst)
+	}
 	if !query.SupportsDirectRows(h) {
 		return query.RowsSource{}, query.RowsSession{}, fmt.Errorf("%w: %s", query.ErrRowsUnsupported, inst.Tool)
 	}
