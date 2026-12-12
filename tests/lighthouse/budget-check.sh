@@ -77,7 +77,8 @@ sleep 1
 # --- Run Lighthouse CI ---
 
 echo "[budget-check] Running lhci collect..."
-"$LHCI" collect --config="$CONFIG"
+# We already started and warmed the server. Skip the config's CI server command.
+"$LHCI" collect --config="$CONFIG" --startServerCommand=""
 
 echo "[budget-check] Running lhci assert..."
 ASSERT_EXIT=0
