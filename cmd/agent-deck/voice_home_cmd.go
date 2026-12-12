@@ -71,12 +71,6 @@ var voiceHomeList = func(ctx context.Context, profile string) ([]voiceHomeRow, e
 	return rows, nil
 }
 
-// resolveVoiceHome is resolveVoiceHomeFor with no owner rules (a
-// one-person install: every session is his).
-func resolveVoiceHome(configured, profile string, rows []voiceHomeRow) VoiceHome {
-	return resolveVoiceHomeFor(voicedesk.Config{}, configured, profile, rows)
-}
-
 // resolveVoiceHomeFor picks home from the configured value and the
 // profile's sessions: an exact id, an exact title (case-insensitive), a
 // unique id prefix of 6 or more. It never guesses between two titles. With

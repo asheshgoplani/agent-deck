@@ -665,17 +665,6 @@ func (sc transcriptBackgroundScan) freshShell(now time.Time, hold time.Duration)
 	return transcriptBackgroundTask{}, false
 }
 
-// awaitingAgent returns the newest pending agent that is waiting on
-// background work of its own.
-func (sc transcriptBackgroundScan) awaitingAgent() (transcriptBackgroundTask, bool) {
-	for idx := len(sc.Pending) - 1; idx >= 0; idx-- {
-		if task := sc.Pending[idx]; task.Kind == tmux.BackgroundKindAgent && task.Awaiting {
-			return task, true
-		}
-	}
-	return transcriptBackgroundTask{}, false
-}
-
 // freshAwaitingAgent returns the newest awaiting agent whose interim
 // notification is inside hold, like freshShell for a shell's launch. With
 // hold 0 (the rule before A5) any awaiting agent counts.

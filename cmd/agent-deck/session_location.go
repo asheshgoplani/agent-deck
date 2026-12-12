@@ -76,13 +76,6 @@ func isDuplicateSessionAt(instances []*session.Instance, title string, loc sessi
 	return false, nil
 }
 
-// isDuplicateSession is the local-session form of isDuplicateSessionAt, kept for
-// the callers that can only ever register on this machine. Note that a local
-// path no longer matches a remote session's placeholder.
-func isDuplicateSession(instances []*session.Instance, title, path string) (bool, *session.Instance) {
-	return isDuplicateSessionAt(instances, title, localLocation(path))
-}
-
 // generateUniqueTitleAt generates a unique title for sessions at one location.
 // If "project" already exists there, returns "project (2)", then "project (3)".
 // Comparing by location keeps the bump from firing against a remote session that
@@ -106,11 +99,6 @@ func generateUniqueTitleAt(instances []*session.Instance, baseTitle string, loc 
 
 	// Fallback: use timestamp
 	return fmt.Sprintf("%s (%d)", baseTitle, time.Now().Unix())
-}
-
-// generateUniqueTitle is the local-session form of generateUniqueTitleAt.
-func generateUniqueTitle(instances []*session.Instance, baseTitle, path string) string {
-	return generateUniqueTitleAt(instances, baseTitle, localLocation(path))
 }
 
 // addTitleDecision is what `add` decided about the requested title at the
@@ -199,19 +187,6 @@ func (d addTitleDecision) RenameWarning() string {
 	}
 	return fmt.Sprintf("Warning: a session titled %q already exists at %s; registering this one as %q instead. Pass -t to choose a title.",
 		d.RenamedFrom, d.Location.String(), d.Title)
-}
-
-// titleConflictAt returns the OTHER session holding newTitle at inst's location,
-// or nil when the rename is free. It is the guard `session set <id> title` was
-// missing (#1853): `add` and `launch` both refuse that state, so without it the
-// state `add` will not let you create was reachable in one command — and two
-// sessions sharing a title at one location are then both unaddressable by title,
-// because ResolveSession reports them as ErrCodeAmbiguous.
-//
-// The predicate lives in internal/session (session.TitleConflictAt) so the TUI
-// dialogs and the web PATCH refuse the same renames the CLI does.
-func titleConflictAt(instances []*session.Instance, inst *session.Instance, newTitle string) *session.Instance {
-	return session.TitleConflictAt(instances, inst, newTitle)
 }
 
 // checkTitleConflict is the one decision every CLI rename path makes: it

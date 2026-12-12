@@ -2757,15 +2757,6 @@ func remoteVerbReadOnly(args []string) bool {
 	return false
 }
 
-// buildAttachArgs builds the ssh argv for an interactive attach. It shares
-// sshConnOpts() with every other path so the host-key/BatchMode stance is
-// identical (#1206 regression: Attach() previously omitted BatchMode and
-// ConnectTimeout, so an unknown host key could hang on a prompt instead of
-// failing fast). "-tt" forces a remote PTY.
-func (r *SSHRunner) buildAttachArgs(sessionID string) []string {
-	return r.sshAttachArgs("session", "attach", sessionID)
-}
-
 // sshAttachArgs is the ssh argv that runs an agent-deck command on a remote PTY.
 func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 	remoteCmd := "env TERM=" + shellQuote(remoteAttachTERM()) + " " + r.buildRemoteCommand(args...)
@@ -3016,7 +3007,10 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 	if err := checkRemoteID("session id", result.ID); err != nil {
 		return "", fmt.Errorf("remote add: %w", err)
 	}
+	// The title and group come back in the queued notice and the queued
+	// row, so they are cleaned like any other remote text (remote_safe.go).
 	result.Title = termtext.CleanField(result.Title)
+	result.Group = termtext.CleanField(result.Group)
 
 	if addArgs[0] == "launch" {
 		if result.Status == string(StatusQueued) {
@@ -3061,7 +3055,7 @@ func (r *SSHRunner) CreateSessionWithOptions(ctx context.Context, opts RemoteAdd
 		Group  string `json:"group"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(startOutput), &startResult); err == nil && startResult.Status == string(StatusQueued) {
-		group := startResult.Group
+		group := termtext.CleanField(startResult.Group)
 		if group == "" {
 			group = result.Group
 		}

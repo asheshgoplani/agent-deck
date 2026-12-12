@@ -326,12 +326,6 @@ func (i *Instance) EffectiveWaitTimeout(global time.Duration) time.Duration {
 
 const toolDataWaitTimeoutKey = "wait_timeout"
 
-// WriteWaitTimeoutToToolData merges the per-session wait timeout into the
-// tool_data blob, removing the key when value is empty. Sibling keys survive.
-func WriteWaitTimeoutToToolData(td json.RawMessage, value string) json.RawMessage {
-	return writeToolDataString(td, toolDataWaitTimeoutKey, value)
-}
-
 // ReadWaitTimeoutFromToolData returns the per-session wait timeout, or ""
 // (unset) for missing, malformed or legacy rows.
 func ReadWaitTimeoutFromToolData(td json.RawMessage) string {

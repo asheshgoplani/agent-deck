@@ -66,17 +66,6 @@ func LenBucket(chars int) string {
 	return pick(bucketLabels[BucketLen], chars, 50, 200, 1000)
 }
 
-// MSBucket buckets a latency.
-func MSBucket(d time.Duration) string {
-	ms := time.Millisecond
-	return pick(bucketLabels[BucketMS], d, 50*ms, 100*ms, 250*ms, 500*ms, 1000*ms, 2000*ms, 5000*ms)
-}
-
-// RatingBucket buckets a 1-5 rating.
-func RatingBucket(r int) string {
-	return pick(bucketLabels[BucketRating], r, 3, 4)
-}
-
 // AgeBucket buckets whole local days since first seen.
 func AgeBucket(days int) string {
 	return pick(bucketLabels[BucketAge], days, 1, 2, 8, 31, 91)
@@ -89,7 +78,7 @@ func validBucket(b Bucket, v string) bool {
 // toolBits is the fixed tool bitmask order; new tools append, "other" is bit 31.
 var toolBits = []string{
 	"claude", "codex", "gemini", "opencode", "pi", "copilot", "crush", "cursor",
-	"hermes", "deepseek", "aider", "shell", "kimi",
+	"hermes", "deepseek", "aider", "shell", "kimi", "devin",
 }
 
 const otherToolBit = 31

@@ -2,6 +2,7 @@ package openpages
 
 import (
 	"bytes"
+	"fmt"
 	"html"
 	"net/url"
 	"regexp"
@@ -43,7 +44,7 @@ h1{font-size:1.75em;border-bottom:1px solid var(--line);padding-bottom:.3em}
 h2{font-size:1.4em;border-bottom:1px solid var(--line);padding-bottom:.25em}
 h3{font-size:1.2em}h4,h5,h6{font-size:1em}
 p,ul,ol,blockquote,pre,.tbl{margin:0 0 1em}
-a{color:var(--link)}
+a{color:var(--link);unicode-bidi:isolate}
 code{font:0.88em/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--code);border-radius:4px;padding:.15em .35em}
 pre{background:var(--code);border-radius:8px;padding:12px;overflow-x:auto;-webkit-overflow-scrolling:touch}
 pre code{background:none;padding:0;font-size:0.85em;white-space:pre}
@@ -367,22 +368,66 @@ func renderTable(out *bytes.Buffer, lines []string, i int) int {
 }
 
 var (
-	reCode     = regexp.MustCompile("(`+)(.+?)(`+)")
-	reImage    = regexp.MustCompile(`!\[([^\]]*)\]\(\s*<?((?:[^()\s>]|\([^()\s]*\))*)>?(?:\s+"([^"]*)")?\s*\)`)
-	reLink     = regexp.MustCompile(`\[([^\]]+)\]\(\s*<?((?:[^()\s>]|\([^()\s]*\))*)>?(?:\s+"([^"]*)")?\s*\)`)
-	reAutolink = regexp.MustCompile(`&lt;(https?://[^\s<>]+?)&gt;`)
-	reBareURL  = regexp.MustCompile(`(^|[\s(])(https?://[^\s<>()]+[^\s<>().,;:!?'"])`)
-	reStrong   = regexp.MustCompile(`(\*\*|__)([^\s*_](?:.*?[^\s])?)(\*\*|__)`)
-	reEm       = regexp.MustCompile(`(^|[^\w*])[*_]([^\s*_](?:[^*_]*?[^\s*_])?)[*_]($|[^\w*])`)
-	reStrike   = regexp.MustCompile(`~~([^~]+)~~`)
+	reCode              = regexp.MustCompile("(`+)(.+?)(`+)")
+	reImage             = regexp.MustCompile(`!\[([^\]]*)\]\(\s*<?((?:[^()\s>\x00\x01]|\([^()\s\x00\x01]*\))*)>?(?:\s+"([^"]*)")?\s*\)`)
+	reLink              = regexp.MustCompile(`\[([^\]]+)\]\(\s*<?((?:[^()\s>\x00\x01]|\([^()\s\x00\x01]*\))*)>?(?:\s+"([^"]*)")?\s*\)`)
+	reAutolink          = regexp.MustCompile(`&lt;(https?://[^\s<>\x00\x01]+?)&gt;`)
+	reBareURL           = regexp.MustCompile(`(^|[\s(])(https?://[^\s<>()\x00\x01]+[^\s<>().,;:!?'"\x00\x01])`)
+	reStrong            = regexp.MustCompile(`(\*\*|__)([^\s*_](?:.*?[^\s])?)(\*\*|__)`)
+	reEm                = regexp.MustCompile(`(^|[^\w*])[*_]([^\s*_](?:[^*_]*?[^\s*_])?)[*_]($|[^\w*])`)
+	reStrike            = regexp.MustCompile(`~~([^~]+)~~`)
+	reInlinePlaceholder = regexp.MustCompile("\x00([0-9]+)\x00|\x01([0-9]+)\x01")
 )
 
-// safeHref keeps http(s), mailto and relative targets; anything else
-// (javascript:, data:, file:) becomes "#".
-func safeHref(raw string) string {
-	// Decode entities until stable (a browser decodes "java&#x73;cript:" or
-	// "javascript&colon;" in an attribute) and drop whitespace and control
-	// characters (browsers ignore them in a scheme: "java\tscript:").
+// isBidiControlRune reports Unicode bidi formatting controls: ALM (U+061C),
+// LRM/RLM (U+200E-U+200F), embeddings/overrides (U+202A-U+202E), and
+// isolates (U+2066-U+2069).
+func isBidiControlRune(r rune) bool {
+	return r == 0x061c ||
+		r == 0x200e || r == 0x200f ||
+		(r >= 0x202a && r <= 0x202e) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+// isUnsafeLinkRune reports C0 controls (U+0000-U+001F), DEL (U+007F),
+// C1 controls (U+0080-U+009F), Unicode line/paragraph separators
+// (U+2028-U+2029), and Unicode bidi formatting controls.
+func isUnsafeLinkRune(r rune) bool {
+	return (r >= 0x0000 && r <= 0x001f) ||
+		(r >= 0x007f && r <= 0x009f) ||
+		r == 0x2028 || r == 0x2029 ||
+		isBidiControlRune(r)
+}
+
+func hasUnsafeLinkRunes(s string) bool {
+	return strings.IndexFunc(s, isUnsafeLinkRune) >= 0
+}
+
+func escapeRunesBy(s string, pred func(rune) bool) string {
+	if strings.IndexFunc(s, pred) < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 16)
+	for _, r := range s {
+		if pred(r) {
+			fmt.Fprintf(&b, `\u%04x`, r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func escapeUnsafeLinkRunes(s string) string {
+	return escapeRunesBy(s, isUnsafeLinkRune)
+}
+
+func escapeBidiRunes(s string) string {
+	return escapeRunesBy(s, isBidiControlRune)
+}
+
+func decodeEntities(raw string) string {
 	for i := 0; i < 4; i++ {
 		d := html.UnescapeString(raw)
 		if d == raw {
@@ -390,27 +435,81 @@ func safeHref(raw string) string {
 		}
 		raw = d
 	}
-	raw = strings.Map(func(r rune) rune {
-		if r <= ' ' || r == 0x7f {
+	return raw
+}
+
+// escapeLinkLabel neutralises unsafe bidi/C1/C0 runes in a link label while
+// keeping inline-code placeholders (\x00N\x00) and held image/link
+// placeholders (\x01N\x01) intact, and sanitising referenced code spans.
+func escapeLinkLabel(label string, codes, links []string) string {
+	matches := reInlinePlaceholder.FindAllStringSubmatchIndex(label, -1)
+	if len(matches) == 0 {
+		return escapeUnsafeLinkRunes(label)
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range matches {
+		b.WriteString(escapeUnsafeLinkRunes(label[last:loc[0]]))
+		if loc[2] >= 0 {
+			idx, err := strconv.Atoi(label[loc[2]:loc[3]])
+			if err == nil && idx >= 0 && idx < len(codes) {
+				codes[idx] = escapeUnsafeLinkRunes(codes[idx])
+				b.WriteString(label[loc[0]:loc[1]])
+			} else {
+				b.WriteString(escapeUnsafeLinkRunes(label[loc[0]:loc[1]]))
+			}
+		} else {
+			idx, err := strconv.Atoi(label[loc[4]:loc[5]])
+			if err == nil && idx >= 0 && idx < len(links) {
+				b.WriteString(label[loc[0]:loc[1]])
+			} else {
+				b.WriteString(escapeUnsafeLinkRunes(label[loc[0]:loc[1]]))
+			}
+		}
+		last = loc[1]
+	}
+	b.WriteString(escapeUnsafeLinkRunes(label[last:]))
+	return b.String()
+}
+
+// safeHref keeps http(s), mailto and relative targets; anything else
+// (javascript:, data:, file:, or targets with bidi/C1/C0/line-separator
+// controls) becomes "#".
+func safeHref(raw string) string {
+	// Decode entities until stable solely for scheme and unsafe-rune
+	// validation (a browser decodes "java&#x73;cript:" or "javascript&colon;"
+	// in an attribute), while returning the unmangled raw URL so query
+	// parameters like &region= or &copy= are not corrupted.
+	decoded := decodeEntities(raw)
+	if hasUnsafeLinkRunes(decoded) {
+		return "#"
+	}
+	check := strings.Map(func(r rune) rune {
+		if r == ' ' {
 			return -1
 		}
 		return r
-	}, raw)
+	}, decoded)
 	// A ':' before any '/', '?' or '#' is a scheme, parsed or not.
-	if i := strings.IndexAny(raw, ":/?#"); i >= 0 && raw[i] == ':' {
-		switch strings.ToLower(raw[:i]) {
+	if i := strings.IndexAny(check, ":/?#"); i >= 0 && check[i] == ':' {
+		switch strings.ToLower(check[:i]) {
 		case "http", "https", "mailto":
 		default:
 			return "#"
 		}
 	}
-	u, err := url.Parse(raw)
+	u, err := url.Parse(check)
 	if err != nil {
 		return "#"
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "", "http", "https", "mailto":
-		return raw
+		return strings.Map(func(r rune) rune {
+			if r == ' ' {
+				return -1
+			}
+			return r
+		}, raw)
 	}
 	return "#"
 }
@@ -436,23 +535,37 @@ func inline(s string) string {
 	s = reImage.ReplaceAllStringFunc(s, func(m string) string {
 		p := reImage.FindStringSubmatch(m)
 		src := safeHref(html.UnescapeString(p[2]))
-		return hold(`<img src="` + html.EscapeString(src) + `" alt="` + p[1] + `" loading="lazy">`)
+		alt := escapeUnsafeLinkRunes(p[1])
+		return hold(`<img src="` + html.EscapeString(src) + `" alt="` + alt + `" loading="lazy">`)
 	})
 	s = reLink.ReplaceAllStringFunc(s, func(m string) string {
 		p := reLink.FindStringSubmatch(m)
-		href := safeHref(html.UnescapeString(p[2]))
-		return hold(`<a href="` + html.EscapeString(href) + `">` + emphasis(p[1]) + `</a>`)
+		rawHref := html.UnescapeString(p[2])
+		decodedHref := decodeEntities(rawHref)
+		label := escapeLinkLabel(p[1], codes, links)
+		if hasUnsafeLinkRunes(decodedHref) {
+			return hold("[" + label + "](" + html.EscapeString(escapeUnsafeLinkRunes(decodedHref)) + ")")
+		}
+		href := safeHref(rawHref)
+		return hold(`<a href="` + html.EscapeString(href) + `">` + emphasis(label) + `</a>`)
 	})
 	s = reAutolink.ReplaceAllStringFunc(s, func(m string) string {
 		u := html.UnescapeString(reAutolink.FindStringSubmatch(m)[1])
+		if hasUnsafeLinkRunes(u) {
+			return hold(html.EscapeString("<" + escapeUnsafeLinkRunes(u) + ">"))
+		}
 		return hold(`<a href="` + html.EscapeString(u) + `">` + html.EscapeString(u) + `</a>`)
 	})
 	s = reBareURL.ReplaceAllStringFunc(s, func(m string) string {
 		p := reBareURL.FindStringSubmatch(m)
 		u := html.UnescapeString(p[2])
+		if hasUnsafeLinkRunes(u) {
+			return p[1] + hold(html.EscapeString(escapeUnsafeLinkRunes(u)))
+		}
 		return p[1] + hold(`<a href="`+html.EscapeString(u)+`">`+html.EscapeString(u)+`</a>`)
 	})
 	s = emphasis(s)
+	s = escapeBidiRunes(s)
 	for k := len(links) - 1; k >= 0; k-- {
 		s = strings.ReplaceAll(s, "\x01"+strconv.Itoa(k)+"\x01", links[k])
 	}

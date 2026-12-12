@@ -32,12 +32,8 @@ func (i *Instance) resetLimitVerdict(now time.Time) {
 	i.shownTranscriptLimit = limitVerdict{}
 }
 
-// WriteLimitVerdictResetToToolData merges the reset time into the tool_data
+// applyLimitVerdictReset merges the reset time into the tool_data
 // blob, removing the key when at is zero. Sibling keys are preserved.
-func WriteLimitVerdictResetToToolData(td json.RawMessage, at time.Time) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyLimitVerdictReset(m, at) })
-}
-
 func applyLimitVerdictReset(m toolDataFields, at time.Time) bool {
 	if at.IsZero() {
 		delete(m, toolDataLimitVerdictResetKey)

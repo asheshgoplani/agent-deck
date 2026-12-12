@@ -427,9 +427,6 @@ func (o *Observer) NoteTurnStarted() { o.ev.TurnStarted = true }
 // NoteBodyArrived records arrival established by the caller's own check.
 func (o *Observer) NoteBodyArrived() { o.ev.BodyArrived = true }
 
-// BodyArrived reports whether a new copy of the body has been observed.
-func (o *Observer) BodyArrived() bool { return o.ev.BodyArrived }
-
 // TurnStarted reports whether any positive submission signal was recorded.
 func (o *Observer) TurnStarted() bool { return o.ev.TurnStarted }
 

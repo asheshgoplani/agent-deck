@@ -120,11 +120,6 @@ func (h *Home) startWatcherReload() tea.Cmd {
 	return cmd
 }
 
-// loadSessions loads sessions from storage and initializes the pool
-func (h *Home) loadSessions() tea.Msg {
-	return h.sessionLoadCmd(nil, true)()
-}
-
 // sessionLoadCmd issues ordering without database I/O. The returned command
 // probes and reads the captured storage asynchronously, including initial loads.
 func (h *Home) sessionLoadCmd(restore *reloadState, initializePool bool) tea.Cmd {
@@ -202,7 +197,7 @@ func (h *Home) IsHeadless() bool { return h.headless }
 
 // HydrateInstancesFromStorage reloads the in-memory instances, instanceByID
 // map, and groupTree from storage. It is the headless-mode equivalent of the
-// loadSessions/loadSessionsMsg cycle that the bubbletea loop runs in TUI mode:
+// sessionLoadCmd/loadSessionsMsg cycle that the bubbletea loop runs in TUI mode:
 // without a running TUI, h.instances stays empty and every WebMutator lookup
 // fails with "session not found" while persistAllInstances ([]) trips the
 // empty-sweep guard (#1397). Safe to call repeatedly; it picks up out-of-band

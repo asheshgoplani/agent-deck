@@ -1,8 +1,10 @@
 package session
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
-	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -129,8 +131,18 @@ func (i *Instance) discoverMCPChildrenFromPaneTree() {
 		return
 	}
 
-	procTable, err := exec.Command("ps", "-eo", "pid=,ppid=,comm=").Output()
-	if err != nil || len(procTable) == 0 {
+	procTable, err := psPaneProcessTable()
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			// Loud on purpose: a skipped discovery can leave setsid MCP
+			// children behind, and the log is the only trace of why.
+			slog.Warn("pane_snapshot_probe_timeout",
+				slog.String("session", i.Title),
+				slog.String("error", err.Error()))
+		}
+		return
+	}
+	if len(procTable) == 0 {
 		return
 	}
 	childrenByParent, parseErr := parsePSParentChildMap(procTable)
@@ -168,6 +180,24 @@ func (i *Instance) discoverMCPChildrenFromPaneTree() {
 			queue = append(queue, queued{pid: child, depth: childDepth})
 		}
 	}
+}
+
+// psPaneProcessTable takes the pane-tree `ps` snapshot with a deadline.
+//
+// `ps` walks /proc, and a task in uninterruptible sleep can block that walk in
+// the kernel (a swapoff or page-in stream holding the mmap lock it needs). This
+// call sits directly in KillAndWait: measured 2026-11-30, `agent-deck session
+// remove` never returned and a SIGQUIT placed the main goroutine in exactly
+// this exec. It reuses the package's whole-table ps bound and helper; on a
+// timeout discovery is skipped, the same degradation applied when ps fails.
+func psPaneProcessTable() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), psSnapshotTimeout)
+	defer cancel()
+	out, err := boundedProcessOutput(ctx, "ps", "-eo", "pid=,ppid=,comm=")
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("%w: ps did not answer within %s", context.DeadlineExceeded, psSnapshotTimeout)
+	}
+	return out, err
 }
 
 // readPanePID returns the pane PID for this Instance's tmux session,

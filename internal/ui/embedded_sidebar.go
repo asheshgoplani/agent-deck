@@ -144,22 +144,14 @@ func (h *Home) sidebarRowLines() int {
 	return sidebarDensityRowLines(h.sidebarDensity)
 }
 
-func (h *Home) sidebarItemRenderHeightAtWidth(item session.Item, width int) int {
-	return h.sidebarItemRenderHeightAtWidthLines(item, width, h.sidebarRowLines())
-}
-
-// sidebarItemRenderHeightAtWidthLines is sidebarItemRenderHeightAtWidth for a
-// caller that walks many rows: resolve the density once (under "auto" that is
+// sidebarItemRenderHeightAtWidthLines is the sidebar row height at width for
+// a caller that walks many rows: resolve the density once (under "auto" that is
 // a pass over the whole list) and hand it in, instead of once per row.
 func (h *Home) sidebarItemRenderHeightAtWidthLines(item session.Item, width, rowLines int) int {
 	if !h.embeddedLayout {
 		return 1
 	}
 	return sidebarItemRenderHeightAtWidthDensity(item, width, rowLines)
-}
-
-func (h *Home) sidebarItemsHeight(items []session.Item, start, end, width int) int {
-	return h.sidebarItemsHeightWithLines(items, start, end, width, h.sidebarRowLines())
 }
 
 // sidebarItemsHeightWithLines lets a caller that measures repeatedly (the

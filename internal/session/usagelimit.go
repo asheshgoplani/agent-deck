@@ -353,27 +353,6 @@ func (r transcriptRecord) after(t time.Time) bool {
 	return ts.After(t)
 }
 
-// latestAssistantTurnIsRateLimited reports whether the MOST RECENT
-// main-conversation assistant turn at path is a believed limit or block
-// rejection of any kind, plus whether a verdict could be formed at all. It is
-// latestAssistantTurnLimit with the kind collapsed to a bool.
-func latestAssistantTurnIsRateLimited(path string, now time.Time) (limited bool, ok bool) {
-	v, ok := latestAssistantTurnLimit(path, now)
-	return v.Kind != SubstateNone, ok
-}
-
-// latestAssistantTurnLimit reports what the MOST RECENT main-conversation
-// assistant turn at path says about a limit — usage-limit, model-limit or
-// account-blocked with its detail, each only while recent enough to still be
-// believed — plus whether a verdict could be formed at all.
-//
-// ok is false when no assistant turn was found within the escalation bound.
-// Callers must treat that as "unknown", never as "fine" — silence being mistaken
-// for health is the failure this whole detector exists to stop.
-func latestAssistantTurnLimit(path string, now time.Time) (verdict limitVerdict, ok bool) {
-	return latestAssistantTurnLimitSince(path, now, time.Time{})
-}
-
 // latestAssistantTurnLimitSince is latestAssistantTurnLimit that also ignores
 // a rejection stamped at or before resetAt (the session's last account/model
 // switch, limit_verdict_reset.go): such a record is about the old account or

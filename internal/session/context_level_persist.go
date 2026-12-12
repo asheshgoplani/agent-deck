@@ -13,13 +13,6 @@ import "encoding/json"
 
 const toolDataContextLevelKey = "context_level"
 
-// WriteContextLevelToToolData merges the per-session context-level override
-// into the given tool_data blob, removing the key when level is empty.
-// Sibling keys are preserved.
-func WriteContextLevelToToolData(td json.RawMessage, level string) json.RawMessage {
-	return writeToolDataString(td, toolDataContextLevelKey, level)
-}
-
 // ReadContextLevelFromToolData extracts the per-session context-level
 // override from the blob. Returns "" (unset/inherit) for missing,
 // malformed, or legacy rows.

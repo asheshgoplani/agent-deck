@@ -22,11 +22,7 @@ type costDashboard struct {
 	projected int64
 }
 
-func newCostDashboard(store *costs.Store, width, height int) costDashboard {
-	return newCostDashboardPriced(store, nil, width, height)
-}
-
-// newCostDashboardPriced is newCostDashboard with the pricer that tells
+// newCostDashboardPriced builds the cost dashboard with the pricer that tells
 // which models have no known price (nil: a model with tokens but no stored
 // cost is taken as unpriced).
 func newCostDashboardPriced(store *costs.Store, pricer *costs.Pricer, width, height int) costDashboard {

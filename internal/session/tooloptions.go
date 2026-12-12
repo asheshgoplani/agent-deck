@@ -499,20 +499,6 @@ func (o *CopilotOptions) ToArgs() []string {
 	return args
 }
 
-// NewCopilotOptions creates CopilotOptions with defaults from config
-func NewCopilotOptions(config *UserConfig) *CopilotOptions {
-	opts := &CopilotOptions{SessionMode: "new"}
-	if config != nil {
-		if config.Copilot.DefaultModel != "" {
-			opts.Model = config.Copilot.DefaultModel
-		}
-		if config.Copilot.AllowAll {
-			opts.AllowAll = true
-		}
-	}
-	return opts
-}
-
 // UnmarshalCopilotOptions deserializes CopilotOptions from JSON wrapper
 func UnmarshalCopilotOptions(data json.RawMessage) (*CopilotOptions, error) {
 	if len(data) == 0 {
@@ -572,16 +558,6 @@ func (o *CrushOptions) ToArgs() []string {
 	return args
 }
 
-// NewCrushOptions creates CrushOptions with defaults from global config.
-func NewCrushOptions(config *UserConfig) *CrushOptions {
-	opts := &CrushOptions{}
-	if config != nil && config.Crush.YoloMode {
-		yolo := true
-		opts.YoloMode = &yolo
-	}
-	return opts
-}
-
 // UnmarshalCrushOptions deserializes CrushOptions from JSON wrapper.
 func UnmarshalCrushOptions(data json.RawMessage) (*CrushOptions, error) {
 	if len(data) == 0 {
@@ -628,16 +604,6 @@ func (o *MuseOptions) ToArgs() []string {
 		args = append(args, "--yolo")
 	}
 	return args
-}
-
-// NewMuseOptions creates MuseOptions with defaults from global config.
-func NewMuseOptions(config *UserConfig) *MuseOptions {
-	opts := &MuseOptions{}
-	if config != nil && config.Muse.YoloMode {
-		yolo := true
-		opts.YoloMode = &yolo
-	}
-	return opts
 }
 
 // UnmarshalMuseOptions deserializes MuseOptions from JSON wrapper.

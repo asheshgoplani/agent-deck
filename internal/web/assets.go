@@ -25,25 +25,6 @@ type Assets struct {
 	devMode  bool
 }
 
-// LoadAssets reads a manifest file from a filesystem path and returns
-// an Assets instance. A missing manifest is NOT an error — the returned
-// instance operates in dev mode (fallback to /static/<logical>). The
-// AGENTDECK_WEB_BUNDLE=0 env var forces dev mode even if the manifest
-// is present, which is the rollback lever.
-func LoadAssets(manifestPath string) (*Assets, error) {
-	if os.Getenv("AGENTDECK_WEB_BUNDLE") == "0" {
-		return newDevAssets(), nil
-	}
-	data, err := os.ReadFile(manifestPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return newDevAssets(), nil
-		}
-		return nil, err
-	}
-	return loadAssetsFromBytes(data)
-}
-
 // LoadAssetsFromFS reads a manifest from an io/fs.FS (e.g. the server's
 // embed.FS). Used by the server at startup so the manifest can travel
 // inside the binary. Missing file → dev mode.

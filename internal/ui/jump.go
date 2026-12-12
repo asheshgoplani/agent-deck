@@ -144,20 +144,6 @@ func replaceVisibleRange(s string, start, n int, replacement string) string {
 	return s[:startByte] + replacement + s[endByte:]
 }
 
-// findNameOffset returns the visible character offset where 'name' starts in the
-// ANSI-stripped version of s. Returns 0 if not found.
-func findNameOffset(s string, name string) int {
-	if name == "" {
-		return 0
-	}
-	stripped := stripAnsi(s)
-	idx := strings.Index(stripped, name)
-	if idx < 0 {
-		return 0
-	}
-	return utf8.RuneCountInString(stripped[:idx])
-}
-
 // jumpTargetIdentities lists, in hint order, the rows the jump hints point
 // at: every row except dividers, as selectableItemIndices counts them.
 func jumpTargetIdentities(items []session.Item) []selectedItemIdentity {

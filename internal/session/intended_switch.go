@@ -81,12 +81,8 @@ func (i *Instance) ActiveIntendedSwitchJSON(now time.Time) *IntendedSwitchJSON {
 	}
 }
 
-// WriteIntendedSwitchToToolData merges the record into the tool_data blob,
+// applyIntendedSwitch merges the record into the tool_data blob,
 // removing the key when rec is nil. Sibling keys are preserved.
-func WriteIntendedSwitchToToolData(td json.RawMessage, rec *IntendedSwitch) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyIntendedSwitch(m, rec) })
-}
-
 func applyIntendedSwitch(m toolDataFields, rec *IntendedSwitch) bool {
 	if rec == nil {
 		delete(m, toolDataIntendedSwitchKey)
