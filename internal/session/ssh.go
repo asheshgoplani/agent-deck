@@ -2757,15 +2757,6 @@ func remoteVerbReadOnly(args []string) bool {
 	return false
 }
 
-// buildAttachArgs builds the ssh argv for an interactive attach. It shares
-// sshConnOpts() with every other path so the host-key/BatchMode stance is
-// identical (#1206 regression: Attach() previously omitted BatchMode and
-// ConnectTimeout, so an unknown host key could hang on a prompt instead of
-// failing fast). "-tt" forces a remote PTY.
-func (r *SSHRunner) buildAttachArgs(sessionID string) []string {
-	return r.sshAttachArgs("session", "attach", sessionID)
-}
-
 // sshAttachArgs is the ssh argv that runs an agent-deck command on a remote PTY.
 func (r *SSHRunner) sshAttachArgs(args ...string) []string {
 	remoteCmd := "env TERM=" + shellQuote(remoteAttachTERM()) + " " + r.buildRemoteCommand(args...)

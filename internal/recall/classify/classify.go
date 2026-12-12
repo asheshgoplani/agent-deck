@@ -104,27 +104,6 @@ func IsInterrupt(text string) bool {
 	return strings.HasPrefix(strings.TrimSpace(text), rules.InterruptMarker)
 }
 
-// SkillName mirrors distill.py's extract_skill_name: the last path segment
-// on the marker's line, or "" when the text is not a skill load.
-func SkillName(text string) string {
-	_, after, ok := strings.Cut(text, SkillLoadMarker)
-	if !ok {
-		return ""
-	}
-	line, _, _ := strings.Cut(strings.TrimSpace(after), "\n")
-	line = strings.TrimRight(strings.TrimSpace(line), "/")
-	if line == "" {
-		return "unknown"
-	}
-	if i := strings.LastIndexByte(line, '/'); i >= 0 {
-		line = line[i+1:]
-	}
-	if line == "" {
-		return "unknown"
-	}
-	return line
-}
-
 // Countable reports whether a class counts as a conversational turn
 // (session.turns): a human prompt, not harness plumbing.
 func Countable(c Class) bool {

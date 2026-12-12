@@ -193,29 +193,45 @@ func RefreshPaneInfoCache() {
 	// Package-level probe: routes through tmuxExecContext + DefaultSocketName()
 	// so installations with [tmux].socket_name set see their isolated server
 	// (#687 follow-up, v1.7.55).
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	// pane_title is free-text (apps set it via OSC) so it goes LAST; every
-	// other field is a sanitized name, integer, or 0/1 flag that cannot
-	// contain tmuxFieldSep. See tmuxFieldSep for why TAB is unusable here.
-	cmd := tmuxExecContext(ctx, DefaultSocketName(),
-		"list-panes", "-a", "-F",
-		tmuxFmt("#{session_name}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}"))
-	output, err := commandOutput(cmd)
-	if err != nil {
+	// PrefetchInventory may already have listed it.
+	listing, prefetched := takeInventory(DefaultSocketName(), inventoryPanes)
+	if !prefetched {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := tmuxExecContext(ctx, DefaultSocketName(), "list-panes", "-a", "-F", listPanesFormat)
+		listing.out, listing.err = commandOutput(cmd)
+		listing.at = time.Now()
+	} else {
+		// A cache already published from a newer listing keeps its answer,
+		// as in RefreshSessionCache.
+		paneCacheMu.RLock()
+		newer := paneCacheTime.After(listing.at)
+		paneCacheMu.RUnlock()
+		if newer {
+			return
+		}
+	}
+	if err := listing.err; err != nil {
 		statusLog.Debug("pane_cache_refresh_failed", "error", err)
 		return
 	}
 
-	newCache, windowTools := parseListPanesOutput(string(output))
+	newCache, windowTools := parseListPanesOutput(string(listing.out))
 
+	// Stamped with the time tmux answered, as RefreshSessionCache does.
 	paneCacheMu.Lock()
 	paneCacheData = newCache
-	paneCacheTime = time.Now()
+	paneCacheTime = listing.at
 	paneCacheMu.Unlock()
 
 	updateWindowToolCache(windowTools)
 }
+
+// listPanesFormat is the `list-panes -a` format parseListPanesOutput reads.
+// pane_title is free-text (apps set it via OSC) so it goes LAST; every other
+// field is a sanitized name, integer, or 0/1 flag that cannot contain
+// tmuxFieldSep. See tmuxFieldSep for why TAB is unusable here.
+var listPanesFormat = tmuxFmt("#{session_name}", "#{pane_current_command}", "#{pane_dead}", "#{window_index}", "#{pane_index}", "#{pane_title}")
 
 // invalidateSessionAndPaneCaches clears the session, pane, window-tool, and
 // per-socket caches together so a failed refresh never leaves stale pane or
@@ -573,32 +589,6 @@ func AnalyzePaneTitle(title, _ string) TitleState {
 	}
 
 	return TitleStateUnknown
-}
-
-// CleanPaneTitle strips spinner/done-marker characters from a tmux pane title
-// and returns the task description. Returns "" for empty or generic tool titles
-// ("Claude Code", "Gemini CLI", "Codex CLI").
-//
-// This is the canonical implementation shared by internal/ui (TUI) and
-// internal/web (web server). Both packages import internal/tmux, so placing
-// the logic here avoids a circular dependency.
-func CleanPaneTitle(title string) string {
-	if title == "" {
-		return ""
-	}
-	// Strip known spinner/done-marker runes (·✳✽✶✻✢ and braille ⠋⠙⠹…).
-	cleaned := StripSpinnerRunes(title)
-	// Also strip any remaining Braille characters (U+2800-28FF) that Claude Code
-	// may use as spinner frames beyond the canonical set.
-	cleaned = strings.TrimLeftFunc(cleaned, func(r rune) bool {
-		return r >= 0x2800 && r <= 0x28FF
-	})
-	cleaned = strings.TrimSpace(cleaned)
-	switch cleaned {
-	case "", "Claude Code", "Gemini CLI", "Codex CLI":
-		return ""
-	}
-	return cleaned
 }
 
 // containsBrailleChar returns true if the string contains any Unicode Braille

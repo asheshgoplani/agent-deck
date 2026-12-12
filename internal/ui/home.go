@@ -32,6 +32,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/menudata"
 	"github.com/asheshgoplani/agent-deck/internal/optiming"
 	"github.com/asheshgoplani/agent-deck/internal/provider"
+	"github.com/asheshgoplani/agent-deck/internal/remotechat"
 	"github.com/asheshgoplani/agent-deck/internal/reportloop"
 	"github.com/asheshgoplani/agent-deck/internal/safego"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -257,7 +258,7 @@ type Home struct {
 
 	// headless is true when running `web --no-tui`: no bubbletea loop ever
 	// boots, so the in-memory instances/groupTree are never populated by the
-	// TUI's loadSessions cycle. The WebMutator hydrates them from storage on
+	// TUI's session load cycle (sessionLoadCmd). The WebMutator hydrates them from storage on
 	// each mutation instead (#1397). In live-TUI mode this stays false and the
 	// bubbletea loop owns this state.
 	headless bool
@@ -304,6 +305,8 @@ type Home struct {
 	agentsPanel          *AgentsPanel          // Agents tab: adopted agents, grouped by machine
 	deadLetterPanel      *DeadLetterPanel      // Inspect, retry, and explicitly purge delivery failures
 	todosPanel           *TodosPanel           // The owner's to-do list (hotkeyTodos)
+	remoteChatView       *RemoteChatView       // Chat mode for a remote session (hotkeyRemoteChat, #3404)
+	remoteChat           remoteChatState       // Chat engines and their lifecycle (home_remote_chat.go)
 	triggersPanel        *TriggersPanel        // What wakes which session (#2702); read-only in P1
 	// Triggers read model (triggers_live.go). A background tick reads the
 	// state DB's triggers_rev stamp and reloads only when it moved; the
@@ -1240,6 +1243,11 @@ type Home struct {
 	welcomeImportKnown bool
 	// onboardingCmds are queued by the overlay and handed out by Update.
 	onboardingCmds []tea.Cmd
+
+	// Chat mode test seams (home_remote_chat.go): a nil dial is
+	// dialRemoteChat; zero options are the engine defaults.
+	remoteChatDial       remoteChatDialer
+	remoteChatEngineOpts remotechat.EngineOptions
 }
 
 // reloadState preserves UI state during storage reload
@@ -2358,6 +2366,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 		h.todosPanel.HandleResult(msg)
 		return h, nil
 
+	case remoteChatTickMsg:
+		return h, h.remoteChatView.HandleTick(msg)
+
 	case askPollMsg, askSeenMsg, askDeliveredMsg, askCancelledMsg, askTickMsg, askCloseMsg:
 		return h, h.askDialog.HandleMsg(msg, func() bool { return h.canShowAsk(time.Now()) })
 
@@ -2389,6 +2400,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.deadLetterPanel.SetSize(msg.Width, msg.Height)
 		}
 		h.todosPanel.SetSize(msg.Width, msg.Height)
+		h.remoteChatView.SetSize(msg.Width, msg.Height)
 		if h.triggersPanel != nil {
 			h.triggersPanel.SetSize(msg.Width, msg.Height)
 		}
@@ -4074,7 +4086,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		h.remoteSessionsMu.Unlock()
-		h.rebuildFlatItems()
+		h.rebuildFlatItemsKeepingSelection()
 		h.setNotice("moved to '%s' on %s%s", msg.groupPath, msg.remoteName, h.remoteActionTook(msg.remoteName, "move", msg.sessionID))
 		return h, nil
 
@@ -4227,15 +4239,18 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case feedbackSentMsg:
 		// Route the result into the dialog so stepSent renders success or an explicit
-		// error line (v1.7.37, #679 TUI follow-up). Auto-dismiss still fires via timer.
+		// error line (v1.7.37, #679 TUI follow-up).
+		// OnSent returns the close timer: the dialog stays up until the
+		// result is shown.
 		if h.feedbackDialog != nil {
-			h.feedbackDialog.OnSent(msg)
+			return h, h.feedbackDialog.OnSent(msg)
 		}
 		return h, nil
 
 	case feedbackDismissMsg:
-		// Auto-dismiss timer fired after stepSent confirmation.
-		if h.feedbackDialog != nil && h.feedbackDialog.IsVisible() {
+		// Close timer fired: only one from the dialog's current opening
+		// may close it.
+		if h.feedbackDialog != nil && h.feedbackDialog.DismissGen(msg.gen) {
 			h.feedbackDialog.Hide()
 		}
 		return h, nil
@@ -4339,7 +4354,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			theme = "dark"
 		}
 		// Update COLORFGBG in our process environment so that all downstream
-		// code (ResolveTheme, ThemeColorFGBG, themeEnvExport, currentTmuxThemeStyle)
+		// code (ResolveTheme, ThemeColorFGBG, themeEnvExport, tmux window styles)
 		// sees the correct theme. Without this, the stale COLORFGBG inherited
 		// from the parent terminal at launch time takes precedence over the OS
 		// dark mode change, causing sessions to stay in the wrong color scheme.
@@ -5307,6 +5322,9 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			h.todosPanel, cmd = h.todosPanel.Update(msg)
 			return h, cmd
 		}
+		if h.remoteChatView.IsVisible() {
+			return h.handleRemoteChatKey(msg)
+		}
 		if h.agentsPanel.IsVisible() {
 			var cmd tea.Cmd
 			h.agentsPanel, cmd = h.agentsPanel.Update(msg)
@@ -5611,6 +5629,16 @@ func (h *Home) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case tea.MouseButtonLeft:
 		if msg.Action != tea.MouseActionPress {
 			return h, nil
+		}
+
+		// Left-click inside the preview pane attaches to the currently selected
+		// session (same attach action as Enter on a session/window/remote row),
+		// leaving the cursor and keyboard path unchanged. Blocked while a
+		// session-reference pick is active (where Enter drops the reference).
+		if !h.embeddedMode && !h.insertMode && !h.sessionRefPicking() && h.isInPreviewPane(msg.X, msg.Y) {
+			h.lastUserInputTime = time.Now()
+			h.lastClickIndex = -1
+			return h, h.attachSelectedItem()
 		}
 
 		// Check if click is in the session list panel
@@ -6022,35 +6050,7 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		if h.cursor < len(h.flatItems) {
 			item := h.flatItems[h.cursor]
-			if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
-				// Shared with `session focus --remote --attach` (#2704).
-				return h, h.openRemoteSessionRow(item.RemoteName, item.RemoteSession)
-			}
-			if !h.embeddedLayout && (item.Type == session.ItemTypeSession || item.Type == session.ItemTypeWindow || item.Type == session.ItemTypeRemoteSession) {
-				return h, h.attachSelectedLegacy()
-			}
-			if item.Type == session.ItemTypeSession && item.Session != nil {
-				if h.sessionExistsForUI(item.Session) {
-					// Pane dead (process exited) — restart instead of attaching to dead pane.
-					tmuxSess := item.Session.GetTmuxSession()
-					if tmuxSess != nil && tmuxSess.IsPaneDead() {
-						if !h.hasActiveAnimation(item.Session.ID) {
-							h.resumingSessions[item.Session.ID] = time.Now()
-							return h, h.restartSession(item.Session)
-						}
-						return h, nil
-					}
-					if h.enterEmbeddedMode() {
-						return h, h.startEmbeddedModeCmd()
-					}
-					return h, nil
-				}
-				// Session exited (tmux session gone) — auto-restart it.
-				if !h.hasActiveAnimation(item.Session.ID) {
-					h.resumingSessions[item.Session.ID] = time.Now()
-					return h, h.restartSession(item.Session)
-				}
-			} else if item.Type == session.ItemTypeGroup {
+			if item.Type == session.ItemTypeGroup {
 				// Toggle group on enter
 				groupPath := item.Path
 				h.groupTree.ToggleGroup(groupPath)
@@ -6063,16 +6063,15 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				h.saveGroupState()
 				h.noteGroupToggled(groupPath)
-			} else if item.Type == session.ItemTypeRemoteGroup {
+				return h, nil
+			}
+			if item.Type == session.ItemTypeRemoteGroup {
 				// Enter on a remote header folds it, mirroring local groups.
 				// There is nothing to attach to on a header row.
 				h.toggleRemoteGroup(item.RemoteName, item.Path)
-			} else if item.Type == session.ItemTypeWindow {
-				parentInst := h.getInstanceByID(item.WindowSessionID)
-				if parentInst != nil && h.sessionExistsForUI(parentInst) && h.enterEmbeddedMode() {
-					return h, h.startEmbeddedModeCmd()
-				}
+				return h, nil
 			}
+			return h, h.attachSelectedItem()
 		}
 		return h, nil
 
@@ -6653,6 +6652,16 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		h.todosPanel.SetSize(h.width, h.height)
 		h.todosPanel.SetCloseKey(h.actionKey(hotkeyTodos))
 		return h, h.todosPanel.Show()
+
+	case defaultHotkeyBindings[hotkeyRemoteChat]:
+		// Chat mode (#3404) on a remote session row; Enter stays Terminal.
+		if h.cursor < len(h.flatItems) {
+			if item := h.flatItems[h.cursor]; item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
+				return h, h.openRemoteChat(item.RemoteName, item.RemoteSession)
+			}
+		}
+		h.setNotice("Chat mode is for remote sessions: select one under remotes/")
+		return h, nil
 
 	case defaultHotkeyBindings[hotkeySessionRef]:
 		// Pick the selected session as a reference source (ASK-111); the
@@ -7503,6 +7512,55 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return h, nil
 }
 
+// attachSelectedItem attaches to (or focuses in embedded mode) the currently
+// selected session, window, or remote session row. Non-attachable rows
+// (groups, remote groups, dividers) are a no-op and return nil.
+func (h *Home) attachSelectedItem() tea.Cmd {
+	if h.cursor < 0 || h.cursor >= len(h.flatItems) {
+		return nil
+	}
+	item := h.flatItems[h.cursor]
+	if item.Type == session.ItemTypeRemoteSession && item.RemoteSession != nil {
+		// Shared with `session focus --remote --attach` (#2704).
+		return h.openRemoteSessionRow(item.RemoteName, item.RemoteSession)
+	}
+	if !h.embeddedLayout && (item.Type == session.ItemTypeSession || item.Type == session.ItemTypeWindow || item.Type == session.ItemTypeRemoteSession) {
+		return h.attachSelectedLegacy()
+	}
+	switch item.Type {
+	case session.ItemTypeSession:
+		if item.Session == nil {
+			return nil
+		}
+		if h.sessionExistsForUI(item.Session) {
+			// Pane dead (process exited) — restart instead of attaching to dead pane.
+			tmuxSess := item.Session.GetTmuxSession()
+			if tmuxSess != nil && tmuxSess.IsPaneDead() {
+				if !h.hasActiveAnimation(item.Session.ID) {
+					h.resumingSessions[item.Session.ID] = time.Now()
+					return h.restartSession(item.Session)
+				}
+				return nil
+			}
+			if h.enterEmbeddedMode() {
+				return h.startEmbeddedModeCmd()
+			}
+			return nil
+		}
+		// Session exited (tmux session gone) — auto-restart it.
+		if !h.hasActiveAnimation(item.Session.ID) {
+			h.resumingSessions[item.Session.ID] = time.Now()
+			return h.restartSession(item.Session)
+		}
+	case session.ItemTypeWindow:
+		parentInst := h.getInstanceByID(item.WindowSessionID)
+		if parentInst != nil && h.sessionExistsForUI(parentInst) && h.enterEmbeddedMode() {
+			return h.startEmbeddedModeCmd()
+		}
+	}
+	return nil
+}
+
 func (h *Home) attachSelectedLegacy() tea.Cmd {
 	// Keys typed while the checks below run belong to the pane (see holdInputForExec).
 	defer holdInputForExec()()
@@ -7542,12 +7600,7 @@ func (h *Home) attachSelectedLegacy() tea.Cmd {
 		tmuxSess.EnsureConfigured()
 		parentInst.SyncSessionIDsToTmux()
 		parentInst.MarkAccessed()
-		if parentInst.GetStatusThreadSafe() == session.StatusWaiting {
-			parentInst.AcknowledgeVisit()
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(parentInst.ID, true)
-			}
-		}
+		acknowledgeWaitingVisit(parentInst)
 		h.isAttaching.Store(true)
 		return execHoldingInput(attachWindowCmd{
 			session:     tmuxSess,
@@ -7598,6 +7651,9 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 	// Deletes still on the undo stack can no longer be undone once the TUI
 	// exits: take them here, on the Update goroutine, and sweep them below.
 	finalDeletes := undoEntryIDs(h.takeUndoStack())
+	// The open Chat view's unsaved composer text, read here on the Update
+	// goroutine and written below.
+	saveChatDraft := h.remoteChatShutdownDraft()
 	return func() tea.Msg {
 		if len(finalDeletes) > 0 {
 			runBounded(5*time.Second, func() { finalizeRemovedSessions(h.storage, "delete", finalDeletes) })
@@ -7691,6 +7747,12 @@ func (h *Home) performFinalShutdown(shutdownPool bool) tea.Cmd {
 		// The remote snapshot is written on a 30 s debounce; quit writes
 		// whatever is pending so the next start renders the fleet as last seen.
 		h.flushRemoteSessionsCache(true)
+		// Chat mode (#3404): keep the draft, then stop and join every chat
+		// engine before the remote channels they read through close.
+		if saveChatDraft != nil {
+			saveChatDraft()
+		}
+		h.closeRemoteChats()
 		// End every remote agent now rather than leaving it to sshd's
 		// keepalive: no ssh child outlives the TUI.
 		session.CloseRemoteChannels()
@@ -8101,12 +8163,9 @@ func (h *Home) attachSession(inst *session.Instance) tea.Cmd {
 	// - GREEN (running) sessions stay green when attached/detached
 	// - YELLOW (waiting) sessions turn gray when user looks at them
 	// - Detach just lets polling take over naturally
-	if inst.GetStatusThreadSafe() == session.StatusWaiting {
-		inst.AcknowledgeVisit()
-		// Persist ack to SQLite so other instances see it
-		if db := statedb.GetGlobal(); db != nil {
-			_ = db.SetAcknowledged(inst.ID, true)
-		}
+	// acknowledgeWaitingVisit persists the ack to SQLite so other instances
+	// see it; the web visit (#3472) goes through the same helper.
+	if acknowledgeWaitingVisit(inst) {
 		statusLog.Debug("acknowledged_on_attach", slog.String("title", inst.Title))
 	}
 
@@ -8552,15 +8611,22 @@ func (h *Home) attachRemoteSessionWithShell(remoteName, sessionID, shellMode str
 		}
 	}
 	h.isAttaching.Store(true)
+	// Chat messages to this session wait while it is attached here, so
+	// none is typed into the pane under the user's hands (#3404).
+	h.pauseRemoteChatForAttach(remoteName, sessionID)
 	return execHoldingInput(remoteAttachCmd{
 		runner:    runner,
 		sessionID: sessionID,
 		shellMode: shellMode,
 		// Clear the flag inside Run() (#1753) — see attachCmd.onExit. The
 		// callback clear below is only the belt for the never-ran path.
-		onExit: func() { h.isAttaching.Store(false) },
+		onExit: func() {
+			h.isAttaching.Store(false)
+			h.endRemoteChatAttachPause()
+		},
 	}, func(err error) tea.Msg {
 		h.isAttaching.Store(false)
+		h.endRemoteChatAttachPause()
 		if err != nil {
 			// An unreachable host or a session the remote refuses to attach
 			// used to flash the screen and say nothing.
@@ -8781,7 +8847,7 @@ func (h *Home) renderSessionItem(
 	titleStyle := rowTitleStyle(instStatus)
 
 	// Issue #391: per-session color tint. When the user has set
-	// Instance.Color (validated CLI-side in isValidSessionColor), override
+	// Instance.Color (validated CLI-side by session.IsValidSessionColor), override
 	// the title foreground with that color. Bold/underline from the
 	// status-based style above is preserved — only the hue changes, so
 	// colorblind accessibility via weight still works. Empty Color is the

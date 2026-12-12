@@ -9,8 +9,9 @@ import { EmptyStateDashboard } from './EmptyStateDashboard.js'
 import { terminalKeymap } from './terminalKeys.js'
 import { createPasteHandler } from './terminalPaste.js'
 import { installTerminalTouch } from './terminalTouch.js'
+import { fitPreservingScroll } from './terminalFit.js'
 import { registerOsc52Handler, trackTerminalGestures } from './terminalClipboard.js'
-import { createTerminalLinkHandler, installModifierClickLinks } from './terminalLinks.js'
+import { createTerminalLinkHandler, createPlainUrlLinkProvider, installModifierClickLinks } from './terminalLinks.js'
 import { observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted } from './terminalReconnect.js'
 
 // xterm and its addons are ~145 KB gzipped and only needed once a session is
@@ -196,7 +197,7 @@ export function TerminalPanel() {
     }
 
     if (container.offsetWidth && container.offsetHeight) {
-      fitAddon.fit()
+      fitPreservingScroll(terminal, fitAddon)
     }
 
     // PERF-E: single AbortController for every listener registered in this
@@ -248,7 +249,7 @@ export function TerminalPanel() {
       clearTimeout(resizeTimer)
       resizeTimer = setTimeout(() => {
         if (!container.offsetWidth || !container.offsetHeight) return
-        fitAddon.fit()
+        fitPreservingScroll(terminal, fitAddon)
         const { cols, rows } = terminal
         if (cols >= 10 && rows >= 3 && ctx.ws && ctx.ws.readyState === WebSocket.OPEN && ctx.terminalAttached) {
           ctx.ws.send(JSON.stringify({ type: 'resize', cols, rows }))
@@ -270,6 +271,11 @@ export function TerminalPanel() {
     window.addEventListener('resize', () => scheduleFitAndResize(120), {
       signal: controller.signal,
     })
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => scheduleFitAndResize(90), {
+        signal: controller.signal,
+      })
+    }
 
     // Touch: one-finger drag scrolls, one-finger tap focuses so the phone
     // keyboard opens (#2680; tap-to-focus idea from #2765). Read-only
@@ -280,6 +286,11 @@ export function TerminalPanel() {
       isReadOnly: () => readOnlySignal.value,
       controller,
     })
+
+    // Issue #3475: plain-text http(s) and file:// URLs are links too, opened
+    // through the same handler and policy as OSC 8 links. terminal.dispose()
+    // drops the provider with the terminal.
+    terminal.registerLinkProvider(createPlainUrlLinkProvider(terminal, linkHandler))
 
     // Issue #2675: Cmd-click (Ctrl-click off macOS) opens the hovered link even
     // when the app captures the mouse (tmux `mouse on`, Claude Code), where a

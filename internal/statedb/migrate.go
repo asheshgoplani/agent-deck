@@ -359,6 +359,36 @@ func UnmarshalToolData(data json.RawMessage) (
 	if err := json.Unmarshal(data, &td); err != nil {
 		return
 	}
+	return td.Fields()
+}
+
+// ToolDataBlob is the typed tool_data schema. It is exported so a caller that
+// reads more keys than this schema holds can embed it in its own struct and
+// decode a row's blob once (session's rowToolData) instead of once here and
+// again per extra key.
+type ToolDataBlob = toolDataBlob
+
+// Fields returns the decoded blob's values exactly as UnmarshalToolData
+// returns them for the blob it was decoded from.
+func (td *toolDataBlob) Fields() (
+	claudeSessionID string, claudeDetectedAt time.Time,
+	geminiSessionID string, geminiDetectedAt time.Time,
+	geminiYoloMode *bool, geminiModel string,
+	openCodeSessionID string, openCodeDetectedAt time.Time,
+	codexSessionID string, codexDetectedAt time.Time,
+	latestPrompt string, notes string, loadedMCPNames []string,
+	toolOptionsJSON json.RawMessage,
+	sandboxJSON json.RawMessage, sandboxContainer string,
+	sshHost string, sshRemotePath string,
+	multiRepoEnabled bool, additionalPaths []string,
+	multiRepoTempDir string, multiRepoWorktrees []MultiRepoWorktreeData,
+	channels []string,
+	extraArgs []string,
+	plugins []string,
+	pluginChannelLinkDisabled bool,
+	autoLinkedChannels []string,
+	color string,
+) {
 	color = td.Color
 	claudeSessionID = td.ClaudeSessionID
 	if td.ClaudeDetectedAt > 0 {

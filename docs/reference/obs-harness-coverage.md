@@ -39,9 +39,9 @@ table to paste between the markers.
 | `gemini` | exact | exact | transcript | transcript | exact | transcript | transcript |
 | `hermes` | exact | exact | transcript | transcript | exact | none | none |
 | `pi` | exact | exact | transcript | transcript | exact | transcript | transcript |
-| `opencode` | sse | sse | transcript | transcript | sse | none | none |
+| `opencode` | sse | sse | transcript | transcript | sse | transcript | transcript |
 | `antigravity` | exact | exact | none | none | exact | none | none |
-| `kimi` | exact | exact | none | none | exact | none | none |
+| `kimi` | exact | exact | transcript | transcript | exact | none | none |
 | `cursor` | exact | exact | none | none | exact | none | none |
 | `copilot` | pane | pane | none | none | pane | none | none |
 | `devin` | pane | pane | none | none | pane | none | none |
@@ -62,14 +62,40 @@ Notes:
 
 - Hermes and Pi cost depends on the provider: it is priced when the model is in the
   price table; otherwise the session shows tokens only and cost `n/a`.
-- Antigravity, Kimi, Cursor, Copilot, Devin and the other built-ins have no usage reader yet, so
-  tokens and cost are `n/a`.
-- Links and error kinds come from the transcript scan (`internal/obs/links`), which reads
-  Claude, Codex, Gemini and Pi transcripts. No hook agent-deck installs carries an error
-  kind, and the pane shows an error status at most, never a kind or count, so every other
-  harness shows errors as `n/a`. Hermes keeps its messages in its own SQLite store and
-  OpenCode in a per-session JSON tree; neither is scanned yet, and OpenCode's event stream
-  carries status only.
+- Kimi tokens come from Kimi Code CLI's own usage records: every model request appends a
+  `usage.record` entry (`model`, and `usage` with `inputOther`, `output`,
+  `inputCacheRead`, `inputCacheCreation`) to the agent's journal at
+  `sessions/<workspace>/<session>/agents/<agent>/wire.jsonl` under the Kimi Code data dir
+  (`[kimi] config_dir`, else `$KIMI_CODE_HOME`, else `~/.kimi-code`). agent-deck reads the
+  journals of the Kimi session bound to each deck session, sub-agents included, read-only
+  and from where the last read stopped, in the background sync of the TUI or web server
+  and in `agent-deck costs sync`. Only the counts, the model and the record time are kept.
+  Cost is priced when the record's model is in the price table; otherwise the session
+  shows tokens with cost `n/a`. Records with a negative or implausible count are skipped
+  and counted as rejected. Only the Kimi session currently bound to the deck session is
+  read, a relative Kimi Code data dir is refused, and sandboxed or remote Kimi sessions,
+  whose data dir is not on this machine, are not read.
+- Antigravity and Cursor have no usage reader, so tokens and cost are `n/a`. The
+  Antigravity CLI keeps usage only in undocumented protobuf blobs inside its
+  per-conversation SQLite files. Cursor reports token usage only in the `result` event of
+  a headless `--print` run; its hook payloads and agent transcripts carry none, and
+  agent-deck runs Cursor's interactive agent. Copilot, Devin and the other pane-only
+  built-ins have no usage reader either.
+- Links and error kinds come from the transcript scan (`internal/obs/links`), which
+  `agent-deck stats collect` runs on every live local session of Claude, Codex, Gemini, Pi
+  and OpenCode. It finds each session's record from the identity agent-deck stored for it
+  (Gemini: the chat whose `sessionId` matches; Pi: the session's own document; OpenCode:
+  `storage/session/<project>/<id>.json` and that session's message and part files) and
+  reads it only inside that harness's own directory. A session without a stored identity,
+  a remote one, (except Pi) a containerised one, or a custom tool wrapping one of these
+  harnesses is not scanned. No hook agent-deck installs carries an error kind, and the
+  pane shows an error status at most, never a kind or count, so every other harness shows
+  errors as `n/a`.
+- Hermes keeps every session in one SQLite store, which the scan does not read (opening a
+  SQLite store read-only can still write its `-shm` index and take locks); its links and
+  errors are `n/a`. OpenCode errors are failed tool calls and an assistant message's error
+  (provider auth, API error by status, unknown); an abort is not counted. The OpenCode
+  scan reads the per-session JSON tree; OpenCode's event stream carries status only.
 - `TestLinksModeMatchesScanner` fails when the links or errors column disagrees with the
   tools the scanner reads, and `TestNoPaneErrors` when a row claims errors from the pane.
 

@@ -20,12 +20,14 @@
 package remotechat
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -73,6 +75,18 @@ type Store struct {
 	dir  string
 	now  func() time.Time
 	rows int // MaxRows; 0 means DefaultMaxRows
+
+	// memo is the last decoded cache file, reused by Cache while the
+	// file is the same (same file, size and modification time).
+	memoMu sync.Mutex
+	memo   *cacheMemo
+}
+
+type cacheMemo struct {
+	fi      os.FileInfo
+	rows    []json.RawMessage
+	cursor  string
+	updated time.Time
 }
 
 // Option changes how Open sets up a Store.

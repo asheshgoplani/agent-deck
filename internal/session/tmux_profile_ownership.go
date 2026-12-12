@@ -38,7 +38,9 @@ func tmuxOwnedByOtherProfile(sess *tmux.Session, profile string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		db, err := statedb.OpenReadOnlyLive(path)
+		// No-create open: this check also runs for the read-only `agent-deck
+		// discover`, which must not leave -wal/-shm in another profile.
+		db, err := statedb.OpenReadOnlyNoCreate(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue // A legacy profile may have only sessions.json.
 		}

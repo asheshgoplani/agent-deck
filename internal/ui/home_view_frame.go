@@ -94,6 +94,52 @@ func (h *Home) stackedPreviewTopY() int {
 	return h.contentChromeTop() + listHeight + 1
 }
 
+// mainContentBounds returns the inclusive top Y and exclusive bottom Y
+// (0-indexed screen rows) of the main content area (sessions list and preview
+// pane), excluding the header/filter/banner rows above and the prompt/hint/
+// help/error rows below. Mirrors View()'s contentHeight calculation.
+func (h *Home) mainContentBounds() (top, bottom int) {
+	top = h.contentChromeTop()
+	const helpBarHeight = 2
+	debugBarHeight := 0
+	if h.debugMode {
+		debugBarHeight = 1
+	}
+	footerErrorHeight := 0
+	if h.err != nil && !h.sessionRefToastActive() {
+		footerErrorHeight = 1
+	}
+	contentHeight := h.height - top - helpBarHeight - debugBarHeight - h.promptInputDialog.ReservedHeight() - h.hintBarHeight() - footerErrorHeight
+	if contentHeight < 0 {
+		contentHeight = 0
+	}
+	return top, top + contentHeight
+}
+
+// isInPreviewPane reports whether screen coordinates (x, y) fall inside the
+// visible preview pane area (excluding header/filter/banners, footer/help bar,
+// session list, and split separator). Returns false in single-column layout or
+// while the welcome screen replaces the split layout.
+func (h *Home) isInPreviewPane(x, y int) bool {
+	if h.width < minTerminalWidth || h.height < minTerminalHeight || x < 0 || x >= h.width || h.welcomeActive() {
+		return false
+	}
+	top, bottom := h.mainContentBounds()
+	if y < top || y >= bottom {
+		return false
+	}
+	switch h.getLayoutMode() {
+	case LayoutModeDual:
+		leftWidth := h.sessionsPaneWidth()
+		return x >= leftWidth+paneSeparatorWidth
+	case LayoutModeStacked:
+		previewTop := h.stackedPreviewTopY()
+		return previewTop >= 0 && y >= previewTop
+	default:
+		return false
+	}
+}
+
 // renderHeaderSSHSegments renders the header's "ssh" field from the local
 // collector: the full one-line form and the compact "ssh  N users" form the
 // width-aware layout falls back to. Unknown (collector missing or not yet
@@ -587,6 +633,9 @@ func (h *Home) renderFrame() string {
 	}
 	if h.todosPanel.IsVisible() {
 		return h.todosPanel.View()
+	}
+	if h.remoteChatView.IsVisible() {
+		return h.remoteChatView.View()
 	}
 	if h.agentsPanel.IsVisible() {
 		return h.agentsPanel.View()

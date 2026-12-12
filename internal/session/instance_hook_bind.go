@@ -92,23 +92,6 @@ func (i *Instance) refreshClaudeLatestPrompt() {
 	}
 }
 
-// syncClaudeSessionFromDisk is a legacy shim kept for compatibility.
-// Disk scan is intentionally NOT authoritative for session identity.
-// Session ID binding must come from tmux env and/or hook session anchor.
-func (i *Instance) syncClaudeSessionFromDisk() {
-	if !IsClaudeCompatible(i.Tool) {
-		return
-	}
-	sessionLog.Debug("claude_session_disk_scan_disabled",
-		slog.String("instance", i.ID),
-		slog.String("reason", "disk_scan_not_authoritative"),
-	)
-	_ = WriteSessionIDLifecycleEvent(SessionIDLifecycleEvent{
-		InstanceID: i.ID, Tool: i.Tool, Action: "scan_disabled",
-		Source: "disk_scan", Reason: "disk_scan_not_authoritative",
-	})
-}
-
 // UpdateHookStatus updates the instance's hook-based status fields.
 // Called by StatusFileWatcher when a hook status file changes.
 func (i *Instance) UpdateHookStatus(status *HookStatus) {

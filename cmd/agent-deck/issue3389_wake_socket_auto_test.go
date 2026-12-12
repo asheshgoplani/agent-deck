@@ -151,9 +151,10 @@ func TestIssue3389_GuardedSendOutsideWakeStaysOnTmux(t *testing.T) {
 	}
 }
 
-// An unguarded wake (a Claude conductor's) was already routed by
-// send_transport; the change leaves it there.
-func TestIssue3389_ConductorWakeUnchanged(t *testing.T) {
+// An unguarded wake (a pi doorbell's typed fallback, a non-Claude, non-Codex
+// conductor's) is routed by send_transport like any other send. A Claude
+// conductor's wake is guarded since #3131 and takes the routes above.
+func TestIssue3389_UnguardedWakeFollowsSendTransport(t *testing.T) {
 	t.Setenv(session.MachineSendEnv, "1")
 	pane := &mockSendRetryTarget{statuses: []string{"waiting"}, panes: []string{claudeComposer("")}}
 	spy := &socketSpy{}

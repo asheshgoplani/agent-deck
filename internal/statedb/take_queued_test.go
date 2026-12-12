@@ -80,3 +80,47 @@ func TestTakeQueuedEventNamesTheTmuxSession(t *testing.T) {
 		t.Fatalf("events = %+v, want one queued -> starting for agentdeck_q_1", got)
 	}
 }
+
+func TestTakeQueued_SkipsArchivedRow(t *testing.T) {
+	db, _ := newTestDBAtPath(t)
+	td, _ := json.Marshal(map[string]string{"queued_message": "brief"})
+	archivedAt := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	if err := db.SaveInstance(&InstanceRow{
+		ID:          "q-arch",
+		Title:       "q-arch",
+		ProjectPath: "/tmp",
+		GroupPath:   "g",
+		Tool:        "shell",
+		Status:      "queued",
+		ArchivedAt:  archivedAt,
+		ToolData:    td,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	message, status, taken, err := db.TakeQueued("q-arch", "shell", true)
+	if err != nil {
+		t.Fatalf("TakeQueued error: %v", err)
+	}
+	if taken || message != "" || status != "" {
+		t.Fatalf("TakeQueued on archived row = (%q, %q, %v); want (\"\", \"\", false)", message, status, taken)
+	}
+
+	rows, err := db.LoadInstances()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("LoadInstances: %v len=%d", err, len(rows))
+	}
+	if rows[0].Status != "queued" {
+		t.Errorf("stored status = %q, want queued", rows[0].Status)
+	}
+	if rows[0].ArchivedAt.IsZero() {
+		t.Errorf("stored ArchivedAt cleared, want preserved")
+	}
+	var gotTD map[string]string
+	if err := json.Unmarshal(rows[0].ToolData, &gotTD); err != nil {
+		t.Fatalf("unmarshal tool_data: %v", err)
+	}
+	if gotTD["queued_message"] != "brief" {
+		t.Errorf("stored queued_message = %q, want brief", gotTD["queued_message"])
+	}
+}

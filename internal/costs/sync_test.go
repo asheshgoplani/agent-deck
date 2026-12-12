@@ -12,7 +12,7 @@ import (
 
 // The transcript below has two top-level assistant records with usage, one
 // without, and a subagent transcript whose usage bills to the same deck
-// session. Both `costs sync` and the recall usage sink import through the
+// session. Both `costs sync` (SyncAllTranscripts) and the recall usage sink import through the
 // same reader and the same dedup key, so running both never double counts.
 const syncTranscript = `{"type":"user","message":{"role":"user","content":"hi"},"uuid":"u1","timestamp":"2026-09-19T10:00:00Z","sessionId":"11111111-1111-4111-8111-111111111111"}
 {"type":"assistant","message":{"role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"hello"}],"usage":{"input_tokens":100,"output_tokens":10,"cache_read_input_tokens":50,"cache_creation_input_tokens":5}},"uuid":"a1","timestamp":"2026-09-19T10:00:01Z","sessionId":"11111111-1111-4111-8111-111111111111"}
@@ -24,9 +24,8 @@ const syncTranscript = `{"type":"user","message":{"role":"user","content":"hi"},
 const subagentTranscript = `{"type":"assistant","isSidechain":true,"message":{"role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"sub"}],"usage":{"input_tokens":20,"output_tokens":2}},"uuid":"s1","timestamp":"2026-09-19T10:00:05Z","sessionId":"11111111-1111-4111-8111-111111111111"}
 `
 
-func TestSyncFromTranscripts_ReadsViaRecallReaderAndDedupes(t *testing.T) {
+func TestSyncAllTranscripts_ReadsViaRecallReaderAndDedupes(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
 	const sid = "11111111-1111-4111-8111-111111111111"
 	proj := filepath.Join(home, ".claude", "projects", "-Users-x-proj")
 	if err := os.MkdirAll(filepath.Join(proj, sid, "subagents"), 0o755); err != nil {
@@ -40,13 +39,10 @@ func TestSyncFromTranscripts_ReadsViaRecallReaderAndDedupes(t *testing.T) {
 	}
 	store := testStore(t)
 	pricer := costs.NewPricer(costs.PricerConfig{})
-	sessions := []costs.SyncSession{
-		{InstanceID: "deck-1", ClaudeSessionID: sid, ProjectPath: "/Users/x/proj", Tool: "claude"},
-		{InstanceID: "deck-2", ClaudeSessionID: "missing", ProjectPath: "/Users/x/proj", Tool: "claude"},
-		{InstanceID: "deck-3", ClaudeSessionID: sid, ProjectPath: "/Users/x/proj", Tool: "codex"},
-	}
-	res := costs.SyncFromTranscripts(store, pricer, sessions)
-	if res.SessionsScanned != 2 || res.EventsImported != 3 || res.EventsSkipped != 0 || len(res.Errors) != 0 {
+	roots := costs.DiscoverClaudeRoots(home, nil)
+	opts := costs.SyncAllOptions{Instances: map[string]string{sid: "deck-1"}}
+	res := costs.SyncAllTranscripts(context.Background(), store, pricer, roots, opts)
+	if res.SessionsScanned != 1 || res.EventsImported != 3 || res.EventsSkipped != 0 || len(res.Errors) != 0 {
 		t.Fatalf("first sync: %+v", res)
 	}
 	sum, err := store.TotalBySession("deck-1")
@@ -54,7 +50,7 @@ func TestSyncFromTranscripts_ReadsViaRecallReaderAndDedupes(t *testing.T) {
 		t.Fatalf("totals: %v %+v", err, sum)
 	}
 	// Second run: everything is already there.
-	res = costs.SyncFromTranscripts(store, pricer, sessions)
+	res = costs.SyncAllTranscripts(context.Background(), store, pricer, roots, opts)
 	if res.EventsImported != 0 || res.EventsSkipped != 3 {
 		t.Fatalf("second sync: %+v", res)
 	}

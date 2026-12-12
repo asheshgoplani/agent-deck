@@ -488,6 +488,21 @@ func OpenReadOnlyLive(dbPath string) (*StateDB, error) {
 	return openReadOnlyDatabase(dbPath, false)
 }
 
+// OpenReadOnlyNoCreate reads a database without creating any file: live
+// (OpenReadOnlyLive) when its -wal and -shm sidecars already exist, so
+// rows a running process has not checkpointed are seen; otherwise
+// immutable (OpenReadOnly), because a mode=ro open of a WAL database
+// would create the sidecars. Without a -wal file the main file holds
+// every committed row.
+func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
+	_, walErr := os.Lstat(dbPath + "-wal")
+	_, shmErr := os.Lstat(dbPath + "-shm")
+	if walErr == nil && shmErr == nil {
+		return OpenReadOnlyLive(dbPath)
+	}
+	return OpenReadOnly(dbPath)
+}
+
 func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {
 	dsn := "file:" + dbPath + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	if immutable {
@@ -2311,6 +2326,37 @@ func (s *StateDB) SetAcknowledgedStamped(id string, ack bool) (WriteStamps, erro
 		return WriteStamps{}, err
 	}
 	return s.touchStamp()
+}
+
+// SetAcknowledgedAt marks id seen as of at: the moment its owner was shown
+// it, which can be a little before this write (a web visit, #3472). A Stop
+// received after at stays unseen (session.HookPredatesVisit), so a turn that
+// ends between the check and this write is not swallowed. It writes the same
+// columns as SetAcknowledged, but only on a row that is not running or
+// starting: a session a writer has put back to work since it was shown is
+// not marked (the loader would ignore the mark there anyway). It reports
+// whether it marked the row; false for a missing or active one.
+func (s *StateDB) SetAcknowledgedAt(id string, at time.Time) (bool, error) {
+	if at.IsZero() {
+		return false, fmt.Errorf("acknowledging %s: visit time is zero", id)
+	}
+	var n int64
+	if err := withBusyRetry(func() error {
+		res, err := s.db.Exec(`UPDATE instances SET acknowledged = 1, acknowledged_at = ?
+			WHERE id = ? AND status NOT IN ('running', 'starting')`, at.UnixMilli(), id)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if n == 0 {
+		return false, nil
+	}
+	_, err := s.touchStamp()
+	return true, err
 }
 
 // SetArchived sets or clears the archive timestamp for a single instance via a

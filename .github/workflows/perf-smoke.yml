@@ -56,6 +56,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -89,6 +91,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
@@ -117,7 +121,9 @@ jobs:
       PERF_BUDGET_MULTIPLIER: '2.0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Install isolated tmux dependency
-        run: apt-get update && apt-get install -y tmux
+        run: bash .github/scripts/apt-install.sh tmux
       - name: Run headless runtime health budgets
         run: go test -tags runtimehealthperf ./internal/ui -run '^TestPerf_RuntimeHealth' -count=1 -v -timeout 120s

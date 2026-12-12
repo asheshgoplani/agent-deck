@@ -389,6 +389,9 @@ type Instance struct {
 	usageLimitSessionID  string
 	usageLimitScanGen    uint64
 	lastCodexProbeAt     time.Time // Rate-limits expensive Codex process-file probes
+	// codexTurnEnd memoises the last read of the rollout's final turn event
+	// for the Codex idle-at-empty-prompt substate (#3483). Guarded by i.mu.
+	codexTurnEnd codexTurnEndMemo
 	// pendingCodexRestartWarning is consumed by UI/CLI after Restart() succeeds.
 	// It is intentionally transient and never persisted.
 	pendingCodexRestartWarning string `json:"-"`
@@ -1678,7 +1681,7 @@ func extractGroupPath(projectPath string) string {
 // invocations after a Claude exit don't each fall through the "tmux
 // session does not exist" gate and spawn parallel sessions. The lock
 // and gate are inlined here (rather than wrapping the whole body in a
-// SpawnAttempt helper) to preserve the structural-grep contract that
+// helper) to preserve the structural-grep contract that
 // checks Start()'s body for the #745 IsForkAwaitingStart guard.
 func (i *Instance) Start() (startErr error) {
 	defer func() { i.recordTelemetryStartError(startErr) }()

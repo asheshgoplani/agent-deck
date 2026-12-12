@@ -169,15 +169,6 @@ func GetProjectSkillsDir(tool string) (string, bool) {
 	}
 }
 
-// GetProjectSkillsPath returns the runtime-specific project skills path.
-func GetProjectSkillsPath(projectPath, tool string) string {
-	dir, ok := GetProjectSkillsDir(tool)
-	if !ok {
-		return ""
-	}
-	return filepath.Join(projectPath, filepath.FromSlash(dir))
-}
-
 func buildProjectSkillTargetPath(skillDir, entryName string) string {
 	return filepath.ToSlash(filepath.Join(filepath.FromSlash(skillDir), entryName))
 }
@@ -841,16 +832,6 @@ func LoadProjectSkillsManifest(projectPath string) (*ProjectSkillsManifest, erro
 	return p.loadManifest()
 }
 
-// SaveProjectSkillsManifest writes project attachment state atomically.
-func SaveProjectSkillsManifest(projectPath string, manifest *ProjectSkillsManifest) error {
-	p, err := openProjectRoot(projectPath)
-	if err != nil {
-		return err
-	}
-	defer p.Close()
-	return p.saveManifest(manifest)
-}
-
 // GetAttachedProjectSkills returns manifest-backed attached skills.
 func GetAttachedProjectSkills(projectPath string) ([]ProjectSkillAttachment, error) {
 	manifest, err := LoadProjectSkillsManifest(projectPath)
@@ -885,76 +866,6 @@ func ListMaterializedProjectSkills(projectPath string) ([]MaterializedProjectSki
 		return materialized[i].TargetPath < materialized[j].TargetPath
 	})
 	return materialized, nil
-}
-
-func copyFile(src, dst string) (err error) {
-	srcFile, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer srcFile.Close()
-
-	info, err := srcFile.Stat()
-	if err != nil {
-		return err
-	}
-
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-
-	dstFile, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode())
-	if err != nil {
-		return err
-	}
-	defer closeFile(dstFile, &err)
-
-	if _, err := io.Copy(dstFile, srcFile); err != nil {
-		return err
-	}
-	return nil
-}
-
-func copyDir(src, dst string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dst, 0o755); err != nil {
-		return err
-	}
-
-	for _, entry := range entries {
-		srcPath := filepath.Join(src, entry.Name())
-		dstPath := filepath.Join(dst, entry.Name())
-
-		info, err := os.Lstat(srcPath)
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			realPath, err := filepath.EvalSymlinks(srcPath)
-			if err != nil {
-				return err
-			}
-			info, err = os.Stat(realPath)
-			if err != nil {
-				return err
-			}
-			srcPath = realPath
-		}
-
-		if info.IsDir() {
-			if err := copyDir(srcPath, dstPath); err != nil {
-				return err
-			}
-		} else {
-			if err := copyFile(srcPath, dstPath); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // projectRoot is a single live descriptor pinned on the project directory.
@@ -1691,63 +1602,11 @@ func (p *projectRoot) removeManagedTarget(targetRel string) error {
 	return p.removePinned(parent, name)
 }
 
-// materializeSkill / materializeSkillCopyOnly / safeRemoveManagedTarget are the
-// path-based entry points kept for callers (and tests) that only have a project
-// path. They open the project root once and delegate; nothing else in this file
-// reopens a root per operation.
-func materializeSkill(projectPath, sourcePath, targetRel string) (string, error) {
-	p, err := openProjectRoot(projectPath)
-	if err != nil {
-		return "", err
-	}
-	defer p.Close()
-	return p.materialize(sourcePath, targetRel, false)
-}
-
-func materializeSkillCopyOnly(projectPath, sourcePath, targetRel string) (string, error) {
-	p, err := openProjectRoot(projectPath)
-	if err != nil {
-		return "", err
-	}
-	defer p.Close()
-	return p.materialize(sourcePath, targetRel, true)
-}
-
-func safeRemoveManagedTarget(projectPath, targetRel string) error {
-	p, err := openProjectRoot(projectPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	defer p.Close()
-	return p.removeManagedTarget(targetRel)
-}
-
 func resolveTargetPath(projectPath, targetPath string) string {
 	if filepath.IsAbs(targetPath) {
 		return filepath.Clean(targetPath)
 	}
 	return filepath.Clean(filepath.Join(projectPath, filepath.FromSlash(targetPath)))
-}
-
-// resolveContainedTargetPath is the read-only façade over
-// projectRoot.validateManagedTarget for callers that only need to know whether
-// a manifest- or candidate-derived target is acceptable. It returns the
-// absolute path for comparison and messages ONLY — every mutation goes through
-// the pinned descriptor via projectRoot, never through this path.
-func resolveContainedTargetPath(projectPath, targetRel string) (string, error) {
-	p, err := openProjectRoot(projectPath)
-	if err != nil {
-		return "", fmt.Errorf("refusing to use unresolvable project path %s: %w", projectPath, err)
-	}
-	defer p.Close()
-	rel, err := p.validateManagedTarget(targetRel)
-	if err != nil {
-		return "", err
-	}
-	return p.abs(rel), nil
 }
 
 func removeAttachmentTarget(p *projectRoot, attachment ProjectSkillAttachment) error {

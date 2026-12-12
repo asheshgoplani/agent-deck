@@ -45,18 +45,6 @@ func pathInScope(path, scope string) bool {
 	return path == scope || strings.HasPrefix(path, scope+"/")
 }
 
-// splitInstancesByScope partitions instances into inside/outside the scope.
-func splitInstancesByScope(instances []*session.Instance, scope string) (in, out []*session.Instance) {
-	for _, inst := range instances {
-		if pathInScope(inst.GroupPath, scope) {
-			in = append(in, inst)
-		} else {
-			out = append(out, inst)
-		}
-	}
-	return in, out
-}
-
 // isOwned reports whether this instance actively polls the session. With
 // claim polling off, or before the first successful reconcile (or whenever
 // the claim DB is unavailable), ownedSessions is nil and every session is

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 )
 
@@ -70,7 +72,16 @@ type Page struct {
 	Ops     []Op
 	Cursor  string
 	Reset   bool
+	// After is the cursor this page continues from ("" for a page that
+	// does not continue one). Apply refuses such a page with errCacheGone
+	// when the cache has no cursor any more (it was cleared meanwhile): it
+	// would rebuild the cache from the changes alone.
+	After string
 }
+
+// errCacheGone: the cache was cleared under a page that continues it; the
+// caller reads from scratch.
+var errCacheGone = errors.New("remotechat: the chat cache was cleared meanwhile")
 
 // Op is one follow frame: "row" (append or replace Row), "update" (merge
 // Row into the row with its id) or "remove" (drop ID).
@@ -114,34 +125,63 @@ func FramesPage(frames []json.RawMessage) (p Page, resync bool, err error) {
 // complete through ("" when the cache is empty or was cleared). Both come
 // from one file, so they always match.
 func (s *Store) Rows() ([]json.RawMessage, string, error) {
+	rows, cursor, _, err := s.Cache()
+	return rows, cursor, err
+}
+
+// Cache is Rows plus when the cache was last written (zero when never),
+// which Merge needs.
+func (s *Store) Cache() ([]json.RawMessage, string, time.Time, error) {
 	if err := s.checkTree(); err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
-	rows, cursor, err := s.readCache()
+	// An unchanged file is not decoded again. This process's own writes
+	// drop the memo; another process's write is an atomic rename, told
+	// apart by file identity, size and modification time. A file system
+	// can reuse an inode, so a write by another TUI that keeps the size
+	// within the same time tick can be missed until the next change.
+	fi, statErr := os.Lstat(filepath.Join(s.dir, cacheFile))
+	s.memoMu.Lock()
+	defer s.memoMu.Unlock()
+	if m := s.memo; statErr == nil && m != nil && os.SameFile(m.fi, fi) && m.fi.Size() == fi.Size() && m.fi.ModTime().Equal(fi.ModTime()) {
+		return append([]json.RawMessage(nil), m.rows...), m.cursor, m.updated, nil
+	}
+	rows, cursor, updated, err := s.readCache()
 	if err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
 	out := make([]json.RawMessage, 0, len(rows))
 	for _, r := range rows {
 		b, err := json.Marshal(r)
 		if err != nil {
-			return nil, "", fmt.Errorf("remotechat: encode a cached row: %w", err)
+			return nil, "", time.Time{}, fmt.Errorf("remotechat: encode a cached row: %w", err)
 		}
 		out = append(out, b)
 	}
-	return out, cursor, nil
+	s.memo = nil
+	if statErr == nil && fi.Mode().IsRegular() {
+		s.memo = &cacheMemo{fi: fi, rows: out, cursor: cursor, updated: updated}
+	}
+	return append([]json.RawMessage(nil), out...), cursor, updated, nil
 }
 
 // cacheHeader is the first line of cache.jsonl.
 type cacheHeader struct {
 	Cursor string `json:"cursor"`
+	// Updated is when the cache was last written (local clock).
+	Updated string `json:"updated,omitempty"`
 }
 
-func (s *Store) readCache() ([]row, string, error) {
+// cacheDecodes counts cache file decodes (tests).
+var cacheDecodes atomic.Int64
+
+func (s *Store) readCache() ([]row, string, time.Time, error) {
+	cacheDecodes.Add(1)
 	b, err := readFile(filepath.Join(s.dir, cacheFile))
 	if err != nil {
-		return nil, "", err
+		return nil, "", time.Time{}, err
 	}
+	var updated time.Time
 	var rows []row
 	cursor := ""
 	sc := bufio.NewScanner(bytes.NewReader(b))
@@ -152,8 +192,11 @@ func (s *Store) readCache() ([]row, string, error) {
 		if first {
 			first = false
 			var h cacheHeader
-			if json.Unmarshal(line, &h) == nil && validCursor(h.Cursor) {
-				cursor = h.Cursor
+			if json.Unmarshal(line, &h) == nil {
+				if validCursor(h.Cursor) {
+					cursor = h.Cursor
+				}
+				updated = parseStamp(h.Updated)
 			}
 			continue
 		}
@@ -167,9 +210,9 @@ func (s *Store) readCache() ([]row, string, error) {
 		rows = append(rows, r)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, "", fmt.Errorf("remotechat: read %s: %w", cacheFile, err)
+		return nil, "", time.Time{}, fmt.Errorf("remotechat: read %s: %w", cacheFile, err)
 	}
-	return rows, cursor, nil
+	return rows, cursor, updated, nil
 }
 
 // Apply merges p into the cache under the chat lock and saves it in one
@@ -191,8 +234,11 @@ func (s *Store) Apply(p Page) error {
 	var rows []row
 	cursor := ""
 	if !p.Reset {
-		if rows, cursor, err = s.readCache(); err != nil {
+		if rows, cursor, _, err = s.readCache(); err != nil {
 			return err
+		}
+		if p.After != "" && cursor == "" {
+			return errCacheGone
 		}
 	}
 	if p.Cursor != "" {
@@ -223,7 +269,7 @@ func (s *Store) Apply(p Page) error {
 		total -= len(encoded[0]) + 1
 		encoded = encoded[1:]
 	}
-	head, err := json.Marshal(cacheHeader{Cursor: cursor})
+	head, err := json.Marshal(cacheHeader{Cursor: cursor, Updated: s.stamp()})
 	if err != nil {
 		return fmt.Errorf("remotechat: encode the cache header: %w", err)
 	}
@@ -235,6 +281,7 @@ func (s *Store) Apply(p Page) error {
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
+	s.dropMemo() // this process wrote: never trust the file stat alone
 	return writeFile(filepath.Join(s.dir, cacheFile), buf.Bytes())
 }
 
@@ -294,7 +341,9 @@ func (c *rowSet) put(raw json.RawMessage) error {
 	if id == "" {
 		return nil
 	}
-	r = boundRow(r, len(raw))
+	if b, err := json.Marshal(r); err == nil {
+		r = boundRow(r, len(b)) // measured as stored: Marshal escapes <, > and &
+	}
 	if i, ok := c.index[id]; ok {
 		c.rows[i] = r
 		return nil
@@ -363,8 +412,8 @@ func boundRow(r row, size int) row {
 	if size <= maxRowBytes {
 		return r
 	}
-	out := row{"truncated": json.RawMessage("true")}
-	for _, k := range []string{"id", "kind", "ts", "queued", "finished", "is_error", "tool_id", "raw_type"} {
+	out := row{"truncated": json.RawMessage("true"), "id": r["id"]}
+	for _, k := range []string{"kind", "ts", "queued", "finished", "is_error", "tool_id", "raw_type"} {
 		if v, ok := r[k]; ok && len(v) <= 1024 {
 			out[k] = v
 		}
@@ -408,12 +457,26 @@ func mergeRow(r, u row) (row, bool) {
 	return out, hasTS && string(bytes.TrimSpace(u["queued"])) == "false"
 }
 
-// trimmed reports a landed intent written before the oldest cached row:
-// its row was in the cache once and was dropped. A landed intent whose row
-// simply has not arrived yet is newer than that and stays shown.
-func trimmed(oldest time.Time, in Intent) bool {
+// landedGrace is how long after a landing was seen the cache may still lack
+// its row (a follow that lags or reconnects) before the row counts as
+// trimmed.
+const landedGrace = time.Minute
+
+// trimmedSkew allows for the remote's clock running ahead of this one
+// (its row ts later than the local time the intent was written).
+const trimmedSkew = 10 * time.Minute
+
+// trimmed reports a landed intent whose row was trimmed from the cache:
+// the cache was written well after the landing was seen and still lacks
+// it (updated and LandedSeenAt are both on the local clock), and the
+// intent is older than the oldest cached row. The second test keeps a
+// landing whose row is never cached (a slash command lands as a
+// "command" row) in the chat.
+func trimmed(updated, oldest time.Time, in Intent) bool {
+	seen := parseStamp(in.LandedSeenAt)
 	created := parseStamp(in.CreatedAt)
-	return !oldest.IsZero() && !created.IsZero() && created.Before(oldest)
+	return !updated.IsZero() && !seen.IsZero() && updated.After(seen.Add(landedGrace)) &&
+		!oldest.IsZero() && !created.IsZero() && created.Before(oldest.Add(-trimmedSkew))
 }
 
 // ClearCache drops the cached rows and the cursor. Drafts and the outbox
@@ -424,6 +487,7 @@ func (s *Store) ClearCache() error {
 		return err
 	}
 	defer unlock()
+	s.dropMemo() // this process wrote: never trust the file stat alone
 	return removeFile(filepath.Join(s.dir, cacheFile))
 }
 
@@ -440,9 +504,10 @@ type Message struct {
 // order, with an intent attached to the row it landed as (LandedRowID), and
 // the intents not shown as a row yet after them, oldest first. A pending
 // intent and its landed row are therefore one message, never two. A landed
-// intent written before the oldest cached row (its row was trimmed) is left
-// out: it is history, not something still on its way.
-func Merge(rows []json.RawMessage, intents []Intent) []Message {
+// intent whose row was trimmed from the cache (see trimmed) is left out:
+// it is history, not something still on its way.
+// updated is when the cache was last written (Store.Cache).
+func Merge(rows []json.RawMessage, intents []Intent, updated time.Time) []Message {
 	byRow := map[string]*Intent{}
 	for i := range intents {
 		if id := intents[i].LandedRowID; id != "" {
@@ -477,10 +542,52 @@ func Merge(rows []json.RawMessage, intents []Intent) []Message {
 			continue
 		}
 		in := pending[i]
-		if in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed" && trimmed(oldest, in) {
+		landed := in.LandedRowID != "" && in.State == StateHandedOff && in.RemoteState == "landed"
+		if landed && trimmed(updated, oldest, in) {
+			continue
+		}
+		if landed {
+			// Landed, but its row is not cached (a slash command lands as
+			// a command row): place it at its time among the rows, not
+			// after all of them.
+			out = insertByTime(out, Message{Intent: &in}, parseStamp(in.CreatedAt))
 			continue
 		}
 		out = append(out, Message{Intent: &in})
 	}
 	return out
+}
+
+// insertByTime puts m before the first row message later than t (the
+// remote's row ts against a local time: a skew only moves it a little).
+func insertByTime(out []Message, m Message, t time.Time) []Message {
+	if t.IsZero() {
+		return append(out, m)
+	}
+	for i := range out {
+		if out[i].Row == nil {
+			continue
+		}
+		var r row
+		if json.Unmarshal(out[i].Row, &r) != nil {
+			continue
+		}
+		if rt := rowTime(r); !rt.IsZero() && rt.After(t) {
+			return append(out[:i], append([]Message{m}, out[i:]...)...)
+		}
+	}
+	return append(out, m)
+}
+
+// dropMemo forgets the last decoded cache (see Cache).
+func (s *Store) dropMemo() {
+	s.memoMu.Lock()
+	s.memo = nil
+	s.memoMu.Unlock()
+}
+
+// hasCache reports whether the cache file is there (cheap: no read).
+func (s *Store) hasCache() bool {
+	_, err := os.Lstat(filepath.Join(s.dir, cacheFile))
+	return err == nil
 }

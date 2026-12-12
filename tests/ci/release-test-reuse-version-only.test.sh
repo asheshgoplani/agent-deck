@@ -89,11 +89,12 @@ fxn() { # fxn <api path> <n> <json>
   key=$(printf %s "$1" | tr -c 'A-Za-z0-9' _)
   printf '%s\n' "$3" >"$FX/$key.$2.json"
 }
-run() { # run <id> <status> <conclusion> <head_sha> <branch>
-  local c=null
+run() { # run <id> <status> <conclusion> <head_sha> <branch> [run_attempt]
+  local c=null att=""
   [ "$3" = - ] || c="\"$3\""
-  printf '{"id":%s,"status":"%s","conclusion":%s,"head_sha":"%s","head_branch":"%s","path":".github/workflows/go-test.yml","html_url":"https://github.com/%s/actions/runs/%s"}' \
-    "$1" "$2" "$c" "$4" "$5" "$R" "$1"
+  [ -z "${6:-}" ] || att=",\"run_attempt\":$6"
+  printf '{"id":%s,"status":"%s","conclusion":%s,"head_sha":"%s","head_branch":"%s","path":".github/workflows/go-test.yml","html_url":"https://github.com/%s/actions/runs/%s"%s}' \
+    "$1" "$2" "$c" "$4" "$5" "$R" "$1" "$att"
 }
 runs() { local IFS=,; echo "{\"workflow_runs\":[$*]}"; }
 jobs() { # jobs name conclusion ...
@@ -239,6 +240,98 @@ new_repo exact; release_commit; scenario exact
 fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main)")"
 fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$GREEN_BASE"
 check "tag push run green is still exact-sha" true exact-sha
+
+# Attempt-fallback cases (when /runs/<id>/jobs?filter=latest omits the gate
+# job of an earlier attempt; fallback reads /runs/<id>/attempts/<n>/jobs for
+# every attempt 1..run_attempt and never lets an earlier green override a
+# newer red gate).
+ADVISORY_ONLY=$(jobs "Comms matrix advisory / Comms (claude)" success)
+RED_GATE_ONLY=$(jobs "Test shard (cmd-a)" success "Test shard (session)" success "Full test suite (PR gate)" failure)
+
+# 19. Exact-sha run: /jobs?filter=latest omits the gate job (attempt 2 only
+#     re-ran an advisory job); attempts 1..2 together show every shard and
+#     the gate green.
+new_repo att_exact; release_commit; scenario att_exact
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main 2)")"
+fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/700/attempts/1/jobs?per_page=100" "$GREEN_BASE"
+fx "repos/$R/actions/runs/700/attempts/2/jobs?per_page=100" "$ADVISORY_ONLY"
+check "exact-sha run falls back to /attempts/N/jobs when /jobs omits the gate" true exact-sha
+
+# 20. Rule R base push run: /jobs?filter=latest omits the gate job of attempt 1.
+new_repo att_base; release_commit; scenario att_base
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$P&event=push&per_page=30" "$(runs "$(run 800 completed success "$P" main 2)")"
+fx "repos/$R/actions/runs/800/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/800/attempts/1/jobs?per_page=100" "$GREEN_BASE"
+fx "repos/$R/actions/runs/800/attempts/2/jobs?per_page=100" "$ADVISORY_ONLY"
+check "base push run falls back to /attempts/N/jobs when /jobs omits the gate" true version-only "rule R"
+
+# 21. Rule R version-only PR run: /jobs?filter=latest omits the gate job of attempt 1.
+new_repo att_vo; release_commit; scenario att_vo
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$H&event=pull_request&per_page=30" "$(runs "$(run 900 completed success "$H" "$REF" 2)")"
+fx "repos/$R/actions/runs/900/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/900/attempts/1/jobs?per_page=100" "$VO_PR"
+fx "repos/$R/actions/runs/900/attempts/2/jobs?per_page=100" "$ADVISORY_ONLY"
+check "version-only PR run falls back to /attempts/N/jobs when /jobs omits the gate" true version-only "rule R"
+
+# 22. Safety: a red gate in /jobs?filter=latest NEVER counts as green, even
+#     when attempt 1 had a green gate.
+new_repo att_red_latest; release_commit; scenario att_red_latest
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main 2)")"
+fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$RED_GATE_ONLY"
+fx "repos/$R/actions/runs/700/attempts/1/jobs?per_page=100" "$GREEN_BASE"
+fx "repos/$R/actions/runs/700/attempts/2/jobs?per_page=100" "$RED_GATE_ONLY"
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$H&event=pull_request&per_page=30" '{"workflow_runs":[]}'
+check "red gate in /jobs?filter=latest never counts as green via attempt 1" false none "did not conclude success"
+
+# 23. Safety: /jobs?filter=latest omits the gate (attempt 3 advisory re-run),
+#     attempt 1 gate was green, attempt 2 gate was RED -> must stay red.
+new_repo att_red_newer; release_commit; scenario att_red_newer
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main 3)")"
+fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/700/attempts/1/jobs?per_page=100" "$GREEN_BASE"
+fx "repos/$R/actions/runs/700/attempts/2/jobs?per_page=100" "$RED_GATE_ONLY"
+fx "repos/$R/actions/runs/700/attempts/3/jobs?per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$H&event=pull_request&per_page=30" '{"workflow_runs":[]}'
+check "red gate in a newer attempt overrides an earlier green gate" false none "did not conclude success"
+
+# 24. Safety: red gate in attempt 1, never re-run in attempt 2 -> must stay red.
+new_repo att_red_first; release_commit; scenario att_red_first
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main 2)")"
+fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/700/attempts/1/jobs?per_page=100" "$RED_GATE_ONLY"
+fx "repos/$R/actions/runs/700/attempts/2/jobs?per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$H&event=pull_request&per_page=30" '{"workflow_runs":[]}'
+check "red gate in attempt 1 never counts as green" false none "did not conclude success"
+
+# 25. Safety: if any attempt's /attempts/N/jobs lookup fails, fail closed.
+new_repo att_api_err; release_commit; scenario att_api_err
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main 2)")"
+fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/700/attempts/1/jobs?per_page=100" "$GREEN_BASE"
+# attempt 2 fixture intentionally omitted -> fake gh returns 404
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$H&event=pull_request&per_page=30" '{"workflow_runs":[]}'
+check "API error reading an attempt fails closed" false none "did not conclude success"
+
+# 26. Re-run of failed jobs turned green: attempt 1 had a failed shard and
+#     gate, attempt 2 re-ran those two and both succeeded; /jobs?filter=latest
+#     omitted the gate. Latest outcome per job across attempts 1..2 is green.
+new_repo att_rerun_green; release_commit; scenario att_rerun_green
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$T&event=push&per_page=30" "$(runs "$(run 700 completed success "$T" main 2)")"
+fx "repos/$R/actions/runs/700/jobs?filter=latest&per_page=100" "$(jobs "Test shard (session)" success)"
+fx "repos/$R/actions/runs/700/attempts/1/jobs?per_page=100" "$RED_BASE"
+fx "repos/$R/actions/runs/700/attempts/2/jobs?per_page=100" "$(jobs "Test shard (session)" success "Full test suite (PR gate)" success)"
+check "failed shard and gate in attempt 1 turned green in attempt 2 is reused" true exact-sha
+
+# 27. Safety (version-only): /jobs?filter=latest omits the gate on attempt 3,
+#     attempt 1 was green VO_PR, attempt 2 was VO_PR_RED -> must stay red.
+new_repo att_vo_red; release_commit; scenario att_vo_red
+fx "repos/$R/actions/workflows/go-test.yml/runs?head_sha=$H&event=pull_request&per_page=30" "$(runs "$(run 900 completed success "$H" "$REF" 3)")"
+fx "repos/$R/actions/runs/900/jobs?filter=latest&per_page=100" "$ADVISORY_ONLY"
+fx "repos/$R/actions/runs/900/attempts/1/jobs?per_page=100" "$VO_PR"
+fx "repos/$R/actions/runs/900/attempts/2/jobs?per_page=100" "$VO_PR_RED"
+fx "repos/$R/actions/runs/900/attempts/3/jobs?per_page=100" "$ADVISORY_ONLY"
+check "version-only PR run with a red gate in a newer attempt never counts as green" false none "(same-tree): the gate job or a shard job"
 
 if [ "$ERRORS" -gt 0 ]; then echo "$ERRORS case(s) failed"; exit 1; fi
 echo "all release-test-reuse version-only cases pass"

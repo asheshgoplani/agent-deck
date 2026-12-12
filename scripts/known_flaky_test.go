@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 // tests/known-flaky.txt labels failing tests "known flake" in the go-test
@@ -164,6 +165,128 @@ func knownFlakyProblems(repoRoot string) ([]string, error) {
 		}
 	}
 	return problems, nil
+}
+
+func TestKnownFlakyEntriesHaveIssueAndDate(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", knownFlakyPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems := knownFlakyMetadataProblems(string(data))
+	if len(problems) > 0 {
+		t.Fatalf("%s entries must have a tracking issue (#NNNN) and date (YYYY-MM-DD) in their comment:\n  %s",
+			knownFlakyPath, strings.Join(problems, "\n  "))
+	}
+}
+
+func TestKnownFlakyMetadataCatchesUndatedOrUntracked(t *testing.T) {
+	cases := []struct {
+		name string
+		list string
+		want []string
+	}{
+		{
+			name: "shared comment block with date and issue passes",
+			list: "# 2026-10-19 #2800: writer outlived TempDir\ninternal/a TestOne\ninternal/b TestTwo\n",
+			want: nil,
+		},
+		{
+			name: "inline comment with date and issue passes",
+			list: "internal/a TestOne # 2026-11-15 #3148 flake\n",
+			want: nil,
+		},
+		{
+			name: "missing date caught",
+			list: "# #2800: no date\ninternal/a TestOne\n",
+			want: []string{"line 2: missing YYYY-MM-DD date"},
+		},
+		{
+			name: "missing issue caught",
+			list: "# 2026-11-15: no issue ref\ninternal/a TestOne\n",
+			want: []string{"line 2: missing tracking issue"},
+		},
+		{
+			name: "invalid calendar date caught",
+			list: "# 2026-02-30 #2800: impossible date\ninternal/a TestOne\n",
+			want: []string{"line 2: missing YYYY-MM-DD date"},
+		},
+		{
+			name: "new header breaks comment association",
+			list: "# 2026-10-19 #2800 first\ninternal/a TestOne\n# second header\ninternal/b TestTwo\n",
+			want: []string{"line 4: missing tracking issue", "line 4: missing YYYY-MM-DD date"},
+		},
+		{
+			name: "blank line breaks comment association",
+			list: "# 2026-10-19 #2800: detached header\n\ninternal/a TestOne\n",
+			want: []string{"line 3: missing tracking issue", "line 3: missing YYYY-MM-DD date"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := knownFlakyMetadataProblems(tc.list)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d problems %q, want %d matching %q", len(got), got, len(tc.want), tc.want)
+			}
+			for i, w := range tc.want {
+				if !strings.Contains(got[i], w) {
+					t.Errorf("problem %d = %q, want substring %q", i, got[i], w)
+				}
+			}
+		})
+	}
+}
+
+var (
+	flakyIssueRef = regexp.MustCompile(`#\d+`)
+	flakyDateRef  = regexp.MustCompile(`\b\d{4}-\d{2}-\d{2}\b`)
+)
+
+func hasValidISODate(s string) bool {
+	for _, m := range flakyDateRef.FindAllString(s, -1) {
+		if _, err := time.Parse(time.DateOnly, m); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// knownFlakyMetadataProblems checks that every active entry in tests/known-flaky.txt
+// has a tracking issue/PR (#NNNN) and a valid calendar date (YYYY-MM-DD) in its
+// inline comment or the contiguous comment block directly above it.
+func knownFlakyMetadataProblems(text string) []string {
+	var problems []string
+	var block []string
+	afterEntry := false
+	for i, raw := range strings.Split(text, "\n") {
+		n := i + 1
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			block = nil
+			continue
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			if afterEntry {
+				block = nil
+				afterEntry = false
+			}
+			block = append(block, trimmed)
+			continue
+		}
+		afterEntry = true
+		parts := strings.SplitN(raw, "#", 2)
+		inline := ""
+		if len(parts) == 2 {
+			inline = "#" + parts[1]
+		}
+		meta := strings.Join(block, "\n") + "\n" + inline
+		if !flakyIssueRef.MatchString(meta) {
+			problems = append(problems, fmt.Sprintf("line %d: missing tracking issue (#NNNN) in comment", n))
+		}
+		if !hasValidISODate(meta) {
+			problems = append(problems, fmt.Sprintf("line %d: missing YYYY-MM-DD date in comment", n))
+		}
+	}
+	return problems
 }
 
 func TestKnownFlakyListNamesLiveTests(t *testing.T) {

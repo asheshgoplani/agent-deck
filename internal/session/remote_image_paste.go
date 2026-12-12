@@ -91,14 +91,6 @@ func untypeableReason(path string) string {
 	return ""
 }
 
-// typeablePath reports whether a host path can be typed into the remote
-// program as it is: valid UTF-8 (a stray 0x9b is CSI to an 8-bit reader), no
-// control character (an escape sequence, a bracketed-paste end or a newline
-// would act there), no white space (it would end the @mention) and no
-// invisible format character (a bidi override or zero-width character would
-// show the owner a different path than the one typed).
-func typeablePath(path string) bool { return untypeableReason(path) == "" }
-
 func errText(err error) string {
 	if err == nil {
 		return ""

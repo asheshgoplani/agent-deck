@@ -889,16 +889,6 @@ func (c *RemoteChannel) changeFromReply(r remoteChannelReply) RemoteChange {
 	return ch
 }
 
-// markDown closes the current transport and fails every request in flight
-// (never written: errChannelDown, the caller execs; written: the caller
-// gets errChannelInterrupted); the next ensureConnected redials.
-func (c *RemoteChannel) markDown() {
-	c.mu.Lock()
-	gen := c.gen
-	c.mu.Unlock()
-	c.markDownGen(gen)
-}
-
 // markDownGen is markDown for one specific transport: a no-op when a newer
 // one has been dialled since.
 func (c *RemoteChannel) markDownGen(gen uint64) {

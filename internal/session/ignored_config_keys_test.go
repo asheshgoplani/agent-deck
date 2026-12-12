@@ -20,6 +20,7 @@ pool_all = true
 [hermes]
 command = "hermes"
 dashboard_url = "http://localhost:9119"
+workspace_dir = "/tmp/hermes-ws"
 
 [groups.work.hermes]
 api_token_env = "TOKEN"
@@ -42,13 +43,14 @@ debounce_minutes = 5
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if !cfg.MCPPool.Enabled || !cfg.OpenClaw.AutoSync || cfg.Costs.Currency != "usd" {
+	if !cfg.MCPPool.Enabled || !cfg.OpenClaw.AutoSync || cfg.Costs.Currency != "usd" || cfg.Hermes.WorkspaceDir == "" {
 		t.Fatalf("deprecated keys must still decode: %+v", cfg.MCPPool)
 	}
 	want := []string{
 		"mcp_pool.auto_start",
 		"mcp_pool.show_pool_status",
 		"hermes.dashboard_url",
+		"hermes.workspace_dir",
 		"groups.*.hermes.api_token_env",
 		"openclaw.auto_sync",
 		"costs.currency",

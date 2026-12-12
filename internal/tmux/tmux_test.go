@@ -2313,23 +2313,6 @@ func TestGetWindowActivity(t *testing.T) {
 	assert.True(t, ts <= now+1, "timestamp should not be in the future")
 }
 
-// TestIsSustainedActivity verifies spike detection logic
-func TestIsSustainedActivity(t *testing.T) {
-	skipIfNoTmuxServer(t)
-	sess := NewSession("sustained-test", t.TempDir())
-	err := sess.Start("")
-	assert.NoError(t, err)
-	defer func() { _ = sess.Kill() }()
-	time.Sleep(100 * time.Millisecond)
-
-	// Without continuous output, should return false (spike)
-	// This is an integration test - we can't guarantee the result
-	// but we can verify the method doesn't error/panic
-	result := sess.isSustainedActivity()
-	t.Logf("isSustainedActivity result: %v", result)
-	// Idle session should NOT show sustained activity (status bar updates are spikes)
-}
-
 // TestSpikeDetectionWindowStaysGreen verifies that during spike detection window,
 // status stays GREEN instead of falling through to YELLOW.
 // This is the fix for the yellow spike bug during active sessions.
@@ -2645,49 +2628,6 @@ func TestSession_SetsUpActivityMonitoring(t *testing.T) {
 // Notification Bar tmux Helper Functions Tests (Task 2)
 // =============================================================================
 
-func TestSetStatusLeft(t *testing.T) {
-	skipIfNoTmuxServer(t)
-
-	// Create a test session
-	sessionName := "agentdeck_test_notification_" + fmt.Sprintf("%d", time.Now().UnixNano())
-	cmd := exec.Command("tmux", "new-session", "-d", "-s", sessionName)
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to create test session: %v", err)
-	}
-	defer func() {
-		_ = exec.Command("tmux", "kill-session", "-t", sessionName).Run()
-	}()
-
-	// Test setting status-left
-	err := SetStatusLeft(sessionName, "⚡ [1] test")
-	assert.NoError(t, err)
-
-	// Verify it was set
-	out, err := exec.Command("tmux", "show-option", "-t", sessionName, "-v", "status-left").Output()
-	assert.NoError(t, err)
-	assert.Contains(t, string(out), "⚡ [1] test")
-}
-
-func TestClearStatusLeft(t *testing.T) {
-	skipIfNoTmuxServer(t)
-
-	sessionName := "agentdeck_test_notification_" + fmt.Sprintf("%d", time.Now().UnixNano())
-	cmd := exec.Command("tmux", "new-session", "-d", "-s", sessionName)
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("Failed to create test session: %v", err)
-	}
-	defer func() {
-		_ = exec.Command("tmux", "kill-session", "-t", sessionName).Run()
-	}()
-
-	// Set then clear
-	err := SetStatusLeft(sessionName, "⚡ [1] test")
-	assert.NoError(t, err)
-
-	err = ClearStatusLeft(sessionName)
-	assert.NoError(t, err)
-}
-
 func TestBindUnbindKey(t *testing.T) {
 	skipIfNoTmuxServer(t)
 
@@ -2704,22 +2644,6 @@ func TestBindUnbindKey(t *testing.T) {
 	// Unbind it
 	err = UnbindKey("9")
 	assert.NoError(t, err)
-}
-
-func TestGetActiveSession(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux not available")
-	}
-
-	// GetActiveSession returns the current client session
-	// This may fail if not running inside tmux, which is expected
-	session, err := GetActiveSession()
-	if err != nil {
-		// Not running inside tmux is expected in test environment
-		t.Logf("GetActiveSession error (expected if not in tmux): %v", err)
-	} else {
-		t.Logf("Active session: %s", session)
-	}
 }
 
 // --- splitIntoChunks tests ---

@@ -441,19 +441,6 @@ func finalizeInboxDrain(parentID string, staged []TransitionNotificationEvent) (
 	return out, withdrawn, nil
 }
 
-// DrainStagePhaseForCrashTest runs ONLY phase 1 of the drain (stage + truncate)
-// and returns the staged records, simulating a process that dies before the
-// consumed ledger is finalized. Tests use it to prove the at-least-once
-// re-delivery contract (audit B1). Production code never calls it.
-func DrainStagePhaseForCrashTest(parentID string) ([]TransitionNotificationEvent, error) {
-	fileLock, err := acquireInboxLock(parentID)
-	if err != nil {
-		return nil, err
-	}
-	defer fileLock.Release()
-	return stageInboxDrainLocked(parentID)
-}
-
 // InboxHasPending cheaply reports whether the parent has anything to drain —
 // either a non-empty inbox or records recovered in the in-flight WAL. It does
 // NOT consume anything (a single stat per file). Used as the Stop-hook fast

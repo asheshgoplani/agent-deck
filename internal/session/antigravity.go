@@ -47,22 +47,13 @@ const (
 
 var antigravitySessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 
-// WriteAntigravitySessionIDToToolData merges the Antigravity CLI conversation
+// applyAntigravitySessionID merges the Antigravity CLI conversation
 // id and detection timestamp into the tool_data extras zone.
 //
 // An empty sessionID with intentionalClear=false omits the keys so
 // MergeToolDataExtras carries forward any stored binding written by another
 // process. An intentional clear writes explicit empty/zero values so sticky
 // merge clears the stored binding.
-func WriteAntigravitySessionIDToToolData(td json.RawMessage, sessionID string, detectedAt time.Time, intentionalClear bool) json.RawMessage {
-	if strings.TrimSpace(sessionID) == "" && !intentionalClear {
-		return td
-	}
-	return editToolData(td, func(m toolDataFields) bool {
-		return applyAntigravitySessionID(m, sessionID, detectedAt, intentionalClear)
-	})
-}
-
 func applyAntigravitySessionID(m toolDataFields, sessionID string, detectedAt time.Time, intentionalClear bool) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" && !intentionalClear {
@@ -135,17 +126,10 @@ func ReadAntigravityDetectedAtFromToolData(td json.RawMessage) time.Time {
 	return time.Unix(blob.At, 0).UTC()
 }
 
-// WriteAntigravityForkParentToToolData records the conversation a forked child
+// applyAntigravityForkParent records the conversation a forked child
 // started from until it binds its own, so a reload during the /fork transition
 // still excludes the parent. An empty parent leaves the blob untouched: the
 // value is tiny and is ignored once a binding exists.
-func WriteAntigravityForkParentToToolData(td json.RawMessage, parentID string) json.RawMessage {
-	if strings.TrimSpace(parentID) == "" {
-		return td
-	}
-	return editToolData(td, func(m toolDataFields) bool { return applyAntigravityForkParent(m, parentID) })
-}
-
 func applyAntigravityForkParent(m toolDataFields, parentID string) bool {
 	parentID = strings.TrimSpace(parentID)
 	if parentID == "" {
