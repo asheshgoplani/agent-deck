@@ -92,3 +92,39 @@ func TestDrainGroupQueueSaveFailureAfterSpawnIsNotADrainFailure(t *testing.T) {
 		t.Fatalf("drained %v with failures %+v; want next reported as started", got, failed)
 	}
 }
+
+func TestDrainGroupQueueArchivedAfterLoad(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	quiesceBackgroundWriters(t)
+	profile := fmt.Sprintf("_core_drain_archive_%d", time.Now().UnixNano())
+	groups := []*session.GroupData{{Name: "serial", Path: "serial", MaxConcurrent: 1}}
+	older := session.NewInstanceWithGroup("older", t.TempDir(), "serial")
+	newer := session.NewInstanceWithGroup("newer", t.TempDir(), "serial")
+	newer.CreatedAt = older.CreatedAt.Add(time.Second)
+	older.MarkQueued("keep")
+	newer.MarkQueued("")
+	seedStore(t, profile, groups, older, newer)
+	storage := openStorage(t, profile)
+	defer storage.Close()
+	first, second := loadStore(t, profile), loadStore(t, profile)
+	if err := storage.GetDB().SetArchived(older.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	spawns := 0
+	t.Cleanup(session.SetQueuedSpawnForTest(func(i *session.Instance, _ string) error {
+		spawns++
+		if i.ID != newer.ID {
+			t.Fatal("started the archived worker")
+		}
+		return nil
+	}))
+	if got := drainGroupQueue(context.Background(), storage, "serial", first, groups); got == nil || got.ID != newer.ID {
+		t.Fatal("active sibling did not start after oldest was archived")
+	}
+	if got := drainGroupQueue(context.Background(), storage, "serial", second, groups); got != nil || spawns != 1 {
+		t.Fatalf("second drain returned %v, total spawns %d, want one", got, spawns)
+	}
+	if n := findByTitle(loadStore(t, profile), "older"); n == nil || !n.IsArchived() || n.Status != session.StatusQueued || n.QueuedMessage != "keep" {
+		t.Fatal("archived worker or its queued message changed")
+	}
+}
