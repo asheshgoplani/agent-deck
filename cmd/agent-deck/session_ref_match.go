@@ -2,10 +2,10 @@ package main
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/sessionmatch"
 )
 
 // sessionRefMinIDPrefix is the shortest id prefix that names a session.
@@ -95,23 +95,8 @@ func sameSessionTitle(a, b string) bool {
 	return strings.EqualFold(bareSessionTitle(a), bareSessionTitle(b))
 }
 
-// foldSessionRef maps s to a form in which two strings are equal exactly
-// when strings.EqualFold reports them equal, for code that needs a key
-// (a map, a prefix or substring test) rather than a pairwise comparison.
-// Each rune becomes the smallest lowercase rune of its simple case-folding
-// orbit (the smallest rune of the orbit when it has no lowercase one), so
-// ASCII letters come out lowercase.
+// foldSessionRef delegates to sessionmatch.Fold so exact-ref lookups and the
+// fuzzy matcher share one EqualFold-compatible folding function.
 func foldSessionRef(s string) string {
-	return strings.Map(foldSessionRune, s)
-}
-
-func foldSessionRune(r rune) rune {
-	best, bestLower := r, unicode.IsLower(r)
-	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-		lower := unicode.IsLower(f)
-		if (lower && !bestLower) || (lower == bestLower && f < best) {
-			best, bestLower = f, lower
-		}
-	}
-	return best
+	return sessionmatch.Fold(s)
 }

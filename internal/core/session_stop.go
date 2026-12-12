@@ -82,9 +82,8 @@ func (deps Deps) sessionStop(ctx context.Context, in SessionStopIn) (SessionStop
 func drainGroupQueue(ctx context.Context, storage *session.Storage, groupPath string, instances []*session.Instance, groups []*session.GroupData) *session.Instance {
 	tree := session.NewGroupTreeWithGroups(instances, groups)
 	max := session.GroupMaxConcurrent(tree, groupPath)
-	// The cap is checked on every pass, counting starting sessions too: a
-	// claim lost to another drainer (or to a direct start) means that session
-	// now holds a slot, and its stale copy here is marked starting.
+	// StartQueued refreshes rejected claims before the next cap check:
+	// a competing start holds a slot and an archived row is skipped.
 	for !session.IsAtCap(session.CountOccupiedInGroup(instances, groupPath), max) {
 		next := session.FindNextQueued(instances, groupPath)
 		if next == nil {
@@ -101,8 +100,6 @@ func drainGroupQueue(ctx context.Context, storage *session.Storage, groupPath st
 		if started.Started {
 			return next
 		}
-		// Claimed by another drainer: this copy is stale.
-		next.Status = session.StatusStarting
 	}
 	return nil
 }

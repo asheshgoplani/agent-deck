@@ -184,7 +184,7 @@ func WriteCommsSpool(e CommsSpoolEntry) error {
 	if e.TSignal == 0 {
 		e.TSignal = time.Now().UnixMilli()
 	}
-	full := strings.TrimSpace(e.Text)
+	full := comms.TrimBlank(e.Text)
 	if full != "" && (e.Edge == CommsEdgeTurnEnd || e.Edge == CommsEdgeSend) {
 		e.TH = turnTextHash(full) // the hash of the full text, before the cap
 	}
