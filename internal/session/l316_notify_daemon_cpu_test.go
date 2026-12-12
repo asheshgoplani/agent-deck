@@ -246,6 +246,10 @@ func TestL316_ProfileNoTUIDaemonTicks(t *testing.T) {
 		transcriptReps: 300, // ~1.5 MB per Claude transcript
 	})
 
+	// Let even the last pane clear tmux's two-second quiet window before
+	// measuring steady state. Keep the warm-up passes outside the profile.
+	time.Sleep(2 * time.Second)
+
 	// Two warm-up passes seed baseline and settle initial probes.
 	d.SyncOnce(context.Background())
 	d.SyncOnce(context.Background())
@@ -311,6 +315,8 @@ func TestL316_DaemonNoTUISteadyState_WorkPerTickBounded(t *testing.T) {
 		transcriptReps: 300, // ~1.5 MB per Claude transcript (12 Claude sessions = ~18 MB total)
 	})
 
+	// As in the profiler, measure quiet panes only after the activity window.
+	time.Sleep(2 * time.Second)
 	// Warm-up passes seed baseline, initial tmux probe state, and dead-row timestamps.
 	d.SyncOnce(context.Background())
 	d.SyncOnce(context.Background())
@@ -661,5 +667,35 @@ func TestL316_IdlePaneDeathWithRemainOnExit_DetectedImmediately(t *testing.T) {
 	d.SyncOnce(context.Background())
 	if got := d.lastStatus[profile][inst.ID]; got == string(StatusIdle) {
 		t.Fatalf("dead remain-on-exit pane stayed %q on next pass; carried lastIdleCheck delayed detection", got)
+	}
+}
+
+// A hit must keep the original deadline. Backdate the sample so the test
+// exercises both sides of the one-minute cap without sleeping a minute.
+func TestDaemonQuietRecheckDeadline(t *testing.T) {
+	const profile = "_test_quiet_deadline"
+	d, storage := bootstrapDaemonProfile(t, profile)
+	inst := newDaemonPrompt(t, storage)
+	time.Sleep(2 * time.Second)
+	d.syncProfile(profile)
+	probes := d.prevProbes[profile]
+	first, ok := probes[inst.ID]
+	if !ok {
+		t.Fatal("expected a quiet prompt baseline")
+	}
+	captured := first.inst.GetTmuxSession().CachedSubstateAt()
+	first.checkedAt = time.Now().Add(-30 * time.Second)
+	probes[inst.ID] = first
+	d.syncProfile(profile)
+	hit := d.prevProbes[profile][inst.ID]
+	if hit.checkedAt != first.checkedAt || hit.inst.GetTmuxSession().CachedSubstateAt() != captured {
+		t.Fatal("a quiet hit must preserve the sample and its original deadline")
+	}
+	hit.checkedAt = time.Now().Add(-60 * time.Second)
+	d.prevProbes[profile][inst.ID] = hit
+	d.syncProfile(profile)
+	fresh, ok := d.prevProbes[profile][inst.ID]
+	if !ok || !fresh.inst.GetTmuxSession().CachedSubstateAt().After(captured) {
+		t.Fatal("expected a fresh pane capture after one minute")
 	}
 }
