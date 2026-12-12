@@ -136,6 +136,10 @@ func TestPushApprovalDenyAnswersOnlyTheNoOption(t *testing.T) {
 		if fmt.Sprint(a.Options) != fmt.Sprint([]inputPromptOption{{Choice: "3", Label: "Deny"}}) {
 			t.Fatalf("options = %+v, want only Deny on option 3", a.Options)
 		}
+		// Even a phone with a ticket may only support tapping the notification.
+		if want := "Codex wants approval. Open the app to review."; msg.Body != want {
+			t.Fatalf("lock-screen body = %q, want %q", msg.Body, want)
+		}
 	}
 	if msgs[0].Approval.Ticket == msgs[1].Approval.Ticket {
 		t.Fatal("two phones share one ticket")

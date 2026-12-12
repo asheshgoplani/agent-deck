@@ -120,13 +120,16 @@ self.addEventListener("push", (event) => {
 async function denyFromPush(notification) {
   const data = notification.data || {}
   let body = "Not sent. Answer in the app."
+  let postStarted = false
   try {
     const sub = await self.registration.pushManager.getSubscription()
+    const payload = JSON.stringify({ ticket: data.ticket, choice: data.choice, endpoint: sub ? sub.endpoint : "" })
+    postStarted = true
     const res = await fetch("/api/push/answer", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ticket: data.ticket, choice: data.choice, endpoint: sub ? sub.endpoint : "" }),
+      body: payload,
     })
     if (res.ok) {
       body = "Denied."
@@ -143,7 +146,10 @@ async function denyFromPush(notification) {
       }
     }
   } catch (_err) {
-    body = "Not sent. Answer in the app."
+    // The server may have acted before the response was lost.
+    if (postStarted) {
+      body = "Couldn't confirm the denial. Check in the app."
+    }
   }
   return self.registration.showNotification(notification.title || "Agent Deck", {
     body,

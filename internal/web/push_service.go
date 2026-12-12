@@ -797,10 +797,8 @@ func pushApprovalBody(approval *pushApproval) string {
 	if approval.Kind == pushApprovalKindClaude {
 		tool = "Claude"
 	}
-	if len(approval.Options) > 0 {
-		return tool + " wants approval. Deny here, or open the app to review."
-	}
-	return tool + " wants approval. Open the app to answer."
+	// Some clients only support a tap, even when the push offers Deny.
+	return tool + " wants approval. Open the app to review."
 }
 
 func pushBodyForStatus(tr pushTransition) string {

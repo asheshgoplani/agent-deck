@@ -7,7 +7,7 @@ import vm from 'node:vm'
 
 const swSource = readFileSync(resolve(import.meta.dirname, '../../../internal/web/static/sw.js'), 'utf8')
 
-function loadSW({ fetchImpl } = {}) {
+function loadSW({ fetchImpl, getSubscription = async () => ({ endpoint: 'https://push.example/sub-a' }) } = {}) {
   const listeners = {}
   const shown = []
   const opened = []
@@ -17,7 +17,7 @@ function loadSW({ fetchImpl } = {}) {
     addEventListener: (type, fn) => { listeners[type] = fn },
     registration: {
       showNotification: async (title, options) => { shown.push({ title, options }) },
-      pushManager: { getSubscription: async () => ({ endpoint: 'https://push.example/sub-a' }) },
+      pushManager: { getSubscription },
     },
     skipWaiting: () => {},
   }
@@ -41,7 +41,7 @@ async function dispatch(listener, event) {
 
 const approvalPayload = {
   title: 'Agent Deck: worker (waiting)',
-  body: 'Codex wants approval. Deny here, or open the app to review.',
+  body: 'Codex wants approval. Open the app to review.',
   tag: 'agentdeck-s1-waiting',
   sessionId: 's1',
   path: '/s/s1',
@@ -94,12 +94,31 @@ describe('service worker approval push', () => {
     expect(sw.shown.at(-1).options.tag).toBe('agentdeck-s1-waiting')
   })
 
-  it('a refused or failed Deny says to answer in the app', async () => {
+  it('a subscription lookup failure says nothing was sent', async () => {
+    const sw = loadSW({ getSubscription: async () => { throw new Error('lookup failed') } })
+    const shown = await push(sw, approvalPayload)
+    await dispatch(sw.listeners.notificationclick, { action: 'deny', notification: notificationFrom(shown) })
+    expect(sw.fetchCalls).toHaveLength(0)
+    expect(sw.shown.at(-1).options.body).toBe('Not sent. Answer in the app.')
+  })
+
+  it('a lost Deny response asks the user to check the session without retrying', async () => {
+    const sw = loadSW({ fetchImpl: () => { throw new Error('response lost') } })
+    const shown = await push(sw, approvalPayload)
+    await dispatch(sw.listeners.notificationclick, { action: 'deny', notification: notificationFrom(shown) })
+    expect(sw.fetchCalls).toHaveLength(1)
+    const result = sw.shown.at(-1)
+    expect(result.options.body).toBe("Couldn't confirm the denial. Check in the app.")
+    await dispatch(sw.listeners.notificationclick, { action: '', notification: notificationFrom(result) })
+    expect(sw.opened).toEqual(['https://deck.example/s/s1'])
+    expect(sw.fetchCalls).toHaveLength(1)
+  })
+
+  it('a refused Deny says to answer in the app', async () => {
     for (const fetchImpl of [
       () => ({ ok: false, status: 409 }),
       () => ({ ok: false, status: 409, json: async () => ({ error: { code: 'TICKET_EXPIRED' } }) }),
       () => ({ ok: false, status: 500, json: async () => ({ error: { code: 'NOT_SENT' } }) }),
-      () => { throw new Error('offline') },
     ]) {
       const sw = loadSW({ fetchImpl })
       const shown = await push(sw, approvalPayload)
