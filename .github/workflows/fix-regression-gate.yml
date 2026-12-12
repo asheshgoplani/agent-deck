@@ -111,9 +111,8 @@ jobs:
           { echo "### Fix PR regression gate: classify"; echo '```'; cat "$RUNNER_TEMP/classify.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
       - name: Install tmux
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux
+        working-directory: head
+        run: bash .github/scripts/apt-install.sh tmux
       - name: Red on base, green on head (runs the PR's tests; no token)
         working-directory: head
         env:
