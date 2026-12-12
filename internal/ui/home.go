@@ -417,6 +417,7 @@ type Home struct {
 	// is re-asserted on every rebuild because a config reload (settings save,
 	// onboarding, plugin/MCP edits) reapplies group_sort to the shared cache.
 	sortModeOverride      string
+	nextSortRefresh       time.Time
 	err                   error
 	errTime               time.Time  // When error occurred (for auto-dismiss)
 	isReloading           bool       // Visual feedback during auto-reload
@@ -1274,7 +1275,7 @@ type uiState struct {
 	GroupViewMode           int    `json:"group_view_mode,omitempty"`
 	TimeFilterMode          int    `json:"time_filter_mode,omitempty"`
 	// SortMode is the within-group sort mode chosen with the sort key: one of
-	// session.GroupSort* ("creation" when absent). It is a view preference of
+	// session.GroupSort* (follow config when absent). It is a view preference of
 	// this machine, so it lives here rather than in config.toml, and it is
 	// what makes the choice survive a restart without editing the config.
 	SortMode string `json:"sort_mode,omitempty"`
@@ -1316,10 +1317,6 @@ type selectedItemIdentity struct {
 	remoteGroupPath string
 }
 
-// applySortModeOverride re-asserts the sort mode chosen with the sort key
-// after anything reloaded config.toml (LoadUserConfig reapplies group_sort to
-// the shared cache). Called from every flat-items rebuild, which is also when
-// the order it controls is drawn, so the choice can never be quietly lost.
 // sortModeBlocksReorder refuses a manual reorder (K/J) while the list is
 // ordered by a sort mode. The move functions renumber Instance.Order or write
 // the remote overlay, so allowing it would change an order the user cannot see
@@ -1343,6 +1340,10 @@ func (h *Home) sortModeBlocksReorder() bool {
 	return true
 }
 
+// applySortModeOverride re-asserts the sort mode chosen with the sort key
+// after anything reloaded config.toml (LoadUserConfig reapplies group_sort to
+// the shared cache). Called from every flat-items rebuild, which is also when
+// the order it controls is drawn, so the choice can never be quietly lost.
 func (h *Home) applySortModeOverride() {
 	if h.sortModeOverride != "" && session.CurrentGroupSortMode() != h.sortModeOverride {
 		session.SetGroupSortMode(h.sortModeOverride)
@@ -5053,9 +5054,19 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			now = time.Now()
 		}
 		filterExpired := h.timeFilter != session.TimeFilterAll && !h.nextTimeFilterExpiry.IsZero() && !now.Before(h.nextTimeFilterExpiry)
-		if h.groupViewMode != session.GroupViewNormal || filterExpired {
+		// Even a normal view with no remote polls must eventually reflect
+		// changes in waiting status. Unrelated rebuilds must not keep pushing
+		// the deadline forward.
+		h.applySortModeOverride()
+		mode := session.CurrentGroupSortMode()
+		liveSort := mode == session.GroupSortAttention || mode == session.GroupSortActionable
+		sortDue := liveSort && !now.Before(h.nextSortRefresh)
+		if h.groupViewMode != session.GroupViewNormal || filterExpired || sortDue {
 			selectedBefore := h.captureSelectedItemIdentity()
 			h.rebuildFlatItemsPreservingSelectionAt(selectedBefore, now)
+			if sortDue {
+				h.nextSortRefresh = time.Now().Add(session.SortRefreshInterval)
+			}
 		}
 
 		// Auto-dismiss errors after 5 seconds
@@ -7116,8 +7127,14 @@ func (h *Home) handleMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		selectedBefore := h.captureSelectedItemIdentity()
 		h.applySortModeOverride()
 		mode := session.NextGroupSortMode(session.CurrentGroupSortMode())
-		session.SetGroupSortMode(mode)
+		// Returning to the configured mode also resumes following future
+		// config edits. Loading the config may reset the shared sort cache.
 		h.sortModeOverride = mode
+		if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil && mode == cfg.GetGroupSort() {
+			h.sortModeOverride = ""
+		}
+		session.SetGroupSortMode(mode)
+		h.nextSortRefresh = time.Time{}
 		h.rebuildFlatItemsPreservingSelection(selectedBefore)
 		h.skipDivider(1)
 		h.syncViewport()

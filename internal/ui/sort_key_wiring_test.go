@@ -40,11 +40,19 @@ func TestSortKeyCyclesModesAndRestoresManualOrder(t *testing.T) {
 		session.GroupSortActionable,
 		session.GroupSortCreation,
 	}
+	home.cursor = manualFirst
+	selected := home.captureSelectedItemIdentity()
 	for _, wantMode := range want {
 		pressSortKey(home)
+		if home.captureSelectedItemIdentity() != selected {
+			t.Fatal("sort key moved selection")
+		}
 		if got := session.CurrentGroupSortMode(); got != wantMode {
 			t.Fatalf("after press: mode = %q, want %q", got, wantMode)
 		}
+	}
+	if home.sortModeOverride != "" {
+		t.Errorf("cycle left override %q", home.sortModeOverride)
 	}
 	// Back on manual: the list must be exactly what it was before the cycling,
 	// because group.Sessions and Order were never touched.
@@ -375,5 +383,66 @@ func TestReorderUsesOverrideBeforeConfigReload(t *testing.T) {
 	}
 	if home.err == nil || !strings.Contains(home.err.Error(), "manual sort") {
 		t.Fatalf("no refusal message shown: %v", home.err)
+	}
+}
+
+func TestSortedRebuildKeepsSelectedSession(t *testing.T) {
+	oldMode, oldInterval := session.CurrentGroupSortMode(), session.SortRefreshInterval
+	t.Cleanup(func() {
+		session.SetGroupSortMode(oldMode)
+		session.SortRefreshInterval = oldInterval
+	})
+	session.SortRefreshInterval = 0
+	for _, mode := range []string{session.GroupSortAttention, session.GroupSortActionable} {
+		for _, event := range []string{"rebuild", "tick"} {
+			t.Run(mode+"/"+event, func(t *testing.T) {
+				h, _ := buildTwoGroupHome(t)
+				h.groupViewMode = session.GroupViewNormal
+				h.sortModeOverride = mode
+				for _, s := range h.instances {
+					s.SetStatusThreadSafe(session.StatusRunning)
+				}
+				h.rebuildFlatItems()
+				h.cursor = sessionRowIndex(h)["a1"]
+				selected := h.captureSelectedItemIdentity()
+				h.instances[2].SetStatusThreadSafe(session.StatusWaiting)
+				if event == "tick" {
+					h.Update(tickMsg(time.Now()))
+				} else {
+					h.rebuildFlatItems()
+				}
+				idx := sessionRowIndex(h)
+				if idx["a3"] >= idx["a1"] {
+					t.Fatalf("waiting session did not move up: %v", idx)
+				}
+				if got := h.captureSelectedItemIdentity(); got != selected {
+					t.Fatalf("cursor moved from %+v to %+v", selected, got)
+				}
+			})
+		}
+	}
+}
+
+func TestRemoteRowsHoldOrderAcrossPolls(t *testing.T) {
+	old := session.CurrentGroupSortMode()
+	t.Cleanup(func() { session.SetGroupSortMode(old) })
+	session.SetGroupSortMode(session.GroupSortAttention)
+	rows := []session.RemoteSessionInfo{
+		{ID: "first", Group: "g", Status: "waiting"},
+		{ID: "second", Group: "g", Status: "running"},
+	}
+	build := func(host string) string {
+		return remoteRowIDs(buildRemoteRows(host, rows, nil, nil, nil, nil, nil, nil))[0]
+	}
+	if got := build("alpha"); got != "first" {
+		t.Fatalf("first poll: %s", got)
+	}
+	rows[1].Status = "error"
+	rows[0], rows[1] = rows[1], rows[0]
+	if got := build("alpha"); got != "first" {
+		t.Errorf("second poll moved %s to the top within hold", got)
+	}
+	if got := build("beta"); got != "second" {
+		t.Errorf("unrelated host inherited held order: %s", got)
 	}
 }

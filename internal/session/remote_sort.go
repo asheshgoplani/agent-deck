@@ -1,6 +1,8 @@
 package session
 
 import (
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -130,13 +132,14 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 			}
 			// Running/starting rows hold their position (tier 3): their clock
 			// advances constantly and they are not waiting on anyone.
-			if a.tier != 3 && a.tier != 5 {
-				if a.atKnown != b.atKnown {
-					return a.atKnown
-				}
-				if a.atKnown && !a.at.Equal(b.at) {
-					return a.at.Before(b.at) // longest waiting first
-				}
+			if a.tier == 3 || a.tier == 5 {
+				return false // stable sort keeps the remote's stored order
+			}
+			if a.atKnown != b.atKnown {
+				return a.atKnown
+			}
+			if a.atKnown && !a.at.Equal(b.at) {
+				return a.at.Before(b.at) // longest waiting first
 			}
 		case GroupSortStarted:
 			if !a.started.IsZero() && !b.started.IsZero() && !a.started.Equal(b.started) {
@@ -158,4 +161,39 @@ func SortRemoteSessionInfos(infos []RemoteSessionInfo) {
 	for i := range rows {
 		infos[i] = rows[i].info
 	}
+}
+
+// RemoteDisplayOrder returns the order for one visible remote group. A poll
+// can change the input sequence, so compare structural facts in ID order.
+// The UI applies these IDs to the latest rows, keeping their live status.
+func RemoteDisplayOrder(remote, group string, infos []RemoteSessionInfo, indices []int) []string {
+	if len(indices) < 2 {
+		return nil
+	}
+	mode := currentGroupSortMode()
+	now := time.Now()
+	key := displayGroupKey{remote: remote, path: group}
+	var signature strings.Builder
+	signature.WriteString(mode)
+	byID := slices.Clone(indices)
+	sort.Slice(byID, func(i, j int) bool { return infos[byID[i]].ID < infos[byID[j]].ID })
+	key.bucket = infos[byID[0]].ID
+	for _, idx := range byID {
+		r := &infos[idx]
+		fmt.Fprintf(&signature, "|%q:%q:%q:%q", r.ID, r.Title, r.CreatedAt, r.ParentSessionID)
+	}
+	if ids := heldDisplayIDs(key, signature.String(), now); ids != nil {
+		return ids
+	}
+	rows := make([]RemoteSessionInfo, len(indices))
+	for i, idx := range indices {
+		rows[i] = infos[idx]
+	}
+	SortRemoteSessionInfos(rows)
+	ids := make([]string, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	rememberDisplayIDs(key, signature.String(), now, ids)
+	return ids
 }

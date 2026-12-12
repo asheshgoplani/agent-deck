@@ -184,7 +184,7 @@ func TestNextGroupSortMode_CyclesAndWraps(t *testing.T) {
 		GroupSortAlphabetical, GroupSortActionable, GroupSortCreation,
 	}
 	mode := GroupSortCreation
-	SetGroupSortMode(mode)
+	withSortMode(t, mode)
 	for _, wantMode := range want {
 		if got := CurrentGroupSortMode(); got != wantMode {
 			t.Fatalf("mode = %q, want %q", got, wantMode)
@@ -312,7 +312,11 @@ func TestAttentionKeepsRunningRowsInStoredOrder(t *testing.T) {
 	assertIDs(t, flattenSessionIDs(tree), "wait", "slow", "fast")
 
 	// Activity moving again changes nothing while the row is running.
-	fast.ApplyObservedLastActivity(now.Add(-6 * time.Hour))
+	slow.ApplyObservedLastActivity(now)
+	// Exercise the comparator directly, outside the display hold.
+	rows := []*Instance{fast, slow, waiting}
+	SortInstancesByActionable(rows)
+	assertIDs(t, sortedInstanceIDs(rows), "wait", "slow", "fast")
 	assertIDs(t, flattenSessionIDs(tree), "wait", "slow", "fast")
 }
 
@@ -402,4 +406,48 @@ func TestSortRemoteSessionInfos_ActionableUsesLastAccess(t *testing.T) {
 	}
 	SortRemoteSessionInfos(infos)
 	assertIDs(t, []string{infos[0].ID, infos[1].ID}, "attached-recently", "attached-long-ago")
+}
+
+func TestAttentionHoldSurvivesNewTree(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	tree := func(status Status) *GroupTree {
+		return NewGroupTree([]*Instance{
+			{ID: "held-a", GroupPath: "hold-reload", Order: 0, Status: StatusWaiting},
+			{ID: "held-b", GroupPath: "hold-reload", Order: 1, Status: status},
+		})
+	}
+	assertIDs(t, flattenSessionIDs(tree(StatusRunning)), "held-a", "held-b")
+	assertIDs(t, flattenSessionIDs(tree(StatusError)), "held-a", "held-b")
+}
+
+func TestSortModesFixedBands(t *testing.T) {
+	for _, mode := range []string{GroupSortAttention, GroupSortStarted} {
+		withSortMode(t, mode)
+		rows := []*Instance{
+			{ID: "last", Pin: PinBottom, Status: StatusError, CreatedAt: time.Now()},
+			{ID: "normal"}, {ID: "first", Title: MaestroSessionTitle}, {ID: "top", Pin: PinTop},
+		}
+		SortInstancesByActionable(rows)
+		assertIDs(t, sortedInstanceIDs(rows), "first", "top", "normal", "last")
+	}
+}
+
+func TestSortRemoteSessionInfos_Started(t *testing.T) {
+	withSortMode(t, GroupSortStarted)
+	rows := []RemoteSessionInfo{
+		{ID: "a"}, {ID: "b", CreatedAt: "2026-02-01T00:00:00Z"}, {ID: "c", CreatedAt: "2026-03-01T00:00:00Z"},
+	}
+	SortRemoteSessionInfos(rows)
+	assertIDs(t, []string{rows[0].ID, rows[1].ID, rows[2].ID}, "c", "b", "a")
+}
+
+func TestSortRemoteSessionInfos_AttentionKeepsRunningOrder(t *testing.T) {
+	withSortMode(t, GroupSortAttention)
+	rows := []RemoteSessionInfo{
+		{ID: "z", Title: "Zulu", Status: "running"},
+		{ID: "a", Title: "Alpha", Status: "running"},
+		{ID: "w", Title: "Wait", Status: "waiting"},
+	}
+	SortRemoteSessionInfos(rows)
+	assertIDs(t, []string{rows[0].ID, rows[1].ID, rows[2].ID}, "w", "z", "a")
 }

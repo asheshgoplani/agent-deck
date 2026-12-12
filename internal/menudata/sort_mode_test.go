@@ -84,3 +84,26 @@ func TestBuildMenuSnapshotFollowsGroupSortMode(t *testing.T) {
 	assertTitleOrder(t, snapshotSessionTitles(t, instances),
 		"waiting-row", "idle-old-row", "idle-new-row", "alpha-row")
 }
+
+func TestMenuSnapshotHoldsAttentionOrderAcrossReloads(t *testing.T) {
+	// Warm the config cache before overriding the sort mode for this test.
+	if _, err := session.LoadUserConfig(); err != nil {
+		t.Fatal(err)
+	}
+	previous, interval := session.CurrentGroupSortMode(), session.SortRefreshInterval
+	t.Cleanup(func() {
+		session.SetGroupSortMode(previous)
+		session.SortRefreshInterval = interval
+	})
+	session.SetGroupSortMode(session.GroupSortAttention)
+	snapshot := func(status session.Status) []string {
+		return snapshotSessionTitles(t, []*session.Instance{
+			{ID: "one", Title: "first", GroupPath: "reload", Status: session.StatusWaiting},
+			{ID: "two", Title: "second", GroupPath: "reload", Status: status},
+		})
+	}
+	assertTitleOrder(t, snapshot(session.StatusRunning), "first", "second")
+	assertTitleOrder(t, snapshot(session.StatusError), "first", "second")
+	session.SortRefreshInterval = 0
+	assertTitleOrder(t, snapshot(session.StatusError), "second", "first")
+}

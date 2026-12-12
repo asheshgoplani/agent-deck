@@ -497,15 +497,46 @@ type groupDisplayOrder struct {
 	ids       []string
 }
 
-// displayOrderHold is the per-group cache behind SortRefreshInterval. Keyed by
-// the *Group the tree owns; bounded so trees built for snapshots (web menu)
-// cannot grow it without limit.
+// Key by stable group identity so a tree reload or a new web snapshot can
+// reuse the order. The cache holds IDs only, never pointers into an old tree.
+type displayGroupKey struct {
+	profile, remote, path string
+	// Active-on-top can split one remote group into two disjoint buckets.
+	bucket string
+}
+
 var displayOrderHold = struct {
-	mu      sync.Mutex
-	byGroup map[*Group]groupDisplayOrder
-}{byGroup: make(map[*Group]groupDisplayOrder)}
+	sync.Mutex
+	byGroup map[displayGroupKey]groupDisplayOrder
+}{byGroup: make(map[displayGroupKey]groupDisplayOrder)}
 
 const displayOrderHoldLimit = 1024
+
+func heldDisplayIDs(key displayGroupKey, signature string, now time.Time) []string {
+	displayOrderHold.Lock()
+	defer displayOrderHold.Unlock()
+	held, ok := displayOrderHold.byGroup[key]
+	if ok && held.signature == signature && now.Sub(held.at) < SortRefreshInterval {
+		return held.ids
+	}
+	return nil
+}
+
+func rememberDisplayIDs(key displayGroupKey, signature string, now time.Time, ids []string) {
+	displayOrderHold.Lock()
+	defer displayOrderHold.Unlock()
+	if _, ok := displayOrderHold.byGroup[key]; !ok && len(displayOrderHold.byGroup) >= displayOrderHoldLimit {
+		for k, held := range displayOrderHold.byGroup {
+			if now.Sub(held.at) >= SortRefreshInterval {
+				delete(displayOrderHold.byGroup, k)
+			}
+		}
+		if len(displayOrderHold.byGroup) >= displayOrderHoldLimit {
+			return
+		}
+	}
+	displayOrderHold.byGroup[key] = groupDisplayOrder{signature: signature, at: now, ids: ids}
+}
 
 // displaySignature is the cheap "did anything structural change" key for one
 // group. It deliberately excludes Status and last activity: those are the
@@ -517,7 +548,7 @@ func displaySignature(group *Group, mode string) string {
 	for _, s := range group.Sessions {
 		// Title is folded the way the alphabetical mode compares it, so a
 		// case-only rename does not force a re-sort.
-		fmt.Fprintf(&b, "|%s:%d:%s:%s:%d", s.ID, s.Order, s.Pin, strings.ToLower(s.Title), s.CreatedAt.UnixNano())
+		fmt.Fprintf(&b, "|%q:%d:%q:%q:%d", s.ID, s.Order, s.Pin, strings.ToLower(s.Title), s.CreatedAt.UnixNano())
 	}
 	return b.String()
 }
@@ -573,11 +604,9 @@ func orderedForDisplay(group *Group) []*Instance {
 	signature := displaySignature(group, mode)
 	now := time.Now()
 
-	displayOrderHold.mu.Lock()
-	held, cached := displayOrderHold.byGroup[group]
-	displayOrderHold.mu.Unlock()
-	if cached && held.signature == signature && now.Sub(held.at) < SortRefreshInterval {
-		if ordered, ok := sessionsByID(insts, held.ids); ok {
+	key := displayGroupKey{profile: insts[0].storageProfile, path: group.Path}
+	if ids := heldDisplayIDs(key, signature, now); ids != nil {
+		if ordered, ok := sessionsByID(insts, ids); ok {
 			return ordered
 		}
 	}
@@ -590,14 +619,7 @@ func orderedForDisplay(group *Group) []*Instance {
 		ids[i] = inst.ID
 	}
 
-	displayOrderHold.mu.Lock()
-	if len(displayOrderHold.byGroup) >= displayOrderHoldLimit {
-		// A snapshot builder creates a tree per call; drop everything rather
-		// than grow forever. Re-sorting one extra time is harmless.
-		displayOrderHold.byGroup = make(map[*Group]groupDisplayOrder)
-	}
-	displayOrderHold.byGroup[group] = groupDisplayOrder{signature: signature, at: now, ids: ids}
-	displayOrderHold.mu.Unlock()
+	rememberDisplayIDs(key, signature, now, ids)
 	return ordered
 }
 

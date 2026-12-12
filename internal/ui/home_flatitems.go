@@ -480,6 +480,16 @@ func (h *Home) rebuildFlatItemsPreservingSelectionAt(identity selectedItemIdenti
 
 // rebuildFlatItems rebuilds the flattened view from group tree
 func (h *Home) rebuildFlatItems() {
+	// Sorted rebuilds can move a session even when the caller only changed
+	// an unrelated group. Manual moves still use their explicit row index.
+	h.applySortModeOverride()
+	if session.CurrentGroupSortMode() != session.GroupSortCreation {
+		selected := h.captureSelectedItemIdentity()
+		if selected.sessionID != "" || selected.remoteSessionID != "" || selected.windowSessionID != "" {
+			h.rebuildFlatItemsPreservingSelection(selected)
+			return
+		}
+	}
 	h.rebuildFlatItemsAt(time.Now())
 }
 
