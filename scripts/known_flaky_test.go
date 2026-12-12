@@ -211,6 +211,11 @@ func TestKnownFlakyMetadataCatchesUndatedOrUntracked(t *testing.T) {
 			want: []string{"line 2: missing YYYY-MM-DD date"},
 		},
 		{
+			name: "new header breaks comment association",
+			list: "# 2026-10-19 #2800 first\ninternal/a TestOne\n# second header\ninternal/b TestTwo\n",
+			want: []string{"line 4: missing tracking issue", "line 4: missing YYYY-MM-DD date"},
+		},
+		{
 			name: "blank line breaks comment association",
 			list: "# 2026-10-19 #2800: detached header\n\ninternal/a TestOne\n",
 			want: []string{"line 3: missing tracking issue", "line 3: missing YYYY-MM-DD date"},
@@ -251,6 +256,7 @@ func hasValidISODate(s string) bool {
 func knownFlakyMetadataProblems(text string) []string {
 	var problems []string
 	var block []string
+	afterEntry := false
 	for i, raw := range strings.Split(text, "\n") {
 		n := i + 1
 		trimmed := strings.TrimSpace(raw)
@@ -259,9 +265,14 @@ func knownFlakyMetadataProblems(text string) []string {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "#") {
+			if afterEntry {
+				block = nil
+				afterEntry = false
+			}
 			block = append(block, trimmed)
 			continue
 		}
+		afterEntry = true
 		parts := strings.SplitN(raw, "#", 2)
 		inline := ""
 		if len(parts) == 2 {
