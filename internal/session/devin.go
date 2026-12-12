@@ -481,29 +481,42 @@ const (
 	devinAmbiguous                  // the command line reads more than one way
 )
 
+// devinMaxCandidates caps how many possible executable ends
+// devinProcessRole tries; a command line with more is ambiguous.
+const devinMaxCandidates = 8
+
 // devinProcessRole classifies a devin process by the arguments right after
 // its executable. ps joins argv with spaces, so the executable's end is a
 // guess: every "devin" or ".../devin" that ends a word is a candidate, as in
 // "/opt/devin tools/bin/devin daemon run" or a prompt that names a devin
-// path. When the candidates disagree the role is devinAmbiguous, and the
-// caller must not trust it either way.
+// path. When the candidates disagree, or there are more than
+// devinMaxCandidates, the role is devinAmbiguous, and the caller must not
+// trust it either way. Each candidate reads only the next few fields, so the
+// cost stays linear in the command line's length.
 func devinProcessRole(p devinProcess) devinRole {
 	if !isDevinProcess(p) {
 		return devinPlain
 	}
-	role, seen := devinPlain, false
-	for i := 0; i+len("devin") <= len(p.args); i++ {
-		end := i + len("devin")
-		if p.args[i:end] != "devin" || (i > 0 && p.args[i-1] != '/') || (end < len(p.args) && p.args[end] != ' ') {
+	role, n := devinPlain, 0
+	for from := 0; ; {
+		k := strings.Index(p.args[from:], "devin")
+		if k < 0 {
+			return role
+		}
+		i, end := from+k, from+k+len("devin")
+		from = i + 1
+		if (i > 0 && p.args[i-1] != '/') || (end < len(p.args) && p.args[end] != ' ') {
 			continue
 		}
-		r := devinRoleOf(strings.Fields(p.args[end:]))
-		if seen && r != role {
+		if n++; n > devinMaxCandidates {
 			return devinAmbiguous
 		}
-		role, seen = r, true
+		r := devinRoleOf(leadingFields(p.args[end:], 3))
+		if n > 1 && r != role {
+			return devinAmbiguous
+		}
+		role = r
 	}
-	return role
 }
 
 func devinRoleOf(args []string) devinRole {
@@ -514,6 +527,21 @@ func devinRoleOf(args []string) devinRole {
 		return devinDaemon
 	}
 	return devinPlain
+}
+
+// leadingFields returns up to n space-separated fields from the start of s,
+// without splitting the rest.
+func leadingFields(s string, n int) []string {
+	out := make([]string, 0, n)
+	for len(out) < n {
+		s = strings.TrimLeft(s, " ")
+		if s == "" {
+			break
+		}
+		f, rest, _ := strings.Cut(s, " ")
+		out, s = append(out, f), rest
+	}
+	return out
 }
 
 // isDevinInProcessAgent reports whether a devin process is an in-process

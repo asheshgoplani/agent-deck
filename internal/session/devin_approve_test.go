@@ -3,6 +3,7 @@ package session
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,6 +175,23 @@ func TestDevinProcessRoleAmbiguous(t *testing.T) {
 		if got := devinProcessRole(devinProcess{comm: "devin", args: args}); got != want {
 			t.Errorf("devinProcessRole(%q) = %v, want %v", args, got, want)
 		}
+	}
+}
+
+// A command line with thousands of "/devin " words (about 42 KiB) costs
+// the same few allocations as a short one: each candidate reads only the
+// next fields, and past devinMaxCandidates the process is ambiguous.
+func TestDevinProcessRoleLongCommandLineStaysFlat(t *testing.T) {
+	// Every candidate reads as a plain devin, so none disagrees early.
+	long := devinProcess{comm: "devin", args: "/opt/devin/bin/devin --message" + strings.Repeat(" /devin", 6000)}
+	short := devinProcess{comm: "devin", args: "/opt/devin/bin/devin --message hi"}
+	shortAllocs := testing.AllocsPerRun(20, func() { devinProcessRole(short) })
+	longAllocs := testing.AllocsPerRun(20, func() { devinProcessRole(long) })
+	if longAllocs > shortAllocs+float64(devinMaxCandidates) {
+		t.Fatalf("allocations: %v for %d bytes of args, %v for a short command line", longAllocs, len(long.args), shortAllocs)
+	}
+	if got := devinProcessRole(long); got != devinAmbiguous {
+		t.Fatalf("role of the long command line = %v, want ambiguous", got)
 	}
 }
 

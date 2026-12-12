@@ -47,9 +47,14 @@ const DevinHarness = "devin"
 
 const devinRawType = "message_node"
 
-// devinMaxChain bounds the parent walk, so a corrupt parent cycle cannot
-// spin the query forever.
+// devinMaxChain bounds the parent walk. A parent cycle stops on its own
+// (the walk's UNION drops a repeated node), so this only caps a very long
+// acyclic chain.
 const devinMaxChain = 1 << 20
+
+// devinOpenCallsPage is how many messages with open tool calls one
+// snapshotDropped query returns, newest first.
+const devinOpenCallsPage = 256
 
 // devinBatch is how many chain nodes a read decodes at a time, so a short
 // page does not decode the rest of a long history.
@@ -58,14 +63,17 @@ const devinBatch = 64
 // devinChainWalked runs on every chain walk; tests count walks with it.
 var devinChainWalked = func() {}
 
-const devinChainSQL = `WITH RECURSIVE chain(node_id, parent_node_id, depth) AS (
-	SELECT node_id, parent_node_id, 0 FROM message_nodes WHERE session_id = ?1 AND node_id = ?2
-	UNION ALL
-	SELECT m.node_id, m.parent_node_id, c.depth + 1 FROM message_nodes m
+// devinChainSQL returns the nodes reachable from head by parent links, as
+// (node_id, parent_node_id) pairs in no set order; walk orders them. UNION
+// (not UNION ALL) drops a pair already produced, so a parent cycle ends
+// after one lap instead of repeating up to the cap.
+const devinChainSQL = `WITH RECURSIVE chain(node_id, parent_node_id) AS (
+	SELECT node_id, parent_node_id FROM message_nodes WHERE session_id = ?1 AND node_id = ?2
+	UNION
+	SELECT m.node_id, m.parent_node_id FROM message_nodes m
 	  JOIN chain c ON m.session_id = ?1 AND m.node_id = c.parent_node_id
-	 WHERE c.depth < ?3
 )
-SELECT node_id FROM chain ORDER BY depth DESC`
+SELECT node_id, parent_node_id FROM chain LIMIT ?3`
 
 // devinNodesSQL extracts only what rows need: tool results' file snapshots
 // and Devin's UI metadata can be megabytes per node and never leave SQLite.
@@ -94,18 +102,22 @@ const devinToolsSQL = `SELECT tool_call_id,
 
 // devinOpenCallsSQL lists the tool calls on a chain snapshot (?2, node ids
 // in chain order) that no tool result on the snapshot answers: the chain
-// index of the message, the call's index in it and its id. Only an array
+// index of the message, the call's index in it and its id (NULL unless the
+// call is an object), for one page (?3 messages after skipping ?4) of the
+// messages holding such calls, newest first. Only an array
 // is expanded (json_each over a JSON null yields one row with a NULL key),
 // so a missing, null or empty tool_calls lists nothing. Only ids and roles
 // leave SQLite.
 const devinOpenCallsSQL = `WITH chain(pos, node_id) AS (SELECT key, value FROM json_each(?2)),
 nodes AS (SELECT c.pos, m.chat_message AS msg FROM chain c
             JOIN message_nodes m ON m.session_id = ?1 AND m.node_id = c.node_id),
-results AS (SELECT msg ->> '$.tool_call_id' AS id FROM nodes WHERE msg ->> '$.role' = 'tool')
-SELECT n.pos, tc.key, tc.value ->> '$.id' FROM nodes n, json_each(n.msg, '$.tool_calls') tc
- WHERE n.msg ->> '$.role' = 'assistant' AND json_type(n.msg, '$.tool_calls') = 'array'
-   AND (tc.value ->> '$.id' IS NULL OR tc.value ->> '$.id' NOT IN (SELECT id FROM results WHERE id IS NOT NULL))
- ORDER BY n.pos, tc.key`
+results AS (SELECT msg ->> '$.tool_call_id' AS id FROM nodes WHERE msg ->> '$.role' = 'tool'),
+calls AS (SELECT n.pos, tc.key AS k, CASE WHEN tc.type = 'object' THEN tc.value ->> '$.id' END AS id
+            FROM nodes n, json_each(n.msg, '$.tool_calls') tc
+           WHERE n.msg ->> '$.role' = 'assistant' AND json_type(n.msg, '$.tool_calls') = 'array'),
+open AS (SELECT pos, k, id FROM calls WHERE id IS NULL OR id NOT IN (SELECT id FROM results WHERE id IS NOT NULL)),
+page AS (SELECT DISTINCT pos FROM open ORDER BY pos DESC LIMIT ?3 OFFSET ?4)
+SELECT pos, k, id FROM open WHERE pos IN (SELECT pos FROM page) ORDER BY pos DESC, k`
 
 // devinNode is one main-chain message, reduced to what rows read.
 type devinNode struct {
@@ -167,7 +179,9 @@ func (r *devinReader) head(ctx context.Context) (sql.NullInt64, error) {
 	return head, err
 }
 
-// walk returns the chain that ends at head, root first.
+// walk returns the chain that ends at head, root first. It follows parent
+// links from head and stops at a root, a missing parent or a node it has
+// already visited, so a corrupt parent cycle yields each node once.
 func (r *devinReader) walk(ctx context.Context, head sql.NullInt64) ([]int64, error) {
 	if !head.Valid {
 		return nil, nil
@@ -178,15 +192,31 @@ func (r *devinReader) walk(ctx context.Context, head sql.NullInt64) ([]int64, er
 		return nil, err
 	}
 	defer rows.Close()
-	var ids []int64
+	parent := map[int64]sql.NullInt64{}
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var p sql.NullInt64
+		if err := rows.Scan(&id, &p); err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		parent[id] = p
 	}
-	return ids, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var ids []int64
+	seen := make(map[int64]bool, len(parent))
+	for at, ok := head.Int64, true; ok && !seen[at]; {
+		p, found := parent[at]
+		if !found {
+			break
+		}
+		seen[at] = true
+		ids = append(ids, at)
+		at, ok = p.Int64, p.Valid
+	}
+	slices.Reverse(ids)
+	return ids, nil
 }
 
 // nodes materializes chain[from:to] in chain order, with the tool state of
@@ -447,45 +477,24 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 // maxDroppedOpen tool calls the filter drops that no result on the
 // snapshot answers, wherever they sit in it. A page read only a window of
 // the snapshot, so its rows cannot tell which older calls are still open.
+// It reads the messages holding open calls a page at a time, newest
+// first, and stops once it has them, so a long history is never buffered.
 func (r *devinReader) snapshotDropped(ctx context.Context, chain []int64, part int, opts RowsOptions) ([]string, error) {
 	if !opts.Filtered() || len(chain) == 0 {
 		return nil, nil
 	}
 	ids, _ := json.Marshal(chain)
-	rows, err := r.db.QueryContext(ctx, devinOpenCallsSQL, r.sid, string(ids))
-	if err != nil {
-		return nil, err
-	}
-	type call struct {
-		k  int
-		id sql.NullString
-	}
-	calls := map[int][]call{}
-	var idx []int
-	for rows.Next() {
-		var pos int
-		var c call
-		if err := rows.Scan(&pos, &c.k, &c.id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if len(calls[pos]) == 0 {
-			idx = append(idx, pos)
-		}
-		calls[pos] = append(calls[pos], c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
 	var newest []string // newest first
-	for end := len(idx); end > 0 && len(newest) < maxDroppedOpen; end -= devinBatch {
-		nodes, tools, err := r.nodesAt(ctx, chain, idx[max(end-devinBatch, 0):end])
+	for offset := 0; len(newest) < maxDroppedOpen; offset += devinOpenCallsPage {
+		idx, calls, err := r.openCalls(ctx, string(ids), offset)
 		if err != nil {
 			return nil, err
 		}
-		for k := len(nodes) - 1; k >= 0 && len(newest) < maxDroppedOpen; k-- {
-			n := nodes[k]
+		nodes, tools, err := r.nodesAt(ctx, chain, idx)
+		if err != nil {
+			return nil, err
+		}
+		for _, n := range nodes { // newest first
 			openIDs := map[string]bool{}
 			for _, c := range calls[n.pos-1] {
 				openIDs[firstNonEmptyString(c.id.String, fmt.Sprintf("%s#%d", n.msgID, c.k))] = true
@@ -500,9 +509,41 @@ func (r *devinReader) snapshotDropped(ctx context.Context, chain []int64, part i
 				}
 			}
 		}
+		if len(idx) < devinOpenCallsPage {
+			break
+		}
 	}
 	slices.Reverse(newest)
 	return newest, nil
+}
+
+type devinOpenCall struct {
+	k  int
+	id sql.NullString
+}
+
+// openCalls reads one page of devinOpenCallsSQL: the chain indexes of the
+// messages, newest first, and each one's open calls.
+func (r *devinReader) openCalls(ctx context.Context, chainJSON string, offset int) ([]int, map[int][]devinOpenCall, error) {
+	rows, err := r.db.QueryContext(ctx, devinOpenCallsSQL, r.sid, chainJSON, devinOpenCallsPage, offset)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	var idx []int
+	calls := map[int][]devinOpenCall{}
+	for rows.Next() {
+		var pos int
+		var c devinOpenCall
+		if err := rows.Scan(&pos, &c.k, &c.id); err != nil {
+			return nil, nil, err
+		}
+		if len(calls[pos]) == 0 {
+			idx = append(idx, pos)
+		}
+		calls[pos] = append(calls[pos], c)
+	}
+	return idx, calls, rows.Err()
 }
 
 // older returns the last n rows of chain before the row boundary (all of

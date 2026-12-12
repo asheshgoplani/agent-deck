@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -812,5 +813,78 @@ func TestRowsDevinNullToolCalls(t *testing.T) {
 	tl := readDevin(t, src, RowsOptions{Tail: 2})
 	if got := rowIDs(tl.Turns); !reflect.DeepEqual(got, []string{"m-null", "m-empty"}) {
 		t.Errorf("tail rows = %v", got)
+	}
+}
+
+// TestRowsDevinParentCycle: a corrupt store whose parent links loop reads
+// each node once instead of walking the loop up to the chain cap.
+func TestRowsDevinParentCycle(t *testing.T) {
+	src := devinStore(t)
+	devinExec(t, src.Path, `INSERT INTO sessions (id, working_directory, backend_type, model, agent_mode, created_at, last_activity_at) VALUES ('loop', '/w', 'b', 'm', 'smart', 1, 1)`)
+	loop := RowsSource{Harness: DevinHarness, Path: src.Path, NativeID: "loop"}
+	devinExec(t, src.Path, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES
+		('loop', 1, 2, '{"message_id":"a","role":"assistant","content":"calling","tool_calls":[{"id":"c1","name":"exec","arguments":{"command":"ls"}}]}', 1),
+		('loop', 2, 1, '{"message_id":"u","role":"user","content":"hi","metadata":{"is_user_input":true}}', 1)`)
+	setDevinHead(t, loop, 1)
+	r, err := openDevinReader(loop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	chain, err := r.chain(context.Background())
+	if err != nil || !reflect.DeepEqual(chain, []int64{2, 1}) {
+		t.Fatalf("chain has %d nodes (%v), %v; want [2 1]", len(chain), chain[:min(len(chain), 6)], err)
+	}
+	if tl := readDevin(t, loop, RowsOptions{Tail: 1, Kinds: []string{"user"}}); !reflect.DeepEqual(rowIDs(tl.Turns), []string{"u"}) {
+		t.Fatalf("filtered tail = %v", rowIDs(tl.Turns))
+	}
+}
+
+// TestRowsDevinStringToolCall: a tool_calls entry that is a plain string
+// has no id to read; filtered tail and Before pages read it as an open call
+// without an id instead of failing on malformed JSON.
+func TestRowsDevinStringToolCall(t *testing.T) {
+	src := devinStore(t)
+	addDevinNode(t, src, 15, 13, `{"message_id":"m-str","role":"assistant","content":"odd","tool_calls":["not an object"]}`)
+	kinds := []string{"user"}
+	full := readDevin(t, src, RowsOptions{Kinds: kinds})
+	for name, opts := range map[string]RowsOptions{
+		"tail":   {Tail: 1, Kinds: kinds},
+		"before": {Before: full.NextCursor, Limit: 1, Kinds: kinds},
+	} {
+		if _, err := ReadRows(context.Background(), src, opts); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestRowsDevinDroppedCallPastFirstPage: open calls the filter keeps fill
+// the first page of the open-calls query; the dropped call behind them is
+// still found and listed, so its later result does not leak.
+func TestRowsDevinDroppedCallPastFirstPage(t *testing.T) {
+	src := devinStore(t)
+	kinds := []string{"user", "bash"}
+	addDevinNode(t, src, 15, 13, `{"message_id":"m-read","role":"assistant","content":"","tool_calls":[{"id":"call_read","name":"read","arguments":{"file_path":"/x"}}]}`)
+	var b strings.Builder
+	b.WriteString(`INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES `)
+	parent := int64(15)
+	for i := int64(0); i < devinOpenCallsPage+10; i++ {
+		node := 1000 + i
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `('%s', %d, %d, '{"message_id":"m-%d","role":"assistant","content":"","tool_calls":[{"id":"call_%d","name":"exec","arguments":{"command":"sleep 1"}}]}', 1796000000)`, src.NativeID, node, parent, i, i)
+		parent = node
+	}
+	devinExec(t, src.Path, b.String())
+	setDevinHead(t, src, parent)
+	cursor := readDevin(t, src, RowsOptions{Tail: 1, Kinds: kinds}).NextCursor
+	c, err := decodeRowsCursor(cursor)
+	if err != nil || !slices.Contains(c.D, "call_read") {
+		t.Fatalf("dropped list %v (%v) misses call_read", c.D, err)
+	}
+	addDevinNode(t, src, 5000, parent, `{"message_id":"m-read-res","role":"tool","content":"x","tool_call_id":"call_read"}`)
+	if tl := readDevin(t, src, RowsOptions{Since: cursor, Kinds: kinds}); len(tl.Updates) != 0 {
+		t.Fatalf("updates for a dropped call: %v", rowIDs(tl.Updates))
 	}
 }
