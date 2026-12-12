@@ -414,11 +414,12 @@ func (s *Session) buildTerminalTitleArgs() []string {
 // ConfigureTerminalTitle sets tmux options that drive the outer terminal tab or
 // window title for this session.
 func (s *Session) ConfigureTerminalTitle() {
+	_, _ = s.configureTerminalTitle()
+}
+
+func (s *Session) configureTerminalTitle() ([]string, error) {
 	args := s.buildTerminalTitleArgs()
-	if len(args) == 0 {
-		return
-	}
-	_ = s.runBoundedRun(args...)
+	return args, s.runBoundedRun(args...)
 }
 
 // GetGroupPath and SetGroupPath synchronize the cached title metadata without
@@ -446,6 +447,10 @@ func (s *Session) SetGroupTitleMetadata(groupPath string) error {
 // NOTE: status-left is reserved for the notification bar showing waiting sessions.
 // Options defined in [tmux] options are respected — agent-deck skips those keys.
 func (s *Session) ConfigureStatusBar() {
+	_ = s.configureStatusBar()
+}
+
+func (s *Session) configureStatusBar() error {
 	// status-style and status-right are theme writes too: under themeMu, so
 	// a stale read here cannot land after a newer writeTheme. This pass
 	// overwrites status-style/status-right outside the record (from its own
@@ -456,11 +461,11 @@ func (s *Session) ConfigureStatusBar() {
 	s.themeApplied = false
 	args := s.buildStatusBarArgs()
 	if args == nil {
-		return
+		return nil
 	}
 	// Bounded — see tmuxPollTimeout. This status set-option batch was one of the
 	// observed orphaned 100%-CPU tmux clients when the server was wedged.
-	_ = s.runBoundedRun(args...)
+	return s.runBoundedRun(args...)
 }
 
 // savedStatusLeft holds the original global status-left value before agent-deck overwrites it.
