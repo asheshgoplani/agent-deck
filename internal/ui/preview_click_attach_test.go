@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -279,5 +280,20 @@ func TestPreviewClickBlockedDuringSessionRefPick(t *testing.T) {
 				t.Fatalf("session-ref pick should remain active after ignored preview click")
 			}
 		})
+	}
+}
+
+func TestPreviewClickIgnoredUntilSizeWarningClears(t *testing.T) {
+	h, _ := newPreviewClickTestHome(100, 10, false)
+	click := tea.MouseMsg{X: 60, Y: 4, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress}
+	if !strings.Contains(h.View(), "Terminal too small") {
+		t.Fatal("expected a size warning instead of the preview")
+	}
+	if _, cmd := h.Update(click); h.isAttaching.Load() || cmd != nil {
+		t.Fatalf("click on size warning attached=%t command=%t", h.isAttaching.Load(), cmd != nil)
+	}
+	h.height = 30
+	if _, cmd := h.Update(click); !h.isAttaching.Load() || cmd == nil {
+		t.Fatal("click did not attach after restoring the preview")
 	}
 }

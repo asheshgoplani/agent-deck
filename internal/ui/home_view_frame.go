@@ -121,7 +121,7 @@ func (h *Home) mainContentBounds() (top, bottom int) {
 // session list, and split separator). Returns false in single-column layout or
 // while the welcome screen replaces the split layout.
 func (h *Home) isInPreviewPane(x, y int) bool {
-	if h.width <= 0 || h.height <= 0 || x < 0 || x >= h.width || h.welcomeActive() {
+	if h.width < minTerminalWidth || h.height < minTerminalHeight || x < 0 || x >= h.width || h.welcomeActive() {
 		return false
 	}
 	top, bottom := h.mainContentBounds()
