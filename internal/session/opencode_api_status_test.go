@@ -1,125 +1,54 @@
 package session
 
 import (
-	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
-func TestOpenCodeDialURL(t *testing.T) {
-	tests := []struct {
-		in   string
-		want string
-		ok   bool
-	}{
-		{"http://127.0.0.1:4096", "http://127.0.0.1:4096", true},
-		{"http://0.0.0.0:4096", "http://127.0.0.1:4096", true},
-		{"http://localhost:4096/", "http://localhost:4096", true},
-		{"http://192.0.2.1:4096", "", false},
-		{"not a url", "", false},
+// openCodeAPIStatusInstance is a local OpenCode session whose launcher stub
+// prints serviceURL from `opencode service status`, with service.json describing
+// the same URL. Helpers only: the regression test drives updateStatus, which
+// exists on the base, and must not call symbols this fix adds.
+func openCodeAPIStatusInstance(t *testing.T, serviceURL, password string) *Instance {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "opencode")
+	script := "#!/bin/sh\nif [ \"$1\" = service ] && [ \"$2\" = status ]; then printf '%s\\n' '" + serviceURL + "'; exit 0; fi\necho 'opencode v2.0.20'\nexit 0\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
 	}
-	for _, tt := range tests {
-		got, ok := openCodeDialURL(tt.in)
-		if ok != tt.ok || got != tt.want {
-			t.Errorf("openCodeDialURL(%q) = %q, %v; want %q, %v", tt.in, got, ok, tt.want, tt.ok)
-		}
+	isolateOpenCodeConfig(t, path)
+	writeOpenCodeServiceRegistration(t, serviceURL, password)
+	return &Instance{ID: "inst-api", Tool: "opencode", Command: path, OpenCodeSessionID: "ses_bound"}
+}
+
+func writeOpenCodeServiceRegistration(t *testing.T, serviceURL, password string) {
+	t.Helper()
+	stateHome := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateHome)
+	dir := filepath.Join(stateHome, "opencode")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	body := `{"url":"` + serviceURL + `","password":"` + password + `"}`
+	if err := os.WriteFile(filepath.Join(dir, "service.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write registration: %v", err)
 	}
 }
 
-func TestOpenCodeAPISessionRunning(t *testing.T) {
-	const (
-		bound = "ses_bound"
-		other = "ses_other"
-	)
-	tests := []struct {
-		name   string
-		active string
-		jobs   string
-		jobsOK bool
-		want   bool
-		ok     bool
-	}{
-		{
-			name:   "turn running",
-			active: `{"data":{"` + bound + `":{"type":"running"}}}`,
-			jobs:   `{"data":[]}`,
-			jobsOK: true,
-			want:   true,
-			ok:     true,
-		},
-		{
-			name:   "shell job after the turn",
-			active: `{"data":{}}`,
-			jobs:   `{"data":[{"kind":"shell","sessionID":"` + bound + `","status":"running"}]}`,
-			jobsOK: true,
-			want:   true,
-			ok:     true,
-		},
-		{
-			name:   "another session's job",
-			active: `{"data":{}}`,
-			jobs:   `{"data":[{"kind":"shell","sessionID":"` + other + `","status":"running"}]}`,
-			jobsOK: true,
-			want:   false,
-			ok:     true,
-		},
-		{
-			name:   "finished job",
-			active: `{"data":{}}`,
-			jobs:   `{"data":[{"kind":"shell","sessionID":"` + bound + `","status":"completed"}]}`,
-			jobsOK: true,
-			want:   false,
-			ok:     true,
-		},
-		{
-			name:   "jobs route missing still uses active",
-			active: `{"data":{"` + bound + `":{"type":"running"}}}`,
-			jobsOK: false,
-			want:   true,
-			ok:     true,
-		},
+func setOpenCodeSSEStatusDisabled(t *testing.T, command string, disabled bool) {
+	t.Helper()
+	configPath, err := GetUserConfigPath()
+	if err != nil {
+		t.Fatalf("GetUserConfigPath: %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mux := http.NewServeMux()
-			mux.HandleFunc("/api/session/active", func(w http.ResponseWriter, r *http.Request) {
-				user, pass, ok := r.BasicAuth()
-				if !ok || user != "opencode" || pass != "secret" {
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(tt.active))
-			})
-			mux.HandleFunc("/api/experimental/job", func(w http.ResponseWriter, r *http.Request) {
-				if !tt.jobsOK {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(tt.jobs))
-			})
-			srv := httptest.NewServer(mux)
-			t.Cleanup(srv.Close)
-			prev := openCodeLocalService
-			openCodeLocalService = func() (openCodeService, bool) {
-				return openCodeService{URL: srv.URL, Password: "secret"}, true
-			}
-			t.Cleanup(func() { openCodeLocalService = prev })
-
-			running, ok := openCodeAPISessionRunning(bound)
-			if running != tt.want || ok != tt.ok {
-				t.Fatalf("openCodeAPISessionRunning() = %v, %v; want %v, %v", running, ok, tt.want, tt.ok)
-			}
-		})
+	body := "[opencode]\ncommand = '" + command + "'\n"
+	if disabled {
+		body += "disable_sse_status = true\n"
 	}
-}
-
-func TestOpenCodeAPISessionRunning_NoService(t *testing.T) {
-	prev := openCodeLocalService
-	openCodeLocalService = func() (openCodeService, bool) { return openCodeService{}, false }
-	t.Cleanup(func() { openCodeLocalService = prev })
-	if running, ok := openCodeAPISessionRunning("ses_bound"); running || ok {
-		t.Fatalf("missing service = %v, %v; want false, false", running, ok)
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
+	ClearUserConfigCache()
 }
