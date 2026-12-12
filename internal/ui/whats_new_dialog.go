@@ -145,7 +145,7 @@ const whatsNewKeyGuard = 700 * time.Millisecond
 // NewWhatsNewDialog returns a hidden dialog wired to internal/reportloop and
 // the running agent-deck binary.
 func NewWhatsNewDialog() *WhatsNewDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.CharLimit = 500
 	ti.Placeholder = "optional: anything the maintainer should know"
@@ -226,7 +226,7 @@ func (d *WhatsNewDialog) SetSize(width, height int) {
 		return
 	}
 	d.width, d.height = width, height
-	d.comment.Width = max(10, d.innerWidth()-3)
+	setTextInputWidth(&d.comment, max(10, d.innerWidth()-3))
 }
 
 func (d *WhatsNewDialog) stopInFlight() {
@@ -686,7 +686,11 @@ func runFeedbackCLI(ctx context.Context, run func(context.Context, []string) ([]
 	return res, nil
 }
 
-func (d *WhatsNewDialog) dialogWidth() int { return fitDialogWidth(80, 40, d.width) }
+// dialogWidth is the box's .Width(): 80 up to 80 columns (clamped there),
+// growing on a wider terminal; the comment field is sized from it.
+func (d *WhatsNewDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(80, dialogMaxWidth, d.width), 40, d.width)
+}
 
 // innerWidth is the content width inside border (2) and padding (4).
 func (d *WhatsNewDialog) innerWidth() int { return max(20, d.dialogWidth()-6) }
@@ -998,10 +1002,11 @@ func whatsNewStartupSkipped() bool {
 }
 
 // whatsNewStartupCmd is the check Init runs (see WhatsNewDialog.StartupCmd).
-// [updates] check_enabled = false skips it (and so the changelog fetch);
-// the hotkey still opens the dialog on demand.
+// The shared update gate (check_enabled = false, or an unreadable
+// config.toml) skips it and so the changelog fetch; the hotkey still opens
+// the dialog on demand.
 func (h *Home) whatsNewStartupCmd() tea.Cmd {
-	if h.whatsNewDialog == nil || !loadUpdateSettings().GetCheckEnabled() {
+	if h.whatsNewDialog == nil || loadUpdateSettings().AutomaticUpdatesOff() != "" {
 		return nil
 	}
 	return h.whatsNewDialog.StartupCmd()
@@ -1043,4 +1048,13 @@ func (h *Home) maybeShowWhatsNew() {
 	h.whatsNewPending = nil
 	h.whatsNewDialog.ShowNotes(wn)
 	h.whatsNewDialog.SetSize(h.width, h.height)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this WhatsNewDialog keeps, after a live theme switch.
+func (d *WhatsNewDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.comment)
 }

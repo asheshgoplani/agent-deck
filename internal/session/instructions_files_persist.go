@@ -8,28 +8,20 @@ package session
 
 import "encoding/json"
 
-// WriteInstructionsFilesToToolData merges the instruction-file list into the
+// applyInstructionsFiles merges the instruction-file list into the
 // given tool_data blob, removing the key when the list is empty. Sibling keys
 // are preserved; a blob that cannot be re-encoded is returned unchanged.
-func WriteInstructionsFilesToToolData(td json.RawMessage, files []string) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+func applyInstructionsFiles(m toolDataFields, files []string) bool {
 	if len(files) == 0 {
 		delete(m, toolDataInstructionsFilesKey)
-	} else {
-		raw, err := json.Marshal(files)
-		if err != nil {
-			return td
-		}
-		m[toolDataInstructionsFilesKey] = raw
+		return true
 	}
-	out, err := json.Marshal(m)
+	raw, err := json.Marshal(files)
 	if err != nil {
-		return td
+		return false
 	}
-	return out
+	m[toolDataInstructionsFilesKey] = raw
+	return true
 }
 
 // ReadInstructionsFilesFromToolData extracts the instruction-file list.

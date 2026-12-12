@@ -18,6 +18,10 @@ type Root struct {
 	Profile       string
 	Dir           string
 	RetentionDays int
+	// Confine, when set, is a directory every file a reader opens for this
+	// root must resolve inside (after symlinks): transcripts, databases
+	// and index files alike. The recall index leaves it empty.
+	Confine string
 }
 
 // SourceRef is one discovered transcript file. Path is symlink-resolved and
@@ -43,6 +47,8 @@ type SourceRef struct {
 	// Codex the harness home whose projection database and title index
 	// apply, for Hermes the state.db path.
 	Aux string
+	// Confine is the Root's Confine.
+	Confine string
 }
 
 // Session carries what the reader learned about the conversation as a
@@ -115,6 +121,11 @@ type Usage struct {
 	Out       int64
 	CacheR    int64
 	CacheW    int64
+	// SessionID is the harness's own conversation id and CWD the working
+	// directory of the record (Claude), so usage can be grouped by project
+	// without the deck knowing the session.
+	SessionID string
+	CWD       string
 }
 
 // Counter names the structural events that only bump a number.
@@ -127,7 +138,6 @@ const (
 	CountUnknownType
 	CountLineTooLong
 	CountBadJSON
-	CountTurnDurationMS
 )
 
 // Sink receives the decoded stream. Ingest implements it; tests use a
@@ -210,6 +220,9 @@ type Budget struct {
 	limited   bool
 	consumed  int64
 	deferred  bool
+	// withinRecord makes BytesLeft and Deadline hold inside one JSONL
+	// record too (NewRecordBudget); otherwise a record is read whole.
+	withinRecord bool
 }
 
 // NewBudget returns a budget of d wall time and maxBytes bytes (either may
@@ -220,6 +233,29 @@ func NewBudget(d time.Duration, maxBytes int64) *Budget {
 		b.Deadline = time.Now().Add(d)
 	}
 	return b
+}
+
+// NewRecordBudget is NewBudget whose byte and time limits also stop a
+// pass in the middle of one JSONL record, so a single huge line cannot
+// outlast them. For one-shot partial reads (agent-deck discover), never for
+// the index: a record larger than the budget would never be passed.
+func NewRecordBudget(d time.Duration, maxBytes int64) *Budget {
+	b := NewBudget(d, maxBytes)
+	b.withinRecord = b.limited
+	return b
+}
+
+// recordStop reports whether a record of n bytes read so far must stop
+// the pass (NewRecordBudget only).
+func (b *Budget) recordStop(n int) bool {
+	if b == nil || !b.withinRecord {
+		return false
+	}
+	if b.BytesLeft > 0 && int64(n) > b.BytesLeft {
+		b.deferred = true
+		return true
+	}
+	return b.Expired()
 }
 
 // Consume records n bytes read and reports whether the pass may continue.

@@ -5,50 +5,6 @@ import (
 	"strings"
 )
 
-// FrameVerdict is what one captured pane frame says on its own, with no
-// history (no spinner grace, no acknowledgement, no debounce): the verdict
-// GetStatus would reach for that frame on a first call.
-type FrameVerdict string
-
-const (
-	FrameActive  FrameVerdict = "active"
-	FrameWaiting FrameVerdict = "waiting"
-	FrameError   FrameVerdict = "error"
-	// FrameUnknown means the frame carries no recognised cue at all;
-	// GetStatus then falls back to history (last stable status / waiting).
-	FrameUnknown FrameVerdict = "unknown"
-)
-
-// ClassifyPaneFrame runs the pane-tail detectors of GetStatus over one frame
-// for the given tool and returns the frame-only verdict, in GetStatus order:
-// model-unavailable no-op → error banner → busy indicator → background work
-// (never over an open menu or an error, issue #2473) → prompt indicator. It
-// is the scoring oracle for the golden pane corpus (testdata/status_corpus)
-// and shares every helper with GetStatus, so a detector change is scored
-// against real frames before it ships.
-func ClassifyPaneFrame(tool, content string) FrameVerdict {
-	s := &Session{DisplayName: "frame", detectedTool: strings.ToLower(strings.TrimSpace(tool))}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	content = s.prepareFrame(StripANSI(content))
-	if s.classifyFrameLocked(content) == SubstateModelUnavailable {
-		return FrameError
-	}
-	if s.hasErrorBannerIndicator(content) {
-		return FrameError
-	}
-	if s.hasBusyIndicator(content) {
-		return FrameActive
-	}
-	if s.markBackgroundWorkActiveLocked(content, 0, s.DisplayName) {
-		return FrameActive
-	}
-	if s.hasPromptIndicator(content) {
-		return FrameWaiting
-	}
-	return FrameUnknown
-}
-
 // prepareFrame is the per-tool normalisation GetStatus applies to a captured
 // (ANSI-stripped) frame before any window-bounded detector looks at it.
 //

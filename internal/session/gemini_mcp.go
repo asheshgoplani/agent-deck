@@ -121,26 +121,9 @@ func WriteGeminiMCPSettings(enabledNames []string) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	if err := atomicfile.WriteFile(configFile, newData, 0600); err != nil {
+	if err := atomicfile.WritePrivate(configFile, newData); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
 	return nil
-}
-
-// GetGeminiMCPNames returns names of configured MCPs from settings.json
-func GetGeminiMCPNames() []string {
-	info := GetGeminiMCPInfo("")
-	return info.Global
-}
-
-// contains checks if a slice contains a string
-// Helper function for tests and internal use
-func contains(slice []string, item string) bool {
-	for _, s := range slice {
-		if s == item {
-			return true
-		}
-	}
-	return false
 }

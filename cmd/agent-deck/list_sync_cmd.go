@@ -167,6 +167,7 @@ func runListSync(storage *session.Storage, instances []*session.Instance, opts l
 	tmuxBefore := tmux.SubprocessStarts()
 	skipsBefore := tmux.CaptureBatchSkips()
 	live := session.FilterInstancesByArchive(rowsFor, false)
+	session.PrefetchListInventory(live)
 	refresh, cached := session.CLIStatusCandidates(live)
 	session.RefreshInstancesForCLIStatus(refresh)
 	for _, inst := range rowsFor {
@@ -203,9 +204,12 @@ func runListSync(storage *session.Storage, instances []*session.Instance, opts l
 	if len(infos) != len(rowsFor) {
 		return nil, fmt.Errorf("decoding list rows: got %d rows, want %d", len(infos), len(rowsFor))
 	}
+	// Ranked over the whole listing, so a focus row carries the rank a full
+	// pass gives it.
+	ranks := session.RemoteSyncRanks(instances)
 	rows := make([]session.RemoteSyncRow, len(infos))
 	for i := range infos {
-		rows[i] = session.RemoteSyncRow{RemoteSessionInfo: infos[i], Order: rowsFor[i].Order}
+		rows[i] = session.RemoteSyncRow{RemoteSessionInfo: infos[i], Order: rowsFor[i].Order, Rank: ranks[rowsFor[i].ID]}
 	}
 
 	journal := session.RemoteSyncJournalPath(storage.Path())

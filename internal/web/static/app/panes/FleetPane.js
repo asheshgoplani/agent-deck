@@ -94,7 +94,14 @@ function RemoteCard({ remote, newest }) {
   `
 }
 
+// A group card lists this many session tiles before it folds the rest
+// behind a "+N more" toggle.
+const GROUP_CARD_TILE_LIMIT = 6
+
 function GroupCard({ name, items, onSelect }) {
+  const [expanded, setExpanded] = useState(false)
+  const hidden = Math.max(0, items.length - GROUP_CARD_TILE_LIMIT)
+  const shown = expanded ? items : items.slice(0, GROUP_CARD_TILE_LIMIT)
   const running = items.filter(s => s.status === 'running').length
   const waiting = items.filter(s => s.status === 'waiting').length
   const errors  = items.filter(s => s.status === 'error').length
@@ -107,7 +114,7 @@ function GroupCard({ name, items, onSelect }) {
         <span class="cost"></span>
       </div>
       <div class="gc-tiles">
-        ${items.slice(0, 6).map(s => html`
+        ${shown.map(s => html`
           <button key=${s.id} class="tile" data-testid="fleet-session-tile" data-session-id=${s.id} onClick=${() => onSelect(s.id)}>
             <span class=${`tdot ${s.status}`}/>
             <span class="tn">${s.title}</span>
@@ -115,6 +122,12 @@ function GroupCard({ name, items, onSelect }) {
             <${AnnotationLine} s=${s} class="tile-annot"/>
           </button>
         `)}
+        ${hidden > 0 && html`
+          <button type="button" class="tile gc-more" data-testid="fleet-group-more"
+            aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>
+            ${expanded ? 'Show fewer' : `+${hidden} more`}
+          </button>
+        `}
       </div>
       <div class="gc-foot">
         <span class="cn"><span class="d running"/>${running}</span>

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -45,6 +46,9 @@ import (
 const (
 	// captureBatchMax bounds the argv of one batched client.
 	captureBatchMax = 64
+	// captureBatchWorkers bounds how many batched clients one socket runs at
+	// once (primeSocketChunks).
+	captureBatchWorkers = 4
 	// capturePrimeTTL is how long a primed frame serves CapturePane. It
 	// covers one status pass on a loaded host; the next pass re-primes.
 	capturePrimeTTL = 3 * time.Second
@@ -96,7 +100,7 @@ func PrimePaneCaptures(sessions []*Session) int {
 		// A session the fresh default-socket inventory says is gone would
 		// abort the sequence; leave it to its own (absent) handling.
 		if socket == DefaultSocketName() {
-			if exists, valid := sessionExistsFromCache(s.TmuxName()); valid && !exists {
+			if exists, fresh := defaultSocketListingFromCache(s.TmuxName()); fresh && !exists {
 				continue
 			}
 		}
@@ -114,27 +118,96 @@ func PrimePaneCaptures(sessions []*Session) int {
 	}
 	primed := 0
 	for _, socket := range order {
-		group := bySocket[socket]
 		// A socket proven serverless has no pane to capture: every batch
 		// would fail on its first capture, and each retry costs one more
 		// client (no_server_proof.go).
 		if hasSessionProvenGone(socket) {
+			forgetPaneFrames(socket)
 			continue
 		}
-		for len(group) > 0 {
-			n := min(len(group), captureBatchMax)
-			got, timedOut := primeCaptureChunk(socket, group[:n])
-			primed += got
-			group = group[n:]
-			if timedOut {
-				// The socket could not answer one batch in time; another
-				// batch on it would only add its own timeout to the pass.
-				markCaptureSkipped(group, time.Now())
-				break
+		group := bySocket[socket]
+		// Panes tmux proves unchanged since their stored frame need no
+		// capture (capture_frame_cache.go).
+		store := openPaneFrameStore(socket)
+		if store != nil {
+			now := time.Now()
+			rest := make([]*Session, 0, len(group))
+			for _, s := range group {
+				if frame, ok := store.reuse(s.TmuxName(), now); ok {
+					s.primeCapture(frame, now)
+					primed++
+					paneFramesReused.Add(1)
+					continue
+				}
+				rest = append(rest, s)
 			}
+			group = rest
 		}
+		primed += primeSocketChunks(socket, group, store)
+		store.save()
 	}
 	return primed
+}
+
+// primeSocketChunks captures one socket's sessions in chunks of at most
+// captureBatchMax. A 500-pane fleet is 8 chunks; run one after another their
+// tmux round trips (about 11 ms each) were the longest stretch of a
+// `list --json` status pass. The first chunk runs alone, as a probe: a socket
+// that cannot answer it in time gets no further client (#3089), exactly as
+// before. When the probe answers, the remaining chunks run with up to
+// captureBatchWorkers clients in flight; the tmux server still answers one at
+// a time, but fork, exec and reading the frames overlap.
+//
+// A timeout among those marks every chunk not yet started capture-skipped and
+// stops starting new ones; at most captureBatchWorkers-1 chunks already in
+// flight keep their own timeouts.
+func primeSocketChunks(socket string, group []*Session, store *paneFrameStore) int {
+	if len(group) == 0 {
+		return 0
+	}
+	var chunks [][]*Session
+	for len(group) > 0 {
+		n := min(len(group), captureBatchMax)
+		chunks = append(chunks, group[:n])
+		group = group[n:]
+	}
+	primed, timedOut := primeCaptureChunk(socket, chunks[0], store)
+	chunks = chunks[1:]
+	if timedOut {
+		for _, c := range chunks {
+			markCaptureSkipped(c, time.Now())
+		}
+		return primed
+	}
+	var (
+		next     atomic.Int64
+		total    atomic.Int64
+		stopping atomic.Bool
+		wg       sync.WaitGroup
+	)
+	for w := 0; w < min(len(chunks), captureBatchWorkers); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(chunks) {
+					return
+				}
+				if stopping.Load() {
+					markCaptureSkipped(chunks[i], time.Now())
+					continue
+				}
+				got, to := primeCaptureChunk(socket, chunks[i], store)
+				total.Add(int64(got))
+				if to {
+					stopping.Store(true)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return primed + int(total.Load())
 }
 
 // primeCaptureChunk captures one chunk of sessions on one socket. When a
@@ -142,7 +215,7 @@ func PrimePaneCaptures(sessions []*Session) int {
 // kept, the failing pane is skipped and the rest is resumed, at most
 // captureBatchRetries times. On a timeout the panes the batch did not reach are
 // marked capture-skipped and timedOut is true.
-func primeCaptureChunk(socket string, chunk []*Session) (primed int, timedOut bool) {
+func primeCaptureChunk(socket string, chunk []*Session, store *paneFrameStore) (primed int, timedOut bool) {
 	for attempt := 0; len(chunk) > 0 && attempt <= captureBatchRetries; attempt++ {
 		marker := captureBatchMarker()
 		args := make([]string, 0, len(chunk)*9)
@@ -150,17 +223,22 @@ func primeCaptureChunk(socket string, chunk []*Session) (primed int, timedOut bo
 			if i > 0 {
 				args = append(args, ";")
 			}
-			args = append(args, "capture-pane", "-t", s.TmuxName(), "-p", "-e", ";", "display-message", "-p", marker+strconv.Itoa(i))
+			// The marker line also names the pane the capture resolved to
+			// (paneFrameKeyFormat), read in the same atomic sequence.
+			args = append(args, "capture-pane", "-t", s.TmuxName(), "-p", "-e", ";",
+				"display-message", "-p", "-t", s.TmuxName(), marker+strconv.Itoa(i)+tmuxFieldSep+paneFrameKeyFormat)
 		}
 		timeout := min(tmuxPollTimeout+time.Duration(len(chunk))*50*time.Millisecond, 10*time.Second)
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		started := time.Now()
 		out, err := captureBatchRun(ctx, socket, args)
 		timedOut = ctx.Err() == context.DeadlineExceeded
 		cancel()
-		frames := splitCaptureBatch(string(out), marker, len(chunk))
+		frames, keys := splitCaptureBatchKeyed(string(out), marker, len(chunk))
 		now := time.Now()
 		for i, frame := range frames {
 			chunk[i].primeCapture(frame, now)
+			store.record(chunk[i].TmuxName(), keys[i], frame, started)
 		}
 		primed += len(frames)
 		if timedOut {
@@ -191,20 +269,32 @@ func markCaptureSkipped(sessions []*Session, now time.Time) {
 // the first one whose closing marker is missing (that capture failed or the
 // output was cut short).
 func splitCaptureBatch(out, marker string, n int) []string {
-	frames := make([]string, 0, n)
+	frames, _ := splitCaptureBatchKeyed(out, marker, n)
+	return frames
+}
+
+// splitCaptureBatchKeyed is splitCaptureBatch that also returns, per frame,
+// what its marker line printed after the marker and tmuxFieldSep (the pane
+// key, paneFrameKeyFormat), or "" when the line has nothing after the marker.
+func splitCaptureBatchKeyed(out, marker string, n int) (frames, keys []string) {
+	frames = make([]string, 0, n)
+	keys = make([]string, 0, n)
 	pos := 0
 	for i := 0; i < n; i++ {
-		line := marker + strconv.Itoa(i) + "\n"
-		idx := -1
+		tag := marker + strconv.Itoa(i)
+		idx, end := -1, -1
 		for search := pos; search <= len(out); {
-			j := strings.Index(out[search:], line)
+			j := strings.Index(out[search:], tag)
 			if j < 0 {
 				break
 			}
 			j += search
-			if j == pos || out[j-1] == '\n' {
-				idx = j
-				break
+			k := j + len(tag)
+			if (j == pos || out[j-1] == '\n') && k < len(out) && (out[k] == '\n' || out[k] == tmuxFieldSep[0]) {
+				if nl := strings.IndexByte(out[k:], '\n'); nl >= 0 {
+					idx, end = j, k+nl
+					break
+				}
 			}
 			search = j + 1
 		}
@@ -212,9 +302,14 @@ func splitCaptureBatch(out, marker string, n int) []string {
 			break
 		}
 		frames = append(frames, out[pos:idx])
-		pos = idx + len(line)
+		key := ""
+		if rest := out[idx+len(tag) : end]; strings.HasPrefix(rest, tmuxFieldSep) {
+			key = rest[len(tmuxFieldSep):]
+		}
+		keys = append(keys, key)
+		pos = end + 1
 	}
-	return frames
+	return frames, keys
 }
 
 // captureBatchMarker is a per-call random delimiter no pane content will

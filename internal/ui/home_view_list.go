@@ -627,7 +627,6 @@ func remoteRowGutter(selected bool) string {
 	return strings.Repeat(" ", leftGutterWidth)
 }
 
-// renderRemoteGroupItem renders a remote group header (e.g., "remotes/dev")
 // remoteRepeatSuffix is the " (idle)" / " (stopped)" suffix for a remote group
 // header that "Active on top" repeats below the divider (#2947), matching
 // what a repeated local header gets in renderGroupItem.
@@ -644,14 +643,10 @@ func (h *Home) remoteRepeatSuffix(item session.Item, itemIndex int) string {
 	return ""
 }
 
-func (h *Home) renderRemoteGroupItem(b *strings.Builder, item session.Item, selected bool, listWidth int) {
-	h.renderRemoteGroupItemSuffix(b, item, selected, listWidth, "")
-}
-
-// renderRemoteGroupItemSuffix is renderRemoteGroupItem with nameSuffix added
-// after a sub-group's name.
+// renderRemoteGroupItemSuffix renders a remote group header (e.g.,
+// "remotes/dev") with nameSuffix added after a sub-group's name.
 func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item, selected bool, listWidth int, nameSuffix string) {
-	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow
+	nameStyle := lipgloss.NewStyle().Foreground(ColorYellow).Bold(true)
 	countStyle := DimStyle
 	expandIcon := "▾"
 	if h.isRemoteGroupCollapsed(item.Path) {
@@ -712,6 +707,7 @@ func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item
 	rc := h.remotePollConfig[item.RemoteName]
 	h.remoteSessionsMu.RUnlock()
 	slowLinkUp := hasPoll && poll.LastPollError != "" && h.remotePollSlowLinkUp(item.RemoteName)
+	offlineInfo, offline := h.remoteOffline(item.RemoteName)
 	// refreshingNote is what an in-flight poll says: "refreshing…" at
 	// first, "updating" once it has run past remotePollUpdatingAfter.
 	refreshingNote := "· refreshing…"
@@ -734,6 +730,10 @@ func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item
 		// The poll timed out but the link answers: the host is slow, not
 		// gone. Its last good rows stay, dimmed (DESIGN decision 8).
 		trailer += " " + DimStyle.Render(h.remoteUpdatingNote(item.RemoteName))
+	} else if offline {
+		// One short status for a host that is gone; the poll error and
+		// ssh's own text are in the log.
+		trailer = " " + ErrorStyle.Render("· "+offlineInfo.headerNote(h.remoteClock()))
 	} else if hasPoll && poll.LastPollError != "" {
 		if listWidth > 0 && listWidth < 60 {
 			trailer = " " + ErrorStyle.Render("· "+poll.LastPollError)
@@ -761,7 +761,7 @@ func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item
 		trailer += " " + DimStyle.Render(refreshingNote)
 	}
 
-	if hasPoll && poll.LastPollMS != nil && (poll.LastPollError == "" || slowLinkUp || listWidth == 0 || listWidth >= 60) {
+	if hasPoll && poll.LastPollMS != nil && !offline && (poll.LastPollError == "" || slowLinkUp || listWidth == 0 || listWidth >= 60) {
 		trailer += " " + DimStyle.Render(fmt.Sprintf("· poll %dms", *poll.LastPollMS))
 	}
 	if selected && (!hasPoll || poll.LastPollStatus != "auth_failed") {
@@ -848,9 +848,9 @@ func remoteStatusSuffix(running, waiting int, stale bool) string {
 // been taken yet so the header doesn't jitter on first paint. See #1103.
 //
 // Color thresholds:
-//   - green:  <  50ms        (lipgloss color 2)
-//   - yellow: 50-200ms       (color 3)
-//   - red:    > 200ms or offline (color 1)
+//   - green:  <  50ms        (ColorGreen)
+//   - yellow: 50-200ms       (ColorYellow)
+//   - red:    > 200ms or offline (ColorRed)
 func (h *Home) renderRemoteLatencyMarker(remoteName string, selected bool) string {
 	h.remoteLatencyMu.RLock()
 	lat, ok := h.remoteLatency[remoteName]
@@ -864,16 +864,16 @@ func (h *Home) renderRemoteLatencyMarker(remoteName string, selected bool) strin
 	switch {
 	case lat.Offline:
 		text = " · network offline"
-		color = lipgloss.Color("1") // red
+		color = ColorRed
 	case lat.MS < 50:
 		text = fmt.Sprintf(" · network %dms", lat.MS)
-		color = lipgloss.Color("2") // green
+		color = ColorGreen
 	case lat.MS <= 200:
 		text = fmt.Sprintf(" · network %dms", lat.MS)
-		color = lipgloss.Color("3") // yellow
+		color = ColorYellow
 	default:
 		text = fmt.Sprintf(" · network %dms", lat.MS)
-		color = lipgloss.Color("1") // red
+		color = ColorRed
 	}
 
 	style := lipgloss.NewStyle().Foreground(color)
@@ -889,11 +889,6 @@ func (h *Home) renderRemoteLatencyMarker(remoteName string, selected bool) strin
 // the fixed width every remote title was cut to before #3224, which the row
 // now exceeds only when the list has room for it.
 const remoteTitleMinWidth = 25
-
-// renderRemoteSessionItem renders a single remote session row
-func (h *Home) renderRemoteSessionItem(b *strings.Builder, item session.Item, selected bool) {
-	h.renderRemoteSessionItemAtWidth(b, item, selected, embeddedCardMinWidth-1)
-}
 
 func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.Item, selected bool, listWidth int) {
 	rs := item.RemoteSession
@@ -915,7 +910,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		// Match the classic row's freshness markers for failed and aging polls.
 		staleNote := ""
 		if unavailable {
-			statusIcon, statusStyle = "?", DimStyle
+			statusIcon, statusStyle = view.glyph(), DimStyle
 		} else if stale {
 			statusStyle = DimStyle
 		}
@@ -979,7 +974,7 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 
 	statusIcon, sStyle := remoteRowStatusGlyph(rs.Status, rs.Substate, rs.Archived)
 	if unavailable {
-		statusIcon, sStyle = "?", DimStyle
+		statusIcon, sStyle = view.glyph(), DimStyle
 	}
 	if selected {
 		sStyle = SessionStatusSelStyle

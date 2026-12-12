@@ -63,20 +63,22 @@ jobs:
     env:
       MAX_BYTE_WEIGHT_DELTA_PCT: 5
       MAX_SCRIPT_SIZE_DELTA_PCT: 5
-      GOTOOLCHAIN: go1.26.11
+      GOTOOLCHAIN: go1.26.12
     steps:
       - name: Checkout PR head
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: pr
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Checkout base ref
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.base_ref }}
           path: base
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Ensure ack label exists in repo
         env:
@@ -114,12 +116,12 @@ jobs:
           exit 1
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: '20'
 
@@ -181,9 +183,11 @@ jobs:
         if: steps.delta_gate.outcome == 'failure'
         env:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          # The author login is user text: it reaches the shell only via env.
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if echo ",${PR_LABELS}," | grep -q ",${ACK_LABEL},"; then
-            echo "::notice title=Lighthouse delta override::Regression acknowledged via '${ACK_LABEL}' label by ${{ github.event.pull_request.user.login }} or a maintainer. Check is intentionally green."
+            echo "::notice title=Lighthouse delta override::Regression acknowledged via '${ACK_LABEL}' label by ${PR_AUTHOR} or a maintainer. Check is intentionally green."
             echo ""
             echo "Override active. The bundle delta exceeded MAX_*_DELTA_PCT but the maintainer"
             echo "applied the '${ACK_LABEL}' label to acknowledge this is intentional."
@@ -204,7 +208,7 @@ jobs:
 
       - name: Upload Lighthouse results
         if: always()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: lighthouse-results-${{ github.run_id }}
           retention-days: 14

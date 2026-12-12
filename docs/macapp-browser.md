@@ -247,8 +247,9 @@ connect, with a 10 minute lease renewed every 5 minutes while connected. A
 claim is valid while `app_id` is set and `claimed_at < now < lease_until`.
 The holder is the valid claim with the newest `claimed_at`; on a tie the later
 frame wins. Only the holder answers; the others stay silent and keep their
-cursor. `internal/macapp` implements this as `FocusClaim.Valid` and
-`ActiveClaim`.
+cursor. The Mac app implements this rule; `internal/macapp` defines the
+`FocusClaim` payload (its tests pin the rule with test-only `Valid` and
+`ActiveClaim` helpers).
 
 ## Offline queue
 

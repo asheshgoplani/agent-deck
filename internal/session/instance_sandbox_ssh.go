@@ -115,8 +115,10 @@ func (i *Instance) wrapForSSH(command string) string {
 	// CanonicalRemotePath folds together ("", "~", "~/").
 	remoteCmd := RemoteCDPrefix(i.SSHRemotePath) + command
 
+	// "--" ends ssh's options, so the host is only ever read as a host.
+	// prepareCommand validates the host before this runs.
 	return fmt.Sprintf(
-		"ssh -t -o ControlMaster=auto -o ControlPath=%s -o ControlPersist=600 %s %s",
+		"ssh -t -o ControlMaster=auto -o ControlPath=%s -o ControlPersist=600 -- %s %s",
 		shellQuote(controlPath),
 		shellQuote(i.SSHHost),
 		shellQuote(remoteCmd),
@@ -163,6 +165,9 @@ var builtinAgentTools = map[string]bool{
 	// silently skipped them (issue #2556).
 	"pi":  true,
 	"omp": true,
+	// devin launches as the pane's initial process like the other agent CLIs;
+	// exit_to_shell needs it here or the flag silently skips it.
+	"devin": true,
 }
 
 // isBuiltinAgentTool reports whether tool is a first-party agent (or a custom
@@ -353,6 +358,11 @@ func (i *Instance) prepareCommand(cmd string) (string, string, error) {
 	if i.hasEffectiveWrapper() || i.Account != "" || (i.Tool == "shell" && i.SubcommandPassthrough) || i.IsSSH() {
 		escaped := strings.ReplaceAll(wrapped, "'", "'\"'\"'")
 		wrapped = fmt.Sprintf("bash -c '%s'", escaped)
+	}
+	if i.IsSSH() {
+		if err := ValidateSSHHost(i.SSHHost); err != nil {
+			return "", "", err
+		}
 	}
 	wrapped = i.wrapForSSH(wrapped)
 	wrapped, containerName, err := i.wrapForSandbox(wrapped)

@@ -66,24 +66,16 @@ func (inst *Instance) ClearReportsTo() {
 	inst.ReportsTo = ""
 }
 
-// WriteReportsToToToolData records reports_to in the blob. An empty value
+// applyReportsTo records reports_to in the blob. An empty value
 // removes the key (MergeToolDataExtras then carries a stored value forward,
 // so a save from a copy that never loaded it cannot erase it); cleared
 // writes an explicit empty value instead, which the merge honours.
-func WriteReportsToToToolData(td json.RawMessage, value string, cleared bool) json.RawMessage {
+func applyReportsTo(m toolDataFields, value string, cleared bool) bool {
 	if value == "" && cleared {
-		m := map[string]json.RawMessage{}
-		if len(td) > 0 {
-			_ = json.Unmarshal(td, &m)
-		}
 		m[toolDataReportsToKey] = json.RawMessage(`""`)
-		out, err := json.Marshal(m)
-		if err != nil {
-			return td
-		}
-		return out
+		return true
 	}
-	return writeToolDataString(td, toolDataReportsToKey, value)
+	return applyToolDataString(m, toolDataReportsToKey, value)
 }
 
 // ReadReportsToFromToolData returns reports_to, or "" for missing, cleared,

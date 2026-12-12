@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -26,7 +27,7 @@ import (
 )
 
 func newNotesEditor() textarea.Model {
-	editor := textarea.New()
+	editor := newTextarea()
 	editor.ShowLineNumbers = false
 	editor.Placeholder = "Write notes for this session..."
 	editor.Prompt = ""
@@ -309,6 +310,7 @@ func NewHomeWithProfileAndMode(profile string, headless bool) *Home {
 		h.footerMode = cfg.UI.GetFooter()
 		h.attachOnCreate = cfg.UI.GetAttachOnCreate()
 		h.viewModeOpts.ActiveIncludesIdle = cfg.UI.GetActiveIncludesIdle()
+		h.searchRemoteSessions = cfg.UI.GetSearchRemoteSessions()
 	} else {
 		h.fullRepaint = (session.DisplaySettings{}).GetFullRepaint()
 		h.activeFilterExcludes = (session.DisplaySettings{}).GetActiveFilterExcludes()
@@ -657,6 +659,26 @@ func (h *Home) SetGroupScope(path string) {
 	h.groupScopeMu.Lock()
 	h.groupScope = strings.ToLower(strings.ReplaceAll(path, " ", "-"))
 	h.groupScopeMu.Unlock()
+}
+
+// AddStartupNotice queues a warning for the footer, shown when sessions
+// first load (the TUI takes the screen before then, hiding anything printed
+// to stderr at startup). Several notices share one footer line. It uses the
+// footer's usual error line and timeout.
+func (h *Home) AddStartupNotice(text string) {
+	if text = strings.TrimSpace(text); text != "" {
+		h.startupNotices = append(h.startupNotices, text)
+	}
+}
+
+// applyStartupNotice shows the queued startup notices once, unless another
+// footer message is already showing.
+func (h *Home) applyStartupNotice() {
+	if len(h.startupNotices) == 0 || h.err != nil {
+		return
+	}
+	h.setError(errors.New(strings.Join(h.startupNotices, " | ")))
+	h.startupNotices = nil
 }
 
 // SetInitialSelection queues a session to preselect on first render (#709).

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
+	"github.com/asheshgoplani/agent-deck/internal/costs"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
 	"github.com/asheshgoplani/agent-deck/internal/quota"
 	"github.com/asheshgoplani/agent-deck/internal/session"
@@ -457,8 +458,8 @@ func mapEventToStatus(event string) string {
 		// long multi-step turn doesn't outlive the hook freshness window
 		// and fade to idle mid-work.
 		return "running"
-	case "userpromptsubmit", "beforesubmitprompt":
-		return "running" // user sent prompt, agent is processing
+	case "userpromptsubmit", "beforesubmitprompt", "preinvocation":
+		return "running" // user sent prompt or agent invocation started, agent is processing
 	case "stop":
 		return "waiting" // agent finished, back at prompt waiting for user
 	case "permissionrequest":
@@ -805,35 +806,6 @@ func parentIsDSP() bool {
 		return false
 	}
 	return strings.Contains(string(cmdline), "--dangerously-skip-permissions")
-}
-
-// writeHookStatus writes a hook status file atomically for one instance.
-// The optional done argument carries a completion sentinel (issue #1186);
-// when supplied its status/summary are persisted alongside the hook status.
-func writeHookStatus(instanceID, status, sessionID, event, cwd string, done ...session.DoneSignal) {
-	scan := doneScanResult{}
-	if len(done) > 0 {
-		scan.signal = &done[0]
-	}
-	writeHookStatusWithScan(instanceID, status, sessionID, event, cwd, scan)
-}
-
-// writeHookStatusWithScan is writeHookStatus plus the full Stop-edge scan
-// outcome: a parsed sentinel persists as done_status/done_summary; an
-// unflushed tail persists as transcript_path so the daemon can finish the
-// scan (issue #1186 flush race).
-func writeHookStatusWithScan(instanceID, status, sessionID, event, cwd string, scan doneScanResult) {
-	writeHookStatusReceivedAt(instanceID, status, sessionID, event, cwd, scan, time.Time{})
-}
-
-func writeHookStatusReceivedAt(instanceID, status, sessionID, event, cwd string, scan doneScanResult, receivedAt time.Time) {
-	writeHookStatusReceivedAtPlatform(instanceID, status, sessionID, event, cwd, "", scan, receivedAt)
-}
-
-// writeHookStatusReceivedAtPlatform also records the payload's platform
-// (Hermes extra.platform), used to keep delegate events from binding.
-func writeHookStatusReceivedAtPlatform(instanceID, status, sessionID, event, cwd, platform string, scan doneScanResult, receivedAt time.Time) {
-	writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, "", scan, receivedAt, piRunInfo{}, "")
 }
 
 // piRunInfo is what a pi extension's turn_start and turn_end say about their
@@ -1560,8 +1532,6 @@ func handleHooksUninstall() {
 	}
 }
 
-func handleHooksStatus() { runHooksStatus(false) }
-
 func runHooksStatus(asJSON bool) {
 	// Clean up stale hook files while checking status
 	cleanStaleHookFiles()
@@ -1682,6 +1652,10 @@ type costEventFile struct {
 	MessageUUID string `json:"message_uuid,omitempty"`
 	// MessageID is the API message id; the cost event is keyed on it.
 	MessageID string `json:"message_id,omitempty"`
+	// Account is the config dir slot the transcript lives under and
+	// ProjectPath the record's cwd, so the row groups by account and project.
+	Account     string `json:"account,omitempty"`
+	ProjectPath string `json:"project_path,omitempty"`
 }
 
 // stopHookPayload extracts transcript_path from the Stop hook payload.
@@ -1695,6 +1669,7 @@ type transcriptMessage struct {
 	UUID        string `json:"uuid"`
 	Type        string `json:"type"`
 	IsSidechain bool   `json:"isSidechain"`
+	CWD         string `json:"cwd"`
 	Message     struct {
 		ID    string `json:"id"`
 		Model string `json:"model"`
@@ -1776,6 +1751,8 @@ func writeCostEvent(instanceID string, rawPayload []byte) {
 		Timestamp:        ts,
 		MessageUUID:      msg.UUID,
 		MessageID:        msg.Message.ID,
+		Account:          costs.AccountForTranscriptIn(resolvedTranscriptPath(cleanPath), claudeAccountSlots()),
+		ProjectPath:      msg.CWD,
 	}
 
 	jsonData, err := json.Marshal(cf)
@@ -1907,6 +1884,15 @@ func logCostDebug(format string, args ...any) {
 	}()
 	msg := fmt.Sprintf(format, args...)
 	fmt.Fprintf(f, "%s %s\n", time.Now().Format("15:04:05.000"), msg)
+}
+
+// resolvedTranscriptPath follows links (a worker home's projects/ links to
+// the owning config dir) so the account is named after the real config dir.
+func resolvedTranscriptPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
 }
 
 // getCostEventsDir returns the path to the cost events directory.

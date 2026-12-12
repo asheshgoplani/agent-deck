@@ -86,10 +86,6 @@ func newWatcherOpts(goos string, opts Options) (*Watcher, error) {
 	}
 }
 
-func newPollingWatcher(interval time.Duration) *Watcher {
-	return newPollingWatcherWith(interval, Options{}, nil)
-}
-
 func newPollingWatcherWith(interval time.Duration, opts Options, beforeScan func()) *Watcher {
 	w := &Watcher{
 		Events: make(chan fsnotify.Event, 64), Errors: make(chan error, 1),

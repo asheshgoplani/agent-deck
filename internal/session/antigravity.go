@@ -47,42 +47,34 @@ const (
 
 var antigravitySessionIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$`)
 
-// WriteAntigravitySessionIDToToolData merges the Antigravity CLI conversation
+// applyAntigravitySessionID merges the Antigravity CLI conversation
 // id and detection timestamp into the tool_data extras zone.
 //
 // An empty sessionID with intentionalClear=false omits the keys so
 // MergeToolDataExtras carries forward any stored binding written by another
 // process. An intentional clear writes explicit empty/zero values so sticky
 // merge clears the stored binding.
-func WriteAntigravitySessionIDToToolData(td json.RawMessage, sessionID string, detectedAt time.Time, intentionalClear bool) json.RawMessage {
+func applyAntigravitySessionID(m toolDataFields, sessionID string, detectedAt time.Time, intentionalClear bool) bool {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" && !intentionalClear {
-		return td
-	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+		return false
 	}
 	if sessionID == "" {
 		m[toolDataAntigravitySessionIDKey] = json.RawMessage(`""`)
 		m[toolDataAntigravityDetectedAtKey] = json.RawMessage(`0`)
-	} else {
-		rawID, err := json.Marshal(sessionID)
-		if err != nil {
-			return td
-		}
-		m[toolDataAntigravitySessionIDKey] = rawID
-		if !detectedAt.IsZero() {
-			if rawAt, err := json.Marshal(detectedAt.Unix()); err == nil {
-				m[toolDataAntigravityDetectedAtKey] = rawAt
-			}
-		}
+		return true
 	}
-	out, err := json.Marshal(m)
+	rawID, err := json.Marshal(sessionID)
 	if err != nil {
-		return td
+		return false
 	}
-	return out
+	m[toolDataAntigravitySessionIDKey] = rawID
+	if !detectedAt.IsZero() {
+		if rawAt, err := json.Marshal(detectedAt.Unix()); err == nil {
+			m[toolDataAntigravityDetectedAtKey] = rawAt
+		}
+	}
+	return true
 }
 
 func stripAntigravityClearFromToolData(td json.RawMessage) json.RawMessage {
@@ -134,29 +126,21 @@ func ReadAntigravityDetectedAtFromToolData(td json.RawMessage) time.Time {
 	return time.Unix(blob.At, 0).UTC()
 }
 
-// WriteAntigravityForkParentToToolData records the conversation a forked child
+// applyAntigravityForkParent records the conversation a forked child
 // started from until it binds its own, so a reload during the /fork transition
 // still excludes the parent. An empty parent leaves the blob untouched: the
 // value is tiny and is ignored once a binding exists.
-func WriteAntigravityForkParentToToolData(td json.RawMessage, parentID string) json.RawMessage {
+func applyAntigravityForkParent(m toolDataFields, parentID string) bool {
 	parentID = strings.TrimSpace(parentID)
 	if parentID == "" {
-		return td
-	}
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
+		return false
 	}
 	raw, err := json.Marshal(parentID)
 	if err != nil {
-		return td
+		return false
 	}
 	m[toolDataAntigravityForkParentKey] = raw
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // antigravityForkParentForLoad applies a stored fork exclusion only while the
@@ -579,6 +563,16 @@ func (i *Instance) buildAntigravityResumeCommand() string {
 		return resume
 	}
 	return command
+}
+
+// buildAntigravityLaunchCommand wraps an Antigravity command with the
+// configured env sources plus AGENTDECK_INSTANCE_ID / AGENTDECK_PROFILE exports
+// so agy and any lifecycle hooks it spawns inherit them even when tmux starts
+// the command as the initial pane process before SetEnvironment runs (#3416).
+func (i *Instance) buildAntigravityLaunchCommand(cmd string) string {
+	envPrefix := fmt.Sprintf("export AGENTDECK_INSTANCE_ID=%s; export AGENTDECK_PROFILE=%s; ",
+		shellescape.Quote(i.ID), shellescape.Quote(sessionProfileEnvValue()))
+	return i.buildEnvSourceCommand() + envPrefix + cmd
 }
 
 func antigravityDataDir() string {

@@ -60,10 +60,10 @@ func resolveRevision(dir, rev string) (string, error) {
 // bookmarks are refused because with-state forks must create a fresh
 // destination, matching the git path's collision semantics.
 //
-// This is the jj equivalent of git.CreateWorktreeAtStartPoint: it differs from
-// the plain CreateWorktree only by pinning the start revision, which is what
-// lets a subsequent MaterializeWipFromParent reproduce the parent's WIP as
-// uncommitted changes rather than as an extra ancestor commit.
+// This is the jj equivalent of git.CreateWorktreeAtStartPointWithOptions: it
+// differs from the plain CreateWorktree only by pinning the start revision,
+// which is what lets a subsequent MaterializeWipFromParent reproduce the
+// parent's WIP as uncommitted changes rather than as an extra ancestor commit.
 func CreateWorkspaceAtRevision(repoDir, workspacePath, branchName, revision string) error {
 	// jj resolves the positional workspace path against the process working
 	// directory while -R points at repoDir; absolutize so the two can never

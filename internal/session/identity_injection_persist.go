@@ -14,24 +14,16 @@ import "encoding/json"
 
 const toolDataIdentityInjectionDisabledKey = "identity_injection_disabled"
 
-// WriteIdentityInjectionDisabledToToolData merges the opt-out into the given
+// applyIdentityInjectionDisabled merges the opt-out into the given
 // tool_data blob, removing the key when the flag is false. Sibling keys are
 // preserved.
-func WriteIdentityInjectionDisabledToToolData(td json.RawMessage, disabled bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+func applyIdentityInjectionDisabled(m toolDataFields, disabled bool) bool {
 	if disabled {
 		m[toolDataIdentityInjectionDisabledKey] = json.RawMessage("true")
 	} else {
 		delete(m, toolDataIdentityInjectionDisabledKey)
 	}
-	out, err := json.Marshal(m)
-	if err != nil {
-		return td
-	}
-	return out
+	return true
 }
 
 // ReadIdentityInjectionDisabledFromToolData extracts the opt-out from the

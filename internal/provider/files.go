@@ -253,21 +253,3 @@ func RemoveSandboxFiles(remoteName string) error {
 	}
 	return nil
 }
-
-// SandboxLabels returns the labels and expiry recorded in remoteName's
-// sandbox.json, for display. Missing or unreadable files yield nothing.
-func SandboxLabels(remoteName string) (map[string]string, *time.Time) {
-	dir, err := SandboxDir(remoteName)
-	if err != nil {
-		return nil, nil
-	}
-	data, err := os.ReadFile(filepath.Join(dir, sandboxInfoFile))
-	if err != nil {
-		return nil, nil
-	}
-	var info sandboxInfo
-	if json.Unmarshal(data, &info) != nil {
-		return nil, nil
-	}
-	return info.Labels, info.ExpiresAt
-}

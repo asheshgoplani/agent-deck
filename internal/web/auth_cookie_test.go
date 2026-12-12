@@ -34,7 +34,12 @@ func TestTokenCookiePersistsAuth(t *testing.T) {
 	bad.AddCookie(&http.Cookie{Name: "agentdeck_token", Value: "wrong"})
 	w = httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, bad)
-	if len(w.Result().Cookies()) != 0 || s.authorizeRequest(bad) {
+	for _, c := range w.Result().Cookies() {
+		if c.MaxAge >= 0 || c.Value != "" {
+			t.Fatalf("invalid token issued a cookie: %+v", c)
+		}
+	}
+	if s.authorizeRequest(bad) {
 		t.Fatal("invalid token accepted")
 	}
 	tlsVisit := httptest.NewRequest(http.MethodGet, "https://localhost:8420/?token=secret", nil)

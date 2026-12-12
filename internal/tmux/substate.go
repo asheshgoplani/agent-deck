@@ -197,9 +197,12 @@ func (d *PromptDetector) SubstateDetail(content string) string {
 	return ""
 }
 
-// classifyCodexSubstate is the codex arm of ClassifySubstate. Codex has no
-// idle-at-empty-prompt heuristic (its composer placeholder is always drawn),
-// so the only verdicts are the ones its own banners and pickers spell out.
+// classifyCodexSubstate is the codex arm of ClassifySubstate. The pane alone
+// has no idle-at-empty-prompt heuristic (its composer placeholder is always
+// drawn), so the only verdicts here are the ones its own banners and pickers
+// spell out. idle-at-empty-prompt is added by the session layer when the
+// session's rollout ends in task_complete and CodexPaneAtComposer holds
+// (issue #3483).
 func classifyCodexSubstate(content string) Substate {
 	switch kind, _ := scanCodexErrorBanner(content); kind {
 	case codexBannerUsageLimit:
@@ -211,6 +214,44 @@ func classifyCodexSubstate(content string) Substate {
 		return SubstateInteractiveMenu
 	}
 	return SubstateNone
+}
+
+// codexComposerOptionRowRe matches a numbered option row drawn with Codex's
+// "›" cursor ("› 1. Yes, proceed (y)"). An approval picker draws it where the
+// composer prompt would be, so it reads as the "› " prompt marker.
+var codexComposerOptionRowRe = regexp.MustCompile(`^\s*›\s*\d+\.\s`)
+
+// CodexPaneAtComposer reports whether a codex pane (ANSI stripped) shows
+// its bare composer and nothing that waits on the operator: the "›" prompt
+// marker is drawn, no turn is working, no background terminal is running,
+// and there is no picker, approval prompt, dialog or error banner. Codex always draws its composer
+// placeholder, so this alone never means idle: it is the pane half of the
+// codex idle-at-empty-prompt verdict, and the session layer adds the other
+// half, a task_complete as the last turn event of the session's own rollout
+// (issue #3483). Any doubt reads as not at the composer.
+func CodexPaneAtComposer(content string) bool {
+	if classifyCodexSubstate(content) != SubstateNone {
+		return false // usage-limit or auth banner, or an open picker/dialog
+	}
+	d := NewPromptDetector("codex")
+	if !d.HasPrompt(content) || !d.hasCodexPromptMarker(content) {
+		return false // working, or no composer drawn
+	}
+	for _, line := range recentTailLines(content, 15) {
+		row := strings.ToLower(strings.TrimSpace(line))
+		if strings.Contains(row, "background terminal") {
+			// "1 background terminal running": work the turn started is
+			// still going, and closing the session would kill it.
+			return false
+		}
+		if codexComposerOptionRowRe.MatchString(line) ||
+			strings.HasSuffix(row, "esc to cancel") || strings.HasSuffix(row, "esc to go back") {
+			// An approval or picker row, even under a footer this
+			// version of the check does not know yet.
+			return false
+		}
+	}
+	return true
 }
 
 func (d *PromptDetector) classifyClaudeSubstate(content string) Substate {
@@ -332,12 +373,57 @@ var codexInteractiveMenuMarkers = []string{
 	"Press enter to confirm or esc to cancel",
 }
 
+// codexDialogFooterRows are the compact key-hint rows codex draws under its
+// startup dialogs and the screens they open (issue #3463), captured from a
+// live codex 0.162.1 pane and matching the 0.172.0 report: the hooks-review
+// dialog ("Hooks need review"), the hooks browser and per-hook review page it
+// opens, the update prompt, the folder-trust prompt and the sign-in screen.
+// While one is up the composer does not exist, so the session is blocked on
+// the operator, not idle. These rows are short enough to appear in prose, so
+// each counts only as a whole row of its own (see hasCodexDialogFooterRow).
+var codexDialogFooterRows = []string{
+	"enter confirm · esc skip",
+	"enter continue · esc skip",
+	"enter continue · esc back",
+	"t trust all · enter review · esc close",
+	"t trust · esc back",
+	"press enter to continue",
+}
+
+// CodexMenuOpen reports whether a codex pane (ANSI stripped) shows an open
+// picker or dialog. Unlike ClassifySubstate it does not rank the menu below a
+// usage-limit or auth banner: the model-switch picker is drawn under such a
+// banner, and keys typed there still pick an option. Readiness and the send
+// guard ask this question, not the prioritised substate.
+func CodexMenuOpen(content string) bool {
+	return hasCodexInteractiveMenu(content)
+}
+
 // hasCodexInteractiveMenu reports whether a codex pane shows an open picker,
 // scoped to the recent tail like the Claude check.
 func hasCodexInteractiveMenu(content string) bool {
 	recent := recentTailLower(content, 15)
 	for _, marker := range codexInteractiveMenuMarkers {
 		if strings.Contains(recent, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return hasCodexDialogFooterRow(content)
+}
+
+// hasCodexDialogFooterRow reports whether the last non-blank row of a codex
+// pane is one of codexDialogFooterRows. Codex draws the footer as the
+// dialog's bottom row, so a reply or a composer draft that quotes the words
+// (never the last row: the composer and its status rows sit below them) does
+// not match.
+func hasCodexDialogFooterRow(content string) bool {
+	tail := recentTailLines(content, 1)
+	if len(tail) == 0 {
+		return false
+	}
+	row := strings.ToLower(strings.TrimSpace(tail[0]))
+	for _, footer := range codexDialogFooterRows {
+		if row == footer {
 			return true
 		}
 	}

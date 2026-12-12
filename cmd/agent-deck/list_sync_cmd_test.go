@@ -625,3 +625,63 @@ func TestListSync_JournalOutsideAgentStamp(t *testing.T) {
 		t.Fatalf("writing the journal moved the agent's stamp:\nbefore: %s\nafter:  %s", before, after)
 	}
 }
+
+// QA-2: the sync rows carry what a client needs to put them in the legacy
+// `list --json` order. Ties in sort order are listed in the order state.db
+// stored them, not by id or created_at, so every row also has its rank among
+// the listed rows of its order: sorting by (order, rank, id) must give the
+// legacy order, in every scope.
+func TestListSync_RowsSortToLegacyOrder(t *testing.T) {
+	f := newListSyncFixture(t)
+	f.stopLive(t)
+	var rows []*statedb.InstanceRow
+	for i := 0; i < 40; i++ {
+		id := fmt.Sprintf("t%02d", (i*17)%40)
+		row := listSyncRow(id, 5+i%2, i%5 == 0)
+		row.CreatedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		rows = append(rows, row)
+	}
+	f.mutate(t, func(db *statedb.StateDB) error { return db.UpsertInstances(rows) })
+
+	legacyOut := runListCapture(t, f.sb, f.env, "list", "--json").stdout
+	var legacy []session.RemoteSessionInfo
+	if err := json.Unmarshal([]byte(legacyOut), &legacy); err != nil {
+		t.Fatalf("legacy list %.200q: %v", legacyOut, err)
+	}
+	for _, scope := range []string{"all", "active", "archived"} {
+		var want []string
+		for _, info := range legacy {
+			if session.RemoteSyncScopeHas(scope, info.Archived) {
+				want = append(want, info.ID)
+			}
+		}
+		res := runListCapture(t, f.sb, f.env, "list", "--json", "--sync", "--scope", scope)
+		var env struct {
+			Sessions []struct {
+				ID    string `json:"id"`
+				Order int    `json:"order"`
+				Rank  int    `json:"rank"`
+			} `json:"sessions"`
+		}
+		if err := json.Unmarshal([]byte(res.stdout), &env); err != nil {
+			t.Fatalf("scope %s: sync reply %.200q: %v", scope, res.stdout, err)
+		}
+		sort.Slice(env.Sessions, func(a, b int) bool {
+			ra, rb := env.Sessions[a], env.Sessions[b]
+			if ra.Order != rb.Order {
+				return ra.Order < rb.Order
+			}
+			if ra.Rank != rb.Rank {
+				return ra.Rank < rb.Rank
+			}
+			return ra.ID < rb.ID
+		})
+		got := make([]string, len(env.Sessions))
+		for i, r := range env.Sessions {
+			got[i] = r.ID
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("scope %s: sync rows by (order, rank, id) differ from list --json\n got: %v\nwant: %v", scope, got, want)
+		}
+	}
+}
