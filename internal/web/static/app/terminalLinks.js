@@ -18,6 +18,9 @@
 // when the app captures the mouse; see installModifierClickLinks.
 import { trustedDomainsSignal, confirmLinkOpenSignal, fileLinkRootsSignal, fileLinkHostSignal } from './state.js'
 import { addToast } from './toasts.js'
+import { UNSAFE_LINK_CHARS, hasUnsafeLinkChars, escapeUnsafeLinkChars } from './linkSafety.js'
+
+export { UNSAFE_LINK_CHARS, hasUnsafeLinkChars, escapeUnsafeLinkChars }
 
 // Reduces one allowlist entry to a comparable lowercase host, mirroring
 // session.NormalizeTrustedDomains in Go. '' means "unusable, ignore it".
@@ -41,7 +44,7 @@ export function normalizeTrustedDomain(entry) {
     if (colon >= 0 && !s.slice(colon + 1).includes(':')) s = s.slice(0, colon)
   }
   if (s.endsWith('.')) s = s.slice(0, -1)
-  if (!s || /[\s*]/.test(s)) return ''
+  if (!s || /[\s*]/.test(s) || hasUnsafeLinkChars(s)) return ''
   // A wildcard needs a base with a dot, else `*.example` would allow every
   // single-label host on the network.
   if (wildcard) return s.includes('.') ? '*.' + s : ''
@@ -73,6 +76,7 @@ function hostOf(url) {
 // Host-only match: exact (case- and port-insensitive), or a `*.base` entry
 // matching strictly deeper subdomains of `base`.
 export function isTrustedLinkTarget(url, trustedDomains) {
+  if (hasUnsafeLinkChars(url)) return false
   const host = hostOf(url)
   if (!host) return false
   for (const raw of Array.isArray(trustedDomains) ? trustedDomains : []) {
@@ -97,8 +101,8 @@ export function shouldConfirmLinkOpen(url, options = {}) {
 
 // Characters a copied path must not carry decoded: C0 and C1 controls and
 // the U+2028/U+2029 line separators (a newline would add a shell line), and
-// bidi overrides (they can make a path read differently from what it is).
-const UNSAFE_PATH_CHARS = /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
+// bidi overrides/marks (they can make a path read differently from what it is).
+const UNSAFE_PATH_CHARS = /[\p{Cc}\u061c\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/u
 
 function parseFileLink(url) {
   let parsed
@@ -114,6 +118,7 @@ function parseFileLink(url) {
 // unparseable URL. A path that would decode to unsafe characters stays
 // percent-encoded, so a pasted path can't smuggle in a second shell line.
 export function localFilePath(url) {
+  if (hasUnsafeLinkChars(url)) return ''
   const parsed = parseFileLink(url)
   if (!parsed) return ''
   let path = parsed.pathname
@@ -141,10 +146,17 @@ function clip(text, max = 200) {
   return text.length > max ? text.slice(0, max) + '…' : text
 }
 
+function refuseUnsafeLink(url) {
+  addToast(`Refused link with unsafe control or bidi characters: ${clip(escapeUnsafeLinkChars(url))}`, 'info')
+  return false
+}
+
 // Default for a file:// link: copy the path where the clipboard API exists
 // (secure origins only) and tell the user, instead of a tab that stays blank.
 function reportFileLink(path, host, win) {
-  const shown = clip(path) + (host ? ` (on ${host})` : '')
+  const safePath = escapeUnsafeLinkChars(path)
+  const safeHost = host ? escapeUnsafeLinkChars(host) : ''
+  const shown = clip(safePath) + (safeHost ? ` (on ${safeHost})` : '')
   const clipboard = win && win.navigator && win.navigator.clipboard
   if (clipboard && clipboard.writeText) {
     clipboard.writeText(path).then(
@@ -209,6 +221,9 @@ function navigateNewWindow(win, url) {
 export function openTerminalLink(url, options = {}, env = {}) {
   const win = env.win || (typeof window !== 'undefined' ? window : undefined)
   if (!win) return false
+  if (hasUnsafeLinkChars(url)) {
+    return refuseUnsafeLink(url)
+  }
   const filePath = localFilePath(url)
   if (filePath) {
     // Under a configured root the deck serves it; no confirm, the roots are
@@ -225,6 +240,8 @@ export function openTerminalLink(url, options = {}, env = {}) {
   // The handler sets allowNonHttpProtocols so file:// links exist at all, which
   // also lets other schemes through. Only http(s) navigates: a javascript: URL
   // would run in the blank window, which shares the deck's origin.
+  // `url` already passed hasUnsafeLinkChars above, so it carries no raw
+  // control or bidi characters here.
   if (!isWebLink(url)) {
     addToast(`Only http(s) and file links open from the web terminal: ${clip(String(url))}`, 'info')
     return false
@@ -256,10 +273,14 @@ export function createTerminalLinkHandler(env = {}) {
     allowNonHttpProtocols: true,
     hoveredLink: '',
     activate(_event, text) {
+      if (hasUnsafeLinkChars(text)) {
+        refuseUnsafeLink(text)
+        return
+      }
       open(text)
     },
     hover(_event, text) {
-      this.hoveredLink = text
+      this.hoveredLink = hasUnsafeLinkChars(text) ? '' : text
     },
     leave(_event, text) {
       if (this.hoveredLink === text) this.hoveredLink = ''

@@ -121,6 +121,10 @@
           "$ref": "#/$defs/session.IntendedSwitchJSON",
           "description": "intended account/model switch: the switch is intended while account and model equal it and now \u003c expires_at; absent when none or expired"
         },
+        "last_accessed_at": {
+          "description": "live; when the user last attached (Instance.LastAccessedAt); absent when never attached, or on a remote older than this field",
+          "type": "string"
+        },
         "last_activity_at": {
           "description": "live",
           "type": "string"
@@ -208,6 +212,10 @@
           "items": {
             "$ref": "#/$defs/tmux.Viewer"
           }
+        },
+        "voice_target": {
+          "description": "live; true on the single row that is the current voice target; absent otherwise",
+          "type": "boolean"
         },
         "waiting_since": {
           "description": "live; when a waiting session's status changed to waiting (state.db status_changes); for a session waiting since before that table existed, its last activity time; absent when not waiting or unknown",

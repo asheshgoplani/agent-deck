@@ -291,6 +291,34 @@ func TestSettingsFileLinkRoots(t *testing.T) {
 	}
 }
 
+func TestSettingsReportsChatSendOnlyWhenTheServerAcceptsWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		want bool
+	}{
+		{name: "off by default", cfg: Config{WebMutations: true}},
+		{name: "on", cfg: Config{WebMutations: true, ChatSend: true}, want: true},
+		{name: "mutations off", cfg: Config{ChatSend: true}},
+		{name: "read-only", cfg: Config{ReadOnly: true, WebMutations: true, ChatSend: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.ListenAddr, tc.cfg.Profile = "127.0.0.1:0", "default"
+			srv := NewServer(tc.cfg)
+			srv.menuData = &fakeMenuDataLoader{snapshot: &MenuSnapshot{}}
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, newLocalRequest(http.MethodGet, "/api/settings", nil))
+			var got SettingsResponse
+			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil || rr.Code != http.StatusOK {
+				t.Fatalf("settings: %d %v", rr.Code, err)
+			}
+			if got.ChatSend != tc.want {
+				t.Errorf("chatSend = %v, want %v", got.ChatSend, tc.want)
+			}
+		})
+	}
+}
+
 func TestSettingsReportsPhoneView(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		srv := NewServer(Config{ListenAddr: "127.0.0.1:0", Profile: "default", PhoneView: on})

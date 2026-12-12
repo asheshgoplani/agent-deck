@@ -40,17 +40,28 @@ func newTextInput() textinput.Model {
 }
 
 // newTextarea is textarea.New with the placeholder in ColorTextDim, focused
-// or not, and the shared word keys.
+// or not, no cursor-line background of its own, and the shared word keys.
 func newTextarea() textarea.Model {
 	ta := textarea.New()
 	km := &ta.KeyMap
 	applyWordKeys(&km.WordForward, &km.WordBackward, &km.DeleteWordBackward, &km.DeleteWordForward)
-	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
-	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
+	applyTextareaPalette(&ta)
 	// New points the active style at its own blurred copy, so re-point it at
 	// the styles set here. New starts blurred, so Blur changes nothing else.
 	ta.Blur()
 	return ta
+}
+
+// applyTextareaPalette sets the textarea styles that follow the palette.
+// The placeholder is ColorTextDim. The cursor line gets no background: the
+// bubbles default is a fixed adaptive colour (light "255", dark "0") chosen
+// by the terminal's background, not by agent-deck's theme, so the light theme
+// on a dark terminal drew the active line as a black bar under dark text.
+func applyTextareaPalette(ta *textarea.Model) {
+	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
+	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.BlurredStyle.CursorLine = lipgloss.NewStyle()
 }
 
 // restyleTextInput re-applies the placeholder colour after a live theme
@@ -59,12 +70,11 @@ func restyleTextInput(ti *textinput.Model) {
 	ti.PlaceholderStyle = lipgloss.NewStyle().Foreground(ColorTextDim)
 }
 
-// restyleTextarea re-applies the placeholder colour after a live theme
+// restyleTextarea re-applies the palette styles (applyTextareaPalette) after a live theme
 // switch and re-points the active style at the updated copy, keeping the
 // current focus state.
 func restyleTextarea(ta *textarea.Model) {
-	ta.FocusedStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
-	ta.BlurredStyle.Placeholder = lipgloss.NewStyle().Foreground(ColorTextDim)
+	applyTextareaPalette(ta)
 	if ta.Focused() {
 		ta.Focus()
 	} else {

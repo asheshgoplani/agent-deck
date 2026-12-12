@@ -89,9 +89,13 @@ type triggersPolledMsg struct {
 func (h *Home) triggerSessionsSnapshot() ([]triggers.Resolved, string) {
 	h.instancesMu.RLock()
 	defer h.instancesMu.RUnlock()
-	out := make([]triggers.Resolved, 0, len(h.instances))
+	return triggerSessionsSnapshotFrom(h.instances)
+}
+
+func triggerSessionsSnapshotFrom(instances []*session.Instance) ([]triggers.Resolved, string) {
+	out := make([]triggers.Resolved, 0, len(instances))
 	sum := fnv.New64a()
-	for _, inst := range h.instances {
+	for _, inst := range instances {
 		if inst == nil {
 			continue
 		}

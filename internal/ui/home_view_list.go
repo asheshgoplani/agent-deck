@@ -224,9 +224,9 @@ func (h *Home) buildGroupRenderStats(snapshot map[string]sessionRenderState) map
 				}
 			}
 			state, ok := snapshot[sess.ID]
-			status := sess.Status
-			if ok {
-				status = state.status
+			status := state.status
+			if !ok {
+				status = sess.GetStatusThreadSafe()
 			}
 			switch status {
 			case session.StatusRunning:

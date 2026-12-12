@@ -480,10 +480,23 @@ func (h *Home) rebuildFlatItemsPreservingSelectionAt(identity selectedItemIdenti
 
 // rebuildFlatItems rebuilds the flattened view from group tree
 func (h *Home) rebuildFlatItems() {
+	// Sorted rebuilds can move a session even when the caller only changed
+	// an unrelated group. Manual moves still use their explicit row index.
+	h.applySortModeOverride()
+	if session.CurrentGroupSortMode() != session.GroupSortCreation {
+		selected := h.captureSelectedItemIdentity()
+		if selected.sessionID != "" || selected.remoteSessionID != "" || selected.windowSessionID != "" {
+			h.rebuildFlatItemsPreservingSelection(selected)
+			return
+		}
+	}
 	h.rebuildFlatItemsAt(time.Now())
 }
 
 func (h *Home) rebuildFlatItemsAt(now time.Time) {
+	// The sort key's choice outranks config.toml's group_sort; re-assert it
+	// before reading the order, in case a config reload just applied the file.
+	h.applySortModeOverride()
 	// Tell poll goroutines which view is open and what is selected
 	// (remote_sync.go), once this rebuild has settled the filters.
 	defer h.noteRemoteHotTargets()

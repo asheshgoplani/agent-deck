@@ -22,8 +22,38 @@ func acknowledgeVisit(inst *session.Instance) {
 func acknowledgeVisitAt(inst *session.Instance, at time.Time) {
 	inst.AcknowledgeVisitAt(at)
 	if db := statedb.GetGlobal(); db != nil {
-		_, _ = db.SetAcknowledgedAt(inst.ID, at)
+		if marked, err := db.SetAcknowledgedAt(inst.ID, at); err == nil && !marked {
+			storeShownWaitingAndAck(db, inst, at)
+		}
 	}
+}
+
+// storeShownWaitingAndAck handles a visit whose ack matched no row because
+// state.db still holds running or starting while this process shows the
+// session waiting: the incremental status poll updates memory and the
+// screen seconds before the sweep persists the status. As the headless
+// visit does, it stores the waiting the user saw, conditional on the row
+// still holding what was read (a writer that changed it in between wins),
+// and retries the ack.
+func storeShownWaitingAndAck(db *statedb.StateDB, inst *session.Instance, at time.Time) {
+	if inst.GetStatusThreadSafe() != session.StatusWaiting {
+		return
+	}
+	rows, err := db.ReadAllStatuses()
+	if err != nil {
+		return
+	}
+	row, ok := rows[inst.ID]
+	if !ok {
+		return
+	}
+	if stored := session.Status(row.Status); stored != session.StatusRunning && stored != session.StatusStarting {
+		return
+	}
+	if applied, err := db.WriteStatusIfCurrent(inst.ID, row.Status, string(session.StatusWaiting), row.Tool); err != nil || !applied {
+		return
+	}
+	_, _ = db.SetAcknowledgedAt(inst.ID, at)
 }
 
 // acknowledgeWaitingVisit is acknowledgeVisit under the attach rule: only a

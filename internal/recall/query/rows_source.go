@@ -23,10 +23,14 @@ import (
 // trust prompt); follow emits resync_required when the answer changes, or
 // when Resolve fails with ErrSourceUnresolved. Other Resolve errors are
 // treated as transient and the follow keeps reading.
+//
+// A Devin source (DevinHarness) is not a file of its own: Path is Devin's
+// session store and NativeID the session inside it (rows_devin.go).
 type RowsSource struct {
-	Harness string
-	Path    string
-	Resolve func() (string, error)
+	Harness  string
+	Path     string
+	NativeID string
+	Resolve  func() (string, error)
 }
 
 // RowsSession identifies the conversation a rows timeline belongs to.
@@ -122,6 +126,12 @@ type rowsCursor struct {
 	// for these ids instead of sending them to a client that never held
 	// the row. Only filtered reads set it; an unfiltered cursor is unchanged.
 	D []string `json:"d,omitempty"`
+	// N is the Devin session id a Devin cursor resumes; there O is a
+	// position on the session's main chain and A the message_id before it.
+	N string `json:"n,omitempty"`
+	// F is how many frames of the Devin message at O a limited page already
+	// read; the message's remaining frames come first on the next page.
+	F int `json:"f,omitempty"`
 }
 
 func encodeRowsCursor(c rowsCursor) string {
@@ -368,6 +378,9 @@ func ReadRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsTimeli
 	var tl RowsTimeline
 	if err := ValidateRowsOptions(opts); err != nil {
 		return tl, err
+	}
+	if src.Harness == DevinHarness {
+		return readDevinRows(ctx, src, opts)
 	}
 	if !SupportsDirectRows(src.Harness) {
 		return tl, fmt.Errorf("%w: %s", ErrRowsUnsupported, src.Harness)
@@ -751,6 +764,9 @@ func withClaudeSidechains(ctx context.Context, transcript string, rows []Row) []
 // stream slot, so a request it can only answer with resync_required does
 // not take one.
 func CheckFollowCursor(src RowsSource, after string) error {
+	if src.Harness == DevinHarness {
+		return checkDevinFollowCursor(src, after)
+	}
 	_, _, f, _, err := openFollow(src, after)
 	if err != nil {
 		return err
@@ -787,6 +803,10 @@ func FollowRows(ctx context.Context, src RowsSource, after string, poll time.Dur
 	if poll <= 0 {
 		poll = 200 * time.Millisecond
 	}
+	side := &followSide{status: status, extra: extra, emit: emit}
+	if src.Harness == DevinHarness {
+		return followDevinRows(ctx, src, after, poll, side)
+	}
 	resync := func(reason string) error { return emit(RowFrame{Frame: "resync_required", Reason: reason}) }
 	c, path, f, opened, err := openFollow(src, after)
 	if err != nil {
@@ -801,8 +821,7 @@ func FollowRows(ctx context.Context, src RowsSource, after string, poll time.Dur
 	off := c.O
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
-	var lastStatus []byte
-	var lastStatusAt, lastResolveAt time.Time
+	var lastResolveAt time.Time
 	for {
 		// path is c.P as cursorPath checked it. Use it, not c.P: the cursor
 		// can come from a web client (GET /timeline/stream).
@@ -844,25 +863,9 @@ func FollowRows(ctx context.Context, src RowsSource, after string, poll time.Dur
 				return err
 			}
 		}
-		if extra != nil {
-			for _, fr := range extra() {
-				if err := emit(fr); err != nil {
-					return err
-				}
-			}
-		}
 		now := time.Now()
-		if status != nil && now.Sub(lastStatusAt) >= time.Second {
-			lastStatusAt = now
-			if s := status(); s != nil {
-				b, _ := json.Marshal(s)
-				if s.Running || !bytes.Equal(b, lastStatus) {
-					lastStatus = b
-					if err := emit(RowFrame{Frame: "status", LiveStatus: s}); err != nil {
-						return err
-					}
-				}
-			}
+		if err := side.tick(now); err != nil {
+			return err
 		}
 		if src.Resolve != nil && now.Sub(lastResolveAt) >= 2*time.Second {
 			lastResolveAt = now
@@ -880,6 +883,41 @@ func FollowRows(ctx context.Context, src RowsSource, after string, poll time.Dur
 		case <-ticker.C:
 		}
 	}
+}
+
+// followSide is what a follow emits on every poll besides transcript
+// frames: the caller's extra frames, then a status frame every second while
+// the session runs and once more when it stops running.
+type followSide struct {
+	status       func() *LiveStatus
+	extra        func() []RowFrame
+	emit         func(RowFrame) error
+	lastStatus   []byte
+	lastStatusAt time.Time
+}
+
+func (s *followSide) tick(now time.Time) error {
+	if s.extra != nil {
+		for _, fr := range s.extra() {
+			if err := s.emit(fr); err != nil {
+				return err
+			}
+		}
+	}
+	if s.status == nil || now.Sub(s.lastStatusAt) < time.Second {
+		return nil
+	}
+	s.lastStatusAt = now
+	st := s.status()
+	if st == nil {
+		return nil
+	}
+	b, _ := json.Marshal(st)
+	if !st.Running && bytes.Equal(b, s.lastStatus) {
+		return nil
+	}
+	s.lastStatus = b
+	return s.emit(RowFrame{Frame: "status", LiveStatus: st})
 }
 
 func cloneState(s rowParserState) rowParserState {

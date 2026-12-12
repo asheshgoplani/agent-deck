@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -62,8 +63,17 @@ func newTimelineFixture(t *testing.T, harness string, recall bool) *timelineFixt
 		path = filepath.Join(home, ".pi", "agent-deck", inst.ID, "2026-11-15T00-00-00-000Z_pi-timeline.jsonl")
 		inst.PiSessionPath = path
 		header = fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"pi-timeline\",\"cwd\":%q}\n", inst.EffectiveWorkingDir())
+	case "devin":
+		t.Setenv("XDG_DATA_HOME", "")
+		inst.DevinSessionID = "devin-timeline"
+		path = session.GetDevinSessionsDBPath()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		devinTimelineExec(t, path, devinTimelineSchema)
+		devinTimelineExec(t, path, `INSERT INTO sessions (id) VALUES (?)`, inst.DevinSessionID)
 	}
-	if path != "" {
+	if path != "" && harness != "devin" {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -84,6 +94,10 @@ func newTimelineFixture(t *testing.T, harness string, recall bool) *timelineFixt
 // appendTurns writes n user/assistant pairs, numbered from first.
 func (f *timelineFixture) appendTurns(t *testing.T, first, n int) {
 	t.Helper()
+	if f.inst.Tool == "devin" {
+		f.appendDevinTurns(t, first, n)
+		return
+	}
 	var b strings.Builder
 	for i := first; i < first+n; i++ {
 		for _, role := range []string{"user", "assistant"} {
@@ -142,14 +156,61 @@ func rowTexts(rows []query.Row) []string {
 // The route answers what `recall timeline <id> --json` prints for the
 // same session: the rows v2 object from query.ReadRows, paged with the
 // CLI's tail, since, before and limit.
+// devinTimelineSchema is the part of Devin's sessions.db the rows reader
+// queries.
+const devinTimelineSchema = `
+CREATE TABLE sessions (id TEXT PRIMARY KEY, main_chain_id INTEGER);
+CREATE TABLE message_nodes (session_id TEXT NOT NULL, node_id INTEGER NOT NULL, parent_node_id INTEGER,
+  chat_message TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(session_id, node_id));
+CREATE TABLE tool_call_state (session_id TEXT NOT NULL, tool_call_id TEXT NOT NULL,
+  tool_call_json TEXT, tool_call_update_json TEXT, PRIMARY KEY (session_id, tool_call_id));`
+
+// devinTimelineExec writes the test store as Devin does: WAL mode, so a
+// reader polling it never blocks the write.
+func devinTimelineExec(t *testing.T, path, stmt string, args ...any) {
+	t.Helper()
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path}).String()+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(stmt, args...); err != nil {
+		t.Fatalf("%s: %v", stmt, err)
+	}
+}
+
+// appendDevinTurns chains n user/assistant pairs onto the session's main
+// chain, two nodes per turn, and moves the head to the last one.
+func (f *timelineFixture) appendDevinTurns(t *testing.T, first, n int) {
+	t.Helper()
+	sid := f.inst.DevinSessionID
+	for i := first; i < first+n; i++ {
+		for k, role := range []string{"user", "assistant"} {
+			node := int64(2*i + k + 1)
+			var parent any
+			if node > 1 {
+				parent = node - 1
+			}
+			msg, _ := json.Marshal(map[string]any{
+				"message_id": fmt.Sprintf("%s-%d", role, i),
+				"role":       role,
+				"content":    fmt.Sprintf("%s turn %d", role, i),
+				"metadata":   map[string]any{"is_user_input": role == "user"},
+			})
+			devinTimelineExec(t, f.path, `INSERT INTO message_nodes (session_id, node_id, parent_node_id, chat_message, created_at) VALUES (?, ?, ?, ?, 1796000000)`, sid, node, parent, string(msg))
+			devinTimelineExec(t, f.path, `UPDATE sessions SET main_chain_id = ? WHERE id = ?`, node, sid)
+		}
+	}
+}
+
 func TestSessionTimeline_MatchesRecallTimeline(t *testing.T) {
-	for _, harness := range []string{"claude", "codex", "pi"} {
+	for _, harness := range []string{"claude", "codex", "pi", "devin"} {
 		t.Run(harness, func(t *testing.T) {
 			f := newTimelineFixture(t, harness, true)
 			f.appendTurns(t, 0, 10)
 
 			tail := decodeTimeline(t, f.get(t, "tail=4"))
-			want, err := query.ReadRows(context.Background(), query.RowsSource{Harness: harness, Path: f.path}, query.RowsOptions{Tail: 4})
+			want, err := query.ReadRows(context.Background(), query.RowsSource{Harness: harness, Path: f.path, NativeID: f.inst.DevinSessionID}, query.RowsOptions{Tail: 4})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,7 +293,7 @@ func TestSessionTimeline_Errors(t *testing.T) {
 		code, message           string
 	}{
 		{name: "unknown session", tool: "claude", path: "/api/sessions/nope/timeline", status: http.StatusNotFound, code: "NOT_FOUND", message: "session not found"},
-		{name: "tool without direct rows", tool: "shell", status: http.StatusNotImplemented, code: "NOT_IMPLEMENTED"},
+		{name: "tool without direct rows", tool: "shell", status: http.StatusNotImplemented, code: "NOT_IMPLEMENTED", message: "Claude Code, Codex, Pi and Devin sessions only"},
 		{name: "no transcript yet", tool: "claude", noTranscript: true, status: http.StatusNotFound, code: "NOT_FOUND", message: "no native transcript"},
 		{name: "unknown agent", tool: "claude", query: "agent=nosuchagent", status: http.StatusNotFound, code: "NOT_FOUND", message: "transcript not found"},
 		{name: "agent too long", tool: "claude", query: "agent=" + strings.Repeat("a", 5000), status: http.StatusBadRequest, code: "INVALID_REQUEST"},

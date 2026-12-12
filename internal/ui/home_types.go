@@ -22,18 +22,34 @@ type deletedSessionEntry struct {
 }
 
 // Messages
+type initialCostTotals struct {
+	today     int64
+	yesterday int64
+	week      int64
+	lastWeek  int64
+	thisMonth int64
+	lastMonth int64
+	projected int64
+}
+
 type loadSessionsMsg struct {
-	loadSequence      uint64
-	loadWatcher       *StorageWatcher
-	watcherTicket     *storageLoadTicket
-	persistedSnapshot *statedb.RegistrySnapshotResult
-	instances         []*session.Instance
-	groups            []*session.GroupData
-	err               error
-	restoreState      *reloadState // Optional state to restore after reload
-	poolProxies       int          // Number of socket proxies started
-	poolError         error        // Pool initialization error
-	loadMtime         time.Time    // File mtime at load time (for external change detection)
+	loadSequence          uint64
+	loadWatcher           *StorageWatcher
+	watcherTicket         *storageLoadTicket
+	persistedSnapshot     *statedb.RegistrySnapshotResult
+	instances             []*session.Instance
+	groups                []*session.GroupData
+	err                   error
+	restoreState          *reloadState // Optional state to restore after reload
+	poolProxies           int          // Number of socket proxies started
+	poolError             error        // Pool initialization error
+	loadMtime             time.Time    // File mtime at load time (for external change detection)
+	initialCosts          *initialCostTotals
+	initialPreviewKey     string
+	initialPreviewContent string
+	initialPreviewErr     error
+	initialPreviewFetched bool
+	initialTriggers       *triggersPolledMsg
 }
 
 type sessionCreatedMsg struct {
