@@ -1,0 +1,5 @@
+name: mixed-scheme
+description: docker image scheme not written in lowercase (fixture)
+runs:
+  using: docker
+  image: Docker://alpine:latest

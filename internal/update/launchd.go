@@ -1,7 +1,6 @@
 package update
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -539,10 +538,4 @@ func firstLine(s string) string {
 		return s[:i]
 	}
 	return s
-}
-
-// IsAgentRestartError reports whether err is an AgentRestartError.
-func IsAgentRestartError(err error) bool {
-	var e *AgentRestartError
-	return errors.As(err, &e)
 }

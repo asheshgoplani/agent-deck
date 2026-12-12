@@ -125,15 +125,6 @@ func ResetViewersCacheForTest() {
 	viewersCache = map[string]*viewersEntry{}
 }
 
-// expireViewersCacheForTest makes the socket's next refresh due now.
-func expireViewersCacheForTest(socketName string) {
-	viewersCacheMu.Lock()
-	defer viewersCacheMu.Unlock()
-	if entry := viewersCache[socketName]; entry != nil {
-		entry.nextRefresh = time.Time{}
-	}
-}
-
 // SeedViewersCacheForTest fills the socket's entry as if a listing had
 // completed, so render tests can show viewers without a tmux server. A nil
 // bySession seeds the unknown state (a listing in flight that never lands),

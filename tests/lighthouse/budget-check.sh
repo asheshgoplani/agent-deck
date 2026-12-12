@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Lighthouse CI local budget check.
 # Runs lhci collect + assert against .lighthouserc.json.
-# Requires: make build (Go binary), npx (Node.js).
+# Requires: make build (Go binary), Node.js >= 22.19 with the locked Lighthouse dependencies.
 #
 # Usage:
 #   ./tests/lighthouse/budget-check.sh
@@ -20,7 +20,7 @@ BINARY="./build/agent-deck"
 PORT=19999
 SERVER_URL="http://127.0.0.1:${PORT}"
 CONFIG=".lighthouserc.json"
-LHCI_VERSION="0.15.1"
+LHCI="tests/lighthouse/node_modules/.bin/lhci"
 SERVER_PID=""
 
 cleanup() {
@@ -44,8 +44,8 @@ if [ ! -x "$BINARY" ]; then
   exit 2
 fi
 
-if ! command -v npx &>/dev/null; then
-  echo "ERROR: npx not found. Install Node.js (>= 18) first."
+if [ ! -x "$LHCI" ]; then
+  echo "ERROR: Run npm ci --prefix tests/lighthouse --ignore-scripts first (Node.js >= 22.19)."
   exit 2
 fi
 
@@ -76,12 +76,13 @@ sleep 1
 
 # --- Run Lighthouse CI ---
 
-echo "[budget-check] Running lhci collect (${LHCI_VERSION})..."
-npx "@lhci/cli@${LHCI_VERSION}" collect --config="$CONFIG"
+echo "[budget-check] Running lhci collect..."
+# We already started and warmed the server. Skip the config's CI server command.
+"$LHCI" collect --config="$CONFIG" --startServerCommand=""
 
 echo "[budget-check] Running lhci assert..."
 ASSERT_EXIT=0
-npx "@lhci/cli@${LHCI_VERSION}" assert --config="$CONFIG" || ASSERT_EXIT=$?
+"$LHCI" assert --config="$CONFIG" || ASSERT_EXIT=$?
 
 if [ "$ASSERT_EXIT" -eq 0 ]; then
   echo "[budget-check] All assertions passed."

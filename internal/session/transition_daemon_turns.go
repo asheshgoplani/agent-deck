@@ -95,7 +95,8 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 	// pane, but no one started a turn and the child said nothing. A flip into
 	// error still reaches the parent the legacy way.
 	compaction := classified && facts.Compaction && attentionClass(to) != "error"
-	if classified && !compaction && facts.UUID == "" && facts.TextHash == "" {
+	blankTurn := classified && facts.Blank && attentionClass(to) != "error"
+	if classified && !compaction && !blankTurn && facts.UUID == "" && facts.TextHash == "" {
 		// No turn identity (an interrupted turn, a reply with no text): the
 		// noise rule cannot recognise it next poll, so journaling it would add
 		// one line per observation. Treat it as unclassified: legacy signal,
@@ -152,7 +153,7 @@ func (d *TransitionDaemon) emitTurnInner(profile string, inst *Instance, byID ma
 		return event, true
 	}
 
-	if compaction {
+	if compaction || blankTurn {
 		_ = BumpInboxStats(statsParent, func(s *InboxStats) { s.NoiseSuppressed++ })
 		event.DeliveryResult = transitionDeliveryDropped
 		return event, true

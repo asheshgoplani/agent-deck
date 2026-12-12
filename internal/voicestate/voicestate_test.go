@@ -385,21 +385,21 @@ func TestBadge(t *testing.T) {
 		{"listening", State{On: true, Phase: "listening"}, "🎙 listening", "🎙", ToneNormal},
 		{"hearing", State{On: true, Phase: "hearing"}, "🎙 hearing", "🎙", ToneNormal},
 		{"transcribing", State{On: true, Phase: "transcribing"}, "🎙 hearing", "🎙", ToneNormal},
-		{"thinking", State{On: true, Phase: "thinking", PhaseSince: 1_794_308_000_000}, "🎙 … thinking 4s", "🎙…", ToneNormal},
-		{"thinking no since", State{On: true, Phase: "thinking"}, "🎙 … thinking", "🎙…", ToneNormal},
-		{"thinking minutes", State{On: true, Phase: "thinking", PhaseSince: 1_794_307_879_000}, "🎙 … thinking 2m", "🎙…", ToneNormal},
-		{"speaking", State{On: true, Phase: "speaking"}, "🎙 ▶ speaking", "🎙▶", ToneNormal},
+		{"thinking", State{On: true, Phase: "thinking", PhaseSince: 1_794_308_000_000}, "🎙 … thinking 4s", "🎙 …", ToneNormal},
+		{"thinking no since", State{On: true, Phase: "thinking"}, "🎙 … thinking", "🎙 …", ToneNormal},
+		{"thinking minutes", State{On: true, Phase: "thinking", PhaseSince: 1_794_307_879_000}, "🎙 … thinking 2m", "🎙 …", ToneNormal},
+		{"speaking", State{On: true, Phase: "speaking"}, "🎙 ▶ speaking", "🎙 ▶", ToneNormal},
 		{"resting", State{On: true, Phase: "resting", WakePhrase: strp("jarvis")}, `☾ say "jarvis"`, "☾", ToneDim},
 		{"resting no wake", State{On: true, Phase: "resting"}, "☾ resting", "☾", ToneDim},
-		{"muted", State{On: true, Phase: "muted", Muted: true}, "🎙 ⏸ muted", "🎙⏸", ToneDim},
-		{"muted mic off", State{On: true, Phase: "muted", Muted: true, MicReleased: true}, "🎙 ⏸ muted mic off", "🎙⏸", ToneDim},
-		{"paused", State{On: true, Phase: "paused"}, "🎙 ○ call", "🎙○", ToneDim},
-		{"meeting", State{On: true, Phase: "meeting"}, "🎙 ○ meeting", "🎙○", ToneDim},
-		{"falling back tts", State{On: true, Phase: "speaking", FallingBack: true, TTS: "local", TTSEffective: "qwen", STT: "scribe", STTEffective: "scribe"}, "🎙 ▶ speaking ⚠ qwen", "🎙▶⚠", ToneWarn},
-		{"falling back stt", State{On: true, Phase: "listening", FallingBack: true, TTS: "local", TTSEffective: "local", STT: "scribe", STTEffective: "qwen3-asr"}, "🎙 listening ⚠ qwen3-asr", "🎙⚠", ToneWarn},
+		{"muted", State{On: true, Phase: "muted", Muted: true}, "🎙 ⏸ muted", "🎙 ⏸", ToneDim},
+		{"muted mic off", State{On: true, Phase: "muted", Muted: true, MicReleased: true}, "🎙 ⏸ muted mic off", "🎙 ⏸", ToneDim},
+		{"paused", State{On: true, Phase: "paused"}, "🎙 ○ call", "🎙 ○", ToneDim},
+		{"meeting", State{On: true, Phase: "meeting"}, "🎙 ○ meeting", "🎙 ○", ToneDim},
+		{"falling back tts", State{On: true, Phase: "speaking", FallingBack: true, TTS: "local", TTSEffective: "qwen", STT: "scribe", STTEffective: "scribe"}, "🎙 ▶ speaking ⚠ qwen", "🎙 ▶⚠", ToneWarn},
+		{"falling back stt", State{On: true, Phase: "listening", FallingBack: true, TTS: "local", TTSEffective: "local", STT: "scribe", STTEffective: "qwen3-asr"}, "🎙 listening ⚠ qwen3-asr", "🎙 ⚠", ToneWarn},
 		{"no phase (older daemon)", State{On: true, Mode: "hibernate", Hibernating: true}, "☾ resting", "☾", ToneDim},
-		{"no phase, muted", State{On: true, Mode: "muted", Muted: true}, "🎙 ⏸ muted", "🎙⏸", ToneDim},
-		{"no phase, doing", State{On: true, Mode: "listening", Doing: "thinking"}, "🎙 … thinking", "🎙…", ToneNormal},
+		{"no phase, muted", State{On: true, Mode: "muted", Muted: true}, "🎙 ⏸ muted", "🎙 ⏸", ToneDim},
+		{"no phase, doing", State{On: true, Mode: "listening", Doing: "thinking"}, "🎙 … thinking", "🎙 …", ToneNormal},
 		{"unknown phase", State{On: true, Phase: "zzz"}, "🎙", "🎙", ToneNormal},
 		{"mic released dims", State{On: true, Phase: "listening", MicReleased: true}, "🎙 listening", "🎙", ToneDim},
 	}
@@ -414,5 +414,21 @@ func TestBadge(t *testing.T) {
 	off := State{On: true, Phase: "off"}
 	if b := off.Badge(now); b.Full != "" || b.Narrow != "" {
 		t.Errorf("phase off rendered %+v, want nothing", b)
+	}
+}
+
+// PR #3102 follow-up (finding 3): on terminals that draw 🎙 as a 2-cell wide
+// colour emoji, any glyph immediately following 🎙 in the narrow badge overlaps
+// unless separated by a space.
+func TestBadge_NarrowSpaceAfterMicGlyph(t *testing.T) {
+	now := time.UnixMilli(1_794_308_004_000)
+	phases := []string{"listening", "hearing", "transcribing", "thinking", "speaking", "muted", "paused", "meeting", "unknown"}
+	for _, phase := range phases {
+		for _, fallingBack := range []bool{false, true} {
+			b := (&State{On: true, Phase: phase, FallingBack: fallingBack}).Badge(now)
+			if rest, ok := strings.CutPrefix(b.Narrow, "🎙"); ok && rest != "" && !strings.HasPrefix(rest, " ") {
+				t.Errorf("phase=%q fallingBack=%v: Narrow=%q lacks space after 🎙", phase, fallingBack, b.Narrow)
+			}
+		}
 	}
 }

@@ -33,7 +33,7 @@ func TestGetToolCommand_NoConfig(t *testing.T) {
 	ClearUserConfigCache()
 	defer ClearUserConfigCache()
 
-	tools := []string{"claude", "gemini", "opencode", "codex", "copilot", "hermes", "omp"}
+	tools := []string{"claude", "gemini", "opencode", "codex", "copilot", "hermes", "omp", "devin"}
 	for _, tool := range tools {
 		got := GetToolCommand(tool)
 		if got != tool {

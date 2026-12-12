@@ -524,7 +524,9 @@ func (d *AskDialog) View() string {
 		return ""
 	}
 	r := d.rec
-	dialogWidth := fitDialogWidth(84, 40, d.width)
+	// Grows on a terminal wider than 80 columns; the answer field is sized
+	// from it.
+	dialogWidth := fitDialogWidth(scaledDialogWidth(84, dialogMaxWidth, d.width), 40, d.width)
 	inner := dialogWidth - 6
 	san := func(s string, n int) string { return ask.SanitizeText(s, n) }
 
@@ -608,7 +610,7 @@ func (d *AskDialog) View() string {
 			} else {
 				add(yellow.Render(lipgloss.NewStyle().Width(inner).Render("Your answer goes to the agent and its transcript. Never type a secret here.")))
 			}
-			d.input.Width = inner - 4
+			setTextInputWidth(&d.input, inner-4)
 			field := lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(ColorTextDim).
 				Width(inner - 2).Render(d.input.View())
 			add(dim.Render(fieldLabel), field)

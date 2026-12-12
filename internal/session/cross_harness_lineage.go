@@ -10,13 +10,9 @@ const (
 	crossHarnessSupersedesKey   = "cross_harness_supersedes"
 )
 
-// WriteCrossHarnessLineageToToolData keeps reversible replacement lineage in
+// applyCrossHarnessLineage keeps reversible replacement lineage in
 // the forward-compatible tool_data extras zone. It deliberately records IDs
 // only: no transcript, prompt, account material, or native metadata is copied.
-func WriteCrossHarnessLineageToToolData(td json.RawMessage, supersededBy, supersedes string) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyCrossHarnessLineage(m, supersededBy, supersedes) })
-}
-
 func applyCrossHarnessLineage(m toolDataFields, supersededBy, supersedes string) bool {
 	for key, value := range map[string]string{
 		crossHarnessSupersededByKey: strings.TrimSpace(supersededBy),

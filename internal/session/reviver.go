@@ -245,14 +245,6 @@ func (r *Reviver) ReviveAll(instances []*Instance) []ReviveOutcome {
 	return outcomes
 }
 
-// ReviveOne runs a single-instance revive cycle. Used by the CLI --name flag.
-func (r *Reviver) ReviveOne(inst *Instance) ReviveOutcome {
-	classes := []RevivalClass{r.Classify(inst)}
-	r.confirmPipeDead([]*Instance{inst}, classes)
-	first := true
-	return r.reviveOneInternal(inst, classes[0], &first)
-}
-
 func (r *Reviver) wantsPipe(name string) bool {
 	return r.PipeWanted == nil || r.PipeWanted(name)
 }

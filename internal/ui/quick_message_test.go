@@ -100,7 +100,7 @@ func TestQuickMessageDefaultBindings(t *testing.T) {
 }
 
 func TestQuickMessageHotkeys(t *testing.T) {
-	for _, tool := range []string{"claude", "opencode", "codex", "pi", "gemini", "copilot", "crush", "muse", "cursor", "hermes", "omp", "shell"} {
+	for _, tool := range []string{"claude", "opencode", "codex", "pi", "gemini", "copilot", "crush", "muse", "cursor", "hermes", "omp", "devin", "shell"} {
 		for _, key := range []string{"o", "Q"} {
 			t.Run(tool+"/"+key, func(t *testing.T) {
 				h, inst := armHomeWithRunningClaudeSession(t, tool)

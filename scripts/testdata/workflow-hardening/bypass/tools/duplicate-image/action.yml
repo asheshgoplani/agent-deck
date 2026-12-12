@@ -1,0 +1,6 @@
+name: duplicate-image
+description: a second image key after a Dockerfile one (fixture)
+runs:
+  using: docker
+  image: Dockerfile
+  image: docker://alpine:3.22

@@ -60,15 +60,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
       - name: Install tmux and jq
-        run: sudo apt-get update && sudo apt-get install -y tmux jq
+        run: bash .github/scripts/apt-install.sh tmux jq
 
       - name: Enable user lingering (systemd user scope)
         run: loginctl enable-linger "$USER" || true
@@ -82,15 +84,17 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
       - name: Install tmux and jq
-        run: sudo apt-get update && sudo apt-get install -y tmux jq
+        run: bash .github/scripts/apt-install.sh tmux jq
 
       - name: Enable user lingering (systemd user scope)
         run: loginctl enable-linger "$USER" || true
@@ -115,10 +119,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
@@ -130,7 +136,7 @@ jobs:
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             command -v jq >/dev/null || brew install jq
           else
-            command -v jq >/dev/null || { sudo apt-get update && sudo apt-get install -y jq; }
+            command -v jq >/dev/null || bash .github/scripts/apt-install.sh jq
           fi
 
       - name: go test ./scripts/...

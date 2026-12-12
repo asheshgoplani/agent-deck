@@ -106,7 +106,7 @@ func TestRateLimit_ShortWaitIsRetriedInPlace(t *testing.T) {
 		}, false},
 		{"403 primary limit resetting now", func(w http.ResponseWriter) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
-			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Second).Unix(), 10))
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(2*time.Second).Unix(), 10))
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 		}, false},
@@ -448,7 +448,10 @@ func TestCheckWithRetry_SchedulesRetryAfterFailure(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, info.Available)
 		assert.Equal(t, 2, attempts)
-		assert.Equal(t, []time.Duration{9*time.Minute + rateLimitResetSlack}, clock.Slept())
+		slept := clock.Slept()
+		require.Len(t, slept, 1)
+		assert.GreaterOrEqual(t, slept[0], 9*time.Minute+rateLimitResetSlack)
+		assert.Less(t, slept[0], 9*time.Minute+rateLimitResetSlack+30*time.Second)
 	})
 
 	t.Run("other errors back off", func(t *testing.T) {
@@ -947,4 +950,95 @@ func TestCheckForUpdate_IncompleteAnswerIsRefetchedNotRevalidated(t *testing.T) 
 	assert.Equal(t, "1.3.0", info.PublishingVersion, "the publish-window fallback must run after the reset")
 	assert.Equal(t, "1.2.0", info.LatestVersion)
 	assert.NotEmpty(t, info.DownloadURL, "an installable release must be offered")
+}
+
+// PR #3444 follow-up (F1): a far-future X-RateLimit-Reset (e.g. a timestamp
+// sent in milliseconds) must not overflow time.Duration when slack is added
+// and turn into negative immediate retries.
+func TestCheckWithRetry_FarFutureResetDoesNotOverflow(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	for _, resetSecs := range []int64{1_000_000_000_000, 9_000_000_000_000_000_000} {
+		t.Run(strconv.FormatInt(resetSecs, 10), func(t *testing.T) {
+			h := http.Header{}
+			h.Set("X-RateLimit-Reset", strconv.FormatInt(resetSecs, 10))
+			at := rateLimitResetAt(h, now)
+			clock := &virtualClock{now: now}
+			calls := 0
+			_, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+				calls++
+				return nil, &RateLimitError{Status: http.StatusForbidden, ResetAt: at}
+			}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now})
+			require.Error(t, err)
+			assert.Equal(t, 1, attempts, "a reset far beyond the budget must give up immediately, not overflow and retry")
+			assert.Equal(t, 1, calls)
+			assert.Empty(t, clock.Slept(), "no sleep should occur when wait exceeds budget")
+		})
+	}
+}
+
+// PR #3444 follow-up (F2): when the local clock is ahead of GitHub's (ResetAt
+// is already in the past), do not retry in place and still set a 1-minute
+// cache hold so ordinary checks do not send 3 refused requests every poll.
+func TestRateLimit_PastResetHoldsCacheAndSkipsInlineRetry(t *testing.T) {
+	withUpdateChecksEnabled(t)
+	isolateUpdatePaths(t)
+	t.Setenv("GITHUB_TOKEN", "")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("PATH", t.TempDir())
+	clock := useVirtualClock(t, time.Unix(1_800_000_000, 0))
+	now := clock.Now()
+
+	for _, offset := range []time.Duration{-10 * time.Minute, 0} {
+		rl := &RateLimitError{Status: http.StatusForbidden, ResetAt: now.Add(offset)}
+		_, retry := inlineRateLimitWait(rl, 0, now)
+		assert.False(t, retry, "offset %v: past/current reset must not retry in place", offset)
+
+		hold := recheckAtFor(rl).Sub(now)
+		assert.GreaterOrEqual(t, hold, time.Minute, "offset %v: past/current reset must hold cache for at least 1m, got %v", offset, hold)
+		assert.LessOrEqual(t, hold, maxRecheckHold, "offset %v: hold must stay within maxRecheckHold", offset)
+	}
+
+	// End-to-end: one refused poll with a past reset sends 1 request (no
+	// inline retries) and holds subsequent ordinary checks.
+	var hits int32
+	pointAPIAt(t, rateLimitedServer(t, now.Add(-10*time.Minute), &hits, nil))
+	_, err := CheckForUpdate("1.0.0", false)
+	_, ok := AsRateLimit(err)
+	require.True(t, ok, "want a rate-limit error, got %v", err)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "past reset must not trigger inline retries")
+
+	clock.Sleep(context.Background(), 30*time.Second)
+	_, err = CheckForUpdate("1.0.0", false)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "ordinary check during hold window must not poll")
+}
+
+// PR #3444 follow-up (F3): CheckWithRetry adds bounded jitter to rate-limit
+// waits so nudged hosts sharing an IP do not all retry at the exact same instant.
+func TestCheckWithRetry_RateLimitWaitHasJitter(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	reset := start.Add(9 * time.Minute)
+	minWait := 9*time.Minute + rateLimitResetSlack
+	maxWait := minWait + 30*time.Second
+
+	seen := make(map[time.Duration]struct{})
+	for i := 0; i < 20; i++ {
+		clock := &virtualClock{now: start}
+		calls := 0
+		_, attempts, err := CheckWithRetry(context.Background(), func() (*UpdateInfo, error) {
+			calls++
+			if calls == 1 {
+				return nil, &RateLimitError{Status: http.StatusForbidden, ResetAt: reset}
+			}
+			return &UpdateInfo{Available: true, LatestVersion: "1.1.0"}, nil
+		}, RetryOptions{Sleep: clock.Sleep, Now: clock.Now})
+		require.NoError(t, err)
+		require.Equal(t, 2, attempts)
+		slept := clock.Slept()
+		require.Len(t, slept, 1)
+		assert.GreaterOrEqual(t, slept[0], minWait, "wait must be at least reset+slack")
+		assert.LessOrEqual(t, slept[0], maxWait, "jitter must stay bounded")
+		seen[slept[0]] = struct{}{}
+	}
+	assert.Greater(t, len(seen), 1, "rate-limit retries must include jitter rather than waking every host at the exact same instant")
 }

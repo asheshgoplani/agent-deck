@@ -42,7 +42,7 @@ import (
 //
 // The change feed's probe does not fork: it keeps the profile's storage open
 // in this process and builds the two listings through the same functions
-// `list --json` and `group list --json` print through (buildListJSON,
+// `list --json` and `group list --json` print through (buildListJSONRows,
 // buildGroupListJSON). Booting the binary twice per change, each opening
 // storage and refreshing every status, was most of the second between a
 // change on the remote and the local screen; the event carries the probe's
@@ -419,6 +419,7 @@ func newRemoteAgentProbe(profile string) (remoteAgentProbeFunc, func() (string, 
 		if err != nil {
 			return "", "", err
 		}
+		session.PrefetchListInventory(instances)
 		refresh, cached := session.CLIStatusCandidates(instances)
 		session.RefreshInstancesForCLIStatus(refresh)
 		l, err := buildListJSONStamped(storage.Profile(), instances, cached, core.ReadStatusStamps(storage))

@@ -47,7 +47,7 @@ end
 complete -c agent-deck -f -n "test (count (commandline -opc)) -eq 2; and contains -- (commandline -opc)[2] -p --profile" -a "(agent-deck __complete profiles)"
 
 # Top-level commands.
-complete -c agent-deck -f -n "__agent_deck_at '' '' 1" -a "add list ls remove rm rename mv status update launch try accounts web connect debug-dump perf migrate-paths uninstall run-task feedback telegram-doctor version help completion profile inbox msg session fleet mcp plugin skill secret group conductor agents agent watcher voice needs-me openclaw oc remote worktree wt provider open switch todo file costs stats hooks codex-hooks gemini-hooks hermes-hooks cursor-hooks tmux-hooks pi-hooks deepseek kimi-hooks"
+complete -c agent-deck -f -n "__agent_deck_at '' '' 1" -a "add list ls remove rm rename mv status update launch try accounts web connect debug-dump perf migrate-paths uninstall run-task feedback telegram-doctor version help completion profile inbox msg session fleet mcp plugin skill secret group conductor agents agent watcher voice needs-me openclaw oc remote worktree wt provider open switch todo file costs discover stats hooks codex-hooks gemini-hooks hermes-hooks cursor-hooks tmux-hooks pi-hooks deepseek kimi-hooks"
 
 # Subcommands.
 complete -c agent-deck -f -n "__agent_deck_at connect '' 2" -a "list revoke audit serve test any hermes openclaw grok claude chatgpt codex slack telegram mcp http"
@@ -70,7 +70,7 @@ complete -c agent-deck -f -n "__agent_deck_at watcher '' 2" -a "import create st
 complete -c agent-deck -f -n "__agent_deck_at voice '' 2" -a "state relay mirror-in result-publish do home"
 complete -c agent-deck -f -n "__agent_deck_at openclaw '' 2" -a "sync bridge status list send"
 complete -c agent-deck -f -n "__agent_deck_at oc '' 2" -a "sync bridge status list send"
-complete -c agent-deck -f -n "__agent_deck_at remote '' 2" -a "add remove destroy list sessions drain attach rename update"
+complete -c agent-deck -f -n "__agent_deck_at remote '' 2" -a "add remove destroy list sessions drain attach rename update clear-chat-cache"
 complete -c agent-deck -f -n "__agent_deck_at worktree '' 2" -a "list info cleanup finish checkpoint trust-hooks"
 complete -c agent-deck -f -n "__agent_deck_at wt '' 2" -a "list info cleanup finish checkpoint trust-hooks"
 complete -c agent-deck -f -n "__agent_deck_at provider '' 2" -a "list test"
@@ -111,6 +111,8 @@ complete -c agent-deck -f -n "__agent_deck_at profile default 3" -a "(agent-deck
 complete -c agent-deck -f -n "__agent_deck_at profile delete 3" -a "(agent-deck (__agent_deck_profile_arg) __complete profiles)"
 complete -c agent-deck -f -n "__agent_deck_at remote attach 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
 complete -c agent-deck -f -n "__agent_deck_at remote attach 4" -a "(agent-deck (__agent_deck_profile_arg) __complete remote-sessions (__agent_deck_toks)[-1])"
+complete -c agent-deck -f -n "__agent_deck_at remote clear-chat-cache 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
+complete -c agent-deck -f -n "__agent_deck_at remote clear-chat-cache 4" -a "(agent-deck (__agent_deck_profile_arg) __complete remote-sessions (__agent_deck_toks)[-1])"
 complete -c agent-deck -f -n "__agent_deck_at remote destroy 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
 complete -c agent-deck -f -n "__agent_deck_at remote remove 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"
 complete -c agent-deck -f -n "__agent_deck_at remote rename 3" -a "(agent-deck (__agent_deck_profile_arg) __complete remotes)"

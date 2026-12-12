@@ -2,11 +2,14 @@ package ui
 
 import (
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/asheshgoplani/agent-deck/internal/feedback"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // fakeGhSender captures calls to Sender.GhCmd / BrowserCmd / ClipboardCmd so tests can
@@ -18,6 +21,18 @@ type fakeGhSender struct {
 	ghErr        error
 	browserCalls int
 	clipCalls    int
+}
+
+// ghOut answers like gh for feedback.Sender.Post: the Feedback category
+// lookup, then createDiscussion.
+func (f *fakeGhSender) ghOut(args ...string) ([]byte, error) {
+	if err := f.gh(args...); err != nil {
+		return nil, err
+	}
+	if strings.Contains(strings.Join(args, " "), "createDiscussion") {
+		return []byte(`{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/3601"}}}}`), nil
+	}
+	return []byte(`{"data":{"repository":{"id":"R_x","feedback":{"id":"DIC_fb"},"general":{"id":"DIC_gen"}}}}`), nil
 }
 
 func (f *fakeGhSender) gh(args ...string) error {
@@ -36,6 +51,7 @@ func newDialogWithFakeSender(t *testing.T, version string) (*FeedbackDialog, *fa
 	fs := &fakeGhSender{}
 	sender := &feedback.Sender{
 		GhCmd:          fs.gh,
+		GhOutput:       fs.ghOut,
 		BrowserCmd:     fs.browser,
 		ClipboardCmd:   fs.clip,
 		IsHeadlessFunc: func() bool { return true },
@@ -239,6 +255,68 @@ func TestFeedbackDialog_Confirm_Y_TransitionsToSent(t *testing.T) {
 	if sm.err != nil {
 		t.Errorf("expected nil err on gh success, got %v", sm.err)
 	}
+	// Feedback threads: the post opens its own discussion and never
+	// comments on the shared hub (#600), which mailed every earlier poster.
+	all := fmt.Sprint(fs.ghArgs)
+	if !strings.Contains(all, "createDiscussion") {
+		t.Errorf("expected a createDiscussion call, got %v", fs.ghArgs)
+	}
+	if strings.Contains(all, feedback.DiscussionNodeID) || strings.Contains(all, "addDiscussionComment") {
+		t.Errorf("post must not touch the hub discussion, got %v", fs.ghArgs)
+	}
+	if sm.result.Category != feedback.FeedbackCategorySlug || sm.result.URL != "https://github.com/asheshgoplani/agent-deck/discussions/3601" {
+		t.Errorf("expected the new thread in the result, got %+v", sm.result)
+	}
+}
+
+// TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip verifies the success
+// view names the new thread and tells the poster to answer on the page, not
+// by e-mail reply (a mailed reply can carry the poster's signature).
+func TestFeedbackDialog_OnSent_SuccessShowsThreadAndMailTip(t *testing.T) {
+	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
+	d.SetSize(80, 30)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	d.OnSent(feedbackSentMsg{gen: d.gen, result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/3601", Category: feedback.FeedbackCategorySlug}})
+	v := d.View()
+	for _, want := range []string{"Posted", "https://github.com/asheshgoplani/agent-deck/discussions/3601", "not by e-mail reply"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("success view missing %q:\n%s", want, v)
+		}
+	}
+	if strings.Contains(v, "#600") {
+		t.Errorf("success view must not claim #600 for an own thread:\n%s", v)
+	}
+}
+
+// TestFeedbackDialog_OnSent_GeneralFallbackNamesGeneral: while the Feedback
+// category does not exist the thread opens in General, and a success
+// without a usable URL names that category, never the hub.
+func TestFeedbackDialog_OnSent_GeneralFallbackNamesGeneral(t *testing.T) {
+	d, _ := dialogAtStepConfirm(t, "1.16.44", "x")
+	d.SetSize(80, 30)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	d.OnSent(feedbackSentMsg{gen: d.gen, result: feedback.PostResult{Category: feedback.FallbackCategorySlug}})
+	v := d.View()
+	if !strings.Contains(v, "the General category") {
+		t.Errorf("success view should name the General category:\n%s", v)
+	}
+	if strings.Contains(v, "#600") {
+		t.Errorf("success view must never point at the hub (#600):\n%s", v)
+	}
+}
+
+// TestFeedbackDialog_CommentStepSaysPublic: while the user types the free
+// text, the dialog says it will be public, before the confirm step.
+func TestFeedbackDialog_CommentStepSaysPublic(t *testing.T) {
+	d, _ := newDialogWithFakeSender(t, "1.16.44")
+	d.SetSize(100, 30)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	if d.step != stepComment {
+		t.Fatalf("after '4', expected stepComment, got %v", d.step)
+	}
+	if v := d.View(); !strings.Contains(v, "Public: anyone on GitHub can read it.") {
+		t.Errorf("comment step must say the comment is public:\n%s", v)
+	}
 }
 
 // TestFeedbackDialog_SendCmd_NoSilentFallback_OnGhError verifies gh errors surface as
@@ -275,7 +353,10 @@ func TestFeedbackDialog_ConfirmView_ContainsDisclosure(t *testing.T) {
 
 	mustContain := []string{
 		"PUBLICLY",
-		"https://github.com/asheshgoplani/agent-deck/discussions/600",
+		"a new discussion \"Feedback: v1.7.37 | 3/5 | " + runtime.GOOS + "\"",
+		"in the Feedback category of asheshgoplani/agent-deck",
+		"(General until that category exists)",
+		"everyone who ever left feedback",
 		"@testuser",
 		"scrollback fix",
 		"1.7.37",
@@ -313,7 +394,7 @@ func TestFeedbackDialog_ConfirmView_FallsBackWhenGhLoginEmpty(t *testing.T) {
 func TestFeedbackDialog_OnSent_ErrorRendersInSentView(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.7.37", "x")
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{err: errors.New("gh api: authentication required")})
+	d.OnSent(feedbackSentMsg{gen: d.gen, err: errors.New("gh api: authentication required")})
 
 	v := d.View()
 	lv := strings.ToLower(v)
@@ -333,11 +414,14 @@ func TestFeedbackDialog_OnSent_ErrorRendersInSentView(t *testing.T) {
 func TestFeedbackDialog_OnSent_SuccessRendersPostedMessage(t *testing.T) {
 	d, _ := dialogAtStepConfirm(t, "1.7.37", "x")
 	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
-	d.OnSent(feedbackSentMsg{err: nil})
+	d.OnSent(feedbackSentMsg{gen: d.gen, err: nil})
 
 	v := d.View()
-	if !strings.Contains(v, "#600") && !strings.Contains(v, "Posted") {
-		t.Errorf("expected 'Posted' or '#600' on success view, got:\n%s", v)
+	if !strings.Contains(v, "Posted") {
+		t.Errorf("expected 'Posted' on success view, got:\n%s", v)
+	}
+	if strings.Contains(v, "#600") {
+		t.Errorf("success view must never point at the hub (#600):\n%s", v)
 	}
 }
 
@@ -382,5 +466,177 @@ func TestFeedbackDialog_OnDemandShortcut(t *testing.T) {
 	d1.Show("1.5.1", st1, sender)
 	if !d1.IsVisible() {
 		t.Error("case 1: expected dialog to be visible after on-demand Show() even though LastRatedVersion matches, but IsVisible() returned false")
+	}
+}
+
+// dialogAtStepComment returns a dialog that has been rated and is waiting for
+// a comment.
+func dialogAtStepComment(t *testing.T, version string) (*FeedbackDialog, *fakeGhSender) {
+	t.Helper()
+	d, fs := newDialogWithFakeSender(t, version)
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	if d.step != stepComment {
+		t.Fatalf("setup: expected stepComment after rating key, got %d", d.step)
+	}
+	return d, fs
+}
+
+// TestFeedbackDialog_CommentNewlineKeys verifies the comment box takes more
+// than one line: Shift+Enter (relayed as shiftEnterMarker), Ctrl+J and
+// Alt+Enter insert a line break and stay on stepComment, and plain Enter
+// still continues to the confirm step with the whole multi-line comment.
+func TestFeedbackDialog_CommentNewlineKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		key  tea.KeyMsg
+	}{
+		{"shift+enter", tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{shiftEnterMarker}}},
+		{"ctrl+j", tea.KeyMsg{Type: tea.KeyCtrlJ}},
+		{"alt+enter", tea.KeyMsg{Type: tea.KeyEnter, Alt: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _ := dialogAtStepComment(t, "1.16.44")
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("first")})
+			d, _ = d.Update(tc.key)
+			if d.step != stepComment {
+				t.Fatalf("%s should add a line break, but the step moved to %d", tc.name, d.step)
+			}
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("second")})
+			if got, want := d.commentInput.Value(), "first\nsecond"; got != want {
+				t.Fatalf("comment after %s = %q, want %q", tc.name, got, want)
+			}
+
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if d.step != stepConfirm {
+				t.Fatalf("plain Enter should continue to stepConfirm, got %d", d.step)
+			}
+			if d.pendingComment != "first\nsecond" {
+				t.Errorf("pendingComment = %q, want the multi-line comment", d.pendingComment)
+			}
+			if !strings.HasSuffix(d.pendingBody, "\nfirst\nsecond") {
+				t.Errorf("pendingBody = %q, want it to end with the multi-line comment", d.pendingBody)
+			}
+		})
+	}
+}
+
+// TestFeedbackDialog_CommentWidthFillsBox verifies the comment box wraps at
+// the dialog's inner width (box width minus padding), not at the textarea's
+// 40-column default that left the right half of the box empty, and that a
+// long comment never widens the box past the terminal.
+func TestFeedbackDialog_CommentWidthFillsBox(t *testing.T) {
+	cases := []struct {
+		name      string
+		termWidth int
+		showFirst bool
+	}{
+		{"wide terminal", 200, true},
+		{"80 columns", 80, true},
+		{"80 columns, size before show", 80, false},
+		{"narrow terminal", 50, true},
+		{"very narrow terminal", 30, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := &fakeGhSender{}
+			sender := &feedback.Sender{GhCmd: fs.gh, GhOutput: fs.ghOut, BrowserCmd: fs.browser, ClipboardCmd: fs.clip}
+			st := &feedback.State{FeedbackEnabled: true, MaxShows: 3}
+			d := NewFeedbackDialog()
+			if tc.showFirst {
+				d.Show("1.16.44", st, sender)
+				d.SetSize(tc.termWidth, 40)
+			} else {
+				d.SetSize(tc.termWidth, 40)
+				d.Show("1.16.44", st, sender)
+			}
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+
+			boxWidth := fitDialogWidth(scaledDialogWidth(80, dialogMaxWidth, tc.termWidth), 40, tc.termWidth)
+			want := boxWidth - 4 // Padding(1, 2): two cells each side
+			if got := d.commentInput.Width(); got != want {
+				t.Errorf("comment width = %d, want %d (inner width of a %d-wide box)", got, want, boxWidth)
+			}
+
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(strings.Repeat("word ", 60))})
+			for _, line := range strings.Split(strings.TrimRight(d.View(), "\n"), "\n") {
+				if w := lipgloss.Width(line); w > tc.termWidth {
+					t.Fatalf("view line is %d cells wide on a %d-column terminal:\n%s", w, tc.termWidth, line)
+				}
+				if w := lipgloss.Width(strings.TrimLeft(line, " ")); w > boxWidth+dialogBorderWidth {
+					t.Fatalf("box line is %d cells wide, want at most %d:\n%s", w, boxWidth+dialogBorderWidth, line)
+				}
+			}
+		})
+	}
+}
+
+// TestFeedbackDialog_FailedSendKeepsComment verifies a comment whose gh post
+// failed is not lost: the error view says so, and reopening the dialog
+// (ctrl+e) puts the same text back in the comment box. A successful post
+// clears it.
+func TestFeedbackDialog_FailedSendKeepsComment(t *testing.T) {
+	cases := []struct {
+		name     string
+		ghErr    error
+		wantKept bool
+	}{
+		{"gh fails", errors.New("gh: not authenticated"), true},
+		{"gh succeeds", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			const comment = "line one\nline two"
+			d, fs := dialogAtStepConfirm(t, "1.16.44", comment)
+			fs.ghErr = tc.ghErr
+			d, cmd := d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+			if cmd == nil {
+				t.Fatal("expected a send command after y")
+			}
+			msg, ok := d.sendCmd(d.pendingComment)().(feedbackSentMsg)
+			if !ok {
+				t.Fatal("sendCmd did not return a feedbackSentMsg")
+			}
+			d.OnSent(msg)
+			if tc.wantKept && !strings.Contains(strings.ToLower(d.View()), "kept") {
+				t.Errorf("error view should say the comment was kept, got:\n%s", d.View())
+			}
+			d.Hide() // the auto-dismiss timer
+
+			d.Show("1.16.44", &feedback.State{FeedbackEnabled: true, MaxShows: 3}, d.sender)
+			if d.commentInput.Value() != "" {
+				t.Errorf("rating step should not show a comment yet, got %q", d.commentInput.Value())
+			}
+			d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+			got := d.commentInput.Value()
+			if tc.wantKept && got != comment {
+				t.Errorf("comment after reopening = %q, want the unsent %q", got, comment)
+			}
+			if !tc.wantKept && got != "" {
+				t.Errorf("comment after a successful post = %q, want empty", got)
+			}
+		})
+	}
+}
+
+// TestFeedbackDialog_ConfirmView_FitsEightyColumns verifies the longer
+// feedback-thread disclosure (title, category, notify line) and the success
+// view stay inside an 80-column terminal without wrapping the Where lines.
+func TestFeedbackDialog_ConfirmView_FitsEightyColumns(t *testing.T) {
+	d, _ := dialogAtStepConfirm(t, "1.17.0-rc1+dirty", "x")
+	d.SetSize(80, 40)
+	views := map[string]string{"confirm": d.View()}
+	d, _ = d.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	d.OnSent(feedbackSentMsg{gen: d.gen, result: feedback.PostResult{URL: "https://github.com/asheshgoplani/agent-deck/discussions/123456", Category: feedback.FeedbackCategorySlug}})
+	views["sent"] = d.View()
+	for name, v := range views {
+		for _, line := range strings.Split(v, "\n") {
+			if w := lipgloss.Width(line); w > 80 {
+				t.Errorf("%s view line is %d cells wide:\n%s", name, w, line)
+			}
+		}
+	}
+	if !strings.Contains(views["confirm"], "in the Feedback category of asheshgoplani/agent-deck") {
+		t.Errorf("Where line wrapped or missing:\n%s", views["confirm"])
 	}
 }

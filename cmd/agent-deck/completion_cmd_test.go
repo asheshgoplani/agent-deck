@@ -122,6 +122,8 @@ func TestCompletionRules_KnownCases(t *testing.T) {
 		{"remote", "attach", 1, argRemoteSession},
 		{"remote", "rename", 0, argRemote},
 		{"remote", "rename", 1, argRemoteSession},
+		{"remote", "clear-chat-cache", 0, argRemote},
+		{"remote", "clear-chat-cache", 1, argRemoteSession},
 		{"remove", "", 0, argSession},
 		{"rename", "", 0, argSession},
 		{"session", "set-parent", 0, argSession},
