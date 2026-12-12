@@ -21,6 +21,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/recall"
 	"github.com/asheshgoplani/agent-deck/internal/recall/store"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
+	"github.com/asheshgoplani/agent-deck/internal/trace"
 )
 
 // FormatVersion is the export format; an import refuses a newer one.
@@ -28,6 +29,12 @@ const FormatVersion = 1
 
 // PreviewChars is the card preview clip on export.
 const PreviewChars = 200
+
+// syncPreview covers both directions, including imports from older senders.
+// Scrub before the wire limit can split a token. Local search stays unchanged.
+func syncPreview(text string) string {
+	return recall.ClipBytes(trace.Scrub(text), PreviewChars)
+}
 
 // Line kinds.
 const (
@@ -172,7 +179,7 @@ func Export(w io.Writer, st *store.Store, since time.Time, now time.Time) (Trail
 		tr.Sessions++
 		if cTitle != nil || cHints != nil || cTags != nil || cSummary != nil || cPreview != nil {
 			c := Card{Kind: KindCard, NativeID: s.NativeID, Harness: s.Harness, Profile: s.Profile,
-				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: recall.ClipBytes(deref(cPreview), PreviewChars)}
+				Title: deref(cTitle), Hints: deref(cHints), Tags: deref(cTags), Summary: deref(cSummary), Preview: syncPreview(deref(cPreview))}
 			if err := enc.Encode(c); err != nil {
 				return tr, err
 			}
@@ -377,7 +384,7 @@ func Import(r io.Reader, st *store.Store, alias string, now time.Time) (ImportRe
 			}
 			if _, err := tx.Exec(`INSERT INTO card(sess_id, title, hints, tags, summary, preview) VALUES (?, ?, ?, ?, ?, ?)
 				ON CONFLICT(sess_id) DO UPDATE SET title=excluded.title, hints=excluded.hints, tags=excluded.tags, summary=excluded.summary, preview=excluded.preview`,
-				id, c.Title, c.Hints, c.Tags, c.Summary, recall.ClipBytes(c.Preview, PreviewChars)); err != nil {
+				id, c.Title, c.Hints, c.Tags, c.Summary, syncPreview(c.Preview)); err != nil {
 				return res, err
 			}
 			res.Cards++
