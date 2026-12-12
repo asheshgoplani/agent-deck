@@ -50,6 +50,8 @@ type StatusUpdatePass struct {
 	procsOnce sync.Once
 	procs     processSnapshot // read on first use; see processes
 
+	openCodePolls map[string]func() openCodeAPISnapshot // one discovery and poll per launch binary
+
 	config passConfig // config.toml read on first use; see UserConfig
 }
 
