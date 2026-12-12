@@ -95,7 +95,7 @@ func instanceDataFromRow(r *statedb.InstanceRow) *InstanceData {
 		TitleLocked:         r.TitleLocked,
 		AutoName:            r.AutoName,
 		AutoNameDescription: r.AutoNameDescription,
-		Command:             normalizeLegacyBakedClaudeCommand(r.Tool, r.Command),
+		Command:             r.Command,
 		Wrapper:             r.Wrapper,
 		Tool:                r.Tool,
 		Status:              Status(r.Status),
@@ -111,6 +111,7 @@ func instanceDataFromRow(r *statedb.InstanceRow) *InstanceData {
 		Pin:                 PinMode(r.Pin),
 	}
 	applyRowToolData(d, r)
+	d.Command = normalizeLegacyBakedClaudeCommand(d.Tool, d.Command, d.ClaudeSessionID)
 	return d
 }
 

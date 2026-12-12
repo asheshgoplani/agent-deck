@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLoadWithGroups_NormalizesLegacyBakedClaudeCommands(t *testing.T) {
@@ -162,5 +164,44 @@ func TestLoadWithGroups_NormalizesLegacyBakedClaudeCommands(t *testing.T) {
 				t.Fatalf("loaded Command = %q, want untouched %q", loaded[0].Command, tc.command)
 			}
 		})
+	}
+}
+
+func TestLegacyClaudeCommandKeepsUnmatchedID(t *testing.T) {
+	const explicit = "3f2b8c1e-9a4d-4e7f-b6c5-0d1e2f3a4b5c"
+	for _, flag := range []string{"--session-id", "--resume"} {
+		for name, stored := range map[string]string{"missing": "", "different": "11111111-2222-3333-4444-555555555555"} {
+			t.Run(flag+"/"+name, func(t *testing.T) {
+				storage := newTestStorage(t)
+				command := "exec claude " + flag + " " + explicit
+				row := &statedb.InstanceRow{ID: "legacy", Title: "legacy", Tool: "claude",
+					ProjectPath: t.TempDir(), Command: command, Status: string(StatusIdle)}
+				if stored != "" {
+					row.ToolData = []byte(`{"claude_session_id":"` + stored + `"}`)
+				}
+				require.NoError(t, storage.GetDB().SaveInstance(row))
+				lite, _, err := storage.LoadLite()
+				require.NoError(t, err)
+				require.Len(t, lite, 1)
+				assert.Equal(t, command, lite[0].Command)
+				assert.Equal(t, stored, lite[0].ClaudeSessionID)
+
+				loaded, _, err := storage.LoadWithGroups()
+				require.NoError(t, err)
+				require.Len(t, loaded, 1)
+				assert.Equal(t, command, loaded[0].Command)
+				assert.Equal(t, stored, loaded[0].ClaudeSessionID)
+				require.NoError(t, storage.SaveWithGroups(loaded, nil))
+				rows, err := storage.GetDB().LoadInstances()
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Equal(t, command, rows[0].Command)
+				reloaded, err := storage.Load()
+				require.NoError(t, err)
+				assert.Equal(t, stored, reloaded[0].ClaudeSessionID)
+				assert.True(t, reloaded[0].adoptExplicitClaudeSessionID("test"))
+				assert.Equal(t, explicit, reloaded[0].ClaudeSessionID)
+			})
+		}
 	}
 }

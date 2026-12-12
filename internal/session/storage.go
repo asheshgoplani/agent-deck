@@ -42,7 +42,7 @@ func fixMalformedTildePath(path string) string {
 //
 // where perm-flag is at most one of --dangerously-skip-permissions or
 // --allow-dangerously-skip-permissions.
-func normalizeLegacyBakedClaudeCommand(tool, command string) string {
+func normalizeLegacyBakedClaudeCommand(tool, command, storedID string) string {
 	if tool != "claude" || command == "" || command == "claude" {
 		return command
 	}
@@ -77,7 +77,9 @@ func normalizeLegacyBakedClaudeCommand(tool, command string) string {
 	}
 
 	if len(rest) >= 2 && (rest[0] == "--resume" || rest[0] == "--session-id") {
-		if rest[1] == "" || strings.HasPrefix(rest[1], "-") {
+		// Keep the explicit ID available to adoptExplicitClaudeSessionID
+		// until the row independently records that same conversation.
+		if rest[1] == "" || rest[1] != storedID || strings.HasPrefix(rest[1], "-") {
 			return command
 		}
 		rest = rest[2:]
@@ -1561,7 +1563,7 @@ func (s *Storage) LoadWithGroupsSnapshot() ([]*Instance, []*GroupData, *statedb.
 				// display difference. Commit membership with the group's path move.
 				original.GroupPath = stored.GroupPath
 			}
-			if stored != nil && stored.Command != inst.Command && normalizeLegacyBakedClaudeCommand(stored.Tool, stored.Command) == inst.Command {
+			if stored != nil && stored.Command != inst.Command && normalizeLegacyBakedClaudeCommand(stored.Tool, stored.Command, inst.ClaudeSessionID) == inst.Command {
 				original.Command = stored.Command
 			}
 			s.rememberInstanceSnapshot(inst, original, stored)
@@ -1712,7 +1714,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		// This reduces TUI startup from ~6s to ~2s by avoiding subprocess overhead.
 		// Configuration (EnableMouseMode, ConfigureStatusBar) runs
 		// on-demand via EnsureConfigured() when user interacts with the session.
-		command := normalizeLegacyBakedClaudeCommand(instData.Tool, instData.Command)
+		command := normalizeLegacyBakedClaudeCommand(instData.Tool, instData.Command, instData.ClaudeSessionID)
 		var tmuxSess *tmux.Session
 		if instData.TmuxSession != "" {
 			// Convert Status enum to string for tmux package
