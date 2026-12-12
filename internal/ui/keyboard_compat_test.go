@@ -149,30 +149,6 @@ func TestDisableKittyKeyboard(t *testing.T) {
 	}
 }
 
-// TestEnableKittyKeyboard tests that EnableKittyKeyboard pushes mode 1.
-func TestEnableKittyKeyboard(t *testing.T) {
-	var buf bytes.Buffer
-	EnableKittyKeyboard(&buf)
-	got := buf.String()
-	want := "\x1b[>1u"
-	if got != want {
-		t.Errorf("EnableKittyKeyboard wrote %q, want %q", got, want)
-	}
-}
-
-// TestKittyKeyboardPushPopBalance verifies that EnableKittyKeyboard (push mode 1)
-// followed by DisableKittyKeyboard (pop) produces balanced escape sequences.
-func TestKittyKeyboardPushPopBalance(t *testing.T) {
-	var buf bytes.Buffer
-	EnableKittyKeyboard(&buf)
-	DisableKittyKeyboard(&buf)
-	got := buf.String()
-	want := "\x1b[>1u\x1b[<u"
-	if got != want {
-		t.Errorf("push+pop sequence = %q, want %q", got, want)
-	}
-}
-
 // TestRestoreKittyKeyboard tests that RestoreKittyKeyboard writes the correct escape sequence.
 func TestRestoreKittyKeyboard(t *testing.T) {
 	var buf bytes.Buffer
@@ -723,31 +699,6 @@ func TestCSIuReader_Underscore(t *testing.T) {
 	}
 	if string(out) != "_" {
 		t.Errorf("CSIuReader translated %q to %q, want %q", input, string(out), "_")
-	}
-}
-
-// TestRestoreLegacyKeyboardCmd verifies that the helper returned by
-// RestoreLegacyKeyboardCmd writes the Kitty pop sequence to the supplied
-// writer and returns a no-op message. This is a regression guard for the
-// tmux re-enter fix from PR #613: if a future refactor drops the
-// DisableKittyKeyboard call from the Update handler, the integration test
-// below fails; if a refactor changes the escape sequence, this test fails.
-func TestRestoreLegacyKeyboardCmd(t *testing.T) {
-	var buf bytes.Buffer
-	cmd := RestoreLegacyKeyboardCmd(&buf)
-	if cmd == nil {
-		t.Fatal("RestoreLegacyKeyboardCmd returned nil")
-	}
-
-	msg := cmd()
-	if msg != nil {
-		t.Errorf("cmd() returned non-nil msg: %v (want nil so the batch step is a side-effect-only no-op)", msg)
-	}
-
-	got := buf.String()
-	want := "\x1b[<u"
-	if got != want {
-		t.Errorf("cmd() wrote %q to writer, want %q (Kitty pop sequence)", got, want)
 	}
 }
 

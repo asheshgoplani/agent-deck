@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -572,4 +573,29 @@ func TestSearchRemote_LocalOnlyOpeningsExcludeRemote(t *testing.T) {
 			assertNoRemote("after a background refill")
 		})
 	}
+}
+
+// #3507 follow-up: the two remote cache changes that redrew without the
+// search refill (a confirmed move, a refused rename's revert) left an open
+// `/` overlay showing the old group or title until the next poll.
+func TestSearchRemote_OpenOverlayFollowsMoveAndRenameRevert(t *testing.T) {
+	t.Run("move", func(t *testing.T) {
+		h := buildSearchRemoteHome(t, true)
+		openSearch(h, "")
+		selectSearchResult(t, h.search, "dev/api-1")
+		_, _ = h.Update(remoteMoveResultMsg{remoteName: "dev", sessionID: "api-1", groupPath: "moved-here"})
+		if _, rs, ok := h.search.SelectedRemote(); !ok || rs.Group != "moved-here" {
+			t.Fatalf("selected %+v (remote %v) after a confirmed move, want api-1 in group moved-here", rs, ok)
+		}
+	})
+	t.Run("rename revert", func(t *testing.T) {
+		h := buildSearchRemoteHome(t, true)
+		openSearch(h, "")
+		selectSearchResult(t, h.search, "dev/api-1")
+		_, _ = h.Update(remoteRenameResultMsg{remoteName: "dev", sessionID: "api-1",
+			oldTitle: "api-before", newTitle: "api-after", err: errors.New("refused")})
+		if _, rs, ok := h.search.SelectedRemote(); !ok || rs.Title != "api-before" {
+			t.Fatalf("selected %+v (remote %v) after a refused rename, want api-1 titled api-before", rs, ok)
+		}
+	})
 }

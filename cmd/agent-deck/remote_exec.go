@@ -467,6 +467,11 @@ func runRemoteExec(name string, args []string) (int, error) {
 			return 1, err
 		}
 	}
+	if remoteKeyedSend(args) {
+		if err := requireRemoteKeySupport(ctx, runner, name); err != nil {
+			return 1, err
+		}
+	}
 	if isRemoteReadCapability(args) {
 		return runRemoteReadIO(ctx, runner, name, input, safeOut, safeErr, args)
 	}
@@ -590,15 +595,38 @@ func requireRemoteGuardSupport(ctx context.Context, runner remoteGuardHelpRunner
 	return nil
 }
 
+// remoteKeyedSend reports a `session send` carrying --idempotency-key. Only
+// a remote that lists the flag may get it: an older remote would refuse the
+// unknown flag, and a caller retrying that refusal under the belief that
+// its key protects it would get no such protection.
+func remoteKeyedSend(args []string) bool {
+	if len(args) < 2 || args[0] != "session" || args[1] != "send" {
+		return false
+	}
+	for _, arg := range args[2:] {
+		if arg == "--" {
+			return false
+		}
+		name := strings.TrimLeft(arg, "-")
+		if strings.HasPrefix(arg, "-") && (name == "idempotency-key" || strings.HasPrefix(name, "idempotency-key=")) {
+			return true
+		}
+	}
+	return false
+}
+
+func requireRemoteKeySupport(ctx context.Context, runner remoteGuardHelpRunner, name string) error {
+	var helpOut, helpErr bytes.Buffer
+	if err := runner.RunIO(ctx, nil, &helpOut, &helpErr, "session", "send", "--help"); err != nil || !strings.Contains(helpOut.String()+helpErr.String(), "-idempotency-key") {
+		return fmt.Errorf("--idempotency-key unsupported on this remote %q (update it: agent-deck remote update %s); nothing was sent", name, name)
+	}
+	return nil
+}
+
 // The public CLI and TUI negotiate the same owner-host flag catalog. Exact
 // help/catalog requests are read-only and do not depend on a newer binary.
 type remoteCreationCatalogRunner interface {
 	FetchCreationCatalog(context.Context) (*session.RemoteCreationCatalog, error)
-}
-
-func preflightRemoteCreation(ctx context.Context, runner remoteCreationCatalogRunner, args []string) error {
-	_, err := preflightRemoteCreationMode(ctx, runner, args)
-	return err
 }
 
 func preflightRemoteCreationMode(ctx context.Context, runner remoteCreationCatalogRunner, args []string) (bool, error) {

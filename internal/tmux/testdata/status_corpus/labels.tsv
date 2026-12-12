@@ -127,3 +127,9 @@ kimi-local-2.4.1-interrupted	kimi	waiting	REAL Kimi Code 2.4.1 after user interr
 kimi-local-2.4.1-provider-failure	kimi	error	REAL Kimi Code 2.4.1 terminal provider.connection_error banner above idle composer; session ID and path redacted
 kimi-local-2.4.1-folder-trust	kimi	waiting	REAL Kimi Code 2.4.1 folder-trust screen; not a tool-permission capture
 kimi-local-2.4.1-tool-permission	kimi	waiting	REAL Kimi Code 2.4.1 Bash tool-approval panel; local deterministic mock provider in disposable container; session ID and path redacted
+devin-local-3000.15.14-idle	devin	waiting	REAL Devin CLI 3000.15.14 idle composer after the trust prompt, braille logo above it; scratch path and plan/quota line redacted
+devin-local-3000.15.14-idle-after-turn	devin	waiting	REAL Devin CLI 3000.15.14 idle composer after a completed turn; scratch path and plan/quota line redacted
+devin-local-3000.15.14-busy-running-tools	devin	active	REAL Devin CLI 3000.15.14 "Running tools" status line with braille spinner and busy composer, from a scratch session asked to list and count the files in a throwaway dir; scratch path and plan/quota line redacted
+devin-local-3000.15.14-busy-typing	devin	active	REAL Devin CLI 3000.15.14 "Typing" status line (esc twice to interrupt) and busy composer; scratch path and plan/quota line redacted
+devin-local-3000.15.14-tool-approval	devin	waiting	REAL Devin CLI 3000.15.14 Exec tool-approval panel (the blocked state; no literal blocked:kind= text is drawn); scratch path and plan/quota line redacted
+devin-local-3000.15.14-canceled-banner	devin	waiting	REAL Devin CLI 3000.15.14 "Canceled. What should Devin do?" banner above the idle composer after esc twice; scratch path and plan/quota line redacted

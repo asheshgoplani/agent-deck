@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -971,6 +973,34 @@ func TestRemoteChannel_ChangeFromReplyHasDataOnlyForListings(t *testing.T) {
 		}
 		if got.Stamp != 7 {
 			t.Errorf("payload %q: stamp not carried", payload)
+		}
+	}
+}
+
+// A local deadline that expires while a mutating verb is in flight is NOT a
+// failure: Run deliberately never ends a mutating verb remotely at the
+// deadline (ssh.go, "Only a read may be ended remotely at the deadline"), so
+// the command may have run on the host already. Callers must refresh instead
+// of reporting "failed to delete".
+func TestIsRemoteTimedOut(t *testing.T) {
+	// The exact shape runExec returns: the ctx error wrapped with %w after
+	// "ssh command failed: ".
+	wrapped := fmt.Errorf("ssh command failed: %w: %s", context.DeadlineExceeded, "")
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"deadline bare", context.DeadlineExceeded, true},
+		{"deadline wrapped by ssh", wrapped, true},
+		{"os deadline", os.ErrDeadlineExceeded, true},
+		{"connection interrupted", errChannelInterrupted, false},
+		{"a refused command", fmt.Errorf("ssh command failed: exit status 1: session 'x' may still be working"), false},
+	}
+	for _, tc := range cases {
+		if got := IsRemoteTimedOut(tc.err); got != tc.want {
+			t.Errorf("%s: IsRemoteTimedOut = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

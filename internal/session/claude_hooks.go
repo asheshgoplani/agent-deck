@@ -112,13 +112,6 @@ func resolvesToFile(path, real string) bool {
 	return err == nil && filepath.Clean(resolved) == real
 }
 
-// hookHandlerCommand returns the command a fresh install writes: the stable
-// executable path plus the hook-handler subcommand, or the legacy bare form
-// when the executable is unpinnable (so a hook is always installed).
-func hookHandlerCommand() string {
-	return hookHandlerCommandFor("")
-}
-
 // hookHandlerCommandFor returns the command the install writes in place of
 // the agent-deck entry existing (empty when there is none). A pinnable
 // binary always pins itself. An unpinnable one (review round 3, finding 2)

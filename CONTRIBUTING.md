@@ -127,7 +127,7 @@ Tell us **which model** in the PR's AI-disclosure section (`claude-opus-4-x`, `g
 
 ### Prerequisites
 
-- Go 1.26.11
+- Go 1.26.12
 - tmux
 - Make
 

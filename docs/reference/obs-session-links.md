@@ -20,10 +20,23 @@ transcript lines are never stored.
 | `codex` | `rollout-*.jsonl` | tailed from a byte offset | `event_msg` `error` and `stream_error`; tool outputs that start with `Error:`/`failed:` or report a non-zero `Exit code:` |
 | `pi` | session `.jsonl` | tailed from a byte offset | `toolResult` messages with `isError`; assistant turns with `stopReason: "error"` |
 | `gemini` | `tmp/<hash>/chats/session-*.json` | whole document reparsed when its size or mtime changes; error counts are totals and replace the stored ones (a kind no longer in the document is dropped); a document without a `messages` array, cut short mid-rewrite, or followed by anything but whitespace is an error and changes nothing | messages of type `error`; tool calls with status `error` |
-| `hermes`, `opencode`, others | | not read yet: `Scan` returns `ErrUnsupportedTool` | |
+| `opencode` | `storage/session/<project>/<id>.json` plus `message/<id>/*.json` and `part/<msg>/*.json` | the session's whole tree reparsed when any file in it changes; error counts are totals and replace the stored ones; a file over 4 MiB or with invalid JSON is skipped | tool parts with `state.status: "error"`; assistant messages with an `error` object: `ProviderAuthError` is `auth`, `APIError` by `statusCode` (else its message), `UnknownError` by its message; an abort or output-length stop is not counted |
+| `hermes`, others | | not read: `Scan` returns `ErrUnsupportedTool` (Hermes keeps every session in one SQLite store, which the scan does not open) | |
 
 Transcripts are opened read-only. Scanning never writes, renames or deletes
 them.
+
+**OpenCode tree.** The session file is checked under the containment rules
+below and must be `session/<project>/<id>.json` directly under the OpenCode
+root (the storage dir). The session id is the file name; a file whose `id`
+names another session is refused. A tree whose files to read (each up to
+4 MiB; a larger one is skipped and does not count) total over 256 MiB, or
+with more than 100,000 directory entries, is not read (the listing stops at
+the entry cap), and a file replaced between the listing and its read fails the pass (the next
+pass repeats it). The message and part files are reached from the
+root's anchored directory one component at a time with `openat` and
+`O_NOFOLLOW`: a symlink anywhere in the tree is refused (`ErrOutsideRoots`)
+and a FIFO or device is skipped, never opened.
 
 ## Which files may be read
 
@@ -38,6 +51,7 @@ the harness homes recall already uses:
 | `codex` | `sessions`, `archived_sessions` |
 | `gemini` | `tmp` |
 | `pi` | `agent/sessions`, `agent-deck` |
+| `opencode` | the storage dir itself (`<data>/opencode/storage`) |
 
 Containment is checked in this order. Any failure returns an error before
 anything is read or stored, and the error does not include the path:
@@ -154,6 +168,10 @@ the scan time is used instead.
 
 ## Incremental scanning
 
+An OpenCode cursor differs from the file cursor below: it holds a hash of
+every file's name, identity, size and mtime in the session's tree; any
+change reparses the tree.
+
 Each session has one cursor row. It holds the transcript path, the byte
 offset reached, the file's device and inode, its size and mtime, and a 64-bit
 FNV hash of its first 256 bytes (only the hash is stored, never the bytes).
@@ -203,8 +221,8 @@ Times are unix seconds.
 links.EnsureSchema(db *sql.DB) error
 links.TranscriptRoots(homes []reader.Root) []links.Root
 links.Scan(ctx, db, roots []links.Root, links.Session{ID, Tool, TranscriptPath}) (newLinks, newErrors int, err error)
-links.Links(db, sessionID) ([]links.Link, error)        // oldest first
-links.Errors(db, sessionID) ([]links.ErrorCount, error) // most recent first
+links.AllLinks(db) (map[string][]links.Link, error)        // by session, oldest first
+links.AllErrors(db) (map[string][]links.ErrorCount, error) // by session, most recent first
 links.Prune(db, olderThan time.Time) (int64, error)
 links.Supported(tool string) bool
 ```
@@ -277,8 +295,20 @@ are rare. A worst case where every record is a failed tool result takes about
   stats errors` and in each session's `stats --json` record (read in bulk
   with `AllLinks` and `AllErrors`). `agent-deck stats collect` calls `Scan`
   for every live Claude and Codex session, with
-  `TranscriptRoots(session.RecallRoots())` ([fleet reference](obs-fleet.md)).
-  Gemini and Pi sessions are not scanned by it yet.
-- Hermes (rows in its own `state.db`) and OpenCode (a tree of JSON files per
-  session) are not read.
+  `TranscriptRoots(session.RecallRoots())` ([fleet reference](obs-fleet.md)),
+  and for every live Gemini, Pi and OpenCode session found from its
+  stored identity (`session.LinkScanSourceFor`). Remote sessions, and
+  containerised Gemini and OpenCode sessions, are not scanned.
+- OpenCode releases that keep sessions in a SQLite database instead of the
+  JSON tree are not read; the scan reads the JSON tree recall reads.
+- Hermes (rows of every session in its own SQLite `state.db`) is not read:
+  links and error kinds are `n/a` for Hermes sessions.
+- Gemini can write several chat files for one session id. The resolver
+  scans the newest one in the session's own project dir (or, when that dir
+  has none, in the one other project dir that has the id; several such
+  dirs resolve to nothing). Links are kept from every file that was the
+  newest at some pass; error counts are the current newest file's totals.
+- Custom tools (`[tools.x]`) wrapping Gemini, Pi or OpenCode are not
+  scanned: `compatible_with` covers Claude and Codex only, and agent-deck
+  stores no native session identity for a custom tool.
 - Claude subagent transcripts (`<uuid>/subagents/*.jsonl`) are not scanned.

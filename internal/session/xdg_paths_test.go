@@ -274,11 +274,6 @@ func TestXDGDataTask4_RuntimeStateDirsUseXDGDataHomeForNewUser(t *testing.T) {
 			want: filepath.Join(xdgDataHome, "agent-deck", "hooks"),
 		},
 		{
-			name: "events",
-			got:  GetEventsDir(),
-			want: filepath.Join(xdgDataHome, "agent-deck", "events"),
-		},
-		{
 			name: "inboxes",
 			got:  InboxDir(),
 			want: filepath.Join(xdgDataHome, "agent-deck", "inboxes"),

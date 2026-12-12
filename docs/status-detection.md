@@ -12,9 +12,10 @@ status-detection audit.
 | Pane frame | `internal/tmux/tmux.go` `Session.GetStatus` | `active` / `waiting` / `idle` / `starting` / `error` / `inactive` + a substate |
 | Instance | `internal/session/instance.go` `Instance.updateStatus` | `running` / `waiting` / `idle` / `error` / `stopped`, after hooks, debounce and acknowledgement |
 
-The pure oracle for the frame layer is `tmux.ClassifyPaneFrame(tool, frame)`
-(`internal/tmux/frame_classify.go`); it is scored against the golden pane
-corpus in `internal/tmux/testdata/status_corpus` by `pane_corpus_test.go`.
+The pure oracle for the frame layer is `ClassifyPaneFrame(tool, frame)`, a
+test-only helper in the tmux package (`internal/tmux/test_seams_moved_test.go`)
+that runs GetStatus's pane-tail detectors over one frame; it is scored against
+the golden pane corpus in `internal/tmux/testdata/status_corpus` by `pane_corpus_test.go`.
 
 ## Inputs per harness
 
@@ -29,6 +30,7 @@ corpus in `internal/tmux/testdata/status_corpus` by `pane_corpus_test.go`.
 | copilot | none | `Thinking`, `Running`, Braille | `copilot>`, `›`, `>` | none |
 | shell / custom | none | opt-in `[status] shell_running_indicator` | `$ `, `# `, `% `, `❯ `, `(y/N)` | none |
 | kimi | Native lifecycle hooks (2 min): SessionStart → waiting; TurnStarted / UserPromptSubmit / PreToolUse / PostToolUse / PostToolUseFailure → running; Stop / Interrupt / PermissionRequest / StopFailure → waiting; SessionEnd → dead. PreToolUse uses the synchronous status-only marker. | Current-turn `🌘 Retrying (n/m)` footer, checked before prompt evidence | `│ >` composer and `Trust this folder?` approval screen | Current-turn `Error: [provider.…]` footer |
+| devin | none | `esc twice to interrupt` and `Guide Devin while it works` in the last lines; `Running tools`, `Subagent(s) running`, `Answering a side question`, `Retrying connection`; Braille spinner | idle composer `Ask Devin to build features, fix bugs, or work on your code`, `Type @ to mention files`, `blocked:kind=`, the awaiting / finished / auth / sleep / crash banners | none |
 
 Kimi hook samples win for two minutes; missing or stale samples fall back to the same visible-frame classifier used by other harnesses. Post-tool success and failure stay running because only Stop, Interrupt, PermissionRequest, or StopFailure ends the active turn. The normal acknowledgment rule changes waiting to idle after the operator has seen the completed session. Hook installation is consent-based (`kimi-hooks install`); no configuration mutation is required for pane fallback. The pane cues come from sanitized Kimi 2.4.1 frames; classification considers only the current turn so old retry and error text cannot keep a completed prompt busy or red.
 
