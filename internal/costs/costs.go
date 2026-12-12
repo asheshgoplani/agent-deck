@@ -16,6 +16,18 @@ type CostEvent struct {
 	CacheReadTokens  int64
 	CacheWriteTokens int64
 	CostMicrodollars int64 // 1 USD = 1,000,000 microdollars
+	// MessageID is the API message id (Claude): one row per message across
+	// sessions, accounts and copied transcripts.
+	MessageID string
+	// HarnessSessionID is the harness's own conversation id.
+	HarnessSessionID string
+	// ProjectPath is the working directory the turn ran in.
+	ProjectPath string
+	// Account is the config dir slot ("default" for ~/.claude,
+	// "ashesh-seminno" for ~/.claude-ashesh-seminno).
+	Account string
+	// Source is where the row came from: "transcript" or "hook".
+	Source string
 }
 
 // CostSummary aggregates cost data.

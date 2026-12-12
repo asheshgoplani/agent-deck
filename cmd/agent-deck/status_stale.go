@@ -171,7 +171,7 @@ func computeStaleCandidates(instances []*session.Instance, now time.Time, thresh
 			}
 		}
 		lastActivity := staleActivityEvidence(inst)
-		substate := string(inst.Substate()) // before Status: see buildListJSON
+		substate := string(inst.Substate()) // before Status: see buildListJSONRows
 		c := staleCandidate{
 			ID:              inst.ID,
 			Title:           inst.Title,

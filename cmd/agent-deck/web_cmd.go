@@ -1,7 +1,7 @@
 package main
 
 import (
-	"errors"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -11,27 +11,10 @@ import (
 	"unicode"
 
 	"github.com/asheshgoplani/agent-deck/internal/assistant"
+	"github.com/asheshgoplani/agent-deck/internal/obs/stats"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
-
-// buildWebServer parses web-specific flags and returns a ready-to-start server.
-// The caller is responsible for calling server.Start() and server.Shutdown().
-//
-// mutator is wired via Server.SetMutator. Pass nil only in tests that don't
-// exercise mutation handlers — production callers MUST pass a real mutator
-// or every POST/PATCH/DELETE will 503 with NOT_IMPLEMENTED. See
-// TestBuildWebServer_WiresMutator for the regression guard on this contract.
-func buildWebServer(profile string, args []string, menuData web.MenuDataLoader, mutator web.SessionMutator) (*web.Server, error) {
-	options, err := parseWebCommandOptions(args)
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			exitCLI(0)
-		}
-		return nil, err
-	}
-	return buildWebServerFromOptions(profile, options, menuData, mutator)
-}
 
 type webCommandOptions struct {
 	listenAddr       string
@@ -40,6 +23,7 @@ type webCommandOptions struct {
 	token            string
 	tokenFile        string
 	insecureBind     bool
+	noAuth           bool
 	pushEnabled      bool
 	pushVAPIDSubject string
 	pushTestEvery    time.Duration
@@ -66,6 +50,7 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 	fs.StringVar(&options.token, "token", "", "Bearer token for API/WS access")
 	fs.StringVar(&options.tokenFile, "token-file", "", "Read bearer token for API/WS access from a 0600 file (keeps the secret out of the process argv)")
 	fs.BoolVar(&options.insecureBind, "insecure-bind", false, "Allow binding a non-loopback address with no --token or --token-file (UNSAFE: exposes an unauthenticated RCE surface to the network)")
+	fs.BoolVar(&options.noAuth, "no-auth", false, "Run a loopback server with no owner token (UNSAFE: any local user or process can drive your sessions); refused with --token, --token-file or a non-loopback --listen")
 	fs.BoolVar(&options.pushEnabled, "push", false, "Enable web push notifications (auto-generates VAPID keys per profile)")
 	fs.StringVar(&options.pushVAPIDSubject, "push-vapid-subject", "mailto:agentdeck@localhost", "VAPID subject used for web push notifications")
 	fs.DurationVar(&options.pushTestEvery, "push-test-every", 0, "Send periodic push test notifications at this interval (e.g. 10s, 1m); 0 disables")
@@ -89,13 +74,21 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 		fmt.Println("  agent-deck web --phone-view             # phone layout on phone-sized screens")
 		fmt.Println("  agent-deck web --no-tui                 # headless, perf win")
 		fmt.Println("  agent-deck web --no-tui --listen 127.0.0.1:9000")
-		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token secret  # expose to LAN (token REQUIRED)")
-		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token")
+		fmt.Println("  agent-deck web --no-auth                # loopback, no owner token (UNSAFE: the old default)")
+		fmt.Println("  (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token)")
+		fmt.Println("  agent-deck web --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token  # expose to LAN (token REQUIRED)")
 		fmt.Println()
-		fmt.Println("Security: the server binds loopback (127.0.0.1) by default. Binding a")
+		fmt.Println("Security: the server binds loopback (127.0.0.1) by default and requires an")
+		fmt.Println("owner token. Without --token or --token-file it generates one, keeps it in")
+		fmt.Println("web-default-token in the agent-deck data dir (0600, reused on restart) and")
+		fmt.Println("prints the http://127.0.0.1:8420/?token=... link to open. --no-auth runs a")
+		fmt.Println("loopback server with no token, as before (UNSAFE: any local user or process")
+		fmt.Println("can drive your sessions; warned on every start). Binding a")
 		fmt.Println("non-loopback address without --token or --token-file is refused — it would")
 		fmt.Println("expose an unauthenticated remote-code-execution surface. Override with")
 		fmt.Println("--insecure-bind (unsafe) only when you understand the risk.")
+		fmt.Println("A token on a non-loopback bind must have at least 32 characters, at least")
+		fmt.Println("8 of them different (openssl rand -hex 32 qualifies).")
 		fmt.Println("--token-file must be a regular file that is not group- or world-accessible")
 		fmt.Println("(chmod 600); it keeps the secret out of argv, where any local user can read")
 		fmt.Println("it from /proc. MCP administration over HTTP is only wired when a token is")
@@ -116,20 +109,40 @@ func parseWebCommandOptions(args []string) (webCommandOptions, error) {
 	if options.pushTestEvery > 0 && !options.pushEnabled {
 		return webCommandOptions{}, fmt.Errorf("--push-test-every requires --push")
 	}
+	if err := checkNoAuthOptions(options); err != nil {
+		return webCommandOptions{}, err
+	}
 	return options, nil
 }
 
-func buildWebServerFromOptions(profile string, options webCommandOptions, menuData web.MenuDataLoader, mutator web.SessionMutator) (*web.Server, error) {
+func buildWebServerFromOptions(profile string, options webCommandOptions, menuData web.MenuDataLoader, mutator web.SessionMutator) (*web.Server, webStartup, error) {
+	startup := webStartup{noAuth: options.noAuth}
+	if err := checkNoAuthOptions(options); err != nil {
+		return nil, startup, err
+	}
 	resolvedToken, err := resolveWebToken(options.token, options.tokenFile)
 	if err != nil {
-		return nil, err
+		return nil, startup, err
+	}
+	// OLD-W-1: a loopback bind with no token gets the generated owner token
+	// unless --no-auth says otherwise. --insecure-bind does not turn it off:
+	// it only allows a non-loopback bind without a token (unchanged).
+	if resolvedToken == "" && !options.noAuth {
+		if loopback, lerr := web.IsLoopbackBind(options.listenAddr); lerr == nil && loopback {
+			token, path, err := loadOrCreateDefaultWebToken()
+			if err != nil {
+				return nil, startup, fmt.Errorf("%w\n  Or start with --token-file <0600 file>, or --no-auth to run without a token (unsafe)", err)
+			}
+			resolvedToken = token
+			startup.generatedToken, startup.tokenPath = token, path
+		}
 	}
 
 	// Report #1: refuse an unauthenticated non-loopback bind before the TUI
 	// boots. Fails fast with an actionable error rather than silently exposing
 	// an unauthenticated RCE surface (terminal bridge + session-create API).
 	if err := web.CheckBindSecurity(options.listenAddr, resolvedToken, options.insecureBind); err != nil {
-		return nil, err
+		return nil, startup, err
 	}
 
 	// #1790/#1822 F1: route through the guarded resolver, not a bare
@@ -141,7 +154,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 	// web.NewServer both go on to create on-disk profile state from this.
 	effectiveProfile, err := session.ResolveProfileForStorage(profile)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve profile: %w", err)
+		return nil, startup, fmt.Errorf("failed to resolve profile: %w", err)
 	}
 
 	resolvedPushSubject := options.pushVAPIDSubject
@@ -152,7 +165,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		var err error
 		resolvedPushPublic, resolvedPushPrivate, generated, err = web.EnsurePushVAPIDKeys(effectiveProfile, resolvedPushSubject)
 		if err != nil {
-			return nil, fmt.Errorf("failed to prepare web push keys: %w", err)
+			return nil, startup, fmt.Errorf("failed to prepare web push keys: %w", err)
 		}
 		if generated {
 			fmt.Println("Push keys: generated new VAPID keypair for profile")
@@ -176,6 +189,7 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		InsecureBind:        options.insecureBind,
 		TrustedDomains:      session.GetWebTrustedDomains(),
 		ConfirmLinkOpen:     &confirmLinkOpen,
+		OSC52Clipboard:      webOSC52ClipboardMode(os.Stderr),
 		PhoneView:           resolvePhoneView(options),
 		FileLinkRoots:       fileLinkRoots,
 		MenuData:            menuData,
@@ -183,9 +197,10 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		PushVAPIDPrivateKey: resolvedPushPrivate,
 		PushVAPIDSubject:    resolvedPushSubject,
 		PushTestInterval:    options.pushTestEvery,
+		SignedInDevicesFile: web.SignedInDevicesPath(effectiveProfile),
 	})
 	if names, err := streamRemoteNames(options.streamRemotes); err != nil {
-		return nil, err
+		return nil, startup, err
 	} else if len(names) > 0 {
 		server.SetRemoteStatusStream(names, webRemoteStatusRunner)
 	}
@@ -193,6 +208,12 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 	if mutator != nil {
 		server.SetMutator(mutator)
 	}
+	// GET /api/stats: the same read-only record as `agent-deck stats
+	// --json`, built per request (state.db and trace.db opened read-only,
+	// no probes), with the statuses /api/menu shows (live).
+	server.SetStatsSource(func(ctx context.Context, filter stats.Filter, live map[string]stats.LiveStatus) (*stats.Report, error) {
+		return buildStatsReport(ctx, effectiveProfile, filter, time.Now(), nil, live)
+	})
 	// The MCP routes (/api/mcps and /api/sessions/{id}/mcps...) read and
 	// rewrite .mcp.json and the Claude configs, i.e. they change which
 	// programs an agent session will launch. Server.authorize() short-circuits
@@ -215,9 +236,69 @@ func buildWebServerFromOptions(profile string, options webCommandOptions, menuDa
 		fmt.Fprintf(os.Stderr, "Warning: assistant connections disabled: locating agent-deck binary: %v\n", err)
 	} else {
 		server.SetAssistantService(assistant.NewService(store, assistant.BinaryExecutor{Path: self}, Version), connectBinaryPath())
+		if resolvedToken != "" {
+			warnNoOwnerAuthTokens(os.Stderr, store)
+		}
+	}
+	if resolvedToken != "" && !web.ExposedTokenStrong(resolvedToken) {
+		fmt.Fprintln(os.Stderr, weakOwnerTokenWarning)
+	}
+	if resolvedToken == "" && !options.noAuth {
+		fmt.Fprintln(os.Stderr, "Warning: web server runs without an owner token: any local process or user on this machine can drive your sessions. Use --token-file to require one.")
 	}
 
-	return server, nil
+	return server, startup, nil
+}
+
+// warnNoOwnerAuthTokens names assistant tokens this owner-token server
+// refuses (minted over the web API while it had no owner token) and legacy
+// ones from an older release that did not record where they were minted,
+// which are still accepted for now. The warning says how to re-issue or
+// revoke them.
+func warnNoOwnerAuthTokens(w io.Writer, store *assistant.Store) {
+	recs, err := store.List()
+	if err != nil {
+		return
+	}
+	for _, rec := range recs {
+		switch {
+		case rec.NoOwnerAuth:
+			fmt.Fprintf(w, "Warning: assistant token %q was created while the web server had no owner token; it is refused here. Re-issue it with `%s` or revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
+		case rec.NeedsReissue():
+			fmt.Fprintf(w, "Warning: assistant token %q was created by an older agent-deck that did not record whether an owner token authorized it; it is still accepted, but a later release will refuse it. If you created it, re-issue this token with `%s`; otherwise revoke it with `agent-deck connect revoke %s`.\n", rec.Name, assistant.ReissueCommand(rec), rec.Name)
+		}
+	}
+}
+
+// weakOwnerTokenWarning is printed at startup (and shown in the TUI footer)
+// when the owner token would be refused on a non-loopback bind. It is
+// accepted on loopback, but a proxy (Tailscale Serve or Funnel) exposes it.
+const weakOwnerTokenWarning = "Warning: the owner token is short or repetitive. That is fine on this machine only: if you reach this server through Tailscale Serve, Funnel or another proxy, use a long random token: (umask 077; openssl rand -hex 32 > ~/.config/agent-deck/web-token) and --token-file ~/.config/agent-deck/web-token."
+
+// legacyTokenNotice is the TUI footer notice for assistant tokens from an
+// older release that the web server still accepts ("" when there are none).
+func legacyTokenNotice(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Re-issue this token: assistant token %q is from an older agent-deck and a later release will refuse it (see agent-deck connect list)", names[0])
+	default:
+		return fmt.Sprintf("Re-issue these tokens: %d assistant tokens are from an older agent-deck and a later release will refuse them (see agent-deck connect list)", len(names))
+	}
+}
+
+// refusedTokenNotice is the TUI footer notice for assistant tokens this
+// owner-token web server refuses: minted while it had no owner token.
+func refusedTokenNotice(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("Refused: assistant token %q was created while the web server had no owner token; re-issue it (see agent-deck connect list)", names[0])
+	default:
+		return fmt.Sprintf("Refused: %d assistant tokens were created while the web server had no owner token; re-issue them (see agent-deck connect list)", len(names))
+	}
 }
 
 // maxWebTokenFileSize bounds a --token-file read. A bearer token is a short
@@ -327,28 +408,14 @@ func resolveMutationsEnabled(readOnly bool) bool {
 	return session.GetWebMutationsEnabled()
 }
 
-// extractNoTuiFlag pulls --no-tui out of args before buildWebServer's flag
-// set sees it. The TUI-vs-headless decision is made at the bootstrap layer
-// in main.go (it controls whether bubbletea ever boots), so it lives outside
-// the per-server flag set.
-//
-// Supports: --no-tui, --no-tui=true, --no-tui=false. Returns the parsed
-// boolean and args with all --no-tui tokens removed (always a non-nil slice).
-func extractNoTuiFlag(args []string) (bool, []string) {
-	noTui := false
-	remaining := make([]string, 0, len(args))
-	for _, a := range args {
-		switch {
-		case a == "--no-tui":
-			noTui = true
-		case strings.HasPrefix(a, "--no-tui="):
-			v := strings.TrimPrefix(a, "--no-tui=")
-			noTui = v == "true" || v == "1"
-		default:
-			remaining = append(remaining, a)
-		}
+// webOSC52ClipboardMode is the effective `[web] osc52_clipboard` (WUI-1). An
+// unknown value is reported on stderr and served as "gesture".
+func webOSC52ClipboardMode(stderr io.Writer) string {
+	mode, warning := session.GetWebOSC52ClipboardChecked()
+	if warning != "" {
+		fmt.Fprintf(stderr, "Warning: %s\n", warning)
 	}
-	return noTui, remaining
+	return mode
 }
 
 // resolvePhoneView is --phone-view when given, else [web] phone_view.

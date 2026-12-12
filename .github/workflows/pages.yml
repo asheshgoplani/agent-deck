@@ -1,47 +1,61 @@
-# Deploy static site to GitHub Pages from /site folder
-name: Deploy to GitHub Pages
+# Build agent-deck.com from this repository (README, docs/, skills/, CHANGELOG
+# via tools/docsgen + Hugo) and deploy it to GitHub Pages.
+#
+# Deploys only from main: on every push to main (a release lands on main as its
+# "release: vX.Y.Z" commit, so every release redeploys) and on a manual run of
+# main. The deploy job refuses any other ref, and the github-pages environment
+# should also be limited to main in Settings > Environments (website/README.md, "Going live").
+# The custom domain comes from website/static/CNAME.
+name: Deploy site to GitHub Pages
 
 on:
-  # Runs on pushes to main branch
   push:
-    branches: ["main"]
-    paths:
-      - 'site/**'
-
-  # Allows manual trigger
+    branches: [main]
   workflow_dispatch:
 
-# Sets permissions for GITHUB_TOKEN
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
-# Allow only one concurrent deployment
+# One deploy at a time; a newer push waits rather than cancelling a deploy.
 concurrency:
-  group: "pages"
+  group: pages
   cancel-in-progress: false
 
 jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Install pinned Hugo (sha256-checked)
+        run: scripts/install-hugo.sh "$RUNNER_TEMP/bin"
+      - name: Build the site
+        run: |
+          go run ./tools/docsgen -site "$RUNNER_TEMP/site"
+          "$RUNNER_TEMP/bin/hugo" --source "$RUNNER_TEMP/site" --destination "$RUNNER_TEMP/public" --minify --panicOnWarning
+          python3 scripts/check-site-links.py "$RUNNER_TEMP/public"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/public
+
   deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v6
-
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v5
-        with:
-          # Upload from /site folder
-          path: './site'
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v5
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

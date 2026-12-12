@@ -2,6 +2,7 @@ import { html } from 'htm/preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { authHeaders } from './api.js'
 import { chatRows } from './chatRows.js'
+import { InputPromptCard } from './InputPromptCard.js'
 import { renderMarkdown } from './miniMarkdown.js'
 
 function appendChanges(previous, data) {
@@ -107,7 +108,7 @@ export function SessionChat({ sessionId, remoteName, active }) {
           } else if (res.status === 503 && data.error?.code === 'RECALL_DISABLED') {
             setNotice('To read chat, set [recall] enabled = true in config.toml.')
           } else if ((tail && res.status === 400) || res.status === 501) {
-            setNotice('No chat for this session. Use Terminal.')
+            setNotice(remoteName ? 'No chat for this remote session.' : 'No chat for this session. Use Terminal.')
           }
           return
         }
@@ -171,5 +172,6 @@ export function SessionChat({ sessionId, remoteName, active }) {
     ${notice && html`<p role="status">${notice}</p>`}
     ${!notice && waiting && !rows.length && html`<p role="status">No messages yet.</p>`}
     ${chatRows(rows).map(row => html`<${Bubble} key=${row.id} row=${row}/>`)}
-  </section>`
+  </section>
+  ${!remoteName && html`<${InputPromptCard} sessionId=${sessionId} active=${active}/>`}`
 }

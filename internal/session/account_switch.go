@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 )
 
@@ -64,6 +65,31 @@ func ConfiguredAccountNames(cfg *UserConfig) []string {
 	return names
 }
 
+// ClaudeAccountSlotsByDir maps the config dir of every configured Claude
+// account slot ([profiles.<name>.claude] config_dir, expanded and cleaned,
+// plus its symlink-resolved form) to the slot name, the name stats and
+// sessions use for the account. When two slots share a dir the first name
+// in sort order keeps it.
+func ClaudeAccountSlotsByDir(cfg *UserConfig) map[string]string {
+	out := map[string]string{}
+	for _, name := range ConfiguredAccountNames(cfg) {
+		dir := filepath.Clean(cfg.GetProfileClaudeConfigDir(name))
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		dirs := []string{dir}
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
+			dirs = append(dirs, real)
+		}
+		for _, d := range dirs {
+			if _, taken := out[d]; !taken {
+				out[d] = name
+			}
+		}
+	}
+	return out
+}
+
 // SwitchAccount is the compatibility adapter used by older callers. All
 // mutations now go through ExecuteHarnessSwitch, which performs immutable
 // exact-ID preflight, source-preserving staging, journaling, locking, and
@@ -123,20 +149,4 @@ func CommitAccountSwitch(storage *Storage, inst *Instance, result *AccountSwitch
 		return errors.New("account switch storage commit is incomplete")
 	}
 	return storage.CommitNativeHarnessSwitch(inst, result.nativeResult)
-}
-
-// AccountSwitchRestartUnsafe remains a public diagnostic helper for callers
-// that want to reject manual restarts without an exact conversation binding.
-func AccountSwitchRestartUnsafe(inst *Instance, locatedDir string, wasRunning, noRestart bool) (bool, string) {
-	if inst == nil || !wasRunning || noRestart {
-		return false, ""
-	}
-	if locatedDir != "" || inst.ClaudeSessionID != "" || inst.ClaudeDetectedAt.IsZero() {
-		return false, ""
-	}
-	return true, "this session previously held a Claude conversation, but none was found in any " +
-		"configured config dir and it has no recorded conversation id; account not switched and " +
-		"session NOT restarted (restarting in this state can adopt a transcript belonging to another " +
-		"session in the same directory). Re-run with --no-restart to switch the account only, then " +
-		"start it manually once the conversation is located"
 }

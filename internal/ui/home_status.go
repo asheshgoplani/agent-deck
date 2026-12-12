@@ -87,6 +87,10 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 	}
 
 	states := make(map[string]menudata.MenuSessionState, len(instances))
+	h.webSentPromptsMu.Lock()
+	if h.webSentPrompts == nil {
+		h.webSentPrompts = make(map[string]string, len(instances))
+	}
 	for _, inst := range instances {
 		if inst == nil {
 			continue
@@ -95,14 +99,48 @@ func (h *Home) publishWebSessionStates(instances []*session.Instance) {
 		if tmuxSess := inst.GetTmuxSession(); tmuxSess != nil {
 			acknowledged = tmuxSess.IsAcknowledged()
 		}
+		prompt := inst.GetLatestPromptThreadSafe()
 		states[inst.ID] = menudata.MenuSessionState{
 			Status:         inst.GetStatusThreadSafe(),
 			Tool:           inst.GetToolThreadSafe(),
 			Acknowledged:   acknowledged,
 			AcknowledgedAt: inst.AcknowledgedAt(),
+			LatestPrompt:   prompt,
+		}
+		h.webSentPrompts[inst.ID] = prompt
+	}
+	h.webSentPromptsMu.Unlock()
+	menuData.UpdateSessionStates(states, time.Now())
+}
+
+// webLatestPromptsChanged reports whether a session's LatestPrompt differs
+// from what publishWebSessionStates last sent to the web. The status pass
+// refreshes the prompt from the transcript without changing the status, and
+// the web would otherwise keep the prompt of the last full snapshot publish.
+// It drops entries of sessions no longer in instances.
+func (h *Home) webLatestPromptsChanged(instances []*session.Instance) bool {
+	if h.getWebMenuData() == nil {
+		return false
+	}
+	h.webSentPromptsMu.Lock()
+	defer h.webSentPromptsMu.Unlock()
+	changed := false
+	live := make(map[string]struct{}, len(instances))
+	for _, inst := range instances {
+		if inst == nil {
+			continue
+		}
+		live[inst.ID] = struct{}{}
+		if sent, ok := h.webSentPrompts[inst.ID]; !ok || sent != inst.GetLatestPromptThreadSafe() {
+			changed = true
 		}
 	}
-	menuData.UpdateSessionStates(states, time.Now())
+	for id := range h.webSentPrompts {
+		if _, ok := live[id]; !ok {
+			delete(h.webSentPrompts, id)
+		}
+	}
+	return changed
 }
 
 // recordFocusedSession snapshots the cursor-selected session name for the
@@ -143,16 +181,22 @@ func (h *Home) reconcileLivePipes() {
 	// Snapshot live instances: session name -> socket (the source of truth).
 	// nameToID feeds only the claim-polling ownership filter below; don't
 	// build it on every 500ms tick when the flag is off.
-	h.instancesMu.RLock()
-	socketByName := make(map[string]string, len(h.instances))
+	// Copied out of instancesMu: the status read below takes inst.mu, which a kill holds across tmux calls.
+	instances := h.snapshotInstances()
+
+	socketByName := make(map[string]string, len(instances))
 	var nameToID map[string]string
 	if h.claimPolling {
-		nameToID = make(map[string]string, len(h.instances))
+		nameToID = make(map[string]string, len(instances))
 	}
-	sockets := make([]string, 0, len(h.instances))
-	socketSeen := make(map[string]bool, len(h.instances))
-	for _, inst := range h.instances {
+	sockets := make([]string, 0, len(instances))
+	socketSeen := make(map[string]bool, len(instances))
+	for _, inst := range instances {
 		if ts := inst.GetTmuxSession(); ts != nil {
+			// Attaching to a stopped row whose tmux session is gone can only fail.
+			if ts.MissingCached() && inst.GetStatusThreadSafe() == session.StatusStopped {
+				continue
+			}
 			socketByName[ts.TmuxName()] = inst.TmuxSocketName
 			if nameToID != nil {
 				nameToID[ts.TmuxName()] = inst.ID
@@ -163,7 +207,6 @@ func (h *Home) reconcileLivePipes() {
 			}
 		}
 	}
-	h.instancesMu.RUnlock()
 
 	h.focusMu.Lock()
 	focused := h.focusedSessionName
@@ -188,7 +231,10 @@ func (h *Home) reconcileLivePipes() {
 		}
 	}
 
-	attached := tmux.GetAttachedSessionsOnSockets(sockets...)
+	// Through a live pipe, or from a batched snapshot of the last
+	// AttachedReuseAge: this runs every 500 ms, and a list-clients client per
+	// tick was most of a headless web server's tmux launches (#3419).
+	attached := tmux.GetAttachedSessionsOnSocketsWithin(tmux.AttachedReuseAge, sockets...)
 	desired := desiredLivePipes(h.liveSet, focused, attached, socketByName)
 	reconcilePipes(pm, desired, func(name string) string { return socketByName[name] })
 }
@@ -955,11 +1001,7 @@ func (h *Home) consumeAckSignal() string {
 	inst := h.instanceByID[signalSessionID]
 	if inst != nil {
 		if ts := inst.GetTmuxSession(); ts != nil {
-			inst.AcknowledgeVisit()
-			// Persist ack to SQLite so other instances see it
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(inst.ID, true)
-			}
+			acknowledgeVisit(inst) // persisted so other instances see it
 			_ = inst.UpdateStatus()
 			notifLog.Debug(
 				"session_acknowledged",
@@ -1350,6 +1392,8 @@ func (h *Home) processStatusUpdate(req statusUpdateRequest) {
 	// This reduces View() overhead by keeping cache valid when no changes occurred
 	if statusChanged {
 		h.cachedStatusCounts.valid.Store(false)
+		h.publishWebSessionStates(instancesCopy)
+	} else if h.webLatestPromptsChanged(instancesCopy) {
 		h.publishWebSessionStates(instancesCopy)
 	}
 	h.refreshSessionRenderSnapshot(instancesCopy)

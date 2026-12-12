@@ -240,17 +240,10 @@ func (i *Instance) LiveStatusPrior() (status Status, flipPending bool, sampled b
 	return i.Status, i.tmuxFlipFromRunningPending, i.statusSampledLive
 }
 
-// shouldDebounceTmuxFlipForTool is deliberately narrower than HookStatusTool:
-// pi has hooks (#2222) but is excluded here on purpose, like shell.
-// The call site in updateStatus explains why.
-func shouldDebounceTmuxFlipForTool(tool string) bool {
-	return shouldDebounceTmuxFlipForPass(nil, tool)
-}
-
 // shouldDebounceTmuxFlipForPass is shouldDebounceTmuxFlipForTool answered
 // from the pass's config (a nil pass reads it per call, as before).
 func shouldDebounceTmuxFlipForPass(pass *StatusUpdatePass, tool string) bool {
-	return tool == "" || pass.IsClaudeCompatible(tool) || pass.IsCodexCompatible(tool) ||
+	return tool == "" || pass.IsClaudeCompatible(tool) || pass.IsCodexCompatible(tool) || pass.IsAntigravityCompatible(tool) ||
 		tool == "gemini" || tool == "hermes" || tool == "kimi" || tool == "cursor"
 }
 
@@ -334,33 +327,6 @@ func (i *Instance) invalidateCodexCompletionOnRunning() {
 	}
 }
 
-// terminatedPaneStatus classifies a session whose tmux pane/session has
-// vanished (or gone dead under remain-on-exit) AFTER having been started.
-//
-// Exit code first: when tmux still holds the dead pane (remain-on-exit — set
-// for sandbox sessions, and opt-in via [tmux] options for any session) the
-// real process exit code is available. A one-shot worker that finishes and
-// exits 0 is a clean shutdown (done, ■ StatusStopped), NOT a crash — reporting
-// it as StatusError (✕) makes a successful completion indistinguishable from a
-// real failure. A non-zero exit is a genuine crash → StatusError.
-//
-// No exit code available (pane torn down without remain-on-exit, so tmux
-// discarded the exit status) falls back to a per-tool heuristic. For
-// hook-emitting tools a vanished pane genuinely means a crash → StatusError.
-// OpenCode emits no lifecycle hooks (issue #1617), so an in-session `/exit`
-// closes its pane exactly like a crash would; a vanished OpenCode pane is
-// overwhelmingly a user-initiated exit → StatusStopped. Error stays reserved
-// for a LIVE pane that renders an actual error banner.
-//
-// NOTE: PaneDeadExitStatus shells out to tmux and can block up to its probe
-// timeout. Callers on the UpdateStatus path (which run under i.mu) must NOT use
-// this directly when a live tmux session may be queried — use
-// applyTerminatedPaneStatus, which drops i.mu around the query. This method is
-// safe to call under i.mu only when i.tmuxSession is nil (no subprocess runs).
-func (i *Instance) terminatedPaneStatus() Status {
-	return i.terminatedPaneStatusFor(nil)
-}
-
 // terminatedPaneStatusFor is terminatedPaneStatus answering the tool checks
 // from pass's config (nil: read per call).
 func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
@@ -376,23 +342,6 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 	i.terminatedPaneSubstate = substate
 	i.setTerminatedPaneExitCode(exitCode, haveExitCode)
 	return status
-}
-
-// applyTerminatedPaneStatus writes the terminated-pane classification to
-// i.Status without holding i.mu across the (potentially slow) tmux query.
-//
-// PaneDeadExitStatus can block for the full tmux probe timeout, and every
-// UpdateStatus caller runs under i.mu — so querying tmux under the lock lets a
-// wedged tmux server stall concurrent lifecycle operations. Instead: snapshot
-// the tmux session and tool under the lock, release i.mu for the query, then
-// reacquire and apply the result. The caller MUST hold i.mu on entry; i.mu is
-// held again on return.
-//
-// Because the lock is dropped, i.Status may change under us (e.g. a concurrent
-// Stop()), so the stopped-state guard is re-evaluated after reacquiring: a
-// session the user stopped mid-query must not be clobbered with error/stopped.
-func (i *Instance) applyTerminatedPaneStatus() {
-	i.applyTerminatedPaneStatusOf(nil, i.tmuxSession)
 }
 
 // applyTerminatedPaneStatusOf is applyTerminatedPaneStatus with the tmux
@@ -671,7 +620,11 @@ func (i *Instance) Substate() Substate {
 	if tmuxSess == nil {
 		return SubstateNone
 	}
-	sub, liveSpinner := tmuxSess.GetSubstateWithLiveSpinner()
+	ev := tmuxSess.GetSubstateEvidence()
+	sub, liveSpinner := ev.Substate, ev.LiveSpinner
+	// Codex: the pane cannot tell a finished turn from an idle composer, the
+	// rollout can (#3483). Only a bare, empty composer is refined.
+	sub = i.codexIdleSubstate(sub, ev.CodexAtComposer && codexComposerEmpty(ev.CodexRaw))
 	// The substate capture can be newer than the waiting-hook probe. Use its
 	// narrow current-composer cue, never generic running text in scrollback.
 	if sub == SubstateRunning && liveSpinner {
@@ -768,13 +721,189 @@ func (i *Instance) CachedSubstate() Substate {
 	return i.reconcileSubstate(tmuxSess.CachedSubstate())
 }
 
+// ParsePersistedStatus validates a persisted row.Status string against the
+// known Status enum (issue #3420). Unknown or empty values return ("", false)
+// so callers can reject them and fall back to a full reload rather than
+// injecting unexpected values into in-memory state.
+func ParsePersistedStatus(raw string) (Status, bool) {
+	switch Status(raw) {
+	case StatusRunning, StatusWaiting, StatusIdle, StatusError, StatusStarting, StatusStopped:
+		return Status(raw), true
+	default:
+		return "", false
+	}
+}
+
+// ApplyObservedStatus applies a validated persisted runtime status in place
+// onto an existing Instance without reconstructing the registry (issue #3420),
+// reconciling tmux acknowledgment and transient probe clocks to match the full
+// load path (LoadWithGroupsSnapshot / convertToInstances / CarryOverReloadState).
+// Even when the persisted status matches i.Status, tmux acknowledgment is
+// reconciled so drifted acknowledgment state is restored.
+//
+// persistedAck is the row's acknowledged column (the user's "seen" mark, kept
+// outside the registry snapshot). As in the full load, it decides a waiting
+// row: acknowledged stays seen, unacknowledged becomes unseen. Ignoring it
+// would turn a waiting session the user just looked at back to waiting on the
+// next unrelated observation write. Reports whether status or tmux
+// acknowledgment changed.
+func (i *Instance) ApplyObservedStatus(next Status, persistedAck bool) bool {
+	if i == nil {
+		return false
+	}
+	if _, ok := ParsePersistedStatus(string(next)); !ok {
+		return false
+	}
+	i.mu.Lock()
+	prev := i.Status
+	statusChanged := prev != next
+	if statusChanged {
+		i.Status = next
+		if next != StatusError && next != StatusStopped {
+			i.lastErrorCheck = time.Time{}
+		}
+		if next != StatusIdle {
+			i.lastIdleCheck = time.Time{}
+		}
+	}
+	tmuxSess := i.tmuxSession
+	i.mu.Unlock()
+
+	ackChanged := false
+	if tmuxSess != nil {
+		switch next {
+		case StatusRunning, StatusStarting:
+			// Running/starting is authoritative (never acknowledged), as in
+			// the full load, which ignores the acknowledged column for them.
+			ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
+		case StatusWaiting:
+			// A waiting row follows its persisted seen mark, matching the full
+			// load (convertToInstances rebuilds waiting as unseen, then
+			// ApplySharedAcknowledged(true) when the acknowledged column is set).
+			if persistedAck {
+				ackChanged = tmuxSess.ReconcileAcknowledged(true, false)
+			} else {
+				ackChanged = tmuxSess.ReconcileAcknowledged(false, statusChanged)
+			}
+		case StatusIdle:
+			// Idle reconciles to acknowledged even when status is unchanged so
+			// an unacknowledged tmux session matches the full-load path.
+			ackChanged = tmuxSess.ReconcileAcknowledged(true, statusChanged)
+		}
+	}
+	return statusChanged || ackChanged
+}
+
+// ApplyObservedLastAccessed updates LastAccessedAt in place from a persisted
+// runtime observation without reconstructing the Instance (issue #3420).
+// Monotonic: an older timestamp never rewinds a newer local access. Reports
+// whether LastAccessedAt moved forward.
+func (i *Instance) ApplyObservedLastAccessed(at time.Time) bool {
+	if i == nil || at.IsZero() {
+		return false
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if at.After(i.LastAccessedAt) {
+		i.LastAccessedAt = at
+		return true
+	}
+	return false
+}
+
 // CarryOverReloadState hands in-memory per-session state that a storage reload
 // cannot rebuild from SQLite from the outgoing sessions to their replacements.
-// Today that is the cached substate: without it the sidebar's detail line
-// vanishes on every reload until the next status pass re-classifies the pane.
+//
+// Cached tmux substate is transferred by Instance ID so the sidebar's detail
+// line survives reloads. Transient probe throttles (lastErrorCheck,
+// lastIdleCheck, lastKnownActivity) are carried ONLY when the session/spawn
+// identity is proven unchanged (issue #3420); a genuine spawn or identity
+// change invalidates old probe clocks so the new session is probed freshly.
 func CarryOverReloadState(prev, next []*Instance) {
 	for _, p := range reloadCarryPairs(prev, next) {
 		p.next.InheritCachedSubstate(p.prev)
+	}
+	carryOverTransientProbeState(prev, next)
+}
+
+// sameReloadIdentity reports whether prev and next represent the same session
+// and spawn identity. Any change to tmux target, socket, spawn timestamp,
+// creation time, tool, command, wrapper, or project path returns false so
+// transient probe throttles are invalidated.
+func sameReloadIdentity(prev, next *Instance) bool {
+	if prev == nil || next == nil || prev == next || prev.ID != next.ID {
+		return false
+	}
+	prevTS, nextTS := prev.GetTmuxSession(), next.GetTmuxSession()
+	if (prevTS == nil) != (nextTS == nil) {
+		return false
+	}
+	if prevTS != nil && prevTS.TmuxName() != nextTS.TmuxName() {
+		return false
+	}
+	prev.mu.RLock()
+	prevSocket := prev.TmuxSocketName
+	prevStarted := prev.LastStartedAt
+	prevCreated := prev.CreatedAt
+	prevTool := prev.Tool
+	prevCmd := prev.Command
+	prevWrap := prev.Wrapper
+	prevPath := prev.ProjectPath
+	prev.mu.RUnlock()
+
+	next.mu.RLock()
+	nextSocket := next.TmuxSocketName
+	nextStarted := next.LastStartedAt
+	nextCreated := next.CreatedAt
+	nextTool := next.Tool
+	nextCmd := next.Command
+	nextWrap := next.Wrapper
+	nextPath := next.ProjectPath
+	next.mu.RUnlock()
+
+	return prevSocket == nextSocket &&
+		prevStarted.Equal(nextStarted) &&
+		prevCreated.Equal(nextCreated) &&
+		prevTool == nextTool &&
+		prevCmd == nextCmd &&
+		prevWrap == nextWrap &&
+		prevPath == nextPath
+}
+
+func carryOverTransientProbeState(prev, next []*Instance) {
+	oldByID := make(map[string]*Instance, len(prev))
+	for _, inst := range prev {
+		if inst != nil {
+			oldByID[inst.ID] = inst
+		}
+	}
+	for _, nextInst := range next {
+		if nextInst == nil {
+			continue
+		}
+		prevInst := oldByID[nextInst.ID]
+		if !sameReloadIdentity(prevInst, nextInst) {
+			continue
+		}
+		prevInst.mu.RLock()
+		prevStatus := prevInst.Status
+		prevErrCheck := prevInst.lastErrorCheck
+		prevIdleCheck := prevInst.lastIdleCheck
+		prevKnownAct := prevInst.lastKnownActivity
+		prevInst.mu.RUnlock()
+
+		nextInst.mu.Lock()
+		if (prevStatus == StatusError || prevStatus == StatusStopped) &&
+			nextInst.Status == prevStatus &&
+			!prevErrCheck.IsZero() && nextInst.lastErrorCheck.IsZero() {
+			nextInst.lastErrorCheck = prevErrCheck
+		}
+		if prevStatus == StatusIdle && nextInst.Status == StatusIdle &&
+			!prevIdleCheck.IsZero() && nextInst.lastIdleCheck.IsZero() {
+			nextInst.lastIdleCheck = prevIdleCheck
+			nextInst.lastKnownActivity = prevKnownAct
+		}
+		nextInst.mu.Unlock()
 	}
 }
 
@@ -836,10 +965,17 @@ func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
 // (attach, embedded focus, notification switch) and records the visit time in
 // memory, matching the time SetAcknowledged stores in SQLite.
 func (i *Instance) AcknowledgeVisit() {
+	i.AcknowledgeVisitAt(time.Now())
+}
+
+// AcknowledgeVisitAt is AcknowledgeVisit for a visit observed at at, a
+// little before this call (a web visit, #3472): a Stop received after at
+// stays unseen.
+func (i *Instance) AcknowledgeVisitAt(at time.Time) {
 	if ts := i.GetTmuxSession(); ts != nil {
 		ts.Acknowledge()
 	}
-	i.noteVisit(time.Now())
+	i.noteVisit(at)
 }
 
 // noteVisit moves the in-memory visit time forward to at. It never moves it

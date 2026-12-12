@@ -581,15 +581,24 @@ def select_heartbeat_conductors(conductors: list[dict]) -> list[dict]:
 # stderr of the result run_cli returns after killing a CLI at its deadline.
 _CLI_DEADLINE_KILLED = "timeout"
 
+# How the bridge decodes what a child process (the agent-deck CLI, a hook)
+# prints. Session output is pane text: a stray non-UTF-8 byte (ANSI art, a
+# multibyte char cut in half, locale-encoded output) must not raise
+# UnicodeDecodeError and crash the bridge or fail the call (#920). Bad bytes
+# become U+FFFD instead. Pass these to every subprocess call in text mode.
+_CHILD_TEXT_ENCODING = "utf-8"
+_CHILD_TEXT_ERRORS = "replace"
+
 
 def run_cli(
     *args: str, profile: str | None = None, timeout: int = 120,
-    input_text: str | None = None,
+    input_text: str | None = None, extra_env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run an agent-deck CLI command and return the result.
 
     If profile is provided, prepends -p <profile> to the command. input_text,
-    when given, is written to the command's stdin.
+    when given, is written to the command's stdin. extra_env, when given, is
+    added to the inherited environment of the command.
     """
     cmd = ["agent-deck"]
     if profile:
@@ -605,7 +614,10 @@ def run_cli(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding=_CHILD_TEXT_ENCODING,
+            errors=_CHILD_TEXT_ERRORS,  # #920: never crash on a non-UTF-8 byte
             start_new_session=True,  # own process group -> killpg kills grandchildren too
+            env={**os.environ, **extra_env} if extra_env else None,
         )
         try:
             stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
@@ -1170,8 +1182,16 @@ def send_to_conductor(
     force_queue: bool = False,
     claim_late_reply: bool = False,
     source: str | None = None,
+    require_input_prompt: bool = False,
 ) -> tuple[bool, str, dict | bool | str]:
     """Send a message to the conductor session.
+
+    require_input_prompt adds --require-input-prompt: the CLI then refuses to
+    type or press Enter unless an input prompt is visible (never into a
+    permission dialog). Automated sends (the heartbeat) set it. They also
+    run with AGENTDECK_SEND_UNATTENDED=1, so the guard covers the typed leg
+    only: with send_transport = "auto" the send takes Claude's messaging
+    socket, which never reaches the input box or a dialog.
 
     Returns (success, response_text, pending). An exact receipt means Codex
     accepted a turn before completion timed out; True preserves the legacy
@@ -1194,6 +1214,9 @@ def send_to_conductor(
     (session send --source); a queued message keeps it for the drain.
     """
     source_args = ("--source", source) if source else ()
+    guard_args = ("--require-input-prompt",) if require_input_prompt else ()
+    # Passed only when set, so a run_cli stand-in without extra_env still works.
+    guard_env = {"extra_env": {"AGENTDECK_SEND_UNATTENDED": "1"}} if require_input_prompt else {}
     if not wait_for_reply:
         # force_queue: caller already confirmed conductor is busy — skip status check.
         if force_queue:
@@ -1215,9 +1238,9 @@ def send_to_conductor(
         # blocks it (--ignore-budget). Flags go before "--" so a message that
         # starts with "-" is delivered as text, never parsed as a flag.
         result = run_cli(
-            "session", "send", "--no-wait", "--ignore-budget", *source_args,
+            "session", "send", "--no-wait", "--ignore-budget", *guard_args, *source_args,
             "--", session, message,
-            profile=profile, timeout=30,
+            profile=profile, timeout=30, **guard_env,
         )
         if result.returncode != 0:
             stderr = result.stderr.strip()
@@ -1248,10 +1271,11 @@ def send_to_conductor(
         # response as one result; never issue a second output read here.
         result = run_cli(
             "session", "send",
-            "--wait", "--timeout", f"{response_timeout}s", "--json", "--ignore-budget", *source_args,
+            "--wait", "--timeout", f"{response_timeout}s", "--json", "--ignore-budget", *guard_args, *source_args,
             "--", session, message,
             profile=profile,
             timeout=max(response_timeout + 30, 60),
+            **guard_env,
         )
         if result.returncode != 0:
             if not result.stdout.strip() and result.stderr == _CLI_DEADLINE_KILLED:
@@ -2006,6 +2030,8 @@ def run_hook(
             input=payload,
             capture_output=True,
             text=True,
+            encoding=_CHILD_TEXT_ENCODING,
+            errors=_CHILD_TEXT_ERRORS,  # #920: a non-UTF-8 byte is not a hook failure
             timeout=timeout,
             env={
                 **os.environ,
@@ -3872,6 +3898,66 @@ def create_slack_app(config: dict):
 # ---------------------------------------------------------------------------
 
 
+def extract_discord_forwarded_text(message) -> str:
+    """Extract forwarded message text and attachment names from Discord message_snapshots.
+
+    Discord delivers forwarded messages with an empty outer ``message.content``
+    and places the forwarded payload in ``message.message_snapshots`` (either
+    discord.py's MessageSnapshot objects with ``.content``/``.attachments``, or
+    wrapped/dict ``message_snapshots[].message.{content,attachments}`` shapes).
+    Returns an empty string when there is no forwarded content or attachments.
+    """
+    snapshots = getattr(message, "message_snapshots", None)
+    if snapshots is None and isinstance(message, dict):
+        snapshots = message.get("message_snapshots")
+    if not isinstance(snapshots, (list, tuple)) or not snapshots:
+        return ""
+
+    parts: list[str] = []
+    for snap in snapshots:
+        if isinstance(snap, dict):
+            inner = snap.get("message")
+            if not isinstance(inner, dict):
+                inner = snap
+            raw_content = inner.get("content")
+            snap_attachments = inner.get("attachments")
+        else:
+            inner = getattr(snap, "message", None)
+            if inner is None:
+                inner = snap
+            if isinstance(inner, dict):
+                raw_content = inner.get("content")
+                snap_attachments = inner.get("attachments")
+            else:
+                raw_content = getattr(inner, "content", None)
+                snap_attachments = getattr(inner, "attachments", None)
+
+        snap_content = raw_content.strip() if isinstance(raw_content, str) else ""
+        att_names: list[str] = []
+        if isinstance(snap_attachments, (list, tuple)):
+            for att in snap_attachments:
+                if isinstance(att, dict):
+                    fname = att.get("filename") or att.get("name")
+                else:
+                    fname = getattr(att, "filename", None) or getattr(att, "name", None)
+                if isinstance(fname, str):
+                    clean_name = " ".join(fname.split())
+                    if clean_name:
+                        att_names.append(clean_name)
+
+        snap_parts: list[str] = []
+        if snap_content:
+            snap_parts.append(snap_content)
+        if att_names:
+            snap_parts.append("[attachments: " + ", ".join(att_names) + "]")
+        if snap_parts:
+            parts.append(" ".join(snap_parts))
+
+    if not parts:
+        return ""
+    return "[Forwarded] " + "\n---\n".join(parts)
+
+
 def create_discord_bot(config: dict):
     """Create and configure the Discord bot.
 
@@ -3958,6 +4044,8 @@ def create_discord_bot(config: dict):
 
     async def should_ignore_reply_to_other(message: discord.Message) -> bool:
         if not ignore_replies_to_others:
+            return False
+        if getattr(message, "message_snapshots", None):
             return False
 
         reference = getattr(message, "reference", None)
@@ -4183,9 +4271,11 @@ def create_discord_bot(config: dict):
             return
         if await should_ignore_reply_to_other(message):
             return
-        text = message.content
+        text = message.content or ""
         if listen_mode in ("mentions", "mentions_all_channels"):
             text = strip_bot_mentions(text)
+        if not text.strip():
+            text = extract_discord_forwarded_text(message)
         # Ignore empty messages
         if not text:
             return
@@ -5494,6 +5584,7 @@ async def heartbeat_loop(
                         wait_for_reply=True,
                         response_timeout=RESPONSE_TIMEOUT,
                         source=f"heartbeat:{name}",
+                        require_input_prompt=True,
                     ),
                 )
                 if not ok:

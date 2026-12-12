@@ -77,7 +77,7 @@ FRESH_DIRS='export HOME=$(mktemp -d) XDG_CONFIG_HOME=$(mktemp -d) XDG_DATA_HOME=
 # shellcheck disable=SC2016 # expanded inside the container, not here
 SCRIPT_GOFMT='out=$(gofmt -l .); if [ -n "$out" ]; then echo "$out"; echo "gofmt: run go fmt ./... to fix the files above"; exit 1; fi'
 SCRIPT_TEST="apt-get update -qq >/dev/null && apt-get install -y -qq tmux zoxide >/dev/null
-useradd --create-home --uid 10001 verify
+useradd --create-home --shell /bin/bash --uid 10001 verify
 $COPY && chown -R verify:verify /work
 exec setpriv --reuid=10001 --regid=10001 --clear-groups env HOME=/home/verify bash -c '
 set -euo pipefail

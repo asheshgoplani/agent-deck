@@ -11,18 +11,22 @@ import (
 
 type costDashboard struct {
 	store     *costs.Store
+	pricer    *costs.Pricer
 	width     int
 	height    int
 	today     costs.CostSummary
 	week      costs.CostSummary
 	month     costs.CostSummary
 	top       []costs.SessionCost
-	byModel   map[string]int64
+	byModel   []costs.ModelCost
 	projected int64
 }
 
-func newCostDashboard(store *costs.Store, width, height int) costDashboard {
-	d := costDashboard{store: store, width: width, height: height}
+// newCostDashboardPriced builds the cost dashboard with the pricer that tells
+// which models have no known price (nil: a model with tokens but no stored
+// cost is taken as unpriced).
+func newCostDashboardPriced(store *costs.Store, pricer *costs.Pricer, width, height int) costDashboard {
+	d := costDashboard{store: store, pricer: pricer, width: width, height: height}
 	d.refresh()
 	return d
 }
@@ -35,7 +39,7 @@ func (d *costDashboard) refresh() {
 	d.week, _ = d.store.TotalThisWeek()
 	d.month, _ = d.store.TotalThisMonth()
 	d.top, _ = d.store.TopSessionsByCost(5)
-	d.byModel, _ = d.store.CostByModel()
+	d.byModel, _ = d.store.ModelCosts(d.pricer)
 	d.projected, _ = d.store.ProjectedMonthly()
 }
 
@@ -91,8 +95,8 @@ func (d costDashboard) View() string {
 	if len(d.byModel) == 0 {
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorComment).Render("(no cost data yet)") + "\n")
 	}
-	for model, cost := range d.byModel {
-		b.WriteString(fmt.Sprintf("  %-35s %s\n", model, valueStyle.Render(costs.FormatUSD(cost))))
+	for _, m := range d.byModel {
+		b.WriteString(fmt.Sprintf("  %-35s %s\n", m.Model, valueStyle.Render(costs.FormatModelCost(m))))
 	}
 	b.WriteString("\n")
 

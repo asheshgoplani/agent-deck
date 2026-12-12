@@ -1,0 +1,15 @@
+{{- /* The early-access form's provider origin ("https://host"), or "" when the
+     form is off. Fails the build for anything but https on a listed host. */ -}}
+{{- $ea := site.Params.earlyAccess -}}
+{{- $origin := "" -}}
+{{- with $ea.action -}}
+  {{- $u := urls.Parse . -}}
+  {{- if ne $u.Scheme "https" -}}
+    {{- errorf "params.earlyAccess.action must be an https URL, got %q" . -}}
+  {{- end -}}
+  {{- if not (in $ea.providers $u.Host) -}}
+    {{- errorf "params.earlyAccess.action host %q is not in params.earlyAccess.providers %v" $u.Host $ea.providers -}}
+  {{- end -}}
+  {{- $origin = printf "https://%s" $u.Host -}}
+{{- end -}}
+{{- return $origin -}}

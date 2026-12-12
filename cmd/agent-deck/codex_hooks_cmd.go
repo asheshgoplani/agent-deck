@@ -343,19 +343,8 @@ func codexTurnEdge(event string) (started, completed bool) {
 		strings.Contains(canon, "fail") || strings.Contains(canon, "abort") || strings.Contains(canon, "cancel")
 }
 
-// writeCodexHookStatus retains both edges of the current turn under a file
-// lock. Notify invocations are separate processes and can overlap; serializing
-// the read/modify/write makes the generation proof deterministic.
-func writeCodexHookStatus(instanceID, status, sessionID, event string, turnIDs ...string) {
-	turnID := ""
-	if len(turnIDs) > 0 {
-		turnID = turnIDs[0]
-	}
-	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, nil)
-}
-
-// writeCodexHookStatusDone is writeCodexHookStatus plus the turn's completion
-// sentinel. done is persisted as done_status/done_summary in the same locked
+// writeCodexHookStatusDone writes the Codex hook status plus the turn's
+// completion sentinel. done is persisted as done_status/done_summary in the same locked
 // write, so the daemon emits a finished record exactly as for a Claude Stop;
 // nil (no sentinel, or not a completion edge) clears them as before.
 func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID string, done *session.DoneSignal) {
@@ -692,12 +681,11 @@ func getCodexConfigPath() string {
 }
 
 // writeCodexConfig replaces config.toml atomically, so a crash can't leave it
-// torn. It keeps the file's mode (0644 for a new file) and, like os.WriteFile,
-// refuses a file the user can't write: the rename would otherwise replace it.
+// torn. It keeps the file at 0600 or stricter (0600 for a new file) and, like
+// os.WriteFile, refuses a file the user can't write: the rename would
+// otherwise replace it.
 func writeCodexConfig(configPath, content string) {
-	mode := os.FileMode(0o644)
-	if info, err := os.Stat(configPath); err == nil {
-		mode = info.Mode().Perm()
+	if _, err := os.Stat(configPath); err == nil {
 		f, err := os.OpenFile(configPath, os.O_WRONLY, 0)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing codex config: %v\n", err)
@@ -709,7 +697,7 @@ func writeCodexConfig(configPath, content string) {
 		fmt.Fprintf(os.Stderr, "Error creating codex config dir: %v\n", err)
 		exitCLI(1)
 	}
-	if err := atomicfile.WriteFileDurable(configPath, []byte(content), mode); err != nil {
+	if err := atomicfile.WritePrivate(configPath, []byte(content)); err != nil {
 		fmt.Fprintf(os.Stderr, "Error writing codex config: %v\n", err)
 		exitCLI(1)
 	}

@@ -305,13 +305,18 @@ func (s *HTTPServer) Start() error {
 	// Monitor process exit in background
 	go func() {
 		err := proc.Wait()
-		// Close before taking mu: Stop waits on done while holding mu.
-		close(done)
+		// Log before closing done: Stop, killLeftoverProcess and the
+		// waitReady failure path treat done as "the monitor is finished",
+		// so nothing this goroutine does outside mu may happen after it.
+		// Logging after close(done) let the exit record land after
+		// process_stopped and raced anything that runs once Stop returns.
 		if err != nil {
 			httpLog.Warn("process_exit_error", slog.String("mcp", s.name), slog.String("error", err.Error()))
 		} else {
 			httpLog.Info("process_exited", slog.String("mcp", s.name))
 		}
+		// Close before taking mu: Stop waits on done while holding mu.
+		close(done)
 		s.mu.Lock()
 		// Only mark as failed if we were running (not during shutdown)
 		if s.status == StatusRunning {
@@ -355,7 +360,7 @@ func (s *HTTPServer) Start() error {
 	s.startedByUs = true
 	s.mu.Unlock()
 
-	httpLog.Info("server_ready", slog.String("mcp", s.name), slog.String("url", s.url))
+	httpLog.Info("server_ready", slog.String("mcp", s.name), slog.String("url", logging.RedactURL(s.url)))
 	return nil
 }
 

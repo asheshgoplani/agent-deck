@@ -324,11 +324,11 @@ func (n *TransitionNotifier) Close() {}
 
 // Flush serves the bounded-lifetime callers (`notify-daemon --once`, graceful
 // shutdown, deterministic tests). Issue #1225 made delivery a synchronous commit
-// to the durable outbox; what is still in flight is a pi parent's doorbell, whose
-// socket I/O and typed fallback run in this process, so a one-shot pass would
-// exit under them. Flush waits for the doorbells of this notifier's wiring (and
-// any dispatched without one), bounded. A Claude parent's wake needs no wait: its
-// typing is a child process that outlives the pass.
+// to the durable outbox; what is still in flight is a wake doorbell: a pi
+// parent's socket I/O and typed fallback, and the typed wake of any other
+// parent, whose `session send` child is started from a goroutine in this
+// process, so a one-shot pass would exit under them. Flush waits for the
+// doorbells of this notifier's wiring (and any dispatched without one), bounded.
 func (n *TransitionNotifier) Flush() {
 	if n != nil && n.wake != nil {
 		n.wake.legs.Wait(wakeLegBound)

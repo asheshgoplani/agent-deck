@@ -13,7 +13,7 @@ agent-deck session ref my-proj reviewer # Type a reference to my-proj into revie
 agent-deck session remove my-proj # Remove a session with no live process from registry (--force for a running one; transcripts preserved)
 agent-deck mcp attach my-proj exa # Attach MCP to session
 agent-deck skill attach my-proj docs --source pool --restart # Attach skill + restart
-agent-deck web                    # Start web UI on http://127.0.0.1:8420
+agent-deck web                    # Start web UI; open the http://127.0.0.1:8420/?token=... link it prints
 ```
 
 > **⚠️ Changed again after v1.16.32:** in the new-session dialog (`n`), **Enter creates the session from any row** with what is filled in: this folder, your last-used tool, the selected group, and the folder name when Name is empty. `n` then `Enter` is the whole common case; `N` on the home screen creates without the dialog. Tab/↓ reach the optional rows, `↓`/`Space` open the model list, and a wrong required field takes focus with the reason. To walk the form with Enter down to the **`[ Create session ]`** button instead, set `[ui].new_session_enter_advances = true`; **Ctrl+S** creates from any field in both modes.

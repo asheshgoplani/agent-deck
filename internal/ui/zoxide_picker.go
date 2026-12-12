@@ -56,10 +56,10 @@ func NewZoxidePicker() *ZoxidePicker {
 }
 
 func newZoxidePickerWithQueryFn(fn zoxideQueryFunc) *ZoxidePicker {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "fragment of a path you've visited"
 	ti.CharLimit = 256
-	ti.Width = 40
+	ti.Width = zoxideQueryWidth
 	return &ZoxidePicker{
 		queryInput: ti,
 		queryFn:    fn,
@@ -182,6 +182,7 @@ func (z *ZoxidePicker) View() string {
 	}
 
 	title := DialogTitleStyle.Render("Quick Open (zoxide)")
+	setTextInputWidth(&z.queryInput, grownInputWidth(zoxideQueryWidth, zoxidePickerBaseWidth, z.dialogWidth()))
 	body := z.queryInput.View()
 
 	var listBlock string
@@ -268,6 +269,23 @@ func (z *ZoxidePicker) renderResults() string {
 	return strings.Join(rows, "\n")
 }
 
+// zoxidePickerBaseWidth is the picker's .Width() up to 80 columns and
+// zoxideQueryWidth its query field's width at that size; both grow on a
+// wider terminal so long paths stay on one row.
+const (
+	zoxidePickerBaseWidth = 70
+	zoxideQueryWidth      = 40
+)
+
 func (z *ZoxidePicker) dialogWidth() int {
-	return fitDialogWidth(70, 40, z.width)
+	return fitDialogWidth(scaledDialogWidth(zoxidePickerBaseWidth, dialogMaxWidth, z.width), 40, z.width)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this ZoxidePicker keeps, after a live theme switch.
+func (z *ZoxidePicker) restylePlaceholders() {
+	if z == nil {
+		return
+	}
+	restyleTextInput(&z.queryInput)
 }

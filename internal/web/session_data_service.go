@@ -340,14 +340,19 @@ const menuStatusWorkers = 10
 // cache instead of probing tmux one session at a time.
 const menuCacheRefreshAge = time.Second
 
-// refreshMenuTmuxCaches re-lists tmux sessions and panes into the shared
-// caches that per-session status checks read.
+// refreshMenuTmuxCaches re-lists tmux sessions, window activity, and panes in
+// a single `tmux list-panes -a -F ...` call (issue #3419).
 func refreshMenuTmuxCaches() {
-	tmux.RefreshExistingSessions()
-	tmux.RefreshPaneInfoCache()
+	tmux.RefreshSessionAndPaneCaches()
 }
 
 func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
+	// One config.toml check for the whole pass (session.HoldUserConfig).
+	defer session.HoldUserConfig()()
+	nowFn := s.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	// Keep tmux caches warm so per-instance status checks reflect current pane state.
 	refreshCaches := refreshMenuTmuxCaches
 	if s.refreshTmuxCaches != nil {
@@ -373,6 +378,9 @@ func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
 	// Each instance is touched by exactly one worker, and StatusUpdatePass is
 	// safe for concurrent workers.
 	var statusPass session.StatusUpdatePass
+	if cfg := statusPass.UserConfig(); cfg != nil {
+		s.quietStatus.setMinAge(cfg.Web.GetQuietRecheckInterval())
+	}
 	var g errgroup.Group
 	g.SetLimit(menuStatusWorkers)
 	seen := make(map[string]bool, len(instances))
@@ -390,8 +398,9 @@ func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
 			if hooksByInstance != nil {
 				hs = hooksByInstance[inst.ID]
 			}
+			now := nowFn()
 			// Read before the hook and the check below change inst.
-			quietKey, quiet := quietStatusKeyFor(inst, hs, time.Now())
+			quietKey, quiet := quietStatusKeyFor(inst, hs, now)
 			haveHookStatus := false
 			if hs != nil {
 				inst.UpdateHookStatus(hs)
@@ -409,12 +418,16 @@ func (s *SessionDataService) refreshStatuses(instances []*session.Instance) {
 				s.quietStatus.forget(inst.ID)
 				return nil
 			}
-			if quiet && s.quietStatus.reuse(inst, quietKey, time.Now()) {
+			if quiet && s.quietStatus.reuse(inst, quietKey, now) {
 				return nil
 			}
-			_ = statusPass.UpdateStatus(inst)
+			if quiet && s.quietStatus.prepareUnchangedRecheck(inst, quietKey) {
+				_ = statusPass.UpdateStatusOnly(inst)
+			} else {
+				_ = statusPass.UpdateStatus(inst)
+			}
 			if quiet {
-				s.quietStatus.record(inst, quietKey, time.Now())
+				s.quietStatus.record(inst, quietKey, nowFn())
 			} else {
 				s.quietStatus.forget(inst.ID)
 			}

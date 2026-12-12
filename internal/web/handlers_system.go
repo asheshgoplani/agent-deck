@@ -60,6 +60,12 @@ func (s *Server) handleSystemStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{}
+	if s.accountUsage != nil {
+		now := time.Now()
+		if usage := s.accountUsage(now); usage != nil {
+			resp["accounts"] = accountsJSON(usage, now)
+		}
+	}
 	if s.systemStats == nil {
 		writeJSON(w, http.StatusOK, resp)
 		return

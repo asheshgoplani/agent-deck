@@ -209,15 +209,6 @@ func pruneHermesAbandonedScope(instanceID, dir string) {
 	}
 }
 
-func hermesHookArtifactPaths(instanceID string) []string {
-	root := GetHooksDir()
-	var out []string
-	for _, dir := range []string{root, filepath.Join(root, "sandbox", instanceID)} {
-		out = append(out, filepath.Join(dir, instanceID+".json"), filepath.Join(dir, instanceID+".generation.json"))
-	}
-	return out
-}
-
 func (i *Instance) clearHermesHookArtifacts() {
 	if !hermesHookInstanceIDPattern.MatchString(i.ID) || strings.Contains(i.ID, "..") {
 		return
@@ -296,7 +287,7 @@ func captureHermesSessionID(workspace string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hermesSessionsListTimeout)
 	defer cancel()
-	// #nosec G204 -- bin[0] is the configured/built-in hermes binary (GetToolCommand),
+	// #nosec G204 G702 -- bin[0] is the configured/built-in hermes binary (GetToolCommand),
 	// not runtime user input; args are fixed subcommand literals plus workspace, a
 	// filesystem path passed as an argv element (no shell), so no injection surface.
 	cmd := exec.CommandContext(ctx, bin[0], args...)
@@ -337,16 +328,6 @@ func (o *HermesOptions) ToArgs() []string {
 	return args
 }
 
-// NewHermesOptions creates HermesOptions with defaults from config.
-func NewHermesOptions(config *UserConfig) *HermesOptions {
-	opts := &HermesOptions{}
-	if config != nil && config.Hermes.YoloMode {
-		yolo := true
-		opts.YoloMode = &yolo
-	}
-	return opts
-}
-
 // UnmarshalHermesOptions deserializes HermesOptions from JSON wrapper.
 func UnmarshalHermesOptions(data json.RawMessage) (*HermesOptions, error) {
 	if len(data) == 0 {
@@ -381,7 +362,7 @@ func (i *Instance) buildHermesCommand(baseCommand string) string {
 
 	envPrefix := i.buildEnvSourceCommand()
 	if i.HermesHookGeneration != "" {
-		envPrefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(i.HermesHookGeneration) + "; "
+		envPrefix += "export AGENTDECK_HOOK_GENERATION=" + shellescape.Quote(i.HermesHookGeneration) + " && "
 	}
 
 	// AGENTDECK_* env injection is required for the shell hooks Hermes spawns
@@ -395,8 +376,7 @@ func (i *Instance) buildHermesCommand(baseCommand string) string {
 	// it needs shellescape's single quotes. ID is quoted as well (it is loaded
 	// from stored state without a charset check); Tool is guaranteed "hermes"
 	// by the guard above.
-	agentdeckEnvPrefix := fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-		shellescape.Quote(i.ID), shellescape.Quote(i.Title), i.Tool, shellescape.Quote(sessionProfileEnvValue()))
+	agentdeckEnvPrefix := i.agentDeckEnvAssignments(i.Tool)
 	envPrefix += agentdeckEnvPrefix
 
 	// Passthrough: custom command from CLI (not the bare name)
@@ -449,17 +429,6 @@ func IsHermesGatewayReachable(gatewayURL string) bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode < 500
-}
-
-// HermesSharedWorkspaceDir returns the base directory Hermes uses for
-// shared workspace sessions enabling multi-agent handoff visibility.
-// If the user config specifies a WorkspaceDir, that is used; otherwise
-// it falls back to a platform-appropriate temp directory.
-func HermesSharedWorkspaceDir() string {
-	if config, _ := LoadUserConfig(); config != nil && config.Hermes.WorkspaceDir != "" {
-		return config.Hermes.WorkspaceDir
-	}
-	return filepath.Join(os.TempDir(), "hermes-workspaces")
 }
 
 // hermesDefaultGatewayPort is the port hermes gateway always listens on.

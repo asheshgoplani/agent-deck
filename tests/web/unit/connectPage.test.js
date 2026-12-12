@@ -115,3 +115,86 @@ describe('/connect page: the block matches the ticks it was made for', () => {
     expect(copied).toEqual(['BLOCK for read'])
   })
 })
+
+describe('/connect page: legacy tokens', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('asks to re-issue a token from an older release, and only that one', async () => {
+    document.body.innerHTML = page
+    const withTokens = {
+      ...info,
+      tokens: [
+        { name: 'old-phone', assistant: 'mcp', scopes: ['read'], needs_reissue: true, reissue_command: 'agent-deck connect mcp --name old-phone --scopes read' },
+        { name: 'new-cli', assistant: 'mcp', scopes: ['read'] },
+      ],
+    }
+    globalThis.fetch = vi.fn((path) => {
+      if (path === '/api/connect/assistants') return jsonResponse(withTokens)
+      return Promise.reject(new Error('unexpected fetch ' + path))
+    })
+    ;(0, eval)(src)
+    await flush()
+    const notices = [...document.querySelectorAll('#tokens .reissue-notice')].map((n) => n.textContent)
+    expect(notices).toHaveLength(1)
+    expect(notices[0]).toContain('Re-issue this token')
+    expect(notices[0]).toContain('old-phone')
+    expect(notices[0]).toContain('agent-deck connect mcp --name old-phone --scopes read')
+    const cells = [...document.querySelectorAll('#tokens td')].map((c) => c.textContent)
+    expect(cells).toContain('old-phone (re-issue this token)')
+    expect(cells).toContain('new-cli')
+  })
+})
+
+describe('/connect page: weak owner token through a proxy', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  for (const weak of [true, false]) {
+    it(`shows the weak-token notice only when the server reports it (${weak})`, async () => {
+      document.body.innerHTML = page
+      globalThis.fetch = vi.fn((path) => {
+        if (path === '/api/connect/assistants') return jsonResponse({ ...info, weak_owner_token_proxied: weak })
+        return Promise.reject(new Error('unexpected fetch ' + path))
+      })
+      ;(0, eval)(src)
+      await flush()
+      const notice = document.getElementById('weak-token-notice')
+      if (weak) {
+        expect(notice).not.toBeNull()
+        expect(notice.textContent).toContain('openssl rand -hex 32')
+        expect(notice.textContent).toContain('--token-file')
+      } else {
+        expect(notice).toBeNull()
+      }
+    })
+  }
+})
+
+describe('/connect page: someone is guessing the owner token', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  for (const active of [true, false]) {
+    it(`shows the lock notice only while the server reports a lock (${active})`, async () => {
+      document.body.innerHTML = page
+      globalThis.fetch = vi.fn((path) => {
+        if (path === '/api/connect/assistants') return jsonResponse({ ...info, auth_lock_active: active })
+        return Promise.reject(new Error('unexpected fetch ' + path))
+      })
+      ;(0, eval)(src)
+      await flush()
+      const notice = document.getElementById('auth-lock-notice')
+      if (active) {
+        expect(notice).not.toBeNull()
+        expect(notice.textContent).toContain('Someone is guessing your web token')
+        expect(notice.textContent).toContain('openssl rand -hex 32')
+      } else {
+        expect(notice).toBeNull()
+      }
+    })
+  }
+})

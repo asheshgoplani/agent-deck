@@ -46,6 +46,10 @@ Remote polling runs in the background. A failed poll shows its reason (`auth fai
 
 Remote configuration is stored under `[remotes]` in `$XDG_CONFIG_HOME/agent-deck/config.toml` (default `~/.config/agent-deck/config.toml`). `remote list`, `remote sessions` and `remote drain` support `--json` output for scripting. See the [Remote Commands reference](../../skills/agent-deck/references/cli-reference.md#remote-commands) for flags, security behavior, and examples.
 
+### Chat mode
+
+`alt+c` on a remote session row opens Chat: the session's conversation and a composer, without attaching a terminal (`Enter` still opens Terminal). History is cached on this machine under the profile, so it is there offline; typing makes no remote call, and a message is written to a local outbox first. The TUI then delivers it with `session send --queue` under an idempotency key, so a lost reply or a restart never queues it twice, and a message whose fate is unknown is shown as `uncertain` instead of being sent again. Unsent messages wait while the TUI shows that session in Terminal. Chat syncs only while the TUI runs. The owner host needs an agent-deck that knows `session send --idempotency-key`; an older one is reported, and messages wait until `agent-deck remote update <name>`. `agent-deck remote clear-chat-cache <name> [session]` drops the cache, and `[remote] chat_cache_rows` / `chat_retain_days` size it. Keys and states: [Chat mode](../../skills/agent-deck/references/tui-reference.md#chat-mode-for-remote-sessions).
+
 Pressing `n` on a remote group or session opens the full new-session dialog in **remote mode**: path suggestions come from the remote host, the remote session's group is pre-filled, and the create routes over SSH with your chosen tool — sessions are never accidentally created on localhost.
 
 ## Web Mode
@@ -54,7 +58,59 @@ Open the left menu + browser terminal UI:
 
 ```bash
 agent-deck web
+# Web server: http://127.0.0.1:8420/?token=<64 hex characters>
+# Web owner token: kept in ~/.local/share/agent-deck/web-default-token (reused on restart; delete the file to make a new one)
 ```
+
+The web server requires an owner token by default. With no `--token` or
+`--token-file` on a loopback `--listen` (the default), it generates a random
+one (32 bytes from `crypto/rand`, 64 hex characters), keeps it in
+`web-default-token` in the agent-deck data directory (`~/.local/share/agent-deck`, or
+`~/.agent-deck` on the legacy layout), and prints the `/?token=` link to open
+on stdout. The link names the address the server really bound, not the host
+you typed: `--listen localhost:9000` binds only `127.0.0.1:9000`, so the link
+says `http://127.0.0.1:9000/?token=...` (a `localhost` link could reach
+another process on `[::1]:9000` first). The TUI also shows that link on its own footer row until you press
+Esc; on a terminal too narrow for the whole link it shows the token file path
+instead (never a cut token), and the full link is on the screen the TUI
+covers, so quit to see what `agent-deck web` printed. The token is printed
+nowhere else: agent-deck's own logs (the TUI debug log and its crash-dump
+buffer) show `<redacted>` instead. Standard output is not one of those logs:
+if a service manager (systemd, launchd) or a script saves what
+`agent-deck web` prints, that saved output holds the link with the token,
+so keep it private. With `--push`, notification
+links carry the token, encrypted to the subscribed browser.
+Open the link once: the browser keeps a 30-day cookie (below).
+The file is created with mode 0600 (its directory 0700) and reused on every
+start, so signed-in browsers stay signed in and the printed link keeps
+working. A missing file, or
+one that does not hold a token in the generated format (64 lower-case hex
+characters; a hand-written token belongs in `--token-file`), is replaced by
+a new token; agent-deck
+processes that start at the same time agree on one token. A token file
+that is a symlink, not a regular file, group- or world-accessible, or owned by
+another user is refused and the server does not start: remove it (a new token
+is written), or `chmod 600` it if it is your own file and only its mode is
+too open. Delete the file to rotate the token; every
+browser then has to open the new link. One file serves every profile and
+port, because the auth cookie belongs to the host, not the port.
+
+Scripts that call the web API now need the token, as an
+`Authorization: Bearer` header. With a token set, a request that changes
+something (POST, PUT, PATCH, DELETE) must also send an `Origin` or `Referer`
+header that matches the server, or it gets 403. Assistant tokens minted on
+the `/connect` page while the server ran without an owner token are refused
+once it has one; mint them again.
+
+To keep the old no-token behaviour on a loopback bind, pass `--no-auth`. It
+is unsafe: any local user or process on the machine can read your sessions,
+type into them and start new ones. Every start with `--no-auth` prints a
+multi-line `WARNING` on stderr and a warning on its own TUI footer row
+(until Esc). `--no-auth`
+together with `--token` or `--token-file` is an error, and so is `--no-auth`
+with a non-loopback `--listen`, with or without `--insecure-bind`.
+`--insecure-bind` is unchanged: it only allows a non-loopback bind without a
+token, and on a loopback bind it does not turn the generated token off.
 
 Read-only browser mode (output only):
 
@@ -100,6 +156,91 @@ printf '%s' "$(openssl rand -hex 32)" > ~/.config/agent-deck/web-token
 agent-deck web --no-tui --listen 0.0.0.0:8420 --token-file ~/.config/agent-deck/web-token
 ```
 
+Failed sign-ins lock the device that makes them. After 20 failures within
+a minute (a request counts one failure per distinct wrong token it carries,
+at most 4), every request from that device that carries a token, the right
+one included, is answered `429` with `Retry-After`. The first lock lasts a
+minute; a device that locks again right after is locked twice as long each
+time, up to 15 minutes, and starts at a minute again after 15 quiet
+minutes. Refusing the right token too is what makes the lock slow guessing
+down. Other devices are not affected, so a phone or script left with an old
+token locks only itself and recovers on its own when its lock runs out
+(1 to 15 minutes). A device that keeps guessing gets about 80 failed
+guesses an hour. A request with more than 2 token cookies, or with several
+`Authorization` headers, is refused as a failure without checking any of
+them, and a request that mixes a right token with a wrong one counts as
+failed.
+
+A device is its IP address (IPv6 grouped by /64). Behind a local reverse
+proxy (Tailscale Serve or Funnel, Caddy, nginx) every request comes from
+127.0.0.1, so for a loopback peer the device is the last `X-Forwarded-For`
+entry, the address that proxy appended. Configure your proxy to append the
+client address (Tailscale Serve, Caddy and nginx's
+`$proxy_add_x_forwarded_for` do). `X-Forwarded-For` from any other peer is
+ignored. A local forwarder that passes the client's own `X-Forwarded-For`
+through (`ssh -L`, socat) would let its clients choose their device, and
+behind Funnel an IPv6 /48 holds 65,536 devices, so all failed attempts over
+loopback, from any loopback address, also share a budget of 100 a minute,
+locked and backed off like a device (1 to 15 minutes). While it is locked,
+every device that comes through a proxy and has not signed in recently gets
+`429`, the right token included, so the lock really stops guessing.
+
+What still works during such a lock:
+- This machine. Requests without `X-Forwarded-For` from any loopback
+  address are one device, held only to its own lock, so you can always sign
+  in on the machine that runs agent-deck.
+- Devices that signed in with the right token in the last 30 days. The
+  server remembers up to 1024 of them in `web-signed-in.json` in the profile
+  directory (mode 0600, addresses and times, no tokens), so a restart or an
+  update does not forget your phone. A remembered device that sends a wrong
+  token is forgotten, and from then on it is treated like a new one.
+
+What waits: a device the server has not seen sign in, such as a new phone
+or a new network address, gets `429` until the lock ends. The lock lasts as
+long as someone keeps guessing, so during an attack that can be hours. The
+server says so while it happens: a `owner_token_guessing` warning in its
+log, a line in the TUI footer, and a notice on the `/connect` page.
+
+If that happens:
+1. Keep using this machine or a remembered device; they still work.
+2. Switch to a strong token (`openssl rand -hex 32` into the token file)
+   and restart `agent-deck web`. No one can guess it, so the attack gets
+   nowhere. The old token stops working on every device, so sign each one
+   in again with the new sign-in link, once the attack has stopped for the
+   ones the server does not remember.
+3. To end the attack at once, take the server off the internet
+   (`tailscale funnel off`, or stop the proxy) until the token is strong.
+
+A forwarder that sends no `X-Forwarded-For` (`ssh -L`, socat) counts as
+this machine too; its clients share that one device's lock.
+
+The server remembers up to 4096 devices. If that many are locked or busy at
+once (a flood from many addresses), devices it has no room for share one
+overflow budget of 20 failures a minute; past it they are all locked, the
+right token included, until the overflow lock ends or the server has room
+for them again (expired entries are dropped first). Devices it remembers,
+and devices that signed in recently, are not affected.
+
+A stale token cookie (the token was rotated) is cleared on the `401` it
+gets. While its device is locked the browser keeps it, and it is cleared on
+the first request after the lock ends, or replaced when the sign-in link is
+opened. A browser that holds more than 2 token cookies (another site on the
+same host can plant extra ones) is refused on every request; clear the
+site's cookies in the browser and open the sign-in link again.
+
+The lock does not replace a long random token: a long random token is what
+protects a server reachable from other machines, because anyone who can
+reach it can try tokens. Behind Tailscale Funnel, which puts the server on
+the public internet, always use one (`openssl rand -hex 32` with
+`--token-file`, as above). A non-loopback bind requires one (at least 32
+characters, at least 8 of them different). A loopback bind accepts a short
+token, but Tailscale Serve, Funnel and other proxies make it reachable from
+other machines: with such a token the server warns at startup, in the TUI
+and, once a request comes through a proxy (a loopback peer that sends
+`X-Forwarded-For`), in its log and on the `/connect` page. The owner token
+is never accepted on the assistant routes (`/mcp`, `/api/assistant/v1`);
+they take assistant tokens only.
+
 `--token` and `--token-file` are mutually exclusive. Binding a non-loopback
 address without one of them is refused, because it would expose an
 unauthenticated remote-code-execution surface. MCP administration over the
@@ -126,7 +267,7 @@ window for desktop viewers of the same session. This needs tmux 3.2 or newer
 on the session's socket. On an older tmux the touch device sizes the window
 like any other viewer.
 
-The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions.
+The browser UI includes the live Command Center, session terminal, costs, archive, and settings views. See [Command Center](../../docs/COMMAND-CENTER.md) for the fleet view; use `--read-only` when browser clients should not mutate sessions. Opening a waiting session in the browser marks it seen (waiting → idle), as attaching in the TUI does; a `--read-only` server never does.
 
 ## Fleet board: semantic status
 

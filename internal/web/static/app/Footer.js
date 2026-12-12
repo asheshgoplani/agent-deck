@@ -5,6 +5,7 @@ import { menuModelSignal } from './dataModel.js'
 import { connectionSignal, systemStatsSignal, settingsSignal } from './state.js'
 import { openWhatsNew, shownVersion } from './version.js'
 import { profileSignal } from './uiState.js'
+import { accountMeters } from './usageMeter.js'
 
 export function Footer() {
   const { sessions } = menuModelSignal.value
@@ -16,6 +17,7 @@ export function Footer() {
   const stats = systemStatsSignal.value
   const cpu = stats?.cpu?.usage_percent
   const mem = stats?.memory?.usage_percent
+  const meters = accountMeters(stats?.accounts, Math.floor(Date.now() / 1000))
   const settings = settingsSignal.value
   // A release, pre-release or +local build, without a leading "v" (dev and
   // local builds such as Go pseudo versions stay out of the footer).
@@ -31,6 +33,8 @@ export function Footer() {
       <span class="fseg" style="color: var(--tn-red);">✕ ${errors}</span>
       ${typeof cpu === 'number' && html`<span class="fseg">cpu · ${cpu.toFixed(0)}%</span>`}
       ${typeof mem === 'number' && html`<span class="fseg">mem · ${mem.toFixed(0)}%</span>`}
+      ${meters.map(m => html`<span key=${'usage:' + m.name} class=${`fseg fusage lvl-${m.level}${m.stale ? ' stale' : ''}`}
+          data-testid="footer-usage" data-level=${m.level} title=${m.title}>${m.text}</span>`)}
       <span class="fspacer"/>
       ${version && html`<button type="button" class="fseg fversion" data-testid="footer-version"
           title="What's new" onClick=${() => openWhatsNew()}>agent-deck ${version}${update && html`<span class="fupdate"> · update available: ${update}</span>`}</button>`}

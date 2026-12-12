@@ -4,7 +4,7 @@
 // lives: the tool_data blob, without changing the positional
 // MarshalToolData / UnmarshalToolData signatures or requiring a SQL schema
 // migration. It deliberately does NOT follow idle_timeout's "delete the key
-// at the zero value" convention — see WriteSubcommandPassthroughToToolData's
+// at the zero value" convention — see applySubcommandPassthrough's
 // doc for why that would silently resurrect a stale `true` through
 // MergeToolDataExtras (statedb/tool_data_extras.go).
 package session
@@ -13,8 +13,8 @@ import "encoding/json"
 
 const toolDataSubcommandPassthroughKey = "subcommand_passthrough"
 
-// WriteSubcommandPassthroughToToolData merges subcommand_passthrough into
-// the given tool_data JSON blob. Unlike WriteIdleTimeoutSecsToToolData,
+// applySubcommandPassthrough merges subcommand_passthrough into
+// the given tool_data JSON blob. Unlike applyIdleTimeoutSecs,
 // this ALWAYS writes the key explicitly — including false — rather than
 // deleting it when false. subcommand_passthrough is not in toolDataKnownKeys
 // (it lives in the extras zone, same as idle_timeout_secs), so
@@ -26,15 +26,10 @@ const toolDataSubcommandPassthroughKey = "subcommand_passthrough"
 // on an edited session, then saving, would not actually turn it off
 // (Codex review, PR #1821 follow-up). false is a meaningful assertion here,
 // not "nothing to say", so it must always round-trip explicitly.
-func WriteSubcommandPassthroughToToolData(td json.RawMessage, passthrough bool) json.RawMessage {
-	m := map[string]json.RawMessage{}
-	if len(td) > 0 {
-		_ = json.Unmarshal(td, &m)
-	}
+func applySubcommandPassthrough(m toolDataFields, passthrough bool) bool {
 	raw, _ := json.Marshal(passthrough)
 	m[toolDataSubcommandPassthroughKey] = raw
-	out, _ := json.Marshal(m)
-	return out
+	return true
 }
 
 // ReadSubcommandPassthroughFromToolData extracts subcommand_passthrough
