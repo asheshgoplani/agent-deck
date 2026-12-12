@@ -59,13 +59,36 @@ func assertLaunchCommandFitsAndDelivers(t *testing.T, command, before, prompt st
 func TestCodexLargeInitialPromptFitsTmuxCommandLimit(t *testing.T) {
 	withTempHome(t)
 	inst := &Instance{ID: "codex-large-1", Title: "t", Tool: "codex", Command: "codex"}
-	prompt := largeSpawnPrompt()
-
-	cmd, embedded := inst.buildCodexCommandWithPrompt("codex", prompt)
-	if !embedded {
-		t.Fatalf("large prompt must still be delivered as codex's argument, not typed")
+	// Shell quoting alone can push a short input past tmux's limit.
+	for _, prompt := range []string{largeSpawnPrompt(), strings.Repeat("'", 3700)} {
+		cmd, embedded := inst.buildCodexCommandWithPrompt("codex", prompt)
+		if !embedded {
+			t.Fatal("large prompt must still be delivered as codex's argument, not typed")
+		}
+		assertLaunchCommandFitsAndDelivers(t, cmd, " -- ", prompt)
 	}
-	assertLaunchCommandFitsAndDelivers(t, cmd, " -- ", prompt)
+}
+
+// Find the file the launch command actually reads. This keeps the tests
+// independent of the instance's bookkeeping, including on the pre-fix code.
+func stagedPromptPath(t *testing.T, cmd string) string {
+	t.Helper()
+	dir, err := runtimeDataPath("start-prompts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		path := filepath.Join(dir, file.Name())
+		if strings.Contains(cmd, shellescape.Quote(path)) {
+			return path
+		}
+	}
+	t.Fatalf("no staged prompt file in %.300q", cmd)
+	return ""
 }
 
 func TestCodexLargePromptStagedFileIsPrivateAndConsumed(t *testing.T) {
@@ -74,10 +97,7 @@ func TestCodexLargePromptStagedFileIsPrivateAndConsumed(t *testing.T) {
 	prompt := largeSpawnPrompt()
 
 	cmd, _ := inst.buildCodexCommandWithPrompt("codex", prompt)
-	path := inst.spawnPromptPath
-	if path == "" {
-		t.Fatalf("no staged prompt file in %.300q", cmd)
-	}
+	path := stagedPromptPath(t, cmd)
 	info, err := os.Stat(path)
 	if err != nil {
 		t.Fatalf("staged prompt file: %v", err)
@@ -154,6 +174,8 @@ func TestSpawnPromptPrivateStage(t *testing.T) {
 				t.Fatal(err)
 			}
 			target := t.TempDir()
+			inst := &Instance{ID: "test", Tool: "codex"}
+			prompt := largeSpawnPrompt()
 			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -161,8 +183,12 @@ func TestSpawnPromptPrivateStage(t *testing.T) {
 				if err := os.Symlink(target, dir); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := writeSpawnPromptFile("test", "message"); err == nil {
-					t.Fatal("staged through a directory symlink")
+				cmd, _ := inst.buildCodexCommandWithPrompt("codex", prompt)
+				if !strings.HasSuffix(cmd, " -- "+shellescape.Quote(prompt)) {
+					t.Fatal("expected inline fallback for a directory symlink")
+				}
+				if files, err := os.ReadDir(target); err != nil || len(files) != 0 {
+					t.Fatalf("expected empty symlink target, got %v, %v", files, err)
 				}
 				return
 			}
@@ -177,10 +203,8 @@ func TestSpawnPromptPrivateStage(t *testing.T) {
 			} else if err := os.WriteFile(old, []byte("old"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			path, err := writeSpawnPromptFile("test", "message")
-			if err != nil {
-				t.Fatal(err)
-			}
+			cmd, _ := inst.buildCodexCommandWithPrompt("codex", prompt)
+			path := stagedPromptPath(t, cmd)
 			for name, want := range map[string]os.FileMode{dir: 0o700, path: 0o600} {
 				if info, err := os.Lstat(name); err != nil || info.Mode().Perm() != want || info.Mode()&os.ModeSymlink != 0 {
 					t.Errorf("want private path %s with mode %o, got %v, %v", name, want, info, err)
@@ -259,7 +283,7 @@ func TestSpawnPromptInlineFallback(t *testing.T) {
 	i := &Instance{ID: "fallback", Tool: "codex"}
 	prompt := largeSpawnPrompt()
 	cmd, embedded := i.buildCodexCommandWithPrompt("codex", prompt)
-	if !embedded || !strings.HasSuffix(cmd, " -- "+shellescape.Quote(prompt)) || i.spawnPromptPath != "" {
+	if !embedded || cmd != i.buildCodexCommand("codex")+" -- "+shellescape.Quote(prompt) {
 		t.Fatal("a staging error should preserve the original quoted operand")
 	}
 }
@@ -268,10 +292,10 @@ func TestSpawnPromptReaperOwnsOnlyThisLaunch(t *testing.T) {
 	withTempHome(t)
 	first := &Instance{ID: "retry", Tool: "codex"}
 	next := &Instance{ID: first.ID, Tool: first.Tool}
-	first.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
-	next.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
-	a, b := first.spawnPromptPath, next.spawnPromptPath
-	if a == "" || b == "" || a == b {
+	firstCmd, _ := first.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
+	nextCmd, _ := next.buildCodexCommandWithPrompt("codex", largeSpawnPrompt())
+	a, b := stagedPromptPath(t, firstCmd), stagedPromptPath(t, nextCmd)
+	if a == b {
 		t.Fatal("launches must own distinct staged paths")
 	}
 	first.finishSecretLaunchEnvFiles(os.ErrInvalid)
