@@ -529,3 +529,30 @@ func (f *recordingTriggersFeed) Rev() (string, error) { return f.rev, nil }
 func (f *recordingTriggersFeed) Load(_ string, sessions []triggers.Resolved) ([]triggers.View, error) {
 	return f.onLoad(sessions), nil
 }
+
+// A background status pass can run while the first group headers are
+// rendered, both before and after the render snapshot is published.
+func TestBuildGroupRenderStats_ConcurrentStatusUpdate(t *testing.T) {
+	inst := &session.Instance{ID: "worker", GroupPath: "demo", Status: session.StatusIdle}
+	h := &Home{groupTree: session.NewGroupTree([]*session.Instance{inst})}
+	snapshot := map[string]sessionRenderState{inst.ID: {status: session.StatusWaiting}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			inst.SetStatusThreadSafe(session.StatusRunning)
+			inst.SetStatusThreadSafe(session.StatusIdle)
+		}
+	}()
+	for range 100 {
+		if got := h.buildGroupRenderStats(snapshot)["demo"]; got.waiting != 1 || got.running != 0 {
+			t.Errorf("snapshot counts = (%d waiting, %d running), want (1, 0)", got.waiting, got.running)
+			break
+		}
+		if got := h.buildGroupRenderStats(nil)["demo"]; got.waiting != 0 || got.sessionCount != 1 {
+			t.Errorf("live counts = (%d waiting, %d total), want (0, 1)", got.waiting, got.sessionCount)
+			break
+		}
+	}
+	<-done
+}
