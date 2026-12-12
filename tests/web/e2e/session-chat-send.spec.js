@@ -42,8 +42,16 @@ test.beforeEach(async ({ request }) => {
 
 test('desktop Chat tab sends, retries with the same client_id and shows delivery', async ({ page, viewport }) => {
   test.skip((viewport?.width || 1280) <= 720, 'desktop and tablet projects')
-  await page.route('**/api/sessions/sess-001/timeline?*', timeline)
   await page.routeWebSocket('**/ws/session/sess-001*', () => {})
+  // The queue worker marks a send landed only with its timeline row, so the
+  // row shows up in the timeline once the send lands.
+  let landed = false
+  await page.route('**/api/sessions/sess-001/timeline?*', route => landed
+    ? route.fulfill({ json: { schema: 'agent-deck.recall.rows/v2', through_cursor: 'cursor2', turns: [
+      { id: 'a', kind: 'assistant', body: 'Ready when you are' },
+      { id: 'u1', kind: 'user', body: 'First line\nsecond line' },
+    ] } })
+    : timeline(route))
   const send = await mockSend(page)
   await page.goto('/s/sess-001')
   await page.getByRole('group', { name: 'Session view' }).getByRole('button', { name: 'Chat' }).click()
@@ -66,8 +74,11 @@ test('desktop Chat tab sends, retries with the same client_id and shows delivery
 
   const pending = page.locator('.chat-send')
   await expect(pending).toContainText('Queued')
-  send.setStatus([{ send_id: 'S1', state: 'landed', final: true, message: 'First line\nsecond line' }])
+  send.setStatus([{ send_id: 'S1', state: 'landed', final: true, message: 'First line\nsecond line', landed_row_id: 'u1' }])
+  await expect(pending).toContainText('Delivered')
+  landed = true
   await expect(pending).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Chat history' }).getByText('second line')).toBeVisible()
   expect(send.posts).toHaveLength(2)
 })
 
