@@ -36,7 +36,7 @@ test.describe('search pane', () => {
     await request.post('/__fixture/reset')
   })
 
-  test('Topbar Search tab navigates to the search pane', async ({ page, viewport }) => {
+  test('Topbar Search tab navigates to the search pane and focuses the input', async ({ page, viewport }) => {
     // desktop/tablet-only: .top-tabs is display:none at ≤720px and MobileTabs
     // offers no Search entry, so there is no Search nav affordance on phone.
     // Phone reachability is covered by the localStorage preseed used below.
@@ -47,6 +47,59 @@ test.describe('search pane', () => {
     await page.locator('.top-tab', { hasText: 'Search' }).click()
     await expect(page.locator('[data-testid="search-pane"]')).toBeVisible()
     await expect(page.locator('[data-testid="fleet-pane"]')).toHaveCount(0)
+    // Imperative focus on mount — autofocus alone only runs on first document load.
+    await expect(page.locator('[data-testid="search-input"]')).toBeFocused()
+  })
+
+  test('recent history is keyboard-selectable when the field is empty', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('agentdeck.tab', JSON.stringify('search'))
+      localStorage.setItem('agentdeck.search_history', JSON.stringify(['frontend', 'codex']))
+    })
+    await page.goto('/')
+    await expect(page.locator('[data-testid="search-pane"]')).toBeVisible({ timeout: 5000 })
+    const input = page.locator('[data-testid="search-input"]')
+    await expect(input).toBeFocused()
+    await expect(page.locator('[data-testid="search-history"]')).toBeVisible()
+    await expect(page.locator('[data-testid="search-history-item"]')).toHaveCount(2)
+
+    await input.press('ArrowDown')
+    await expect(page.locator('[data-testid="search-history-item"].is-active')).toHaveAttribute('data-query', 'frontend')
+    await input.press('Enter')
+    await expect(input).toHaveValue('frontend')
+    await expect(page.locator('[data-testid="search-history"]')).toHaveClass(/is-collapsed/)
+    await expect(page.locator('[data-testid="search-result"]')).toHaveCount(1)
+    await expect(page.locator('[data-testid="search-result"]').first()).toHaveAttribute('data-session-id', 'sess-002')
+  })
+
+  test('typing collapses history; Enter remembers the query for next visit', async ({ page }) => {
+    await gotoSearch(page)
+    const input = page.locator('[data-testid="search-input"]')
+    await input.fill('personal')
+    // No prior history → strip absent until a query is remembered.
+    await expect(page.locator('[data-testid="search-history"]')).toHaveCount(0)
+    await input.press('Enter')
+    // Clear the field: history should expand with the remembered term.
+    await input.fill('')
+    await expect(page.locator('[data-testid="search-history"]')).toBeVisible()
+    await expect(page.locator('[data-testid="search-history-item"]')).toHaveCount(1)
+    await expect(page.locator('[data-testid="search-history-item"]').first()).toHaveAttribute('data-query', 'personal')
+    await input.fill('x')
+    await expect(page.locator('[data-testid="search-history"]')).toHaveClass(/is-collapsed/)
+  })
+
+  test('clicking a recent history item re-runs that search', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('agentdeck.tab', JSON.stringify('search'))
+      localStorage.setItem('agentdeck.search_history', JSON.stringify(['codex', 'frontend']))
+    })
+    await page.goto('/')
+    await expect(page.locator('[data-testid="search-pane"]')).toBeVisible({ timeout: 5000 })
+    await page.locator('[data-testid="search-history-item"][data-query="codex"]').click()
+    await expect(page.locator('[data-testid="search-input"]')).toHaveValue('codex')
+    await expect(page.locator('[data-testid="search-history"]')).toHaveClass(/is-collapsed/)
+    await expect(page.locator('[data-testid="search-result"]')).toHaveCount(1)
+    await expect(page.locator('[data-testid="search-result"]').first()).toHaveAttribute('data-session-id', 'sess-003')
   })
 
   test('initially lists all seeded sessions', async ({ page }) => {
