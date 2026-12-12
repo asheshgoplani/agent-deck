@@ -63,17 +63,17 @@ type ClaudeOptionsPanel struct {
 
 // NewClaudeOptionsPanel creates a new panel for NewDialog
 func NewClaudeOptionsPanel() *ClaudeOptionsPanel {
-	resumeInput := textinput.New()
+	resumeInput := newTextInput()
 	resumeInput.Placeholder = "session_id..."
 	resumeInput.CharLimit = 64
 	resumeInput.Width = 30
 
-	extraArgsInput := textinput.New()
+	extraArgsInput := newTextInput()
 	extraArgsInput.Placeholder = "e.g. --agent reviewer"
 	extraArgsInput.CharLimit = 512
 	extraArgsInput.Width = 44
 
-	startQueryInput := textinput.New()
+	startQueryInput := newTextInput()
 	startQueryInput.Placeholder = "initial prompt (not split on spaces)"
 	startQueryInput.CharLimit = 1024
 	startQueryInput.Width = 44
@@ -92,9 +92,9 @@ func NewClaudeOptionsPanel() *ClaudeOptionsPanel {
 func NewClaudeOptionsPanelForFork() *ClaudeOptionsPanel {
 	return &ClaudeOptionsPanel{
 		sessionMode:     0,
-		resumeIDInput:   textinput.New(), // Not used in fork mode
-		extraArgsInput:  textinput.New(), // Not used in fork mode
-		startQueryInput: textinput.New(), // Not used in fork mode
+		resumeIDInput:   newTextInput(), // Not used in fork mode
+		extraArgsInput:  newTextInput(), // Not used in fork mode
+		startQueryInput: newTextInput(), // Not used in fork mode
 		isForkMode:      true,
 		focusCount:      3, // skip, chrome, teammate
 	}
@@ -736,4 +736,15 @@ func (p *ClaudeOptionsPanel) renderRadio(label string, selected, focused bool) s
 		return style.Render("(•) " + label)
 	}
 	return style.Render("( ) " + label)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this ClaudeOptionsPanel keeps, after a live theme switch.
+func (p *ClaudeOptionsPanel) restylePlaceholders() {
+	if p == nil {
+		return
+	}
+	restyleTextInput(&p.resumeIDInput)
+	restyleTextInput(&p.extraArgsInput)
+	restyleTextInput(&p.startQueryInput)
 }

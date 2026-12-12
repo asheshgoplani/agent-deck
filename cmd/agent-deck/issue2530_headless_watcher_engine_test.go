@@ -272,11 +272,12 @@ func TestIssue2530_HeadlessPicksUpTheFirstWatcherStartedLater(t *testing.T) {
 	e.waitRecorded("started-later")
 }
 
-// TestIssue2530_HeadlessStopsTheEngineWhenTheWebServerFails: the engine is
-// running by the time `server.Start` fails (here: its port is taken), and
-// exitCLI skips deferred calls, so the failure path must stop the engine
-// itself before exiting: release the lock after Engine.Stop and the conductor
-// drain, not leave it to the kernel mid-delivery (review on #2638).
+// TestIssue2530_HeadlessStopsTheEngineWhenTheWebServerFails: exitCLI skips
+// deferred calls, so a web server failure must not leave the engine to the
+// kernel mid-delivery (review on #2638). A taken port now fails at the bind,
+// before the engine starts (WT3-2: the server binds before the /?token= link
+// is printed); an engine that did start must be stopped, with its lock
+// released after Engine.Stop and the conductor drain, before exiting.
 func TestIssue2530_HeadlessStopsTheEngineWhenTheWebServerFails(t *testing.T) {
 	e := newIssue2530Env(t)
 	e.createWebhookWatcher()
@@ -295,10 +296,10 @@ func TestIssue2530_HeadlessStopsTheEngineWhenTheWebServerFails(t *testing.T) {
 	}
 	logData, _ := os.ReadFile(filepath.Join(e.root, "cache", "agent-deck", "debug.log"))
 	log := string(logData)
-	if !strings.Contains(log, `"msg":"watcher_engine_owner"`) {
-		t.Fatalf("the engine never started, so this test proves nothing\n%s\n%s", out, log)
+	if !strings.Contains(string(out), busy.Addr().String()) || !strings.Contains(string(out), "in use by another process") {
+		t.Fatalf("web --no-tui on a taken port did not fail at the bind with a clear error\n%s", out)
 	}
-	if !strings.Contains(log, `"msg":"watcher_engine_released"`) {
+	if strings.Contains(log, `"msg":"watcher_engine_owner"`) && !strings.Contains(log, `"msg":"watcher_engine_released"`) {
 		t.Fatalf("web --no-tui exited on the web server error without stopping the watcher engine\n%s", out)
 	}
 }

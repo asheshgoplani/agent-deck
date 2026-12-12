@@ -42,7 +42,7 @@ func renderRemoteVersionMarker(state session.RemoteVersionState, controller stri
 	if text == "" {
 		return ""
 	}
-	style := lipgloss.NewStyle().Foreground(lipgloss.Color("3")) // yellow: drift, not failure
+	style := lipgloss.NewStyle().Foreground(ColorWarning) // drift, not failure
 	if selected {
 		style = style.Bold(true)
 	}

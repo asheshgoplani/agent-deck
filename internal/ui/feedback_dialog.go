@@ -79,7 +79,7 @@ type FeedbackDialog struct {
 
 // NewFeedbackDialog creates a new FeedbackDialog in hidden state.
 func NewFeedbackDialog() *FeedbackDialog {
-	ta := textarea.New()
+	ta := newTextarea()
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
 	ta.Blur()
@@ -376,4 +376,13 @@ func (d *FeedbackDialog) renderSentView(greenStyle, errStyle, dimStyle lipgloss.
 		)
 	}
 	return greenStyle.Render("Posted to Discussion #600. Thanks!")
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this FeedbackDialog keeps, after a live theme switch.
+func (d *FeedbackDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextarea(&d.commentInput)
 }
