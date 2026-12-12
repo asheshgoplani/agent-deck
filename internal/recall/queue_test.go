@@ -40,3 +40,50 @@ func TestQueue_EnqueueDrainNewestFirstDeduped(t *testing.T) {
 		t.Fatal("draining file must be removed")
 	}
 }
+
+func TestQueue_TightensExistingQueue(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), DirName)
+	path := filepath.Join(dir, queueName)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Enqueue(path, QueueEntry{Path: "test.jsonl"}); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]os.FileMode{dir: 0o700, path: 0o600} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode = %04o, want %04o", filepath.Base(p), got, want)
+		}
+	}
+}
+
+func TestQueue_DrainPreservesQueueWhenDirectoryIsRejected(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, queueName)
+	if err := Enqueue(path, QueueEntry{Path: "test.jsonl"}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), DirName)
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Drain(filepath.Join(link, queueName)); err == nil {
+		t.Error("drain through an unexpected directory link succeeded")
+	}
+	if QueueLen(path) != 1 {
+		t.Error("failed drain lost a queued entry")
+	}
+}
