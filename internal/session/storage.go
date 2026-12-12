@@ -1292,6 +1292,10 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		inst.Color,                     // issue #391
 	)
 	inst.mu.RLock()
+	account := inst.Account
+	if inst.Tool == "antigravity" {
+		account = inst.antigravityAccountLocked()
+	}
 	antigravityID := inst.AntigravitySessionID
 	antigravityDetectedAt := inst.AntigravityDetectedAt
 	antigravityCleared := inst.antigravitySessionCleared
@@ -1386,6 +1390,11 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		applyKimiSessionID(m, inst.KimiSessionID)
 		applyAntigravitySessionID(m, antigravityID, antigravityDetectedAt, antigravityCleared)
 		applyAntigravityForkParent(m, antigravityForkParent)
+		// A named Antigravity slot must stay strict if its data_dir is
+		// later removed, even if it also has settings for another tool.
+		if inst.Tool == "antigravity" && account != "" {
+			m["antigravity_account"] = json.RawMessage("true")
+		}
 		applyDevinSessionID(m, devinSID)
 		applyDevinDetectedAt(m, devinDetectedAt)
 		applyCrossHarnessLineage(m, inst.SupersededBy, inst.Supersedes)
@@ -1415,7 +1424,7 @@ func instanceToRow(inst *Instance) (*statedb.InstanceRow, error) {
 		WorktreePath:        inst.WorktreePath,
 		WorktreeRepo:        inst.WorktreeRepoRoot,
 		WorktreeBranch:      inst.WorktreeBranch,
-		Account:             inst.Account,
+		Account:             account,
 		ArchivedAt:          inst.ArchivedAtThreadSafe(),
 		Pin:                 string(inst.Pin),
 		ToolData:            toolData,

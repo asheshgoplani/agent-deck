@@ -43,8 +43,9 @@ const (
 	// piHookExtensionVersion is bumped whenever the emitted event set or the
 	// payload shape changes, so `pi-hooks status` can report drift and
 	// `pi-hooks install` can upgrade in place. v5 serves the wake socket; v6
-	// marks its payloads pane_guest or pane_host.
-	piHookExtensionVersion = 6
+	// marks its payloads pane_guest or pane_host; v7 sends tool_heartbeat while
+	// a tool call runs.
+	piHookExtensionVersion = 7
 )
 
 var piHookExtensionVersionRe = regexp.MustCompile(piHookExtensionMarker + ` v(\d+)`)

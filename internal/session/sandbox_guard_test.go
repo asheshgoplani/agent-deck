@@ -24,6 +24,7 @@ func TestToolDirResolversRefuseTheRealHome(t *testing.T) {
 		env  map[string]string
 		fn   func() string
 	}{
+		{"ANTIGRAVITY_DATA_DIR", map[string]string{"ANTIGRAVITY_DATA_DIR": filepath.Join(real, ".gemini2", "antigravity-cli")}, antigravityDataDir},
 		{"CLAUDE_CONFIG_DIR", map[string]string{"CLAUDE_CONFIG_DIR": filepath.Join(real, ".claude")}, GetClaudeConfigDir},
 		{"CODEX_HOME", map[string]string{"CODEX_HOME": filepath.Join(real, ".codex")}, GetCodexConfigDir},
 		{"COPILOT_CONFIG_DIR", map[string]string{"COPILOT_CONFIG_DIR": filepath.Join(real, ".copilot")}, getCopilotHomeDir},

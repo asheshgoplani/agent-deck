@@ -225,7 +225,8 @@ type Instance struct {
 	// account's settings.json and history live elsewhere. Empty means
 	// "fall through to conductor/group/env/profile/global/default" so
 	// pre-#924 sessions keep their existing behavior unchanged.
-	Account string `json:"account,omitempty"`
+	Account               string `json:"account,omitempty"`
+	nonAntigravityAccount string // unrelated slot inherited before tool selection
 
 	// Multi-repo support
 	MultiRepoEnabled   bool                `json:"multi_repo_enabled,omitempty"`
@@ -1307,6 +1308,7 @@ func (inst *Instance) setAccountThreadSafe(account string) string {
 	defer inst.mu.Unlock()
 	old := inst.Account
 	inst.Account = account
+	inst.nonAntigravityAccount = ""
 	return old
 }
 
@@ -1487,7 +1489,6 @@ func NewInstance(title, projectPath string) *Instance {
 
 	inst := &Instance{
 		ID:               id,
-		Account:          strings.TrimSpace(os.Getenv("AGENTDECK_ACCOUNT")),
 		Title:            title,
 		ProjectPath:      projectPath,
 		GroupPath:        extractGroupPath(projectPath), // Auto-assign group from path
@@ -1498,6 +1499,7 @@ func NewInstance(title, projectPath string) *Instance {
 		tmuxSession:      tmuxSess,
 		addedThisProcess: true,
 	}
+	inst.InheritAccount()
 	tmuxSess.GroupPath = inst.GroupPath
 	logSessionCreated(inst)
 	return inst
@@ -1616,7 +1618,6 @@ func NewInstanceWithTool(title, projectPath, tool string) *Instance {
 
 	inst := &Instance{
 		ID:               id,
-		Account:          strings.TrimSpace(os.Getenv("AGENTDECK_ACCOUNT")),
 		Title:            title,
 		ProjectPath:      projectPath,
 		GroupPath:        extractGroupPath(projectPath),
@@ -1627,6 +1628,7 @@ func NewInstanceWithTool(title, projectPath, tool string) *Instance {
 		tmuxSession:      tmuxSess,
 		addedThisProcess: true,
 	}
+	inst.InheritAccount()
 	tmuxSess.GroupPath = inst.GroupPath
 
 	if tool == "opencode2" {

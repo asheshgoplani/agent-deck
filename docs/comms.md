@@ -108,7 +108,7 @@ P1 enabled two producers; the pi producer followed (#2482 Pi row). Each is pinne
 |---|---|---|---|---|
 | Claude Code | `hook-handler` | `UserPromptSubmit.prompt` | `Stop.last_assistant_message` + `transcript_path` | `claude_*_v1.json` |
 | Codex CLI | `codex-notify` (the existing `notify` line) | `input-messages` (last) on the same payload | `agent-turn-complete.last-assistant-message`, keyed by `turn-id` | `codex_notify_v1.json` |
-| pi | the pi extension (v6) through `hook-handler` | last `input` text, carried as `prompt` on the settle payload | last `turn_end` text of the run, sent on `agent_settled` when the run completed; keyed by the run (`run_id`), the key its inbox record carries, so a ledger parent is shown the run once when the ledger reaches it first, and twice with its text kept when the inbox does; without a `run_id` (an entry spooled before the upgrade, or a v3 extension) by session id and `messageEntryId`; tail-capped at 16 KiB | `pi_agentsettled_v4.json`, `pi_agentsettled_v3.json` |
+| pi | the pi extension (v7) through `hook-handler` | last `input` text, carried as `prompt` on the settle payload | last `turn_end` text of the run, sent on `agent_settled` when the run completed; keyed by the run (`run_id`), the key its inbox record carries, so a ledger parent is shown the run once when the ledger reaches it first, and twice with its text kept when the inbox does; without a `run_id` (an entry spooled before the upgrade, or a v3 extension) by session id and `messageEntryId`; tail-capped at 16 KiB | `pi_agentsettled_v4.json`, `pi_agentsettled_v3.json` |
 
 A Codex `Stop` hook pointed at `hook-handler` is recognised by its
 `turn_id` and never spooled, so notify and Stop cannot produce one turn
@@ -550,7 +550,7 @@ line only, through the same `session send --no-wait` the inbox wake uses).
 
 A pi parent listed in `consumers` is enrolled like a Claude one (marker
 `tool: pi`) once its launch exported a socket path in `AGENTDECK_PI_SOCKET`
-(below: pi >= 1.2.0, `agent-deck pi-hooks install` at extension v6, a local
+(below: pi >= 1.2.0, `agent-deck pi-hooks install` at extension v7, a local
 launch); the daemon reads that from the persisted launch decision
 (`PiSocketExported`). Every pass keeps the marker's `tool` and `pi_socket` true
 to what the parent's pane runs: the tool its last launch recorded
@@ -717,7 +717,7 @@ restart) holds the path: the new socket replaces it. A parent that drains after
 a relaunch without the socket has no `pi_socket`, so during its drain only
 `pane_guest` is checked. A session launched before this version is not
 enrolled until a relaunch (no launch decision was persisted for it), and a
-launch with a v5 extension exports no socket, so an enrolled pi runs v6 unless
+launch with a v5 extension exports no socket, so an enrolled pi runs v7 unless
 its extension file changed after the launch. Not covered: a nested pi whose environment
 lost `AGENTDECK_PI_HOST_PID` but kept `AGENTDECK_PI_SOCKET` takes the socket
 over and is the host from then on; a nested pi or Claude can still run

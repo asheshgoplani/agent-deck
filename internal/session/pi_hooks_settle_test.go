@@ -17,6 +17,7 @@ import (
 type piStep struct {
 	Event   string         `json:"event"`
 	Payload map[string]any `json:"payload,omitempty"`
+	SleepMs int            `json:"sleepMs,omitempty"` // heartbeat tests only: wait this long after the step
 }
 
 // piSent is what the extension handed to hook-handler during one step.
@@ -49,7 +50,9 @@ func newPiHarness(t *testing.T) *piHarness {
 	if err := os.Mkdir(h.binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	fake := "#!/bin/sh\ncat >> \"$PI_TEST_REC\"\necho >> \"$PI_TEST_REC\"\n"
+	// Append each heartbeat and its newline together so the driver's step
+	// marker cannot land between them while a tool is running.
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$(cat)\" >> \"$PI_TEST_REC\"\n"
 	if err := os.WriteFile(filepath.Join(h.binDir, "agent-deck"), []byte(fake), 0o755); err != nil {
 		t.Fatal(err)
 	}

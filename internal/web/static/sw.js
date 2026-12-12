@@ -96,11 +96,75 @@ self.addEventListener("push", (event) => {
     },
   }
 
+  // An approval push: Deny (only with a ticket) answers the "No" option
+  // from the lock screen; Review, or a tap, opens the session's card.
+  // Approve always needs the app. Without action buttons (iOS) a tap opens it.
+  const approval = payload.approval
+  if (approval && typeof approval === "object") {
+    options.requireInteraction = true
+    options.actions = [{ action: "review", title: "Review" }]
+    const deny = Array.isArray(approval.options) ? approval.options[0] : null
+    if (approval.ticket && deny && deny.choice) {
+      options.actions.unshift({ action: "deny", title: "Deny" })
+      options.data.ticket = approval.ticket
+      options.data.choice = deny.choice
+    }
+  }
+
   event.waitUntil(self.registration.showNotification(title, options))
 })
 
+// denyFromPush posts the push's ticket with the owner's cookie. The server
+// re-reads the pane and sends nothing on any doubt; the push is then
+// replaced by one saying what happened.
+async function denyFromPush(notification) {
+  const data = notification.data || {}
+  let body = "Not sent. Answer in the app."
+  let postStarted = false
+  try {
+    const sub = await self.registration.pushManager.getSubscription()
+    const payload = JSON.stringify({ ticket: data.ticket, choice: data.choice, endpoint: sub ? sub.endpoint : "" })
+    postStarted = true
+    const res = await fetch("/api/push/answer", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: payload,
+    })
+    if (res.ok) {
+      body = "Denied."
+    } else {
+      let code = ""
+      try {
+        const errBody = typeof res.json === "function" ? await res.json() : null
+        code = errBody && errBody.error && errBody.error.code ? String(errBody.error.code) : ""
+      } catch (_parseErr) {
+        code = ""
+      }
+      if (code === "ANSWER_UNCONFIRMED" || (res.status >= 500 && code !== "NOT_SENT")) {
+        body = "May have been sent. Check in the app."
+      }
+    }
+  } catch (_err) {
+    // The server may have acted before the response was lost.
+    if (postStarted) {
+      body = "Couldn't confirm the denial. Check in the app."
+    }
+  }
+  return self.registration.showNotification(notification.title || "Agent Deck", {
+    body,
+    tag: notification.tag,
+    icon: DEFAULT_NOTIFICATION_ICON,
+    data: { path: data.path || "/", sessionId: data.sessionId || "" },
+  })
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close()
+  if (event.action === "deny") {
+    event.waitUntil(denyFromPush(event.notification))
+    return
+  }
   const data = event.notification.data || {}
   const relativePath = typeof data.path === "string" && data.path ? data.path : "/"
   const targetURL = new URL(relativePath, self.location.origin).toString()

@@ -378,32 +378,18 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	prompt, clearRead, err := send.ReadCodexApprovalPrompt(target)
+	prompt, view, err := readInputPromptLocked(target, gateKey, profile, inst.ID)
 	if err != nil {
 		writeAPIError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read the session pane")
 		return
 	}
 	if prompt == nil {
-		inputPromptGate.observeNone(gateKey, clearRead)
 		if choosing {
 			writeAPIError(w, http.StatusConflict, ErrCodeNoPrompt, "no approval prompt is showing, nothing was sent")
 			return
 		}
 		writeJSON(w, http.StatusOK, inputPromptResponse{CanAnswer: canAnswer})
 		return
-	}
-
-	occurrence, answered := inputPromptGate.observe(gateKey, prompt.Fingerprint, prompt.RequestKey)
-	view := &inputPrompt{
-		ID:         inputPromptID(profile, inst.ID, prompt.Fingerprint, occurrence),
-		Kind:       "codex_approval",
-		Answerable: prompt.Answerable,
-		Question:   prompt.Question,
-		Options:    make([]inputPromptOption, 0, len(prompt.Options)),
-		Answered:   answered,
-	}
-	for _, option := range prompt.Options {
-		view.Options = append(view.Options, inputPromptOption{Choice: strconv.Itoa(option.Number), Label: option.Label})
 	}
 	if !choosing {
 		inputPromptGate.serve(gateKey, view.ID, inputPromptNow())
@@ -451,9 +437,43 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	outcome = sendInputPromptAnswerLocked(w, target, gateKey, prompt, req.Choice)
+}
+
+// readInputPromptLocked reads the pane once, under the session's gate lock,
+// and records the read (observe, or observeNone when no prompt shows). It
+// returns nil, nil when no prompt shows.
+func readInputPromptLocked(target send.CodexApprovalTarget, gateKey, profile, id string) (*send.CodexApprovalPrompt, *inputPrompt, error) {
+	prompt, clearRead, err := send.ReadCodexApprovalPrompt(target)
+	if err != nil {
+		return nil, nil, err
+	}
+	if prompt == nil {
+		inputPromptGate.observeNone(gateKey, clearRead)
+		return nil, nil, nil
+	}
+	occurrence, answered := inputPromptGate.observe(gateKey, prompt.Fingerprint, prompt.RequestKey)
+	view := &inputPrompt{
+		ID:         inputPromptID(profile, id, prompt.Fingerprint, occurrence),
+		Kind:       "codex_approval",
+		Answerable: prompt.Answerable,
+		Question:   prompt.Question,
+		Options:    make([]inputPromptOption, 0, len(prompt.Options)),
+		Answered:   answered,
+	}
+	for _, option := range prompt.Options {
+		view.Options = append(view.Options, inputPromptOption{Choice: strconv.Itoa(option.Number), Label: option.Label})
+	}
+	return prompt, view, nil
+}
+
+// sendInputPromptAnswerLocked answers prompt, read under the gate lock and
+// checked by the caller, with choice through send.ApproveCodexPrompt and
+// writes the response. It returns the outcome for the audit log line.
+func sendInputPromptAnswerLocked(w http.ResponseWriter, target send.CodexApprovalTarget, gateKey string, prompt *send.CodexApprovalPrompt, choice string) (outcome string) {
 	opts := inputPromptVerify
 	opts.ExpectedFingerprint = prompt.Fingerprint
-	result, err := send.ApproveCodexPrompt(target, req.Choice, opts)
+	result, err := send.ApproveCodexPrompt(target, choice, opts)
 	switch {
 	case errors.Is(err, send.ErrCodexApprovalPromptChanged):
 		// The reads before the key saw no prompt or another one: this id is done.
@@ -488,4 +508,5 @@ func (s *Server) handleSessionInputPrompt(w http.ResponseWriter, r *http.Request
 		outcome = "next_prompt"
 	}
 	writeJSON(w, http.StatusOK, inputPromptChoiceResponse{Outcome: outcome, OptionNumber: result.OptionNumber, OptionLabel: result.OptionLabel})
+	return outcome
 }

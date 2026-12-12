@@ -61,6 +61,7 @@ type rowToolData struct {
 	HookLag                   hookLagRecord           `json:"hook_lag"`
 	HermesDetectedAt          int64                   `json:"hermes_detected_at"`
 	KimiDetectedAt            int64                   `json:"kimi_detected_at"`
+	AntigravityAccount        bool                    `json:"antigravity_account"`
 	AntigravityDetectedAt     int64                   `json:"antigravity_detected_at"`
 	DevinDetectedAt           int64                   `json:"devin_detected_at"`
 
@@ -187,6 +188,11 @@ func applyRowToolData(d *InstanceData, r *statedb.InstanceRow) {
 	d.HookLag = v.HookLag
 	d.HermesDetectedAt = unixSecondsUTC(v.HermesDetectedAt)
 	d.KimiDetectedAt = unixSecondsUTC(v.KimiDetectedAt)
+	// Legacy rows predate Antigravity account selection. A parent slot
+	// persisted by those builds need not belong to Antigravity.
+	if d.Tool == "antigravity" && !v.AntigravityAccount {
+		d.Account = inheritedAntigravityAccount(d.Account)
+	}
 	d.AntigravityDetectedAt = unixSecondsUTC(v.AntigravityDetectedAt)
 	d.DevinDetectedAt = unixSecondsUTC(v.DevinDetectedAt)
 

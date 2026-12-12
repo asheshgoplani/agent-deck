@@ -307,12 +307,31 @@ command = "gemini"                   # Binary/invocation override
 ## [antigravity] Section
 
 The built-in `antigravity` preset launches Google's `agy` CLI. Override the
-invocation for the preset with:
+invocation or data directory for the preset with:
 
 ```toml
 [antigravity]
-command = "agy --mode plan" # Default: "agy"
+command = "agy --mode plan"                # Default: "agy"
+data_dir = "~/.gemini/antigravity-cli"     # Default: ~/.gemini/antigravity-cli (or ANTIGRAVITY_DATA_DIR)
+
+[profiles.work.antigravity]
+data_dir = "~/.gemini2/antigravity-cli"    # Per-profile or --account override (e.g. bwrap/wrapper account)
 ```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `command` | string | `"agy"` | Executable or command line used to start Antigravity. |
+| `data_dir` | string | `"~/.gemini/antigravity-cli"` | Antigravity CLI data directory containing `conversations/` and `cache/`, used for conversation binding, restart resume, and `/fork` detection. |
+| `profiles.<name>.antigravity` | table | none | Per-profile or named `--account` Antigravity CLI overrides. |
+| `profiles.<name>.antigravity.data_dir` | string | none | Overrides `[antigravity].data_dir` for sessions using that profile or `--account <name>` slot (for example a second account running behind a wrapper or bind-mount). Precedence: session `--account` slot > `ANTIGRAVITY_DATA_DIR` > active profile > `[antigravity].data_dir` > `~/.gemini/antigravity-cli`. |
+
+Agent Deck looks for conversations in `data_dir` and exports the resolved path
+as `ANTIGRAVITY_DATA_DIR` for wrappers. Set up your wrapper or bind mount so
+`agy` writes to the same directory. Setting this key alone does not move its files.
+
+An explicit `--account` needs an Antigravity `data_dir`. If a parent session
+passes down a slot configured only for another tool, Antigravity ignores that
+slot and follows the usual directory precedence.
 
 An existing `[tools.antigravity].command` is used if `[antigravity].command` is
 unset. Set terminal detection overrides under `[tools.antigravity]`. Gemini CLI

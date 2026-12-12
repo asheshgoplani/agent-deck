@@ -345,6 +345,16 @@ type pushMessage struct {
 	Path       string `json:"path,omitempty"`
 	Timestamp  string `json:"timestamp"`
 	RequireInt bool   `json:"requireInteraction,omitempty"`
+	// Approval is set when the session waits at an approval prompt
+	// (push_approval.go). It never carries the request text.
+	Approval *pushApproval `json:"approval,omitempty"`
+}
+
+// pushApprovalSource reads the pane of a session that turned waiting for the
+// approval its push carries (the Server, push_approval.go).
+type pushApprovalSource interface {
+	pushApprovals(ms *MenuSession, endpoints []string) map[string]*pushApproval
+	refreshPushApprovals()
 }
 
 type pushServiceAPI interface {
@@ -368,9 +378,10 @@ type pushService struct {
 	profile    string
 	token      string
 
-	menuData MenuDataLoader
-	store    pushSubscriptionStore
-	sender   webPushSender
+	menuData  MenuDataLoader
+	store     pushSubscriptionStore
+	sender    webPushSender
+	approvals pushApprovalSource
 
 	pollInterval time.Duration
 	testEvery    time.Duration
@@ -519,6 +530,9 @@ func (p *pushService) run(ctx context.Context) {
 }
 
 func (p *pushService) syncOnce(ctx context.Context) {
+	if p.approvals != nil {
+		p.approvals.refreshPushApprovals()
+	}
 	snapshot, err := p.menuData.LoadMenuSnapshot()
 	if err != nil {
 		pushLog.Error("push_snapshot_load_failed", slog.String("error", err.Error()))
@@ -611,12 +625,7 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 		RequireInt: tr.Status == "error",
 	}
 
-	payload, err := json.Marshal(msg)
-	if err != nil {
-		pushLog.Error("push_marshal_failed", slog.String("error", err.Error()))
-		return
-	}
-
+	targets := make([]pushSubscription, 0, len(subs))
 	for _, sub := range subs {
 		if !p.sendableSubscription(ctx, sub) {
 			continue
@@ -629,6 +638,33 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 				slog.String("reason", "focused_state"),
 				slog.String("state", focusStateForLog(sub)))
 			continue
+		}
+		targets = append(targets, sub)
+	}
+	if len(targets) == 0 {
+		return
+	}
+
+	var approvals map[string]*pushApproval
+	if p.approvals != nil && tr.Status == "waiting" {
+		endpoints := make([]string, 0, len(targets))
+		for _, sub := range targets {
+			endpoints = append(endpoints, sub.Endpoint)
+		}
+		approvals = p.approvals.pushApprovals(tr.Session, endpoints)
+	}
+
+	baseBody, baseRequire := msg.Body, msg.RequireInt
+	for _, sub := range targets {
+		msg.Approval, msg.Body, msg.RequireInt = approvals[sub.Endpoint], baseBody, baseRequire
+		if msg.Approval != nil {
+			msg.Body = pushApprovalBody(msg.Approval)
+			msg.RequireInt = true
+		}
+		payload, err := json.Marshal(msg)
+		if err != nil {
+			pushLog.Error("push_marshal_failed", slog.String("error", err.Error()))
+			return
 		}
 		statusCode, err := p.sender.Send(payload, sub)
 		if err == nil {
@@ -753,6 +789,16 @@ func pushTitleForStatus(tr pushTransition) string {
 		return fmt.Sprintf("Agent Deck: %s (idle)", sessionName)
 	}
 	return fmt.Sprintf("Agent Deck: %s (waiting)", sessionName)
+}
+
+// pushApprovalBody is lock-screen text: the kind of prompt, never its text.
+func pushApprovalBody(approval *pushApproval) string {
+	tool := "Codex"
+	if approval.Kind == pushApprovalKindClaude {
+		tool = "Claude"
+	}
+	// Some clients only support a tap, even when the push offers Deny.
+	return tool + " wants approval. Open the app to review."
 }
 
 func pushBodyForStatus(tr pushTransition) string {

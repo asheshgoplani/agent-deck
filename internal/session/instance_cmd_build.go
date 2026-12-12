@@ -547,14 +547,21 @@ func (i *Instance) ensureProfileEnv() {
 	if i.tmuxSession == nil {
 		return
 	}
-	if i.Account != "" {
-		if err := i.tmuxSession.SetEnvironment("AGENTDECK_ACCOUNT", i.Account); err != nil {
+	var account, profile string
+	if i.Tool == "antigravity" {
+		// Match the launch prefix even when restarting from another profile.
+		account, profile = i.antigravityAccount(), i.antigravityProfile()
+	} else {
+		account, profile = i.Account, sessionProfileEnvValue()
+	}
+	if account != "" {
+		if err := i.tmuxSession.SetEnvironment("AGENTDECK_ACCOUNT", account); err != nil {
 			sessionLog.Warn("set_account_failed", slog.String("error", err.Error()))
 		}
 	} else if err := i.tmuxSession.UnsetEnvironment("AGENTDECK_ACCOUNT"); err != nil {
 		sessionLog.Warn("unset_account_failed", slog.String("error", err.Error()))
 	}
-	if err := i.tmuxSession.SetEnvironment("AGENTDECK_PROFILE", sessionProfileEnvValue()); err != nil {
+	if err := i.tmuxSession.SetEnvironment("AGENTDECK_PROFILE", profile); err != nil {
 		sessionLog.Warn("set_profile_failed", slog.String("error", err.Error()))
 	}
 }

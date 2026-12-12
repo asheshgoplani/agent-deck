@@ -576,6 +576,14 @@ func handleHookHandlerReceivedAt(receivedAt time.Time) {
 		return
 	}
 
+	// pi's tool_heartbeat renews a running record while one tool call runs and
+	// pi sends nothing else. It is no status edge, so it never reaches the
+	// mapping below.
+	if payload.Source == "pi" && normalizeHookEventKey(payload.HookEventName) == "toolheartbeat" {
+		touchPiRunning(instanceID, payload)
+		return
+	}
+
 	// Map event to status
 	status := mapHookEventToStatus(payload)
 
@@ -916,6 +924,61 @@ func mergePiSettle(instanceID string, p hookPayload) {
 	current.PiSettleSessionID = sessionID
 	current.PiSettledAt = time.Now().UnixMilli()
 	writeHookStatusFileLocked(instanceID, current, false, true)
+}
+
+// touchPiRunning renews the time of the "running" record a pi run's turn_start
+// wrote, for the extension's tool_heartbeat. Without it a tool call that runs
+// longer than the hook window (hookFastPathWindow) leaves the record stale, and
+// the session reads as waiting while it works.
+//
+// It renews and nothing else: status, event, turn_seq and the run's identity stay
+// as they were, and no events-log line is written. It acts only on a "running"
+// record of the same run (and session, when both name one). A heartbeat that
+// lands after the turn's turn_end, after another run began, or with no record at
+// all finds nothing to renew, so it can never turn a finished turn back into
+// running. A pi that died stops sending heartbeats, so its record still ages out.
+func touchPiRunning(instanceID string, p hookPayload) {
+	runID := strings.TrimSpace(rawString(p.RunID))
+	if runID == "" {
+		return
+	}
+	hooksDir := getHooksDir()
+	// The status lock is held from the read through the write, as mergePiSettle
+	// does: a turn_end that lands in between would be overwritten by this copy.
+	lock, err := os.OpenFile(filepath.Join(hooksDir, filepath.Base(instanceID)+".lock"), os.O_RDWR, 0600)
+	if err != nil {
+		return // no lock file: no status was ever written
+	}
+	defer closeChecked(lock)
+	if err := lockHookStatus(lock, false); err != nil {
+		return
+	}
+	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
+
+	filePath := filepath.Join(hooksDir, filepath.Base(instanceID)+".json")
+	data, err := readHookFileBounded(filePath)
+	if err != nil {
+		return
+	}
+	var current hookStatusFile
+	if json.Unmarshal(data, &current) != nil || current.Status != "running" || current.PiRunID != runID {
+		return
+	}
+	if sessionID := strings.TrimSpace(p.SessionID); sessionID != "" && current.SessionID != "" && current.SessionID != sessionID {
+		return
+	}
+	current.Timestamp = time.Now().Unix()
+	jsonData, err := json.Marshal(current)
+	if err != nil {
+		return
+	}
+	if err := atomicHookWrite(filePath, jsonData); err != nil {
+		hookHandlerLog.Warn("hook_status_write_failed",
+			slog.String("path", filePath),
+			slog.String("instance", instanceID),
+			slog.String("error", err.Error()),
+		)
+	}
 }
 
 // piOrphanRunsMax bounds the list: a fifth unsettled run drops the oldest.
