@@ -618,6 +618,15 @@ func TestRowsFollowDevinSkipsWalkOnSameHead(t *testing.T) {
 	status := func() *LiveStatus { return &LiveStatus{Running: true} }
 	extra := func() []RowFrame { ticks.Add(1); return nil }
 	go func() { done <- FollowRows(ctx, src, after, 5*time.Millisecond, status, extra, c.emit) }()
+	// Registered after the hook restore, so it runs first: the follow has
+	// returned before the hook is put back, even when a wait below fails.
+	var stopErr error
+	var stopOnce sync.Once
+	stop := func() error {
+		stopOnce.Do(func() { cancel(); stopErr = <-done })
+		return stopErr
+	}
+	t.Cleanup(func() { _ = stop() })
 	waitFor(t, "idle polls", func() bool { return ticks.Load() >= 10 })
 	if n := walks.Load(); n != 1 {
 		t.Errorf("chain walks over %d idle polls = %d, want 1", ticks.Load(), n)
@@ -628,8 +637,7 @@ func TestRowsFollowDevinSkipsWalkOnSameHead(t *testing.T) {
 		_, ok := rowByID(rows, "call_new")
 		return ok
 	})
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
+	if err := stop(); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if n := walks.Load(); n != 2 {
@@ -667,5 +675,41 @@ func TestDevinResultRowError(t *testing.T) {
 				t.Fatalf("is_error = %v, want %v", row.IsError, tc.want)
 			}
 		})
+	}
+}
+
+// TestRowsDevinSinceKeepsCursorOnBatchError: when a later batch fails after
+// an earlier one was read, since returns the cursor it was given, so the
+// next poll reads the dropped rows again instead of skipping them.
+func TestRowsDevinSinceKeepsCursorOnBatchError(t *testing.T) {
+	src := devinStore(t)
+	start, err := devinCursor(src, readDevin(t, src, RowsOptions{}).ThroughCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := int64(13)
+	for i := int64(0); i < devinBatch; i++ {
+		node := 100 + i
+		addDevinNode(t, src, node, parent, fmt.Sprintf(`{"message_id":"fill-%d","role":"user","content":"filler %d","metadata":{"is_user_input":true}}`, i, i))
+		parent = node
+	}
+	addDevinNode(t, src, 999, parent, `{"message_id": not json`)
+	r, err := openDevinReader(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	ctx := context.Background()
+	chain, err := r.chain(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := int64(-1)
+	frames, next, err := r.since(ctx, chain, start, &checked)
+	if err == nil {
+		t.Fatalf("since read past an undecodable node: %d frames", len(frames))
+	}
+	if !reflect.DeepEqual(next, start) {
+		t.Fatalf("cursor after a failed batch = %+v, want the input %+v", next, start)
 	}
 }

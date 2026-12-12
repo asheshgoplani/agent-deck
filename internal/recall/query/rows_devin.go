@@ -481,11 +481,14 @@ func (r *devinReader) since(ctx context.Context, chain []int64, c rowsCursor, ch
 			return nil, c, err
 		}
 	}
+	// A batch that fails after earlier ones were read drops their frames,
+	// so the error returns c unchanged and the next poll reads them again.
 	from, skip := c.resumeAt()
+	next = c
 	err = r.eachDevinNode(ctx, chain, from, skip, func(n devinNode, nf []RowFrame, _ int) bool {
-		c.O, c.A, c.F = int64(n.pos), n.msgID, 0
+		next.O, next.A, next.F = int64(n.pos), n.msgID, 0
 		if len(nf) > 0 {
-			nf[len(nf)-1].Cursor = encodeRowsCursor(c)
+			nf[len(nf)-1].Cursor = encodeRowsCursor(next)
 		}
 		frames = append(frames, nf...)
 		return true
@@ -493,10 +496,10 @@ func (r *devinReader) since(ctx context.Context, chain []int64, c rowsCursor, ch
 	if err != nil {
 		return nil, c, err
 	}
-	if c.O > 0 {
-		*checked = chain[c.O-1]
+	if next.O > 0 {
+		*checked = chain[next.O-1]
 	}
-	return frames, c, nil
+	return frames, next, nil
 }
 
 // followDevinRows is FollowRows for a Devin session: it polls the store's
