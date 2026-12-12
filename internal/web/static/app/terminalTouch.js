@@ -15,6 +15,10 @@
 // tap, not a drag.
 export const TAP_SLOP_PX = 10
 
+// A stationary press held longer than this is a long press (resting thumb or
+// selection gesture), not a tap, so it must not open the keyboard.
+export const TAP_MAX_DURATION_MS = 500
+
 // How long after a tap its synthesized mousedown may still arrive.
 const TAP_MOUSEDOWN_WINDOW_MS = 1000
 
@@ -30,6 +34,7 @@ export function installTerminalTouch(container, xtermEl, { focus, isReadOnly = (
   let tapCandidate = false // still a tap: one finger, no travel past the slop
   let startX = 0
   let startY = 0
+  let startTime = 0
   let lastY = 0
   let tapFocusedAt = -Infinity
 
@@ -46,11 +51,24 @@ export function installTerminalTouch(container, xtermEl, { focus, isReadOnly = (
     tapCandidate = true
     startX = touches[0].clientX
     startY = lastY = touches[0].clientY
+    startTime = Date.now()
+  }
+
+  function onDocTouchStart(event) {
+    if (event.touches && event.touches.length > 1) {
+      scrolling = false
+      tapCandidate = false
+    }
   }
 
   function onTouchMove(event) {
     const touches = event.touches
-    if (!scrolling || !touches || touches.length !== 1) return
+    if (!touches || touches.length !== 1) {
+      scrolling = false
+      tapCandidate = false
+      return
+    }
+    if (!scrolling) return
     event.preventDefault()
     const x = touches[0].clientX
     const y = touches[0].clientY
@@ -70,7 +88,13 @@ export function installTerminalTouch(container, xtermEl, { focus, isReadOnly = (
   function onTouchEnd(event) {
     const remaining = event.touches ? event.touches.length : 0
     if (remaining > 0) return // wait for the last finger
-    const wasTap = tapCandidate
+    let wasTap = tapCandidate && (Date.now() - startTime <= TAP_MAX_DURATION_MS)
+    if (wasTap && event.changedTouches && event.changedTouches.length > 0) {
+      const end = event.changedTouches[0]
+      if (Math.abs(end.clientX - startX) > TAP_SLOP_PX || Math.abs(end.clientY - startY) > TAP_SLOP_PX) {
+        wasTap = false
+      }
+    }
     scrolling = false
     tapCandidate = false
     if (wasTap && !isReadOnly()) {
@@ -100,4 +124,7 @@ export function installTerminalTouch(container, xtermEl, { focus, isReadOnly = (
   container.addEventListener('touchend', onTouchEnd, opts(true))
   container.addEventListener('touchcancel', onTouchCancel, opts(true))
   container.addEventListener('mousedown', onMouseDown, opts(false))
+  if (container.ownerDocument) {
+    container.ownerDocument.addEventListener('touchstart', onDocTouchStart, opts(true))
+  }
 }

@@ -12,16 +12,19 @@ import { describe, it, expect, vi } from 'vitest'
 const modulePath = '../../../internal/web/static/app/terminalTouch.js'
 
 // jsdom has no usable Touch constructor; the handlers only read
-// touches[i].clientX/clientY and touches.length.
-function touch(type, el, points) {
+// touches[i].clientX/clientY, changedTouches[i].clientX/clientY, and length.
+function touch(type, el, points, changedPoints) {
   const event = new Event(type, { bubbles: true, cancelable: true })
   Object.defineProperty(event, 'touches', { value: points.map(([x, y]) => ({ clientX: x, clientY: y })) })
+  if (changedPoints) {
+    Object.defineProperty(event, 'changedTouches', { value: changedPoints.map(([x, y]) => ({ clientX: x, clientY: y })) })
+  }
   el.dispatchEvent(event)
   return event
 }
 
 async function setup({ readOnly = false } = {}) {
-  const { installTerminalTouch, TAP_SLOP_PX } = await import(modulePath)
+  const { installTerminalTouch, TAP_SLOP_PX, TAP_MAX_DURATION_MS } = await import(modulePath)
   const container = document.createElement('div')
   const xtermEl = document.createElement('div')
   container.appendChild(xtermEl)
@@ -30,7 +33,7 @@ async function setup({ readOnly = false } = {}) {
   xtermEl.addEventListener('wheel', wheel)
   const controller = new AbortController()
   installTerminalTouch(container, xtermEl, { focus, isReadOnly: () => readOnly, controller })
-  return { container, xtermEl, focus, wheel, controller, TAP_SLOP_PX }
+  return { container, xtermEl, focus, wheel, controller, TAP_SLOP_PX, TAP_MAX_DURATION_MS }
 }
 
 describe('installTerminalTouch', () => {
@@ -99,6 +102,44 @@ describe('installTerminalTouch', () => {
     controller.abort()
     touch('touchstart', xtermEl, [[100, 100]])
     touch('touchend', xtermEl, [])
+    expect(focus).not.toHaveBeenCalled()
+  })
+
+  it('does not focus on a long press past TAP_MAX_DURATION_MS', async () => {
+    vi.useFakeTimers()
+    try {
+      const { xtermEl, focus, TAP_MAX_DURATION_MS } = await setup()
+      expect(TAP_MAX_DURATION_MS).toBeGreaterThan(0)
+      touch('touchstart', xtermEl, [[100, 100]])
+      vi.advanceTimersByTime(TAP_MAX_DURATION_MS + 50)
+      touch('touchend', xtermEl, [])
+      expect(focus).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not focus when a second finger lands outside the container', async () => {
+    const { container, xtermEl, focus } = await setup()
+    document.body.appendChild(container)
+    const outside = document.createElement('div')
+    document.body.appendChild(outside)
+    try {
+      touch('touchstart', xtermEl, [[100, 100]])
+      touch('touchstart', outside, [[100, 100], [300, 300]])
+      touch('touchend', outside, [[100, 100]])
+      touch('touchend', xtermEl, [])
+      expect(focus).not.toHaveBeenCalled()
+    } finally {
+      container.remove()
+      outside.remove()
+    }
+  })
+
+  it('does not focus when touchend changedTouches moved past TAP_SLOP_PX without touchmove', async () => {
+    const { xtermEl, focus, TAP_SLOP_PX } = await setup()
+    touch('touchstart', xtermEl, [[100, 100]])
+    touch('touchend', xtermEl, [], [[100 + TAP_SLOP_PX + 20, 100]])
     expect(focus).not.toHaveBeenCalled()
   })
 })

@@ -162,6 +162,110 @@ func actionablePriority(s Status) int {
 	return 5
 }
 
+// GroupSort* are the within-group sort modes, stored as strings because they
+// come from the `group_sort` config key and from ui_state. `creation` keeps the
+// stored Order (the K/J manual order) and is the default; every other mode
+// recomputes the order on every Flatten, so switching modes is live.
+const (
+	GroupSortCreation     = "creation"
+	GroupSortAttention    = "attention"
+	GroupSortStarted      = "started"
+	GroupSortAlphabetical = "alphabetical"
+	GroupSortActionable   = "actionable"
+)
+
+// GroupSortCycleOrder is the order the TUI's sort key steps through: manual,
+// then the modes that need the user's attention, then the neutral ones.
+var GroupSortCycleOrder = []string{
+	GroupSortCreation,
+	GroupSortAttention,
+	GroupSortStarted,
+	GroupSortAlphabetical,
+	GroupSortActionable,
+}
+
+// NormalizeGroupSortMode maps any value to a supported mode. Anything
+// unrecognized (including "") becomes `creation`, so a typo never silently
+// reorders a list.
+func NormalizeGroupSortMode(mode string) string {
+	switch mode {
+	case GroupSortAttention, GroupSortStarted, GroupSortAlphabetical, GroupSortActionable:
+		return mode
+	}
+	return GroupSortCreation
+}
+
+// NextGroupSortMode returns the mode after mode in the cycle order. An
+// unknown mode restarts the cycle at its second entry, since the caller is
+// asking "what comes next" and `creation` is implicit there.
+func NextGroupSortMode(mode string) string {
+	mode = NormalizeGroupSortMode(mode)
+	for i, m := range GroupSortCycleOrder {
+		if m == mode {
+			return GroupSortCycleOrder[(i+1)%len(GroupSortCycleOrder)]
+		}
+	}
+	return GroupSortCycleOrder[1]
+}
+
+// GroupSortModeLabel is the short label shown in the filter bar. It names what
+// the rows are ordered by, not the internal mode name.
+func GroupSortModeLabel(mode string) string {
+	switch NormalizeGroupSortMode(mode) {
+	case GroupSortAttention:
+		return "longest waiting"
+	case GroupSortStarted:
+		return "newest started"
+	case GroupSortAlphabetical:
+		return "name"
+	case GroupSortActionable:
+		return "status"
+	}
+	return "manual"
+}
+
+// attentionSince returns the instant a session started waiting for the user's
+// attention: its last real activity, whether it is waiting or idle.
+//
+// It deliberately does NOT read the tmux tracker's waitingSince stamp.
+// ResetAcknowledged overwrites that stamp with "now" on every unacknowledged
+// status refresh (internal/session/instance.go's Codex waiting path), so it
+// cannot order waits — a four-hour wait refreshed after a two-hour one would
+// sort below it. Last activity is fixed for the whole wait: attaching does not
+// move it (see DisplayLastActivityTime), and it is the moment the turn that
+// left the session waiting finished.
+func attentionSince(inst *Instance) time.Time {
+	return inst.DisplayLastActivityTime()
+}
+
+// attentionPriority is the attention-mode tier: what is blocking the user
+// first, then what has gone quiet, then what is busy, then what is parked.
+//
+//	0  error                    (something broke, look at me)
+//	1  waiting                  (model done, waiting on the user)
+//	2  idle, queued, ""         (finished, nothing running)
+//	3  running, starting        (busy — nothing to do but wait)
+//	4  stopped                  (user-parked)
+//
+// Within a tier the OLDEST attention time sorts first, so a session waiting
+// four hours outranks one waiting two. Unknown statuses fall after every
+// known tier.
+func attentionPriority(s Status) int {
+	switch s {
+	case StatusError:
+		return 0
+	case StatusWaiting:
+		return 1
+	case StatusIdle, StatusQueued, "":
+		return 2
+	case StatusRunning, StatusStarting:
+		return 3
+	case StatusStopped:
+		return 4
+	}
+	return 5
+}
+
 // pinZone maps a session to its outermost sort band (pin-sessions feature).
 // Lower bands surface higher in the group's list.
 //
@@ -225,6 +329,9 @@ func stablePinPartition(insts []*Instance) {
 //     the most recently actionable sessions surface first.
 //   - "alphabetical" (issue #2451): title A→Z, case-insensitive, before Order,
 //     so sessions with equal titles (ignoring case) keep their creation order.
+//   - "attention": error/waiting/idle tiers first, longest-since first inside
+//     each tier, so the session that has waited longest surfaces on top.
+//   - "started": CreatedAt descending (newest session first).
 //
 // Pin-top and pin-bottom bands are always ordered by Order alone (fully fixed
 // — status and recency are ignored, so K/J reordering still works inside a
@@ -240,12 +347,32 @@ func stablePinPartition(insts []*Instance) {
 //     TestSessionOrderMigration)
 func SortInstancesByActionable(insts []*Instance) {
 	mode := currentGroupSortMode()
+	// Snapshot the status of every row once, under each instance's lock: the
+	// background status worker writes Status concurrently (the -race suite
+	// covers it), and a key read per comparison could also change mid-sort and
+	// make the comparator inconsistent. Only the status-ranked modes read it.
+	var statusOf map[*Instance]Status
+	if mode == GroupSortActionable || mode == GroupSortAttention {
+		statusOf = make(map[*Instance]Status, len(insts))
+		for _, inst := range insts {
+			statusOf[inst] = inst.GetStatusThreadSafe()
+		}
+	}
 	// Fold each title once rather than on every comparison.
 	var foldedTitle map[*Instance]string
-	if mode == "alphabetical" {
+	if mode == GroupSortAlphabetical {
 		foldedTitle = make(map[*Instance]string, len(insts))
 		for _, inst := range insts {
 			foldedTitle[inst] = strings.ToLower(inst.Title)
+		}
+	}
+	// Read each attention stamp once too: DisplayLastActivityTime touches the
+	// tmux tracker, which is far too much work per comparison.
+	var attentionAt map[*Instance]time.Time
+	if mode == GroupSortAttention {
+		attentionAt = make(map[*Instance]time.Time, len(insts))
+		for _, inst := range insts {
+			attentionAt[inst] = attentionSince(inst)
 		}
 	}
 	sort.SliceStable(insts, func(i, j int) bool {
@@ -266,19 +393,40 @@ func SortInstancesByActionable(insts []*Instance) {
 		// title does; in creation mode (default) Order alone decides, so
 		// sessions keep their creation order (or K/J manual order).
 		switch mode {
-		case "alphabetical":
+		case GroupSortAlphabetical:
 			ti, tj := foldedTitle[insts[i]], foldedTitle[insts[j]]
 			if ti != tj {
 				return ti < tj
 			}
-		case "actionable":
-			pi, pj := actionablePriority(insts[i].Status), actionablePriority(insts[j].Status)
+		case GroupSortActionable:
+			pi, pj := actionablePriority(statusOf[insts[i]]), actionablePriority(statusOf[insts[j]])
 			if pi != pj {
 				return pi < pj
 			}
 			ai, aj := insts[i].GetLastAccessedAtThreadSafe(), insts[j].GetLastAccessedAtThreadSafe()
 			if !ai.Equal(aj) {
 				return ai.After(aj)
+			}
+		case GroupSortAttention:
+			pi, pj := attentionPriority(statusOf[insts[i]]), attentionPriority(statusOf[insts[j]])
+			if pi != pj {
+				return pi < pj
+			}
+			// Only the tiers that are *waiting on the user* rank on a clock.
+			// A running session is not waiting for anything, and its activity
+			// timestamp advances on every repaint: ranking it on that made the
+			// busiest rows the ones that kept moving. They hold their stored
+			// Order instead. (3 = running/starting, 5 = unknown.)
+			if pi != 3 && pi != 5 {
+				ai, aj := attentionAt[insts[i]], attentionAt[insts[j]]
+				if !ai.Equal(aj) {
+					return ai.Before(aj) // oldest attention time first
+				}
+			}
+		case GroupSortStarted:
+			ci, cj := insts[i].CreatedAt, insts[j].CreatedAt
+			if !ci.Equal(cj) {
+				return ci.After(cj) // newest start first
 			}
 		}
 		return insts[i].Order < insts[j].Order
@@ -292,13 +440,10 @@ func SortInstancesByActionable(insts []*Instance) {
 // until SetGroupSortMode is first called.
 var groupSortMode atomic.Value // holds string
 
-// SetGroupSortMode updates the cached within-group sort mode. Any value other
-// than "actionable" or "alphabetical" normalizes to "creation".
+// SetGroupSortMode updates the cached within-group sort mode. Any value that is
+// not a supported mode (see NormalizeGroupSortMode) becomes "creation".
 func SetGroupSortMode(mode string) {
-	if mode != "actionable" && mode != "alphabetical" {
-		mode = "creation"
-	}
-	groupSortMode.Store(mode)
+	groupSortMode.Store(NormalizeGroupSortMode(mode))
 }
 
 // currentGroupSortMode returns the cached mode, defaulting to "creation" when
@@ -307,7 +452,175 @@ func currentGroupSortMode() string {
 	if v, ok := groupSortMode.Load().(string); ok && v != "" {
 		return v
 	}
-	return "creation"
+	return GroupSortCreation
+}
+
+// CurrentGroupSortMode is the exported view of the active within-group sort
+// mode, for the UI layer (the sort key's label and the remote row builder).
+func CurrentGroupSortMode() string {
+	return currentGroupSortMode()
+}
+
+// sortByStoredOrder puts a group's sessions in their persisted order: the pin
+// bands (maestro, pin-top, normal, pin-bottom) and then Order within a band.
+//
+// It is what the tree itself holds — the manual (K/J) arrangement, never a
+// view-mode order. The pin bands are part of that stored order, not of the
+// view: SessionPosition (what `session show` reports and `session set order`
+// consumes) counts positions in it, and storage writes sessions in it, so a
+// pinned row belongs at the top of the slice even before Flatten draws it.
+func sortByStoredOrder(insts []*Instance) {
+	sort.SliceStable(insts, func(i, j int) bool {
+		zi, zj := pinZone(insts[i]), pinZone(insts[j])
+		if zi != zj {
+			return zi < zj
+		}
+		return insts[i].Order < insts[j].Order
+	})
+}
+
+// SortRefreshInterval is how long a group's computed display order is held
+// before the sort runs again. Rows can move at most once per interval, so the
+// list stays readable while a session works; instant reordering is not
+// required. Structural changes are not delayed: the mode, the stored Order, a
+// pin, a title or a creation time changing recomputes at once, so a new
+// session, a rename, a pin edit and a K/J move all show immediately. Set it to
+// 0 to re-sort on every call.
+var SortRefreshInterval = 30 * time.Second
+
+type groupDisplayOrder struct {
+	// signature covers everything except the volatile clock (status and last
+	// activity): the mode, and each row's id, Order, pin, title and creation
+	// time. A change in any of them must re-sort at once.
+	signature string
+	at        time.Time
+	ids       []string
+}
+
+// Key by stable group identity so a tree reload or a new web snapshot can
+// reuse the order. The cache holds IDs only, never pointers into an old tree.
+type displayGroupKey struct {
+	profile, remote, path string
+	// Active-on-top can split one remote group into two disjoint buckets.
+	bucket string
+}
+
+var displayOrderHold = struct {
+	sync.Mutex
+	byGroup map[displayGroupKey]groupDisplayOrder
+}{byGroup: make(map[displayGroupKey]groupDisplayOrder)}
+
+const displayOrderHoldLimit = 1024
+
+func heldDisplayIDs(key displayGroupKey, signature string, now time.Time) []string {
+	displayOrderHold.Lock()
+	defer displayOrderHold.Unlock()
+	held, ok := displayOrderHold.byGroup[key]
+	if ok && held.signature == signature && now.Sub(held.at) < SortRefreshInterval {
+		return held.ids
+	}
+	return nil
+}
+
+func rememberDisplayIDs(key displayGroupKey, signature string, now time.Time, ids []string) {
+	displayOrderHold.Lock()
+	defer displayOrderHold.Unlock()
+	if _, ok := displayOrderHold.byGroup[key]; !ok && len(displayOrderHold.byGroup) >= displayOrderHoldLimit {
+		for k, held := range displayOrderHold.byGroup {
+			if now.Sub(held.at) >= SortRefreshInterval {
+				delete(displayOrderHold.byGroup, k)
+			}
+		}
+		if len(displayOrderHold.byGroup) >= displayOrderHoldLimit {
+			return
+		}
+	}
+	displayOrderHold.byGroup[key] = groupDisplayOrder{signature: signature, at: now, ids: ids}
+}
+
+// displaySignature is the cheap "did anything structural change" key for one
+// group. It deliberately excludes Status and last activity: those are the
+// clocks the hold exists to stop chasing.
+func displaySignature(group *Group, mode string) string {
+	var b strings.Builder
+	b.Grow(len(group.Sessions)*40 + len(mode))
+	b.WriteString(mode)
+	for _, s := range group.Sessions {
+		// Title is folded the way the alphabetical mode compares it, so a
+		// case-only rename does not force a re-sort.
+		fmt.Fprintf(&b, "|%q:%d:%q:%q:%d", s.ID, s.Order, s.Pin, strings.ToLower(s.Title), s.CreatedAt.UnixNano())
+	}
+	return b.String()
+}
+
+// sessionsByID returns insts ordered as ids says, and false when the two do not
+// describe the same set (a row was added or removed, so the caller re-sorts).
+func sessionsByID(insts []*Instance, ids []string) ([]*Instance, bool) {
+	if len(ids) != len(insts) {
+		return nil, false
+	}
+	byID := make(map[string]*Instance, len(insts))
+	for _, inst := range insts {
+		if _, dup := byID[inst.ID]; dup {
+			return nil, false
+		}
+		byID[inst.ID] = inst
+	}
+	ordered := make([]*Instance, 0, len(ids))
+	for _, id := range ids {
+		inst, ok := byID[id]
+		if !ok {
+			return nil, false
+		}
+		ordered = append(ordered, inst)
+	}
+	return ordered, true
+}
+
+// DisplaySessions is the API the flat sidebar and other display consumers use:
+// the group's sessions in the active sort mode's order, as a copy. The tree
+// itself keeps stored Order.
+func DisplaySessions(group *Group) []*Instance {
+	if group == nil {
+		return nil
+	}
+	return orderedForDisplay(group)
+}
+
+// orderedForDisplay returns the group's sessions in the active sort mode's
+// display order, held for SortRefreshInterval (see there).
+//
+// Flatten calls it on every render instead of relying on the load-time sort:
+// that is what makes a mode switch (and a newly created session) take effect
+// immediately without a reload. The result is a copy — group.Sessions keeps the
+// stored Order, so `creation` mode and the K/J manual reorder are never
+// disturbed by a temporary view sort.
+func orderedForDisplay(group *Group) []*Instance {
+	insts := group.Sessions
+	if len(insts) < 2 {
+		return insts
+	}
+	mode := currentGroupSortMode()
+	signature := displaySignature(group, mode)
+	now := time.Now()
+
+	key := displayGroupKey{profile: insts[0].storageProfile, path: group.Path}
+	if ids := heldDisplayIDs(key, signature, now); ids != nil {
+		if ordered, ok := sessionsByID(insts, ids); ok {
+			return ordered
+		}
+	}
+
+	ordered := make([]*Instance, len(insts))
+	copy(ordered, insts)
+	SortInstancesByActionable(ordered)
+	ids := make([]string, len(ordered))
+	for i, inst := range ordered {
+		ids[i] = inst.ID
+	}
+
+	rememberDisplayIDs(key, signature, now, ids)
+	return ordered
 }
 
 // nextOrder returns the Order that puts a new session last among sessions:
@@ -379,12 +692,14 @@ func NewGroupTree(instances []*Instance) *GroupTree {
 		group.Sessions = append(group.Sessions, inst)
 	}
 
-	// Sort sessions within each group by actionability (issue #857).
-	// Persisted Order is preserved as the stable tie-breaker, so
-	// instances without a Status set behave identically to the prior
-	// Order-only sort.
+	// Put each group's sessions in their persisted Order (the K/J arrangement)
+	// and leave them there. The active sort mode is applied to a COPY per
+	// render (orderedForDisplay, used by flatten), because the move functions
+	// (MoveSessionUp/Down) swap by slice position and renumber Order from it:
+	// a mode-sorted group.Sessions would make K/J move the wrong row and
+	// rewrite the manual order the user never saw.
 	for _, group := range tree.Groups {
-		SortInstancesByActionable(group.Sessions)
+		sortByStoredOrder(group.Sessions)
 	}
 
 	// Sort groups alphabetically and assign order
@@ -453,12 +768,14 @@ func NewGroupTreeWithGroups(instances []*Instance, storedGroups []*GroupData) *G
 		group.Sessions = append(group.Sessions, inst)
 	}
 
-	// Sort sessions within each group by actionability (issue #857).
-	// Persisted Order is preserved as the stable tie-breaker, so
-	// instances without a Status set behave identically to the prior
-	// Order-only sort.
+	// Put each group's sessions in their persisted Order (the K/J arrangement)
+	// and leave them there. The active sort mode is applied to a COPY per
+	// render (orderedForDisplay, used by flatten), because the move functions
+	// (MoveSessionUp/Down) swap by slice position and renumber Order from it:
+	// a mode-sorted group.Sessions would make K/J move the wrong row and
+	// rewrite the manual order the user never saw.
 	for _, group := range tree.Groups {
-		SortInstancesByActionable(group.Sessions)
+		sortByStoredOrder(group.Sessions)
 	}
 
 	// Rebuild group list maintaining stored order
@@ -741,6 +1058,11 @@ func (t *GroupTree) flatten(foldedParents map[string]bool) []Item {
 
 		// Add sessions if expanded
 		if group.Expanded {
+			// Display order for the active sort mode, applied live (see
+			// orderedForDisplay). In the default `creation` mode this is the
+			// stored Order and changes nothing.
+			ordered := orderedForDisplay(group)
+
 			// Separate top-level rows from nested sub-sessions. A sub-session
 			// nests only when its parent is a top-level row of this group
 			// (rendersNested); otherwise it is drawn as a top-level row at its
@@ -748,9 +1070,9 @@ func (t *GroupTree) flatten(foldedParents map[string]bool) []Item {
 			// predicate, reorder it among the other top-level rows (#2995).
 			parentSessions := []*Instance{}
 			subSessionsByParent := make(map[string][]*Instance) // parentID -> sub-sessions
-			topLevel := topLevelSessionsByID(group.Sessions)
+			topLevel := topLevelSessionsByID(ordered)
 
-			for _, sess := range group.Sessions {
+			for _, sess := range ordered {
 				if rendersNested(sess, topLevel) {
 					subSessionsByParent[sess.ParentSessionID] = append(subSessionsByParent[sess.ParentSessionID], sess)
 				} else {
@@ -983,6 +1305,13 @@ func sameMoveTier(a, b *Instance, topLevel map[string]*Instance) bool {
 	if !SameArchivePartition(a, b) {
 		return false
 	}
+	// Pin bands are display bands: with stored [A, P(pin-top), B] the list
+	// draws [P, A, B], so B's previous visible peer is A, not P. Without this
+	// a K/J move swapped across a band and Flatten put the pin back, making
+	// the key look inert.
+	if pinZone(a) != pinZone(b) {
+		return false
+	}
 	aNested, bNested := rendersNested(a, topLevel), rendersNested(b, topLevel)
 	if aNested != bNested {
 		return false
@@ -1068,7 +1397,7 @@ func (t *GroupTree) MoveSessionDown(inst *Instance) {
 
 	topLevel := topLevelSessionsByID(group.Sessions)
 	nested := rendersNested(inst, topLevel)
-	currentIdx, nextSiblingIdx := -1, -1
+	currentIdx, nextSiblingIdx, parentIdx := -1, -1, -1
 	for i, s := range group.Sessions {
 		if s.ID == inst.ID {
 			currentIdx = i
@@ -1076,6 +1405,9 @@ func (t *GroupTree) MoveSessionDown(inst *Instance) {
 		}
 		if currentIdx >= 0 && sameMoveTier(s, inst, topLevel) && nextSiblingIdx < 0 {
 			nextSiblingIdx = i
+		}
+		if nested && s.ID == inst.ParentSessionID {
+			parentIdx = i
 		}
 	}
 	if currentIdx < 0 {
@@ -1086,12 +1418,26 @@ func (t *GroupTree) MoveSessionDown(inst *Instance) {
 	case nextSiblingIdx >= 0:
 		group.Sessions[currentIdx], group.Sessions[nextSiblingIdx] = group.Sessions[nextSiblingIdx], group.Sessions[currentIdx]
 	case nested:
-		// Promote sub-session to top-level. The slice entry already sits
-		// after the parent's other children, so just clearing the parent
-		// pointer is enough — the renderer will place it as a top-level
-		// peer immediately after the parent's block.
+		// Promote sub-session to top-level and place it right after the
+		// parent's contiguous children block so an interleaved orphan or
+		// top-level peer between parent and child is not skipped over.
+		parentID := inst.ParentSessionID
 		inst.ClearParent()
 		inst.ClearReportsTo() // issue #3165: a moved session reports to its new place
+		if parentIdx >= 0 {
+			s := group.Sessions[currentIdx]
+			group.Sessions = append(group.Sessions[:currentIdx], group.Sessions[currentIdx+1:]...)
+			if parentIdx > currentIdx {
+				parentIdx--
+			}
+			insertIdx := parentIdx + 1
+			for insertIdx < len(group.Sessions) &&
+				group.Sessions[insertIdx].ParentSessionID == parentID &&
+				rendersNested(group.Sessions[insertIdx], topLevel) {
+				insertIdx++
+			}
+			group.Sessions = append(group.Sessions[:insertIdx], append([]*Instance{s}, group.Sessions[insertIdx:]...)...)
+		}
 	default:
 		return
 	}
@@ -1144,21 +1490,40 @@ func (t *GroupTree) DemoteSession(inst *Instance) {
 		}
 	}
 
-	currentIdx, prevTopIdx := -1, -1
+	// The new parent is the row drawn ABOVE this one, not the row stored above
+	// it: pins (and, were a mode ever active here, the mode) can separate the
+	// two. Demote runs in manual mode only (the UI refuses it while sorted), so
+	// the display order is the pin-partitioned stored order.
+	var parent *Instance
+	for _, s := range orderedForDisplay(group) {
+		if s.ID == inst.ID {
+			break
+		}
+		if s.ParentSessionID == "" && SameArchivePartition(s, inst) {
+			parent = s
+		}
+	}
+	if parent == nil {
+		return
+	}
+
+	currentIdx := -1
 	for i, s := range group.Sessions {
 		if s.ID == inst.ID {
 			currentIdx = i
 			break
 		}
-		if s.ParentSessionID == "" && SameArchivePartition(s, inst) {
+	}
+	prevTopIdx := -1
+	for i, s := range group.Sessions {
+		if s.ID == parent.ID {
 			prevTopIdx = i
+			break
 		}
 	}
 	if currentIdx < 0 || prevTopIdx < 0 {
 		return
 	}
-
-	parent := group.Sessions[prevTopIdx]
 	inst.SetParentWithPath(parent.ID, parent.ProjectPath)
 	inst.ClearReportsTo() // issue #3165: the new parent receives its records
 

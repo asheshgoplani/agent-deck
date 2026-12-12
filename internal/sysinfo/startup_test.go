@@ -80,3 +80,30 @@ func TestCollectNetworkDarwin_TimesOut(t *testing.T) {
 		t.Fatalf("collectNetworkDarwin took %s; expected it to be bounded by the ~2s context timeout", elapsed)
 	}
 }
+
+func TestCollectorWaitInitial_UnstartedReturnsImmediately(t *testing.T) {
+	c := NewCollector(30, nil)
+	defer c.Stop()
+
+	start := time.Now()
+	if c.WaitInitial(2 * time.Second) {
+		t.Fatal("WaitInitial returned true before Start was called")
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("WaitInitial blocked %s on an unstarted collector", elapsed)
+	}
+}
+
+func TestCollectorWaitInitial_PopulatesFastStatsPromptly(t *testing.T) {
+	c := NewCollector(30, nil)
+	defer c.Stop()
+	c.Start()
+
+	if !c.WaitInitial(2 * time.Second) {
+		t.Fatal("WaitInitial timed out waiting for initial fast local stats")
+	}
+	got := c.Get()
+	if !got.CPU.Available && !got.Memory.Available && !got.Disk.Available && !got.Load.Available {
+		t.Fatalf("expected at least one fast local stat to be available after WaitInitial, got %+v", got)
+	}
+}

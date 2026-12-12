@@ -221,6 +221,23 @@ func TestWebPhoneView(t *testing.T) {
 	}
 }
 
+func TestWebChatSend(t *testing.T) {
+	for _, tc := range []struct {
+		doc  string
+		want bool
+	}{
+		{"[web]\nallowed_hosts = []\n", false},
+		{"[web]\nchat_send = false\n", false},
+		{"[web]\nchat_send = true\n", true},
+		{"[web]\nmutations_enabled = true\n", false},
+	} {
+		withTempHomeAndConfig(t, tc.doc)
+		if got := GetWebChatSend(); got != tc.want {
+			t.Errorf("GetWebChatSend() with %q = %v, want %v", tc.doc, got, tc.want)
+		}
+	}
+}
+
 // --- [web] osc52_clipboard (WUI-1) ------------------------------------------
 
 func TestWebOSC52Clipboard_DefaultsToGesture(t *testing.T) {

@@ -1,13 +1,12 @@
 package session
 
 import (
-	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"github.com/asheshgoplani/agent-deck/internal/devinstore"
 )
 
 // Devin session discovery.
@@ -25,9 +24,11 @@ import (
 //	last_activity_at   INTEGER   -- unix seconds
 //	title              TEXT
 //
-// The store is opened read-only (mode=ro&query_only) with a short busy
-// timeout: the pane's own devin process holds the writer side and a resume
-// scan must never block it, nor write into the tool's database.
+// The store is opened through devinstore.Open: read-only (mode=ro&query_only)
+// with a short busy timeout, since the pane's own devin process holds the
+// writer side and a resume scan must never block it, nor write into the
+// tool's database. The conversation rows reader (recall/query) uses the same
+// opener.
 //
 // Readers: id capture after spawn (PostStartSync and the status pass) and
 // devinResumeTarget at restart when no id is recorded. A live local
@@ -106,15 +107,11 @@ func queryDevinSessions(where string, args ...any) []DevinSessionInfo {
 	if dbPath == "" {
 		return nil
 	}
-	if _, err := os.Stat(dbPath); err != nil {
-		return nil
-	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
+	db, err := devinstore.Open(dbPath)
 	if err != nil {
 		return nil
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
 
 	// title is NULL until devin names the conversation, which is exactly
 	// when post-spawn detection runs; scanning NULL into a string would fail

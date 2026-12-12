@@ -15,6 +15,7 @@
     "archived": false,
     "archived_at": "<TIMESTAMP>",
     "last_activity_at": "<TIMESTAMP>",
+    "last_accessed_at": "<TIMESTAMP>",
     "viewers": []
   },
   {
@@ -34,6 +35,7 @@
     "archived_at": "<TIMESTAMP>",
     "resolved_codex_home": "<SANDBOX_HOME>/.codex",
     "last_activity_at": "<TIMESTAMP>",
+    "last_accessed_at": "<TIMESTAMP>",
     "viewers": []
   },
   {
@@ -52,6 +54,7 @@
     "archived": false,
     "archived_at": "<TIMESTAMP>",
     "last_activity_at": "<TIMESTAMP>",
+    "last_accessed_at": "<TIMESTAMP>",
     "viewers": []
   },
   {
@@ -69,6 +72,7 @@
     "archived": false,
     "archived_at": "<TIMESTAMP>",
     "last_activity_at": "<TIMESTAMP>",
+    "last_accessed_at": "<TIMESTAMP>",
     "viewers": []
   },
   {
@@ -86,6 +90,7 @@
     "archived": false,
     "archived_at": "<TIMESTAMP>",
     "last_activity_at": "<TIMESTAMP>",
+    "last_accessed_at": "<TIMESTAMP>",
     "viewers": []
   },
   {
@@ -104,6 +109,7 @@
     "archived_at": "<TIMESTAMP>",
     "resolved_codex_home": "<SANDBOX_HOME>/.codex",
     "last_activity_at": "<TIMESTAMP>",
+    "last_accessed_at": "<TIMESTAMP>",
     "viewers": []
   }
 ]

@@ -101,6 +101,37 @@ func (i *Instance) claudeExtraArgsForCommand() []string {
 	return kept
 }
 
+// dropClaudeSessionSelectors removes every Claude session selector, including
+// a lone --fork-session. A fresh restart has just cleared the conversation id,
+// so stripStaleSessionSelectors would keep these tokens and the new
+// --session-id would be followed by --resume <parent> --fork-session. Ordinary
+// first-start and resume paths do not call this.
+func dropClaudeSessionSelectors(args []string) []string {
+	if len(args) == 0 {
+		return args
+	}
+	kept := make([]string, 0, len(args))
+	for idx := 0; idx < len(args); idx++ {
+		tok := args[idx]
+		if flag, _, ok := strings.Cut(tok, "="); ok && valuedSessionSelector(flag) {
+			continue
+		}
+		switch tok {
+		case "--resume", "-r", "--session-id":
+			if idx+1 < len(args) && !strings.HasPrefix(args[idx+1], "-") {
+				idx++
+			}
+		case "-c", "--continue", "--fork-session":
+		default:
+			kept = append(kept, tok)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
 // healStaleClaudeSelectorExtraArgs removes stale session selectors from the
 // persisted ExtraArgs of a Claude session that already has its own
 // conversation id, so the next save writes the repaired list. reason names

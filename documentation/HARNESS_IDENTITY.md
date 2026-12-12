@@ -61,6 +61,20 @@ The block is written to `<data-dir>/agent-deck/runtime/identity/<session-id>/ide
 `AGENTDECK_*` environment variables and `agent-deck session current --json`
 remain the machine-readable source of truth and always reflect the database.
 
+To append host-wide owner rules to every session's identity block (at both
+`full` and `primer` levels), set `[launch] identity_append_file = "<path>"`
+in `config.toml` (must be an absolute path; leading `~/` is expanded, while
+relative paths and environment variables are skipped with a one-time warning).
+The file is read only from the local host as plain text (control characters
+other than newline and tab are stripped; NUL and invalid UTF-8 rejected),
+capped at 8 KiB (truncated at a UTF-8 boundary with a note), and a missing or
+unreadable file logs a single warning and is skipped without failing the
+launch. On inline-budgeted launches (SSH, Docker sandbox, and local Codex),
+appended text that would exceed the 8 KiB inline budget is trimmed or omitted
+with a clear note and warning so the base identity block is always preserved.
+Turning identity injection off (`inject_identity = false`,
+`context_level = "none"`, or `--no-identity`) disables it as well.
+
 Nothing is ever written into the project directory: no `AGENTS.md`,
 `CLAUDE.md` or `GEMINI.md` is created or edited there.
 

@@ -113,7 +113,7 @@ func (deps Deps) sessionStart(ctx context.Context, in SessionStartIn) (SessionSt
 		return spawnErr
 	})
 	if spawnErr != nil {
-		return SessionStartOut{}, d.failSpawn("start", inst, spawnErr)
+		return SessionStartOut{}, d.failSpawn("start", inst, err)
 	}
 	if err != nil {
 		return SessionStartOut{}, &Error{Code: CodeInvalid, Message: fmt.Sprintf("failed to start session: %v", err), Cause: err}

@@ -19,8 +19,16 @@
       "description": "Restart even if the session is healthy and fresh",
       "type": "boolean"
     },
+    "fresh": {
+      "description": "Start a new conversation in a stopped session with a saved conversation",
+      "type": "boolean"
+    },
     "if_idle": {
       "description": "Restart only if the session is still idle at an empty prompt, checked under the send lock",
+      "type": "boolean"
+    },
+    "if_stopped": {
+      "description": "Refuse to restart a queued session or one with a live pane",
       "type": "boolean"
     },
     "profile": {

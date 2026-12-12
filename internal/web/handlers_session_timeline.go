@@ -81,7 +81,7 @@ func (s *Server) timelineSource(w http.ResponseWriter, sessionID string, opts qu
 	src, sess, err := session.LiveRowsSource(inst, peers)
 	switch {
 	case errors.Is(err, query.ErrRowsUnsupported):
-		writeAPIError(w, http.StatusNotImplemented, ErrCodeNotImplemented, "timeline is available for Claude Code, Codex and Pi sessions only")
+		writeAPIError(w, http.StatusNotImplemented, ErrCodeNotImplemented, "timeline is available for Claude Code, Codex, Pi and Devin sessions only")
 		return src, sess, nil, false
 	case errors.Is(err, session.ErrNoNativeTranscript):
 		writeAPIError(w, http.StatusNotFound, ErrCodeNotFound, err.Error())

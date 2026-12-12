@@ -94,6 +94,52 @@ func (h *Home) stackedPreviewTopY() int {
 	return h.contentChromeTop() + listHeight + 1
 }
 
+// mainContentBounds returns the inclusive top Y and exclusive bottom Y
+// (0-indexed screen rows) of the main content area (sessions list and preview
+// pane), excluding the header/filter/banner rows above and the prompt/hint/
+// help/error rows below. Mirrors View()'s contentHeight calculation.
+func (h *Home) mainContentBounds() (top, bottom int) {
+	top = h.contentChromeTop()
+	const helpBarHeight = 2
+	debugBarHeight := 0
+	if h.debugMode {
+		debugBarHeight = 1
+	}
+	footerErrorHeight := 0
+	if h.err != nil && !h.sessionRefToastActive() {
+		footerErrorHeight = 1
+	}
+	contentHeight := h.height - top - helpBarHeight - debugBarHeight - h.promptInputDialog.ReservedHeight() - h.hintBarHeight() - footerErrorHeight
+	if contentHeight < 0 {
+		contentHeight = 0
+	}
+	return top, top + contentHeight
+}
+
+// isInPreviewPane reports whether screen coordinates (x, y) fall inside the
+// visible preview pane area (excluding header/filter/banners, footer/help bar,
+// session list, and split separator). Returns false in single-column layout or
+// while the welcome screen replaces the split layout.
+func (h *Home) isInPreviewPane(x, y int) bool {
+	if h.width < minTerminalWidth || h.height < minTerminalHeight || x < 0 || x >= h.width || h.welcomeActive() {
+		return false
+	}
+	top, bottom := h.mainContentBounds()
+	if y < top || y >= bottom {
+		return false
+	}
+	switch h.getLayoutMode() {
+	case LayoutModeDual:
+		leftWidth := h.sessionsPaneWidth()
+		return x >= leftWidth+paneSeparatorWidth
+	case LayoutModeStacked:
+		previewTop := h.stackedPreviewTopY()
+		return previewTop >= 0 && y >= previewTop
+	default:
+		return false
+	}
+}
+
 // renderHeaderSSHSegments renders the header's "ssh" field from the local
 // collector: the full one-line form and the compact "ssh  N users" form the
 // width-aware layout falls back to. Unknown (collector missing or not yet
@@ -2664,9 +2710,13 @@ func (h *Home) curatedContextHints(item session.Item) []footerHint {
 			add(newQuick, "new")
 			break
 		}
-		// A remote session row attaches over SSH just like a local session;
-		// without this case the curated footer dropped the attach hint for
-		// remote rows (PR #1289 review nit 1).
+		if remoteSessionIsStopped(item.RemoteSession) {
+			add("⏎", "resume")
+			if remoteSessionCanRestartFresh(item.RemoteSession) {
+				add(h.actionKey(hotkeyRestartFresh), "restart fresh")
+			}
+			break
+		}
 		add("⏎", "attach")
 	}
 
@@ -2797,6 +2847,9 @@ func (h *Home) renderFilterBarHint() []string {
 	if timeFilterKey == "" {
 		timeFilterKey = "*"
 	}
+	// Empty when the key is unbound ([hotkeys].sort_order = ""): the mode can
+	// still be shown, but never beside a shortcut that does nothing.
+	sortKey := h.actionKey(hotkeySortOrder)
 
 	// Selected modes lead the legend, so they survive its width budget.
 	var segs []string
@@ -2826,6 +2879,29 @@ func (h *Home) renderFilterBarHint() []string {
 		}
 		segs = append(segs, mark("t", true)+dim.Render(" "+label))
 	}
+	// Active sort mode, named by what it orders on. Only drawn when it is not
+	// the default manual order, so the bar stays quiet for most users.
+	sortMode := session.CurrentGroupSortMode()
+	if sortMode != session.GroupSortCreation {
+		label := session.GroupSortModeLabel(sortMode)
+		if h.width <= 80 {
+			switch sortMode {
+			case session.GroupSortAttention:
+				label = "waiting"
+			case session.GroupSortStarted:
+				label = "started"
+			case session.GroupSortAlphabetical:
+				label = "name"
+			case session.GroupSortActionable:
+				label = "status"
+			}
+		}
+		if sortKey == "" {
+			segs = append(segs, dim.Render(label))
+		} else {
+			segs = append(segs, mark(sortKey, true)+dim.Render(" "+label))
+		}
+	}
 	segs = append(segs, []string{
 		mark("!", h.statusFilter == session.StatusRunning) +
 			mark("@", h.statusFilter == session.StatusWaiting) +
@@ -2846,5 +2922,6 @@ func (h *Home) renderFilterBarHint() []string {
 	if h.timeFilter == session.TimeFilterAll {
 		segs = append(segs, mark(timeFilterKey, false)+dim.Render(" time"))
 	}
+
 	return segs
 }
