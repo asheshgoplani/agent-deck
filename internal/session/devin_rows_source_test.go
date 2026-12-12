@@ -44,3 +44,31 @@ func TestLiveRowsSource_Devin(t *testing.T) {
 		})
 	}
 }
+
+// TestDevinTranscriptSourceReadsBindingOnce: the recorded id is read once,
+// under devinMu, and that value is both checked and returned. A rebind
+// racing the read cannot return an id the check never saw (or trip -race).
+func TestDevinTranscriptSourceReadsBindingOnce(t *testing.T) {
+	withDevinFixtureDB(t)
+	inst := &Instance{ID: "deck-1", Title: "d", Tool: "devin", ProjectPath: "/tmp/p", DevinSessionID: "sess-1"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 2000; i++ {
+			inst.devinMu.Lock()
+			if i%2 == 0 {
+				inst.DevinSessionID = " sess-2 "
+			} else {
+				inst.DevinSessionID = "sess-1"
+			}
+			inst.devinMu.Unlock()
+		}
+	}()
+	for i := 0; i < 2000; i++ {
+		_, sid, err := devinTranscriptSource(inst)
+		if err != nil || (sid != "sess-1" && sid != "sess-2") {
+			t.Fatalf("devinTranscriptSource = %q, %v", sid, err)
+		}
+	}
+	<-done
+}

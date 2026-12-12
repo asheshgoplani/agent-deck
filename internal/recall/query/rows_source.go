@@ -129,6 +129,9 @@ type rowsCursor struct {
 	// N is the Devin session id a Devin cursor resumes; there O is a
 	// position on the session's main chain and A the message_id before it.
 	N string `json:"n,omitempty"`
+	// F is how many frames of the Devin message at O a limited page already
+	// read; the message's remaining frames come first on the next page.
+	F int `json:"f,omitempty"`
 }
 
 func encodeRowsCursor(c rowsCursor) string {

@@ -251,13 +251,14 @@ func devinTranscriptSource(inst *Instance) (path, sessionID string, err error) {
 		return "", "", fmt.Errorf("Devin transcript requires a Devin instance")
 	case !inst.TranscriptIsResolvableLocally() || inst.IsSandboxed():
 		return "", "", fmt.Errorf("the Devin session is not on this machine")
-	case strings.TrimSpace(inst.DevinSessionID) == "":
+	}
+	if sessionID = inst.devinBindingID(); sessionID == "" {
 		return "", "", fmt.Errorf("no Devin session id recorded yet")
 	}
 	if path = GetDevinSessionsDBPath(); path == "" {
 		return "", "", fmt.Errorf("cannot resolve the Devin session store")
 	}
-	return path, strings.TrimSpace(inst.DevinSessionID), nil
+	return path, sessionID, nil
 }
 
 // devinRowsSource is LiveRowsSource for a Devin instance.

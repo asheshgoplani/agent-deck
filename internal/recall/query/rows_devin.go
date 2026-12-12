@@ -34,8 +34,11 @@ import (
 // message_id at the position before it, so a resumed read notices a
 // rewritten chain (compaction, a rewind) instead of splicing two histories,
 // while Devin swapping its partial copy for the final one, which keeps the
-// message_id, does not force a resync. The store is opened through
-// devinstore.Open: read-only, never blocking the devin process.
+// message_id, does not force a resync. One message can hold several rows
+// (thinking, text, tool calls), so a page that fills up inside one sets the
+// cursor's frame count and the next page starts with that message's
+// remaining rows. The store is opened through devinstore.Open: read-only,
+// never blocking the devin process.
 
 // DevinHarness names the Devin rows source. Its RowsSource.Path is the
 // session store and RowsSource.NativeID the Devin session id.
@@ -46,6 +49,13 @@ const devinRawType = "message_node"
 // devinMaxChain bounds the parent walk, so a corrupt parent cycle cannot
 // spin the query forever.
 const devinMaxChain = 1 << 20
+
+// devinBatch is how many chain nodes a read decodes at a time, so a short
+// page does not decode the rest of a long history.
+const devinBatch = 64
+
+// devinChainWalked runs on every chain walk; tests count walks with it.
+var devinChainWalked = func() {}
 
 const devinChainSQL = `WITH RECURSIVE chain(node_id, parent_node_id, depth) AS (
 	SELECT node_id, parent_node_id, 0 FROM message_nodes WHERE session_id = ?1 AND node_id = ?2
@@ -124,14 +134,29 @@ func (r *devinReader) close() { _ = r.db.Close() }
 // chain returns the main chain's node ids, root first. A session the store
 // does not hold is fs.ErrNotExist; one with no messages yet is empty.
 func (r *devinReader) chain(ctx context.Context) ([]int64, error) {
+	head, err := r.head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.walk(ctx, head)
+}
+
+// head is the session's main_chain_id, invalid while it has no messages.
+func (r *devinReader) head(ctx context.Context) (sql.NullInt64, error) {
 	var head sql.NullInt64
 	err := r.db.QueryRowContext(ctx, `SELECT main_chain_id FROM sessions WHERE id = ?`, r.sid).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("devin session %s: %w", r.sid, fs.ErrNotExist)
+		return head, fmt.Errorf("devin session %s: %w", r.sid, fs.ErrNotExist)
 	}
-	if err != nil || !head.Valid {
-		return nil, err
+	return head, err
+}
+
+// walk returns the chain that ends at head, root first.
+func (r *devinReader) walk(ctx context.Context, head sql.NullInt64) ([]int64, error) {
+	if !head.Valid {
+		return nil, nil
 	}
+	devinChainWalked()
 	rows, err := r.db.QueryContext(ctx, devinChainSQL, r.sid, head.Int64, devinMaxChain)
 	if err != nil {
 		return nil, err
@@ -263,6 +288,38 @@ func devinCursorAt(src RowsSource, pos int, anchor string, dropped []string) row
 	return rowsCursor{P: src.Path, N: src.NativeID, O: int64(pos), A: anchor, D: dropped}
 }
 
+// resumeAt is where a read after c starts: the chain index of the first
+// node to read, and how many of that node's frames c already covers.
+func (c rowsCursor) resumeAt() (from, skip int) {
+	if c.F > 0 && c.O > 0 {
+		return int(c.O) - 1, c.F
+	}
+	return int(c.O), 0
+}
+
+// eachDevinNode calls fn with the frames of chain[from:], in order, decoding
+// devinBatch nodes at a time, and drops the first skip frames of the first
+// node. fn returns false to stop.
+func (r *devinReader) eachDevinNode(ctx context.Context, chain []int64, from, skip int, fn func(n devinNode, frames []RowFrame, skipped int) bool) error {
+	for at := from; at < len(chain); at += devinBatch {
+		nodes, tools, err := r.nodes(ctx, chain, at, min(at+devinBatch, len(chain)))
+		if err != nil {
+			return err
+		}
+		for _, n := range nodes {
+			frames, skipped := devinNodeFrames(n, tools), 0
+			if skip > 0 {
+				skipped = min(skip, len(frames))
+				frames, skip = frames[skipped:], 0
+			}
+			if !fn(n, frames, skipped) {
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
 // checkCursor reports whether c still resumes chain: the chain reaches c's
 // position and the message there is the one c was issued after.
 func (r *devinReader) checkCursor(ctx context.Context, chain []int64, c rowsCursor) error {
@@ -316,28 +373,36 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 	case opts.Tail > 0 && opts.Since == "":
 		return r.older(ctx, src, chain, opts.Tail, "", opts)
 	}
-	from := int(c.O)
-	nodes, tools, err := r.nodes(ctx, chain, from, len(chain))
-	if err != nil {
-		return tl, err
-	}
 	set := newRowSet()
 	set.keepForeign = opts.Since != ""
 	kept := newKeptCounter(opts)
-	end, anchor := from, c.A
-	for _, n := range nodes {
-		for _, fr := range devinNodeFrames(n, tools) {
+	full := func() bool {
+		return opts.Limit > 0 && ((!opts.Filtered() && set.len() >= opts.Limit) || (opts.Filtered() && kept.n >= opts.Limit))
+	}
+	// The limit is checked after every frame: a page that fills up inside a
+	// message stops there, and the cursor counts the frames it read.
+	end, anchor, part := int(c.O), c.A, c.F
+	from, skip := c.resumeAt()
+	err = r.eachDevinNode(ctx, chain, from, skip, func(n devinNode, frames []RowFrame, skipped int) bool {
+		for i, fr := range frames {
 			set.apply(fr)
 			kept.touch(set, fr)
+			if i < len(frames)-1 && full() {
+				end, anchor, part = n.pos, n.msgID, skipped+i+1
+				return false
+			}
 		}
-		end, anchor = n.pos, n.msgID
-		if opts.Limit > 0 && ((!opts.Filtered() && set.len() >= opts.Limit) || (opts.Filtered() && kept.n >= opts.Limit)) {
-			break
-		}
+		end, anchor, part = n.pos, n.msgID, 0
+		return !full()
+	})
+	if err != nil {
+		return tl, err
 	}
 	tl.Turns = FilterRows(set.list(), opts)
 	tl.Updates, tl.Removed = filterUpdates(set.updates, opts, c.D), set.removed
-	tl.ThroughCursor = encodeRowsCursor(devinCursorAt(src, end, anchor, stillDropped(c.D, set, opts)))
+	through := devinCursorAt(src, end, anchor, stillDropped(c.D, set, opts))
+	through.F = part
+	tl.ThroughCursor = encodeRowsCursor(through)
 	if opts.Since == "" && len(tl.Turns) > 0 {
 		b := devinCursorAt(src, end, anchor, nil)
 		b.B = tl.Turns[0].ID
@@ -416,17 +481,17 @@ func (r *devinReader) since(ctx context.Context, chain []int64, c rowsCursor, ch
 			return nil, c, err
 		}
 	}
-	nodes, tools, err := r.nodes(ctx, chain, int(c.O), len(chain))
-	if err != nil {
-		return nil, c, err
-	}
-	for _, n := range nodes {
-		nf := devinNodeFrames(n, tools)
-		c.O, c.A = int64(n.pos), n.msgID
+	from, skip := c.resumeAt()
+	err = r.eachDevinNode(ctx, chain, from, skip, func(n devinNode, nf []RowFrame, _ int) bool {
+		c.O, c.A, c.F = int64(n.pos), n.msgID, 0
 		if len(nf) > 0 {
 			nf[len(nf)-1].Cursor = encodeRowsCursor(c)
 		}
 		frames = append(frames, nf...)
+		return true
+	})
+	if err != nil {
+		return nil, c, err
 	}
 	if c.O > 0 {
 		*checked = chain[c.O-1]
@@ -437,7 +502,9 @@ func (r *devinReader) since(ctx context.Context, chain []int64, c rowsCursor, ch
 // followDevinRows is FollowRows for a Devin session: it polls the store's
 // main chain. A store or session that disappears, or a chain that no longer
 // holds the cursor, is resync_required; any other read error (the store
-// busy past its timeout) is retried on the next poll.
+// busy past its timeout) is retried on the next poll. Every new message
+// moves the chain head, so a poll that finds the head it last read skips
+// the chain walk.
 func followDevinRows(ctx context.Context, src RowsSource, after string, poll time.Duration, side *followSide) error {
 	resync := func(reason string) error { return side.emit(RowFrame{Frame: "resync_required", Reason: reason}) }
 	c, err := devinCursor(src, after)
@@ -463,14 +530,22 @@ func followDevinRows(ctx context.Context, src RowsSource, after string, poll tim
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	checked := int64(-1)
+	var read sql.NullInt64 // the head the last successful poll read through
+	walked := false
 	for {
 		if info, err := os.Stat(src.Path); err != nil || !os.SameFile(info, opened) {
 			return resync("source_replaced")
 		}
-		chain, err := r.chain(ctx)
+		head, err := r.head(ctx)
 		var frames []RowFrame
-		if err == nil {
-			frames, c, err = r.since(ctx, chain, c, &checked)
+		if err == nil && (!walked || head != read) {
+			var chain []int64
+			if chain, err = r.walk(ctx, head); err == nil {
+				frames, c, err = r.since(ctx, chain, c, &checked)
+			}
+			if err == nil {
+				read, walked = head, true
+			}
 		}
 		switch {
 		case errors.As(err, &re):
@@ -587,7 +662,8 @@ func devinAssistantFrames(n devinNode, text string, tools map[string]devinTool) 
 
 // devinResultRow is the update a tool result message merges into its call.
 func devinResultRow(n devinNode, text string, st devinTool) Row {
-	row := resultRow(n.toolCallID, text, n.success != nil && !*n.success)
+	failed := (n.success != nil && !*n.success) || (n.exitCode != nil && *n.exitCode != 0)
+	row := resultRow(n.toolCallID, text, failed)
 	if n.exitCode != nil {
 		row.Meta["exit_code"] = *n.exitCode
 		if *n.exitCode != 0 {

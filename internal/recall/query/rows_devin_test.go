@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -505,5 +507,165 @@ func TestDevinToolKind(t *testing.T) {
 		if got := devinToolKind(tt.name, tt.state); got != tt.want {
 			t.Errorf("devinToolKind(%q, %q) = %q, want %q", tt.name, tt.state, got, tt.want)
 		}
+	}
+}
+
+// rebuildDevin applies a page to a client's copy of the timeline the way
+// the web view does: new rows append, updates patch rows already held.
+func rebuildDevin(t *testing.T, held *rowSet, page RowsTimeline, applied map[string]int) {
+	t.Helper()
+	for _, r := range page.Turns {
+		if _, dup := held.idx[r.ID]; dup {
+			t.Fatalf("row %s arrived twice", r.ID)
+		}
+		held.apply(RowFrame{Frame: "row", Row: &r})
+		if r.Finished != nil && *r.Finished {
+			applied[r.ID]++
+		}
+	}
+	for _, u := range page.Updates {
+		if _, ok := held.idx[u.ID]; !ok {
+			t.Fatalf("update for %s, a row the client never got", u.ID)
+		}
+		held.apply(RowFrame{Frame: "update", Row: &u})
+		if u.Finished != nil && *u.Finished {
+			applied[u.ID]++
+		}
+	}
+}
+
+// TestRowsDevinForwardPagesKeepLimit pages the fixture forward one row at a
+// time. A message with thinking, text and a tool call spans three pages,
+// each page holds at most one row, and the pages rebuild the one-shot read
+// with every tool result applied exactly once.
+func TestRowsDevinForwardPagesKeepLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kinds []string
+	}{
+		{name: "unfiltered"},
+		{name: "filtered", kinds: []string{"thinking", "assistant", "bash", "read", "edit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := devinStore(t)
+			want := readDevin(t, src, RowsOptions{Kinds: tc.kinds})
+			held, applied := newRowSet(), map[string]int{}
+			cursor := ""
+			for page := 0; ; page++ {
+				if page > 2*len(devinFixtureRowIDs) {
+					t.Fatal("paging does not end")
+				}
+				opts := RowsOptions{Since: cursor, Limit: 1, Kinds: tc.kinds}
+				tl := readDevin(t, src, opts)
+				if len(tl.Turns) > 1 {
+					t.Fatalf("page %d holds %d rows: %v", page, len(tl.Turns), rowIDs(tl.Turns))
+				}
+				rebuildDevin(t, held, tl, applied)
+				next := tl.ThroughCursor
+				if tc.kinds != nil {
+					next = tl.NextCursor
+				}
+				if len(tl.Turns)+len(tl.Updates) == 0 && next == cursor {
+					break
+				}
+				cursor = next
+			}
+			if got := held.list(); !reflect.DeepEqual(got, want.Turns) {
+				t.Fatalf("paged rows:\n got %v\nwant %v", rowIDs(got), rowIDs(want.Turns))
+			}
+			for _, r := range want.Turns {
+				if r.Finished != nil && *r.Finished && applied[r.ID] != 1 {
+					t.Errorf("result for %s applied %d times", r.ID, applied[r.ID])
+				}
+			}
+		})
+	}
+}
+
+// TestRowsDevinShortPageDecodesOnlyABatch: a one-row page from the start of
+// a long session decodes the first batch of nodes, not the whole history,
+// so a node that cannot be decoded far down the chain does not fail it.
+func TestRowsDevinShortPageDecodesOnlyABatch(t *testing.T) {
+	src := devinStore(t)
+	parent := int64(13)
+	for i := int64(0); i < 2*devinBatch; i++ {
+		node := 100 + i
+		addDevinNode(t, src, node, parent, fmt.Sprintf(`{"message_id":"fill-%d","role":"user","content":"filler %d","metadata":{"is_user_input":true}}`, i, i))
+		parent = node
+	}
+	addDevinNode(t, src, 999, parent, `{"message_id": not json`)
+	tl := readDevin(t, src, RowsOptions{Limit: 1})
+	if got := rowIDs(tl.Turns); !reflect.DeepEqual(got, devinFixtureRowIDs[:1]) {
+		t.Fatalf("first page = %v", got)
+	}
+}
+
+// TestRowsFollowDevinSkipsWalkOnSameHead: a follow walks the chain once,
+// then while the head stays put it only polls the head, and still sends
+// status frames. A new message moves the head and is walked again.
+func TestRowsFollowDevinSkipsWalkOnSameHead(t *testing.T) {
+	var walks atomic.Int64
+	prev := devinChainWalked
+	devinChainWalked = func() { walks.Add(1) }
+	t.Cleanup(func() { devinChainWalked = prev })
+	src := devinStore(t)
+	after := readDevin(t, src, RowsOptions{}).ThroughCursor
+	walks.Store(0)
+	var ticks atomic.Int64
+	c := &followCollector{set: newRowSet()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	status := func() *LiveStatus { return &LiveStatus{Running: true} }
+	extra := func() []RowFrame { ticks.Add(1); return nil }
+	go func() { done <- FollowRows(ctx, src, after, 5*time.Millisecond, status, extra, c.emit) }()
+	waitFor(t, "idle polls", func() bool { return ticks.Load() >= 10 })
+	if n := walks.Load(); n != 1 {
+		t.Errorf("chain walks over %d idle polls = %d, want 1", ticks.Load(), n)
+	}
+	addDevinNode(t, src, 15, 13, devinNewCall)
+	waitFor(t, "the new tool call", func() bool {
+		rows, _ := c.snapshot()
+		_, ok := rowByID(rows, "call_new")
+		return ok
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if n := walks.Load(); n != 2 {
+		t.Errorf("chain walks after one new message = %d, want 2", n)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.status) == 0 {
+		t.Error("no status frame while idle")
+	}
+}
+
+// TestDevinResultRowError: a result is an error when Devin marks it failed
+// or its command exits nonzero, whichever of the two it records.
+func TestDevinResultRowError(t *testing.T) {
+	yes, no := true, false
+	one, zero := 1, 0
+	for _, tc := range []struct {
+		name    string
+		success *bool
+		exit    *int
+		want    bool
+	}{
+		{name: "nothing recorded", want: false},
+		{name: "success", success: &yes, want: false},
+		{name: "failure", success: &no, want: true},
+		{name: "exit 0", exit: &zero, want: false},
+		{name: "exit 1 without success", exit: &one, want: true},
+		{name: "exit 1 marked success", success: &yes, exit: &one, want: true},
+		{name: "exit 0 marked failure", success: &no, exit: &zero, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := devinResultRow(devinNode{toolCallID: "c1", success: tc.success, exitCode: tc.exit}, "out", devinTool{})
+			if row.IsError == nil || *row.IsError != tc.want {
+				t.Fatalf("is_error = %v, want %v", row.IsError, tc.want)
+			}
+		})
 	}
 }
