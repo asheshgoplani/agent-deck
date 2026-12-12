@@ -47,6 +47,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/ui"
 	"github.com/asheshgoplani/agent-deck/internal/update"
 	"github.com/asheshgoplani/agent-deck/internal/vcs"
+	"github.com/asheshgoplani/agent-deck/internal/voicestate"
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
@@ -3607,6 +3608,10 @@ func buildListJSONStamped(profileName string, instances []*session.Instance, cac
 // profile's rows (`list --no-archived`): instances are the rows listed, all the full set
 // their parent paths are recovered from.
 func buildListJSONRows(profileName string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) ([]byte, error) {
+	return buildListJSONRowsWithVoice(profileName, instances, all, cached, stamps, core.CurrentVoiceState())
+}
+
+func buildListJSONRowsWithVoice(profileName string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp, voiceState *voicestate.State) ([]byte, error) {
 	type sessionJSON struct {
 		ID                string `json:"id"`
 		ParentSessionID   string `json:"parent_session_id,omitempty"`
@@ -3673,10 +3678,14 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 
 		// ConductorName: see core.SessionRow (absent for non-conductors).
 		ConductorName string `json:"conductor_name,omitempty"`
+
+		// VoiceTarget: see core.SessionRow (true on the single row holding the voice mic; absent otherwise).
+		VoiceTarget bool `json:"voice_target,omitempty"`
 	}
 	sessions := make([]sessionJSON, len(instances))
 	transcripts := session.ListedTranscriptPaths(instances)
 	viewers := session.ViewersByTmuxSession(context.Background(), instances)
+	voiceTarget := core.VoiceTargetInstance(voiceState, profileName, instances)
 	var pass session.StatusUpdatePass
 	for i, inst := range instances {
 		// Listings need live status, not native-session discovery. Persisted
@@ -3730,6 +3739,7 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 			LastActivityAt:    inst.DisplayLastActivityTime().Format(time.RFC3339Nano),
 			IntendedSwitch:    inst.ActiveIntendedSwitchJSON(time.Now()),
 			ConductorName:     inst.ListedConductorName(),
+			VoiceTarget:       voiceTarget != nil && inst == voiceTarget,
 		}
 		sj.WaitingSince = core.ListedWaitingSince(sj.Status, inst.ID, stamps, inst.DisplayLastActivityTime())
 		if cached[inst] {
@@ -3762,13 +3772,13 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 // listProfileJSONRows is one profile's `list --json` rows (status pass
 // included), split into the array elements so `list --all --json` can join
 // the profiles into one array.
-func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance) ([]json.RawMessage, error) {
+func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance, voiceState *voicestate.State) ([]json.RawMessage, error) {
 	started := time.Now()
 	tmuxBefore := tmux.SubprocessStarts()
 	session.PrefetchListInventory(instances)
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
-	output, err := buildListJSONRows(profileName, instances, all, cached, core.ReadStatusStamps(storage))
+	output, err := buildListJSONRowsWithVoice(profileName, instances, all, cached, core.ReadStatusStamps(storage), voiceState)
 	// Recorded like the single-profile pass and the registry's (#2331).
 	health.RecordStatusPass(time.Since(started), len(instances), tmux.SubprocessStarts()-tmuxBefore)
 	if err != nil {
@@ -3799,7 +3809,16 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 		// `-p <profile> list --json`, so the two shapes and statuses cannot
 		// drift. Non-nil so an empty result marshals as [] rather than null.
 		allSessions := []json.RawMessage{}
+		voiceState := core.CurrentVoiceState()
 
+		type loadedProfile struct {
+			storage   *session.Storage
+			name      string
+			instances []*session.Instance
+			all       []*session.Instance
+		}
+		var loaded []loadedProfile
+		voiceMatches := 0
 		for _, profileName := range profiles {
 			storage, err := session.NewStorageWithProfile(profileName)
 			if err != nil {
@@ -3819,7 +3838,20 @@ func handleListAllProfiles(jsonOutput, includeSuperseded, noArchived bool) {
 			if len(instances) == 0 {
 				continue
 			}
-			rows, err := listProfileJSONRows(storage, profileName, instances, all)
+			if voiceState != nil {
+				for _, inst := range instances {
+					if inst != nil && voiceState.MatchesTarget(inst.ID, profileName, inst.SSHHost, session.DefaultProfile) {
+						voiceMatches++
+					}
+				}
+			}
+			loaded = append(loaded, loadedProfile{storage: storage, name: profileName, instances: instances, all: all})
+		}
+		if voiceMatches != 1 {
+			voiceState = nil
+		}
+		for _, lp := range loaded {
+			rows, err := listProfileJSONRows(lp.storage, lp.name, lp.instances, lp.all, voiceState)
 			if err != nil {
 				fmt.Printf("Error: failed to format JSON output: %v\n", err)
 				exitCLI(1)
