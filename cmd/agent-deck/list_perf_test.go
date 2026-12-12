@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -189,20 +190,36 @@ func sessionFixture(t *testing.T, tools ...string) (*harness.Sandbox, []string, 
 			t.Fatal(err)
 		}
 	}
+	// Like tmux, the shim runs every command of a ";" sequence, stops at the
+	// first failing one, and prints the literal text a list-* -F format
+	// starts with ($p) in front of every line.
 	shim := `#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/tmux-calls"
-while [ "$#" -gt 0 ]; do
- case "$1" in
-  list-windows) cat "$HOME/windows"; exit 0;;
-  list-sessions) cat "$HOME/names"; exit 0;;
-  list-panes) case "$*" in *'pane_pid'*) printf '0\n';; *'-a'*) cat "$HOME/panes";; *) printf '0\n';; esac; exit 0;;
-  show-environment) exit 1;;
-  capture-pane) printf '⠋ Working (esc to interrupt)\n'; exit 0;;
-  has-session) exit 0;;
-  display-message) case "$*" in *window_activity*) printf '1\n';; *) printf '0\n';; esac; exit 0;;
- esac
- shift
+run() {
+ p=""
+ prev=""
+ for a in "$@"; do if [ "$prev" = -F ]; then p=${a%%#*}; fi; prev=$a; done
+ while [ "$#" -gt 0 ]; do
+  case "$1" in
+   list-windows) sed "s/^/$p/" "$HOME/windows"; return 0;;
+   list-sessions) sed "s/^/$p/" "$HOME/names"; return 0;;
+   list-panes) case "$*" in *'pane_pid'*) printf '0\n';; *'-a'*) sed "s/^/$p/" "$HOME/panes";; *) printf '0\n';; esac; return 0;;
+   list-clients) return 0;;
+   show-environment) return 1;;
+   capture-pane) printf '⠋ Working (esc to interrupt)\n'; return 0;;
+   has-session) return 0;;
+   display-message) case "$*" in *window_activity*) printf '1\n';; *) printf '0\n';; esac; return 0;;
+  esac
+  shift
+ done
+ return 0
+}
+first=1
+for a in "$@"; do
+ if [ "$first" = 1 ]; then set --; first=0; fi
+ if [ "$a" = ";" ]; then run "$@" || exit 1; set --; else set -- "$@" "$a"; fi
 done
+run "$@" || exit 1
 exit 0
 `
 	if err := os.WriteFile(filepath.Join(sb.ShimDir, "tmux"), []byte(shim), 0700); err != nil {
@@ -243,6 +260,10 @@ func runListFixture(t *testing.T, sb *harness.Sandbox, env []string) {
 	}
 }
 
+// inventoryNonceRE matches the per-call nonce in the inventory client's
+// line prefixes (tmux.inventoryPrefix).
+var inventoryNonceRE = regexp.MustCompile(`ad-[0-9a-f]{24}-`)
+
 // status must count without session discovery, and -v must reuse the counting pass.
 func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 	plain := runStatusFixture(t, statusFixtureTools, nil, "--json")
@@ -264,7 +285,9 @@ func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 			case strings.Contains(c, "capture-pane"):
 				n++
 			case strings.Contains(c, " list-"):
-				refresh = append(refresh, c)
+				// The inventory client's line prefixes carry a fresh
+				// random nonce per call.
+				refresh = append(refresh, inventoryNonceRE.ReplaceAllString(c, "ad-NONCE-"))
 			}
 		}
 		return n, refresh
@@ -277,6 +300,10 @@ func TestStatusJSON_NoSessionDiscovery(t *testing.T) {
 	plainCaptures, plainRest := captures(plain)
 	verboseCaptures, verboseRest := captures(verbose)
 	quietCaptures, _ := captures(quietVerbose)
+	// The two refresh clients (windows, panes) run together, so only which
+	// ones ran is a contract, not their order.
+	slices.Sort(verboseRest)
+	slices.Sort(plainRest)
 	if strings.Join(verboseRest, "\n") != strings.Join(plainRest, "\n") {
 		t.Errorf("--json -v refreshed differently from --json:\n-v: %q\nplain: %q", verboseRest, plainRest)
 	}
@@ -317,6 +344,35 @@ func TestCountByStatusWithSubstates(t *testing.T) {
 	counts, subs := countByStatus(insts, anyStatus)
 	if counts.total != 2 || len(subs) != 2 || subs[insts[0]] != session.SubstateNone || subs[insts[1]] != session.SubstateNone {
 		t.Fatalf("all statuses: counts=%+v subs=%v, want SubstateNone for both pane-less sessions", counts, subs)
+	}
+}
+
+// TestCountByStatusLargeFleetMatchesSmallPass: past the parallel threshold the
+// counts and the per-session substates are what a one-by-one pass reads: every
+// session counted once, and a substate slot only for sessions wantSubstate
+// accepts (here the queued half).
+func TestCountByStatusLargeFleetMatchesSmallPass(t *testing.T) {
+	const n = 64
+	insts := make([]*session.Instance, n)
+	for i := range insts {
+		insts[i] = &session.Instance{ID: fmt.Sprintf("big-%02d", i)}
+		if i%2 == 1 {
+			insts[i].Status = session.StatusQueued
+		}
+	}
+	onlyQueued := func(st session.Status) bool { return st == session.StatusQueued }
+	counts, subs := countByStatus(insts, onlyQueued)
+	if counts.total != n {
+		t.Fatalf("total = %d, want %d", counts.total, n)
+	}
+	if len(subs) != n/2 {
+		t.Fatalf("%d substate slots, want %d (queued sessions only)", len(subs), n/2)
+	}
+	for i, inst := range insts {
+		_, ok := subs[inst]
+		if want := i%2 == 1; ok != want {
+			t.Fatalf("session %d: substate present = %v, want %v", i, ok, want)
+		}
 	}
 }
 

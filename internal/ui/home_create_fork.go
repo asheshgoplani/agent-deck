@@ -572,6 +572,8 @@ func createSessionTool(command string) (string, string) {
 		tool = "kimi"
 	case "deepseek":
 		tool = "deepseek"
+	case "devin":
+		tool = "devin"
 	default:
 		if toolDef := session.GetToolDef(command); toolDef != nil {
 			tool = command

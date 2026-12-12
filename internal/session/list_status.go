@@ -1,8 +1,47 @@
 package session
 
-import "github.com/asheshgoplani/agent-deck/internal/tmux"
+import (
+	"strings"
 
-var listStatusSessionNames = tmux.ListSessionNamesOnSocket
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
+)
+
+var listStatusSessionNames = tmux.InventorySessionNames
+
+// PrefetchListInventory lists, with one tmux client per socket, everything a
+// listing pass over instances asks tmux for besides the pane captures: the
+// sessions CLIStatusCandidates checks stopped and error rows against, the
+// cache warm-up of RefreshInstancesForCLIStatus and the viewers of
+// ViewersByTmuxSession (tmux.PrefetchInventory). Call it right before
+// CLIStatusCandidates; each of those then reads its part instead of starting
+// its own client.
+func PrefetchListInventory(instances []*Instance) {
+	var sockets []string
+	var live []*tmux.Session
+	stopped := map[string]bool{}
+	for _, inst := range instances {
+		if inst == nil {
+			continue
+		}
+		sess := inst.GetTmuxSession()
+		if sess == nil {
+			continue
+		}
+		sockets = append(sockets, sess.SocketName)
+		if inst.Status == StatusStopped || inst.Status == StatusError {
+			stopped[strings.TrimSpace(sess.SocketName)] = true
+		} else {
+			live = append(live, sess)
+		}
+	}
+	// The frame-key listing of the capture prime keeps running alongside
+	// the inventory, as it ran alongside the warm-up before. Only the rows
+	// CLIStatusCandidates always refreshes are given, so no socket is listed
+	// that RefreshInstancesForCLIStatus would not list; it skips the sockets
+	// listed here (tmux.PrefetchPaneFrameKeys).
+	defer tmux.PrefetchPaneFrameKeys(live)()
+	tmux.PrefetchInventory(sockets, func(socket string) bool { return stopped[socket] })
+}
 
 // CLIStatusCandidates avoids probing each historical session separately. A
 // stopped or error row absent from a complete socket listing retains its stored

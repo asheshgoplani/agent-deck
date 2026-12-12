@@ -1,0 +1,1 @@
+{"id":"prt_1","sessionID":"ses_A","messageID":"msg_2","type":"tool","callID":"call-1","tool":"bash","state":{"status":"error","input":{"command":"gh pr view https://github.com/acme/site/pull/5 PROMPT-SECRET-7f3a"},"error":"PROMPT-SECRET-7f3a no such file","time":{"start":1764590402500,"end":1764590403000}}}

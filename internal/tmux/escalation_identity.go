@@ -32,15 +32,29 @@ func captureEscalationIdentity(pid int) string {
 // is still accepted by ours, and it is still the incarnation identity was
 // captured from.
 //
+// ours may itself fail: the process probes are bounded (see
+// procProbeOutputWithin), so a probe that runs out of budget answers with
+// errProbeTimeout instead of an answer. An unanswered probe is a third outcome,
+// not a "no": it neither proves the pid changed hands nor permits a signal. It
+// is returned as an error, and every caller responds by skipping the signal and
+// leaving the pid alive and unverified — the only direction a timeout is allowed
+// to move an escalation. Reading it as "not ours" instead would be safe but
+// silent; reading it as "ours" would let a signal land on a pid nobody could
+// classify.
+//
 // The allowlist is checked first and the identity second, so a match means
 // the comm that was accepted belonged to the captured incarnation: had the pid
 // changed hands between the two reads, the identity would differ.
 //
 // This narrows the reuse window to the gap between this check and kill(2); it
 // does not close it (that needs pidfd_send_signal). See softKillProcessChecked.
-func escalationTargetStillOurs(pid int, identity string, ours func(int) bool) bool {
-	if !ours(pid) {
-		return false
+func escalationTargetStillOurs(pid int, identity string, ours func(int) (bool, error)) (bool, error) {
+	ok, err := ours(pid)
+	if err != nil {
+		return false, err
 	}
-	return stillSameIncarnation(context.Background(), pid, identity)
+	if !ok {
+		return false, nil
+	}
+	return stillSameIncarnation(context.Background(), pid, identity), nil
 }

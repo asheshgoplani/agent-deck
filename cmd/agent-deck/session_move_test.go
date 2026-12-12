@@ -41,7 +41,7 @@ func sessionMoveAddSession(t *testing.T, home, oldPath, title string, extraArgs 
 	return resp.ID
 }
 
-// claudeProjectSlugForTest mirrors internal/costs.slugifyProjectPath so we
+// claudeProjectSlugForTest mirrors Claude's project-dir slug so we
 // can seed + assert the migration target. Claude encodes / and . as -.
 func claudeProjectSlugForTest(projectPath string) string {
 	projectPath = strings.TrimRight(projectPath, "/")

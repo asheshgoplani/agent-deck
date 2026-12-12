@@ -128,10 +128,9 @@ func (r Request) Timestamp() time.Time {
 
 // Adapter reports the context inventory for one family of harnesses.
 //
-// The interface mirrors internal/costs.Parser (Name / CanParse / Parse), the
-// repository's one established adapter registry, with Capabilities added
-// because a context report — unlike a cost event — has to be able to say what
-// it cannot know.
+// The interface follows the Name / Supports / Inspect adapter-registry
+// shape, with Capabilities added because a context report has to be able to
+// say what it cannot know.
 type Adapter interface {
 	// Name identifies the adapter in reports and errors.
 	Name() string

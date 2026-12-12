@@ -994,7 +994,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	// races don't silently drop the initial prompt.
 	//
 	// v1.7.64 (internal task "54-launch-verify-prompt"): after the initial
-	// sendWithRetryTarget pass, run verifyPromptConsumedAfterLaunch to catch
+	// sendWithRetryTarget pass, run verifyPromptConsumedAfterLaunchAttributed to catch
 	// the welcome-screen race where claude eats the first Enter. 10s budget
 	// per window + single retry + stderr warning on persistent no-op.
 	if initialMessage != "" && !startWithMessage {

@@ -36,6 +36,7 @@ func TestToolIconColor_RegistryMatchesLegacySwitch(t *testing.T) {
 		"hermes":      {"☤", ColorYellow},
 		"kimi":        {"🌙", ColorPurple},
 		"deepseek":    {"🐋", ColorCyan},
+		"devin":       {"◇", ColorPurple},
 		"aider":       {"🐚", ColorRed},
 		"shell":       {"🐚", ColorTextDim},
 	}

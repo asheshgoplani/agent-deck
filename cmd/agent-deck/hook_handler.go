@@ -808,35 +808,6 @@ func parentIsDSP() bool {
 	return strings.Contains(string(cmdline), "--dangerously-skip-permissions")
 }
 
-// writeHookStatus writes a hook status file atomically for one instance.
-// The optional done argument carries a completion sentinel (issue #1186);
-// when supplied its status/summary are persisted alongside the hook status.
-func writeHookStatus(instanceID, status, sessionID, event, cwd string, done ...session.DoneSignal) {
-	scan := doneScanResult{}
-	if len(done) > 0 {
-		scan.signal = &done[0]
-	}
-	writeHookStatusWithScan(instanceID, status, sessionID, event, cwd, scan)
-}
-
-// writeHookStatusWithScan is writeHookStatus plus the full Stop-edge scan
-// outcome: a parsed sentinel persists as done_status/done_summary; an
-// unflushed tail persists as transcript_path so the daemon can finish the
-// scan (issue #1186 flush race).
-func writeHookStatusWithScan(instanceID, status, sessionID, event, cwd string, scan doneScanResult) {
-	writeHookStatusReceivedAt(instanceID, status, sessionID, event, cwd, scan, time.Time{})
-}
-
-func writeHookStatusReceivedAt(instanceID, status, sessionID, event, cwd string, scan doneScanResult, receivedAt time.Time) {
-	writeHookStatusReceivedAtPlatform(instanceID, status, sessionID, event, cwd, "", scan, receivedAt)
-}
-
-// writeHookStatusReceivedAtPlatform also records the payload's platform
-// (Hermes extra.platform), used to keep delegate events from binding.
-func writeHookStatusReceivedAtPlatform(instanceID, status, sessionID, event, cwd, platform string, scan doneScanResult, receivedAt time.Time) {
-	writeHookStatusFull(instanceID, status, sessionID, event, cwd, platform, "", scan, receivedAt, piRunInfo{}, "")
-}
-
 // piRunInfo is what a pi extension's turn_start and turn_end say about their
 // writer and run: the capability bit and the run token.
 type piRunInfo struct {
@@ -1560,8 +1531,6 @@ func handleHooksUninstall() {
 		}
 	}
 }
-
-func handleHooksStatus() { runHooksStatus(false) }
 
 func runHooksStatus(asJSON bool) {
 	// Clean up stale hook files while checking status

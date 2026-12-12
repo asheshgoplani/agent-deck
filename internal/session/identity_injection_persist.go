@@ -14,13 +14,9 @@ import "encoding/json"
 
 const toolDataIdentityInjectionDisabledKey = "identity_injection_disabled"
 
-// WriteIdentityInjectionDisabledToToolData merges the opt-out into the given
+// applyIdentityInjectionDisabled merges the opt-out into the given
 // tool_data blob, removing the key when the flag is false. Sibling keys are
 // preserved.
-func WriteIdentityInjectionDisabledToToolData(td json.RawMessage, disabled bool) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyIdentityInjectionDisabled(m, disabled) })
-}
-
 func applyIdentityInjectionDisabled(m toolDataFields, disabled bool) bool {
 	if disabled {
 		m[toolDataIdentityInjectionDisabledKey] = json.RawMessage("true")

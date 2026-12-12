@@ -3418,7 +3418,7 @@ func TestSetupConductorWithAgent_PreAcceptsCodexTrust(t *testing.T) {
 
 // The heartbeat names itself in `agent-deck triggers` (issue #2702).
 func TestConductorHeartbeatScript_TagsSource(t *testing.T) {
-	if !strings.Contains(conductorHeartbeatScript, `--json --no-wait --source "heartbeat:{NAME}"`) {
+	if !strings.Contains(conductorHeartbeatScript, `--json --no-wait --require-input-prompt --source "heartbeat:{NAME}"`) {
 		t.Fatal("heartbeat send must pass --source heartbeat:<name>")
 	}
 	if script := renderConductorHeartbeatScript("ops", "default"); !strings.Contains(script, `--source "heartbeat:ops"`) {

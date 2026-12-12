@@ -117,7 +117,9 @@ func (d *HookTrustDialog) View() string {
 		return ""
 	}
 	id := d.id
-	dialogWidth := fitDialogWidth(84, 40, d.width)
+	// Grows on a terminal wider than 80 columns, so script paths and
+	// preview lines keep more of their length.
+	dialogWidth := fitDialogWidth(scaledDialogWidth(84, dialogMaxWidth, d.width), 40, d.width)
 	inner := dialogWidth - 6
 
 	dim := lipgloss.NewStyle().Foreground(ColorTextDim)

@@ -60,10 +60,16 @@ with open(os.environ["AGENT_DECK_SHIM_LOG"], "a") as f:
     f.write(json.dumps(rec) + "\n")
 ' "$@"
 
-# Canned stdout for the two call shapes feedback_cmd.go uses.
+# Canned stdout for the call shapes feedback_cmd.go uses: gh api user, the
+# Feedback category lookup, createDiscussion and addDiscussionComment.
 case "${1:-}:${2:-}" in
   api:user) echo "eval-test-user" ;;
-  api:graphql) echo '{"data":{"addDiscussionComment":{"comment":{"id":"FAKE"}}}}' ;;
+  api:graphql)
+    case "$*" in
+      *createDiscussion*) echo '{"data":{"createDiscussion":{"discussion":{"url":"https://github.com/asheshgoplani/agent-deck/discussions/9999"}}}}' ;;
+      *discussionCategory*) echo '{"data":{"repository":{"id":"R_FAKE","feedback":{"id":"DIC_FAKE"},"general":{"id":"DIC_FAKE_GEN"}}}}' ;;
+      *) echo '{"data":{"addDiscussionComment":{"comment":{"id":"FAKE","url":"https://github.com/asheshgoplani/agent-deck/discussions/600#discussioncomment-1"}}}}' ;;
+    esac ;;
   *) ;;
 esac
 
