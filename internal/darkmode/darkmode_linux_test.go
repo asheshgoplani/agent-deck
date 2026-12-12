@@ -93,14 +93,19 @@ func TestDialSessionBus_RespectsContextTimeout(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "tcp:host=127.0.0.1,port=1")
 
 	unblock := make(chan struct{})
-	t.Cleanup(func() { close(unblock) })
-
+	dialDone := make(chan struct{})
 	origDial := dialDBus
 	dialDBus = func(address string, opts ...dbus.ConnOption) (*dbus.Conn, error) {
+		defer close(dialDone)
 		<-unblock
 		return nil, errors.New("late dial failure")
 	}
-	t.Cleanup(func() { dialDBus = origDial })
+	t.Cleanup(func() {
+		// The timeout can return before the dial goroutine reads dialDBus.
+		close(unblock)
+		<-dialDone
+		dialDBus = origDial
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
