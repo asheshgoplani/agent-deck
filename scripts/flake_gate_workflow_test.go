@@ -88,3 +88,35 @@ func TestFlakeGate_PRTestsRunWithoutAToken(t *testing.T) {
 		t.Fatal("no step runs --assume-run")
 	}
 }
+
+func TestFlakeGate_TokenStepsRunInTrustedCheckout(t *testing.T) {
+	steps := flakeGateSteps(t)
+	trusted := ""
+	for _, s := range steps {
+		if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["ref"] == "${{ github.event.pull_request.base.ref }}" {
+			trusted = s.With["path"]
+		}
+	}
+	if trusted == "" {
+		t.Fatal("no trusted base checkout found")
+	}
+	sawToken := false
+	for _, s := range steps {
+		hasToken := strings.Contains(s.Run, "github.token")
+		for k, v := range s.Env {
+			if strings.Contains(k, "TOKEN") || strings.Contains(v, "token") || strings.Contains(v, "secrets.") {
+				hasToken = true
+			}
+		}
+		if !hasToken {
+			continue
+		}
+		sawToken = true
+		if s.Dir != trusted {
+			t.Fatalf("step %q holds a token and sets working-directory=%q, want trusted base checkout %q", s.Name, s.Dir, trusted)
+		}
+	}
+	if !sawToken {
+		t.Fatal("expected at least one token-bearing step (exemption check)")
+	}
+}

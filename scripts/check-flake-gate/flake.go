@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/parser"
 	"go/printer"
 	"go/scanner"
@@ -100,18 +101,60 @@ func isTestName(n string) bool {
 	return rest == "" || !(rest[0] >= 'a' && rest[0] <= 'z')
 }
 
+// ignoredTestPath reports whether rel sits inside a directory or filename
+// ignored by the Go toolchain (testdata, vendor, or any leading "." / "_"
+// path segment).
+func ignoredTestPath(rel string) bool {
+	clean := path.Clean(strings.TrimPrefix(rel, "./"))
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == "testdata" || seg == "vendor" || strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "_") {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesBuildContext evaluates Go's filename GOOS/GOARCH suffixes and
+// //go:build (plus legacy // +build) constraints against ctx using src in memory.
+func matchesBuildContext(ctx build.Context, rel string, src []byte) (bool, error) {
+	c := ctx
+	c.JoinPath = path.Join
+	c.OpenFile = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(src)), nil
+	}
+	return c.MatchFile(path.Dir(rel), path.Base(rel))
+}
+
 // ChangedTests returns per-package targets for every Go test function added or
-// modified in changes. When a *_test.go file changed without changing any test
-// body (e.g. a helper or table changed), every test in that file is included.
+// modified in changes that matches the current Go build context (build.Default).
+// Non-matching platform/tagged test files and ignored directories (testdata,
+// vendor, leading "." or "_") are skipped. When a matching *_test.go file
+// changed without changing any test body (e.g. a helper or table changed),
+// every test in that file is included.
 func ChangedTests(changes []Change, head func(string) ([]byte, error), base func(string) ([]byte, bool, error)) ([]Target, error) {
+	return ChangedTestsForContext(build.Default, changes, head, base)
+}
+
+// ChangedTestsForContext is ChangedTests parameterized by a Go build.Context.
+func ChangedTestsForContext(ctx build.Context, changes []Change, head func(string) ([]byte, error), base func(string) ([]byte, bool, error)) ([]Target, error) {
 	byPkg := map[string]map[string]bool{}
 	for _, c := range changes {
-		if c.Status == "D" || !strings.HasSuffix(c.Path, "_test.go") {
+		if c.Status == "D" || !strings.HasSuffix(c.Path, "_test.go") || ignoredTestPath(c.Path) {
 			continue
 		}
 		hsrc, err := head(c.Path)
 		if err != nil {
 			return nil, err
+		}
+		okBuild, err := matchesBuildContext(ctx, c.Path, hsrc)
+		if err != nil {
+			return nil, fmt.Errorf("build constraints %s: %w", c.Path, err)
+		}
+		if !okBuild {
+			continue
 		}
 		hf, err := testFuncs(hsrc)
 		if err != nil {

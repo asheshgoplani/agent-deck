@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"go/build"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -256,5 +258,98 @@ func TestAssumeRun_NeverCallsGH(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "ok: no Go test functions added or changed") {
 		t.Fatalf("unexpected output: %s", buf.String())
+	}
+}
+
+func TestChangedTests_HonorsBuildConstraintsPlatformSuffixesAndIgnoredDirs(t *testing.T) {
+	files := map[string]string{
+		"internal/procfd/procfd_darwin_test.go": `package procfd
+import "testing"
+func TestDarwinOnly(t *testing.T) {}
+`,
+		"internal/win/only_windows_test.go": `package win
+import "testing"
+func TestWindowsOnly(t *testing.T) {}
+`,
+		"tests/capability/groups_test.go": `//go:build capability
+
+package capability
+import "testing"
+func TestCapabilityTagged(t *testing.T) {}
+`,
+		"internal/legacy/oldtag_test.go": `// +build integration
+
+package legacy
+import "testing"
+func TestLegacyTag(t *testing.T) {}
+`,
+		"internal/x/testdata/fixture_test.go": `package x
+import "testing"
+func TestInTestdata(t *testing.T) {}
+`,
+		"internal/_scratch/tmp_test.go": `package scratch
+import "testing"
+func TestInUnderscoreDir(t *testing.T) {}
+`,
+		".hidden/h_test.go": `package hidden
+import "testing"
+func TestInHiddenDir(t *testing.T) {}
+`,
+		"internal/real/plain_test.go": `package real
+import "testing"
+func TestPlainMatches(t *testing.T) {}
+`,
+		"internal/real/explicit_linux_test.go": `//go:build linux
+
+package real
+import "testing"
+func TestLinuxMatches(t *testing.T) {}
+`,
+	}
+	var changes []Change
+	for p := range files {
+		changes = append(changes, Change{Status: "A", Path: p})
+	}
+	linuxCtx := build.Default
+	linuxCtx.GOOS = "linux"
+	linuxCtx.GOARCH = "amd64"
+	linuxCtx.BuildTags = nil
+	got, err := ChangedTestsForContext(linuxCtx, changes,
+		func(p string) ([]byte, error) { return []byte(files[p]), nil },
+		func(string) ([]byte, bool, error) { return nil, false, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Target{
+		{Pkg: "./internal/real", Tests: []string{"TestLinuxMatches", "TestPlainMatches"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %#v, want %#v (non-matching platform/tagged/ignored test files must be skipped)", got, want)
+	}
+}
+
+func TestChangedTests_SkipsRealRepoDarwinAndTaggedTestFiles(t *testing.T) {
+	repoRoot := filepath.Clean("../..")
+	realFiles := []string{"tests/capability/groups_test.go"}
+	if runtime.GOOS != "darwin" {
+		realFiles = append(realFiles, "internal/procfd/procfd_darwin_test.go")
+	}
+	var changes []Change
+	for _, rel := range realFiles {
+		if _, err := os.Stat(filepath.Join(repoRoot, filepath.FromSlash(rel))); err != nil {
+			t.Fatalf("expected real repo file %s: %v", rel, err)
+		}
+		changes = append(changes, Change{Status: "M", Path: rel})
+	}
+	got, err := ChangedTests(changes,
+		func(p string) ([]byte, error) { return os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(p))) },
+		func(string) ([]byte, bool, error) { return nil, false, nil },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 targets on Linux for darwin/tagged repo files, got %#v", got)
 	}
 }

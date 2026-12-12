@@ -74,7 +74,7 @@ jobs:
 
       - name: Check maintainer exemption (reads GitHub; runs no PR code)
         if: steps.checker.outputs.ready == 'true'
-        working-directory: head
+        working-directory: trusted
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
