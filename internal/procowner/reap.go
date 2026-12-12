@@ -211,7 +211,7 @@ func Reap(p Prober, s Signaler, r *Receipt, opts ReapOptions) ReapReport {
 
 	outcomes := make(map[string]*ReapOutcome, len(ordered))
 	self := os.Getpid()
-	shared := sharedServiceMembers(p, r, ordered)
+	shared, argsUnknown := sharedServiceMembers(p, r, ordered)
 	var pending []Member
 	for _, m := range ordered {
 		if m.PID <= 1 || m.PID == self {
@@ -220,6 +220,14 @@ func Reap(p Prober, s Signaler, r *Receipt, opts ReapOptions) ReapReport {
 				Outcome: OutcomeNotSignalled,
 				Detail:  fmt.Sprintf("refusing to signal pid %d", m.PID),
 			}
+			continue
+		}
+		if detail, ok := argsUnknown[m.Key()]; ok {
+			// The ancestry walk crossed a row whose argv could not be read.
+			// It could be the host-wide OpenCode service, so it is never
+			// treated as owned: leave it alone and keep the receipt open as
+			// Unknown rather than guess.
+			outcomes[m.Key()] = &ReapOutcome{Member: m, Outcome: OutcomeNotSignalled, Detail: detail}
 			continue
 		}
 		if detail, ok := shared[m.Key()]; ok {

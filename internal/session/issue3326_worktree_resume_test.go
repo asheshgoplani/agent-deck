@@ -524,3 +524,95 @@ func TestIssue3326_EmptyWorktreeStartsFreshWithoutNotice(t *testing.T) {
 		t.Fatalf("an empty worktree must not change the fresh start, got %q", cmd)
 	}
 }
+
+// A directory whose name contains ".." (release..backup) is a real folder.
+// containedPath already rejects a ".." path segment. A substring check on the
+// cleaned path must not turn that folder into "not a clean absolute path"
+// and start a blank conversation over the moved one.
+func TestIssue3326_DottedDirNameStillResumesMovedConversation(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	repo := filepath.Join(tmpHome, "release..backup")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectsRoot := filepath.Join(tmpHome, ".claude", "projects")
+	if err := os.MkdirAll(projectsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := moveIntoWorktree(t, repo, projectsRoot, "feature-x", "hello from the dotted folder", true)
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	want := "cd " + shellescape.Quote(wt) + " && exec claude --resume " + issue3326ID
+	if !strings.Contains(cmd, want) {
+		t.Fatalf("a session folder named release..backup must still resume the moved conversation\nwant substring: %q\ngot: %q", want, cmd)
+	}
+	if strings.Contains(cmd, "--session-id") || strings.Contains(cmd, "not a clean absolute path") {
+		t.Fatalf("the dotted folder name must not start a blank conversation, got %q", cmd)
+	}
+}
+
+// The same folder name must not invent a worktree warning when the transcript
+// is still under the session folder's own project key.
+func TestIssue3326_DottedDirNameDoesNotInventWorktreeNotice(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	repo := filepath.Join(tmpHome, "release..backup")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectsRoot := filepath.Join(tmpHome, ".claude", "projects")
+	keyDir := filepath.Join(projectsRoot, ConvertToClaudeDirName(repo))
+	if err := os.MkdirAll(keyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"type":"user","sessionId":"` + issue3326ID + `"}` + "\n"
+	if err := os.WriteFile(filepath.Join(keyDir, issue3326ID+".jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if !strings.Contains(cmd, "exec claude --resume "+issue3326ID) || strings.Contains(cmd, " && exec") {
+		t.Fatalf("a transcript under the session folder must resume as before, got %q", cmd)
+	}
+	if strings.Contains(cmd, "not a clean absolute path") || strings.Contains(cmd, "another copy") {
+		t.Fatalf("a dotted folder name must not claim a worktree holds another copy, got %q", cmd)
+	}
+}
+
+// A Claude config dir whose path contains ".." still holds a real stranded
+// transcript. That copy is "the worktree folder is gone", not "unreadable".
+func TestIssue3326_DottedConfigDirNamesRemovedWorktree(t *testing.T) {
+	parent := t.TempDir()
+	home := filepath.Join(parent, "release..backup")
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ClearUserConfigCache()
+	t.Cleanup(ClearUserConfigCache)
+	repo := filepath.Join(parent, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectsRoot := filepath.Join(home, ".claude", "projects")
+	if err := os.MkdirAll(projectsRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moveIntoWorktree(t, repo, projectsRoot, "gone", "orphaned", false)
+
+	cmd := newIssue3326Instance(repo).buildClaudeResumeCommand()
+	if strings.Contains(cmd, "--resume") {
+		t.Fatalf("no directory to resume from, got %q", cmd)
+	}
+	if !strings.Contains(cmd, "no longer exists") {
+		t.Fatalf("a stranded transcript under a dotted config dir must be named as removed, got %q", cmd)
+	}
+	if strings.Contains(cmd, "could not be read safely") || strings.Contains(cmd, "not a clean absolute path") {
+		t.Fatalf("the dotted config dir must not make a regular transcript unreadable, got %q", cmd)
+	}
+}

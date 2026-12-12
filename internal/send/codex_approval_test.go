@@ -2,6 +2,7 @@ package send
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -115,9 +116,15 @@ func TestApproveCodexPrompt_NumericChoiceMustBeDisplayed(t *testing.T) {
 }
 
 func TestApproveCodexPrompt_RejectsMultiDigitOption(t *testing.T) {
+	// Options must be numbered 1..n, so reaching 10 takes a full menu.
+	var rows []string
+	for n := 3; n <= 9; n++ {
+		rows = append(rows, fmt.Sprintf("  %d. Yes, variant %d", n, n))
+	}
+	rows = append(rows, "  10. No, and tell Codex what to do differently (esc)")
 	prompt := strings.Replace(codexExecApprovalPrompt,
 		"  3. No, and tell Codex what to do differently (esc)",
-		"  10. No, and tell Codex what to do differently (esc)", 1)
+		strings.Join(rows, "\n"), 1)
 	target := &fakeCodexApprovalTarget{captures: []string{prompt}}
 
 	_, err := ApproveCodexPrompt(target, "10", CodexApprovalOptions{})
@@ -185,5 +192,97 @@ func TestApproveCodexPrompt_DoesNotRetryUnverifiedKey(t *testing.T) {
 	}
 	if !result.KeySent || result.Verified {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+}
+
+func TestInspectCodexApprovalPrompt_ReadsWithoutSendingKeys(t *testing.T) {
+	target := &fakeCodexApprovalTarget{captures: []string{codexExecApprovalPrompt}}
+	prompt, err := InspectCodexApprovalPrompt(target)
+	if err != nil {
+		t.Fatalf("InspectCodexApprovalPrompt: %v", err)
+	}
+	if prompt == nil || prompt.Fingerprint == "" {
+		t.Fatalf("expected a prompt with a fingerprint, got %+v", prompt)
+	}
+	if !strings.Contains(prompt.Question, "Would you like to run the following command?") ||
+		!strings.Contains(prompt.Question, "$ curl https://example.com") {
+		t.Fatalf("question = %q", prompt.Question)
+	}
+	if len(prompt.Options) != 3 || prompt.Options[0].Number != 1 || prompt.Options[0].Label != "Yes, proceed (y)" ||
+		prompt.Options[2].Number != 3 || !strings.HasPrefix(prompt.Options[2].Label, "No,") {
+		t.Fatalf("options = %+v", prompt.Options)
+	}
+	if len(target.sent) != 0 || target.index != 1 {
+		t.Fatalf("inspect must capture once and send nothing; captures=%d sent=%v", target.index, target.sent)
+	}
+}
+
+func TestInspectCodexApprovalPrompt_NoPrompt(t *testing.T) {
+	target := &fakeCodexApprovalTarget{captures: []string{"› \n  gpt-5.4 · /tmp/project\n"}}
+	prompt, err := InspectCodexApprovalPrompt(target)
+	if err != nil || prompt != nil {
+		t.Fatalf("got %+v, %v; want nil, nil", prompt, err)
+	}
+	if _, err := InspectCodexApprovalPrompt(nil); err == nil {
+		t.Fatal("nil target must be an error")
+	}
+}
+
+func TestApproveCodexPrompt_ExpectedFingerprint(t *testing.T) {
+	inspected, err := InspectCodexApprovalPrompt(&fakeCodexApprovalTarget{captures: []string{codexExecApprovalPrompt}})
+	if err != nil || inspected == nil {
+		t.Fatalf("inspect: %+v, %v", inspected, err)
+	}
+	other := strings.Replace(codexExecApprovalPrompt, "example.com", "example.org", 2)
+
+	for _, tc := range []struct {
+		name     string
+		captures []string
+		expected string
+		wantErr  error
+		wantSent []string
+	}{
+		{name: "same prompt", captures: []string{codexExecApprovalPrompt, codexExecApprovalPrompt, codexIdleComposerFrame}, expected: inspected.Fingerprint, wantSent: []string{"1"}},
+		{name: "different prompt", captures: []string{other}, expected: inspected.Fingerprint, wantErr: ErrCodexApprovalPromptChanged},
+		{name: "prompt gone", captures: []string{""}, expected: inspected.Fingerprint, wantErr: ErrNoCodexApprovalPrompt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := &fakeCodexApprovalTarget{captures: tc.captures}
+			result, err := ApproveCodexPrompt(target, "1", CodexApprovalOptions{
+				VerifyTimeout:       10 * time.Millisecond,
+				PollInterval:        time.Millisecond,
+				ExpectedFingerprint: tc.expected,
+			})
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) || result.KeySent {
+					t.Fatalf("err = %v, result = %+v; want %v and no key", err, result, tc.wantErr)
+				}
+			} else if err != nil || !result.Verified {
+				t.Fatalf("err = %v, result = %+v", err, result)
+			}
+			if strings.Join(target.sent, ",") != strings.Join(tc.wantSent, ",") {
+				t.Fatalf("sent = %v, want %v", target.sent, tc.wantSent)
+			}
+		})
+	}
+}
+
+func TestApproveCodexPrompt_KeyAttempted(t *testing.T) {
+	captureFails := &fakeCodexApprovalTarget{}
+	result, err := ApproveCodexPrompt(captureFails, "1", CodexApprovalOptions{})
+	if err == nil || result.KeyAttempted || result.KeySent || len(captureFails.sent) != 0 {
+		t.Fatalf("capture failure: err=%v result=%+v sent=%v", err, result, captureFails.sent)
+	}
+
+	sendFails := &fakeCodexApprovalTarget{captures: []string{codexExecApprovalPrompt}, sendErr: errors.New("send-keys failed")}
+	result, err = ApproveCodexPrompt(sendFails, "1", CodexApprovalOptions{})
+	if err == nil || !result.KeyAttempted || result.KeySent {
+		t.Fatalf("send failure: err=%v result=%+v", err, result)
+	}
+
+	ok := &fakeCodexApprovalTarget{captures: []string{codexExecApprovalPrompt, codexExecApprovalPrompt, ""}}
+	result, err = ApproveCodexPrompt(ok, "1", CodexApprovalOptions{VerifyTimeout: 10 * time.Millisecond, PollInterval: time.Millisecond})
+	if err != nil || !result.KeyAttempted || !result.KeySent {
+		t.Fatalf("success: err=%v result=%+v", err, result)
 	}
 }

@@ -111,7 +111,24 @@ func ledgerDeliveryReason(sendErr error) string {
 // send: not a machine wake line (the daemon's nudges carry
 // session.MachineSendEnv, and are wake records already).
 func ledgerSendAllowed() bool {
-	return os.Getenv(session.MachineSendEnv) != "1"
+	return !machineWakeSend()
+}
+
+// unattendedSend reports whether this `session send` is one agent-deck runs
+// on a timer with nobody watching (the conductor heartbeat, the bridge
+// heartbeat, a standing order; session.UnattendedSendEnv). Its
+// --require-input-prompt guard covers only the typed leg, as a wake's does:
+// with send_transport = "auto" it takes the messaging socket, which joins
+// Claude's own queue and never reaches the input box or a dialog. Unlike a
+// wake it is still recorded as a send.
+func unattendedSend() bool {
+	return os.Getenv(session.UnattendedSendEnv) == "1"
+}
+
+// machineWakeSend reports whether this `session send` is a wake line
+// agent-deck itself runs (the daemon's nudges carry session.MachineSendEnv).
+func machineWakeSend() bool {
+	return os.Getenv(session.MachineSendEnv) == "1"
 }
 
 // launchKickoffTagInputs is what tagLaunchKickoff decides on.

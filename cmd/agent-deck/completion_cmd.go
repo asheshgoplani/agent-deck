@@ -205,6 +205,10 @@ var completionTree = []completionNode{
 		},
 	},
 	{
+		name: "secret",
+		subs: []string{"set", "list", "rm", "push"},
+	},
+	{
 		name: "group",
 		subs: []string{"list", "show", "create", "update", "delete", "move", "change", "reorder"},
 		args: map[string][]argKind{
@@ -240,14 +244,15 @@ var completionTree = []completionNode{
 	{name: "oc", subs: []string{"sync", "bridge", "status", "list", "send"}},
 	{
 		name: "remote",
-		subs: []string{"add", "remove", "destroy", "list", "sessions", "drain", "attach", "rename", "update"},
+		subs: []string{"add", "remove", "destroy", "list", "sessions", "drain", "attach", "rename", "update", "clear-chat-cache"},
 		args: map[string][]argKind{
-			"remove":   {argRemote},
-			"destroy":  {argRemote},
-			"sessions": {argRemote},
-			"attach":   {argRemote, argRemoteSession},
-			"rename":   {argRemote, argRemoteSession},
-			"update":   {argRemote},
+			"remove":           {argRemote},
+			"destroy":          {argRemote},
+			"sessions":         {argRemote},
+			"attach":           {argRemote, argRemoteSession},
+			"rename":           {argRemote, argRemoteSession},
+			"clear-chat-cache": {argRemote, argRemoteSession},
+			"update":           {argRemote},
 		},
 	},
 	{
@@ -272,6 +277,8 @@ var completionTree = []completionNode{
 	{name: "todo", subs: []string{"add", "list", "done", "undo", "remove"}},
 	{name: "file", subs: []string{"bundle", "read", "roots"}},
 	{name: "costs", subs: []string{"sync", "summary", "recompute", "daily", "sessions", "models", "groups", "budgets"}},
+	{name: "discover"},
+	{name: "stats", subs: []string{"sessions", "costs", "status", "security", "harnesses", "errors", "collect"}},
 	{name: "hooks", subs: []string{"install", "uninstall", "status"}},
 	{name: "codex-hooks", subs: []string{"install", "uninstall", "status"}},
 	{name: "gemini-hooks", subs: []string{"install", "uninstall", "status"}},

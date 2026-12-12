@@ -436,7 +436,7 @@ func displayCommandPreset(cmd string) string {
 // flag off FilterVisibleToolNames is a no-op, so the list is byte-identical to
 // before.
 func buildPresetCommands() []string {
-	presets := []string{"", "claude", "gemini", "opencode", "opencode2", "codex", "pi", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi"}
+	presets := []string{"", "claude", "gemini", "opencode", "opencode2", "codex", "pi", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi", "devin"}
 	if customTools := session.GetCustomToolNames(); len(customTools) > 0 {
 		presets = append(presets, customTools...)
 	}
@@ -506,13 +506,13 @@ func buildInheritedSettings(docker session.DockerSettings) []settingDisplay {
 // NewNewDialog creates a new NewDialog instance
 func NewNewDialog() *NewDialog {
 	// Create name input
-	nameInput := textinput.New()
+	nameInput := newTextInput()
 	nameInput.Placeholder = "session-name"
 	nameInput.Focus()
 	nameInput.CharLimit = MaxNameLength
 
 	// Create path input
-	pathInput := textinput.New()
+	pathInput := newTextInput()
 	pathInput.Placeholder = "~/project/path"
 	pathInput.CharLimit = 256
 	pathInput.ShowSuggestions = false // we use our own dropdown with filtering
@@ -524,17 +524,17 @@ func NewNewDialog() *NewDialog {
 	}
 
 	// Create command input
-	commandInput := textinput.New()
+	commandInput := newTextInput()
 	commandInput.Placeholder = "custom command"
 	commandInput.CharLimit = 100
 
 	// Optional per-session model/version override for supported tools.
-	modelInput := textinput.New()
+	modelInput := newTextInput()
 	modelInput.Placeholder = "tool default"
 	modelInput.CharLimit = 128
 
 	// Create branch input for worktree
-	branchInput := textinput.New()
+	branchInput := newTextInput()
 	branchInput.Placeholder = "feature/branch-name"
 	branchInput.CharLimit = 100
 
@@ -759,8 +759,11 @@ func (d *NewDialog) SetParentGroupOverride(path, name string) {
 	d.parentGroupName = name
 }
 
+// effectiveDialogWidth is the box's .Width(): newDialogPreferredOuterWidth
+// up to 80 columns, growing on a wider terminal (scaledDialogWidth) so a long
+// project path fits its field, and shrunk on a narrow one.
 func (d *NewDialog) effectiveDialogWidth() int {
-	w := newDialogPreferredOuterWidth
+	w := scaledDialogWidth(newDialogPreferredOuterWidth, dialogMaxWidth, d.width)
 	if d.remoteCatalog != nil && d.remoteCatalog.Legacy {
 		w = max(w, len(legacyRemoteCreationNotice)+10)
 	}
@@ -785,11 +788,11 @@ func (d *NewDialog) syncInputWidths() {
 	// less so the field bar (prompt, text, cursor cell; renderFieldBar)
 	// ends inside the box instead of wrapping.
 	inline := max(newDialogInputMinWidth/2, iw-(newDialogInlineIndent-2)-1)
-	d.nameInput.Width = inline
-	d.pathInput.Width = inline
-	d.commandInput.Width = iw
-	d.modelInput.Width = iw
-	d.branchInput.Width = iw
+	setTextInputWidth(&d.nameInput, inline)
+	setTextInputWidth(&d.pathInput, inline)
+	setTextInputWidth(&d.commandInput, iw)
+	setTextInputWidth(&d.modelInput, iw)
+	setTextInputWidth(&d.branchInput, iw)
 }
 
 // SetSize sets the dialog dimensions
@@ -2653,7 +2656,7 @@ func (d *NewDialog) Update(msg tea.Msg) (*NewDialog, tea.Cmd) {
 			d.moveFocus(-1)
 			return d, nil
 
-		case "ctrl+w":
+		case "ctrl+w", "alt+backspace":
 			// Path-aware backward word delete: stop at '/', not just whitespace.
 			// Default bubbles textinput behaviour wipes the entire field for
 			// path values that contain no spaces. Issue #896.
@@ -3973,13 +3976,10 @@ func renderSurfaceBox(style lipgloss.Style, content string) string {
 
 // renderSuggestionsDropdown renders the path suggestions as a standalone block
 // for overlay positioning. Returns empty string if no suggestions to show.
-// dropdownMenuBg returns a slightly elevated background color for floating menus.
-// Dark theme: one step brighter than Surface. Light theme: one step darker.
+// dropdownMenuBg returns a slightly elevated background color for floating
+// menus and input fields: one step off Surface toward Text (see colorDropdownBg).
 func dropdownMenuBg() lipgloss.Color {
-	if currentTheme == ThemeLight {
-		return lipgloss.Color("#dcdde2")
-	}
-	return lipgloss.Color("#292e42")
+	return colorDropdownBg
 }
 
 func (d *NewDialog) renderSuggestionsDropdown() string {
@@ -4391,3 +4391,18 @@ func (d *NewDialog) customCommandSelected() bool {
 
 // SetRemoteName labels the owning host of a remote creation dialog.
 func (d *NewDialog) SetRemoteName(name string) { d.remoteName = name }
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this NewDialog keeps, after a live theme switch.
+func (d *NewDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.nameInput)
+	restyleTextInput(&d.pathInput)
+	restyleTextInput(&d.commandInput)
+	restyleTextInput(&d.modelInput)
+	restyleTextInput(&d.branchInput)
+	d.claudeOptions.restylePlaceholders()
+	d.ompOptions.restylePlaceholders()
+}

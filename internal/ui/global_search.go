@@ -152,7 +152,7 @@ type GlobalSearch struct {
 
 // NewGlobalSearch creates the overlay without a source; SetSource wires it.
 func NewGlobalSearch() *GlobalSearch {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "Search every conversation on this machine..."
 	ti.Focus()
 	ti.CharLimit = 200
@@ -480,7 +480,7 @@ func (gs *GlobalSearch) View() string {
 	leftWidth := totalWidth * 38 / 100
 	rightWidth := totalWidth - leftWidth - 4
 	previewHeight := max(gs.height-12, 6)
-	gs.input.Width = max(leftWidth-8, 10)
+	setTextInputWidth(&gs.input, max(leftWidth-8, 10))
 
 	var left strings.Builder
 	var resultRows []string
@@ -762,4 +762,13 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%.0f KB", float64(n)/(1<<10))
 	}
 	return fmt.Sprintf("%d B", n)
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this GlobalSearch keeps, after a live theme switch.
+func (gs *GlobalSearch) restylePlaceholders() {
+	if gs == nil {
+		return
+	}
+	restyleTextInput(&gs.input)
 }

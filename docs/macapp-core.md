@@ -214,12 +214,23 @@ for it there and sends without it on an older core.
 Under the per-target send lock the core already holds, the pane is read
 immediately before every tmux keystroke batch: the paste or each fallback
 chunk, every Enter (including retry Enters) and every vim insert key. The
-send always uses the tmux transport, never the messaging socket, because a
-socket write has no keystroke boundary to check at.
+send uses the tmux transport, never the messaging socket, because a
+socket write has no keystroke boundary to check at. Two exceptions, under
+`send_transport = "auto"` only: a wake line agent-deck itself runs
+(`AGENTDECK_SEND_MACHINE=1`) and an unattended timer send
+(`AGENTDECK_SEND_UNATTENDED=1`: the conductor heartbeat, standing orders, or
+a timer of your own) take Claude's messaging socket when one resolves, where
+the message joins Claude's own queue and never reaches the input box or a
+dialog; only a typed fallback is guarded. A wake refused before anything was
+typed exits with exit status 3 instead of 1 (docs/comms.md).
 
 - Before anything is typed, an open menu refuses with `delivery: "menu_open"`
   and a missing or unreadable input prompt with `delivery:
   "composer_blocked"`. The error text says `no keys typed`; exit 1.
+  A Codex menu or startup dialog (approval, model switch, hooks review,
+  folder trust, update, sign-in) refuses this way as soon as the readiness
+  wait would have passed; it does not wait for the operator to answer it, as
+  an unguarded send or a `launch` kickoff does.
 - A busy Claude takes the send: Claude Code queues input typed while a turn
   runs, so a running turn above an empty framed composer (a divider above and
   below the prompt line) is a ready input prompt. A busy composer holding an
@@ -289,7 +300,7 @@ queue never passes it.
 ## Harnesses
 
 `harness list --json` returns one object per harness (claude, codex, gemini,
-opencode, pi, hermes, kimi):
+opencode, pi, hermes, kimi, devin):
 
 ```json
 { "name": "codex", "display_name": "Codex", "binary": "codex",
@@ -307,7 +318,9 @@ secret: Claude `.claude.json` `oauthAccount` (or `.credentials.json`) in each
 config dir, Codex `auth.json` in each CODEX_HOME, Gemini `oauth_creds.json`,
 OpenCode and Pi `auth.json`, Hermes `.env`; an API key in the environment
 also counts. Kimi has no documented sign-in status command suitable for this
-contract, so its `logged_in` is null rather than guessed from credentials.
+contract, so its `logged_in` is null rather than guessed from credentials;
+so is Devin's, whose `devin auth status` exit code when signed out is not
+verified yet.
 `version` comes from `<binary> --version` (3 s timeout). The
 install/login table is `internal/harness/table.go`, versioned with the
 release; override any entry in config.toml:

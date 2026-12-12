@@ -172,16 +172,19 @@ func (h *Home) setRemotePending(sessionID, verb string) {
 	} else {
 		h.remotePending[sessionID] = verb
 	}
-	// Read at draw time by renderRemoteSessionItem; no row rebuild needed.
+	// Read at draw time by renderRemoteSessionItemAtWidth; no row rebuild needed.
 }
 
 // rebuildFlatItemsKeepingSelection rebuilds the rows after a change to the
 // remote caches and keeps the cursor on the row it was on. A plain rebuild
 // only clamps the cursor's index, so a remote row added or removed above it
 // would slide the cursor onto a neighbouring row. When the selected row
-// itself is gone the cursor stays at its position.
+// itself is gone the cursor stays at its position. Every change to the
+// remote sessions redraws through here, so it also refills the remote
+// results of an open `/` search.
 func (h *Home) rebuildFlatItemsKeepingSelection() {
 	h.rebuildFlatItemsPreservingSelection(h.captureSelectedItemIdentity())
+	h.refreshSearchRemoteItems()
 }
 
 // patchRemoteSession applies fn to the cached copy of one remote session and
@@ -638,6 +641,15 @@ const remoteActionGrace = 3 * time.Second
 // fetch settles the tree.
 func (h *Home) remoteOutcomeUnknown(remoteName string) tea.Cmd {
 	h.setError(fmt.Errorf("on %s: connection dropped before the reply, refreshing", remoteName))
+	return h.fetchRemoteSessions
+}
+
+// remoteOutcomeSlow reports a mutating remote action whose local deadline
+// expired before the remote answered. SSHRunner.Run never ends a mutating verb
+// remotely at the deadline, so the command may have run on the host already:
+// like a dropped connection, the row stays and the refreshed listing decides.
+func (h *Home) remoteOutcomeSlow(remoteName string) tea.Cmd {
+	h.setError(fmt.Errorf("on %s: no reply before the deadline; refreshing (the action may still have run)", remoteName))
 	return h.fetchRemoteSessions
 }
 
@@ -1133,8 +1145,21 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 	ctx, cancel := context.WithTimeout(h.ctx, 8*time.Second)
 	defer cancel()
 
+	// A tailnet peer Tailscale reports offline is not dialed: an ssh would
+	// only wait out its ConnectTimeout. Once Tailscale says it is back the
+	// probe dials again, and a successful probe ends the poll backoff
+	// (resumeRemotesBackOnline).
+	peers := h.loadTailscalePeers(ctx)
 	for name, rc := range config.Remotes {
 		if h.remoteAuthBlocked(name, rc) {
+			continue
+		}
+		// Only a host whose own poll already failed to dial is skipped, so
+		// a peer that merely shares the remote's name can never take a
+		// working remote offline; it can only delay a failing one's
+		// resume until its next poll.
+		if online, known := peers.Online(rc.Host); known && !online && h.remotePollUnreachable(name) {
+			results[name] = session.RemoteLatency{Offline: true, MeasuredAt: time.Now()}
 			continue
 		}
 		wg.Add(1)
@@ -1160,6 +1185,15 @@ func (h *Home) measureRemoteLatencies() tea.Msg {
 	wg.Wait()
 
 	return remoteLatenciesFetchedMsg{latencies: results}
+}
+
+// loadTailscalePeers is session.LoadTailscalePeers; tests replace it with
+// h.tailscalePeersFn.
+func (h *Home) loadTailscalePeers(ctx context.Context) session.TailscalePeers {
+	if h.tailscalePeersFn != nil {
+		return h.tailscalePeersFn(ctx)
+	}
+	return session.LoadTailscalePeers(ctx)
 }
 
 // stampRemoteFetch marks a remote dialog fetch's answer with the generation
@@ -1250,7 +1284,7 @@ func (h *Home) moveRemoteItem(item session.Item, delta int) tea.Cmd {
 		return nil
 	}
 
-	// The bucket is the one buildRemoteFlatItems put this row in: same remote,
+	// The bucket is the one buildRemoteRows put this row in: same remote,
 	// same normalized group path.
 	groupPath := normalizeRemoteGroupPath(moved.Group)
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -75,7 +76,7 @@ func TestGetSessionContentWithLive_PrefersFreshIDOverStoredStaleID(t *testing.T)
 	inst.Tool = "claude"
 	inst.ClaudeSessionID = "stale-uuid" // stored ID is stale (post-resume scenario)
 
-	content, err := getSessionContentWithLive(inst, "fresh-uuid")
+	content, err := getSessionContentWithLive(inst, "fresh-uuid", nil)
 	if err != nil {
 		t.Fatalf("getSessionContentWithLive: unexpected error: %v", err)
 	}
@@ -104,7 +105,7 @@ func TestGetSessionContentWithLive_KeepsStoredIDWhenLiveEmpty(t *testing.T) {
 	inst.Tool = "claude"
 	inst.ClaudeSessionID = "stored-uuid"
 
-	content, err := getSessionContentWithLive(inst, "")
+	content, err := getSessionContentWithLive(inst, "", nil)
 	if err != nil {
 		t.Fatalf("getSessionContentWithLive: unexpected error: %v", err)
 	}
@@ -125,11 +126,43 @@ func TestGetSessionContentWithLive_NoOpForNonClaudeTool(t *testing.T) {
 	inst.ClaudeSessionID = "unused-id"
 
 	// tmuxSession is nil here; fallback path should yield the canonical error.
-	_, err := getSessionContentWithLive(inst, "irrelevant-live-id")
+	_, err := getSessionContentWithLive(inst, "irrelevant-live-id", nil)
 	if err == nil {
 		t.Fatalf("expected error when tool=shell and tmuxSession=nil, got nil")
 	}
 	if inst.ClaudeSessionID != "unused-id" {
 		t.Errorf("ClaudeSessionID mutated for non-claude tool: got %q", inst.ClaudeSessionID)
+	}
+}
+
+// Issue #3520, sibling call site: the TUI's copy / send-output read must not
+// fall back to another known session's transcript while the source session
+// has its id but no transcript on disk yet.
+func TestGetSessionContentWithLive_Issue3520_NeverReturnsPeerTranscript(t *testing.T) {
+	tempProject := t.TempDir()
+	const parentID = "pppppppp-pppp-pppp-pppp-pppppppppppp"
+	const childID = "5b77ccda-6fb2-413f-846d-e8532440b638"
+	cleanup := setupClaudeConfigWithTwoJSONLs(t, tempProject,
+		parentID, "PARENT-REPLY-MARKER",
+		"unused-uuid", "UNUSED")
+	defer cleanup()
+
+	parent := session.NewInstance("parent", tempProject)
+	parent.Tool = "claude"
+	parent.ClaudeSessionID = parentID
+	other := session.NewInstance("other", tempProject)
+	other.Tool = "claude"
+	other.ClaudeSessionID = "unused-uuid"
+	child := session.NewInstance("child", tempProject)
+	child.Tool = "claude"
+	child.ClaudeSessionID = childID // no transcript on disk yet
+	child.LastStartedAt = time.Now().Add(-time.Hour)
+
+	content, _ := getSessionContentWithLive(child, "", []*session.Instance{parent, other, child})
+	if strings.Contains(content, "PARENT-REPLY-MARKER") || strings.Contains(content, "UNUSED") {
+		t.Fatalf("child's content leaked a peer's transcript: %q", content)
+	}
+	if child.ClaudeSessionID != childID {
+		t.Fatalf("child's id was rebound to %q", child.ClaudeSessionID)
 	}
 }

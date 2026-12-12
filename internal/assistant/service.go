@@ -69,6 +69,16 @@ type Service struct {
 	ReadOnly bool
 	// Version is reported in MCP initialize.
 	Version string
+	// RefuseNoOwnerAuth refuses tokens whose record has NoOwnerAuth set
+	// (Record.RefusedUnderOwnerToken). The web server sets it when it runs
+	// with an owner token, so a token minted during an earlier no-token run
+	// stops working there until it is re-issued. A legacy token without
+	// provenance (Record.NeedsReissue) is still accepted, with one warning
+	// per token through OnLegacyToken.
+	RefuseNoOwnerAuth bool
+	// OnLegacyToken is called once per token name and Service when a
+	// legacy token is accepted under RefuseNoOwnerAuth. nil logs a warning.
+	OnLegacyToken func(Record)
 
 	limiter *rateLimiter
 	audit   *auditLog
@@ -78,6 +88,9 @@ type Service struct {
 	// rate-limited refusals (see auditRateLimited).
 	limitedMu sync.Mutex
 	limited   map[string]*limitedWindow
+
+	// legacyWarned holds the names of legacy tokens already warned about.
+	legacyWarned sync.Map
 }
 
 // limitedWindow is one minute of rate-limited refusals for a token: the
@@ -112,13 +125,46 @@ func NewServiceWithLimits(store *Store, exec Executor, version string, limits Li
 
 // Authenticate maps a raw token to its record.
 func (s *Service) Authenticate(token string) (Record, error) {
-	return s.Store.Authenticate(token)
+	rec, err := s.Store.Authenticate(token)
+	if err == nil && s.RefuseNoOwnerAuth {
+		if rec.RefusedUnderOwnerToken() {
+			return Record{}, ErrUnknownToken
+		}
+		if rec.NeedsReissue() {
+			s.warnLegacyOnce(rec)
+		}
+	}
+	return rec, err
+}
+
+// warnLegacyOnce reports an accepted legacy token the first time it is used.
+func (s *Service) warnLegacyOnce(rec Record) {
+	if _, seen := s.legacyWarned.LoadOrStore(rec.Name, struct{}{}); seen {
+		return
+	}
+	if s.OnLegacyToken != nil {
+		s.OnLegacyToken(rec)
+		return
+	}
+	assistantLog.Warn("assistant_legacy_token_accepted",
+		slog.String("name", rec.Name),
+		slog.String("reissue", ReissueCommand(rec)),
+		slog.String("note", "token from an older release without provenance; accepted for now, re-issue this token before a later release refuses it"))
 }
 
 // RaiseScopeCommand is the command that re-issues name's token with scopes
 // plus want. Running it rotates the token.
 func RaiseScopeCommand(rec Record, want Scope) string {
-	scopes := withScope(rec.Scopes, want)
+	return reissueCommand(rec, withScope(rec.Scopes, want))
+}
+
+// ReissueCommand is the command that re-issues (rotates) name's token with
+// its current scopes, recording where it was minted.
+func ReissueCommand(rec Record) string {
+	return reissueCommand(rec, rec.Scopes)
+}
+
+func reissueCommand(rec Record, scopes []Scope) string {
 	cmd := deckCommand(rec.Profile)
 	kind := rec.Assistant
 	if kind == "" {

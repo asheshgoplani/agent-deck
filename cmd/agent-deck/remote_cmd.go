@@ -105,6 +105,8 @@ func handleRemote(profile string, args []string) {
 		handleRemoteRename(args[1:])
 	case "update":
 		handleRemoteUpdate(args[1:])
+	case "clear-chat-cache":
+		handleRemoteClearChatCache(profile, args[1:])
 	default:
 		handleRemoteExec(args[0], args[1:])
 	}
@@ -163,7 +165,7 @@ func awaitRemoteSignalExit(sigs <-chan os.Signal, work *providerWorkTracker, gra
 
 func isRemoteManagementCommand(name string) bool {
 	switch name {
-	case "add", "remove", "rm", "destroy", "list", "ls", "sessions", "drain", "attach", "rename", "update", "exec":
+	case "add", "remove", "rm", "destroy", "list", "ls", "sessions", "drain", "attach", "rename", "update", "exec", "clear-chat-cache":
 		return true
 	}
 	return false
@@ -221,6 +223,8 @@ func printRemoteSubcommandUsage(command string) {
 		fmt.Println("        Alias for --json --with-errors")
 	case "drain":
 		printRemoteDrainUsage(os.Stdout)
+	case "clear-chat-cache":
+		printRemoteClearChatCacheUsage(os.Stdout)
 	case "attach":
 		fmt.Println("Usage: agent-deck remote attach [--shell tmux|window] <remote-name> <session-title-or-id>")
 		fmt.Println("\nUse --shell to open a tmux split or window in the remote session's worktree (or project directory) before attaching.")
@@ -288,6 +292,8 @@ func printRemoteUsage() {
 	fmt.Println("  update [name | --all]     Install/update agent-deck on remote(s)")
 	fmt.Println("  update --install-timer [name | --all]")
 	fmt.Println("                            Install/migrate each remote's own update timer")
+	fmt.Println("  clear-chat-cache <name> [session]")
+	fmt.Println("                            Drop this machine's Chat mode cache of a remote's chats")
 	fmt.Println()
 	fmt.Println("Examples:")
 	fmt.Println("  agent-deck remote add dev user@dev-box")
@@ -353,6 +359,10 @@ func handleRemoteAdd(args []string) {
 
 	name := remaining[0]
 	host := remaining[1]
+	if err := session.ValidateSSHHost(host); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		exitCLI(1)
+	}
 
 	// Validate name (no spaces, slashes, dots, or colons).
 	// Colon is reserved by the UI's internal remote session identifier format.

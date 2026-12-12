@@ -89,7 +89,8 @@ func (i *Instance) ensureClaudeSessionIDFromDiskForRestart() {
 		slog.String("reason", "jsonl_discovery_restart"))
 }
 
-func (i *Instance) clearSessionBindingForFreshStart() {
+func (i *Instance) clearSessionBindingForFreshStart() error {
+	var devinErr error
 	if IsClaudeCompatible(i.Tool) {
 		i.ClaudeSessionID = ""
 		i.ClaudeDetectedAt = time.Time{}
@@ -143,6 +144,12 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 		if hadBinding {
 			i.persistAntigravitySessionBinding("", time.Time{})
 		}
+	}
+
+	if i.Tool == "devin" {
+		// Drop the recorded resume ID so the next launch starts a new devin
+		// session; its sessions.db row is captured by detection after spawn.
+		devinErr = i.clearDevinBinding()
 	}
 
 	if i.Tool == "hermes" {
@@ -204,6 +211,7 @@ func (i *Instance) clearSessionBindingForFreshStart() {
 			}
 		}
 	}
+	return devinErr
 }
 
 func (i *Instance) recreateTmuxSession() {
@@ -579,6 +587,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if spawnedSince(i.ID, beforeLock) && len(env) == 0 {
 		return errRestartLostSpawn
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(err) }()
 	// #1873: the case this issue reports IS a restart — a pane that died during
 	// startup, a wrapped tree that escaped it, and a later legitimate restart
 	// that spawns a second one. The gate runs before the generation bump and
@@ -706,13 +721,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		mcpLog.Debug("respawn_pane_claude", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		mcpLog.Debug("respawn_pane_claude", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: assert AGENTDECK_PROFILE / CLAUDE_CONFIG_DIR host-side
 		// BEFORE respawn-pane, not after. tmux applies the session environment
@@ -727,9 +742,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		// Use respawn-pane for atomic restart
 		// This is more reliable than Ctrl+C + wait for shell + send command
 		// respawn-pane -k kills the current process and starts the new command atomically
+		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
-			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", err.Error()))
-			return fmt.Errorf("failed to restart Claude session: %w", err)
+			mcpLog.Debug("respawn_pane_claude_failed", slog.String("error", i.spawnPromptErrorText(err)))
+			return fmt.Errorf("failed to restart Claude session: %w", i.spawnPromptError(err))
 		}
 
 		mcpLog.Debug("respawn_pane_claude_succeeded")
@@ -763,13 +779,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_gemini_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_gemini_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: gemini's rebuilt resume command carries no inline
 		// AGENTDECK_PROFILE prefix, and this branch returns before the
@@ -780,9 +796,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureProfileEnv()
 		i.ensureClaudeConfigDirEnv()
 
+		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
-			sessionLog.Info("restart_gemini_respawn_failed", slog.String("error", err.Error()))
-			return fmt.Errorf("failed to restart Gemini session: %w", err)
+			sessionLog.Info("restart_gemini_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
+			return fmt.Errorf("failed to restart Gemini session: %w", i.spawnPromptError(err))
 		}
 
 		sessionLog.Info("restart_gemini_respawn_succeeded")
@@ -823,13 +840,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_opencode_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_opencode_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: opencode's rebuilt resume command carries no inline
 		// AGENTDECK_PROFILE prefix, and this branch returns before the
@@ -838,9 +855,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureProfileEnv()
 		i.ensureClaudeConfigDirEnv()
 
+		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
-			sessionLog.Info("restart_opencode_respawn_failed", slog.String("error", err.Error()))
-			return fmt.Errorf("failed to restart OpenCode session: %w", err)
+			sessionLog.Info("restart_opencode_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
+			return fmt.Errorf("failed to restart OpenCode session: %w", i.spawnPromptError(err))
 		}
 
 		// If no session ID, start async detection
@@ -898,13 +916,13 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_codex_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_codex_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: belt-and-suspenders to the inline prefix buildCodexCommand
 		// already injects; this branch returns before the fallback recreate
@@ -913,9 +931,10 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		i.ensureProfileEnv()
 		i.ensureClaudeConfigDirEnv()
 
+		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
-			sessionLog.Info("restart_codex_respawn_failed", slog.String("error", err.Error()))
-			return fmt.Errorf("failed to restart Codex session: %w", err)
+			sessionLog.Info("restart_codex_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
+			return fmt.Errorf("failed to restart Codex session: %w", i.spawnPromptError(err))
 		}
 
 		// If no session ID, start async detection
@@ -942,22 +961,23 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if err != nil {
 			// #1924: a restart that fails here left StatusError with no reason.
 			i.recordPrepareFailure(prepInput, err)
-			return err
+			return i.spawnPromptError(err)
 		}
 		if containerName != "" {
 			i.SandboxContainer = containerName
 		}
 		ownershipCommand = resumeCmd
-		sessionLog.Info("restart_cursor_respawn", slog.String("command", logging.RedactCommandEnv(resumeCmd)))
+		sessionLog.Info("restart_cursor_respawn", slog.String("command", i.spawnCommandLogValue(resumeCmd)))
 
 		// #1822 F2: must run BEFORE RespawnPane — see the Claude branch above
 		// for why (tmux applies session env at process start, not after).
 		i.ensureProfileEnv()
 		i.ensureClaudeConfigDirEnv()
 
+		i.armTmuxDiagnosticRedaction()
 		if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
-			sessionLog.Info("restart_cursor_respawn_failed", slog.String("error", err.Error()))
-			return fmt.Errorf("failed to restart Cursor session: %w", err)
+			sessionLog.Info("restart_cursor_respawn_failed", slog.String("error", i.spawnPromptErrorText(err)))
+			return fmt.Errorf("failed to restart Cursor session: %w", i.spawnPromptError(err))
 		}
 
 		sessionLog.Info("restart_cursor_respawn_succeeded")
@@ -977,17 +997,12 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		if toolDef != nil && toolDef.ResumeFlag != "" && sessionID != "" {
 			// The session ID env var is propagated via host-side SetEnvironment after tmux start.
 			// Same shape as buildGenericCommand (shared helper) so start/restart cannot drift.
-			dangerous := ""
-			if toolDef.DangerousMode && toolDef.DangerousFlag != "" {
-				dangerous = toolDef.DangerousFlag
-			}
-			rawCmd := i.buildRestartEnvPrefix() + formatGenericResumeCommand(
-				i.Command, toolDef.ResumeFlag, sessionID, dangerous)
+			rawCmd := i.buildGenericRespawnCommand(toolDef, sessionID)
 			resumeCmd, containerName, err := i.prepareCommand(rawCmd)
 			if err != nil {
 				// #1924: a restart that fails here left StatusError with no reason.
 				i.recordPrepareFailure(rawCmd, err)
-				return err
+				return i.spawnPromptError(err)
 			}
 			if containerName != "" {
 				i.SandboxContainer = containerName
@@ -1001,20 +1016,21 @@ func (i *Instance) restart(env map[string]string) (err error) {
 				slog.String("tool", logging.SanitizeValue(i.Tool)),
 				slog.String("session_id_fingerprint", fingerprintSessionID(sessionID)))
 
-			// #1822 F2: the generic resume command is a bare
-			// `<cmd> <resumeFlag> <sid>` with no inline AGENTDECK_PROFILE prefix,
-			// and this branch returns before the fallback recreate path. Must run
-			// BEFORE RespawnPane — see the Claude branch above for why.
+			// #1822 F2: this branch returns before the fallback recreate path,
+			// so set the profile on the tmux session here too (the respawn line
+			// itself exports AGENTDECK_PROFILE since #3451). Must run BEFORE
+			// RespawnPane — see the Claude branch above for why.
 			i.ensureProfileEnv()
 			i.ensureClaudeConfigDirEnv()
 
+			i.armTmuxDiagnosticRedaction()
 			if err := i.tmuxSession.RespawnPane(resumeCmd); err != nil {
 				sessionLog.Info(
 					"restart_generic_respawn_failed",
 					slog.String("tool", i.Tool),
-					slog.String("error", err.Error()),
+					slog.String("error", i.spawnPromptErrorText(err)),
 				)
-				return fmt.Errorf("failed to restart %s session: %w", i.Tool, err)
+				return fmt.Errorf("failed to restart %s session: %w", i.Tool, i.spawnPromptError(err))
 			}
 
 			sessionLog.Info("restart_generic_respawn_succeeded", slog.String("tool", i.Tool))
@@ -1105,6 +1121,18 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		} else {
 			command = i.buildMuseCommand(i.Command)
 		}
+	} else if i.Tool == "devin" {
+		// Resume the recorded devin session; with none recorded, re-discover
+		// the workspace's newest session bound since the last start, for the
+		// same self-healing reason as muse/deepseek: a pruned session yields
+		// the current newest, or "" — in which case the launch boots fresh
+		// instead of resuming a dead ID forever.
+		if sid := i.devinResumeTarget(); sid != "" {
+			command = i.buildDevinResumeCommand(sid)
+		} else {
+			i.beginDevinSpawn()
+			command = i.buildDevinCommand(i.Command)
+		}
 	} else {
 		// Route to appropriate command builder based on tool
 		switch {
@@ -1113,7 +1141,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 		case i.Tool == "gemini":
 			command = i.buildGeminiCommand(i.Command)
 		case i.Tool == "antigravity":
-			command = i.buildEnvSourceCommand() + i.buildAntigravityResumeCommand()
+			command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
 			i.AntigravityStartedAt = time.Now().UnixMilli()
 		case i.Tool == "opencode":
 			command = i.buildOpenCodeCommand(i.Command)
@@ -1156,9 +1184,12 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	if err != nil {
 		i.recordPrepareFailure(command, err) // #1924, sister path
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
-		return err
+		return i.spawnPromptError(err)
 	}
-	ownershipCommand = command
+	// Diagnostics keep no part of the command when the session carries a
+	// prompt (see Start).
+	diagnosticCommand := i.spawnDiagnosticCommand(command)
+	ownershipCommand = diagnosticCommand
 	if containerName != "" {
 		i.SandboxContainer = containerName
 	}
@@ -1176,7 +1207,7 @@ func (i *Instance) restart(env map[string]string) (err error) {
 	// call to Start(); config edits land on the next restart this way.
 	ApplyConfiguredLoadout(i)
 
-	mcpLog.Debug("restart_starting_new_session", slog.String("command", logging.RedactCommandEnv(command)))
+	mcpLog.Debug("restart_starting_new_session", slog.String("command", i.spawnCommandLogValue(command)))
 	command, err = i.wrapTrackedCommandExit(command)
 	if err != nil {
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
@@ -1185,16 +1216,17 @@ func (i *Instance) restart(env map[string]string) (err error) {
 
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
+	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
-		mcpLog.Debug("restart_start_failed", slog.String("error", err.Error()))
+		mcpLog.Debug("restart_start_failed", slog.String("error", i.spawnPromptErrorText(err)))
 		// #1924: Start() and its sister path have recorded this since #1580,
 		// but restart() never did — so the one case where the user has just
 		// changed something and is most likely to ask "why?" was the one that
 		// set StatusError with nothing to show for it.
-		i.recordTmuxStartFailure(command, err)
+		i.recordTmuxStartFailure(diagnosticCommand, err)
 		i.restoreTmuxBindingOnFailure(prevTmux, prevKilled)
 		i.Status = StatusError
-		return fmt.Errorf("failed to restart tmux session: %w", err)
+		return fmt.Errorf("failed to restart tmux session: %w", i.spawnPromptError(err))
 	}
 
 	mcpLog.Debug("restart_start_succeeded")
@@ -1292,7 +1324,12 @@ func (i *Instance) RestartFresh() error {
 		i.hermesStartFresh = true
 	}
 
-	i.clearSessionBindingForFreshStart()
+	// A Devin binding that could not be durably cleared would be read back
+	// on the next load and resumed: fail the fresh restart before anything
+	// is torn down instead of reporting success.
+	if err := i.clearSessionBindingForFreshStart(); err != nil {
+		return fmt.Errorf("clearing the discarded Devin session binding: %w", err)
+	}
 	restartFreshBindingCleared(i)
 
 	// #1775: same reasoning as the restart-fallback-recreate path above, and
@@ -1572,6 +1609,14 @@ func (i *Instance) CanRestart() bool {
 		return true
 	}
 
+	// Devin resumes its recorded session with `--resume <id>` and starts
+	// fresh when none is recorded, so a live Devin session can always restart.
+	// Without this it fell through to CanRestartGeneric, which has no
+	// definition for the built-in name, and a live session was refused.
+	if i.Tool == "devin" {
+		return true
+	}
+
 	// Custom tools: check if they have session resume support
 	if i.CanRestartGeneric() {
 		return true
@@ -1599,6 +1644,11 @@ func (i *Instance) CanRestartFresh() bool {
 	// Hermes and Kimi fresh-restart discard the resume binding and start a new session.
 	if i.Tool == "hermes" || i.Tool == "kimi" {
 		return true
+	}
+	// Devin fresh-restart, like Antigravity's, is only meaningful when there
+	// is a recorded conversation to discard.
+	if i.Tool == "devin" {
+		return i.devinRecordedResumeID() != ""
 	}
 	// Antigravity fresh-restart is only meaningful when a binding exists to
 	// discard; otherwise every restart already starts a new conversation.

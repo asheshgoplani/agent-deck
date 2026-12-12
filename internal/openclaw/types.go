@@ -329,13 +329,6 @@ type HistoryMessage struct {
 	Content   json.RawMessage `json:"content"` // string or []ContentBlock
 }
 
-// --- Tick event ---
-
-// TickPayload is the payload of a "tick" heartbeat event.
-type TickPayload struct {
-	Ts int64 `json:"ts"`
-}
-
 // ShutdownPayload is the payload of a "shutdown" event.
 type ShutdownPayload struct {
 	Reason            string `json:"reason"`
@@ -343,11 +336,6 @@ type ShutdownPayload struct {
 }
 
 // --- Channels status ---
-
-// ChannelsStatusResult is the response from channels.status.
-type ChannelsStatusResult struct {
-	Discord *ChannelStatus `json:"discord,omitempty"`
-}
 
 // ChannelStatus represents the status of a communication channel.
 type ChannelStatus struct {

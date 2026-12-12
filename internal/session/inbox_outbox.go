@@ -609,8 +609,15 @@ func countNonblankInboxRecords(path string) (int, error) {
 // sender is the session a tagged send's reply must also reach (see
 // replySenderFor), resolved independently of the parent.
 func (n *TransitionNotifier) resolveParentIDForInbox(event TransitionNotificationEvent) (parent, sender *Instance, transient bool, reason string) {
-	storage, err := NewStorageWithProfile(event.Profile)
+	// Read-only live lookup (#3414): opening a read-write Storage on every
+	// notification resolution ran PRAGMA journal_mode=WAL, Migrate(), and
+	// PRAGMA wal_checkpoint(TRUNCATE) on Close(), churning state.db-shm/WAL
+	// on every daemon poll pass.
+	storage, err := NewLiveReadOnlyStorageWithProfile(event.Profile)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, false, deadLetterReasonChildMissing
+		}
 		return nil, nil, true, ""
 	}
 	defer storage.Close()
@@ -947,40 +954,4 @@ func (n *TransitionNotifier) clearCommitBackpressure(childSessionID string) {
 	n.overflowMu.Lock()
 	delete(n.overflowWarned, child)
 	n.overflowMu.Unlock()
-}
-
-// ReadDeadLetter returns the dead-lettered records for a child (empty if none).
-//
-// Audit B3: corrupt lines are SKIPPED (matching ReadAndTruncateInbox), not
-// fatal. Dead-letter is the operator's last-resort forensic trail; one
-// garbled/truncated line must not hide every valid record after it. The scanner
-// uses the raised line cap so a fat (capped) summary still reads back.
-func ReadDeadLetter(childSessionID string) ([]TransitionNotificationEvent, error) {
-	f, err := os.Open(DeadLetterPathFor(childSessionID))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	var out []TransitionNotificationEvent
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxInboxLineBytes)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		ev, derr := decodeInboxLine([]byte(line))
-		if derr != nil {
-			continue // skip corrupt lines rather than blinding the operator to the rest
-		}
-		out = append(out, ev)
-	}
-	if err := scanner.Err(); err != nil {
-		return out, err
-	}
-	return out, nil
 }

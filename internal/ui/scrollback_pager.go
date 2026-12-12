@@ -199,9 +199,9 @@ func (p *ScrollbackPager) View() string {
 		width = 1
 	}
 
-	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("24"))
-	footerStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("236"))
-	dimStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorBg).Background(ColorAccent)
+	footerStyle := lipgloss.NewStyle().Foreground(ColorText).Background(ColorSurface)
+	dimStyle := lipgloss.NewStyle().Foreground(ColorTextDim)
 
 	var b strings.Builder
 

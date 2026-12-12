@@ -4,44 +4,44 @@
                                                                                                     
                                                                                                     
                                                                                                     
-       ╭────────────────────────────────────────────────────────────────────────────────────╮       
-       │                                                                                    │       
-       │                                                                                    │       
-       │    New Session (remote: agentbox)                                                  │       
-       │                                                                                    │       
-       │      in group: agentbox                                                            │       
-       │                                                                                    │       
-       │      Name:  > demo                                                                 │       
-       │                                                                                    │       
-       │      Agent:   shell     claude     codex     gemini     hermes     opencode        │       
-       │               kimi                                                                 │       
-       │                                                                                    │       
-       │      Path:  > .                                                                    │       
-       │                                                                                    │       
-       │    ▶ Model ID:                                                                     │       
-       │      > tool default (↓ to browse)                                                  │       
-       │    ╭──────────────────────────────────────────╮                                    │       
-       │    │ ▶ ✎ Type custom model ID…                │                                    │       
-       │    │   claude-sonnet-5                        │                                    │       
-       │    │   claude-opus-5                          │                                    │       
-       │    │  ↑/↓ navigate │ Space select │ Esc back  │multi-repo                          │       
-       │    ╰──────────────────────────────────────────╯                                    │       
-       │    ─ Claude Options ─                                                              │       
-       │      Session: (•) New  ( ) Continue  ( ) Resume                                    │       
-       │      [ ] Skip permissions                                                          │       
-       │      [ ] Auto mode                                                                 │       
-       │      [ ] Chrome mode                                                               │       
-       │      [ ] Teammate mode                                                             │       
-       │        Extra args: > e.g. --agent reviewer                                         │       
-       │        Start query: > initial prompt (not split on spaces)                         │       
-       │                                                                                    │       
-       │      [ Create session ]                                                            │       
-       │                                                                                    │       
-       │                                                                                    │       
-       │    Type an ID │ ↓/Space browse IDs │ Enter create │ Esc back                       │       
-       │                                                                                    │       
-       │                                                                                    │       
-       ╰────────────────────────────────────────────────────────────────────────────────────╯       
+    ╭──────────────────────────────────────────────────────────────────────────────────────────╮    
+    │                                                                                          │    
+    │                                                                                          │    
+    │    New Session (remote: agentbox)                                                        │    
+    │                                                                                          │    
+    │      in group: agentbox                                                                  │    
+    │                                                                                          │    
+    │      Name:  > demo                                                                       │    
+    │                                                                                          │    
+    │      Agent:   shell     claude     codex     gemini     hermes     opencode              │    
+    │               kimi                                                                       │    
+    │                                                                                          │    
+    │      Path:  > .                                                                          │    
+    │                                                                                          │    
+    │    ▶ Model ID:                                                                           │    
+    │      > tool default (↓ to browse)                                                        │    
+    │    ╭──────────────────────────────────────────╮                                          │    
+    │    │ ▶ ✎ Type custom model ID…                │                                          │    
+    │    │   claude-sonnet-5                        │                                          │    
+    │    │   claude-opus-5                          │                                          │    
+    │    │  ↑/↓ navigate │ Space select │ Esc back  │multi-repo                                │    
+    │    ╰──────────────────────────────────────────╯                                          │    
+    │    ─ Claude Options ─                                                                    │    
+    │      Session: (•) New  ( ) Continue  ( ) Resume                                          │    
+    │      [ ] Skip permissions                                                                │    
+    │      [ ] Auto mode                                                                       │    
+    │      [ ] Chrome mode                                                                     │    
+    │      [ ] Teammate mode                                                                   │    
+    │        Extra args: > e.g. --agent reviewer                                               │    
+    │        Start query: > initial prompt (not split on spaces)                               │    
+    │                                                                                          │    
+    │      [ Create session ]                                                                  │    
+    │                                                                                          │    
+    │                                                                                          │    
+    │    Type an ID │ ↓/Space browse IDs │ Enter create │ Esc back                             │    
+    │                                                                                          │    
+    │                                                                                          │    
+    ╰──────────────────────────────────────────────────────────────────────────────────────────╯    
                                                                                                     
                                                                                                     
                                                                                                     

@@ -154,12 +154,9 @@ func (d *PluginDialog) View() string {
 	if !d.visible {
 		return ""
 	}
-	width := d.width
-	if width > 70 || width == 0 {
-		width = 70
-	}
+	width := d.dialogWidth()
 
-	header := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("13")).Render("Plugin Manager")
+	header := lipgloss.NewStyle().Bold(true).Foreground(ColorPurple).Render("Plugin Manager")
 	hint := lipgloss.NewStyle().Faint(true).Render("space toggle · ↑/↓ move · enter apply · esc cancel")
 
 	var body strings.Builder
@@ -169,7 +166,7 @@ func (d *PluginDialog) View() string {
 	body.WriteString("\n\n")
 
 	if d.configError != "" {
-		body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Render("config error: " + d.configError))
+		body.WriteString(lipgloss.NewStyle().Foreground(ColorError).Render("config error: " + d.configError))
 		body.WriteString("\n\n")
 	}
 
@@ -191,7 +188,7 @@ func (d *PluginDialog) View() string {
 		nameStyle := lipgloss.NewStyle()
 		if i == d.cursor {
 			cursor = "▶ "
-			nameStyle = nameStyle.Bold(true).Foreground(lipgloss.Color("12"))
+			nameStyle = nameStyle.Bold(true).Foreground(ColorAccent)
 		}
 		var tags []string
 		if it.emitsChan {
@@ -223,7 +220,7 @@ func (d *PluginDialog) View() string {
 
 	if d.HasChanged() {
 		body.WriteString("\n")
-		body.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("11")).Render(
+		body.WriteString(lipgloss.NewStyle().Foreground(ColorWarning).Render(
 			"changes pending — press Enter to apply (session will restart if running)",
 		))
 		body.WriteString("\n")
@@ -232,10 +229,26 @@ func (d *PluginDialog) View() string {
 	return centerInScreen(panelBox(body.String(), width), d.width, d.height)
 }
 
+// pluginDialogBaseWidth is the plugin manager's .Width() up to 80 columns.
+const pluginDialogBaseWidth = 70
+
+// dialogWidth is the plugin manager's .Width(): pluginDialogBaseWidth up to
+// 80 columns, growing on a wider terminal (scaledDialogWidth) so plugin ids
+// and descriptions stay on one row. On a terminal too narrow for the box it
+// takes the terminal less its border: it used to take the whole terminal
+// width, and the border then pushed the box past the edge.
+func (d *PluginDialog) dialogWidth() int {
+	w := scaledDialogWidth(pluginDialogBaseWidth, dialogMaxWidth, d.width)
+	if d.width > 0 {
+		w = max(1, min(w, d.width-dialogBorderWidth))
+	}
+	return w
+}
+
 func panelBox(content string, width int) string {
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("13")).
+		BorderForeground(ColorPurple).
 		Padding(0, 1).
 		Width(width).
 		Render(content)

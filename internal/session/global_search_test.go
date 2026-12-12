@@ -213,29 +213,6 @@ func TestGlobalSearchIndexInstantTier(t *testing.T) {
 	}
 }
 
-func TestGlobalSearchIndexFuzzyMatch(t *testing.T) {
-	tmpDir := t.TempDir()
-	projectDir := filepath.Join(tmpDir, "projects", "-Users-test-project")
-	_ = os.MkdirAll(projectDir, 0755)
-
-	jsonl := `{"sessionId":"c3d4e5f6-a7b8-9012-cdef-345678901234","type":"user","message":{"role":"user","content":"authentication system implementation"}}`
-	_ = os.WriteFile(filepath.Join(projectDir, "c3d4e5f6-a7b8-9012-cdef-345678901234.jsonl"), []byte(jsonl), 0644)
-
-	config := GlobalSearchSettings{Enabled: boolPtr(true), Tier: "auto", MemoryLimitMB: 100, IndexRateLimit: 100}
-	index, err := NewGlobalSearchIndex(tmpDir, config)
-	if err != nil {
-		t.Fatalf("Failed to create index: %v", err)
-	}
-	defer index.Close()
-	time.Sleep(200 * time.Millisecond)
-
-	// Test fuzzy match (typo)
-	results := index.FuzzySearch("authentcation") // missing 'i'
-	if len(results) == 0 {
-		t.Error("Fuzzy search should find 'authentication' with typo 'authentcation'")
-	}
-}
-
 func TestGlobalSearchIndexDisabled(t *testing.T) {
 	config := GlobalSearchSettings{Enabled: boolPtr(false)}
 	index, err := NewGlobalSearchIndex("/tmp", config)

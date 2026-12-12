@@ -60,7 +60,7 @@ jobs:
       # Full history here so the next step can compute the real merge base;
       # this same checkout is also the head tree that gets measured.
       - name: Check out PR head (full history for merge-base)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: head
@@ -85,7 +85,7 @@ jobs:
           echo "base_sha=${base_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Check out merge base
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ steps.mergebase.outputs.base_sha }}
           path: base

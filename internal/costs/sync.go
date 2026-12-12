@@ -1,80 +1,32 @@
 package costs
 
 import (
-	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/recall/reader"
-	"github.com/asheshgoplani/agent-deck/internal/sandboxguard"
 	"github.com/google/uuid"
 )
 
-// Usage extraction is the recall Claude reader's (internal/recall/reader):
-// the transcript is decoded once, with the same decoder that indexes its
-// text, and the usage records land here. `costs sync` still works without
-// the index (it walks the transcript itself), and a recall backfill or
-// sweep hands the same events to ImportUsage for every conversation bound
-// to a deck session, so a 4 GB corpus is not read a second time for costs.
+// Usage extraction is the recall Claude reader's (internal/recall/reader): the
+// transcript is decoded once, with the same decoder that indexes its text, and
+// the usage records land here. `costs sync` (SyncAllTranscripts, scan_all.go)
+// still works without the index (it walks the transcripts itself), and a recall
+// backfill or sweep hands the same events to ImportUsage for every conversation
+// bound to a deck session, so a 4 GB corpus is not read a second time for
+// costs.
 
 // SyncResult holds the result of a historical sync operation.
 type SyncResult struct {
 	SessionsScanned int
 	EventsImported  int
 	EventsSkipped   int
-	Errors          []string
-}
-
-// SyncSession holds the info needed to locate a session's transcript.
-type SyncSession struct {
-	InstanceID      string
-	ClaudeSessionID string
-	ProjectPath     string
-	Tool            string
-}
-
-// SyncFromTranscripts reads historical usage from Claude transcript files
-// and backfills cost_events for managed sessions.
-func SyncFromTranscripts(store *Store, pricer *Pricer, sessions []SyncSession) SyncResult {
-	var result SyncResult
-
-	claudeDir, err := sandboxguard.HomeJoin("Claude config dir (~/.claude)", ".claude")
-	if err != nil {
-		result.Errors = append(result.Errors, fmt.Sprintf("get home dir: %v", err))
-		return result
-	}
-
-	importer := NewUsageImporter(store, pricer)
-	for _, sess := range sessions {
-		if sess.Tool != "claude" || sess.ClaudeSessionID == "" {
-			continue
-		}
-
-		result.SessionsScanned++
-
-		// Derive transcript path: ~/.claude/projects/<slugified-path>/<session-id>.jsonl
-		sluggedPath := slugifyProjectPath(sess.ProjectPath)
-		transcriptPath := filepath.Join(claudeDir, "projects", sluggedPath, sess.ClaudeSessionID+".jsonl")
-
-		if _, err := os.Stat(transcriptPath); os.IsNotExist(err) {
-			continue
-		}
-
-		events, err := reader.ScanClaudeUsage(context.Background(), transcriptPath)
-		if err != nil {
-			result.Errors = append(result.Errors, fmt.Sprintf("scan %s: %v", transcriptPath, err))
-		}
-		imported, skipped, errs := importer.Import(sess.InstanceID, events)
-		result.EventsImported += imported
-		result.EventsSkipped += skipped
-		result.Errors = append(result.Errors, errs...)
-	}
-
-	return result
+	// EventsRejected counts usage records refused as malformed (a negative,
+	// fractional or implausibly large token count).
+	EventsRejected int
+	Errors         []string
 }
 
 // UsageImporter writes reader usage events as cost_events, deduplicated on
@@ -152,9 +104,21 @@ func (u *UsageImporter) Import(instanceID string, events []reader.Usage) (import
 			CacheReadTokens:  ev.CacheR,
 			CacheWriteTokens: ev.CacheW,
 			CostMicrodollars: u.pricer.ComputeCost(ev.Model, ev.In, ev.Out, ev.CacheR, ev.CacheW),
+			MessageID:        ev.MessageID,
+			HarnessSessionID: ev.SessionID,
+			ProjectPath:      ev.CWD,
+			Source:           "transcript",
 		}
-		if err := u.store.WriteCostEvent(costEvent); err != nil {
+		// A transcript scan of every account may already hold this message
+		// under its own id: keep that row instead of failing on message_id.
+		wrote, err := u.store.UpsertUsageTx(nil, costEvent)
+		if err != nil {
 			errs = append(errs, fmt.Sprintf("write event: %v", err))
+			continue
+		}
+		if !wrote {
+			skipped++
+			u.existing[dedupKey] = true
 			continue
 		}
 		u.existing[dedupKey] = true
@@ -190,14 +154,4 @@ func (u *UsageImporter) Usage(instanceID string, events []reader.Usage) error {
 		return errors.New(strings.Join(errs, "; "))
 	}
 	return nil
-}
-
-// slugifyProjectPath converts a project path to Claude's directory slug format.
-// /home/user/Documents/Projects/foo -> -home-user-Documents-Projects-foo
-// Claude replaces / with - and also . with -, and trims trailing slashes.
-func slugifyProjectPath(projectPath string) string {
-	projectPath = strings.TrimRight(projectPath, "/")
-	slug := strings.ReplaceAll(projectPath, "/", "-")
-	slug = strings.ReplaceAll(slug, ".", "-")
-	return slug
 }

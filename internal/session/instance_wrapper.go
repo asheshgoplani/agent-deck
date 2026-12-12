@@ -25,7 +25,11 @@ import (
 //   - dangerous_mode: whether to enable dangerous flag by default
 //   - env_file: .env file to source for this tool
 func (i *Instance) buildGenericCommand(baseCommand string) string {
-	envPrefix := i.buildEnvSourceCommand()
+	// The AGENTDECK_* env goes on the command line, as for the built-in
+	// tools: setting it on the tmux session after start never reaches the
+	// tool process (#3451). An export, because the capture-resume line below
+	// runs the tool more than once.
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	toolDef := GetToolDef(i.Tool)
 	if toolDef == nil {
@@ -112,6 +116,22 @@ func (i *Instance) buildGenericCommand(baseCommand string) string {
 			`else %s; fi`,
 		baseCommand, toolDef.OutputFormatFlag, toolDef.SessionIDJsonPath,
 		publish, resumeInvoke, freshInvoke)
+}
+
+// buildGenericRespawnCommand is the command a live-pane restart of a resumable
+// [tools.*] tool respawns with: the same env prelude and AGENTDECK_* exports
+// as buildGenericCommand, then the resume invocation for sessionID. The
+// caller resolves toolDef and sessionID once, so a concurrent config reload or
+// env change cannot produce an empty resume argument. Before #3451 this line
+// carried only the one-shot restart env, so the respawned tool lost its
+// session identity and env files on every restart.
+func (i *Instance) buildGenericRespawnCommand(toolDef *ToolDef, sessionID string) string {
+	dangerous := ""
+	if toolDef.DangerousMode && toolDef.DangerousFlag != "" {
+		dangerous = toolDef.DangerousFlag
+	}
+	return i.buildEnvSourceCommand() + i.agentDeckEnvExports() +
+		formatGenericResumeCommand(i.Command, toolDef.ResumeFlag, sessionID, dangerous)
 }
 
 // genericCapturedSessionIDEnv is the tmux environment variable agent-deck owns
@@ -300,8 +320,7 @@ func (i *Instance) buildShellPassthroughCommand(baseCommand string) string {
 		// user-editable and %q does not stop $(...) / backtick command
 		// substitution inside the double quotes it produces — a title like
 		// `x$(touch /tmp/pwned)` would execute at every spawn otherwise.
-		agentdeckEnvPrefix := fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-			shellescape.Quote(i.ID), shellescape.Quote(i.Title), matched, shellescape.Quote(sessionProfileEnvValue()))
+		agentdeckEnvPrefix := i.agentDeckEnvAssignments(matched)
 		// CODEX_HOME selects which account's Codex config/credentials the
 		// spawned process reads — injecting it ahead of an explicitly
 		// configured non-canonical binary (e.g. "codex-nightly", itself
@@ -481,6 +500,10 @@ func (i *Instance) DisplaySessionID() string {
 		return i.CodexSessionID
 	case i.Tool == "kimi":
 		return i.KimiSessionID
+	case i.Tool == "devin":
+		// The generic id a legacy [tools.devin] resume_flag recorded counts
+		// when no Devin binding exists, as it does for restart.
+		return i.devinRecordedResumeID()
 	default:
 		return i.GetGenericSessionID()
 	}
@@ -505,6 +528,8 @@ func (i *Instance) applyWrapper(command string) (string, error) {
 	if wrapper == "" {
 		if toolDef := GetToolDef(i.Tool); toolDef != nil {
 			wrapper = toolDef.Wrapper
+		} else {
+			wrapper = builtinLegacyWrapper(i.Tool)
 		}
 	}
 	if wrapper == "" {

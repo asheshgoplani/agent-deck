@@ -51,7 +51,7 @@ const todosPanelRefresh = 2 * time.Second
 type todosPanelTickMsg struct{ gen int }
 
 func NewTodosPanel(profile string) *TodosPanel {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "what to do"
 	ti.CharLimit = todos.MaxTextRunes
 	return &TodosPanel{
@@ -408,4 +408,13 @@ func (p *TodosPanel) HandleResult(msg todosPanelResultMsg) {
 			p.cursor = i
 		}
 	}
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this TodosPanel keeps, after a live theme switch.
+func (p *TodosPanel) restylePlaceholders() {
+	if p == nil {
+		return
+	}
+	restyleTextInput(&p.input)
 }

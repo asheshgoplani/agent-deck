@@ -376,12 +376,27 @@ func (s *StateDB) ListInstanceAnnotations() (map[string]*InstanceAnnotations, er
 	return out, tagRows.Err()
 }
 
+// sessionLinkLastSeenThrottle bounds how often an unchanged session_links row
+// bumps last_seen (seconds). Issue #3414: unconditional DO UPDATE SET last_seen
+// turned every 1-2s daemon confirmation into a WAL frame + fsync even when the
+// link was byte-identical. Genuine changes (new link, authority change, host
+// change) still write immediately.
+const sessionLinkLastSeenThrottle = 60
+
 // UpsertSessionLink records that instance sessionID is (or was) the harness
 // conversation nativeID. With authoritative=true every other native id for
 // the same (session, harness) is demoted, so at most one row is current.
 func (s *StateDB) UpsertSessionLink(sessionID, harness, nativeID, host string, authoritative bool) error {
 	return withBusyRetry(func() error {
-		return upsertSessionLink(s.db, sessionID, harness, nativeID, host, authoritative, time.Now())
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := upsertSessionLink(tx, sessionID, harness, nativeID, host, authoritative, time.Now()); err != nil {
+			return err
+		}
+		return tx.Commit()
 	})
 }
 
@@ -397,7 +412,7 @@ func upsertSessionLink(e execer, sessionID, harness, nativeID, host string, auth
 	if authoritative {
 		auth = 1
 		if _, err := e.Exec(`UPDATE session_links SET authoritative = 0
-			WHERE session_id = ? AND harness = ? AND native_id <> ?`, sessionID, harness, nativeID); err != nil {
+			WHERE session_id = ? AND harness = ? AND native_id <> ? AND authoritative <> 0`, sessionID, harness, nativeID); err != nil {
 			return err
 		}
 	}
@@ -405,17 +420,20 @@ func upsertSessionLink(e execer, sessionID, harness, nativeID, host string, auth
 		INSERT INTO session_links (session_id, harness, native_id, host, authoritative, first_seen, last_seen)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id, harness, native_id) DO UPDATE SET
-		  last_seen = excluded.last_seen,
+		  last_seen = CASE WHEN excluded.last_seen > session_links.last_seen THEN excluded.last_seen ELSE session_links.last_seen END,
 		  authoritative = excluded.authoritative,
-		  host = CASE WHEN excluded.host = '' THEN session_links.host ELSE excluded.host END`,
-		sessionID, harness, nativeID, host, auth, at, at)
+		  host = CASE WHEN excluded.host = '' THEN session_links.host ELSE excluded.host END
+		WHERE session_links.authoritative <> excluded.authoritative
+		   OR (excluded.host <> '' AND session_links.host <> excluded.host)
+		   OR excluded.last_seen >= session_links.last_seen + ?`,
+		sessionID, harness, nativeID, host, auth, at, at, sessionLinkLastSeenThrottle)
 	return err
 }
 
 // demoteSessionLinks clears authority for every link of an instance (all
 // harnesses). Used when a binding is cleared without a replacement.
 func demoteSessionLinks(e execer, sessionID string) error {
-	_, err := e.Exec(`UPDATE session_links SET authoritative = 0 WHERE session_id = ?`, sessionID)
+	_, err := e.Exec(`UPDATE session_links SET authoritative = 0 WHERE session_id = ? AND authoritative <> 0`, sessionID)
 	return err
 }
 

@@ -748,10 +748,16 @@ func TestIdentityFork_SSHTargetCarriesInlineBlock(t *testing.T) {
 	parent := &Instance{ID: "parent99-1700000000", Tool: "claude", Title: "Parent", ClaudeSessionID: "11111111-1111-4111-8111-111111111111", ClaudeDetectedAt: time.Now()}
 	parent.markClaudeSessionIDVerified()
 	target := &Instance{ID: "child001-1700000000", Tool: "claude", Title: "Child 'x'", ProjectPath: t.TempDir(), SSHHost: "box"}
-	cmd, err := parent.buildClaudeForkCommandForTarget(target, nil)
+	forkCmd, err := parent.buildClaudeForkCommandForTarget(target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The first start runs the fork command behind the env prelude (#3359),
+	// which carries the export the inline flag expands; assemble it the way
+	// Start() does.
+	target.Command = forkCmd
+	target.IsForkAwaitingStart = true
+	cmd := target.consumeClaudeForkStartCommand()
 	r := runLaunch(t, cmd, record, t.TempDir())
 	if got, ok := r.flagValue("--append-system-prompt"); !ok || got != strings.TrimRight(target.BuildIdentityPrompt(), "\n") {
 		t.Errorf("ssh fork target did not get its own block inline: %q\n%s", got, cmd)

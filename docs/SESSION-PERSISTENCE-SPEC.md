@@ -124,7 +124,7 @@ This script is invoked in CI AND is referenced from the CLAUDE.md section (REQ-4
 **Why this matters (2026-04-15 incident):** the user's `conductor-agent-deck` session has ten JSONL transcripts on disk but `claude_session_id=""` in agent-deck storage. Every restart launches a fresh `claude` process, losing all chat history — despite other sessions (which have `claude_session_id` populated at creation via the `session add` happy path) resuming correctly. Custom-command sessions must reach the same resume guarantee.
 
 **Acceptance:**
-- Create a session via `agent-deck session add --command ./my-wrapper.sh` where `my-wrapper.sh` execs `claude` with flags. Confirm `claude_session_id` is empty in storage immediately after add.
+- Create a session via `agent-deck add . -c ./my-wrapper.sh` where `my-wrapper.sh` execs `claude` with flags. Confirm `claude_session_id` is empty in storage immediately after add.
 - Send one message to establish a JSONL transcript in the Claude Code project dir.
 - Stop the session. Restart it. The conversation history loads — `claude --resume <uuid>` was invoked.
 - After the first successful resume, `agent-deck session show --json <id>` shows `claude_session_id` populated from the discovered JSONL.
@@ -145,7 +145,7 @@ This script is invoked in CI AND is referenced from the CLAUDE.md section (REQ-4
 
 ## Architecture notes
 
-Agent-deck is a Go 1.26.11 CLI + Bubble Tea TUI. Relevant packages for this spec:
+Agent-deck is a Go 1.26.12 CLI + Bubble Tea TUI. Relevant packages for this spec:
 
 - `internal/tmux/` — low-level tmux server/session spawn (`tmux.go` line 814-837 holds the systemd-run wrap).
 - `internal/session/` — `Instance` struct, lifecycle (`instance.go`), user config (`userconfig.go`), storage (JSON on disk under `~/.agent-deck/<profile>/`).

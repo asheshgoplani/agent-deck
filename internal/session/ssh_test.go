@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 func TestSSHRunnerBuildRemoteCommand_QuotesAllDynamicArgs(t *testing.T) {
@@ -946,16 +948,16 @@ func TestRemoteStartArgs_NoWaitAndFallback(t *testing.T) {
 func TestSSHRunnerChannelArgs_AddServerAlive(t *testing.T) {
 	r := &SSHRunner{Host: "user@host"}
 	args := strings.Join(r.sshChannelArgs("cmd"), " ")
-	if !strings.Contains(args, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 user@host cmd") {
+	if !strings.Contains(args, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- user@host cmd") {
 		t.Fatalf("channel args = %q", args)
 	}
 	// One-shot execs carry the same keepalives (2026-10 orphaned remote
 	// lists): a poller may kill the CLI, leaving nothing else to bound ssh.
 	base := strings.Join(r.sshBaseArgs("cmd"), " ")
-	if !strings.Contains(base, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 user@host cmd") {
+	if !strings.Contains(base, "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -- user@host cmd") {
 		t.Fatalf("exec args = %q", base)
 	}
-	for _, opt := range []string{"ControlMaster=auto", "BatchMode=yes", "ConnectTimeout=10"} {
+	for _, opt := range []string{"ControlMaster=auto", "BatchMode=yes", "ConnectTimeout=5"} {
 		if !strings.Contains(args, opt) {
 			t.Fatalf("channel args must keep %s, got %q", opt, args)
 		}
@@ -1024,5 +1026,64 @@ func TestBuildRemoteCommandMarksRecallReads(t *testing.T) {
 		if got := r.buildRemoteCommand(args...); strings.Contains(got, RemoteServedEnv) {
 			t.Fatalf("%v: unexpected relay mark in %q", args, got)
 		}
+	}
+}
+
+// A queued-create answer comes from the remote, which may be compromised: the
+// group it names is shown in the TUI notice and the queued row, so it must be
+// cleaned like the title (parse first, then clean; see remote_safe.go). Each
+// path that builds RemoteSessionQueuedError is covered: queued from `launch`,
+// queued from `session start` with its own group, and queued from `session
+// start` falling back to the group `add` answered.
+func TestSSHRunnerCreateSessionWithOptions_QueuedGroupIsCleaned(t *testing.T) {
+	const dirty = `"misc\u001b]52;c;aGk=\u0007\u001b[2J\u009b31m‮"`
+	for _, tc := range []struct {
+		name  string
+		opts  RemoteAddOptions
+		add   string
+		start string
+	}{
+		{
+			name: "launch",
+			opts: RemoteAddOptions{Tool: "claude", StartQuery: "hi"},
+			add:  `{"id":"queued-abc","title":"t","status":"queued","group":` + dirty + `}`,
+		},
+		{
+			name:  "start group",
+			opts:  RemoteAddOptions{Tool: "claude"},
+			add:   `{"id":"queued-abc","title":"t","group":"plain"}`,
+			start: `{"success":true,"id":"queued-abc","status":"queued","group":` + dirty + `}`,
+		},
+		{
+			name:  "add group fallback",
+			opts:  RemoteAddOptions{Tool: "claude"},
+			add:   `{"id":"queued-abc","title":"t","group":` + dirty + `}`,
+			start: `{"success":true,"id":"queued-abc","status":"queued"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &SSHRunner{
+				runFn: func(ctx context.Context, args ...string) ([]byte, error) {
+					if reflect.DeepEqual(args, []string{"add", "--capabilities", "--json"}) {
+						return json.Marshal(creationTestCatalog())
+					}
+					switch {
+					case len(args) > 0 && (args[0] == "add" || args[0] == "launch"):
+						return []byte(tc.add), nil
+					case len(args) >= 2 && args[0] == "session" && args[1] == "start":
+						return []byte(tc.start), nil
+					}
+					return nil, errors.New("unexpected runner call")
+				},
+			}
+			_, err := runner.CreateSessionWithOptions(context.Background(), tc.opts)
+			var queued *RemoteSessionQueuedError
+			if !errors.As(err, &queued) {
+				t.Fatalf("CreateSessionWithOptions error = %#v, want a queued error", err)
+			}
+			if !termtext.Safe(queued.Group) || !strings.HasPrefix(queued.Group, "misc") {
+				t.Fatalf("queued group = %q, want it cleaned of control, C1 and bidi characters", queued.Group)
+			}
+		})
 	}
 }
