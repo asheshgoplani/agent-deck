@@ -1,7 +1,7 @@
 # Event bus (`internal/events`)
 
 CORE-PLAN slice 4. Additive only: every existing producer keeps writing its
-own on-disk format exactly as before (events/ directory, inbox jsonl,
+own on-disk format exactly as before (inbox jsonl,
 per-parent outbox, state.db); the bus is a second, independent tap.
 
 ## Frame shape
@@ -23,7 +23,6 @@ trailing spaces).
 
 | File | Publishes | Kind |
 |---|---|---|
-| `internal/session/event_writer.go` | No live bus tap (the events/ file format is unchanged). | — |
 | `internal/statedb` `WriteStatus` via `internal/session/status_bus.go` (only with `[macapp] status_events = true`) | every status row transition, from whichever process owns the status (TUI poller, notify daemon); one frame per edge, even when two owners write the same transition | `session.status` |
 | same | entering `running` / leaving `running` | `session.turn` |
 | `internal/session/transition_daemon.go` (only with `[macapp] transcript_events = true`) | a live session's native transcript grew | `session.transcript` |

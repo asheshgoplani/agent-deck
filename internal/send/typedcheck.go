@@ -297,18 +297,6 @@ func typeAndSubmit(t TypedSender, message string, expectedBreaks int, suggestion
 	return typedFully, err
 }
 
-// ProbeComposerBeforeSend reads one pane capture taken immediately before an
-// initial submit and returns the two facts TypeAndSubmit and its verify loop
-// need from it: pasteMarkerFree (no "[Pasted text …]" marker, so a marker seen
-// later is our own collapsed payload, issue #1777) and suggestionShown (a
-// Claude prompt suggestion is painted, so Enter waits until our typed text
-// replaced it). claude says the target is a Claude composer; the suggestion
-// rule applies to nothing else. A capture failure reports both false.
-func ProbeComposerBeforeSend(capture func() (string, error), claude bool) (pasteMarkerFree, suggestionShown bool) {
-	p := ProbeComposer(capture, claude)
-	return p.PasteMarkerFree, p.SuggestionShown
-}
-
 // ComposerProbe is ProbeComposer's reading of the capture taken immediately
 // before an initial submit.
 type ComposerProbe struct {
@@ -326,8 +314,10 @@ type ComposerProbe struct {
 	FullBody ComposerFullBodyReader
 }
 
-// ProbeComposer is ProbeComposerBeforeSend plus the composer-empty
-// provenance TypeAndSubmitReport needs to call a leftover verified.
+// ProbeComposer takes one capture before the initial submit and returns what
+// TypeAndSubmit and its verify loop need from it (paste-marker freedom, a
+// shown Claude suggestion) plus the composer-empty provenance
+// TypeAndSubmitReport needs to call a leftover verified.
 // A capture failure reports every fact false.
 func ProbeComposer(capture func() (string, error), claude bool) ComposerProbe {
 	p := ComposerProbe{}

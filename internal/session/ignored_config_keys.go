@@ -21,6 +21,7 @@ var ignoredConfigKeys = map[string]bool{
 	"mcp_pool.socket_wait_timeout":      true,
 	"hermes.dashboard_url":              true,
 	"hermes.api_token_env":              true,
+	"hermes.workspace_dir":              true,
 	"groups.*.hermes.dashboard_url":     true,
 	"groups.*.hermes.api_token_env":     true,
 	"conductors.*.hermes.dashboard_url": true,

@@ -2,11 +2,8 @@ package ui
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -17,11 +14,11 @@ import (
 // terminal stayed in Kitty/CSI u key-reporting mode, so Bubble Tea dropped
 // every Shift+letter hotkey (M, R, F, W, ...) on the main UI.
 //
-// Every message that brings the TUI back from an attach must, when its
-// returned commands run, write the Kitty pop sequence (ESC [ < u) to the
-// terminal. The existing #613 guard only counts the batch length, which other
-// commands in the batch satisfy on their own, so this executes the commands
-// and checks what actually reaches the terminal.
+// The restore runs in the exec wrapper every attach goes through
+// (execHoldingInput), so it no longer depends on which message brings the TUI
+// back. For each message an attach can return with, run a real exec round
+// trip and check what actually reached the terminal: the Kitty pop sequence
+// (ESC [ < u), written before the message is handled.
 func TestRegression_Issue382_AttachReturnRestoresLegacyKeyboard(t *testing.T) {
 	cases := []struct {
 		name string
@@ -47,55 +44,16 @@ func TestRegression_Issue382_AttachReturnRestoresLegacyKeyboard(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h := NewHome()
-			h.width, h.height = 120, 40
-
-			// RestoreLegacyKeyboardCmd binds its writer when Update builds the
-			// batch, so os.Stdout only has to point at the capture file while
-			// Update runs.
-			capture, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
-			if err != nil {
-				t.Fatalf("create capture file: %v", err)
+			back := tc.msg
+			atMsg, _, got := runExecReturn(t, newAttachReturnHome(false),
+				execHoldingInput(fakeAttachExec{}, func(error) tea.Msg { return back }))
+			if got == nil {
+				t.Fatal("the attach callback's message never reached the program")
 			}
-			defer capture.Close()
-			realStdout := os.Stdout
-			os.Stdout = capture
-			_, cmd := h.Update(tc.msg)
-			os.Stdout = realStdout
-
-			runCmdTree(t, cmd, 3)
-
-			got, err := os.ReadFile(capture.Name())
-			if err != nil {
-				t.Fatalf("read capture file: %v", err)
-			}
-			if !strings.Contains(string(got), "\x1b[<u") {
-				t.Fatalf("returning from attach via %T wrote %q to the terminal; want the Kitty pop sequence %q so Shift+key hotkeys work again (#382)",
-					tc.msg, got, "\x1b[<u")
+			if !strings.Contains(atMsg, kittyPop) {
+				t.Fatalf("returning from attach via %T, the terminal had received %q; want the Kitty pop sequence %q so Shift+key hotkeys work again (#382)",
+					tc.msg, atMsg, kittyPop)
 			}
 		})
-	}
-}
-
-// runCmdTree runs cmd and, recursively, any tea.BatchMsg it returns. Each
-// command gets a bounded wait so a slow tick cannot hang the test; the attach
-// return batches only carry short ticks and immediate side effects.
-func runCmdTree(t *testing.T, cmd tea.Cmd, depth int) {
-	t.Helper()
-	if cmd == nil || depth < 0 {
-		return
-	}
-	done := make(chan tea.Msg, 1)
-	go func() { done <- cmd() }()
-	var msg tea.Msg
-	select {
-	case msg = <-done:
-	case <-time.After(3 * time.Second):
-		return
-	}
-	if batch, ok := msg.(tea.BatchMsg); ok {
-		for _, c := range batch {
-			runCmdTree(t, c, depth-1)
-		}
 	}
 }

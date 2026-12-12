@@ -49,6 +49,12 @@ type builtinTool struct {
 	// tool is byte-identical in behavior.
 	executableOnly bool
 
+	// commandPosition restricts token matching to the command word of each
+	// simple command in the line, so a compound launch chain (`cd /p &&
+	// devin`) still matches while an argument (`echo devin`, `my-wrapper
+	// devin --x`) does not.
+	commandPosition bool
+
 	// Installed reports whether this tool's command resolved on the host PATH at
 	// registry-init time. It is ONLY populated when the show_only_installed_tools
 	// filter is on (issue #1259); with the filter off the probe is skipped
@@ -101,6 +107,11 @@ func builtinTools() []builtinTool {
 		// false-match "dshell", "fdsh", and any path containing those three
 		// letters — the same reason "pi" is token-matched.
 		{Name: "deepseek", Icon: "🐋", Color: "cyan", detectSubstrings: []string{"deepseek"}, detectTokens: []string{"dsh"}},
+		// Devin CLI (`devin`). Token match only, like "pi"/"omp"/"dsh":
+		// substring "devin" would false-match paths and directory names that
+		// contain it ("devin-tool", "~/.local/share/devin/...", "devin-cli"),
+		// which are common on machines that have Devin installed.
+		{Name: "devin", Icon: "◇", Color: "purple", detectTokens: []string{"devin"}, commandPosition: true},
 		{Name: "aider", Icon: "🐚", Color: "red"},
 		{Name: "shell", Icon: "🐚"},
 		{Name: "kimi", Icon: "🌙", Color: "purple", detectTokens: []string{"kimi"}, executableOnly: true},

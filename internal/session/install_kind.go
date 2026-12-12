@@ -32,7 +32,7 @@ import (
 // The decision is stored in a write-once marker file, <data root>/install-kind.
 // With no marker it is derived from evidence that only an older release can
 // have left behind, because this release records "new" right before it
-// creates the first config.toml (SaveUserConfig, CreateExampleConfig) or the
+// creates the first config.toml (SaveUserConfig) or the
 // first state.db (statedb.Open's create hook):
 //
 //   - a config.toml (XDG or legacy path), or

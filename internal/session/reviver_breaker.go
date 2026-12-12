@@ -220,16 +220,3 @@ func (b *ReviveBreaker) Prune() {
 		}
 	}
 }
-
-// openCircuits reports how many circuits are currently open. Test helper.
-func (b *ReviveBreaker) openCircuits() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	open := 0
-	for _, e := range b.entries {
-		if e.circuitOpen {
-			open++
-		}
-	}
-	return open
-}
