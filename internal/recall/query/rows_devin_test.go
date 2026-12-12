@@ -755,3 +755,39 @@ func TestRowsDevinBeforeKeepsPartialBoundary(t *testing.T) {
 		})
 	}
 }
+
+// TestRowsDevinOlderDropsOpenCallsAcrossSnapshot: a filtered tail or Before
+// page lists every open call the filter dropped on the whole snapshot in its
+// cursor, not only those in the window it read. A call that sits more than
+// one window back and is answered later must not leak its result update to
+// a client that never held the call.
+func TestRowsDevinOlderDropsOpenCallsAcrossSnapshot(t *testing.T) {
+	kinds := []string{"user"}
+	for name, page := range map[string]func(RowsSource) string{
+		"full read": func(src RowsSource) string { return readDevin(t, src, RowsOptions{Kinds: kinds}).NextCursor },
+		"tail": func(src RowsSource) string {
+			return readDevin(t, src, RowsOptions{Tail: 1, Kinds: kinds}).NextCursor
+		},
+		"before": func(src RowsSource) string {
+			full := readDevin(t, src, RowsOptions{Kinds: kinds})
+			return readDevin(t, src, RowsOptions{Before: full.NextCursor, Limit: 1, Kinds: kinds}).NextCursor
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := devinStore(t)
+			addDevinNode(t, src, 15, 13, devinNewCall)
+			parent := int64(15)
+			for i := int64(0); i < devinBatch; i++ {
+				node := 100 + i
+				addDevinNode(t, src, node, parent, fmt.Sprintf(`{"message_id":"later-%d","role":"user","content":"later %d","metadata":{"is_user_input":true}}`, i, i))
+				parent = node
+			}
+			cursor := page(src)
+			addDevinNode(t, src, 999, parent, devinNewResult)
+			tl := readDevin(t, src, RowsOptions{Since: cursor, Kinds: kinds})
+			if got := rowIDs(tl.Updates); len(got) != 0 {
+				t.Fatalf("updates for rows the filter dropped: %v", got)
+			}
+		})
+	}
+}

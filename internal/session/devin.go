@@ -471,38 +471,59 @@ func isDevinProcess(p devinProcess) bool {
 	return p.comm == "devin"
 }
 
-// devinArgs returns a devin process's arguments after the executable, or
-// nil when the command line does not start with it. The executable is the
-// first "devin" or ".../devin" that ends a word, so an install path with a
-// space in it still splits right, and a prompt or directory that happens to
-// contain a subcommand's words is never read as the subcommand.
-func devinArgs(p devinProcess) []string {
+// devinRole is what a devin process is, read from its command line.
+type devinRole int
+
+const (
+	devinPlain     devinRole = iota // a devin process that is neither below
+	devinInProcess                  // "devin acp --process-model=in-process"
+	devinDaemon                     // "devin daemon run --for-client"
+	devinAmbiguous                  // the command line reads more than one way
+)
+
+// devinProcessRole classifies a devin process by the arguments right after
+// its executable. ps joins argv with spaces, so the executable's end is a
+// guess: every "devin" or ".../devin" that ends a word is a candidate, as in
+// "/opt/devin tools/bin/devin daemon run" or a prompt that names a devin
+// path. When the candidates disagree the role is devinAmbiguous, and the
+// caller must not trust it either way.
+func devinProcessRole(p devinProcess) devinRole {
 	if !isDevinProcess(p) {
-		return nil
+		return devinPlain
 	}
+	role, seen := devinPlain, false
 	for i := 0; i+len("devin") <= len(p.args); i++ {
 		end := i + len("devin")
-		if p.args[i:end] == "devin" && (i == 0 || p.args[i-1] == '/') && (end == len(p.args) || p.args[end] == ' ') {
-			return strings.Fields(p.args[end:])
+		if p.args[i:end] != "devin" || (i > 0 && p.args[i-1] != '/') || (end < len(p.args) && p.args[end] != ' ') {
+			continue
 		}
+		r := devinRoleOf(strings.Fields(p.args[end:]))
+		if seen && r != role {
+			return devinAmbiguous
+		}
+		role, seen = r, true
 	}
-	return nil
+	return role
+}
+
+func devinRoleOf(args []string) devinRole {
+	switch {
+	case len(args) > 1 && args[0] == "acp" && slices.Contains(args[1:], "--process-model=in-process"):
+		return devinInProcess
+	case len(args) > 1 && args[0] == "daemon" && args[1] == "run":
+		return devinDaemon
+	}
+	return devinPlain
 }
 
 // isDevinInProcessAgent reports whether a devin process is an in-process
 // agent ("devin acp --process-model=in-process"), the child a pane's own
 // devin starts when it does not use the shared daemon.
-func isDevinInProcessAgent(p devinProcess) bool {
-	args := devinArgs(p)
-	return len(args) > 1 && args[0] == "acp" && slices.Contains(args[1:], "--process-model=in-process")
-}
+func isDevinInProcessAgent(p devinProcess) bool { return devinProcessRole(p) == devinInProcess }
 
 // isDevinDaemon reports whether a devin process is the shared agent daemon
 // ("devin daemon run --for-client").
-func isDevinDaemon(p devinProcess) bool {
-	args := devinArgs(p)
-	return len(args) > 1 && args[0] == "daemon" && args[1] == "run"
-}
+func isDevinDaemon(p devinProcess) bool { return devinProcessRole(p) == devinDaemon }
 
 // devinSessionLocksDir is where Devin keeps one <session-id>.lock per held
 // session, next to sessions.db. A lock file holds the PID of the devin
@@ -575,11 +596,16 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		}
 	}
 	procs := devinProcesses(append(lockPIDs, pids...))
+	// A command line that reads more than one way makes ownership
+	// uncheckable: guessing could adopt another pane's session or skip the
+	// fallback a daemon-mode pane needs.
 	paneInProcess := false
 	for _, pid := range pids {
-		if isDevinInProcessAgent(procs[pid]) {
+		switch devinProcessRole(procs[pid]) {
+		case devinAmbiguous:
+			return "", false
+		case devinInProcess:
 			paneInProcess = true
-			break
 		}
 	}
 	held := map[string]bool{}
@@ -589,6 +615,8 @@ func (i *Instance) devinOwnedSession() (sessionID string, checked bool) {
 		switch {
 		case !alive || !isDevinProcess(p):
 			// stale lock: dead PID, or a PID reused by another program
+		case devinProcessRole(p) == devinAmbiguous:
+			return "", false
 		case isDevinDaemon(p):
 			daemonHeld = true // shared by every daemon-mode pane
 		case inPane[pid]:

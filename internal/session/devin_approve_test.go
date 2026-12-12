@@ -137,6 +137,46 @@ func TestDevinOwnedSession_InProcessPaneIgnoresUnrelatedDaemon(t *testing.T) {
 	}
 }
 
+// A daemon installed under a directory named "devin tools" reads two ways
+// ("/opt/devin" running "tools/bin/devin daemon run", or the real daemon).
+// Ownership is then uncheckable for both panes of the daemon-held fixture:
+// the starter must not adopt the other pane's conversation, and the client
+// must not skip the fallback.
+func TestDevinOwnedSession_AmbiguousDaemonPathIsUncheckable(t *testing.T) {
+	withFastDevinDetection(t)
+	dbPath := withDevinFixtureDB(t)
+	ws := devinDetectWorkspace(t)
+	launch := time.Now().Add(-time.Minute)
+	writeDevinFixtureSession(t, dbPath, "other-panes-conversation", ws, time.Now(), time.Now(), "")
+	writeDevinLock(t, dbPath, "other-panes-conversation", 801)
+	withDevinPaneTrees(t, map[string][]int{"devin-daemon-starter": {800, 801}, "devin-daemon-client": {900}})
+	withDevinProcesses(t, map[int]devinProcess{
+		800: {comm: "devin", args: "/opt/devin tools/bin/devin --process-model=daemon"},
+		801: {comm: "devin", args: "/opt/devin tools/bin/devin daemon run --for-client"},
+		900: {comm: "devin", args: "/opt/devin tools/bin/devin"},
+	})
+	for _, id := range []string{"devin-daemon-starter", "devin-daemon-client"} {
+		inst := &Instance{ID: id, Tool: "devin", ProjectPath: ws, LastStartedAt: launch}
+		if sid, checked := inst.devinOwnedSession(); sid != "" || checked {
+			t.Errorf("%s: devinOwnedSession = %q, checked %v; want \"\", unchecked", id, sid, checked)
+		}
+	}
+}
+
+func TestDevinProcessRoleAmbiguous(t *testing.T) {
+	for args, want := range map[string]devinRole{
+		"/opt/devin tools/bin/devin daemon run --for-client":                                    devinAmbiguous,
+		"devin --message see /opt/devin/bin/devin acp --process-model=in-process":               devinAmbiguous,
+		"/opt/devin tools/bin/devin":                                                            devinPlain,
+		"/Users/me/My Apps/devin daemon run --for-client":                                       devinDaemon,
+		"/home/u/.local/share/devin/cli/_versions/3000.15.14/bin/devin daemon run --for-client": devinDaemon,
+	} {
+		if got := devinProcessRole(devinProcess{comm: "devin", args: args}); got != want {
+			t.Errorf("devinProcessRole(%q) = %v, want %v", args, got, want)
+		}
+	}
+}
+
 // A daemon-mode client whose prompt mentions the in-process subcommand is
 // still a daemon client: the words in its --message are not its subcommand,
 // so the pane is not taken for an in-process one and the fallback binds.
@@ -292,6 +332,10 @@ func TestIsDevinDaemonAndInProcessAgent(t *testing.T) {
 		{devinProcess{"devin", "/opt/devin/bin/devin --message stop the devin daemon run --for-client"}, false, false},
 		{devinProcess{"devin", "/home/u/my daemon run tools/devin acp --process-model=in-process"}, false, true},
 		{devinProcess{"devin", "/home/u/acp --process-model=in-process/devin daemon run --for-client"}, true, false},
+		// "/opt/devin tools/..." puts a word-ending "devin" inside the
+		// install path: the command line reads two ways, so it is neither.
+		{devinProcess{"devin", "/opt/devin tools/bin/devin daemon run --for-client"}, false, false},
+		{devinProcess{"devin", "/opt/devin tools/bin/devin acp --process-model=in-process"}, false, false},
 	} {
 		if got := isDevinDaemon(tc.p); got != tc.daemon {
 			t.Errorf("isDevinDaemon(%+v) = %v, want %v", tc.p, got, tc.daemon)

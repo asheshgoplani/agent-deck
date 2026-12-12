@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,19 @@ const devinToolsSQL = `SELECT tool_call_id,
 	tool_call_update_json ->> '$.content[0]._meta."cognition.ai/linesRemoved"'
   FROM tool_call_state
  WHERE session_id = ?1 AND tool_call_id IN (SELECT value FROM json_each(?2))`
+
+// devinOpenCallsSQL lists the tool calls on a chain snapshot (?2, node ids
+// in chain order) that no tool result on the snapshot answers: the chain
+// index of the message, the call's index in it and its id. Only ids and
+// roles leave SQLite.
+const devinOpenCallsSQL = `WITH chain(pos, node_id) AS (SELECT key, value FROM json_each(?2)),
+nodes AS (SELECT c.pos, m.chat_message AS msg FROM chain c
+            JOIN message_nodes m ON m.session_id = ?1 AND m.node_id = c.node_id),
+results AS (SELECT msg ->> '$.tool_call_id' AS id FROM nodes WHERE msg ->> '$.role' = 'tool')
+SELECT n.pos, tc.key, tc.value ->> '$.id' FROM nodes n, json_each(n.msg, '$.tool_calls') tc
+ WHERE n.msg ->> '$.role' = 'assistant'
+   AND (tc.value ->> '$.id' IS NULL OR tc.value ->> '$.id' NOT IN (SELECT id FROM results WHERE id IS NOT NULL))
+ ORDER BY n.pos, tc.key`
 
 // devinNode is one main-chain message, reduced to what rows read.
 type devinNode struct {
@@ -176,20 +190,31 @@ func (r *devinReader) walk(ctx context.Context, head sql.NullInt64) ([]int64, er
 // nodes materializes chain[from:to] in chain order, with the tool state of
 // every tool call they name.
 func (r *devinReader) nodes(ctx context.Context, chain []int64, from, to int) ([]devinNode, map[string]devinTool, error) {
-	if from >= to {
+	idx := make([]int, 0, max(to-from, 0))
+	for i := from; i < to; i++ {
+		idx = append(idx, i)
+	}
+	return r.nodesAt(ctx, chain, idx)
+}
+
+// nodesAt materializes the chain nodes at the indexes idx, in idx order.
+func (r *devinReader) nodesAt(ctx context.Context, chain []int64, idx []int) ([]devinNode, map[string]devinTool, error) {
+	if len(idx) == 0 {
 		return nil, map[string]devinTool{}, nil
 	}
-	ids, _ := json.Marshal(chain[from:to])
+	sel := make([]int64, len(idx))
+	out := make([]devinNode, len(idx))
+	at := make(map[int64]int, len(idx))
+	for k, i := range idx {
+		sel[k] = chain[i]
+		out[k].pos, at[chain[i]] = i+1, k
+	}
+	ids, _ := json.Marshal(sel)
 	rows, err := r.db.QueryContext(ctx, devinNodesSQL, r.sid, string(ids))
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	out := make([]devinNode, to-from)
-	at := make(map[int64]int, to-from)
-	for i, id := range chain[from:to] {
-		out[i].pos, at[id] = from+i+1, i
-	}
 	for rows.Next() {
 		var id, created int64
 		var msgID, role, content, thinking, calls, callID, ts, source sql.NullString
@@ -415,6 +440,69 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 	return tl, nil
 }
 
+// snapshotDropped is the dropped-open list for a cursor at the end of a
+// chain snapshot (part frames of its last node when part > 0): the newest
+// maxDroppedOpen tool calls the filter drops that no result on the
+// snapshot answers, wherever they sit in it. A page read only a window of
+// the snapshot, so its rows cannot tell which older calls are still open.
+func (r *devinReader) snapshotDropped(ctx context.Context, chain []int64, part int, opts RowsOptions) ([]string, error) {
+	if !opts.Filtered() || len(chain) == 0 {
+		return nil, nil
+	}
+	ids, _ := json.Marshal(chain)
+	rows, err := r.db.QueryContext(ctx, devinOpenCallsSQL, r.sid, string(ids))
+	if err != nil {
+		return nil, err
+	}
+	type call struct {
+		k  int
+		id sql.NullString
+	}
+	calls := map[int][]call{}
+	var idx []int
+	for rows.Next() {
+		var pos int
+		var c call
+		if err := rows.Scan(&pos, &c.k, &c.id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if len(calls[pos]) == 0 {
+			idx = append(idx, pos)
+		}
+		calls[pos] = append(calls[pos], c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var newest []string // newest first
+	for end := len(idx); end > 0 && len(newest) < maxDroppedOpen; end -= devinBatch {
+		nodes, tools, err := r.nodesAt(ctx, chain, idx[max(end-devinBatch, 0):end])
+		if err != nil {
+			return nil, err
+		}
+		for k := len(nodes) - 1; k >= 0 && len(newest) < maxDroppedOpen; k-- {
+			n := nodes[k]
+			openIDs := map[string]bool{}
+			for _, c := range calls[n.pos-1] {
+				openIDs[firstNonEmptyString(c.id.String, fmt.Sprintf("%s#%d", n.msgID, c.k))] = true
+			}
+			frames := devinNodeFrames(n, tools)
+			if part > 0 && n.pos == len(chain) {
+				frames = frames[:min(part, len(frames))]
+			}
+			for j := len(frames) - 1; j >= 0 && len(newest) < maxDroppedOpen; j-- {
+				if row := frames[j].Row; frames[j].Frame == "row" && openIDs[row.ID] && open(*row) && !opts.keeps(*row) {
+					newest = append(newest, row.ID)
+				}
+			}
+		}
+	}
+	slices.Reverse(newest)
+	return newest, nil
+}
+
 // older returns the last n rows of chain before the row boundary (all of
 // chain when boundary is empty), materializing growing windows from the end
 // as readOlderRows does for a file. chain ends at the cursor's snapshot;
@@ -422,6 +510,10 @@ func readDevinRows(ctx context.Context, src RowsSource, opts RowsOptions) (RowsT
 // that snapshot covers (0 for all of them), and the returned cursors keep it.
 func (r *devinReader) older(ctx context.Context, src RowsSource, chain []int64, part, n int, boundary string, opts RowsOptions) (RowsTimeline, error) {
 	var tl RowsTimeline
+	drop, err := r.snapshotDropped(ctx, chain, part, opts)
+	if err != nil {
+		return tl, err
+	}
 	for window := 64; ; window *= 4 {
 		start := max(len(chain)-window, 0)
 		nodes, tools, err := r.nodes(ctx, chain, start, len(chain))
@@ -439,7 +531,6 @@ func (r *devinReader) older(ctx context.Context, src RowsSource, chain []int64, 
 			}
 		}
 		rows := set.list()
-		drop := droppedOpen(nil, rows, opts)
 		found := boundary == ""
 		if !found {
 			for i, row := range rows {
