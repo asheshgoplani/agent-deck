@@ -14,7 +14,7 @@ func openCodeAPIStatusInstance(t *testing.T, serviceURL, password string) *Insta
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "opencode")
-	script := "#!/bin/sh\nif [ \"$1\" = service ] && [ \"$2\" = status ]; then printf '%s\\n' '" + serviceURL + "'; exit 0; fi\necho 'opencode v2.0.20'\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = service ] && [ \"$2\" = status ]; then echo call >> \"$0.calls\"; printf '%s\\n' '" + serviceURL + "'; exit 0; fi\necho 'opencode v2.0.20'\nexit 0\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write stub: %v", err)
 	}

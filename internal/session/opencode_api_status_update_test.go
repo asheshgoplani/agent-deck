@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,16 +47,7 @@ func TestUpdateStatus_OpenCode2RunningJobAndMiss(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	inst := NewInstance("opencode-api-status", t.TempDir())
-	inst.Tool = "shell"
-	inst.Command = "sleep 60"
-	if err := inst.Start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(func() { _ = inst.Kill() })
-	time.Sleep(2 * time.Second)
-	tmux.ExpireStartupWindowForTest(t, inst.tmuxSession)
-
+	inst := startOpenCodeAPIPane(t, jobSession)
 	stub := openCodeAPIStatusInstance(t, srv.URL, "secret")
 	inst.Tool = "opencode"
 	inst.Command = stub.Command
@@ -128,4 +120,84 @@ func TestUpdateStatus_OpenCode2RunningJobAndMiss(t *testing.T) {
 func openCodeAPITestAuthed(r *http.Request) bool {
 	user, pass, ok := r.BasicAuth()
 	return ok && user == "opencode" && pass == "secret"
+}
+
+func startOpenCodeAPIPane(t *testing.T, id string) *Instance {
+	t.Helper()
+	inst := NewInstance("opencode-api-"+id, t.TempDir())
+	inst.Tool = "shell"
+	inst.Command = "sleep 60"
+	if err := inst.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Kill() })
+	time.Sleep(2 * time.Second)
+	tmux.ExpireStartupWindowForTest(t, inst.tmuxSession)
+
+	return inst
+}
+
+func TestUpdateStatus_OpenCode2TurnAndWaiting(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	pinOpenCodeMajorVersion(t, 2, true)
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/session/active", func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"data":{"ses_turn":{"type":"running"},"ses_shell":{"type":"running"}}}`))
+	})
+	mux.HandleFunc("/api/experimental/job", func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(`{"data":[{"sessionID":"ses_shell","status":"running"}]}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	turn := startOpenCodeAPIPane(t, "turn")
+	shell := startOpenCodeAPIPane(t, "shell")
+	stub := openCodeAPIStatusInstance(t, srv.URL, "")
+	turn.OpenCodeSessionID, shell.OpenCodeSessionID = "ses_turn", "ses_shell"
+	for _, inst := range []*Instance{turn, shell} {
+		inst.Tool, inst.Command = "opencode", stub.Command
+	}
+	check := func(pass *StatusUpdatePass, inst *Instance, want Status) {
+		t.Helper()
+		inst.ForceNextStatusCheck()
+		if err := pass.UpdateStatusOnly(inst); err != nil {
+			t.Fatal(err)
+		}
+		if got := inst.GetStatusThreadSafe(); got != want {
+			t.Errorf("%s: got %s, want %s", inst.OpenCodeSessionID, got, want)
+		}
+	}
+
+	// A fresh running event is sufficient without service discovery.
+	turn.UpdateOpenCodeSSEStatus("running", time.Now())
+	start := time.Now()
+	check(&StatusUpdatePass{}, turn, StatusRunning)
+	t.Logf("fresh running event: %s", time.Since(start))
+	if hits.Load() != 0 {
+		t.Errorf("fresh running event triggered %d requests", hits.Load())
+	}
+
+	// The service sees new turns after an earlier waiting event. Both
+	// instances should read the same pair of service-wide lists.
+	pass := &StatusUpdatePass{}
+	for _, inst := range []*Instance{turn, shell} {
+		inst.UpdateOpenCodeSSEStatus("waiting", time.Now())
+		check(pass, inst, StatusRunning)
+	}
+
+	// Both turns finish within the cache lifetime. Only the shell's
+	// independent job should keep its session running.
+	turn.UpdateOpenCodeSSEStatus("waiting", time.Now())
+	shell.UpdateOpenCodeSSEStatus("waiting", time.Now())
+	next := &StatusUpdatePass{}
+	check(next, turn, StatusWaiting)
+	check(next, shell, StatusRunning)
+	if got := hits.Load(); got != 2 {
+		t.Errorf("got %d requests, want one pair", got)
+	}
+	if calls, err := os.ReadFile(stub.Command + ".calls"); err != nil || string(calls) != "call\n" {
+		t.Errorf("want one service discovery, got %q (err %v)", calls, err)
+	}
 }

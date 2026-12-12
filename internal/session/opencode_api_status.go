@@ -27,70 +27,65 @@ var openCodeAPIPollClient = &http.Client{
 	},
 }
 
-// openCodeAPIStatusMemo reuses one poll per bound session. Guarded by its own
-// mutex: the poll runs outside Instance.mu, and a later sweep may read it
-// while that poll stores.
+// A pass shares immutable service-wide lists. Each instance only retains
+// the two answers for its bound id between sweeps.
+type openCodeAPISnapshot struct {
+	at          time.Time
+	turns, jobs map[string]bool
+}
+
+type openCodeAPIResult struct {
+	at        time.Time
+	turn, job bool
+}
+
 type openCodeAPIStatusMemo struct {
 	mu        sync.Mutex
 	sessionID string
-	at        time.Time
-	running   bool
-	ok        bool
+	result    openCodeAPIResult
 }
 
-func (m *openCodeAPIStatusMemo) lookup(sessionID string, ttl time.Duration) (running, ok, fresh bool) {
+func (i *Instance) openCodeAPIStatus(pass *StatusUpdatePass, sessionID string) openCodeAPIResult {
+	if cfg := pass.UserConfig(); cfg != nil && cfg.OpenCode.DisableSSEStatus {
+		return openCodeAPIResult{}
+	}
+	if !i.openCodeRejectsV1LaunchFlags() {
+		return openCodeAPIResult{}
+	}
+
+	m := &i.openCodeAPIMemo
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sessionID != sessionID || m.at.IsZero() || time.Since(m.at) >= ttl {
-		return false, false, false
+	if m.sessionID == sessionID && time.Since(m.result.at) < openCodeAPIStatusTTL {
+		return m.result
 	}
-	return m.running, m.ok, true
-}
-
-func (m *openCodeAPIStatusMemo) store(sessionID string, running, ok bool) {
-	m.mu.Lock()
+	snapshot := openCodeAPISnapshot{at: time.Now()}
+	if binary, ok := i.openCodeLaunchBinary(); ok {
+		snapshot = pass.openCodeSnapshot(binary)
+	}
 	m.sessionID = sessionID
-	m.at = time.Now()
-	m.running = running
-	m.ok = ok
-	m.mu.Unlock()
+	m.result = openCodeAPIResult{at: snapshot.at, turn: snapshot.turns[sessionID], job: snapshot.jobs[sessionID]}
+	return m.result
 }
 
-// openCodeAPISessionRunning reports whether the OpenCode 2 API says sessionID
-// is working. A session is running when it is in GET /api/session/active, or
-// GET /api/experimental/job lists a running job for it (a background shell
-// included). ok is false when the service cannot be asked, so the caller
-// keeps the event stream and the pane.
-//
-// The poll is skipped unless this is a local OpenCode 2 binary and
-// [opencode].disable_sse_status is unset, the same gates as OpenCodeSSETarget.
-// The service URL comes from resolveOpenCodeService, so the password is sent
-// only when service.json describes that URL. A result is reused for
-// openCodeAPIStatusTTL.
-func (i *Instance) openCodeAPISessionRunning(sessionID string) (running, ok bool) {
-	if sessionID == "" || i == nil {
-		return false, false
+// Service discovery runs the resolved executable with the process environment
+// and working directory. Share only within a pass and never hold the pass
+// lock while running the CLI or waiting for the two HTTP requests.
+func (p *StatusUpdatePass) openCodeSnapshot(binary string) openCodeAPISnapshot {
+	if p == nil {
+		return openCodeAPIQuery(binary)
 	}
-	if !i.openCodeAPIStatusAllowed() {
-		return false, false
+	p.mu.Lock()
+	if p.openCodePolls == nil {
+		p.openCodePolls = make(map[string]func() openCodeAPISnapshot)
 	}
-	if running, ok, fresh := i.openCodeAPIMemo.lookup(sessionID, openCodeAPIStatusTTL); fresh {
-		return running, ok
+	poll := p.openCodePolls[binary]
+	if poll == nil {
+		poll = sync.OnceValue(func() openCodeAPISnapshot { return openCodeAPIQuery(binary) })
+		p.openCodePolls[binary] = poll
 	}
-	svc, err := i.resolveOpenCodeService()
-	if err != nil || svc.URL == "" {
-		if err != nil {
-			sessionLog.Debug("opencode_api_status_unavailable",
-				slog.String("instance_id", i.ID),
-				slog.String("opencode_session", sessionID),
-				slog.String("error", err.Error()))
-		}
-		i.openCodeAPIMemo.store(sessionID, false, false)
-		return false, false
-	}
-	running, ok = openCodeAPIQuery(svc, sessionID)
-	i.openCodeAPIMemo.store(sessionID, running, ok)
-	return running, ok
+	p.mu.Unlock()
+	return poll()
 }
 
 // refreshOpenCodeBindingLocked is the pane path's OpenCode session-id refresh.
@@ -111,58 +106,32 @@ func (i *Instance) refreshOpenCodeBindingLocked(syncMetadata bool) {
 	i.mu.Lock()
 }
 
-// openCodeAPIStatusAllowed is the OpenCodeSSETarget gate for the shared
-// service: local OpenCode 2, and not [opencode].disable_sse_status. SSH and
-// sandbox are already excluded by openCodeRejectsV1LaunchFlags.
-func (i *Instance) openCodeAPIStatusAllowed() bool {
-	if i == nil || !i.openCodeRejectsV1LaunchFlags() {
-		return false
+func openCodeAPIQuery(binary string) openCodeAPISnapshot {
+	svc, err := resolveOpenCodeServiceForBinary(binary)
+	if err != nil {
+		sessionLog.Debug("opencode_api_status_unavailable", slog.String("error", err.Error()))
+		return openCodeAPISnapshot{at: time.Now()}
 	}
-	config, err := LoadUserConfig()
-	if err == nil && config != nil && config.OpenCode.DisableSSEStatus {
-		return false
-	}
-	return true
+	// Timestamp the request, not the response. Waiting can arrive while
+	// the service is returning a list that still includes the old turn.
+	snapshot := openCodeAPISnapshot{at: time.Now()}
+	ctx, cancel := context.WithTimeout(context.Background(), openCodeAPIPollTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	wg.Go(func() { snapshot.turns = openCodeAPIActive(ctx, svc) })
+	wg.Go(func() { snapshot.jobs = openCodeAPIJobs(ctx, svc) })
+	wg.Wait()
+	return snapshot
 }
 
-func openCodeAPIQuery(svc openCodeService, sessionID string) (running, ok bool) {
-	if sessionID == "" || svc.URL == "" {
-		return false, false
-	}
-	type listed struct {
-		ids map[string]bool
-		ok  bool
-	}
-	activeCh := make(chan listed, 1)
-	jobsCh := make(chan listed, 1)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), openCodeAPIPollTimeout)
-		defer cancel()
-		ids, ok := openCodeAPIActive(ctx, svc)
-		activeCh <- listed{ids, ok}
-	}()
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), openCodeAPIPollTimeout)
-		defer cancel()
-		ids, ok := openCodeAPIJobs(ctx, svc)
-		jobsCh <- listed{ids, ok}
-	}()
-	active := <-activeCh
-	jobs := <-jobsCh
-	if !active.ok && !jobs.ok {
-		return false, false
-	}
-	return active.ids[sessionID] || jobs.ids[sessionID], true
-}
-
-func openCodeAPIActive(ctx context.Context, svc openCodeService) (map[string]bool, bool) {
+func openCodeAPIActive(ctx context.Context, svc openCodeService) map[string]bool {
 	var body struct {
 		Data map[string]struct {
 			Type string `json:"type"`
 		} `json:"data"`
 	}
 	if !openCodeAPIGet(ctx, svc, "/api/session/active", &body) {
-		return nil, false
+		return nil
 	}
 	active := make(map[string]bool, len(body.Data))
 	for id, st := range body.Data {
@@ -170,10 +139,10 @@ func openCodeAPIActive(ctx context.Context, svc openCodeService) (map[string]boo
 			active[id] = true
 		}
 	}
-	return active, true
+	return active
 }
 
-func openCodeAPIJobs(ctx context.Context, svc openCodeService) (map[string]bool, bool) {
+func openCodeAPIJobs(ctx context.Context, svc openCodeService) map[string]bool {
 	var body struct {
 		Data []struct {
 			SessionID string `json:"sessionID"`
@@ -181,7 +150,7 @@ func openCodeAPIJobs(ctx context.Context, svc openCodeService) (map[string]bool,
 		} `json:"data"`
 	}
 	if !openCodeAPIGet(ctx, svc, "/api/experimental/job", &body) {
-		return nil, false
+		return nil
 	}
 	jobs := make(map[string]bool)
 	for _, job := range body.Data {
@@ -189,7 +158,7 @@ func openCodeAPIJobs(ctx context.Context, svc openCodeService) (map[string]bool,
 			jobs[job.SessionID] = true
 		}
 	}
-	return jobs, true
+	return jobs
 }
 
 func openCodeAPIGet(ctx context.Context, svc openCodeService, path string, dest any) bool {

@@ -2989,17 +2989,21 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// The poll itself is gated like OpenCodeSSETarget (local 2.x, and not
 	// disable_sse_status) and reuses its last answer for a few seconds.
 	if i.Tool == "opencode" && i.OpenCodePort == 0 && i.OpenCodeSessionID != "" &&
+		!(i.sseStatus == "running" && time.Since(i.sseLastUpdate) < opencodeSSEFreshnessWindow) &&
 		!i.IsSSH() && !i.IsSandboxed() {
 		sessionID := i.OpenCodeSessionID
 		i.mu.Unlock()
-		running, apiOK := i.openCodeAPISessionRunning(sessionID)
+		poll := i.openCodeAPIStatus(pass, sessionID)
 		i.mu.Lock()
 		// A restart or a rebind can change the bound id while the poll runs.
 		// A running result for the old id must not move the current session.
 		if i.Status == StatusStopped || i.OpenCodeSessionID != sessionID {
 			return nil
 		}
-		if apiOK && running {
+		// Waiting ends a turn, including one sampled by a poll still in
+		// flight when the event arrived. A background job can outlive it.
+		newerWaiting := i.sseStatus == "waiting" && i.sseLastUpdate.After(poll.at)
+		if poll.job || (poll.turn && !newerWaiting) {
 			if i.Status != StatusRunning && i.tmuxSession != nil {
 				i.tmuxSession.ResetAcknowledged()
 			}
