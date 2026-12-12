@@ -2,6 +2,6 @@
   "name": "agent-deck-lighthouse",
   "private": true,
   "dependencies": {
-    "@lhci/cli": "0.15.1"
+    "@lhci/cli": "0.17.0"
   }
 }
