@@ -87,8 +87,8 @@ type Hit struct {
 	BodyHits  int    `json:"body_hits"`
 	CardHit   bool   `json:"card_hit"`
 	Snippet   string `json:"snippet,omitempty"`
-	// Missing means the source file is gone: the hit is listed from the
-	// stored card and bodies, and cannot be reopened from disk.
+	// Missing means a source file is gone. Its card can still match
+	// after the sweep removes that file's indexed messages.
 	Missing bool `json:"missing,omitempty"`
 	// Verified is set by --phrase: the literal phrase occurs in a body
 	// (true), or every matching body was read whole without it (false). It
@@ -680,6 +680,11 @@ var ErrNotFound = errors.New("recall: no such session")
 // one place that reads it back.
 func Ref(sessID int64) string { return "#" + strconv.FormatInt(sessID, 10) }
 
+// MissingTranscriptError directs both the CLI and TUI to the surviving card.
+func MissingTranscriptError(sessID int64) error {
+	return fmt.Errorf("the transcript file is gone and its indexed messages were removed. View the remaining card with agent-deck recall show %q --tier card", Ref(sessID))
+}
+
 // Resolve finds a session by numeric sess_id (bare or as `#n`), exact or
 // prefix native id, or deck session id. Exact matches win over a prefix;
 // a prefix shared by two sessions is ambiguous.
@@ -934,7 +939,7 @@ func (s *Searcher) Status(ctx context.Context) (Status, error) {
 		rows.Close()
 	}
 	// Bytes indexed from sources whose profile retention will delete the
-	// file within 30 days: the index is what survives.
+	// file within 30 days. A sweep drops messages from missing files.
 	cut := time.Now().Add(30 * 24 * time.Hour).UnixNano()
 	_ = db.QueryRowContext(ctx, `SELECT COALESCE(sum(size),0) FROM source WHERE retention_d>0 AND state IN (0,1) AND mtime_ns + retention_d*86400*1000000000 < ?`, cut).Scan(&st.ExpiringBytes)
 	if ib, err := s.st.InitialBackfillStatus(); err == nil {

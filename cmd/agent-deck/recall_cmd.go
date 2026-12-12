@@ -1044,11 +1044,11 @@ func recallOpenPlan(env *recallEnv, sess query.SessionRow, title string) ([]stri
 			}
 		}
 	}
+	if sess.Missing {
+		return nil, "", query.MissingTranscriptError(sess.SessID)
+	}
 	if sess.Harness != reader.HarnessClaude {
 		return nil, "", fmt.Errorf("%s conversations are searchable but not resumable yet (no registered session owns this one); read it with recall show", sess.Harness)
-	}
-	if sess.Missing {
-		return nil, "", errors.New("the transcript file is gone; nothing to resume (the index still has its text: recall show)")
 	}
 	if sess.CWD == "" {
 		return nil, "", errors.New("the conversation recorded no working directory")
@@ -1147,7 +1147,7 @@ func handleRecallStatus(profile string, args []string) {
 	}
 	fmt.Printf("indexed    %s of transcripts%s; pending %s\n", humanBytes(st.IndexedBytes), ratio, humanBytes(st.PendingBytes))
 	if st.ExpiringBytes > 0 {
-		fmt.Printf("expiring   %s of indexed transcripts will be deleted by Claude's retention within 30 days (the index keeps their text)\n", humanBytes(st.ExpiringBytes))
+		fmt.Printf("expiring   %s of indexed transcripts may expire under Claude's retention policy within 30 days. A sweep removes missing transcripts' messages and keeps their cards.\n", humanBytes(st.ExpiringBytes))
 	}
 	if st.LastSweep > 0 {
 		fmt.Printf("last sweep %s\n", time.Unix(st.LastSweep, 0).Local().Format("2006-01-02 15:04"))

@@ -186,7 +186,7 @@ func writeCard(b *strings.Builder, sess SessionRow, ref string) {
 		fmt.Fprintf(b, "- tags: %s\n", sess.Tags)
 	}
 	if sess.Missing {
-		b.WriteString("- the transcript file is gone; only the index remains\n")
+		b.WriteString("- the transcript file is gone. The sweep removed its messages and kept the card.\n")
 	}
 }
 

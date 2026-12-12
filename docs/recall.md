@@ -264,9 +264,11 @@ directory (and its account), so old history becomes a live session again.
 **status** reports sources by state (ok, partial, error, missing,
 quarantined), bytes indexed and pending, the index size as a share of its
 input, and how many indexed bytes Claude's own retention
-(`cleanupPeriodDays`, read per config dir) will delete within 30 days:
-those survive in the index. **gc** drops old tombstones and hands freed
-pages back; **rebuild** deletes `recall.db` and backfills.
+(`cleanupPeriodDays`, read per config dir) may delete within 30 days.
+When a sweep detects a missing file, it removes that file's indexed
+messages and tool calls. The session, card and derived artifacts remain.
+**gc** drops old tombstones and hands freed pages back.
+**rebuild** deletes `recall.db` and backfills.
 
 ### Load guarantees (all tested)
 
