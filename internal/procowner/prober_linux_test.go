@@ -8,8 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -298,6 +300,97 @@ func TestLinuxProber_StatReadESRCHIsDeath(t *testing.T) {
 	assert.False(t, errors.Is(err, ErrNoProcess))
 }
 
+// unblockFIFOReader opens a FIFO for writing with O_NONBLOCK until a reader is
+// attached or timeout expires, then closes it so the reader sees EOF. Unlike a
+// blocking O_WRONLY open, this can never hang the test binary for the full
+// package timeout if no reader ever opened the FIFO.
+func unblockFIFOReader(fifo string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		writer, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			return writer.Close()
+		}
+		if !errors.Is(err, syscall.ENXIO) {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("no reader opened FIFO %s within %s: %w", fifo, timeout, err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// waitForCommandsScanSlot waits up to timeout for the single-scan slot to be
+// free, returning false if an abandoned scan still holds it.
+func waitForCommandsScanSlot(timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		select {
+		case commandsScanSlot <- struct{}{}:
+			<-commandsScanSlot
+			return true
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Issue #3542: a completed Commands() call must release commandsScanSlot BEFORE
+// returning its result. Releasing it in a defer after sending on the result
+// channel let a sequential caller (or the next test in the package) race the
+// exiting goroutine and fail with "a /proc command scan is already in flight".
+func TestLinuxProber_CommandsReleasesSlotBeforeReturning(t *testing.T) {
+	root := t.TempDir()
+	restore := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = restore })
+
+	if prev := runtime.GOMAXPROCS(0); prev < 4 {
+		runtime.GOMAXPROCS(4)
+		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	}
+
+	// Keep the scheduler busy so a goroutine that releases commandsScanSlot
+	// only in a defer AFTER sending on done reliably loses the race to the
+	// returning caller. Once the slot is released before sending on done, the
+	// Go memory model guarantees the slot is free on return regardless of load.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					runtime.Gosched()
+				}
+			}
+		}()
+	}
+	t.Cleanup(func() {
+		close(stop)
+		wg.Wait()
+	})
+
+	for i := 0; i < 5000; i++ {
+		_, err := LinuxProber{}.Commands()
+		require.NoError(t, err, "sequential Commands() call %d failed", i)
+		select {
+		case commandsScanSlot <- struct{}{}:
+			<-commandsScanSlot
+		default:
+			t.Fatalf("commandsScanSlot still occupied immediately after Commands() call %d returned", i)
+		}
+	}
+}
+
 // A cmdline read can block even when the state says "S": one thread can hold
 // the mmap lock while another shows the process as sleeping, and argv pages can
 // be swapped out. A FIFO with no writer reproduces the block deterministically.
@@ -317,10 +410,28 @@ func TestLinuxProber_CommandsTimesOutOnBlockedCmdline(t *testing.T) {
 	commandsScanTimeout = 150 * time.Millisecond
 	t.Cleanup(func() { commandsScanTimeout = previousTimeout })
 
+	cleaned := false
+	t.Cleanup(func() {
+		if cleaned {
+			return
+		}
+		select {
+		case commandsScanSlot <- struct{}{}:
+			<-commandsScanSlot
+			return
+		default:
+		}
+		// Best-effort bounded cleanup so an early failure cannot leave a
+		// blocked reader holding commandsScanSlot for the rest of the package.
+		_ = unblockFIFOReader(fifo, 2*time.Second)
+		_ = waitForCommandsScanSlot(2 * time.Second)
+	})
+
 	start := time.Now()
 	_, err := LinuxProber{}.Commands()
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrUnreadable))
+	require.ErrorContains(t, err, "did not finish within")
 	assert.Less(t, time.Since(start), 3*time.Second, "the scan must be bounded, not hang on the FIFO")
 
 	// The abandoned scan still owns the single slot. A second call must fail
@@ -328,24 +439,18 @@ func TestLinuxProber_CommandsTimesOutOnBlockedCmdline(t *testing.T) {
 	start = time.Now()
 	_, busyErr := LinuxProber{}.Commands()
 	require.Error(t, busyErr)
+	assert.True(t, errors.Is(busyErr, ErrUnreadable))
+	require.ErrorContains(t, busyErr, "already in flight")
 	assert.Less(t, time.Since(start), time.Second)
 
-	// Unblock the abandoned reader: a writer turns the open() into EOF.
-	writer, openErr := os.OpenFile(fifo, os.O_WRONLY, 0)
-	require.NoError(t, openErr)
-	require.NoError(t, writer.Close())
+	// Unblock the abandoned reader with a bounded deadline: a writer turns the
+	// open() into EOF without risking a 20-minute hang if no reader attached.
+	require.NoError(t, unblockFIFOReader(fifo, 5*time.Second))
 
 	// Wait for the goroutine to finish and release the slot, so this test does
 	// not poison the next one in the package.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		select {
-		case commandsScanSlot <- struct{}{}:
-			<-commandsScanSlot
-			return
-		default:
-			time.Sleep(10 * time.Millisecond)
-		}
+	if !waitForCommandsScanSlot(5 * time.Second) {
+		t.Fatal("abandoned scan never released the single-scan slot")
 	}
-	t.Fatal("abandoned scan never released the single-scan slot")
+	cleaned = true
 }
