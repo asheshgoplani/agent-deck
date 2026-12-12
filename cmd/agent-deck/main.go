@@ -3597,6 +3597,16 @@ func emitListStats(stats session.ListStats) {
 	fmt.Fprintln(os.Stderr, session.ListStatsPrefix+string(encoded))
 }
 
+// formatLastAccessedAt is the attach time as list --json emits it: RFC 3339
+// with nanoseconds, or "" when the session has never been attached (which the
+// remote side reads as "unknown", never as the zero instant).
+func formatLastAccessedAt(inst *session.Instance) string {
+	if t := inst.GetLastAccessedAtThreadSafe(); !t.IsZero() {
+		return t.Format(time.RFC3339Nano)
+	}
+	return ""
+}
+
 // buildListJSONStamped is buildListJSONRows over the whole profile, with the
 // profile's status-change stamps, so a listing pushed by the remote agent carries waiting_since
 // like a fetched one.
@@ -3655,6 +3665,13 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 		// apply the local recency filter (session.TimeFilterMode) to this
 		// session, the same way it applies to a local one.
 		LastActivityAt string `json:"last_activity_at,omitempty"`
+		// LastAccessedAt is when the user last attached to this session, so a
+		// remote caller can order rows the way the remote's own TUI does in
+		// "actionable" mode (Instance.LastAccessedAt). Activity and attach
+		// time are different facts: attaching to look at a quiet session does
+		// not move the activity clock. Absent when never attached, or on a
+		// remote build older than this field.
+		LastAccessedAt string `json:"last_accessed_at,omitempty"`
 		// WaitingSince is when a waiting session's status changed to
 		// waiting, from state.db's status_changes stamp (statedb
 		// ReadStatusChanges); its last activity when it has waited since
@@ -3737,6 +3754,7 @@ func buildListJSONRowsWithVoice(profileName string, instances, all []*session.In
 			TranscriptPath:    transcripts[inst],
 			ResolvedCodexHome: inst.ResolvedCodexHome(),
 			LastActivityAt:    inst.DisplayLastActivityTime().Format(time.RFC3339Nano),
+			LastAccessedAt:    formatLastAccessedAt(inst),
 			IntendedSwitch:    inst.ActiveIntendedSwitchJSON(time.Now()),
 			ConductorName:     inst.ListedConductorName(),
 			VoiceTarget:       voiceTarget != nil && inst == voiceTarget,

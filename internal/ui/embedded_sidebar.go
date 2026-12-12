@@ -42,7 +42,10 @@ func flatSidebarItemsFromTree(tree *session.GroupTree) []session.Item {
 	}
 	items := make([]session.Item, 0, tree.SessionCount())
 	for _, group := range tree.GroupList {
-		for _, inst := range group.Sessions {
+		// Display order, not the tree's stored Order: the flat sidebar is a
+		// view, and this path replaces Flatten's sorted result. Session order
+		// inside the tree stays untouched for K/J.
+		for _, inst := range session.DisplaySessions(group) {
 			items = append(items, session.Item{
 				Type:         session.ItemTypeSession,
 				Session:      inst,

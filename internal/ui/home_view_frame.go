@@ -2847,6 +2847,9 @@ func (h *Home) renderFilterBarHint() []string {
 	if timeFilterKey == "" {
 		timeFilterKey = "*"
 	}
+	// Empty when the key is unbound ([hotkeys].sort_order = ""): the mode can
+	// still be shown, but never beside a shortcut that does nothing.
+	sortKey := h.actionKey(hotkeySortOrder)
 
 	// Selected modes lead the legend, so they survive its width budget.
 	var segs []string
@@ -2876,6 +2879,29 @@ func (h *Home) renderFilterBarHint() []string {
 		}
 		segs = append(segs, mark("t", true)+dim.Render(" "+label))
 	}
+	// Active sort mode, named by what it orders on. Only drawn when it is not
+	// the default manual order, so the bar stays quiet for most users.
+	sortMode := session.CurrentGroupSortMode()
+	if sortMode != session.GroupSortCreation {
+		label := session.GroupSortModeLabel(sortMode)
+		if h.width <= 80 {
+			switch sortMode {
+			case session.GroupSortAttention:
+				label = "waiting"
+			case session.GroupSortStarted:
+				label = "started"
+			case session.GroupSortAlphabetical:
+				label = "name"
+			case session.GroupSortActionable:
+				label = "status"
+			}
+		}
+		if sortKey == "" {
+			segs = append(segs, dim.Render(label))
+		} else {
+			segs = append(segs, mark(sortKey, true)+dim.Render(" "+label))
+		}
+	}
 	segs = append(segs, []string{
 		mark("!", h.statusFilter == session.StatusRunning) +
 			mark("@", h.statusFilter == session.StatusWaiting) +
@@ -2896,5 +2922,6 @@ func (h *Home) renderFilterBarHint() []string {
 	if h.timeFilter == session.TimeFilterAll {
 		segs = append(segs, mark(timeFilterKey, false)+dim.Render(" time"))
 	}
+
 	return segs
 }

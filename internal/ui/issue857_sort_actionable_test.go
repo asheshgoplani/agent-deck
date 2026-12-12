@@ -55,11 +55,18 @@ func TestSessionList_SortByActionable_RegressionFor857(t *testing.T) {
 		t.Fatalf("expected 5 sessions in group, got %d", len(group.Sessions))
 	}
 
-	wantIDs := []string{"err", "wait", "run", "idle", "stop"}
-	gotIDs := make([]string, len(group.Sessions))
+	// The mode orders the DISPLAY, not the tree: group.Sessions stays in the
+	// stored Order so K/J can still move the row the user means.
+	wantTreeIDs := []string{"run", "wait", "err", "idle", "stop"}
 	for i, s := range group.Sessions {
-		gotIDs[i] = s.ID
+		if s.ID != wantTreeIDs[i] {
+			t.Fatalf("group.Sessions[%d] = %q, want %q (stored Order must not be sorted by mode)",
+				i, s.ID, wantTreeIDs[i])
+		}
 	}
+
+	wantIDs := []string{"err", "wait", "run", "idle", "stop"}
+	gotIDs := displayIDs(tree)
 
 	for i, want := range wantIDs {
 		if gotIDs[i] != want {
@@ -95,15 +102,24 @@ func TestSessionList_SortByActionable_TimestampTieBreak(t *testing.T) {
 	// Waiting (priority 1) ranks above running (priority 2). Within each
 	// status bucket the recently-accessed session ranks first.
 	want := []string{"new-wait", "old-wait", "new-run", "old-run"}
-	got := make([]string, len(group.Sessions))
-	for i, s := range group.Sessions {
-		got[i] = s.ID
-	}
+	got := displayIDs(tree)
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("position %d: want %q, got %q (full: got=%v want=%v)", i, want[i], got[i], got, want)
 		}
 	}
+}
+
+// displayIDs is the order the TUI draws: Flatten applies the active sort mode
+// to a copy of each group's stored order.
+func displayIDs(tree *session.GroupTree) []string {
+	var ids []string
+	for _, item := range tree.Flatten() {
+		if item.Type == session.ItemTypeSession && item.Session != nil {
+			ids = append(ids, item.Session.ID)
+		}
+	}
+	return ids
 }
 
 func statusForID(insts []*session.Instance, id string) session.Status {
