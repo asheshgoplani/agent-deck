@@ -121,6 +121,39 @@ func TestMoveGroupSubgroupAmongSiblings(t *testing.T) {
 	}
 }
 
+// PR 3005 follow-up: promoting the last nested child with MoveSessionDown when
+// an orphan sits between the parent and the child in the flat slice must place
+// the promoted entry right after the parent's block (before the orphan), not
+// after the orphan (which visually skips two rows).
+func TestMoveSessionDownPromotedLastChildLandsBeforeInterleavedOrphan(t *testing.T) {
+	parent := NewInstance("parent", t.TempDir())
+	parent.GroupPath = "work"
+	orphan := NewInstance("orphan", t.TempDir())
+	orphan.GroupPath = "work"
+	orphan.ParentSessionID = "missing-parent"
+	child := NewInstance("child", t.TempDir())
+	child.GroupPath = "work"
+	child.ParentSessionID = parent.ID
+
+	tree := NewGroupTree([]*Instance{parent, orphan, child})
+	// Visually before MoveSessionDown: [parent, child (nested), orphan].
+	tree.MoveSessionDown(child)
+	if child.IsSubSession() {
+		t.Fatal("expected child to be promoted to top-level")
+	}
+
+	var titles []string
+	for _, item := range tree.Flatten() {
+		if item.Type == ItemTypeSession && item.Session != nil {
+			titles = append(titles, item.Session.Title)
+		}
+	}
+	want := []string{"parent", "child", "orphan"}
+	if len(titles) != len(want) || titles[0] != want[0] || titles[1] != want[1] || titles[2] != want[2] {
+		t.Fatalf("visual order after MoveSessionDown(child) = %v, want %v", titles, want)
+	}
+}
+
 // TestMoveGroupUpAtTopIsNoOp guards the boundary: the first sibling has nowhere
 // to go and must not steal a non-sibling's slot.
 func TestMoveGroupUpAtTopIsNoOp(t *testing.T) {

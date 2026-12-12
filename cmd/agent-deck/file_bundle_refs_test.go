@@ -31,3 +31,41 @@ func bundleRefsContain(list []string, s string) bool {
 	}
 	return false
 }
+
+// PR 2987 follow-up: CSS reference scan must match url() and @import
+// case-insensitively and ignore references inside /* ... */ comments.
+func TestCSSReferencesCaseInsensitiveAndIgnoresComments(t *testing.T) {
+	css := `/* background: url("commented.png"); @import 'commented.css'; */
+body { background: URL("Upper.png"); }
+@IMPORT 'Sub.css';`
+	got := cssReferences("styles/app.css", css)
+	for _, want := range []string{"styles/Upper.png", "styles/Sub.css"} {
+		if !bundleRefsContain(got, want) {
+			t.Errorf("cssReferences misses %s: %v", want, got)
+		}
+	}
+	for _, bad := range []string{"styles/commented.png", "styles/commented.css"} {
+		if bundleRefsContain(got, bad) {
+			t.Errorf("cssReferences included commented ref %s: %v", bad, got)
+		}
+	}
+}
+
+// PR 2987 follow-up: pageReferences must resolve relative HTML attributes
+// against the first relative in-folder <base href>, ignoring subsequent bases
+// and out-of-folder/absolute bases.
+func TestPageReferencesHonorsRelativeBaseHref(t *testing.T) {
+	html := `<head><base href="assets/"><base href="ignored/"></head><img src="logo.png"><link rel="stylesheet" href="app.css">`
+	got := pageReferences("index.html", []byte(html))
+	for _, want := range []string{"assets/logo.png", "assets/app.css"} {
+		if !bundleRefsContain(got, want) {
+			t.Errorf("pageReferences misses %s with <base href>: %v", want, got)
+		}
+	}
+	// External or escaping <base href> must be ignored.
+	extHTML := `<head><base href="https://example.com/x/"></head><img src="local.png">`
+	gotExt := pageReferences("sub/page.html", []byte(extHTML))
+	if !bundleRefsContain(gotExt, "sub/local.png") {
+		t.Errorf("external <base href> broke local resolution: %v", gotExt)
+	}
+}

@@ -192,10 +192,20 @@ func (m *WebMutator) StartSession(id string) error {
 		return fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
 	// Starting an archived session unarchives it durably first, as the CLI
-	// and the TUI do; a failed start restores the exact archive timestamp.
-	_, err = session.UnarchiveAround(inst, "start", m.persistArchived, inst.Start)
+	// and the TUI do; a failed start or immediate pane death restores the
+	// exact archive timestamp.
+	_, err = session.UnarchiveAround(inst, "start", m.persistArchived, func() error {
+		if err := inst.Start(); err != nil {
+			return err
+		}
+		return inst.VerifySpawned(webSpawnVerifyWait)
+	})
 	return err
 }
+
+// webSpawnVerifyWait matches core.SpawnVerifyWait for confirming the pane stays
+// alive after Start/Restart.
+const webSpawnVerifyWait = 2 * time.Second
 
 // StopSession kills (stops) a running session by ID.
 func (m *WebMutator) StopSession(id string) error {
@@ -312,7 +322,10 @@ func (m *WebMutator) RestartSession(id string) error {
 		return fmt.Errorf("%w: %s", menudata.ErrSessionNotFound, id)
 	}
 	_, err = session.UnarchiveAround(inst, "restart", m.persistArchived, func() error {
-		return inst.RestartFrom(telemetry.SurfaceWeb)
+		if err := inst.RestartFrom(telemetry.SurfaceWeb); err != nil {
+			return err
+		}
+		return inst.VerifySpawned(webSpawnVerifyWait)
 	})
 	return err
 }

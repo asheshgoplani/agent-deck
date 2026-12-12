@@ -1091,7 +1091,7 @@ func (d *TransitionDaemon) seedTurnBaseline(profile string, byID map[string]*Ins
 		}
 		signal := d.turnSignal(inst)
 		if lastTo, lastHash, ok := d.notifier.lastNotifiedTurn(id); ok && (lastTo != to || lastHash != signal) &&
-			!(lastTo == to && d.codexRunRecordCovers(inst, to)) {
+			!(attentionClass(lastTo) == attentionClass(to) && d.codexRunRecordCovers(inst, to)) {
 			// Changed while down: recordTerminalTurns notifies it once. A
 			// Codex record under a run signal never equals the hook signal
 			// (issue #2900): it is seeded when the hook holds nothing newer.
