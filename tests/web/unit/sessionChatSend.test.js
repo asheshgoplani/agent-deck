@@ -2,7 +2,7 @@ import { h, options, render } from 'preact'
 import { fireEvent, screen } from '@testing-library/preact'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SessionChat } from '../../../internal/web/static/app/SessionChat.js'
-import { applySettings, chatSendSignal, mutationsEnabledSignal } from '../../../internal/web/static/app/state.js'
+import { applySettings, chatSendSignal, mutationsEnabledSignal, sessionsSignal } from '../../../internal/web/static/app/state.js'
 
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
 const json = (data, status = 200) => Promise.resolve({ ok: status >= 200 && status < 300, status, json: async () => data })
@@ -19,6 +19,9 @@ const originalRAF = options.requestAnimationFrame
 
 function route(url, init = {}) {
   if (url.includes('/timeline?')) return json({ turns: timelineTurns, through_cursor: 'end', before_cursor: '' })
+  if (url.endsWith('/input-prompt')) {
+    return json({ prompt: { id: 'P1', answerable: true, question: 'Continue?', options: [{ choice: '1', label: 'Proceed' }] }, can_answer: true })
+  }
   if (url.endsWith('/send-status')) {
     statusCalls.push(init.signal)
     return answerStatus()
@@ -61,6 +64,7 @@ afterEach(() => {
   options.requestAnimationFrame = originalRAF
   mutationsEnabledSignal.value = true
   chatSendSignal.value = false
+  sessionsSignal.value = []
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -320,4 +324,20 @@ it('restores the real state of an unknown send when a later answer lists it', as
   ]
   await tick(2000)
   expect(labels()[0]).toBe('Sending')
+})
+
+it('keeps the local approval card available when chat sending is toggled', async () => {
+  const id = 'local-codex'
+  sessionsSignal.value = [{ type: 'session', session: { id, tool: 'codex', groupPath: 'work' } }]
+  mount({ sessionId: id })
+  await tick()
+  const card = () => screen.getByRole('region', { name: 'Approval prompt' })
+  expect(card()).toBeVisible()
+  expect(box()).toBeVisible()
+
+  chatSendSignal.value = false
+  await tick()
+  expect(card()).toBeVisible()
+  expect(screen.queryByRole('textbox', { name: 'Message' })).toBeNull()
+  expect(posts).toHaveLength(0)
 })
