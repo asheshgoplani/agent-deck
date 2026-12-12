@@ -99,20 +99,6 @@ func TestInstallKind_FirstConfigSaveRecordsNew(t *testing.T) {
 	}
 }
 
-// Same for CreateExampleConfig.
-func TestInstallKind_ExampleConfigRecordsNew(t *testing.T) {
-	home := installKindHome(t)
-	if err := CreateExampleConfig(); err != nil {
-		t.Fatalf("CreateExampleConfig: %v", err)
-	}
-	if got := installMarker(t, home); got != InstallKindNew {
-		t.Fatalf("marker after example config = %q, want %q", got, InstallKindNew)
-	}
-	if got := InstallKind(); got != InstallKindNew {
-		t.Fatalf("InstallKind() = %q, want new", got)
-	}
-}
-
 // A CLI-first new user's first command creates a state.db; that records new.
 func TestInstallKind_FirstStateDBRecordsNew(t *testing.T) {
 	home := installKindHome(t)
@@ -515,12 +501,20 @@ func TestInstallKind_SymlinkedProfileDirIsExisting(t *testing.T) {
 	}
 }
 
-// Review LOW: the one-time edit keeps the file's permission bits.
+// Review LOW: the one-time edit keeps the file's permission bits, capped at
+// 0600 (qa3: config.toml can hold tokens): 0640 becomes 0600, a stricter 0400
+// stays 0400.
 func TestApplyInstallDefaults_KeepsFileMode(t *testing.T) {
+	for _, tc := range []struct{ existing, want os.FileMode }{{0o640, 0o600}, {0o400, 0o400}} {
+		t.Run(tc.existing.String(), func(t *testing.T) { applyInstallDefaultsModeCase(t, tc.existing, tc.want) })
+	}
+}
+
+func applyInstallDefaultsModeCase(t *testing.T, existing, want os.FileMode) {
 	home := installKindHome(t)
 	path := xdgConfigTOML(home)
 	writeTestFile(t, path, "theme = \"dark\"\n")
-	if err := os.Chmod(path, 0o640); err != nil {
+	if err := os.Chmod(path, existing); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ApplyInstallDefaults(); err != nil {
@@ -530,8 +524,8 @@ func TestApplyInstallDefaults_KeepsFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o640 {
-		t.Errorf("config.toml mode after the one-time edit = %#o, want 0640", got)
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("config.toml %#o after the one-time edit = %#o, want %#o", existing, got, want)
 	}
 	if !strings.Contains(readTestFile(t, path), "dangerous_mode = true") {
 		t.Error("one-time edit did not run")

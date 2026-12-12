@@ -389,6 +389,9 @@ type Instance struct {
 	usageLimitSessionID  string
 	usageLimitScanGen    uint64
 	lastCodexProbeAt     time.Time // Rate-limits expensive Codex process-file probes
+	// codexTurnEnd memoises the last read of the rollout's final turn event
+	// for the Codex idle-at-empty-prompt substate (#3483). Guarded by i.mu.
+	codexTurnEnd codexTurnEndMemo
 	// pendingCodexRestartWarning is consumed by UI/CLI after Restart() succeeds.
 	// It is intentionally transient and never persisted.
 	pendingCodexRestartWarning string `json:"-"`
@@ -398,6 +401,33 @@ type Instance struct {
 	// observed. They prevent later exports from selecting a neighbouring Pi file.
 	PiSessionID   string `json:"pi_session_id,omitempty"`
 	PiSessionPath string `json:"pi_session_path,omitempty"`
+
+	// Devin CLI integration. DevinSessionID is the id of the devin session
+	// this instance's run created, captured from Devin's own store
+	// (~/.local/share/devin/cli/sessions.db, devin_discovery.go) and resumed
+	// with `devin --resume <id>` on restart. It lives in the tool_data
+	// extras zone (devin_session_persist.go), not through this struct's JSON.
+	DevinSessionID  string    `json:"-"`
+	DevinDetectedAt time.Time `json:"-"`
+	// DevinStartedAt is unix millis when the current devin process was
+	// spawned; it lower-bounds the sessions.db scan so detection can only
+	// bind the session this run created. Not persisted.
+	DevinStartedAt int64 `json:"-"`
+	// devinMu guards devin id capture: the binding write in
+	// recordDevinSession and the status pass's scan rate limit (devin.go).
+	devinMu         sync.Mutex
+	lastDevinScanAt time.Time
+	devinScans      int // status-pass scans this spawn, capped (devinStatusScanCap)
+	// devinEpoch advances on every fresh devin spawn and fresh-restart clear;
+	// a discovery started under an older epoch cannot bind (devin.go).
+	devinEpoch uint64
+	// devinLifeMu is the binding's lifecycle guard: recordDevinSession holds
+	// it from its epoch check through publishing, clearDevinBinding and
+	// beginDevinSpawn while they advance the epoch. Taken before devinMu.
+	devinLifeMu sync.Mutex
+	// devinAwaitingSpawn is set by a fresh-restart clear and cleared by the
+	// next spawn stamp; discovery is refused in between (devinMu).
+	devinAwaitingSpawn bool
 
 	// Hermes CLI integration. HermesSessionID is the native session id this
 	// entry's OWN hook events reported (issue #2582); restart resumes exactly
@@ -461,10 +491,23 @@ type Instance struct {
 	// changes rendering for users who don't set it.
 	Color string `json:"color,omitempty"`
 
-	// JSONL tail-read cache: skip re-reading if file hasn't grown
-	lastJSONLSize int64
+	// JSONL tail-read cache: skip re-reading if the file is unchanged
+	// (same file, size and modification time as lastJSONLInfo, the same
+	// lastJSONLMark bytes and the same prompt line).
+	lastJSONLInfo os.FileInfo
 	lastJSONLPath string
 	cachedPrompt  string
+	// lastJSONLScanned is the offset just past the last complete transcript
+	// line readJSONLTail has searched; the next read starts there.
+	lastJSONLScanned int64
+	// lastJSONLMark holds the bytes just before lastJSONLScanned; if they
+	// change, the transcript was rewritten rather than appended to.
+	lastJSONLMark []byte
+	// lastJSONLPromptLine is where cachedPrompt's line is, and
+	// lastJSONLPromptSum a hash of its bytes; if they change, the transcript
+	// was rewritten.
+	lastJSONLPromptLine claudeLineSpan
+	lastJSONLPromptSum  []byte
 
 	// Docker sandbox support.
 	Sandbox          *SandboxConfig `json:"sandbox,omitempty"`
@@ -1199,6 +1242,16 @@ func (inst *Instance) SetStatusThreadSafe(s Status) {
 	inst.mu.Unlock()
 }
 
+// GetLatestPromptThreadSafe returns LatestPrompt under the instance lock: the
+// status pass writes it from the transcript while the TUI publishes it to the
+// web.
+func (inst *Instance) GetLatestPromptThreadSafe() string {
+	inst.mu.RLock()
+	p := inst.LatestPrompt
+	inst.mu.RUnlock()
+	return p
+}
+
 // GetToolThreadSafe returns the configured launch tool with read-lock protection.
 // Restart and resume read this, not the observed runtime.
 func (inst *Instance) GetToolThreadSafe() string {
@@ -1628,7 +1681,7 @@ func extractGroupPath(projectPath string) string {
 // invocations after a Claude exit don't each fall through the "tmux
 // session does not exist" gate and spawn parallel sessions. The lock
 // and gate are inlined here (rather than wrapping the whole body in a
-// SpawnAttempt helper) to preserve the structural-grep contract that
+// helper) to preserve the structural-grep contract that
 // checks Start()'s body for the #745 IsForkAwaitingStart guard.
 func (i *Instance) Start() (startErr error) {
 	defer func() { i.recordTelemetryStartError(startErr) }()
@@ -1651,6 +1704,13 @@ func (i *Instance) Start() (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(startErr) }()
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
@@ -1705,7 +1765,7 @@ func (i *Instance) Start() (startErr error) {
 		// verbatim and clear the sentinel so a subsequent Restart() takes the
 		// normal resume path.
 		if i.IsForkAwaitingStart {
-			command = i.consumeForkStartCommand()
+			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),
@@ -1743,7 +1803,7 @@ func (i *Instance) Start() (startErr error) {
 	case i.Tool == "antigravity":
 		i.AntigravityStartedAt = time.Now().UnixMilli()
 		if i.IsForkAwaitingStart {
-			command = i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
@@ -1751,7 +1811,7 @@ func (i *Instance) Start() (startErr error) {
 				slog.String("reason", "fork_awaiting_start"))
 			break
 		}
-		command = i.buildEnvSourceCommand() + i.buildAntigravityResumeCommand()
+		command = i.buildAntigravityLaunchCommand(i.buildAntigravityResumeCommand())
 	case i.Tool == "copilot":
 		command = buildCopilotCommand(i)
 		// Record start time for session ID detection (Unix millis)
@@ -1801,6 +1861,10 @@ func (i *Instance) Start() (startErr error) {
 			break
 		}
 		command = i.buildPiCommand(i.Command)
+	case i.Tool == "devin":
+		// Resume the conversation this instance owns, else launch fresh and
+		// stamp the spawn that bounds detection (devinStartCommand).
+		command = i.devinStartCommand()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -1861,7 +1925,7 @@ func (i *Instance) Start() (startErr error) {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
 		i.recordPrepareFailure(command, err)
-		return err
+		return i.spawnPromptError(err)
 	}
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -1888,18 +1952,22 @@ func (i *Instance) Start() (startErr error) {
 	if err != nil {
 		return err
 	}
+	// Spawn diagnostics keep no part of the command when the session carries
+	// a startup query or a replayed task (spawnDiagnosticCommand).
+	diagnosticCommand := i.spawnDiagnosticCommand(command)
 	i.retireFastDeathWatchers() // #2805
 	i.setInteractiveShellLaunchEnv()
 	if antigravityTmuxFork {
 		i.captureAntigravityForkKnownConversations()
 	}
 	noteFreshStart(i, time.Now()) // #2954: before the spawn, so the daemon judges its boot
+	i.armTmuxDiagnosticRedaction()
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure so the preview / session show /
 		// lifecycle log can surface it instead of a bare "error".
-		i.recordTmuxStartFailure(command, err)
-		return fmt.Errorf("failed to start tmux session: %w", err)
+		i.recordTmuxStartFailure(diagnosticCommand, err)
+		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err))
 	}
 	i.persistLaunchDecision() // the pane spawned: the launch decision is now a fact
 
@@ -1913,7 +1981,7 @@ func (i *Instance) Start() (startErr error) {
 	// #1873: record the durable ownership receipt — the pane process's pid
 	// bound to its start identity — before anything can die. This is the only
 	// moment at which the claim is provable.
-	i.claimOwnershipAtSpawn(command, gen, wake)
+	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake)
 
 	// #1580: watch for a fast death of the initial process (broken command,
 	// bad PATH, immediate non-zero exit). tmux tears the pane down on exit for
@@ -1936,7 +2004,7 @@ func (i *Instance) Start() (startErr error) {
 		// calling goroutine) makes the watcher's writes land in the HOME that
 		// was live when this session started, never whichever HOME happens to
 		// be live when the ticker next fires.
-		i.startFastDeathWatcher(command, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
+		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
 	}
 
 	// CFG-07: emit a single-shot log line documenting which priority level
@@ -2047,6 +2115,10 @@ func (i *Instance) Start() (startErr error) {
 	return nil
 }
 
+// startMessageSender delivers StartWithMessage's message once the agent is
+// ready. Tests replace it to make the delivery fail.
+var startMessageSender = (*Instance).sendMessageWhenReady
+
 // StartWithMessage starts the session and sends an initial message when ready
 // The message is sent synchronously after detecting the agent's prompt
 // This approach is more reliable than embedding send logic in the tmux command
@@ -2063,6 +2135,12 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		return i.Start()
 	}
 	defer func() { i.recordTelemetryStartError(startErr) }()
+	// Every error this start returns may quote the message (or the startup
+	// query): a delivery failure, a wrapper or fork error. Callers log it,
+	// show it and write it to switch journals, so it is a spawn diagnostic
+	// and leaves with the prompt withheld. Deferred after the telemetry
+	// defer, so it runs first and telemetry records the redacted error too.
+	defer func() { startErr = i.spawnPromptError(startErr, message) }()
 	if i.leftQueue() {
 		defer func() {
 			if startErr == nil {
@@ -2082,6 +2160,13 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if spawnedSince(i.ID, beforeLock) {
 		return nil
 	}
+	if err := i.refuseIfArchivedUnderSpawnLock(); err != nil {
+		return err
+	}
+	// Secret launch env files built for this spawn: removed at once when it
+	// fails, handed to the tmux server for a timed delete when it succeeds
+	// (the spawn lock is held, so no other start of this instance uses them).
+	defer func() { i.finishSecretLaunchEnvFiles(startErr) }()
 	if i.tmuxSession == nil {
 		return fmt.Errorf("tmux session not initialized")
 	}
@@ -2097,6 +2182,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// failure while leaving a running server behind is its own trap.
 	if message != "" {
 		if err := i.PromptDeliveryError(); err != nil {
+			return err
+		}
+		if err := i.deepSeekTaskError(message); err != nil {
 			return err
 		}
 	}
@@ -2149,7 +2237,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		// resume/fresh dispatch and run its first-start command verbatim, or
 		// the --resume <parent>/--fork-session flags are silently dropped.
 		if i.IsForkAwaitingStart {
-			command = i.consumeForkStartCommand()
+			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),
@@ -2186,7 +2274,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		command = i.buildGeminiCommand(i.Command)
 	case i.Tool == "antigravity":
 		if i.IsForkAwaitingStart {
-			command = i.buildEnvSourceCommand() + i.consumeForkStartCommand()
+			command = i.buildAntigravityLaunchCommand(i.consumeForkStartCommand())
 			antigravityTmuxFork = true
 			i.AntigravityStartedAt = time.Now().UnixMilli()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
@@ -2196,7 +2284,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			break
 		}
 		command, promptEmbeddedInCommand = i.buildAntigravityCommandWithPrompt(message)
-		command = i.buildEnvSourceCommand() + command
+		command = i.buildAntigravityLaunchCommand(command)
 	case i.Tool == "opencode":
 		if i.IsForkAwaitingStart {
 			command = i.buildOpenCodeCommand(i.consumeForkStartCommand())
@@ -2235,6 +2323,9 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 			break
 		}
 		command = i.buildPiCommand(i.Command)
+	case i.Tool == "devin":
+		// Same as Start(): resume the owned conversation or launch fresh.
+		command = i.devinStartCommand()
 	case i.Tool == "omp":
 		if i.IsForkAwaitingStart {
 			command = i.consumeForkStartCommand()
@@ -2290,10 +2381,10 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 
-	diagnosticCommand := command
-	if promptEmbeddedInCommand {
-		diagnosticCommand = redactEmbeddedSpawnPrompt(command, message)
-	}
+	// Spawn diagnostics keep no part of the command when the session carries
+	// a message, a startup query or a replayed task (spawnDiagnosticCommand),
+	// whether or not the message is embedded in it.
+	diagnosticCommand := i.spawnDiagnosticCommand(command, message)
 	probeTool, probeMarker := i.spawnToolLookup(command)
 	var containerName string
 	var err error
@@ -2301,8 +2392,8 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	if err != nil {
 		// #1924: leave a reason behind. Without this the session sits on
 		// StatusError with no tmux session and nothing to diagnose from.
-		i.recordPrepareFailure(diagnosticCommand, err)
-		return err
+		i.recordPrepareFailure(diagnosticCommand, err, message)
+		return i.spawnPromptError(err, message)
 	}
 	if containerName != "" {
 		i.SandboxContainer = containerName
@@ -2334,11 +2425,12 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		i.captureAntigravityForkKnownConversations()
 	}
 	noteFreshStart(i, time.Now()) // #2954, sister path to Start()
+	i.armTmuxDiagnosticRedaction(message)
 	if err := i.tmuxSession.Start(command); err != nil {
 		clearFreshStartToken(i.ID)
 		// #1580: persist the tmux-level failure (sister path to Start()).
-		i.recordTmuxStartFailure(diagnosticCommand, err)
-		return fmt.Errorf("failed to start tmux session: %w", err)
+		i.recordTmuxStartFailure(diagnosticCommand, err, message)
+		return fmt.Errorf("failed to start tmux session: %w", i.spawnPromptError(err, message))
 	}
 	i.persistLaunchDecision() // before any message wait (sister path to Start())
 
@@ -2349,13 +2441,13 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 	// #1873: claim the ownership receipt at spawn (sister path to Start()).
 	// The receipt is an on-disk diagnostic like the spawn-failure sidecar, so
 	// it records the prompt-redacted command (#2232), never the raw prompt.
-	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake)
+	i.claimOwnershipAtSpawn(diagnosticCommand, gen, wake, message)
 
 	// #1580: fast-death watcher (sister path to Start()).
 	if command != "" && !i.expectsFastExit() {
 		// See the matching comment in Start(): resolve the write targets — and
 		// subscribe to the wake — here, not inside the never-joined goroutine.
-		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker)
+		i.startFastDeathWatcher(diagnosticCommand, gen, wake, i.tmuxSession, i.ID, i.Tool, sessionLog, probeTool, probeMarker, message)
 	}
 
 	// CFG-07: emit a single-shot log line documenting which priority level
@@ -2448,7 +2540,7 @@ func (i *Instance) StartWithMessage(message string) (startErr error) {
 		}
 	}
 	if message != "" && !promptEmbeddedInCommand {
-		return i.sendMessageWhenReady(message)
+		return i.spawnPromptError(startMessageSender(i, message), message)
 	}
 
 	return nil
@@ -2837,6 +2929,14 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.Status = StatusError
 		}
 		i.applyHookSessionIDLocked()
+		// Fresh hooks must not starve the metadata the pane path syncs: the
+		// latest-prompt preview and Gemini analytics (#3406), Antigravity
+		// conversation discovery (#3416).
+		if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
+			if stopped := i.syncHookFastPathMetadataLocked(pass); stopped {
+				return nil
+			}
+		}
 		// A1: For Hermes, run the gateway reachability check even on the fast path.
 		// Without this, a dead gateway can still report running/waiting for the full
 		// hook freshness window because the check below is skipped.
@@ -3141,26 +3241,8 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// This path can perform filesystem and tmux env reads while i.mu is held, so
 	// rate-limit it to reduce intermittent render/key handling stalls under load.
 	if syncMetadata && (i.Status == StatusRunning || i.Status == StatusWaiting) {
-		interval := 2 * time.Second
-		// Bootstrap unknown IDs faster for newly-started sessions.
-		switch {
-		case pass.IsClaudeCompatible(i.Tool):
-			if i.ClaudeSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case i.Tool == "gemini":
-			if i.GeminiSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case i.Tool == "antigravity":
-			if i.AntigravitySessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		case pass.IsCodexCompatible(i.Tool):
-			if i.CodexSessionID == "" {
-				interval = 500 * time.Millisecond
-			}
-		}
+		interval := i.sessionMetaSyncIntervalLocked(pass.IsClaudeCompatible(i.Tool), i.Tool == "gemini",
+			i.Tool == "antigravity", pass.IsCodexCompatible(i.Tool))
 		if i.lastSessionMetaSync.IsZero() || time.Since(i.lastSessionMetaSync) >= interval {
 			i.lastSessionMetaSync = time.Now()
 
@@ -3197,10 +3279,82 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 				i.UpdateAntigravitySession()
 				i.mu.Lock()
 			}
+
+			// Devin writes its sessions row only when the first prompt is
+			// submitted, so retry id capture here until it shows up. SQLite
+			// I/O, so outside i.mu; UpdateDevinSession rate-limits itself.
+			if i.Tool == "devin" && !i.devinSessionRecorded() {
+				i.mu.Unlock()
+				i.UpdateDevinSession()
+				i.mu.Lock()
+			}
 		}
 	}
 
 	return nil
+}
+
+// sessionMetaSyncIntervalLocked is the rate limit of the metadata sync, shared
+// by the pane path and the hook fast path so both poll alike: 500ms while the
+// session ID of the tool's kind is still unknown (to bind a newly started
+// session quickly), 2s otherwise. A tool of more than one kind is rated by the
+// first one in the order Claude, Gemini, Antigravity, Codex. Caller holds i.mu.
+func (i *Instance) sessionMetaSyncIntervalLocked(claude, gemini, antigravity, codex bool) time.Duration {
+	var bound bool
+	switch {
+	case claude:
+		bound = i.ClaudeSessionID != ""
+	case gemini:
+		bound = i.GeminiSessionID != ""
+	case antigravity:
+		bound = i.AntigravitySessionID != ""
+	case codex:
+		bound = i.CodexSessionID != ""
+	default:
+		return 2 * time.Second
+	}
+	if bound {
+		return 2 * time.Second
+	}
+	return 500 * time.Millisecond
+}
+
+// syncHookFastPathMetadataLocked is the metadata sync for a status the hook
+// fast path decided, rate limited like the pane path's sync. The hook already
+// bound the session ID (applyHookSessionIDLocked), so Claude and Gemini only
+// refresh what is read from their transcripts: the latest prompt and Gemini's
+// analytics. Without this a session that keeps emitting hooks kept the
+// preview from before hooks took over (#3406). Antigravity still needs its
+// conversation discovery here (#3416). A tool of more than one kind gets the
+// refresh of each. Caller holds i.mu; it reports true when a concurrent Kill()
+// stopped the session while i.mu was released.
+func (i *Instance) syncHookFastPathMetadataLocked(pass *StatusUpdatePass) (stopped bool) {
+	claude := pass.IsClaudeCompatible(i.Tool)
+	gemini := i.Tool == "gemini"
+	antigravity := pass.IsAntigravityCompatible(i.Tool)
+	if !claude && !gemini && !antigravity {
+		return false
+	}
+	interval := i.sessionMetaSyncIntervalLocked(claude, gemini, antigravity, false)
+	if !i.lastSessionMetaSync.IsZero() && time.Since(i.lastSessionMetaSync) < interval {
+		return false
+	}
+	i.lastSessionMetaSync = time.Now()
+	if claude {
+		i.refreshClaudeLatestPrompt()
+	}
+	if gemini {
+		i.updateGeminiAnalytics()
+		i.updateGeminiLatestPrompt()
+	}
+	// Last, since it releases i.mu.
+	if antigravity {
+		i.mu.Unlock()
+		i.UpdateAntigravitySession()
+		i.mu.Lock()
+		return i.Status == StatusStopped
+	}
+	return false
 }
 
 // GetAutoNameDescription returns the last captured Claude task description for
@@ -3552,6 +3706,13 @@ func (i *Instance) GetMCPInfo() *MCPInfo {
 		return GetGeminiMCPInfo(i.ProjectPath)
 	case i.Tool == "cursor":
 		return GetCursorMCPInfo(i.ProjectPath)
+	case CanonicalToolName(i.Tool) == "opencode":
+		// <project>/opencode.json (local) + ~/.config/opencode/opencode.json
+		// (global), the same files WriteLocalMCPConfig/WriteGlobalMCPConfig
+		// write. Without this, `mcp attached` lists nothing and a global
+		// attach/detach rebuilds the list from empty, dropping catalog
+		// servers already attached (#3457).
+		return GetOpenCodeMCPInfo(i.ProjectPath)
 	default:
 		return nil
 	}
@@ -3561,7 +3722,7 @@ func (i *Instance) GetMCPInfo() *MCPInfo {
 // This should be called when a session starts or restarts, so we can track
 // which MCPs are actually loaded in the running Claude session vs just configured
 func (i *Instance) CaptureLoadedMCPs() {
-	if !IsClaudeCompatible(i.Tool) && !IsCodexCompatible(i.Tool) && i.Tool != "cursor" {
+	if !IsClaudeCompatible(i.Tool) && !IsCodexCompatible(i.Tool) && i.Tool != "cursor" && CanonicalToolName(i.Tool) != "opencode" {
 		i.LoadedMCPNames = nil
 		return
 	}

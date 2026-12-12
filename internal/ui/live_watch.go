@@ -177,6 +177,10 @@ func (h *Home) processHookPass() {
 		}
 	}
 	if len(changed) == 0 {
+		// The pass can refresh a latest prompt without changing a status.
+		if h.webLatestPromptsChanged(instances) {
+			h.publishWebSessionStates(instances)
+		}
 		return
 	}
 	if db := statedb.GetGlobal(); db != nil {

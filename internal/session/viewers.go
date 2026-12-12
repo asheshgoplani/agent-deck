@@ -45,8 +45,9 @@ func (i *Instance) ViewersCached() (viewers []tmux.Viewer, known bool) {
 
 // ViewersByTmuxSession lists the viewers of every instance's tmux session
 // with one tmux call per distinct socket, for listings that must not pay a
-// subprocess per row. Sessions whose socket could not be asked are absent
-// from the result (unknown); sessions nobody views map to an empty list.
+// subprocess per row; the call is PrefetchListInventory's when it ran.
+// Sessions whose socket could not be asked are absent from the result
+// (unknown); sessions nobody views map to an empty list.
 func ViewersByTmuxSession(ctx context.Context, instances []*Instance) map[string][]tmux.Viewer {
 	result := map[string][]tmux.Viewer{}
 	// Per socket: the server's listing, or nil when it could not be asked.
@@ -59,7 +60,7 @@ func ViewersByTmuxSession(ctx context.Context, instances []*Instance) map[string
 		all, listed := bySocket[socketName]
 		if !listed {
 			var err error
-			if all, err = tmux.ListAllViewers(ctx, socketName); err != nil {
+			if all, err = tmux.InventoryViewers(ctx, socketName); err != nil {
 				all = nil
 			}
 			bySocket[socketName] = all

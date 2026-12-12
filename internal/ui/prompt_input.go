@@ -38,7 +38,7 @@ type PromptInputDialog struct {
 
 // NewPromptInputDialog creates the inline prompt input (hidden).
 func NewPromptInputDialog() *PromptInputDialog {
-	ti := textarea.New()
+	ti := newTextarea()
 	ti.Placeholder = "Type a message…"
 	ti.CharLimit = 0
 	ti.ShowLineNumbers = false
@@ -91,7 +91,8 @@ func (d *PromptInputDialog) SetSize(width, height int) {
 
 // Update handles a key while the input is visible. On Enter with non-empty
 // trimmed text it returns a promptSubmitMsg and hides; Esc cancels; all other
-// keys feed the textarea. Ctrl+J inserts a newline; Ctrl+X E opens an editor.
+// keys feed the textarea. Shift+Enter, Ctrl+J or Alt+Enter inserts a newline;
+// Ctrl+X E opens an editor.
 func (d *PromptInputDialog) Update(msg tea.KeyMsg) (*PromptInputDialog, tea.Cmd) {
 	if d == nil || !d.visible {
 		return d, nil
@@ -102,8 +103,12 @@ func (d *PromptInputDialog) Update(msg tea.KeyMsg) (*PromptInputDialog, tea.Cmd)
 			return d, editPrompt(d.input.Value())
 		}
 	}
+	if isShiftEnterKey(msg) {
+		d.input.InsertString("\n")
+		return d, nil
+	}
 	switch msg.String() {
-	case "ctrl+j", "shift+enter", "alt+enter":
+	case "ctrl+j", "alt+enter":
 		d.input.InsertString("\n")
 		return d, nil
 	case "ctrl+x":
@@ -208,4 +213,13 @@ func editPrompt(text string) tea.Cmd {
 		data, err := os.ReadFile(path)
 		return promptEditorMsg{text: string(data), err: err}
 	})
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this PromptInputDialog keeps, after a live theme switch.
+func (d *PromptInputDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextarea(&d.input)
 }

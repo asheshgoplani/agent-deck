@@ -44,7 +44,7 @@ ExecStart="__AGENT_DECK__" orders tick --all --source __SOURCE__
 WorkingDirectory=__HOME__
 Environment="PATH=__PATH__"
 Environment="HOME=__HOME__"
-`
+__CONFIG_HOME_ENV__`
 
 const ordersLaunchdTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,7 +68,7 @@ const ordersLaunchdTemplate = `<?xml version="1.0" encoding="UTF-8"?>
         <key>PATH</key>
         <string>__PATH__</string>
         <key>HOME</key>
-        <string>__HOME__</string>
+        <string>__HOME__</string>__CONFIG_HOME_ENV__
     </dict>
 </dict>
 </plist>
@@ -98,7 +98,7 @@ func GenerateSystemdOrdersService() (string, error) {
 	unit = strings.ReplaceAll(unit, "__SOURCE__", OrdersTickSource)
 	unit = strings.ReplaceAll(unit, "__HOME__", home)
 	unit = strings.ReplaceAll(unit, "__PATH__", buildDaemonPath(FindAgentDeck()))
-	return unit, nil
+	return withServiceConfigHome(unit, false, "the standing-orders timer")
 }
 
 // GenerateSystemdOrdersTimer returns the one-minute timer unit.
@@ -115,7 +115,7 @@ func GenerateOrdersLaunchdPlist() (string, error) {
 	plist = strings.ReplaceAll(plist, "__SOURCE__", OrdersTickSource)
 	plist = strings.ReplaceAll(plist, "__HOME__", home)
 	plist = strings.ReplaceAll(plist, "__PATH__", buildDaemonPath(FindAgentDeck()))
-	return plist, nil
+	return withServiceConfigHome(plist, true, "the standing-orders timer")
 }
 
 func ordersLaunchdPath() (string, error) {

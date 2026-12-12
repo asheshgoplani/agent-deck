@@ -1,6 +1,7 @@
 package session
 
 import (
+	"sync"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -27,11 +28,17 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	if len(instances) == 0 {
 		return
 	}
+	defer HoldUserConfig()()
+	// The pane listing the batched capture uses to reuse unchanged frames
+	// runs alongside the cache warm-up below.
+	defer tmux.PrefetchPaneFrameKeys(cliStatusTmuxSessions(instances))()
 	// Warm the shared tmux caches so the title fast-path in GetStatus can
 	// read pane titles (braille spinner while Claude is working) without
-	// hitting a subprocess per instance.
-	tmux.RefreshExistingSessions()
-	tmux.RefreshPaneInfoCache()
+	// hitting a subprocess per instance. Both listings come from one tmux
+	// client (PrefetchListInventory's when the listing pass ran it); if the
+	// combined inventory falls back, warmTmuxCaches runs both concurrently.
+	tmux.PrefetchCacheWarmInventory()
+	warmTmuxCaches()
 	// Capture every live pane with one tmux client per socket instead of one
 	// `capture-pane` process per session: GetStatus and Substate then read
 	// the primed frame. This is the O(sessions) subprocess cost of every
@@ -44,8 +51,8 @@ func RefreshInstancesForCLIStatus(instances []*Instance) {
 	// display-message: 58 live rows cost 164 tmux calls in #3089), so warm
 	// them once more instead.
 	if time.Since(primeStarted) > cliStatusRewarmAfter {
-		tmux.RefreshExistingSessions()
-		tmux.RefreshPaneInfoCache()
+		tmux.PrefetchCacheWarmInventory()
+		warmTmuxCaches()
 	}
 
 	// Cold-load hook status files for every tool that emits lifecycle
@@ -83,6 +90,11 @@ func ReloadHookStatus(inst *Instance) {
 // primeCLIStatusCaptures batches the pane captures of the instances a status
 // pass is about to read (tmux.PrimePaneCaptures).
 func primeCLIStatusCaptures(instances []*Instance) {
+	tmux.PrimePaneCaptures(cliStatusTmuxSessions(instances))
+}
+
+// cliStatusTmuxSessions is the tmux session of every instance that has one.
+func cliStatusTmuxSessions(instances []*Instance) []*tmux.Session {
 	sessions := make([]*tmux.Session, 0, len(instances))
 	for _, inst := range instances {
 		if inst == nil {
@@ -92,5 +104,19 @@ func primeCLIStatusCaptures(instances []*Instance) {
 			sessions = append(sessions, sess)
 		}
 	}
-	tmux.PrimePaneCaptures(sessions)
+	return sessions
+}
+
+// warmTmuxCaches refreshes the session/window inventory and the pane-info
+// cache. They are separate tmux clients with no data dependency, so they run
+// together and a listing pays the slower round trip, not the sum.
+func warmTmuxCaches() {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tmux.RefreshExistingSessions()
+	}()
+	tmux.RefreshPaneInfoCache()
+	wg.Wait()
 }

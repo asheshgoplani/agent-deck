@@ -184,7 +184,7 @@ func (c reportCopier) copy(text string, browserHere bool) (string, error) {
 
 // NewReportDialog returns a hidden dialog wired to internal/issuereport.
 func NewReportDialog() *ReportDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Prompt = ""
 	ti.CharLimit = 200
 	ti.Placeholder = "short summary (optional)"
@@ -206,7 +206,7 @@ func NewReportDialog() *ReportDialog {
 }
 
 func newReportTextarea() textarea.Model {
-	ta := textarea.New()
+	ta := newTextarea()
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
 	ta.CharLimit = 4000
@@ -294,14 +294,18 @@ func (d *ReportDialog) PreviewText() string {
 	return d.issue.Text()
 }
 
-func (d *ReportDialog) dialogWidth() int { return fitDialogWidth(84, 40, d.width) }
+// dialogWidth is the box's .Width(): 84 up to 80 columns (clamped there),
+// growing on a wider terminal; the fields are sized from it.
+func (d *ReportDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(84, dialogMaxWidth, d.width), 40, d.width)
+}
 
 // innerWidth is the content width inside border (2) and padding (4).
 func (d *ReportDialog) innerWidth() int { return max(20, d.dialogWidth()-6) }
 
 func (d *ReportDialog) layout() {
 	w := d.innerWidth()
-	d.title.Width = w - 3
+	setTextInputWidth(&d.title, w-3)
 	rows := 3
 	if d.height > 0 {
 		// The form's fixed rows (border, padding, headings, labels, hints)
@@ -397,6 +401,19 @@ func (d *ReportDialog) Update(msg tea.KeyMsg) (*ReportDialog, tea.Cmd) {
 }
 
 func (d *ReportDialog) updateForm(msg tea.KeyMsg) (*ReportDialog, tea.Cmd) {
+	if isShiftEnterKey(msg) {
+		// A line break in the multi-line fields, like Ctrl+J; the title and
+		// kind rows take no line break, so it is dropped there.
+		switch d.focus {
+		case reportFieldWhat:
+			d.what.InsertString("\n")
+		case reportFieldExpected:
+			d.expected.InsertString("\n")
+		case reportFieldSteps:
+			d.steps.InsertString("\n")
+		}
+		return d, nil
+	}
 	key := msg.String()
 	switch key {
 	case "tab", "down":
@@ -832,4 +849,16 @@ func (d *ReportDialog) View() string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this ReportDialog keeps, after a live theme switch.
+func (d *ReportDialog) restylePlaceholders() {
+	if d == nil {
+		return
+	}
+	restyleTextInput(&d.title)
+	restyleTextarea(&d.what)
+	restyleTextarea(&d.expected)
+	restyleTextarea(&d.steps)
 }

@@ -15,6 +15,9 @@ type MenuSessionState struct {
 	Tool           string
 	Acknowledged   bool
 	AcknowledgedAt time.Time
+	// LatestPrompt is the session's latest prompt preview. The status pass
+	// refreshes it from the transcript between full snapshot publishes.
+	LatestPrompt string
 }
 
 // MemoryMenuData stores one menu snapshot for web mode.
@@ -234,7 +237,8 @@ func (m *MemoryMenuData) SetSnapshot(snapshot *MenuSnapshot) {
 	m.mu.Unlock()
 }
 
-// UpdateSessionStates updates status/tool fields in-place for existing sessions.
+// UpdateSessionStates updates status, tool and latest-prompt fields in place
+// for existing sessions.
 func (m *MemoryMenuData) UpdateSessionStates(states map[string]MenuSessionState, generatedAt time.Time) {
 	if m == nil || len(states) == 0 {
 		return
@@ -260,6 +264,7 @@ func (m *MemoryMenuData) UpdateSessionStates(states map[string]MenuSessionState,
 		item.Session.Status = state.Status
 		item.Session.Acknowledged = state.Acknowledged
 		item.Session.AcknowledgedAt = state.AcknowledgedAt
+		item.Session.LatestPrompt = state.LatestPrompt
 		if state.Tool != "" {
 			item.Session.Tool = state.Tool
 		}

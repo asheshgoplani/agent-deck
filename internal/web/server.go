@@ -40,6 +40,10 @@ type Config struct {
 	// that are NOT trusted. nil means "confirm" — the safe default, so a
 	// Config built without this field never silently disables the prompt.
 	ConfirmLinkOpen *bool
+	// OSC52Clipboard is `[web] osc52_clipboard` (WUI-1): "off", "gesture" or
+	// "on". Empty or anything else is served as "gesture", so a Config built
+	// without it never lets pane output write the clipboard unprompted.
+	OSC52Clipboard string
 	// FileLinkRoots are the absolute `[web] file_link_roots` directories
 	// GET /api/files may read (issue #2676). Empty turns the route off.
 	FileLinkRoots []string
@@ -52,6 +56,9 @@ type Config struct {
 	PushVAPIDSubject    string
 	PushTestInterval    time.Duration
 	RemoteFleet         RemoteFleetLoader
+	// SignedInDevicesFile keeps the devices that recently signed in across
+	// restarts (SignedInDevicesPath). Empty: kept in memory only.
+	SignedInDevicesFile string
 }
 
 // confirmLinkOpen resolves Config.ConfirmLinkOpen, defaulting to true so an
@@ -60,10 +67,22 @@ func (c Config) confirmLinkOpen() bool {
 	return c.ConfirmLinkOpen == nil || *c.ConfirmLinkOpen
 }
 
+// osc52Clipboard resolves Config.OSC52Clipboard to the mode the browser
+// enforces, defaulting to "gesture".
+func (c Config) osc52Clipboard() string {
+	switch c.OSC52Clipboard {
+	case "off", "on":
+		return c.OSC52Clipboard
+	default:
+		return "gesture"
+	}
+}
+
 // Server wraps an HTTP server for Agent Deck web mode.
 type Server struct {
 	stateServerFields
 	remoteForwardFields
+	staticTreeState
 
 	cfg         Config
 	httpServer  *http.Server
@@ -74,6 +93,14 @@ type Server struct {
 	hookWatcher *session.StatusFileWatcher
 	onListening func()
 
+	// listenerMu guards listener: the address Listen bound ahead of Start,
+	// nil until then and once Start or Shutdown took it.
+	listenerMu sync.Mutex
+	listener   net.Listener
+	// boundAddr is the address Listen (or Start without Listen) really
+	// bound, kept after Start takes the listener; nil before a bind.
+	boundAddr net.Addr
+
 	menuSubscribersMu sync.Mutex
 	menuSubscribers   map[chan struct{}]struct{}
 
@@ -83,7 +110,10 @@ type Server struct {
 	timelineSlotsMu sync.Mutex
 	timelineSlots   []*timelineSlot
 
-	costStore   *costs.Store
+	costStore *costs.Store
+	// statsSource builds the `agent-deck stats` record for GET /api/stats;
+	// nil turns the route's answer into 503.
+	statsSource StatsSource
 	mutator     SessionMutator
 	skills      SkillsService
 	mcpMgr      MCPManager
@@ -96,6 +126,9 @@ type Server struct {
 	remoteTimelineSlots map[string]chan struct{}
 	mutationLimiter     *rate.Limiter
 	systemStats         *systemStatsCache
+	// accountUsage feeds the "accounts" block of /api/system/stats (the web
+	// footer's usage meter). nil leaves the block out; tests inject a fake.
+	accountUsage accountUsageLoader
 
 	// hookStatusLoader returns the latest hook payload for every instance
 	// whose hook file is present on disk. Defaults to defaultLoadHookStatuses
@@ -115,6 +148,17 @@ type Server struct {
 	// streams (see trackInFlight). It is what Idle reports for the
 	// headless self-restart.
 	inFlight atomic.Int64
+
+	// authThrottle locks a device after repeated failed owner auth
+	// (auth_throttle.go).
+	authThrottle *authThrottle
+	// authLockNotice is called when a shared failed-auth lock starts
+	// (SetAuthLockNotice).
+	authLockNotice atomic.Pointer[func(string)]
+
+	// weakTokenProxied is set once a weak owner token was in use while a
+	// request came through a local proxy (weak_token_notice.go).
+	weakTokenProxied atomic.Bool
 
 	// updateInfoLoader reads the local update-check cache for
 	// /api/settings (update.CachedUpdateInfo; never the network).
@@ -152,12 +196,19 @@ func NewServer(cfg Config) *Server {
 		mutationLimiter:  mutationLimiter,
 		hookStatusLoader: defaultLoadHookStatuses,
 		annotationReader: &stateDBAnnotationReader{},
+		authThrottle:     newAuthThrottle(),
 		systemStats:      &systemStatsCache{},
+		accountUsage:     defaultAccountUsageLoader(),
 
 		updateInfoLoader:    update.CachedUpdateInfo,
 		remoteVersionLoader: session.LoadRemoteVersions,
 	}
 	s.annotationLoader = s.annotationReader.load
+	s.authThrottle.onSharedLock = s.noteSharedLock
+	if cfg.Token != "" && cfg.SignedInDevicesFile != "" {
+		s.authThrottle.store = &signedInStore{path: cfg.SignedInDevicesFile}
+		s.authThrottle.known = s.authThrottle.store.load()
+	}
 	if s.remoteFleet == nil {
 		s.remoteFleet = session.NewRemoteFleetScanner()
 	}
@@ -228,7 +279,7 @@ func NewServer(cfg Config) *Server {
 	// themselves from their handlers_<feature>.go files; see routes.go.
 	s.mountFeatureRoutes(mux)
 
-	handler := frameProtect(s.allowHosts(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))
+	handler := frameProtect(s.allowHosts(s.noteProxiedRequests(s.throttleAuth(s.tokenCookie(s.trackInFlight(withRecover(s.csrfProtect(mux))))))))
 
 	s.httpServer = &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -255,6 +306,54 @@ func (s *Server) Handler() http.Handler {
 // before it serves requests. It is not called when binding fails.
 func (s *Server) SetOnListening(fn func()) {
 	s.onListening = fn
+}
+
+// Listen binds the listen address without serving yet, so a caller can
+// tell the owner where the server is (the /?token= link) only once the port
+// is really its own. Start then serves on that listener; Shutdown closes it
+// when Start never ran. Calling Start without Listen binds as before.
+func (s *Server) Listen() error {
+	if err := s.checkBindSecurity(); err != nil {
+		return err
+	}
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	if s.listener != nil {
+		return errors.New("web server already listening")
+	}
+	ln, err := net.Listen("tcp", s.listenAddr())
+	if err != nil {
+		return err
+	}
+	s.listener = ln
+	s.boundAddr = ln.Addr()
+	return nil
+}
+
+// BoundAddr is the address Listen bound: the real IP and port, which can
+// differ from the configured host (net.Listen binds "localhost" to one
+// address only, 127.0.0.1 first). nil before a successful bind.
+func (s *Server) BoundAddr() net.Addr {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	return s.boundAddr
+}
+
+// takeListener returns the listener Listen bound, if any, and forgets it.
+func (s *Server) takeListener() net.Listener {
+	s.listenerMu.Lock()
+	defer s.listenerMu.Unlock()
+	ln := s.listener
+	s.listener = nil
+	return ln
+}
+
+// listenAddr is the address to bind (http.Server's default when empty).
+func (s *Server) listenAddr() string {
+	if s.httpServer.Addr == "" {
+		return ":http"
+	}
+	return s.httpServer.Addr
 }
 
 // Start starts the HTTP server and blocks until shutdown or error.
@@ -310,15 +409,20 @@ func (s *Server) Start() error {
 }
 
 // listenAndServe is http.Server.ListenAndServe with the onListening hook
-// between binding and serving.
+// between binding and serving. It serves on the listener Listen bound, if
+// any.
 func (s *Server) listenAndServe() error {
-	addr := s.httpServer.Addr
-	if addr == "" {
-		addr = ":http"
-	}
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
+	ln := s.takeListener()
+	if ln == nil {
+		var err error
+		if ln, err = net.Listen("tcp", s.listenAddr()); err != nil {
+			return err
+		}
+		// Start without Listen: record the bound address before serving,
+		// as Listen does, so the Host allowlist knows it (WT5-1).
+		s.listenerMu.Lock()
+		s.boundAddr = ln.Addr()
+		s.listenerMu.Unlock()
 	}
 	if s.onListening != nil {
 		s.onListening()
@@ -371,6 +475,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		s.hookWatcher = nil
 	}
 
+	// A listener Listen bound but Start never served: http.Server does not
+	// know it, so close it here.
+	if ln := s.takeListener(); ln != nil {
+		_ = ln.Close()
+	}
+
 	err := s.httpServer.Shutdown(ctx)
 	if err == nil {
 		return nil
@@ -416,12 +526,6 @@ func (s *Server) trackInFlight(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// InFlightRequests is the number of requests currently inside a handler,
-// event streams excluded.
-func (s *Server) InFlightRequests() int64 {
-	return s.inFlight.Load()
 }
 
 // Idle reports whether no request (event streams excluded) is being

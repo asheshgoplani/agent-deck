@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # verify-watcher-framework.sh — End-to-end integration harness for the watcher framework.
-# Validates engine, adapters, router, health bridge, folder hierarchy, and CLI surface.
+# Validates engine, adapters, router, folder hierarchy, and CLI surface.
 #
 # Usage: bash scripts/verify-watcher-framework.sh
 # Exit codes: 0 = all checks pass, 1 = one or more checks failed.
 #
-# Runs in <60s on macOS + Linux. Requires: go 1.26.11 (GOTOOLCHAIN defaults to go1.26.11), bash 4+.
+# Runs in <60s on macOS + Linux. Requires: go 1.26.12 (GOTOOLCHAIN defaults to go1.26.12), bash 4+.
 
 set -euo pipefail
 
 PASS_COUNT=0
 FAIL_COUNT=0
-GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.11}"
+GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.12}"
 export GOTOOLCHAIN
 
 pass() {
@@ -41,7 +41,7 @@ fi
 
 # --------------------------------------------------------------------------
 # Step 2: Watcher package unit + integration tests (includes layout, state,
-#         event_log, engine, adapters, health bridge, router)
+#         event_log, engine, adapters, router)
 # --------------------------------------------------------------------------
 step "Tests: internal/watcher (unit + integration, -race)"
 if go test ./internal/watcher/... -race -count=1 -timeout 120s 2>&1; then
@@ -80,8 +80,6 @@ REQUIRED_FILES=(
   "internal/watcher/state.go"
   "internal/watcher/event_log.go"
   "internal/watcher/layout_test.go"
-  "internal/watcher/health_bridge.go"
-  "internal/watcher/health_bridge_test.go"
   "internal/watcher/engine.go"
   "internal/watcher/webhook.go"
   "internal/watcher/router.go"

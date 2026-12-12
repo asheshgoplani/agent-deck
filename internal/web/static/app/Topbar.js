@@ -89,7 +89,7 @@ export function Topbar() {
           // Hold until /api/profiles resolves so we never flash a hardcoded
           // default on cold load.
           if (!list || list.length === 0) return null
-          // The profile is bound once at server startup (buildWebServer); the
+          // The profile is bound once at server startup (buildWebServerFromOptions); the
           // web UI has no server-side switch endpoint. Render the current
           // profile as static, read-only text rather than an interactive
           // <select> so users aren't misled into thinking a switch silently

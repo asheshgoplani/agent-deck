@@ -141,6 +141,7 @@ func handleSessionRemove(profile string, args []string) {
 	// Best-effort cleanup for the removed row (issue #910 sweep,
 	// macapp.session.closed) — see the matching block in handleRemove.
 	session.CleanupRemovedSession(storage.Profile(), inst.ID)
+	recordDeletedSession(storage, inst, *jsonOutput)
 
 	result := map[string]interface{}{
 		"success":       true,
@@ -359,6 +360,21 @@ func bulkRemoveSessions(
 func exitBulkRemove(code int) {
 	_ = events.CloseDefault()
 	exitCLI(code)
+}
+
+// recordDeletedSession writes the recently-deleted row for a session removed
+// through the CLI. The TUI's own delete has always written it, and the
+// new-session dialog offers those rows for one-key re-creation; the two CLI
+// delete paths did not, and a remote deck's delete runs entirely through them
+// ('X' is `session remove`, the delete key is `remove --force`), so every
+// session deleted on a remote deck was missing from the recent list there.
+//
+// Written after the registry row is gone and best-effort: a failed delete must
+// not leave a recent entry for a session that still exists.
+func recordDeletedSession(storage *session.Storage, inst *session.Instance, jsonOutput bool) {
+	if err := storage.SaveRecentSession(inst); err != nil && !jsonOutput {
+		fmt.Fprintf(os.Stderr, "warn: record recently-deleted session %s failed: %v\n", inst.ID, err)
+	}
 }
 
 // warnRemovedSessionCleanup prints the best-effort cleanup outcome of a

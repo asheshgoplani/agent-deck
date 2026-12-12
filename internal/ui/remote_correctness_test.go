@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/termtext"
 )
 
 func remoteTitles(h *Home, remote string) []string {
@@ -206,5 +208,49 @@ func TestRemoteQueuedRowPreviewShowsQueue(t *testing.T) {
 	out := ansi.Strip(home.renderPreviewPane(80, 24))
 	if !strings.Contains(out, "queued") || !strings.Contains(out, "misc") {
 		t.Fatalf("queued remote preview should name its status and group, got:\n%s", out)
+	}
+}
+
+// A remote that answers a create with "queued" names the group itself. That
+// group reaches the footer notice and the queued row, so a compromised remote
+// must not be able to put terminal sequences (OSC 52 clipboard writes, screen
+// clears, C1 controls, bidi overrides) on the screen through it.
+func TestRemoteCreate_QueuedGroupFromRemoteIsCleaned(t *testing.T) {
+	runner := &session.SSHRunner{}
+	session.SetSSHRunnerRunFnForTest(runner, func(args ...string) ([]byte, error) {
+		if len(args) == 3 && args[0] == "add" && args[1] == "--capabilities" {
+			return []byte(`{"version":1,"commands":{"launch":[{"name":"json"},{"name":"startup-query","takes_value":true},{"name":"c","takes_value":true},{"name":"no-parent"},{"name":"no-wait"},{"name":"quick"}]}}`), nil
+		}
+		if len(args) > 0 && args[0] == "launch" {
+			return []byte(`{"success":true,"id":"queued-abc","title":"job","status":"queued","group":"misc\u001b]52;c;aGk=\u0007\u001b[2J\u009b31m‮"}`), nil
+		}
+		return nil, errors.New("unexpected runner call")
+	})
+	opts := session.RemoteAddOptions{Tool: "claude", StartQuery: "hi"}
+	createdID, err := runner.CreateSessionWithOptions(context.Background(), opts)
+	msg := remoteCreateOutcomeMsg("box", opts, createdID, err).(remoteSessionCreatedMsg)
+	if msg.created == nil {
+		t.Fatalf("expected a queued row, got %+v (create error: %v)", msg, err)
+	}
+
+	home := newTestHomeWithItems(100, 30, nil)
+	home.Update(msg)
+	if !isFooterNotice(home.err) {
+		t.Fatalf("expected a queue notice, got %v", home.err)
+	}
+	notice := home.err.Error()
+	if !termtext.Safe(notice) || !strings.Contains(notice, "group 'misc") {
+		t.Fatalf("queue notice carries terminal controls from the remote: %q", notice)
+	}
+	home.remoteSessionsMu.RLock()
+	rows := home.remoteSessions["box"]
+	home.remoteSessionsMu.RUnlock()
+	if len(rows) != 1 || !termtext.Safe(rows[0].Group) {
+		t.Fatalf("queued row group carries terminal controls from the remote: %+v", rows)
+	}
+	for _, bad := range []string{"\x1b]52", "\x1b[2J", "\u009b", "‮", "\a"} {
+		if strings.Contains(home.View(), bad) {
+			t.Fatalf("rendered view contains %q from the remote group", bad)
+		}
 	}
 }

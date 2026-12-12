@@ -149,8 +149,8 @@ Not in P1 (notes):
   hooks already installed; `notify` carries the text).
 - Gemini, Cursor, Hermes and OpenCode producers: specified (matrix
   rows), not enabled. No installed file of theirs changes in this PR.
-- Dropped from the research row, for later: a `tools/replay2469` run
-  against the ledger, Cursor transcript roots in `ValidateTranscriptPath`,
+- Dropped from the research row, for later: replaying the #2469 turn
+  classifier against the ledger, Cursor transcript roots in `ValidateTranscriptPath`,
   and fswatch on the spool (the daemon polls; its interval is seconds).
 - Claude classification and the inbox differ only where the inbox path
   sees something the spool does not carry: a flip into the error status and
@@ -775,6 +775,18 @@ environment) is recorded as from `cli`, never attributed to that session.
 Restart the notify daemon after upgrading: an older daemon does not set the
 machine-send flag, so its wake lines keep counting as `cli` sends until it
 restarts.
+A wake that `session send --require-input-prompt` refuses before any key
+reached the pane (an open menu or dialog, no input prompt, a draft in the
+input box, another sender holding the target) exits with exit status 3; the
+long-running notify daemon retries only that status. Any other failure, and
+every failure of a send without `AGENTDECK_SEND_MACHINE=1`, exits 1.
+The conductor heartbeat (script and bridge) and the standing-order timer run
+their guarded send with `AGENTDECK_SEND_UNATTENDED=1`: under
+`send_transport = "auto"` such a send takes Claude's messaging socket when
+one resolves, and the `--require-input-prompt` guard covers only a typed
+fallback, as for a wake. It is still recorded as a send. A timer of your own
+that runs `session send --require-input-prompt` can set the same variable to
+keep the socket; without it a guarded send always takes tmux.
 A queued send's sender is persisted in the queue record
 (`sender`, shared with the send journal and failure notification) and read
 when its final state is published, never taken from the worker's environment; the delivery's

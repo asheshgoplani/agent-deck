@@ -49,26 +49,64 @@ type GroupDialog struct {
 	// suggestProvider supplies the candidate corpus (recents + group defaults)
 	// each time the dialog opens; typing fuzzy-filters it live, and path-shaped
 	// queries additionally pull filesystem subdirectory completions.
-	suggestProvider        func() []string
-	allPathSuggestions     []string // full candidate corpus from the provider
-	pathSuggestions        []string // filtered subset shown in the dropdown
-	pathSuggestionCursor   int      // highlighted index into pathSuggestions (-1 = none)
-	pathSuggestionsHidden  bool     // true after Esc until the user types again
-	pathDropdownLineOffset int      // content line of the Default Path row (View-computed)
+	suggestProvider       func() []string
+	allPathSuggestions    []string // full candidate corpus from the provider
+	pathSuggestions       []string // filtered subset shown in the dropdown
+	pathSuggestionCursor  int      // highlighted index into pathSuggestions (-1 = none)
+	pathSuggestionsHidden bool     // true after Esc until the user types again
 }
+
+// groupDialogPathLabel labels the Default Path field. View also finds the
+// field's row by it to anchor the suggestions menu under the input.
+const groupDialogPathLabel = "Default Path: "
 
 // groupDialogInputWidth is the text inputs' width when the dialog has room.
 const groupDialogInputWidth = 30
 
+// groupDialogBaseWidth is the dialog's width when its content is short on a
+// terminal of up to 80 columns; past that it grows with the terminal
+// (scaledDialogWidth). groupDialogMaxWidth is how wide it grows, with the
+// terminal or to fit long group paths, parent or remote names.
+// fitDialogWidth still shrinks it on narrow terminals.
+const (
+	groupDialogBaseWidth = 44
+	groupDialogMaxWidth  = dialogMaxWidth
+)
+
+// groupDialogItemPadding is the move list's per-row padding (1 cell a side).
+const groupDialogItemPadding = 2
+
+// preferredWidth sizes the dialog to the wider of the shared terminal-scaled
+// width and its widest content row, so a nested group path or a long parent
+// name does not wrap on a terminal with room.
+func (g *GroupDialog) preferredWidth() int {
+	widest := 0
+	switch g.mode {
+	case GroupDialogMove:
+		for _, p := range g.groupPaths {
+			widest = max(widest, cellWidth(p)+groupDialogItemPadding)
+		}
+	case GroupDialogCreate:
+		if g.parentName != "" {
+			widest = max(widest, cellWidth("Parent: "+g.parentName))
+		}
+		if g.remoteName != "" {
+			widest = max(widest, cellWidth("Remote: "+g.remoteName))
+		}
+	}
+	base := scaledDialogWidth(groupDialogBaseWidth, groupDialogMaxWidth, g.width)
+	return contentDialogWidth(base, groupDialogMaxWidth, widest)
+}
+
 // NewGroupDialog creates a new group dialog
 func NewGroupDialog() *GroupDialog {
-	ti := textinput.New()
+	ti := newTextInput()
 	ti.Placeholder = "Group name"
 	ti.CharLimit = 50
 	ti.Width = groupDialogInputWidth
 
 	// Issue #918: optional default working directory for new groups.
-	pi := textinput.New()
+	pi := newTextInput()
 	pi.Placeholder = "Default path (optional)"
 	pi.CharLimit = 1024
 	pi.Width = groupDialogInputWidth
@@ -599,8 +637,8 @@ func (g *GroupDialog) View() string {
 		return ""
 	}
 
-	// Responsive dialog width
-	dialogWidth := fitDialogWidth(44, 30, g.width)
+	// Responsive dialog width: grows with the content, shrinks with the terminal.
+	dialogWidth := fitDialogWidth(g.preferredWidth(), 30, g.width)
 	titleWidth := dialogWidth - 4
 
 	var title string
@@ -612,11 +650,14 @@ func (g *GroupDialog) View() string {
 		// A label (14 cells) plus a 30-cell input is wider than the 40-cell
 		// content of the box, and the centred block below then wrapped every
 		// line of the dialog. Shrink the inputs to what the box leaves.
-		inputWidth := max(min(groupDialogInputWidth, titleWidth-14), 1)
-		g.nameInput.Width, g.pathInput.Width = inputWidth, inputWidth
+		// On a wider box the inputs grow with it, so a long name or default
+		// path does not scroll inside 30 cells.
+		inputWidth := max(min(grownInputWidth(groupDialogInputWidth, groupDialogBaseWidth, dialogWidth), titleWidth-14), 1)
+		setTextInputWidth(&g.nameInput, inputWidth)
+		setTextInputWidth(&g.pathInput, inputWidth)
 		// Issue #918: show "Name" + optional "Default Path" fields stacked.
 		nameRow := labelStyle.Render("Name:         ") + g.nameInput.View()
-		pathRow := labelStyle.Render("Default Path: ") + g.pathInput.View()
+		pathRow := labelStyle.Render(groupDialogPathLabel) + g.pathInput.View()
 		// Joined Left so both rows share one width: the dialog centres each
 		// line, and rows of equal width keep the two labels aligned.
 		fields := lipgloss.JoinVertical(lipgloss.Left, nameRow, pathRow)
@@ -660,12 +701,16 @@ func (g *GroupDialog) View() string {
 		}
 	case GroupDialogRename:
 		title = "Rename Group"
-		g.nameInput.Width = groupDialogInputWidth
+		setTextInputWidth(&g.nameInput, grownInputWidth(groupDialogInputWidth, groupDialogBaseWidth, dialogWidth))
 		content = g.nameInput.View()
 	case GroupDialogMove:
 		title = "Move to Group"
+		// A path wider than the box keeps its end (the target group) on
+		// one row instead of wrapping; the selection still uses the full path.
+		pathWidth := max(titleWidth-groupDialogItemPadding, 1)
 		var items []string
 		for i, groupPath := range g.groupPaths {
+			groupPath = truncateDisplayLeft(groupPath, pathWidth, "…")
 			if i == g.selected {
 				items = append(items, lipgloss.NewStyle().
 					Foreground(ColorBg).
@@ -683,22 +728,8 @@ func (g *GroupDialog) View() string {
 		content = strings.Join(items, "\n")
 	case GroupDialogRenameSession:
 		title = "Rename Session"
-		g.nameInput.Width = groupDialogInputWidth
+		setTextInputWidth(&g.nameInput, grownInputWidth(groupDialogInputWidth, groupDialogBaseWidth, dialogWidth))
 		content = g.nameInput.View()
-	}
-
-	// Content line of the Default Path row (for anchoring the suggestion
-	// dropdown overlay): title + blank, then the optional toggle tabs block
-	// (2 lines) and parent info block (2 lines), then the Name row.
-	g.pathDropdownLineOffset = 2
-	if g.mode == GroupDialogCreate {
-		if g.CanToggle() {
-			g.pathDropdownLineOffset += 2
-		}
-		if g.parentName != "" {
-			g.pathDropdownLineOffset += 2
-		}
-		g.pathDropdownLineOffset += 1 // Name row
 	}
 
 	titleStyle := DialogTitleStyle.Width(titleWidth)
@@ -753,19 +784,26 @@ func (g *GroupDialog) View() string {
 	// Default Path row, so its appearance/disappearance never shifts layout.
 	if suggestionsOverlay := g.renderPathDropdown(); suggestionsOverlay != "" {
 		topRow, leftCol := dialogOrigin(g.width, g.height, lipgloss.Width(dialog), lipgloss.Height(dialog))
-		// Rows: border (1) + vertical padding (1) + content offset. Columns:
-		// measure the rendered row's own leading spaces so JoinVertical's
-		// centering can never skew the anchor.
-		overlayRow := topRow + 1 + 1 + g.pathDropdownLineOffset
+		// Issue #3402: find the Default Path row in the rendered box instead
+		// of counting the lines above it. The header blocks (toggle tabs,
+		// Remote, Parent) vary per mode and long names wrap, and a counted
+		// offset that pointed at the row itself drew the menu over the input.
+		// The field follows every header, so the last match is the row.
 		dialogLines := strings.Split(dialog, "\n")
-		lineIdx := overlayRow - topRow
-		leading := 0
-		if lineIdx >= 0 && lineIdx < len(dialogLines) {
-			leading = leadingVisibleSpaces(stripAnsi(dialogLines[lineIdx]))
+		pathLine := -1
+		for i, line := range dialogLines {
+			if strings.Contains(stripAnsi(line), groupDialogPathLabel) {
+				pathLine = i
+			}
 		}
-		overlayCol := leftCol + leading
-
-		placed = overlayDropdown(placed, suggestionsOverlay, overlayRow, overlayCol)
+		if pathLine >= 0 {
+			// Open on the row below the input, never over it. Columns:
+			// measure the row's own leading spaces so JoinVertical's
+			// centering can never skew the anchor.
+			overlayRow := topRow + pathLine + 1
+			overlayCol := leftCol + leadingVisibleSpaces(stripAnsi(dialogLines[pathLine]))
+			placed = overlayDropdown(placed, suggestionsOverlay, overlayRow, overlayCol)
+		}
 	}
 
 	return placed
@@ -855,4 +893,14 @@ func leadingVisibleSpaces(s string) int {
 		n++
 	}
 	return n
+}
+
+// restylePlaceholders re-applies the palette's placeholder colour to the
+// inputs this GroupDialog keeps, after a live theme switch.
+func (g *GroupDialog) restylePlaceholders() {
+	if g == nil {
+		return
+	}
+	restyleTextInput(&g.nameInput)
+	restyleTextInput(&g.pathInput)
 }

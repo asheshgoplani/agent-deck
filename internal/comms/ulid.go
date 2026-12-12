@@ -3,7 +3,6 @@ package comms
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"strings"
 	"sync"
 	"time"
 )
@@ -72,31 +71,4 @@ func encodeBase32(b [16]byte) string {
 		}
 	}
 	return string(out[:])
-}
-
-// IDTime decodes the millisecond timestamp of a ULID (zero time when the id
-// is malformed). Used by retention and stats so a record's age needs no
-// second field.
-func IDTime(id string) time.Time {
-	if len(id) != 26 {
-		return time.Time{}
-	}
-	var ms int64
-	for i := 0; i < 10; i++ {
-		v := decodeChar(id[i])
-		if v < 0 {
-			return time.Time{}
-		}
-		ms = ms<<5 | int64(v)
-	}
-	return time.UnixMilli(ms)
-}
-
-// decodeChar returns the value of one Crockford base32 character, case
-// insensitive, or -1 for a character outside the alphabet.
-func decodeChar(c byte) int {
-	if c >= 'a' && c <= 'z' {
-		c -= 'a' - 'A'
-	}
-	return strings.IndexByte(crockford, c)
 }

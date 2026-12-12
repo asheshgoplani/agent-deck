@@ -1,0 +1,64 @@
+{{ define "main" }}
+<div class="wrap docs">
+  {{ partial "sidebar.html" . }}
+  <main id="main" class="content ea">
+    <p class="eyebrow">Native apps · early access</p>
+    <h1>{{ .Title }}</h1>
+    {{ .Content }}
+    {{- $ea := site.Params.earlyAccess }}
+    <div id="ea-closed" class="notice">
+      {{- if and $ea.action $ea.privacyReady }}
+      <p><strong>Enable JavaScript to use the sign-up form.</strong> This site loads only its own small script (zero trackers or third-party scripts).</p>
+      {{- else }}
+      <p><strong>Sign-up form is currently closed.</strong> We are finalizing the privacy controller details before opening the email list.</p>
+      {{- end }}
+      <p>Until then, install the open-source CLI/TUI/Web UI via <a href="/guide/install/">Install</a>, watch
+        <a href="{{ site.Params.repo }}/releases">GitHub releases</a>, or say hello on
+        <a href="https://discord.gg/e4xSs6NBN8">Discord</a>.</p>
+    </div>
+    <form id="ea-form" method="post" accept-charset="UTF-8" hidden novalidate aria-describedby="ea-privacy"
+      data-action="{{ $ea.action }}" data-privacy-ready="{{ if $ea.privacyReady }}true{{ else }}false{{ end }}">
+      <div><label class="field" for="ea-email">Email (required)</label>
+        <input type="email" id="ea-email" data-key="email" required autocomplete="email" inputmode="email" placeholder="you@example.com"></div>
+      <div><label class="field" for="ea-name">Name</label>
+        <input type="text" id="ea-name" data-key="name" autocomplete="name" maxlength="120"></div>
+      <div><label class="field" for="ea-company">Company</label>
+        <input type="text" id="ea-company" data-key="company" autocomplete="organization" maxlength="120"></div>
+      <div><label class="field" for="ea-role">Role</label>
+        <input type="text" id="ea-role" data-key="role" autocomplete="organization-title" maxlength="120" placeholder="e.g. staff engineer, founder, student"></div>
+      <div><label class="field" for="ea-use">What do you use Agent Deck for?</label>
+        <textarea id="ea-use" data-key="use_case" maxlength="1000"></textarea></div>
+      <fieldset><legend>Which coding agents do you run?</legend>
+        <div class="opts">
+          {{- range $i, $h := hugo.Data.harnesses }}
+          <label><input type="checkbox" data-group="harnesses" value="{{ $h }}"> {{ $h }}</label>
+          {{- end }}
+          <label><input type="checkbox" data-group="harnesses" value="Other"> Other</label>
+        </div>
+        <input type="hidden" data-key="harnesses">
+      </fieldset>
+      <fieldset><legend>Which app?</legend>
+        <div class="opts">
+          <label><input type="radio" name="ea-platform" data-group="platform" value="Mac"> Mac</label>
+          <label><input type="radio" name="ea-platform" data-group="platform" value="Android"> Android</label>
+          <label><input type="radio" name="ea-platform" data-group="platform" value="Both" checked> Both</label>
+        </div>
+        <input type="hidden" data-key="platform">
+      </fieldset>
+      <!-- Spam trap: people never see or fill this field. -->
+      <div class="hp" aria-hidden="true"><label for="ea-website">Website</label>
+        <input type="text" id="ea-website" data-key="honeypot" tabindex="-1" autocomplete="off"></div>
+      <label class="consent" for="ea-consent"><input type="checkbox" id="ea-consent" required>
+        <span id="ea-privacy">I agree that Agent Deck emails me about the early-access builds. I get a
+        confirmation email first and can unsubscribe at any time. My answers are stored by
+        <span id="ea-provider">our email provider</span>; see the <a href="/privacy/">privacy note</a>.</span></label>
+      <button type="submit">Request early access</button>
+      <p class="err" role="alert" id="ea-err"></p>
+      <p class="ok" role="status" id="ea-ok"></p>
+    </form>
+    <noscript><p class="dim">When sign-up is open, the form uses this site&rsquo;s own JavaScript (no trackers or third-party scripts).</p></noscript>
+    <p class="edit"><a href="{{ site.Params.editBase }}{{ .Params.source }}">Edit this page on GitHub</a> · source: <code>{{ .Params.source }}</code></p>
+  </main>
+</div>
+<script src="/early-access.js"></script>
+{{ end }}

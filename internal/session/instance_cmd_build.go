@@ -21,9 +21,25 @@ import (
 // This ensures we always know the session ID for fork/restart features
 // Respects: CLAUDE_CONFIG_DIR, dangerous_mode from user config, and [shell].env_files
 func (i *Instance) buildClaudeCommand(baseCommand string) string {
+	// A custom command (anything but the plain "claude") gets the env
+	// prelude from buildClaudeCommandWithMessage's custom-command branch.
+	// Adding it here too would run every env layer twice; with a
+	// "secret:NAME" value the second pass re-applies lower layers after the
+	// secret's one-time launch file was consumed, so a lower layer's value
+	// for the same key would win. Build the prelude exactly once.
+	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
+		return i.buildClaudeCommandWithMessage(baseCommand, "")
+	}
 	envPrefix := i.buildEnvSourceCommand()
 	cmd := i.buildClaudeCommandWithMessage(baseCommand, "")
 	return envPrefix + cmd
+}
+
+// claudeCommandHasOwnEnvPrelude reports whether buildClaudeCommandWithMessage
+// takes its custom-command branch for baseCommand, which prepends
+// buildEnvSourceCommand itself. Mirrors that function's branch choice.
+func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
+	return IsClaudeCompatible(i.Tool) && baseCommand != "" && baseCommand != "claude"
 }
 
 // buildClaudeCommandWithMessage builds the command with optional initial message
@@ -232,10 +248,24 @@ func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) st
 		// Startup query (#725, v1.7.67): appended as one shell-quoted
 		// positional arg so multi-word queries survive bash -c. Empty
 		// string means no suffix — do NOT emit empty quotes (claude would
-		// treat them as an empty prompt and block).
+		// treat them as an empty prompt and block). The "--" ends claude's
+		// options, so a query starting with '-' is still the prompt and a
+		// variadic flag in extraFlags cannot take it as a value.
 		startupQuerySuffix := ""
 		if i.StartupQuery != "" {
-			startupQuerySuffix = " " + shellescape.Quote(i.StartupQuery)
+			startupQuerySuffix = " -- " + shellescape.Quote(i.StartupQuery)
+			if i.wrapperAppendsAfterCommand() {
+				// A wrapper with text after {command} (#601) appends that
+				// text after the query, where a "--" would turn its options
+				// into extra operands. Keep the query as the last positional
+				// without "--"; a leading space keeps a query that starts
+				// with '-' from being read as an option. This is deliberate:
+				// only in this wrapper case, a query starting with '-' reaches
+				// claude with one extra leading space (" -p" for "-p"), an
+				// accepted change to the prompt text so the wrapper's own
+				// trailing flags stay options.
+				startupQuerySuffix = " " + shellescape.Quote(optionSafeOperand(i.StartupQuery))
+			}
 		}
 
 		var baseCmd string
@@ -409,11 +439,13 @@ func (i *Instance) interactiveShellEnv() []string {
 	plainShell := strings.TrimSpace(i.Command) == ""
 	var env []string
 	if plainShell {
-		env = append(env,
-			"AGENTDECK_INSTANCE_ID="+i.ID,
-			"AGENTDECK_PROFILE="+sessionProfileEnvValue(),
-			"AGENTDECK_TOOL="+i.Tool,
-			"AGENTDECK_TITLE="+identityOneLine(i.Title))
+		for _, kv := range i.agentDeckSessionEnv() {
+			// tmux new-session -e takes one line per value.
+			if name, value, _ := strings.Cut(kv, "="); name == "AGENTDECK_TITLE" {
+				kv = name + "=" + identityOneLine(value)
+			}
+			env = append(env, kv)
+		}
 	}
 	if i.Account != "" {
 		env = append(env, "AGENTDECK_ACCOUNT="+i.Account)
@@ -784,7 +816,8 @@ func (i *Instance) buildGeminiCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	// Determine if YOLO mode is enabled (per-session overrides global config)
 	yoloMode := false
@@ -872,7 +905,8 @@ func (i *Instance) buildOpenCodeCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	// Resume through the stored launcher, including the explicit opencode2 alias.
 	if baseCommand == "opencode" {
@@ -1182,8 +1216,7 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 	// in double quotes, inside which the shell still runs backticks and
 	// $(...) (a title of `x` printed "bash: x: command not found" at every
 	// spawn and lost the backticks). Same quoting as the passthrough branch.
-	agentdeckEnvPrefix := fmt.Sprintf("AGENTDECK_INSTANCE_ID=%s AGENTDECK_TITLE=%s AGENTDECK_TOOL=%s AGENTDECK_PROFILE=%s ",
-		shellescape.Quote(i.ID), shellescape.Quote(i.Title), i.Tool, shellescape.Quote(sessionProfileEnvValue()))
+	agentdeckEnvPrefix := i.agentDeckEnvAssignments(i.Tool)
 	envPrefix += agentdeckEnvPrefix
 
 	// Passthrough: if the tool is literally "codex" and user gave a custom command
@@ -1295,22 +1328,6 @@ func (i *Instance) buildCodexCommand(baseCommand string) string {
 //     would not be the subcommand's prompt.
 //
 // In each of those cases the caller keeps the existing behaviour unchanged.
-// redactEmbeddedSpawnPrompt removes a prompt that StartWithMessage deliberately
-// placed in a launch command. The process still receives the original command;
-// only the failure diagnostic uses this copy, so prompt delivery semantics stay
-// unchanged. Both current positional-prompt builders append shellescape.Quote.
-func redactEmbeddedSpawnPrompt(command, prompt string) string {
-	for _, candidate := range []string{prompt, strings.TrimSpace(prompt)} {
-		if candidate == "" {
-			continue
-		}
-		quoted := shellescape.Quote(candidate)
-		if strings.HasSuffix(command, " "+quoted) {
-			return strings.TrimSuffix(command, " "+quoted) + " '[prompt redacted]'"
-		}
-	}
-	return command
-}
 
 func (i *Instance) antigravityCommand() string {
 	command := strings.TrimSpace(i.Command)
@@ -1342,7 +1359,9 @@ func (i *Instance) buildAntigravityCommandWithPrompt(prompt string) (string, boo
 	if !antigravityBareLauncher(command) {
 		return command, false
 	}
-	return command + " --prompt-interactive " + shellescape.Quote(prompt), true
+	// One --prompt-interactive=<prompt> word: a prompt starting with '-' is
+	// the option's value, never an option of its own.
+	return command + " --prompt-interactive=" + shellescape.Quote(prompt), true
 }
 
 // antigravityBareLauncher reports whether command is exactly one simple
@@ -1388,7 +1407,45 @@ func (i *Instance) buildCodexCommandWithPrompt(baseCommand, prompt string) (stri
 	if i.CodexSessionID != "" {
 		return command, false
 	}
-	return command + " " + shellescape.Quote(prompt), true
+	// A wrapper with text after {command} (#601) appends it after the
+	// prompt, where a "--" would make codex read it as a subcommand. Leave
+	// such a prompt to the typing path, as buildAntigravityCommandWithPrompt does.
+	if i.wrapperAppendsAfterCommand() {
+		return command, false
+	}
+	// "--" ends codex's options, so a prompt starting with '-' is the prompt.
+	return command + " -- " + shellescape.Quote(prompt), true
+}
+
+// wrapperAppendsAfterCommand reports whether the effective wrapper puts any
+// text after {command} (issue #601), which substituteWrapperCommand appends
+// after the built command. A closing quote around the placeholder does not
+// count: the command stays one word inside it. A wrapper without the
+// placeholder replaces the command, so it counts too.
+func (i *Instance) wrapperAppendsAfterCommand() bool {
+	wrapper := i.Wrapper
+	if wrapper == "" {
+		if toolDef := GetToolDef(i.Tool); toolDef != nil {
+			wrapper = toolDef.Wrapper
+		}
+	}
+	if strings.TrimSpace(wrapper) == "" {
+		return false
+	}
+	parts := strings.Split(wrapper, wrapperPlaceholder)
+	if len(parts) < 2 {
+		return true
+	}
+	return strings.Trim(strings.Join(parts[1:], ""), " \t\"'") != ""
+}
+
+// optionSafeOperand returns s with a leading space when it starts with '-',
+// so a command-line parser takes it as an operand, not an option.
+func optionSafeOperand(s string) string {
+	if strings.HasPrefix(s, "-") {
+		return " " + s
+	}
+	return s
 }
 
 // piAgentDeckSessionDirExpr returns a target-shell expression for the Pi session
@@ -1438,6 +1495,17 @@ func (i *Instance) consumeForkStartCommand() string {
 	}
 	i.IsForkAwaitingStart = false
 	return command
+}
+
+// consumeClaudeForkStartCommand returns a Claude fork's first-start command:
+// the env prelude every other Claude launch gets (buildEnvSourceCommand: env
+// files, init_script, group/tool/conductor env, the telegram and job-dir
+// strips, the identity export) in front of the fork command
+// buildClaudeForkCommandForTarget baked, which has none of its own (#3359).
+// The prelude is built here, at start, like the fresh-start and resume
+// builders do, so it sees the instance as it is when it runs.
+func (i *Instance) consumeClaudeForkStartCommand() string {
+	return i.buildEnvSourceCommand() + i.consumeForkStartCommand()
 }
 
 // cursorTrustWorkspacePath returns the workspace path Cursor should trust for
@@ -1499,7 +1567,8 @@ func (i *Instance) buildCursorCommand(baseCommand string, continuePrev bool) str
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 	cmd := strings.TrimSpace(baseCommand)
 	if isDefaultCursorInvocation(cmd) {
 		cmd = GetToolCommand("cursor")
@@ -1520,7 +1589,8 @@ func (i *Instance) buildCopilotCommand(baseCommand string) string {
 		return baseCommand
 	}
 
-	envPrefix := i.buildEnvSourceCommand()
+	// AGENTDECK_* on the command line, so the process has it from the start (#3451).
+	envPrefix := i.buildEnvSourceCommand() + i.agentDeckEnvExports()
 
 	if baseCommand != "copilot" {
 		return envPrefix + baseCommand

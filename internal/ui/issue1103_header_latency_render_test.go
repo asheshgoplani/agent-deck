@@ -55,14 +55,14 @@ func TestIssue1103_Header_ColorByThreshold(t *testing.T) {
 	cases := []struct {
 		name      string
 		ms        int
-		wantColor string // lipgloss.Color value used in render
+		wantColor lipgloss.Color // palette color used in render
 	}{
-		{"green under 50ms", 12, "2"},
-		{"green just under 50ms", 49, "2"},
-		{"yellow at 50ms", 50, "3"},
-		{"yellow at 200ms", 200, "3"},
-		{"red over 200ms", 201, "1"},
-		{"red way over", 800, "1"},
+		{"green under 50ms", 12, ColorGreen},
+		{"green just under 50ms", 49, ColorGreen},
+		{"yellow at 50ms", 50, ColorYellow},
+		{"yellow at 200ms", 200, ColorYellow},
+		{"red over 200ms", 201, ColorRed},
+		{"red way over", 800, ColorRed},
 	}
 
 	for _, tc := range cases {
@@ -86,7 +86,7 @@ func TestIssue1103_Header_ColorByThreshold(t *testing.T) {
 			// the renderer uses, so the assertion is robust to terminfo.
 			wantText := " · network " + itoa(tc.ms) + "ms"
 			wantFragment := lipgloss.NewStyle().
-				Foreground(lipgloss.Color(tc.wantColor)).
+				Foreground(tc.wantColor).
 				Render(wantText)
 
 			if !strings.Contains(got, wantFragment) {

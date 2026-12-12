@@ -32,15 +32,12 @@ func TestParseDoneSentinel_Fail(t *testing.T) {
 	}
 }
 
-func TestParseDoneSentinel_LeadingPrefixOnLine(t *testing.T) {
-	// The worker may print the sentinel with surrounding prose on the same
-	// line; the marker just has to appear. Summary runs to end of line.
-	sig, ok := ParseDoneSentinel("blah blah ===AGENTDECK_DONE=== status=ok summary=all green now")
-	if !ok {
-		t.Fatalf("expected sentinel to parse")
-	}
-	if sig.Status != "ok" || sig.Summary != "all green now" {
-		t.Errorf("got status=%q summary=%q", sig.Status, sig.Summary)
+func TestParseDoneSentinel_LeadingPrefixOnLineRejected(t *testing.T) {
+	// Issue #3338: the marker must start the line (after optional
+	// whitespace). Prose before it means the line quotes someone else's
+	// sentinel, so it does not assert this session's done.
+	if _, ok := ParseDoneSentinel("blah blah ===AGENTDECK_DONE=== status=ok summary=all green now"); ok {
+		t.Fatalf("marker after prose parsed as a sentinel")
 	}
 }
 

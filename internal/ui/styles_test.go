@@ -19,25 +19,6 @@ func TestColorsDefined(t *testing.T) {
 	}
 }
 
-func TestStatusIndicator(t *testing.T) {
-	tests := []struct {
-		status   string
-		expected string
-	}{
-		{"running", "●"},
-		{"waiting", "○"},
-		{"idle", "◌"},
-		{"error", "✕"},
-		{"unknown", "◌"},
-	}
-	for _, tt := range tests {
-		result := StatusIndicator(tt.status)
-		if result == "" {
-			t.Errorf("StatusIndicator(%s) returned empty", tt.status)
-		}
-	}
-}
-
 func TestToolIcon(t *testing.T) {
 	tests := []struct {
 		tool     string
@@ -57,13 +38,6 @@ func TestToolIcon(t *testing.T) {
 		if result != tt.expected {
 			t.Errorf("ToolIcon(%s) = %s, want %s", tt.tool, result, tt.expected)
 		}
-	}
-}
-
-func TestMenuKey(t *testing.T) {
-	result := MenuKey("q", "Quit")
-	if result == "" {
-		t.Error("MenuKey should not return empty string")
 	}
 }
 
@@ -136,4 +110,32 @@ func TestToolStyleCache_ReinitializedOnThemeChange(t *testing.T) {
 
 	// Reset to dark for other tests
 	InitTheme("dark")
+}
+
+func TestApplyColorOverrides(t *testing.T) {
+	themeMu.Lock()
+	defer themeMu.Unlock()
+	t.Cleanup(func() { setPalette(ThemeDark); initStyles() })
+
+	setPalette(ThemeDark)
+	applyColorOverrides(map[string]string{
+		"text":     "#f0f0f0",
+		" Green ":  " #85ff00 ",
+		"bogus":    "#123456",
+		"text_dim": "not-a-color",
+		"red":      "#12345",
+	})
+
+	if ColorText != "#f0f0f0" {
+		t.Errorf("ColorText = %q, want #f0f0f0", ColorText)
+	}
+	if ColorGreen != "#85ff00" {
+		t.Errorf("ColorGreen = %q, want #85ff00 (keys and values are trimmed, keys case-folded)", ColorGreen)
+	}
+	if ColorTextDim != darkColors.TextDim {
+		t.Errorf("ColorTextDim = %q, want built-in %q for an invalid value", ColorTextDim, darkColors.TextDim)
+	}
+	if ColorRed != darkColors.Red {
+		t.Errorf("ColorRed = %q, want built-in %q for a short hex value", ColorRed, darkColors.Red)
+	}
 }

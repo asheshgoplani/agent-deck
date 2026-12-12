@@ -203,6 +203,16 @@ func IsRemoteInterrupted(err error) bool {
 	return errors.Is(err, errChannelInterrupted)
 }
 
+// IsRemoteTimedOut reports whether a remote action failed only because the
+// local deadline expired. That is ambiguous, not a failure: Run never ends a
+// mutating verb remotely at the deadline ("Only a read may be ended remotely
+// at the deadline", ssh.go), so the command may have run on the host already.
+// A caller that treats it as a failure reports "failed to delete" for a delete
+// that is still in flight there.
+func IsRemoteTimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
+}
+
 // remoteChangeMailbox is the fan-in for pushed events (#14). It keeps the
 // newest "changed" snapshot per remote and the newest pane capture per
 // watched session; a burst from one remote collapses into one delivery of
@@ -877,16 +887,6 @@ func (c *RemoteChannel) changeFromReply(r remoteChannelReply) RemoteChange {
 		}
 	}
 	return ch
-}
-
-// markDown closes the current transport and fails every request in flight
-// (never written: errChannelDown, the caller execs; written: the caller
-// gets errChannelInterrupted); the next ensureConnected redials.
-func (c *RemoteChannel) markDown() {
-	c.mu.Lock()
-	gen := c.gen
-	c.mu.Unlock()
-	c.markDownGen(gen)
 }
 
 // markDownGen is markDown for one specific transport: a no-op when a newer

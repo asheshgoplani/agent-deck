@@ -2,17 +2,22 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -49,6 +54,9 @@ func (s pushSubscription) validate() error {
 	sub := s.normalize()
 	if sub.Endpoint == "" {
 		return fmt.Errorf("endpoint is required")
+	}
+	if err := validatePushEndpoint(sub.Endpoint); err != nil {
+		return err
 	}
 	if sub.Keys.P256DH == "" {
 		return fmt.Errorf("keys.p256dh is required")
@@ -275,7 +283,9 @@ type webPushSender interface {
 // gateway that never answers would block every later subscriber.
 const pushSendTimeout = 10 * time.Second
 
-var pushHTTPClient = &http.Client{Timeout: pushSendTimeout}
+// pushHTTPClient refuses non-public addresses at dial time
+// (push_endpoint_guard.go).
+var pushHTTPClient = newPushHTTPClient()
 
 type vapidPushSender struct {
 	subject    string
@@ -608,6 +618,9 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 	}
 
 	for _, sub := range subs {
+		if !p.sendableSubscription(ctx, sub) {
+			continue
+		}
 		if !shouldNotifySubscription(sub, tr) {
 			pushLog.Debug("push_skipped",
 				slog.String("endpoint", endpointForLog(sub.Endpoint)),
@@ -628,15 +641,35 @@ func (p *pushService) notifySubscribers(ctx context.Context, tr pushTransition) 
 		}
 
 		pushLog.Error("push_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
 			slog.String("session", tr.Session.ID),
 			slog.String("status_change", tr.Status),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err, statusCode)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
 	}
+}
+
+// storedPushSubscriptionCheck is the send-time check; a test that sends to
+// an httptest server on loopback swaps it along with pushDialAllowed.
+var storedPushSubscriptionCheck = pushSubscription.validate
+
+// sendableSubscription re-checks a stored subscription before a send. A
+// file written by an older release, before endpoints were validated at
+// subscribe time, can hold an http, loopback or private endpoint; such an
+// entry is never sent to and is removed from the store.
+func (p *pushService) sendableSubscription(ctx context.Context, sub pushSubscription) bool {
+	err := storedPushSubscriptionCheck(sub)
+	if err == nil {
+		return true
+	}
+	pushLog.Warn("push_subscription_dropped",
+		slog.String("endpoint", endpointForLog(sub.Endpoint)),
+		slog.String("reason", err.Error()))
+	_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
+	return false
 }
 
 func (p *pushService) sendTestPush(ctx context.Context) {
@@ -673,6 +706,9 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 
 	pushLog.Debug("push_test_sending", slog.Int("subscribers", len(subs)))
 	for _, sub := range subs {
+		if !p.sendableSubscription(ctx, sub) {
+			continue
+		}
 		if !shouldNotifySubscription(sub, pushTransition{Status: "test"}) {
 			pushLog.Debug("push_test_skipped",
 				slog.String("endpoint", endpointForLog(sub.Endpoint)),
@@ -689,9 +725,9 @@ func (p *pushService) sendTestPush(ctx context.Context) {
 		}
 
 		pushLog.Error("push_test_send_failed",
-			slog.String("endpoint", sub.Endpoint),
+			slog.String("endpoint", endpointForLog(sub.Endpoint)),
 			slog.Int("http_status", statusCode),
-			slog.String("error", err.Error()))
+			slog.String("error", pushErrorForLog(err, statusCode)))
 		if statusCode == http.StatusGone || statusCode == http.StatusNotFound {
 			_ = p.store.RemoveByEndpoint(ctx, sub.Endpoint)
 		}
@@ -738,16 +774,178 @@ func shouldNotifySubscription(sub pushSubscription, tr pushTransition) bool {
 	return !*sub.ClientFocused
 }
 
+// endpointForLog returns only the push service host of a subscription
+// endpoint. The endpoint path is the subscription's capability token, so an
+// endpoint that does not parse as a URL with a host is replaced entirely by
+// logging.RedactedURL rather than logged in part.
 func endpointForLog(endpoint string) string {
+	if strings.TrimSpace(endpoint) == "" {
+		return ""
+	}
 	u, err := url.Parse(endpoint)
 	if err == nil && u.Host != "" {
 		return u.Host
 	}
-	endpoint = strings.TrimSpace(endpoint)
-	if len(endpoint) <= 48 {
-		return endpoint
+	return logging.RedactedURL
+}
+
+// pushErrorForLog returns the text to log for a failed push send. It never
+// contains any part of the error text: the endpoint path is the
+// subscription's capability token, and transport errors can repeat it in any
+// encoding, in nested causes or in their Op and Net fields. The text is built
+// only from the HTTP status code (status=none when there is none) and fixed
+// words: the error classes found in the chain (pushErrorClasses) and, for a
+// *url.Error or *net.OpError, its Op and Net when they are known constants
+// (pushLogOps), otherwise "other".
+func pushErrorForLog(err error, statusCode int) string {
+	if err == nil {
+		return ""
 	}
-	return endpoint[:48] + "..."
+	status := "none"
+	if statusCode > 0 {
+		status = strconv.Itoa(statusCode)
+	}
+	var (
+		classes        []string
+		urlOp, netOp   string
+		netName        string
+		hasURL, hasNet bool
+	)
+	add := func(c string) {
+		for _, have := range classes {
+			if have == c {
+				return
+			}
+		}
+		classes = append(classes, c)
+	}
+	walkPushError(err, func(e error) {
+		switch v := e.(type) {
+		case *url.Error:
+			if !hasURL {
+				hasURL, urlOp = true, pushLogWord(v.Op, pushLogURLOps)
+			}
+		case *net.OpError:
+			if !hasNet {
+				hasNet = true
+				netOp = pushLogWord(v.Op, pushLogNetOps)
+				netName = pushLogWord(v.Net, pushLogNetworks)
+			}
+		}
+	})
+	if hasURL {
+		add("url_error")
+	}
+	if hasNet {
+		add("net_error")
+	}
+	for _, c := range pushErrorClasses(err) {
+		add(c)
+	}
+	class := "other"
+	if len(classes) > 0 {
+		class = strings.Join(classes, ",")
+	}
+	out := "push send failed: status=" + status + " class=" + class
+	if hasURL {
+		out += " url_op=" + urlOp
+	}
+	if hasNet {
+		out += " net_op=" + netOp + " net=" + netName
+	}
+	return out
+}
+
+// pushErrorClasses returns the fixed class names that apply to err, in a
+// fixed order.
+func pushErrorClasses(err error) []string {
+	var (
+		dns, tlsErr, timeout bool
+	)
+	walkPushError(err, func(e error) {
+		switch e.(type) {
+		case *net.DNSError:
+			dns = true
+		case tls.RecordHeaderError, *tls.RecordHeaderError, tls.AlertError, *tls.AlertError, *tls.CertificateVerificationError,
+			x509.UnknownAuthorityError, *x509.UnknownAuthorityError,
+			x509.HostnameError, *x509.HostnameError,
+			x509.CertificateInvalidError, *x509.CertificateInvalidError:
+			tlsErr = true
+		}
+		if t, ok := e.(interface{ Timeout() bool }); ok && t.Timeout() {
+			timeout = true
+		}
+	})
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		timeout = true
+	}
+	var out []string
+	if dns {
+		out = append(out, "dns")
+	}
+	if tlsErr {
+		out = append(out, "tls")
+	}
+	if timeout {
+		out = append(out, "timeout")
+	}
+	if errors.Is(err, context.Canceled) {
+		out = append(out, "canceled")
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		out = append(out, "connection_refused")
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		out = append(out, "connection_reset")
+	}
+	if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH) {
+		out = append(out, "unreachable")
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		out = append(out, "eof")
+	}
+	return out
+}
+
+// walkPushError calls fn for err and every error it wraps, through
+// Unwrap() error and Unwrap() []error, visiting at most 64 errors.
+func walkPushError(err error, fn func(error)) {
+	queue := []error{err}
+	for seen := 0; len(queue) > 0 && seen < 64; seen++ {
+		e := queue[0]
+		queue = queue[1:]
+		if e == nil {
+			continue
+		}
+		fn(e)
+		switch u := e.(type) {
+		case interface{ Unwrap() error }:
+			queue = append(queue, u.Unwrap())
+		case interface{ Unwrap() []error }:
+			queue = append(queue, u.Unwrap()...)
+		}
+	}
+}
+
+// Known values of url.Error.Op, net.OpError.Op and net.OpError.Net. Any other
+// value is logged as "other".
+var (
+	pushLogURLOps = []string{
+		"Get", "Head", "Post", "Put", "Patch", "Delete", "Connect", "Options", "Trace",
+		"parse",
+	}
+	pushLogNetOps   = []string{"dial", "read", "write", "close", "accept", "listen", "proxyconnect", "remote error"}
+	pushLogNetworks = []string{"tcp", "tcp4", "tcp6", "udp", "udp4", "udp6", "ip", "ip4", "ip6", "unix", "unixgram", "unixpacket"}
+)
+
+// pushLogWord returns s when it is exactly one of allowed, otherwise "other".
+func pushLogWord(s string, allowed []string) string {
+	for _, a := range allowed {
+		if s == a {
+			return a
+		}
+	}
+	return "other"
 }
 
 func focusStateForLog(sub pushSubscription) string {
