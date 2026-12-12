@@ -1304,21 +1304,20 @@ func assertRefusal(t *testing.T, res any, path, id, state string) {
 	mustBoolAt(t, res, path+".notSent", true)
 }
 
-// v6 marks its payloads pane_guest or pane_host, which a socket-exported
-// parent's ledger edges now depend on.
-func TestPiHookExtension_IsV6(t *testing.T) {
-	if got := PiHookExtensionVersion(); got != 6 {
-		t.Errorf("PiHookExtensionVersion() = %d, want 6", got)
+// v7 sends tool_heartbeat while a tool call runs; v6 marked its payloads
+// pane_guest or pane_host, which a socket-exported parent's ledger edges depend on.
+func TestPiHookExtension_IsV7(t *testing.T) {
+	if got := PiHookExtensionVersion(); got != 7 {
+		t.Errorf("PiHookExtensionVersion() = %d, want 7", got)
 	}
-	if !strings.Contains(PiHookExtensionSource(), "AGENTDECK PI HOOK EXTENSION v6") {
-		t.Error("the extension source does not carry the v6 marker")
+	if !strings.Contains(PiHookExtensionSource(), "AGENTDECK PI HOOK EXTENSION v7") {
+		t.Error("the extension source does not carry the v7 marker")
 	}
-	// A v5 file (the socket, no host marker) and a v4 file (run_id, no socket)
-	// are outdated: a launch with either exports no socket, and install must
-	// upgrade them in place.
-	for _, old := range []int{5, 4} {
+	// A v6 file (no heartbeat), a v5 file (the socket, no host marker) and a v4
+	// file (run_id, no socket) are outdated: install must upgrade them in place.
+	for _, old := range []int{6, 5, 4} {
 		dir := t.TempDir()
-		src := strings.Replace(PiHookExtensionSource(), "v6", "v"+strconv.Itoa(old), 1)
+		src := strings.Replace(PiHookExtensionSource(), "v7", "v"+strconv.Itoa(old), 1)
 		if err := os.WriteFile(PiHookExtensionPath(dir), []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
