@@ -10,6 +10,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 |-----|------|-------------|
 | `antigravity` | `AntigravitySettings` | defines Google Antigravity CLI integration settings. |
 | `antigravity.command` | `string` | is an executable, path, or shell command. Defaults to "agy". |
+| `antigravity.data_dir` | `string` | tells Agent Deck where to find conversations/ and cache/. Configure agy or its wrapper to write there too. Default: ~/.gemini/antigravity-cli (or ANTIGRAVITY_DATA_DIR env var). |
 | `ask` | `AskSettings` | holds the `agent-deck ask` switches (docs/ask.md). |
 | `ask.allow_sandboxed` | `bool` | lets sessions that run in a sandbox ask. Default false. |
 | `ask.enabled` | `*bool` | turns `agent-deck ask` on. Default true; false refuses every request and every deliver. |
@@ -419,6 +420,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `preview.show_notes` | `*bool` | shows session notes section in preview pane Default: false (pointer to distinguish "not set" from "explicitly true") |
 | `preview.show_output` | `*bool` | shows terminal output in preview pane (including launch animation) Default: true (pointer to distinguish "not set" from "explicitly false") |
 | `profiles` | `map[string]ProfileSettings` | defines optional per-profile overrides. Example: [profiles.work.claude] config_dir = "~/.claude-work" |
+| `profiles.<name>.antigravity` | `ProfileAntigravitySettings` | defines Antigravity CLI overrides for a specific profile. |
+| `profiles.<name>.antigravity.data_dir` | `string` | overrides [antigravity].data_dir for this profile or named account slot. |
 | `profiles.<name>.browser` | `*BrowserSettings` | overrides [browser] for this profile ([profiles.&lt;name>.browser]). |
 | `profiles.<name>.browser.enabled` | `*bool` | turns on browser requests for this host: `agent-deck browser &lt;op>` and `events publish --kind macapp.browser.request`. Off by default. Like [macapp] plugins it is an opt-in, not a security boundary: an agent on the host can edit its config. The Mac app enforces the browser policy (docs/macapp-browse… |
 | `profiles.<name>.claude` | `ProfileClaudeSettings` | defines Claude Code overrides for a specific profile. |
