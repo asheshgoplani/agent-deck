@@ -50,7 +50,7 @@ import (
 	"github.com/asheshgoplani/agent-deck/internal/web"
 )
 
-var Version = "1.16.44" // overridden at build time via -ldflags "-X main.Version=..."
+var Version = "1.16.45" // overridden at build time via -ldflags "-X main.Version=..."
 
 // BuildDate is the build day, set by release and make builds with
 // -ldflags "-X main.BuildDate=...". Empty falls back to the vcs.time the Go
@@ -777,6 +777,9 @@ func main() {
 		case "stats":
 			handleStats(profile, args[1:])
 			return
+		case "discover":
+			handleDiscover(profile, args[1:])
+			return
 		case "open":
 			handleOpen(profile, args[1:])
 			return
@@ -1455,7 +1458,7 @@ func main() {
 		if syncInterval > 0 {
 			syncCtx, syncCancel := context.WithCancel(context.Background())
 			defer syncCancel()
-			go costs.RunBackgroundSync(syncCtx, costStore, pricer, discoverClaudeCostRoots,
+			go costs.RunBackgroundSync(syncCtx, costStore, pricer, discoverClaudeCostRoots, session.GetKimiConfigDir,
 				time.Minute, syncInterval, 30*24*time.Hour)
 		}
 
@@ -1526,7 +1529,7 @@ func main() {
 			homeModel.FinalizeUndoableDeletes(3 * time.Second)
 			webMutator.FinalizePendingDeletesWithin(3 * time.Second)
 		})
-		server, err := buildWebServerFromOptions(effectiveProfile, webOptions, liveMenuData, webMutator)
+		server, webStart, err := buildWebServerFromOptions(effectiveProfile, webOptions, liveMenuData, webMutator)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error: web server setup failed: %v\n", err)
 			exitCLI(1)
@@ -1563,7 +1566,13 @@ func main() {
 			// fallback when MemoryMenuData has no snapshot, so the web UI
 			// reads live data from storage on each request.
 			fmt.Println("Headless mode: TUI disabled")
-			fmt.Printf("Web server: http://%s\n", server.Addr())
+			// WT3-2: bind first; the link is printed only once the port
+			// is ours. A failed bind prints no link and exits non-zero.
+			// WT4-1: the link names the bound IP, not the typed host.
+			if err := listenWebServer(server, os.Stderr); err != nil {
+				exitCLI(1)
+			}
+			printWebStartup(os.Stdout, os.Stderr, webShownAddr(server.Addr(), server.BoundAddr()), webStart)
 			defer func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
@@ -1591,19 +1600,34 @@ func main() {
 			return
 		}
 
-		go func() {
-			if err := server.Start(); err != nil {
-				logging.ForComponent(logging.CompWeb).Error("web_server_error",
-					slog.String("error", err.Error()))
-				finishCLITelemetry(1)
+		// WT3-2: bind first. Only once the port is ours does the TUI show
+		// the link; a failed bind shows the error on that row instead and
+		// the TUI runs without the web UI.
+		if err := listenWebServer(server, os.Stderr); err != nil {
+			homeModel.SetWebAccessNotice(webBindFailureTUINotice(server.Addr(), err))
+			finishCLITelemetry(1)
+		} else {
+			// OLD-W-1: the /?token= link or the --no-auth warning, on its
+			// own footer row until Esc hides it. The link carries the
+			// token, which no log may record. WT4-1: it names the bound
+			// IP, not the typed host.
+			if notice, ok := webStartupTUINotice(webShownAddr(server.Addr(), server.BoundAddr()), webStart); ok {
+				homeModel.SetWebAccessNotice(notice)
 			}
-		}()
-		fmt.Printf("Web server: http://%s\n", server.Addr())
-		defer func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(ctx)
-		}()
+			go func() {
+				if err := server.Start(); err != nil {
+					logging.ForComponent(logging.CompWeb).Error("web_server_error",
+						slog.String("error", err.Error()))
+					finishCLITelemetry(1)
+				}
+			}()
+			printWebStartup(os.Stdout, os.Stderr, webShownAddr(server.Addr(), server.BoundAddr()), webStart)
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = server.Shutdown(ctx)
+			}()
+		}
 	}
 
 	// Disable the Kitty keyboard protocol before starting the TUI.
@@ -1927,7 +1951,9 @@ func configurePermissionWarnings(rawArgs []string) {
 
 // storeRootQuietCommands never print the profile store WARNING to stderr:
 // hook and completion handlers feed other programs, and doctor, health and
-// migrate-paths report the layout themselves.
+// migrate-paths report the layout themselves. discover is strictly
+// read-only, so it also skips the state-root chmod and the install-default
+// config.toml write that every other command may do once.
 var storeRootQuietCommands = map[string]bool{
 	"hook-handler":  true,
 	"__complete":    true,
@@ -1936,6 +1962,7 @@ var storeRootQuietCommands = map[string]bool{
 	"health":        true,
 	"perf":          true,
 	"migrate-paths": true,
+	"discover":      true,
 	"telemetry":     true,
 	"version":       true,
 	"--version":     true,
@@ -1957,7 +1984,7 @@ var commandRegistry = map[string]bool{
 	"group": true, "try": true, "launch": true, "conductor": true,
 	"agents": true, "agent": true,
 	"telegram-doctor": true, "watcher": true, "openclaw": true, "oc": true,
-	"remote": true, "remote-agent": true, "provider": true, "system": true, "worktree": true, "wt": true, "costs": true, "stats": true, "open": true, "switch": true, "todo": true, "ask": true, "browser": true, "file": true, "events": true, "triggers": true, "orders": true, "trace": true, "daemon": true, "usage": true, "web": true, "config": true, "recall": true, "connect": true, "voice": true, "needs-me": true,
+	"remote": true, "remote-agent": true, "provider": true, "system": true, "worktree": true, "wt": true, "costs": true, "stats": true, "discover": true, "open": true, "switch": true, "todo": true, "ask": true, "browser": true, "file": true, "events": true, "triggers": true, "orders": true, "trace": true, "daemon": true, "usage": true, "web": true, "config": true, "recall": true, "connect": true, "voice": true, "needs-me": true,
 	"uninstall": true, "migrate-paths": true, "hook-handler": true,
 	"codex-notify": true, "hooks": true, "codex-hooks": true, "gemini-hooks": true,
 	"hermes-hooks": true, "kimi-hooks": true, "cursor-hooks": true, "tmux-hooks": true, "pi-hooks": true, "deepseek": true, "notify-daemon": true,
@@ -2019,7 +2046,7 @@ func extractProfileFlag(args []string) (string, []string) {
 // extractAllowRepoScriptsFlag extracts --run-hooks (and its pre-1.16.22
 // spelling --allow-repo-scripts) plus --trust from args, returning whether
 // each was present and the args with them removed. Mirrors
-// extractNoTuiFlag's boolean-flag scan (web_cmd.go): supports the bare flag
+// the usual boolean-flag scan: supports the bare flag
 // and =true/false/1. --trust is only consumed when a run-hooks flag is
 // present, so it never steals a --trust meant for another subcommand.
 func extractAllowRepoScriptsFlag(args []string) (allow, trust bool, remaining []string) {
@@ -2122,88 +2149,8 @@ func extractSelectFlag(args []string) (string, []string) {
 	return selectVal, remaining
 }
 
-// reorderArgsForFlagParsing moves the path argument to the end of args
-// so Go's flag package can parse all flags correctly.
-// Go's flag package stops parsing at the first non-flag argument,
-// so "add . -c claude" would fail to parse -c without this fix.
-// This reorders to "add -c claude ." which parses correctly.
-//
-// Issue #974: Go's flag package treats `-parent` and `--parent` as the
-// same flag, but this reorder pass historically only matched the exact
-// double-dash spelling. The result was that `launch -parent <pid>` did
-// not pair `-parent` with `<pid>` — `<pid>` got demoted to a positional
-// and the wrong arg ended up as the parent value. We now match flag
-// names by their normalized form (dashes stripped from the left) so
-// `-parent` and `--parent` behave identically here too.
-func reorderArgsForFlagParsing(args []string) []string {
-	if len(args) == 0 {
-		return args
-	}
-
-	// Known flag *names* (no leading dashes) that take a value.
-	// Note: -b/--new-branch are boolean flags (no value), so not included here.
-	valueFlagNames := map[string]bool{
-		"t": true, "title": true,
-		"g": true, "group": true,
-		"c": true, "cmd": true,
-		"m": true, "message": true, "message-file": true,
-		"p": true, "parent": true,
-		"mcp":               true,
-		"channel":           true,
-		"plugin":            true,
-		"extra-arg":         true,
-		"instructions-file": true,
-		"wrapper":           true,
-		"model":             true,
-		"effort":            true,
-		"startup-query":     true, "additional-path": true,
-		"w":              true,
-		"worktree":       true,
-		"location":       true,
-		"resume-session": true,
-		"sandbox-image":  true,
-		"ssh":            true,
-		"remote-path":    true,
-		"tmux-socket":    true,
-		// #928 follow-up: account was missing here, so `--account work` had its
-		// value stripped off as a positional and reordered away from the flag.
-		// That mis-parse predates the #1923 guard; the guard only made it loud.
-		"account": true,
-	}
-
-	var flags []string
-	var positional []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-
-		// Check if it's a flag
-		if strings.HasPrefix(arg, "-") && arg != "-" {
-			flags = append(flags, arg)
-
-			// `-foo=bar` carries its value in the same token.
-			if strings.Contains(arg, "=") {
-				continue
-			}
-
-			// Normalize "-foo" / "--foo" to "foo" for lookup.
-			name := strings.TrimLeft(arg, "-")
-			if valueFlagNames[name] && i+1 < len(args) {
-				i++
-				flags = append(flags, args[i])
-			}
-		} else {
-			// Non-flag argument (path)
-			positional = append(positional, arg)
-		}
-	}
-
-	// Return flags first, then positional args
-	return append(flags, positional...)
-}
-
-// isDuplicateSession and generateUniqueTitle moved to session_location.go, where
-// they compare WHERE A SESSION RUNS instead of its ProjectPath string. For an
+// isDuplicateSessionAt and generateUniqueTitleAt live in session_location.go,
+// where they compare WHERE A SESSION RUNS instead of its ProjectPath string. For an
 // --ssh session ProjectPath is only a local placeholder, so the old string
 // comparison reported every remote session registered from one directory as
 // co-located with every other one (#1850, #1852).
@@ -2552,10 +2499,10 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	// name, so otherwise the session is created against a bogus account and only
 	// surfaces later as a quota error the user cannot trace back to here.
 	//
-	// Runs on the ORIGINAL argv, before reordering. reorderArgsForFlagParsing
-	// moves a flag's value when it does not recognise the flag as value-taking,
-	// which can leave two flags adjacent that the user never wrote that way —
-	// so checking after it reports a mistake the user did not make (#1928).
+	// Runs on the ORIGINAL argv, before reordering. A reorder pass that does
+	// not recognise a flag as value-taking moves its value away, which can
+	// leave two flags adjacent that the user never wrote that way — so
+	// checking after it reports a mistake the user did not make (#1928).
 	if err := checkFlagValueNotFlag(fs, args); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -3578,6 +3525,7 @@ func handleList(profile string, args []string) {
 		statusStarted := time.Now()
 		tmuxBefore := tmux.SubprocessStarts()
 		skipsBefore := tmux.CaptureBatchSkips()
+		session.PrefetchListInventory(instances)
 		refresh, cached := session.CLIStatusCandidates(instances)
 		session.RefreshInstancesForCLIStatus(refresh)
 		output, err := buildListJSONRows(storage.Profile(), instances, all, cached, core.ReadStatusStamps(storage))
@@ -3648,29 +3596,15 @@ func emitListStats(stats session.ListStats) {
 	fmt.Fprintln(os.Stderr, session.ListStatsPrefix+string(encoded))
 }
 
-// buildListJSON is the body of `list --json`: every session with its status
-// refreshed, as the indented array the CLI prints, trailing newline included.
-// handleList prints it and the remote agent's change probe (#2177) pushes it,
-// so a listing that arrives by push is byte-identical to one that was
-// fetched. Callers warm the status caches first
-// (session.RefreshInstancesForCLIStatus); an empty profile yields "[]".
-func buildListJSON(profileName string, instances []*session.Instance, cachedStatus ...map[*session.Instance]bool) ([]byte, error) {
-	var cached map[*session.Instance]bool
-	if len(cachedStatus) != 0 {
-		cached = cachedStatus[0]
-	}
-	return buildListJSONRows(profileName, instances, instances, cached, nil)
-}
-
-// buildListJSONStamped is buildListJSON with the profile's status-change
-// stamps, so a listing pushed by the remote agent carries waiting_since
+// buildListJSONStamped is buildListJSONRows over the whole profile, with the
+// profile's status-change stamps, so a listing pushed by the remote agent carries waiting_since
 // like a fetched one.
 func buildListJSONStamped(profileName string, instances []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) ([]byte, error) {
 	return buildListJSONRows(profileName, instances, instances, cached, stamps)
 }
 
-// buildListJSONRows is buildListJSON for a subset of the profile's rows
-// (`list --no-archived`): instances are the rows listed, all the full set
+// buildListJSONRows builds the `list --json` output, also for a subset of the
+// profile's rows (`list --no-archived`): instances are the rows listed, all the full set
 // their parent paths are recovered from.
 func buildListJSONRows(profileName string, instances, all []*session.Instance, cached map[*session.Instance]bool, stamps map[string]statedb.StatusStamp) ([]byte, error) {
 	type sessionJSON struct {
@@ -3831,6 +3765,7 @@ func buildListJSONRows(profileName string, instances, all []*session.Instance, c
 func listProfileJSONRows(storage *session.Storage, profileName string, instances, all []*session.Instance) ([]json.RawMessage, error) {
 	started := time.Now()
 	tmuxBefore := tmux.SubprocessStarts()
+	session.PrefetchListInventory(instances)
 	refresh, cached := session.CLIStatusCandidates(instances)
 	session.RefreshInstancesForCLIStatus(refresh)
 	output, err := buildListJSONRows(profileName, instances, all, cached, core.ReadStatusStamps(storage))
@@ -4110,6 +4045,7 @@ func handleRemove(profile string, args []string) {
 	// Failures are warned but do not block the rm — the SQLite removal is the
 	// user-visible contract.
 	warnRemovedSessionCleanup(session.CleanupRemovedSession(storage.Profile(), removedID), removedID, *jsonOutput)
+	recordDeletedSession(storage, inst, *jsonOutput)
 
 	out.Success(
 		fmt.Sprintf("Removed session: %s (from profile '%s')", removedTitle, storage.Profile()),
@@ -4262,10 +4198,23 @@ func countByStatus(instances []*session.Instance, wantSubstate func(session.Stat
 	if wantSubstate != nil {
 		substates = make(map[*session.Instance]session.Substate, len(instances))
 	}
-	for _, inst := range instances {
+	// Independent per-session checks run on a pool; the counts are summed in
+	// order afterwards. Each worker writes only its own slot.
+	var read []session.Substate
+	var wanted []bool
+	if wantSubstate != nil {
+		read = make([]session.Substate, len(instances))
+		wanted = make([]bool, len(instances))
+	}
+	session.ForEachInstanceParallel(instances, func(i int, inst *session.Instance) {
 		_ = pass.UpdateStatusOnly(inst)
 		if wantSubstate != nil && wantSubstate(inst.Status) {
-			substates[inst] = inst.Substate()
+			read[i], wanted[i] = inst.Substate(), true
+		}
+	})
+	for i, inst := range instances {
+		if wanted != nil && wanted[i] {
+			substates[inst] = read[i]
 		}
 		switch summaryBucket(inst.Status) {
 		case session.StatusRunning:
@@ -4385,7 +4334,7 @@ func handleStatus(profile string, args []string) {
 		SubstateDetail string `json:"substate_detail,omitempty"`
 		Path           string `json:"path"`
 
-		// BackgroundWork: see buildListJSON (issue #2473).
+		// BackgroundWork: see buildListJSONRows (issue #2473).
 		BackgroundWork *tmux.BackgroundWork `json:"background_work,omitempty"`
 	}
 	type statusJSON struct {
@@ -5351,6 +5300,7 @@ func printHelp() {
 	fmt.Println("  events           Follow, publish and count events: events follow|stats|publish [--jsonl]")
 	fmt.Println("  feedback         File a bug or idea, rate this version, see your reports: feedback bug|idea|mine|fixed")
 	fmt.Println("  costs            Spend per session and day: costs summary [--json]")
+	fmt.Println("  discover         Untracked tmux sessions and recent Claude/Codex/... conversations to import (read-only) [--json]")
 	fmt.Println("  stats            Every session at a glance: status, tokens, cost, limits, security, errors [<view>] [--json]")
 	fmt.Println("  hooks            Manage Claude Code hook integration: hooks install|uninstall|status [--json]")
 	fmt.Println("  whats-new        What changed since the version you last saw, your fixed reports first")

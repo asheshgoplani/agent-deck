@@ -231,7 +231,10 @@ func (h *Home) reconcileLivePipes() {
 		}
 	}
 
-	attached := tmux.GetAttachedSessionsOnSockets(sockets...)
+	// Through a live pipe, or from a batched snapshot of the last
+	// AttachedReuseAge: this runs every 500 ms, and a list-clients client per
+	// tick was most of a headless web server's tmux launches (#3419).
+	attached := tmux.GetAttachedSessionsOnSocketsWithin(tmux.AttachedReuseAge, sockets...)
 	desired := desiredLivePipes(h.liveSet, focused, attached, socketByName)
 	reconcilePipes(pm, desired, func(name string) string { return socketByName[name] })
 }
@@ -998,11 +1001,7 @@ func (h *Home) consumeAckSignal() string {
 	inst := h.instanceByID[signalSessionID]
 	if inst != nil {
 		if ts := inst.GetTmuxSession(); ts != nil {
-			inst.AcknowledgeVisit()
-			// Persist ack to SQLite so other instances see it
-			if db := statedb.GetGlobal(); db != nil {
-				_ = db.SetAcknowledged(inst.ID, true)
-			}
+			acknowledgeVisit(inst) // persisted so other instances see it
 			_ = inst.UpdateStatus()
 			notifLog.Debug(
 				"session_acknowledged",

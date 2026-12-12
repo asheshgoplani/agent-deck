@@ -149,11 +149,6 @@ type CommsEnrollment struct {
 	PiSocket bool `json:"pi_socket,omitempty"`
 }
 
-// commsTransitionGrace covers the lag between a turn reaching the inbox
-// and reaching the ledger (the next poll or two) at both ends of a
-// parent's time in the canary.
-const commsTransitionGrace = 2 * time.Minute
-
 // commsDrainGrace is how long a parent that left the canary keeps its
 // marker after its last owed record, for turns signalled before it left
 // but committed to the ledger later (a lagging spool).

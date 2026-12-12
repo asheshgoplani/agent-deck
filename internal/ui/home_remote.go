@@ -172,7 +172,7 @@ func (h *Home) setRemotePending(sessionID, verb string) {
 	} else {
 		h.remotePending[sessionID] = verb
 	}
-	// Read at draw time by renderRemoteSessionItem; no row rebuild needed.
+	// Read at draw time by renderRemoteSessionItemAtWidth; no row rebuild needed.
 }
 
 // rebuildFlatItemsKeepingSelection rebuilds the rows after a change to the
@@ -641,6 +641,15 @@ const remoteActionGrace = 3 * time.Second
 // fetch settles the tree.
 func (h *Home) remoteOutcomeUnknown(remoteName string) tea.Cmd {
 	h.setError(fmt.Errorf("on %s: connection dropped before the reply, refreshing", remoteName))
+	return h.fetchRemoteSessions
+}
+
+// remoteOutcomeSlow reports a mutating remote action whose local deadline
+// expired before the remote answered. SSHRunner.Run never ends a mutating verb
+// remotely at the deadline, so the command may have run on the host already:
+// like a dropped connection, the row stays and the refreshed listing decides.
+func (h *Home) remoteOutcomeSlow(remoteName string) tea.Cmd {
+	h.setError(fmt.Errorf("on %s: no reply before the deadline; refreshing (the action may still have run)", remoteName))
 	return h.fetchRemoteSessions
 }
 
@@ -1275,7 +1284,7 @@ func (h *Home) moveRemoteItem(item session.Item, delta int) tea.Cmd {
 		return nil
 	}
 
-	// The bucket is the one buildRemoteFlatItems put this row in: same remote,
+	// The bucket is the one buildRemoteRows put this row in: same remote,
 	// same normalized group path.
 	groupPath := normalizeRemoteGroupPath(moved.Group)
 

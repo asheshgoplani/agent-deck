@@ -144,7 +144,7 @@ type opencodePart struct {
 // order. from is ignored (CursorNone); the cursor returned is src.Size.
 func (OpenCode) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink, b *Budget) (int64, error) {
 	var sess opencodeSession
-	if err := readJSONFile(src.Path, b, &sess); err != nil {
+	if err := readJSONFile(src.Path, src.Confine, b, &sess); err != nil {
 		return 0, err
 	}
 	native := firstNonEmpty(sess.ID, src.NativeID)
@@ -164,7 +164,7 @@ func (OpenCode) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink
 			continue
 		}
 		var m opencodeMessage
-		if err := readJSONFile(filepath.Join(msgDir, d.Name()), b, &m); err != nil {
+		if err := readJSONFile(filepath.Join(msgDir, d.Name()), src.Confine, b, &m); err != nil {
 			if err := countSkip(sink, err); err != nil {
 				return 0, err
 			}
@@ -205,7 +205,7 @@ func (OpenCode) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink
 		if m.Path.CWD != "" && sess.Directory == "" {
 			sink.Session(Session{CWD: m.Path.CWD})
 		}
-		text, err := opencodeParts(storage, m.ID, ts, &msg, sink, b)
+		text, err := opencodeParts(storage, src.Confine, m.ID, ts, &msg, sink, b)
 		if err != nil {
 			return 0, err
 		}
@@ -221,7 +221,7 @@ func (OpenCode) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink
 }
 
 // opencodeParts joins a message's text parts and emits its tool parts.
-func opencodeParts(storage, msgID string, ts int64, msg *Msg, sink Sink, b *Budget) (string, error) {
+func opencodeParts(storage, confine, msgID string, ts int64, msg *Msg, sink Sink, b *Budget) (string, error) {
 	dir := filepath.Join(storage, "part", msgID)
 	entries, _ := fsReadDir(dir)
 	names := make([]string, 0, len(entries))
@@ -234,7 +234,7 @@ func opencodeParts(storage, msgID string, ts int64, msg *Msg, sink Sink, b *Budg
 	var sb strings.Builder
 	for _, name := range names {
 		var p opencodePart
-		if err := readJSONFile(filepath.Join(dir, name), b, &p); err != nil {
+		if err := readJSONFile(filepath.Join(dir, name), confine, b, &p); err != nil {
 			if err := countSkip(sink, err); err != nil {
 				return "", err
 			}
@@ -259,8 +259,9 @@ func opencodeParts(storage, msgID string, ts int64, msg *Msg, sink Sink, b *Budg
 }
 
 // readJSONFile decodes one small JSON file, charging its size to the budget.
-func readJSONFile(path string, b *Budget, v any) error {
-	f, err := fsOpen(path)
+// Only a regular file inside confine ("" for anywhere) is opened.
+func readJSONFile(path, confine string, b *Budget, v any) error {
+	f, err := fsOpenIn(path, confine)
 	if err != nil {
 		return err
 	}

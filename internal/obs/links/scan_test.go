@@ -448,7 +448,7 @@ func TestScanNeverWritesTranscript(t *testing.T) {
 
 func TestScanUnsupportedAndMissing(t *testing.T) {
 	db := openTestDB(t)
-	for _, tool := range []string{"hermes", "opencode", "shell", ""} {
+	for _, tool := range []string{"hermes", "aider", "shell", ""} {
 		s := Session{ID: "x", Tool: tool, TranscriptPath: copyFixture(t, "claude.jsonl")}
 		_, _, err := Scan(context.Background(), db, rootsOf(s), s)
 		if !errors.Is(err, ErrUnsupportedTool) {

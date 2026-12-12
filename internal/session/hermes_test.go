@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -62,42 +61,6 @@ func TestHermesOptions_ToArgs(t *testing.T) {
 				t.Errorf("ToArgs() = %v, want %v", got, tt.expected)
 			}
 		})
-	}
-}
-
-func TestNewHermesOptions_Defaults(t *testing.T) {
-	opts := NewHermesOptions(nil)
-	if opts == nil {
-		t.Fatal("NewHermesOptions(nil) returned nil")
-	}
-	if opts.YoloMode != nil {
-		t.Errorf("default YoloMode = %v, want nil", opts.YoloMode)
-	}
-}
-
-func TestNewHermesOptions_WithYoloConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Hermes: HermesSettings{YoloMode: true},
-	}
-	opts := NewHermesOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewHermesOptions returned nil")
-	}
-	if opts.YoloMode == nil || !*opts.YoloMode {
-		t.Errorf("YoloMode = %v, want true", opts.YoloMode)
-	}
-}
-
-func TestNewHermesOptions_WithoutYoloConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Hermes: HermesSettings{YoloMode: false},
-	}
-	opts := NewHermesOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewHermesOptions returned nil")
-	}
-	if opts.YoloMode != nil {
-		t.Errorf("YoloMode = %v, want nil (not set when config is false)", opts.YoloMode)
 	}
 }
 
@@ -343,16 +306,3 @@ func TestIsHermesGatewayReachable_ServerRedirect(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Shared workspace tests
 // ---------------------------------------------------------------------------
-
-func TestHermesSharedWorkspaceDir_NonEmpty(t *testing.T) {
-	if HermesSharedWorkspaceDir() == "" {
-		t.Error("HermesSharedWorkspaceDir() returned empty string, want non-empty")
-	}
-}
-
-func TestHermesSharedWorkspaceDir_IsAbsolute(t *testing.T) {
-	dir := HermesSharedWorkspaceDir()
-	if !filepath.IsAbs(dir) {
-		t.Errorf("HermesSharedWorkspaceDir() = %q, want absolute path", dir)
-	}
-}

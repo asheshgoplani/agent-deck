@@ -627,7 +627,6 @@ func remoteRowGutter(selected bool) string {
 	return strings.Repeat(" ", leftGutterWidth)
 }
 
-// renderRemoteGroupItem renders a remote group header (e.g., "remotes/dev")
 // remoteRepeatSuffix is the " (idle)" / " (stopped)" suffix for a remote group
 // header that "Active on top" repeats below the divider (#2947), matching
 // what a repeated local header gets in renderGroupItem.
@@ -644,12 +643,8 @@ func (h *Home) remoteRepeatSuffix(item session.Item, itemIndex int) string {
 	return ""
 }
 
-func (h *Home) renderRemoteGroupItem(b *strings.Builder, item session.Item, selected bool, listWidth int) {
-	h.renderRemoteGroupItemSuffix(b, item, selected, listWidth, "")
-}
-
-// renderRemoteGroupItemSuffix is renderRemoteGroupItem with nameSuffix added
-// after a sub-group's name.
+// renderRemoteGroupItemSuffix renders a remote group header (e.g.,
+// "remotes/dev") with nameSuffix added after a sub-group's name.
 func (h *Home) renderRemoteGroupItemSuffix(b *strings.Builder, item session.Item, selected bool, listWidth int, nameSuffix string) {
 	nameStyle := lipgloss.NewStyle().Foreground(ColorYellow).Bold(true)
 	countStyle := DimStyle
@@ -894,11 +889,6 @@ func (h *Home) renderRemoteLatencyMarker(remoteName string, selected bool) strin
 // the fixed width every remote title was cut to before #3224, which the row
 // now exceeds only when the list has room for it.
 const remoteTitleMinWidth = 25
-
-// renderRemoteSessionItem renders a single remote session row
-func (h *Home) renderRemoteSessionItem(b *strings.Builder, item session.Item, selected bool) {
-	h.renderRemoteSessionItemAtWidth(b, item, selected, embeddedCardMinWidth-1)
-}
 
 func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.Item, selected bool, listWidth int) {
 	rs := item.RemoteSession
