@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -177,5 +178,11 @@ func openCodeAPIGet(ctx context.Context, svc openCodeService, path string, dest 
 	if resp.StatusCode != http.StatusOK {
 		return false
 	}
-	return json.NewDecoder(resp.Body).Decode(dest) == nil
+	// Read one byte past the limit so a valid JSON prefix cannot hide
+	// an oversized response, even when the service uses chunked encoding.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, openCodeSessionResponseLimit+1))
+	if err != nil || len(body) > openCodeSessionResponseLimit {
+		return false
+	}
+	return json.Unmarshal(body, dest) == nil
 }

@@ -2,9 +2,11 @@ package session
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +116,53 @@ func TestUpdateStatus_OpenCode2RunningJobAndMiss(t *testing.T) {
 	}
 	if hits.Load() != asked {
 		t.Fatalf("a binary that is not OpenCode 2 must not poll, hits %d -> %d", asked, hits.Load())
+	}
+}
+
+func TestUpdateStatus_OpenCode2ResponseLimit(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	pinOpenCodeMajorVersion(t, 2, true)
+
+	// A complete JSON value fits in the first chunk. Even trailing whitespace
+	// counts toward the limit, so decoding just a prefix would accept both.
+	const active = `{"data":{"ses_limit":{"type":"running"},"ses_over":{"type":"running"}}}`
+	padding := strings.Repeat(" ", openCodeSessionResponseLimit-len(active))
+	var polls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/session/active", func(w http.ResponseWriter, _ *http.Request) {
+		n := polls.Add(1)
+		_, _ = io.WriteString(w, active)
+		_ = http.NewResponseController(w).Flush()
+		_, _ = io.WriteString(w, padding)
+		if n == 2 {
+			_, _ = io.WriteString(w, " ")
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	inst := startOpenCodeAPIPane(t, "limit")
+	stub := openCodeAPIStatusInstance(t, srv.URL, "")
+	inst.Tool, inst.Command = "opencode", stub.Command
+	for _, tc := range []struct {
+		id   string
+		want Status
+	}{
+		{"ses_limit", StatusRunning},
+		{"ses_over", StatusWaiting}, // Rejected poll falls back to the waiting event.
+	} {
+		inst.OpenCodeSessionID = tc.id
+		inst.UpdateOpenCodeSSEStatus("waiting", time.Now())
+		inst.ForceNextStatusCheck()
+		if err := (&StatusUpdatePass{}).UpdateStatusOnly(inst); err != nil {
+			t.Fatal(err)
+		}
+		if got := inst.GetStatusThreadSafe(); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.id, got, tc.want)
+		}
+	}
+	if got := polls.Load(); got != 2 {
+		t.Errorf("got %d active polls, want 2", got)
 	}
 }
 
