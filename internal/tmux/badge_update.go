@@ -75,7 +75,7 @@ func BadgeUpdatesDir() string {
 // (which has no controlling tty) instead of the doomed
 // EmitITermBadgeViaTty path.
 //
-// Atomic via tmp + rename — same idiom as WriteStatusEvent — so the
+// Atomic via tmp + rename so the
 // reader never sees a partial file.
 // tmuxSessionName is used verbatim as the filename; tmux session names
 // are constrained enough (no slashes) that the path stays single-segment.

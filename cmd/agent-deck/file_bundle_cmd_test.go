@@ -195,3 +195,54 @@ func TestFileBundleDoesNotInitializeCatalog(t *testing.T) {
 		t.Fatalf("unexpected diagnostics: %s", &diagnostics)
 	}
 }
+
+// PR 2987 follow-up: readBundleFile must reject a file swapped for another
+// inode after inventory (SameFile mismatch).
+func TestReadBundleFileRejectsChangedFile(t *testing.T) {
+	folder := t.TempDir()
+	p := filepath.Join(folder, "index.html")
+	if err := os.WriteFile(p, []byte("<html>original</html>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	entries, err := collectBundleEntries(root)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("collectBundleEntries = %v, %v", entries, err)
+	}
+	// Replace with a brand-new inode of the same length.
+	tmp := filepath.Join(folder, "replacement.tmp")
+	if err := os.WriteFile(tmp, []byte("<html>replaced</html>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBundleFile(root, entries[0]); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("readBundleFile accepted replaced inode: err=%v", err)
+	}
+}
+
+// PR 2987 follow-up: selectPageEntries must fail if the requested page is
+// absent from the inventoried entries (vanished after initial Lstat).
+func TestSelectPageEntriesRejectsMissingPage(t *testing.T) {
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "other.html"), []byte("hi"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	entries, err := collectBundleEntries(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := selectPageEntries(root, "missing.html", entries, fileBundleMaxBytes); err == nil || !strings.Contains(err.Error(), "missing.html") {
+		t.Fatalf("selectPageEntries accepted missing page: err=%v", err)
+	}
+}

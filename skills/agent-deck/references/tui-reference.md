@@ -111,6 +111,7 @@ the setup wizard. It shows once; `Esc` skips it and it does not come back.
 | `f` / `F` | Quick fork / fork with options (Claude/OpenCode/Pi/Codex/Oh My Pi/Antigravity) (**rebindable**) |
 | `x` | Send output to another session (**rebindable**) |
 | `alt+l` | Hand a reference to another session: pick this one, move to the target, `Enter` (or `alt+l`) drops, `Esc` cancels. Types a one-line pointer to the picked session (title, id, path, status, `agent-deck session output <id> -q`) into the target's composer and never presses Enter. Group rows, the same session and remote sessions are refused in place; nothing moves (**rebindable**: `[hotkeys].session_ref`) |
+| `alt+c` | Chat with the selected remote session: its conversation, a status line (pending, held, uncertain, last sync, Offline) and a composer; `Enter` on the row still opens Terminal (**rebindable**: `[hotkeys].remote_chat`). See [Chat mode](#chat-mode-for-remote-sessions) |
 | `E` | Exec shell in sandbox container (**rebindable**) |
 | `H` | Open a shell in a local or remote session's worktree (or project directory), split pane / window (**rebindable**) |
 | `p` | Edit multi-repo paths (**rebindable**) |
@@ -125,6 +126,10 @@ On a running remote session, `H` opens the shell on that host and attaches using
 For remote group headers, `Enter`/`Tab` toggles collapse and `h`/Left collapses or moves to the parent. A remote host header shows `v1.15.0 ↑` after its count when the remote runs an older agent-deck than this controller (the version is asked once per hour per remote on the session poll); `u` on that header opens "Update remote <name> from v<old> to v<new>?" and runs the same verified deploy as `agent-deck remote update <name>`. A remote session whose parent (for example its conductor) is in the same remote group is shown one level under it, as local sub-sessions are; with the parent absent it is shown flat. Remote-session reorder keys move only within the current remote group (a child only among its parent's children); the order is saved on the viewing machine, while remote group headers remain name-sorted.
 
 Local parent rows with sub-sessions (for example a conductor and the sessions it spawned) carry a `▾N`/`▸N` child-fold badge after the row title. `Tab`/`l`/`→` toggles just that child list; `h`/`←` folds it shut, and on an already-folded parent continues to the window fold or the group collapse. Unfolding a parent also reopens its window rows, and a search jump or focus request to a hidden child unfolds its parent. Folded parents keep their own row, mirroring a collapsed group header, and the fold state persists per machine alongside the other view preferences. A remote parent row with children nested under it folds the same way, with the same badge in the classic list; on an already-folded remote parent `h`/`←` collapses its remote group. Remote folds are kept per remote, so the same session ID on two remotes folds independently, and a `session focus --remote` request to a hidden child unfolds its parent.
+
+### Chat mode for remote sessions
+
+`alt+c` on a remote session row opens Chat: the session's user and assistant messages, read from the owner host and cached under this profile, and a composer. Typing makes no remote call (the draft is saved locally); `Enter` writes the message to a local outbox and the TUI delivers it with `session send --queue` under an idempotency key, so a retry never queues it twice. Each message you wrote shows its state: `pending` (not sent yet), `claimed` (being sent), `sent`, `landed`, `held` (the remote refused it; `r` retries), `uncertain` or `failed`. `Tab` moves to your messages: `e` edits and `x` cancels one not sent yet, `r` retries a held one, `d` dismisses a finished or held one; `Esc` closes. While this TUI shows the same session in Terminal (attached, or in the embedded pane), unsent messages wait. A session whose harness Chat cannot read (anything but Claude, Codex and Pi) shows why, and `Enter` opens Terminal instead. On a remote whose agent-deck is too old, a banner says so: what you write waits in the outbox (still editable and cancellable) until the remote is updated, and `Enter` on an empty message opens Terminal. A message shows at most 12 lines. Chat syncs only while the TUI runs, and only for chats opened since it started. The cache keeps `[remote] chat_cache_rows` rows per chat (default 2000) and finished messages for `chat_retain_days` (default 7); `agent-deck remote clear-chat-cache <name> [session]` drops it.
 
 ### Copy & Text Selection
 
@@ -253,7 +258,7 @@ completion content are never rendered.
 
 **Fields (order: Name → Tool → Model → Reasoning effort → Path):**
 - Session name (optional: left empty, it is the folder name, made unique and cut to 50 characters; the empty field previews that exact name). With a worktree on, an empty name's branch is taken from that name
-- Command (claude/gemini/opencode/codex/kimi/custom) — the dialog remembers the last-used tool (persisted per profile, never written to config.toml; an explicit `default_tool` in config wins)
+- Command (claude/gemini/opencode/codex/kimi/devin/custom) — the dialog remembers the last-used tool (persisted per profile, never written to config.toml; an explicit `default_tool` in config wins)
 - Model ID (claude/codex/gemini/opencode/kimi): empty means the tool default; `↓` or `Space` opens the list of known IDs, or type any ID (CLI: `--model`)
 - Reasoning effort (claude/codex): `←`/`→` or `Space` cycles the levels (CLI: `--effort`)
 - Project path (required, supports `~/`)
@@ -401,6 +406,7 @@ Before the restart is armed (by the key or on its own) the TUI checks the file i
 | Cursor | 📝 | Blue |
 | Shell | 🐚 | Default |
 | Kimi Code | 🌙 | Purple |
+| Devin CLI | ◇ | Purple |
 
 ## Color Scheme (Tokyo Night)
 

@@ -36,6 +36,8 @@ on:
       - 'go.mod'
       - 'go.sum'
       - '.github/workflows/go-test.yml'
+      - '.github/workflows/fix-regression-gate.yml'
+      - '.github/workflows/flake-gate.yml'
       - 'scripts/ci-native-ssh.sh'
       - 'scripts/ci-shared-state-proof.sh'
       - 'scripts/ci-test-summary.py'
@@ -43,15 +45,29 @@ on:
       - 'tests/ci/ci-test-summary.test.sh'
       - 'tests/comms_matrix/**'
       - '.github/workflows/comms-matrix.yml'
+      - 'docs/comms-test-matrix.md'
       - 'sandbox/Dockerfile'
+      - '.github/scripts/apt-install.sh'
+      - 'tests/ci/apt-install.test.sh'
       - '.github/scripts/version-only-diff.sh'
       - 'tests/ci/version-only-diff.test.sh'
       - '.github/workflows/release.yml'
       - 'scripts/ci/release-test-reuse.sh'
       - 'tests/ci/release-test-reuse-version-only.test.sh'
+      # Any workflow, action definition or Dependabot change runs the workflow
+      # hardening tests in scripts/ (pinned actions, permissions blocks).
+      - '.github/workflows/**'
+      - '.github/actions/**'
+      - '**/action.yml'
+      - '**/action.yaml'
+      - '.github/dependabot.yml'
 
-# One in-flight run per PR (or per branch on push). Rapid follow-up pushes
-# cancel the stale run instead of stacking 20-minute jobs.
+# One in-flight run per PR: rapid follow-up pushes to a PR cancel the stale
+# run instead of stacking 20-minute jobs. A push to main is never cancelled:
+# its group is the run id, so a newer main push cannot supersede it. Before
+# this, back-to-back merges cancelled the earlier main run, and every job in
+# it (including "Required macOS native SSH acceptance") showed as cancelled,
+# which reads as a red main. tests/ci/go-test-concurrency.test.sh guards this.
 # Every job here builds or launches the agent-deck binary. Since v1.16.7 a
 # TUI or daemon installs a newer release on its own and restarts in place;
 # a release landing mid-run must never hijack a test (issue #2251). The
@@ -61,27 +77,24 @@ env:
   AGENTDECK_SKIP_UPDATE_CHECK: "1"
 
 concurrency:
-  group: go-test-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: go-test-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   comms-matrix:
-    # Advisory for the first week; promote only after clean real-PR runs.
-    # advisory: true keeps a failing rig leg from turning the whole Go tests
-    # run red; the leg reports a warning in its summary instead.
-    # Off the PR critical path (post-tag CI queue): on a PR the four rig
-    # legs run only when the rig itself changes (changes.outputs.comms);
-    # every Go push to main still runs them, and comms-matrix.yml runs
-    # nightly on its own schedule.
-    name: Comms matrix advisory
+    # Enforced Mode 5 (notify & inbox delivery) gate: runs on PRs that touch
+    # comms/inbox/notify/hook production paths or the comms matrix rig, on
+    # every Go push to main, and nightly via comms-matrix.yml's schedule.
+    # Unrelated PRs skip it (changes.outputs.comms == 'false').
+    name: Comms matrix
     needs: changes
     if: needs.changes.outputs.comms == 'true' && !inputs.shards_only
-    uses: ./.github/workflows/comms-matrix.yml
+    uses: ./.github/workflows/comms-matrix.yml # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go parses ./.github/workflows/ prefix
     with:
-      advisory: true
+      advisory: false
 
   # Docs-only PRs still need the required check to REPORT, but running the
   # full race suite for a README tweak is waste. Decide once here; the shards,
@@ -112,9 +125,10 @@ jobs:
       version_only: ${{ steps.versiononly.outputs.version_only }}
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Detect Go-relevant changes
         id: gochanges
         run: |
@@ -122,30 +136,38 @@ jobs:
             echo "go=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
-          if git diff --name-only "$base"...HEAD | grep -qE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$)'; then
+          # -z prints each name as-is: plain --name-only quotes and escapes
+          # names with non-ASCII bytes, a double quote or a backslash, and
+          # the anchored patterns below would not match them.
+          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^docs/comms-test-matrix\.md$|^sandbox/Dockerfile$|^\.github/scripts/apt-install\.sh$|^tests/ci/apt-install\.test\.sh$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
             echo "go=false" >> "$GITHUB_OUTPUT"
             echo "No Go-relevant changes; passing the gate without running the suite."
           fi
-      # The advisory comms matrix runs on a PR only when the rig changes.
-      # On push to main it follows the Go answer above.
-      - name: Detect comms rig changes
+      # Mode 5 (notify & inbox delivery) gate: run comms-matrix on PRs touching
+      # comms/inbox/notify/hook production paths or the rig itself. Unrelated
+      # PRs skip it; on push to main it follows the Go answer above.
+      - name: Detect comms and inbox changes
         id: commschanges
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "comms=${{ steps.gochanges.outputs.go }}" >> "$GITHUB_OUTPUT"; exit 0
           fi
           base="${{ github.event.pull_request.base.sha }}"
-          if git diff --name-only "$base"...HEAD | grep -qE '(^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$)'; then
+          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^docs/comms-test-matrix\.md$|^sandbox/Dockerfile$|^internal/comms/|^internal/session/(comms_|inbox|idle_exit_notify|notify_|unowned_inbox|recall_notify|transition_daemon|transition_notifier)|^cmd/agent-deck/(inbox_|notify_|conductor_notify_|remote_drain_|msg_|hook_handler)|^internal/core/session_stop_drain)'; then
             echo "comms=true" >> "$GITHUB_OUTPUT"
           else
             echo "comms=false" >> "$GITHUB_OUTPUT"
-            echo "Comms rig unchanged; the advisory comms matrix runs on main and nightly."
+            echo "Comms/inbox paths unchanged; skipping comms matrix on this PR."
           fi
       # The detector's own cases (a few throwaway git repos, under a second).
       # A broken detector fails this job, and with it the gate. This tests
       # the PR's copy of the script; the decision below uses the base's copy.
+      - name: Self-test the concurrency policy
+        run: bash tests/ci/go-test-concurrency.test.sh
+      - name: Self-test resilient apt installer
+        run: bash tests/ci/apt-install.test.sh
       - name: Self-test the version-only detector
         if: github.event_name == 'pull_request' && steps.gochanges.outputs.go == 'true'
         run: bash tests/ci/version-only-diff.test.sh
@@ -237,16 +259,17 @@ jobs:
             packages: PROOF
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # setup-go's own cache is off here: its single go.sum key is saved by
       # whichever Go job finishes first (govulncheck on main), so it never held
       # a -race test build, and every PR shard tried to save a copy of it.
       - name: Set up Go
         id: setup-go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -271,8 +294,7 @@ jobs:
       - name: Install tmux and zoxide
         timeout-minutes: 5
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+          bash .github/scripts/apt-install.sh tmux zoxide
           tmux -V
           zoxide --version
 
@@ -322,11 +344,11 @@ jobs:
         if: always() && matrix.shard.packages != 'PROOF'
         run: |
           bash tests/ci/ci-test-summary.test.sh
-          python3 scripts/ci-test-summary.py --json test-output.json --known-flaky tests/known-flaky.txt
+          python3 scripts/ci-test-summary.py --json test-output.json --known-flaky tests/known-flaky.txt --annotate
 
       - name: Upload gotestsum JSON
         if: always() && matrix.shard.packages != 'PROOF'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: go-test-output-${{ matrix.shard.name }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-output.json
@@ -346,13 +368,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
 
@@ -380,14 +402,14 @@ jobs:
 
   # The single required context the main ruleset names. It passes when the
   # diff is not Go-relevant, when a version-only release PR passed its
-  # version check, or when every Go shard passed. It fails (and never
-  # skips) otherwise, so a docs-only PR still reports. It also fails when
-  # the changes job itself did not succeed, so a broken detector never
-  # reads as "not Go-relevant". The comms matrix is advisory and
-  # deliberately does not feed this gate.
+  # version check, or when every Go shard passed (plus comms-matrix when
+  # comms/inbox/notify paths changed and shards_only is false). It fails (and
+  # never skips) otherwise, so a docs-only PR still reports. It also fails when
+  # the changes job itself did not succeed, so a broken detector never reads as
+  # "not Go-relevant".
   full-test-suite:
     name: Full test suite (PR gate)
-    needs: [changes, shard, version-only]
+    needs: [changes, shard, version-only, comms-matrix]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -396,6 +418,7 @@ jobs:
         run: |
           echo "changes: ${{ needs.changes.result }}"
           echo "go-relevant: ${{ needs.changes.outputs.go }}"
+          echo "comms-relevant: ${{ needs.changes.outputs.comms }} (${{ needs.comms-matrix.result }})"
           echo "version-only: ${{ needs.changes.outputs.version_only }} (${{ needs.version-only.result }})"
           echo "shards: ${{ needs.shard.result }}"
           if [ "${{ needs.changes.result }}" != "success" ]; then
@@ -409,6 +432,11 @@ jobs:
               echo "Version-only release PR on a green base; version check passed."; exit 0
             fi
             echo "Version-only release check failed or was cancelled."; exit 1
+          fi
+          if [ "${{ needs.changes.outputs.comms }}" = "true" ] && [ "${{ inputs.shards_only }}" != "true" ]; then
+            if [ "${{ needs.comms-matrix.result }}" != "success" ]; then
+              echo "Comms matrix failed or was cancelled."; exit 1
+            fi
           fi
           if [ "${{ needs.shard.result }}" = "success" ]; then
             echo "All shards passed."; exit 0
@@ -426,12 +454,12 @@ jobs:
       NATIVE_SSH_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout exact candidate
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.NATIVE_SSH_EXPECTED_SHA }}
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
       - name: Set native evidence path
@@ -440,15 +468,18 @@ jobs:
         run: |
           mkdir -p "$NATIVE_SSH_ARTIFACT_DIR"
           id | tee "$NATIVE_SSH_ARTIFACT_DIR/runner-user.txt"
-          sudo apt-get update -qq 2>&1 | tee "$NATIVE_SSH_ARTIFACT_DIR/apt-update.log"
-          sudo apt-get install -y --no-install-recommends openssh-server openssh-client tmux python3 2>&1 | tee "$NATIVE_SSH_ARTIFACT_DIR/apt-install.log"
+          bash .github/scripts/apt-install.sh \
+            --no-install-recommends \
+            --update-log "$NATIVE_SSH_ARTIFACT_DIR/apt-update.log" \
+            --install-log "$NATIVE_SSH_ARTIFACT_DIR/apt-install.log" \
+            openssh-server openssh-client tmux python3
           dpkg-query -W openssh-server openssh-client tmux python3 > "$NATIVE_SSH_ARTIFACT_DIR/packages.txt"
       - name: Require real native SSH execution
         timeout-minutes: 18
         run: bash scripts/ci-native-ssh.sh
       - name: Retain native SSH evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-ssh-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.NATIVE_SSH_ARTIFACT_DIR }}
@@ -465,12 +496,12 @@ jobs:
       NATIVE_SSH_EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout exact candidate
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ env.NATIVE_SSH_EXPECTED_SHA }}
           persist-credentials: false
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
       - name: Prepare disposable runner tools and evidence
@@ -489,7 +520,7 @@ jobs:
         run: bash scripts/ci-native-ssh.sh
       - name: Retain macOS native SSH evidence
         if: always()
-        uses: actions/upload-artifact@v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: native-ssh-macos-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.NATIVE_SSH_ARTIFACT_DIR }}

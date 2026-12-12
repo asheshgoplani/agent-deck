@@ -384,20 +384,6 @@ func humanLineTier(line string) (tier, text string) {
 	return "", ""
 }
 
-// TierFilter applies the human tier rules to one conductor reply (a heartbeat
-// or any other turn the bridge reads). Urgent lines are returned in sendNow,
-// subject to the retire rule: forwarded on cycles 1..N-1, replaced once on
-// cycle N ([conductor] need_retire_cycles, default 3) by "STILL BLOCKED (N
-// cycles, no reply): <line>", then dropped; a line absent from a reply resets
-// its count. Counts persist in <conductor>.need.json, so a bridge restart
-// does not re-alert. Info lines are queued to the outbox (queued counts new
-// records; a repeat within 24 h is deduplicated). A [STATUS]-only reply sends
-// and queues nothing. An empty reply (the bridge asking only whether the
-// digest is due) leaves the retire counts untouched.
-func TierFilter(conductor, reply string, now time.Time) (sendNow []string, queued int, err error) {
-	return TierFilterReply(conductor, "", reply, now)
-}
-
 // TierFilterReply is TierFilter for a caller that delivers the result
 // itself (the bridge). With a non-empty replyID the computed counts stay
 // pending until AckTierFilterReply(replyID) confirms the platform accepted

@@ -10,19 +10,30 @@
 # so a retry is an informed decision rather than a blind re-push. Remove an
 # entry as soon as the flake is fixed.
 
-# #2800: TempDir cleanup "directory not empty" (a writer outlived the test).
-# Fixed in the same PR; remove both entries after 7 green days.
+# 2026-10-19 #2800: TempDir cleanup "directory not empty" (a writer outlived the test).
+# Fixed in #2803; remove both entries after 7 green days.
 internal/tuitest TestIdleTUICPUBudget
 internal/session TestEnsureClaudeConfigDirEnv_SetsHostSideEnv
 
-# #2893 sibling: failed once under load with no log kept; the #2893 fix (trust prompt
+# 2026-10-24 #2893 sibling (#2894): failed once under load with no log kept; the #2893 fix (trust prompt
 # re-sample) does not touch its path. Remove after 7 green days or a captured failure.
 cmd/agent-deck TestSwitchSettle_FakeClaudePane_DecoyAboveLiveMenuUntouched
 
-# Disclosed flake in the v1.16.37 and v1.16.38 release gates. The test reads the
+# 2026-11-15 #3148: Disclosed flake in the v1.16.37 and v1.16.38 release gates. The test reads the
 # process-wide tmux.SubprocessStarts() counter, so any tmux command that completes in
 # the same test binary during the pass (a goroutine left over from an earlier test)
 # counts against its "at most 2" budget. Label only; the real fix is to scope the
 # counter to the pass (its siblings in dead_row_probe_test.go read it the same way).
 # Remove when that lands.
 internal/session TestStatusUpdatePass_DeadRowsStartNoTmuxPerRow
+
+# #3542 (2026-12-12, run 48902901830 attempt 1): procowner prober tests failed on
+# main and went green on rerun with no fix; the package timeout in the same run
+# (TestLinuxProber_CommandsTimesOutOnBlockedCmdline hung for 20 m) is the same
+# cause. Label only; remove when the root-cause fix for #3542 lands.
+internal/procowner TestLinuxProber_CommandsSkipsCmdlineForUninterruptible
+internal/procowner TestLinuxProber_CommandsTimesOutOnBlockedCmdline
+
+# #3543 (2026-12-12, run 48902901830 attempt 1): failed once on main, green on
+# rerun with no fix. Label only; remove when the root-cause fix for #3543 lands.
+internal/telemetry TestInstallTickCancellationPreservesNonce

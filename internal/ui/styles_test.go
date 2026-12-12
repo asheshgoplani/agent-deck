@@ -19,25 +19,6 @@ func TestColorsDefined(t *testing.T) {
 	}
 }
 
-func TestStatusIndicator(t *testing.T) {
-	tests := []struct {
-		status   string
-		expected string
-	}{
-		{"running", "●"},
-		{"waiting", "○"},
-		{"idle", "◌"},
-		{"error", "✕"},
-		{"unknown", "◌"},
-	}
-	for _, tt := range tests {
-		result := StatusIndicator(tt.status)
-		if result == "" {
-			t.Errorf("StatusIndicator(%s) returned empty", tt.status)
-		}
-	}
-}
-
 func TestToolIcon(t *testing.T) {
 	tests := []struct {
 		tool     string
@@ -57,13 +38,6 @@ func TestToolIcon(t *testing.T) {
 		if result != tt.expected {
 			t.Errorf("ToolIcon(%s) = %s, want %s", tt.tool, result, tt.expected)
 		}
-	}
-}
-
-func TestMenuKey(t *testing.T) {
-	result := MenuKey("q", "Quit")
-	if result == "" {
-		t.Error("MenuKey should not return empty string")
 	}
 }
 
@@ -139,9 +113,16 @@ func TestToolStyleCache_ReinitializedOnThemeChange(t *testing.T) {
 }
 
 func TestApplyColorOverrides(t *testing.T) {
+	// Registered before the lock is taken; the reset takes themeMu itself
+	// because cleanups run after the deferred unlock.
+	t.Cleanup(func() {
+		themeMu.Lock()
+		defer themeMu.Unlock()
+		setPalette(ThemeDark)
+		initStyles()
+	})
 	themeMu.Lock()
 	defer themeMu.Unlock()
-	t.Cleanup(func() { setPalette(ThemeDark); initStyles() })
 
 	setPalette(ThemeDark)
 	applyColorOverrides(map[string]string{

@@ -9,6 +9,7 @@ go.sum              @asheshgoplani
 .github/            @asheshgoplani
 .github/workflows/  @asheshgoplani
 scripts/check-fix-has-test/ @asheshgoplani
+scripts/check-flake-gate/ @asheshgoplani
 .golangci.yml       @asheshgoplani
 SECURITY.md         @asheshgoplani
 CODEOWNERS          @asheshgoplani

@@ -1,0 +1,11 @@
+on: push
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@1111111111111111111111111111111111111111 # v7
+      - uses: Actions/Checkout@2222222222222222222222222222222222222222 # v7
+      - uses: actions/setup-go@3333333333333333333333333333333333333333 # v6
+      - uses: actions/setup-go@3333333333333333333333333333333333333333 # v6

@@ -213,7 +213,7 @@ func TestTmuxQuote_HandlesEmbeddedSingleQuotes(t *testing.T) {
 	}{
 		{"", `''`},
 		{"abc", `'abc'`},
-		{"it's", `'it'\''s'`},
+		{"it's", `'it'"'"'s'`},
 		{`$( foo )`, `'$( foo )'`},
 		{`"hi"`, `'"hi"'`},
 	}

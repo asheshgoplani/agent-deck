@@ -226,12 +226,6 @@ func sandboxSocketName(sshConfig string) string {
 	return "/sb-" + hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-// PreferredDir is the per-user directory path without creating or checking
-// it, for tooling that only needs to inspect it.
-func PreferredDir() string {
-	return defaultResolver.preferred()
-}
-
 // OwnedByCurrentUser reports whether dir is a real directory (not a symlink)
 // owned by the current user. Used to decide whether the legacy shared
 // directory may be swept.

@@ -23,10 +23,11 @@ One idempotent run, usually from a timer every 10 minutes:
    This step always runs, so every snapshot answers "is anything unsafe";
    it creates `trace.db` (mode 0600 from the start) when it does not exist
    yet.
-2. Scans the transcript of every live (not archived) local Claude or Codex
-   session for PR/issue/review links and error kinds, incrementally and
-   read-only ([session links](obs-session-links.md)). Transcript paths come
-   from the stored session ids, without pane access. The scan picks the
+2. Scans the transcript of every live (not archived) local Claude, Codex,
+   Gemini, Pi or OpenCode session for PR/issue/review links and
+   error kinds, incrementally and read-only
+   ([session links](obs-session-links.md)). Transcript paths come from the
+   stored session ids, without pane access. The scan picks the
    sessions with a supported transcript first; with none it is skipped and
    does not open `trace.db`.
 3. Runs the retention prune (the `[observability]` keys) over `state.db` and

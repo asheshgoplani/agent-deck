@@ -24,8 +24,8 @@ type lineFunc func(line []byte, off, n int64) error
 // (ErrBudget; parsedTo is still valid). Over-long lines are consumed whole,
 // counted on sink and never decoded, so one pathological record cannot
 // grow the resident set. Claude, Codex and Pi share it.
-func scanJSONL(ctx context.Context, path string, from, stop int64, sink Sink, b *Budget, fn lineFunc) (int64, error) {
-	f, err := fsOpen(path)
+func scanJSONL(ctx context.Context, path, confine string, from, stop int64, sink Sink, b *Budget, fn lineFunc) (int64, error) {
+	f, err := fsOpenIn(path, confine)
 	if err != nil {
 		return from, err
 	}
@@ -47,7 +47,10 @@ func scanJSONL(ctx context.Context, path string, from, stop int64, sink Sink, b 
 				return off, ErrBudget
 			}
 		}
-		line, n, complete, tooLong, err := readLine(br, &scratch)
+		line, n, complete, tooLong, err := readLine(br, &scratch, b.recordStop)
+		if errors.Is(err, ErrBudget) {
+			return off, ErrBudget // a record budget ran out inside this record
+		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			return off, err
 		}
@@ -72,12 +75,17 @@ func scanJSONL(ctx context.Context, path string, from, stop int64, sink Sink, b 
 
 // readLine returns the next newline-terminated line. complete is false at a
 // torn tail (no trailing newline); tooLong lines are consumed but not
-// returned. n is the number of bytes consumed either way.
-func readLine(br *bufio.Reader, scratch *[]byte) (line []byte, n int, complete, tooLong bool, err error) {
+// returned. n is the number of bytes consumed either way. stop, checked
+// after every buffered chunk, ends the read with ErrBudget (a record
+// budget, see NewRecordBudget).
+func readLine(br *bufio.Reader, scratch *[]byte, stop func(n int) bool) (line []byte, n int, complete, tooLong bool, err error) {
 	*scratch = (*scratch)[:0]
 	for {
 		chunk, err := br.ReadSlice('\n')
 		n += len(chunk)
+		if err != nil && stop(n) {
+			return nil, n, false, tooLong, ErrBudget
+		}
 		switch {
 		case err == nil:
 			if tooLong || len(*scratch)+len(chunk) > MaxLineBytes {
@@ -177,6 +185,7 @@ func fileRef(harness string, r Root, path string, info os.FileInfo) SourceRef {
 		Size:          info.Size(),
 		MtimeNS:       info.ModTime().UnixNano(),
 		RetentionDays: r.RetentionDays,
+		Confine:       r.Confine,
 	}
 }
 
@@ -405,7 +414,7 @@ func (e *emitter) fail(err error) {
 // scan runs one JSONL pass over the source (see scanJSONL), handing each
 // record to line, and flushes the unmatched calls at the end.
 func (e *emitter) scan(ctx context.Context, from, stop int64, b *Budget, line func(line []byte, off, n int64)) (int64, error) {
-	off, err := scanJSONL(ctx, e.src.Path, from, stop, e.sink, b, func(l []byte, off, n int64) error {
+	off, err := scanJSONL(ctx, e.src.Path, e.src.Confine, from, stop, e.sink, b, func(l []byte, off, n int64) error {
 		line(l, off, n)
 		return e.err
 	})

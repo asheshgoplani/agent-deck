@@ -81,6 +81,51 @@ OUT3="$TMP/green.md"
 GITHUB_STEP_SUMMARY="$OUT3" python3 "$SUMMARY" --json "$TMP/green.json" --go-mod "$TMP/go.mod"
 check "green summary" 'No failing tests' "$OUT3"
 
+# Mode 1: recovered tests are classified as known vs unlisted, --annotate emits
+# a GitHub warning for unlisted flakes, and --fail-on-unlisted-recovered exits 1.
+cat > "$TMP/recovered.json" <<JSON
+{"Action":"fail","Package":"$M/internal/a","Test":"TestFlaky"}
+{"Action":"pass","Package":"$M/internal/a","Test":"TestFlaky"}
+{"Action":"fail","Package":"$M/internal/b","Test":"TestNewFlake"}
+{"Action":"pass","Package":"$M/internal/b","Test":"TestNewFlake"}
+JSON
+OUT4="$TMP/recovered.md"
+ANN="$TMP/annotate.out"
+GITHUB_STEP_SUMMARY="$OUT4" python3 "$SUMMARY" --json "$TMP/recovered.json" \
+  --known-flaky "$TMP/known-flaky.txt" --go-mod "$TMP/go.mod" --annotate > "$ANN"
+check "recovered known flake labelled" '`./internal/a` `TestFlaky` (known flake)' "$OUT4"
+check "recovered unlisted flake labelled" '`./internal/b` `TestNewFlake` (unlisted flake)' "$OUT4"
+check "annotate emits warning for unlisted flake" '::warning title=Unlisted flaky test::./internal/b TestNewFlake' "$ANN"
+check_absent "annotate skips already-known flake" 'TestFlaky' "$ANN"
+
+set +e
+GITHUB_STEP_SUMMARY="$TMP/fail.md" python3 "$SUMMARY" --json "$TMP/recovered.json" \
+  --known-flaky "$TMP/known-flaky.txt" --go-mod "$TMP/go.mod" --fail-on-unlisted-recovered >/dev/null 2>&1
+rc_unlisted=$?
+set -e
+if [ "$rc_unlisted" -eq 1 ]; then
+  echo "ok   fail-on-unlisted-recovered exits 1 for unlisted flake"
+else
+  echo "FAIL fail-on-unlisted-recovered exited $rc_unlisted, want 1"
+  ERRORS=$((ERRORS + 1))
+fi
+
+cat > "$TMP/recovered_known_only.json" <<JSON
+{"Action":"fail","Package":"$M/internal/a","Test":"TestFlaky"}
+{"Action":"pass","Package":"$M/internal/a","Test":"TestFlaky"}
+JSON
+set +e
+GITHUB_STEP_SUMMARY="$TMP/pass_known.md" python3 "$SUMMARY" --json "$TMP/recovered_known_only.json" \
+  --known-flaky "$TMP/known-flaky.txt" --go-mod "$TMP/go.mod" --fail-on-unlisted-recovered >/dev/null 2>&1
+rc_known=$?
+set -e
+if [ "$rc_known" -eq 0 ]; then
+  echo "ok   fail-on-unlisted-recovered exits 0 when all recovered flakes are known"
+else
+  echo "FAIL fail-on-unlisted-recovered exited $rc_known on known-only flake, want 0"
+  ERRORS=$((ERRORS + 1))
+fi
+
 if [ "$ERRORS" -ne 0 ]; then
   echo "$ERRORS check(s) failed"; cat "$OUT"; exit 1
 fi

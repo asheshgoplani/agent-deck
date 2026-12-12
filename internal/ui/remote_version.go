@@ -270,22 +270,6 @@ func remoteStatsUnknownLine(state session.RemoteVersionState, controller string)
 	return "stats unknown (remote does not report stats)"
 }
 
-// remoteStatsPreviewLines renders the stats block below the version line:
-// sessions by status and running harnesses (both derived from the sessions
-// this poll already fetched — no extra round trip), then the remote host's
-// own load/memory/disk and the last poll's latency, or one line saying the
-// stats are unknown when the remote never answered (or cannot: an older
-// agent-deck without `system stats`).
-func remoteStatsPreviewLines(sessions []session.RemoteSessionInfo, result remoteHostStatsResult, hasResult bool, state session.RemoteVersionState, controller string) []string {
-	lines := []string{remoteSessionStatusLine(sessions), remoteHarnessLine(sessions)}
-	if !hasResult || !result.Stats.Ok {
-		return append(lines, remoteStatsUnknownLine(state, controller))
-	}
-	lines = append(lines, remoteHostLoadLine(result.Stats, state, controller))
-	lines = append(lines, fmt.Sprintf("Last poll %s · %s", formatPollLatency(result.Latency), remoteStatsPolledLabel(result.FetchedAt)))
-	return lines
-}
-
 // remoteStatsPolledLabel is the "last poll" relative time; a zero FetchedAt
 // (no poll has landed yet) reads "never" rather than a huge duration.
 func remoteStatsPolledLabel(fetchedAt time.Time) string {
@@ -354,16 +338,8 @@ func remoteHarnessLine(sessions []session.RemoteSessionInfo) string {
 	return "Harnesses  " + strings.Join(parts, " · ")
 }
 
-// remoteHostLoadLine renders the remote host's CPU/memory/disk the same
-// shape as the controller's own header for this Mac, e.g.
-// "28% · 38.2G/48.0G · 715G/926G". A stat the remote could not collect
-// (wrong platform, missing /proc) is simply left out.
-func remoteHostLoadLine(stats session.RemoteHostStats, state session.RemoteVersionState, controller string) string {
-	return remoteHostLoadLineFiltered(stats, []string{session.PreviewFieldLoad, session.PreviewFieldMemory, session.PreviewFieldDisk}, state, controller)
-}
-
-// remoteHostLoadLineFiltered is remoteHostLoadLine restricted to the given
-// subset of {load, memory, disk} fields, in the order given — used when
+// remoteHostLoadLineFiltered is the remote host load/memory/disk line
+// restricted to the given subset of {load, memory, disk} fields, in the order given — used when
 // [ui.remote_preview].fields (or [ui.header].fields) asks for only some of
 // the three host-stats sub-fields.
 func remoteHostLoadLineFiltered(stats session.RemoteHostStats, fields []string, state session.RemoteVersionState, controller string) string {

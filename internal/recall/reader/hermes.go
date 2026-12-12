@@ -55,7 +55,7 @@ func (Hermes) Discover(ctx context.Context, roots []Root, emit func(SourceRef) e
 		if _, err := fsStat(dbPath); err != nil {
 			continue
 		}
-		db, err := openHermes(dbPath)
+		db, err := openHermes(dbPath, r.Confine)
 		if err != nil {
 			continue
 		}
@@ -72,6 +72,7 @@ func (Hermes) Discover(ctx context.Context, roots []Root, emit func(SourceRef) e
 				MtimeNS:  int64(lastTS * 1e9),
 				NativeID: id,
 				Aux:      dbPath,
+				Confine:  r.Confine,
 			})
 		})
 		db.Close()
@@ -82,17 +83,10 @@ func (Hermes) Discover(ctx context.Context, roots []Root, emit func(SourceRef) e
 	return nil
 }
 
-func openHermes(dbPath string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	if err := db.Ping(); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
+// openHermes opens state.db read-only without creating its sidecars
+// (openSQLiteReadOnly).
+func openHermes(dbPath, confine string) (*sql.DB, error) {
+	return openSQLiteReadOnly(dbPath, confine)
 }
 
 func hermesSessions(ctx context.Context, db *sql.DB, fn func(id string, lastMsg int64, lastTS float64) error) error {
@@ -125,7 +119,7 @@ func (Hermes) Ingest(ctx context.Context, src SourceRef, from int64, sink Sink, 
 	if id == "" {
 		id = src.NativeID
 	}
-	db, err := openHermes(dbPath)
+	db, err := openHermes(dbPath, src.Confine)
 	if err != nil {
 		return from, err
 	}

@@ -127,7 +127,7 @@ func newStreamServer(t *testing.T, f *timelineFixture) *httptest.Server {
 // The stream sends the rows appended after the cursor as row frames, each
 // event named after its frame and carrying the frame's cursor as its id.
 func TestSessionTimelineStream_RowFramesAfterCursor(t *testing.T) {
-	for _, harness := range []string{"claude", "codex", "pi"} {
+	for _, harness := range []string{"claude", "codex", "pi", "devin"} {
 		t.Run(harness, func(t *testing.T) {
 			f := newTimelineFixture(t, harness, true)
 			f.appendTurns(t, 0, 1)

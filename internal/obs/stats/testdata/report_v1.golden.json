@@ -571,8 +571,8 @@
       "tokens": "transcript",
       "cost": "transcript",
       "working_on": "sse",
-      "links": "none",
-      "errors": "none",
+      "links": "transcript",
+      "errors": "transcript",
       "sessions": 0
     },
     {
@@ -590,8 +590,8 @@
       "harness": "kimi",
       "status": "exact",
       "transitions": "exact",
-      "tokens": "none",
-      "cost": "none",
+      "tokens": "transcript",
+      "cost": "transcript",
       "working_on": "exact",
       "links": "none",
       "errors": "none",
@@ -610,6 +610,17 @@
     },
     {
       "harness": "copilot",
+      "status": "pane",
+      "transitions": "pane",
+      "tokens": "none",
+      "cost": "none",
+      "working_on": "pane",
+      "links": "none",
+      "errors": "none",
+      "sessions": 0
+    },
+    {
+      "harness": "devin",
       "status": "pane",
       "transitions": "pane",
       "tokens": "none",
