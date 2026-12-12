@@ -70,6 +70,9 @@ func (s *Session) GetStatus() (string, error) {
 		slog.String("session", s.TmuxName()))
 	defer finish()
 
+	// Taken before any early return so a pending capture only ever applies to the next poll.
+	captureDue := s.statusCaptureDue.Swap(false)
+
 	shortName := s.DisplayName
 	if len(shortName) > 12 {
 		shortName = shortName[:12]
@@ -170,11 +173,17 @@ func (s *Session) GetStatus() (string, error) {
 		}
 	}
 
+	capture := s.CapturePane
+	if captureDue {
+		// A capture that read the pane before the send can still publish its frame to the cache, so ask tmux directly.
+		capture = s.CapturePaneFresh
+	}
+
 	// Get current activity timestamp (fast: ~4ms)
 	currentTS, err := s.GetWindowActivity()
 	if err != nil {
 		// Fallback to content-hash based detection
-		return s.getStatusFallback()
+		return s.getStatusFallback(capture)
 	}
 
 	s.mu.Lock()
@@ -182,7 +191,7 @@ func (s *Session) GetStatus() (string, error) {
 
 	// Skip expensive busy indicator check if no activity change and not in active state
 	// This is the key optimization: only call CapturePane() when activity detected
-	needsBusyCheck := false
+	needsBusyCheck := captureDue
 	if s.stateTracker != nil {
 		// Check busy indicator if:
 		// Check busy indicator if:
@@ -201,7 +210,7 @@ func (s *Session) GetStatus() (string, error) {
 	if needsBusyCheck {
 		// Release lock for slow CapturePane operation
 		s.mu.Unlock()
-		rawContent, err := s.CapturePane()
+		rawContent, err := capture()
 		s.mu.Lock()
 
 		// Strip ANSI escape sequences for pattern matching.
@@ -437,7 +446,7 @@ func (s *Session) GetStatus() (string, error) {
 			if s.stateTracker.activityChangeCount >= 2 {
 				// Gate the spike: confirm with content check before setting GREEN
 				s.mu.Unlock()
-				content, captureErr := s.CapturePane()
+				content, captureErr := capture()
 				s.mu.Lock()
 				if captureErr == nil {
 					content = s.prepareFrame(StripANSI(content))
@@ -658,7 +667,7 @@ func (s *Session) GetStatus() (string, error) {
 
 // getStatusFallback uses content-hash based detection as fallback
 // when activity timestamp detection fails
-func (s *Session) getStatusFallback() (string, error) {
+func (s *Session) getStatusFallback(capture func() (string, error)) (string, error) {
 	// Once-per-session WARN landmark; closes logging-review G8.
 	s.recordHashFallbackUsed()
 
@@ -667,7 +676,7 @@ func (s *Session) getStatusFallback() (string, error) {
 		shortName = shortName[:12]
 	}
 
-	rawContent, err := s.CapturePane()
+	rawContent, err := capture()
 	if err != nil {
 		if errors.Is(err, ErrCaptureTimeout) {
 			// Timeout: preserve previous state instead of going inactive
@@ -1498,7 +1507,7 @@ func (s *Session) substateDetailLocked(content string) string {
 // behavior stays byte-stable. Returns SubstateNone on a dead/absent pane, a
 // non-claude tool; a capture failure retains the previous substate.
 func (s *Session) GetSubstate() Substate {
-	sub, _, _ := s.getSubstate()
+	sub, _, _, _ := s.getSubstate()
 	return sub
 }
 
@@ -1506,14 +1515,35 @@ func (s *Session) GetSubstate() Substate {
 // same successful capture. A failed read is unknown, not cached evidence that
 // can promote a newly waiting session back to running.
 func (s *Session) GetSubstateWithLiveSpinner() (Substate, bool) {
-	sub, liveSpinner, err := s.getSubstate()
-	if err != nil {
-		return SubstateNone, false
-	}
-	return sub, liveSpinner
+	ev := s.GetSubstateEvidence()
+	return ev.Substate, ev.LiveSpinner
 }
 
-func (s *Session) getSubstate() (Substate, bool, error) {
+// SubstateEvidence is what one pane capture tells the substate accessors.
+type SubstateEvidence struct {
+	Substate    Substate
+	LiveSpinner bool
+	// CodexAtComposer: a codex pane at its bare composer
+	// (CodexPaneAtComposer). CodexRaw is that capture with ANSI intact, for
+	// the composer-draft check; "" otherwise.
+	CodexAtComposer bool
+	CodexRaw        string
+}
+
+// GetSubstateEvidence is GetSubstateWithLiveSpinner plus the codex composer
+// evidence from the same capture. A failed read reports SubstateNone and no
+// evidence of any kind.
+func (s *Session) GetSubstateEvidence() SubstateEvidence {
+	sub, liveSpinner, raw, err := s.getSubstate()
+	if err != nil {
+		return SubstateEvidence{}
+	}
+	return SubstateEvidence{Substate: sub, LiveSpinner: liveSpinner, CodexAtComposer: raw != "", CodexRaw: raw}
+}
+
+// getSubstate returns the substate, the live-spinner cue and, for a codex
+// pane at its bare composer, the raw capture ("" otherwise).
+func (s *Session) getSubstate() (Substate, bool, string, error) {
 	if !s.Exists() || s.IsPaneDead() {
 		// A dead/absent pane has no live substate; clear the cached value so a
 		// stale auth/model-unavailable glyph does not linger on a stopped
@@ -1523,14 +1553,14 @@ func (s *Session) getSubstate() (Substate, bool, error) {
 		s.lastSubstateDetail = ""
 		s.lastSubstateAt = time.Now()
 		s.mu.Unlock()
-		return SubstateNone, false, nil
+		return SubstateNone, false, "", nil
 	}
 	rawContent, err := s.CapturePane()
 	if err != nil {
 		s.mu.Lock()
 		cached := s.lastSubstate
 		s.mu.Unlock()
-		return cached, false, err
+		return cached, false, "", err
 	}
 	// Hold s.mu across classifySubstate: it mutates the shared
 	// cachedPromptDetector, which GetStatus also touches under the same lock.
@@ -1538,8 +1568,12 @@ func (s *Session) getSubstate() (Substate, bool, error) {
 	content := s.prepareFrame(StripANSI(rawContent))
 	sub := s.classifyFrameLocked(content)
 	liveSpinner := s.isClaudeTool() && hasClaudeLiveSpinner(content)
+	codexRaw := ""
+	if s.cachedPromptDetectorTool == "codex" && sub == SubstateNone && CodexPaneAtComposer(content) {
+		codexRaw = rawContent
+	}
 	s.mu.Unlock()
-	return sub, liveSpinner, nil
+	return sub, liveSpinner, codexRaw, nil
 }
 
 // classifyFrameLocked records everything a captured (ANSI-stripped) pane
@@ -1691,12 +1725,6 @@ func lastNLines(content string, n int) []string {
 var (
 	// Matches Claude Code status line: "(45s · 1234 tokens · ctrl+c to interrupt)" and "(35s · ↑ 673 tokens)"
 	dynamicStatusPattern = regexp.MustCompile(`\([^)]*\d+s\s*·[^)]*(?:tokens|↑|↓)[^)]*\)`)
-
-	// Claude Code 2.1.25+ active spinner: symbol + unicode ellipsis (U+2026)
-	// Matches: "✳ Gusting…", "✻ Adding mcp-proxy subcommand…" (single or multi-word)
-	// Does NOT match done state: "✻ Worked for 54s" (no ellipsis)
-	// Anchored to line start to prevent mid-line · in welcome banner from false-positiving
-	claudeSpinnerActivePattern = regexp.MustCompile(`(?m)^[·✳✽✶✻✢]\s*.+…`)
 
 	// Matches whimsical thinking words with timing info (e.g., "⠋ Flibbertigibbeting... (25s · 340 tokens)")
 	// Requires spinner prefix to avoid matching normal English words like "processing" or "computing"

@@ -126,16 +126,6 @@ func claudeSessionNameAndCwdIn(claudeDir, sessionID string) (name, cwd string) {
 	return strings.TrimSpace(meta.Name), cwd
 }
 
-// ClaudeSessionName resolves the user's ~/.claude and returns the Claude
-// session name for sessionID. Empty string on any error or no match.
-func ClaudeSessionName(sessionID string) string {
-	dir, err := sandboxguard.HomeJoin("Claude config dir (~/.claude)", ".claude")
-	if err != nil {
-		return ""
-	}
-	return ClaudeSessionNameIn(dir, sessionID)
-}
-
 // ClaudeSessionNameAndCwd resolves the user's ~/.claude and returns the Claude
 // session name for sessionID together with the cwd of the record it came from.
 func ClaudeSessionNameAndCwd(sessionID string) (name, cwd string) {
@@ -155,26 +145,6 @@ func ClaudeSessionNameAndCwd(sessionID string) (name, cwd string) {
 // field-by-field mirror that can silently drift out of sync. See
 // internal/send/claudesocket.go for the transport that consumes it.
 type ClaudeSessionRecord = send.ClaudeSocketRecord
-
-// ClaudeSessionRecordIn scans claudeDir/sessions/*.json and returns the
-// freshest record whose sessionId matches sessionID. ok is false when
-// there's no match or the sessions dir is unreadable — the selector, not
-// this reader, decides what to do about a record with an empty
-// MessagingSocketPath or a PeerProtocol below the minimum.
-func ClaudeSessionRecordIn(claudeDir, sessionID string) (ClaudeSessionRecord, bool) {
-	meta, ok := freshestClaudeSessionMetaIn(claudeDir, sessionID)
-	if !ok {
-		return ClaudeSessionRecord{}, false
-	}
-	return ClaudeSessionRecord{
-		Pid:                 meta.Pid,
-		SessionID:           meta.SessionID,
-		ProcStart:           meta.ProcStart,
-		ProcStartFt:         meta.ProcStartFt,
-		PeerProtocol:        meta.PeerProtocol,
-		MessagingSocketPath: meta.MessagingSocketPath,
-	}, true
-}
 
 // ClaudeSessionRecordsIn scans claudeDir/sessions/*.json and returns EVERY
 // record whose sessionId matches sessionID, in no particular order — the
@@ -235,16 +205,6 @@ func ClaudeConfigDirForSend(inst *Instance) string {
 		return ""
 	}
 	return inst.applyWorkerScratchOverride(GetClaudeConfigDirForInstance(inst))
-}
-
-// ClaudeSessionRecordFor resolves the user's ~/.claude and returns the
-// Claude session record for sessionID. Mirrors ClaudeSessionName.
-func ClaudeSessionRecordFor(sessionID string) (ClaudeSessionRecord, bool) {
-	dir, err := sandboxguard.HomeJoin("Claude config dir (~/.claude)", ".claude")
-	if err != nil {
-		return ClaudeSessionRecord{}, false
-	}
-	return ClaudeSessionRecordIn(dir, sessionID)
 }
 
 // ResolveTitleFromClaude is the pure decision half of ReconcileTitleFromClaude:

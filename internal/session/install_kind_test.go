@@ -99,20 +99,6 @@ func TestInstallKind_FirstConfigSaveRecordsNew(t *testing.T) {
 	}
 }
 
-// Same for CreateExampleConfig.
-func TestInstallKind_ExampleConfigRecordsNew(t *testing.T) {
-	home := installKindHome(t)
-	if err := CreateExampleConfig(); err != nil {
-		t.Fatalf("CreateExampleConfig: %v", err)
-	}
-	if got := installMarker(t, home); got != InstallKindNew {
-		t.Fatalf("marker after example config = %q, want %q", got, InstallKindNew)
-	}
-	if got := InstallKind(); got != InstallKindNew {
-		t.Fatalf("InstallKind() = %q, want new", got)
-	}
-}
-
 // A CLI-first new user's first command creates a state.db; that records new.
 func TestInstallKind_FirstStateDBRecordsNew(t *testing.T) {
 	home := installKindHome(t)

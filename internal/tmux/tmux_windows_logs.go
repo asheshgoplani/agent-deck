@@ -554,17 +554,6 @@ func globalEnvironmentValue(socket, key string) (string, error) {
 	return "", nil
 }
 
-// GetActiveSession returns the session name the user is currently attached to.
-// Returns empty string and error if not attached to any session.
-func GetActiveSession() (string, error) {
-	// Bounded — see tmuxPollTimeout.
-	out, err := runBoundedOutput(DefaultSocketName(), "display-message", "-p", "#{client_session}")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
 // ═══════════════════════════════════════════════════════════════════════════
 
 // DiscoverAllTmuxSessions returns all tmux sessions (including non-Agent Deck ones)

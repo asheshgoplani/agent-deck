@@ -88,7 +88,7 @@ func (h *Home) stackedPreviewTopY() int {
 	if h.debugMode {
 		debugBarHeight = 1
 	}
-	contentHeight := h.height - 1 - helpBarHeight - updateBannerHeight - maintenanceBannerHeight - sandboxStatusHeight - filterBarHeight - debugBarHeight - h.promptInputDialog.ReservedHeight() - h.hintBarHeight()
+	contentHeight := h.height - 1 - helpBarHeight - updateBannerHeight - maintenanceBannerHeight - sandboxStatusHeight - filterBarHeight - debugBarHeight - h.promptInputDialog.ReservedHeight() - h.hintBarHeight() - h.webAccessHeight()
 	listHeight := h.stackedListHeight(contentHeight)
 	// content top + full list block (title + body) + the 1-row separator.
 	return h.contentChromeTop() + listHeight + 1
@@ -634,6 +634,9 @@ func (h *Home) renderFrame() string {
 	if h.todosPanel.IsVisible() {
 		return h.todosPanel.View()
 	}
+	if h.remoteChatView.IsVisible() {
+		return h.remoteChatView.View()
+	}
 	if h.agentsPanel.IsVisible() {
 		return h.agentsPanel.View()
 	}
@@ -1023,6 +1026,7 @@ func (h *Home) renderFrame() string {
 	if h.err != nil && !h.sessionRefToastActive() {
 		footerErrorHeight = 1
 	}
+	footerErrorHeight += h.webAccessHeight()
 	// Height breakdown: -1 header, -filterBarHeight filter, -updateBannerHeight banner, -maintenanceBannerHeight maintenance, -helpBarHeight help, -debugBarHeight debug, -footerErrorHeight error
 	contentHeight := h.height - 1 - helpBarHeight - updateBannerHeight - maintenanceBannerHeight - sandboxStatusHeight - filterBarHeight - debugBarHeight - h.promptInputDialog.ReservedHeight() - h.hintBarHeight() - footerErrorHeight
 
@@ -1105,6 +1109,12 @@ func (h *Home) renderFrame() string {
 		}
 		b.WriteString("\n")
 		b.WriteString(errMsg)
+	}
+
+	// The web link or --no-auth warning (OLD-W-1): its own row, until Esc.
+	if line := h.renderWebAccessLine(); line != "" {
+		b.WriteString("\n")
+		b.WriteString(line)
 	}
 
 	if h.storageWarning != "" {

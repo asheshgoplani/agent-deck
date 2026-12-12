@@ -340,13 +340,6 @@ func (a *WebhookAdapter) remember(sig string, expires, now time.Time) (int, stri
 	return 0, ""
 }
 
-// replaySize reports how many accepted signatures are remembered.
-func (a *WebhookAdapter) replaySize() int {
-	a.seenMu.Lock()
-	defer a.seenMu.Unlock()
-	return len(a.seen)
-}
-
 func (a *WebhookAdapter) clock() time.Time {
 	if a.now != nil {
 		return a.now()

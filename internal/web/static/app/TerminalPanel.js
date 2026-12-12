@@ -3,15 +3,15 @@
 import { html } from 'htm/preact'
 import { useEffect, useRef, useCallback, useState } from 'preact/hooks'
 import { effect } from '@preact/signals'
-import { selectedIdSignal, sessionsSignal, authTokenSignal, wsStateSignal, readOnlySignal } from './state.js'
+import { selectedIdSignal, sessionsSignal, authTokenSignal, wsStateSignal, readOnlySignal, osc52ClipboardSignal } from './state.js'
 import { apiFetch } from './api.js'
 import { EmptyStateDashboard } from './EmptyStateDashboard.js'
 import { terminalKeymap } from './terminalKeys.js'
 import { createPasteHandler } from './terminalPaste.js'
 import { installTerminalTouch } from './terminalTouch.js'
 import { fitPreservingScroll } from './terminalFit.js'
-import { registerOsc52Handler } from './terminalClipboard.js'
-import { createTerminalLinkHandler, installModifierClickLinks } from './terminalLinks.js'
+import { registerOsc52Handler, trackTerminalGestures } from './terminalClipboard.js'
+import { createTerminalLinkHandler, createPlainUrlLinkProvider, installModifierClickLinks } from './terminalLinks.js'
 import { observeSession, shouldReattach, sessionStartedSignal, noteSessionStarted } from './terminalReconnect.js'
 
 // xterm and its addons are ~145 KB gzipped and only needed once a session is
@@ -287,6 +287,11 @@ export function TerminalPanel() {
       controller,
     })
 
+    // Issue #3475: plain-text http(s) and file:// URLs are links too, opened
+    // through the same handler and policy as OSC 8 links. terminal.dispose()
+    // drops the provider with the terminal.
+    terminal.registerLinkProvider(createPlainUrlLinkProvider(terminal, linkHandler))
+
     // Issue #2675: Cmd-click (Ctrl-click off macOS) opens the hovered link even
     // when the app captures the mouse (tmux `mouse on`, Claude Code), where a
     // plain click goes to the app as mouse input.
@@ -330,8 +335,14 @@ export function TerminalPanel() {
 
     // #2370: OSC 52 copies from the pane (tmux copy mode, Claude Code's
     // selection) reach the browser clipboard. Writes only; see
-    // registerOsc52Handler. Disposed with the terminal.
-    registerOsc52Handler(terminal)
+    // registerOsc52Handler. Disposed with the terminal. WUI-1: gated by the
+    // live `[web] osc52_clipboard` and by real (trusted) keypresses, clicks
+    // and mouse releases in this panel's own container (default: within 2 s
+    // of one).
+    registerOsc52Handler(terminal, undefined, {
+      mode: () => osc52ClipboardSignal.value,
+      gestures: trackTerminalGestures(container, { signal: controller.signal }),
+    })
 
     terminal.writeln('Connecting to terminal...')
 

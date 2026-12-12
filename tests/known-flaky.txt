@@ -26,3 +26,14 @@ cmd/agent-deck TestSwitchSettle_FakeClaudePane_DecoyAboveLiveMenuUntouched
 # counter to the pass (its siblings in dead_row_probe_test.go read it the same way).
 # Remove when that lands.
 internal/session TestStatusUpdatePass_DeadRowsStartNoTmuxPerRow
+
+# #3542 (2026-12-12, run 48902901830 attempt 1): procowner prober tests failed on
+# main and went green on rerun with no fix; the package timeout in the same run
+# (TestLinuxProber_CommandsTimesOutOnBlockedCmdline hung for 20 m) is the same
+# cause. Label only; remove when the root-cause fix for #3542 lands.
+internal/procowner TestLinuxProber_CommandsSkipsCmdlineForUninterruptible
+internal/procowner TestLinuxProber_CommandsTimesOutOnBlockedCmdline
+
+# #3543 (2026-12-12, run 48902901830 attempt 1): failed once on main, green on
+# rerun with no fix. Label only; remove when the root-cause fix for #3543 lands.
+internal/telemetry TestInstallTickCancellationPreservesNonce

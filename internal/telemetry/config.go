@@ -146,15 +146,3 @@ func OrgID() string { return orgID }
 // OrgSource names where OrgID comes from: OrgSourceManaged, OrgSourceConfig
 // or OrgSourceNone.
 func OrgSource() string { return orgSource }
-
-// ManagedLevelCeiling returns the managed ceiling for status output: "off",
-// "basic" or "" for none.
-func ManagedLevelCeiling() string {
-	switch {
-	case managedOff || managedUnreadable:
-		return managed.LevelOff
-	case managedLevel == LevelBasic:
-		return managed.LevelBasic
-	}
-	return ""
-}

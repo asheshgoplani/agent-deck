@@ -167,6 +167,7 @@ func runListSync(storage *session.Storage, instances []*session.Instance, opts l
 	tmuxBefore := tmux.SubprocessStarts()
 	skipsBefore := tmux.CaptureBatchSkips()
 	live := session.FilterInstancesByArchive(rowsFor, false)
+	session.PrefetchListInventory(live)
 	refresh, cached := session.CLIStatusCandidates(live)
 	session.RefreshInstancesForCLIStatus(refresh)
 	for _, inst := range rowsFor {

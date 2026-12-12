@@ -74,13 +74,18 @@ func TestEval_FeedbackCLI_AcceptCallsGhGraphql(t *testing.T) {
 	p.ExpectExit(0, 5*time.Second)
 
 	// The mutation body carries the rating and the comment text.
-	call := sb.GhShim.AssertCalled("graphql")
+	// Feedback threads: the post opens its own discussion, not a comment
+	// on the shared hub (#600).
+	call := sb.GhShim.AssertCalled("graphql", "createDiscussion")
 	joined := ""
 	for _, a := range call.Args {
 		joined += a + " "
 	}
-	if !containsAny(joined, "addDiscussionComment") {
-		t.Fatalf("gh graphql call missing mutation name: %v", call.Args)
+	if !containsAny(joined, "createDiscussion") || !containsAny(joined, "accept path") {
+		t.Fatalf("gh graphql call missing mutation name or body: %v", call.Args)
+	}
+	if len(sb.GhShim.CallsWith("addDiscussionComment")) != 0 {
+		t.Fatalf("feedback must not comment on the hub: %v", sb.GhShim.Calls())
 	}
 }
 

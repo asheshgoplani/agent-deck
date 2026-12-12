@@ -1,0 +1,7 @@
+name: composite-yml
+description: composite action with a tag ref (fixture)
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7
+    - uses: actions/cache@1111111111111111111111111111111111111111 # v4.2.0

@@ -65,14 +65,6 @@ func checkOpened(roots []string, f *filelinks.File) (string, string, error) {
 	return f.Path, kind, nil
 }
 
-// Render reads p from disk under roots and returns it as one document a
-// phone WebView can show from a string: HTML as written with its allowed
-// relative assets inlined as data: URIs, Markdown rendered by
-// RenderMarkdown, text in <pre>, an image in <img>. The page and every asset
-// pass the phone policy (privacy.go) at every call, and the document carries
-// PageCSP in a <meta> at its top.
-func Render(roots []string, p Page) (Rendered, error) { return RenderLinked(roots, p, nil) }
-
 // RenderLinked is Render with the session's page list: a relative link to a
 // file that is on the list becomes "/@page/<page id>", so a viewer opens
 // exactly that page (two index.html in different folders stay apart).
