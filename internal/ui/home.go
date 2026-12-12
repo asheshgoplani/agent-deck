@@ -4086,7 +4086,7 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		h.remoteSessionsMu.Unlock()
-		h.rebuildFlatItems()
+		h.rebuildFlatItemsKeepingSelection()
 		h.setNotice("moved to '%s' on %s%s", msg.groupPath, msg.remoteName, h.remoteActionTook(msg.remoteName, "move", msg.sessionID))
 		return h, nil
 
