@@ -8,12 +8,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -344,51 +343,35 @@ func waitForCommandsScanSlot(timeout time.Duration) bool {
 // channel let a sequential caller (or the next test in the package) race the
 // exiting goroutine and fail with "a /proc command scan is already in flight".
 func TestLinuxProber_CommandsReleasesSlotBeforeReturning(t *testing.T) {
-	root := t.TempDir()
-	restore := procRoot
-	procRoot = root
-	t.Cleanup(func() { procRoot = restore })
+	oldRoot, oldSlot := procRoot, commandsScanSlot
+	procRoot = t.TempDir()
+	t.Cleanup(func() { procRoot, commandsScanSlot = oldRoot, oldSlot })
 
-	if prev := runtime.GOMAXPROCS(0); prev < 4 {
-		runtime.GOMAXPROCS(4)
-		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
-	}
+	synctest.Test(t, func(t *testing.T) {
+		// Queue a receiver before Commands acquires the slot. It takes the
+		// token, so the scan must block at release until we put it back.
+		commandsScanSlot = make(chan struct{}, 1)
+		go func() { <-commandsScanSlot }()
+		synctest.Wait()
 
-	// Keep the scheduler busy so a goroutine that releases commandsScanSlot
-	// only in a defer AFTER sending on done reliably loses the race to the
-	// returning caller. Once the slot is released before sending on done, the
-	// Go memory model guarantees the slot is free on return regardless of load.
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
+		done := make(chan error, 1)
 		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					runtime.Gosched()
-				}
-			}
+			_, err := LinuxProber{}.Commands()
+			done <- err
 		}()
-	}
-	t.Cleanup(func() {
-		close(stop)
-		wg.Wait()
-	})
+		// Let all runnable goroutines finish or block without advancing
+		// the scan timer. A send before release lets Commands return here.
+		synctest.Wait()
+		returnedEarly := len(done) != 0
 
-	for i := 0; i < 5000; i++ {
-		_, err := LinuxProber{}.Commands()
-		require.NoError(t, err, "sequential Commands() call %d failed", i)
-		select {
-		case commandsScanSlot <- struct{}{}:
-			<-commandsScanSlot
-		default:
-			t.Fatalf("commandsScanSlot still occupied immediately after Commands() call %d returned", i)
+		commandsScanSlot <- struct{}{}
+		synctest.Wait()
+		require.NoError(t, <-done)
+		require.Empty(t, commandsScanSlot)
+		if returnedEarly {
+			t.Fatal("Commands returned a result while slot release was still blocked")
 		}
-	}
+	})
 }
 
 // A cmdline read can block even when the state says "S": one thread can hold
