@@ -1,0 +1,5 @@
+name: docker-image
+description: docker action whose image is a tag, not a digest (fixture)
+runs:
+  using: docker
+  image: docker://alpine:3.20

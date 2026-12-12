@@ -109,7 +109,7 @@ func detectAndCreateBackend(dir string) (vcs.Backend, error) {
 
 // createWorktreeWithSetup creates a worktree via the backend. For git
 // backends it also runs the per-repo worktree-setup script (git path
-// retains the existing CreateWorktreeWithSetup contract). For non-git
+// retains the git.CreateWorktreeWithSetupOptions contract). For non-git
 // backends (jujutsu) the worktree is created without running a setup
 // script — this is the Option B minimal-port limitation noted in the
 // PR body.

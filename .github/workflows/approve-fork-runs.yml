@@ -60,7 +60,7 @@ jobs:
       contents: read # check out the script; compare the exact head commit
     steps:
       - name: Check out the approval script from the default branch
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         # No ref: the job only runs on the default branch (see `if:` above),
         # so the triggering ref is the default branch.
         with:
@@ -87,6 +87,9 @@ jobs:
             echo '## Fork CI approval report (dry run)'
             echo
             echo 'Nothing is approved here. Approvals run maintainer-side with the maintainer gh login:'
+            # The backticks below are Markdown code in the summary, not command
+            # substitution; this line must stay a plain single-quoted echo.
+            # shellcheck disable=SC2016
             echo '`scripts/maintainer/approve-fork-runs.sh --approve --log <file>` (API only, never runs fork code).'
             echo
             echo '````text'

@@ -99,8 +99,6 @@ func handleCursorHooksUninstall() {
 	}
 }
 
-func handleCursorHooksStatus() { runCursorHooksStatus(false) }
-
 func runCursorHooksStatus(asJSON bool) {
 	configDir := getCursorConfigDirForHooks()
 	installed := session.CheckCursorHooksInstalled(configDir)

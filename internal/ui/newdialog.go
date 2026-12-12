@@ -436,7 +436,7 @@ func displayCommandPreset(cmd string) string {
 // flag off FilterVisibleToolNames is a no-op, so the list is byte-identical to
 // before.
 func buildPresetCommands() []string {
-	presets := []string{"", "claude", "gemini", "opencode", "opencode2", "codex", "pi", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi"}
+	presets := []string{"", "claude", "gemini", "opencode", "opencode2", "codex", "pi", "copilot", "crush", "muse", "cursor", "hermes", "deepseek", "omp", "antigravity", "kimi", "devin"}
 	if customTools := session.GetCustomToolNames(); len(customTools) > 0 {
 		presets = append(presets, customTools...)
 	}
@@ -759,8 +759,11 @@ func (d *NewDialog) SetParentGroupOverride(path, name string) {
 	d.parentGroupName = name
 }
 
+// effectiveDialogWidth is the box's .Width(): newDialogPreferredOuterWidth
+// up to 80 columns, growing on a wider terminal (scaledDialogWidth) so a long
+// project path fits its field, and shrunk on a narrow one.
 func (d *NewDialog) effectiveDialogWidth() int {
-	w := newDialogPreferredOuterWidth
+	w := scaledDialogWidth(newDialogPreferredOuterWidth, dialogMaxWidth, d.width)
 	if d.remoteCatalog != nil && d.remoteCatalog.Legacy {
 		w = max(w, len(legacyRemoteCreationNotice)+10)
 	}
@@ -785,11 +788,11 @@ func (d *NewDialog) syncInputWidths() {
 	// less so the field bar (prompt, text, cursor cell; renderFieldBar)
 	// ends inside the box instead of wrapping.
 	inline := max(newDialogInputMinWidth/2, iw-(newDialogInlineIndent-2)-1)
-	d.nameInput.Width = inline
-	d.pathInput.Width = inline
-	d.commandInput.Width = iw
-	d.modelInput.Width = iw
-	d.branchInput.Width = iw
+	setTextInputWidth(&d.nameInput, inline)
+	setTextInputWidth(&d.pathInput, inline)
+	setTextInputWidth(&d.commandInput, iw)
+	setTextInputWidth(&d.modelInput, iw)
+	setTextInputWidth(&d.branchInput, iw)
 }
 
 // SetSize sets the dialog dimensions
@@ -2653,7 +2656,7 @@ func (d *NewDialog) Update(msg tea.Msg) (*NewDialog, tea.Cmd) {
 			d.moveFocus(-1)
 			return d, nil
 
-		case "ctrl+w":
+		case "ctrl+w", "alt+backspace":
 			// Path-aware backward word delete: stop at '/', not just whitespace.
 			// Default bubbles textinput behaviour wipes the entire field for
 			// path values that contain no spaces. Issue #896.

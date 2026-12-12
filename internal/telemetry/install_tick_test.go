@@ -508,28 +508,85 @@ func TestInstallTickRestartRetryReuse(t *testing.T) {
 }
 
 func TestInstallTickCancellationPreservesNonce(t *testing.T) {
-	tickEnv(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	r := maybeInstallTick(ctx, func(ctx context.Context, _ []byte, _ time.Duration) postResult {
-		<-ctx.Done()
-		return postResult{err: ctx.Err()}
+	t.Run("during send", func(t *testing.T) {
+		tickEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		entered := make(chan struct{})
+		cancelDone := make(chan struct{})
+		go func() {
+			defer close(cancelDone)
+			select {
+			case <-entered:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		var sendErr error
+		var hasDeadline bool
+		r := maybeInstallTick(ctx, func(sendCtx context.Context, _ []byte, _ time.Duration) postResult {
+			_, hasDeadline = sendCtx.Deadline()
+			close(entered)
+			timer := time.NewTimer(installTickTimeout + time.Second)
+			defer timer.Stop()
+			select {
+			case <-sendCtx.Done():
+				sendErr = sendCtx.Err()
+			case <-timer.C:
+				sendErr = errors.New("timed out waiting for cancellation")
+			}
+			return postResult{err: sendErr}
+		})
+		cancel()
+		<-cancelDone
+		if r.Sent || !r.Attempted || !hasDeadline || !errors.Is(sendErr, context.Canceled) {
+			t.Fatalf("cancellation not respected: res=%+v hasDeadline=%v sendErr=%v", r, hasDeadline, sendErr)
+		}
+		before, err := readInstallTick()
+		if err != nil || before.TickID == "" || before.Sent {
+			t.Fatalf("cancellation acknowledged or lost nonce: %+v %v", before, err)
+		}
+		if r := maybeInstallTick(context.Background(), tickOK); !r.Sent {
+			t.Fatalf("retry %+v", r)
+		}
+		after, err := readInstallTick()
+		if err != nil || after.TickID != before.TickID {
+			t.Fatalf("cancellation replaced nonce: before=%+v after=%+v err=%v", before, after, err)
+		}
 	})
-	if r.Sent || !r.Attempted || time.Since(start) > time.Second {
-		t.Fatalf("deadline not respected: %+v", r)
-	}
-	before, _ := readInstallTick()
-	if before.Sent {
-		t.Fatal("cancellation acknowledged")
-	}
-	if r := maybeInstallTick(context.Background(), tickOK); !r.Sent {
-		t.Fatalf("retry %+v", r)
-	}
-	after, _ := readInstallTick()
-	if after.TickID != before.TickID {
-		t.Fatal("cancellation replaced nonce")
-	}
+
+	t.Run("before send", func(t *testing.T) {
+		tickEnv(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		origSync := syncInstallTickDirectory
+		t.Cleanup(func() { syncInstallTickDirectory = origSync })
+		syncInstallTickDirectory = func(path string) error {
+			err := origSync(path)
+			cancel()
+			return err
+		}
+		called := false
+		r := maybeInstallTick(ctx, func(context.Context, []byte, time.Duration) postResult {
+			called = true
+			return tickOK(context.Background(), nil, 0)
+		})
+		if called || r.Attempted || r.Sent || r.Reason != context.Canceled.Error() {
+			t.Fatalf("pre-send cancellation not respected: called=%v res=%+v", called, r)
+		}
+		before, err := readInstallTick()
+		if err != nil || before.TickID == "" || before.Sent {
+			t.Fatalf("reservation not preserved: %+v %v", before, err)
+		}
+		syncInstallTickDirectory = origSync
+		if r := maybeInstallTick(context.Background(), tickOK); !r.Sent {
+			t.Fatalf("retry %+v", r)
+		}
+		after, err := readInstallTick()
+		if err != nil || after.TickID != before.TickID {
+			t.Fatalf("pre-send cancellation replaced nonce: before=%+v after=%+v err=%v", before, after, err)
+		}
+	})
 }
 
 func TestInstallTickLocalCalendarMidnight(t *testing.T) {

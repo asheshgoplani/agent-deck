@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // Codex subagent-thread rebind poisoning (incident 2026-07-15, ares fleet).
@@ -63,13 +64,18 @@ type codexThreadMeta struct {
 	valid          bool
 }
 
+type codexThreadMetaCacheKey struct {
+	codexHome string
+	sessionID string
+}
+
 // codexThreadMetaCache memoizes session_meta head reads. A thread's origin
 // metadata is immutable for the life of the rollout file, and hook events are
 // redelivered every few seconds per session, so positive lookups are cached
-// forever. Keyed by session id only: ids are UUIDv7, collision across codex
-// homes is not a practical concern. Absence is NOT cached — a rollout may
-// flush after the first hook event referencing it.
-var codexThreadMetaCache sync.Map // sessionID string -> codexThreadMeta
+// forever. Keyed by (codexHome, sessionID) so rollouts in one CODEX_HOME do
+// not mask absence or differing metadata in another CODEX_HOME. Absence is NOT
+// cached — a rollout may flush after the first hook event referencing it.
+var codexThreadMetaCache sync.Map // codexThreadMetaCacheKey -> codexThreadMeta
 
 // codexRolloutPathInHome returns the flushed rollout JSONL path for a session
 // ID under codexHome/sessions, or "" when none exists.
@@ -118,11 +124,16 @@ func CodexRolloutPathForInstance(inst *Instance) string {
 // Returns the zero value on any read/parse failure (fail-open: an unreadable
 // head is treated as a user thread).
 func readCodexRolloutThreadMeta(path string) codexThreadMeta {
-	f, err := os.Open(path)
+	// Non-blocking open plus a regular-file check: a FIFO in place of a
+	// rollout must not hang the caller.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return codexThreadMeta{}
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return codexThreadMeta{}
+	}
 
 	// session_meta lines embed full base_instructions and can exceed
 	// bufio.Scanner's 64KB default token size by a wide margin.
@@ -170,7 +181,15 @@ func readCodexRolloutThreadMeta(path string) codexThreadMeta {
 // codexThreadMetaForSession resolves (with caching) the thread metadata for a
 // session id. ok is false when no rollout is flushed for the id yet.
 func codexThreadMetaForSession(sessionID, codexHome string) (codexThreadMeta, bool) {
-	if v, ok := codexThreadMetaCache.Load(sessionID); ok {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return codexThreadMeta{}, false
+	}
+	key := codexThreadMetaCacheKey{
+		codexHome: filepath.Clean(strings.TrimSpace(codexHome)),
+		sessionID: sessionID,
+	}
+	if v, ok := codexThreadMetaCache.Load(key); ok {
 		return v.(codexThreadMeta), true
 	}
 	path := codexRolloutPathInHome(sessionID, codexHome)
@@ -181,7 +200,7 @@ func codexThreadMetaForSession(sessionID, codexHome string) (codexThreadMeta, bo
 	// A rollout can be visible before its session_meta line is complete.
 	// Retry an empty head on the next observation instead of caching it.
 	if meta.valid {
-		codexThreadMetaCache.Store(sessionID, meta)
+		codexThreadMetaCache.Store(key, meta)
 	}
 	return meta, true
 }
@@ -331,5 +350,13 @@ func codexSessionNeedsFork(sessionID, codexHome string) bool {
 	if path == "" {
 		return false
 	}
+	return codexNonUserThread(readCodexRolloutThreadMeta(path))
+}
+
+// CodexRolloutIsChildThread reports whether the rollout at path is a
+// subagent or guardian-review thread (its session_meta head names a parent
+// or a non-user thread source). An unreadable head is a user thread
+// (fail-open, as CodexSubagentThread).
+func CodexRolloutIsChildThread(path string) bool {
 	return codexNonUserThread(readCodexRolloutThreadMeta(path))
 }

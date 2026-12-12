@@ -686,3 +686,18 @@ func TestUpdateCodexSession_DiskScan_RejectsLoneSubagent(t *testing.T) {
 			"rollout matches; got %q", inst.CodexSessionID)
 	}
 }
+
+func TestCodexThreadMetaCache_ScopedByCodexHome(t *testing.T) {
+	homeA := filepath.Join(t.TempDir(), ".codex")
+	homeB := filepath.Join(t.TempDir(), ".codex")
+	sid := "shared-thread-meta-cache-id"
+
+	seedCodexRolloutWithMeta(t, homeA, sid, "user", "", false)
+
+	if CodexUnbackedTurnEnd(sid, "turn/completed", homeA) {
+		t.Fatalf("expected homeA rollout to be backed")
+	}
+	if !CodexUnbackedTurnEnd(sid, "turn/completed", homeB) {
+		t.Fatalf("expected homeB (no rollout) to report unbacked despite homeA cache hit")
+	}
+}

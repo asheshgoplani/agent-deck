@@ -1,10 +1,9 @@
 // Package events is the single event bus for agent-deck (CORE-PLAN slice 4).
 //
-// It is additive: every existing producer (internal/session/event_writer.go,
-// internal/session/transition_notifier.go, internal/tmux/pipemanager.go
-// %output, internal/watcher/engine.go) keeps writing its own on-disk format
-// exactly as before, and also calls Publish so the same event lands on the
-// bus. No storage format, no state.db table, no events/ directory layout, no
+// It is additive: every existing producer (internal/session/transition_notifier.go,
+// internal/tmux/pipemanager.go %output, internal/watcher/engine.go) keeps
+// writing its own on-disk format exactly as before, and also calls Publish so
+// the same event lands on the bus. No storage format, no state.db table, no
 // inbox jsonl and no per-parent outbox changes because of this package.
 //
 // The bus owns one new durable append log per profile, rotated into sealed

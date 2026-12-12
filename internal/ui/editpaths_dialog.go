@@ -249,7 +249,7 @@ func (d *EditPathsDialog) Update(msg tea.Msg) (*EditPathsDialog, tea.Cmd) {
 			}
 			return d, nil
 
-		case "ctrl+w":
+		case "ctrl+w", "alt+backspace":
 			// Path-aware backward word delete; default bubbles behaviour
 			// wipes the whole field for spaceless paths. Issue #896.
 			deleteWordBackwardPath(&d.pathInput)
@@ -340,7 +340,9 @@ func (d *EditPathsDialog) View() string {
 	activeLabelStyle := lipgloss.NewStyle().Foreground(ColorCyan).Bold(true)
 	dimStyle := lipgloss.NewStyle().Foreground(ColorComment)
 
-	dialogWidth := 60
+	// 60 up to 80 columns, wider on a wider terminal so long repo paths
+	// are not cut; the path field is sized from it.
+	dialogWidth := scaledDialogWidth(60, dialogMaxWidth, d.width)
 	if d.width > 0 && d.width < dialogWidth+10 {
 		dialogWidth = d.width - 10
 		if dialogWidth < 40 {
@@ -381,12 +383,15 @@ func (d *EditPathsDialog) View() string {
 		}
 		labelPrefix := fmt.Sprintf("%s%d. ", prefix, i+1)
 		if isSelected && d.editing {
-			// Constrain textinput width to fit inside the dialog frame
-			inputWidth := innerWidth - lipgloss.Width(labelPrefix)
+			// Constrain textinput width to fit inside the dialog frame:
+			// the field draws its prompt, Width cells and the cursor cell.
+			// setTextInputWidth re-windows a long path when the dialog
+			// narrows (#3494).
+			inputWidth := innerWidth - lipgloss.Width(labelPrefix) - cellWidth(d.pathInput.Prompt) - 1
 			if inputWidth < 10 {
 				inputWidth = 10
 			}
-			d.pathInput.Width = inputWidth
+			setTextInputWidth(&d.pathInput, inputWidth)
 			content.WriteString(labelPrefix)
 			content.WriteString(d.pathInput.View())
 			content.WriteString("\n")

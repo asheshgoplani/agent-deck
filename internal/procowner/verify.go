@@ -257,10 +257,16 @@ func Verify(p Prober, r *Receipt) Report {
 			owned = append(owned, m)
 		}
 	}
-	shared := sharedServiceMembers(p, r, owned)
+	shared, argsUnknown := sharedServiceMembers(p, r, owned)
 	counts := map[MemberState]int{}
 	for idx := range statuses {
-		if detail, ok := shared[statuses[idx].Member.Key()]; ok {
+		key := statuses[idx].Member.Key()
+		// An ancestry whose argv could not be read is unknown, never shared
+		// and never owned: verifying it as ours would invite a signal.
+		if detail, ok := argsUnknown[key]; ok {
+			statuses[idx].State = StateUnknown
+			statuses[idx].Detail = detail
+		} else if detail, ok := shared[key]; ok {
 			statuses[idx].State = StateShared
 			statuses[idx].Detail = detail
 		}

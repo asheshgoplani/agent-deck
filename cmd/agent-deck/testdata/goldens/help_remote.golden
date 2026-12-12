@@ -36,6 +36,8 @@ Commands:
   update [name | --all]     Install/update agent-deck on remote(s)
   update --install-timer [name | --all]
                             Install/migrate each remote's own update timer
+  clear-chat-cache <name> [session]
+                            Drop this machine's Chat mode cache of a remote's chats
 
 Examples:
   agent-deck remote add dev user@dev-box

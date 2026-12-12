@@ -34,6 +34,9 @@ type NativeHarnessSwitchIdentity struct {
 	Command         string
 	ClaudeSessionID string
 	CodexSessionID  string
+	// MigrateCommand commits the normalized target command only after the
+	// exact legacy source command has passed the identity check.
+	MigrateCommand bool
 	// ParentSessionID binds a cross-harness replacement to the routing that
 	// existed when its source and pending target were selected. It is not part
 	// of same-harness identity because that operation never replaces a row.
@@ -55,7 +58,7 @@ func CloneInstanceRow(row *InstanceRow) *InstanceRow {
 }
 
 // CommitNativeHarnessSwitch atomically verifies the source identity then
-// changes only the account, tool, and native session-ID fields. It never writes
+// changes account, tool, native IDs and any pending command migration. It never writes
 // status or unrelated metadata from a stale process snapshot.
 func (s *StateDB) CommitNativeHarnessSwitch(source, target NativeHarnessSwitchIdentity) (*InstanceRow, error) {
 	if source.ID == "" || target.ID != source.ID || target.Tool == "" {
@@ -172,6 +175,9 @@ func (s *StateDB) commitNativeHarnessSwitchOnce(source, target NativeHarnessSwit
 
 	merged := CloneInstanceRow(current)
 	merged.Tool, merged.Account = target.Tool, target.Account
+	if target.MigrateCommand {
+		merged.Command = target.Command
+	}
 	fields, err := toolDataFields(merged.ToolData)
 	if err != nil {
 		return nil, err

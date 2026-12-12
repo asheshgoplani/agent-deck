@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // procRoot is a variable so tests can point the reader at a fixture tree
@@ -196,13 +197,80 @@ func (p LinuxProber) Descendants(root ProcInfo) ([]ProcInfo, error) {
 	return descendantsOf(p, root, table)
 }
 
-// Commands implements CommandReader with one pass over /proc. A process that
-// vanishes or cannot be read mid-scan is skipped, which only ever leaves a
-// member classified as it would have been without this reader.
+// commandsScanTimeout bounds one whole /proc command snapshot. A var so tests
+// can shrink it.
+//
+// The per-row D-state skip below is not sufficient on its own: a multi-threaded
+// process (node, bun, opencode) can show S in /proc/<pid>/stat while another of
+// its threads holds the mmap lock, and an argv page can be swapped out. Either
+// case blocks the cmdline read while the state says "S". The scan therefore has
+// a real deadline as well.
+var commandsScanTimeout = 3 * time.Second
+
+// commandsScanSlot admits one scan at a time. A scan that times out is
+// abandoned in the kernel; its slot is released only when that goroutine
+// finally returns, so a long-lived process cannot accumulate abandoned scans
+// behind a series of calls.
+var commandsScanSlot = make(chan struct{}, 1)
+
+// Commands implements CommandReader with one bounded pass over /proc.
+//
+// A process that vanishes or cannot be read mid-scan is skipped, which only
+// ever leaves a member classified as it would have been without this reader.
+// A task whose argv could not be read is recorded with ArgsUnknown instead of
+// being dropped: see ProcCommand.ArgsUnknown.
 func (LinuxProber) Commands() (map[int]ProcCommand, error) {
-	entries, err := os.ReadDir(procRoot)
+	select {
+	case commandsScanSlot <- struct{}{}:
+	default:
+		return nil, fmt.Errorf("%w: a /proc command scan is already in flight", ErrUnreadable)
+	}
+
+	root := procRoot
+	timeout := commandsScanTimeout
+
+	type scanResult struct {
+		table map[int]ProcCommand
+		err   error
+	}
+	done := make(chan scanResult, 1)
+	go func() {
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				<-commandsScanSlot
+			}
+		}
+		defer release()
+		table, err := scanProcCommands(root)
+		// Release the single-scan slot BEFORE sending on done so that any
+		// caller waking on `r := <-done` observes an already-free slot by the
+		// Go memory model. Releasing only in a defer lets the next sequential
+		// Commands() call race the exiting goroutine and fail with
+		// "already in flight" (#3542). The defer stays as a panic fallback.
+		release()
+		done <- scanResult{table: table, err: err}
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.table, r.err
+	case <-timer.C:
+		return nil, fmt.Errorf(
+			"%w: /proc command scan did not finish within %s (a task is likely blocked on its mmap lock)",
+			ErrUnreadable, timeout)
+	}
+}
+
+// scanProcCommands is one unguarded pass over root. Callers must go through
+// Commands, which bounds it and admits only one at a time.
+func scanProcCommands(root string) (map[int]ProcCommand, error) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read %s: %v", ErrUnreadable, procRoot, err)
+		return nil, fmt.Errorf("%w: read %s: %v", ErrUnreadable, root, err)
 	}
 	table := make(map[int]ProcCommand, len(entries))
 	for _, entry := range entries {
@@ -210,7 +278,7 @@ func (LinuxProber) Commands() (map[int]ProcCommand, error) {
 		if convErr != nil || pid <= 0 || !entry.IsDir() {
 			continue
 		}
-		dir := filepath.Join(procRoot, entry.Name())
+		dir := filepath.Join(root, entry.Name())
 		stat, statErr := os.ReadFile(filepath.Join(dir, "stat"))
 		if statErr != nil {
 			continue
@@ -219,11 +287,27 @@ func (LinuxProber) Commands() (map[int]ProcCommand, error) {
 		if parseErr != nil {
 			continue
 		}
-		cmdline, cmdErr := os.ReadFile(filepath.Join(dir, "cmdline"))
-		if cmdErr != nil {
-			continue
+		// /proc/<pid>/cmdline is read through access_process_vm, which takes
+		// the target's mmap lock. A task in uninterruptible sleep can be stuck
+		// on that lock behind a page-in/swapoff stream, and os.ReadFile has no
+		// deadline of its own. Keep the entry (its PPID still matters to the
+		// parent walk) but mark its argv unknown rather than reading it: an
+		// unknown argv must make the member unsignallable, never look like
+		// "not a shared service".
+		row := ProcCommand{PPID: info.PPID}
+		switch {
+		case info.State == "D":
+			row.ArgsUnknown = true
+		case info.IsZombie():
+			// A zombie has no argv and cannot block a read; leave Args empty.
+		default:
+			cmdline, cmdErr := os.ReadFile(filepath.Join(dir, "cmdline"))
+			if cmdErr != nil {
+				continue
+			}
+			row.Args = parseProcCmdline(cmdline)
 		}
-		table[pid] = ProcCommand{PPID: info.PPID, Args: parseProcCmdline(cmdline)}
+		table[pid] = row
 	}
 	return table, nil
 }

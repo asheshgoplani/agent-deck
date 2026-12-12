@@ -86,12 +86,3 @@ func Prepend(args []string) []string {
 	out = append(out, Flag)
 	return append(out, args...)
 }
-
-// HasFlag reports whether argv carries Flag in its GLOBAL flag position, i.e.
-// as the leading token. It deliberately does not scan the whole slice: `-u` is
-// also a per-subcommand option with an unrelated meaning ("unset") on
-// set-option and set-environment, and matching those would report UTF-8 safety
-// that is not there.
-func HasFlag(args []string) bool {
-	return len(args) > 0 && args[0] == Flag
-}

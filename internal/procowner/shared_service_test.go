@@ -123,14 +123,17 @@ func TestVerify_OpenCodeSharedServiceIsNotOwned(t *testing.T) {
 			wantStates:  map[int]MemberState{100: StateGone, 101: StateGone, 102: StateOwned, 103: StateOwned},
 		},
 		{
-			name: "command lines unreadable: unchanged, fail closed",
+			// A failed scan is "argv unknown for every candidate", not "no
+			// shared services anywhere". Claiming the service and its MCP as
+			// owned would invite a signal on a stalled host.
+			name: "command lines unreadable: every candidate unknown",
 			setup: func(tr openCodeTree) {
 				tr.p.remove(100)
 				tr.p.remove(101)
 				tr.p.cmdsErr = errors.New("ps failed")
 			},
-			wantVerdict: VerdictOwned,
-			wantStates:  map[int]MemberState{100: StateGone, 101: StateGone, 102: StateOwned, 103: StateOwned},
+			wantVerdict: VerdictUnknown,
+			wantStates:  map[int]MemberState{100: StateGone, 101: StateGone, 102: StateUnknown, 103: StateUnknown},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -194,18 +197,29 @@ func TestReap_NeverSignalsTheOpenCodeSharedService(t *testing.T) {
 	assert.Contains(t, report.Reason, "shared")
 }
 
-func TestReap_UnreadableCommandLinesKeepTheOldBehaviour(t *testing.T) {
+// The blocking review case: Commands() fails (timeout, or a scan already in
+// flight) on a host that DOES have a host-wide OpenCode service. No candidate
+// can be proven shared, so none may be treated as owned: nothing is signalled
+// and the receipt stays open as unknown.
+func TestReap_FailedCommandScanLeavesTheSharedServiceUnsignalled(t *testing.T) {
 	tr := newOpenCodeTree(t)
 	tr.p.remove(100)
 	tr.p.remove(101)
-	tr.p.cmdsErr = errors.New("ps failed")
+	tr.p.cmdsErr = errors.New("scan timed out")
 	sig := newRecordingSignaler()
 	sig.onSend = func(pid int, _ syscall.Signal) { tr.p.remove(pid) }
 
 	report := Reap(tr.p, sig, tr.receipt(), fastReapOptions())
-	require.Equal(t, VerdictClear, report.Verdict, report.Describe())
-	assert.Equal(t, 1, sig.sentTo(102))
-	assert.Equal(t, 1, sig.sentTo(103))
+	require.Equal(t, VerdictUnknown, report.Verdict, report.Describe())
+	assert.Equal(t, 0, sig.sentTo(102), "the host-wide OpenCode service must never be signalled")
+	assert.Equal(t, 0, sig.sentTo(103), "a process under the service must never be signalled")
+
+	seen := map[int]string{}
+	for _, o := range report.Outcomes {
+		seen[o.Member.PID] = o.Outcome
+	}
+	assert.Equal(t, OutcomeNotSignalled, seen[102])
+	assert.Equal(t, OutcomeNotSignalled, seen[103])
 }
 
 func TestParsePSCommandTable(t *testing.T) {

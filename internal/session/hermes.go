@@ -209,15 +209,6 @@ func pruneHermesAbandonedScope(instanceID, dir string) {
 	}
 }
 
-func hermesHookArtifactPaths(instanceID string) []string {
-	root := GetHooksDir()
-	var out []string
-	for _, dir := range []string{root, filepath.Join(root, "sandbox", instanceID)} {
-		out = append(out, filepath.Join(dir, instanceID+".json"), filepath.Join(dir, instanceID+".generation.json"))
-	}
-	return out
-}
-
 func (i *Instance) clearHermesHookArtifacts() {
 	if !hermesHookInstanceIDPattern.MatchString(i.ID) || strings.Contains(i.ID, "..") {
 		return
@@ -337,16 +328,6 @@ func (o *HermesOptions) ToArgs() []string {
 	return args
 }
 
-// NewHermesOptions creates HermesOptions with defaults from config.
-func NewHermesOptions(config *UserConfig) *HermesOptions {
-	opts := &HermesOptions{}
-	if config != nil && config.Hermes.YoloMode {
-		yolo := true
-		opts.YoloMode = &yolo
-	}
-	return opts
-}
-
 // UnmarshalHermesOptions deserializes HermesOptions from JSON wrapper.
 func UnmarshalHermesOptions(data json.RawMessage) (*HermesOptions, error) {
 	if len(data) == 0 {
@@ -448,17 +429,6 @@ func IsHermesGatewayReachable(gatewayURL string) bool {
 	}
 	defer resp.Body.Close()
 	return resp.StatusCode < 500
-}
-
-// HermesSharedWorkspaceDir returns the base directory Hermes uses for
-// shared workspace sessions enabling multi-agent handoff visibility.
-// If the user config specifies a WorkspaceDir, that is used; otherwise
-// it falls back to a platform-appropriate temp directory.
-func HermesSharedWorkspaceDir() string {
-	if config, _ := LoadUserConfig(); config != nil && config.Hermes.WorkspaceDir != "" {
-		return config.Hermes.WorkspaceDir
-	}
-	return filepath.Join(os.TempDir(), "hermes-workspaces")
 }
 
 // hermesDefaultGatewayPort is the port hermes gateway always listens on.

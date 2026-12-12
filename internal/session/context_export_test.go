@@ -38,16 +38,6 @@ func TestContextExportClaudeRetainsExactSeededContext(t *testing.T) {
 	if export.Manifest.Source.SessionID != sid || export.Manifest.Continuity != "native" {
 		t.Fatalf("wrong source manifest: %+v", export.Manifest)
 	}
-	transferred, err := MarkContextTransferred(export, "codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if transferred.Manifest.Continuity != "transferred" || transferred.Manifest.TargetTool != "codex" || len(transferred.Manifest.LossDisclosure) == 0 {
-		t.Fatalf("cross-harness label missing: %+v", transferred.Manifest)
-	}
-	if export.Manifest.Continuity != "native" {
-		t.Fatal("marking a transfer mutated the native source manifest")
-	}
 	hash := sha256.Sum256(seed)
 	if export.Manifest.Artifact.SourceSHA256 != hex.EncodeToString(hash[:]) || export.Manifest.Artifact.Truncated {
 		t.Fatalf("source hash/truncation mismatch: %+v", export.Manifest.Artifact)

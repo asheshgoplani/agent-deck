@@ -136,15 +136,6 @@ func (i *Instance) watchForOpenCodeSession() {
 	sessionLog.Debug("opencode_watcher_timeout", slog.Duration("max_duration", maxDuration))
 }
 
-// setOpenCodeSession sets the session ID and stores it in tmux environment.
-func (i *Instance) setOpenCodeSession(sessionID string) {
-	i.mu.Lock()
-	i.setOpenCodeSessionLocked(sessionID)
-	tmuxSession := i.tmuxSession
-	i.mu.Unlock()
-	i.syncOpenCodeSessionEnvironment(tmuxSession, sessionID)
-}
-
 func (i *Instance) boundOpenCodeSessionID() string {
 	i.mu.RLock()
 	defer i.mu.RUnlock()

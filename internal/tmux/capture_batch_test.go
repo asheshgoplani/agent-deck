@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -14,8 +16,11 @@ import (
 // missing, as tmux does, returning what it printed so far.
 func fakeCaptureBatch(t *testing.T, missing map[string]bool, calls *int) func(context.Context, string, []string) ([]byte, error) {
 	t.Helper()
+	var mu sync.Mutex // chunks run on several goroutines
 	return func(_ context.Context, _ string, args []string) ([]byte, error) {
+		mu.Lock()
 		*calls++
+		mu.Unlock()
 		var out strings.Builder
 		var cmd []string
 		run := func(cmd []string) error {
@@ -155,5 +160,85 @@ func TestPrimedCaptureExpires(t *testing.T) {
 	defer s.cacheMu.RUnlock()
 	if s.captureCacheFreshLocked(time.Now()) {
 		t.Fatal("a primed frame past capturePrimeTTL must not answer CapturePane")
+	}
+}
+
+// TestPrimePaneCapturesOverlapsChunks: a large fleet's chunks used to run one
+// tmux client after another (8 round trips for 500 panes, the longest stretch
+// of a `list --json` pass). The first chunk is a lone probe, the rest overlap
+// up to captureBatchWorkers, and every pane still gets exactly its own frame.
+func TestPrimePaneCapturesOverlapsChunks(t *testing.T) {
+	var calls int
+	var inflight, peak, started atomic.Int32
+	inner := fakeCaptureBatch(t, nil, &calls)
+	withCaptureBatchRun(t, func(ctx context.Context, socket string, args []string) ([]byte, error) {
+		n := inflight.Add(1)
+		defer inflight.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		// Hold every chunk until two have been in flight together (bounded, so a
+		// serial implementation fails the assertion instead of hanging).
+		deadline := time.Now().Add(2 * time.Second)
+		probe := started.Add(1) == 1 // the first chunk runs alone
+		for !probe && peak.Load() < 2 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		return inner(ctx, socket, args)
+	})
+	sessions := batchSessions(captureBatchMax*5+1, "batch-overlap")
+	if got := PrimePaneCaptures(sessions); got != len(sessions) {
+		t.Fatalf("primed %d of %d", got, len(sessions))
+	}
+	if calls != 6 {
+		t.Fatalf("calls = %d, want 6 chunks", calls)
+	}
+	if got := peak.Load(); got < 2 || got > captureBatchWorkers {
+		t.Fatalf("peak concurrent batched clients = %d, want 2..%d", got, captureBatchWorkers)
+	}
+	for _, s := range sessions {
+		got, err := s.CapturePane()
+		if want := fmt.Sprintf("frame of %s\n\x1b[1m> \x1b[0m\n", s.Name); err != nil || got != want {
+			t.Fatalf("%s frame = %q, %v; want %q", s.Name, got, err, want)
+		}
+	}
+}
+
+// TestPrimePaneCapturesStopsStartingChunksAfterTimeout: with chunks in flight
+// together, a timeout still ends the pass's tmux load (#3089). Chunks that had
+// not started when the timeout landed are marked capture-skipped, not run.
+func TestPrimePaneCapturesStopsStartingChunksAfterTimeout(t *testing.T) {
+	prevTimeout := tmuxPollTimeout
+	tmuxPollTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { tmuxPollTimeout = prevTimeout })
+
+	var calls atomic.Int32
+	var seen int
+	var mu sync.Mutex
+	probe := fakeCaptureBatch(t, nil, &seen)
+	withCaptureBatchRun(t, func(ctx context.Context, socket string, args []string) ([]byte, error) {
+		if calls.Add(1) == 1 {
+			mu.Lock()
+			defer mu.Unlock()
+			return probe(ctx, socket, args) // the probe answers
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	// 1 probe chunk + 8 more: only captureBatchWorkers of them may start.
+	sessions := batchSessions(captureBatchMax*9, "batch-stop")
+	skipsBefore := CaptureBatchSkips()
+	got := PrimePaneCaptures(sessions)
+	if got != captureBatchMax {
+		t.Fatalf("primed %d, want only the probe chunk (%d)", got, captureBatchMax)
+	}
+	if n := calls.Load(); n > int32(1+captureBatchWorkers) {
+		t.Fatalf("ran %d batched clients after the first timeout, want at most %d", n, 1+captureBatchWorkers)
+	}
+	if skipped := CaptureBatchSkips() - skipsBefore; skipped != int64(len(sessions)-captureBatchMax) {
+		t.Fatalf("CaptureBatchSkips grew by %d, want %d", skipped, len(sessions)-captureBatchMax)
 	}
 }
