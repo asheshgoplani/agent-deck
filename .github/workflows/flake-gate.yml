@@ -101,8 +101,7 @@ jobs:
           if [ "$(cat "$RUNNER_TEMP/run.txt")" != yes ]; then
             exit 0
           fi
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+          bash trusted/.github/scripts/apt-install.sh tmux zoxide
 
       - name: Stress changed Go tests under -race (runs the PR's tests; no token)
         if: steps.checker.outputs.ready == 'true'
