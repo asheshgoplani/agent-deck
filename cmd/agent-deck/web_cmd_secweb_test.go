@@ -119,10 +119,12 @@ func TestBuildWebServer_AllowsNonLoopbackWithInsecureBind(t *testing.T) {
 	assertMCPManagerUnavailable(t, srv)
 }
 
-func TestBuildWebServer_DefaultLoopbackUnchanged(t *testing.T) {
-	srv, err := buildWebServer("test-profile", []string{"--listen", "127.0.0.1:0"}, nil, noopMutator{})
+// OLD-W-1: a loopback bind with no token now gets a generated token; the
+// old tokenless loopback server is --no-auth.
+func TestBuildWebServer_NoAuthLoopbackUnchanged(t *testing.T) {
+	srv, err := buildWebServer("test-profile", []string{"--listen", "127.0.0.1:0", "--no-auth"}, nil, noopMutator{})
 	if err != nil {
-		t.Fatalf("default loopback bind without token should still work, got %v", err)
+		t.Fatalf("loopback bind with --no-auth should still work, got %v", err)
 	}
 	if srv == nil {
 		t.Fatal("expected a server")

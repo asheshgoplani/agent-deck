@@ -73,42 +73,6 @@ func TestMuseOptions_ToArgs(t *testing.T) {
 	}
 }
 
-func TestNewMuseOptions_Defaults(t *testing.T) {
-	opts := NewMuseOptions(nil)
-	if opts == nil {
-		t.Fatal("NewMuseOptions(nil) returned nil")
-	}
-	if opts.YoloMode != nil {
-		t.Errorf("default YoloMode = %v, want nil", opts.YoloMode)
-	}
-}
-
-func TestNewMuseOptions_WithYoloConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Muse: MuseSettings{YoloMode: true},
-	}
-	opts := NewMuseOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewMuseOptions returned nil")
-	}
-	if opts.YoloMode == nil || !*opts.YoloMode {
-		t.Errorf("YoloMode = %v, want true", opts.YoloMode)
-	}
-}
-
-func TestNewMuseOptions_WithoutYoloConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Muse: MuseSettings{YoloMode: false},
-	}
-	opts := NewMuseOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewMuseOptions returned nil")
-	}
-	if opts.YoloMode != nil {
-		t.Errorf("YoloMode = %v, want nil (not set when config is false)", opts.YoloMode)
-	}
-}
-
 func TestMuseOptions_MarshalUnmarshalRoundtrip(t *testing.T) {
 	yolo := true
 	orig := &MuseOptions{YoloMode: &yolo}

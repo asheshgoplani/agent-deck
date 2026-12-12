@@ -193,6 +193,15 @@ func TestGoTestWorkflow_CoversGateWorkflowsAndPushPaths(t *testing.T) {
 		t.Fatalf("compile gochanges regex: %v", err)
 	}
 
+	if !strings.Contains(goRun, "--name-only -z") || !strings.Contains(goRun, "grep -z") {
+		t.Error("gochanges must use NUL-delimited paths throughout")
+	}
+	for _, path := range []string{"docs/comms-test-matrix.md", ".github/workflows/other.yml", ".github/actions/check/run.sh", "tools/action.yaml", ".github/dependabot.yml"} {
+		if !rx.MatchString(path) {
+			t.Errorf("gochanges misses %q", path)
+		}
+	}
+
 	// Every literal (non-glob) path in push.paths must also match gochanges on PRs.
 	for _, pp := range on.Push.Paths {
 		if strings.ContainsAny(pp, "*?[") {

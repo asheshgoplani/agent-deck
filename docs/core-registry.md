@@ -17,7 +17,7 @@ Everything else keeps its existing code path.
 ## Shape
 
 - `internal/core`: `Registry`, `Def{ID, CLI, Class, Remote, In, Out, Exec}`,
-  the executor (`Registry.Run`, `Invoke`), the response `Envelope`, stable
+  the executor (`Registry.Run`), the response `Envelope`, stable
   error codes, progress `Event`s and deferred work (`AfterFunc`,
   `Result.Finish`). It never prints, reads `os.Args` or calls `os.Exit`. The
   command bodies wrap the same `internal/session` calls the CLI made; the two

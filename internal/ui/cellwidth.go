@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 )
@@ -361,6 +362,83 @@ func fitDialogWidth(preferred, minWidth, termWidth int) int {
 	return w
 }
 
+// dialogBoxHPadding is DialogBoxStyle's horizontal padding (2 cells a side).
+// lipgloss counts padding inside .Width(), so a DialogBoxStyle box of width w
+// leaves w-dialogBoxHPadding cells for its rows.
+const dialogBoxHPadding = 4
+
+// contentDialogWidth is the preferred width (for fitDialogWidth) of a
+// DialogBoxStyle list dialog whose widest row is contentWidth cells: wide
+// enough that the row does not wrap, never narrower than base and never wider
+// than maxWidth. A fixed preferred width wrapped ordinary group paths and
+// session titles even on a 160-column terminal.
+func contentDialogWidth(base, maxWidth, contentWidth int) int {
+	return min(max(base, contentWidth+dialogBoxHPadding), maxWidth)
+}
+
+// Dialog scaling: one rule for every pop-up that shows a list, paths, names
+// or text inputs. Up to dialogScaleFromWidth terminal columns a dialog keeps
+// its base width (so 80x24 and smaller terminals render exactly as before);
+// past it the dialog takes half of every extra column, up to a cap. A dialog
+// that fitted 80 columns was otherwise the same small box on a 200-column
+// terminal, and group paths, session names and inputs wrapped or scrolled.
+const (
+	// dialogScaleFromWidth is the terminal width a dialog starts growing at.
+	dialogScaleFromWidth = 80
+	// dialogMaxWidth caps forms and lists (the .Width() value; the box is 2
+	// cells wider with its border).
+	dialogMaxWidth = 100
+	// dialogProseMaxWidth caps confirm boxes, which hold sentences and one
+	// name or path: wider than this and the sentences get hard to read.
+	dialogProseMaxWidth = 80
+)
+
+// scaledDialogWidth is the preferred .Width() of a dialog whose width is base
+// on a terminal of dialogScaleFromWidth columns or fewer: base plus half the
+// columns past dialogScaleFromWidth, never more than maxWidth (nor less than
+// base). Callers still clamp the result to the terminal (fitDialogWidth or
+// their own narrow-terminal branch), which only matters below 80 columns,
+// where this returns base unchanged.
+func scaledDialogWidth(base, maxWidth, termWidth int) int {
+	w := base
+	if termWidth > dialogScaleFromWidth {
+		w += (termWidth - dialogScaleFromWidth) / 2
+	}
+	return max(base, min(w, maxWidth))
+}
+
+// grownInputWidth widens a text input with its dialog: an input that is
+// baseInput cells wide in a dialog of baseDialog gains every cell the dialog
+// gains past baseDialog. A dialog at (or below) its base width keeps the
+// input's width unchanged.
+func grownInputWidth(baseInput, baseDialog, dialogWidth int) int {
+	return baseInput + max(0, dialogWidth-baseDialog)
+}
+
+// setTextInputWidth sets a textinput's width and re-windows its value for
+// the new width, keeping the value and the cursor position.
+//
+// bubbles' textinput computes the visible slice of a value that is wider
+// than the field (offset..offsetRight) only when the cursor leaves it, so a
+// new Width alone leaves the slice sized for the old width: after growing, a
+// value set while the input was narrow stays clipped to the old width; after
+// shrinking (terminal narrowed from 200 to 80 columns) with the cursor not at
+// the end, the old wide slice is still drawn, wider than the field, and the
+// dialog row wraps. SetCursor(Position()) does not help, as the cursor is
+// still inside the old slice. Moving the cursor to the end recomputes the
+// slice from the end at the new width, and moving it back recomputes it from
+// the cursor if the cursor is left of that slice: the same slice a field
+// opened at this width shows for this value and cursor.
+func setTextInputWidth(ti *textinput.Model, width int) {
+	if ti.Width == width {
+		return
+	}
+	ti.Width = width
+	pos := ti.Position()
+	ti.CursorEnd()
+	ti.SetCursor(pos)
+}
+
 // terminalTabWidth is the tab-stop interval every terminal we target uses: a
 // TAB advances the cursor to the next column that is a multiple of 8.
 const terminalTabWidth = 8
@@ -460,4 +538,14 @@ func escapeSequenceLen(s string) int {
 	default:
 		return 2
 	}
+}
+
+// dialogHeaderWithHint is a dialog's title row with its key hint pushed to
+// the right so the hint ends at width, the column where the dashed divider
+// under the title ends. A fixed pad only lines up at one dialog width, and
+// dialogs scale with the terminal (#3494). At least two spaces separate the
+// title from the hint.
+func dialogHeaderWithHint(title, hint string, width int) string {
+	pad := max(width-cellWidth(title)-cellWidth(hint), 2)
+	return title + strings.Repeat(" ", pad) + hint
 }

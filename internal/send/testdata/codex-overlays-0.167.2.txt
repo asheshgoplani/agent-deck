@@ -1,0 +1,43 @@
+# Every numbered-menu overlay Codex's TUI draws, as title and menu labels.
+# Source: openai/codex tag rust-v0.167.2 (commit ce21072c90d32c40af7a55b60b2fb35c84a43a6a),
+# paths relative to codex-rs/tui/src/. Lines marked main@2c2a945d are from
+# openai/codex main at 2c2a945de223ebb8467da856e97b0f42f5f2a88d where it differs.
+# Only these strings are copied, no Codex source.
+#
+# Format, tab-separated: source <TAB> title <TAB> menu labels in order, " | " between them.
+# "{...}" is a templated value. The command box is the one title the web card
+# answers; TestCodexOverlayTitlesAreRefused checks every other line is refused.
+#
+# Regenerate from a Codex checkout (CODEX=path, TAG=rust-vX.Y.Z):
+#   git -C "$CODEX" show "$TAG":codex-rs/tui/src/bottom_pane/approval_overlay.rs \
+#     | awk '/^mod tests/{exit} {print NR": "$0}' \
+#     | grep -E '"(Would you like to|Do you want to)[^"]*"|needs your approval|cannot display this form'
+# lists the approval box titles with their lines. Take each box's menu labels,
+# in order and with their default hints, from exec_options, patch_options,
+# permissions_options and elicitation_options in the same file, and the other
+# overlays' titles and menus from the files cited below
+# (git -C "$CODEX" grep -n '<title>' "$TAG" -- codex-rs/tui/src finds them).
+# Then run TestCodexOverlayTitlesAreRefused: a new box whose menu matches the
+# command box's fails it until its title is in codexApprovalOtherBoxTitles.
+bottom_pane/approval_overlay.rs:277	Would you like to run the following command?	Yes, proceed (y) | Yes, and don't ask again for commands that start with `ls` (p) | No, and tell Codex what to do differently (esc)
+bottom_pane/approval_overlay.rs:270	Would you like to send input to the existing terminal?	Yes, proceed (y) | No, and tell Codex what to do differently (esc)
+bottom_pane/approval_overlay.rs:272	Would you like to send input to terminal {process_id}?	Yes, proceed (y) | No, and tell Codex what to do differently (esc)
+bottom_pane/approval_overlay.rs:280	Do you want to approve network access to "{host}"?	Yes, just this once (y) | Yes, and allow this host for this conversation (a) | Yes, and allow this host in the future (p) | No, and tell Codex what to do differently (esc)
+bottom_pane/approval_overlay.rs:298	Would you like to grant these permissions?	Yes, grant these permissions for this turn (y) | Yes, grant for this turn with strict auto review (r) | Yes, grant these permissions for this session (a) | No, continue without permissions (d)
+bottom_pane/approval_overlay.rs:302	Would you like to make the following edits?	Yes, proceed (y) | Yes, and don't ask again for these files (a) | No, and tell Codex what to do differently (esc)
+bottom_pane/approval_overlay.rs:306	{server_name} needs your approval.	Yes, provide the requested info (y) | No, but continue without it (esc) | Cancel this request (esc)
+main@2c2a945d bottom_pane/approval_overlay.rs:306	Codex cannot display this form from {server_name}.	Accept without optional fields (y) | Decline and continue (n) | Cancel this request (esc)
+bottom_pane/user_verification.rs:268	{title}	Verify and approve (y) | Cancel this request (c)
+bottom_pane/mcp_server_elicitation.rs:473	Field {idx}/{total}	Allow | Allow for this session | Always allow | Deny | Cancel
+bottom_pane/app_link_view.rs:474	Action required	Open link | Back
+bottom_pane/app_link_view.rs:474	Finish in Browser	I finished | Back
+bottom_pane/app_link_view.rs:474	{connector_name}	Open sign-in URL | Back
+bottom_pane/app_link_view.rs:474	Finish App Sign In	I already signed in | Back
+bottom_pane/app_link_view.rs:474	Finish Authentication	I already signed in | Back
+bottom_pane/app_link_view.rs:474	{tool_name}	Install on ChatGPT | Back
+bottom_pane/app_link_view.rs:474	{tool_name}	Manage on ChatGPT | Enable app | Back
+bottom_pane/app_link_view.rs:474	Finish App Setup	I already Installed it | Back
+chatwidget/permission_popups.rs:425	Enable full access?	Yes, continue anyway | Cancel
+onboarding/trust_directory.rs:56	Folder access	Trust and continue | Quit
+startup_hooks_review.rs:225	Hooks need review	Review hooks | Trust all and continue | Continue without trusting (hooks won't run)
+chatwidget/safety_buffering.rs:260	Stop this attempt and retry?	Keep waiting | Stop and retry

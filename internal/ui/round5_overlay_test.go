@@ -79,7 +79,13 @@ func TestRound5WatcherRulesFitOneLine(t *testing.T) {
 			for _, detail := range []bool{false, true} {
 				watchers.detailMode = detail
 				frame := ansi.Strip(watchers.View())
-				rule := "│ " + strings.Repeat("─", 58) + " │"
+				// The rule spans the box (one padding cell a side): 58
+				// cells up to 80 columns, wider on a wider terminal.
+				ruleWidth := watchers.dialogWidth() - 2
+				if width <= 80 && ruleWidth != 58 {
+					t.Errorf("rule is %d cells at %d columns, want the old 58", ruleWidth, width)
+				}
+				rule := "│ " + strings.Repeat("─", ruleWidth) + " │"
 				want := 2
 				if detail {
 					want = 3

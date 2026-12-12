@@ -158,13 +158,14 @@ func TestIssue3131_NewWakePathsUseTheGuardedSend(t *testing.T) {
 	}
 }
 
-// The conductor wake, and a non-Claude typed fallback, keep the send they
-// always had: no --require-input-prompt.
-func TestIssue3131_ConductorWakeArgsUnchanged(t *testing.T) {
+// A Claude conductor's wake carries the guard too: an unguarded wake line's
+// Enter answers an open permission dialog. A non-Claude typed fallback keeps
+// the send it always had.
+func TestIssue3131_EveryClaudeWakeRefusesAnOpenMenu(t *testing.T) {
 	conductor := &Instance{ID: "c", Title: "conductor-ops", Tool: "claude"}
 	worker := &Instance{ID: "w", Title: "coordinator", Tool: "claude"}
-	if wakeNeedsInputPrompt(conductor) {
-		t.Fatal("a conductor wake must not change")
+	if !wakeNeedsInputPrompt(conductor) {
+		t.Fatal("a conductor wake must refuse an open menu")
 	}
 	if !wakeNeedsInputPrompt(worker) {
 		t.Fatal("an ordinary session's wake refuses an open menu")
@@ -174,8 +175,8 @@ func TestIssue3131_ConductorWakeArgsUnchanged(t *testing.T) {
 	if wakeNeedsInputPrompt(&Instance{ID: "p", Title: "coordinator", Tool: "pi"}) {
 		t.Fatal("a non-Claude typed wake must keep the send it always had")
 	}
-	want := []string{"-p", "work", "session", "send", "c", "line", "--no-wait", "--no-tag", "-q"}
-	if got := wakeNudgeSendArgs("work", "c", "line", false); !slices.Equal(got, want) {
+	want := []string{"-p", "work", "session", "send", "c", "line", "--no-wait", "--no-tag", "--require-input-prompt", "-q"}
+	if got := wakeNudgeSendArgs("work", "c", "line", wakeNeedsInputPrompt(conductor)); !slices.Equal(got, want) {
 		t.Fatalf("conductor wake args = %q, want %q", got, want)
 	}
 }

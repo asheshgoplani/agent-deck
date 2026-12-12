@@ -267,22 +267,23 @@ func routeRemoteFocus(db *statedb.StateDB, remote, id string, nowNano int64, att
 		return nil
 	}
 	// The request is already persisted, so a detach failure still leaves it
-	// to be consumed once the user is back in the list; surface it anyway.
-	_, err = detacher.detachClient(rec.Socket, rec.ClientPID)
-	return err
+	// to be consumed once the user is back in the list; surface it anyway,
+	// saying so and naming the client and the tmux cause (#3526).
+	if _, err := detacher.detachClient(rec.Socket, rec.ClientPID); err != nil {
+		socket := rec.Socket
+		if socket == "" {
+			socket = "default"
+		}
+		return fmt.Errorf("focus request for %q on remote %q was saved, but the TUI's tmux client (pid %d, socket %s) could not be detached, so it opens when you return to the session list: %w",
+			id, remote, rec.ClientPID, socket, err)
+	}
+	return nil
 }
 
 // focusRemoteExists reports whether name is a configured remote.
 func focusRemoteExists(name string) (bool, error) {
 	_, exists, err := resolveRemoteConfig(name)
 	return exists, err
-}
-
-// resolveAndWriteFocus validates id against the loaded instances and, on a
-// match, writes the focus_request row. Retained as the switcher-less path
-// (select-only / no live switch); delegates to routeFocus.
-func resolveAndWriteFocus(db *statedb.StateDB, instances []*session.Instance, id string, nowNano int64, attach bool) error {
-	return routeFocus(db, instances, id, nowNano, attach, nil, nil)
 }
 
 // handleSessionFocus signals the running TUI (same profile) to select the

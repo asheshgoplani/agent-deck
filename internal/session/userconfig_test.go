@@ -14,7 +14,7 @@ import (
 // isolateConfigHomeXDG redirects XDG_CONFIG_HOME at the test's already-set HOME
 // so XDG-aware config writes stay inside the same temp tree as HOME. Package
 // TestMain clears XDG by default so ordinary HOME-only tests track HOME; this
-// helper is for tests that write config through SaveUserConfig/CreateExampleConfig
+// helper is for tests that write config through SaveUserConfig
 // and should make that scope explicit. Call it AFTER setting HOME.
 func isolateConfigHomeXDG(t *testing.T) {
 	t.Helper()
@@ -444,39 +444,6 @@ func TestIsDevinCompatible_CustomToolCommands(t *testing.T) {
 	}
 	if IsDevinCompatible("other") {
 		t.Fatal("wrapper without compatible_with should not be Devin-compatible")
-	}
-}
-
-func TestCreateExampleConfigDocumentsCompatibleWith(t *testing.T) {
-	tmpDir := t.TempDir()
-	originalHome := os.Getenv("HOME")
-	os.Setenv("HOME", tmpDir)
-	defer os.Setenv("HOME", originalHome)
-	isolateConfigHomeXDG(t)
-
-	if err := CreateExampleConfig(); err != nil {
-		t.Fatalf("CreateExampleConfig: %v", err)
-	}
-
-	// Read back from wherever CreateExampleConfig actually wrote (XDG-aware;
-	// hardcoding the legacy ~/.agent-deck path breaks post-#1294 resolution).
-	configPath, err := GetUserConfigPath()
-	if err != nil {
-		t.Fatalf("GetUserConfigPath: %v", err)
-	}
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatalf("ReadFile(%s): %v", configPath, err)
-	}
-	config := string(data)
-
-	for _, want := range []string{
-		`compatible_with - Built-in compatibility to mirror ("claude" or "codex")`,
-		`compatible_with = "codex"`,
-	} {
-		if !strings.Contains(config, want) {
-			t.Fatalf("example config missing %q", want)
-		}
 	}
 }
 
@@ -1141,56 +1108,6 @@ show_notes = true
 
 	if !config.GetShowNotes() {
 		t.Error("GetShowNotes should be true when explicitly enabled")
-	}
-}
-
-func TestGetPreviewSettings(t *testing.T) {
-	// Setup: use temp directory with no config
-	tempDir := t.TempDir()
-	originalHome := os.Getenv("HOME")
-	os.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", originalHome)
-	ClearUserConfigCache()
-
-	// With no config, should return defaults (output true, analytics false)
-	settings := GetPreviewSettings()
-	if !settings.GetShowOutput() {
-		t.Error("GetPreviewSettings ShowOutput: should default to true")
-	}
-	if settings.GetShowAnalytics() {
-		t.Error("GetPreviewSettings ShowAnalytics: should default to false")
-	}
-}
-
-func TestGetPreviewSettings_FromConfig(t *testing.T) {
-	tempDir := t.TempDir()
-	originalHome := os.Getenv("HOME")
-	os.Setenv("HOME", tempDir)
-	defer os.Setenv("HOME", originalHome)
-	ClearUserConfigCache()
-
-	// Create config with custom preview settings
-	agentDeckDir := filepath.Join(tempDir, ".agent-deck")
-	_ = os.MkdirAll(agentDeckDir, 0700)
-
-	// Write config directly to test explicit false
-	configPath := filepath.Join(agentDeckDir, "config.toml")
-	content := `
-[preview]
-show_output = true
-show_analytics = false
-`
-	if err := os.WriteFile(configPath, []byte(content), 0644); err != nil {
-		t.Fatalf("Failed to write config: %v", err)
-	}
-	ClearUserConfigCache()
-
-	settings := GetPreviewSettings()
-	if !settings.GetShowOutput() {
-		t.Error("GetPreviewSettings ShowOutput: should be true from config")
-	}
-	if settings.GetShowAnalytics() {
-		t.Error("GetPreviewSettings ShowAnalytics: should be false from config")
 	}
 }
 
