@@ -1390,10 +1390,10 @@ func (i *Instance) RestartFresh() error {
 		return fmt.Errorf("failed to restart session fresh: %w", err)
 	}
 
-	// A generated fork command still names the discarded child. A later
-	// ordinary Start adopts its explicit --session-id before consulting the
-	// saved binding, so retire that command only once the fresh launch worked.
-	if IsClaudeCompatible(i.Tool) && commandHasToken(i.Command, "--fork-session") && commandHasToken(i.Command, "--session-id") {
+	// Retire the same conversation selectors the fresh launch ignored.
+	// Otherwise Start would adopt the discarded ID from the saved command
+	// before consulting the new binding.
+	if IsClaudeCompatible(i.Tool) && persistedClaudeSessionCommand(i.Command) {
 		i.Command = "claude"
 		i.IsForkAwaitingStart = false
 	}

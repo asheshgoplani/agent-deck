@@ -124,3 +124,37 @@ func TestClaudeLaunchRunsInitOnce(t *testing.T) {
 		})
 	}
 }
+
+func TestFreshRestartRetiresExplicitClaudeSessionID(t *testing.T) {
+	e := newDeliveryEnv(t)
+	f := e.startFake("explicit-id", "idle", "")
+	conversation := func() string {
+		t.Helper()
+		var row struct {
+			ID string `json:"claude_session_id"`
+		}
+		out := e.mustRun("session", "show", f.id, "--json")
+		if err := json.Unmarshal([]byte(out), &row); err != nil || row.ID == "" {
+			t.Fatalf("no conversation: %v", err)
+		}
+		return row.ID
+	}
+	original := conversation()
+	e.mustRun("session", "stop", f.id)
+	e.mustRun("session", "set", f.id, "command", "claude --session-id "+original)
+	e.mustRun("session", "start", f.id, "--json")
+	if got := conversation(); got != original {
+		t.Fatalf("explicit start used %q, want %q", got, original)
+	}
+	e.mustRun("session", "stop", f.id)
+	e.mustRun("session", "restart", "--if-stopped", "--fresh", "--json", f.id)
+	fresh := conversation()
+	if fresh == original {
+		t.Fatal("fresh restart kept the explicit ID")
+	}
+	e.mustRun("session", "stop", f.id)
+	e.mustRun("session", "start", f.id, "--json")
+	if got := conversation(); got != fresh {
+		t.Fatalf("start used %q, want fresh ID %q (discarded %q)", got, fresh, original)
+	}
+}
