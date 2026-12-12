@@ -229,14 +229,12 @@ func buildNoTUIDaemonFleet(t *testing.T, cfg noTUIFleetConfig) *TransitionDaemon
 	return d
 }
 
-// TestL316_ProfileNoTUIDaemonTicks reproduces the deckbox notify-daemon CPU hot
+// profileNoTUIDaemonTicks reproduces the deckbox notify-daemon CPU hot
 // path (no live TUI, 2 populated profiles, live quiet Claude/shell sessions with
 // ~1.5 MB transcripts + dead non-default-socket rows) and prints a CPU profile
 // plus per-tick tmux subprocess and rchar metrics. Opt-in via -bench=NONE.
-func TestL316_ProfileNoTUIDaemonTicks(t *testing.T) {
-	if f := flag.Lookup("test.bench"); f == nil || f.Value.String() == "" {
-		t.Skip("profiling: run with -bench=NONE")
-	}
+func profileNoTUIDaemonTicks(t *testing.T) {
+	t.Helper()
 	d := buildNoTUIDaemonFleet(t, noTUIFleetConfig{
 		profiles:       []string{"alpha", "beta"},
 		claudeFresh:    4,
@@ -306,6 +304,10 @@ func TestL316_ProfileNoTUIDaemonTicks(t *testing.T) {
 //  2. Unchanged Claude transcripts are not re-scanned by readJSONLTail on every
 //     tick (measured via /proc/self/io rchar on Linux).
 func TestL316_DaemonNoTUISteadyState_WorkPerTickBounded(t *testing.T) {
+	if f := flag.Lookup("test.bench"); f != nil && f.Value.String() != "" {
+		t.Run("profile", profileNoTUIDaemonTicks)
+	}
+
 	d := buildNoTUIDaemonFleet(t, noTUIFleetConfig{
 		profiles:       []string{"alpha", "beta"},
 		claudeFresh:    3,
