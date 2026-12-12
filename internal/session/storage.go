@@ -657,10 +657,24 @@ func (s *Storage) rememberInstanceSnapshot(inst *Instance, original, stored *sta
 	}
 }
 
+// switchSourceCommand binds a pending load-time migration to the exact
+// command we read. Never normalize a concurrent writer's command for the CAS.
+func (s *Storage) switchSourceCommand(inst *Instance, id statedb.NativeHarnessSwitchIdentity) string {
+	snap := inst.storageSnapshot
+	if snap != nil && snap.dbPath == s.dbPath && snap.stored != nil {
+		row := snap.stored
+		if row.ID == id.ID && row.Tool == id.Tool && row.Command != id.Command &&
+			normalizeLegacyBakedClaudeCommand(row.Tool, row.Command, id.ClaudeSessionID) == id.Command {
+			return row.Command
+		}
+	}
+	return id.Command
+}
+
 // CommitNativeHarnessSwitch persists a same-harness switch after its lifecycle
 // work has completed. Unlike SaveWithGroups, it does not replay a full stale
 // registry snapshot: it compare-and-swaps the source identity and writes only
-// account, tool, and native-ID fields. Monitor status changes and unrelated
+// account, tool, native IDs and any pending command migration. Status and unrelated
 // sessions/edits therefore survive, while a changed account, command, path, or
 // native ID refuses recovery rather than overwriting a newer operation.
 func (s *Storage) CommitNativeHarnessSwitch(inst *Instance, result *HarnessSwitchResult) error {
@@ -675,6 +689,10 @@ func (s *Storage) CommitNativeHarnessSwitch(inst *Instance, result *HarnessSwitc
 
 	source := nativeSwitchStorageIdentity(result.nativeSource)
 	target := nativeSwitchStorageIdentity(result.nativeTarget)
+	if stored := s.switchSourceCommand(inst, source); stored != source.Command && source.Command == target.Command {
+		target.MigrateCommand = true
+		source.Command = stored
+	}
 	// A move of the conversation to another account or harness resets the
 	// transcript limit verdict in the same CAS (the moved transcript still
 	// ends in the old account's rejection); a rollback restores what the
@@ -750,6 +768,8 @@ func (s *Storage) FinalizeCrossHarnessSupersession(source, target *Instance) err
 		ID: target.ID, Tool: target.Tool, Account: target.Account, ProjectPath: target.ProjectPath, Command: target.Command,
 		ClaudeSessionID: target.ClaudeSessionID, CodexSessionID: target.CodexSessionID, ParentSessionID: target.ParentSessionID,
 	}
+	sourceIdentity.Command = s.switchSourceCommand(source, sourceIdentity)
+	targetIdentity.Command = s.switchSourceCommand(target, targetIdentity)
 	_, _, err := s.db.CommitCrossHarnessSupersession(sourceIdentity, targetIdentity, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("commit cross-harness supersession: %w", err)
