@@ -101,7 +101,7 @@ func buildChildRows(kids []*session.Instance, sampling childRowsSampling) []chil
 	for _, k := range kids {
 		_ = pass.UpdateStatusOnly(k)
 		if sampling == sampleChildPanes {
-			_ = k.Substate() // before Status: see buildListJSON
+			_ = k.Substate() // before Status: see buildListJSONRows
 		}
 		row := childRow{ID: k.ID, Title: k.Title, Status: StatusString(k.Status), BackgroundWork: k.BackgroundWorkJSON(), ReportsTo: launcherOf(k)}
 		if e, ok := session.ReadLedgerEntry(k.ID); ok {

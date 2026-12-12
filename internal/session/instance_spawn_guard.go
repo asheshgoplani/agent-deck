@@ -51,64 +51,6 @@ import (
 // locks dir when the override is empty.
 var agentDeckDirOverride string
 
-// SpawnAttempt is the single-flight wrapper used by Restart(), Start(),
-// and StartWithMessage(). The lock acquisition + sibling-detect window
-// is implicit — call Run().
-//
-// The storm-discriminator is *time*, not "is a session alive". A
-// legitimate manual restart of a long-running session must proceed even
-// though tmux holds a live AGENTDECK_INSTANCE_ID-matching session; only
-// the *storm* shape — multiple spawns racing while one is in-flight —
-// should be suppressed. Run() snapshots the per-instance spawn-stamp
-// generation before acquiring the lock and re-reads it after acquisition.
-// If a sibling completed during our wait (generation advanced past our
-// snapshot), we skip; otherwise we run Spawn and stamp on success.
-type SpawnAttempt struct {
-	// InstanceID is the lock-key partition. Different instances do not
-	// serialize against each other.
-	InstanceID string
-
-	// AlreadyAlive is an optional supplementary gate. When non-nil and
-	// it returns true, Run() skips Spawn even if no stamp exists. Used
-	// by callers that already know the spawn is unnecessary (e.g. CLI
-	// `session start` pre-checks `Exists()`); leave nil to let the
-	// stamp logic decide.
-	AlreadyAlive func() bool
-
-	// Spawn is the protected critical section. Run() invokes it exactly
-	// once across concurrent callers in a storm window, and never if a
-	// sibling already completed while we were waiting on the lock.
-	Spawn func() error
-}
-
-// Run acquires the per-instance spawn lock, gates on a "spawned-while-
-// we-waited" check, and invokes Spawn. Returns the first non-nil error
-// from any step.
-func (a SpawnAttempt) Run() error {
-	if a.Spawn == nil {
-		return fmt.Errorf("SpawnAttempt: nil Spawn func")
-	}
-	beforeLock := spawnGenerationSnapshot(a.InstanceID)
-	release, err := acquireInstanceSpawnLock(a.InstanceID)
-	if err != nil {
-		return err
-	}
-	defer release()
-
-	if a.AlreadyAlive != nil && a.AlreadyAlive() {
-		return nil
-	}
-	if spawnedSince(a.InstanceID, beforeLock) {
-		return nil
-	}
-
-	if err := a.Spawn(); err != nil {
-		return err
-	}
-	recordInstanceSpawn(a.InstanceID)
-	return nil
-}
-
 // nowFn is a test seam so tests can pin time without sleeping.
 var nowFn = time.Now
 

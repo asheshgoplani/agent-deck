@@ -41,13 +41,3 @@ func RemoteScopedChildID(remote, child string) string {
 	}
 	return r + remoteScopeSeparator + c
 }
-
-// SplitRemoteScopedChildID reverses RemoteScopedChildID. ok is false for a
-// plain local child id, whose owner is this machine.
-func SplitRemoteScopedChildID(id string) (remote, child string, ok bool) {
-	r, c, found := strings.Cut(strings.TrimSpace(id), remoteScopeSeparator)
-	if !found || strings.TrimSpace(r) == "" || strings.TrimSpace(c) == "" {
-		return "", strings.TrimSpace(id), false
-	}
-	return r, c, true
-}

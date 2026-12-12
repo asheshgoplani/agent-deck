@@ -197,9 +197,12 @@ func (d *PromptDetector) SubstateDetail(content string) string {
 	return ""
 }
 
-// classifyCodexSubstate is the codex arm of ClassifySubstate. Codex has no
-// idle-at-empty-prompt heuristic (its composer placeholder is always drawn),
-// so the only verdicts are the ones its own banners and pickers spell out.
+// classifyCodexSubstate is the codex arm of ClassifySubstate. The pane alone
+// has no idle-at-empty-prompt heuristic (its composer placeholder is always
+// drawn), so the only verdicts here are the ones its own banners and pickers
+// spell out. idle-at-empty-prompt is added by the session layer when the
+// session's rollout ends in task_complete and CodexPaneAtComposer holds
+// (issue #3483).
 func classifyCodexSubstate(content string) Substate {
 	switch kind, _ := scanCodexErrorBanner(content); kind {
 	case codexBannerUsageLimit:
@@ -211,6 +214,44 @@ func classifyCodexSubstate(content string) Substate {
 		return SubstateInteractiveMenu
 	}
 	return SubstateNone
+}
+
+// codexComposerOptionRowRe matches a numbered option row drawn with Codex's
+// "›" cursor ("› 1. Yes, proceed (y)"). An approval picker draws it where the
+// composer prompt would be, so it reads as the "› " prompt marker.
+var codexComposerOptionRowRe = regexp.MustCompile(`^\s*›\s*\d+\.\s`)
+
+// CodexPaneAtComposer reports whether a codex pane (ANSI stripped) shows
+// its bare composer and nothing that waits on the operator: the "›" prompt
+// marker is drawn, no turn is working, no background terminal is running,
+// and there is no picker, approval prompt, dialog or error banner. Codex always draws its composer
+// placeholder, so this alone never means idle: it is the pane half of the
+// codex idle-at-empty-prompt verdict, and the session layer adds the other
+// half, a task_complete as the last turn event of the session's own rollout
+// (issue #3483). Any doubt reads as not at the composer.
+func CodexPaneAtComposer(content string) bool {
+	if classifyCodexSubstate(content) != SubstateNone {
+		return false // usage-limit or auth banner, or an open picker/dialog
+	}
+	d := NewPromptDetector("codex")
+	if !d.HasPrompt(content) || !d.hasCodexPromptMarker(content) {
+		return false // working, or no composer drawn
+	}
+	for _, line := range recentTailLines(content, 15) {
+		row := strings.ToLower(strings.TrimSpace(line))
+		if strings.Contains(row, "background terminal") {
+			// "1 background terminal running": work the turn started is
+			// still going, and closing the session would kill it.
+			return false
+		}
+		if codexComposerOptionRowRe.MatchString(line) ||
+			strings.HasSuffix(row, "esc to cancel") || strings.HasSuffix(row, "esc to go back") {
+			// An approval or picker row, even under a footer this
+			// version of the check does not know yet.
+			return false
+		}
+	}
+	return true
 }
 
 func (d *PromptDetector) classifyClaudeSubstate(content string) Substate {

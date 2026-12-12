@@ -106,12 +106,8 @@ type openCodeSessionLocation struct {
 	Directory string `json:"directory"`
 }
 
-// WriteOpenCodeSessionDirToToolData merges the bound session's directory into
+// applyOpenCodeSessionDir merges the bound session's directory into
 // tool_data, or removes the key when either value is empty.
-func WriteOpenCodeSessionDirToToolData(td json.RawMessage, sessionID, dir string) json.RawMessage {
-	return editToolData(td, func(m toolDataFields) bool { return applyOpenCodeSessionDir(m, sessionID, dir) })
-}
-
 func applyOpenCodeSessionDir(m toolDataFields, sessionID, dir string) bool {
 	if sessionID != "" && dir != "" {
 		raw, _ := json.Marshal(openCodeSessionLocation{SessionID: sessionID, Directory: dir})

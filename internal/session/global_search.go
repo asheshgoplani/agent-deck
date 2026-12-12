@@ -20,7 +20,6 @@ import (
 	"github.com/fsnotify/fsnotify"
 
 	"github.com/asheshgoplani/agent-deck/internal/fswatch"
-	"github.com/sahilm/fuzzy"
 	"golang.org/x/time/rate"
 )
 
@@ -441,18 +440,6 @@ func DetectTier(totalSize int64) SearchTier {
 		return TierInstant
 	}
 	return TierBalanced
-}
-
-// TierName returns a human-readable name for the tier
-func TierName(tier SearchTier) string {
-	switch tier {
-	case TierInstant:
-		return "instant"
-	case TierBalanced:
-		return "balanced"
-	default:
-		return "unknown"
-	}
 }
 
 // SearchResult represents a search result with match info
@@ -1081,69 +1068,6 @@ func (idx *GlobalSearchIndex) Search(query string) []*SearchResult {
 	})
 
 	return results
-}
-
-// fuzzySearchSource implements fuzzy.Source for our entries
-type fuzzySearchSource struct {
-	entries *[]SearchEntry
-}
-
-func (s fuzzySearchSource) String(i int) string {
-	entry := &(*s.entries)[i]
-	// Use summary + first part of content for fuzzy matching
-	contentPreview := entry.ContentPreview(500)
-	if contentPreview == "" {
-		return entry.Summary
-	}
-	return entry.Summary + " " + contentPreview
-}
-
-func (s fuzzySearchSource) Len() int {
-	return len(*s.entries)
-}
-
-// FuzzySearch performs fuzzy matching with typo tolerance
-func (idx *GlobalSearchIndex) FuzzySearch(query string) []*SearchResult {
-	if query == "" {
-		return nil
-	}
-
-	entries := idx.entries.Load()
-	if entries == nil {
-		return nil
-	}
-
-	// Create fuzzy source
-	source := fuzzySearchSource{entries: entries}
-
-	// Fuzzy match
-	matches := fuzzy.FindFrom(query, source)
-
-	var results []*SearchResult
-	for _, match := range matches {
-		entry := &(*entries)[match.Index]
-		results = append(results, &SearchResult{
-			Entry:   entry,
-			Score:   match.Score,
-			Snippet: entry.GetSnippet(query, 60),
-		})
-	}
-
-	return results
-}
-
-// GetTier returns the current search tier
-func (idx *GlobalSearchIndex) GetTier() SearchTier {
-	return idx.tier
-}
-
-// EntryCount returns the number of indexed entries
-func (idx *GlobalSearchIndex) EntryCount() int {
-	entries := idx.entries.Load()
-	if entries == nil {
-		return 0
-	}
-	return len(*entries)
 }
 
 // IsLoading returns true if the index is still loading

@@ -126,7 +126,7 @@ is unavailable).
 1. PR touches `internal/web/**`, `.lighthouserc.json`, `tests/lighthouse/**`,
    or `.github/workflows/lighthouse-ci.yml`.
 2. The workflow checks out the PR head and the base ref into separate
-   directories and builds both binaries (`GOTOOLCHAIN=go1.26.11 make build`).
+   directories and builds both binaries (`GOTOOLCHAIN=go1.26.12 make build`).
 3. `lhci collect` runs against the PR-head server (with `--no-tui`).
 4. `lhci collect` runs against the base server (best-effort; failures are
    non-fatal so the PR still benefits from the absolute threshold check).
@@ -150,10 +150,11 @@ Run before pushing to catch budget regressions early:
 
 ```bash
 make build
+npm ci --prefix tests/lighthouse --ignore-scripts
 ./tests/lighthouse/budget-check.sh
 ```
 
-Prerequisites: Go 1.26.11, Node.js >= 18, Chrome/Chromium installed.
+Prerequisites: Go 1.26.12, Node.js >= 22.19, Chrome/Chromium installed.
 
 The script starts a test server on port 19999, runs `lhci collect` + `lhci assert`,
 and exits with the assertion result code.
@@ -165,6 +166,7 @@ asset pipeline updates):
 
 ```bash
 make build
+npm ci --prefix tests/lighthouse --ignore-scripts
 ./tests/lighthouse/calibrate.sh
 ```
 
@@ -183,8 +185,9 @@ Review the output and update `.lighthouserc.json` accordingly. Then verify:
 
 ## Troubleshooting
 
-**"lhci: command not found"**: The scripts use `npx @lhci/cli@0.15.1` which
-downloads on first run. Ensure Node.js >= 18 and npx are in PATH.
+**Missing Lighthouse CI**. Both scripts use the same local CLI as CI. Run
+`npm ci --prefix tests/lighthouse --ignore-scripts` from the repository root
+after the Lighthouse lockfile changes.
 
 **"Server did not become ready"**: The Go binary must be built first (`make build`).
 Check that port 19999 (budget-check) or 19998 (calibrate) is not already in use.

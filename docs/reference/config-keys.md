@@ -254,7 +254,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `hermes.dashboard_url` | `string` | Ignored (deprecated): DashboardURL has no effect (no dashboard integration exists); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.env_file` | `string` | is a .env file specific to Hermes sessions (sourced before the `hermes` command runs). Optional. |
 | `hermes.gateway_url` | `string` | is the WebSocket URL of the Hermes gateway for health checks. Default: "" (no gateway health check) |
-| `hermes.workspace_dir` | `string` | is the base directory for Hermes shared workspace sessions. Default: "" (uses os.TempDir()/hermes-workspaces) |
+| `hermes.workspace_dir` | `string` | Ignored (deprecated): WorkspaceDir has no effect (nothing reads it); it still parses so existing configs load (see ignoredConfigKeys). |
 | `hermes.yolo_mode` | `bool` | enables --yolo flag for Hermes sessions (auto-approve all tool calls). Default: false |
 | `hotkeys` | `map[string]string` | overrides default keyboard shortcuts in the TUI. Keys are action names, values are key bindings (e.g., "delete" = "backspace"). Set an action to "" to explicitly unbind it. |
 | `inbox` | `InboxConfig` | tunes what reaches a parent session and when (issue #2469): which tiers wake it, how much child text a record carries, the info digest window. See InboxConfig. |
@@ -452,6 +452,8 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `recall.remote_cards` | `*bool` | allows conversation-derived cards (titles, hints, tags, 200-character previews, derived summaries; never bodies or paths) to cross the SSH boundary: `recall export` on this machine and `recall pull`/`recall import` into it (default false). The federated query (`recall search --remote`) never depends… |
 | `recall.text_tier` | `string` | is the stored body per message: "clipped" (default, 8 KiB) or "full". |
 | `remote` | `RemoteAttachSettings` | holds settings for every remote attach ([remote]). |
+| `remote.chat_cache_rows` | `int` | is how many transcript rows Chat mode keeps per remote chat in its local cache (oldest dropped first). Default 2000; values are kept within 100 to 20000, and 0 or less means the default. |
+| `remote.chat_retain_days` | `int` | is how many days Chat mode keeps finished outgoing messages (delivered, failed, cancelled, or uncertain) in a chat's local outbox. Default 7; values are kept within 1 to 365, and 0 or less means the default. Unsent and in-flight messages are never dropped. |
 | `remote.paste_images` | `*bool` | lets Ctrl+V with an image on this machine's clipboard upload it to the attached remote session and type its host path, when that session's agent (Claude, Gemini, OpenCode) shows its input composer. Default on; false leaves Ctrl+V to the remote untouched. |
 | `remotes` | `map[string]RemoteConfig` | defines named SSH remote agent-deck instances |
 | `remotes.<name>.agent_deck_path` | `string` | is the path to agent-deck binary on the remote (default: "agent-deck") |
@@ -602,6 +604,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `web.confirm_link_open` | `*bool` | controls the web terminal's link-open confirm for hosts that are NOT on TrustedDomains. nil (omitted) defaults to true. Setting it false accepts the risk and opens every link directly. |
 | `web.file_link_roots` | `[]string` | lists directories whose files the web terminal may open through the deck when a file:// link points into them (issue #2676). `~` and $VARS expand. Empty (the default) keeps file links off: a click only copies the path. |
 | `web.mutations_enabled` | `*bool` | controls whether POST/PATCH/DELETE endpoints accept requests. nil (omitted) defaults to true. Forced off by --read-only. |
+| `web.osc52_clipboard` | `string` | decides whether a program in a web-terminal pane may write the browser clipboard with OSC 52: "off" drops every write, "gesture" (the default, also used for an empty value) allows a write only within 2 s of a keypress or click in that terminal, and "on" allows every write. An unknown value warns at … |
 | `web.phone_view` | `*bool` | turns on the phone layout of the web UI: on a phone-sized screen the browser shows a session list and a Chat or Terminal screen instead of the desktop panes. nil (omitted) defaults to false. The --phone-view flag, when given, overrides it for one run. |
 | `web.quiet_recheck_s` | `int` | sets the initial forced-recheck interval in seconds for quiet sessions in `agent-deck web` (issue #3419). Values &lt;= 0 use the default 10 s, which backs off exponentially up to 60 s while unchanged. Values above 86400 (24 h) are clamped to 86400 with a warning at load. |
 | `web.stream_remotes` | `[]string` | names remotes whose own session.status frames `agent-deck web` republishes on this host's bus with data.host, so GET /events/state carries their status too (followed over ssh). Default empty (off). The --stream-remotes flag, when given, replaces it. |

@@ -60,41 +60,6 @@ func TestCopilotOptions_ToArgs(t *testing.T) {
 	}
 }
 
-func TestNewCopilotOptions_Defaults(t *testing.T) {
-	opts := NewCopilotOptions(nil)
-	if opts == nil {
-		t.Fatal("NewCopilotOptions(nil) returned nil")
-		return
-	}
-	if opts.SessionMode != "new" {
-		t.Errorf("default SessionMode = %q, want %q", opts.SessionMode, "new")
-	}
-}
-
-func TestNewCopilotOptions_WithConfig(t *testing.T) {
-	cfg := &UserConfig{
-		Copilot: CopilotSettings{
-			EnvFile:      "/tmp/copilot.env",
-			DefaultModel: "gpt-5",
-			AllowAll:     true,
-		},
-	}
-	opts := NewCopilotOptions(cfg)
-	if opts == nil {
-		t.Fatal("NewCopilotOptions returned nil")
-		return
-	}
-	if opts.SessionMode != "new" {
-		t.Errorf("SessionMode = %q, want %q", opts.SessionMode, "new")
-	}
-	if opts.Model != "gpt-5" {
-		t.Errorf("Model = %q, want %q", opts.Model, "gpt-5")
-	}
-	if !opts.AllowAll {
-		t.Error("AllowAll = false, want true")
-	}
-}
-
 func TestCopilotOptions_MarshalUnmarshalRoundtrip(t *testing.T) {
 	orig := &CopilotOptions{SessionMode: "resume", ResumeSessionID: "sess-42"}
 

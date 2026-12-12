@@ -240,14 +240,6 @@ type guardableConductorPane interface {
 // has since gone idle) is not spammed with empty submissions.
 const blindEnterCap = 3
 
-// deliverToConductorPaneTuned is deliverToConductorPaneAttributed without
-// pre-send provenance: a paste marker in the composer counts as foreign —
-// never nudged, never read as submitted. Kept for callers with no guard
-// capture to attribute against.
-func deliverToConductorPaneTuned(p conductorPane, msg string, maxChecks int, checkDelay time.Duration) error {
-	return deliverToConductorPaneAttributed(p, msg, false, maxChecks, checkDelay)
-}
-
 // deliverToConductorPaneAttributed is deliverToConductorPane with the verify
 // budget exposed for tests and the #1777 paste-marker provenance explicit;
 // production callers use the default budget (~10s). ownPasteMarker carries

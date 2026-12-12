@@ -56,7 +56,8 @@ sessions use each harness; the full table and its CI drift gate are in
 | Hermes | hooks | usage from its own store | depends on the provider; may be tokens only | none yet | none |
 | OpenCode | SSE | transcript usage | priced estimate | none yet | none |
 | Antigravity | hooks | none yet | none | none | none |
-| Kimi, Cursor | hooks | none yet | none | none | none |
+| Kimi | hooks | transcript usage | priced estimate | none | none |
+| Cursor | hooks | none yet | none | none | none |
 | Copilot, custom tools, shell, others | pane | none | none | none | none |
 
 Errors are error kinds and counts from the transcript scan; the pane shows an
@@ -169,8 +170,8 @@ read (read-only, incrementally, only inside the tool's transcript roots):
 
 `agent-deck stats errors` lists the sessions with errors or links, and every
 session's JSON carries `links` and `errors`. The scanner that fills these
-tables runs from the collector, `agent-deck stats collect` (live Claude and
-Codex sessions); the view reads whatever it stored.
+tables runs from the collector, `agent-deck stats collect` (live local Claude,
+Codex, Gemini, Pi and OpenCode sessions); the view reads whatever it stored.
 
 ## Privacy
 

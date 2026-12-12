@@ -159,7 +159,8 @@ func (d *GeminiModelDialog) View() string {
 	errorStyle := lipgloss.NewStyle().
 		Foreground(ColorRed)
 
-	dialogWidth := 50
+	// 50 up to 80 columns, wider on a wider terminal.
+	dialogWidth := scaledDialogWidth(50, dialogMaxWidth, d.width)
 	if d.width > 0 && d.width < dialogWidth+10 {
 		dialogWidth = d.width - 10
 		if dialogWidth < 35 {
@@ -170,8 +171,7 @@ func (d *GeminiModelDialog) View() string {
 	var content strings.Builder
 
 	// Title
-	content.WriteString(titleStyle.Render("Select Gemini Model"))
-	content.WriteString(dimStyle.Render("            [Esc] Cancel"))
+	content.WriteString(dialogHeaderWithHint(titleStyle.Render("Select Gemini Model"), dimStyle.Render("[Esc] Cancel"), dialogWidth-4))
 	content.WriteString("\n")
 	content.WriteString(strings.Repeat("-", dialogWidth-4))
 	content.WriteString("\n\n")

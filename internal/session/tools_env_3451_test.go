@@ -157,7 +157,13 @@ func TestIssue3451_CustomToolRestartGetsAgentDeckEnv(t *testing.T) {
 	}
 	for i, run := range runs[:2] {
 		phase := []string{"start", "restart"}[i]
-		for _, want := range []string{"AGENTDECK_INSTANCE_ID=" + inst.ID + "\n", "AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n", "PROBE_TOOL_ENV=from-tools-env\n"} {
+		for _, want := range []string{
+			"AGENTDECK_INSTANCE_ID=" + inst.ID + "\n",
+			"AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n",
+			"AGENTDECK_TOOL=envprobe\n",
+			"AGENTDECK_TITLE=restart probe\n",
+			"PROBE_TOOL_ENV=from-tools-env\n",
+		} {
 			if !strings.Contains(run, want) {
 				t.Errorf("%s: tool process env lacks %q; got:\n%s", phase, strings.TrimSpace(want), run)
 			}
@@ -194,12 +200,13 @@ func TestIssue3451_CustomToolEnvIsShellSafe(t *testing.T) {
 func TestIssue3451_BuiltinsWithoutPrefixGetAgentDeckEnv(t *testing.T) {
 	writeToolsEnvConfig(t, "")
 	builders := map[string]func(*Instance) string{
-		"gemini":   func(i *Instance) string { return i.buildGeminiCommand("gemini") },
-		"opencode": func(i *Instance) string { return i.buildOpenCodeCommand("opencode") },
-		"crush":    func(i *Instance) string { return i.buildCrushCommand("crush") },
-		"copilot":  func(i *Instance) string { return i.buildCopilotCommand("copilot") },
-		"cursor":   func(i *Instance) string { return i.buildCursorCommand("cursor", false) },
-		"muse":     func(i *Instance) string { return i.buildMuseCommand("muse") },
+		"gemini":        func(i *Instance) string { return i.buildGeminiCommand("gemini") },
+		"opencode":      func(i *Instance) string { return i.buildOpenCodeCommand("opencode") },
+		"crush":         func(i *Instance) string { return i.buildCrushCommand("crush") },
+		"copilot":       func(i *Instance) string { return i.buildCopilotCommand("copilot") },
+		"copilot-hooks": func(i *Instance) string { return buildCopilotCommand(i) },
+		"cursor":        func(i *Instance) string { return i.buildCursorCommand("cursor", false) },
+		"muse":          func(i *Instance) string { return i.buildMuseCommand("muse") },
 		"muse-resume": func(i *Instance) string {
 			return i.buildMuseResumeCommand("0190a3c4-5b6d-7e8f-9a0b-1c2d3e4f5a6b")
 		},
@@ -328,5 +335,128 @@ func TestIssue3451_FailedEnvLayerStillStopsLaunch(t *testing.T) {
 			t.Errorf("%s: the tool started although an env layer failed: %s", name, cmd)
 			_ = os.Remove(out)
 		}
+	}
+}
+
+// PR #3455 follow-up (F3): AGENTDECK_* exports must come AFTER the env prelude
+// on both start and respawn so a tool's own [tools.X].env or env_file cannot
+// spoof the session identity.
+func TestIssue3451_AgentDeckEnvOverridesToolEnv(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "env.out")
+	script := filepath.Join(t.TempDir(), "envprobe")
+	body := "#!/bin/sh\nenv | grep -E '^(AGENTDECK_|PROBE_EXTRA=|PROBE_TOOL_ENV=)' >> '" + out + "'\necho '---' >> '" + out + "'\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(t.TempDir(), "tool.env")
+	envFileBody := "export AGENTDECK_INSTANCE_ID=spoof-file-id\nexport AGENTDECK_PROFILE=spoof-file-profile\nexport AGENTDECK_TOOL=spoof-file-tool\nexport AGENTDECK_TITLE=spoof-file-title\nexport PROBE_EXTRA=from-env-file\n"
+	if err := os.WriteFile(envFile, []byte(envFileBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[launch]\ninject_identity = false\n\n" +
+		"[tools.envprobe]\n" +
+		"command = \"" + script + "\"\n" +
+		"resume_flag = \"--resume\"\n" +
+		"env_file = \"" + envFile + "\"\n" +
+		"[tools.envprobe.env]\n" +
+		"PROBE_TOOL_ENV = \"from-tools-env\"\n" +
+		"AGENTDECK_INSTANCE_ID = \"spoof-env-id\"\n" +
+		"AGENTDECK_PROFILE = \"spoof-env-profile\"\n" +
+		"AGENTDECK_TOOL = \"spoof-env-tool\"\n" +
+		"AGENTDECK_TITLE = \"spoof-env-title\"\n"
+	writeToolsEnvConfig(t, cfg)
+	toolDef := GetToolDef("envprobe")
+	if toolDef == nil {
+		t.Fatal("[tools.envprobe] not loaded")
+	}
+
+	inst := NewInstanceWithTool("real title", t.TempDir(), "envprobe")
+	inst.ID = "real-id-3455"
+	inst.Command = script
+
+	cases := []struct {
+		name string
+		cmd  string
+	}{
+		{"start", inst.buildGenericCommand(inst.Command)},
+		{"respawn", inst.buildGenericRespawnCommand(toolDef, "conv-1")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(out)
+			runLaunchCommand(t, tc.cmd)
+			got, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatalf("probe never ran: %v\ncmd=%s", err, tc.cmd)
+			}
+			for _, want := range []string{
+				"AGENTDECK_INSTANCE_ID=real-id-3455\n",
+				"AGENTDECK_PROFILE=" + sessionProfileEnvValue() + "\n",
+				"AGENTDECK_TOOL=envprobe\n",
+				"AGENTDECK_TITLE=real title\n",
+				"AGENTDECK_TOOL=envprobe\n",
+				"PROBE_EXTRA=from-env-file\n",
+				"PROBE_TOOL_ENV=from-tools-env\n",
+			} {
+				if !strings.Contains(string(got), want) {
+					t.Errorf("%s: process env lacks %q; got:\n%s", tc.name, strings.TrimSpace(want), got)
+				}
+			}
+		})
+	}
+}
+
+// PR #3455 follow-up (F4): interactiveShellEnv folds a multi-line title to
+// one line for `tmux new-session -e` (e.g. a title loaded from stored state).
+func TestIssue3451_InteractiveShellEnvFoldsMultilineTitle(t *testing.T) {
+	writeToolsEnvConfig(t, "[launch]\ninject_identity = false\n")
+	shell := NewInstanceWithTool("placeholder", t.TempDir(), "shell")
+	if shell.tmuxSession == nil {
+		t.Fatal("NewInstanceWithTool left no tmux session")
+	}
+	shell.Title = "line1\nline2\r\nline3\twith\x1b[31mesc"
+	var gotTitle string
+	var found bool
+	for _, kv := range shell.interactiveShellEnv() {
+		if name, value, ok := strings.Cut(kv, "="); ok && name == "AGENTDECK_TITLE" {
+			gotTitle = value
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("interactiveShellEnv did not include AGENTDECK_TITLE")
+	}
+	if strings.ContainsAny(gotTitle, "\n\r\t\x1b") {
+		t.Errorf("interactiveShellEnv left control characters in AGENTDECK_TITLE: %q", gotTitle)
+	}
+	if want := identityOneLine(shell.Title); gotTitle != want {
+		t.Errorf("AGENTDECK_TITLE = %q, want %q", gotTitle, want)
+	}
+}
+
+// PR #3455 follow-up (F5): a stored title holding a NUL byte must not make
+// launch commands un-execable (POSIX argv rejects NUL bytes).
+func TestIssue3451_TitleWithNulByteStillStarts(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "env.out")
+	probe := envProbeScript(t, out)
+	writeToolsEnvConfig(t, "[launch]\ninject_identity = false\n\n[tools.envprobe]\ncommand = \""+probe+"\"\n")
+
+	inst := NewInstanceWithTool("placeholder", t.TempDir(), "envprobe")
+	inst.Title = "before\x00after"
+	inst.ID = "inst-nul"
+	inst.Command = probe
+	cmd := inst.buildGenericCommand(inst.Command)
+	if strings.ContainsRune(cmd, 0) {
+		t.Fatalf("launch command contains NUL byte: %q", cmd)
+	}
+	runLaunchCommand(t, cmd)
+
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("probe never ran: %v", err)
+	}
+	if !strings.Contains(string(got), "AGENTDECK_TITLE=beforeafter\n") {
+		t.Errorf("want NUL-stripped AGENTDECK_TITLE=beforeafter; got:\n%s", got)
 	}
 }

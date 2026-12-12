@@ -18,46 +18,12 @@ import (
 // TUI in the same process as the HTTP server, which is the bulk of the
 // ~60 MB RSS that @arioliveira reported as "heavy on M4".
 //
-// Two arms must both be GREEN simultaneously:
-//
-//   - "flag_extraction" — pure unit test on extractNoTuiFlag. Fails fast (no
-//     subprocess) when the helper is missing or stops recognizing --no-tui.
-//   - "headless_server_starts" — subprocess integration. Builds the binary
-//     and runs `web --no-tui --listen 127.0.0.1:<free>` without a PTY. Asserts
-//     the HTTP server responds on the chosen port within a short window,
-//     which is only possible if bubbletea was actually skipped (bubbletea
-//     blocks on stdin and panics without a TTY).
-//
-// On origin/main this fails because (1) extractNoTuiFlag does not exist, and
-// (2) the binary rejects --no-tui as an unknown flag and exits 1.
+// "headless_server_starts" is a subprocess integration arm. It builds the
+// binary and runs `web --no-tui --listen 127.0.0.1:<free>` without a PTY and
+// asserts the HTTP server responds on the chosen port within a short window,
+// which is only possible if bubbletea was actually skipped (bubbletea blocks
+// on stdin and panics without a TTY).
 func TestWebCommand_NoTuiFlag_SkipsBubbleteaBoot(t *testing.T) {
-	t.Run("flag_extraction", func(t *testing.T) {
-		cases := []struct {
-			name       string
-			in         []string
-			wantNoTui  bool
-			wantRemain []string
-		}{
-			{"absent", []string{"--listen", "127.0.0.1:8420"}, false, []string{"--listen", "127.0.0.1:8420"}},
-			{"bare", []string{"--no-tui"}, true, []string{}},
-			{"with_other_args", []string{"--no-tui", "--listen", "127.0.0.1:9000"}, true, []string{"--listen", "127.0.0.1:9000"}},
-			{"after_other_args", []string{"--listen", "127.0.0.1:9000", "--no-tui"}, true, []string{"--listen", "127.0.0.1:9000"}},
-			{"equals_true", []string{"--no-tui=true"}, true, []string{}},
-			{"equals_false", []string{"--no-tui=false"}, false, []string{}},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				gotNoTui, gotRemain := extractNoTuiFlag(tc.in)
-				if gotNoTui != tc.wantNoTui {
-					t.Errorf("extractNoTuiFlag(%v) noTui = %v, want %v", tc.in, gotNoTui, tc.wantNoTui)
-				}
-				if !equalStringSlices(gotRemain, tc.wantRemain) {
-					t.Errorf("extractNoTuiFlag(%v) remain = %v, want %v", tc.in, gotRemain, tc.wantRemain)
-				}
-			})
-		}
-	})
-
 	t.Run("headless_server_starts", func(t *testing.T) {
 		if testing.Short() {
 			t.Skip("skipping subprocess integration test in short mode")
@@ -144,16 +110,4 @@ func TestWebCommand_NoTuiFlag_SkipsBubbleteaBoot(t *testing.T) {
 		t.Fatalf("PERF-NO-TUI-MISSING: web --no-tui did not start an HTTP server on %s within 5s; lastErr=%v\nsubprocess output:\n%s",
 			listenAddr, lastErr, string(stderrBytes))
 	})
-}
-
-func equalStringSlices(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

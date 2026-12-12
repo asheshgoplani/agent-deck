@@ -244,7 +244,13 @@ func (i *Instance) markClaudeSessionIDFromDiskScan(uuid string) {
 // pane, a hook payload it owns, an explicit `--session-id` in its own command,
 // or an id this process minted for it.
 func (i *Instance) markClaudeSessionIDVerified() {
-	id := strings.TrimSpace(i.ClaudeSessionID)
+	i.markClaudeSessionIDValueVerified(i.ClaudeSessionID)
+}
+
+// markClaudeSessionIDVerified for the id value, for a caller that read the id
+// under mu itself.
+func (i *Instance) markClaudeSessionIDValueVerified(sessionID string) {
+	id := strings.TrimSpace(sessionID)
 	i.claudeSessionIDsFromDiskScanMu.Lock()
 	delete(i.claudeSessionIDsFromDiskScan, id)
 	i.claudeSessionIDsFromDiskScanMu.Unlock()
@@ -262,7 +268,13 @@ func (i *Instance) markClaudeSessionIDVerified() {
 // Since a suspect id is never published to the pane (SyncSessionIDsToTmux)
 // and never spawned, the pane cannot legitimately hold one.
 func (i *Instance) noteClaudeSessionIDFromOwnPane() {
-	id := strings.TrimSpace(i.ClaudeSessionID)
+	i.noteClaudeSessionIDValueFromOwnPane(i.ClaudeSessionID)
+}
+
+// noteClaudeSessionIDValueFromOwnPane is noteClaudeSessionIDFromOwnPane for
+// the id value, for a caller that wrote the id under mu itself.
+func (i *Instance) noteClaudeSessionIDValueFromOwnPane(sessionID string) {
+	id := strings.TrimSpace(sessionID)
 	if id == "" {
 		return
 	}
@@ -272,7 +284,7 @@ func (i *Instance) noteClaudeSessionIDFromOwnPane() {
 	if tainted {
 		return
 	}
-	i.markClaudeSessionIDVerified()
+	i.markClaudeSessionIDValueVerified(id)
 }
 
 // NoteClaudeSessionIDFromOwnPane is the exported weak vouch, for the CLI and

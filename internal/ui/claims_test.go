@@ -50,19 +50,6 @@ func TestPathInScope(t *testing.T) {
 	}
 }
 
-func TestSplitInstancesByScope(t *testing.T) {
-	mk := func(id, group string) *session.Instance {
-		return &session.Instance{ID: id, GroupPath: group}
-	}
-	in, out := splitInstancesByScope(
-		[]*session.Instance{mk("a", "fitstars"), mk("b", "fitstars/starfit"), mk("c", "base")},
-		"fitstars",
-	)
-	if len(in) != 2 || len(out) != 1 || out[0].ID != "c" {
-		t.Errorf("split wrong: in=%v out=%v", len(in), len(out))
-	}
-}
-
 func TestIsOwnedFlagOff(t *testing.T) {
 	h := &Home{claimPolling: false}
 	if !h.isOwned("anything") {

@@ -346,8 +346,8 @@ func inspectWorktreeScript(kind, repoDir, scriptPath string, discoveredMode os.F
 // device that blocks at open()) would otherwise hang the open() call itself
 // before a single byte is read. openScriptFileForHashing opens non-blocking
 // and checks the *resulting descriptor's* mode via fstat, which makes every
-// caller (including TrustScript, which has no other guard in front of it)
-// safe against a non-regular script file.
+// caller (including ones with no other guard in front of them) safe against
+// a non-regular script file.
 func readScriptFile(path string) ([]byte, os.FileMode, error) {
 	f, err := openScriptFileForHashing(path)
 	if err != nil {
@@ -366,16 +366,6 @@ func readScriptFile(path string) ([]byte, os.FileMode, error) {
 		return nil, 0, fmt.Errorf("worktree script %s exceeds the %d byte consent-hash limit", path, maxScriptHashBytes)
 	}
 	return data, info.Mode(), nil
-}
-
-// hashScriptFile returns the hex-encoded SHA-256 of a script's content.
-func hashScriptFile(path string) (string, error) {
-	data, _, err := readScriptFile(path)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 const maxPreviewLineRunes = 160
@@ -624,23 +614,6 @@ func RevokeScriptConsent(repoDir, kind string) (existed bool, err error) {
 		return false, nil
 	}
 	return true, saveScriptConsentStore(store)
-}
-
-// TrustScript pre-approves the script at scriptPath for repoDir+kind,
-// recording its current identity. Returns the sha256.
-func TrustScript(repoDir, kind, scriptPath string) (sha256Hex string, err error) {
-	info, err := os.Stat(scriptPath)
-	if err != nil {
-		return "", fmt.Errorf("read %s: %w", scriptPath, err)
-	}
-	id, err := inspectWorktreeScript(kind, repoDir, scriptPath, info.Mode())
-	if err != nil {
-		return "", err
-	}
-	if err := TrustWorktreeScript(id); err != nil {
-		return "", err
-	}
-	return id.SHA256, nil
 }
 
 // isInteractiveConsoleStdio reports whether this process can hold a
