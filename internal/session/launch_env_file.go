@@ -273,13 +273,13 @@ var secretLaunchEnvReapDelay = launchEnvSecretGrace
 // the pane then starts without the secret and says so, which is better than
 // a copy left on disk. Called with the spawn lock held.
 func (i *Instance) finishSecretLaunchEnvFiles(spawnErr error) {
-	// The same spawn lock and lifetime cover a staged initial prompt.
-	prompt := i.spawnPromptPath
-	i.spawnPromptPath = ""
+	// The spawn lock is a file on disk. Use a Go synchronization point
+	// as well so concurrent restart callers claim the path only once.
+	prompt := i.spawnPromptPath.Swap(nil)
 	removeFiles := func() {
 		removeSecretLaunchEnvFiles(i.ID)
-		if prompt != "" {
-			_ = os.Remove(prompt)
+		if prompt != nil {
+			_ = os.Remove(*prompt)
 		}
 	}
 	if spawnErr != nil || i.tmuxSession == nil {
@@ -287,9 +287,9 @@ func (i *Instance) finishSecretLaunchEnvFiles(spawnErr error) {
 		return
 	}
 	paths := secretLaunchEnvFiles(i.ID)
-	if prompt != "" {
-		if _, err := os.Lstat(prompt); !os.IsNotExist(err) {
-			paths = append(paths, prompt)
+	if prompt != nil {
+		if _, err := os.Lstat(*prompt); !os.IsNotExist(err) {
+			paths = append(paths, *prompt)
 		}
 	}
 	if len(paths) == 0 {

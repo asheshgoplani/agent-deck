@@ -1476,7 +1476,7 @@ func (i *Instance) appendSpawnPrompt(command, prompt string) string {
 		sessionLog.Warn("spawn_prompt_stage_failed", slog.Int("prompt_bytes", len(prompt)), slog.Any("error", err))
 		return command + inline
 	}
-	i.spawnPromptPath = file
+	i.spawnPromptPath.Store(&file)
 	// Read before any part of the launch, so a service replay after consumption
 	// fails closed. A sentinel protects trailing newlines from command
 	// substitution. Expand the result as one argument without re-parsing it.

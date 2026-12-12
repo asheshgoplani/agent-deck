@@ -753,6 +753,9 @@ type Instance struct {
 	// return to that profile instead of whichever database is process-global.
 	restartDB atomic.Pointer[statedb.StateDB]
 
+	// One-shot prompt path claimed by cleanup at the end of this spawn.
+	spawnPromptPath atomic.Pointer[string]
+
 	paneDeadExitStatusForTest func() (int, bool) // nil uses tmuxSession.PaneDeadExitStatus
 
 	// terminatedPaneSubstate is set alongside i.Status by classifyTerminatedPane
@@ -779,7 +782,6 @@ type Instance struct {
 	linkedClaudeSessionID       string      // Last Claude id confirmClaudeSessionLink wrote a session_links row for
 	skipRecoveryTurn            bool        // SkipConductorRecoveryTurn: the next spawn sends no recovery turn
 	restartReason               string      // SetRestartReason: why the next restart happens, for its resume note
-	spawnPromptPath             string      // One-shot prompt owned by this spawn, under the spawn lock.
 	launchesFresh               atomic.Bool // the Claude command last built starts a new conversation (#2954, fresh_start.go)
 	launchUnrecorded            atomic.Bool // the last launch found no row for its launched tool: the first save writes it
 	configDirLeftToCommand      bool        // the export prefix last built left CLAUDE_CONFIG_DIR to the command (#1822 F3; noteFreshStart)
