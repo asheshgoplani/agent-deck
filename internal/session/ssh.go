@@ -3210,7 +3210,7 @@ func (r *SSHRunner) RestartStoppedSession(ctx context.Context, sessionID string,
 	if isUnknownFlagError(err) && !fresh {
 		// Older decks could resume from the embedded dashboard with plain
 		// restart. Re-read the status there before falling back to that path.
-		status, showErr := r.Run(ctx, "session", "show", "--json", sessionID)
+		status, showErr := r.Run(ctx, "session", "show", "--json", "--", sessionID)
 		if showErr != nil {
 			return showErr
 		}
@@ -3221,7 +3221,7 @@ func (r *SSHRunner) RestartStoppedSession(ctx context.Context, sessionID string,
 		if row.Status != string(StatusStopped) {
 			return fmt.Errorf("session %q is no longer stopped", sessionID)
 		}
-		output, err = r.Run(ctx, "session", "restart", "--json", sessionID)
+		output, err = r.Run(ctx, "session", "restart", "--json", "--", sessionID)
 	}
 	if err != nil {
 		if isUnknownFlagError(err) {

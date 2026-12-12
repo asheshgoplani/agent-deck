@@ -945,8 +945,8 @@ func TestRemoteStartArgs_NoWaitAndFallback(t *testing.T) {
 
 func TestRemoteStoppedRestartReceipts(t *testing.T) {
 	const restart = "session restart --json --if-stopped -- id"
-	const show = "session show --json id"
-	const legacy = "session restart --json id"
+	const show = "session show --json -- id"
+	const legacy = "session restart --json -- id"
 	for _, tc := range []struct {
 		name      string
 		fresh     bool

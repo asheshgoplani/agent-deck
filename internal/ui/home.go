@@ -3921,24 +3921,22 @@ func (h *Home) updateInner(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return h, nil
 		}
+		// Check the cursor when the receipt arrives. Moving away and back
+		// still opens the row. Capture it before the running status can
+		// remove it from a stopped-only view.
+		selected := h.captureSelectedItemIdentity()
+		open := (msg.action == remoteRestartAndOpen || msg.action == remoteRestartAndAttachSSH) &&
+			selected.remoteName == msg.remoteName && selected.remoteSessionID == msg.sessionID
 		h.patchRemoteSession(msg.remoteName, msg.sessionID, func(s *session.RemoteSessionInfo) {
 			s.Status = string(session.StatusRunning)
 			s.Archived = false
 		})
 		h.setNotice("restarted '%s' on %s%s", msg.title, msg.remoteName, h.remoteActionTook(msg.remoteName, "restart", msg.sessionID))
-		if msg.action == remoteRestartAndOpen || msg.action == remoteRestartAndAttachSSH {
-			// Open only if this row is selected when the receipt arrives.
-			// Moving off it and back before then still opens: the check is
-			// the cursor now, not the cursor when the restart started.
-			if h.cursor >= 0 && h.cursor < len(h.flatItems) {
-				row := h.flatItems[h.cursor]
-				if row.RemoteName == msg.remoteName && row.RemoteSession != nil && row.RemoteSession.ID == msg.sessionID {
-					if msg.action == remoteRestartAndAttachSSH {
-						return h, h.attachRemoteSession(msg.remoteName, msg.sessionID)
-					}
-					return h, h.openRemoteSessionRow(row.RemoteName, row.RemoteSession)
-				}
+		if open && h.SelectRemoteSession(msg.remoteName, msg.sessionID) {
+			if msg.action == remoteRestartAndAttachSSH {
+				return h, h.attachRemoteSession(msg.remoteName, msg.sessionID)
 			}
+			return h, h.openRemoteSessionRow(msg.remoteName, h.flatItems[h.cursor].RemoteSession)
 		}
 		return h, h.fetchRemoteSessions
 

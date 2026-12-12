@@ -544,3 +544,34 @@ func TestRemoteFocus_AttachOnQueuedExplainsQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteRestartReceiptOpensOnlySelectedRow(t *testing.T) {
+	for _, selected := range []string{"stop-1", "run-1", "filtered"} {
+		t.Run(selected, func(t *testing.T) {
+			h, _ := buildRemoteFocusHome(t)
+			h.embeddedLayout = true
+			h.insertOpenKeySender = func(insertTargetRef) (insertKeySender, error) {
+				return &fakeInsertKeySender{}, nil
+			}
+			filtered := selected == "filtered"
+			if filtered {
+				selected = "stop-1"
+			}
+			if !h.SelectRemoteSession("dev", selected) {
+				t.Fatal("select failed")
+			}
+			if filtered {
+				h.keepEmptyFilter = true
+				h.statusFilter = session.StatusStopped
+				h.rebuildFlatItemsKeepingSelection()
+				if cursorRemoteID(h) != "dev/stop-1" || h.statusFilter != session.StatusStopped {
+					t.Fatal("expected a selected stopped row under the filter")
+				}
+			}
+			h.Update(remoteSessionRestartedMsg{remoteName: "dev", sessionID: "stop-1", action: remoteRestartAndOpen})
+			if got := h.embeddedRemoteSessionIs("dev", "stop-1"); got != (selected == "stop-1") {
+				t.Fatalf("stop-1 opened = %t with %s selected", got, selected)
+			}
+		})
+	}
+}

@@ -1766,7 +1766,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 		// and silently drop --resume / --fork-session. Run the fork command
 		// verbatim and clear the sentinel so a subsequent Restart() takes the
 		// normal resume path.
-		if i.IsForkAwaitingStart {
+		if i.IsForkAwaitingStart && !fresh {
 			command = i.consumeClaudeForkStartCommand()
 			sessionLog.Info("resume: none reason=fork_awaiting_start",
 				slog.String("instance_id", i.ID),
@@ -1800,7 +1800,7 @@ func (i *Instance) start(fresh bool) (startErr error) {
 				slog.String("instance_id", i.ID),
 				slog.String("path", i.ProjectPath),
 				slog.String("reason", "fresh_session"))
-			command = i.buildEnvSourceCommand() + i.buildClaudeLaunchCommand(i.Command, "", fresh)
+			command = i.buildClaudeLaunchCommand(i.Command, "", fresh)
 		}
 	case i.Tool == "gemini":
 		command = i.buildGeminiCommand(i.Command)

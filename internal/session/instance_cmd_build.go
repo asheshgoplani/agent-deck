@@ -21,21 +21,35 @@ import (
 // This ensures we always know the session ID for fork/restart features
 // Respects: CLAUDE_CONFIG_DIR, dangerous_mode from user config, and [shell].env_files
 func (i *Instance) buildClaudeCommand(baseCommand string) string {
+	return i.buildClaudeLaunchCommand(baseCommand, "", false)
+}
+
+// Decide which branch owns the prelude only after resolving a fresh fork.
+func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh bool) string {
+	// A fresh restart must not re-run a fork's baked first-start command.
+	// Command keeps `... --session-id <child> --resume <parent> --fork-session`
+	// after the one-shot sentinel is consumed, and that string is not a custom
+	// wrapper (resumeRunsCustomCommand already excludes the same tokens).
+	// Rebuild a new conversation the way a bare "claude" session does.
+	if fresh && persistedClaudeSessionCommand(baseCommand) {
+		baseCommand = "claude"
+	}
+
 	// A custom command (anything but the plain "claude") gets the env
-	// prelude from buildClaudeCommandWithMessage's custom-command branch.
+	// prelude from buildClaudeCommandBody's custom-command branch.
 	// Adding it here too would run every env layer twice; with a
 	// "secret:NAME" value the second pass re-applies lower layers after the
 	// secret's one-time launch file was consumed, so a lower layer's value
 	// for the same key would win. Build the prelude exactly once.
 	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
-		return i.buildClaudeCommandWithMessage(baseCommand, "")
+		return i.buildClaudeCommandBody(baseCommand, message, fresh)
 	}
 	envPrefix := i.buildEnvSourceCommand()
-	cmd := i.buildClaudeCommandWithMessage(baseCommand, "")
+	cmd := i.buildClaudeCommandBody(baseCommand, message, fresh)
 	return envPrefix + cmd
 }
 
-// claudeCommandHasOwnEnvPrelude reports whether buildClaudeCommandWithMessage
+// claudeCommandHasOwnEnvPrelude reports whether buildClaudeCommandBody
 // takes its custom-command branch for baseCommand, which prepends
 // buildEnvSourceCommand itself. Mirrors that function's branch choice.
 func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
@@ -45,10 +59,10 @@ func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
 // buildClaudeCommandWithMessage builds the command with optional initial message
 // Respects ClaudeOptions from instance if set, otherwise falls back to config defaults
 func (i *Instance) buildClaudeCommandWithMessage(baseCommand, message string) string {
-	return i.buildClaudeLaunchCommand(baseCommand, message, false)
+	return i.buildClaudeCommandBody(baseCommand, message, false)
 }
 
-func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh bool) string {
+func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh bool) string {
 	if !IsClaudeCompatible(i.Tool) {
 		return baseCommand
 	}
@@ -64,14 +78,6 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 	// prefix — pane runs `export ...;` and exits, status loops to error.
 	// See feature/sessions-dispear-on-restart, Smithy repro 2026-04-27.
 	if baseCommand == "" {
-		baseCommand = "claude"
-	}
-	// A fresh restart must not re-run a fork's baked first-start command.
-	// Command keeps `... --session-id <child> --resume <parent> --fork-session`
-	// after the one-shot sentinel is consumed, and that string is not a custom
-	// wrapper (resumeRunsCustomCommand already excludes the same tokens).
-	// Rebuild a new conversation the way a bare "claude" session does.
-	if fresh && persistedClaudeSessionCommand(baseCommand) {
 		baseCommand = "claude"
 	}
 
