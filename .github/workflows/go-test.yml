@@ -44,6 +44,8 @@ on:
       - 'tests/comms_matrix/**'
       - '.github/workflows/comms-matrix.yml'
       - 'sandbox/Dockerfile'
+      - '.github/scripts/apt-install.sh'
+      - 'tests/ci/apt-install.test.sh'
       - '.github/scripts/version-only-diff.sh'
       - 'tests/ci/version-only-diff.test.sh'
       - '.github/workflows/release.yml'
@@ -90,7 +92,7 @@ jobs:
     name: Comms matrix advisory
     needs: changes
     if: needs.changes.outputs.comms == 'true' && !inputs.shards_only
-    uses: ./.github/workflows/comms-matrix.yml
+    uses: ./.github/workflows/comms-matrix.yml # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go parses ./.github/workflows/ prefix
     with:
       advisory: true
 
@@ -126,6 +128,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Detect Go-relevant changes
         id: gochanges
         run: |
@@ -136,7 +139,7 @@ jobs:
           # -z prints each name as-is: plain --name-only quotes and escapes
           # names with non-ASCII bytes, a double quote or a backslash, and
           # the anchored patterns below would not match them.
-          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
+          if git -c core.quotePath=false diff --name-only -z "$base"...HEAD | grep -zqE '(\.go$|^go\.mod$|^go\.sum$|^\.github/workflows/go-test\.yml$|^scripts/ci-shared-state-proof\.sh$|^scripts/ci-test-summary\.py$|^tests/known-flaky\.txt$|^tests/ci/ci-test-summary\.test\.sh$|^scripts/ci-native-ssh\.sh$|^tests/comms_matrix/|^\.github/workflows/comms-matrix\.yml$|^sandbox/Dockerfile$|^\.github/scripts/apt-install\.sh$|^tests/ci/apt-install\.test\.sh$|^\.github/scripts/version-only-diff\.sh$|^tests/ci/version-only-diff\.test\.sh$|^scripts/ci/release-test-reuse\.sh$|^tests/ci/release-test-reuse-version-only\.test\.sh$|^\.github/workflows/release\.yml$|^\.github/workflows/|^\.github/actions/|(^|/)action\.ya?ml$|^\.github/dependabot\.yml$)'; then
             echo "go=true" >> "$GITHUB_OUTPUT"
           else
             echo "go=false" >> "$GITHUB_OUTPUT"
@@ -162,6 +165,8 @@ jobs:
       # the PR's copy of the script; the decision below uses the base's copy.
       - name: Self-test the concurrency policy
         run: bash tests/ci/go-test-concurrency.test.sh
+      - name: Self-test resilient apt installer
+        run: bash tests/ci/apt-install.test.sh
       - name: Self-test the version-only detector
         if: github.event_name == 'pull_request' && steps.gochanges.outputs.go == 'true'
         run: bash tests/ci/version-only-diff.test.sh
@@ -256,6 +261,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       # setup-go's own cache is off here: its single go.sum key is saved by
       # whichever Go job finishes first (govulncheck on main), so it never held
@@ -287,8 +293,7 @@ jobs:
       - name: Install tmux and zoxide
         timeout-minutes: 5
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y tmux zoxide
+          bash .github/scripts/apt-install.sh tmux zoxide
           tmux -V
           zoxide --version
 
@@ -456,8 +461,11 @@ jobs:
         run: |
           mkdir -p "$NATIVE_SSH_ARTIFACT_DIR"
           id | tee "$NATIVE_SSH_ARTIFACT_DIR/runner-user.txt"
-          sudo apt-get update -qq 2>&1 | tee "$NATIVE_SSH_ARTIFACT_DIR/apt-update.log"
-          sudo apt-get install -y --no-install-recommends openssh-server openssh-client tmux python3 2>&1 | tee "$NATIVE_SSH_ARTIFACT_DIR/apt-install.log"
+          bash .github/scripts/apt-install.sh \
+            --no-install-recommends \
+            --update-log "$NATIVE_SSH_ARTIFACT_DIR/apt-update.log" \
+            --install-log "$NATIVE_SSH_ARTIFACT_DIR/apt-install.log" \
+            openssh-server openssh-client tmux python3
           dpkg-query -W openssh-server openssh-client tmux python3 > "$NATIVE_SSH_ARTIFACT_DIR/packages.txt"
       - name: Require real native SSH execution
         timeout-minutes: 18
