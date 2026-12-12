@@ -159,7 +159,7 @@ func TestVoiceBadge_NarrowRow(t *testing.T) {
 		t.Errorf("wide row lacks the words:\n%s", wide)
 	}
 	narrow, _ := voiceLocalRow(t, h, inst, 34, false)
-	if !strings.Contains(narrow, " 🎙▶") || strings.Contains(narrow, "speaking") {
+	if !strings.Contains(narrow, " 🎙 ▶") || strings.Contains(narrow, "speaking") {
 		t.Errorf("narrow row should show the glyph only:\n%s", narrow)
 	}
 	tiny, _ := voiceLocalRow(t, h, inst, 22, false)
@@ -305,7 +305,7 @@ func TestVoiceBadge_RemoteRowBadgeDroppedLast(t *testing.T) {
 	st := &voicestate.State{On: true, Phase: "speaking", Target: voicestate.Target{SessionID: "r1", Remote: "box-sam"}}
 	h, _ := voiceHome(t, st, map[string][]session.RemoteSessionInfo{"box-sam": {rs}})
 	row, _ := voiceRemoteRow(t, h, rs, 30)
-	if !strings.Contains(row, "conductor-alex 🎙▶") {
+	if !strings.Contains(row, "conductor-alex 🎙 ▶") {
 		t.Errorf("narrow remote row dropped the voice badge for the tool name:\n%s", row)
 	}
 }
@@ -336,5 +336,49 @@ func TestVoiceBadge_CollapsedHeaderRestingShowsMic(t *testing.T) {
 	h.renderGroupItem(&sb, session.Item{Type: session.ItemTypeGroup, Group: &session.Group{Name: "work", Path: "work"}, Path: "work"}, false, 0, map[string]groupRenderStats{}, 120)
 	if got := sb.String(); !strings.Contains(got, DimStyle.Render(" 🎙")) {
 		t.Errorf("resting collapsed header = %q, want a dim 🎙", stripAnsi(got))
+	}
+}
+
+// PR #3102 follow-up (finding 5): remote names match case-insensitively
+// (matching the Mac app), for rows, collapsed headers, and hot-target polling.
+func TestVoiceBadge_RemoteNameCaseInsensitive(t *testing.T) {
+	rs := session.RemoteSessionInfo{ID: "cf9a73f3-1789471273", Title: "conductor-alex-ashesh", Tool: "claude", Status: "idle", Group: "conductors", RemoteName: "box-sam"}
+	st := &voicestate.State{On: true, Phase: "speaking", Target: voicestate.Target{SessionID: rs.ID, Remote: "Box-Sam"}}
+	h, _ := voiceHome(t, st, map[string][]session.RemoteSessionInfo{"box-sam": {rs}})
+
+	row, _ := voiceRemoteRow(t, h, rs, 100)
+	if !strings.Contains(row, "conductor-alex-ashesh 🎙 ▶ speaking") {
+		t.Errorf("remote row did not match Target.Remote case-insensitively:\n%s", row)
+	}
+
+	h.remoteGroupsCollapsed = map[string]bool{
+		"remotes/box-sam":            true,
+		"remotes/box-sam/conductors": true,
+	}
+	render := func(item session.Item) string {
+		var sb strings.Builder
+		h.renderRemoteGroupItem(&sb, item, false, 120)
+		return stripAnsi(sb.String())
+	}
+	if got := render(session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "box-sam", Path: "remotes/box-sam"}); !strings.Contains(got, "🎙") {
+		t.Errorf("collapsed remote header did not match Target.Remote case-insensitively:\n%s", got)
+	}
+	if got := render(session.Item{Type: session.ItemTypeRemoteGroup, RemoteName: "box-sam", Path: "remotes/box-sam/conductors", Level: 1}); !strings.Contains(got, "🎙") {
+		t.Errorf("collapsed remote sub-group did not match Target.Remote case-insensitively:\n%s", got)
+	}
+
+	h.noteRemoteHotTargets()
+	h.remoteSessionsMu.RLock()
+	hot := h.remoteHotIDsLocked("box-sam")
+	h.remoteSessionsMu.RUnlock()
+	foundHot := false
+	for _, id := range hot {
+		if id == rs.ID {
+			foundHot = true
+			break
+		}
+	}
+	if !foundHot {
+		t.Errorf("remoteHotIDsLocked did not match Target.Remote case-insensitively; got %v", hot)
 	}
 }
