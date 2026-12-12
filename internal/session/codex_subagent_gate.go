@@ -64,13 +64,18 @@ type codexThreadMeta struct {
 	valid          bool
 }
 
+type codexThreadMetaCacheKey struct {
+	codexHome string
+	sessionID string
+}
+
 // codexThreadMetaCache memoizes session_meta head reads. A thread's origin
 // metadata is immutable for the life of the rollout file, and hook events are
 // redelivered every few seconds per session, so positive lookups are cached
-// forever. Keyed by session id only: ids are UUIDv7, collision across codex
-// homes is not a practical concern. Absence is NOT cached — a rollout may
-// flush after the first hook event referencing it.
-var codexThreadMetaCache sync.Map // sessionID string -> codexThreadMeta
+// forever. Keyed by (codexHome, sessionID) so rollouts in one CODEX_HOME do
+// not mask absence or differing metadata in another CODEX_HOME. Absence is NOT
+// cached — a rollout may flush after the first hook event referencing it.
+var codexThreadMetaCache sync.Map // codexThreadMetaCacheKey -> codexThreadMeta
 
 // codexRolloutPathInHome returns the flushed rollout JSONL path for a session
 // ID under codexHome/sessions, or "" when none exists.
@@ -176,7 +181,15 @@ func readCodexRolloutThreadMeta(path string) codexThreadMeta {
 // codexThreadMetaForSession resolves (with caching) the thread metadata for a
 // session id. ok is false when no rollout is flushed for the id yet.
 func codexThreadMetaForSession(sessionID, codexHome string) (codexThreadMeta, bool) {
-	if v, ok := codexThreadMetaCache.Load(sessionID); ok {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return codexThreadMeta{}, false
+	}
+	key := codexThreadMetaCacheKey{
+		codexHome: filepath.Clean(strings.TrimSpace(codexHome)),
+		sessionID: sessionID,
+	}
+	if v, ok := codexThreadMetaCache.Load(key); ok {
 		return v.(codexThreadMeta), true
 	}
 	path := codexRolloutPathInHome(sessionID, codexHome)
@@ -187,7 +200,7 @@ func codexThreadMetaForSession(sessionID, codexHome string) (codexThreadMeta, bo
 	// A rollout can be visible before its session_meta line is complete.
 	// Retry an empty head on the next observation instead of caching it.
 	if meta.valid {
-		codexThreadMetaCache.Store(sessionID, meta)
+		codexThreadMetaCache.Store(key, meta)
 	}
 	return meta, true
 }
