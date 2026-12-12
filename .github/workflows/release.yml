@@ -163,7 +163,7 @@ jobs:
 
   # The same parallel shards that gate PRs (go-test.yml), without the jobs PRs
   # don't require. Runs only when no green result could be reused.
-  tests:
+  tests: # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go and release_test_reuse_test.go require literal ./.github/workflows/go-test.yml
     needs: [ref-check, reuse]
     if: ${{ !cancelled() && needs.ref-check.result == 'success' && needs.reuse.outputs.reuse != 'true' }}
     # A called job may not ask for more than this grants, or GitHub fails the
@@ -173,7 +173,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: ./.github/workflows/go-test.yml # zizmor: ignore[self-repository] scripts/release_workflow_permissions_test.go requires ./.github/workflows/ prefix
+    uses: ./.github/workflows/go-test.yml
     with:
       shards_only: true
 
