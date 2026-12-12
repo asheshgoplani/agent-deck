@@ -355,7 +355,10 @@ func (s *Search) View() string {
 	overlayWidth := searchOverlayWidth(s.width)
 	innerWidth := overlayWidth - overlayStyle.GetHorizontalFrameSize() - searchBoxStyle.GetHorizontalFrameSize()
 	innerWidth = max(innerWidth, 10)
-	s.input.Width = innerWidth - lipgloss.Width(s.input.Prompt)
+	// The field draws its prompt, Width cells of text and the cursor cell
+	// inside the box's padding; setTextInputWidth re-windows a long query
+	// when the overlay narrows (#3494).
+	setTextInputWidth(&s.input, max(innerWidth-searchBoxStyle.GetHorizontalPadding()-cellWidth(s.input.Prompt)-1, 1))
 	searchBox := searchBoxStyle.Width(innerWidth).Render(s.input.View())
 
 	// Build results list, one row per result: the ten-row window follows the
@@ -467,9 +470,11 @@ func renderSearchResult(item *session.Instance, remote string, selected bool, wi
 	return resultItemStyle.Render(prefix + name + meta)
 }
 
-// searchOverlayWidth returns the responsive overlay width for a screen width.
+// searchOverlayWidth returns the responsive overlay width for a screen width:
+// 60 up to 80 columns, growing on a wider terminal (scaledDialogWidth) so a
+// result keeps its group and project on the row.
 func searchOverlayWidth(screenWidth int) int {
-	const preferred = 60
+	preferred := scaledDialogWidth(60, dialogMaxWidth, screenWidth)
 	if screenWidth > 0 && screenWidth < preferred+10 {
 		return max(screenWidth-10, 30)
 	}

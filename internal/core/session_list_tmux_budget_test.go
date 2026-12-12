@@ -13,17 +13,21 @@ import (
 
 // listBudgetTmux is a fake tmux that logs one line per process and answers
 // the inventory, capture and display-message commands a live listing issues,
-// including `;`-joined command sequences.
+// including `;`-joined command sequences. Like tmux it prints the literal
+// text a -F format starts with ($p) in front of every line of a listing.
 const listBudgetTmux = `#!/bin/sh
 printf '%s\n' "$*" >> "$LIST_BUDGET/calls"
 if [ "$1" = -u ]; then shift; fi
 if [ "$1" = -L ] || [ "$1" = -S ]; then shift 2; fi
 run() {
  set -- $1
+ p=""
+ prev=""
+ for a in "$@"; do if [ "$prev" = -F ]; then p=${a%%#*}; fi; prev=$a; done
  case "$1" in
- list-sessions) cat "$LIST_BUDGET/names";;
- list-windows) while IFS= read -r n; do printf '%s|1700000000|0|@1|claude\n' "$n"; done < "$LIST_BUDGET/names";;
- list-panes) while IFS= read -r n; do printf '%s|claude|0|0|0|claude\n' "$n"; done < "$LIST_BUDGET/names";;
+ list-sessions) while IFS= read -r n; do printf '%s%s\n' "$p" "$n"; done < "$LIST_BUDGET/names";;
+ list-windows) while IFS= read -r n; do printf '%s%s|1700000000|0|@1|claude\n' "$p" "$n"; done < "$LIST_BUDGET/names";;
+ list-panes) while IFS= read -r n; do printf '%s%s|claude|0|0|0|claude\n' "$p" "$n"; done < "$LIST_BUDGET/names";;
  capture-pane)
   t=""
   while [ $# -gt 0 ]; do if [ "$1" = -t ]; then t=$2; fi; shift; done

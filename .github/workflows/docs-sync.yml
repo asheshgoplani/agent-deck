@@ -48,7 +48,8 @@ jobs:
       - name: Check generated docs and references
         env:
           AGENTDECK_SKIP_UPDATE_CHECK: "1"
-        run: go run ./tools/docsgen -check $BASELINE_ARGS
+        # BASELINE_ARGS is unset or one flag; pass it as one word, or nothing.
+        run: go run ./tools/docsgen -check ${BASELINE_ARGS:+"$BASELINE_ARGS"}
 
   site-build:
     name: Website builds

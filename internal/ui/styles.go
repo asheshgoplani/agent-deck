@@ -108,6 +108,18 @@ var (
 // Write lock held by InitTheme; read lock held by GetToolStyle (map access).
 var themeMu sync.RWMutex
 
+// themeLogReady and pendingIgnoredThemeColors hold back theme warnings:
+// InitTheme runs at startup before logging.Init, while uiLog still discards.
+// Until FlushThemeColorWarnings marks logging ready, the [theme_colors] entries
+// skipped by the latest InitTheme are kept here and logged by the flush.
+// Guarded by themeMu.
+var (
+	themeLogReady             bool
+	pendingIgnoredThemeColors []ignoredThemeColor
+)
+
+type ignoredThemeColor struct{ key, value string }
+
 // InitTheme sets the active color palette based on theme name, then applies
 // the user's [theme_colors.<theme>] overrides.
 // Must be called before any UI rendering
@@ -120,10 +132,36 @@ func InitTheme(theme string) {
 	overrides := session.ThemeColorOverrides(string(resolved))
 
 	themeMu.Lock()
-	defer themeMu.Unlock()
 	setPalette(resolved)
-	applyColorOverrides(overrides)
+	ignored := applyColorOverrides(overrides)
 	initStyles()
+	logReady := themeLogReady
+	if !logReady {
+		pendingIgnoredThemeColors = ignored
+	}
+	themeMu.Unlock()
+
+	if logReady {
+		logIgnoredThemeColors(ignored)
+	}
+}
+
+// FlushThemeColorWarnings logs the [theme_colors] entries skipped before
+// logging was initialized; later InitTheme calls log them directly. Call it
+// once, right after logging.Init.
+func FlushThemeColorWarnings() {
+	themeMu.Lock()
+	pending := pendingIgnoredThemeColors
+	pendingIgnoredThemeColors = nil
+	themeLogReady = true
+	themeMu.Unlock()
+	logIgnoredThemeColors(pending)
+}
+
+func logIgnoredThemeColors(ignored []ignoredThemeColor) {
+	for _, e := range ignored {
+		uiLog.Warn("theme_color_ignored", slog.String("key", e.key), slog.String("value", e.value))
+	}
 }
 
 // dropdownStep is how far colorDropdownBg moves from Surface toward Text when
@@ -173,10 +211,10 @@ func setPalette(theme Theme) {
 }
 
 // applyColorOverrides replaces the palette entries named in overrides.
-// Unknown keys and values that are not #rrggbb are skipped with a warning.
+// Unknown keys and values that are not #rrggbb are skipped and returned.
 // brand_running, brand_waiting and brand_idle set the brand mark dots, and an
 // overridden surface also re-derives the floating menu background from it.
-func applyColorOverrides(overrides map[string]string) {
+func applyColorOverrides(overrides map[string]string) (ignored []ignoredThemeColor) {
 	brands := map[string]*lipgloss.CompleteColor{
 		"brand_running": &ColorBrandRunning,
 		"brand_waiting": &ColorBrandWaiting,
@@ -204,7 +242,7 @@ func applyColorOverrides(overrides map[string]string) {
 		slot, isSlot := slots[name]
 		brand, isBrand := brands[name]
 		if (!isSlot && !isBrand) || !isHexColor(value) {
-			uiLog.Warn("theme_color_ignored", slog.String("key", key), slog.String("value", value))
+			ignored = append(ignored, ignoredThemeColor{key: key, value: value})
 			continue
 		}
 		if isBrand {
@@ -219,6 +257,7 @@ func applyColorOverrides(overrides map[string]string) {
 	if surfaceSet {
 		colorDropdownBg = mixHex(ColorSurface, ColorText, dropdownStep)
 	}
+	return ignored
 }
 
 // mixHex returns a moved fraction t of the way from a to b. Both must be
@@ -262,11 +301,6 @@ func isHexColor(s string) bool {
 	}
 	_, err := strconv.ParseUint(s[1:], 16, 32)
 	return err == nil
-}
-
-// GetCurrentTheme returns the active theme
-func GetCurrentTheme() Theme {
-	return currentTheme
 }
 
 func init() {
@@ -336,6 +370,7 @@ const (
 	IconOpenCode = "🌐"
 	IconCodex    = "💻"
 	IconPi       = "π"
+	IconDevin    = "◇"
 	IconOMP      = "⌥"
 	IconShell    = "🐚"
 )
@@ -695,37 +730,6 @@ func initStyles() {
 
 // Helper Functions
 
-// MenuKey creates a formatted menu item with key and description
-func MenuKey(key, description string) string {
-	return fmt.Sprintf("%s %s %s",
-		MenuKeyStyle.Render(key),
-		MenuSeparatorStyle.Render("•"),
-		MenuDescStyle.Render(description),
-	)
-}
-
-// StatusIndicator returns a styled status indicator.
-// Read-locked to protect against concurrent style access during live theme switches.
-// Standard symbols: ● running, ◐ waiting, ○ idle, ✕ error, ⟳ starting
-func StatusIndicator(status string) string {
-	themeMu.RLock()
-	defer themeMu.RUnlock()
-	switch status {
-	case "running":
-		return RunningStyle.Render("●")
-	case "waiting":
-		return WaitingStyle.Render("◐")
-	case "idle":
-		return IdleStyle.Render("○")
-	case "error":
-		return ErrorIndicatorStyle.Render("✕")
-	case "starting":
-		return WaitingStyle.Render("⟳") // Use yellow color, spinning arrow symbol
-	default:
-		return IdleStyle.Render("○")
-	}
-}
-
 // ToolIcon returns the icon for a given tool.
 // The tool registry (built-ins plus [tools.<name>] custom entries) is the
 // source of truth; the switch below is the fallback for names the registry
@@ -758,54 +762,14 @@ func ToolIcon(tool string) string {
 		return "🐋"
 	case "pi":
 		return IconPi
+	case "devin":
+		return IconDevin
 	case "omp":
 		return IconOMP
 	case "shell":
 		return IconShell
 	default:
 		return IconShell
-	}
-}
-
-// ToolColor returns the brand color for a given tool
-// Claude=orange (Anthropic), Gemini=purple (Google AI), Codex=cyan, Pi=accent, Aider=red
-//
-// The tool registry is the source of truth: built-ins carry a palette slot
-// name that is resolved against the active theme here, and custom tools may
-// set color = "<lipgloss value>" in config. The switch below is the fallback
-// for names the registry does not know (issue #2136).
-func ToolColor(tool string) lipgloss.Color {
-	tool = session.CanonicalToolName(tool)
-	if c, ok := paletteColor(session.ToolColorFor(tool)); ok {
-		return c
-	}
-	switch tool {
-	case "claude":
-		return ColorOrange // Anthropic's orange
-	case "gemini":
-		return ColorPurple // Google AI purple
-	case "codex":
-		return ColorCyan // Light blue for OpenAI
-	case "copilot":
-		return ColorAccent // Blue for GitHub Copilot
-	case "crush":
-		return ColorPurple // Pink/magenta for Charm Crush
-	case "muse":
-		return ColorGreen // Green for Muse Code
-	case "cursor":
-		return ColorAccent // Blue for Cursor
-	case "hermes":
-		return ColorYellow // Gold for Hermes Agent
-	case "deepseek":
-		return ColorCyan // DeepSeek Harness
-	case "pi":
-		return ColorAccent
-	case "omp":
-		return ColorAccent
-	case "aider":
-		return ColorRed // Red for Aider
-	default:
-		return ColorTextDim // Default gray
 	}
 }
 
@@ -838,8 +802,9 @@ func paletteColor(value string) (lipgloss.Color, bool) {
 // palette slot or custom [tools.<name>].color) if one resolves, else the
 // cached built-in style, else DefaultToolStyle. This is the function every
 // row/preview render call site actually uses, so it must consult the
-// registry the same way ToolColor() does rather than only the hardcoded
-// ToolStyleCache (issue #2136 — ToolColor() alone was never wired in here).
+// registry (session.ToolColorFor) rather than only the hardcoded
+// ToolStyleCache (issue #2136: the registry lookup was first added only to a
+// color helper no render path called).
 // Read-locked to protect against concurrent map access during live theme switches.
 func GetToolStyle(tool string) lipgloss.Style {
 	themeMu.RLock()

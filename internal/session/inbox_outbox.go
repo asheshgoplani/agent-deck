@@ -955,39 +955,3 @@ func (n *TransitionNotifier) clearCommitBackpressure(childSessionID string) {
 	delete(n.overflowWarned, child)
 	n.overflowMu.Unlock()
 }
-
-// ReadDeadLetter returns the dead-lettered records for a child (empty if none).
-//
-// Audit B3: corrupt lines are SKIPPED (matching ReadAndTruncateInbox), not
-// fatal. Dead-letter is the operator's last-resort forensic trail; one
-// garbled/truncated line must not hide every valid record after it. The scanner
-// uses the raised line cap so a fat (capped) summary still reads back.
-func ReadDeadLetter(childSessionID string) ([]TransitionNotificationEvent, error) {
-	f, err := os.Open(DeadLetterPathFor(childSessionID))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	defer f.Close()
-
-	var out []TransitionNotificationEvent
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxInboxLineBytes)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		ev, derr := decodeInboxLine([]byte(line))
-		if derr != nil {
-			continue // skip corrupt lines rather than blinding the operator to the rest
-		}
-		out = append(out, ev)
-	}
-	if err := scanner.Err(); err != nil {
-		return out, err
-	}
-	return out, nil
-}

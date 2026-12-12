@@ -2,47 +2,47 @@
                                                                                                     
                                                                                                     
                                                                                                     
-       ╭────────────────────────────────────────────────────────────────────────────────────╮       
-       │                                                                                    │       
-       │                                                                                    │       
-       │    New Session                                                                     │       
-       │                                                                                    │       
-       │      in group: default                                                             │       
-       │                                                                                    │       
-       │      Name:  > demo                                                                 │       
-       │                                                                                    │       
-       │      Agent:   shell     claude     gemini     opencode     opencode2               │       
-       │               codex     pi     copilot     crush     muse     cursor agent         │       
-       │               hermes     deepseek     omp     antigravity     kimi                 │       
-       │                                                                                    │       
-       │      Path:  > /home/user/project                                                   │       
-       │                                                                                    │       
-       │      Model ID:                                                                     │       
-       │      > tool default (↓ to browse)                                                  │       
-       │      Examples: claude-opus-5-5, claude-sonnet-5, claude-haiku-4-5                  │       
-       │                                                                                    │       
-       │      Reasoning effort: Tool default                                                │       
-       │                                                                                    │       
-       │      ▸ More options: worktree, Docker sandbox, multi-repo                          │       
-       │                                                                                    │       
-       │    ─ Claude Options ─                                                              │       
-       │      Session: (•) New  ( ) Continue  ( ) Resume                                    │       
-       │      [ ] Skip permissions                                                          │       
-       │      [ ] Auto mode                                                                 │       
-       │      [ ] Chrome mode                                                               │       
-       │      [ ] Teammate mode                                                             │       
-       │        Extra args: > e.g. --agent reviewer                                         │       
-       │        Start query: > initial prompt (not split on spaces)                         │       
-       │        Account:                                                                    │       
-       │          inherit     personal     work                                             │       
-       │                                                                                    │       
-       │    ▶ [ Create session ]                                                            │       
-       │                                                                                    │       
-       │                                                                                    │       
-       │    Enter create │ Shift+Tab back │ ↑↓ navigate │ Esc cancel                        │       
-       │                                                                                    │       
-       │                                                                                    │       
-       ╰────────────────────────────────────────────────────────────────────────────────────╯       
+    ╭──────────────────────────────────────────────────────────────────────────────────────────╮    
+    │                                                                                          │    
+    │                                                                                          │    
+    │    New Session                                                                           │    
+    │                                                                                          │    
+    │      in group: default                                                                   │    
+    │                                                                                          │    
+    │      Name:  > demo                                                                       │    
+    │                                                                                          │    
+    │      Agent:   shell     claude     gemini     opencode     opencode2     codex           │    
+    │               pi     copilot     crush     muse     cursor agent     hermes              │    
+    │               deepseek     omp     antigravity     kimi     devin                        │    
+    │                                                                                          │    
+    │      Path:  > /home/user/project                                                         │    
+    │                                                                                          │    
+    │      Model ID:                                                                           │    
+    │      > tool default (↓ to browse)                                                        │    
+    │      Examples: claude-opus-5-5, claude-sonnet-5, claude-haiku-4-5                        │    
+    │                                                                                          │    
+    │      Reasoning effort: Tool default                                                      │    
+    │                                                                                          │    
+    │      ▸ More options: worktree, Docker sandbox, multi-repo                                │    
+    │                                                                                          │    
+    │    ─ Claude Options ─                                                                    │    
+    │      Session: (•) New  ( ) Continue  ( ) Resume                                          │    
+    │      [ ] Skip permissions                                                                │    
+    │      [ ] Auto mode                                                                       │    
+    │      [ ] Chrome mode                                                                     │    
+    │      [ ] Teammate mode                                                                   │    
+    │        Extra args: > e.g. --agent reviewer                                               │    
+    │        Start query: > initial prompt (not split on spaces)                               │    
+    │        Account:                                                                          │    
+    │          inherit     personal     work                                                   │    
+    │                                                                                          │    
+    │    ▶ [ Create session ]                                                                  │    
+    │                                                                                          │    
+    │                                                                                          │    
+    │    Enter create │ Shift+Tab back │ ↑↓ navigate │ Esc cancel                              │    
+    │                                                                                          │    
+    │                                                                                          │    
+    ╰──────────────────────────────────────────────────────────────────────────────────────────╯    
                                                                                                     
                                                                                                     
                                                                                                     

@@ -414,6 +414,25 @@ func (d *SkillDialog) Update(msg tea.KeyMsg) (*SkillDialog, tea.Cmd) {
 	return d, nil
 }
 
+// Skills Manager widths up to 80 columns: the box's .Width() and each of the
+// two columns. On a wider terminal the box grows (scaledDialogWidth) and the
+// columns share the extra cells, so long skill names are not cut at 34 cells.
+const (
+	skillDialogBaseWidth = 86
+	skillColumnBaseWidth = 38
+)
+
+// dialogWidth is the box's .Width() for the current terminal.
+func (d *SkillDialog) dialogWidth() int {
+	return fitDialogWidth(scaledDialogWidth(skillDialogBaseWidth, dialogMaxWidth, d.width), 56, d.width)
+}
+
+// columnWidth is the width of one list column: the base width plus half of
+// what the box gained past its base width.
+func (d *SkillDialog) columnWidth() int {
+	return skillColumnBaseWidth + max(0, d.dialogWidth()-skillDialogBaseWidth)/2
+}
+
 func (d *SkillDialog) renderColumn(title string, items []SkillDialogItem, selectedIdx, offset, rows int, focused bool) string {
 	headerStyle := lipgloss.NewStyle().Foreground(ColorCyan).Bold(true)
 	if focused {
@@ -421,7 +440,7 @@ func (d *SkillDialog) renderColumn(title string, items []SkillDialogItem, select
 	}
 	header := headerStyle.Render("- " + title + " ")
 
-	colWidth := 38
+	colWidth := d.columnWidth()
 	headerLen := len("- " + title + " ")
 	headerPad := colWidth - headerLen
 	if headerPad > 0 {
@@ -514,7 +533,7 @@ func (d *SkillDialog) View() string {
 	availableCol := d.renderColumn("Available ("+strconv.Itoa(len(d.available))+")", d.available, d.availableIdx, d.availableOff, rows, d.column == SkillColumnAvailable)
 	columns := lipgloss.JoinHorizontal(lipgloss.Top, attachedCol, "  ", availableCol)
 
-	dialogWidth := fitDialogWidth(86, 56, d.width)
+	dialogWidth := d.dialogWidth()
 	titleWidth := dialogWidth - 4
 
 	// At most two hint rows, broken between items: only when even two rows

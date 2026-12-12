@@ -457,6 +457,7 @@ func TestTranscriptRoots(t *testing.T) {
 		{Tool: "gemini", Dir: "/h/.gemini/tmp"},
 		{Tool: "pi", Dir: "/h/.pi/agent/sessions"},
 		{Tool: "pi", Dir: "/h/.pi/agent-deck"},
+		{Tool: "opencode", Dir: "/h/.local/share/opencode/storage"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("TranscriptRoots = %v, want %v", got, want)
