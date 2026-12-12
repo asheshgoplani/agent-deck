@@ -78,7 +78,7 @@ func SetQueuedSpawnForTest(fn func(i *Instance, message string) error) func() {
 // QueuedStart is the outcome of StartQueued.
 type QueuedStart struct {
 	// Started reports that this caller claimed the queued row and spawned it.
-	// False with a nil error means another drainer claimed it first.
+	// False with a nil error can also mean the row was archived.
 	Started bool
 	// Warning says what happened to the queued -m message when it could not
 	// simply be delivered (held for a session that failed to start, or not
@@ -238,11 +238,18 @@ func (s *Storage) StartQueued(inst *Instance) (QueuedStart, error) {
 	if db == nil {
 		return QueuedStart{}, fmt.Errorf("storage database not initialized")
 	}
-	message, status, claimed, err := db.TakeQueued(inst.ID, inst.Tool, true)
+	message, status, claimed, archivedAt, err := db.TakeQueuedWithArchive(inst.ID, inst.Tool, true)
 	if err != nil {
 		return QueuedStart{}, fmt.Errorf("claiming queued start of %s: %w", inst.Title, err)
 	}
 	if !claimed {
+		// Refresh the stale queue entry for the next drain pass. Only a
+		// competing claim holds a slot against the group cap.
+		if !archivedAt.IsZero() {
+			inst.SetArchivedAtThreadSafe(archivedAt)
+		} else if inst.Status == StatusQueued {
+			inst.Status = StatusStarting
+		}
 		return QueuedStart{}, nil
 	}
 	inst.noteTakenOffQueue(status)

@@ -21,8 +21,16 @@ import (
 // it (a session that was started or restarted another way), any pending
 // message is taken whatever the status.
 func (s *StateDB) TakeQueued(id, tool string, claim bool) (message, status string, taken bool, err error) {
+	message, status, taken, _, err = s.TakeQueuedWithArchive(id, tool, claim)
+	return
+}
+
+// TakeQueuedWithArchive also returns the archive time seen by a rejected
+// claim, so drainers can skip that row without counting it as a starter.
+func (s *StateDB) TakeQueuedWithArchive(id, tool string, claim bool) (message, status string, taken bool, archivedAt time.Time, err error) {
 	var from, tmuxName string
 	err = withBusyRetry(func() error {
+		archivedAt = time.Time{}
 		message, status, taken, from, tmuxName = "", "", false, "", ""
 		// BEGIN IMMEDIATE on a pinned connection, as mergeRegistrySnapshotsOnce
 		// does: it takes the write lock up front and waits for a concurrent
@@ -54,7 +62,11 @@ func (s *StateDB) TakeQueued(id, tool string, claim bool) (message, status strin
 			}
 			return err
 		}
-		if claim && (current != "queued" || archivedUnix > 0) {
+		if claim && archivedUnix > 0 {
+			archivedAt = time.Unix(archivedUnix, 0).UTC()
+			return nil
+		}
+		if claim && current != "queued" {
 			return nil
 		}
 		td := map[string]json.RawMessage{}
@@ -93,5 +105,5 @@ func (s *StateDB) TakeQueued(id, tool string, claim bool) (message, status strin
 			observe(StatusChange{DBPath: s.path, ID: id, TmuxSession: tmuxName, From: from, To: "starting", Tool: tool, At: time.Now()})
 		}
 	}
-	return message, status, taken, err
+	return message, status, taken, archivedAt, err
 }
