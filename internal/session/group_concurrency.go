@@ -71,7 +71,7 @@ func ShouldQueue(instances []*Instance, groupPath string, maxConcurrent int) boo
 func FindNextQueued(instances []*Instance, groupPath string) *Instance {
 	var oldest *Instance
 	for _, inst := range instances {
-		if inst == nil {
+		if inst == nil || inst.IsArchived() {
 			continue
 		}
 		if inst.GroupPath != groupPath || inst.Status != StatusQueued {

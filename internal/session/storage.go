@@ -13,6 +13,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/health"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
+	"github.com/asheshgoplani/agent-deck/internal/shellwords"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 	"github.com/asheshgoplani/agent-deck/internal/termtext"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
@@ -28,6 +29,71 @@ func fixMalformedTildePath(path string) string {
 		return path[idx:]
 	}
 	return path
+}
+
+// normalizeLegacyBakedClaudeCommand rewrites narrow pre-#3008 global-search
+// baked command strings stored on claude rows back to the plain "claude" tool
+// command so buildClaudeResumeCommand rebuilds the launch line instead of
+// splicing the baked string after its own exec (exit 127).
+//
+// Only these exact baked shapes are rewritten; anything else is untouched:
+//   - [CLAUDE_CONFIG_DIR=<dir>] exec claude (--resume|--session-id) <id> [perm-flag]
+//   - exec CLAUDE_CONFIG_DIR=<dir> claude [(--resume|--session-id) <id>] [perm-flag]
+//
+// where perm-flag is at most one of --dangerously-skip-permissions or
+// --allow-dangerously-skip-permissions.
+func normalizeLegacyBakedClaudeCommand(tool, command, storedID string) string {
+	if tool != "claude" || command == "" || command == "claude" {
+		return command
+	}
+	trimmed := strings.TrimSpace(command)
+	spans, ok := shellwords.CommandSpans(trimmed)
+	if !ok || len(spans) != 1 || spans[0].Text != trimmed {
+		return command
+	}
+	words, ok := shellwords.Split(trimmed)
+	if !ok || len(words) < 3 {
+		return command
+	}
+
+	isClaudeConfigDir := func(w string) bool {
+		v, ok := strings.CutPrefix(w, "CLAUDE_CONFIG_DIR=")
+		return ok && v != ""
+	}
+
+	var rest []string
+	requireIDFlag := false
+	switch {
+	case words[0] == "exec" && words[1] == "claude":
+		rest = words[2:]
+		requireIDFlag = true
+	case isClaudeConfigDir(words[0]) && words[1] == "exec" && len(words) >= 4 && words[2] == "claude":
+		rest = words[3:]
+		requireIDFlag = true
+	case words[0] == "exec" && isClaudeConfigDir(words[1]) && words[2] == "claude":
+		rest = words[3:]
+	default:
+		return command
+	}
+
+	if len(rest) >= 2 && (rest[0] == "--resume" || rest[0] == "--session-id") {
+		// Keep the explicit ID available to adoptExplicitClaudeSessionID
+		// until the row independently records that same conversation.
+		if rest[1] == "" || rest[1] != storedID || strings.HasPrefix(rest[1], "-") {
+			return command
+		}
+		rest = rest[2:]
+	} else if requireIDFlag {
+		return command
+	}
+
+	if len(rest) == 1 && (rest[0] == "--dangerously-skip-permissions" || rest[0] == "--allow-dangerously-skip-permissions") {
+		rest = rest[1:]
+	}
+	if len(rest) != 0 {
+		return command
+	}
+	return "claude"
 }
 
 // StorageData represents the JSON structure for persistence (kept for migration/compat)
@@ -591,10 +657,24 @@ func (s *Storage) rememberInstanceSnapshot(inst *Instance, original, stored *sta
 	}
 }
 
+// switchSourceCommand binds a pending load-time migration to the exact
+// command we read. Never normalize a concurrent writer's command for the CAS.
+func (s *Storage) switchSourceCommand(inst *Instance, id statedb.NativeHarnessSwitchIdentity) string {
+	snap := inst.storageSnapshot
+	if snap != nil && snap.dbPath == s.dbPath && snap.stored != nil {
+		row := snap.stored
+		if row.ID == id.ID && row.Tool == id.Tool && row.Command != id.Command &&
+			normalizeLegacyBakedClaudeCommand(row.Tool, row.Command, id.ClaudeSessionID) == id.Command {
+			return row.Command
+		}
+	}
+	return id.Command
+}
+
 // CommitNativeHarnessSwitch persists a same-harness switch after its lifecycle
 // work has completed. Unlike SaveWithGroups, it does not replay a full stale
 // registry snapshot: it compare-and-swaps the source identity and writes only
-// account, tool, and native-ID fields. Monitor status changes and unrelated
+// account, tool, native IDs and any pending command migration. Status and unrelated
 // sessions/edits therefore survive, while a changed account, command, path, or
 // native ID refuses recovery rather than overwriting a newer operation.
 func (s *Storage) CommitNativeHarnessSwitch(inst *Instance, result *HarnessSwitchResult) error {
@@ -609,6 +689,10 @@ func (s *Storage) CommitNativeHarnessSwitch(inst *Instance, result *HarnessSwitc
 
 	source := nativeSwitchStorageIdentity(result.nativeSource)
 	target := nativeSwitchStorageIdentity(result.nativeTarget)
+	if stored := s.switchSourceCommand(inst, source); stored != source.Command && source.Command == target.Command {
+		target.MigrateCommand = true
+		source.Command = stored
+	}
 	// A move of the conversation to another account or harness resets the
 	// transcript limit verdict in the same CAS (the moved transcript still
 	// ends in the old account's rejection); a rollback restores what the
@@ -684,6 +768,8 @@ func (s *Storage) FinalizeCrossHarnessSupersession(source, target *Instance) err
 		ID: target.ID, Tool: target.Tool, Account: target.Account, ProjectPath: target.ProjectPath, Command: target.Command,
 		ClaudeSessionID: target.ClaudeSessionID, CodexSessionID: target.CodexSessionID, ParentSessionID: target.ParentSessionID,
 	}
+	sourceIdentity.Command = s.switchSourceCommand(source, sourceIdentity)
+	targetIdentity.Command = s.switchSourceCommand(target, targetIdentity)
 	_, _, err := s.db.CommitCrossHarnessSupersession(sourceIdentity, targetIdentity, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("commit cross-harness supersession: %w", err)
@@ -1497,6 +1583,9 @@ func (s *Storage) LoadWithGroupsSnapshot() ([]*Instance, []*GroupData, *statedb.
 				// display difference. Commit membership with the group's path move.
 				original.GroupPath = stored.GroupPath
 			}
+			if stored != nil && stored.Command != inst.Command && normalizeLegacyBakedClaudeCommand(stored.Tool, stored.Command, inst.ClaudeSessionID) == inst.Command {
+				original.Command = stored.Command
+			}
 			s.rememberInstanceSnapshot(inst, original, stored)
 		}
 		groupsByPath := make(map[string]*statedb.GroupRow, len(dbGroups))
@@ -1645,6 +1734,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 		// This reduces TUI startup from ~6s to ~2s by avoiding subprocess overhead.
 		// Configuration (EnableMouseMode, ConfigureStatusBar) runs
 		// on-demand via EnsureConfigured() when user interacts with the session.
+		command := normalizeLegacyBakedClaudeCommand(instData.Tool, instData.Command, instData.ClaudeSessionID)
 		var tmuxSess *tmux.Session
 		if instData.TmuxSession != "" {
 			// Convert Status enum to string for tmux package
@@ -1654,7 +1744,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 				instData.TmuxSession,
 				instData.Title,
 				instData.ProjectPath,
-				instData.Command,
+				command,
 				previousStatus,
 			)
 			// Seed the stored socket so every method call on this Session
@@ -1732,7 +1822,7 @@ func (s *Storage) convertToInstances(data *StorageData) ([]*Instance, []*GroupDa
 			TitleLocked:                  instData.TitleLocked,
 			AutoName:                     instData.AutoName,
 			autoNameDescription:          instData.AutoNameDescription,
-			Command:                      instData.Command,
+			Command:                      command,
 			Wrapper:                      instData.Wrapper,
 			Tool:                         instData.Tool,
 			Status:                       instData.Status,

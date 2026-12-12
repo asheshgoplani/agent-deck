@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // spyQueuedSpawn records each queued spawn's message and marks the instance
@@ -239,4 +240,79 @@ func TestNoteTakenOffQueueDoesNotEditTheBaselineInPlace(t *testing.T) {
 	if got := inst.storageSnapshot.original; got.Status != string(StatusStarting) || ReadQueuedMessageFromToolData(got.ToolData) != "" {
 		t.Fatalf("new baseline = status %q, message %q; want starting, none", got.Status, ReadQueuedMessageFromToolData(got.ToolData))
 	}
+}
+
+func TestStartQueued_SkipsArchivedRow(t *testing.T) {
+	t.Run("archived in memory and DB", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		storage := newTestStorage(t)
+		spawned := spyQueuedSpawn(t)
+		sent := sinkQueuedMessages(t)
+
+		inst := NewInstanceWithGroup("worker-arch", t.TempDir(), "workers")
+		inst.Tool = "shell"
+		inst.MarkQueued("brief")
+		inst.ArchivedAt = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+		if err := storage.SaveWithGroups([]*Instance{inst}, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := storage.StartQueued(inst)
+		if err != nil {
+			t.Fatalf("StartQueued error: %v", err)
+		}
+		if out.Started || len(*spawned) != 0 || len(*sent) != 0 {
+			t.Fatalf("StartQueued on archived row = %+v, spawns=%d, sent=%q; want not started, no spawn, nothing sent", out, len(*spawned), *sent)
+		}
+		loaded, _, err := storage.LoadWithGroups()
+		if err != nil || len(loaded) != 1 {
+			t.Fatalf("LoadWithGroups: %v len=%d", err, len(loaded))
+		}
+		if loaded[0].Status != StatusQueued || !loaded[0].IsArchived() {
+			t.Fatalf("stored row status=%q archived=%v; want queued and archived", loaded[0].Status, loaded[0].IsArchived())
+		}
+	})
+
+	t.Run("archived in DB after load", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		storage := newTestStorage(t)
+		spawned := spyQueuedSpawn(t)
+		sent := sinkQueuedMessages(t)
+
+		inst := NewInstanceWithGroup("worker-raced", t.TempDir(), "workers")
+		inst.Tool = "shell"
+		inst.MarkQueued("brief")
+		if err := storage.SaveWithGroups([]*Instance{inst}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.GetDB().SetArchived(inst.ID, time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := storage.StartQueued(inst)
+		if err != nil {
+			t.Fatalf("StartQueued error: %v", err)
+		}
+		if out.Started || len(*spawned) != 0 || len(*sent) != 0 {
+			t.Fatalf("StartQueued on DB-archived row = %+v, spawns=%d, sent=%q; want not started, no spawn, nothing sent", out, len(*spawned), *sent)
+		}
+	})
+
+	t.Run("FindNextQueued skips archived row", func(t *testing.T) {
+		older := NewInstanceWithGroup("older-archived", t.TempDir(), "workers")
+		older.Status = StatusQueued
+		older.CreatedAt = time.Date(2026, 10, 30, 10, 0, 0, 0, time.UTC)
+		older.ArchivedAt = time.Date(2026, 10, 30, 11, 0, 0, 0, time.UTC)
+
+		newer := NewInstanceWithGroup("newer-active", t.TempDir(), "workers")
+		newer.Status = StatusQueued
+		newer.CreatedAt = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+
+		if got := FindNextQueued([]*Instance{older}, "workers"); got != nil {
+			t.Fatalf("FindNextQueued([older-archived]) = %q, want nil", got.Title)
+		}
+		if got := FindNextQueued([]*Instance{older, newer}, "workers"); got != newer {
+			t.Fatalf("FindNextQueued([older-archived, newer-active]) = %v, want %q", got, newer.Title)
+		}
+	})
 }

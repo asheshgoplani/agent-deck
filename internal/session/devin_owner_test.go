@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,41 +17,57 @@ import (
 // withDevinPaneTrees replaces the pane process-tree lookup: trees maps an
 // instance ID to its pane's live PIDs; an instance not in it has no pane.
 // Every fake PID is a live in-process devin agent unless a test replaces
-// devinProcessArgs afterwards (withDevinProcessArgs).
+// devinProcesses afterwards (withDevinProcessArgs, withDevinProcesses).
 func withDevinPaneTrees(t *testing.T, trees map[string][]int) {
 	t.Helper()
-	old, oldArgs := devinPaneProcessTree, devinProcessArgs
+	old, oldProcs := devinPaneProcessTree, devinProcesses
 	devinPaneProcessTree = func(i *Instance) ([]int, error) {
 		if pids, ok := trees[i.ID]; ok {
 			return pids, nil
 		}
 		return nil, errors.New("no live pane")
 	}
-	devinProcessArgs = func(pids []int) map[int]string {
-		out := make(map[int]string, len(pids))
+	devinProcesses = func(pids []int) map[int]devinProcess {
+		out := make(map[int]devinProcess, len(pids))
 		for _, pid := range pids {
-			out[pid] = "/opt/devin/bin/devin acp --process-model=in-process"
+			out[pid] = devinProcess{comm: "devin", args: "/opt/devin/bin/devin acp --process-model=in-process"}
 		}
 		return out
 	}
-	t.Cleanup(func() { devinPaneProcessTree, devinProcessArgs = old, oldArgs })
+	t.Cleanup(func() { devinPaneProcessTree, devinProcesses = old, oldProcs })
 }
 
-// withDevinProcessArgs fakes the process table: args maps a live PID to its
-// command line; a PID not in it is dead.
+// withDevinProcessArgs fakes the process table from command lines: args maps
+// a live PID to its command line, whose first field's basename stands in
+// for the executable name; a PID not in it is dead.
 func withDevinProcessArgs(t *testing.T, args map[int]string) {
 	t.Helper()
-	old := devinProcessArgs
-	devinProcessArgs = func(pids []int) map[int]string {
-		out := map[int]string{}
+	procs := make(map[int]devinProcess, len(args))
+	for pid, a := range args {
+		comm := ""
+		if f := strings.Fields(a); len(f) > 0 {
+			comm = filepath.Base(f[0])
+		}
+		procs[pid] = devinProcess{comm: comm, args: a}
+	}
+	withDevinProcesses(t, procs)
+}
+
+// withDevinProcesses fakes the process table: procs maps a live PID to its
+// executable name and command line; a PID not in it is dead.
+func withDevinProcesses(t *testing.T, procs map[int]devinProcess) {
+	t.Helper()
+	old := devinProcesses
+	devinProcesses = func(pids []int) map[int]devinProcess {
+		out := map[int]devinProcess{}
 		for _, pid := range pids {
-			if a, ok := args[pid]; ok {
-				out[pid] = a
+			if p, ok := procs[pid]; ok {
+				out[pid] = p
 			}
 		}
 		return out
 	}
-	t.Cleanup(func() { devinProcessArgs = old })
+	t.Cleanup(func() { devinProcesses = old })
 }
 
 // writeDevinLock writes session_locks/<id>.lock next to the fixture store.

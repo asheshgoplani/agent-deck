@@ -77,7 +77,7 @@ jobs:
           done
           cat > "$RUNNER_TEMP/hooks-test.Dockerfile" <<'DOCKERFILE'
           FROM golang:1.26.12
-          RUN apt-get update && apt-get install -y --no-install-recommends tmux
+          RUN apt-get update -o Acquire::Retries=3 && apt-get install -y --no-install-recommends -o Acquire::Retries=3 tmux
           ENV GOMODCACHE=/tmp/gomod
           WORKDIR /deps
           COPY . ./
