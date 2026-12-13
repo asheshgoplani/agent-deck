@@ -8,6 +8,7 @@ import (
 
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 func validCodexSender(id string) bool {
@@ -31,14 +32,17 @@ func codexSendPath(id string) string {
 }
 
 func codexSendDigest(thread, message string) string {
-	return session.SendResidueHash(thread + "\x00" + strings.TrimSpace(strings.ReplaceAll(message, "\r\n", "\n")))
+	return session.SendResidueHash(thread + "\x00" + strings.TrimSpace(message))
 }
 
 func rememberCodexSend(id, thread, message string) {
 	if err := os.MkdirAll(getHooksDir(), 0700); err != nil {
 		return
 	}
-	if err := atomicHookWrite(codexSendPath(id), []byte(codexSendDigest(thread, message))); err != nil {
+	// Hash the text the paste transport actually delivers (including CR
+	// normalization and removal of terminal controls).
+	digest := codexSendDigest(thread, tmux.MessageText(message))
+	if err := atomicHookWrite(codexSendPath(id), []byte(digest)); err != nil {
 		codexNotifyLog.Warn("codex_send_receipt_failed", "error", err)
 	}
 }
