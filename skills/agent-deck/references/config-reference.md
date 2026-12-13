@@ -1480,7 +1480,7 @@ chat_retain_days = 7
 
 ## [remotes.<name>] Talkback
 
-Remotes are added with `agent-deck remote add <name> <user@host>`; `talkback_interval_secs` makes the notify-daemon pull a remote's child records on its own instead of waiting for a conductor to run `agent-deck remote drain`.
+Add a remote with `agent-deck remote add <name> <user@host>`. Set `talkback_interval_secs` to a positive number of seconds. While polling is active, this key makes the notify-daemon pull a remote's child records on its own instead of waiting for a conductor to run `agent-deck remote drain`.
 
 ```toml
 [remotes.boxb]
