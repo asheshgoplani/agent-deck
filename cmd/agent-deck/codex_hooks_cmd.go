@@ -449,7 +449,11 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	}
 	// The first verified answer is authoritative. Replayed notifications can
 	// lack text or carry a different answer. Leave the entire snapshot intact.
-	if completed && completionGeneration != "" && prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "" {
+	// A delayed duplicate of an earlier turn whose reply was already
+	// published is the same replay: it must not replace a newer snapshot.
+	if completed && completionGeneration != "" &&
+		((prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "") ||
+			codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration)) {
 		if turn != nil {
 			turn.skipSpool = true
 		}

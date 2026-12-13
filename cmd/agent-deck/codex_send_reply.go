@@ -32,6 +32,53 @@ func queuedCodexTag(storage *session.Storage, inst *session.Instance, instances 
 type codexSendReceipt struct {
 	Digest  string
 	Expires int64
+	// Published marks a generation whose verified reply was written. It
+	// outlives the status snapshot (the TUI removes that on attach-return),
+	// so a delayed duplicate of the turn can never replace a newer reply.
+	Published bool `json:",omitempty"`
+}
+
+const maxCodexSendReceipts = 32
+
+func codexPublishedDigest(generation string) string {
+	return session.SendResidueHash("published\x00" + generation)
+}
+
+// Keep the newest receipts of each kind, so published markers never evict
+// receipts that still await their notify, nor the reverse.
+func trimCodexSends(receipts []codexSendReceipt) []codexSendReceipt {
+	var pending, published int
+	kept := make([]codexSendReceipt, 0, len(receipts))
+	for n := len(receipts) - 1; n >= 0; n-- {
+		count := &pending
+		if receipts[n].Published {
+			count = &published
+		}
+		if *count < maxCodexSendReceipts {
+			*count++
+			kept = append(kept, receipts[n])
+		}
+	}
+	for l, r := 0, len(kept)-1; l < r; l, r = l+1, r-1 {
+		kept[l], kept[r] = kept[r], kept[l]
+	}
+	return kept
+}
+
+// codexGenerationPublished reports whether this thread already published a
+// verified reply for generation. Reads only; the marker is written by the
+// consume step of matchCodexSend under the acceptance lock.
+func codexGenerationPublished(id, thread, generation string) bool {
+	if id == "" || thread == "" || generation == "" || strings.ContainsRune(generation, '\x00') {
+		return false
+	}
+	digest := codexPublishedDigest(generation)
+	for _, rec := range pendingCodexSends(codexSendPath(id, thread)) {
+		if rec.Published && rec.Digest == digest {
+			return true
+		}
+	}
+	return false
 }
 
 func codexSendPath(id, thread string) string {
@@ -83,8 +130,7 @@ func rememberCodexSend(turn *codexAcceptedTurnReceipt, message string) {
 		Digest:  codexSendDigest(turn.TurnGeneration, tmux.MessageText(message)),
 		Expires: time.Now().Add(24 * time.Hour).Unix(),
 	})
-	const maxPending = 32
-	saveCodexSends(path, receipts[max(0, len(receipts)-maxPending):])
+	saveCodexSends(path, trimCodexSends(receipts))
 }
 
 // Match under both the acceptance and notify writer locks. Retire only
@@ -98,8 +144,16 @@ func matchCodexSend(id, thread, generation, prompt string) (string, func()) {
 	receipts := pendingCodexSends(path)
 	digest := codexSendDigest(generation, prompt)
 	for i, rec := range receipts {
-		if rec.Digest == digest {
-			return sender, func() { saveCodexSends(path, append(receipts[:i], receipts[i+1:]...)) }
+		if !rec.Published && rec.Digest == digest {
+			return sender, func() {
+				rest := append(receipts[:i:i], receipts[i+1:]...)
+				rest = append(rest, codexSendReceipt{
+					Digest:    codexPublishedDigest(generation),
+					Expires:   time.Now().Add(24 * time.Hour).Unix(),
+					Published: true,
+				})
+				saveCodexSends(path, trimCodexSends(rest))
+			}
 		}
 	}
 	return "", nil

@@ -183,7 +183,25 @@ sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".c
 		return
 	case "overlap":
 		notify("turn-2", want, sender.ID)
-		notify("turn-1", want, "")
+		// A delayed duplicate of the already-published turn-1, with or
+		// without its prompt, must leave turn-2's verified reply in place.
+		path := filepath.Join(getHooksDir(), target.ID+".json")
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, prompt := range []string{want, ""} {
+			hook := runCodexNotifyPayload(t, target.ID, map[string]any{
+				"type": "agent-turn-complete", "thread-id": thread, "turn-id": "turn-1",
+				"input-messages": []string{prompt}, "last-assistant-message": "late",
+			})
+			if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+				t.Fatalf("late duplicate replaced the newer reply: generation %q, sender %q (%v)", hook.CodexCompletedGeneration, hook.CodexReplyFrom, err)
+			}
+		}
+		if entries, err := session.ReadCommsSpool(target.ID); err != nil || len(entries) != 2 {
+			t.Fatalf("expected two ledger entries, got %d, %v", len(entries), err)
+		}
 		return
 	}
 	notify("turn-2", want, "") // replaying the prompt cannot redirect another answer
