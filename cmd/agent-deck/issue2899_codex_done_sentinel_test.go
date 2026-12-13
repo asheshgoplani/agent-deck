@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Issue #2899: a Codex child that ends its turn with the completion sentinel
@@ -24,6 +26,9 @@ func runCodexNotifyPayload(t *testing.T, instanceID string, payload map[string]a
 	origArgs := os.Args
 	t.Cleanup(func() { os.Args = origArgs })
 	os.Args = []string{"agent-deck", "codex-notify", string(raw)}
+	thread, _ := payload["thread-id"].(string)
+	turn, _ := payload["turn-id"].(string)
+	startCodexRolloutTurn(t, thread, turn)
 	handleCodexNotify()
 
 	data, err := os.ReadFile(filepath.Join(getHooksDir(), instanceID+".json"))
@@ -35,6 +40,47 @@ func runCodexNotifyPayload(t *testing.T, instanceID string, payload map[string]a
 		t.Fatalf("unmarshal hook: %v", err)
 	}
 	return hook
+}
+
+// startCodexRolloutTurn appends a turn start to the thread's seeded rollout
+// the first time a turn is seen, as Codex writes task_started before the
+// turn can complete. The rollout order is what proves which turn is newer.
+func startCodexRolloutTurn(t *testing.T, thread, turn string) {
+	t.Helper()
+	if thread == "" || turn == "" {
+		return
+	}
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home = filepath.Join(os.Getenv("HOME"), ".codex")
+	}
+	paths, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+	if len(paths) != 1 {
+		return
+	}
+	data, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(map[string]any{
+		"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+		"type":      "event_msg",
+		"payload":   map[string]any{"type": "task_started", "turn_id": turn},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"turn_id":"`+turn+`"`) {
+		return
+	}
+	f, err := os.OpenFile(paths[0], os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(record, '\n')); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func setupCodexNotify2899(t *testing.T, instanceID, threadID string) {

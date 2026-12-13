@@ -429,6 +429,7 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	}
 	started, completed := codexTurnEdge(event)
 	turnID = strings.TrimSpace(turnID)
+	held := prior // the snapshot as published, before this event edits it
 	if started {
 		prior.CodexCompletedGeneration = ""
 		prior.CodexCompletedSessionID = ""
@@ -498,6 +499,19 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 			}
 		}
 	}
+	// Never let a completion replace a verified reply from a newer turn.
+	// This holds whatever completion records or published markers say: a
+	// record can be missing (its write failed, so a retry looks new) and a
+	// marker can expire. Only the local rollout proves turn order, so a
+	// completion of another generation replaces the held reply only when
+	// its turn provably started later.
+	if completed && heldCodexReplyIsNewer(held, evidenceSessionID, turnID, completionGeneration) {
+		if turn != nil {
+			turn.skipSpool = true
+		}
+		logCodexNotifyDropped("older_than_held_reply", instanceID, sessionID, turnID, event, codexNotifyHome())
+		return
+	}
 	// Record the completion before publishing it. A snapshot published
 	// without its record would let a replay of this turn erase a newer
 	// verified reply, so a failed record leaves the snapshot untouched and
@@ -528,6 +542,26 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 		turn.sender = prior.CodexReplyFrom
 		consume()
 	}
+}
+
+// heldCodexReplyIsNewer reports whether prior holds a verified reply that a
+// completion of generation (thread:turn) must not replace. It is true unless
+// the rollout proves this turn started after the reply's turn: an
+// identity-less completion, or one whose order cannot be read, keeps it.
+func heldCodexReplyIsNewer(prior hookStatusFile, thread, turn, generation string) bool {
+	if prior.CodexReplyFrom == "" || prior.CodexCompletedGeneration == "" {
+		return false
+	}
+	if generation != "" && generation == prior.CodexCompletedGeneration {
+		return false
+	}
+	heldThread := prior.CodexCompletedSessionID
+	heldTurn, ok := strings.CutPrefix(prior.CodexCompletedGeneration, heldThread+":")
+	if heldThread == "" || !ok || generation == "" {
+		return true
+	}
+	after, known := session.CodexTurnStartedAfter(codexNotifyHome(), thread, turn, heldThread, heldTurn)
+	return !known || !after
 }
 
 func handleCodexHooks(args []string) {

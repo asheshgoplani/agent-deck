@@ -81,6 +81,29 @@ func TestIssue3569CodexCompletionRecordFailure(t *testing.T) {
 		}
 	})
 
+	// Codex rereview 4: turn-1's record write fails, so it leaves neither a
+	// record nor a published marker. Turn-2 then publishes a verified reply.
+	// When turn-1 is retried after recovery it looks unrecorded, yet it is
+	// older than the held reply, so the snapshot must keep turn-2's bytes.
+	t.Run("retry-after-record-failure-keeps-newer-reply", func(t *testing.T) {
+		setup(t)
+		complete(t, "turn-0", ordinary, "Baseline.")
+		orig := openCodexCompletionRecord
+		openCodexCompletionRecord = func(string) (*os.File, error) { return nil, errors.New("injected record failure") }
+		complete(t, "turn-1", ordinary, "First result.")
+		openCodexCompletionRecord = orig
+		accept(t, "turn-2")
+		if hook := complete(t, "turn-2", tagged, "Verified result."); hook.CodexReplyFrom != sender {
+			t.Fatalf("turn-2 did not publish its verified reply: %+v", hook)
+		}
+		before := snapshot(t)
+		hook := complete(t, "turn-1", ordinary, "First result.")
+		if after := snapshot(t); after != before || hook.CodexReplyFrom != sender || hook.CodexCompletedGeneration != thread+":turn-2" {
+			t.Fatalf("retried older completion erased the newer verified reply: generation %q, sender %q",
+				hook.CodexCompletedGeneration, hook.CodexReplyFrom)
+		}
+	})
+
 	t.Run("status-write-fails", func(t *testing.T) {
 		setup(t)
 		accept(t, "turn-1")
