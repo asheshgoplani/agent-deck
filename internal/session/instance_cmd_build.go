@@ -82,6 +82,53 @@ func anchorWrapperPath(base, rel string) string {
 	return strings.TrimRight(base, "/") + "/" + strings.Join(kept, "/")
 }
 
+// wrapperNeedsShell reports a wrapper word, as written, that the shell would
+// expand beyond the leading home forms claudeWrapperPath resolves: a
+// variable, a command substitution, a glob or a ~user prefix. Such a word runs
+// as written and is never bound to a literal path.
+func wrapperNeedsShell(word string) bool {
+	for _, home := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if strings.HasPrefix(word, home) {
+			word = word[len(home):]
+			break
+		}
+	}
+	var quote rune
+	escaped := false
+	for at, r := range word {
+		switch {
+		case escaped:
+			escaped = false
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			}
+		case r == '\\':
+			escaped = true
+		case quote == '"':
+			if r == '"' {
+				quote = 0
+			} else if r == '$' || r == '`' {
+				return true
+			}
+		case r == '\'' || r == '"':
+			quote = r
+		case strings.ContainsRune("$`*?[", r) || (r == '~' && at == 0):
+			return true
+		}
+	}
+	return false
+}
+
+// claudeWrapperWord reports whether word, once split, names a Claude wrapper
+// executable for tool.
+func claudeWrapperWord(tool, word string) bool {
+	if word == "" || !IsClaudeCompatible(tool) || strings.HasPrefix(word, "-") || isShellEnvAssignment(word) {
+		return false
+	}
+	return tool != "claude" || strings.Contains(strings.ToLower(filepath.Base(word)), "claude")
+}
+
 func claudeWrapperBinary(tool, command, dir string) string {
 	if command == "" || command == "claude" || !IsClaudeCompatible(tool) {
 		return ""
@@ -90,6 +137,9 @@ func claudeWrapperBinary(tool, command, dir string) string {
 	var binary string
 	switch {
 	case ok && len(words) == 1:
+		if wrapperNeedsShell(strings.TrimSpace(command)) {
+			return ""
+		}
 		binary = words[0]
 	case ok && len(words) > 1 && extraArgsSelectSession(words[1:]):
 		return ""
@@ -102,10 +152,7 @@ func claudeWrapperBinary(tool, command, dir string) string {
 		}
 		binary = command
 	}
-	if binary == "" || strings.HasPrefix(binary, "-") || isShellEnvAssignment(binary) {
-		return ""
-	}
-	if tool == "claude" && !strings.Contains(strings.ToLower(filepath.Base(binary)), "claude") {
+	if !claudeWrapperWord(tool, binary) {
 		return ""
 	}
 	return claudeWrapperPath(binary, dir)
@@ -1830,7 +1877,7 @@ func persistedClaudeSessionCommand(command string) bool {
 // baked fork or a shell list.
 func (i *Instance) claudeWrapperSelector() (id string, owned bool) {
 	words, ok := shellwords.SplitSimple(i.Command)
-	if !ok || len(words) < 2 || ClaudeLaunchWrapper(i.Tool, shellescape.Quote(words[0])) == "" {
+	if !ok || len(words) < 2 || words[0] == "claude" || !claudeWrapperWord(i.Tool, words[0]) {
 		return "", false
 	}
 	args := words[1:]

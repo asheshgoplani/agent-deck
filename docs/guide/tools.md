@@ -117,8 +117,10 @@ absolute path without resolving symlinks, so the system walks it each time it
 runs: `link/..` follows the `link` symlink as the shell would, and a directory
 symlink you repoint later (a Nix profile, a `current -> release-N` layout) is
 followed on the next restart. Local forks and restarts reuse the path even in
-another worktree. A bare name uses the pane's `PATH`. Sandboxed forks, from the
-CLI or the TUI, do not inherit a host executable.
+another worktree. A bare name uses the pane's `PATH`. A path the shell must
+expand in another way, such as `$WRAPDIR/wrap-claude`, runs exactly as written
+and is not stored as a path. Sandboxed forks, from the CLI or the TUI, do not
+inherit a host executable.
 
 A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
 runs as a custom command. Supply its options yourself. If its arguments

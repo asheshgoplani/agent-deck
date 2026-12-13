@@ -298,3 +298,52 @@ func TestClaudeLaunchWrapperSymlinkRepoint(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(v1, "argv"), "restart ran the old symlink target; stored %s", inst.Command)
 	require.FileExists(t, filepath.Join(v2, "argv"), "stored %s", inst.Command)
 }
+
+func readArgv(t *testing.T, record string) []string {
+	t.Helper()
+	data, err := os.ReadFile(record)
+	require.NoError(t, err)
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func runRecorded(t *testing.T, cmd, record string) []string {
+	t.Helper()
+	if err := os.Remove(record); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	return readArgv(t, record)
+}
+
+// Wrapper words that need the shell (variables, command substitution) run
+// as written: they are neither bound to a literal path nor persisted.
+func TestClaudeLaunchWrapperShellExpansion(t *testing.T) {
+	home := withIsolatedHomeAndConfig(t, "")
+	wrapDir := filepath.Join(home, "w")
+	require.NoError(t, os.MkdirAll(wrapDir, 0o700))
+	record := filepath.Join(home, "argv")
+	writeRecordingWrapper(t, filepath.Join(wrapDir, "wrap-claude"), record)
+	writeRecordingWrapper(t, filepath.Join(wrapDir, "wrap-claude-x"), record)
+	t.Setenv("WRAPDIR", wrapDir)
+	t.Setenv("WRAPSUFFIX", "x")
+	t.Setenv("PATH", wrapDir+":"+os.Getenv("PATH"))
+	const id = "aaaabbbb-cccc-4000-8000-111122223333"
+	for _, command := range []string{
+		"$WRAPDIR/wrap-claude", "${WRAPDIR}/wrap-claude", `"$WRAPDIR"/wrap-claude`,
+		"$HOME/w/wrap-claude-$WRAPSUFFIX", "wrap-claude-$WRAPSUFFIX", "$(printf %s \"$WRAPDIR\")/wrap-claude",
+	} {
+		t.Run(command, func(t *testing.T) {
+			require.Empty(t, ClaudeLaunchWrapper("claude", command))
+			inst := NewInstance("worker", t.TempDir())
+			inst.Tool, inst.Command = "claude", command
+			runRecorded(t, inst.buildClaudeCommand(inst.Command), record)
+			require.Equal(t, command, inst.Command, "a shell-dependent wrapper must not be rewritten")
+			inst.ClaudeSessionID = id
+			inst.markClaudeSessionIDVerified()
+			argv := runRecorded(t, inst.buildClaudeResumeCommand(), record)
+			require.Contains(t, argv, id)
+			require.Equal(t, command, inst.Command)
+		})
+	}
+}
