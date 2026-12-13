@@ -24,19 +24,21 @@ func TestUntieredBootEdge(t *testing.T) {
 		sessionStart bool     // the SessionStart hook fired
 		turnRan      bool     // turn_seq moved: a turn started
 		noHooks      bool     // Claude's hooks are not installed
+		ownDir       bool     // the command sets its own CLAUDE_CONFIG_DIR
 		age          time.Duration
 		want         string
 	}{
-		{"before any hook", "idle", SubstateNone, SubstateNone, false, false, false, time.Second, notYet},
-		{"prompt before any hook", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, false, false, false, time.Second, notYet},
-		{"prompt after SessionStart", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, false, false, time.Second, drop},
-		{"waiting, pane shows the prompt", "waiting", SubstateNone, SubstateIdleAtEmptyPrompt, true, false, false, 30 * time.Second, drop},
-		{"waiting, pane unrecognised", "waiting", SubstateNone, SubstateNone, true, false, false, time.Second, notYet},
-		{"error", "error", SubstateNone, SubstateNone, false, false, false, time.Second, record},
-		{"menu", "waiting", SubstateInteractiveMenu, SubstateNone, true, false, false, time.Second, record},
-		{"a turn ran", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, true, false, time.Second, record},
-		{"hooks not installed", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, false, true, time.Second, record},
-		{"past the boot timeout", "idle", SubstateNone, SubstateNone, false, false, false, 10 * time.Minute, record},
+		{"before any hook", "idle", SubstateNone, SubstateNone, false, false, false, false, time.Second, notYet},
+		{"prompt before any hook", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, false, false, false, false, time.Second, notYet},
+		{"prompt after SessionStart", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, false, false, false, time.Second, drop},
+		{"waiting, pane shows the prompt", "waiting", SubstateNone, SubstateIdleAtEmptyPrompt, true, false, false, false, 30 * time.Second, drop},
+		{"waiting, pane unrecognised", "waiting", SubstateNone, SubstateNone, true, false, false, false, time.Second, notYet},
+		{"error", "error", SubstateNone, SubstateNone, false, false, false, false, time.Second, record},
+		{"menu", "waiting", SubstateInteractiveMenu, SubstateNone, true, false, false, false, time.Second, record},
+		{"a turn ran", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, true, false, false, time.Second, record},
+		{"hooks not installed", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, false, true, false, time.Second, record},
+		{"command sets its own config dir", "idle", SubstateIdleAtEmptyPrompt, SubstateNone, true, false, false, true, time.Second, record},
+		{"past the boot timeout", "idle", SubstateNone, SubstateNone, false, false, false, false, 10 * time.Minute, record},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTurnTestFixture(t)
@@ -56,6 +58,10 @@ func TestUntieredBootEdge(t *testing.T) {
 			}
 			// A wrapped launch command gets no fresh-start token (#2954).
 			f.child.Command = `/bin/sh -c 'exec claude "$@"' agentdeck`
+			if tc.ownDir {
+				// Hooks in a dir the deck does not resolve: turn_seq proves nothing.
+				f.child.Command = `env CLAUDE_CONFIG_DIR=/tmp/other claude`
+			}
 			f.child.CreatedAt = time.Now().Add(-tc.age)
 			savedSub, savedPane, savedHook := turnCachedSubstate, restartPaneSubstate, restartHookStatus
 			turnCachedSubstate = func(*Instance) Substate { return tc.substate }
