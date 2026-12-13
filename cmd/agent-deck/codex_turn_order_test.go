@@ -1,13 +1,15 @@
-package session
+package main
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
-func writeTurnOrderRollout(t *testing.T, home, thread string, records ...string) {
+func writeCodexTurnOrderRollout(t *testing.T, home, thread string, records ...string) {
 	t.Helper()
 	dir := filepath.Join(home, "sessions", "2026", "12", "13")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -19,17 +21,19 @@ func writeTurnOrderRollout(t *testing.T, home, thread string, records ...string)
 	}
 }
 
-func turnStartRecord(at, turn string) string {
+func codexTurnStartRecord(at, turn string) string {
 	return `{"timestamp":"` + at + `","type":"event_msg","payload":{"type":"task_started","turn_id":"` + turn + `"}}`
 }
 
+// The rollout is the only proof of turn order that the snapshot guard in
+// handleCodexNotify trusts; anything it cannot prove keeps the held reply.
 func TestCodexTurnStartedAfter(t *testing.T) {
 	home := t.TempDir()
-	writeTurnOrderRollout(t, home, "thr-a",
-		turnStartRecord("2026-12-13T10:00:00Z", "t1"),
-		turnStartRecord("2026-12-13T10:01:00Z", "t2"),
-		turnStartRecord("2026-12-13T10:02:00Z", "t3"))
-	writeTurnOrderRollout(t, home, "thr-b", turnStartRecord("2026-12-13T11:00:00Z", "b1"))
+	writeCodexTurnOrderRollout(t, home, "thr-a",
+		codexTurnStartRecord("2026-12-13T10:00:00Z", "t1"),
+		codexTurnStartRecord("2026-12-13T10:01:00Z", "t2"),
+		codexTurnStartRecord("2026-12-13T10:02:00Z", "t3"))
+	writeCodexTurnOrderRollout(t, home, "thr-b", codexTurnStartRecord("2026-12-13T11:00:00Z", "b1"))
 	cases := []struct {
 		name                  string
 		thread, turn, hThread string
@@ -47,7 +51,7 @@ func TestCodexTurnStartedAfter(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			after, known := CodexTurnStartedAfter(home, c.thread, c.turn, c.hThread, c.hTurn)
+			after, known := session.CodexTurnStartedAfter(home, c.thread, c.turn, c.hThread, c.hTurn)
 			if after != c.wantAfter || known != c.wantKnown {
 				t.Fatalf("CodexTurnStartedAfter = (%v, %v), want (%v, %v)", after, known, c.wantAfter, c.wantKnown)
 			}
