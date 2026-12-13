@@ -81,8 +81,22 @@ func codexGenerationPublished(id, thread, generation string) bool {
 	return false
 }
 
+// codexSendDir holds one session's reply receipts.
+// It sits beside the session's other hook artifacts, so deleting the session
+// prunes it with them.
+func codexSendDir(id string) string {
+	if !validInstanceID.MatchString(id) || strings.Contains(id, "..") {
+		return ""
+	}
+	return filepath.Join(getHooksDir(), ".codex-send", id)
+}
+
 func codexSendPath(id, thread string) string {
-	return filepath.Join(getHooksDir(), session.SendResidueHash(id+"\x00"+thread)+".codex-send")
+	dir := codexSendDir(id)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, session.SendResidueHash(id+"\x00"+thread)+".codex-send")
 }
 
 func codexSendDigest(generation, message string) string {
@@ -122,10 +136,13 @@ func saveCodexSends(path string, receipts []codexSendReceipt) {
 }
 
 func rememberCodexSend(turn *codexAcceptedTurnReceipt, message string) {
-	if err := os.MkdirAll(getHooksDir(), 0700); err != nil {
+	path := codexSendPath(turn.InstanceID, turn.CodexSessionID)
+	if path == "" {
 		return
 	}
-	path := codexSendPath(turn.InstanceID, turn.CodexSessionID)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return
+	}
 	receipts := append(pendingCodexSends(path), codexSendReceipt{
 		Digest:  codexSendDigest(turn.TurnGeneration, tmux.MessageText(message)),
 		Expires: time.Now().Add(24 * time.Hour).Unix(),
@@ -141,6 +158,9 @@ func matchCodexSend(id, thread, generation, prompt string) (string, func()) {
 		return "", nil
 	}
 	path := codexSendPath(id, thread)
+	if path == "" {
+		return "", nil
+	}
 	receipts := pendingCodexSends(path)
 	digest := codexSendDigest(generation, prompt)
 	for i, rec := range receipts {

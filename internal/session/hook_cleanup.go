@@ -110,7 +110,7 @@ func pruneHookArtifacts(deletedID string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() == "sandbox" || entry.Name() == ".codex-consumed" {
+		if entry.Name() == "sandbox" || entry.Name() == ".codex-consumed" || entry.Name() == ".codex-send" {
 			if !entry.IsDir() {
 				continue
 			}
