@@ -124,25 +124,49 @@ func codexGenerationCompleted(id, generation string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// rememberCodexCompletion records generation as completed. Call it only
-// after the status write succeeded, so a failed write can still be retried.
-func rememberCodexCompletion(id, generation string) {
+// rememberCodexCompletion records generation as completed. Call it before
+// the status write: a completion published without its record would look
+// new when replayed and could erase a newer verified reply. ok is false
+// when the record could not be written; the caller then must not publish.
+// created reports that this call made the record, so a caller whose status
+// write then fails can drop it again and keep the completion retryable.
+func rememberCodexCompletion(id, generation string) (created, ok bool) {
+	path := codexCompletionPath(id, generation)
+	if path == "" {
+		return false, true
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		codexNotifyLog.Warn("codex_completion_record_failed", "error", err)
+		return false, false
+	}
+	f, err := openCodexCompletionRecord(path)
+	if err != nil {
+		if os.IsExist(err) {
+			return false, true
+		}
+		codexNotifyLog.Warn("codex_completion_record_failed", "error", err)
+		return false, false
+	}
+	closeChecked(f)
+	return true, true
+}
+
+// forgetCodexCompletion drops a record this notify created when its status
+// write failed, so a retry of the same completion still publishes.
+func forgetCodexCompletion(id, generation string) {
 	path := codexCompletionPath(id, generation)
 	if path == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		codexNotifyLog.Warn("codex_completion_record_failed", "error", err)
-		return
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		codexNotifyLog.Warn("codex_completion_record_rollback_failed", "error", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
-	if err != nil {
-		if !os.IsExist(err) {
-			codexNotifyLog.Warn("codex_completion_record_failed", "error", err)
-		}
-		return
-	}
-	closeChecked(f)
+}
+
+// openCodexCompletionRecord creates a completion record exclusively. Tests
+// replace it to inject a write failure.
+var openCodexCompletionRecord = func(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 }
 
 func codexSendDigest(generation, message string) string {

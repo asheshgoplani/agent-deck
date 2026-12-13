@@ -452,7 +452,8 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	// A late completion of an earlier turn is the same replay: a turn
 	// completes once, so a generation with a completion record is older than
 	// the snapshot's and must never replace its verified reply. The record
-	// has no cap or expiry; the published marker is only a fast path.
+	// is written before the snapshot and has no cap or expiry; the
+	// published marker is only a fast path.
 	if completed && completionGeneration != "" &&
 		((prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "") ||
 			(prior.CodexReplyFrom != "" && codexGenerationCompleted(instanceID, completionGeneration)) ||
@@ -497,9 +498,25 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 			}
 		}
 	}
+	// Record the completion before publishing it. A snapshot published
+	// without its record would let a replay of this turn erase a newer
+	// verified reply, so a failed record leaves the snapshot untouched and
+	// the receipt in place for a retry.
+	recorded := false
+	if completed && completionGeneration != "" {
+		created, ok := rememberCodexCompletion(instanceID, completionGeneration)
+		if !ok {
+			if turn != nil {
+				turn.skipSpool = true
+			}
+			logCodexNotifyDropped("completion_record_failed", instanceID, sessionID, turnID, event, codexNotifyHome())
+			return
+		}
+		recorded = created
+	}
 	published := writeHookStatusFile(instanceID, prior, false)
-	if published && completed && completionGeneration != "" {
-		rememberCodexCompletion(instanceID, completionGeneration)
+	if !published && recorded {
+		forgetCodexCompletion(instanceID, completionGeneration)
 	}
 	if consume != nil {
 		if !published {
