@@ -56,7 +56,7 @@ func TestIssue3569CodexUnverifiedPromptCannotRoute(t *testing.T) {
 // Drive the CLI through the real paste transport on the test-only tmux
 // socket. The fake composer logs both lines and starts a rollout turn.
 func TestIssue3569CodexSendNotify(t *testing.T) {
-	for _, mode := range []string{"outside", "turn", "duplicate", "queued", "overlap", "retry"} {
+	for _, mode := range []string{"outside", "turn", "duplicate", "queued", "overlap", "retry", "unrouted"} {
 		t.Run(mode, func(t *testing.T) { checkCodexSendNotify(t, mode) })
 	}
 }
@@ -119,7 +119,7 @@ done
 		args = "'reply with OK\n' --queue"
 	}
 	send := fmt.Sprintf("%q session send %q %s --json", channelsCLIBinary(t), target.ID, args)
-	if mode == "overlap" {
+	if mode == "overlap" || mode == "unrouted" {
 		send += " && " + send
 	}
 	cmd := fmt.Sprintf(`export HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q CODEX_HOME=%q AGENTDECK_PROFILE=ch_support_test AGENTDECK_INSTANCE_ID=%q
@@ -133,7 +133,7 @@ sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".c
 	t.Cleanup(func() { _ = pane.Kill() })
 	want := session.SendEnvelope(sender.ID) + "\n" + body
 	captureWant := want
-	if mode == "overlap" {
+	if mode == "overlap" || mode == "unrouted" {
 		captureWant += "\n" + want
 	}
 	for deadline := time.Now().Add(25 * time.Second); ; time.Sleep(50 * time.Millisecond) {
@@ -163,6 +163,25 @@ sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".c
 		if err != nil || json.Unmarshal(data, &reply) != nil || reply.From != from || (from != "" && reply.Text != "OK") {
 			t.Fatalf("turn %s: reply %+v, want sender %q", turn, reply, from)
 		}
+	}
+	if mode == "unrouted" {
+		// An ordinary turn-1 routes no reply. Its late completion must
+		// still leave the verified turn-2 reply in place.
+		notify("turn-1", "a human prompt", "")
+		notify("turn-2", want, sender.ID)
+		path := filepath.Join(getHooksDir(), target.ID+".json")
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hook := runCodexNotifyPayload(t, target.ID, map[string]any{
+			"type": "agent-turn-complete", "thread-id": thread, "turn-id": "turn-1",
+			"input-messages": []string{"a human prompt"}, "last-assistant-message": "late",
+		})
+		if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+			t.Fatalf("late completion of unrouted turn-1 replaced the verified reply: generation %q, sender %q (%v)", hook.CodexCompletedGeneration, hook.CodexReplyFrom, err)
+		}
+		return
 	}
 	if mode == "turn" || mode == "retry" {
 		notify("wrong-turn", want, "")

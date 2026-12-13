@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/sendqueue"
@@ -33,8 +34,9 @@ type codexSendReceipt struct {
 	Digest  string
 	Expires int64
 	// Published marks a generation whose verified reply was written. It
-	// outlives the status snapshot (the TUI removes that on attach-return),
-	// so a delayed duplicate of the turn can never replace a newer reply.
+	// outlives the status snapshot (the TUI removes that on attach-return).
+	// The completion record is what protects a newer reply; this marker
+	// only lets a duplicate of a routed turn skip early.
 	Published bool `json:",omitempty"`
 }
 
@@ -81,7 +83,7 @@ func codexGenerationPublished(id, thread, generation string) bool {
 	return false
 }
 
-// codexSendDir holds one session's reply receipts.
+// codexSendDir holds one session's reply receipts and completion records.
 // It sits beside the session's other hook artifacts, so deleting the session
 // prunes it with them.
 func codexSendDir(id string) string {
@@ -97,6 +99,50 @@ func codexSendPath(id, thread string) string {
 		return ""
 	}
 	return filepath.Join(dir, session.SendResidueHash(id+"\x00"+thread)+".codex-send")
+}
+
+// codexCompletionPath names the record of a completed thread:turn
+// generation. A turn completes once, so a later completion of a recorded
+// generation is a replay. Records are neither capped nor expired: they
+// live until the session is deleted.
+func codexCompletionPath(id, generation string) string {
+	dir := codexSendDir(id)
+	if dir == "" || generation == "" || strings.ContainsRune(generation, '\x00') {
+		return ""
+	}
+	return filepath.Join(dir, session.SendResidueHash("completed\x00"+generation)+".done")
+}
+
+// codexGenerationCompleted reports whether a completion of generation was
+// already published. Called under the notify writer lock.
+func codexGenerationCompleted(id, generation string) bool {
+	path := codexCompletionPath(id, generation)
+	if path == "" {
+		return false
+	}
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// rememberCodexCompletion records generation as completed. Call it only
+// after the status write succeeded, so a failed write can still be retried.
+func rememberCodexCompletion(id, generation string) {
+	path := codexCompletionPath(id, generation)
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		codexNotifyLog.Warn("codex_completion_record_failed", "error", err)
+		return
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
+	if err != nil {
+		if !os.IsExist(err) {
+			codexNotifyLog.Warn("codex_completion_record_failed", "error", err)
+		}
+		return
+	}
+	closeChecked(f)
 }
 
 func codexSendDigest(generation, message string) string {

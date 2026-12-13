@@ -449,10 +449,13 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	}
 	// The first verified answer is authoritative. Replayed notifications can
 	// lack text or carry a different answer. Leave the entire snapshot intact.
-	// A delayed duplicate of an earlier turn whose reply was already
-	// published is the same replay: it must not replace a newer snapshot.
+	// A late completion of an earlier turn is the same replay: a turn
+	// completes once, so a generation with a completion record is older than
+	// the snapshot's and must never replace its verified reply. The record
+	// has no cap or expiry; the published marker is only a fast path.
 	if completed && completionGeneration != "" &&
 		((prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "") ||
+			(prior.CodexReplyFrom != "" && codexGenerationCompleted(instanceID, completionGeneration)) ||
 			codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration)) {
 		if turn != nil {
 			turn.skipSpool = true
@@ -495,6 +498,9 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 		}
 	}
 	published := writeHookStatusFile(instanceID, prior, false)
+	if published && completed && completionGeneration != "" {
+		rememberCodexCompletion(instanceID, completionGeneration)
+	}
 	if consume != nil {
 		if !published {
 			// Leave the receipt for retry. An unverified ledger entry here
