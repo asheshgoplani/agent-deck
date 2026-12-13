@@ -1870,49 +1870,104 @@ func persistedClaudeSessionCommand(command string) bool {
 		(commandHasToken(command, "--fork-session") || commandHasToken(command, "--session-id"))
 }
 
-// A wrapper may carry its own conversation selector. owned reports any
-// selector at all (long or short resume, continue, picker, session id); id is
-// the conversation it names when that is a single bare UUID given with
-// --session-id, --resume or -r. Only a simple invocation qualifies, never a
-// baked fork or a shell list.
-func (i *Instance) claudeWrapperSelector() (id string, owned bool) {
-	words, ok := shellwords.SplitSimple(i.Command)
-	if !ok || len(words) < 2 || words[0] == "claude" || !claudeWrapperWord(i.Tool, words[0]) {
-		return "", false
+// claudeWrapperSelectors describes the conversation selectors a simple
+// wrapper invocation (a wrapper word and its arguments) carries. Only a simple
+// invocation qualifies, never a baked fork or a shell list.
+type claudeWrapperSelectors struct {
+	owned  bool   // any selector, --fork-session included
+	count  int    // selectors other than --fork-session
+	id     string // the bare UUID the only selector names (--session-id, --resume, -r)
+	parent string // the bare UUID a --resume/-r names: a fork's parent
+	fork   bool   // --fork-session: a one-time fork at the first start
+	// rest is the invocation as written with every selector dropped. It is
+	// empty when a selector is not understood or names a conversation by a
+	// name: such a wrapper keeps owning its selector.
+	rest string
+}
+
+// restartsVerbatim reports whether a restart that may resume current runs the
+// wrapper exactly as written: its selector already names current, or it is one
+// agent-deck cannot replace. Otherwise the restart keeps the wrapper and its
+// other arguments and resumes current instead: a fork is made only once, a
+// stale id is replaced, and -c/--continue/the bare picker would pick the
+// latest conversation in the folder, which can be another session's.
+func (s claudeWrapperSelectors) restartsVerbatim(current string) bool {
+	switch {
+	case s.rest == "":
+		return true
+	case s.fork:
+		// Resuming the parent itself without the fork would write to it.
+		return s.parent != "" && s.parent == current
+	case s.count != 1:
+		return true
+	default:
+		return s.id != "" && s.id == current
 	}
-	args := words[1:]
-	for n := 0; n < len(args); n++ {
-		arg := args[n]
+}
+
+func (i *Instance) claudeWrapperSelectors() claudeWrapperSelectors {
+	var sel claudeWrapperSelectors
+	words, raw, ok := shellwords.SplitSimpleRaw(i.Command)
+	if !ok || len(words) < 2 || words[0] == "claude" || !claudeWrapperWord(i.Tool, words[0]) {
+		return sel
+	}
+	keep := []string{raw[0]}
+	understood := true
+	var value string
+	for n := 1; n < len(words); n++ {
+		arg := words[n]
 		if arg == "--" {
+			keep = append(keep, raw[n:]...)
 			break
 		}
 		if !extraArgsSelectSession([]string{arg}) {
+			keep = append(keep, raw[n])
 			continue
 		}
-		if owned {
-			// Two selectors: the wrapper decides; adopt neither.
-			return "", true
+		sel.owned = true
+		if arg == "--fork-session" {
+			sel.fork = true
+			continue
 		}
-		owned = true
-		flag, value, hasValue := strings.Cut(arg, "=")
+		sel.count++
+		value = ""
+		resume := true
+		flag, attached, hasValue := strings.Cut(arg, "=")
 		switch {
 		case (flag == "--session-id" || flag == "--resume") && hasValue:
+			value, resume = attached, flag == "--resume"
 		case arg == "--session-id" || arg == "--resume" || arg == "-r":
-			value = ""
-			if n+1 < len(args) && !strings.HasPrefix(args[n+1], "-") {
+			resume = arg != "--session-id"
+			if n+1 < len(words) && !strings.HasPrefix(words[n+1], "-") {
 				n++
-				value = args[n]
+				value = words[n]
 			}
 		case strings.HasPrefix(arg, "-r") && !strings.Contains(arg, "="):
 			value = arg[len("-r"):] // -r<id>, as Claude's option parser accepts
+		case arg == "-c" || arg == "--continue":
 		default:
-			value = ""
+			understood = false
 		}
-		if uuidBareRegex.MatchString(value) {
-			id = value
+		switch {
+		case value == "":
+		case !uuidBareRegex.MatchString(value):
+			understood = false // a conversation chosen by name
+		case resume:
+			sel.parent = value
 		}
 	}
-	return id, owned
+	if sel.count == 1 && uuidBareRegex.MatchString(value) {
+		sel.id = value
+	}
+	if sel.owned && understood {
+		// Anchor a plain wrapper path, as a bare wrapper is: a moved
+		// conversation resumes after a cd. The stored command is unchanged.
+		if bound := i.claudeLaunchWrapper(raw[0]); bound != "" {
+			keep[0] = bound
+		}
+		sel.rest = strings.Join(keep, " ")
+	}
+	return sel
 }
 
 // buildClaudeResumeCommand builds the claude resume command with proper config options
@@ -1954,8 +2009,8 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// because the string starts with `exec cd`. Same shape as the #1830
 	// finding, one path over.
 	claudeCmd := GetClaudeCommandForInstance(i)
-	selector, wrapperOwnsSelector := i.claudeWrapperSelector()
-	customCommand := !wrapperOwnsSelector && i.resumeRunsCustomCommand()
+	selectors := i.claudeWrapperSelectors()
+	customCommand := !selectors.owned && i.resumeRunsCustomCommand()
 	if customCommand {
 		claudeCmd = i.claudeLaunchWrapper(i.Command)
 		if claudeCmd == "" {
@@ -1963,6 +2018,10 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		} else if claudeCmd != i.Command && !i.identityRunsElsewhere() {
 			i.Command = claudeCmd
 		}
+	} else if selectors.rest != "" {
+		// The wrapper still runs (gateway, account); only the conversation
+		// selector below is agent-deck's.
+		claudeCmd, customCommand = selectors.rest, true
 	}
 
 	// #1791/#1822 F5: use the shared `export ...;` prefix, not a bare
@@ -2020,11 +2079,11 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			envPrefix, bashExportPrefix, claudeCmd, fresh, extraFlags)
 	}
 
-	// Only after checking ownership, and only while an adopted selector still
-	// names this conversation. A selector that names no id (-c, --continue,
-	// the -r picker) is the wrapper's own choice, as on its first start.
-	// Never append a competing selector.
-	if wrapperOwnsSelector && (selector == "" || selector == i.ClaudeSessionID) {
+	// Only after checking ownership. A wrapper whose selector still names this
+	// conversation, or one agent-deck cannot replace, runs as written: never
+	// append a competing selector. Any other wrapper selector was replaced by
+	// this session's own verified id above (selectors.rest).
+	if selectors.owned && selectors.restartsVerbatim(i.ClaudeSessionID) {
 		sessionLog.Info("resume: reason=wrapper_explicit_selector",
 			slog.String("instance_id", logging.SanitizeValue(i.ID)),
 			slog.String("reason", "wrapper_explicit_selector"))

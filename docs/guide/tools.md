@@ -123,12 +123,17 @@ and is not stored as a path. Sandboxed forks, from the CLI or the TUI, do not
 inherit a host executable.
 
 A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
-runs as a custom command. Supply its options yourself. If its arguments
-select a conversation (`--session-id`, `--resume`, `-r`, `-c` or
-`--continue`), a restart runs it exactly as written and adds no selector of
-its own. To get Agent Deck's
-launch options as well, put the gateway settings in the wrapper script and
-pass only its executable to `-c`.
+runs as a custom command. Supply its options yourself. A restart always runs
+the wrapper with its other arguments. If its arguments select a conversation
+(`--session-id`, `--resume`, `-r`, `-c`, `--continue` or `--fork-session`),
+the restart keeps a selector that already names the session's own
+conversation, or one that names a conversation by name, exactly as written.
+Otherwise, once the session has its own verified conversation, the restart
+replaces only the selector with that conversation: a `--fork-session` fork is
+made once, a stale ID is replaced, and `-c`, `--continue` or a bare `-r` no
+longer pick the latest conversation in the folder, which could be another
+session's. To get Agent Deck's launch options as well, put the gateway
+settings in the wrapper script and pass only its executable to `-c`.
 
 ### Vendor terms and logins
 
