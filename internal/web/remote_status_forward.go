@@ -101,7 +101,7 @@ func (f *remoteStatusForwarder) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		// The stream has its own reconnect loop, independent of the fleet
 		// scanner. Recheck a pause locally before each new connection.
-		if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil && cfg.Remotes[f.name].Paused {
+		if f.paused() {
 			select {
 			case <-ctx.Done():
 				return
@@ -110,10 +110,13 @@ func (f *remoteStatusForwarder) run(ctx context.Context) {
 			}
 		}
 		f.healthy = false
-		err := f.once(ctx)
+		err, paused := f.followUntilPaused(ctx)
 		if f.up {
 			f.up = false
 			f.publish(KindSessionLink, "", SessionLinkEvent{Host: f.name, Up: false})
+		}
+		if paused {
+			continue // intentional disconnect, no warning or retry backoff
 		}
 		if f.healthy {
 			backoff = 250 * time.Millisecond // it was really up: retry fast
@@ -129,6 +132,34 @@ func (f *remoteStatusForwarder) run(ctx context.Context) {
 		}
 		if backoff *= 2; backoff > remoteForwardBackoffMax {
 			backoff = remoteForwardBackoffMax
+		}
+	}
+}
+
+func (f *remoteStatusForwarder) paused() bool {
+	cfg, err := session.LoadUserConfig()
+	return err == nil && cfg != nil && cfg.Remotes[f.name].Paused
+}
+
+// A follow may stay open indefinitely without a single frame. Watch local
+// config even then, cancel just this connection, and join it before run
+// touches the cursor or publishes link down.
+func (f *remoteStatusForwarder) followUntilPaused(ctx context.Context) (err error, paused bool) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.once(ctx) }()
+	ticker := time.NewTicker(remoteForwardBackoffMax)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-done:
+			return err, false
+		case <-ticker.C:
+			if f.paused() {
+				cancel()
+				return <-done, true
+			}
 		}
 	}
 }
@@ -236,6 +267,9 @@ func (f *remoteStatusForwarder) once(ctx context.Context) error {
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	followStart := time.Now()
 	for sc.Scan() {
+		if cctx.Err() != nil {
+			break
+		}
 		if f.forward(sc.Bytes()) {
 			f.healthy = true // a real frame, not a marker or a stray line
 		}

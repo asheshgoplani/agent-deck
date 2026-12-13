@@ -19,9 +19,10 @@ import (
 // fakeRemoteFollow plays one scripted connection per call and records the
 // --since it was asked for.
 type fakeRemoteFollow struct {
-	mu     sync.Mutex
-	calls  [][]string
-	script [][]string // lines per connection
+	mu      sync.Mutex
+	calls   [][]string
+	started chan struct{}
+	script  [][]string // lines per connection
 }
 
 func (f *fakeRemoteFollow) FetchSessions(context.Context) ([]session.RemoteSessionInfo, *session.ListStats, error) {
@@ -65,6 +66,9 @@ func (f *fakeRemoteFollow) RunReadIO(ctx context.Context, stdin io.Reader, stdou
 		}
 	}
 	if n >= len(f.script) {
+		if f.started != nil {
+			f.started <- struct{}{}
+		}
 		<-ctx.Done() // the last connection stays up
 	}
 	return fmt.Errorf("connection dropped")
@@ -161,5 +165,64 @@ func TestRemoteStatusForwarder_SkipsPausedHost(t *testing.T) {
 	f.run(ctx)
 	if len(fake.calls) != 0 {
 		t.Fatalf("started %d follows while paused", len(fake.calls))
+	}
+}
+
+func TestRemoteStatusForwarder_PauseActiveFollow(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	setPause := func(paused bool) {
+		t.Helper()
+		var cfg session.UserConfig
+		if _, err := toml.Decode(fmt.Sprintf("[remotes.box]\nhost = \"box.example\"\npaused = %t\n", paused), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.SaveUserConfig(&cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPause(false)
+	fake := &fakeRemoteFollow{started: make(chan struct{}, 2)}
+	links := make(chan bool, 4)
+	f := &remoteStatusForwarder{name: "box", runner: fake, publish: func(kind, _ string, data any) {
+		if kind == KindSessionLink {
+			links <- data.(SessionLinkEvent).Up
+		}
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { f.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	wantLink := func(up bool) {
+		t.Helper()
+		select {
+		case got := <-links:
+			if got != up {
+				t.Fatalf("link up = %t, want %t", got, up)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatalf("no link up=%t event for active mirror", up)
+		}
+	}
+	wantLink(true)
+	select {
+	case <-fake.started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("follow never started")
+	}
+	setPause(true)
+	wantLink(false)
+	select {
+	case <-fake.started:
+		t.Fatal("follow restarted while paused")
+	case <-time.After(1200 * time.Millisecond):
+	}
+	setPause(false)
+	wantLink(true)
+	select {
+	case <-fake.started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("follow never resumed")
 	}
 }
