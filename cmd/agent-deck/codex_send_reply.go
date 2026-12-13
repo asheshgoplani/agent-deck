@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,19 +163,10 @@ func forgetCodexCompletion(id, generation string) {
 	}
 }
 
-// openCodexCompletionRecord creates a completion record exclusively. It runs
-// under the notify writer lock, so the open never blocks and the descriptor
-// must be a regular file. Tests replace it to inject a write failure.
+// openCodexCompletionRecord creates a completion record exclusively. Tests
+// replace it to inject a write failure.
 var openCodexCompletionRecord = func(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
-		closeChecked(f)
-		return nil, fmt.Errorf("codex completion record %s: not a regular file", path)
-	}
-	return f, nil
+	return os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0600)
 }
 
 func codexSendDigest(generation, message string) string {

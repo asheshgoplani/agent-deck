@@ -396,9 +396,7 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 
 	path := filepath.Join(hooksDir, base+".json")
 	var prior hookStatusFile
-	// Read without blocking and only from a regular file: a FIFO planted at
-	// the status path must not stall this writer while it holds the lock.
-	if data, err := readHookFileBounded(path); err == nil {
+	if data, err := os.ReadFile(path); err == nil {
 		// An empty file holds no counter to protect. atomicHookWrite renames
 		// without fsync, so a crash leaves exactly this — failing closed on it
 		// would freeze the session's status for good.
@@ -501,13 +499,10 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 			}
 		}
 	}
-	// Never let a completion replace a verified reply from a newer turn.
-	// This holds whatever completion records or published markers say: a
-	// record can be missing (its write failed, so a retry looks new) and a
-	// marker can expire. Only the local rollout proves turn order, so a
-	// completion of another generation keeps the held reply only when its
-	// turn provably started earlier.
-	if completed && heldCodexReplyIsNewer(held, evidenceSessionID, turnID, completionGeneration) {
+	// A completion the snapshot cannot place keeps a verified reply it holds.
+	// Turn order is decided from the snapshot alone; a completion of another
+	// thread:turn publishes, as every completion did before replies existed.
+	if completed && heldCodexReplyIsNewer(held, completionGeneration) {
 		if turn != nil {
 			turn.skipSpool = true
 		}
@@ -547,12 +542,10 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 }
 
 // heldCodexReplyIsNewer reports whether prior holds a verified reply that a
-// completion of generation (thread:turn) must not replace: one without a
-// thread:turn identity, or one whose turn the rollout proves started before
-// the reply's turn. A completion whose order cannot be read publishes, so a
-// newer turn is never held back by a rollout too long or too damaged to
-// read.
-func heldCodexReplyIsNewer(prior hookStatusFile, thread, turn, generation string) bool {
+// completion of generation (thread:turn) cannot be placed after: the reply
+// or the completion lacks a thread:turn identity. The snapshot records no
+// order between two identified turns, so that completion publishes.
+func heldCodexReplyIsNewer(prior hookStatusFile, generation string) bool {
 	if prior.CodexReplyFrom == "" || prior.CodexCompletedGeneration == "" {
 		return false
 	}
@@ -560,11 +553,8 @@ func heldCodexReplyIsNewer(prior hookStatusFile, thread, turn, generation string
 		return false
 	}
 	heldThread := prior.CodexCompletedSessionID
-	heldTurn, ok := strings.CutPrefix(prior.CodexCompletedGeneration, heldThread+":")
-	if heldThread == "" || !ok || generation == "" {
-		return true
-	}
-	return session.CodexTurnStartedBefore(codexNotifyHome(), thread, turn, heldThread, heldTurn)
+	_, ok := strings.CutPrefix(prior.CodexCompletedGeneration, heldThread+":")
+	return heldThread == "" || !ok || generation == ""
 }
 
 func handleCodexHooks(args []string) {

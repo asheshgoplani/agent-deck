@@ -12,8 +12,8 @@ import (
 
 // Codex rereview 5: a turn can write far more output than any fixed rollout
 // tail between its start and its completion. Its verified reply and done
-// sentinel must still replace the previous turn's reply, since the rollout
-// cannot prove it older.
+// sentinel must still replace the previous turn's reply. The writer never
+// reads the rollout, so its length cannot matter.
 func TestIssue3569CodexLongTurnStillCompletes(t *testing.T) {
 	const instance, thread, sender = "long-worker", "long-thread", "long-sender"
 	t.Setenv("XDG_DATA_HOME", "")
