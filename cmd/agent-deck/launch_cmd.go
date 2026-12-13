@@ -238,7 +238,6 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	quietMode := *quiet || *quietShort
 	out := NewCLIOutput(*jsonOutput, quietMode)
 
-	announceProfile := profileCreationNotice()
 	// -g means what it means for add: a unique group name resolves to its
 	// stored path and an ambiguous one is an error, before anything is created.
 	sessionGroup := mergeFlags(*group, *groupShort)
@@ -246,7 +245,6 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	explicitGroupProvided := strings.TrimSpace(sessionGroup) != ""
 	if explicitGroupProvided {
 		resolvedGroup, groupErr := resolveLaunchGroup(profile, sessionGroup)
-		announceProfile()
 		if groupErr != nil {
 			out.Error(groupErr.Error(), ErrCodeInvalidOperation)
 			exitCLI(1)
@@ -484,12 +482,11 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	}
 
 	// Load sessions
-	storage, instances, _, err := loadSessionData(profile)
+	storage, instances, _, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)
 	}
-	announceProfile()
 	// #2683: see handleAdd. An archived holder would silently win the
 	// duplicate-id guard and the launch would start a fresh conversation.
 	if *resumeSession != "" {
@@ -1123,7 +1120,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 // registry that cannot be read keeps the selector too; the load further down
 // reports that error.
 func resolveLaunchGroup(profile, groupSelector string) (string, error) {
-	storage, instances, groups, err := loadSessionData(profile)
+	storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		return groupSelector, nil
 	}
@@ -1143,7 +1140,7 @@ func derivedLaunchGroup(profile, derived string) string {
 	if session.CanonicalGroupPath(derived) == derived {
 		return derived
 	}
-	storage, instances, groups, err := loadSessionData(profile)
+	storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile)
 	if err != nil {
 		return derived
 	}
@@ -1168,7 +1165,7 @@ func resolveLaunchPath(rawPathArg, groupSelector, profile string) (string, error
 
 	var recentSessionPath string
 	if grp := strings.TrimSpace(groupSelector); grp != "" {
-		if storage, instances, groups, err := loadSessionData(profile); err == nil {
+		if storage, instances, groups, err := loadSessionDataFor(profile, session.MayCreateProfile); err == nil {
 			groupTree := session.NewGroupTreeWithGroups(instances, groups)
 			resolvedGroup, _ := resolveGroupPathForAdd(groupTree, grp)
 			explicitPath, hasExplicit := groupTree.ExplicitDefaultPathForGroup(resolvedGroup)

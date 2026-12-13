@@ -540,10 +540,7 @@ func main() {
 	if !remoteCommand && !fileCommand {
 		allowRepoScripts, trustRepoScripts, args = extractAllowRepoScriptsFlag(args)
 	}
-	if err := checkSelectedProfile(args); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		exitCLI(1)
-	}
+	requireExistingProfiles(profile)
 	// File export must stay read-only, including when telemetry is opted in.
 	if len(args) > 0 {
 		switch args[0] {
@@ -854,9 +851,11 @@ func main() {
 			handleMigratePaths(args[1:])
 			return
 		case "hook-handler":
+			quietUnknownProfiles()
 			handleHookHandler()
 			return
 		case "codex-notify":
+			quietUnknownProfiles()
 			handleCodexNotify()
 			return
 		case "hooks":
@@ -941,7 +940,10 @@ func main() {
 	// interactive terminal" error (#2011 follow-up — this used to run after
 	// the gate, so TestEval_SelectFlag_GroupScopeWarning never saw the
 	// warning in a non-PTY harness).
-	announceProfile := profileCreationNotice()
+	// The TUI and web dashboard create the selected profile on first use
+	// (with a notice). Once running, a store error is shown in the UI, not
+	// turned into an exit.
+	quietUnknownProfiles()
 	var groupScope string
 	groupScope, args = extractGroupFlag(args)
 	var initialSelect string
@@ -949,8 +951,7 @@ func main() {
 	if groupScope != "" {
 		normalizedGroup := normalizeGroupPath(groupScope)
 		// Validate group exists by loading current sessions
-		if storage, err := session.NewStorageWithProfile(profile); err == nil {
-			announceProfile()
+		if storage, err := session.OpenStorage(profile, session.MayCreateProfile); err == nil {
 			if _, groups, err := storage.LoadWithGroups(); err == nil {
 				groupTree := session.NewGroupTreeWithGroups(nil, groups)
 				if _, exists := groupTree.Groups[normalizedGroup]; !exists {
@@ -971,7 +972,7 @@ func main() {
 	// without digging through logs.
 	if initialSelect != "" && groupScope != "" {
 		normalizedGroup := normalizeGroupPath(groupScope)
-		if storage, err := session.NewStorageWithProfile(profile); err == nil {
+		if storage, err := session.OpenStorage(profile, session.MayCreateProfile); err == nil {
 			if instances, _, err := storage.LoadWithGroups(); err == nil {
 				found := false
 				for _, inst := range instances {
@@ -1154,9 +1155,8 @@ func main() {
 	// server polls no session status, so it does not register: the
 	// notifier reads any fresh heartbeat as a live TUI, stops probing tmux
 	// and misses every child turn end while only the web server runs (#3268).
-	earlyStorage, err := session.NewStorageWithProfile(profile)
+	earlyStorage, err := session.OpenStorage(profile, session.MayCreateProfile)
 	if err == nil {
-		announceProfile()
 		if db := earlyStorage.GetDB(); db != nil {
 			statedb.SetGlobal(db)
 			if !webHeadless {
@@ -2648,14 +2648,12 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	}
 	defer releaseRegistration()
 	// Load existing sessions with profile
-	announceProfile := profileCreationNotice()
-	storage, err := session.NewStorageWithProfile(profile)
+	storage, err := session.OpenStorage(profile, session.MayCreateProfile)
 	if err != nil {
 		fmt.Printf("Error: failed to initialize storage: %v\n", err)
 		exitCLI(1)
 	}
 
-	announceProfile()
 	instances, groups, err := storage.LoadWithGroups()
 	if err != nil {
 		fmt.Printf("Error: failed to load sessions: %v\n", err)
@@ -4727,7 +4725,6 @@ func handleProfileCreate(out *CLIOutput, name string) {
 		out.Error(fmt.Sprintf("%v", err), ErrCodeAlreadyExists)
 		exitCLI(1)
 	}
-	printProfileCreated(name)
 	out.Success(fmt.Sprintf("Created profile: %s", name), map[string]interface{}{
 		"success": true,
 		"name":    name,
@@ -5301,8 +5298,9 @@ func printHelp() {
 	fmt.Println()
 	fmt.Println("Global Options:")
 	fmt.Println("  -p, --profile <name>   Select a profile (overrides AGENTDECK_PROFILE)")
-	fmt.Println("    Session reads and actions reject unknown profiles. The TUI, add and")
-	fmt.Println("    launch create missing profiles and report creation on stderr.")
+	fmt.Println("    Commands that open the profile's sessions reject an unknown profile.")
+	fmt.Println("    The TUI, web, add, launch, try, conductor setup, group create and")
+	fmt.Println("    watcher create make a missing profile and report it on stderr.")
 	fmt.Println("    To create one explicitly, run agent-deck profile create <name>.")
 	fmt.Println("    When -p differs from a nonempty AGENTDECK_PROFILE, inherited")
 	fmt.Println("    AGENTDECK_ACCOUNT, CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR")

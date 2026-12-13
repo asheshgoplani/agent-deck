@@ -33,6 +33,16 @@ func traceLevel() trace.Level {
 	return trace.ParseLevel(session.TraceLevelSetting())
 }
 
+// hookTraceProfileDir is traceProfileDir for the hook spoolers: a hook
+// running under a profile that has no store records nothing rather than
+// creating that profile's directory (#3579).
+func hookTraceProfileDir() (string, string, error) {
+	if !session.ProfileStoreExists("") {
+		return "", "", session.ErrUnknownProfile
+	}
+	return traceProfileDir("")
+}
+
 // traceProfileDir is the data dir trace.db and the spool live under.
 func traceProfileDir(profile string) (string, string, error) {
 	p := session.GetEffectiveProfile(profile)
@@ -61,7 +71,7 @@ func spoolTraceFromHook(instanceID string, data []byte, at time.Time) {
 		return
 	}
 	ctx := traceHookContext(instanceID, level, at)
-	profile, dir, err := traceProfileDir("")
+	profile, dir, err := hookTraceProfileDir()
 	if err != nil {
 		return
 	}
@@ -81,7 +91,7 @@ func spoolTraceFromCodexNotify(instanceID, event, sessionID, turnID string) {
 	started, completed := codexTurnEdge(event)
 	ctx := traceHookContext(instanceID, level, time.Now())
 	ctx.Tool = "codex"
-	profile, dir, err := traceProfileDir("")
+	profile, dir, err := hookTraceProfileDir()
 	if err != nil {
 		return
 	}
@@ -109,6 +119,7 @@ func handleTrace(profile string, args []string) {
 				fmt.Fprintln(os.Stdout, traceUsage)
 				return
 			}
+			quietUnknownProfiles()
 			handleTraceHook()
 			return
 		}

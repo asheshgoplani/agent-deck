@@ -105,6 +105,10 @@ func setKimiHooksDecision(decision string) error {
 	if err != nil {
 		return fmt.Errorf("resolve effective profile: %w", err)
 	}
+	if !session.ProfileStoreExists(profile) {
+		// Remembering the answer must not create the profile (#3579).
+		return nil
+	}
 	dbPath, err := session.GetDBPathForProfile(profile)
 	if err != nil {
 		return fmt.Errorf("resolve db path: %w", err)

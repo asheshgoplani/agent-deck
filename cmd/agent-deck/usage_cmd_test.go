@@ -215,7 +215,6 @@ func TestUsageReadsTheSelectedProfilesCache(t *testing.T) {
 	home := t.TempDir()
 	work := freshClaudeSnapshot()
 	work.Windows[0].UsedPercentage = 77.7
-	bootstrapProfile(t, home, "work")
 	seedSnapshot(t, home, "work", work)
 
 	inWork := runUsageCLI(t, home, "", "-p", "work", "usage")

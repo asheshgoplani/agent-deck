@@ -454,7 +454,9 @@ func appendTitleOrIDCandidate(names []string, seen map[string]bool, title, id st
 // profile's store is swallowed: it prints nothing rather than an error line
 // a shell would otherwise offer as a bogus candidate.
 func printSessionCompletions(profile string) {
-	storage, err := session.NewStorageWithProfile(profile)
+	// Completion never creates a profile and never prints an error a
+	// shell would offer as a candidate (#3579).
+	storage, err := session.OpenStorage(profile, session.ExistingProfileOnly)
 	if err != nil {
 		return
 	}
@@ -547,7 +549,9 @@ func printProfileCompletions() {
 // `group show <TAB>`. The default group is where ungrouped sessions live,
 // not a real move/rename destination, so offering it would just be noise.
 func printGroupCompletions(profile string) {
-	storage, err := session.NewStorageWithProfile(profile)
+	// Completion never creates a profile and never prints an error a
+	// shell would offer as a candidate (#3579).
+	storage, err := session.OpenStorage(profile, session.ExistingProfileOnly)
 	if err != nil {
 		return
 	}

@@ -38,6 +38,11 @@ Subcommands:
 
 // handleUsage is the `agent-deck usage` entry point.
 func handleUsage(profile string, args []string) {
+	// The statusline and ingest feeds are called by tools: an unknown
+	// profile is skipped quietly, never created.
+	if len(args) > 0 && (args[0] == "statusline-wrap" || args[0] == "statusline" || args[0] == "ingest") {
+		quietUnknownProfiles()
+	}
 	if len(args) > 0 && args[0] == "statusline-wrap" {
 		handleUsageStatuslineWrap(profile, args[1:])
 		return
@@ -73,6 +78,14 @@ func handleUsage(profile string, args []string) {
 	}
 
 	store := openQuotaStore(profile)
+	// An account slot fed by usage ingest has a quota cache and no session
+	// store; a name with neither is a typo (#3579).
+	if _, err := os.Stat(store.Dir()); err != nil {
+		if err := session.CheckProfileExists(profile); err != nil {
+			fmt.Fprintln(os.Stderr, terminalText(err.Error()))
+			exitCLI(1)
+		}
+	}
 	report := quota.Report{Providers: collectQuota(store, *refresh)}
 
 	if *asJSON {

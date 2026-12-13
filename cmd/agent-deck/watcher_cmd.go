@@ -133,24 +133,25 @@ func handleWatcher(profile string, args []string) {
 
 // openWatcherDB opens the statedb for the given profile, already resolved by
 // handleWatcher: an empty name opens the default profile's.
-func openWatcherDB(profile string) (*statedb.StateDB, error) {
-	dbPath, err := session.GetDBPathForProfile(profile)
-	if err != nil {
-		return nil, fmt.Errorf("resolve db path: %w", err)
+//
+// Only watcher create may create a missing profile (#3579); every other verb
+// opens an existing store, so a typo is reported instead of created.
+func openWatcherDB(profile string, create session.ProfileCreation) (*statedb.StateDB, error) {
+	var (
+		storage *session.Storage
+		err     error
+	)
+	if create == session.MayCreateProfile {
+		storage, err = session.OpenStorage(profile, create)
+	} else {
+		storage, err = session.NewStorageWithProfile(profile)
 	}
-	db, err := statedb.Open(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open statedb: %w", err)
 	}
-	if err := db.Migrate(); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("migrate statedb: %w", err)
-	}
-	if err := db.BindProfile(statedb.ProfileNameForDir(filepath.Dir(dbPath))); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return db, nil
+	// The storage open already ran the schema migration and the profile
+	// stamp check; the caller owns and closes the database.
+	return storage.GetDB(), nil
 }
 
 // validWatcherTypes lists all supported adapter types.
@@ -269,7 +270,7 @@ func handleWatcherCreate(profile string, args []string) {
 		githubSecret = s
 	}
 
-	db, err := openWatcherDB(profile)
+	db, err := openWatcherDB(profile, session.MayCreateProfile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -667,7 +668,7 @@ func handleWatcherStart(profile string, args []string) {
 	}
 	name := fs.Arg(0)
 
-	db, err := openWatcherDB(profile)
+	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -710,7 +711,7 @@ func handleWatcherStop(profile string, args []string) {
 	}
 	name := fs.Arg(0)
 
-	db, err := openWatcherDB(profile)
+	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -888,7 +889,7 @@ func handleWatcherList(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	db, err := openWatcherDB(profile)
+	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -984,7 +985,7 @@ func handleWatcherStatus(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	db, err := openWatcherDB(profile)
+	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -1171,7 +1172,7 @@ func handleWatcherTest(profile string, args []string) {
 	}
 	name := fs.Arg(0)
 
-	db, err := openWatcherDB(profile)
+	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)

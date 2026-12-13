@@ -54,7 +54,7 @@ func applyClaudeTitleSync(instanceID, sessionID string) {
 	}
 
 	for _, profile := range hookSyncProfiles() {
-		storage, err := session.NewStorageWithProfile(profile)
+		storage, err := session.OpenStorage(profile, session.ExistingProfileOnly)
 		if err != nil {
 			continue
 		}

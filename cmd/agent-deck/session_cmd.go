@@ -759,6 +759,21 @@ func loadSessionData(profile string) (*session.Storage, []*session.Instance, []*
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize storage: %w", err)
 	}
+	return loadStorageSessions(storage)
+}
+
+// loadSessionDataFor is loadSessionData with an explicit creation policy:
+// commands that create sessions pass session.MayCreateProfile, and metadata
+// lookups that must not create pass session.ExistingProfileOnly.
+func loadSessionDataFor(profile string, create session.ProfileCreation) (*session.Storage, []*session.Instance, []*session.GroupData, error) {
+	storage, err := session.OpenStorage(profile, create)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to initialize storage: %w", err)
+	}
+	return loadStorageSessions(storage)
+}
+
+func loadStorageSessions(storage *session.Storage) (*session.Storage, []*session.Instance, []*session.GroupData, error) {
 
 	instances, groupsData, err := storage.LoadWithGroups()
 	if err != nil {
