@@ -373,6 +373,14 @@ var BeforeCreate func(dbPath string)
 // level. journal_mode=WAL is persistent on the database file, so it can stay
 // as a one-shot Exec.
 func Open(dbPath string) (*StateDB, error) {
+	db, _, err := OpenCreating(dbPath)
+	return db, err
+}
+
+// OpenCreating is Open that also reports whether this call created the
+// database file. Of several processes opening a missing database at once,
+// exactly one sees created: the file is made with O_EXCL.
+func OpenCreating(dbPath string) (*StateDB, bool, error) {
 	if BeforeCreate != nil {
 		if _, err := os.Lstat(dbPath); errors.Is(err, os.ErrNotExist) {
 			BeforeCreate(dbPath)
@@ -380,14 +388,34 @@ func Open(dbPath string) (*StateDB, error) {
 	}
 	// Ensure parent directory exists
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
-		return nil, fmt.Errorf("statedb: mkdir: %w", err)
+		return nil, false, fmt.Errorf("statedb: mkdir: %w", err)
 	}
 
-	if err := createPrivateDB(dbPath); err != nil {
-		return nil, err
+	created, err := createPrivateDB(dbPath)
+	if err != nil {
+		return nil, false, err
 	}
+	db, err := openReadWrite(dbPath, dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	return db, created, err
+}
 
-	dsn := dbPath + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"
+// OpenExisting opens a database that must already exist, read-write like
+// Open. It never creates the file or its directory: a database removed
+// after the caller checked for it is an error here, not a new empty store.
+func OpenExisting(dbPath string) (*StateDB, error) {
+	fi, err := os.Stat(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("statedb: open existing: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("statedb: open existing: not a regular file")
+	}
+	tightenPrivate(dbPath)
+	// mode=rw: SQLite fails instead of creating a missing file.
+	return openReadWrite(dbPath, "file:"+dbPath+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+}
+
+func openReadWrite(dbPath, dsn string) (*StateDB, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("statedb: open: %w", err)
@@ -423,7 +451,7 @@ func Open(dbPath string) (*StateDB, error) {
 // SQLite touches the path, so no SQLite connection in this process can hold
 // a lock on the file when that descriptor is closed (closing any descriptor
 // of a file drops the process's POSIX locks on it).
-func createPrivateDB(path string) error {
+func createPrivateDB(path string) (bool, error) {
 	createMu.Lock()
 	defer createMu.Unlock()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -431,18 +459,18 @@ func createPrivateDB(path string) error {
 		// The umask may have taken more than group/other bits.
 		chErr := f.Chmod(0o600)
 		if cErr := f.Close(); cErr != nil {
-			return fmt.Errorf("statedb: close new database file: %w", cErr)
+			return true, fmt.Errorf("statedb: close new database file: %w", cErr)
 		}
 		if chErr != nil {
-			return fmt.Errorf("statedb: chmod new database file: %w", chErr)
+			return true, fmt.Errorf("statedb: chmod new database file: %w", chErr)
 		}
-		return nil
+		return true, nil
 	}
 	if !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("statedb: create: %w", err)
+		return false, fmt.Errorf("statedb: create: %w", err)
 	}
 	tightenPrivate(path)
-	return nil
+	return false, nil
 }
 
 // createMu guards createPrivateDB; see there.

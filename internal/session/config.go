@@ -242,8 +242,11 @@ func CreateProfile(profile string) error {
 	}
 
 	// Initialize SQLite database for the new profile.
-	// NewStorageWithProfile auto-creates tables, so just opening it is sufficient.
-	_, err = NewStorageWithProfile(profile)
+	// OpenStorage auto-creates tables, so just opening it is sufficient.
+	st, err := OpenStorage(profile, MayCreateProfile)
+	if err == nil {
+		_ = st.Close()
+	}
 	if err != nil {
 		return fmt.Errorf("failed to initialize profile storage: %w", err)
 	}
