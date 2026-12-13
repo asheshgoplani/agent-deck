@@ -217,16 +217,19 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 
 	workDir := target.ProjectPath
 
-	// IMPORTANT: For capture-resume commands (which contain $(...) syntax), we MUST NOT
-	// exec a custom command alias like "cdw".
-	// Reason: Commands with $(...) get wrapped in `bash -c` for fish compatibility (#47),
-	// and shell aliases are not available in non-interactive bash shells. A configured
-	// command that is a real executable (an absolute wrapper path, or a command line
-	// whose first word is on PATH) works under `bash -c`, so it is honoured like a fresh
-	// start; anything else falls back to the literal "claude" binary. The #1822 F3
-	// custom-command gate then applies exactly as in buildClaudeCommandWithMessage.
-	claudeCmd := forkClaudeCommand(target)
-	bashExportPrefix := target.buildBashExportPrefix(claudeCmd != "claude")
+	// A local fork needs the same gateway as its source. Keep that
+	// executable for restart, separate from the one-shot fork selectors.
+	var wrapper string
+	if !i.identityRunsElsewhere() && !target.identityRunsElsewhere() {
+		wrapper = ClaudeLaunchWrapper(i.Tool, i.Command)
+	}
+	claudeCmd := wrapper
+	if wrapper == "" {
+		claudeCmd = forkClaudeCommand(target)
+	} else {
+		target.Command = wrapper
+	}
+	bashExportPrefix := target.buildBashExportPrefix(wrapper == "" && claudeCmd != "claude")
 
 	// If no options provided, use defaults from config
 	if opts == nil {
@@ -439,7 +442,11 @@ func (i *Instance) createForkedClaudeInstance(
 	if err != nil {
 		return nil, "", err
 	}
-	forked.Command = cmd
+	if forked.Command != "" {
+		forked.ForkStartCommand = cmd
+	} else {
+		forked.Command = cmd
+	}
 	// #745: flag Start() to run cmd verbatim. Without this, Start() rebuilds
 	// the command through buildClaudeResumeCommand and silently drops
 	// --resume <parent-id> / --fork-session because the brand-new fork UUID

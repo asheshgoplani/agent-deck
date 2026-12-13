@@ -368,6 +368,13 @@ func resolveSessionCommand(rawCommand, explicitWrapper string) (toolName, comman
 	}
 
 	toolName = detectTool(raw)
+	// Keep a wrapper path with spaces intact before splitting off extra
+	// arguments. Store it quoted so restarts need no filesystem lookup.
+	if toolName == "claude" {
+		if executable := session.ClaudeLaunchWrapper(toolName, raw); executable != "" {
+			return toolName, executable, wrapper, "", false, nil
+		}
+	}
 	base, extra := splitFirstWord(raw)
 
 	// No explicit wrapper provided and command looks like "tool arg1 arg2".

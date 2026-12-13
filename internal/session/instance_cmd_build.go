@@ -36,25 +36,36 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 		baseCommand = "claude"
 	}
 
-	// A custom command (anything but the plain "claude") gets the env
-	// prelude from buildClaudeCommandBody's custom-command branch.
-	// Adding it here too would run every env layer twice; with a
-	// "secret:NAME" value the second pass re-applies lower layers after the
-	// secret's one-time launch file was consumed, so a lower layer's value
-	// for the same key would win. Build the prelude exactly once.
-	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
-		return i.buildClaudeCommandBody(baseCommand, message, fresh)
-	}
-	envPrefix := i.buildEnvSourceCommand()
-	cmd := i.buildClaudeCommandBody(baseCommand, message, fresh)
-	return envPrefix + cmd
+	// Build the env prelude once, including for passthrough commands. A
+	// second pass could overwrite secrets whose launch file was consumed.
+	return i.buildEnvSourceCommand() + i.buildClaudeCommandBody(baseCommand, message, fresh)
 }
 
-// claudeCommandHasOwnEnvPrelude reports whether buildClaudeCommandBody
-// takes its custom-command branch for baseCommand, which prepends
-// buildEnvSourceCommand itself. Mirrors that function's branch choice.
-func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
-	return IsClaudeCompatible(i.Tool) && baseCommand != "" && baseCommand != "claude"
+// ClaudeLaunchWrapper returns a shell-quoted executable for a per-launch
+// Claude wrapper. MatchTool also matches "claude" in arguments and directory
+// names, so require a single Claude executable or a Claude-compatible preset.
+// Leave command lines (including baked forks and explicit selectors) alone.
+func ClaudeLaunchWrapper(tool, command string) string {
+	if command == "" || command == "claude" || !IsClaudeCompatible(tool) {
+		return ""
+	}
+	// -c can supply a literal path containing spaces or quotes, or a
+	// shell-quoted word. Never evaluate either form as shell code.
+	binary := command
+	if !(filepath.IsAbs(command) || strings.HasPrefix(command, ".")) || !isExecutableFile(command) {
+		words, ok := shellwords.Split(command)
+		if !ok || len(words) != 1 || words[0] == "" {
+			return ""
+		}
+		binary = words[0]
+	}
+	if strings.HasPrefix(binary, "-") || isShellEnvAssignment(binary) {
+		return ""
+	}
+	if tool == "claude" && !strings.Contains(strings.ToLower(filepath.Base(binary)), "claude") {
+		return ""
+	}
+	return shellescape.Quote(binary)
 }
 
 // buildClaudeCommandWithMessage builds the command with optional initial message
@@ -82,9 +93,13 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		baseCommand = "claude"
 	}
 
-	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
-	// resolved per instance: conductor > group (ancestor-walk) > global.
+	// An explicit per-launch executable wins over conductor/group/global
+	// commands. Keep its account export consistent with resume.
+	wrapper := ClaudeLaunchWrapper(i.Tool, baseCommand)
 	claudeCmd := GetClaudeCommandForInstance(i)
+	if wrapper != "" {
+		claudeCmd = wrapper
+	}
 
 	// #1791/#1822 F5: every branch below (continue/-c, resume/--resume,
 	// resume-picker/-r, and fresh --session-id) shares a single `export ...;`
@@ -105,7 +120,7 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 	// "claude" binary — #1822 F3: when claudeCmd is a custom alias like
 	// "cdw"/"cdp", the deck must not also export CLAUDE_CONFIG_DIR here, or
 	// it overrides the alias's own resolution of which account to use).
-	bashExportPrefix := i.buildBashExportPrefix(claudeCmd != "claude")
+	bashExportPrefix := i.buildBashExportPrefix(wrapper == "" && claudeCmd != "claude")
 
 	// Get options - either from instance or create defaults from config
 	opts := i.GetClaudeOptions()
@@ -128,8 +143,7 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		execEnvPrefix = "env " + flags + " "
 	}
 
-	// If baseCommand is just "claude", build the appropriate command
-	if baseCommand == "claude" {
+	if baseCommand == "claude" || wrapper != "" {
 		// Build extra flags string from options (includes --add-dir if ParentProjectPath set).
 		// A fresh restart has no conversation id yet, so the ordinary selector
 		// filter would keep a persisted --resume/--fork-session pair. Drop those
@@ -320,14 +334,8 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		return baseCmd
 	}
 
-	// For custom commands (e.g., fork commands or conductor wrappers), prepend
-	// the env-source prefix (CFG-03) and the bash export prefix (CFG-02) so
-	// group env_file exports AND CLAUDE_CONFIG_DIR both land in the spawn env
-	// before exec'ing the wrapper. baseCommand here is the per-session
-	// Command field itself (a distinct axis from GetClaudeCommandForInstance,
-	// which never sees an instance-level custom command — see its doc
-	// comment), so the F3 custom-command gate does not apply: pass false.
-	return i.buildEnvSourceCommand() + i.buildBashExportPrefix(false) + baseCommand
+	// A complete custom command owns its arguments.
+	return i.buildBashExportPrefix(false) + baseCommand
 }
 
 // buildBashExportPrefix builds the export prefix used in bash -c commands.
@@ -1782,7 +1790,10 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	claudeCmd := GetClaudeCommandForInstance(i)
 	customCommand := i.resumeRunsCustomCommand()
 	if customCommand {
-		claudeCmd = i.Command
+		claudeCmd = ClaudeLaunchWrapper(i.Tool, i.Command)
+		if claudeCmd == "" {
+			claudeCmd = i.Command
+		}
 	}
 
 	// #1791/#1822 F5: use the shared `export ...;` prefix, not a bare
