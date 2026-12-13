@@ -503,8 +503,8 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	// This holds whatever completion records or published markers say: a
 	// record can be missing (its write failed, so a retry looks new) and a
 	// marker can expire. Only the local rollout proves turn order, so a
-	// completion of another generation replaces the held reply only when
-	// its turn provably started later.
+	// completion of another generation keeps the held reply only when its
+	// turn provably started earlier.
 	if completed && heldCodexReplyIsNewer(held, evidenceSessionID, turnID, completionGeneration) {
 		if turn != nil {
 			turn.skipSpool = true
@@ -545,9 +545,11 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 }
 
 // heldCodexReplyIsNewer reports whether prior holds a verified reply that a
-// completion of generation (thread:turn) must not replace. It is true unless
-// the rollout proves this turn started after the reply's turn: an
-// identity-less completion, or one whose order cannot be read, keeps it.
+// completion of generation (thread:turn) must not replace: one without a
+// thread:turn identity, or one whose turn the rollout proves started before
+// the reply's turn. A completion whose order cannot be read publishes, so a
+// newer turn is never held back by a rollout too long or too damaged to
+// read.
 func heldCodexReplyIsNewer(prior hookStatusFile, thread, turn, generation string) bool {
 	if prior.CodexReplyFrom == "" || prior.CodexCompletedGeneration == "" {
 		return false
@@ -560,8 +562,7 @@ func heldCodexReplyIsNewer(prior hookStatusFile, thread, turn, generation string
 	if heldThread == "" || !ok || generation == "" {
 		return true
 	}
-	after, known := session.CodexTurnStartedAfter(codexNotifyHome(), thread, turn, heldThread, heldTurn)
-	return !known || !after
+	return session.CodexTurnStartedBefore(codexNotifyHome(), thread, turn, heldThread, heldTurn)
 }
 
 func handleCodexHooks(args []string) {
