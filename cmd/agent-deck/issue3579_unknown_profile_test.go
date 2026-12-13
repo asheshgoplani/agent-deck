@@ -108,3 +108,26 @@ func TestIssue3579ProfileHintQuotesInput(t *testing.T) {
 		t.Fatalf("unsafe creation hint: %q", stderr)
 	}
 }
+
+func TestIssue3579StatusCallbacks(t *testing.T) {
+	for command, payload := range map[string]string{
+		"hook-handler": `{"hook_event_name":"turn_start","source":"pi","cwd":"/tmp"}`,
+		"codex-notify": `{"type":"agent-turn-complete"}`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			home := t.TempDir()
+			env := []string{"AGENTDECK_PROFILE=unconfigured", "AGENTDECK_INSTANCE_ID=callback-test"}
+			_, stderr, code := runAgentDeckEnv(t, home, payload, env, command)
+			if code != 0 {
+				t.Fatalf("callback exited %d: %s", code, stderr)
+			}
+			root := filepath.Join(home, ".local/share/agent-deck")
+			if _, err := os.Stat(filepath.Join(root, "hooks/callback-test.json")); err != nil {
+				t.Fatalf("missing instance status: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "profiles/unconfigured")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected profile directory: %v", err)
+			}
+		})
+	}
+}

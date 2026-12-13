@@ -27,6 +27,9 @@ func checkSelectedProfile(args []string) error {
 	switch args[0] {
 	case "add", "launch", "web": // session creation and dashboard startup
 		return nil
+	case "hook-handler", "codex-notify":
+		// Tool callbacks write status by instance ID, independent of the session store.
+		return nil
 	case "usage":
 		// Hook feeds name account slots, which need not have a session
 		// store (#1790). Reads still require an existing profile.
@@ -110,4 +113,22 @@ func profileCreationNotice() func() {
 
 func printProfileCreated(name string) {
 	fmt.Fprintf(os.Stderr, "created new profile %q\n", name)
+}
+
+// hookSyncProfiles keeps the legacy default-store fallback for metadata
+// sync. A status callback with an unconfigured name must not create a
+// database while looking for an instance to update.
+func hookSyncProfiles() []string {
+	profiles, err := session.ListProfiles()
+	if err == nil && len(profiles) > 0 {
+		return profiles
+	}
+	name := os.Getenv("AGENTDECK_PROFILE")
+	if name == "" || name == session.DefaultProfile {
+		return []string{session.DefaultProfile}
+	}
+	if exists, err := session.ProfileExists(name); err == nil && exists {
+		return []string{name}
+	}
+	return nil
 }
