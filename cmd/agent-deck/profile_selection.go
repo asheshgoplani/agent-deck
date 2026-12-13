@@ -22,16 +22,15 @@ import (
 // session.OpenStorage(profile, session.MayCreateProfile); each creation
 // prints one notice on stderr, from the process that created the store.
 func requireExistingProfiles(profile string) {
-	session.RequireExistingProfiles(func(err error) {
-		var unknown *session.UnknownProfileError
-		if !errors.As(err, &unknown) {
+	session.SanitizeStorageErrors(profileErrorText)
+	session.RequireExistingProfiles(func(opened string, err error) {
+		if !errors.Is(err, session.ErrUnknownProfile) && !errors.Is(err, session.ErrStoreExistsElsewhere) {
+			return // the caller reports it, in its own terms
+		}
+		if selected, resolveErr := session.ResolveProfileForStorageQuiet(profile); resolveErr == nil && selected != opened {
 			return
 		}
-		if selected, resolveErr := session.ResolveProfileForStorageQuiet(profile); resolveErr != nil || selected != unknown.Name {
-			return
-		}
-		fmt.Fprintln(os.Stderr, terminalText(err.Error()))
-		exitCLI(1)
+		exitProfileError(err)
 	})
 	session.OnProfileCreated(printProfileCreated)
 }
@@ -43,12 +42,32 @@ func quietUnknownProfiles() {
 	session.RequireExistingProfiles(nil)
 }
 
-// terminalText is the terminal-escaping helper for error text that may hold
-// names from flags, the environment or the filesystem.
-func terminalText(s string) string { return termtext.Clean(s) }
+// profileErrorText is the one sanitizer for every unknown-profile and
+// storage-open error the CLI prints, and for the store-layout warning: such
+// text carries profile names from flags, the environment or the filesystem
+// and paths built from them (including the split-root and later open
+// errors), so control characters are removed here, at the final print, and
+// nowhere else.
+func profileErrorText(s string) string { return termtext.Clean(s) }
+
+// exitProfileError prints err through profileErrorText and exits 1.
+func exitProfileError(err error) {
+	fmt.Fprintln(os.Stderr, profileErrorText(err.Error()))
+	exitCLI(1)
+}
+
+// requireExistingProfile refuses a command that reads profile data outside
+// the session store (trace, events, cached lists, exports, runtime state)
+// when the profile does not exist, with the same error an existing-only store open
+// gives. It creates nothing.
+func requireExistingProfile(profile string) {
+	if err := session.CheckProfileExists(profile); err != nil {
+		exitProfileError(err)
+	}
+}
 
 func printProfileCreated(name string) {
-	fmt.Fprintln(os.Stderr, terminalText(fmt.Sprintf("created new profile %q", name)))
+	fmt.Fprintf(os.Stderr, "created new profile %q\n", name)
 }
 
 // hookSyncProfiles lists the profiles a status callback looks in for its

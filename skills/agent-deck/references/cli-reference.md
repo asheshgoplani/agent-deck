@@ -1264,7 +1264,14 @@ The flag takes precedence. The rule is applied where the profile's session
 store is opened. If the name is unknown, a command that opens the store (such
 as `list`, `status`, `session send`, `inbox` or `group list`) exits nonzero,
 lists the existing profiles on stderr (also those found only under the other
-data root) and creates nothing. Commands that never open the store, such as
+data root) and creates nothing. Reads of other per-profile data refuse an
+unknown profile the same way: `trace`, `trace stats`, `trace ingest`,
+`events stats`, `events follow`, `list --cached --json`, `inbox export`,
+`session start`/`stop`, `ask list` and `stats`. `todo` is host-wide, and
+`secret` keeps its own per-profile store that `secret set` may start
+before the session store exists, so both are unaffected. A profile name is one
+literal directory name: `%`, `#` and `?` in it are ordinary characters.
+Commands that never open the store, such as
 `doctor`, `remote list` or `system stats`, are unaffected. The TUI, `web`,
 `add`, `launch`, `try`, `conductor setup`, `group create`, `watcher create`
 and `openclaw sync` create a missing profile on first use and, like

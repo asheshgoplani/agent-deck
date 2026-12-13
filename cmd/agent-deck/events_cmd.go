@@ -36,7 +36,7 @@ func handleEvents(profile string, args []string) {
 	case "follow":
 		handleEventsFollow(profile, args[1:])
 	case "stats":
-		handleEventsStats(args[1:])
+		handleEventsStats(profile, args[1:])
 	case "publish":
 		handleEventsPublish(profile, args[1:])
 	default:
@@ -150,6 +150,8 @@ func handleEventsFollow(profile string, args []string) {
 		}
 		profile = p
 	}
+	// A read: an unknown profile is refused, its bus never created (#3579).
+	requireExistingProfile(profile)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -369,7 +371,7 @@ func handleEventsPublish(profile string, args []string) {
 }
 
 // handleEventsStats implements `agent-deck events stats [--json] [--bus events|comms]`.
-func handleEventsStats(args []string) {
+func handleEventsStats(profile string, args []string) {
 	fs := flag.NewFlagSet("agent-deck events stats", flag.ContinueOnError)
 	jsonOut := fs.Bool("json", false, "print stats as JSON")
 	busFlag := fs.String("bus", "events", busFlagHelp)
@@ -381,6 +383,8 @@ func handleEventsStats(args []string) {
 	if err := parseCLIFlags(fs, args); err != nil {
 		exitCLI(1)
 	}
+	// A read: an unknown profile is refused, its bus never created (#3579).
+	requireExistingProfile(profile)
 
 	bus, err := openFollowerBus(*busFlag, *readOnlyFlag)
 	if err != nil {

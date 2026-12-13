@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -105,15 +106,17 @@ func setKimiHooksDecision(decision string) error {
 	if err != nil {
 		return fmt.Errorf("resolve effective profile: %w", err)
 	}
-	if !session.ProfileStoreExists(profile) {
-		// Remembering the answer must not create the profile (#3579).
-		return nil
-	}
 	dbPath, err := session.GetDBPathForProfile(profile)
 	if err != nil {
 		return fmt.Errorf("resolve db path: %w", err)
 	}
-	db, err := statedb.Open(dbPath)
+	// Remembering the answer never creates a store (#3579): a profile
+	// without a state.db (unknown, fresh default or legacy sessions.json
+	// only) keeps asking until its store exists.
+	db, err := statedb.OpenExisting(dbPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("open statedb: %w", err)
 	}

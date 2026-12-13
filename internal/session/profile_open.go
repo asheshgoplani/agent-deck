@@ -47,7 +47,7 @@ type UnknownProfileError struct {
 
 func (e *UnknownProfileError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "unknown profile %s; existing profiles: ", quoteProfile(e.Name))
+	fmt.Fprintf(&b, "unknown profile %q; existing profiles: ", e.Name)
 	if len(e.Known) == 0 {
 		b.WriteString("none yet")
 	} else {
@@ -60,39 +60,33 @@ func (e *UnknownProfileError) Error() string {
 	if creatableProfileName(e.Name) {
 		fmt.Fprintf(&b, ". Create it with: agent-deck profile create %s", shellescape.Quote(e.Name))
 	} else {
-		b.WriteString(". A profile name cannot contain a path separator or control characters")
+		b.WriteString(". This name cannot be created: a profile name cannot contain a path separator or control characters, or be one of " + strings.Join(reservedProfileArgs, ", "))
 	}
 	return b.String()
 }
 
 func (e *UnknownProfileError) Unwrap() error { return ErrUnknownProfile }
 
-// quoteProfile is %q: control characters are escaped, never sent raw.
-func quoteProfile(name string) string { return strconv.Quote(name) }
+// joinProfiles lists names as they are on disk. The CLI prints every
+// profile and storage error through one terminal sanitizer.
+func joinProfiles(names []string) string { return strings.Join(names, ", ") }
 
-// displayProfile keeps a plain name as is and quotes one with characters a
-// terminal would interpret, including names read from disk.
-func displayProfile(name string) string {
-	if strings.IndexFunc(name, func(r rune) bool { return !strconv.IsPrint(r) }) >= 0 {
-		return strconv.Quote(name)
-	}
-	return name
-}
-
-func joinProfiles(names []string) string {
-	out := make([]string, len(names))
-	for i, n := range names {
-		out[i] = displayProfile(n)
-	}
-	return strings.Join(out, ", ")
-}
+// reservedProfileArgs are words `agent-deck profile create <name>` reads as
+// help or output flags, so it cannot create a profile with that name.
+var reservedProfileArgs = []string{"help", "-h", "--help", "--json", "-q", "--quiet"}
 
 // creatableProfileName reports whether `profile create <name>` would create
-// exactly this name: GetProfileDir keeps only the last path element, and a
-// name with control characters cannot be copied from the hint.
+// exactly this name: GetProfileDir keeps only the last path element, the
+// profile command reads some words as flags, and a name with control
+// characters cannot be copied from the hint.
 func creatableProfileName(name string) bool {
 	if name == "" || name == "." || name == ".." || filepath.Base(name) != name || strings.ContainsRune(name, '/') {
 		return false
+	}
+	for _, r := range reservedProfileArgs {
+		if name == r {
+			return false
+		}
 	}
 	return strings.IndexFunc(name, func(r rune) bool { return !strconv.IsPrint(r) }) < 0
 }
@@ -100,15 +94,46 @@ func creatableProfileName(name string) bool {
 var (
 	profileHooksMu   sync.Mutex
 	implicitCreation = MayCreateProfile
-	unknownReporter  func(error)
+	unknownReporter  func(profile string, err error)
 	createdReporter  func(name string)
+	storageErrorText func(string) string
 )
+
+// SanitizeStorageErrors makes OpenStorage (and NewStorageWithProfile) return
+// errors whose text has gone through clean. The CLI passes its one terminal
+// sanitizer, so every storage-open error (unknown profile, split root, a
+// later open failure) is safe to print wherever a caller prints it.
+func SanitizeStorageErrors(clean func(string) string) {
+	profileHooksMu.Lock()
+	defer profileHooksMu.Unlock()
+	storageErrorText = clean
+}
+
+type sanitizedError struct {
+	err  error
+	text string
+}
+
+func (e *sanitizedError) Error() string { return e.text }
+func (e *sanitizedError) Unwrap() error { return e.err }
+
+func sanitizeStorageError(err error) error {
+	profileHooksMu.Lock()
+	clean := storageErrorText
+	profileHooksMu.Unlock()
+	if clean == nil {
+		return err
+	}
+	return &sanitizedError{err: err, text: clean(err.Error())}
+}
 
 // RequireExistingProfiles makes NewStorageWithProfile open ExistingProfileOnly
 // for the rest of the process. report, when not nil, is called with the
-// *UnknownProfileError before it is returned; the CLI prints it and exits.
+// resolved profile and every error NewStorageWithProfile is about to return;
+// the CLI prints an unknown-profile or split-root error and exits when that
+// profile is the selected one, and leaves any other error to the caller.
 // Library callers and tests keep the creating default.
-func RequireExistingProfiles(report func(error)) {
+func RequireExistingProfiles(report func(profile string, err error)) {
 	profileHooksMu.Lock()
 	defer profileHooksMu.Unlock()
 	implicitCreation = ExistingProfileOnly
@@ -124,7 +149,7 @@ func OnProfileCreated(fn func(name string)) {
 	createdReporter = fn
 }
 
-func implicitProfileCreation() (ProfileCreation, func(error)) {
+func implicitProfileCreation() (ProfileCreation, func(string, error)) {
 	profileHooksMu.Lock()
 	defer profileHooksMu.Unlock()
 	return implicitCreation, unknownReporter
@@ -140,28 +165,19 @@ func reportProfileCreated(name string) {
 }
 
 // profileStoreState reports whether profileDir holds a store (state.db or a
-// pre-SQLite sessions.json). A stat error other than not-exist is returned
-// without its path, so the message is about the profile, not the file.
+// pre-SQLite sessions.json). A stat error other than not-exist is returned.
 func profileStoreState(profileDir string) (hasDB, hasJSON bool, err error) {
 	if _, err := os.Stat(filepath.Join(profileDir, "state.db")); err == nil {
 		return true, false, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, false, pathlessError(err)
+		return false, false, err
 	}
 	if _, err := os.Stat(filepath.Join(profileDir, "sessions.json")); err == nil {
 		return false, true, nil
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return false, false, pathlessError(err)
+		return false, false, err
 	}
 	return false, false, nil
-}
-
-func pathlessError(err error) error {
-	var pe *fs.PathError
-	if errors.As(err, &pe) {
-		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
-	}
-	return err
 }
 
 // unknownProfileError builds the refusal for a missing profile. When the
@@ -209,21 +225,6 @@ func listProfilesBestEffort(profilesDir string) []string {
 	return out
 }
 
-// ProfileStoreExists reports whether the selected profile can be opened
-// ExistingProfileOnly: the default profile always can. Hook callbacks use it
-// to skip work for a profile that does not exist instead of creating it.
-func ProfileStoreExists(profile string) bool {
-	effective, err := ResolveProfileForStorageQuiet(profile)
-	if err != nil {
-		return false
-	}
-	if effective == DefaultProfile {
-		return true
-	}
-	exists, err := ProfileExists(effective)
-	return err == nil && exists
-}
-
 // CheckProfileExists returns nil when profile can be opened
 // ExistingProfileOnly, and otherwise the error such an open would return,
 // for a command that reads profile data other than the session store. It
@@ -242,7 +243,7 @@ func CheckProfileExists(profile string) error {
 	}
 	hasDB, hasJSON, err := profileStoreState(profileDir)
 	if err != nil {
-		return fmt.Errorf("checking profile %s: %w", quoteProfile(effective), err)
+		return fmt.Errorf("checking profile %q: %w", effective, err)
 	}
 	if hasDB || hasJSON {
 		return nil

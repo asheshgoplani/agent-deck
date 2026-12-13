@@ -364,8 +364,12 @@ type Storage struct {
 func NewStorageWithProfile(profile string) (*Storage, error) {
 	create, report := implicitProfileCreation()
 	st, err := OpenStorage(profile, create)
-	if err != nil && report != nil && errors.Is(err, ErrUnknownProfile) {
-		report(err)
+	if err != nil && report != nil {
+		name, resolveErr := ResolveProfileForStorageQuiet(profile)
+		if resolveErr != nil {
+			name = profile
+		}
+		report(name, err)
 	}
 	return st, err
 }
@@ -375,7 +379,19 @@ func NewStorageWithProfile(profile string) (*Storage, error) {
 // sits under the other data root, the ErrStoreExistsElsewhere error) and
 // nothing is created: no directory, no database. The default profile is
 // always created on first use.
+//
+// When the process installed SanitizeStorageErrors, the text of every error
+// returned here goes through that one function; errors.Is and errors.As
+// still see the original error.
 func OpenStorage(profile string, create ProfileCreation) (*Storage, error) {
+	st, err := openStorage(profile, create)
+	if err != nil {
+		return nil, sanitizeStorageError(err)
+	}
+	return st, nil
+}
+
+func openStorage(profile string, create ProfileCreation) (*Storage, error) {
 	// Run profile layout migration if needed (safe to call multiple times)
 	needsMigration, err := NeedsMigration()
 	if err != nil {
@@ -407,7 +423,7 @@ func OpenStorage(profile string, create ProfileCreation) (*Storage, error) {
 	var db *statedb.StateDB
 	hasDB, hasJSON, err := profileStoreState(profileDir)
 	if err != nil {
-		return nil, fmt.Errorf("checking profile %s: %w", quoteProfile(effectiveProfile), err)
+		return nil, fmt.Errorf("checking profile %q: %w", effectiveProfile, err)
 	}
 	switch {
 	case hasDB && create == ExistingProfileOnly && effectiveProfile != DefaultProfile:

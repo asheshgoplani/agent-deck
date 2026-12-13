@@ -28,6 +28,15 @@ func handleSession(profile string, args []string) {
 	}
 
 	switch args[0] {
+	case "start", "stop":
+		// Refuse an unknown profile before the runtime directory for it is
+		// made (#3579).
+		if !helpRequested(args[1:]) {
+			requireExistingProfile(profile)
+		}
+	}
+
+	switch args[0] {
 	case "start":
 		if coreRegistryEnabled() {
 			cliSessionStart(profile, args[1:])

@@ -81,10 +81,7 @@ func handleUsage(profile string, args []string) {
 	// An account slot fed by usage ingest has a quota cache and no session
 	// store; a name with neither is a typo (#3579).
 	if _, err := os.Stat(store.Dir()); err != nil {
-		if err := session.CheckProfileExists(profile); err != nil {
-			fmt.Fprintln(os.Stderr, terminalText(err.Error()))
-			exitCLI(1)
-		}
+		requireExistingProfile(profile)
 	}
 	report := quota.Report{Providers: collectQuota(store, *refresh)}
 

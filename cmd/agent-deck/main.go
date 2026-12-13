@@ -604,7 +604,11 @@ func main() {
 	// Hook and completion handlers must stay silent, doctor/health/migrate-
 	// paths print the same information themselves.
 	if len(args) > 0 && !storeRootQuietCommands[args[0]] {
-		session.WarnStoreRootDivergence(os.Stderr)
+		// The warning carries data paths: print it through the one
+		// sanitizer for profile and storage text.
+		var warning strings.Builder
+		session.WarnStoreRootDivergence(&warning)
+		fmt.Fprint(os.Stderr, profileErrorText(warning.String()))
 	}
 	// LOC-8: tighten a group/other-accessible state root to 0700 once, with
 	// a stderr notice. Quiet commands (hook handlers, completion) skip it so
