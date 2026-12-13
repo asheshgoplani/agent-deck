@@ -196,7 +196,11 @@ def sibling_reply(rig, tool):
     if tool == 'codex':
         checks.append(check('sibling_send_accepted', response.returncode, 0))
         checks.append(check('sibling_actual_envelope', prompt, f'[agent-deck from:{sender}]\n{message}'))
-        # A later turn quoting the same envelope has no pending send.
+        # A later turn quoting the same envelope has no pending send. It
+        # starts in the rollout like any real turn: the rollout order is what
+        # lets its completion replace the held verified reply.
+        with transcript.open('a') as stream:
+            stream.write(json.dumps(dict(type='event_msg', payload=dict(type='task_started', turn_id='copied-envelope'))) + '\n')
         payload.update({'turn-id': 'copied-envelope', 'last-assistant-message': 'Unrelated answer.'})
         rig.hook(tool, 'agent-turn-complete', payload, receiver)
         rig.tick()
