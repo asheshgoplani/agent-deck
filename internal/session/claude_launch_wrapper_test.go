@@ -237,8 +237,6 @@ func TestClaudeLaunchWrapperSymlinkParent(t *testing.T) {
 		writeRecordingWrapper(t, filepath.Join(dir, "wrap-claude"), filepath.Join(dir, "argv"))
 	}
 	const relative = "link/../wrap-claude"
-	want, err := filepath.EvalSymlinks(source + "/" + relative)
-	require.NoError(t, err)
 	inst := NewInstance("worker", source)
 	inst.Tool, inst.Command = "claude", relative
 	start := exec.Command("bash", "-c", inst.buildClaudeCommand(relative))
@@ -247,14 +245,23 @@ func TestClaudeLaunchWrapperSymlinkParent(t *testing.T) {
 	require.NoError(t, err, "%s", out)
 	require.NoFileExists(t, filepath.Join(source, "argv"), "bound to a different executable")
 	require.FileExists(t, filepath.Join(realDir, "argv"))
-	require.Equal(t, want, inst.Command)
+	// The stored path is absolute, so it runs the same file from anywhere.
+	stored := inst.Command
+	require.NoError(t, os.Remove(filepath.Join(realDir, "argv")))
+	again := exec.Command("bash", "-c", stored)
+	again.Dir = target
+	out, err = again.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.FileExists(t, filepath.Join(realDir, "argv"), "stored %s", stored)
+	require.NoFileExists(t, filepath.Join(source, "argv"))
+	require.NoFileExists(t, filepath.Join(target, "argv"))
+	require.NoError(t, os.Remove(filepath.Join(realDir, "argv")))
 	inst.ClaudeDetectedAt = time.Now()
 	// A saved row that predates path binding resolves the same way on fork.
 	inst.Command = relative
 	child, fork, err := inst.CreateForkedInstanceWithOptions("child", "", &ClaudeOptions{WorkDir: target})
 	require.NoError(t, err)
-	require.Equal(t, want, child.Command)
-	require.NoError(t, os.Remove(filepath.Join(realDir, "argv")))
+	require.Equal(t, stored, child.Command)
 	out, err = exec.Command("bash", "-c", fork).CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	argv, err := os.ReadFile(filepath.Join(realDir, "argv"))
@@ -262,4 +269,32 @@ func TestClaudeLaunchWrapperSymlinkParent(t *testing.T) {
 	require.Contains(t, string(argv), "--resume\n"+inst.ClaudeSessionID+"\n")
 	require.NoFileExists(t, filepath.Join(source, "argv"))
 	require.NoFileExists(t, filepath.Join(target, "argv"))
+}
+
+// The stored wrapper path keeps directory symlinks: repointing one later is
+// followed by the next restart, as the shell would.
+func TestClaudeLaunchWrapperSymlinkRepoint(t *testing.T) {
+	withIsolatedHomeAndConfig(t, "")
+	source, v1, v2 := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, dir := range []string{v1, v2} {
+		writeRecordingWrapper(t, filepath.Join(dir, "wrap-claude"), filepath.Join(dir, "argv"))
+	}
+	require.NoError(t, os.Symlink(v1, filepath.Join(source, "bin")))
+	inst := NewInstance("worker", source)
+	inst.Tool, inst.Command = "claude", "bin/wrap-claude"
+	start := exec.Command("bash", "-c", inst.buildClaudeCommand(inst.Command))
+	start.Dir = source
+	out, err := start.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.FileExists(t, filepath.Join(v1, "argv"))
+	require.NoError(t, os.Remove(filepath.Join(v1, "argv")))
+	require.NoError(t, os.Remove(filepath.Join(source, "bin")))
+	require.NoError(t, os.Symlink(v2, filepath.Join(source, "bin")))
+	inst.ClaudeDetectedAt = time.Now()
+	restart := exec.Command("bash", "-c", inst.buildClaudeResumeCommand())
+	restart.Dir = t.TempDir()
+	out, err = restart.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.NoFileExists(t, filepath.Join(v1, "argv"), "restart ran the old symlink target; stored %s", inst.Command)
+	require.FileExists(t, filepath.Join(v2, "argv"), "stored %s", inst.Command)
 }

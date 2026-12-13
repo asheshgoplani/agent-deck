@@ -62,31 +62,24 @@ func claudeWrapperPath(binary, dir string) string {
 	switch head {
 	case "~", "$HOME", "${HOME}":
 		if home, err := os.UserHomeDir(); err == nil {
-			return resolveWrapperPath(home, rest)
+			return anchorWrapperPath(home, rest)
 		}
 	}
-	return resolveWrapperPath(dir, binary)
+	return anchorWrapperPath(dir, binary)
 }
 
-// resolveWrapperPath anchors rel at base the way the kernel walks it. The
-// directory part is resolved through symlinks; the file name is kept, since a
-// wrapper may be a symlink that dispatches on its own name. A directory that
-// does not resolve yet keeps every component for the OS to walk at exec time.
-func resolveWrapperPath(base, rel string) string {
-	raw := strings.TrimRight(base, string(filepath.Separator)) + string(filepath.Separator) + rel
-	slash := strings.LastIndex(raw, string(filepath.Separator))
-	name := raw[slash+1:]
-	if name == "" || name == "." || name == ".." {
-		if resolved, err := filepath.EvalSymlinks(raw); err == nil {
-			return resolved
+// anchorWrapperPath makes rel absolute under base without resolving symlinks,
+// so the kernel walks it at exec time: "link/.." leaves the link's target, and
+// a directory symlink repointed later is followed. Only empty and "."
+// components are dropped; folding ".." lexically could cross a symlink.
+func anchorWrapperPath(base, rel string) string {
+	var kept []string
+	for _, part := range strings.Split(rel, "/") {
+		if part != "" && part != "." {
+			kept = append(kept, part)
 		}
-		return raw
 	}
-	parent, err := filepath.EvalSymlinks(raw[:slash+1])
-	if err != nil {
-		return raw
-	}
-	return filepath.Join(parent, name)
+	return strings.TrimRight(base, "/") + "/" + strings.Join(kept, "/")
 }
 
 func claudeWrapperBinary(tool, command, dir string) string {
