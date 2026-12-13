@@ -38,6 +38,7 @@ func decodeWatcherSource(t *testing.T, path string) map[string]string {
 // TestWatcherCreate_PersistsTopicForEngine drives the real create handler and
 // asserts the topic survives into the file the engine loads at startup.
 func TestWatcherCreate_PersistsTopicForEngine(t *testing.T) {
+	watcherCLIHome(t) // A repeated run must not inherit the previous watchers.
 	tests := []struct {
 		adapterType string
 		name        string
@@ -49,7 +50,7 @@ func TestWatcherCreate_PersistsTopicForEngine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.adapterType, func(t *testing.T) {
-			handleWatcherCreate("_test", []string{
+			handleWatcherCreate(watcherCLIProfile, []string{
 				tt.adapterType, "--name", tt.name, "--topic", tt.topic,
 			})
 
