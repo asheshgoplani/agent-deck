@@ -277,7 +277,10 @@ func judgeUntokenedBoot(inst *Instance, readableTranscript bool, to string, ts t
 	if inst.CreatedAt.IsZero() || ts.Sub(inst.CreatedAt) > restartBootTimeout() {
 		return freshStartNews
 	}
-	if readHookTurnSeq(inst.ID) != 0 || !claudeTurnSeqObservable(inst) {
+	// claudeTurnSeqObservable checks the dir the deck resolves. A command
+	// that sets CLAUDE_CONFIG_DIR itself runs under a dir the deck cannot
+	// see, so a zero there proves nothing.
+	if strings.Contains(inst.Command, "CLAUDE_CONFIG_DIR") || readHookTurnSeq(inst.ID) != 0 || !claudeTurnSeqObservable(inst) {
 		return freshStartNews
 	}
 	if substate == string(tmux.SubstateNone) {
