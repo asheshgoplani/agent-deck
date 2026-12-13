@@ -73,8 +73,9 @@ func (i *Instance) ClaudeLaunchName() string {
 	if i == nil || !IsClaudeCompatible(i.Tool) || extraArgsSupplyName(i.ExtraArgs) || extraArgsSelectSession(i.claudeExtraArgsForCommand()) || !pushTitleEnabled() {
 		return ""
 	}
-	// Only executable wrappers participate in the normal launch contract.
-	if i.resumeRunsCustomCommand() && i.claudeLaunchWrapper(i.Command) == "" {
+	// Match the resume builder's generated-fork distinction. Arbitrary per-row
+	// commands bypass the normal launch builder and have no naming contract.
+	if i.Command != "" && i.Command != "claude" && !commandHasToken(i.Command, "--fork-session") && !commandHasToken(i.Command, "--session-id") && i.claudeLaunchWrapper(i.Command) == "" {
 		return ""
 	}
 	return claudeTitleName(i.GetTitleThreadSafe())

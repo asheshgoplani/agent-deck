@@ -9,8 +9,6 @@ import (
 	"strconv"
 	"testing"
 
-	"al.essio.dev/pkg/shellescape"
-
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
 
@@ -735,16 +733,5 @@ func TestNormalizeCreationArgs_CmdAndGroup(t *testing.T) {
 				t.Errorf("positional args=%v, want [.]", fs.Args())
 			}
 		})
-	}
-}
-
-func TestResolveClaudeLaunchWrapperPath(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "wrap-claude team's $(echo injected)")
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	tool, command, wrapper, _, passthrough, err := resolveSessionCommand(path, "")
-	if err != nil || tool != "claude" || command != shellescape.Quote(path) || wrapper != "" || passthrough {
-		t.Fatalf("want one Claude executable, got tool=%q command=%q wrapper=%q passthrough=%v err=%v", tool, command, wrapper, passthrough, err)
 	}
 }

@@ -15,45 +15,21 @@ import (
 // expansion (variables, globs, command substitutions, or operators). The
 // boolean is false for an unterminated quote or trailing escape.
 func Split(command string) ([]string, bool) {
-	words, _, ok := split(command, false)
-	return words, ok
-}
-
-// SplitSimple is Split but rejects unquoted control and redirection operators,
-// even when adjacent to a word. It does not evaluate substitutions.
-func SplitSimple(command string) ([]string, bool) {
-	words, _, ok := split(command, true)
-	return words, ok
-}
-
-// SplitSimpleRaw is SplitSimple that also returns each word as written,
-// quotes and escapes included, so a caller can drop words and rejoin the
-// rest without changing how the shell reads them.
-func SplitSimpleRaw(command string) (words, raw []string, ok bool) {
-	return split(command, true)
-}
-
-func split(command string, simple bool) ([]string, []string, bool) {
-	var words, raw []string
+	var words []string
 	var word strings.Builder
 	inWord := false
-	start := 0
 	var quote rune
 	escaped := false
 
-	flush := func(end int) {
+	flush := func() {
 		if inWord {
 			words = append(words, word.String())
-			raw = append(raw, command[start:end])
 			word.Reset()
 			inWord = false
 		}
 	}
 
-	for at, r := range command {
-		if !inWord {
-			start = at
-		}
+	for _, r := range command {
 		if escaped {
 			escaped = false
 			inWord = true
@@ -98,20 +74,18 @@ func split(command string, simple bool) ([]string, []string, bool) {
 		case r == '\'' || r == '"':
 			quote = r
 			inWord = true
-		case simple && strings.ContainsRune("|&;<>\n", r):
-			return nil, nil, false
 		case unicode.IsSpace(r):
-			flush(at)
+			flush()
 		default:
 			word.WriteRune(r)
 			inWord = true
 		}
 	}
 	if escaped || quote != 0 {
-		return nil, nil, false
+		return nil, false
 	}
-	flush(len(command))
-	return words, raw, true
+	flush()
+	return words, true
 }
 
 // CommandSpan is one simple command's text and its byte range in the original

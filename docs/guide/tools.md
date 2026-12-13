@@ -104,53 +104,26 @@ Hide tools you don't use from the new-session picker with `[ui].hidden_tools` (a
 
 ### Claude launch wrappers
 
-If your gateway script is at `./bin/wrap-claude`, launch it with
-`agent-deck launch . -c ./bin/wrap-claude`.
-A single executable with `claude` in its filename gets the normal Claude
-session, model, effort, name and identity arguments. The wrapper must forward
-those arguments to Claude. For other filenames, configure a `[tools.NAME]`
-preset with `compatible_with = "claude"` and the executable as its `command`.
+A one-word Claude wrapper is managed like claude; anything else is run as written.
 
-A local launch resolves `./bin/wrap-claude` from the session working directory
-and expands a leading `~/`, `$HOME/` or `${HOME}/`. The session stores the
-absolute path without resolving symlinks, so the system walks it each time it
-runs: `link/..` follows the `link` symlink as the shell would, and a directory
-symlink you repoint later (a Nix profile, a `current -> release-N` layout) is
-followed on the next restart. Local forks and restarts reuse the path even in
-another worktree. A bare name uses the pane's `PATH`. A path the shell must
-expand in another way, such as `$WRAPDIR/wrap-claude`, runs exactly as written
-and is not stored as a path. Sandboxed forks, from the CLI or the TUI, do not
-inherit a host executable.
-
-A wrapper invocation with arguments, such as `-c 'wrap-claude --gateway A'`,
-runs as a custom command. It keeps all of its arguments exactly as written,
-on restart too: Agent Deck never adds its launch options (permission mode,
-model, effort, name, identity) to it. Supply its options yourself.
-
-On restart Agent Deck reads only the wrapper's own arguments before the first
-`--`, and only these exact whole words: `--resume`, `--resume=<x>`, `-r`,
-`--continue`, `-c`, `--session-id`, `--session-id=<x>` and `--fork-session`.
-Nothing else counts: not `-read-only`, not an attached `-r<id>`, not a name.
-
-- **With one of those words, the wrapper owns the conversation.** Every
-  restart runs the command exactly as written. Agent Deck adds, removes and
-  reorders nothing, so a `--fork-session` forks again and `-c` picks the
-  latest conversation in the folder. If you want a restart to come back to
-  the session's own conversation, leave the selector out.
-- **Without one,** the restart inserts `--resume <the session's own verified
-  conversation>` immediately before the first `--`, or at the end when there
-  is none. A conversation with no data yet gets `--session-id` instead.
-  Everything after `--` is the wrapper's own text, even if it looks like a
-  selector.
-- **A command that is not a plain argument list** (`sh -c '...'`,
-  `bash -c '...'`, pipes or lists, `$VAR`, globs, braces such as
-  `wrap-claude{,-beta}`) is never inspected. A restart runs it as written with
-  the selector appended at the end, as earlier releases did, still without
-  the launch options. A `bash -c '... "$@"' name` command passes the selector
-  on to its program.
-
-To get Agent Deck's launch options as well, put the gateway settings in the
-wrapper script and pass only its executable to `-c`.
+- **One word:** `-c` names a single executable, a path or a name with no
+  spaces, no arguments and no shell syntax (quotes, `$`, backticks, `|`, `;`,
+  `&`, `<`, `>`, globs, braces), except a leading `~/` or `$HOME/`, and its file
+  name contains `claude`. For example, with a gateway script at
+  `./bin/wrap-claude`: `agent-deck launch . -c ./bin/wrap-claude`. Agent Deck
+  runs it in place of `claude` with the normal session id, model, effort, name,
+  identity and launch options, on the first start, every restart, restart
+  fresh and fork, so the wrapper must forward its arguments to Claude. A
+  relative path is resolved from the session folder and `~/` or `$HOME/` is
+  expanded; the session stores the absolute path without resolving symlinks,
+  so a directory symlink you repoint later is followed. A bare name uses the
+  pane's `PATH`. Sandboxed forks do not inherit a host executable. A session
+  with its own `-wrapper` is not managed this way.
+- **Anything else** (a wrapper with arguments such as
+  `-c 'wrap-claude --gateway A'`, an `env`, `timeout` or other launcher prefix,
+  `sh -c '...'`, pipes, variables) runs as written, exactly as in earlier
+  releases. To get the managed launch, put the gateway settings in the wrapper
+  script and pass only its executable to `-c`.
 
 ### Vendor terms and logins
 

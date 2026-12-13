@@ -137,20 +137,3 @@ func TestCommandWords(t *testing.T) {
 		t.Fatalf("CommandWords() = %q, want [bash -c pi --continue]", got)
 	}
 }
-
-func TestSplitSimpleRaw(t *testing.T) {
-	command := `  ~/wrap\ claude --gateway 'team A' "$X"/y -r  `
-	words, raw, ok := SplitSimpleRaw(command)
-	if !ok {
-		t.Fatal("not ok")
-	}
-	if want := []string{"~/wrap claude", "--gateway", "team A", "$X/y", "-r"}; !reflect.DeepEqual(words, want) {
-		t.Errorf("words = %q, want %q", words, want)
-	}
-	if want := []string{`~/wrap\ claude`, "--gateway", "'team A'", `"$X"/y`, "-r"}; !reflect.DeepEqual(raw, want) {
-		t.Errorf("raw = %q, want %q", raw, want)
-	}
-	if _, _, ok := SplitSimpleRaw("wrap; date"); ok {
-		t.Error("operator accepted")
-	}
-}

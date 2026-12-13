@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -37,24 +36,65 @@ func (i *Instance) buildClaudeLaunchCommand(baseCommand, message string, fresh b
 		baseCommand = "claude"
 	}
 
-	// Build the env prelude once, including for passthrough commands. A
-	// second pass could overwrite secrets whose launch file was consumed.
-	return i.buildEnvSourceCommand() + i.buildClaudeCommandBody(baseCommand, message, fresh)
-}
-
-// ClaudeLaunchWrapper quotes a single wrapper word at CLI parse time.
-// Resolution waits until the instance knows the actual pane directory.
-func ClaudeLaunchWrapper(tool, command string) string {
-	if binary := claudeWrapperBinary(tool, command, ""); binary != "" {
-		return shellescape.Quote(binary)
+	// A custom command (anything but the plain "claude") gets the env
+	// prelude from buildClaudeCommandBody's custom-command branch.
+	// Adding it here too would run every env layer twice; with a
+	// "secret:NAME" value the second pass re-applies lower layers after the
+	// secret's one-time launch file was consumed, so a lower layer's value
+	// for the same key would win. Build the prelude exactly once.
+	if claudeCommandHasOwnEnvPrelude(i, baseCommand) {
+		return i.buildClaudeCommandBody(baseCommand, message, fresh)
 	}
-	return ""
+	envPrefix := i.buildEnvSourceCommand()
+	cmd := i.buildClaudeCommandBody(baseCommand, message, fresh)
+	return envPrefix + cmd
 }
 
-// claudeWrapperPath expands only a leading home component. Treat everything
-// after it literally, including dollar signs, backticks and quotes. The OS
-// resolves a relative path: joining lexically would fold "link/.." before a
-// directory symlink is followed and could pick a different executable.
+// claudeCommandHasOwnEnvPrelude reports whether buildClaudeCommandBody
+// takes its custom-command branch for baseCommand, which prepends
+// buildEnvSourceCommand itself. Mirrors that function's branch choice.
+func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
+	return IsClaudeCompatible(i.Tool) && baseCommand != "" && baseCommand != "claude" &&
+		i.claudeLaunchWrapper(baseCommand) == ""
+}
+
+// claudeWrapperBinary returns the executable of a one-word Claude wrapper:
+// command is one plain word, an executable path or name with no spaces, no
+// arguments and no shell syntax other than a leading ~/, $HOME/ or ${HOME}/,
+// and its file name contains "claude". Such a wrapper is managed like claude
+// (session id, model, identity, launch options). Any other command returns
+// "" and runs as written, exactly as before (docs/guide/tools.md). dir
+// anchors a relative path; "" leaves it as written.
+func claudeWrapperBinary(tool, command, dir string) string {
+	if command == "claude" || !IsClaudeCompatible(tool) {
+		return ""
+	}
+	rest := command
+	for _, home := range []string{"~/", "$HOME/", "${HOME}/"} {
+		if strings.HasPrefix(rest, home) {
+			rest = rest[len(home):]
+			break
+		}
+	}
+	if rest == "" || rest[0] == '-' {
+		return ""
+	}
+	for _, r := range rest {
+		plain := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._/+-@%:,", r)
+		if !plain {
+			return ""
+		}
+	}
+	if !strings.Contains(strings.ToLower(filepath.Base(rest)), "claude") {
+		return ""
+	}
+	return claudeWrapperPath(command, dir)
+}
+
+// claudeWrapperPath expands a leading home component and makes a relative
+// path absolute under dir. The OS resolves the result: joining lexically
+// would fold "link/.." before a directory symlink is followed and could pick
+// a different executable. A bare name is left to the pane's PATH.
 func claudeWrapperPath(binary, dir string) string {
 	if dir == "" || filepath.IsAbs(binary) || !strings.Contains(binary, "/") {
 		return binary
@@ -83,85 +123,18 @@ func anchorWrapperPath(base, rel string) string {
 	return strings.TrimRight(base, "/") + "/" + strings.Join(kept, "/")
 }
 
-// wrapperNeedsShell reports a wrapper word, as written, that the shell would
-// expand beyond the leading home forms claudeWrapperPath resolves: a
-// variable, a command substitution, a glob, a brace expansion or a ~user
-// prefix. Such a word runs as written and is never bound to a literal path.
-func wrapperNeedsShell(word string) bool {
-	for _, home := range []string{"~/", "$HOME/", "${HOME}/"} {
-		if strings.HasPrefix(word, home) {
-			word = word[len(home):]
-			break
-		}
-	}
-	var quote rune
-	escaped := false
-	for at, r := range word {
-		switch {
-		case escaped:
-			escaped = false
-		case quote == '\'':
-			if r == '\'' {
-				quote = 0
-			}
-		case r == '\\':
-			escaped = true
-		case quote == '"':
-			if r == '"' {
-				quote = 0
-			} else if r == '$' || r == '`' {
-				return true
-			}
-		case r == '\'' || r == '"':
-			quote = r
-		case strings.ContainsRune("$`*?[{", r) || (r == '~' && at == 0):
-			return true
-		}
-	}
-	return false
-}
-
-// claudeWrapperWord reports whether word, once split, names a Claude wrapper
-// executable for tool.
-func claudeWrapperWord(tool, word string) bool {
-	if word == "" || !IsClaudeCompatible(tool) || strings.HasPrefix(word, "-") || isShellEnvAssignment(word) {
-		return false
-	}
-	return tool != "claude" || strings.Contains(strings.ToLower(filepath.Base(word)), "claude")
-}
-
-func claudeWrapperBinary(tool, command, dir string) string {
-	if command == "" || command == "claude" || !IsClaudeCompatible(tool) {
-		return ""
-	}
-	words, ok := shellwords.SplitSimple(command)
-	var binary string
-	switch {
-	case ok && len(words) == 1:
-		if wrapperNeedsShell(strings.TrimSpace(command)) {
-			return ""
-		}
-		binary = words[0]
-	case ok && len(words) > 1 && extraArgsSelectSession(words[1:]):
-		return ""
-	default:
-		// A literal file name can itself include whitespace or shell syntax.
-		// Probe only known absolute paths, never the controller's current directory.
-		path := claudeWrapperPath(command, dir)
-		if !filepath.IsAbs(path) || !isExecutableFile(path) {
-			return ""
-		}
-		binary = command
-	}
-	if !claudeWrapperWord(tool, binary) {
-		return ""
-	}
-	return claudeWrapperPath(binary, dir)
-}
-
-// Bind local paths to the source before a fork can change worktrees. Older
-// rows may still contain relative paths, so the fork also resolves them here.
+// claudeLaunchWrapper returns the shell word that runs command when it is a
+// one-word Claude wrapper (claudeWrapperBinary) and the session has no
+// {command} wrapper of its own; otherwise "". A local path is bound to the
+// session's working directory so forks and restarts in another worktree run
+// the same file; in an SSH or sandbox pane only the target knows its home.
 func (i *Instance) claudeLaunchWrapper(command string) string {
+	if i.Wrapper != "" {
+		return ""
+	}
+	if toolDef := GetToolDef(i.Tool); toolDef != nil && toolDef.Wrapper != "" {
+		return ""
+	}
 	dir := ""
 	if !i.identityRunsElsewhere() {
 		// filepath.Abs cleans lexically; keep an absolute dir as the pane sees it.
@@ -178,7 +151,6 @@ func (i *Instance) claudeLaunchWrapper(command string) string {
 		return ""
 	}
 	if dir == "" {
-		// In an SSH or sandbox pane only the target knows its home.
 		head, rest, ok := strings.Cut(binary, "/")
 		if ok && (head == "~" || head == "$HOME" || head == "${HOME}") {
 			return `"$HOME"/` + shellescape.Quote(rest)
@@ -212,10 +184,12 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		baseCommand = "claude"
 	}
 
-	// An explicit per-launch executable wins over conductor/group/global
-	// commands. Keep its account export consistent with resume.
-	wrapper := i.claudeLaunchWrapper(baseCommand)
+	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
+	// resolved per instance: conductor > group (ancestor-walk) > global.
+	// A one-word Claude wrapper given per session takes its place and is
+	// stored bound to its path, as resume reads it.
 	claudeCmd := GetClaudeCommandForInstance(i)
+	wrapper := i.claudeLaunchWrapper(baseCommand)
 	if wrapper != "" {
 		claudeCmd = wrapper
 		if baseCommand == i.Command && wrapper != i.Command && !i.identityRunsElsewhere() {
@@ -265,6 +239,7 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		execEnvPrefix = "env " + flags + " "
 	}
 
+	// If baseCommand is just "claude" (or a one-word wrapper), build the appropriate command
 	if baseCommand == "claude" || wrapper != "" {
 		// Build extra flags string from options (includes --add-dir if ParentProjectPath set).
 		// A fresh restart has no conversation id yet, so the ordinary selector
@@ -456,8 +431,14 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 		return baseCmd
 	}
 
-	// A complete custom command owns its arguments.
-	return i.buildBashExportPrefix(false) + baseCommand
+	// For custom commands (e.g., fork commands or conductor wrappers), prepend
+	// the env-source prefix (CFG-03) and the bash export prefix (CFG-02) so
+	// group env_file exports AND CLAUDE_CONFIG_DIR both land in the spawn env
+	// before exec'ing the wrapper. baseCommand here is the per-session
+	// Command field itself (a distinct axis from GetClaudeCommandForInstance,
+	// which never sees an instance-level custom command — see its doc
+	// comment), so the F3 custom-command gate does not apply: pass false.
+	return i.buildEnvSourceCommand() + i.buildBashExportPrefix(false) + baseCommand
 }
 
 // buildBashExportPrefix builds the export prefix used in bash -c commands.
@@ -1858,17 +1839,9 @@ func (i *Instance) buildCopilotCommand(baseCommand string) string {
 // session's own custom command (launch -c, a gateway wrapper) in place of the
 // configured Claude command: a Command other than "claude" that is not a
 // fork's baked command (buildClaudeResumeCommand). The restart token asks it
-// too: such a command may pick a config dir the hooks are not in. A plain
-// wrapper argv is never a baked fork (that one starts with `cd ... &&`): a
-// selector it carries, or one after its "--", is its own.
+// too: such a command may pick a config dir the hooks are not in.
 func (i *Instance) resumeRunsCustomCommand() bool {
-	if i.Command == "" || i.Command == "claude" {
-		return false
-	}
-	if words, _, ok := plainWrapperArgv(i.Command); ok && words[0] != "claude" {
-		return true
-	}
-	return !persistedClaudeSessionCommand(i.Command)
+	return i.Command != "" && i.Command != "claude" && !persistedClaudeSessionCommand(i.Command)
 }
 
 // persistedClaudeSessionCommand reports a fork's baked first-start command, or
@@ -1877,62 +1850,6 @@ func (i *Instance) resumeRunsCustomCommand() bool {
 func persistedClaudeSessionCommand(command string) bool {
 	return command != "" && command != "claude" &&
 		(commandHasToken(command, "--fork-session") || commandHasToken(command, "--session-id"))
-}
-
-// wrapperOwnsConversation reports whether a plain wrapper argv names its own
-// conversation: one of these exact whole tokens among the wrapper's own
-// arguments, before the first "--". Nothing else counts: no prefixes, no
-// attached short values (-r<id>), no option groups, no names. A wrapper that
-// owns its conversation runs exactly as written on restart.
-func wrapperOwnsConversation(words []string) bool {
-	for _, word := range words[1:] {
-		switch {
-		case word == "--":
-			return false
-		case word == "--resume", word == "-r", word == "--continue", word == "-c",
-			word == "--session-id", word == "--fork-session",
-			strings.HasPrefix(word, "--resume="), strings.HasPrefix(word, "--session-id="):
-			return true
-		}
-	}
-	return false
-}
-
-// shellInterpreters run their own command language (sh -c, bash -c): their
-// arguments are not a Claude wrapper's argv.
-var shellInterpreters = map[string]bool{
-	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true,
-	"mksh": true, "ash": true, "fish": true, "busybox": true,
-}
-
-// plainWrapperArgv splits command when it is a plain argv: one simple command
-// with no word the shell would expand (variables, command substitution,
-// globs, braces) that does not start a shell interpreter. Anything else is not
-// an argv agent-deck can reason about, and restarts in main's shape.
-func plainWrapperArgv(command string) (words, raw []string, ok bool) {
-	words, raw, ok = shellwords.SplitSimpleRaw(command)
-	if !ok || len(words) == 0 {
-		return nil, nil, false
-	}
-	for _, word := range raw {
-		if wrapperNeedsShell(word) {
-			return nil, nil, false
-		}
-	}
-	first := 0
-	for first < len(words) && isShellEnvAssignment(words[first]) {
-		first++
-	}
-	if first < len(words) && words[first] == "env" {
-		first++
-		for first < len(words) && (isShellEnvAssignment(words[first]) || strings.HasPrefix(words[first], "-")) {
-			first++
-		}
-	}
-	if first == len(words) || shellInterpreters[filepath.Base(words[first])] {
-		return nil, nil, false
-	}
-	return words, raw, true
 }
 
 // buildClaudeResumeCommand builds the claude resume command with proper config options
@@ -1975,49 +1892,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// finding, one path over.
 	claudeCmd := GetClaudeCommandForInstance(i)
 	customCommand := i.resumeRunsCustomCommand()
-	// ownArgs: a custom command that ran as written at its first start runs
-	// as written on restart too. agent-deck adds only its conversation
-	// selector, never the configured launch options (permission mode, model,
-	// ...). A plain argv that names its own conversation (verbatim) gets
-	// nothing at all: the wrapper owns continuity.
-	ownArgs, verbatim := false, false
-	var head, tail []string // a plain argv split where the selector goes
 	if customCommand {
-		claudeCmd = i.claudeLaunchWrapper(i.Command)
-		if claudeCmd == "" {
-			// Not a bare wrapper: it got no launch options at its first start.
-			claudeCmd, ownArgs = i.Command, true
-			if words, raw, ok := plainWrapperArgv(i.Command); ok {
-				verbatim = wrapperOwnsConversation(words)
-				at := slices.Index(words, "--")
-				if at < 0 {
-					at = len(words)
-				}
-				head, tail = slices.Clone(raw[:at]), raw[at:]
-				// Anchor a relative wrapper path as a bare wrapper is, so a
-				// moved conversation still finds it after a cd.
-				if bound := i.claudeLaunchWrapper(raw[0]); bound != "" {
-					head[0] = bound
-				}
+		claudeCmd = i.Command
+		if wrapper := i.claudeLaunchWrapper(i.Command); wrapper != "" {
+			claudeCmd = wrapper
+			if wrapper != i.Command && !i.identityRunsElsewhere() {
+				i.Command = wrapper
 			}
-		} else if claudeCmd != i.Command && !i.identityRunsElsewhere() {
-			i.Command = claudeCmd
-		}
-	}
-	// invoke is the command that starts Claude with flag and id as its
-	// conversation selector.
-	invoke := func(flag, id string, opts *ClaudeOptions) string {
-		switch {
-		case ownArgs && head != nil:
-			// Before the first "--": after it the wrapper reads operands.
-			words := append(append(slices.Clone(head), flag, shellescape.Quote(id)), tail...)
-			return strings.Join(words, " ")
-		case ownArgs:
-			// Not a plain argv (sh -c, a list, $VAR): main's shape, the
-			// selector appended to the command as written.
-			return i.Command + " " + flag + " " + shellescape.Quote(id)
-		default:
-			return claudeCmd + " " + flag + " " + shellescape.Quote(id) + i.buildClaudeExtraFlags(opts)
 		}
 	}
 
@@ -2062,6 +1943,7 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		refused := i.ClaudeSessionID
 		i.logResumeRefusal(refused, decision.Reason)
 		fresh := i.replaceRefusedClaudeSessionID()
+		extraFlags := i.buildClaudeExtraFlags(opts)
 		// `fresh` is minted here so it is trusted, but `refused` and the path
 		// are session-supplied; sanitize both (CodeQL go/log-injection).
 		sessionLog.Info("resume: id="+fresh+" reason=identity_guard_fresh_session",
@@ -2070,20 +1952,9 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.String("refused_session_id", logging.SanitizeValue(refused)),
 			slog.String("path", logging.SanitizeValue(i.ProjectPath)),
 			slog.String("reason", "identity_guard_fresh_session"))
-		if verbatim {
-			return envPrefix + bashExportPrefix + i.Command
-		}
 		i.launchesFresh.Store(freshStartObservable(claudeCmd))
-		return envPrefix + bashExportPrefix + invoke("--session-id", fresh, opts)
-	}
-
-	// The wrapper names its own conversation: run it exactly as written,
-	// never with a competing selector (docs/guide/tools.md).
-	if verbatim {
-		sessionLog.Info("resume: reason=wrapper_explicit_selector",
-			slog.String("instance_id", logging.SanitizeValue(i.ID)),
-			slog.String("reason", "wrapper_explicit_selector"))
-		return envPrefix + bashExportPrefix + i.Command
+		return fmt.Sprintf("%s%s%s --session-id %s%s",
+			envPrefix, bashExportPrefix, claudeCmd, fresh, extraFlags)
 	}
 
 	// #1815 / CodeQL go/log-injection: i.ClaudeSessionID, i.ID and
@@ -2163,6 +2034,8 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// plugin channel subscriptions. Without this, any flag added to
 	// buildClaudeExtraFlags silently disappears on session restart — the
 	// phase-5 loopback regression (TestResumeCommandAppendsChannels).
+	extraFlags := i.buildClaudeExtraFlags(opts)
+
 	// CLAUDE_SESSION_ID is propagated via host-side SetEnvironment (SyncSessionIDsToTmux)
 	// after the tmux session is restarted. No inline tmux set-environment in the shell string
 	// (which silently fails inside Docker sandbox containers).
@@ -2185,13 +2058,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
 		}
-		return fmt.Sprintf("%s%s%sexec %s",
-			envPrefix, bashExportPrefix, resumeNotice, invoke("--resume", i.ClaudeSessionID, opts))
+		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",
+			envPrefix, bashExportPrefix, resumeNotice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	if moved.Dir != "" {
 		// `claude --resume` reads the project dir of its own cwd (#3326).
-		return fmt.Sprintf("%s%scd %s && exec %s",
-			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), invoke("--resume", i.ClaudeSessionID, opts))
+		return fmt.Sprintf("%s%scd %s && exec %s --resume %s%s",
+			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 	}
 	// Session was never interacted with - use --session-id to create fresh session.
 	i.launchesFresh.Store(freshStartObservable(claudeCmd))
@@ -2202,6 +2075,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		notice = fmt.Sprintf("printf '%%s\\n' %s >&2; ",
 			shellescape.Quote("agent-deck: starting a new conversation: "+moved.Notice))
 	}
-	return fmt.Sprintf("%s%s%sexec %s",
-		envPrefix, bashExportPrefix, notice, invoke("--session-id", i.ClaudeSessionID, opts))
+	return fmt.Sprintf("%s%s%sexec %s --session-id %s%s",
+		envPrefix, bashExportPrefix, notice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
 }
