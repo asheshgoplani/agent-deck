@@ -4,12 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/asheshgoplani/agent-deck/internal/shellwords"
 )
 
 func TestClaudeLaunchWrapper(t *testing.T) {
@@ -161,73 +162,6 @@ func TestClaudeLaunchWrapperOperators(t *testing.T) {
 	}
 }
 
-func TestClaudeLaunchWrapperExplicitSelector(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv")
-	wrapper := filepath.Join(dir, "wrap-claude")
-	writeRecordingWrapper(t, wrapper, record)
-	const id = "aaaabbbb-cccc-4000-8000-111122223333"
-	for _, flag := range []string{"--session-id", "--resume", "-r"} {
-		t.Run(flag, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" --gateway 'team A' "+flag+" "+id
-			if flag == "-r" {
-				// Start adopts only the long forms; a restart sees the bound id.
-				inst.ClaudeSessionID = id
-				inst.markClaudeSessionIDVerified()
-			}
-			// Start adopts valid explicit selectors before it chooses a builder.
-			if flag != "-r" {
-				inst.ensureClaudeSessionIDFromDisk()
-			}
-			require.Equal(t, id, inst.ClaudeSessionID)
-			cmd := inst.buildClaudeResumeCommand()
-			require.Contains(t, cmd, wrapper)
-			out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
-			require.NoError(t, err, "%s", out)
-			argv, err := os.ReadFile(record)
-			require.NoError(t, err)
-			require.Equal(t, "--gateway\nteam A\n"+flag+"\n"+id+"\n", string(argv))
-			inst.markClaudeSessionIDFromDiskScan(id)
-			require.NotContains(t, inst.buildClaudeResumeCommand(), id, "unverified selectors must still be refused")
-		})
-	}
-}
-
-// A selector that already names this conversation (or a conversation by name)
-// is the wrapper's own: a restart runs the wrapper as written and never
-// appends a second, competing conversation selector.
-func TestClaudeLaunchWrapperRestartSelector(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv")
-	wrapper := filepath.Join(dir, "wrap-claude")
-	writeRecordingWrapper(t, wrapper, record)
-	const id = "aaaabbbb-cccc-4000-8000-111122223333"
-	for _, selector := range []string{"-r " + id, "-r" + id} {
-		t.Run(selector, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" --gateway A "+selector
-			inst.ClaudeSessionID = id
-			inst.markClaudeSessionIDVerified()
-			cmd := inst.buildClaudeResumeCommand()
-			require.True(t, strings.HasSuffix(cmd, inst.Command), "%s", cmd)
-			if err := os.Remove(record); err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
-			out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
-			require.NoError(t, err, "%s", out)
-			argv, err := os.ReadFile(record)
-			require.NoError(t, err)
-			require.Equal(t, "--gateway\nA\n"+strings.ReplaceAll(selector, " ", "\n")+"\n", string(argv))
-			// An unverified id is still refused, never resumed through the wrapper.
-			inst.markClaudeSessionIDFromDiskScan(id)
-			require.NotContains(t, inst.buildClaudeResumeCommand(), inst.Command)
-		})
-	}
-}
-
 // A relative wrapper is resolved by the OS: `..` after a directory symlink
 // leaves the symlink's target, it is not folded away lexically first.
 func TestClaudeLaunchWrapperSymlinkParent(t *testing.T) {
@@ -318,64 +252,249 @@ func runRecorded(t *testing.T, cmd, record string) []string {
 	return readArgv(t, record)
 }
 
-// requireResumes checks argv is prefix, then exactly one selector naming id.
-func requireResumes(t *testing.T, argv, prefix []string, id string) {
+// requireSelector checks argv is before, one selector naming id, then after.
+func requireSelector(t *testing.T, argv, before []string, id string, after []string) {
 	t.Helper()
-	require.GreaterOrEqual(t, len(argv), len(prefix)+2, "%q", argv)
-	require.Equal(t, prefix, argv[:len(prefix)], "%q", argv)
-	require.Contains(t, []string{"--resume", "--session-id"}, argv[len(prefix)], "%q", argv)
-	require.Equal(t, id, argv[len(prefix)+1], "%q", argv)
-	for _, arg := range argv[len(prefix)+2:] {
-		require.NotContains(t, []string{"--resume", "--session-id", "-r", "-c", "--continue", "--fork-session", "--name"}, arg, "%q", argv)
+	require.Len(t, argv, len(before)+2+len(after), "%q", argv)
+	want := append(append(append([]string{}, before...), argv[len(before)], id), after...)
+	require.Contains(t, []string{"--resume", "--session-id"}, argv[len(before)], "%q", argv)
+	require.Equal(t, want, argv)
+}
+
+const (
+	wrapperDangerous = "--dangerously-skip-permissions"
+	wrapperOwnID     = "aaaabbbb-cccc-4000-8000-444455556666"
+	wrapperOtherID   = "aaaabbbb-cccc-4000-8000-111122223333"
+)
+
+// newRecordedWrapperSession is a session whose custom command is wrapper plus
+// args, with managed launch options a restart must never add to it.
+func newRecordedWrapperSession(t *testing.T, args string) (inst *Instance, wrapper, record string) {
+	t.Helper()
+	withIsolatedHomeAndConfig(t, "")
+	dir := t.TempDir()
+	record = filepath.Join(dir, "argv")
+	wrapper = filepath.Join(dir, "wrap-claude")
+	writeRecordingWrapper(t, wrapper, record)
+	inst = NewInstance("worker", dir)
+	inst.Tool, inst.Command = "claude", strings.TrimSpace(wrapper+" "+args)
+	require.NoError(t, inst.SetClaudeOptions(&ClaudeOptions{Model: "managed-model", SkipPermissions: true}))
+	return inst, wrapper, record
+}
+
+func requireNoLaunchOptions(t *testing.T, cmd string, argv []string) {
+	t.Helper()
+	require.NotContains(t, cmd, wrapperDangerous)
+	require.NotContains(t, argv, wrapperDangerous, "%q", argv)
+	require.NotContains(t, argv, "managed-model", "%q", argv)
+}
+
+// restartStates sets the three states a restart can find the conversation in.
+var restartStates = map[string]func(inst *Instance){
+	"verified": func(inst *Instance) {
+		inst.ClaudeSessionID = wrapperOwnID
+		inst.markClaudeSessionIDVerified()
+	},
+	"refused": func(inst *Instance) { inst.markClaudeSessionIDFromDiskScan(wrapperOwnID) },
+	"empty":   func(inst *Instance) {},
+}
+
+// A wrapper whose own top-level arguments (before "--") hold an exact
+// conversation token owns its continuity: every restart runs it exactly as
+// written, with nothing added, replaced, moved or removed.
+func TestClaudeLaunchWrapperOwnSelectorRunsVerbatim(t *testing.T) {
+	for _, args := range []string{
+		"--gateway A --resume " + wrapperOtherID,
+		"--gateway A --resume=" + wrapperOtherID,
+		"--gateway A -r " + wrapperOtherID,
+		"--gateway A --session-id " + wrapperOtherID,
+		"--gateway A --session-id=" + wrapperOtherID,
+		"--gateway A --session-id " + wrapperOwnID,
+		"--gateway A -c",
+		"--gateway A --continue --verbose",
+		"--gateway A -r",
+		"--gateway A --resume " + wrapperOtherID + " --fork-session",
+		// Codex rereview4 #2: an early --fork-session moved the replacement
+		// ahead of the wrapper's own options.
+		"--fork-session --gateway B --resume 'Parent work'",
+		"--gateway A --resume parent-work -- 'initial prompt'",
+	} {
+		for state, set := range restartStates {
+			t.Run(state+"/"+args, func(t *testing.T) {
+				inst, _, record := newRecordedWrapperSession(t, args)
+				want, ok := shellwords.SplitSimple(args)
+				require.True(t, ok)
+				set(inst)
+				cmd := inst.buildClaudeResumeCommand()
+				require.True(t, strings.HasSuffix(cmd, inst.Command), "%s", cmd)
+				argv := runRecorded(t, cmd, record)
+				require.Equal(t, want, argv, "the wrapper must run exactly as written")
+				requireNoLaunchOptions(t, cmd, argv)
+			})
+		}
 	}
 }
 
-// A relative wrapper with a stale selector is anchored at the session folder,
-// so the restart runs it even after a cd (a conversation moved to a worktree).
-func TestClaudeLaunchWrapperSelectorDriftRelative(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir, elsewhere := t.TempDir(), t.TempDir()
-	record := filepath.Join(dir, "argv")
-	writeRecordingWrapper(t, filepath.Join(dir, "wrap-claude"), record)
-	const old = "aaaabbbb-cccc-4000-8000-111122223333"
-	const current = "aaaabbbb-cccc-4000-8000-444455556666"
-	inst := NewInstance("worker", dir)
-	inst.Tool, inst.Command = "claude", "./wrap-claude --resume "+old
-	inst.ClaudeSessionID = current
-	inst.markClaudeSessionIDVerified()
-	cmd := inst.buildClaudeResumeCommand()
-	require.Equal(t, "./wrap-claude --resume "+old, inst.Command, "the stored command is unchanged")
-	run := exec.Command("bash", "-c", "cd "+shellQuote(elsewhere)+" && "+cmd)
-	out, err := run.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	requireResumes(t, readArgv(t, record), []string{}, current)
+// Only exact whole tokens are conversation selectors. A wrapper option that
+// merely starts like one is the wrapper's own and is never dropped or
+// replaced (Codex rereview4 #1: `-read-only` was read as `-r ead-only` and
+// replaced by the session id, removing a restriction on restart).
+func TestClaudeLaunchWrapperSelectorLookalikesKeepArgs(t *testing.T) {
+	for _, args := range []string{
+		"-read-only",
+		"--gateway A -read-only",
+		"-rc",
+		"-r" + wrapperOtherID,
+		"-cx",
+		"--resume-later",
+		"--continued",
+		"--session-idx",
+		"--fork-sessions",
+		"--no-resume",
+	} {
+		t.Run(args, func(t *testing.T) {
+			inst, _, record := newRecordedWrapperSession(t, args)
+			want, ok := shellwords.SplitSimple(args)
+			require.True(t, ok)
+			first := runRecorded(t, inst.buildClaudeCommand(inst.Command), record)
+			require.Equal(t, want, first, "first start runs the command as written")
+
+			restartStates["verified"](inst)
+			cmd := inst.buildClaudeResumeCommand()
+			argv := runRecorded(t, cmd, record)
+			requireSelector(t, argv, want, wrapperOwnID, nil)
+			requireNoLaunchOptions(t, cmd, argv)
+
+			// A refused id: a fresh conversation, same wrapper, same args.
+			inst.markClaudeSessionIDFromDiskScan(wrapperOwnID)
+			cmd = inst.buildClaudeResumeCommand()
+			argv = runRecorded(t, cmd, record)
+			require.NotEqual(t, wrapperOwnID, inst.ClaudeSessionID)
+			requireSelector(t, argv, want, inst.ClaudeSessionID, nil)
+			requireNoLaunchOptions(t, cmd, argv)
+		})
+	}
 }
 
-// A wrapper's --fork-session belongs to its first start. Once the session owns
-// the child conversation, restarts resume that child through the wrapper.
-func TestClaudeLaunchWrapperForkSelectorIsOneShot(t *testing.T) {
+// Without its own selector a wrapper gets `--resume <own id>` (or
+// --session-id for a conversation with no data yet) immediately before the
+// first "--", or at the end. A selector-like operand after "--" is the
+// wrapper's own text (Codex rereview4 #3: `-- --fork-session` was classified
+// as a baked fork and the wrapper was replaced by the managed command).
+func TestClaudeLaunchWrapperSelectorBeforeEndOfOptions(t *testing.T) {
+	for _, tc := range []struct {
+		args          string
+		before, after []string
+	}{
+		{"--gateway A", []string{"--gateway", "A"}, nil},
+		{"--gateway A -- 'initial prompt'", []string{"--gateway", "A"}, []string{"--", "initial prompt"}},
+		{"--gateway A -- -c", []string{"--gateway", "A"}, []string{"--", "-c"}},
+		{"-- --fork-session", nil, []string{"--", "--fork-session"}},
+		{"--gateway A -- --session-id " + wrapperOtherID, []string{"--gateway", "A"}, []string{"--", "--session-id", wrapperOtherID}},
+		{"--gateway A -- --resume x -- y", []string{"--gateway", "A"}, []string{"--", "--resume", "x", "--", "y"}},
+	} {
+		t.Run(tc.args, func(t *testing.T) {
+			inst, _, record := newRecordedWrapperSession(t, tc.args)
+			restartStates["verified"](inst)
+			cmd := inst.buildClaudeResumeCommand()
+			argv := runRecorded(t, cmd, record)
+			requireSelector(t, argv, tc.before, wrapperOwnID, tc.after)
+			requireNoLaunchOptions(t, cmd, argv)
+		})
+	}
+}
+
+// A leading env and assignments are part of a plain argv.
+func TestClaudeLaunchWrapperEnvPrefixRestart(t *testing.T) {
 	withIsolatedHomeAndConfig(t, "")
 	dir := t.TempDir()
 	record := filepath.Join(dir, "argv")
 	wrapper := filepath.Join(dir, "wrap-claude")
 	writeRecordingWrapper(t, wrapper, record)
-	const parent = "aaaabbbb-cccc-4000-8000-111122223333"
-	const child = "aaaabbbb-cccc-4000-8000-444455556666"
-	for _, selector := range []string{
-		"--resume " + parent + " --fork-session",
-		"--fork-session -r " + parent,
-		"--session-id " + child + " --resume " + parent + " --fork-session",
+	inst := NewInstance("worker", dir)
+	inst.Tool, inst.Command = "claude", "env FOO=1 "+wrapper+" --gateway A -- 'p q'"
+	require.NoError(t, inst.SetClaudeOptions(&ClaudeOptions{Model: "managed-model", SkipPermissions: true}))
+	restartStates["verified"](inst)
+	cmd := inst.buildClaudeResumeCommand()
+	argv := runRecorded(t, cmd, record)
+	requireSelector(t, argv, []string{"--gateway", "A"}, wrapperOwnID, []string{"--", "p q"})
+	requireNoLaunchOptions(t, cmd, argv)
+}
+
+// A command that is not a plain argv (sh -c, bash -c) restarts in main's
+// shape: the command as written with the selector appended. Its words are
+// never scanned for selectors (Claude rereview4: bash's own -c was read as
+// --continue and replaced, so `bash --session-id ...` failed to start).
+func TestClaudeLaunchWrapperShellCommandRestarts(t *testing.T) {
+	for _, tc := range []struct {
+		name, form string
+		forwards   bool // "$@" passes the appended selector to the wrapper
+	}{
+		{"bash-forward", `bash -c '%s --gateway A "$@"' wrap`, true},
+		{"sh-forward", `sh -c '%s --gateway A "$@"' wrap`, true},
+		{"doc-remote-control", `bash -c 'exec %s remote-control --name X'`, false},
 	} {
-		t.Run(selector, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" --gateway A "+selector
-			inst.ClaudeSessionID = child
-			inst.markClaudeSessionIDVerified()
-			cmd := inst.buildClaudeResumeCommand()
-			require.NotContains(t, cmd, "--fork-session")
-			require.NotContains(t, cmd, parent)
-			requireResumes(t, runRecorded(t, cmd, record), []string{"--gateway", "A"}, child)
-		})
+		for state, set := range restartStates {
+			t.Run(tc.name+"/"+state, func(t *testing.T) {
+				withIsolatedHomeAndConfig(t, "")
+				dir := t.TempDir()
+				record := filepath.Join(dir, "argv")
+				wrapper := filepath.Join(dir, "wrap-claude")
+				writeRecordingWrapper(t, wrapper, record)
+				inst := NewInstance("worker", dir)
+				inst.Tool = "claude"
+				inst.Command = strings.Replace(tc.form, "%s", wrapper, 1)
+				require.NoError(t, inst.SetClaudeOptions(&ClaudeOptions{Model: "managed-model", SkipPermissions: true}))
+				set(inst)
+				cmd := inst.buildClaudeResumeCommand()
+				require.Contains(t, cmd, inst.Command+" --")
+				out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+				require.NoError(t, err, "restart must start: %s", out)
+				argv := readArgv(t, record)
+				requireNoLaunchOptions(t, cmd, argv)
+				if tc.forwards {
+					requireSelector(t, argv, []string{"--gateway", "A"}, inst.ClaudeSessionID, nil)
+				} else {
+					require.Equal(t, []string{"remote-control", "--name", "X"}, argv)
+				}
+			})
+		}
+	}
+}
+
+func TestWrapperOwnsConversation(t *testing.T) {
+	for args, want := range map[string]bool{
+		"w --resume x": true, "w --resume=x": true, "w -r": true, "w -r x": true,
+		"w --continue": true, "w -c": true, "w --session-id x": true,
+		"w --session-id=x": true, "w --fork-session": true,
+		"w -read-only": false, "w -rx": false, "w -cr": false, "w --resumex": false,
+		"w --continue=x": false, "w --fork-session=x": false, "w": false,
+		"w -- --resume x": false, "w --gateway A -- -c": false,
+	} {
+		words, ok := shellwords.SplitSimple(args)
+		require.True(t, ok)
+		require.Equal(t, want, wrapperOwnsConversation(words), args)
+	}
+}
+
+func TestPlainWrapperArgv(t *testing.T) {
+	for command, want := range map[string]bool{
+		"wrap --gateway A":             true,
+		"FOO=1 wrap -- 'p q'":          true,
+		"env -i FOO=1 wrap":            true,
+		"~/bin/wrap -r":                true,
+		"bash -c 'claude'":             false,
+		"/bin/sh -c 'claude \"$@\"' x": false,
+		"env FOO=1 zsh -c claude":      false,
+		"wrap $FLAGS":                  false,
+		"wrap *.md":                    false,
+		"wrap{,-b}":                    false,
+		"wrap | tee log":               false,
+		"wrap; date":                   false,
+		"FOO=1":                        false,
+	} {
+		_, _, ok := plainWrapperArgv(command)
+		require.Equal(t, want, ok, command)
 	}
 }
 
@@ -407,170 +526,6 @@ func TestClaudeLaunchWrapperShellExpansion(t *testing.T) {
 			argv := runRecorded(t, inst.buildClaudeResumeCommand(), record)
 			require.Contains(t, argv, id)
 			require.Equal(t, command, inst.Command)
-		})
-	}
-}
-
-// When a wrapper's explicit id no longer names the session's verified
-// conversation, the restart keeps the wrapper and replaces only its selector.
-func TestClaudeLaunchWrapperSelectorDrift(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv")
-	wrapper := filepath.Join(dir, "wrap-claude")
-	writeRecordingWrapper(t, wrapper, record)
-	const old = "aaaabbbb-cccc-4000-8000-111122223333"
-	const current = "aaaabbbb-cccc-4000-8000-444455556666"
-	for _, selector := range []string{"--resume " + old, "--resume=" + old, "-r " + old, "-r" + old, "--session-id " + old} {
-		t.Run(selector, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" --gateway 'team A' "+selector+" --verbose"
-			inst.ClaudeSessionID = current
-			inst.markClaudeSessionIDVerified()
-			cmd := inst.buildClaudeResumeCommand()
-			require.Contains(t, cmd, wrapper, "the wrapper must still run")
-			require.NotContains(t, cmd, old)
-			argv := runRecorded(t, cmd, record)
-			// The selector is replaced where it stood.
-			requireResumes(t, argv, []string{"--gateway", "team A"}, current)
-			require.Equal(t, "--verbose", argv[len(argv)-1], "%q", argv)
-			// An unverified id is still refused: a fresh conversation, same wrapper.
-			inst.markClaudeSessionIDFromDiskScan(current)
-			cmd = inst.buildClaudeResumeCommand()
-			require.Contains(t, cmd, wrapper)
-			require.NotContains(t, cmd, old)
-			require.NotContains(t, cmd, current)
-		})
-	}
-}
-
-// -c, --continue and the bare picker pick "the latest conversation in this
-// folder", which can be another session's. Once the session owns a verified
-// conversation, a restart resumes that one through the wrapper instead.
-func TestClaudeLaunchWrapperContinueResumesOwnID(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv")
-	wrapper := filepath.Join(dir, "wrap-claude")
-	writeRecordingWrapper(t, wrapper, record)
-	const id = "aaaabbbb-cccc-4000-8000-111122223333"
-	for _, selector := range []string{"-c", "--continue", "-r", "--resume", "-c --verbose"} {
-		t.Run(selector, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" --gateway A "+selector
-			inst.ClaudeSessionID = id
-			inst.markClaudeSessionIDVerified()
-			requireResumes(t, runRecorded(t, inst.buildClaudeResumeCommand(), record), []string{"--gateway", "A"}, id)
-		})
-	}
-}
-
-// A custom wrapper that ran as written at its first start keeps every one of
-// its arguments on restart: agent-deck supplies only the conversation
-// selector, never the configured launch options. In particular a wrapper
-// started without the permission bypass never gains it on restart.
-func TestClaudeLaunchWrapperRestartAddsNoLaunchOptions(t *testing.T) {
-	const dangerous = "--dangerously-skip-permissions"
-	const id = "aaaabbbb-cccc-4000-8000-444455556666"
-	const old = "aaaabbbb-cccc-4000-8000-111122223333"
-	for _, args := range []string{
-		"--gateway A -c",
-		"--gateway A --resume " + old,
-		"--gateway A --resume " + old + " --fork-session",
-		"--gateway A",
-		"--gateway A -- 'initial prompt'",
-	} {
-		t.Run(args, func(t *testing.T) {
-			withIsolatedHomeAndConfig(t, "")
-			dir := t.TempDir()
-			record := filepath.Join(dir, "argv")
-			wrapper := filepath.Join(dir, "wrap-claude")
-			writeRecordingWrapper(t, wrapper, record)
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" "+args
-			require.NoError(t, inst.SetClaudeOptions(&ClaudeOptions{Model: "managed-model", SkipPermissions: true}))
-			start := runRecorded(t, inst.buildClaudeCommand(inst.Command), record)
-			require.NotContains(t, start, dangerous)
-			require.NotContains(t, start, "managed-model")
-
-			inst.ClaudeSessionID = id
-			inst.markClaudeSessionIDVerified()
-			cmd := inst.buildClaudeResumeCommand()
-			require.NotContains(t, cmd, dangerous)
-			argv := runRecorded(t, cmd, record)
-			require.NotContains(t, argv, dangerous, "%q", argv)
-			require.NotContains(t, argv, "managed-model", "%q", argv)
-			require.Contains(t, argv, id, "%q", argv)
-
-			// A refused id starts a fresh conversation: same rule.
-			inst.markClaudeSessionIDFromDiskScan(id)
-			cmd = inst.buildClaudeResumeCommand()
-			require.NotContains(t, cmd, dangerous)
-			argv = runRecorded(t, cmd, record)
-			require.NotContains(t, argv, dangerous, "%q", argv)
-			require.NotContains(t, argv, "managed-model", "%q", argv)
-		})
-	}
-}
-
-// The replacement selector goes where the wrapper's own stood, or before
-// "--": after it Claude reads every word as prompt text.
-func TestClaudeLaunchWrapperSelectorBeforeEndOfOptions(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv")
-	wrapper := filepath.Join(dir, "wrap-claude")
-	writeRecordingWrapper(t, wrapper, record)
-	const id = "aaaabbbb-cccc-4000-8000-444455556666"
-	const old = "aaaabbbb-cccc-4000-8000-111122223333"
-	for _, args := range []string{
-		"--gateway A -c -- 'initial prompt'",
-		"--gateway A --resume " + old + " -- 'initial prompt'",
-		"--gateway A -- 'initial prompt'",
-		"--gateway A -- -c",
-	} {
-		t.Run(args, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" "+args
-			inst.ClaudeSessionID = id
-			inst.markClaudeSessionIDVerified()
-			argv := runRecorded(t, inst.buildClaudeResumeCommand(), record)
-			boundary := slices.Index(argv, "--")
-			require.Positive(t, boundary, "%q", argv)
-			requireResumes(t, argv[:boundary], []string{"--gateway", "A"}, id)
-			_, operand, _ := strings.Cut(args, " -- ")
-			want := []string{"initial prompt"}
-			if operand == "-c" {
-				want = []string{"-c"}
-			}
-			require.Equal(t, want, argv[boundary+1:], "%q", argv)
-		})
-	}
-}
-
-// A conversation named instead of numbered is a selector like an id: a fork
-// by name is made once, and a restart resumes the session's own conversation.
-func TestClaudeLaunchWrapperNamedSelectorResumesOwnID(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	dir := t.TempDir()
-	record := filepath.Join(dir, "argv")
-	wrapper := filepath.Join(dir, "wrap-claude")
-	writeRecordingWrapper(t, wrapper, record)
-	const id = "aaaabbbb-cccc-4000-8000-444455556666"
-	for _, selector := range []string{
-		"--resume 'Parent work' --fork-session",
-		"--fork-session -r parent-work",
-		"--resume=parent-work --fork-session",
-		"-r some-name",
-	} {
-		t.Run(selector, func(t *testing.T) {
-			inst := NewInstance("worker", dir)
-			inst.Tool, inst.Command = "claude", wrapper+" --gateway A "+selector
-			inst.ClaudeSessionID = id
-			inst.markClaudeSessionIDVerified()
-			argv := runRecorded(t, inst.buildClaudeResumeCommand(), record)
-			require.NotContains(t, argv, "--fork-session", "%q", argv)
-			requireResumes(t, argv, []string{"--gateway", "A"}, id)
 		})
 	}
 }

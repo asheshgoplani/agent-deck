@@ -122,22 +122,35 @@ expand in another way, such as `$WRAPDIR/wrap-claude`, runs exactly as written
 and is not stored as a path. Sandboxed forks, from the CLI or the TUI, do not
 inherit a host executable.
 
-A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
+A wrapper invocation with arguments, such as `-c 'wrap-claude --gateway A'`,
 runs as a custom command. It keeps all of its arguments exactly as written,
 on restart too: Agent Deck never adds its launch options (permission mode,
-model, effort, name, identity) to it. Supply its options yourself. On restart
-Agent Deck only supplies the conversation. If the arguments select one
-(`--session-id`, `--resume`, `-r`, `-c`, `--continue` or `--fork-session`),
-once the session has its own verified conversation the restart replaces that
-selector, in its place, with the session's own conversation: a
-`--fork-session` fork is made once (by ID or by name), a stale ID or a name is
-replaced, and `-c`, `--continue` or a bare `-r` no longer pick the latest
-conversation in the folder, which could be another session's. A selector that
-already names the session's own ID runs as written. Without a selector, the
-restart adds `--resume` with the session's own conversation before any `--`.
-A brace expansion such as `wrap-claude{,-beta}` is left to the shell. To get
-Agent Deck's launch options as well, put the gateway settings in the wrapper
-script and pass only its executable to `-c`.
+model, effort, name, identity) to it. Supply its options yourself.
+
+On restart Agent Deck reads only the wrapper's own arguments before the first
+`--`, and only these exact whole words: `--resume`, `--resume=<x>`, `-r`,
+`--continue`, `-c`, `--session-id`, `--session-id=<x>` and `--fork-session`.
+Nothing else counts: not `-read-only`, not an attached `-r<id>`, not a name.
+
+- **With one of those words, the wrapper owns the conversation.** Every
+  restart runs the command exactly as written. Agent Deck adds, removes and
+  reorders nothing, so a `--fork-session` forks again and `-c` picks the
+  latest conversation in the folder. If you want a restart to come back to
+  the session's own conversation, leave the selector out.
+- **Without one,** the restart inserts `--resume <the session's own verified
+  conversation>` immediately before the first `--`, or at the end when there
+  is none. A conversation with no data yet gets `--session-id` instead.
+  Everything after `--` is the wrapper's own text, even if it looks like a
+  selector.
+- **A command that is not a plain argument list** (`sh -c '...'`,
+  `bash -c '...'`, pipes or lists, `$VAR`, globs, braces such as
+  `wrap-claude{,-beta}`) is never inspected. A restart runs it as written with
+  the selector appended at the end, as earlier releases did, still without
+  the launch options. A `bash -c '... "$@"' name` command passes the selector
+  on to its program.
+
+To get Agent Deck's launch options as well, put the gateway settings in the
+wrapper script and pass only its executable to `-c`.
 
 ### Vendor terms and logins
 

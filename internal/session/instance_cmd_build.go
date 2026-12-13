@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -1857,9 +1858,17 @@ func (i *Instance) buildCopilotCommand(baseCommand string) string {
 // session's own custom command (launch -c, a gateway wrapper) in place of the
 // configured Claude command: a Command other than "claude" that is not a
 // fork's baked command (buildClaudeResumeCommand). The restart token asks it
-// too: such a command may pick a config dir the hooks are not in.
+// too: such a command may pick a config dir the hooks are not in. A plain
+// wrapper argv is never a baked fork (that one starts with `cd ... &&`): a
+// selector it carries, or one after its "--", is its own.
 func (i *Instance) resumeRunsCustomCommand() bool {
-	return i.Command != "" && i.Command != "claude" && !persistedClaudeSessionCommand(i.Command)
+	if i.Command == "" || i.Command == "claude" {
+		return false
+	}
+	if words, _, ok := plainWrapperArgv(i.Command); ok && words[0] != "claude" {
+		return true
+	}
+	return !persistedClaudeSessionCommand(i.Command)
 }
 
 // persistedClaudeSessionCommand reports a fork's baked first-start command, or
@@ -1870,129 +1879,60 @@ func persistedClaudeSessionCommand(command string) bool {
 		(commandHasToken(command, "--fork-session") || commandHasToken(command, "--session-id"))
 }
 
-// claudeWrapperSelectors describes the conversation selectors a simple
-// wrapper invocation (a wrapper word and its arguments) carries. Only a simple
-// invocation qualifies, never a baked fork or a shell list.
-type claudeWrapperSelectors struct {
-	owned  bool   // any selector, --fork-session included
-	count  int    // selectors other than --fork-session
-	id     string // the bare UUID the only selector names (--session-id, --resume, -r)
-	parent string // the bare UUID a --resume/-r names: a fork's parent
-	fork   bool   // --fork-session: a one-time fork at the first start
-	// ok reports that every selector is understood; head and tail are then
-	// the invocation as written with every selector dropped, split where a
-	// replacement selector goes: at the first selector, or before "--" (or
-	// at the end) when there is none. A wrapper with a selector that is
-	// not understood keeps owning it.
-	ok         bool
-	head, tail []string
-}
-
-// with is the invocation as written with flag and id as its only
-// conversation selector. Every other argument keeps its place.
-func (s claudeWrapperSelectors) with(flag, id string) string {
-	words := append(append([]string{}, s.head...), flag, shellescape.Quote(id))
-	return strings.Join(append(words, s.tail...), " ")
-}
-
-// restartsVerbatim reports whether a restart that may resume current runs the
-// wrapper exactly as written: its selector already names current, or it is one
-// agent-deck cannot replace. Otherwise the restart replaces the selector with
-// current in place: a fork is made only once, a stale id or a name is
-// replaced, and -c/--continue/the bare picker would pick the latest
-// conversation in the folder, which can be another session's.
-func (s claudeWrapperSelectors) restartsVerbatim(current string) bool {
-	switch {
-	case !s.ok:
-		return true
-	case s.fork:
-		// Resuming the parent itself without the fork would write to it.
-		return s.parent != "" && s.parent == current
-	case s.count != 1:
-		return true
-	default:
-		return s.id != "" && s.id == current
-	}
-}
-
-func (i *Instance) claudeWrapperSelectors() claudeWrapperSelectors {
-	words, raw, ok := shellwords.SplitSimpleRaw(i.Command)
-	if !ok || len(words) < 2 || words[0] == "claude" || !claudeWrapperWord(i.Tool, words[0]) {
-		return claudeWrapperSelectors{}
-	}
-	sel := parseWrapperSelectors(words, raw)
-	if sel.owned && sel.ok {
-		// Anchor a plain wrapper path, as a bare wrapper is: a moved
-		// conversation resumes after a cd. The stored command is unchanged.
-		if bound := i.claudeLaunchWrapper(raw[0]); bound != "" {
-			sel.head[0] = bound
-		}
-	}
-	return sel
-}
-
-// parseWrapperSelectors reads the conversation selectors of a split simple
-// command. Options end at "--": what follows is the command's own operands.
-func parseWrapperSelectors(words, raw []string) claudeWrapperSelectors {
-	sel := claudeWrapperSelectors{ok: true}
-	kept := []string{raw[0]}
-	at := -1 // where in kept the replacement selector goes
-	var value string
-	var operands []string // "--" and what follows, as written
-	for n := 1; n < len(words); n++ {
-		arg := words[n]
-		if arg == "--" {
-			operands = raw[n:]
-			break
-		}
-		if !extraArgsSelectSession([]string{arg}) {
-			kept = append(kept, raw[n])
-			continue
-		}
-		sel.owned = true
-		if at < 0 {
-			at = len(kept)
-		}
-		if arg == "--fork-session" {
-			sel.fork = true
-			continue
-		}
-		sel.count++
-		value = ""
-		resume := true
-		flag, attached, hasValue := strings.Cut(arg, "=")
+// wrapperOwnsConversation reports whether a plain wrapper argv names its own
+// conversation: one of these exact whole tokens among the wrapper's own
+// arguments, before the first "--". Nothing else counts: no prefixes, no
+// attached short values (-r<id>), no option groups, no names. A wrapper that
+// owns its conversation runs exactly as written on restart.
+func wrapperOwnsConversation(words []string) bool {
+	for _, word := range words[1:] {
 		switch {
-		case (flag == "--session-id" || flag == "--resume") && hasValue:
-			value, resume = attached, flag == "--resume"
-		case arg == "--session-id" || arg == "--resume" || arg == "-r":
-			resume = arg != "--session-id"
-			if n+1 < len(words) && !strings.HasPrefix(words[n+1], "-") {
-				n++
-				value = words[n]
-			}
-		case strings.HasPrefix(arg, "-r") && !strings.Contains(arg, "="):
-			value = arg[len("-r"):] // -r<id>, as Claude's option parser accepts
-		case arg == "-c" || arg == "--continue":
-		default:
-			sel.ok = false
-		}
-		// A name is a selector like an id: once the session owns a verified
-		// conversation, a restart resumes that one instead.
-		if resume && uuidBareRegex.MatchString(value) {
-			sel.parent = value
+		case word == "--":
+			return false
+		case word == "--resume", word == "-r", word == "--continue", word == "-c",
+			word == "--session-id", word == "--fork-session",
+			strings.HasPrefix(word, "--resume="), strings.HasPrefix(word, "--session-id="):
+			return true
 		}
 	}
-	if sel.count == 1 && uuidBareRegex.MatchString(value) {
-		sel.id = value
+	return false
+}
+
+// shellInterpreters run their own command language (sh -c, bash -c): their
+// arguments are not a Claude wrapper's argv.
+var shellInterpreters = map[string]bool{
+	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true,
+	"mksh": true, "ash": true, "fish": true, "busybox": true,
+}
+
+// plainWrapperArgv splits command when it is a plain argv: one simple command
+// with no word the shell would expand (variables, command substitution,
+// globs, braces) that does not start a shell interpreter. Anything else is not
+// an argv agent-deck can reason about, and restarts in main's shape.
+func plainWrapperArgv(command string) (words, raw []string, ok bool) {
+	words, raw, ok = shellwords.SplitSimpleRaw(command)
+	if !ok || len(words) == 0 {
+		return nil, nil, false
 	}
-	if at < 0 {
-		at = len(kept)
+	for _, word := range raw {
+		if wrapperNeedsShell(word) {
+			return nil, nil, false
+		}
 	}
-	if sel.ok {
-		sel.head = kept[:at:at]
-		sel.tail = append(append([]string{}, kept[at:]...), operands...)
+	first := 0
+	for first < len(words) && isShellEnvAssignment(words[first]) {
+		first++
 	}
-	return sel
+	if first < len(words) && words[first] == "env" {
+		first++
+		for first < len(words) && (isShellEnvAssignment(words[first]) || strings.HasPrefix(words[first], "-")) {
+			first++
+		}
+	}
+	if first == len(words) || shellInterpreters[filepath.Base(words[first])] {
+		return nil, nil, false
+	}
+	return words, raw, true
 }
 
 // buildClaudeResumeCommand builds the claude resume command with proper config options
@@ -2034,28 +1974,31 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// because the string starts with `exec cd`. Same shape as the #1830
 	// finding, one path over.
 	claudeCmd := GetClaudeCommandForInstance(i)
-	selectors := i.claudeWrapperSelectors()
-	customCommand := false
-	// ownArgs: a custom command that ran as written at its first start keeps
-	// every argument as written on restart. agent-deck only supplies its
-	// conversation selector (in place of the wrapper's own, or before "--"),
-	// never the configured launch options (permission mode, model, ...).
-	ownArgs := false
-	var invocation claudeWrapperSelectors
-	switch {
-	case selectors.owned:
-		if selectors.ok {
-			customCommand, ownArgs, invocation = true, true, selectors
-			claudeCmd = i.Command
-		}
-	case i.resumeRunsCustomCommand():
-		customCommand = true
+	customCommand := i.resumeRunsCustomCommand()
+	// ownArgs: a custom command that ran as written at its first start runs
+	// as written on restart too. agent-deck adds only its conversation
+	// selector, never the configured launch options (permission mode, model,
+	// ...). A plain argv that names its own conversation (verbatim) gets
+	// nothing at all: the wrapper owns continuity.
+	ownArgs, verbatim := false, false
+	var head, tail []string // a plain argv split where the selector goes
+	if customCommand {
 		claudeCmd = i.claudeLaunchWrapper(i.Command)
 		if claudeCmd == "" {
 			// Not a bare wrapper: it got no launch options at its first start.
 			claudeCmd, ownArgs = i.Command, true
-			if words, raw, ok := shellwords.SplitSimpleRaw(i.Command); ok && len(words) > 0 {
-				invocation = parseWrapperSelectors(words, raw)
+			if words, raw, ok := plainWrapperArgv(i.Command); ok {
+				verbatim = wrapperOwnsConversation(words)
+				at := slices.Index(words, "--")
+				if at < 0 {
+					at = len(words)
+				}
+				head, tail = slices.Clone(raw[:at]), raw[at:]
+				// Anchor a relative wrapper path as a bare wrapper is, so a
+				// moved conversation still finds it after a cd.
+				if bound := i.claudeLaunchWrapper(raw[0]); bound != "" {
+					head[0] = bound
+				}
 			}
 		} else if claudeCmd != i.Command && !i.identityRunsElsewhere() {
 			i.Command = claudeCmd
@@ -2065,10 +2008,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// conversation selector.
 	invoke := func(flag, id string, opts *ClaudeOptions) string {
 		switch {
-		case ownArgs && invocation.ok:
-			return invocation.with(flag, id)
+		case ownArgs && head != nil:
+			// Before the first "--": after it the wrapper reads operands.
+			words := append(append(slices.Clone(head), flag, shellescape.Quote(id)), tail...)
+			return strings.Join(words, " ")
 		case ownArgs:
-			// A shell list: its last command gets the selector, as before.
+			// Not a plain argv (sh -c, a list, $VAR): main's shape, the
+			// selector appended to the command as written.
 			return i.Command + " " + flag + " " + shellescape.Quote(id)
 		default:
 			return claudeCmd + " " + flag + " " + shellescape.Quote(id) + i.buildClaudeExtraFlags(opts)
@@ -2124,19 +2070,20 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.String("refused_session_id", logging.SanitizeValue(refused)),
 			slog.String("path", logging.SanitizeValue(i.ProjectPath)),
 			slog.String("reason", "identity_guard_fresh_session"))
+		if verbatim {
+			return envPrefix + bashExportPrefix + i.Command
+		}
 		i.launchesFresh.Store(freshStartObservable(claudeCmd))
 		return envPrefix + bashExportPrefix + invoke("--session-id", fresh, opts)
 	}
 
-	// Only after checking ownership. A wrapper whose selector still names this
-	// conversation, or one agent-deck cannot replace, runs as written: never
-	// append a competing selector. Any other wrapper selector is replaced,
-	// in place, by this session's own verified id below (invoke).
-	if selectors.owned && selectors.restartsVerbatim(i.ClaudeSessionID) {
+	// The wrapper names its own conversation: run it exactly as written,
+	// never with a competing selector (docs/guide/tools.md).
+	if verbatim {
 		sessionLog.Info("resume: reason=wrapper_explicit_selector",
 			slog.String("instance_id", logging.SanitizeValue(i.ID)),
 			slog.String("reason", "wrapper_explicit_selector"))
-		return envPrefix + i.buildBashExportPrefix(false) + i.Command
+		return envPrefix + bashExportPrefix + i.Command
 	}
 
 	// #1815 / CodeQL go/log-injection: i.ClaudeSessionID, i.ID and

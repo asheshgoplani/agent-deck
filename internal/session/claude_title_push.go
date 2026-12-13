@@ -77,10 +77,5 @@ func (i *Instance) ClaudeLaunchName() string {
 	if i.resumeRunsCustomCommand() && i.claudeLaunchWrapper(i.Command) == "" {
 		return ""
 	}
-	// A wrapper line with its own selector is a custom command line too, even
-	// when a restart replaces that selector.
-	if i.claudeWrapperSelectors().owned {
-		return ""
-	}
 	return claudeTitleName(i.GetTitleThreadSafe())
 }
