@@ -58,105 +58,59 @@ func claudeCommandHasOwnEnvPrelude(i *Instance, baseCommand string) bool {
 		i.claudeLaunchWrapper(baseCommand) == ""
 }
 
-// claudeWrapperBinary returns the executable of a one-word Claude wrapper:
-// command is one plain word, an executable path or name with no spaces, no
-// arguments and no shell syntax other than a leading ~/, $HOME/ or ${HOME}/,
-// and its file name contains "claude". Such a wrapper is managed like claude
-// (session id, model, identity, launch options). Any other command returns
-// "" and runs as written, exactly as before (docs/guide/tools.md). dir
-// anchors a relative path; "" leaves it as written.
-func claudeWrapperBinary(tool, command, dir string) string {
+// claudeWrapperBinary reports whether command is a one-word Claude wrapper:
+// one absolute executable path (or one under ~/, $HOME/ or ${HOME}/), with no
+// spaces, no arguments, no other shell syntax and no trailing "/", whose file
+// name contains "claude". Such a wrapper is managed like claude (session id,
+// model, identity, launch options). A relative path, a bare name or any
+// other command runs as written, exactly as before (docs/guide/tools.md).
+func claudeWrapperBinary(tool, command string) bool {
 	if command == "claude" || !IsClaudeCompatible(tool) {
-		return ""
+		return false
 	}
 	rest := command
 	for _, home := range []string{"~/", "$HOME/", "${HOME}/"} {
 		if strings.HasPrefix(rest, home) {
-			rest = rest[len(home):]
+			rest = "/" + rest[len(home):]
 			break
 		}
 	}
-	if rest == "" || rest[0] == '-' {
-		return ""
+	if !strings.HasPrefix(rest, "/") || strings.HasSuffix(rest, "/") {
+		return false
 	}
 	for _, r := range rest {
 		plain := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._/+-@%:,", r)
 		if !plain {
-			return ""
+			return false
 		}
 	}
-	if !strings.Contains(strings.ToLower(filepath.Base(rest)), "claude") {
-		return ""
-	}
-	return claudeWrapperPath(command, dir)
-}
-
-// claudeWrapperPath expands a leading home component and makes a relative
-// path absolute under dir. The OS resolves the result: joining lexically
-// would fold "link/.." before a directory symlink is followed and could pick
-// a different executable. A bare name is left to the pane's PATH.
-func claudeWrapperPath(binary, dir string) string {
-	if dir == "" || filepath.IsAbs(binary) || !strings.Contains(binary, "/") {
-		return binary
-	}
-	head, rest, _ := strings.Cut(binary, "/")
-	switch head {
-	case "~", "$HOME", "${HOME}":
-		if home, err := os.UserHomeDir(); err == nil {
-			return anchorWrapperPath(home, rest)
-		}
-	}
-	return anchorWrapperPath(dir, binary)
-}
-
-// anchorWrapperPath makes rel absolute under base without resolving symlinks,
-// so the kernel walks it at exec time: "link/.." leaves the link's target, and
-// a directory symlink repointed later is followed. Only empty and "."
-// components are dropped; folding ".." lexically could cross a symlink.
-func anchorWrapperPath(base, rel string) string {
-	var kept []string
-	for _, part := range strings.Split(rel, "/") {
-		if part != "" && part != "." {
-			kept = append(kept, part)
-		}
-	}
-	return strings.TrimRight(base, "/") + "/" + strings.Join(kept, "/")
+	return strings.Contains(strings.ToLower(filepath.Base(rest)), "claude")
 }
 
 // claudeLaunchWrapper returns the shell word that runs command when it is a
 // one-word Claude wrapper (claudeWrapperBinary) and the session has no
-// {command} wrapper of its own; otherwise "". A local path is bound to the
-// session's working directory so forks and restarts in another worktree run
-// the same file; in an SSH or sandbox pane only the target knows its home.
+// {command} wrapper of its own; otherwise "". A home-relative path is
+// expanded locally; in an SSH or sandbox pane only the target knows its home.
+// The session's Command is never rewritten.
 func (i *Instance) claudeLaunchWrapper(command string) string {
-	if i.Wrapper != "" {
+	if i.Wrapper != "" || !claudeWrapperBinary(i.Tool, command) {
 		return ""
 	}
 	if toolDef := GetToolDef(i.Tool); toolDef != nil && toolDef.Wrapper != "" {
 		return ""
 	}
-	dir := ""
-	if !i.identityRunsElsewhere() {
-		// filepath.Abs cleans lexically; keep an absolute dir as the pane sees it.
-		dir = i.EffectiveWorkingDir()
-		if !filepath.IsAbs(dir) {
-			var err error
-			if dir, err = filepath.Abs(dir); err != nil {
-				return ""
-			}
-		}
+	head, rest, _ := strings.Cut(command, "/")
+	if head == "" {
+		return shellescape.Quote(command)
 	}
-	binary := claudeWrapperBinary(i.Tool, command, dir)
-	if binary == "" {
+	if i.identityRunsElsewhere() {
+		return `"$HOME"/` + shellescape.Quote(rest)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
 		return ""
 	}
-	if dir == "" {
-		head, rest, ok := strings.Cut(binary, "/")
-		if ok && (head == "~" || head == "$HOME" || head == "${HOME}") {
-			return `"$HOME"/` + shellescape.Quote(rest)
-		}
-	}
-	return shellescape.Quote(binary)
+	return shellescape.Quote(strings.TrimRight(home, "/") + "/" + rest)
 }
 
 // buildClaudeCommandWithMessage builds the command with optional initial message
@@ -186,15 +140,11 @@ func (i *Instance) buildClaudeCommandBody(baseCommand, message string, fresh boo
 
 	// Get the configured Claude command (e.g., "claude", "cdw", "cdp"),
 	// resolved per instance: conductor > group (ancestor-walk) > global.
-	// A one-word Claude wrapper given per session takes its place and is
-	// stored bound to its path, as resume reads it.
+	// A one-word Claude wrapper given per session takes its place.
 	claudeCmd := GetClaudeCommandForInstance(i)
 	wrapper := i.claudeLaunchWrapper(baseCommand)
 	if wrapper != "" {
 		claudeCmd = wrapper
-		if baseCommand == i.Command && wrapper != i.Command && !i.identityRunsElsewhere() {
-			i.Command = wrapper
-		}
 	}
 
 	// #1791/#1822 F5: every branch below (continue/-c, resume/--resume,
@@ -1896,9 +1846,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		claudeCmd = i.Command
 		if wrapper := i.claudeLaunchWrapper(i.Command); wrapper != "" {
 			claudeCmd = wrapper
-			if wrapper != i.Command && !i.identityRunsElsewhere() {
-				i.Command = wrapper
-			}
 		}
 	}
 

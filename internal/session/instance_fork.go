@@ -217,8 +217,9 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 
 	workDir := target.ProjectPath
 
-	// A local fork needs the same gateway as its source. Keep that
-	// executable for restart, separate from the one-shot fork selectors.
+	// A local fork needs the same gateway as its source. It keeps the
+	// source's command as written for restart, separate from the one-shot
+	// fork selectors.
 	var wrapper string
 	if !i.identityRunsElsewhere() && !target.identityRunsElsewhere() {
 		wrapper = i.claudeLaunchWrapper(i.Command)
@@ -227,7 +228,7 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	if wrapper == "" {
 		claudeCmd = forkClaudeCommand(target)
 	} else {
-		target.Command = wrapper
+		target.Command = i.Command
 	}
 	bashExportPrefix := target.buildBashExportPrefix(wrapper == "" && claudeCmd != "claude")
 
@@ -390,6 +391,25 @@ func inheritForkModel(source *Instance, opts *ClaudeOptions) *ClaudeOptions {
 		out = *NewClaudeOptions(userConfig)
 	}
 	out.Model = model
+	return &out
+}
+
+// SandboxForkOptions returns the options for forking i into a sandbox. Only
+// the fork of a one-word Claude wrapper must know it runs in a sandbox before
+// its command is built, so it never inherits the host wrapper; every other
+// fork gets opts unchanged and its sandbox afterwards, as before.
+func (i *Instance) SandboxForkOptions(opts *ClaudeOptions, image string) *ClaudeOptions {
+	if i.claudeLaunchWrapper(i.Command) == "" {
+		return opts
+	}
+	var out ClaudeOptions
+	if opts != nil {
+		out = *opts
+	} else {
+		userConfig, _ := LoadUserConfig()
+		out = *NewClaudeOptions(userConfig)
+	}
+	out.ForkSandbox = NewSandboxConfig(image)
 	return &out
 }
 

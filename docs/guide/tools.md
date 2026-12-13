@@ -104,26 +104,24 @@ Hide tools you don't use from the new-session picker with `[ui].hidden_tools` (a
 
 ### Claude launch wrappers
 
-A one-word Claude wrapper is managed like claude; anything else is run as written.
+A one-word absolute Claude wrapper is managed like claude; anything else is run as written.
 
-- **One word:** `-c` names a single executable, a path or a name with no
-  spaces, no arguments and no shell syntax (quotes, `$`, backticks, `|`, `;`,
-  `&`, `<`, `>`, globs, braces), except a leading `~/` or `$HOME/`, and its file
-  name contains `claude`. For example, with a gateway script at
-  `./bin/wrap-claude`: `agent-deck launch . -c ./bin/wrap-claude`. Agent Deck
-  runs it in place of `claude` with the normal session id, model, effort, name,
-  identity and launch options, on the first start, every restart, restart
-  fresh and fork, so the wrapper must forward its arguments to Claude. A
-  relative path is resolved from the session folder and `~/` or `$HOME/` is
-  expanded; the session stores the absolute path without resolving symlinks,
-  so a directory symlink you repoint later is followed. A bare name uses the
-  pane's `PATH`. Sandboxed forks do not inherit a host executable. A session
-  with its own `-wrapper` is not managed this way.
-- **Anything else** (a wrapper with arguments such as
-  `-c 'wrap-claude --gateway A'`, an `env`, `timeout` or other launcher prefix,
-  `sh -c '...'`, pipes, variables) runs as written, exactly as in earlier
+- **One word:** `-c` names a single executable by absolute path, or by a path
+  starting with `~/` or `$HOME/`, with no spaces, no arguments, no trailing
+  `/` and no other shell syntax (quotes, `$`, backticks, `|`, `;`, `&`, `<`,
+  `>`, globs, braces), and its file name contains `claude`. For example:
+  `agent-deck launch . -c ~/bin/wrap-claude`. Agent Deck runs it in place of
+  `claude` with the normal session id, model, effort, name, identity and
+  launch options, on the first start, every restart, restart fresh and local
+  fork, so the wrapper must forward its arguments to Claude. The session keeps
+  the path exactly as you wrote it. Sandboxed forks do not inherit a host
+  executable. A session with its own `-wrapper` is not managed this way.
+- **Anything else** (a relative path such as `./bin/wrap-claude`, a bare name
+  on `PATH`, a wrapper with arguments such as `-c 'wrap-claude --gateway A'`,
+  an `env`, `timeout` or other launcher prefix, `sh -c '...'`, pipes,
+  variables) runs as written, exactly as in earlier
   releases. To get the managed launch, put the gateway settings in the wrapper
-  script and pass only its executable to `-c`.
+  script and pass only its absolute path to `-c`.
 
 ### Vendor terms and logins
 

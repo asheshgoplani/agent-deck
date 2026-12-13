@@ -1198,18 +1198,11 @@ func completeFork(
 	// instance: a Claude fork's first start runs the command baked here, and
 	// its launch env depends on the parent.
 	parent := session.ForkParent{SessionID: parentSessionID, ProjectPath: parentProjectPath}
-	// The Claude builder must know the fork runs in a sandbox before it
-	// inherits a host wrapper or picks an identity file, as in the CLI.
+	// A one-word Claude wrapper's fork must know it runs in a sandbox
+	// before its command is built, as in the CLI.
 	buildOpts := opts
-	if toggles.Sandbox && session.IsClaudeCompatible(source.Tool) {
-		if buildOpts == nil {
-			userConfig, _ := session.LoadUserConfig()
-			buildOpts = session.NewClaudeOptions(userConfig)
-		} else {
-			copied := *buildOpts
-			buildOpts = &copied
-		}
-		buildOpts.ForkSandbox = session.NewSandboxConfig("")
+	if toggles.Sandbox {
+		buildOpts = source.SandboxForkOptions(opts, "")
 	}
 	inst, err := deps.createInstance(source, title, groupPath, buildOpts, parent)
 	if err != nil {

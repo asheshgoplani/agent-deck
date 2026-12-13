@@ -138,3 +138,41 @@ func TestSessionForkSandboxExcludesClaudeHostWrapper(t *testing.T) {
 		t.Error("sandboxed fork inherited the host wrapper")
 	}
 }
+
+// A sandboxed CLI fork of any command that is not a one-word absolute Claude
+// wrapper is built exactly as on main: the fork command is baked with no
+// sandbox (host identity file flag), no options snapshot is stored, and the
+// sandbox is applied afterwards.
+func TestSessionForkSandboxNonManagedBuildsAsOnMain(t *testing.T) {
+	for _, command := range []string{"", "wrap-claude --gateway A", "bin/wrap-claude", "wrap-claude"} {
+		t.Run(command, func(t *testing.T) {
+			setupForkGroupResolveCommand(t, command)
+			var source, forked *session.Instance
+			old := sessionForkBeforeStartHook
+			sessionForkBeforeStartHook = func(s *session.Instance, f *session.Instance, _ git.WorktreeStateOptions) { source, forked = s, f }
+			t.Cleanup(func() { sessionForkBeforeStartHook = old })
+			handleSessionFork(forkGroupResolveProfile, []string{"worker", "-t", "child", "--sandbox"})
+			if forked == nil || !forked.IsSandboxed() {
+				t.Fatal("expected sandboxed fork")
+			}
+			if forked.GetClaudeOptions() != nil {
+				t.Errorf("stored an options snapshot main does not store: %s", forked.ToolOptionsJSON)
+			}
+			// Main's flow: build with nil options, then set the sandbox.
+			twin, _, err := source.CreateForkedInstanceForTool("child", forked.GroupPath, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			norm := func(s string) string {
+				s = strings.ReplaceAll(s, twin.ID, forked.ID)
+				return strings.ReplaceAll(s, twin.ClaudeSessionID, forked.ClaudeSessionID)
+			}
+			if got, want := forked.Command+"\n"+forked.ForkStartCommand, norm(twin.Command+"\n"+twin.ForkStartCommand); got != want {
+				t.Errorf("sandboxed fork differs from main's build\n main: %s\n head: %s", want, got)
+			}
+			if !strings.Contains(forked.Command+forked.ForkStartCommand, "--append-system-prompt-file ") {
+				t.Errorf("identity flag differs from main: %s", forked.Command)
+			}
+		})
+	}
+}

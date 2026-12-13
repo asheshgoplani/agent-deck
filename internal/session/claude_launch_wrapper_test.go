@@ -28,9 +28,8 @@ command = "wrap-claude-gw"
 			record := filepath.Join(dir, "argv")
 			binary := filepath.Join(dir, tc.name)
 			writeRecordingWrapper(t, binary, record)
-			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 			inst := NewInstance("Team's $(echo injected)", t.TempDir())
-			inst.Tool, inst.Command, inst.GroupPath = tc.tool, tc.name, "gw"
+			inst.Tool, inst.Command, inst.GroupPath = tc.tool, binary, "gw"
 			require.NoError(t, inst.SetClaudeOptions(&ClaudeOptions{Model: "m1", Effort: "high"}))
 			inst.ExtraArgs = []string{"--verbose"}
 			inst.StartupQuery = "what's $(echo injected)?"
@@ -60,7 +59,7 @@ command = "wrap-claude-gw"
 			require.NoError(t, err)
 			require.Contains(t, string(data), "--session-id\n"+child.ClaudeSessionID+"\n--resume\n"+inst.ClaudeSessionID+"\n--fork-session\n")
 			restart := child.buildClaudeResumeCommand()
-			require.NotEmpty(t, child.Command)
+			require.Equal(t, binary, child.Command)
 			require.Contains(t, restart, child.Command)
 			require.Contains(t, restart, child.ClaudeSessionID)
 			require.NotContains(t, restart, inst.ClaudeSessionID)
@@ -105,50 +104,12 @@ func TestClaudeLaunchWrapperHome(t *testing.T) {
 			out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			require.NotEmpty(t, inst.ClaudeSessionID)
-			// A persisted command may still use the home shorthand.
-			inst.Command = prefix + "/wrap-claude"
+			require.Equal(t, prefix+"/wrap-claude", inst.Command, "Command is never rewritten")
 			out, err = exec.Command("bash", "-c", inst.buildClaudeResumeCommand()).CombinedOutput()
 			require.NoError(t, err, "%s", out)
 			argv, err := os.ReadFile(record)
 			require.NoError(t, err)
 			require.Contains(t, string(argv), inst.ClaudeSessionID)
-		})
-	}
-}
-
-func TestClaudeLaunchWrapperRelativeFork(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	for _, relative := range []string{"./wrap-claude", "bin/wrap-claude"} {
-		t.Run(relative, func(t *testing.T) {
-			source, target := t.TempDir(), t.TempDir()
-			for _, dir := range []string{source, target} {
-				binary := filepath.Join(dir, relative)
-				require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0700))
-				writeRecordingWrapper(t, binary, filepath.Join(dir, "argv"))
-			}
-			inst := NewInstance("worker", source)
-			inst.Tool, inst.Command = "claude", relative
-			start := exec.Command("bash", "-c", inst.buildClaudeCommand(inst.Command))
-			start.Dir = source
-			out, err := start.CombinedOutput()
-			require.NoError(t, err, "%s", out)
-			require.NotEmpty(t, inst.ClaudeSessionID)
-			inst.ClaudeDetectedAt = time.Now()
-			child, fork, err := inst.CreateForkedInstanceWithOptions("child", "", &ClaudeOptions{WorkDir: target})
-			require.NoError(t, err)
-			out, err = exec.Command("bash", "-c", fork).CombinedOutput()
-			require.NoError(t, err, "%s", out)
-			require.NoFileExists(t, filepath.Join(target, "argv"))
-			argv, err := os.ReadFile(filepath.Join(source, "argv"))
-			require.NoError(t, err)
-			require.Contains(t, string(argv), "--resume\n"+inst.ClaudeSessionID+"\n")
-			require.Contains(t, inst.Command, filepath.Join(source, relative))
-			require.Equal(t, inst.Command, child.Command)
-			// Pre-upgrade rows can still hold the original relative spelling.
-			inst.Command = relative
-			legacy, _, err := inst.CreateForkedInstanceWithOptions("legacy", "", &ClaudeOptions{WorkDir: target})
-			require.NoError(t, err)
-			require.Equal(t, child.Command, legacy.Command)
 		})
 	}
 }
@@ -163,81 +124,8 @@ func TestClaudeLaunchWrapperOperators(t *testing.T) {
 	}
 }
 
-// A relative wrapper is resolved by the OS: `..` after a directory symlink
-// leaves the symlink's target, it is not folded away lexically first.
-func TestClaudeLaunchWrapperSymlinkParent(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	source, realDir, target := t.TempDir(), t.TempDir(), t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(realDir, "bin"), 0o700))
-	require.NoError(t, os.Symlink(filepath.Join(realDir, "bin"), filepath.Join(source, "link")))
-	for _, dir := range []string{source, realDir, target} {
-		writeRecordingWrapper(t, filepath.Join(dir, "wrap-claude"), filepath.Join(dir, "argv"))
-	}
-	const relative = "link/../wrap-claude"
-	inst := NewInstance("worker", source)
-	inst.Tool, inst.Command = "claude", relative
-	start := exec.Command("bash", "-c", inst.buildClaudeCommand(relative))
-	start.Dir = source
-	out, err := start.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.NoFileExists(t, filepath.Join(source, "argv"), "bound to a different executable")
-	require.FileExists(t, filepath.Join(realDir, "argv"))
-	// The stored path is absolute, so it runs the same file from anywhere.
-	stored := inst.Command
-	require.NoError(t, os.Remove(filepath.Join(realDir, "argv")))
-	again := exec.Command("bash", "-c", stored)
-	again.Dir = target
-	out, err = again.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.FileExists(t, filepath.Join(realDir, "argv"), "stored %s", stored)
-	require.NoFileExists(t, filepath.Join(source, "argv"))
-	require.NoFileExists(t, filepath.Join(target, "argv"))
-	require.NoError(t, os.Remove(filepath.Join(realDir, "argv")))
-	inst.ClaudeDetectedAt = time.Now()
-	// A saved row that predates path binding resolves the same way on fork.
-	inst.Command = relative
-	child, fork, err := inst.CreateForkedInstanceWithOptions("child", "", &ClaudeOptions{WorkDir: target})
-	require.NoError(t, err)
-	require.Equal(t, stored, child.Command)
-	out, err = exec.Command("bash", "-c", fork).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	argv, err := os.ReadFile(filepath.Join(realDir, "argv"))
-	require.NoError(t, err)
-	require.Contains(t, string(argv), "--resume\n"+inst.ClaudeSessionID+"\n")
-	require.NoFileExists(t, filepath.Join(source, "argv"))
-	require.NoFileExists(t, filepath.Join(target, "argv"))
-}
-
-// The stored wrapper path keeps directory symlinks: repointing one later is
-// followed by the next restart, as the shell would.
-func TestClaudeLaunchWrapperSymlinkRepoint(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	source, v1, v2 := t.TempDir(), t.TempDir(), t.TempDir()
-	for _, dir := range []string{v1, v2} {
-		writeRecordingWrapper(t, filepath.Join(dir, "wrap-claude"), filepath.Join(dir, "argv"))
-	}
-	require.NoError(t, os.Symlink(v1, filepath.Join(source, "bin")))
-	inst := NewInstance("worker", source)
-	inst.Tool, inst.Command = "claude", "bin/wrap-claude"
-	start := exec.Command("bash", "-c", inst.buildClaudeCommand(inst.Command))
-	start.Dir = source
-	out, err := start.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.FileExists(t, filepath.Join(v1, "argv"))
-	require.NoError(t, os.Remove(filepath.Join(v1, "argv")))
-	require.NoError(t, os.Remove(filepath.Join(source, "bin")))
-	require.NoError(t, os.Symlink(v2, filepath.Join(source, "bin")))
-	inst.ClaudeDetectedAt = time.Now()
-	restart := exec.Command("bash", "-c", inst.buildClaudeResumeCommand())
-	restart.Dir = t.TempDir()
-	out, err = restart.CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	require.NoFileExists(t, filepath.Join(v1, "argv"), "restart ran the old symlink target; stored %s", inst.Command)
-	require.FileExists(t, filepath.Join(v2, "argv"), "stored %s", inst.Command)
-}
-
-// Only one plain word whose file name contains "claude" is a managed
-// wrapper (it gets a session id and the launch options). Everything else runs
+// Only one plain absolute word whose file name contains "claude" is a
+// managed wrapper (it gets a session id and the launch options). Everything else runs
 // as written.
 func TestClaudeLaunchWrapperOneWordOnly(t *testing.T) {
 	withIsolatedHomeAndConfig(t, "")
@@ -245,14 +133,15 @@ func TestClaudeLaunchWrapperOneWordOnly(t *testing.T) {
 		command, wrapper string
 		managed          bool
 	}{
-		{"wrap-claude", "", true},
+		{"wrap-claude", "", false},
 		{"/opt/bin/claude-gw", "", true},
-		{"./bin/wrap-claude", "", true},
+		{"/opt/bin/My-Claude.sh", "", true},
+		{"./bin/wrap-claude", "", false},
 		{"~/bin/wrap-claude", "", true},
 		{"$HOME/bin/wrap-claude", "", true},
 		{"${HOME}/bin/wrap-claude", "", true},
-		{"My-Claude.sh", "", true},
-		{"wrap-claude", "{command} --gateway A", false},
+		{"My-Claude.sh", "", false},
+		{"/opt/bin/wrap-claude", "{command} --gateway A", false},
 		{"/opt/claude/unrelated", "", false},
 		{"wrap-claude --gateway A", "", false},
 		{"wrap-claude ", "", false},
@@ -304,7 +193,7 @@ func TestClaudeLaunchWrapperFreshRestartMatchesFirstLaunch(t *testing.T) {
 	wrapper := filepath.Join(dir, "wrap-claude")
 	writeRecordingWrapper(t, wrapper, filepath.Join(dir, "argv"))
 	inst := NewInstance("worker", dir)
-	inst.Tool, inst.Command = "claude", "./wrap-claude"
+	inst.Tool, inst.Command = "claude", wrapper
 	require.NoError(t, inst.SetClaudeOptions(&ClaudeOptions{Model: "managed-model", SkipPermissions: true}))
 	first := inst.buildClaudeCommand(inst.Command)
 	firstID := inst.ClaudeSessionID

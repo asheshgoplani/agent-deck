@@ -199,9 +199,7 @@ func TestFreshRestartDropsPersistedForkCommandAndSelectors(t *testing.T) {
 	// A real wrapper is not a baked fork command and stays as the operator wrote it.
 	wrapper := forked.buildClaudeLaunchCommand("claude-dbx", "", true)
 	require.Contains(t, wrapper, "claude-dbx")
-	// A one-word Claude wrapper is managed like claude: a new conversation.
-	require.Contains(t, wrapper, "--session-id")
-	require.NotContains(t, wrapper, "--fork-session")
+	require.NotContains(t, wrapper, "--session-id")
 
 	// An ordinary first start still emits the selectors the operator asked for.
 	bare := NewInstanceWithTool("bare", "/tmp", "claude")

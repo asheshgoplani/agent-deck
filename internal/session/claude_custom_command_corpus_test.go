@@ -16,7 +16,8 @@ import (
 
 // customCommandCase is one session shape built by main's builder and by this
 // one. Every case that is not a one-word Claude wrapper must build exactly
-// what main builds, on first launch, restart, restart fresh and fork.
+// what main builds, on first launch, restart, restart fresh, fork and
+// sandboxed fork.
 type customCommandCase struct{ tool, command, wrapper string }
 
 // customCommandCorpus holds every custom command shape from the five review
@@ -96,6 +97,19 @@ var customCommandCorpus = func() []customCommandCase {
 		"claude --model x",
 		"cdw",
 		"proxy --gateway A",
+		// Relative paths, bare names and trailing-slash paths are never
+		// managed wrappers: they too build as on main.
+		"wrap-claude",
+		"claude-gw",
+		"My-Claude.sh",
+		"./wrap-claude",
+		"bin/wrap-claude",
+		"../bin/claude-gw",
+		"link/../wrap-claude",
+		"claude/",
+		"/opt/claude/",
+		"/opt/bin/claude-gw/",
+		"~/bin/claude-gw/",
 	} {
 		cases = append(cases, customCommandCase{tool: "claude", command: c})
 	}
@@ -123,6 +137,7 @@ command = "proxy"
 		parentID = "aaaabbbb-cccc-4000-8000-777788889999"
 	)
 	out := map[string]string{}
+	host := regexp.MustCompile(`- host: [^\\']*`)
 	uuid := regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 	for n, tc := range customCommandCorpus {
 		dir := t.TempDir()
@@ -141,6 +156,8 @@ command = "proxy"
 			cmd = strings.ReplaceAll(cmd, ownID, "<OWN>")
 			cmd = strings.ReplaceAll(cmd, parentID, "<PARENT>")
 			cmd = uuid.ReplaceAllString(cmd, "<NEW>")
+			// The sandboxed identity text names the container's host.
+			cmd = host.ReplaceAllString(cmd, "- host: <HOST>")
 			// Two fixed preludes every case shares, shortened losslessly.
 			cmd = strings.ReplaceAll(cmd, "export COLORFGBG='15;0' && unset TELEGRAM_STATE_DIR TELEGRAM_BOT_TOKEN && unset CLAUDE_JOB_DIR && ", "<ENV>")
 			return strings.ReplaceAll(cmd, "export AGENTDECK_PROFILE=default; export AGENTDECK_RESOLVED_CONFIG_DIR=<HOME>/.claude; export AGENTDECK_RESOLVED_GROUP=<GROUP>; export AGENTDECK_RESOLVED_SOURCE=default; ", "<EXPORTS>")
@@ -187,6 +204,27 @@ command = "proxy"
 		normChild := func(cmd string) string { return norm(strings.ReplaceAll(cmd, childID, "corpus-child")) }
 		out[key("fork")] = normChild(fork) + "\nCommand=" + normChild(child.Command) + "\nStart=" + normChild(child.consumeForkStartCommand())
 		out[key("fork/restart")] = normChild(child.buildClaudeResumeCommand()) + "\nCommand=" + normChild(child.Command)
+
+		// session fork --sandbox (and the TUI) on main: build the fork with
+		// nil options, then give it the sandbox.
+		inst = newInst()
+		inst.ClaudeSessionID = parentID
+		inst.markClaudeSessionIDVerified()
+		inst.ClaudeDetectedAt = time.Now()
+		child, fork, err = inst.CreateForkedInstanceWithOptions("child", "", nil)
+		if err != nil {
+			out[key("sandbox-fork")] = "error: " + err.Error()
+			continue
+		}
+		child.Sandbox = NewSandboxConfig("")
+		childID = child.ID
+		child.ID = "corpus-child"
+		opts := "nil"
+		if o := child.GetClaudeOptions(); o != nil {
+			opts = string(child.ToolOptionsJSON)
+		}
+		out[key("sandbox-fork")] = normChild(fork) + "\nCommand=" + normChild(child.Command) + "\nStart=" + normChild(child.consumeForkStartCommand()) + "\nOptions=" + opts
+		out[key("sandbox-fork/restart")] = normChild(child.buildClaudeResumeCommand()) + "\nCommand=" + normChild(child.Command)
 	}
 	return out
 }
