@@ -1804,32 +1804,49 @@ func persistedClaudeSessionCommand(command string) bool {
 		(commandHasToken(command, "--fork-session") || commandHasToken(command, "--session-id"))
 }
 
-// A wrapper may own the very selector that the Start prelude just adopted.
-// Honor it only for a simple invocation, never a baked fork or a shell list.
-func (i *Instance) claudeWrapperSelector() string {
+// A wrapper may carry its own conversation selector. owned reports any
+// selector at all (long or short resume, continue, picker, session id); id is
+// the conversation it names when that is a single bare UUID given with
+// --session-id, --resume or -r. Only a simple invocation qualifies, never a
+// baked fork or a shell list.
+func (i *Instance) claudeWrapperSelector() (id string, owned bool) {
 	words, ok := shellwords.SplitSimple(i.Command)
 	if !ok || len(words) < 2 || ClaudeLaunchWrapper(i.Tool, shellescape.Quote(words[0])) == "" {
-		return ""
+		return "", false
 	}
-	var selector string
-	for _, arg := range words[1:] {
+	args := words[1:]
+	for n := 0; n < len(args); n++ {
+		arg := args[n]
 		if arg == "--" {
 			break
 		}
 		if !extraArgsSelectSession([]string{arg}) {
 			continue
 		}
-		flag, _, _ := strings.Cut(arg, "=")
-		if selector != "" || (flag != "--session-id" && flag != "--resume") {
-			return ""
+		if owned {
+			// Two selectors: the wrapper decides; adopt neither.
+			return "", true
 		}
-		selector = flag
+		owned = true
+		flag, value, hasValue := strings.Cut(arg, "=")
+		switch {
+		case (flag == "--session-id" || flag == "--resume") && hasValue:
+		case arg == "--session-id" || arg == "--resume" || arg == "-r":
+			value = ""
+			if n+1 < len(args) && !strings.HasPrefix(args[n+1], "-") {
+				n++
+				value = args[n]
+			}
+		case strings.HasPrefix(arg, "-r") && !strings.Contains(arg, "="):
+			value = arg[len("-r"):] // -r<id>, as Claude's option parser accepts
+		default:
+			value = ""
+		}
+		if uuidBareRegex.MatchString(value) {
+			id = value
+		}
 	}
-	if selector == "" {
-		return ""
-	}
-	id, _ := extractExplicitClaudeIDForFlags(i.Command, selector)
-	return id
+	return id, owned
 }
 
 // buildClaudeResumeCommand builds the claude resume command with proper config options
@@ -1871,8 +1888,8 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// because the string starts with `exec cd`. Same shape as the #1830
 	// finding, one path over.
 	claudeCmd := GetClaudeCommandForInstance(i)
-	selector := i.claudeWrapperSelector()
-	customCommand := selector == "" && i.resumeRunsCustomCommand()
+	selector, wrapperOwnsSelector := i.claudeWrapperSelector()
+	customCommand := !wrapperOwnsSelector && i.resumeRunsCustomCommand()
 	if customCommand {
 		claudeCmd = i.claudeLaunchWrapper(i.Command)
 		if claudeCmd == "" {
@@ -1937,9 +1954,11 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			envPrefix, bashExportPrefix, claudeCmd, fresh, extraFlags)
 	}
 
-	// Only after checking ownership, and only while the adopted selector
-	// still names this conversation. Never append a competing selector.
-	if selector != "" && selector == i.ClaudeSessionID {
+	// Only after checking ownership, and only while an adopted selector still
+	// names this conversation. A selector that names no id (-c, --continue,
+	// the -r picker) is the wrapper's own choice, as on its first start.
+	// Never append a competing selector.
+	if wrapperOwnsSelector && (selector == "" || selector == i.ClaudeSessionID) {
 		sessionLog.Info("resume: reason=wrapper_explicit_selector",
 			slog.String("instance_id", logging.SanitizeValue(i.ID)),
 			slog.String("reason", "wrapper_explicit_selector"))

@@ -117,7 +117,10 @@ reuse the absolute path even in another worktree. A bare name uses the pane's
 `PATH`. Sandboxed forks do not inherit a host executable.
 
 A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
-runs as a custom command. Supply its options yourself. To get Agent Deck's
+runs as a custom command. Supply its options yourself. If its arguments
+select a conversation (`--session-id`, `--resume`, `-r`, `-c` or
+`--continue`), a restart runs it exactly as written and adds no selector of
+its own. To get Agent Deck's
 launch options as well, put the gateway settings in the wrapper script and
 pass only its executable to `-c`.
 

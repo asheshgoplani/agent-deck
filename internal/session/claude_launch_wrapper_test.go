@@ -167,12 +167,19 @@ func TestClaudeLaunchWrapperExplicitSelector(t *testing.T) {
 	wrapper := filepath.Join(dir, "wrap-claude")
 	writeRecordingWrapper(t, wrapper, record)
 	const id = "aaaabbbb-cccc-4000-8000-111122223333"
-	for _, flag := range []string{"--session-id", "--resume"} {
+	for _, flag := range []string{"--session-id", "--resume", "-r"} {
 		t.Run(flag, func(t *testing.T) {
 			inst := NewInstance("worker", dir)
 			inst.Tool, inst.Command = "claude", wrapper+" --gateway 'team A' "+flag+" "+id
+			if flag == "-r" {
+				// Start adopts only the long forms; a restart sees the bound id.
+				inst.ClaudeSessionID = id
+				inst.markClaudeSessionIDVerified()
+			}
 			// Start adopts valid explicit selectors before it chooses a builder.
-			inst.ensureClaudeSessionIDFromDisk()
+			if flag != "-r" {
+				inst.ensureClaudeSessionIDFromDisk()
+			}
 			require.Equal(t, id, inst.ClaudeSessionID)
 			cmd := inst.buildClaudeResumeCommand()
 			require.Contains(t, cmd, wrapper)
@@ -183,6 +190,38 @@ func TestClaudeLaunchWrapperExplicitSelector(t *testing.T) {
 			require.Equal(t, "--gateway\nteam A\n"+flag+"\n"+id+"\n", string(argv))
 			inst.markClaudeSessionIDFromDiskScan(id)
 			require.NotContains(t, inst.buildClaudeResumeCommand(), id, "unverified selectors must still be refused")
+		})
+	}
+}
+
+// Every selector a wrapper carries is its own: a restart runs the wrapper as
+// written and never appends a second, competing conversation selector.
+func TestClaudeLaunchWrapperRestartSelector(t *testing.T) {
+	withIsolatedHomeAndConfig(t, "")
+	dir := t.TempDir()
+	record := filepath.Join(dir, "argv")
+	wrapper := filepath.Join(dir, "wrap-claude")
+	writeRecordingWrapper(t, wrapper, record)
+	const id = "aaaabbbb-cccc-4000-8000-111122223333"
+	for _, selector := range []string{"-r " + id, "-r" + id, "-r", "-c", "--continue", "-r some-name"} {
+		t.Run(selector, func(t *testing.T) {
+			inst := NewInstance("worker", dir)
+			inst.Tool, inst.Command = "claude", wrapper+" --gateway A "+selector
+			inst.ClaudeSessionID = id
+			inst.markClaudeSessionIDVerified()
+			cmd := inst.buildClaudeResumeCommand()
+			require.True(t, strings.HasSuffix(cmd, inst.Command), "%s", cmd)
+			if err := os.Remove(record); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			argv, err := os.ReadFile(record)
+			require.NoError(t, err)
+			require.Equal(t, "--gateway\nA\n"+strings.ReplaceAll(selector, " ", "\n")+"\n", string(argv))
+			// An unverified id is still refused, never resumed through the wrapper.
+			inst.markClaudeSessionIDFromDiskScan(id)
+			require.NotContains(t, inst.buildClaudeResumeCommand(), inst.Command)
 		})
 	}
 }
