@@ -396,7 +396,9 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 
 	path := filepath.Join(hooksDir, base+".json")
 	var prior hookStatusFile
-	if data, err := os.ReadFile(path); err == nil {
+	// Read without blocking and only from a regular file: a FIFO planted at
+	// the status path must not stall this writer while it holds the lock.
+	if data, err := readHookFileBounded(path); err == nil {
 		// An empty file holds no counter to protect. atomicHookWrite renames
 		// without fsync, so a crash leaves exactly this — failing closed on it
 		// would freeze the session's status for good.
