@@ -221,6 +221,9 @@ func handleSessionShow(profile string, args []string) {
 		_, instructionsFiles = inst.InstructionsFilesReport()
 		jsonData["instructions_files"] = instructionsFiles
 	}
+	if inst.Color != "" {
+		jsonData["color"] = inst.Color
+	}
 	if inst.Favorite {
 		jsonData["favorite"] = true
 	}
