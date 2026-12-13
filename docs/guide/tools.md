@@ -104,7 +104,8 @@ Hide tools you don't use from the new-session picker with `[ui].hidden_tools` (a
 
 ### Claude launch wrappers
 
-To choose a gateway for one session, run `agent-deck launch . -c wrap-claude`.
+If your gateway script is at `./bin/wrap-claude`, launch it with
+`agent-deck launch . -c ./bin/wrap-claude`.
 A single executable with `claude` in its filename gets the normal Claude
 session, model, effort, name and identity arguments. The wrapper must forward
 those arguments to Claude. For other filenames, configure a `[tools.NAME]`
