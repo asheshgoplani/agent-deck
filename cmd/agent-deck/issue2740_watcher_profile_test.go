@@ -86,7 +86,7 @@ func TestIssue2740_WatcherCommandsUseTheResolvedProfile(t *testing.T) {
 				}
 			}
 			for _, p := range tt.existing {
-				db, err := openWatcherDB(p, session.MayCreateProfile)
+				db, err := openWatcherDB(p)
 				if err != nil {
 					t.Fatal(err)
 				}

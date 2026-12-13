@@ -136,7 +136,12 @@ func handleWatcher(profile string, args []string) {
 //
 // Only watcher create may create a missing profile (#3579); every other verb
 // opens an existing store, so a typo is reported instead of created.
-func openWatcherDB(profile string, create session.ProfileCreation) (*statedb.StateDB, error) {
+func openWatcherDB(profile string) (*statedb.StateDB, error) {
+	return openWatcherDBFor(profile, session.ExistingProfileOnly)
+}
+
+// openWatcherDBFor is openWatcherDB with an explicit creation policy.
+func openWatcherDBFor(profile string, create session.ProfileCreation) (*statedb.StateDB, error) {
 	var (
 		storage *session.Storage
 		err     error
@@ -270,7 +275,7 @@ func handleWatcherCreate(profile string, args []string) {
 		githubSecret = s
 	}
 
-	db, err := openWatcherDB(profile, session.MayCreateProfile)
+	db, err := openWatcherDBFor(profile, session.MayCreateProfile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -668,7 +673,7 @@ func handleWatcherStart(profile string, args []string) {
 	}
 	name := fs.Arg(0)
 
-	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -711,7 +716,7 @@ func handleWatcherStop(profile string, args []string) {
 	}
 	name := fs.Arg(0)
 
-	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -889,7 +894,7 @@ func handleWatcherList(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -985,7 +990,7 @@ func handleWatcherStatus(profile string, args []string) {
 		exitCLI(1)
 	}
 
-	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)
@@ -1172,7 +1177,7 @@ func handleWatcherTest(profile string, args []string) {
 	}
 	name := fs.Arg(0)
 
-	db, err := openWatcherDB(profile, session.ExistingProfileOnly)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		exitCLI(1)

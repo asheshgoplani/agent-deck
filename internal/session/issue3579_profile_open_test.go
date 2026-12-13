@@ -2,11 +2,13 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
@@ -48,7 +50,8 @@ func TestIssue3579OpenExistingNeverCreatesTheDatabase(t *testing.T) {
 // store announces it.
 func TestIssue3579ConcurrentFirstUseAnnouncesOnce(t *testing.T) {
 	withCleanProfileEnv(t)
-	const name = "issue3579_race"
+	// A fresh name per run: -count=N must not find the previous run's store.
+	name := fmt.Sprintf("issue3579_race_%d", time.Now().UnixNano())
 	var notices atomic.Int32
 	OnProfileCreated(func(got string) {
 		if got == name {

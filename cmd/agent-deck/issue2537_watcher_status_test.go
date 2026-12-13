@@ -24,7 +24,7 @@ func TestIssue2537_WatcherStatusJSONSaysWhenTheQueueCannotBeRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := openWatcherDB(profile, session.MayCreateProfile)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		t.Fatal(err)
 	}

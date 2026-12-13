@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/asheshgoplani/agent-deck/internal/session"
 	"github.com/asheshgoplani/agent-deck/internal/statedb"
 )
 
@@ -17,7 +16,7 @@ import (
 // and last refusal, in --json ("refused", [] when none) and in the text.
 func TestWatcherStatus_ReportsRefusedDeliveries(t *testing.T) {
 	profile := "_test_refused_status_" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	db, err := openWatcherDB(profile, session.MayCreateProfile)
+	db, err := openWatcherDB(profile)
 	if err != nil {
 		t.Fatal(err)
 	}

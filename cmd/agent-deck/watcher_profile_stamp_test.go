@@ -24,7 +24,7 @@ func TestOpenWatcherDBChecksTheProfileStamp(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
 	t.Setenv("AGENTDECK_EVENTS_BUS", "off")
 
-	db, err := openWatcherDB("work", session.MayCreateProfile)
+	db, err := openWatcherDB("work")
 	if err != nil {
 		t.Fatalf("openWatcherDB(work): %v", err)
 	}
@@ -45,7 +45,7 @@ func TestOpenWatcherDBChecksTheProfileStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	copyWatcherTestFile(t, workPath, personalPath)
-	if db, err := openWatcherDB("personal", session.MayCreateProfile); !errors.Is(err, statedb.ErrProfileMismatch) {
+	if db, err := openWatcherDB("personal"); !errors.Is(err, statedb.ErrProfileMismatch) {
 		if db != nil {
 			_ = db.Close()
 		}
@@ -56,7 +56,7 @@ func TestOpenWatcherDBChecksTheProfileStamp(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(workPath), aliasDir); err != nil {
 		t.Fatal(err)
 	}
-	db, err = openWatcherDB("work-alias", session.MayCreateProfile)
+	db, err = openWatcherDB("work-alias")
 	if err != nil {
 		t.Fatalf("openWatcherDB through a symlinked profile dir: %v", err)
 	}
