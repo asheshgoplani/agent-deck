@@ -312,3 +312,37 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// liveOffAccount reports whether the session's own Claude is running, right
+// now, on a config dir that is NOT accountDir (directly or through a
+// worker-scratch generation whose source marker names it). Unlike
+// liveOnAccount it takes one snapshot and answers false whenever it cannot
+// see a live Claude for the session: only positive evidence of a different
+// dir counts, so a switch onto the account the session already records is
+// still a no-op unless the running process proves the config dir moved.
+func liveOffAccount(inst *Instance, accountDir string) bool {
+	if inst == nil || accountDir == "" {
+		return false
+	}
+	procs := NewHostSettleProcReader()
+	if procs == nil {
+		return false
+	}
+	pids := SnapshotPaneProcesses(inst)
+	if len(pids) == 0 {
+		return false
+	}
+	cmds, err := procs.Commands()
+	if err != nil {
+		return false
+	}
+	for _, pid := range pids {
+		if procs.Env(pid, "AGENTDECK_INSTANCE_ID") != inst.ID || !settleClaudeCommand(cmds[pid].Args) || settleUnderClaude(cmds, pid, pids[0]) {
+			continue
+		}
+		if !settleRunsOnAccount(procs.Env(pid, "CLAUDE_CONFIG_DIR"), accountDir) {
+			return true
+		}
+	}
+	return false
+}

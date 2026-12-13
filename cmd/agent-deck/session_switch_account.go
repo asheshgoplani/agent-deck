@@ -114,7 +114,7 @@ func handleSessionSwitchAccount(profile string, args []string) {
 	handOff := true
 	if callerRunsInsideTarget(inst) {
 		preview := session.PreviewSwitch(userConfig, inst, session.SwitchPreviewTarget{Harness: inst.Tool, Account: account})
-		handOff = preview.Refusal == nil && preview.TargetAccount != inst.Account
+		handOff = preview.Refusal == nil && (preview.TargetAccount != inst.Account || (!*noRestart && session.SameAccountSwitchRestarts(userConfig, inst, account)))
 	}
 	if handOff && handOffIfSelfTarget(out, profile, "switch-account", args, inst) {
 		return
