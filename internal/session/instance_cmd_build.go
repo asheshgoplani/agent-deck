@@ -51,7 +51,9 @@ func ClaudeLaunchWrapper(tool, command string) string {
 }
 
 // claudeWrapperPath expands only a leading home component. Treat everything
-// after it literally, including dollar signs, backticks and quotes.
+// after it literally, including dollar signs, backticks and quotes. The OS
+// resolves a relative path: joining lexically would fold "link/.." before a
+// directory symlink is followed and could pick a different executable.
 func claudeWrapperPath(binary, dir string) string {
 	if dir == "" || filepath.IsAbs(binary) || !strings.Contains(binary, "/") {
 		return binary
@@ -60,10 +62,31 @@ func claudeWrapperPath(binary, dir string) string {
 	switch head {
 	case "~", "$HOME", "${HOME}":
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, rest)
+			return resolveWrapperPath(home, rest)
 		}
 	}
-	return filepath.Join(dir, binary)
+	return resolveWrapperPath(dir, binary)
+}
+
+// resolveWrapperPath anchors rel at base the way the kernel walks it. The
+// directory part is resolved through symlinks; the file name is kept, since a
+// wrapper may be a symlink that dispatches on its own name. A directory that
+// does not resolve yet keeps every component for the OS to walk at exec time.
+func resolveWrapperPath(base, rel string) string {
+	raw := strings.TrimRight(base, string(filepath.Separator)) + string(filepath.Separator) + rel
+	slash := strings.LastIndex(raw, string(filepath.Separator))
+	name := raw[slash+1:]
+	if name == "" || name == "." || name == ".." {
+		if resolved, err := filepath.EvalSymlinks(raw); err == nil {
+			return resolved
+		}
+		return raw
+	}
+	parent, err := filepath.EvalSymlinks(raw[:slash+1])
+	if err != nil {
+		return raw
+	}
+	return filepath.Join(parent, name)
 }
 
 func claudeWrapperBinary(tool, command, dir string) string {
@@ -100,10 +123,13 @@ func claudeWrapperBinary(tool, command, dir string) string {
 func (i *Instance) claudeLaunchWrapper(command string) string {
 	dir := ""
 	if !i.identityRunsElsewhere() {
-		var err error
-		dir, err = filepath.Abs(i.EffectiveWorkingDir())
-		if err != nil {
-			return ""
+		// filepath.Abs cleans lexically; keep an absolute dir as the pane sees it.
+		dir = i.EffectiveWorkingDir()
+		if !filepath.IsAbs(dir) {
+			var err error
+			if dir, err = filepath.Abs(dir); err != nil {
+				return ""
+			}
 		}
 	}
 	binary := claudeWrapperBinary(i.Tool, command, dir)

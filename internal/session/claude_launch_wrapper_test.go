@@ -225,3 +225,41 @@ func TestClaudeLaunchWrapperRestartSelector(t *testing.T) {
 		})
 	}
 }
+
+// A relative wrapper is resolved by the OS: `..` after a directory symlink
+// leaves the symlink's target, it is not folded away lexically first.
+func TestClaudeLaunchWrapperSymlinkParent(t *testing.T) {
+	withIsolatedHomeAndConfig(t, "")
+	source, realDir, target := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(realDir, "bin"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(realDir, "bin"), filepath.Join(source, "link")))
+	for _, dir := range []string{source, realDir, target} {
+		writeRecordingWrapper(t, filepath.Join(dir, "wrap-claude"), filepath.Join(dir, "argv"))
+	}
+	const relative = "link/../wrap-claude"
+	want, err := filepath.EvalSymlinks(source + "/" + relative)
+	require.NoError(t, err)
+	inst := NewInstance("worker", source)
+	inst.Tool, inst.Command = "claude", relative
+	start := exec.Command("bash", "-c", inst.buildClaudeCommand(relative))
+	start.Dir = source
+	out, err := start.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.NoFileExists(t, filepath.Join(source, "argv"), "bound to a different executable")
+	require.FileExists(t, filepath.Join(realDir, "argv"))
+	require.Equal(t, want, inst.Command)
+	inst.ClaudeDetectedAt = time.Now()
+	// A saved row that predates path binding resolves the same way on fork.
+	inst.Command = relative
+	child, fork, err := inst.CreateForkedInstanceWithOptions("child", "", &ClaudeOptions{WorkDir: target})
+	require.NoError(t, err)
+	require.Equal(t, want, child.Command)
+	require.NoError(t, os.Remove(filepath.Join(realDir, "argv")))
+	out, err = exec.Command("bash", "-c", fork).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	argv, err := os.ReadFile(filepath.Join(realDir, "argv"))
+	require.NoError(t, err)
+	require.Contains(t, string(argv), "--resume\n"+inst.ClaudeSessionID+"\n")
+	require.NoFileExists(t, filepath.Join(source, "argv"))
+	require.NoFileExists(t, filepath.Join(target, "argv"))
+}

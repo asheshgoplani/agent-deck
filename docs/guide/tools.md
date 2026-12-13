@@ -112,9 +112,12 @@ those arguments to Claude. For other filenames, configure a `[tools.NAME]`
 preset with `compatible_with = "claude"` and the executable as its `command`.
 
 A local launch resolves `./bin/wrap-claude` from the session working directory
-and expands a leading `~/`, `$HOME/` or `${HOME}/`. Local forks and restarts
-reuse the absolute path even in another worktree. A bare name uses the pane's
-`PATH`. Sandboxed forks do not inherit a host executable.
+and expands a leading `~/`, `$HOME/` or `${HOME}/`. The path is resolved
+through the file system, so `link/..` follows the `link` symlink as the shell
+would, and the session stores the resolved absolute path. Local forks and
+restarts reuse it even in another worktree. A bare name uses the pane's
+`PATH`. Sandboxed forks, from the CLI or the TUI, do not inherit a host
+executable.
 
 A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
 runs as a custom command. Supply its options yourself. If its arguments
