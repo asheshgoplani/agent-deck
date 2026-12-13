@@ -4172,10 +4172,13 @@ Press Ctrl+Q to detach.
 Usage: agent-deck session children [id|title] [options]
 
 List a session's sub-sessions with live status and last completion history.
+Archived children are hidden by default. Each JSON row includes an archived boolean.
 Completion fields describe the last assertion; live status determines the current turn.
 Defaults to the current session. Read-only; does not clear the inbox.
 
 Options:
+  -all
+    	Include archived children in a one-time listing (incompatible with --follow)
   -follow
     	Stream child state changes as JSONL (one event per line) until interrupted
   -heartbeat duration
@@ -4196,6 +4199,7 @@ plus periodic heartbeat and a final complete line with --until-done.
 
 Examples:
   agent-deck session children --json
+  agent-deck session children --all --json               # include archived children
   agent-deck session children --follow                    # live fleet event stream
   agent-deck session children --follow --until-done      # exits when every child needs input or finishes
 ```
