@@ -671,6 +671,16 @@ func handleSessionFork(profile string, args []string) {
 		opts.WorktreeBranch = wtBranch
 	}
 
+	// The Claude builder must know where the fork runs before inheriting
+	// a host wrapper or choosing an identity file.
+	if *sandbox && isClaudeFork {
+		if opts == nil {
+			userConfig, _ := session.LoadUserConfig()
+			opts = session.NewClaudeOptions(userConfig)
+		}
+		opts.ForkSandbox = session.NewSandboxConfig(*sandboxImage)
+	}
+
 	// Create the forked instance
 	var forkedInst *session.Instance
 	forkedInst, _, err = inst.CreateForkedInstanceForTool(forkTitle, forkGroup, opts)
@@ -686,8 +696,8 @@ func handleSessionFork(profile string, args []string) {
 		forkedInst.WorktreeType = worktreeType
 	}
 
-	// Apply sandbox config if requested.
-	if *sandbox {
+	// Other tool builders still receive the sandbox here.
+	if *sandbox && !isClaudeFork {
 		forkedInst.Sandbox = session.NewSandboxConfig(*sandboxImage)
 		if forkedInst.Tool == "pi" {
 			// The fork's command was built before it had a sandbox: a sandboxed pi

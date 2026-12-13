@@ -319,6 +319,7 @@ func firstNonEmpty(values ...string) string {
 //     see #1800, where injecting them before "remote-control" silently turned it into a
 //     positional argument of a different program. Run the line as-is instead of
 //     guessing where flags belong.
+//   - Claude wrapper with its own arguments: preserve the entire command.
 //   - Generic shell command: keep full command as-is.
 //   - Explicit wrapper always wins.
 //
@@ -381,6 +382,14 @@ func resolveSessionCommand(rawCommand, explicitWrapper string) (toolName, comman
 	if wrapper == "" && extra != "" {
 		baseTool := detectTool(base)
 		if baseTool != "shell" {
+			// Keep the full wrapper invocation. Folding the suffix would
+			// hide its selectors from the launch and ownership checks.
+			if base != "claude" && session.IsClaudeCompatible(baseTool) {
+				if def := session.GetToolDef(baseTool); def != nil {
+					raw = def.Command + " " + extra
+				}
+				return baseTool, raw, "", "", false, nil
+			}
 			tokens, tokenizeErr := splitShellTokens(extra)
 			if tokenizeErr != nil {
 				return "", "", "", "", false, fmt.Errorf(

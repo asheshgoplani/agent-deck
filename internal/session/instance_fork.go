@@ -221,7 +221,7 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	// executable for restart, separate from the one-shot fork selectors.
 	var wrapper string
 	if !i.identityRunsElsewhere() && !target.identityRunsElsewhere() {
-		wrapper = ClaudeLaunchWrapper(i.Tool, i.Command)
+		wrapper = i.claudeLaunchWrapper(i.Command)
 	}
 	claudeCmd := wrapper
 	if wrapper == "" {
@@ -255,8 +255,7 @@ func (i *Instance) buildClaudeForkCommandForTarget(target *Instance, opts *Claud
 	// #3359: no env prelude here. Start() puts the launch path's own prelude
 	// (buildEnvSourceCommand) in front of this command when it runs it
 	// (consumeClaudeForkStartCommand), built then, once, for the instance as
-	// it is at start (a `session fork --sandbox` sets the sandbox after this
-	// builder ran). That prelude carries the identity export an SSH/sandboxed
+	// it is at start. That prelude carries the identity export an SSH/sandboxed
 	// fork's inline identity flag expands.
 
 	// Pre-generate UUID for forked session to avoid shell uuidgen dependency.
@@ -405,6 +404,9 @@ func (i *Instance) createForkedClaudeInstance(
 		projectPath = opts.WorkDir
 	}
 	forked := NewInstance(newTitle, projectPath)
+	if opts != nil {
+		forked.Sandbox = opts.ForkSandbox
+	}
 	forked.InstructionsFiles = append([]string(nil), i.InstructionsFiles...) // #3206: a fork keeps its source's instruction files
 	forked.Account = i.Account
 	if newGroupPath != "" {

@@ -74,7 +74,7 @@ func (i *Instance) ClaudeLaunchName() string {
 		return ""
 	}
 	// Only executable wrappers participate in the normal launch contract.
-	if i.resumeRunsCustomCommand() && ClaudeLaunchWrapper(i.Tool, i.Command) == "" {
+	if i.resumeRunsCustomCommand() && i.claudeLaunchWrapper(i.Command) == "" {
 		return ""
 	}
 	return claudeTitleName(i.GetTitleThreadSafe())

@@ -102,6 +102,24 @@ profile takes a resume flag — see [docs/tools/deepseek.md](../../docs/tools/de
 
 Hide tools you don't use from the new-session picker with `[ui].hidden_tools` (applies to TUI and web; `shell` is always available).
 
+### Claude launch wrappers
+
+To choose a gateway for one session, run `agent-deck launch . -c wrap-claude`.
+A single executable with `claude` in its filename gets the normal Claude
+session, model, effort, name and identity arguments. The wrapper must forward
+those arguments to Claude. For other filenames, configure a `[tools.NAME]`
+preset with `compatible_with = "claude"` and the executable as its `command`.
+
+A local launch resolves `./bin/wrap-claude` from the session working directory
+and expands a leading `~/`, `$HOME/` or `${HOME}/`. Local forks and restarts
+reuse the absolute path even in another worktree. A bare name uses the pane's
+`PATH`. Sandboxed forks do not inherit a host executable.
+
+A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
+runs as a custom command. Supply its options yourself. To get Agent Deck's
+launch options as well, put the gateway settings in the wrapper script and
+pass only its executable to `-c`.
+
 ### Vendor terms and logins
 
 **Claude Code.** Agent Deck runs the unmodified `claude` CLI with your own login and never reads, copies or reuses a login token to call Anthropic itself. Plan limits assume ordinary individual use, so for heavy many-session or unattended orchestration use an API key or a Team/Enterprise plan. For long-lived logins in sandboxes or on always-on hosts, create a token with Anthropic's own `claude setup-token` and pass it as `CLAUDE_CODE_OAUTH_TOKEN` through the existing `env_file` setting (a file containing `export CLAUDE_CODE_OAUTH_TOKEN=...`, mode 0600):

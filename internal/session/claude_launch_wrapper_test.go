@@ -89,3 +89,100 @@ func TestClaudeLaunchWrapperPassthrough(t *testing.T) {
 		require.Empty(t, inst.ClaudeSessionID)
 	}
 }
+
+func TestClaudeLaunchWrapperHome(t *testing.T) {
+	home := withIsolatedHomeAndConfig(t, "")
+	record := filepath.Join(home, "argv")
+	writeRecordingWrapper(t, filepath.Join(home, "wrap-claude"), record)
+	for _, prefix := range []string{"~", "$HOME", "${HOME}"} {
+		t.Run(prefix, func(t *testing.T) {
+			inst := NewInstance("worker", t.TempDir())
+			inst.Tool, inst.Command = "claude", prefix+"/wrap-claude"
+			cmd := inst.buildClaudeCommand(inst.Command)
+			out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.NotEmpty(t, inst.ClaudeSessionID)
+			// A persisted command may still use the home shorthand.
+			inst.Command = prefix + "/wrap-claude"
+			out, err = exec.Command("bash", "-c", inst.buildClaudeResumeCommand()).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			argv, err := os.ReadFile(record)
+			require.NoError(t, err)
+			require.Contains(t, string(argv), inst.ClaudeSessionID)
+		})
+	}
+}
+
+func TestClaudeLaunchWrapperRelativeFork(t *testing.T) {
+	withIsolatedHomeAndConfig(t, "")
+	for _, relative := range []string{"./wrap-claude", "bin/wrap-claude", "./wrap-claude with space"} {
+		t.Run(relative, func(t *testing.T) {
+			source, target := t.TempDir(), t.TempDir()
+			for _, dir := range []string{source, target} {
+				binary := filepath.Join(dir, relative)
+				require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0700))
+				writeRecordingWrapper(t, binary, filepath.Join(dir, "argv"))
+			}
+			inst := NewInstance("worker", source)
+			inst.Tool, inst.Command = "claude", relative
+			start := exec.Command("bash", "-c", inst.buildClaudeCommand(inst.Command))
+			start.Dir = source
+			out, err := start.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.NotEmpty(t, inst.ClaudeSessionID)
+			inst.ClaudeDetectedAt = time.Now()
+			child, fork, err := inst.CreateForkedInstanceWithOptions("child", "", &ClaudeOptions{WorkDir: target})
+			require.NoError(t, err)
+			out, err = exec.Command("bash", "-c", fork).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.NoFileExists(t, filepath.Join(target, "argv"))
+			argv, err := os.ReadFile(filepath.Join(source, "argv"))
+			require.NoError(t, err)
+			require.Contains(t, string(argv), "--resume\n"+inst.ClaudeSessionID+"\n")
+			require.Contains(t, inst.Command, filepath.Join(source, relative))
+			require.Equal(t, inst.Command, child.Command)
+			// Pre-upgrade rows can still hold the original relative spelling.
+			inst.Command = relative
+			legacy, _, err := inst.CreateForkedInstanceWithOptions("legacy", "", &ClaudeOptions{WorkDir: target})
+			require.NoError(t, err)
+			require.Equal(t, child.Command, legacy.Command)
+		})
+	}
+}
+
+func TestClaudeLaunchWrapperOperators(t *testing.T) {
+	withIsolatedHomeAndConfig(t, "")
+	for _, raw := range []string{"wrap-claude;date", "wrap-claude&&date", "wrap-claude|cat", "wrap-claude>out", "wrap-claude&"} {
+		inst := &Instance{Tool: "claude", Command: raw}
+		cmd := inst.buildClaudeCommand(raw)
+		require.True(t, strings.HasSuffix(cmd, raw), "%s", cmd)
+		require.Empty(t, inst.ClaudeSessionID)
+	}
+}
+
+func TestClaudeLaunchWrapperExplicitSelector(t *testing.T) {
+	withIsolatedHomeAndConfig(t, "")
+	dir := t.TempDir()
+	record := filepath.Join(dir, "argv")
+	wrapper := filepath.Join(dir, "wrap-claude")
+	writeRecordingWrapper(t, wrapper, record)
+	const id = "aaaabbbb-cccc-4000-8000-111122223333"
+	for _, flag := range []string{"--session-id", "--resume"} {
+		t.Run(flag, func(t *testing.T) {
+			inst := NewInstance("worker", dir)
+			inst.Tool, inst.Command = "claude", wrapper+" --gateway 'team A' "+flag+" "+id
+			// Start adopts valid explicit selectors before it chooses a builder.
+			inst.ensureClaudeSessionIDFromDisk()
+			require.Equal(t, id, inst.ClaudeSessionID)
+			cmd := inst.buildClaudeResumeCommand()
+			require.Contains(t, cmd, wrapper)
+			out, err := exec.Command("bash", "-c", cmd).CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			argv, err := os.ReadFile(record)
+			require.NoError(t, err)
+			require.Equal(t, "--gateway\nteam A\n"+flag+"\n"+id+"\n", string(argv))
+			inst.markClaudeSessionIDFromDiskScan(id)
+			require.NotContains(t, inst.buildClaudeResumeCommand(), id, "unverified selectors must still be refused")
+		})
+	}
+}

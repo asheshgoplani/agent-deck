@@ -45,18 +45,17 @@ func TestLaunch_ToolWithFlags_FoldsExtrasIntoWrapper(t *testing.T) {
 // breaking deterministic session IDs and JSONL file resolution for claude-compatible
 // wrappers.
 func TestLaunch_ToolWithSessionIdFlag_IsPreserved(t *testing.T) {
-	raw := "my-claude-wrapper --session-id abc-123 --dangerously-skip-permissions"
-
-	_, command, wrapper, _, _, err := resolveSessionCommand(raw, "")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if command != "my-claude-wrapper" {
-		t.Fatalf("command = %q, want %q (base tool only)", command, "my-claude-wrapper")
-	}
-	want := "{command} --session-id abc-123 --dangerously-skip-permissions"
-	if wrapper != want {
-		t.Fatalf("wrapper shape dropped --session-id or --dang… flag.\n  got:  %q\n  want: %q", wrapper, want)
+	for _, raw := range []string{
+		"my-claude-wrapper --session-id abc-123 --dangerously-skip-permissions",
+		"wrap-claude --resume parent --fork-session",
+		"wrap-claude --gateway 'team A'",
+		"'/opt/team tools/wrap-claude' --session-id=abc-123",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			tool, command, wrapper, _, _, err := resolveSessionCommand(raw, "")
+			if err != nil || tool != "claude" || command != raw || wrapper != "" {
+				t.Fatalf("want intact Claude command %q, got tool=%q command=%q wrapper=%q err=%v", raw, tool, command, wrapper, err)
+			}
+		})
 	}
 }

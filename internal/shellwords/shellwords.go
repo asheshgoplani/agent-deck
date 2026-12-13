@@ -15,6 +15,16 @@ import (
 // expansion (variables, globs, command substitutions, or operators). The
 // boolean is false for an unterminated quote or trailing escape.
 func Split(command string) ([]string, bool) {
+	return split(command, false)
+}
+
+// SplitSimple is Split but rejects unquoted control and redirection operators,
+// even when adjacent to a word. It does not evaluate substitutions.
+func SplitSimple(command string) ([]string, bool) {
+	return split(command, true)
+}
+
+func split(command string, simple bool) ([]string, bool) {
 	var words []string
 	var word strings.Builder
 	inWord := false
@@ -74,6 +84,8 @@ func Split(command string) ([]string, bool) {
 		case r == '\'' || r == '"':
 			quote = r
 			inWord = true
+		case simple && strings.ContainsRune("|&;<>\n", r):
+			return nil, false
 		case unicode.IsSpace(r):
 			flush()
 		default:

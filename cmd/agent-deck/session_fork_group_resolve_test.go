@@ -24,6 +24,10 @@ const forkGroupResolveProfile = "ch_support_test"
 // groups platform/backend and two groups named workers (team/workers,
 // yasir/workers) in an isolated HOME.
 func setupForkGroupResolveTest(t *testing.T) string {
+	return setupForkGroupResolveCommand(t, "")
+}
+
+func setupForkGroupResolveCommand(t *testing.T, command string) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -33,6 +37,7 @@ func setupForkGroupResolveTest(t *testing.T) string {
 	t.Cleanup(session.ClearUserConfigCache)
 
 	source := session.NewInstanceWithGroupAndTool("worker", home, "src", "claude")
+	source.Command = command
 	source.ClaudeSessionID = "00000000-0000-4000-8000-000000000092"
 	source.ClaudeDetectedAt = time.Now()
 	instances := []*session.Instance{source}
@@ -116,5 +121,20 @@ func TestSessionFork_GroupAmbiguousNameFailsLikeAdd(t *testing.T) {
 	stdout, stderr, code = runAgentDeck(t, home, "list", "--json")
 	if code != 0 || strings.Contains(stdout, `"f2"`) {
 		t.Fatalf("ambiguous fork registered a session (exit=%d)\n%s\n%s", code, stdout, stderr)
+	}
+}
+
+func TestSessionForkSandboxExcludesClaudeHostWrapper(t *testing.T) {
+	setupForkGroupResolveCommand(t, "/host/wrap-claude")
+	var forked *session.Instance
+	old := sessionForkBeforeStartHook
+	sessionForkBeforeStartHook = func(_ *session.Instance, f *session.Instance, _ git.WorktreeStateOptions) { forked = f }
+	t.Cleanup(func() { sessionForkBeforeStartHook = old })
+	handleSessionFork(forkGroupResolveProfile, []string{"worker", "-t", "child", "--sandbox"})
+	if forked == nil || !forked.IsSandboxed() {
+		t.Fatal("expected sandboxed fork")
+	}
+	if strings.Contains(forked.Command+forked.ForkStartCommand, "/host/wrap-claude") {
+		t.Error("sandboxed fork inherited the host wrapper")
 	}
 }
