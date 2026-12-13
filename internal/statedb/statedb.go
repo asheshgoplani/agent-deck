@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -395,7 +396,7 @@ func OpenCreating(dbPath string) (*StateDB, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	db, err := openReadWrite(dbPath, dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	db, err := openReadWrite(dbPath, FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"))
 	return db, created, err
 }
 
@@ -412,7 +413,17 @@ func OpenExisting(dbPath string) (*StateDB, error) {
 	}
 	tightenPrivate(dbPath)
 	// mode=rw: SQLite fails instead of creating a missing file.
-	return openReadWrite(dbPath, "file:"+dbPath+"?mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	return openReadWrite(dbPath, FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"))
+}
+
+// FileDSN is the SQLite URI for exactly the file at path, with query as its
+// parameters. The path is percent-encoded (net/url), so '%', '#' and '?' in
+// it stay part of the name: SQLite decodes the URI back to the same path the
+// caller checked, and the parameters (mode=rw in particular) cannot be cut
+// off or replaced by the path. Never build a file: name by concatenation.
+func FileDSN(path, query string) string {
+	u := url.URL{Scheme: "file", Path: path, RawQuery: query}
+	return u.String()
 }
 
 func openReadWrite(dbPath, dsn string) (*StateDB, error) {
@@ -532,10 +543,11 @@ func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
 }
 
 func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {
-	dsn := "file:" + dbPath + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	query := "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	if immutable {
-		dsn += "&immutable=1"
+		query += "&immutable=1"
 	}
+	dsn := FileDSN(dbPath, query)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("statedb: open read-only: %w", err)
