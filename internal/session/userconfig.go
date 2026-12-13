@@ -5056,6 +5056,46 @@ func ReloadUserConfig() (*UserConfig, error) {
 	return LoadUserConfig()
 }
 
+// EditRemoteConfigs serializes remote edits across processes. Reload after
+// acquiring the lock: even the CLI may have cached config during dispatch.
+// The callback edits a private copy and must not do SSH or prompt the user.
+func EditRemoteConfigs(edit func(map[string]RemoteConfig) error) error {
+	path, err := GetUserConfigPath()
+	if err != nil {
+		return fmt.Errorf("resolving config path: %w", err)
+	}
+	// Keep the first write's config directory private before creating the lock.
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("creating config directory: %w", err)
+	}
+	lock, err := AcquireConfigFileLock(path)
+	if err != nil {
+		return fmt.Errorf("locking config: %w", err)
+	}
+	defer lock.Release()
+
+	cfg, err := ReloadUserConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	updated := *cfg
+	updated.Remotes = make(map[string]RemoteConfig, len(cfg.Remotes))
+	maps.Copy(updated.Remotes, cfg.Remotes)
+	if err := edit(updated.Remotes); err != nil {
+		return err
+	}
+	if maps.Equal(updated.Remotes, cfg.Remotes) {
+		return nil
+	}
+	if len(updated.Remotes) == 0 {
+		updated.Remotes = nil
+	}
+	if err := SaveUserConfig(&updated); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
 // SaveUserConfig writes the config to config.toml using atomic write pattern.
 // This clears the cache so next LoadUserConfig() reads fresh values.
 //

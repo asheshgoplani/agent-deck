@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -69,5 +74,68 @@ func TestRemotePauseResumeCLI(t *testing.T) {
 		if got := run("list", "--json"); got != before {
 			t.Fatalf("resume changed remote: %s, want %s", got, before)
 		}
+	}
+}
+
+func TestRemotePauseResumeConcurrentCLI(t *testing.T) {
+	bin := goldensBinary(t)
+	home, env := goldensSandbox(t)
+	path, err := session.GetUserConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const start = `[remotes.a]
+host = "a.example"
+[remotes.b]
+host = "b.example"
+paused = true
+`
+	if err := os.WriteFile(path, []byte(start), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Queue both CLI writers behind a third edit. Even if they both read
+	// the initial config at startup, neither may save that stale snapshot.
+	lock, err := session.AcquireConfigFileLock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	var cmds []*exec.Cmd
+	finish := func() {
+		lock.Release()
+		for _, cmd := range cmds {
+			if err := cmd.Wait(); err != nil {
+				t.Errorf("%v: %v", cmd.Args, err)
+			}
+		}
+		cmds = nil
+	}
+	defer finish()
+	for _, args := range [][]string{{"remote", "pause", "a"}, {"remote", "resume", "b"}} {
+		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Dir, cmd.Env = home, env
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmds = append(cmds, cmd)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if err := os.WriteFile(path, []byte(start+"[remotes.c]\nhost = \"c.example\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	var got struct {
+		Remotes map[string]struct {
+			Host   string
+			Paused bool
+		}
+	}
+	if _, err := toml.DecodeFile(path, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Remotes) != 3 || !got.Remotes["a"].Paused || got.Remotes["b"].Paused || got.Remotes["c"].Host != "c.example" {
+		t.Fatalf("concurrent pause or resume lost an update: %+v", got.Remotes)
 	}
 }

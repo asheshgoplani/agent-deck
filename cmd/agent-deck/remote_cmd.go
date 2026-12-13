@@ -380,21 +380,6 @@ func handleRemoteAdd(args []string) {
 		exitCLI(1)
 	}
 
-	// Load existing config
-	config, err := session.LoadUserConfig()
-	if err != nil {
-		config = &session.UserConfig{}
-	}
-
-	if config.Remotes == nil {
-		config.Remotes = make(map[string]session.RemoteConfig)
-	}
-
-	if _, exists := config.Remotes[name]; exists {
-		fmt.Printf("Error: remote '%s' already exists (use 'agent-deck remote remove %s' first)\n", name, name)
-		exitCLI(1)
-	}
-
 	rc := session.RemoteConfig{
 		Host: host,
 	}
@@ -405,10 +390,14 @@ func handleRemoteAdd(args []string) {
 		rc.Profile = *remoteProfile
 	}
 
-	config.Remotes[name] = rc
-
-	if err := session.SaveUserConfig(config); err != nil {
-		fmt.Printf("Error: failed to save config: %v\n", err)
+	if err := session.EditRemoteConfigs(func(remotes map[string]session.RemoteConfig) error {
+		if _, exists := remotes[name]; exists {
+			return fmt.Errorf("remote '%s' already exists (use 'agent-deck remote remove %s' first)", name, name)
+		}
+		remotes[name] = rc
+		return nil
+	}); err != nil {
+		fmt.Printf("Error: %v\n", err)
 		exitCLI(1)
 	}
 
@@ -483,15 +472,16 @@ func runRemoteRemove(args []string) int {
 		}
 	}
 
-	delete(config.Remotes, name)
-
-	// Remove empty map to keep config clean
-	if len(config.Remotes) == 0 {
-		config.Remotes = nil
-	}
-
-	if err := session.SaveUserConfig(config); err != nil {
-		fmt.Fprintf(out, "Error: failed to save config: %v\n", err)
+	// Never hold the config lock across an interactive confirmation, or
+	// remove a replacement registration that the user did not confirm.
+	if err := session.EditRemoteConfigs(func(remotes map[string]session.RemoteConfig) error {
+		if current, ok := remotes[name]; !ok || current != rc {
+			return fmt.Errorf("remote %q changed, retry removal", name)
+		}
+		delete(remotes, name)
+		return nil
+	}); err != nil {
+		fmt.Fprintf(out, "Error: %v\n", err)
 		return 1
 	}
 
@@ -505,27 +495,18 @@ func runRemotePause(command string, args []string) int {
 		return 2
 	}
 	name := args[0]
-	config, err := session.LoadUserConfig()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: failed to load config: %v\n", err)
-		return 1
-	}
-	rc, ok := config.Remotes[name]
-	if !ok {
-		fmt.Fprintf(os.Stderr, "Error: remote %q not found\n", name)
-		return 1
-	}
 	paused := command == "pause"
-	if rc.Paused != paused {
-		// LoadUserConfig shares its cached map with other readers.
-		updated := *config
-		updated.Remotes = maps.Clone(config.Remotes)
-		rc.Paused = paused
-		updated.Remotes[name] = rc
-		if err := session.SaveUserConfig(&updated); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: failed to save config: %v\n", err)
-			return 1
+	if err := session.EditRemoteConfigs(func(remotes map[string]session.RemoteConfig) error {
+		rc, ok := remotes[name]
+		if !ok {
+			return fmt.Errorf("remote %q not found", name)
 		}
+		rc.Paused = paused
+		remotes[name] = rc
+		return nil
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		return 1
 	}
 	if paused {
 		fmt.Printf("Remote %q paused\n", name)
