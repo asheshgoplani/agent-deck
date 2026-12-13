@@ -263,8 +263,26 @@ func handleCodexNotify() {
 		}
 	}
 
-	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, codexNotifyDoneSignal(event, data))
-	spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event, data)
+	var turn codexNotifyText
+	var completedTurn *codexNotifyText
+	if _, completed := codexTurnEdge(event); completed && json.Unmarshal(data, &turn) == nil {
+		completedTurn = &turn
+		if n := len(turn.InputMessages); n > 0 {
+			turn.prompt = turn.InputMessages[n-1]
+			if turnID != "" {
+				turn.sender = takeCodexSender(instanceID, sessionID, turn.prompt)
+			}
+			// The ledger also classifies prompts. Don't let a pasted or
+			// hand-written envelope route a copy there.
+			if turn.sender == "" && session.PromptSender(turn.prompt) != "" {
+				turn.prompt = "> " + turn.prompt
+			}
+		}
+	}
+	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, completedTurn)
+	if completedTurn != nil {
+		spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event, turn)
+	}
 	spoolTraceFromCodexNotify(instanceID, event, sessionID, turnID)
 }
 
@@ -290,34 +308,15 @@ type codexNotifyText struct {
 	LastAssistantMessage string   `json:"last-assistant-message"`
 	InputMessages        []string `json:"input-messages"`
 	Cwd                  string   `json:"cwd"`
-}
-
-// codexNotifyDoneSignal is the completion sentinel (issue #1186) a Codex turn
-// ended with, read from the notify payload's last-assistant-message: Codex's
-// counterpart of the Claude Stop hook's transcript scan, with the same
-// ScanDoneSentinel rules (a valid sentinel line, last one wins). Only a
-// turn-completion edge carries one; issue #2899.
-func codexNotifyDoneSignal(event string, data []byte) *session.DoneSignal {
-	if _, completed := codexTurnEdge(event); !completed || len(data) == 0 {
-		return nil
-	}
-	var t codexNotifyText
-	if json.Unmarshal(data, &t) != nil {
-		return nil
-	}
-	sig, ok := session.ScanDoneSentinel(t.LastAssistantMessage)
-	if !ok {
-		return nil
-	}
-	return &sig
+	prompt, sender       string   // derived locally, never decoded from notify fields
 }
 
 // spoolCommsFromCodexNotify forwards a completed turn's text to the daemon's
 // spool when the ledger is on. Codex has one producer line (notify) and it
 // is enough: the text is in the payload. The last input message is the
 // prompt that started the turn, which gives the daemon the trigger.
-func spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event string, data []byte) {
-	if _, completed := codexTurnEdge(event); !completed || len(data) == 0 || !session.CommsLedgerEnabled() {
+func spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event string, t codexNotifyText) {
+	if !session.CommsLedgerEnabled() || strings.TrimSpace(t.LastAssistantMessage) == "" {
 		return
 	}
 	// Same guard as hook-handler: the id names a directory under the spool.
@@ -325,17 +324,9 @@ func spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event string, data
 	if !validInstanceID.MatchString(instanceID) || strings.Contains(instanceID, "..") {
 		return
 	}
-	var t codexNotifyText
-	if json.Unmarshal(data, &t) != nil || strings.TrimSpace(t.LastAssistantMessage) == "" {
-		return
-	}
-	prompt := ""
-	if n := len(t.InputMessages); n > 0 {
-		prompt = t.InputMessages[n-1]
-	}
 	if err := session.WriteCommsSpool(session.CommsSpoolEntry{
 		Harness: "codex", Event: event, Edge: session.CommsEdgeTurnEnd, Instance: instanceID,
-		SessionID: sessionID, TurnID: turnID, Text: t.LastAssistantMessage, Prompt: prompt,
+		SessionID: sessionID, TurnID: turnID, Text: t.LastAssistantMessage, Prompt: t.prompt,
 		Cwd: strings.TrimSpace(t.Cwd), TSignal: time.Now().UnixMilli(),
 	}); err != nil {
 		slog.Warn("comms_spool_write_failed", slog.String("instance", instanceID), slog.String("event", event), slog.String("error", err.Error()))
@@ -364,11 +355,9 @@ func codexTurnEdge(event string) (started, completed bool) {
 		strings.Contains(canon, "fail") || strings.Contains(canon, "abort") || strings.Contains(canon, "cancel")
 }
 
-// writeCodexHookStatusDone writes the Codex hook status plus the turn's
-// completion sentinel. done is persisted as done_status/done_summary in the same locked
-// write, so the daemon emits a finished record exactly as for a Claude Stop;
-// nil (no sentinel, or not a completion edge) clears them as before.
-func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID string, done *session.DoneSignal) {
+// Persist the sentinel (#2899) and verified reply (#3569) atomically
+// with their completion. A new turn must never inherit either.
+func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID string, turn *codexNotifyText) {
 	if instanceID == "" || status == "" {
 		return
 	}
@@ -475,8 +464,15 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	prior.Status, prior.SessionID, prior.Event = status, sessionID, event
 	prior.Timestamp = time.Now().Unix()
 	prior.DoneStatus, prior.DoneSummary, prior.TranscriptPath, prior.Cwd = "", "", "", ""
-	if done != nil && completed {
-		prior.DoneStatus, prior.DoneSummary = done.Status, done.Summary
+	prior.CodexReplyFrom, prior.CodexReplyText = "", ""
+	if turn != nil && completed {
+		if done, ok := session.ScanDoneSentinel(turn.LastAssistantMessage); ok {
+			prior.DoneStatus, prior.DoneSummary = done.Status, done.Summary
+		}
+		if turn.sender != "" && completionGeneration != "" && prior.CodexCompletedGeneration == completionGeneration {
+			prior.CodexReplyFrom = turn.sender
+			prior.CodexReplyText = session.CapTurnText(strings.TrimSpace(turn.LastAssistantMessage), session.MaxTurnTextBytes)
+		}
 	}
 	writeHookStatusFile(instanceID, prior, false)
 }

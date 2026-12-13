@@ -4920,8 +4920,8 @@ Examples:
   the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send
   ends, even past a budget spent since. Retry a send whose reply was lost without typing it
   twice. The same key with another target, text or delivery option is refused.
-Claude-to-Claude sends start with [agent-deck from:<your session id>];
-  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude
+Claude sends to Claude or Codex start with [agent-deck from:<your session id>]
+  and route replies to your inbox (Codex needs notify). Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.
   --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,
   heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.

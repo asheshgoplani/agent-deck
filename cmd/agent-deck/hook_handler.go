@@ -288,6 +288,8 @@ type hookStatusFile struct {
 	CodexCompletedGeneration string `json:"codex_completed_generation,omitempty"`
 	CodexStartedSessionID    string `json:"codex_started_session_id,omitempty"`
 	CodexCompletedSessionID  string `json:"codex_completed_session_id,omitempty"`
+	CodexReplyFrom           string `json:"codex_reply_from,omitempty"`
+	CodexReplyText           string `json:"codex_reply_text,omitempty"`
 	CodexTurnSequence        uint64 `json:"codex_turn_sequence,omitempty"`
 	CodexStartedSequence     uint64 `json:"codex_started_sequence,omitempty"`
 	CodexCompletedSequence   uint64 `json:"codex_completed_sequence,omitempty"`

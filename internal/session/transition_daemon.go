@@ -1880,6 +1880,8 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		ClientType               string        `json:"client_type"`
 		CodexStartedGeneration   string        `json:"codex_started_generation"`
 		CodexCompletedGeneration string        `json:"codex_completed_generation"`
+		CodexReplyFrom           string        `json:"codex_reply_from"`
+		CodexReplyText           string        `json:"codex_reply_text"`
 		CodexStartedSessionID    string        `json:"codex_started_session_id"`
 		CodexCompletedSessionID  string        `json:"codex_completed_session_id"`
 		CodexStartedSequence     uint64        `json:"codex_started_sequence"`
@@ -1935,6 +1937,11 @@ func readHookStatusFile(instanceID string) *HookStatus {
 		PiOrphanRuns:             orphanArray(raw.PiOrphanRuns), PiOrphanCount: min(len(raw.PiOrphanRuns), PiOrphanRunsMax),
 		ReceivedAt: receivedAtFromNS(raw.ReceivedAtNS),
 		TurnSeq:    raw.TurnSeq,
+	}
+	// Only the host writer can vouch for a send. A sandbox controls its
+	// own scoped hook file and must not choose another session to wake.
+	if statusPath == filepath.Join(GetHooksDir(), instanceID+".json") {
+		hookStatus.CodexReplyFrom, hookStatus.CodexReplyText = raw.CodexReplyFrom, raw.CodexReplyText
 	}
 	maskConsumedCodexCompletion(instanceID, hookStatus)
 	return hookStatus

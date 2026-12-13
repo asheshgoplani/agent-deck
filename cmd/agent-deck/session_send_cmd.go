@@ -159,8 +159,8 @@ func handleSessionSend(profile string, args []string) {
 		fmt.Println("  the first send_id with idempotent_replay=true and queues nothing, for 7 days after that send")
 		fmt.Println("  ends, even past a budget spent since. Retry a send whose reply was lost without typing it")
 		fmt.Println("  twice. The same key with another target, text or delivery option is refused.")
-		fmt.Println("Claude-to-Claude sends start with [agent-deck from:<your session id>];")
-		fmt.Println("  the receiver's reply is routed back to your inbox. Pi-to-Pi and Pi-to-Claude")
+		fmt.Println("Claude sends to Claude or Codex start with [agent-deck from:<your session id>]")
+		fmt.Println("  and route replies to your inbox (Codex needs notify). Pi-to-Pi and Pi-to-Claude")
 		fmt.Println("  sends include the same source id, but require an explicit session send reply.")
 		fmt.Println("  --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,")
 		fmt.Println("  heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.")
@@ -634,6 +634,10 @@ func handleSessionSend(profile string, args []string) {
 	// Named as the origin if this send's text is ever left in the target's
 	// input box (see describeBlockedComposer).
 	tun.residueSender = residueSenderFor(senderID, *noTag, *queueWorker)
+	if (tagged || *queueWorker) && session.IsCodexCompatible(inst.Tool) && inst.CodexRolloutIsResolvableLocally() &&
+		(tagged || queuedCodexTag(storage, inst, instances, message)) {
+		tun.codexThread = inst.CodexSessionID
+	}
 	if *queueWorker || busyAcceptsInput {
 		// A live Claude composer already exists. Startup preflight and the
 		// 30-check idle-turn probe add delay without proving this queued send.
@@ -1474,6 +1478,7 @@ func (r sendDeliveryResult) jsonFields() map[string]interface{} {
 // pipeline (preflight barrier, composer-draft guard, verification loop) so
 // tests can shrink them and production paths share one definition.
 type sendExecTuning struct {
+	codexThread        string // only for a tagged send to a known Codex thread
 	requireInputPrompt bool
 	// guardTypedLegOnly lets a guarded send take the Claude messaging
 	// socket when send_transport selects it (issue #3389): the guard then
@@ -1665,7 +1670,15 @@ func executeSend(target sendRetryTarget, tool, message string, noWait bool, tun 
 	if claudeLike {
 		tun.retry.expectedPasteBreaks = send.ExpectedPasteMarkerLineBreaks(message)
 	}
+	// Register only after the draft and prompt guards, under the target send
+	// lock. A quick reply can arrive before submission verification finishes.
+	if tun.codexThread != "" {
+		rememberCodexSend(tun.targetID, tun.codexThread, message)
+	}
 	delivery, err := sendWithRetryTarget(target, message, skipClaudeDeliveryVerify(tool), tun.retry)
+	if tun.codexThread != "" && err != nil {
+		forgetCodexSend(tun.targetID)
+	}
 	res.delivery = delivery
 	var residue *composerResidueError
 	if errors.As(err, &residue) {
