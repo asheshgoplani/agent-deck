@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,51 +20,87 @@ func validCodexSender(id string) bool {
 // queue record can identify the sender, never that environment or the body.
 func queuedCodexTag(storage *session.Storage, inst *session.Instance, instances []*session.Instance, message string) bool {
 	rec, err := sendqueue.Load(sendQueueDir(storage), os.Getenv(queueSendIDEnv))
-	return err == nil && rec.State == sendqueue.StateTyping && rec.SessionID == inst.ID && rec.Message == message &&
+	return err == nil && rec.CodexTagged && rec.State == sendqueue.StateTyping && rec.ChildPID == os.Getpid() &&
+		rec.SessionID == inst.ID && strings.TrimRight(rec.Message, "\r\n") == message &&
 		rec.Sender != inst.ID && rec.Sender != sendSenderCLI && validCodexSender(rec.Sender) && session.IsClaudeCompatible(sendSenderTool(rec.Sender, instances)) &&
 		strings.HasPrefix(message, session.SendEnvelope(rec.Sender)+"\n") && sendTagsEnabled()
 }
 
-// The Codex composer accepts arbitrary user text. A leading sender line
-// alone is not proof of a send. Keep one short-lived, single-use digest per
-// target next to its hook status, without storing the prompt.
-func codexSendPath(id string) string {
-	return filepath.Join(getHooksDir(), session.SendResidueHash(id)+".codex-send")
+// Accessed under the thread's acceptance lock. A bounded list lets two
+// accepted sends await notify independently, even with identical text.
+// The file and its entries contain hashes, never prompts or replies.
+type codexSendReceipt struct {
+	Digest  string
+	Expires int64
 }
 
-func codexSendDigest(thread, message string) string {
-	return session.SendResidueHash(thread + "\x00" + strings.TrimSpace(message))
+func codexSendPath(id, thread string) string {
+	return filepath.Join(getHooksDir(), session.SendResidueHash(id+"\x00"+thread)+".codex-send")
 }
 
-func rememberCodexSend(id, thread, message string) {
-	if err := os.MkdirAll(getHooksDir(), 0700); err != nil {
+func codexSendDigest(generation, message string) string {
+	return session.SendResidueHash(generation + "\x00" + strings.TrimSpace(message))
+}
+
+func pendingCodexSends(path string) []codexSendReceipt {
+	var receipts []codexSendReceipt
+	data, err := readHookFileBounded(path)
+	if err != nil || json.Unmarshal(data, &receipts) != nil {
+		return nil
+	}
+	live := receipts[:0]
+	now := time.Now().Unix()
+	for _, rec := range receipts {
+		if rec.Expires > now {
+			live = append(live, rec)
+		}
+	}
+	return live
+}
+
+func saveCodexSends(path string, receipts []codexSendReceipt) {
+	if len(receipts) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			codexNotifyLog.Warn("codex_send_receipt_remove_failed", "error", err)
+		}
 		return
 	}
-	// Hash the text the paste transport actually delivers (including CR
-	// normalization and removal of terminal controls).
-	digest := codexSendDigest(thread, tmux.MessageText(message))
-	if err := atomicHookWrite(codexSendPath(id), []byte(digest)); err != nil {
+	data, err := json.Marshal(receipts)
+	if err == nil {
+		err = atomicHookWrite(path, data)
+	}
+	if err != nil {
 		codexNotifyLog.Warn("codex_send_receipt_failed", "error", err)
 	}
 }
 
-func forgetCodexSend(id string) {
-	_ = os.Remove(codexSendPath(id))
+func rememberCodexSend(turn *codexAcceptedTurnReceipt, message string) {
+	if err := os.MkdirAll(getHooksDir(), 0700); err != nil {
+		return
+	}
+	path := codexSendPath(turn.InstanceID, turn.CodexSessionID)
+	receipts := append(pendingCodexSends(path), codexSendReceipt{
+		Digest:  codexSendDigest(turn.TurnGeneration, tmux.MessageText(message)),
+		Expires: time.Now().Add(24 * time.Hour).Unix(),
+	})
+	const maxPending = 32
+	saveCodexSends(path, receipts[max(0, len(receipts)-maxPending):])
 }
 
-func takeCodexSender(id, thread, prompt string) string {
+// Match under both the acceptance and notify writer locks. Retire only
+// this generation, and only after the verified status is durable.
+func matchCodexSend(id, thread, generation, prompt string) (string, func()) {
 	sender := session.PromptSender(prompt)
-	if thread == "" || !validCodexSender(sender) || !strings.HasPrefix(prompt, session.SendEnvelope(sender)+"\n") {
-		return ""
+	if !validCodexSender(sender) || !strings.HasPrefix(prompt, session.SendEnvelope(sender)+"\n") || strings.ContainsRune(generation, '\x00') {
+		return "", nil
 	}
-	path := codexSendPath(id)
-	info, err := os.Lstat(path)
-	if err != nil || time.Since(info.ModTime()) > 24*time.Hour {
-		return ""
+	path := codexSendPath(id, thread)
+	receipts := pendingCodexSends(path)
+	digest := codexSendDigest(generation, prompt)
+	for i, rec := range receipts {
+		if rec.Digest == digest {
+			return sender, func() { saveCodexSends(path, append(receipts[:i], receipts[i+1:]...)) }
+		}
 	}
-	digest, err := readHookFileBounded(path)
-	if err != nil || string(digest) != codexSendDigest(thread, prompt) || os.Remove(path) != nil {
-		return ""
-	}
-	return sender
+	return "", nil
 }

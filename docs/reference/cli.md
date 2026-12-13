@@ -4921,7 +4921,8 @@ Examples:
   ends, even past a budget spent since. Retry a send whose reply was lost without typing it
   twice. The same key with another target, text or delivery option is refused.
 Claude sends to Claude or Codex start with [agent-deck from:<your session id>]
-  and route replies to your inbox (Codex needs notify). Pi-to-Pi and Pi-to-Claude
+  and route replies to your inbox. Codex requires a verified sender pane,
+  an accepted local turn and notify. Pi-to-Pi and Pi-to-Claude
   sends include the same source id, but require an explicit session send reply.
   --no-tag or [send] tag_sends = false turns it off. Slash commands, --draft,
   heartbeats and Pi !/!! shell commands are never tagged. --json reports tagged.

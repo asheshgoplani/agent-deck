@@ -6,6 +6,7 @@ this module. Generic remote matrix coverage does not substitute for those cases.
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import shlex
 from pathlib import Path
 import subprocess
 import time
@@ -126,6 +127,25 @@ def sibling_reply(rig, tool):
     message = 'Sibling task with distinct sender and receiver.'
 
     def send():
+        if tool == 'codex':
+            # Run beneath a real pane in the registered sender session.
+            # The runner's own environment cannot prove this relationship.
+            name = json.loads(rig.cli('session', 'show', '--json', sender).stdout)['tmux_session']
+            result = rig.root / 'sibling-send'
+            args = [str(rig.root / 'agent-deck-env'), '-p', 'default', 'session', 'send', '--json',
+                    '--no-wait', '--timeout', '2s', receiver, message]
+            dest = shlex.quote(str(result))
+            cmd = (f'AGENTDECK_INSTANCE_ID={shlex.quote(sender)} {shlex.join(args)} '
+                   f'>{dest}.out 2>{dest}.err; echo $? >{dest}.exit')
+            rig.run(['tmux', '-L', rig.socket, 'new-window', '-d', '-t', name + ':', cmd])
+            deadline = time.monotonic() + 15
+            while not result.with_suffix('.exit').exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError('sibling send did not finish')
+                time.sleep(.02)
+            return subprocess.CompletedProcess(args, int(result.with_suffix('.exit').read_text()),
+                                               result.with_suffix('.out').read_text(),
+                                               result.with_suffix('.err').read_text())
         return rig.cli('session', 'send', '--json', '--no-wait', '--timeout', '2s', receiver, message,
                        env=dict(rig.env, AGENTDECK_INSTANCE_ID=sender), ok=False, timeout=15)
 

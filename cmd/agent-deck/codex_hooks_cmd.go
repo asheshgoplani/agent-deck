@@ -269,18 +269,15 @@ func handleCodexNotify() {
 		completedTurn = &turn
 		if n := len(turn.InputMessages); n > 0 {
 			turn.prompt = turn.InputMessages[n-1]
-			if turnID != "" {
-				turn.sender = takeCodexSender(instanceID, sessionID, turn.prompt)
-			}
-			// The ledger also classifies prompts. Don't let a pasted or
-			// hand-written envelope route a copy there.
-			if turn.sender == "" && session.PromptSender(turn.prompt) != "" {
-				turn.prompt = "> " + turn.prompt
-			}
 		}
 	}
 	writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID, completedTurn)
-	if completedTurn != nil {
+	if completedTurn != nil && !turn.skipSpool {
+		// The ledger classifies prompts too. Only the published reply can
+		// authorize routing from an envelope in the input.
+		if turn.sender == "" && session.PromptSender(turn.prompt) != "" {
+			turn.prompt = "> " + turn.prompt
+		}
 		spoolCommsFromCodexNotify(instanceID, sessionID, turnID, event, turn)
 	}
 	spoolTraceFromCodexNotify(instanceID, event, sessionID, turnID)
@@ -309,6 +306,7 @@ type codexNotifyText struct {
 	InputMessages        []string `json:"input-messages"`
 	Cwd                  string   `json:"cwd"`
 	prompt, sender       string   // derived locally, never decoded from notify fields
+	skipSpool            bool
 }
 
 // spoolCommsFromCodexNotify forwards a completed turn's text to the daemon's
@@ -364,6 +362,13 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	hooksDir := getHooksDir()
 	if err := os.MkdirAll(hooksDir, 0700); err != nil {
 		return
+	}
+	// A fast completion can arrive while the sender is still verifying
+	// submission. Wait for publication before inspecting any receipt.
+	var acceptance *session.CodexAcceptanceLock
+	if turn != nil && sessionID != "" && turnID != "" && session.PromptSender(turn.prompt) != "" {
+		acceptance, _ = session.AcquireCodexAcceptanceLock(sessionID, codexAcceptanceLockTimeout)
+		defer acceptance.Release()
 	}
 	base := filepath.Base(instanceID)
 	// This lock serializes notify writers only. It is intentionally distinct
@@ -442,6 +447,14 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	if evidenceSessionID != "" && turnID != "" {
 		completionGeneration = fmt.Sprintf("%s:%s", evidenceSessionID, turnID)
 	}
+	// The first verified answer is authoritative. Replayed notifications can
+	// lack text or carry a different answer. Leave the entire snapshot intact.
+	if completed && completionGeneration != "" && prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "" {
+		if turn != nil {
+			turn.skipSpool = true
+		}
+		return
+	}
 	// Codex's legacy notify contract emits only agent-turn-complete. A complete
 	// thread/turn identity therefore supplies both sides of the generation
 	// proof; waiting must not depend on a start notification that never occurs.
@@ -465,16 +478,29 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	prior.Timestamp = time.Now().Unix()
 	prior.DoneStatus, prior.DoneSummary, prior.TranscriptPath, prior.Cwd = "", "", "", ""
 	prior.CodexReplyFrom, prior.CodexReplyText = "", ""
+	var consume func()
 	if turn != nil && completed {
 		if done, ok := session.ScanDoneSentinel(turn.LastAssistantMessage); ok {
 			prior.DoneStatus, prior.DoneSummary = done.Status, done.Summary
 		}
-		if turn.sender != "" && completionGeneration != "" && prior.CodexCompletedGeneration == completionGeneration {
-			prior.CodexReplyFrom = turn.sender
-			prior.CodexReplyText = session.CapTurnText(strings.TrimSpace(turn.LastAssistantMessage), session.MaxTurnTextBytes)
+		if acceptance != nil && prior.CodexCompletedGeneration == completionGeneration && strings.TrimSpace(turn.LastAssistantMessage) != "" {
+			prior.CodexReplyFrom, consume = matchCodexSend(instanceID, sessionID, completionGeneration, turn.prompt)
+			if consume != nil {
+				prior.CodexReplyText = session.CapTurnText(strings.TrimSpace(turn.LastAssistantMessage), session.MaxTurnTextBytes)
+			}
 		}
 	}
-	writeHookStatusFile(instanceID, prior, false)
+	published := writeHookStatusFile(instanceID, prior, false)
+	if consume != nil {
+		if !published {
+			// Leave the receipt for retry. An unverified ledger entry here
+			// would occupy the verified answer's turn key.
+			turn.skipSpool = true
+			return
+		}
+		turn.sender = prior.CodexReplyFrom
+		consume()
+	}
 }
 
 func handleCodexHooks(args []string) {

@@ -165,7 +165,8 @@ func queueSend(profile string, storage *session.Storage, inst *session.Instance,
 	s := sendqueue.Send{
 		SessionID: inst.ID, SessionTitle: inst.Title, Tool: inst.Tool, Running: inst.Exists(),
 		Message: message, Images: images, RequireInputPrompt: requireInputPrompt,
-		Sender: ledgerSender, Deadline: now.Add(sendqueue.DefaultRetryBudget), Ledger: ledgerSendAllowed(),
+		CodexTagged: tagged && session.IsCodexCompatible(inst.Tool),
+		Sender:      ledgerSender, Deadline: now.Add(sendqueue.DefaultRetryBudget), Ledger: ledgerSendAllowed(),
 		IgnoreBudget: ignoreBudget,
 	}
 	if s.Sender == "" {

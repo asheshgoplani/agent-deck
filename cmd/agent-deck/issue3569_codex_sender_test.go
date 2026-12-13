@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -55,6 +56,12 @@ func TestIssue3569CodexUnverifiedPromptCannotRoute(t *testing.T) {
 // Drive the CLI through the real paste transport on the test-only tmux
 // socket. The fake composer logs both lines and starts a rollout turn.
 func TestIssue3569CodexSendNotify(t *testing.T) {
+	for _, mode := range []string{"outside", "turn", "duplicate", "queued", "overlap", "retry"} {
+		t.Run(mode, func(t *testing.T) { checkCodexSendNotify(t, mode) })
+	}
+}
+
+func checkCodexSendNotify(t *testing.T, mode string) {
 	skipIfNoTmuxBinaryCLI(t)
 	const thread = "019a0000-0000-7000-8000-000000003569"
 	home := t.TempDir()
@@ -72,11 +79,13 @@ func TestIssue3569CodexSendNotify(t *testing.T) {
 	capture := filepath.Join(project, "input")
 	writeFile(t, script, `#!/bin/sh
 printf '› \033[2mAsk Codex to do anything\033[0m\n'
+n=0
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$1"
   if [ "$line" = 'reply with OK' ]; then
-    echo '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}' >> "$2"
-    printf '• Working (1s • esc to interrupt)\n'
+    n=$((n+1))
+    printf '{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-%s"}}\n' "$n" >> "$2"
+    printf '\033[2J\033[H› \033[2mAsk Codex to do anything\033[0m\n'
   fi
 done
 `, 0700)
@@ -93,12 +102,50 @@ done
 		t.Fatal(err)
 	}
 
-	out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_INSTANCE_ID=" + sender.ID, "CODEX_HOME=" + filepath.Join(home, ".codex")},
-		"session", "send", target.ID, "reply with OK", "--no-wait", "--json")
-	input, err := os.ReadFile(capture)
-	want := session.SendEnvelope(sender.ID) + "\nreply with OK"
-	if code != 0 || err != nil || strings.TrimSpace(string(input)) != want {
-		t.Fatalf("send exit %d: composer got %q (%v), want %q; %s %s", code, input, err, want, out, stderr)
+	const body = "reply with OK"
+	if mode == "outside" {
+		out, stderr, code := runAgentDeckEnv(t, home, "", []string{"AGENTDECK_INSTANCE_ID=" + sender.ID, "CODEX_HOME=" + filepath.Join(home, ".codex")},
+			"session", "send", target.ID, body, "--no-wait", "--json")
+		input, err := os.ReadFile(capture)
+		if code != 0 || err != nil || strings.TrimSpace(string(input)) != body {
+			t.Fatalf("unverified environment claim: composer got %q (%v), want bare text; %s %s", input, err, out, stderr)
+		}
+		return
+	}
+	// Invoke the CLI beneath the registered sender's actual pane process.
+	result := filepath.Join(project, "result")
+	args := "'reply with OK' --no-wait"
+	if mode == "queued" {
+		args = "'reply with OK\n' --queue"
+	}
+	send := fmt.Sprintf("%q session send %q %s --json", channelsCLIBinary(t), target.ID, args)
+	if mode == "overlap" {
+		send += " && " + send
+	}
+	cmd := fmt.Sprintf(`export HOME=%q XDG_DATA_HOME=%q XDG_CONFIG_HOME=%q CODEX_HOME=%q AGENTDECK_PROFILE=ch_support_test AGENTDECK_INSTANCE_ID=%q
+( %s ) >%q 2>&1
+echo $? >%q
+sleep 60`, home, filepath.Join(home, ".local", "share"), filepath.Join(home, ".config"), filepath.Join(home, ".codex"), sender.ID, send, result, result+".exit")
+	pane := sender.GetTmuxSession()
+	if err := pane.Start(cmd); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pane.Kill() })
+	want := session.SendEnvelope(sender.ID) + "\n" + body
+	captureWant := want
+	if mode == "overlap" {
+		captureWant += "\n" + want
+	}
+	for deadline := time.Now().Add(25 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		code, _ := os.ReadFile(result + ".exit")
+		input, _ := os.ReadFile(capture)
+		if strings.TrimSpace(string(code)) == "0" && strings.TrimSpace(string(input)) == captureWant {
+			break
+		}
+		if time.Now().After(deadline) || (len(code) > 0 && (mode != "queued" || strings.TrimSpace(string(code)) != "0")) {
+			out, _ := os.ReadFile(result)
+			t.Fatalf("sender exit %q: composer got %q, want %q; %s", code, input, captureWant, out)
+		}
 	}
 	t.Setenv("AGENTDECK_INSTANCE_ID", target.ID)
 	t.Cleanup(session.SetCommsLedgerForTest(true))
@@ -117,9 +164,36 @@ done
 			t.Fatalf("turn %s: reply %+v, want sender %q", turn, reply, from)
 		}
 	}
+	if mode == "turn" || mode == "retry" {
+		notify("wrong-turn", want, "")
+	}
+	if mode == "retry" {
+		// A stale hook generation makes the status writer refuse publication.
+		t.Setenv("AGENTDECK_HOOK_GENERATION", "stale")
+		notify("turn-1", want, "")
+		t.Setenv("AGENTDECK_HOOK_GENERATION", "")
+	}
 	notify("turn-1", want, sender.ID)
+	switch mode {
+	case "duplicate":
+		notify("turn-1", want, sender.ID)
+		if entries, err := session.ReadCommsSpool(target.ID); err != nil || len(entries) != 1 {
+			t.Fatalf("expected one ledger entry, got %v, %v", entries, err)
+		}
+		return
+	case "overlap":
+		notify("turn-2", want, sender.ID)
+		notify("turn-1", want, "")
+		return
+	}
 	notify("turn-2", want, "") // replaying the prompt cannot redirect another answer
 	entries, err := session.ReadCommsSpool(target.ID)
+	if mode == "turn" || mode == "retry" {
+		if len(entries) != 3 || session.PromptSender(entries[0].Prompt) != "" {
+			t.Fatal("unverified turn attributed in ledger")
+		}
+		entries = entries[1:]
+	}
 	if err != nil || len(entries) != 2 || session.PromptSender(entries[0].Prompt) != sender.ID || session.PromptSender(entries[1].Prompt) != "" {
 		t.Fatalf("ledger prompts %+v, %v", entries, err)
 	}
