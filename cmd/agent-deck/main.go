@@ -528,6 +528,22 @@ func main() {
 		return
 	}
 	applyProfileFlag(profile)
+	// Extract global --run-hooks (alias --allow-repo-scripts) and --trust
+	// before subcommand dispatch (mirrors -p/--profile above). One-shot run
+	// of unapproved worktree hooks for non-interactive callers (CI) that
+	// can't answer a prompt and would otherwise skip them under the "prompt"
+	// default; --trust additionally records the version that ran.
+	// Remote arguments belong to the server, including its script-consent flag.
+	var allowRepoScripts, trustRepoScripts bool
+	remoteCommand := len(args) > 0 && args[0] == "remote"
+	fileCommand := len(args) > 0 && args[0] == "file"
+	if !remoteCommand && !fileCommand {
+		allowRepoScripts, trustRepoScripts, args = extractAllowRepoScriptsFlag(args)
+	}
+	if err := checkSelectedProfile(args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		exitCLI(1)
+	}
 	// File export must stay read-only, including when telemetry is opted in.
 	if len(args) > 0 {
 		switch args[0] {
@@ -541,13 +557,7 @@ func main() {
 		exitCLI(1)
 	}
 	defer func() { _ = events.CloseDefault() }()
-	// Extract global --run-hooks (alias --allow-repo-scripts) and --trust
-	// before subcommand dispatch (mirrors -p/--profile above). One-shot run
-	// of unapproved worktree hooks for non-interactive callers (CI) that
-	// can't answer a prompt and would otherwise skip them under the "prompt"
-	// default; --trust additionally records the version that ran.
-	// Remote arguments belong to the server, including its script-consent flag.
-	if len(args) > 0 && args[0] == "remote" {
+	if remoteCommand {
 		beginCLITelemetry(args[0], args[1:])
 		enableTimingsFromConfig() // remote dispatches before the config block below
 		beginCLITiming(args[0], args[1:])
@@ -555,8 +565,6 @@ func main() {
 		handleRemote(profile, args[1:])
 		return
 	}
-	allowRepoScripts, trustRepoScripts, args2 := extractAllowRepoScriptsFlag(args)
-	args = args2
 	if envVal := strings.TrimSpace(os.Getenv("AGENT_DECK_ALLOW_REPO_SCRIPTS")); envVal != "" {
 		allowRepoScripts = allowRepoScripts || envVal == "1" || strings.EqualFold(envVal, "true")
 	}
@@ -933,6 +941,7 @@ func main() {
 	// interactive terminal" error (#2011 follow-up — this used to run after
 	// the gate, so TestEval_SelectFlag_GroupScopeWarning never saw the
 	// warning in a non-PTY harness).
+	announceProfile := profileCreationNotice()
 	var groupScope string
 	groupScope, args = extractGroupFlag(args)
 	var initialSelect string
@@ -941,6 +950,7 @@ func main() {
 		normalizedGroup := normalizeGroupPath(groupScope)
 		// Validate group exists by loading current sessions
 		if storage, err := session.NewStorageWithProfile(profile); err == nil {
+			announceProfile()
 			if _, groups, err := storage.LoadWithGroups(); err == nil {
 				groupTree := session.NewGroupTreeWithGroups(nil, groups)
 				if _, exists := groupTree.Groups[normalizedGroup]; !exists {
@@ -1099,18 +1109,6 @@ func main() {
 		termbg.DetectForTUI()
 	}
 
-	// Startup reviver scan (v1.7.8, REPORT-D). Fire-and-forget — rebuilds
-	// control pipes for any instance whose tmux server is alive but whose
-	// pipe got killed by e.g. an SSH logout scope cleanup. Runs in the
-	// background so it never blocks TUI boot. See .planning/v178-ssh-reviver/PLAN.md.
-	// Read the restart hand-off now: the TUI unsets it as soon as it boots.
-	//
-	// It runs only past the no-TTY and outer-tmux guards above: a TUI that
-	// exits there must not open (and, on a first touch, create) a profile
-	// store. The 2026-09-20 03:06 stray XDG store was created by exactly
-	// this goroutine in a TUI that then exited at the outer-tmux guard.
-	go reviveOnStartup(profile, startupReviveDelay(os.Getenv))
-
 	// Set version for UI update checking
 	ui.SetVersion(Version)
 
@@ -1158,6 +1156,7 @@ func main() {
 	// and misses every child turn end while only the web server runs (#3268).
 	earlyStorage, err := session.NewStorageWithProfile(profile)
 	if err == nil {
+		announceProfile()
 		if db := earlyStorage.GetDB(); db != nil {
 			statedb.SetGlobal(db)
 			if !webHeadless {
@@ -1165,6 +1164,20 @@ func main() {
 			}
 		}
 	}
+
+	// Startup reviver scan (v1.7.8, REPORT-D). Fire-and-forget — rebuilds
+	// control pipes for any instance whose tmux server is alive but whose
+	// pipe got killed by e.g. an SSH logout scope cleanup. Runs in the
+	// background so it never blocks TUI boot. See .planning/v178-ssh-reviver/PLAN.md.
+	// Read the restart hand-off now: the TUI unsets it as soon as it boots.
+	//
+	// It runs only past the no-TTY and outer-tmux guards above: a TUI that
+	// exits there must not open (and, on a first touch, create) a profile
+	// store. The 2026-09-20 03:06 stray XDG store was created by exactly
+	// this goroutine in a TUI that then exited at the outer-tmux guard.
+	// Let the foreground open initialize a new profile before the scan
+	// tries to open the same SQLite database.
+	go reviveOnStartup(profile, startupReviveDelay(os.Getenv))
 
 	// Check if multiple instances are allowed (uses primary election as single-instance gate).
 	// In headless web mode (--no-tui), skip the gate — a headless HTTP server is meant to
@@ -2635,12 +2648,14 @@ func handleAddCommand(profile string, args []string, inspectFlags func(*flag.Fla
 	}
 	defer releaseRegistration()
 	// Load existing sessions with profile
+	announceProfile := profileCreationNotice()
 	storage, err := session.NewStorageWithProfile(profile)
 	if err != nil {
 		fmt.Printf("Error: failed to initialize storage: %v\n", err)
 		exitCLI(1)
 	}
 
+	announceProfile()
 	instances, groups, err := storage.LoadWithGroups()
 	if err != nil {
 		fmt.Printf("Error: failed to load sessions: %v\n", err)
@@ -4712,6 +4727,7 @@ func handleProfileCreate(out *CLIOutput, name string) {
 		out.Error(fmt.Sprintf("%v", err), ErrCodeAlreadyExists)
 		exitCLI(1)
 	}
+	printProfileCreated(name)
 	out.Success(fmt.Sprintf("Created profile: %s", name), map[string]interface{}{
 		"success": true,
 		"name":    name,
@@ -5284,7 +5300,10 @@ func printHelp() {
 	fmt.Println("Usage: agent-deck [-p profile] [-g group] [--select id|title] [command]")
 	fmt.Println()
 	fmt.Println("Global Options:")
-	fmt.Println("  -p, --profile <name>   Use specific profile (default: 'default')")
+	fmt.Println("  -p, --profile <name>   Select a profile (overrides AGENTDECK_PROFILE)")
+	fmt.Println("    Session reads and actions reject unknown profiles. The TUI, add and")
+	fmt.Println("    launch create missing profiles and report creation on stderr.")
+	fmt.Println("    To create one explicitly, run agent-deck profile create <name>.")
 	fmt.Println("    When -p differs from a nonempty AGENTDECK_PROFILE, inherited")
 	fmt.Println("    AGENTDECK_ACCOUNT, CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR")
 	fmt.Println("    are ignored. Explicit --account still overrides the selected profile.")

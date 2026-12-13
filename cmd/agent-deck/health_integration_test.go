@@ -88,6 +88,7 @@ func TestHealthRemoteExecJSONParity(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
+	bootstrapProfile(t, remote, "selected")
 	startParitySSH(t, remote, shim)
 	t.Setenv("PATH", shim+":"+os.Getenv("PATH"))
 	// Distinct profile histories prove remote exec reads the owner's selected data.
@@ -138,6 +139,7 @@ func TestHealthRemoteExecJSONParity(t *testing.T) {
 
 func TestHealthReadDoesNotStartSampler(t *testing.T) {
 	home := t.TempDir()
+	bootstrapProfile(t, home, "reader")
 	out, stderr, code := runAgentDeck(t, home, "-p", "reader", "health", "--json")
 	if code != 0 {
 		t.Fatalf("health: %d %s %s", code, out, stderr)
@@ -199,6 +201,7 @@ func TestRuntimeHealthHeadlessWebStartup(t *testing.T) {
 
 func TestDoctorUnreadableHealthPreservesAccounts(t *testing.T) {
 	home := t.TempDir()
+	bootstrapProfile(t, home, "reader")
 	dir := filepath.Join(home, ".local", "share", "agent-deck", "profiles", "reader", "logs", "health")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)

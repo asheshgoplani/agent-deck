@@ -40,7 +40,7 @@ esac
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pane.Kill() })
-	storage, err := session.NewStorageWithProfile("ch_support_test")
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestSessionForkOpenCode2RemoteSkipsLocalLaunchID(t *testing.T) {
 	if err := pane.SetEnvironment("OPENCODE_SESSION_ID", "ses_local_only"); err != nil {
 		t.Fatal(err)
 	}
-	storage, err := session.NewStorageWithProfile("ch_support_test")
+	storage, err := session.NewStorageWithProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}

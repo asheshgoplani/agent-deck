@@ -1259,6 +1259,15 @@ Use `""` or `root` to move to default group. `session move` moves a session to a
 
 ## Profile Commands
 
+Select a profile with `-p <name>` before the command or set `AGENTDECK_PROFILE`.
+The flag takes precedence. If the name is unknown, commands that read or
+target sessions (including `list`, `status`, `session send`, `inbox`, `remote`
+and `conductor status`) exit nonzero, list existing profiles on stderr and
+leave the profile store unchanged. The TUI, `add` and `launch` can create the
+selected profile on first use. They and `profile create` report creation on
+stderr. The default profile still works on a fresh install. A missing profile
+inferred from `CLAUDE_CONFIG_DIR` still warns and falls back to the default.
+
 ```bash
 agent-deck profile list
 agent-deck profile create <name>

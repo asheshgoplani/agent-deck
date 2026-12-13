@@ -30,7 +30,7 @@ func runHookHandlerBinary(t *testing.T, instance string, extraEnv []string, keep
 	t.Helper()
 	bin := agentDeckBinaryAs(t, "agent-deck")
 	cmd := exec.Command(bin, "hook-handler")
-	cmd.Env = append(os.Environ(), "AGENTDECK_INSTANCE_ID="+instance, "CLAUDE_JOB_DIR=")
+	cmd.Env = append(os.Environ(), "AGENTDECK_PROFILE=default", "AGENTDECK_INSTANCE_ID="+instance, "CLAUDE_JOB_DIR=")
 	cmd.Env = append(cmd.Env, extraEnv...)
 	var stdin io.WriteCloser
 	var err error
@@ -193,7 +193,7 @@ func TestHookHandler_PiStatusPathsSpawnNoChildProcesses(t *testing.T) {
 		`{"hook_event_name":"session_shutdown","source":"pi","cwd":"/tmp"}`,
 	} {
 		cmd := exec.Command(bin, "hook-handler")
-		cmd.Env = append(os.Environ(), "AGENTDECK_INSTANCE_ID=pi-nospawn", "CLAUDE_JOB_DIR=", "PATH="+shims, "AGENTDECK_HOOK_DEADLINE_MS=5000")
+		cmd.Env = append(os.Environ(), "AGENTDECK_PROFILE=default", "AGENTDECK_INSTANCE_ID=pi-nospawn", "CLAUDE_JOB_DIR=", "PATH="+shims, "AGENTDECK_HOOK_DEADLINE_MS=5000")
 		cmd.Stdin = strings.NewReader(payload)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("hook-handler on %s: %v\n%s", payload, err, out)

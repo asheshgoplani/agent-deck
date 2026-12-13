@@ -18,7 +18,7 @@ import (
 
 // forkGroupResolveProfile is the profile agentDeckTestEnv gives the CLI
 // binary, so the ambiguous case can run the real fork in a subprocess.
-const forkGroupResolveProfile = "ch_support_test"
+const forkGroupResolveProfile = cliTestProfile
 
 // setupForkGroupResolveTest seeds a forkable Claude session "worker" plus the
 // groups platform/backend and two groups named workers (team/workers,

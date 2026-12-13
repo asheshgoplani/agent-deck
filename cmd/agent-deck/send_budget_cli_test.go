@@ -56,7 +56,7 @@ func budgetStateDB(t *testing.T, home string) string {
 	t.Helper()
 	var dbPath string
 	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && d.Name() == "state.db" && strings.Contains(p, "ch_support_test") {
+		if err == nil && !d.IsDir() && d.Name() == "state.db" && strings.Contains(p, cliTestProfile) {
 			dbPath = p
 		}
 		return nil

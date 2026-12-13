@@ -45,11 +45,11 @@ func TestRemoteAgent_InProcessProbeMatchesCLI(t *testing.T) {
 	// Same isolation runAgentDeck gives the subprocess, applied to this
 	// process for the in-process probe.
 	t.Setenv("HOME", home)
-	t.Setenv("AGENTDECK_PROFILE", "ch_support_test")
+	t.Setenv("AGENTDECK_PROFILE", cliTestProfile)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	probe, fingerprint, closeProbe, err := newRemoteAgentProbe("ch_support_test")
+	probe, fingerprint, closeProbe, err := newRemoteAgentProbe(cliTestProfile)
 	if err != nil {
 		t.Fatalf("newRemoteAgentProbe: %v", err)
 	}
@@ -61,7 +61,7 @@ func TestRemoteAgent_InProcessProbeMatchesCLI(t *testing.T) {
 	if statedb.GetGlobal() != nil {
 		t.Fatal("the agent process must not register a global state DB")
 	}
-	dbPath, err := session.GetDBPathForProfile("ch_support_test")
+	dbPath, err := session.GetDBPathForProfile(cliTestProfile)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -306,7 +306,10 @@ Terminal session manager for AI coding agents
 Usage: agent-deck [-p profile] [-g group] [--select id|title] [command]
 
 Global Options:
-  -p, --profile <name>   Use specific profile (default: 'default')
+  -p, --profile <name>   Select a profile (overrides AGENTDECK_PROFILE)
+    Session reads and actions reject unknown profiles. The TUI, add and
+    launch create missing profiles and report creation on stderr.
+    To create one explicitly, run agent-deck profile create <name>.
     When -p differs from a nonempty AGENTDECK_PROFILE, inherited
     AGENTDECK_ACCOUNT, CLAUDE_CONFIG_DIR and CLAUDE_SECURESTORAGE_CONFIG_DIR
     are ignored. Explicit --account still overrides the selected profile.

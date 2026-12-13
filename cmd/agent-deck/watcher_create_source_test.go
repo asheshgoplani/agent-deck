@@ -283,6 +283,7 @@ func watcherCLIHome(t *testing.T) string {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("XDG_CACHE_HOME", "")
+	bootstrapProfile(t, home, watcherCLIProfile)
 	return home
 }
 

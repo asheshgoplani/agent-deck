@@ -238,6 +238,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	quietMode := *quiet || *quietShort
 	out := NewCLIOutput(*jsonOutput, quietMode)
 
+	announceProfile := profileCreationNotice()
 	// -g means what it means for add: a unique group name resolves to its
 	// stored path and an ambiguous one is an error, before anything is created.
 	sessionGroup := mergeFlags(*group, *groupShort)
@@ -245,6 +246,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 	explicitGroupProvided := strings.TrimSpace(sessionGroup) != ""
 	if explicitGroupProvided {
 		resolvedGroup, groupErr := resolveLaunchGroup(profile, sessionGroup)
+		announceProfile()
 		if groupErr != nil {
 			out.Error(groupErr.Error(), ErrCodeInvalidOperation)
 			exitCLI(1)
@@ -487,6 +489,7 @@ func handleLaunchCommand(profile string, args []string, inspectFlags func(*flag.
 		out.Error(err.Error(), ErrCodeNotFound)
 		exitCLI(1)
 	}
+	announceProfile()
 	// #2683: see handleAdd. An archived holder would silently win the
 	// duplicate-id guard and the launch would start a fresh conversation.
 	if *resumeSession != "" {
