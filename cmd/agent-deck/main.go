@@ -5434,6 +5434,8 @@ func printHelp() {
 	fmt.Println("    --profile <name>                        Remote profile to use (default: default)")
 	fmt.Println("  remote add --provider <name> [--name x]   Create a provider sandbox and register it")
 	fmt.Println("  remote remove, rm <name>                  Remove a remote")
+	fmt.Println("  remote pause <name>                       Pause remote polling and automatic updates")
+	fmt.Println("  remote resume <name>                      Resume remote polling and automatic updates")
 	fmt.Println("  remote destroy <name> [--yes] [--force]   Stop a sandbox remote's sessions and destroy it")
 	fmt.Println("  remote list, ls [--json]                  List configured remotes")
 	fmt.Println("  remote sessions [name] [--json]           Show sessions on remote(s)")

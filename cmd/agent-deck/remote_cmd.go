@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -93,6 +94,10 @@ func handleRemote(profile string, args []string) {
 		handleRemoteDestroy(args[1:])
 	case "remove", "rm":
 		handleRemoteRemove(args[1:])
+	case "pause", "resume":
+		if code := runRemotePause(args[0], args[1:]); code != 0 {
+			exitCLI(code)
+		}
 	case "list", "ls":
 		handleRemoteList(args[1:])
 	case "sessions":
@@ -165,7 +170,7 @@ func awaitRemoteSignalExit(sigs <-chan os.Signal, work *providerWorkTracker, gra
 
 func isRemoteManagementCommand(name string) bool {
 	switch name {
-	case "add", "remove", "rm", "destroy", "list", "ls", "sessions", "drain", "attach", "rename", "update", "exec", "clear-chat-cache":
+	case "add", "remove", "rm", "pause", "resume", "destroy", "list", "ls", "sessions", "drain", "attach", "rename", "update", "exec", "clear-chat-cache":
 		return true
 	}
 	return false
@@ -189,6 +194,8 @@ func printRemoteSubcommandUsage(command string) {
 		fmt.Println("        With --provider: remote name (default: <provider>-<random suffix>)")
 	case "remove", "rm":
 		fmt.Println("Usage: agent-deck remote remove <name>")
+	case "pause", "resume":
+		fmt.Printf("Usage: agent-deck remote %s <name>\n", command)
 	case "destroy":
 		fmt.Println("Usage: agent-deck remote destroy <name> [--yes] [--force]")
 		fmt.Println("\nStops the remote's sessions, destroys its provider sandbox and removes the remote.")
@@ -280,6 +287,8 @@ func printRemoteUsage() {
 	fmt.Println("  add --provider <name> [--name x]")
 	fmt.Println("                            Create a provider sandbox and register it as a remote")
 	fmt.Println("  remove <name>             Remove a remote")
+	fmt.Println("  pause <name>              Skip polling, automatic updates and scheduled talkback")
+	fmt.Println("  resume <name>             Resume polling, automatic updates and scheduled talkback")
 	fmt.Println("  destroy <name> [--yes]    Stop a sandbox remote's sessions, destroy it, remove it")
 	fmt.Println("  list                      List configured remotes")
 	fmt.Println("  sessions [name] [--json] [--with-errors|--json-envelope]")
@@ -490,6 +499,42 @@ func runRemoteRemove(args []string) int {
 	return 0
 }
 
+func runRemotePause(command string, args []string) int {
+	if len(args) != 1 {
+		printRemoteSubcommandUsage(command)
+		return 2
+	}
+	name := args[0]
+	config, err := session.LoadUserConfig()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: failed to load config: %v\n", err)
+		return 1
+	}
+	rc, ok := config.Remotes[name]
+	if !ok {
+		fmt.Fprintf(os.Stderr, "Error: remote %q not found\n", name)
+		return 1
+	}
+	paused := command == "pause"
+	if rc.Paused != paused {
+		// LoadUserConfig shares its cached map with other readers.
+		updated := *config
+		updated.Remotes = maps.Clone(config.Remotes)
+		rc.Paused = paused
+		updated.Remotes[name] = rc
+		if err := session.SaveUserConfig(&updated); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: failed to save config: %v\n", err)
+			return 1
+		}
+	}
+	if paused {
+		fmt.Printf("Remote %q paused\n", name)
+	} else {
+		fmt.Printf("Remote %q resumed\n", name)
+	}
+	return 0
+}
+
 func handleRemoteList(args []string) {
 	fs := flag.NewFlagSet("remote list", flag.ContinueOnError)
 	jsonOutput := fs.Bool("json", false, "Output as JSON")
@@ -537,12 +582,13 @@ func handleRemoteList(args []string) {
 	polls := session.LoadRemotePolls()
 	versions := session.LoadRemoteVersions()
 	if *check {
-		versions = probeRemoteVersions(context.Background(), config.Remotes)
+		maps.Copy(versions, probeRemoteVersions(context.Background(), session.ActiveRemotes(config.Remotes)))
 	}
 
 	if *jsonOutput {
 		type remoteJSON struct {
 			Name          string `json:"name"`
+			Paused        bool   `json:"paused,omitempty"`
 			Host          string `json:"host"`
 			AgentDeckPath string `json:"agent_deck_path"`
 			Profile       string `json:"profile"`
@@ -588,6 +634,7 @@ func handleRemoteList(args []string) {
 		for name, rc := range config.Remotes {
 			row := remoteJSON{
 				Name:          name,
+				Paused:        rc.Paused,
 				Host:          rc.Host,
 				AgentDeckPath: rc.GetAgentDeckPath(),
 				Profile:       rc.GetProfile(),
@@ -651,6 +698,9 @@ func handleRemoteList(args []string) {
 		// The remote's own update timer, once a --check has read it (#2472).
 		if timer := versions[name].Timer; timer != nil {
 			status += " / " + remoteTimerColumn(timer)
+		}
+		if rc.Paused {
+			status = "paused"
 		}
 		fmt.Printf("%-15s %s %-20s %-10s %s\n", name, runewidth.FillRight(hosts[name], hostWidth), rc.GetAgentDeckPath(), rc.GetProfile(), status)
 	}
@@ -882,7 +932,7 @@ func handleRemoteSessions(args []string) {
 	var output remoteSessionsOutput
 
 	for name, rc := range config.Remotes {
-		if remoteName != "" && name != remoteName {
+		if (remoteName == "" && rc.Paused) || (remoteName != "" && name != remoteName) {
 			continue
 		}
 
@@ -1078,16 +1128,18 @@ func handleRemoteUpdate(args []string) {
 
 	// Only the sweep over every remote is an empty answer with nothing
 	// configured; a named remote that does not exist is refused below.
-	if len(config.Remotes) == 0 && fs.Arg(0) == "" {
+	remotes := session.ActiveRemotes(config.Remotes)
+	if len(remotes) == 0 && fs.Arg(0) == "" {
 		if *jsonOutput {
 			fmt.Println("[]")
+		} else if len(config.Remotes) > 0 {
+			fmt.Println("All remotes are paused.")
 		} else {
 			fmt.Println("No remotes configured.")
 		}
 		return
 	}
 
-	remotes := config.Remotes
 	if name := fs.Arg(0); name != "" {
 		if *all {
 			fmt.Fprintln(os.Stderr, "Error: pass either a remote name or --all, not both")
@@ -1300,15 +1352,19 @@ func remoteUpdateSummary(results []session.RemoteUpdateResult) string {
 // older remote without asking; with the key off it prompts as before.
 func updateRemotesAfterLocalUpdate(newVersion string) {
 	config, err := session.LoadUserConfig()
-	if err != nil || config == nil || len(config.Remotes) == 0 {
+	if err != nil || config == nil {
+		return
+	}
+	remotes := session.ActiveRemotes(config.Remotes)
+	if len(remotes) == 0 {
 		return
 	}
 
 	unattended := session.GetUpdateSettings().GetAutoUpdateRemotes()
 	if unattended {
-		fmt.Printf("\nauto_update_remotes is on: updating %d remote(s) to v%s\n", len(config.Remotes), newVersion)
+		fmt.Printf("\nauto_update_remotes is on: updating %d remote(s) to v%s\n", len(remotes), newVersion)
 	} else {
-		fmt.Printf("\nYou have %d remote(s) configured. Update them too? [Y/n] ", len(config.Remotes))
+		fmt.Printf("\nYou have %d remote(s) configured. Update them too? [Y/n] ", len(remotes))
 		reader := bufio.NewReader(os.Stdin)
 		response, readErr := reader.ReadString('\n')
 		if !shouldProceedWithRemoteUpdate(response, readErr) {
@@ -1316,7 +1372,7 @@ func updateRemotesAfterLocalUpdate(newVersion string) {
 		}
 	}
 
-	results := runPostUpdateRemoteSweep(context.Background(), config.Remotes, newVersion, unattended)
+	results := runPostUpdateRemoteSweep(context.Background(), remotes, newVersion, unattended)
 	fmt.Printf("\n%s\n", remoteUpdateSummary(results))
 }
 
@@ -1424,10 +1480,10 @@ func startRemoteAutoUpdate() {
 		if err != nil || config == nil {
 			return
 		}
-		if !session.ClaimRemoteAutoUpdateRun(settings, len(config.Remotes), Version, time.Now()) {
+		remotes := session.ActiveRemotes(config.Remotes)
+		if !session.ClaimRemoteAutoUpdateRun(settings, len(remotes), Version, time.Now()) {
 			return
 		}
-		remotes := config.Remotes
 		runRemoteAutoUpdate(remotes, Version)
 	}()
 }

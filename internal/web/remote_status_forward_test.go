@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/asheshgoplani/agent-deck/internal/events"
 	"github.com/asheshgoplani/agent-deck/internal/session"
 )
@@ -138,5 +140,26 @@ func TestRemoteStatusForwarder_RepublishesWithHost(t *testing.T) {
 	}
 	if s := strings.Join(fake.calls[1], " "); !strings.Contains(s, "--since 4") || !strings.Contains(s, "--kind session.status") {
 		t.Errorf("reconnect args %q, want --since 4 (last cursor seen) and --kind session.status", s)
+	}
+}
+
+func TestRemoteStatusForwarder_SkipsPausedHost(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+	var cfg session.UserConfig
+	if _, err := toml.Decode("[remotes.box]\nhost = \"box.example\"\npaused = true\n", &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.SaveUserConfig(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeRemoteFollow{}
+	f := &remoteStatusForwarder{name: "box", runner: fake, publish: func(string, string, any) {}}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	f.run(ctx)
+	if len(fake.calls) != 0 {
+		t.Fatalf("started %d follows while paused", len(fake.calls))
 	}
 }

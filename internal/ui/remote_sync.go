@@ -433,7 +433,7 @@ func (h *Home) focusRemoteRow(name, id string) (remoteSessionsFetchedMsg, bool) 
 		return remoteSessionsFetchedMsg{}, false
 	}
 	rc, ok := config.Remotes[name]
-	if !ok {
+	if !ok || rc.Paused {
 		return remoteSessionsFetchedMsg{}, false
 	}
 	sr, ok := h.remoteRunner(name, rc).(remoteSyncRunner)
@@ -505,12 +505,13 @@ func (h *Home) remoteHostRoundCmd(name string) tea.Cmd {
 		if err != nil || config == nil {
 			return nil
 		}
-		rc, ok := config.Remotes[name]
+		remotes := session.ActiveRemotes(config.Remotes)
+		rc, ok := remotes[name]
 		if !ok {
 			return nil
 		}
-		names := make([]string, 0, len(config.Remotes))
-		for configured := range config.Remotes {
+		names := make([]string, 0, len(remotes))
+		for configured := range remotes {
 			names = append(names, configured)
 		}
 		gen := atomic.AddUint64(&h.remoteFetchSeq, 1)

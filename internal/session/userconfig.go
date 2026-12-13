@@ -1409,9 +1409,20 @@ type VoicePerson struct {
 	Names []string `toml:"names,omitempty"`
 }
 
+// ActiveRemotes selects targets for polling and fleet-wide operations.
+// The full config remains available for listing and explicit named commands.
+func ActiveRemotes(remotes map[string]RemoteConfig) map[string]RemoteConfig {
+	active := maps.Clone(remotes)
+	maps.DeleteFunc(active, func(_ string, rc RemoteConfig) bool { return rc.Paused })
+	return active
+}
+
 type RemoteConfig struct {
 	// Host is the SSH destination (e.g., "user@host" or "user@host:port")
 	Host string `toml:"host,omitempty"`
+
+	// Paused skips polling, automatic updates and scheduled talkback when true (default false).
+	Paused bool `toml:"paused,omitempty"`
 
 	// AgentDeckPath is the path to agent-deck binary on the remote (default: "agent-deck")
 	AgentDeckPath string `toml:"agent_deck_path,omitempty"`

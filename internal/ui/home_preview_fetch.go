@@ -301,6 +301,9 @@ func (h *Home) fetchRemotePreview(remoteName, sessionID, key string) tea.Cmd {
 			return previewFetchedMsg{previewKey: key, err: fmt.Errorf("remote '%s' not found", remoteName)}
 		}
 
+		if rc.Paused {
+			return previewFetchedMsg{previewKey: key, err: fmt.Errorf("remote %q is paused", remoteName)}
+		}
 		if h.remoteAuthBlocked(remoteName, rc) {
 			return previewFetchedMsg{previewKey: key, err: fmt.Errorf("auth failed; run agent-deck remote list --retry")}
 		}

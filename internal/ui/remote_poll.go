@@ -85,7 +85,7 @@ func (h *Home) beginRemotePoll(name string, rc session.RemoteConfig) bool {
 	state := h.remotePolls[name]
 	// One poll per host at a time, and none while the host is held by
 	// backoff after slow or failed polls (docs/remote-polling-contract.md).
-	if h.ctx.Err() != nil || h.remotePollActive[name] || (state.Matches(rc) && state.AuthBlocked(time.Now())) || h.remotePollBackoffs[name].active(h.remoteClock()) {
+	if rc.Paused || h.ctx.Err() != nil || h.remotePollActive[name] || (state.Matches(rc) && state.AuthBlocked(time.Now())) || h.remotePollBackoffs[name].active(h.remoteClock()) {
 		return false
 	}
 	if h.remotePollActive == nil {
@@ -238,6 +238,9 @@ func (h *Home) retryRemotePoll(name string) tea.Cmd {
 		if !exists {
 			return remotePollRetryFailedMsg{fmt.Errorf("remote %q is no longer configured", name)}
 		}
+		if rc.Paused {
+			return remotePollRetryFailedMsg{fmt.Errorf("remote %q is paused", name)}
+		}
 		h.remotePollMu.Lock()
 		h.remoteSessionsMu.RLock()
 		active := h.remotePollActive[name]
@@ -252,9 +255,10 @@ func (h *Home) retryRemotePoll(name string) tea.Cmd {
 			return remotePollRetryFailedMsg{err}
 		}
 		h.clearRemotePollBackoff(name)
-		h.seedRemotePolls(config.Remotes)
-		names := make([]string, 0, len(config.Remotes))
-		for configured := range config.Remotes {
+		remotes := session.ActiveRemotes(config.Remotes)
+		h.seedRemotePolls(remotes)
+		names := make([]string, 0, len(remotes))
+		for configured := range remotes {
 			names = append(names, configured)
 		}
 		gen := atomic.AddUint64(&h.remoteFetchSeq, 1)

@@ -99,6 +99,16 @@ func (f *remoteStatusForwarder) run(ctx context.Context) {
 	log := logging.ForComponent(logging.CompWeb)
 	backoff := 250 * time.Millisecond
 	for ctx.Err() == nil {
+		// The stream has its own reconnect loop, independent of the fleet
+		// scanner. Recheck a pause locally before each new connection.
+		if cfg, err := session.LoadUserConfig(); err == nil && cfg != nil && cfg.Remotes[f.name].Paused {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(remoteForwardBackoffMax):
+				continue
+			}
+		}
 		f.healthy = false
 		err := f.once(ctx)
 		if f.up {

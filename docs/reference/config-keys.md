@@ -464,6 +464,7 @@ What each key does, defaults and examples: the [config reference](../../skills/a
 | `remotes.<name>.host` | `string` | is the SSH destination (e.g., "user@host" or "user@host:port") |
 | `remotes.<name>.mosh_server` | `string` | is the command that starts mosh-server on the remote, for hosts where it is not on the non-login SSH PATH (e.g. "/opt/homebrew/bin/mosh-server"). Empty uses mosh's default. |
 | `remotes.<name>.owner` | `string` | is the person who created this remote's sandbox, sent to the provider as the agent-deck/owner label ([sandbox] owner, else $USER). Empty for a plain SSH remote and for sandboxes made before owners. |
+| `remotes.<name>.paused` | `bool` | skips polling, automatic updates and scheduled talkback when true (default false). |
 | `remotes.<name>.profile` | `string` | is the remote profile to use (default: "default") |
 | `remotes.<name>.provider` | `string` | names the [providers.&lt;name>] entry that created this remote's sandbox. Empty for a plain SSH remote. Set by `remote add --provider`. |
 | `remotes.<name>.require_same_profile` | `bool` | lets this remote's records reach only a local conductor whose profile equals Profile (#2831): `remote drain` refuses any other receiving inbox, --into resolves within the effective profile only, and scheduled talkback enrolls only that profile's conductors. Off by default, because single-user setups… |

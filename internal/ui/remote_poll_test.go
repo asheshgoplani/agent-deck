@@ -338,3 +338,27 @@ func TestRemotePollAuthBlockedRoundReleasesGuard(t *testing.T) {
 		t.Fatalf("auth-blocked round leaked the guard: active=%v outstanding=%d", active, outstanding)
 	}
 }
+
+func TestRemotePauseSkipsPollAndPreviewUntilResume(t *testing.T) {
+	home := setXDGTestHome(t)
+	const config = "[remotes.dev]\nhost = \"dev.example\"\n"
+	writeXDGTestConfig(t, home, config+"paused = true\n")
+	h := newTestHomeWithItems(100, 30, nil)
+	defer h.cancel()
+	if _, ok := h.fetchRemoteSessions().(remoteSessionsFetchedMsg); !ok {
+		t.Fatal("scheduled a poll for a paused remote")
+	}
+	if msg := h.remoteHostRoundCmd("dev")(); msg != nil {
+		t.Fatal("scheduled a push-triggered poll for a paused remote")
+	}
+	if msg := h.fetchRemotePreview("dev", "id", "key")().(previewFetchedMsg); msg.err == nil || !strings.Contains(msg.err.Error(), "paused") {
+		t.Errorf("preview error = %v", msg.err)
+	}
+	if msg := h.measureRemoteLatencies().(remoteLatenciesFetchedMsg); len(msg.latencies) != 0 {
+		t.Errorf("latencies = %v", msg.latencies)
+	}
+	writeXDGTestConfig(t, home, config)
+	if msg, ok := h.fetchRemoteSessions().(remoteFetchRoundMsg); !ok || len(msg.fetches) != 1 {
+		t.Fatal("resumed remote missing from next poll")
+	}
+}
