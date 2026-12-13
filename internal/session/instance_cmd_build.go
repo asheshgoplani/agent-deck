@@ -84,8 +84,8 @@ func anchorWrapperPath(base, rel string) string {
 
 // wrapperNeedsShell reports a wrapper word, as written, that the shell would
 // expand beyond the leading home forms claudeWrapperPath resolves: a
-// variable, a command substitution, a glob or a ~user prefix. Such a word runs
-// as written and is never bound to a literal path.
+// variable, a command substitution, a glob, a brace expansion or a ~user
+// prefix. Such a word runs as written and is never bound to a literal path.
 func wrapperNeedsShell(word string) bool {
 	for _, home := range []string{"~/", "$HOME/", "${HOME}/"} {
 		if strings.HasPrefix(word, home) {
@@ -113,7 +113,7 @@ func wrapperNeedsShell(word string) bool {
 			}
 		case r == '\'' || r == '"':
 			quote = r
-		case strings.ContainsRune("$`*?[", r) || (r == '~' && at == 0):
+		case strings.ContainsRune("$`*?[{", r) || (r == '~' && at == 0):
 			return true
 		}
 	}
@@ -1879,21 +1879,31 @@ type claudeWrapperSelectors struct {
 	id     string // the bare UUID the only selector names (--session-id, --resume, -r)
 	parent string // the bare UUID a --resume/-r names: a fork's parent
 	fork   bool   // --fork-session: a one-time fork at the first start
-	// rest is the invocation as written with every selector dropped. It is
-	// empty when a selector is not understood or names a conversation by a
-	// name: such a wrapper keeps owning its selector.
-	rest string
+	// ok reports that every selector is understood; head and tail are then
+	// the invocation as written with every selector dropped, split where a
+	// replacement selector goes: at the first selector, or before "--" (or
+	// at the end) when there is none. A wrapper with a selector that is
+	// not understood keeps owning it.
+	ok         bool
+	head, tail []string
+}
+
+// with is the invocation as written with flag and id as its only
+// conversation selector. Every other argument keeps its place.
+func (s claudeWrapperSelectors) with(flag, id string) string {
+	words := append(append([]string{}, s.head...), flag, shellescape.Quote(id))
+	return strings.Join(append(words, s.tail...), " ")
 }
 
 // restartsVerbatim reports whether a restart that may resume current runs the
 // wrapper exactly as written: its selector already names current, or it is one
-// agent-deck cannot replace. Otherwise the restart keeps the wrapper and its
-// other arguments and resumes current instead: a fork is made only once, a
-// stale id is replaced, and -c/--continue/the bare picker would pick the
-// latest conversation in the folder, which can be another session's.
+// agent-deck cannot replace. Otherwise the restart replaces the selector with
+// current in place: a fork is made only once, a stale id or a name is
+// replaced, and -c/--continue/the bare picker would pick the latest
+// conversation in the folder, which can be another session's.
 func (s claudeWrapperSelectors) restartsVerbatim(current string) bool {
 	switch {
-	case s.rest == "":
+	case !s.ok:
 		return true
 	case s.fork:
 		// Resuming the parent itself without the fork would write to it.
@@ -1906,25 +1916,43 @@ func (s claudeWrapperSelectors) restartsVerbatim(current string) bool {
 }
 
 func (i *Instance) claudeWrapperSelectors() claudeWrapperSelectors {
-	var sel claudeWrapperSelectors
 	words, raw, ok := shellwords.SplitSimpleRaw(i.Command)
 	if !ok || len(words) < 2 || words[0] == "claude" || !claudeWrapperWord(i.Tool, words[0]) {
-		return sel
+		return claudeWrapperSelectors{}
 	}
-	keep := []string{raw[0]}
-	understood := true
+	sel := parseWrapperSelectors(words, raw)
+	if sel.owned && sel.ok {
+		// Anchor a plain wrapper path, as a bare wrapper is: a moved
+		// conversation resumes after a cd. The stored command is unchanged.
+		if bound := i.claudeLaunchWrapper(raw[0]); bound != "" {
+			sel.head[0] = bound
+		}
+	}
+	return sel
+}
+
+// parseWrapperSelectors reads the conversation selectors of a split simple
+// command. Options end at "--": what follows is the command's own operands.
+func parseWrapperSelectors(words, raw []string) claudeWrapperSelectors {
+	sel := claudeWrapperSelectors{ok: true}
+	kept := []string{raw[0]}
+	at := -1 // where in kept the replacement selector goes
 	var value string
+	var operands []string // "--" and what follows, as written
 	for n := 1; n < len(words); n++ {
 		arg := words[n]
 		if arg == "--" {
-			keep = append(keep, raw[n:]...)
+			operands = raw[n:]
 			break
 		}
 		if !extraArgsSelectSession([]string{arg}) {
-			keep = append(keep, raw[n])
+			kept = append(kept, raw[n])
 			continue
 		}
 		sel.owned = true
+		if at < 0 {
+			at = len(kept)
+		}
 		if arg == "--fork-session" {
 			sel.fork = true
 			continue
@@ -1946,26 +1974,23 @@ func (i *Instance) claudeWrapperSelectors() claudeWrapperSelectors {
 			value = arg[len("-r"):] // -r<id>, as Claude's option parser accepts
 		case arg == "-c" || arg == "--continue":
 		default:
-			understood = false
+			sel.ok = false
 		}
-		switch {
-		case value == "":
-		case !uuidBareRegex.MatchString(value):
-			understood = false // a conversation chosen by name
-		case resume:
+		// A name is a selector like an id: once the session owns a verified
+		// conversation, a restart resumes that one instead.
+		if resume && uuidBareRegex.MatchString(value) {
 			sel.parent = value
 		}
 	}
 	if sel.count == 1 && uuidBareRegex.MatchString(value) {
 		sel.id = value
 	}
-	if sel.owned && understood {
-		// Anchor a plain wrapper path, as a bare wrapper is: a moved
-		// conversation resumes after a cd. The stored command is unchanged.
-		if bound := i.claudeLaunchWrapper(raw[0]); bound != "" {
-			keep[0] = bound
-		}
-		sel.rest = strings.Join(keep, " ")
+	if at < 0 {
+		at = len(kept)
+	}
+	if sel.ok {
+		sel.head = kept[:at:at]
+		sel.tail = append(append([]string{}, kept[at:]...), operands...)
 	}
 	return sel
 }
@@ -2010,18 +2035,44 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// finding, one path over.
 	claudeCmd := GetClaudeCommandForInstance(i)
 	selectors := i.claudeWrapperSelectors()
-	customCommand := !selectors.owned && i.resumeRunsCustomCommand()
-	if customCommand {
+	customCommand := false
+	// ownArgs: a custom command that ran as written at its first start keeps
+	// every argument as written on restart. agent-deck only supplies its
+	// conversation selector (in place of the wrapper's own, or before "--"),
+	// never the configured launch options (permission mode, model, ...).
+	ownArgs := false
+	var invocation claudeWrapperSelectors
+	switch {
+	case selectors.owned:
+		if selectors.ok {
+			customCommand, ownArgs, invocation = true, true, selectors
+			claudeCmd = i.Command
+		}
+	case i.resumeRunsCustomCommand():
+		customCommand = true
 		claudeCmd = i.claudeLaunchWrapper(i.Command)
 		if claudeCmd == "" {
-			claudeCmd = i.Command
+			// Not a bare wrapper: it got no launch options at its first start.
+			claudeCmd, ownArgs = i.Command, true
+			if words, raw, ok := shellwords.SplitSimpleRaw(i.Command); ok && len(words) > 0 {
+				invocation = parseWrapperSelectors(words, raw)
+			}
 		} else if claudeCmd != i.Command && !i.identityRunsElsewhere() {
 			i.Command = claudeCmd
 		}
-	} else if selectors.rest != "" {
-		// The wrapper still runs (gateway, account); only the conversation
-		// selector below is agent-deck's.
-		claudeCmd, customCommand = selectors.rest, true
+	}
+	// invoke is the command that starts Claude with flag and id as its
+	// conversation selector.
+	invoke := func(flag, id string, opts *ClaudeOptions) string {
+		switch {
+		case ownArgs && invocation.ok:
+			return invocation.with(flag, id)
+		case ownArgs:
+			// A shell list: its last command gets the selector, as before.
+			return i.Command + " " + flag + " " + shellescape.Quote(id)
+		default:
+			return claudeCmd + " " + flag + " " + shellescape.Quote(id) + i.buildClaudeExtraFlags(opts)
+		}
 	}
 
 	// #1791/#1822 F5: use the shared `export ...;` prefix, not a bare
@@ -2065,7 +2116,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		refused := i.ClaudeSessionID
 		i.logResumeRefusal(refused, decision.Reason)
 		fresh := i.replaceRefusedClaudeSessionID()
-		extraFlags := i.buildClaudeExtraFlags(opts)
 		// `fresh` is minted here so it is trusted, but `refused` and the path
 		// are session-supplied; sanitize both (CodeQL go/log-injection).
 		sessionLog.Info("resume: id="+fresh+" reason=identity_guard_fresh_session",
@@ -2075,14 +2125,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 			slog.String("path", logging.SanitizeValue(i.ProjectPath)),
 			slog.String("reason", "identity_guard_fresh_session"))
 		i.launchesFresh.Store(freshStartObservable(claudeCmd))
-		return fmt.Sprintf("%s%s%s --session-id %s%s",
-			envPrefix, bashExportPrefix, claudeCmd, fresh, extraFlags)
+		return envPrefix + bashExportPrefix + invoke("--session-id", fresh, opts)
 	}
 
 	// Only after checking ownership. A wrapper whose selector still names this
 	// conversation, or one agent-deck cannot replace, runs as written: never
-	// append a competing selector. Any other wrapper selector was replaced by
-	// this session's own verified id above (selectors.rest).
+	// append a competing selector. Any other wrapper selector is replaced,
+	// in place, by this session's own verified id below (invoke).
 	if selectors.owned && selectors.restartsVerbatim(i.ClaudeSessionID) {
 		sessionLog.Info("resume: reason=wrapper_explicit_selector",
 			slog.String("instance_id", logging.SanitizeValue(i.ID)),
@@ -2167,8 +2216,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 	// plugin channel subscriptions. Without this, any flag added to
 	// buildClaudeExtraFlags silently disappears on session restart — the
 	// phase-5 loopback regression (TestResumeCommandAppendsChannels).
-	extraFlags := i.buildClaudeExtraFlags(opts)
-
 	// CLAUDE_SESSION_ID is propagated via host-side SetEnvironment (SyncSessionIDsToTmux)
 	// after the tmux session is restarted. No inline tmux set-environment in the shell string
 	// (which silently fails inside Docker sandbox containers).
@@ -2191,13 +2238,13 @@ func (i *Instance) buildClaudeResumeCommand() string {
 					"agent-deck: resuming the copy of this conversation in the session folder; a Claude worktree may hold another copy: "+where))
 			}
 		}
-		return fmt.Sprintf("%s%s%sexec %s --resume %s%s",
-			envPrefix, bashExportPrefix, resumeNotice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		return fmt.Sprintf("%s%s%sexec %s",
+			envPrefix, bashExportPrefix, resumeNotice, invoke("--resume", i.ClaudeSessionID, opts))
 	}
 	if moved.Dir != "" {
 		// `claude --resume` reads the project dir of its own cwd (#3326).
-		return fmt.Sprintf("%s%scd %s && exec %s --resume %s%s",
-			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+		return fmt.Sprintf("%s%scd %s && exec %s",
+			envPrefix, bashExportPrefix, shellescape.Quote(moved.Dir), invoke("--resume", i.ClaudeSessionID, opts))
 	}
 	// Session was never interacted with - use --session-id to create fresh session.
 	i.launchesFresh.Store(freshStartObservable(claudeCmd))
@@ -2208,6 +2255,6 @@ func (i *Instance) buildClaudeResumeCommand() string {
 		notice = fmt.Sprintf("printf '%%s\\n' %s >&2; ",
 			shellescape.Quote("agent-deck: starting a new conversation: "+moved.Notice))
 	}
-	return fmt.Sprintf("%s%s%sexec %s --session-id %s%s",
-		envPrefix, bashExportPrefix, notice, claudeCmd, shellescape.Quote(i.ClaudeSessionID), extraFlags)
+	return fmt.Sprintf("%s%s%sexec %s",
+		envPrefix, bashExportPrefix, notice, invoke("--session-id", i.ClaudeSessionID, opts))
 }

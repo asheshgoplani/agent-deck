@@ -123,17 +123,21 @@ and is not stored as a path. Sandboxed forks, from the CLI or the TUI, do not
 inherit a host executable.
 
 A wrapper invocation with arguments, such as `-c 'wrap-claude --resume ID'`,
-runs as a custom command. Supply its options yourself. A restart always runs
-the wrapper with its other arguments. If its arguments select a conversation
+runs as a custom command. It keeps all of its arguments exactly as written,
+on restart too: Agent Deck never adds its launch options (permission mode,
+model, effort, name, identity) to it. Supply its options yourself. On restart
+Agent Deck only supplies the conversation. If the arguments select one
 (`--session-id`, `--resume`, `-r`, `-c`, `--continue` or `--fork-session`),
-the restart keeps a selector that already names the session's own
-conversation, or one that names a conversation by name, exactly as written.
-Otherwise, once the session has its own verified conversation, the restart
-replaces only the selector with that conversation: a `--fork-session` fork is
-made once, a stale ID is replaced, and `-c`, `--continue` or a bare `-r` no
-longer pick the latest conversation in the folder, which could be another
-session's. To get Agent Deck's launch options as well, put the gateway
-settings in the wrapper script and pass only its executable to `-c`.
+once the session has its own verified conversation the restart replaces that
+selector, in its place, with the session's own conversation: a
+`--fork-session` fork is made once (by ID or by name), a stale ID or a name is
+replaced, and `-c`, `--continue` or a bare `-r` no longer pick the latest
+conversation in the folder, which could be another session's. A selector that
+already names the session's own ID runs as written. Without a selector, the
+restart adds `--resume` with the session's own conversation before any `--`.
+A brace expansion such as `wrap-claude{,-beta}` is left to the shell. To get
+Agent Deck's launch options as well, put the gateway settings in the wrapper
+script and pass only its executable to `-c`.
 
 ### Vendor terms and logins
 
