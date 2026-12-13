@@ -23,6 +23,10 @@ func TestCompleteFork_SandboxedClaudeExcludesHostWrapper(t *testing.T) {
 	deps := defaultForkInstanceDeps()
 	deps.startInstance = func(*session.Instance) error { return nil } // no tmux
 	for _, opts := range []*session.ClaudeOptions{nil, {WorkDir: t.TempDir()}} {
+		var before session.ClaudeOptions
+		if opts != nil {
+			before = *opts
+		}
 		child, err := completeFork(source, "child", "", forkToggles{Sandbox: true}, opts, "", "", false, deps)
 		require.NoError(t, err)
 		require.True(t, child.IsSandboxed())
@@ -31,7 +35,7 @@ func TestCompleteFork_SandboxedClaudeExcludesHostWrapper(t *testing.T) {
 		require.NotContains(t, cmd, "--append-system-prompt-file")
 		require.Contains(t, cmd, "--resume "+source.ClaudeSessionID+" --fork-session")
 		if opts != nil {
-			require.Nil(t, opts.ForkSandbox, "the caller's options must not be mutated")
+			require.Equal(t, before, *opts, "the caller's options must not be mutated")
 		}
 	}
 	// An unsandboxed fork still keeps the source's gateway.

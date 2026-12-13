@@ -95,22 +95,3 @@ func TestClaudeLaunchWrapperAbsoluteOnly(t *testing.T) {
 		require.Equal(t, tc.command, inst.Command)
 	}
 }
-
-// The CLI and TUI ask SandboxForkOptions before a sandboxed fork. For every
-// corpus command it leaves the options alone, so the sandbox-fork rows of
-// TestCustomClaudeCommandsBuildAsOnMain are exactly the CLI's flow.
-func TestSandboxForkOptionsLeavesNonManagedAlone(t *testing.T) {
-	withIsolatedHomeAndConfig(t, "")
-	given := &ClaudeOptions{Model: "m"}
-	for _, tc := range customCommandCorpus {
-		inst := NewInstance("worker", t.TempDir())
-		inst.Tool, inst.Command, inst.Wrapper = tc.tool, tc.command, tc.wrapper
-		require.Nil(t, inst.SandboxForkOptions(nil, ""), "%q", tc.command)
-		require.Same(t, given, inst.SandboxForkOptions(given, ""), "%q", tc.command)
-	}
-	inst := NewInstance("worker", t.TempDir())
-	inst.Tool, inst.Command = "claude", "/opt/bin/claude-gw"
-	got := inst.SandboxForkOptions(given, "img")
-	require.NotNil(t, got.ForkSandbox)
-	require.Nil(t, given.ForkSandbox, "the caller's options are not mutated")
-}
