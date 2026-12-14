@@ -407,3 +407,38 @@ func TestWriteFileWithin_RefusesDanglingDirLink(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFileWithin_RequiresLocalName(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{root, filepath.Join(t.TempDir(), "other")} {
+		if err := atomicfile.CheckWithin(root, path); err == nil {
+			t.Errorf("accepted a path that is not a child of the root: %q", path)
+		}
+	}
+	// A pair of dots inside a name is ordinary filename data.
+	dir := filepath.Join(root, "v1..v2")
+	if err := os.Symlink(filepath.Join(root, "missing"), dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicfile.CheckWithin(root, filepath.Join(dir, "config")); err == nil {
+		t.Fatal("accepted a dangling directory link")
+	}
+}
+
+func TestWriteFileWithin_AbsoluteDirectoryLink(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicfile.WriteFileWithin(root, filepath.Join(link, "sub", "config"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "sub", "config")); err != nil || string(got) != "new" {
+		t.Fatalf("local target holds %q, %v", got, err)
+	}
+}

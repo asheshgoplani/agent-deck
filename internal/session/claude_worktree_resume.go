@@ -1,7 +1,9 @@
 package session
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -73,13 +75,10 @@ func (i *Instance) locateMovedClaudeConversation(sessionID string) movedClaudeCo
 	if !ok {
 		return movedClaudeConversation{Notice: "the session folder is not a clean absolute path, so the Claude worktree folders were not checked"}
 	}
-	// A symlinked .claude or worktrees folder must not send the listing
-	// outside the session folder. Entries below it are listed without
-	// following symlinks (DirEntry.IsDir).
-	if _, statErr := os.Lstat(worktreesRoot); statErr == nil && !resolvesInside(worktreesRoot, base) {
+	entries, err := readClaudeWorktrees(filepath.Clean(base))
+	if errors.Is(err, errWorktreesOutside) {
 		return movedClaudeConversation{Notice: "the Claude worktrees folder resolves outside the session folder, so it was not checked"}
 	}
-	entries, err := os.ReadDir(worktreesRoot)
 	if err != nil && !os.IsNotExist(err) {
 		// Not being able to list the worktrees is not "no worktrees".
 		scanErrs = append(scanErrs, err.Error())
@@ -305,20 +304,41 @@ func containedPath(root string, elem ...string) (string, bool) {
 	return p, true
 }
 
-// resolvesInside reports whether path, with every symlink resolved, still
-// lies strictly inside root (also resolved). A path that does not exist
-// yet is not inside anything.
-func resolvesInside(path, root string) bool {
-	realPath, err := filepath.EvalSymlinks(path)
+var errWorktreesOutside = errors.New("Claude worktrees resolve outside the session folder")
+
+// readClaudeWorktrees checks both components, including when the worktrees
+// folder is absent. Resolve in-tree absolute symlinks to local names (Root
+// rejects absolute links), then perform the listing through the pinned root.
+func readClaudeWorktrees(base string) ([]os.DirEntry, error) {
+	root, err := os.OpenRoot(base)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	realRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return false
+	defer root.Close()
+	rel := "."
+	for _, part := range []string{filepath.Dir(claudeWorktreesSubdir), filepath.Base(claudeWorktreesSubdir)} {
+		rel = filepath.Join(rel, part)
+		info, err := root.Lstat(rel)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		realRoot, err := filepath.EvalSymlinks(base)
+		if err != nil {
+			return nil, err
+		}
+		realDir, err := filepath.EvalSymlinks(filepath.Join(base, rel))
+		if err != nil {
+			return nil, errWorktreesOutside
+		}
+		rel, err = filepath.Rel(realRoot, realDir)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) {
+			return nil, errWorktreesOutside
+		}
 	}
-	_, ok := containedPath(realRoot, mustRel(realRoot, realPath)...)
-	return ok
+	return fs.ReadDir(root.FS(), filepath.ToSlash(rel))
 }
 
 // mustRel splits path relative to root into elements for containedPath; an

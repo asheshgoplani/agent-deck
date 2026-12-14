@@ -616,3 +616,30 @@ func TestIssue3326_DottedConfigDirNamesRemovedWorktree(t *testing.T) {
 		t.Fatalf("the dotted config dir must not make a regular transcript unreadable, got %q", cmd)
 	}
 }
+
+func TestIssue3326_WorktreeParentMustStayInSession(t *testing.T) {
+	repo, _ := setupIssue3326Repo(t)
+	if err := os.Symlink(t.TempDir(), filepath.Join(repo, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	got := newIssue3326Instance(repo).locateMovedClaudeConversation(issue3326ID)
+	if got.Dir != "" || !strings.Contains(got.Notice, "resolves outside") {
+		t.Fatalf("expected a refusal even without a worktrees directory, got %+v", got)
+	}
+}
+
+func TestIssue3326_WorktreeParentInsideSession(t *testing.T) {
+	repo, projects := setupIssue3326Repo(t)
+	local := filepath.Join(repo, "local")
+	if err := os.Mkdir(local, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(local, filepath.Join(repo, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	wt := moveIntoWorktree(t, repo, projects, "topic", "hello", true)
+	got := newIssue3326Instance(repo).locateMovedClaudeConversation(issue3326ID)
+	if got.Dir != wt || got.Notice != "" {
+		t.Fatalf("expected local worktree %q, got %+v", wt, got)
+	}
+}

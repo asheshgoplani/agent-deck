@@ -17,11 +17,11 @@
 package atomicfile
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 )
 
@@ -64,82 +64,93 @@ func WriteFileDurable(path string, data []byte, perm os.FileMode) error {
 // unrelated file of the user. A link that stays inside root is preserved like
 // WriteFile does.
 func WriteFileWithin(root, path string, data []byte, perm os.FileMode) error {
-	target, err := resolveTarget(path)
+	anchor, err := os.OpenRoot(filepath.Clean(root))
+	if err != nil {
+		return fmt.Errorf("atomicfile: open root %s: %w", root, err)
+	}
+	defer anchor.Close()
+	rel, err := targetWithin(root, path)
 	if err != nil {
 		return err
 	}
-	if err := requireWithin(root, path, target); err != nil {
-		return err
-	}
-	return writeAtomic(target, data, perm, false)
+	return writeTemp(rel, data, tempOpts{root: anchor, perm: perm, dirPerm: 0o755})
 }
 
 // CheckWithin reports the error WriteFileWithin(root, path, ...) would refuse
 // with, without writing. Callers that open a file beside path first (a lock)
 // check both paths before touching either.
 func CheckWithin(root, path string) error {
-	target, err := resolveTarget(path)
-	if err != nil {
-		return err
-	}
-	return requireWithin(root, path, target)
+	_, err := targetWithin(root, path)
+	return err
 }
 
 // ErrOutsideRoot is wrapped by the errors WriteFileWithin and CheckWithin
 // return when the real file lies outside root, so callers can add advice.
 var ErrOutsideRoot = errors.New("resolves outside the allowed directory")
 
-// requireWithin reports an error unless target, with every existing ancestor
-// resolved through symlinks, lies under root (also resolved). Components that
-// do not exist yet are kept as written; writeAtomic creates them as real
-// directories. A missing component that is really a dangling symlink is also
-// kept as written: MkdirAll then fails on it (mkdir does not follow a link),
-// so nothing is created at the link's destination.
-func requireWithin(root, path, target string) error {
+// targetWithin returns a local path for use through the open root. Resolve
+// existing symlinks first so even absolute links within the tree still work.
+// Missing components are created later by Root.MkdirAll.
+func targetWithin(root, path string) (string, error) {
+	if root == "" || path == "" {
+		return "", ErrOutsideRoot
+	}
+	root = filepath.Clean(root)
+	path = filepath.Clean(path)
+	if local, err := filepath.Rel(root, path); err != nil || local == "." || !filepath.IsLocal(local) {
+		return "", fmt.Errorf("atomicfile: refusing to write %s outside %s: %w", path, root, ErrOutsideRoot)
+	}
+	target, err := resolveTarget(path)
+	if err != nil {
+		return "", err
+	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return fmt.Errorf("atomicfile: resolve %s: %w", root, err)
+		return "", fmt.Errorf("atomicfile: resolve %s: %w", root, err)
 	}
 	existing := filepath.Dir(target)
 	missing := filepath.Base(target)
+	var firstMissing string
 	realDir, err := filepath.EvalSymlinks(existing)
 	for err != nil {
 		if !os.IsNotExist(err) {
-			return fmt.Errorf("atomicfile: resolve %s: %w", existing, err)
-		}
-		// A dangling symlink is not a missing directory: following it could
-		// create directories wherever it points. Refuse it here rather than
-		// rely on MkdirAll failing on it later. existing is a cleaned absolute
-		// path, so it holds ".." only inside a name; such a path skips this
-		// extra check and still cannot create anything through the link,
-		// since mkdir does not follow it. The guard is also the traversal
-		// check CodeQL go/path-injection recognises.
-		if !strings.Contains(existing, "..") {
-			if fi, lerr := os.Lstat(existing); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
-				dest, _ := os.Readlink(existing)
-				return fmt.Errorf("atomicfile: refusing to write %s: %s is a symlink to the missing path %s",
-					target, existing, dest)
-			}
+			return "", fmt.Errorf("atomicfile: resolve %s: %w", existing, err)
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
-			return fmt.Errorf("atomicfile: resolve %s: %w", target, err)
+			return "", fmt.Errorf("atomicfile: resolve %s: %w", target, err)
 		}
-		missing = filepath.Join(filepath.Base(existing), missing)
+		firstMissing = filepath.Base(existing)
+		missing = filepath.Join(firstMissing, missing)
 		existing = parent
 		realDir, err = filepath.EvalSymlinks(existing)
 	}
 	rel, err := filepath.Rel(realRoot, filepath.Join(realDir, missing))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		real := filepath.Join(realDir, missing)
 		if filepath.Clean(path) != filepath.Clean(target) {
-			return fmt.Errorf("atomicfile: refusing to write %s: it is a symlink to %s, outside %s: %w",
+			return "", fmt.Errorf("atomicfile: refusing to write %s: it is a symlink to %s, outside %s: %w",
 				path, real, root, ErrOutsideRoot)
 		}
-		return fmt.Errorf("atomicfile: refusing to write %s: a symlinked parent directory puts it at %s, outside %s: %w",
+		return "", fmt.Errorf("atomicfile: refusing to write %s: a symlinked parent directory puts it at %s, outside %s: %w",
 			path, real, root, ErrOutsideRoot)
 	}
-	return nil
+	// EvalSymlinks also reports ENOENT for a dangling directory link.
+	// Inspect the first missing component from its existing parent, even
+	// when its name contains two consecutive dots.
+	if firstMissing != "" {
+		parent, err := os.OpenRoot(realDir)
+		if err != nil {
+			return "", err
+		}
+		defer parent.Close()
+		if fi, err := parent.Lstat(firstMissing); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("atomicfile: refusing to write %s: %s is a symlink to a missing path", target, firstMissing)
+		} else if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return rel, nil
 }
 
 // resolveTarget returns the real file path that should be written. For a regular
@@ -220,6 +231,7 @@ func writeAtomic(target string, data []byte, perm os.FileMode, durable bool) err
 // tempOpts configures writeTemp, the one temp-file + rename body shared by
 // writeAtomic and writePrivate.
 type tempOpts struct {
+	root    *os.Root    // when set, target is relative to this directory
 	perm    os.FileMode // set on the temp fd before any byte is written
 	durable bool        // fsync the temp before the rename, the dir after
 	dirPerm os.FileMode // mode for missing parent directories
@@ -228,23 +240,64 @@ type tempOpts struct {
 	beforeRename func(tmpPath, target string)
 }
 
-func writeTemp(target string, data []byte, o tempOpts) error {
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, o.dirPerm); err != nil {
-		return fmt.Errorf("atomicfile: mkdir %s: %w", dir, err)
+// openParent pins the directory that will contain the temporary file. For
+// a user-managed target without a project boundary, start at the closest
+// existing parent. For a project target, even directory creation is rooted.
+func openParent(root *os.Root, dir string, perm os.FileMode) (*os.Root, error) {
+	if root == nil {
+		existing := dir
+		for {
+			anchor, err := os.OpenRoot(existing)
+			if err == nil {
+				if existing == dir {
+					return anchor, nil
+				}
+				defer anchor.Close()
+				root = anchor
+				dir, err = filepath.Rel(existing, dir)
+				if err != nil {
+					return nil, err
+				}
+				break
+			}
+			if !os.IsNotExist(err) || filepath.Dir(existing) == existing {
+				return nil, err
+			}
+			existing = filepath.Dir(existing)
+		}
 	}
+	if !filepath.IsLocal(dir) {
+		return nil, ErrOutsideRoot
+	}
+	if err := root.MkdirAll(dir, perm); err != nil {
+		return nil, err
+	}
+	return root.OpenRoot(dir)
+}
 
-	// os.CreateTemp opens with O_RDWR|O_CREATE|O_EXCL and mode 0600, so the
-	// temp file is private from the moment it exists.
-	tmp, err := os.CreateTemp(dir, ".atomicfile-*")
+func writeTemp(target string, data []byte, o tempOpts) error {
+	dir, name := filepath.Split(target)
+	dir = filepath.Clean(dir)
+	if name == "." || !filepath.IsLocal(name) {
+		return fmt.Errorf("atomicfile: invalid target %q", target)
+	}
+	parent, err := openParent(o.root, dir, o.dirPerm)
+	if err != nil {
+		return fmt.Errorf("atomicfile: open parent %s: %w", dir, err)
+	}
+	defer parent.Close()
+
+	// Root has no CreateTemp. Use a random exclusive name and keep every
+	// operation, including cleanup and sync, on the same directory handle.
+	tmpName := ".atomicfile-" + rand.Text()
+	tmp, err := parent.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("atomicfile: create temp in %s: %w", dir, err)
 	}
-	tmpPath := tmp.Name()
 	committed := false
 	defer func() {
 		if !committed {
-			_ = os.Remove(tmpPath)
+			_ = parent.Remove(tmpName)
 		}
 	}()
 
@@ -266,10 +319,10 @@ func writeTemp(target string, data []byte, o tempOpts) error {
 		return fmt.Errorf("atomicfile: close temp: %w", err)
 	}
 	if o.beforeRename != nil {
-		o.beforeRename(tmpPath, target)
+		o.beforeRename(filepath.Join(dir, tmpName), target)
 	}
 
-	if err := os.Rename(tmpPath, target); err != nil {
+	if err := parent.Rename(tmpName, name); err != nil {
 		if errors.Is(err, syscall.EXDEV) {
 			return fmt.Errorf("atomicfile: cross-filesystem symlink not supported for %s: %w", target, err)
 		}
@@ -281,7 +334,7 @@ func writeTemp(target string, data []byte, o tempOpts) error {
 		// Best-effort directory fsync so the rename itself is durable. Some
 		// filesystems reject directory fsync (EINVAL/ENOTSUP); the data fsync +
 		// atomic rename already give the core guarantee, so ignore the error.
-		if d, derr := os.Open(dir); derr == nil {
+		if d, derr := parent.Open("."); derr == nil {
 			_ = d.Sync()
 			_ = d.Close()
 		}

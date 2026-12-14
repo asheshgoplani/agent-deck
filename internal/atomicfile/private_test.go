@@ -207,3 +207,28 @@ func replaceWith0644(t *testing.T, target string) {
 		t.Fatal(err)
 	}
 }
+
+// A directory rename while the write is in progress must not send the
+// commit or the directory sync to a different directory.
+func TestWritePrivate_PinsParentDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "settings")
+	moved := filepath.Join(root, "moved")
+	hooks := &privateHooks{beforeRename: func(_, _ string) {
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := writePrivate(filepath.Join(dir, "config"), []byte("new"), true, hooks); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(moved, "config")); err != nil || string(got) != "new" {
+		t.Fatalf("original parent holds %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config")); !os.IsNotExist(err) {
+		t.Fatalf("replacement parent touched, stat error %v", err)
+	}
+}
