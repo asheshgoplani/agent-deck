@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -504,7 +505,10 @@ func OpenReadOnlyNoCreate(dbPath string) (*StateDB, error) {
 }
 
 func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {
-	dsn := "file:" + dbPath + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	// Escape only the filesystem path. SQLite must always see our mode=ro
+	// at open time, before the driver can apply query_only.
+	path := url.URL{Path: filepath.ToSlash(dbPath)}
+	dsn := "file:" + path.EscapedPath() + "?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	if immutable {
 		dsn += "&immutable=1"
 	}
