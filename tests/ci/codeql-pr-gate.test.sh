@@ -15,6 +15,10 @@ grep -q 'bash .github/scripts/codeql-pr-gate.sh' .github/workflows/codeql.yml ||
   echo 'missing CodeQL PR gate' >&2
   exit 1
 }
+grep -Eq '^[[:space:]]+run: bash tests/ci/codeql-pr-gate[.]test[.]sh$' .github/workflows/codeql.yml || {
+  echo 'CodeQL workflow does not run the gate tests' >&2
+  exit 1
+}
 pages='[[]]'
 gate
 pages='[[{"rule":{"security_severity_level":"medium"}},{"rule":{"security_severity_level":null}}]]'
