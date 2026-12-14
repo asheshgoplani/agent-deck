@@ -166,6 +166,7 @@ func TestIssue3579ReadCommandsRefuseUnknownProfile(t *testing.T) {
 		{"inbox", "export", "--json"},
 		{"session", "start", "x"},
 		{"session", "stop", "x"},
+		{"session", "restart", "x"},
 		{"ask", "list"},
 		{"stats"},
 		{"stats", "security"},

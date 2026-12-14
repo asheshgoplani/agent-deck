@@ -608,7 +608,10 @@ func main() {
 		// sanitizer for profile and storage text.
 		var warning strings.Builder
 		session.WarnStoreRootDivergence(&warning)
-		fmt.Fprint(os.Stderr, profileErrorText(warning.String()))
+		if warning.Len() > 0 {
+			// The sanitizer drops line breaks: end the line as main did.
+			fmt.Fprintln(os.Stderr, profileErrorText(strings.TrimSuffix(warning.String(), "\n")))
+		}
 	}
 	// LOC-8: tighten a group/other-accessible state root to 0700 once, with
 	// a stderr notice. Quiet commands (hook handlers, completion) skip it so

@@ -28,7 +28,7 @@ func handleSession(profile string, args []string) {
 	}
 
 	switch args[0] {
-	case "start", "stop":
+	case "start", "stop", "restart":
 		// Refuse an unknown profile before the runtime directory for it is
 		// made (#3579).
 		if !helpRequested(args[1:]) {

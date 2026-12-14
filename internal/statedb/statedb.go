@@ -396,7 +396,11 @@ func OpenCreating(dbPath string) (*StateDB, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	db, err := openReadWrite(dbPath, FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"))
+	dsn, err := FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	if err != nil {
+		return nil, created, err
+	}
+	db, err := openReadWrite(dbPath, dsn)
 	return db, created, err
 }
 
@@ -413,7 +417,11 @@ func OpenExisting(dbPath string) (*StateDB, error) {
 	}
 	tightenPrivate(dbPath)
 	// mode=rw: SQLite fails instead of creating a missing file.
-	return openReadWrite(dbPath, FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)"))
+	dsn, err := FileDSN(dbPath, "mode=rw&_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)")
+	if err != nil {
+		return nil, err
+	}
+	return openReadWrite(dbPath, dsn)
 }
 
 // FileDSN is the SQLite URI for exactly the file at path, with query as its
@@ -421,9 +429,16 @@ func OpenExisting(dbPath string) (*StateDB, error) {
 // it stay part of the name: SQLite decodes the URI back to the same path the
 // caller checked, and the parameters (mode=rw in particular) cannot be cut
 // off or replaced by the path. Never build a file: name by concatenation.
-func FileDSN(path, query string) string {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: query}
-	return u.String()
+// A relative path is made absolute first: in file://<relative> SQLite would
+// read the first path element as the URI authority, failing the open or (for
+// "localhost/...") opening a different, absolute file.
+func FileDSN(path, query string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("statedb: absolute path: %w", err)
+	}
+	u := url.URL{Scheme: "file", Path: abs, RawQuery: query}
+	return u.String(), nil
 }
 
 func openReadWrite(dbPath, dsn string) (*StateDB, error) {
@@ -547,7 +562,10 @@ func openReadOnlyDatabase(dbPath string, immutable bool) (*StateDB, error) {
 	if immutable {
 		query += "&immutable=1"
 	}
-	dsn := FileDSN(dbPath, query)
+	dsn, err := FileDSN(dbPath, query)
+	if err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("statedb: open read-only: %w", err)
