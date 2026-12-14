@@ -99,3 +99,60 @@ func TestEmbeddedRemoteFlatSidebarKeepsBaselineIndent(t *testing.T) {
 		t.Fatalf("flat sidebar baseline changed: %q", line)
 	}
 }
+
+// The narrowest embedded card is 28 cells (compact 18% of a 156-column
+// terminal). A deep group must not spend the whole line on indentation: the
+// marker, status glyph, inline tool badge and a readable title prefix always
+// keep room, and no row may render blank or wider than the card.
+func TestEmbeddedRemoteDeepGroupKeepsTitleInNarrowCard(t *testing.T) {
+	const title = "abcdefghij-title"
+	const titleMin = 8
+	branch := "work"
+	for range 13 {
+		branch += "/layers"
+	}
+	for _, width := range []int{embeddedCardMinWidth, embeddedCardMinWidth + 1, 36, 80} {
+		for _, density := range []string{session.SidebarDensityMinimal, session.SidebarDensityCompact, session.SidebarDensityFull} {
+			t.Run(fmt.Sprintf("width=%d/%s", width, density), func(t *testing.T) {
+				home := NewHome()
+				home.embeddedLayout = true
+				home.sidebarDensity = density
+				home.remoteFetchedAt = map[string]time.Time{"dev": time.Now()}
+				rows := buildRemoteFlatItemsWithGroups("dev", []session.RemoteSessionInfo{
+					{ID: "deep", Title: title, Tool: "pi", Status: "waiting", Group: branch},
+				}, nil, nil, []string{branch})
+				home.flatItems = rows
+				item := rows[len(rows)-1]
+				var b strings.Builder
+				home.renderRemoteSessionItemAtWidth(&b, item, false, width)
+				lines := strings.Split(strings.TrimSuffix(ansi.Strip(b.String()), "\n"), "\n")
+				first := lines[0]
+				if strings.TrimSpace(first) == "" {
+					t.Fatalf("width=%d rendered a blank first line: %q", width, first)
+				}
+				if got := ansi.StringWidth(first); got > width {
+					t.Fatalf("first line width=%d exceeds %d: %q", got, width, first)
+				}
+				for i, line := range lines {
+					if got := ansi.StringWidth(line); got > width {
+						t.Fatalf("line %d width=%d exceeds %d: %q", i, got, width, line)
+					}
+				}
+				if !strings.Contains(first, title[:6]) {
+					t.Fatalf("title lost its readable prefix at width=%d: %q", width, first)
+				}
+				glyph := strings.Index(first, "◐")
+				if glyph < 0 {
+					t.Fatalf("status glyph missing: %q", first)
+				}
+				prefix := ansi.StringWidth(first[:glyph]) - 2 // the two-cell marker
+				if width == 80 && prefix != 2*item.Level {
+					t.Fatalf("wide card should keep full depth: indent=%d want=%d", prefix, 2*item.Level)
+				}
+				if width == embeddedCardMinWidth && prefix >= 2*item.Level {
+					t.Fatalf("narrow card did not cap the indent: indent=%d depth=%d", prefix, 2*item.Level)
+				}
+			})
+		}
+	}
+}

@@ -15,6 +15,9 @@ const (
 	sidebarFlat    sidebarPresentation = "flat"
 
 	embeddedCardMinWidth = 28
+	// embeddedCardTitleMin is the title prefix a card keeps even when a deep
+	// group forces the rendered indent to be capped.
+	embeddedCardTitleMin = 8
 	// embeddedSessionRowLines is the tallest card: the identity line plus two
 	// metadata lines. Densities resolve to this or fewer, never more.
 	embeddedSessionRowLines = 3
