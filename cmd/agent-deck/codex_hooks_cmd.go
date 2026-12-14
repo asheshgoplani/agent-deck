@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asheshgoplani/agent-deck/internal/atomicfile"
 	"github.com/asheshgoplani/agent-deck/internal/logging"
@@ -366,7 +369,11 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	// A fast completion can arrive while the sender is still verifying
 	// submission. Wait for publication before inspecting any receipt.
 	var acceptance *session.CodexAcceptanceLock
-	if turn != nil && sessionID != "" && turnID != "" && session.PromptSender(turn.prompt) != "" {
+	// Only a sender-tagged prompt can carry a receipt. An untagged
+	// completion with no held reply takes main's path under the writer
+	// lock: no receipt, marker or record I/O.
+	tagged := turn != nil && session.PromptSender(turn.prompt) != ""
+	if tagged && sessionID != "" && turnID != "" {
 		acceptance, _ = session.AcquireCodexAcceptanceLock(sessionID, codexAcceptanceLockTimeout)
 		defer acceptance.Release()
 	}
@@ -458,7 +465,7 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	if completed && completionGeneration != "" &&
 		((prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "") ||
 			(prior.CodexReplyFrom != "" && codexGenerationCompleted(instanceID, completionGeneration)) ||
-			codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration)) {
+			((tagged || prior.CodexReplyFrom != "") && codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration))) {
 		if turn != nil {
 			turn.skipSpool = true
 		}
@@ -496,6 +503,12 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 			prior.CodexReplyFrom, consume = matchCodexSend(instanceID, sessionID, completionGeneration, turn.prompt)
 			if consume != nil {
 				prior.CodexReplyText = session.CapTurnText(strings.TrimSpace(turn.LastAssistantMessage), session.MaxTurnTextBytes)
+				// The daemon reads a bounded prefix of the snapshot. A reply
+				// it cannot decode is lost, so publish without one instead
+				// and leave the receipt in place.
+				if !fitCodexReplySnapshot(&prior) {
+					prior.CodexReplyFrom, prior.CodexReplyText, consume = "", "", nil
+				}
 			}
 		}
 	}
@@ -509,25 +522,42 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 		logCodexNotifyDropped("older_than_held_reply", instanceID, sessionID, turnID, event, codexNotifyHome())
 		return
 	}
-	// Record the completion before publishing it. A snapshot published
-	// without its record would let a replay of this turn erase a newer
-	// verified reply, so a failed record leaves the snapshot untouched and
-	// the receipt in place for a retry.
-	recorded := false
-	if completed && completionGeneration != "" {
-		created, ok := rememberCodexCompletion(instanceID, completionGeneration)
+	// Record the completion before publishing it, but only when a verified
+	// reply is involved: this one carries a receipt, or the snapshot holds
+	// one. A replay of a recorded turn cannot erase a newer verified reply,
+	// so a failed record leaves the snapshot untouched and the receipt in
+	// place for a retry. A verified reply also records the turn it
+	// replaces, the one completion the snapshot proves is older. Ordinary
+	// completions publish as on main.
+	var records []string
+	if completed && completionGeneration != "" && (consume != nil || held.CodexReplyFrom != "") {
+		records = append(records, completionGeneration)
+		if consume != nil && held.CodexCompletedGeneration != "" && held.CodexCompletedGeneration != completionGeneration {
+			records = append(records, held.CodexCompletedGeneration)
+		}
+	}
+	var recorded []string
+	for _, generation := range records {
+		created, ok := rememberCodexCompletion(instanceID, generation)
 		if !ok {
+			for _, made := range recorded {
+				forgetCodexCompletion(instanceID, made)
+			}
 			if turn != nil {
 				turn.skipSpool = true
 			}
 			logCodexNotifyDropped("completion_record_failed", instanceID, sessionID, turnID, event, codexNotifyHome())
 			return
 		}
-		recorded = created
+		if created {
+			recorded = append(recorded, generation)
+		}
 	}
 	published := writeHookStatusFile(instanceID, prior, false)
-	if !published && recorded {
-		forgetCodexCompletion(instanceID, completionGeneration)
+	if !published {
+		for _, made := range recorded {
+			forgetCodexCompletion(instanceID, made)
+		}
 	}
 	if consume != nil {
 		if !published {
@@ -539,6 +569,73 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 		turn.sender = prior.CodexReplyFrom
 		consume()
 	}
+}
+
+// codexStatusReadLimit is the most the daemon reads of a status snapshot
+// (maxHookStatusFileSize in internal/session). A longer snapshot does not
+// decode there.
+const codexStatusReadLimit = 64 << 10
+
+// codexSnapshotSize is the encoded size of s once writeHookStatusFile has
+// added its counters, taking each at its widest.
+func codexSnapshotSize(s hookStatusFile) int {
+	s.TurnSeq, s.PromptTurnSeq = math.MaxUint64, math.MaxUint64
+	if generation := strings.TrimSpace(os.Getenv("AGENTDECK_HOOK_GENERATION")); generation != "" {
+		s.HookGeneration, s.Sequence, s.InitialMessagePending = generation, math.MaxUint64, true
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return math.MaxInt
+	}
+	return len(data)
+}
+
+// fitCodexReplySnapshot bounds a snapshot carrying a verified reply to the
+// daemon's read limit. The reply text keeps priority over the done summary;
+// whichever is clipped ends in a marker. It reports false when not even a
+// clipped reply fits, leaving the summary as it was.
+func fitCodexReplySnapshot(s *hookStatusFile) bool {
+	if codexSnapshotSize(*s) <= codexStatusReadLimit {
+		return true
+	}
+	summary, reply := s.DoneSummary, s.CodexReplyText
+	s.DoneSummary = ""
+	s.CodexReplyText = clipCodexSnapshotText(reply, func(v string) bool {
+		t := *s
+		t.CodexReplyText = v
+		return codexSnapshotSize(t) <= codexStatusReadLimit
+	})
+	if s.CodexReplyText == "" {
+		s.DoneSummary, s.CodexReplyText = summary, reply
+		return false
+	}
+	s.DoneSummary = clipCodexSnapshotText(summary, func(v string) bool {
+		t := *s
+		t.DoneSummary = v
+		return codexSnapshotSize(t) <= codexStatusReadLimit
+	})
+	return true
+}
+
+// clipCodexSnapshotText returns text whole if it fits, else its longest
+// rune-aligned prefix that fits with a truncation marker, else "".
+func clipCodexSnapshotText(text string, fits func(string) bool) string {
+	const marker = "…"
+	if fits(text) {
+		return text
+	}
+	clip := func(n int) string {
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		return text[:n] + marker
+	}
+	// Longest n in [0, len(text)) whose clip fits; clip(n) grows with n.
+	n := sort.Search(len(text), func(n int) bool { return !fits(clip(n)) }) - 1
+	if n < 0 {
+		return ""
+	}
+	return clip(n)
 }
 
 // heldCodexReplyIsNewer reports whether prior holds a verified reply that a

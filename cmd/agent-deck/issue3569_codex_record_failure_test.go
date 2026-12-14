@@ -52,55 +52,72 @@ func TestIssue3569CodexCompletionRecordFailure(t *testing.T) {
 		return string(data)
 	}
 
+	// A record is written only when a verified reply is involved: the
+	// completion carries a receipt, or the snapshot holds a reply. Ordinary
+	// completions never wait on one (TestIssue3569CodexOrdinaryCompletionWritesNoRecord).
 	t.Run("record-write-fails", func(t *testing.T) {
 		setup(t)
 		if hook := complete(t, "turn-0", ordinary, "Clean."); hook.CodexCompletedGeneration != thread+":turn-0" {
 			t.Fatalf("ordinary turn-0 did not publish its status: %+v", hook)
 		}
-		orig := openCodexCompletionRecord
-		openCodexCompletionRecord = func(string) (*os.File, error) { return nil, errors.New("injected record failure") }
+		fail := func() func() {
+			orig := openCodexCompletionRecord
+			openCodexCompletionRecord = func(string) (*os.File, error) { return nil, errors.New("injected record failure") }
+			return func() { openCodexCompletionRecord = orig }
+		}
+		// A completion carrying a receipt is not published without its record.
+		accept(t, "turn-1")
+		restore := fail()
 		before := snapshot(t)
-		hook := complete(t, "turn-1", ordinary, "Clean.")
-		openCodexCompletionRecord = orig
-		if after := snapshot(t); after != before {
+		hook := complete(t, "turn-1", tagged, "Verified answer.")
+		restore()
+		if after := snapshot(t); after != before || codexGenerationPublished(instance, thread, thread+":turn-1") {
 			t.Fatalf("turn-1 published without its completion record: generation %q", hook.CodexCompletedGeneration)
 		}
 		// The failed turn is retried once records work again.
-		if hook := complete(t, "turn-1", ordinary, "Clean."); hook.CodexCompletedGeneration != thread+":turn-1" {
-			t.Fatalf("turn-1 retry did not publish: %+v", hook)
+		if hook := complete(t, "turn-1", tagged, "Verified answer."); hook.CodexReplyFrom != sender || hook.CodexReplyText != "Verified answer." {
+			t.Fatalf("turn-1 retry did not publish its reply: %+v", hook)
 		}
-		accept(t, "turn-2")
-		if hook := complete(t, "turn-2", tagged, "Verified answer."); hook.CodexReplyFrom != sender || hook.CodexReplyText != "Verified answer." {
-			t.Fatalf("turn-2 did not publish its reply: %+v", hook)
-		}
+		// A held reply is not replaced by a completion without its record.
+		restore = fail()
 		before = snapshot(t)
-		hook = complete(t, "turn-1", ordinary, "Clean.")
-		if after := snapshot(t); after != before || hook.CodexReplyFrom != sender || hook.CodexCompletedGeneration != thread+":turn-2" {
+		complete(t, "turn-2", ordinary, "Clean.")
+		restore()
+		if after := snapshot(t); after != before {
+			t.Fatal("turn-2 replaced the held reply without its completion record")
+		}
+		// turn-0, the completion turn-1's reply replaced, was recorded with it.
+		before = snapshot(t)
+		hook = complete(t, "turn-0", ordinary, "Clean.")
+		if after := snapshot(t); after != before || hook.CodexReplyFrom != sender || hook.CodexCompletedGeneration != thread+":turn-1" {
 			t.Fatalf("older completion erased the verified reply: generation %q, sender %q",
 				hook.CodexCompletedGeneration, hook.CodexReplyFrom)
 		}
+		if hook := complete(t, "turn-2", ordinary, "Clean."); hook.CodexCompletedGeneration != thread+":turn-2" || hook.CodexReplyFrom != "" {
+			t.Fatalf("turn-2 retry did not publish: %+v", hook)
+		}
 	})
 
-	// Codex rereview 4: turn-1's record write fails, so it leaves neither a
-	// record nor a published marker. Turn-2 then publishes a verified reply.
-	// The snapshot alone cannot tell turn-1's retry from a new turn, so the
-	// retry publishes and replaces the held reply, as every completion did
-	// on main. This is the accepted fail-open trade-off: turn order is never
-	// read from the rollout under the writer lock.
-	t.Run("retry-after-record-failure-fails-open", func(t *testing.T) {
+	// Codex rereview 4 and 7: an ordinary completion leaves no record, and a
+	// verified reply records only the completion it replaces. A replay of a
+	// turn older than that one cannot be placed from the snapshot, so it
+	// publishes and clears the held reply, as every completion did on main.
+	// This is the accepted fail-open trade-off: turn order is never read
+	// from the rollout under the writer lock.
+	t.Run("unrecorded-older-turn-fails-open", func(t *testing.T) {
 		setup(t)
 		complete(t, "turn-0", ordinary, "Baseline.")
-		orig := openCodexCompletionRecord
-		openCodexCompletionRecord = func(string) (*os.File, error) { return nil, errors.New("injected record failure") }
 		complete(t, "turn-1", ordinary, "First result.")
-		openCodexCompletionRecord = orig
 		accept(t, "turn-2")
 		if hook := complete(t, "turn-2", tagged, "Verified result."); hook.CodexReplyFrom != sender {
 			t.Fatalf("turn-2 did not publish its verified reply: %+v", hook)
 		}
-		hook := complete(t, "turn-1", ordinary, "First result.")
-		if hook.CodexCompletedGeneration != thread+":turn-1" || hook.CodexReplyFrom != "" || hook.CodexReplyText != "" {
-			t.Fatalf("retried completion did not publish as on main: generation %q, sender %q",
+		if hook := complete(t, "turn-1", ordinary, "First result."); hook.CodexReplyFrom != sender || hook.CodexCompletedGeneration != thread+":turn-2" {
+			t.Fatalf("replay of the replaced turn erased the verified reply: %+v", hook)
+		}
+		hook := complete(t, "turn-0", ordinary, "Baseline.")
+		if hook.CodexCompletedGeneration != thread+":turn-0" || hook.CodexReplyFrom != "" || hook.CodexReplyText != "" {
+			t.Fatalf("unrecorded completion did not publish as on main: generation %q, sender %q",
 				hook.CodexCompletedGeneration, hook.CodexReplyFrom)
 		}
 	})
