@@ -334,7 +334,7 @@ func (i *Instance) terminatedPaneStatusFor(pass *StatusUpdatePass) Status {
 	if i.tmuxSession != nil {
 		exitCode, haveExitCode = i.tmuxSession.PaneDeadExitStatus()
 	}
-	exitCode, haveExitCode = launchExitEvidence(i.ID, i.Tool, exitCode, haveExitCode)
+	exitCode, haveExitCode = launchExitEvidence(pass, i.ID, i.Tool, exitCode, haveExitCode)
 	if !haveExitCode {
 		exitCode, haveExitCode = i.trackedCommandExitReceipt()
 	}
@@ -364,7 +364,7 @@ func (i *Instance) applyTerminatedPaneStatusOf(pass *StatusUpdatePass, tmuxSessi
 		}
 		exitCode, haveExitCode = paneDeadExitStatus()
 	}
-	exitCode, haveExitCode = launchExitEvidence(instanceID, tool, exitCode, haveExitCode)
+	exitCode, haveExitCode = launchExitEvidence(pass, instanceID, tool, exitCode, haveExitCode)
 	if !haveExitCode && receiptPath != "" {
 		exitCode, haveExitCode = readCommandExitReceipt(receiptPath)
 	}
@@ -423,8 +423,8 @@ func (i *Instance) ExitCode() *int {
 // processes and past tmux dropping the pane (issue #3603): a code tmux
 // reported is kept for the launch (recordLaunchExitCode), and with none
 // reported the kept one is used. Other tools are unchanged.
-func launchExitEvidence(instanceID, tool string, exitCode int, haveExitCode bool) (int, bool) {
-	if !IsClaudeCompatible(tool) {
+func launchExitEvidence(pass *StatusUpdatePass, instanceID, tool string, exitCode int, haveExitCode bool) (int, bool) {
+	if !pass.IsClaudeCompatible(tool) {
 		return exitCode, haveExitCode
 	}
 	if haveExitCode {
