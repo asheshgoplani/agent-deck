@@ -603,3 +603,17 @@ func TestTraceLiteralPath(t *testing.T) {
 		t.Errorf("unexpected siblings: %v, %v", entries, err)
 	}
 }
+
+func TestOpenDoubleSlash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x", "state.db")
+	db, err := Open("/" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("missing database at %q: %v", path, err)
+	}
+}

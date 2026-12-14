@@ -173,3 +173,17 @@ func TestReadOnlyNoCreateWALWithoutSHM(t *testing.T) {
 		t.Error("read-only connection accepted a write")
 	}
 }
+
+func TestOpenDoubleSlash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x", "state.db")
+	db, err := Open("/" + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("missing database at %q: %v", path, err)
+	}
+}
