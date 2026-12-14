@@ -369,9 +369,7 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	// A fast completion can arrive while the sender is still verifying
 	// submission. Wait for publication before inspecting any receipt.
 	var acceptance *session.CodexAcceptanceLock
-	// Only a sender-tagged prompt can carry a receipt. An untagged
-	// completion with no held reply takes main's path under the writer
-	// lock: no receipt, marker or record I/O.
+	// Only a sender-tagged prompt can carry a receipt.
 	tagged := turn != nil && session.PromptSender(turn.prompt) != ""
 	if tagged && sessionID != "" && turnID != "" {
 		acceptance, _ = session.AcquireCodexAcceptanceLock(sessionID, codexAcceptanceLockTimeout)
@@ -465,7 +463,7 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 	if completed && completionGeneration != "" &&
 		((prior.CodexCompletedGeneration == completionGeneration && prior.CodexReplyFrom != "") ||
 			(prior.CodexReplyFrom != "" && codexGenerationCompleted(instanceID, completionGeneration)) ||
-			((tagged || prior.CodexReplyFrom != "") && codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration))) {
+			codexGenerationPublished(instanceID, evidenceSessionID, completionGeneration)) {
 		if turn != nil {
 			turn.skipSpool = true
 		}
@@ -503,11 +501,14 @@ func writeCodexHookStatusDone(instanceID, status, sessionID, event, turnID strin
 			prior.CodexReplyFrom, consume = matchCodexSend(instanceID, sessionID, completionGeneration, turn.prompt)
 			if consume != nil {
 				prior.CodexReplyText = session.CapTurnText(strings.TrimSpace(turn.LastAssistantMessage), session.MaxTurnTextBytes)
-				// The daemon reads a bounded prefix of the snapshot. A reply
-				// it cannot decode is lost, so publish without one instead
-				// and leave the receipt in place.
+				// The daemon reads a bounded prefix of the snapshot. When
+				// not even a clipped reply fits, any snapshot written now
+				// would be unreadable: keep the current one, and the
+				// receipt for a retry.
 				if !fitCodexReplySnapshot(&prior) {
-					prior.CodexReplyFrom, prior.CodexReplyText, consume = "", "", nil
+					turn.skipSpool = true
+					logCodexNotifyDropped("reply_snapshot_too_large", instanceID, sessionID, turnID, event, codexNotifyHome())
+					return
 				}
 			}
 		}
@@ -593,20 +594,19 @@ func codexSnapshotSize(s hookStatusFile) int {
 // fitCodexReplySnapshot bounds a snapshot carrying a verified reply to the
 // daemon's read limit. The reply text keeps priority over the done summary;
 // whichever is clipped ends in a marker. It reports false when not even a
-// clipped reply fits, leaving the summary as it was.
+// clipped reply fits.
 func fitCodexReplySnapshot(s *hookStatusFile) bool {
 	if codexSnapshotSize(*s) <= codexStatusReadLimit {
 		return true
 	}
-	summary, reply := s.DoneSummary, s.CodexReplyText
+	summary := s.DoneSummary
 	s.DoneSummary = ""
-	s.CodexReplyText = clipCodexSnapshotText(reply, func(v string) bool {
+	s.CodexReplyText = clipCodexSnapshotText(s.CodexReplyText, func(v string) bool {
 		t := *s
 		t.CodexReplyText = v
 		return codexSnapshotSize(t) <= codexStatusReadLimit
 	})
 	if s.CodexReplyText == "" {
-		s.DoneSummary, s.CodexReplyText = summary, reply
 		return false
 	}
 	s.DoneSummary = clipCodexSnapshotText(summary, func(v string) bool {
