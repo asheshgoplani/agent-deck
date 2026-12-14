@@ -79,6 +79,9 @@ bounded to 200 entries. This is not a zero-latency or hard real-time guarantee.
 A self-started thinking phase before its first tool has no PreToolUse event and
 retains the prior lifecycle status until other evidence is available. Permission
 requests still report waiting; Stop reports waiting and SessionEnd reports dead.
+A SessionEnd whose reason says the user quit (`prompt_input_exit` for `/exit`,
+`logout`) reports exited instead, so the closed pane ends stopped, not error;
+`clear` and `resume` report waiting, since the process keeps running.
 The existing two-minute hook fast path and completed-turn hook-lag correction are
 unchanged. On a skipped publication, the existing pane fallback still applies
 when the hook ages out. Codex and Gemini event mappings are unchanged.
