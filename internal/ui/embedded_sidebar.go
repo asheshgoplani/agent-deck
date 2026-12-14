@@ -240,12 +240,15 @@ func (h *Home) renderEmbeddedSessionItem(
 	if statusText == "" {
 		statusText = string(session.StatusIdle)
 	}
-	tool := strings.ToLower(strings.TrimSpace(state.tool))
-	if tool == "" {
-		tool = strings.ToLower(strings.TrimSpace(inst.Tool))
+	// Compare the original tool name with EqualFold before normalizing its
+	// display text; Unicode lowercasing has different equivalence rules.
+	rawTool := strings.TrimSpace(state.tool)
+	if rawTool == "" {
+		rawTool = strings.TrimSpace(inst.Tool)
 	}
+	tool := strings.ToLower(rawTool)
 	toolIcon := ""
-	if tool != "" {
+	if rawTool != "" && !h.toolBadgeHidden(rawTool) {
 		toolIcon = sidebarToolIcon(tool)
 	}
 
