@@ -297,3 +297,12 @@ func TestRemoteTimelineArgsCursorValidation(t *testing.T) {
 		t.Error("did not preserve the maximum-length cursor as one flag")
 	}
 }
+
+func TestRemoteTimelineArgsRejectsInvalidIDs(t *testing.T) {
+	if args := remoteTimelineArgs("-session", query.RowsOptions{}); args != nil {
+		t.Error("constructed arguments with invalid session id")
+	}
+	if args := remoteTimelineArgs("remote-1", query.RowsOptions{AgentID: "bad id"}); args != nil {
+		t.Error("constructed arguments with invalid agent id")
+	}
+}

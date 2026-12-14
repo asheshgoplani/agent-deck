@@ -121,6 +121,7 @@ func (s *Server) handleRemoteSessionTimeline(w http.ResponseWriter, r *http.Requ
 	}
 	args := remoteTimelineArgs(id, opts)
 	if args == nil {
+		// Both IDs were checked above, so only a cursor can fail here.
 		writeAPIError(w, http.StatusBadRequest, ErrCodeBadRequest, "invalid cursor")
 		return
 	}
@@ -231,9 +232,12 @@ func (s *Server) remoteTimelineSlot(name string) chan struct{} {
 }
 
 // remoteTimelineArgs builds the remote command line, returning nil for an
-// invalid cursor. Check each cursor where it enters the argv and keep it in
-// --flag=value form so even a leading '-' cannot start another option.
+// invalid cursor or ID. Check each value where it enters argv. Keep cursors
+// in --flag=value form so a leading '-' cannot start another option.
 func remoteTimelineArgs(id string, opts query.RowsOptions) []string {
+	if !remoteTimelineID.MatchString(id) {
+		return nil
+	}
 	args := []string{"recall", "timeline", "--json"}
 	if opts.Tail > 0 {
 		args = append(args, "--tail="+strconv.Itoa(opts.Tail))
@@ -253,8 +257,11 @@ func remoteTimelineArgs(id string, opts query.RowsOptions) []string {
 		}
 		args = append(args, "--before="+before)
 	}
-	if opts.AgentID != "" {
-		args = append(args, "--agent="+opts.AgentID)
+	if agent := opts.AgentID; agent != "" {
+		if !timelineAgentID.MatchString(agent) {
+			return nil
+		}
+		args = append(args, "--agent="+agent)
 	}
 	return append(args, id)
 }
