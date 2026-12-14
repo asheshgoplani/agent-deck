@@ -341,7 +341,12 @@ func readClaudeWorktrees(base string) ([]os.DirEntry, error) {
 			// A shared .claude alone is normal. Check only for the entry,
 			// without following the leaf or listing the shared directory.
 			if i == 0 {
-				if _, err := os.Lstat(filepath.Join(realDir, leaf)); os.IsNotExist(err) {
+				shared, err := os.OpenRoot(realDir)
+				if err != nil {
+					return nil, err
+				}
+				defer shared.Close()
+				if _, err := shared.Lstat(leaf); os.IsNotExist(err) {
 					return nil, fs.ErrNotExist
 				}
 			}
