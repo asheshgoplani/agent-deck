@@ -917,7 +917,8 @@ func (h *Home) renderRemoteSessionItemAtWidth(b *strings.Builder, item session.I
 		if note := view.note(); note != "" {
 			staleNote = " " + note
 		}
-		indent := strings.Repeat("  ", max(0, item.Level-1))
+		// Keep each session one indentation step below its owning group.
+		indent := strings.Repeat("  ", max(0, item.Level))
 		marker := "  "
 		if selected {
 			marker = "▶ "
