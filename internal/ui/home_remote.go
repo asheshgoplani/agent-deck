@@ -1424,7 +1424,7 @@ func (h *Home) adjacentRemoteSibling(item session.Item, delta int) (id string, o
 // remote as `group reorder <path> --up|--down`, the same command the remote's
 // own TUI runs for the same keystroke, so the order is persisted in the
 // remote's state DB and every viewer of that remote sees it. The level-0 host
-// header is not a remote group: remotes are listed in config order.
+// header is not a remote group: remotes are sorted by name.
 //
 // The edge check runs locally first, against the sibling headers actually on
 // screen, so a group that is already first or last gets an immediate answer
@@ -1439,7 +1439,7 @@ func (h *Home) reorderRemoteGroup(item session.Item, delta int) tea.Cmd {
 	}
 	groupPath := remoteGroupPathFromItem(item)
 	if groupPath == "" || item.RemoteName == "" {
-		h.setError(fmt.Errorf("cannot move %s: remote hosts are listed in the order of [remotes] in config.toml", direction))
+		h.setError(fmt.Errorf("cannot move %s: remote hosts are sorted by name", direction))
 		return nil
 	}
 
