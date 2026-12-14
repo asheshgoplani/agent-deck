@@ -162,6 +162,7 @@ func (i *Instance) seedHermesHookGeneration(status string, pending bool) (string
 	i.hookStatus = status
 	i.hookEvent = seed.Event
 	i.hookLastUpdate = now
+	i.hookReceivedAt, i.hookPriorWaitingAt = time.Time{}, receivedAtFromNS(seed.PriorWaitingNS)
 	i.mu.Unlock()
 	return generation, nil
 }

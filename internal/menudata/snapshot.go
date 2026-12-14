@@ -79,6 +79,10 @@ type MenuSession struct {
 	Acknowledged bool `json:"-"`
 	// AcknowledgedAt is when the user last looked, for the same overlay.
 	AcknowledgedAt time.Time `json:"-"`
+	// GatewayDown is the live verdict of a Hermes session's gateway probe
+	// (Instance.HermesGatewayDown): the overlay keeps its error. Not part of
+	// the API.
+	GatewayDown bool `json:"-"`
 	// Substate is the additive Honest-Status-v2 refinement of Status
 	// (e.g. "model-unavailable", "auth-401", "idle-at-empty-prompt"). It
 	// explains WHY a session is in its coarse status so consumers like the
@@ -227,6 +231,7 @@ func ToMenuSession(inst *session.Instance) *MenuSession {
 		Status:             inst.GetStatusThreadSafe(),
 		Acknowledged:       acknowledged,
 		AcknowledgedAt:     inst.AcknowledgedAt(),
+		GatewayDown:        inst.HermesGatewayDown(),
 		Substate:           string(inst.CachedSubstate()),
 		SubstateDetail:     inst.SubstateDetail(),
 		GroupPath:          inst.GroupPath,

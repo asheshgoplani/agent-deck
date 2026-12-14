@@ -961,6 +961,20 @@ func (i *Instance) SetAcknowledgedFromSharedAt(at time.Time) {
 	if status == StatusRunning || status == StatusStarting {
 		return
 	}
+	// The shared mark covers only turns before its visit. A waiting status
+	// write leaves it in storage, so a turn this instance holds as unseen
+	// (the first-hook rule cleared the mark for it) must not be hidden by an
+	// older visit; a later one still clears it.
+	i.mu.RLock()
+	visit := at
+	if i.acknowledgedAt.After(visit) {
+		visit = i.acknowledgedAt
+	}
+	hidesTurn := i.hookSeenMarkHidesTurnLocked(visit)
+	i.mu.RUnlock()
+	if hidesTurn {
+		return
+	}
 
 	i.tmuxSession.Acknowledge()
 	i.noteVisit(at)

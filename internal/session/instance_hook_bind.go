@@ -120,6 +120,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// it carried had already been written here and stuck, flipping this
 	// instance's status. See the candidate_has_no_conversation_data branch.
 	prevHookStatus, prevHookEvent, prevHookLastUpdate := i.hookStatus, i.hookEvent, i.hookLastUpdate
+	prevHookReceivedAt, prevHookPriorWaitingAt := i.hookReceivedAt, i.hookPriorWaitingAt
 	prevStartedGen, prevCompletedGen := i.codexStartedGeneration, i.codexCompletedGeneration
 	prevStartedSID, prevCompletedSID := i.codexStartedSessionID, i.codexCompletedSessionID
 	// rejected tracks whether this event was rolled back by restoreHook below.
@@ -130,6 +131,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	restoreHook := func() {
 		rejected = true
 		i.hookStatus, i.hookEvent, i.hookLastUpdate = prevHookStatus, prevHookEvent, prevHookLastUpdate
+		i.hookReceivedAt, i.hookPriorWaitingAt = prevHookReceivedAt, prevHookPriorWaitingAt
 		i.codexStartedGeneration, i.codexCompletedGeneration = prevStartedGen, prevCompletedGen
 		i.codexStartedSessionID, i.codexCompletedSessionID = prevStartedSID, prevCompletedSID
 		i.codexInvalidatingGeneration = prevInvalidatingGen
@@ -143,6 +145,7 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	i.hookStatus = status.Status
 	i.hookEvent = status.Event
 	i.hookLastUpdate = status.UpdatedAt
+	i.hookReceivedAt, i.hookPriorWaitingAt = status.ReceivedAt, status.PriorWaitingAt
 	i.setCodexGenerationEvidence(status)
 
 	// Permission-type events are always attention-needed, even if the user
@@ -159,14 +162,18 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 	// The first hook a rebuilt instance sees gets the same check as the COLD
 	// LOAD read in updateStatus, which this call pre-empts on the CLI and
 	// watcher paths: a "waiting" event the user has not seen since their last
-	// visit clears the acknowledgment restored from storage. Only an ack with
-	// a recorded visit time is checked; one implied by a stored "idle" status
-	// keeps the existing rule that a Stop does not clear it. Deferred so a
-	// rejected foreign event (restoreHook) cannot clear it. A restart is not
-	// a turn: only the turn it replaced counts (HookTurnUnseen), or every
-	// storage reload would rebuild the instance and blink the dot (#2950).
-	if prevHookStatus == "" && status.Status == "waiting" && i.tmuxSession != nil &&
-		!i.acknowledgedAt.IsZero() && HookTurnUnseen(status, i.acknowledgedAt) {
+	// visit clears the acknowledgment restored from storage. An ack with no
+	// visit time (one implied by a stored "idle" status) keeps the existing
+	// rule that a Stop does not clear it, but not over a turn a restart
+	// replaced (seenMarkHidesTurn). Deferred so a rejected foreign event
+	// (restoreHook) cannot clear it. A restart is not a turn: only the turn
+	// it replaced counts (HookTurnUnseen), or every storage reload would
+	// rebuild the instance and blink the dot (#2950). So the first event
+	// after a restart record gets the same check: with its running edge
+	// missed, a Stop newer than the visit is still unseen.
+	firstTurn := prevHookStatus == "" || (isNewEvent && IsRestartHook(prevHookEvent))
+	if firstTurn && status.Status == "waiting" && i.tmuxSession != nil &&
+		seenMarkHidesTurn(status, i.acknowledgedAt) {
 		defer func() {
 			if !rejected {
 				i.tmuxSession.ResetAcknowledged()

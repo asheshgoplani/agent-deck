@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/asheshgoplani/agent-deck/internal/agentpaths"
 	"github.com/asheshgoplani/agent-deck/internal/session"
+	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
 
 // TestRefreshSnapshotHookStatuses_FreshHookOverridesStaleSnapshotError reproduces
@@ -578,5 +581,100 @@ func TestApplyHookStatusToMenuSession_OpenMenuWinsOverSeenMark(t *testing.T) {
 	applyHookStatusToMenuSession(sess, hook, now)
 	if sess.Status != session.StatusWaiting {
 		t.Fatalf("open menu on a seen session: status = %q, want %q", sess.Status, session.StatusWaiting)
+	}
+}
+
+// Both lifecycle hooks are async: the old process's SessionEnd can land after
+// the new SessionStart, so the "dead" record carries the turn the restart
+// replaced (prior_waiting_ns). The overlay ignores that exit while the
+// restarted process is alive (#3264), but not the turn: unseen, the session
+// reads waiting; seen before the visit, it stays idle.
+func TestApplyHookStatusToMenuSession_ObsoleteSessionEndKeepsCarriedTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	now := time.Now()
+	visit := now.Add(-5 * time.Minute)
+	began := now.Add(-time.Minute)
+	exited := exec.Command("true")
+	if err := exited.Run(); err != nil {
+		t.Fatal(err)
+	}
+	start, _ := tmux.ProcessStartTime(os.Getpid())
+	hooksDir := session.GetHooksDir()
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for id, c := range map[string]struct {
+		turnAt time.Time
+		want   session.Status
+	}{
+		"late-end-over-unseen": {visit.Add(time.Minute), session.StatusWaiting},
+		"late-end-over-seen":   {visit.Add(-time.Minute), session.StatusIdle},
+	} {
+		session.MarkInstanceSpawnedForTest(id, began)
+		path, err := agentpaths.EffectiveDataPath(filepath.Join("runtime", "restart-resume", id+".swap.json"), "runtime")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		swap, _ := json.Marshal(map[string]any{"old_pid": exited.Process.Pid, "new_pid": os.Getpid(), "new_start": start, "at": began})
+		if err := os.WriteFile(path, swap, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		body := fmt.Sprintf(`{"status":"dead","event":"SessionEnd","ts":%d,"prior_waiting_ns":%d}`, now.Add(-10*time.Second).Unix(), c.turnAt.UnixNano())
+		if err := os.WriteFile(filepath.Join(hooksDir, id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hooks := defaultLoadHookStatuses()
+		sess := &MenuSession{ID: id, Tool: "claude", Status: session.StatusIdle, Acknowledged: true, AcknowledgedAt: visit}
+		applyHookStatusToMenuSession(sess, hooks[id], now)
+		if sess.Status != c.want {
+			t.Errorf("%s: status = %q, want %q", id, sess.Status, c.want)
+		}
+	}
+}
+
+// The session reader probes a Hermes session's gateway and reports error on a
+// 503. The overlay must not turn that back into idle (or waiting) from the
+// spawn seed: the live failure wins.
+func TestApplyHookStatusToMenuSession_HermesGatewayFailureWins(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	if err := os.MkdirAll(filepath.Join(home, ".agent-deck"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := fmt.Sprintf("[hermes]\ngateway_url = %q\n", srv.URL)
+	if err := os.WriteFile(filepath.Join(home, ".agent-deck", "config.toml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.ClearUserConfigCache()
+	t.Cleanup(session.ClearUserConfigCache)
+
+	inst := session.NewInstanceWithTool("hermes-gateway-down", t.TempDir(), "hermes")
+	if err := inst.GetTmuxSession().Start("sleep 300"); err != nil {
+		t.Fatalf("tmux start: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.GetTmuxSession().Kill() })
+	inst.AcknowledgeVisit()
+	if err := inst.UpdateStatus(); err != nil {
+		t.Fatalf("UpdateStatus: %v", err)
+	}
+	if got := inst.GetStatusThreadSafe(); got != session.StatusError {
+		t.Fatalf("session reader with a 503 gateway = %q, want %q", got, session.StatusError)
+	}
+
+	sess := toMenuSession(inst)
+	seed := &session.HookStatus{Status: "waiting", Event: "agentdeck_spawn_seed", UpdatedAt: time.Now().Add(-2 * time.Second)}
+	applyHookStatusToMenuSession(sess, seed, time.Now())
+	if sess.Status != session.StatusError {
+		t.Fatalf("overlay over a failing gateway = %q, want %q", sess.Status, session.StatusError)
 	}
 }

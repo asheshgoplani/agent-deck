@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/asheshgoplani/agent-deck/internal/testutil"
 	"github.com/asheshgoplani/agent-deck/internal/tmux"
 )
@@ -561,5 +563,126 @@ func TestHermesFastPath_SeenTurnStillChecksGateway(t *testing.T) {
 	}
 	if got := inst.GetStatusThreadSafe(); got != StatusError || probes.Load() == 0 {
 		t.Fatalf("seen Hermes session with a 503 gateway = %q after %d probes, want %q", got, probes.Load(), StatusError)
+	}
+}
+
+// The CLI (list --json) and the TUI feed a rebuilt instance its hook record
+// through UpdateHookStatus before the status pass reads it. A turn a restart
+// replaced must stay unseen there too, not only on the cold read: with no
+// visit time (a legacy stored "idle" row), after an older visit is synced
+// back from storage, and for a Stop that follows a restart record when the
+// poller missed its running edge. A later real visit still clears it.
+func TestCarriedTurnStaysUnseenOnHookFeed(t *testing.T) {
+	t.Run("no visit time", func(t *testing.T) {
+		inst := newIssue2361Instance(t, "test-ack-feed-no-visit")
+		inst.tmuxSession.Acknowledge() // implied by the stored "idle" row
+		writeRestartHookFile(t, inst, time.Now().Add(-30*time.Second), time.Now().Add(-time.Minute))
+
+		ReloadHookStatus(inst)
+		if err := inst.UpdateStatus(); err != nil {
+			t.Fatalf("UpdateStatus: %v", err)
+		}
+		if inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("preloaded restart record kept the seen mark over the turn it replaced, with no visit time")
+		}
+	})
+
+	t.Run("older visit synced back", func(t *testing.T) {
+		inst := newIssue2361Instance(t, "test-ack-feed-old-visit")
+		visit := time.Now().Add(-10 * time.Minute)
+		inst.tmuxSession.Acknowledge()
+		inst.acknowledgedAt = visit
+		writeRestartHookFile(t, inst, time.Now().Add(-30*time.Second), time.Now().Add(-time.Minute))
+
+		ReloadHookStatus(inst)
+		inst.SetAcknowledgedFromSharedAt(visit) // the TUI's shared-ack sync
+		ReloadHookStatus(inst)
+		if inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("the stored visit, older than the replaced turn, hid it again")
+		}
+		inst.SetAcknowledgedFromSharedAt(time.Now())
+		if !inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("a visit after the turn did not mark it seen")
+		}
+		ReloadHookStatus(inst)
+		if !inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("reading the hook again undid a visit after the turn")
+		}
+	})
+
+	t.Run("Stop after a restart record", func(t *testing.T) {
+		inst := newIssue2361Instance(t, "test-ack-feed-stop-after-start")
+		visit := time.Now().Add(-10 * time.Minute)
+		inst.tmuxSession.Acknowledge()
+		inst.acknowledgedAt = visit
+
+		inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "SessionStart", SessionID: "owner-session",
+			UpdatedAt: time.Unix(time.Now().Add(-5*time.Minute).Unix(), 0)})
+		if !inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("a restart after the visit cleared the seen mark (#2950)")
+		}
+		// The new process's turn: its running edge was never seen.
+		inst.UpdateHookStatus(&HookStatus{Status: "waiting", Event: "Stop", SessionID: "owner-session",
+			UpdatedAt: time.Unix(time.Now().Add(-time.Minute).Unix(), 0)})
+		inst.SetAcknowledgedFromSharedAt(visit)
+		if inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("a Stop after the restart record, newer than the visit, read as seen")
+		}
+		inst.SetAcknowledgedFromSharedAt(time.Now())
+		if !inst.tmuxSession.IsAcknowledged() {
+			t.Fatal("a visit after the Stop did not mark it seen")
+		}
+	})
+}
+
+// Both lifecycle hooks are async: the old process's SessionEnd can land after
+// the new SessionStart, so the "dead" record carries the turn the restart
+// replaced. The status paths ignore that exit (the restarted process is
+// alive, #3264), but not the turn: unseen, it keeps the session unread; seen
+// before the visit, the session stays read.
+func TestObsoleteSessionEndKeepsCarriedTurn(t *testing.T) {
+	skipIfNoTmuxBinary(t)
+	for _, c := range []struct {
+		name      string
+		turnAfter bool
+		wantAcked bool
+	}{
+		{"turn unseen", true, false},
+		{"turn seen", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			inst := NewInstanceWithTool("late-session-end", t.TempDir(), "claude")
+			inst.CreatedAt = time.Now().Add(-time.Hour)
+			inst.TmuxSocketName = "late-end-" + inst.ID
+			inst.tmuxSession.SocketName = inst.TmuxSocketName
+			t.Cleanup(func() { _ = inst.Kill() })
+
+			// The restart: the old pid is gone, the spawn began under the
+			// lock, the resumed process runs in the pane and is recorded.
+			began := time.Now().Add(-10 * time.Second)
+			require.NoError(t, inst.tmuxSession.Start(`sh -c 'printf "Claude Code stub\n> "; exec sleep 3600'`))
+			MarkInstanceSpawnedForTest(inst.ID, began.Add(time.Second))
+			recordRestartSwap(inst, deadPID(t), began)
+
+			visit := time.Now().Add(-5 * time.Minute)
+			inst.tmuxSession.Acknowledge()
+			inst.acknowledgedAt = visit
+			turnAt := visit.Add(-time.Minute)
+			if c.turnAfter {
+				turnAt = visit.Add(time.Minute)
+			}
+			// The old process's SessionEnd landed over the new SessionStart
+			// and carries the Stop the restart replaced.
+			record := fmt.Sprintf(`{"status":"dead","session_id":"owner-session","event":"SessionEnd","ts":%d,"prior_waiting_ns":%d}`,
+				began.Add(4*time.Second).Unix(), turnAt.UnixNano())
+			path := filepath.Join(GetHooksDir(), inst.ID+".json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(record), 0o600))
+
+			require.NoError(t, inst.UpdateStatus())
+			require.NotEqual(t, StatusError, inst.GetStatusThreadSafe(), "the old process's exit read as the restarted one's")
+			require.Equal(t, c.wantAcked, inst.tmuxSession.IsAcknowledged(), "the ignored exit must keep the turn it carried")
+		})
 	}
 }

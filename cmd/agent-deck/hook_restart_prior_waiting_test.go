@@ -52,6 +52,16 @@ func TestHookRestartRecordKeepsReplacedTurnTime(t *testing.T) {
 		t.Fatalf("SessionStart after Stop, SessionEnd: prior_waiting_ns = %d, want %d", got, stopAt.UnixNano())
 	}
 
+	// Both lifecycle hooks are async, so the old process's SessionEnd can
+	// land after the new SessionStart. The "dead" record keeps the time too.
+	stopAt = time.Now().Add(-20 * time.Second)
+	writeHookStatusReceivedAt(id, "waiting", "native", "Stop", "", doneScanResult{}, stopAt)
+	writeHookStatusReceivedAt(id, "waiting", "native", "SessionStart", "", doneScanResult{}, time.Now())
+	writeHookStatusReceivedAt(id, "dead", "native", "SessionEnd", "", doneScanResult{}, time.Now())
+	if got := prior(); got != stopAt.UnixNano() {
+		t.Fatalf("late SessionEnd after Stop, SessionStart: prior_waiting_ns = %d, want %d", got, stopAt.UnixNano())
+	}
+
 	writeHookStatusReceivedAt(id, "running", "native", "UserPromptSubmit", "", doneScanResult{}, time.Now())
 	writeHookStatusReceivedAt(id, "waiting", "native", "SessionStart", "", doneScanResult{}, time.Now())
 	if got := prior(); got != 0 {

@@ -779,6 +779,8 @@ type Instance struct {
 	// carrying one must not revert ClaudeSessionID to the stalled copy.
 	claudeSupersededIDs         map[string]struct{}
 	hookLastUpdate              time.Time   // When hook status was last received
+	hookReceivedAt              time.Time   // The hook record's received_at_ns (HookStatus.ReceivedAt)
+	hookPriorWaitingAt          time.Time   // The turn a restart or exit record replaced (HookStatus.PriorWaitingAt)
 	acknowledgedAt              time.Time   // When the user last marked this session seen (from SQLite on load)
 	linkedClaudeSessionID       string      // Last Claude id confirmClaudeSessionLink wrote a session_links row for
 	skipRecoveryTurn            bool        // SkipConductorRecoveryTurn: the next spawn sends no recovery turn
@@ -2754,6 +2756,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 			i.hookStatus = hs.Status
 			i.hookEvent = hs.Event
 			i.hookLastUpdate = hs.UpdatedAt
+			i.hookReceivedAt, i.hookPriorWaitingAt = hs.ReceivedAt, hs.PriorWaitingAt
 			i.hookSessionID = hs.SessionID
 			// #1846: a disk-read hook sample is activity evidence too.
 			// Flushed by this function's persistLastActivity defer.
@@ -2792,6 +2795,7 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// one's (HookDeadFromEarlierSpawn).
 	// Read as fresh, it turned every start after a stop into error.
 	if HookDeadFromEarlierSpawn(i.ID, i.hookStatus, i.hookLastUpdate) {
+		i.keepCarriedTurnUnseenLocked()
 		i.hookStatus, i.hookEvent, i.hookSessionID = "", "", ""
 		i.hookLastUpdate = time.Time{}
 	}
@@ -2803,6 +2807,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 	// HookDeadNotOwnProcess is the same question the web read path asks
 	// (sessionstatus.Derive); the #2853 case is already cleared above.
 	deadFromRestartedAway := HookDeadNotOwnProcess(i.ID, i.hookStatus, i.hookLastUpdate)
+	if deadFromRestartedAway {
+		i.keepCarriedTurnUnseenLocked()
+	}
 
 	// HOOK FAST PATH: hook-based status for tools that emit lifecycle events.
 	// Freshness is tool- and state-specific (e.g. Codex running vs waiting).
@@ -2911,7 +2918,9 @@ func (i *Instance) updateStatus(pass *StatusUpdatePass, syncMetadata bool) error
 					if pane, blocked, busy := i.tmuxSession.BackgroundWorkSince(hookAt); !blocked {
 						foregroundBusy = busy
 						work = i.probeBackgroundWork(pane)
-					} else {
+					} else if i.tmuxSession.IsAcknowledged() {
+						// Only the seen mark can hide a menu: skip the
+						// capture for a pane that reads waiting anyway.
 						menuOpen = i.tmuxSession.GetSubstate() == tmux.SubstateInteractiveMenu
 					}
 					i.mu.Lock()
@@ -3811,13 +3820,49 @@ func RestartPriorWaitingNS(prevStatus, prevEvent string, prevTS, prevReceivedNS,
 // HookTurnUnseen reports whether a "waiting" hook record shows a turn the
 // user has not seen since visit. A restart record is no turn: only the turn
 // it replaced (PriorWaitingAt) counts, or each storage reload would undo the
-// visit (#2950). With no visit time a replaced turn is unseen, as a Stop
-// would be.
+// visit (#2950). A "dead" record is read the same way: it is no turn, but it
+// passes on the turn a restart's kill wrote it over. With no visit time a
+// replaced turn is unseen, as a Stop would be.
 func HookTurnUnseen(hs *HookStatus, visit time.Time) bool {
-	if IsRestartHook(hs.Event) {
+	if IsRestartHook(hs.Event) || hs.Status == "dead" {
 		return !hs.PriorWaitingAt.IsZero() && (visit.IsZero() || !hs.PriorWaitingAt.Before(visit))
 	}
 	return !HookPredatesVisit(hs.UpdatedAt, hs.ReceivedAt, visit)
+}
+
+// keepCarriedTurnUnseenLocked clears the seen mark when the "dead" record
+// in memory, which a status path ignores as another process's exit, carries
+// a turn the user has not seen (prior_waiting_ns): the old process's
+// SessionEnd can land after the new SessionStart and replace it. Caller
+// holds i.mu.
+func (i *Instance) keepCarriedTurnUnseenLocked() {
+	if i.tmuxSession != nil && i.hookSeenMarkHidesTurnLocked(i.acknowledgedAt) {
+		i.tmuxSession.ResetAcknowledged()
+	}
+}
+
+// seenMarkHidesTurn reports whether a seen mark with visit time visit would
+// hide a turn in hs the user has not seen (HookTurnUnseen). A mark with no
+// visit time (a legacy stored "idle" row) still covers a plain turn, the
+// rule of the first-hook check since #2985, but not one a restart or exit
+// record carries: that one reads unseen, as the cold read shows it.
+func seenMarkHidesTurn(hs *HookStatus, visit time.Time) bool {
+	if hs.Status != "waiting" && hs.Status != "dead" {
+		return false
+	}
+	if visit.IsZero() && hs.PriorWaitingAt.IsZero() {
+		return false
+	}
+	return HookTurnUnseen(hs, visit)
+}
+
+// hookSeenMarkHidesTurnLocked is seenMarkHidesTurn for the hook record in
+// memory. Caller holds i.mu.
+func (i *Instance) hookSeenMarkHidesTurnLocked(visit time.Time) bool {
+	return seenMarkHidesTurn(&HookStatus{
+		Status: i.hookStatus, Event: i.hookEvent, UpdatedAt: i.hookLastUpdate,
+		ReceivedAt: i.hookReceivedAt, PriorWaitingAt: i.hookPriorWaitingAt,
+	}, visit)
 }
 
 // HookPredatesVisit reports whether a hook event happened before the user's
@@ -3829,6 +3874,15 @@ func HookPredatesVisit(updated, received, visit time.Time) bool {
 		return received.Before(visit)
 	}
 	return updated.Before(visit.Truncate(time.Second))
+}
+
+// HermesGatewayDown reports whether the last gateway probe of this Hermes
+// session failed (at most one every 30 s, see updateStatus). A later good
+// probe clears it.
+func (i *Instance) HermesGatewayDown() bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.Tool == "hermes" && !i.hermesGatewayCheckedAt.IsZero() && !i.hermesGatewayOK
 }
 
 // AcknowledgedAt returns when the user last marked this session seen, as
